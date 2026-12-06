@@ -5,7 +5,7 @@ namespace HE::Ed::Docs { class Library; }
 // ── The node reference, built from the engine ────────────────────────────────
 // "HorizonCode Node Reference" used to be a page on the website: two sections, a
 // couple of long tables, hand-maintained, and already behind the engine — a
-// call added to HE::api::registry() appeared in the editor's add menu and
+// call added to HE::impl::registry() appeared in the editor's add menu and
 // nowhere in the documentation.
 //
 // So it is not written any more, it is BUILT: one section per callable thing,

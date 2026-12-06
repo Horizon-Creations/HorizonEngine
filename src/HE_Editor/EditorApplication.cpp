@@ -28,6 +28,7 @@
 #include "EditorAssetTypeCache.h"  // .hasset header sniff (the TYPE, not the extension)
 #include "ConsolePanel.h"          // the log sink behind Window ▸ Console
 #include "HcExecTrace.h"           // the runtime's exec listener behind the node highlighting
+#include "HcEditorUtil.h"          // the audio-bus pin dropdown
 #include "ThemeAssetPanel.h"       // applyProjectTheme — the project's theme, in the editor
 #include "TypeAssetPanel.h"        // the MCP type tools ask this tab whether it is dirty
 #include "ParticleGraphEditorPanel.h"        // …and the MCP particle tools ask this one
@@ -111,6 +112,8 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/WaterBrush.h>
 #include <HorizonScene/WaterLake.h>
 #include <HorizonScene/WaterMesh.h>
+#include <HorizonScene/WaterSpray.h>
+#include <HorizonScene/WaterQuery.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>   // HE_DUMP_TILEWORLD
 #include <HorizonScene/Components/LandscapeStampComponent.h>   // HE_DUMP_STAMP
@@ -146,12 +149,15 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/AnimatorBlendComponent.h>
 #include <HorizonScene/Components/AnimatorStateMachineComponent.h>
 #include <HorizonScene/ScriptContext.h>
-#include <HorizonScene/HcWatchEvents.h>            // horizon.hc.watch / he::hc::watch delivery
+#include <HorizonScene/HcWatchEvents.h>            // Scripting.HorizonCode.watchVariable delivery
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
+#include <HorizonScene/StorageEvents.h>
+#include <HorizonScene/PlatformEvents.h>
 #include <HorizonScene/AntiCheat/AntiCheatEvents.h>   // OnCheatDetected through every frontend
 #include <HorizonScene/Net/NetEvents.h>               // the session's events, likewise
+#include <HorizonScene/WidgetScriptEvents.h>           // the widgets' events, for Lua/Python
 #include <HorizonScene/ScriptApi.h>
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/EnvironmentPush.h>      // makeEnvironmentSettings (shared with the game runtime)
@@ -309,7 +315,7 @@ namespace fs = std::filesystem;
 
 namespace
 {
-// ── The host half of every HE::api::Ctx this file builds ─────────────────────
+// ── The host half of every HE::impl::Ctx this file builds ─────────────────────
 // The editor's twin of the block in GameApplication.cpp, and deliberately the
 // same shape: what a Ctx carries that belongs to the APPLICATION rather than to
 // the current scene or play session. Filled once in OnInit; the scene-scoped
@@ -357,19 +363,14 @@ struct HostCtxParts
 // object its lambdas capture.
 HostCtxParts g_host;
 
-// The only Ctx factory in this file. `self` is the calling HorizonCode instance
-// (0 for everything that is not a graph — the PIE scene-request pump, Lua,
-// Python).
-HE::api::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
-                    uint32_t self = 0)
+// The editor's half of every Ctx, and what Lua and Python get through
+// ScriptContext::HostServices::bindCtx, so a previewed script reaches exactly
+// what a previewed graph does — the window size and a redraw, and NOT the tray,
+// the menu bar or a second window (see Ctx for why the editor leaves those out).
+void bindHostCtx(HE::impl::Ctx& c)
 {
-	HE::api::Ctx c;
-	c.world         = world;
-	c.physics       = physics;
-	c.content       = content;
 	c.audio         = g_host.audio;
 	c.runtime       = g_host.runtime;
-	c.self          = self;
 	c.entities      = g_host.entities;
 	c.createObject  = g_host.createObject;
 	c.destroyObject = g_host.destroyObject;
@@ -378,6 +379,20 @@ HE::api::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* 
 	c.requestRedraw = g_host.requestRedraw;
 	c.antiCheat     = g_host.antiCheat;
 	c.net           = g_host.net;
+}
+
+// The only Ctx factory in this file. `self` is the calling HorizonCode instance
+// (0 for everything that is not a graph — the PIE scene-request pump, Lua,
+// Python).
+HE::impl::Ctx apiCtx(HorizonWorld* world, PhysicsWorld* physics, ContentManager* content,
+                    uint32_t self = 0)
+{
+	HE::impl::Ctx c;
+	c.world   = world;
+	c.physics = physics;
+	c.content = content;
+	c.self    = self;
+	bindHostCtx(c);
 	return c;
 }
 } // namespace
@@ -591,6 +606,13 @@ static std::string pickLaunchProject(const std::vector<std::string>& args,
 
 void EditorApplication::OnInit()
 {
+	// An audio-bus pin's dropdown (Settings.Audio.setVolume): the open project's buses.
+	HcEditorUtil::setAudioBusSource([this]
+	{
+		std::vector<std::string> out{ HE::impl::settings::kMaster };
+		for (const HE::AudioBusDef& d : m_projectManager.currentProject().audioBuses.buses) out.push_back(d.name);
+		return out;
+	});
 	// A received collaboration snapshot replaces the whole world. Selection and
 	// undo history still hold entity handles from the world that just went away,
 	// so acting on them afterwards would touch freed storage.
@@ -637,7 +659,7 @@ void EditorApplication::OnInit()
 	// Rumble reaches the pads through Input, which the script API cannot see.
 	// Installed once; whether a request gets through is the per-frame gate's
 	// call (OnRender), which keeps it shut outside play. Removed in OnShutdown.
-	HE::api::input::setRumbleSink({
+	HE::impl::input::setRumbleSink({
 		[this](float low, float high, uint32_t ms) { return input().rumble(low, high, ms); },
 		[this](float l, float r, uint32_t ms)      { return input().rumbleTriggers(l, r, ms); },
 		[this]()                                   { input().stopRumble(); } });
@@ -1805,9 +1827,12 @@ void EditorApplication::OnInit()
 	m_editorConfig.AntiAliasing                = globalstate.getCustomConfigInt("AntiAliasing",         m_editorConfig.AntiAliasing);
 	m_editorConfig.AASharpness                 = globalstate.getCustomConfigFloat("AASharpness",        m_editorConfig.AASharpness);
 	m_editorConfig.RenderScale                 = globalstate.getCustomConfigFloat("RenderScale",        m_editorConfig.RenderScale);
+	m_editorConfig.FrameGeneration             = std::clamp(globalstate.getCustomConfigInt("FrameGeneration", m_editorConfig.FrameGeneration), 1, 6);
+	m_editorConfig.FrameGenerationDynamic      = globalstate.getCustomConfigBool("FrameGenerationDynamic", m_editorConfig.FrameGenerationDynamic);
 	m_editorConfig.SpecularAA                  = globalstate.getCustomConfigBool("SpecularAA",          m_editorConfig.SpecularAA);
 	m_editorConfig.SpecularAAStrength          = globalstate.getCustomConfigFloat("SpecularAAStrength", m_editorConfig.SpecularAAStrength);
 	m_editorConfig.GpuParticles                = globalstate.getCustomConfigBool("GpuParticles",        m_editorConfig.GpuParticles);
+	m_editorConfig.ParticleDensity             = globalstate.getCustomConfigFloat("ParticleDensity",    m_editorConfig.ParticleDensity);
 	m_editorConfig.WeatherSoundInEditor        = globalstate.getCustomConfigBool("WeatherSoundInEditor", m_editorConfig.WeatherSoundInEditor);
 	m_editorConfig.GlobalIlluminationEnabled   = globalstate.getCustomConfigBool("GlobalIlluminationEnabled", m_editorConfig.GlobalIlluminationEnabled);
 	m_editorConfig.GIIndirectIntensity         = globalstate.getCustomConfigFloat("GIIndirectIntensity",      m_editorConfig.GIIndirectIntensity);
@@ -1819,6 +1844,8 @@ void EditorApplication::OnInit()
 	m_editorConfig.GIReflBlur                  = globalstate.getCustomConfigBool("GIReflBlur",                m_editorConfig.GIReflBlur);
 	m_editorConfig.GIReflQuality               = globalstate.getCustomConfigInt("GIReflQuality",              m_editorConfig.GIReflQuality);
 	m_editorConfig.GIReflBounces               = globalstate.getCustomConfigInt("GIReflBounces",              m_editorConfig.GIReflBounces);
+	m_editorConfig.TextureQuality              = globalstate.getCustomConfigInt("TextureQuality",             m_editorConfig.TextureQuality);
+	m_editorConfig.MaterialQuality             = globalstate.getCustomConfigInt("MaterialQuality",            m_editorConfig.MaterialQuality);
 	m_editorConfig.RenderPath                  = globalstate.getCustomConfigInt("RenderPath",           m_editorConfig.RenderPath);
 	m_editorConfig.OcclusionCulling            = globalstate.getCustomConfigBool("OcclusionCulling",    m_editorConfig.OcclusionCulling);
 	m_editorConfig.RuntimeVirtualTextures      = globalstate.getCustomConfigBool("RuntimeVirtualTextures", m_editorConfig.RuntimeVirtualTextures);
@@ -1980,6 +2007,12 @@ void EditorApplication::OnInit()
 	// level script and the GameInstance share one interpreter (and the
 	// GameInstance survives scene switches).
 	m_editorWorld->setScriptRuntime(&m_gameInstance.runtime());
+	// Lua and Python hear the widgets' events too (UI.md), the Play session's
+	// script instances, resolved at call time.
+	m_editorWorld->widgets().setScriptEventSink(
+		[this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
+		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances,
+		                              m_editorWorld->widgets().scriptOwner(widget), widget, element, event, arg); });
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the
@@ -2004,6 +2037,9 @@ void EditorApplication::OnInit()
 		g_host.entities = &m_entityHost;
 		g_host.antiCheat = &m_antiCheat;
 		g_host.net       = &m_netSession;
+		// ONE anti-cheat host, as in the packaged game: the session attaches its
+		// service to the (preview) host the rows read and the frame pumps.
+		m_netSession.setAntiCheatHost(&m_antiCheat);
 		// Script and native subscriptions to HorizonCode variables, routed by the
 		// same HcWatchEvents the packaged game uses (GameApplication::OnInit).
 		// Looked up at call time: outside play there is no script context and no
@@ -2014,8 +2050,7 @@ void EditorApplication::OnInit()
 			       const std::vector<uint64_t>& tokens)
 			{
 				HcWatchEvents::dispatch(m_gameInstance.runtime(), owner, var, old, now, tokens,
-				                        m_scriptContext.get(), &m_scriptInstances,
-				                        logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+				                        m_scriptContext.get(), &m_scriptInstances);
 			};
 		// The session's hooks into this host, the same two the packaged game
 		// binds (GameApplication) — a preview that spawned differently from the
@@ -2048,7 +2083,7 @@ void EditorApplication::OnInit()
 			if (inst == 0) return;
 			const auto& controllers = m_playerHost.controllers();
 			if (controllers.empty()) { m_playerHost.addCharacter(inst); return; }
-			HE::api::player::possess(controllers.front(), inst);
+			HE::impl::player::possess(controllers.front(), inst);
 		});
 		// The same variable source the packaged game binds: EntityHost is what
 		// knows which HorizonCode instance sits on which entity, and the
@@ -2064,8 +2099,7 @@ void EditorApplication::OnInit()
 		m_antiCheat.setEventSink([this](int reportId, const HE::AntiCheat::Report& r) {
 			AntiCheatEvents::dispatch(reportId, r, &m_gameInstance.runtime(), m_editorWorld.get(),
 			                          &m_entityHost, m_antiCheat.replication(),
-			                          m_scriptContext.get(), &m_scriptInstances,
-			                          logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                          m_scriptContext.get(), &m_scriptInstances);
 		});
 		// In the editor "quit" is not closing the editor: a game played in a
 		// viewport is a preview, so its Exit button ends the preview. Parked
@@ -2165,20 +2199,20 @@ void EditorApplication::OnInit()
 		// Copies of one std::function, not a second implementation.
 		svc.createObject  = g_host.createObject;
 		svc.destroyObject = g_host.destroyObject;
-		// EngineCall nodes dispatch through the HE::api registry against the editor
+		// EngineCall nodes dispatch through the HE::impl registry against the editor
 		// world, physics and content — resolved at CALL time, so PIE entering and
 		// leaving play (which creates and destroys the physics world) needs no
 		// rebinding. Outside play mode physics is null and those nodes no-op,
 		// which is the honest answer: nothing is simulating.
 		//
 		// The Ctx a call runs against, for the dispatcher below and for compiled
-		// code calling HE::api directly — one builder, so the two cannot drift.
-		auto callCtx = [this](HorizonCode::InstanceId self) -> HE::api::Ctx {
+		// code calling HE::impl directly — one builder, so the two cannot drift.
+		auto callCtx = [this](HorizonCode::InstanceId self) -> HE::impl::Ctx {
 			// fs/save sandbox: the project's Saved/ directory (follows the loaded
 			// project; setSandboxRoot is a cheap string assign).
 			const std::string& projPath = m_projectManager.currentProject().path;
 			if (!projPath.empty())
-				HE::api::fs::setSandboxRoot(
+				HE::impl::fs::setSandboxRoot(
 					(std::filesystem::path(projPath).parent_path() / "Saved").string());
 			// …and what this project permits, refreshed here for the same reason
 			// and at the same cost. The editor is gated by the SAME block as the
@@ -2188,11 +2222,11 @@ void EditorApplication::OnInit()
 			// have been shipped.
 			{
 				const ProjectData& p = m_projectManager.currentProject();
-				HE::api::perm::Grants g;
+				HE::impl::perm::Grants g;
 				g.files     = p.allowFiles;
 				g.processes = p.allowProcesses;
 				g.network   = p.allowNetwork;
-				HE::api::perm::set(g);
+				HE::impl::perm::set(g);
 			}
 			// The caller travels along: a few rows answer "who am I" — which
 			// entity this object sits on, above all — and world state cannot.
@@ -2204,25 +2238,29 @@ void EditorApplication::OnInit()
 		svc.callApi = [callCtx](HorizonCode::InstanceId self, const std::string& id,
 		                     const std::vector<HorizonCode::Value>& args)
 			-> std::vector<HorizonCode::Value> {
-			const HE::api::ApiFn* fn = HE::api::find(id);
+			const HE::impl::ApiFn* fn = HE::impl::find(id);
 			// An id the registry does not know is almost always an OLD graph whose
 			// EngineCall node names a row that has since been removed or renamed
 			// (widget.create and its three lifecycle siblings, most recently).
 			// Returning {} silently made that look like a call that simply did
 			// nothing. The codegen path already throws on it; only the interpreter
-			// was quiet. Deliberately NOT inside HE::api::find(): nullptr is
+			// was quiet. Deliberately NOT inside HE::impl::find(): nullptr is
 			// ordinary control flow for its other callers, which run per frame
 			// while drawing.
 			if (!fn) {
-				HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (removed or renamed?) - call skipped", id.c_str());
+				{
+					const std::string hint = HE::impl::replacementHint(id);
+					HE_LOG_WARN(Script, "callApi: unknown engine api '%s' (%s) - call skipped", id.c_str(),
+					            hint.empty() ? "removed or renamed?" : hint.c_str());
+				}
 				return {};
 			}
-			HE::api::Ctx c = callCtx(self);
+			HE::impl::Ctx c = callCtx(self);
 			return fn->invoke(c, args);
 		};
-		// Compiled HorizonCode calling HE::api directly (HE::api::Scope) gets
+		// Compiled HorizonCode calling HE::impl directly (Engine::Scripting::HorizonCode::Scope) gets
 		// the Ctx the dispatcher above builds, sandbox and grants included.
-		svc.apiCtx = [callCtx](HorizonCode::InstanceId self, HE::api::Ctx& out) {
+		svc.apiCtx = [callCtx](HorizonCode::InstanceId self, HE::impl::Ctx& out) {
 			out = callCtx(self);
 		};
 		m_gameInstance.runtime().setServices(std::move(svc));
@@ -3098,7 +3136,7 @@ void EditorApplication::appendPlayLog(HE::LogLevel level, const char* message)
 		return;
 	}
 	if (m_playLog.size() >= 2000) return; // cap a runaway error loop of DISTINCT messages
-	m_playLog.push_back({ level, msg, HE::api::time::elapsed(), 1 });
+	m_playLog.push_back({ level, msg, static_cast<float>(HE::impl::time::elapsed()), 1 });
 }
 
 #ifdef HE_IMGUI_ENABLED
@@ -3356,7 +3394,7 @@ void EditorApplication::OnRender(float dt)
 	// before the preview start and restart below, so OnInit is held too. The
 	// packaged app and a game's Play session are untouched; auditions and the
 	// weather beds go to the engine directly and are not script sounds.
-	HE::api::audio::setPlaybackHeld(uiLive && !m_isPlaying);
+	HE::impl::audio::setPlaybackHeld(uiLive && !m_isPlaying);
 
 	// ── The multiplayer session, on `m_isPlaying` and NOT on `simulating` ────
 	// Before everything that reads world state (plan §5.2), and deliberately
@@ -3391,7 +3429,7 @@ void EditorApplication::OnRender(float dt)
 		// now (TimerSystem in the frame), and a timer.every started by project
 		// A would otherwise fire into project B's GameInstance as a handle it
 		// never issued. Same reason restartAppPreview cancels.
-		HE::api::timer::cancelAll();
+		HE::impl::timer::cancelAll();
 		m_gameInstance.fireInit();
 		m_appPreviewRestartPending = false;   // it just started; nothing to redo
 		// Say what came of it. "Nothing is previewed" has three possible causes —
@@ -3415,7 +3453,7 @@ void EditorApplication::OnRender(float dt)
 	// a breakpoint or the pause button is the one that has to stop the pads, and
 	// a graph preview in edit mode must never reach them. The game's own pause
 	// (time.pause) stops them too but keeps accepting, for pause-menu clicks.
-	HE::api::input::setRumbleGate(simulating, HE::api::time::isPaused());
+	HE::impl::input::setRumbleGate(simulating, HE::impl::time::isPaused());
 
 	// During play-in-editor, feed the engine clock + input snapshot so time.*/input.*
 	// nodes and scripts read fresh per-frame values (edit mode leaves them untouched).
@@ -3426,12 +3464,13 @@ void EditorApplication::OnRender(float dt)
 		// every consumer below reads exactly that — so a skip would tick the world
 		// straight through the pause. It also freezes elapsed(), which would
 		// otherwise jump the moment play resumes.
-		HE::api::time::advance(simulating ? dt : 0.0f);
+		HE::impl::time::advance(simulating ? dt : 0.0f);
 		// Same ownership rule as the player host below: the Mouse Delta node
-		// reads a movement only while play mode holds the mouse.
-		HE::api::input::pushSdlSnapshot(
+		// reads a movement (and the wheel) only while play mode holds the mouse.
+		HE::impl::input::pushSdlSnapshot(
 			m_playMouseCaptured ? input().mouse().dx : 0.0f,
-			m_playMouseCaptured ? input().mouse().dy : 0.0f);
+			m_playMouseCaptured ? input().mouse().dy : 0.0f,
+			m_playMouseCaptured ? glm::vec2(input().mouse().wheelX, input().mouse().wheel) : glm::vec2(0.0f));
 		// A click that landed on an in-game widget belongs to the UI alone.
 		// Swallowing it where the widgets are processed would not be enough —
 		// scripts poll the buttons straight out of this snapshot — so they are
@@ -3445,31 +3484,31 @@ void EditorApplication::OnRender(float dt)
 		// UI-only routing is the stronger form of the same idea and takes
 		// precedence: there gameplay is not being played at all, so the keys and
 		// the pad go too, not just the buttons under the pointer.
-		const auto inputMode = HE::api::input::mode();
-		if (inputMode == HE::api::input::Mode::UIOnly)
+		const auto inputMode = HE::impl::input::mode();
+		if (inputMode == HE::impl::input::Mode::UIOnly)
 		{
-			HE::api::input::setKeysDown({});
-			HE::api::input::setMouse(HE::api::input::mousePosition(), glm::vec2(0.0f), 0u, 0.0f);
+			HE::impl::input::setKeysDown({});
+			HE::impl::input::setMouse(HE::impl::input::mousePosition(), glm::vec2(0.0f), 0u, glm::vec2(0.0f));
 		}
 		else if (!m_playMouseCaptured && m_editorWorld &&
 		         m_editorWorld->widgets().pointerOverUI())
-			HE::api::input::setMouse(HE::api::input::mousePosition(),
-			                         HE::api::input::mouseDelta(), 0u,
-			                         HE::api::input::scrollDelta());
+			HE::impl::input::setMouse(HE::impl::input::mousePosition(),
+			                         HE::impl::input::mouseDelta(), 0u,
+			                         HE::impl::input::scrollDelta());
 		// Gamepad snapshot: unlike the mouse it is NOT gated on the capture —
 		// a pad has no cursor to fight ImGui over, so while playing it always
 		// belongs to the game. Pushed from Input's merged frame, filtered.
 		// Under UI-only the pad is the menu's, so gameplay sees it as absent.
-		if (inputMode == HE::api::input::Mode::UIOnly)
+		if (inputMode == HE::impl::input::Mode::UIOnly)
 		{
-			HE::api::input::setGamepad(false, nullptr, 0, nullptr, 0);
+			HE::impl::input::setGamepad(false, nullptr, 0, nullptr, 0);
 		}
 		else
 		{
 			float axes[SDL_GAMEPAD_AXIS_COUNT];
 			for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; ++a)
 				axes[a] = input().gamepadAxisFiltered(static_cast<SDL_GamepadAxis>(a));
-			HE::api::input::setGamepad(input().gamepad().connected,
+			HE::impl::input::setGamepad(input().gamepad().connected,
 			                           axes, SDL_GAMEPAD_AXIS_COUNT,
 			                           input().gamepad().buttons, SDL_GAMEPAD_BUTTON_COUNT);
 		}
@@ -3478,15 +3517,15 @@ void EditorApplication::OnRender(float dt)
 		// snapshot, which drops zone entities again. Only the FULL level switch
 		// and activate stay game-runtime-only (the play snapshot belongs to THIS
 		// scene), consumed loudly so a graph author sees why nothing happened.
-		using Kind = HE::api::scene::RequestKind;
-		for (const auto& r : HE::api::scene::takeRequests())
+		using Kind = HE::impl::scene::RequestKind;
+		for (const auto& r : HE::impl::scene::takeRequests())
 		{
 			// Physics travels in the Ctx, exactly as it does in the packaged
 			// game: a zone request that reaches a row touching physics (and
 			// setZonePosition is one) must find the running simulation, not a
 			// null that turns it into a silent no-op. Null outside play mode is
 			// the honest answer — nothing is simulating then.
-			HE::api::Ctx c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(),
+			HE::impl::Ctx c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(),
 			                        &contentManager());
 			if (r.kindOf() == Kind::Additive && m_editorWorld) // additive zone
 			{
@@ -3503,7 +3542,7 @@ void EditorApplication::OnRender(float dt)
 						("PIE: scene.loadAdditive failed — '" + r.path + "' not found in the project").c_str());
 					continue;
 				}
-				HE::api::scene::ZoneInfo info;
+				HE::impl::scene::ZoneInfo info;
 				info.path = r.path;
 				info.entities.reserve(created.size());
 				for (entt::entity e : created) info.entities.push_back((uint32_t)e);
@@ -3513,9 +3552,9 @@ void EditorApplication::OnRender(float dt)
 					if (h && h->parent == m_editorWorld->rootEntity()) { info.root = (uint32_t)e; break; }
 				}
 				if (info.root == 0 && !created.empty()) info.root = (uint32_t)created.front();
-				HE::api::scene::noteZoneLoaded(r.zone, std::move(info));
-				if (r.pos != glm::vec3(0.0f)) HE::api::scene::setZonePosition(c, r.zone, r.pos);
-				if (r.hidden)                 HE::api::scene::setZoneVisible(c, r.zone, false);
+				HE::impl::scene::noteZoneLoaded(r.zone, std::move(info));
+				if (r.pos != glm::vec3(0.0f)) HE::impl::scene::setZonePosition(c, r.zone, r.pos);
+				if (r.hidden)                 HE::impl::scene::setZoneVisible(c, r.zone, false);
 				// A streamed-in zone gets physics too, or the level it adds is
 				// scenery: the player walks through its walls and falls through
 				// its floor. Per created entity rather than a walk from the
@@ -3535,7 +3574,7 @@ void EditorApplication::OnRender(float dt)
 			}
 			else if (r.kindOf() == Kind::UnloadZone && m_editorWorld) // unload zone
 			{
-				if (const auto* z = HE::api::scene::zoneInfo(r.zone))
+				if (const auto* z = HE::impl::scene::zoneInfo(r.zone))
 				{
 					auto& reg = m_editorWorld->registry();
 					// The bodies go back in a pass of their OWN, before anything
@@ -3552,11 +3591,11 @@ void EditorApplication::OnRender(float dt)
 					for (uint32_t id : z->entities)
 						if (reg.valid((entt::entity)id))
 							ScriptApi::destroy(*m_editorWorld, id);
-					HE::api::scene::noteZoneUnloaded(r.zone);
+					HE::impl::scene::noteZoneUnloaded(r.zone);
 				}
 			}
-			else if (r.kindOf() == Kind::ZoneVisible)  HE::api::scene::setZoneVisible(c, r.zone, r.flag);
-			else if (r.kindOf() == Kind::ZonePosition) HE::api::scene::setZonePosition(c, r.zone, r.pos);
+			else if (r.kindOf() == Kind::ZoneVisible)  HE::impl::scene::setZoneVisible(c, r.zone, r.flag);
+			else if (r.kindOf() == Kind::ZonePosition) HE::impl::scene::setZonePosition(c, r.zone, r.pos);
 			else
 				HE_LOG_WARN(Editor, "%s",
 					("scene." + std::string(r.kindOf() == Kind::Switch ? "load" : "activate")
@@ -3580,7 +3619,7 @@ void EditorApplication::OnRender(float dt)
 	// camera rig, particles, weather, animation, the day-night cycle) freezes
 	// without a second gate. What needs the explicit `simulating` below is only
 	// what runs per frame regardless of dt: script callbacks and the hosts.
-	const float gameDt = m_isPlaying ? HE::api::time::deltaTime() : dt;
+	const float gameDt = m_isPlaying ? HE::impl::time::deltaTime() : dt;
 
 	// What last frame's edit did to a placed prefab, before anything else
 	// reads the override list this frame (the Details panel lists it).
@@ -3871,6 +3910,10 @@ void EditorApplication::OnRender(float dt)
 				if (s > 0.0f) aa.specularAAStrength = s;   // doubles as the strength
 			}
 			renderer()->SetAntiAliasingSettings(aa);
+			// Texture / material levels of the quality presets, from the same
+			// config the project's block was copied into (syncGraphicsSource).
+			renderer()->SetQualitySettings(IRenderer::QualitySettings{
+				m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality });
 		}
 		{
 			IRenderer::GISettings gi{
@@ -4223,6 +4266,9 @@ void EditorApplication::OnRender(float dt)
 				LandscapeFarBake::tick(fbCtx, ImGui::GetCurrentContext() && ImGui::IsAnyMouseDown());
 			}
 			HE_PROFILE_SCOPE_N("SceneSystemsTick");
+			// The VFX quality: the editor's graphics, which hold the project's (or the
+			// Play session's player choice) while those are followed (syncGraphicsSource).
+			ParticleSystem::setDensity(m_editorConfig.ParticleDensity);
 			SceneSystems::tickWorld(*m_editorWorld, contentManager(), renderer(),
 			                        m_editorCamera.position(), gameDt,
 			                        (m_isPlaying && m_physicsWorld) ? m_physicsWorld.get() : nullptr,
@@ -4275,7 +4321,7 @@ void EditorApplication::OnRender(float dt)
 			// shrugged off turned a preview into catch-up steps forever.
 			HE::advanceFixedSteps(m_physicsAccum, gameDt,
 			                      m_projectManager.currentProject().settings.physics.fixedDt(),
-			                      HE::api::time::timeScale(),
+			                      HE::impl::time::timeScale(),
 			                      [&](float step){ m_physicsWorld->step(*m_editorWorld, step); });
 		}
 
@@ -4425,15 +4471,20 @@ void EditorApplication::OnRender(float dt)
 				// mouse button you want" works in a menu with a free cursor.
 				// The host silences every action while it listens.
 				MouseFrame playerMouse = m_playMouseCaptured ? input().mouse() : MouseFrame{};
-				if (!m_playMouseCaptured && m_uiPointerValid && HE::api::input::isRebinding())
+				if (!m_playMouseCaptured && m_uiPointerValid && HE::impl::input::isRebinding())
 					playerMouse.buttons = input().mouse().buttons;
 				// A cutscene with Lock Player Input silences it like a pause.
 				m_playerHost.tick(input(), gameDt, playerMouse,
 				                  SequenceSystem::locksPlayerInput(m_editorWorld->registry()));
 				// Entity classes: Tick, plus reaping the ones whose entity is gone.
 				m_entityHost.tick(gameDt);
+				// Every object's Fixed Tick at the project's step, as in the game.
+				const HE::ProjectGameSettings& game = m_projectManager.currentProject().settings.game;
+				HE::runFixedTicks(m_fixedTickAccum, gameDt, HE::impl::time::timeScale(),
+				                  game.fixedTimestep, game.maxFixedSteps, &m_gameInstance.runtime(),
+				                  m_scriptContext.get(), m_scriptInstances);
 			}
-			// Script timers (horizon.timer.after / .every), the same drain the
+			// Script timers (Engine.Core.Timer.after / .every), the same drain the
 			// packaged game runs. Raw dt: a timer is a clock, and a game that
 			// scaled its own time to zero still wants its autosave. On uiLive
 			// and not on simulating for the same reason the widget tick is: an
@@ -4445,6 +4496,11 @@ void EditorApplication::OnRender(float dt)
 			// shipped build did nothing in the preview.
 			TimerSystem::dispatch(dt, &m_gameInstance.runtime(),
 			                      m_scriptContext.get(), &m_scriptInstances);
+			// Watched files and the preferences' interval write, the packaged
+			// game's StorageEvents on the same clock, so an onFileChanged that
+			// works in the shipped build works in the preview.
+			StorageEvents::dispatch(dt, &m_gameInstance.runtime(), m_editorWorld.get(),
+			                        m_scriptContext.get(), &m_scriptInstances);
 			// Anti-cheat reports, the same two calls the packaged game makes:
 			// events now, responses at the frame's end (below). In preview mode
 			// the responses are log and flag only — see m_antiCheat.
@@ -4574,13 +4630,13 @@ void EditorApplication::OnRender(float dt)
 			// the call: processPointer still has to run with an invalid pointer,
 			// because that is what clears a hover the UI is already showing.
 			const bool uiTakesInput =
-				HE::api::input::mode() != HE::api::input::Mode::GameOnly;
+				HE::impl::input::mode() != HE::impl::input::Mode::GameOnly;
 			const bool uiPointerLive = m_uiPointerValid && !m_playMouseCaptured && uiTakesInput;
 			// A rebind that is listening owns every button (input.rebindBegin):
 			// the UI keeps its hover but hears no press, Back, Tab or
 			// navigation, or the press being captured would also activate the
 			// focused "Rebind" button again. Same rule as the packaged game.
-			const bool rebinding = HE::api::input::isRebinding();
+			const bool rebinding = HE::impl::input::isRebinding();
 			const bool uiDown    = m_uiPointerDown && !rebinding;
 			const bool uiWantsPointer = m_editorWorld->widgets().processPointer(
 				m_uiViewportW, m_uiViewportH, m_uiPointerX, m_uiPointerY,
@@ -5140,14 +5196,14 @@ void EditorApplication::OnRender(float dt)
 			// the whole list anew every frame.
 			m_lastDebugLines.assign(dbg.lines().begin(), dbg.lines().end());
 			const std::size_t editorLines = m_lastDebugLines.size();
-			HE::api::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
+			HE::impl::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
 			if (!show.scriptDebug) m_lastDebugLines.resize(editorLines);
 			renderer()->SetDebugLines(m_lastDebugLines);
 		}
 		else
 		{
 			m_lastDebugLines.clear();
-			HE::api::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
+			HE::impl::debug::collect(simulating ? dt : 0.0f, m_lastDebugLines);
 			renderer()->SetDebugLines(m_lastDebugLines);
 			m_mcpGizmoLineBegin = m_mcpGizmoLineEnd = 0;
 		}
@@ -5615,8 +5671,13 @@ void EditorApplication::dispatchNetEvents()
 	NetGameSession::Event ev;
 	while (m_netSession.takeEvent(ev))
 		NetEvents::dispatch(ev, &m_gameInstance.runtime(), m_editorWorld.get(),
-		                    m_scriptContext.get(), &m_scriptInstances,
-		                    logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+		                    m_scriptContext.get(), &m_scriptInstances);
+
+	// The packaged game's HTTP drain (GameApplication::dispatchNetEvents), so a
+	// request made in Play is answered in Play too.
+	for (int ticket = 0; HE::impl::http::takeFinished(ticket);)
+		NetEvents::dispatchHttp(ticket, &m_gameInstance.runtime(), m_editorWorld.get(),
+		                        m_scriptContext.get(), &m_scriptInstances);
 
 	// The same OnRep drain the packaged game has, in the same place — a handler
 	// that works in the preview has to work in the shipped build (plan §6.4).
@@ -5626,8 +5687,7 @@ void EditorApplication::dispatchNetEvents()
 		while (props->takeNotification(rep))
 			NetEvents::dispatchRep(rep, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(rep.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 
 	// ── Remote calls, after OnRep and still before the script tick ──
@@ -5644,23 +5704,27 @@ void EditorApplication::dispatchNetEvents()
 		while (rpc->takeCall(call))
 			NetEvents::dispatchRpc(call, &m_gameInstance.runtime(),
 			                       m_entityHost.instanceOf(call.entity),
-			                       m_scriptContext.get(), &m_scriptInstances,
-			                       logicLoader().isLoaded() ? logicLoader().logic() : nullptr);
+			                       m_scriptContext.get(), &m_scriptInstances);
 	}
 }
 
 void EditorApplication::startPlayNetSession()
 {
+	// Read HERE and not once at project load: the Multiplayer and Anti-Cheat
+	// pages save the moment an edit ends, and the next session started is the
+	// one that should carry them. A session already running keeps what it began
+	// with. Before the plain-Play return: a script's Host Session in a plain
+	// Play hosts with the same numbers and the same anti-cheat as Play as Host.
+	if (!m_projectManager.currentProject().path.empty())
+	{
+		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
+		m_netSession.setProjectAntiCheat(m_projectManager.currentProject().settings.antiCheat);
+	}
 	if (m_playNetIntent == PlayNetIntent::None) return;
 	const PlayNetIntent intent = m_playNetIntent;
 	m_playNetIntent = PlayNetIntent::None;   // one click, one attempt
 
 	m_netSession.setWorld(m_editorWorld.get());
-	// Read HERE and not once at project load: the Multiplayer page saves the
-	// moment an edit ends, and the next session started is the one that should
-	// carry it. A session already running keeps what it began with.
-	if (!m_projectManager.currentProject().path.empty())
-		m_netSession.setProjectDefaults(m_projectManager.currentProject().settings.multiplayer);
 
 	if (intent == PlayNetIntent::Host)
 	{
@@ -5786,6 +5850,9 @@ void EditorApplication::captureLiveFrameIfAsked()
 			("EditorApplication: live frame capture failed → " + std::string(s_out)).c_str());
 }
 
+// HE_DUMP_SKINTEST's column mesh, posed by the dump's frame loop.
+static HE::UUID s_dumpSkinMesh;
+
 // ── The witness scenes of the headless dump ─────────────────────────────────
 // Every HE_DUMP_* block that builds a scene for one capture (sky, material,
 // water, landscape, lights, …), in the order dumpFrameHeadless ran them inline;
@@ -5793,6 +5860,7 @@ void EditorApplication::captureLiveFrameIfAsked()
 // variable is set. Two ids leave it: the material-test material, which the
 // preview-path witness reuses, and the landscape layer material, which
 // HE_DUMP_LAYEREDIT and the GI refit witness edit after the warmup.
+
 void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTestId,
                                                HE::UUID& s_layerMatId)
 {
@@ -6223,7 +6291,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 
 		// Witness the runtime scripting param path (HE_DUMP_SETPARAM="Name,r,g,b"):
 		// set a named graph parameter BY NAME exactly as a script's
-		// horizon.setMaterialParam would, so the capture reflects the override
+		// Engine.Rendering.Material.setParam would, so the capture reflects the override
 		// (the harness graph exposes ParamColor "BaseTint").
 		if (const char* sp = std::getenv("HE_DUMP_SETPARAM"); sp && *sp)
 		{
@@ -7035,6 +7103,63 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			"EditorApplication: HE_DUMP_SRGBTEST linear/sRGB cube pair added");
 	}
 
+	// HE_DUMP_MIPTEST=1: a 60 x 60 m floor wearing a 1024² one-texel checker with its full box-filtered mip chain. Seen
+	// at a grazing angle it is minified hard, so which mip a read takes shows directly: mip 0 is black and white, every
+	// level above it grey. The witness of the upscaler's mip bias (HE_FSR_MIPBIAS=0 is the control). Frame it with
+	// CAMY=1.5 CAMZ=25 PITCH=-8.
+	if (const char* mt = std::getenv("HE_DUMP_MIPTEST"); mt && *mt && m_editorWorld)
+	{
+		TextureAsset tex;
+		tex.type = HE::AssetType::Texture;
+		tex.name = "DumpMipChecker";
+		tex.width = tex.height = 1024; tex.channels = 4; tex.srgb = false;
+		uint32_t n = 1024;
+		std::vector<uint8_t> level(static_cast<size_t>(n) * n * 4);
+		for (uint32_t y = 0; y < n; ++y)
+			for (uint32_t x = 0; x < n; ++x)
+			{
+				const uint8_t v = ((x ^ y) & 1u) ? 255 : 0;
+				uint8_t* p = &level[(static_cast<size_t>(y) * n + x) * 4];
+				p[0] = p[1] = p[2] = v; p[3] = 255;
+			}
+		tex.data = level;
+		tex.mipLevels = 1;
+		while (n > 1)   // box filter down to 1x1, appended level after level
+		{
+			const uint32_t m = n / 2;
+			std::vector<uint8_t> next(static_cast<size_t>(m) * m * 4);
+			for (uint32_t y = 0; y < m; ++y)
+				for (uint32_t x = 0; x < m; ++x)
+					for (int c = 0; c < 4; ++c)
+					{
+						const auto at = [&](uint32_t xx, uint32_t yy) { return level[(static_cast<size_t>(yy) * n + xx) * 4 + c]; };
+						next[(static_cast<size_t>(y) * m + x) * 4 + c] = static_cast<uint8_t>(
+							(at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+					}
+			tex.data.insert(tex.data.end(), next.begin(), next.end());
+			level.swap(next);
+			n = m;
+			++tex.mipLevels;
+		}
+		const HE::UUID texId = contentManager().registerTexture(std::move(tex));
+		MaterialAsset m;
+		m.type = HE::AssetType::Material;
+		m.name = "DumpMipChecker";
+		m.baseColor[0] = m.baseColor[1] = m.baseColor[2] = 1.0f;
+		m.roughness = 1.0f;
+		m.texturePaths = { "DumpMipChecker.tex" };
+		m.textureIds   = { texId };
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpMipFloor");
+		TransformComponent tc;
+		tc.position = glm::vec3(0.0f, -0.05f, 0.0f);
+		tc.scale    = glm::vec3(60.0f, 0.1f, 60.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+		reg.emplace<MaterialComponent>(e, MaterialComponent{ contentManager().registerMaterial(std::move(m)) });
+		HE_LOG_INFO(Editor, "%s", "EditorApplication: HE_DUMP_MIPTEST checker floor added (1024², 11 mips)");
+	}
+
 	// ── Shadow-instancing witness (HE_DUMP_SHADOWINSTTEST=1): a flat floor slab
 	// and a row of cubes hovering above it, ALL the default cube mesh with no
 	// material — so the scene pass AND every shadow cascade see one same-mesh
@@ -7069,6 +7194,80 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "%s", contact
 			? "EditorApplication: HE_DUMP_SHADOWINSTTEST=contact floor + seven standing cubes added"
 			: "EditorApplication: HE_DUMP_SHADOWINSTTEST floor + seven-cube row added");
+		// HE_DUMP_GLASSCUBE=<opacity>: one more cube in front of the row, translucent, so the blended tail (where
+		// particles and glass draw) has something in it — the witness of FSR's reactive mask (HE_FSR_REACTIVE_STATS).
+		if (const char* gc = std::getenv("HE_DUMP_GLASSCUBE"); gc && *gc)
+		{
+			MaterialAsset glass;
+			glass.type = HE::AssetType::Material;
+			glass.name = "DumpGlass";
+			glass.baseColor[0] = 0.3f; glass.baseColor[1] = 0.6f; glass.baseColor[2] = 1.0f;
+			glass.opacity = std::clamp(static_cast<float>(std::atof(gc)), 0.05f, 0.95f);
+			const HE::UUID glassId = contentManager().registerMaterial(std::move(glass));
+			auto e = m_editorWorld->createEntity("DumpGlassCube");
+			TransformComponent tc;
+			tc.position = glm::vec3(0.0f, 1.5f, -6.0f);
+			tc.scale    = glm::vec3(3.0f, 3.0f, 1.0f);
+			reg.emplace<TransformComponent>(e, tc);
+			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+			MaterialComponent mc;
+			mc.materialAssetId = glassId;
+			reg.emplace<MaterialComponent>(e, mc);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GLASSCUBE translucent cube added (opacity %s)", gc);
+		}
+	}
+
+	// HE_DUMP_SKINTEST=<degrees per frame>: a two-joint column right of the cube row whose upper half bends further
+	// every settle frame (the frame loop below poses it) while the camera stands still — the witness of the skinned
+	// meshes' own velocity (HE_TAA_VELOCITY_STATS; HE_TAA_SKINVEL=0 is its negative control).
+	if (const char* sk = std::getenv("HE_DUMP_SKINTEST"); sk && *sk && m_editorWorld)
+	{
+		SkeletalMeshAsset col;
+		col.type = HE::AssetType::SkeletalMesh;
+		col.name = "DumpSkinColumn";
+		// Two boxes, 0.8 m square: y 0..1.5 on joint 0, y 1.5..3 on joint 1. Four vertices per face, flat normals.
+		auto box = [&](float y0, float y1, uint32_t joint)
+		{
+			const float h = 0.4f;
+			const glm::vec3 n[6] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+			for (const glm::vec3& f : n)
+			{
+				const glm::vec3 u = std::abs(f.y) > 0.5f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
+				const glm::vec3 v = glm::cross(f, u);
+				const uint32_t base = static_cast<uint32_t>(col.vertices.size() / 3);
+				for (int c = 0; c < 4; ++c)
+				{
+					const float su = (c == 1 || c == 2) ? 1.0f : -1.0f, sv = (c >= 2) ? 1.0f : -1.0f;
+					glm::vec3 p = f + u * su + v * sv;                       // a corner of the unit cube (-1..1)
+					p = glm::vec3(p.x * h, glm::mix(y0, y1, p.y * 0.5f + 0.5f), p.z * h);
+					col.vertices.insert(col.vertices.end(), { p.x, p.y, p.z });
+					col.normals.insert(col.normals.end(), { f.x, f.y, f.z });
+					col.uvs.insert(col.uvs.end(), { 0.0f, 0.0f });
+					col.boneIDs.insert(col.boneIDs.end(), { joint, 0u, 0u, 0u });
+					col.boneWeights.insert(col.boneWeights.end(), { 1.0f, 0.0f, 0.0f, 0.0f });
+				}
+				col.indices.insert(col.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
+			}
+		};
+		box(0.0f, 1.5f, 0);
+		box(1.5f, 3.0f, 1);
+		SkeletonJoint j0; j0.name = "Base"; j0.parent = -1;
+		SkeletonJoint j1; j1.name = "Top";  j1.parent = 0;
+		const glm::mat4 id(1.0f);
+		std::memcpy(j0.inverseBindMatrix.data(), &id[0][0], sizeof(float) * 16);
+		std::memcpy(j1.inverseBindMatrix.data(), &id[0][0], sizeof(float) * 16);
+		col.skeleton = { j0, j1 };
+		s_dumpSkinMesh = contentManager().registerSkeletalMesh(std::move(col));
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpSkinColumn");
+		TransformComponent tc;
+		tc.position = glm::vec3(4.0f, 0.0f, -6.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		SkeletalMeshComponent smc;
+		smc.meshAssetId  = s_dumpSkinMesh;
+		smc.boneMatrices = { glm::mat4(1.0f), glm::mat4(1.0f) };
+		reg.emplace<SkeletalMeshComponent>(e, smc);
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
 	}
 
 	// ── GI-reflections witness (HE_DUMP_GIREFLTEST=1): a mirror floor with a
@@ -8068,11 +8267,14 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		// patches, not as one GL_TRIANGLES instanced call a tessellation program rejects
 		// (Thema 207, step 9). A/B against HE_TESSELLATION=0 (untessellated, instanced).
 		const bool  dispMat = fm && std::string_view(fm) == "displace";
-		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat))
+		// =masked cuts every other cell of an 8x8 checker out of each face (Masked blend mode, cutoff 0.5): the alpha-cut
+		// foliage witness for the TAA / upscaler velocity behind the holes (Hive 356 step 6, HE_TAA_STATICVEL).
+		const bool  maskMat = fm && std::string_view(fm) == "masked";
+		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat || maskMat))
 		{
 			MaterialAsset mat;
 			mat.type = HE::AssetType::Material;
-			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : "FoliageGraphTest";
+			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : maskMat ? "FoliageMaskedTest" : "FoliageGraphTest";
 			HE::MaterialGraph g;
 			const int out = g.addNode(HE::MatNodeType::Output);
 			const int col = g.addNode(HE::MatNodeType::ConstColor);
@@ -8080,6 +8282,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			g.connect(col, 0, out, 0);
 			if (windMat)
 				g.connect(g.addNode(HE::MatNodeType::WindSway), 0, out, HE::kMatOutputWPOPin);
+			if (maskMat)
+			{
+				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Masked);
+				g.findNode(out)->p[2] = 0.5f;
+				const int uv = g.addNode(HE::MatNodeType::UV);   // explicit: an unwired UV pin may read zero
+				const int ck = g.addNode(HE::MatNodeType::Checker);
+				g.connect(uv, 0, ck, 0);
+				g.connect(ck, 0, out, HE::kMatOutputOpacityPin);
+			}
 			if (dispMat)
 			{
 				const char* dc = std::getenv("HE_DUMP_DISPCONST");
@@ -8580,8 +8791,12 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 	{
 		namespace water = HE::water;
 		auto& reg = m_editorWorld->registry();
+		// The dump runs before the editor's own content scan: index the content now, so every asset the water
+		// names by UUID (its material, the foam's, the spray's particle assets) resolves the way it does in a session.
+		contentManager().scanContentDirectory();
 		const std::string_view mode(wl);
-		const bool bank = mode == "slope" || mode == "bowl" || mode == "brush";
+		const bool bank = mode == "slope" || mode == "bowl" || mode == "brush" || mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall"
+		               || mode == "crest" || mode == "river";
 		const float level = [bank] { const char* v = std::getenv("HE_DUMP_WATERLEVEL"); return v && *v ? static_cast<float>(std::atof(v)) : (bank ? 2.0f : 0.4f); }();
 		auto land = m_editorWorld->createEntity("WaterLakeLandscape");
 		TransformComponent ltf;
@@ -8609,6 +8824,17 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			// makes the shoreline of a flat sheet jagged, a steep smooth bank does not (Thema 206).
 			const float bankSlope = [] { const char* v = std::getenv("HE_DUMP_WATERSLOPE"); return v && *v ? static_cast<float>(std::atof(v)) : 0.12f; }();
 			const float bankRough = [] { const char* v = std::getenv("HE_DUMP_WATERROUGH"); return v && *v ? static_cast<float>(std::atof(v)) : 0.0f; }();
+			// "crest": a rounded crest (the brush on a steep valley wall, not a cut cliff): 14 m over a tanh profile, at
+			// most 2 m/m, its edge bending back at the sides, a pool at the foot. HE_DUMP_CRESTLEDGE=1 cuts a shelf into
+			// the face over part of its width (z < 1): flat from x = -0.5 to 2.5, then a hard step of ~3 m back down.
+			const bool crestLedge = [] { const char* v = std::getenv("HE_DUMP_CRESTLEDGE"); return v && std::atoi(v) != 0; }();
+			auto crestHeight = [crestLedge](float x, float z) {
+				auto profile = [z](float px) { return 14.0f * (0.5f - 0.5f * std::tanh((px - (-2.0f + 0.025f * z * z)) / 3.5f)); };
+				float h = profile(x);
+				if (crestLedge && x > -0.5f && x < 2.5f)
+					h += (profile(-0.5f) - h) * (0.5f - 0.5f * std::tanh((z - 1.0f) / 0.5f));
+				return h - 1.6f * std::exp(-((x - 14.0f) * (x - 14.0f) + z * z) / 40.0f) + 0.15f * std::sin(0.7f * z);
+			};
 			auto hashNoise = [](uint32_t a, uint32_t b) {
 				uint32_t h = a * 374761393u + b * 668265263u;
 				h = (h ^ (h >> 13)) * 1274126177u;
@@ -8624,6 +8850,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 					const float z = -64.0f + 128.0f * static_cast<float>(zi) / static_cast<float>(hr - 1);
 					ltc.sculptHeights[static_cast<size_t>(zi) * hr + xi] =
 						mode == "bowl" ? 0.004f * (x * x + z * z) - 6.0f
+						// a modelled hill (Thema 232 step 10): a gaussian mound, 24 m high, with a ridged undulation so it is not a plane
+						// a waterfall (Thema 232): a plateau 14 m up, a cliff (2.5 m/m) down to the plain, a pool below it
+						: mode == "fall" ? (x < 4.0f ? 14.0f : x < 9.6f ? 14.0f - (x - 4.0f) * 2.5f : 0.0f)
+						                   - 1.6f * std::exp(-((x - 15.0f) * (x - 15.0f) + z * z) / 30.0f)
+						                   + 0.15f * std::sin(0.7f * z)
+						: mode == "crest" ? crestHeight(x, z)
+						: (mode == "hill" || mode == "join") ? 24.0f * std::exp(-(x * x + z * z) / (2.0f * 18.0f * 18.0f))
+						                     + 0.6f * std::sin(0.35f * x + 0.5f * z) + 0.4f * std::sin(0.23f * z - 0.2f * x)
+						: mode == "cascade" ? bankSlope * x     // a plain ramp, rising toward +X (HE_DUMP_WATERSLOPE, steep: 0.8)
 						               : bankSlope * x + 10.0f * bankSlope * std::sin(0.15f * z) + bankRough * hashNoise(xi, zi);
 				}
 		}
@@ -8683,6 +8918,90 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				ok = ok && water::addCircle(ltc, b, -34.0f + 62.0f * t, -26.0f + 50.0f * std::sin(t * 3.0f), 17.0f, 6.0f).ok;
 			}
 		}
+		else if (mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall" || mode == "crest" || mode == "river")
+		{
+			// Thema 232: a stroke dragged DOWN the ramp (or the mound) with Follow Slope on, through the brush's
+			// own begin/dab/end, so the witness shows what the tool makes: a stream that lies on the ground
+			// and runs down it, and a pond where it flattens out. HE_DUMP_WATERLEVEL is not used (levels come
+			// from the ground).
+			namespace brush = HE::water::brush;
+			brush::Params p;
+			p.radius = 2.5f; p.falloff = 1.0f; p.amount = 1.0f;
+			p.levelFromGround = true; p.levelOffset = 0.3f;
+			p.followSlope = true; p.autoFlow = true;
+			// The stream's depth is the panel's Above Ground (levelOffset); HE_DUMP_WATERDEPTH=<m> sets it.
+			if (const char* v = std::getenv("HE_DUMP_WATERDEPTH"); v && *v) p.levelOffset = static_cast<float>(std::atof(v));
+			// Dig Bed along the stroke (Thema 232 Schritt 12, the stream's channel): HE_DUMP_WATERDIG=<Max Depth m>
+			// switches it on, HE_DUMP_WATERDIGSLOPE=<m per m> is the panel's Slope (default kDefaultBedSlope).
+			if (const char* v = std::getenv("HE_DUMP_WATERDIG"); v && *v && std::atof(v) > 0.0)
+			{
+				p.dig = true;
+				p.digDepth = static_cast<float>(std::atof(v));
+				if (const char* sl = std::getenv("HE_DUMP_WATERDIGSLOPE"); sl && *sl) p.bedSlope = static_cast<float>(std::atof(sl));
+			}
+			// "hill": from near the crest down the +X flank of the mound, with a gentle sideways meander.
+			// "river": Thema 232 Schritt 17 — the OTHER shape of curve, on the gentle default terrain (bankSlope
+			// 0.12 m/m, the fallback height formula below), not a mound or a ramp: three full bends over a long
+			// run, the point of the witness being that the current must still run downhill round every one of
+			// them on a slope this slight, not just on the steep hill/fall/crest witnesses' flanks.
+			const bool hill  = mode == "hill" || mode == "join";
+			const bool fall  = mode == "fall";
+			const bool crest = mode == "crest";
+			const bool river = mode == "river";
+			const float x0 = crest ? -16.0f : fall ? -14.0f : hill ? 3.0f : river ? 48.0f : 22.0f;
+			const float x1 = crest ? 26.0f : fall ? 28.0f : hill ? 46.0f : river ? -48.0f : -12.0f;
+			if (fall) { p.radius = 3.0f; p.falloff = 1.0f; }
+			if (crest) { p.radius = 5.0f; p.falloff = 1.0f; }   // a broad stroke, as on a valley wall
+			auto zAt = [hill, river](float t) { return hill ? 5.0f * std::sin(t * 4.0f) : river ? 18.0f * std::sin(t * 9.42478f) : 0.0f; };
+			const std::vector<float> groundBefore = ltc.sculptHeights;
+			brush::Stroke st;
+			brush::begin(st, ltc, x0, zAt(0.0f), p);
+			const int steps = (hill || river) ? 200 : 120;
+			uint32_t dugVertices = 0;
+			for (int i = 0; i <= steps; ++i)
+			{
+				const float t = static_cast<float>(i) / static_cast<float>(steps);
+				dugVertices += brush::dab(st, ltc, x0 + (x1 - x0) * t, zAt(t), p).ground;
+			}
+			// The channel as a number next to the picture: the deepest cut and how many vertices moved.
+			float deepestCut = 0.0f;
+			uint32_t movedVertices = 0;
+			for (size_t i = 0; i < ltc.sculptHeights.size() && i < groundBefore.size(); ++i)
+				if (ltc.sculptHeights[i] != groundBefore[i]) { ++movedVertices; deepestCut = std::max(deepestCut, groundBefore[i] - ltc.sculptHeights[i]); }
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE=cascade: %zu bodies, dig %s: %u vertices moved, "
+			            "deepest cut %.2f m (%u vertex updates)",
+			            st.bodies.size(), p.dig ? "on" : "off", movedVertices, deepestCut, dugVertices);
+			brush::end(st, ltc);
+			// "join": the same hill, and at its foot two lakes painted separately (Follow Slope off) at ONE level, side by
+			// side, next to the stream's end: the seams the joining of neighbouring water closes (WaterMesh.h joinReaches).
+			if (mode == "join")
+			{
+				brush::Params lp = p;
+				lp.followSlope = false; lp.dig = false;
+				lp.radius = 3.0f; lp.falloff = 0.5f;
+				lp.levelFromGround = false;
+				lp.level = terrainHeightAt(ltc, 47.0f, 0.0f) + 0.4f;
+				for (const float zc : { -3.2f, 3.2f })
+				{
+					brush::Stroke ls;
+					brush::begin(ls, ltc, 47.0f, zc, lp);
+					for (int i = 0; i <= 12; ++i) brush::dab(ls, ltc, 47.0f + 4.0f * static_cast<float>(i) / 12.0f, zc, lp);
+					brush::end(ls, ltc);
+				}
+				// A second stream beside the main one, close enough to touch it: a stream joining a stream (Thema 232
+				// Schritt 19), the same one-cell reach as into a lake above, but deeper so an unclamped overlap shows.
+				brush::Params sp = p;
+				sp.levelOffset = p.levelOffset + 0.3f;
+				brush::Stroke s2;
+				brush::begin(s2, ltc, x0, zAt(0.0f) + 1.3f, sp);
+				for (int i = 0; i <= steps; ++i)
+				{
+					const float t = static_cast<float>(i) / static_cast<float>(steps);
+					brush::dab(s2, ltc, x0 + (x1 - x0) * t, zAt(t) + 1.3f, sp);
+				}
+				brush::end(s2, ltc);
+			}
+		}
 		else if (mode == "two")
 		{
 			const uint16_t a = ltc.water.createBody(level);
@@ -8732,13 +9051,171 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 					haveCau ? "set" : "default", cauOv.intensity, cauOv.scale, cauOv.speed, cauOv.depth);
 			}
 		}
+		// HE_DUMP_WATERFLOW="x,z": a current (terrain-local, m/s) on EVERY body of the witness, through
+		// the same setter the Water tab uses (Thema 232 step 3): the flowing bodies draw with the
+		// WaterFlow material variant, the ripples carried along it. Pair with HE_SKY_TIME (the
+		// material clock) at two values to see the pattern move, and HE_DUMP_SETTLEMS=1500 HE_DUMP_FRAMES=6
+		// so the new material's pipeline has landed (a pending one is not drawn). A project that overrides
+		// Engine/Materials/Water.hasset keeps ITS graph, which has no Flow switch: the variant then draws as
+		// the plain water. Unset = still water, as before.
+		{
+			float fl[2] = { 0.0f, 0.0f };
+			if (uwFloats("HE_DUMP_WATERFLOW", fl, 2))
+			{
+				for (const water::Body& body : std::vector<water::Body>(ltc.water.bodies))
+				{
+					water::BodyPhysics ph = body.physics;
+					ph.flow = glm::vec2(fl[0], fl[1]);
+					water::setPhysics(ltc, body.id, ph);
+				}
+				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERFLOW %.2f,%.2f set on %zu body(ies)",
+					fl[0], fl[1], ltc.water.bodies.size());
+			}
+		}
 		reg.emplace<TerrainComponent>(land, ltc);
+		// HE_DUMP_WATERLANDMAT=<content path> | rock: the landscape's material (default: the engine's plain terrain).
+		// White spray is hard to see on the white default; "rock" is a lit constant dark grey-brown graph material that
+		// needs no texture.
+		if (const char* lm = std::getenv("HE_DUMP_WATERLANDMAT"); lm && *lm)
+		{
+			HE::UUID landMat;
+			if (std::string_view(lm) == "rock")
+			{
+				HE::MaterialGraph g;
+				const int out = g.addNode(HE::MatNodeType::Output);
+				const int col = g.addNode(HE::MatNodeType::ConstColor);
+				g.findNode(col)->p[0] = 0.30f; g.findNode(col)->p[1] = 0.27f; g.findNode(col)->p[2] = 0.24f;
+				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
+				MaterialAsset am;
+				am.type = HE::AssetType::Material;
+				am.name = "WaterWitnessRock";
+				am.nodeGraphJson = HE::materialGraphToJson(g);
+				landMat = contentManager().registerMaterial(std::move(am));
+				contentManager().regenerateMaterialFromGraph(landMat);
+			}
+			else
+				landMat = contentManager().loadAsset(lm);
+			if (landMat != HE::UUID{}) reg.emplace_or_replace<MaterialComponent>(land, MaterialComponent{ landMat });
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLANDMAT %s %s", lm, landMat != HE::UUID{} ? "set" : "NOT FOUND");
+		}
 		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
+		// HE_DUMP_WATEROBSTACLE=x,z,size[;x,z,size...] (world X/Z, metres): a grey block with a WaterObstacleComponent
+		// standing in the water there — its centre at the water's level, size wide, twice as tall — so the foam the
+		// running water gathers around it shows (WaterObstacle.h). A block in still water must show none.
+		if (const char* wo = std::getenv("HE_DUMP_WATEROBSTACLE"); wo && *wo)
+		{
+			HE::propagateTransforms(*m_editorWorld);
+			const HE::water::WaterIndex idx = HE::water::WaterIndex::build(*m_editorWorld);
+			// The blocks are dark grey rock (a lit constant graph material), so the white foam reads against them.
+			HE::UUID rockMat;
+			{
+				HE::MaterialGraph g;
+				const int out = g.addNode(HE::MatNodeType::Output);
+				const int col = g.addNode(HE::MatNodeType::ConstColor);
+				g.findNode(col)->p[0] = 0.22f; g.findNode(col)->p[1] = 0.21f; g.findNode(col)->p[2] = 0.20f;
+				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
+				MaterialAsset am;
+				am.type = HE::AssetType::Material;
+				am.name = "WaterObstacleWitnessRock";
+				am.nodeGraphJson = HE::materialGraphToJson(g);
+				rockMat = contentManager().registerMaterial(std::move(am));
+				contentManager().regenerateMaterialFromGraph(rockMat);
+			}
+			std::string spec(wo);
+			size_t at = 0;
+			while (at < spec.size())
+			{
+				const size_t end = std::min(spec.find(';', at), spec.size());
+				float ox = 0.0f, oz = 0.0f, osz = 1.0f;
+				if (std::sscanf(spec.substr(at, end - at).c_str(), "%f,%f,%f", &ox, &oz, &osz) >= 2)
+				{
+					HE::water::Surface ws;
+					const bool wet = idx.surfaceAt(ox, oz, 0.0, ws) && ws.wet;
+					float y = wet ? ws.level : 300.0f;
+					if (!wet)
+						for (int k = 0; k < 8 && !wet; ++k)
+						{
+							const float th = 0.785398f * static_cast<float>(k);
+							HE::water::Surface s2;
+							if (idx.surfaceAt(ox + std::cos(th) * osz, oz + std::sin(th) * osz, 0.0, s2) && s2.wet) y = s2.level;
+						}
+					auto rock = m_editorWorld->createEntity("WaterObstacleWitness");
+					TransformComponent rt;
+					rt.position = glm::vec3(ox, y, oz);
+					rt.scale    = glm::vec3(osz, osz * 2.0f, osz);
+					rt.dirty    = true;
+					reg.emplace_or_replace<TransformComponent>(rock, rt);
+					reg.emplace_or_replace<MeshComponent>(rock, MeshComponent{ HE::kDefaultCubeMeshId });
+					reg.emplace_or_replace<WaterObstacleComponent>(rock, WaterObstacleComponent{});
+					reg.emplace_or_replace<MaterialComponent>(rock, MaterialComponent{ rockMat });
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATEROBSTACLE block at (%.1f, %.2f, %.1f) size %.1f, water %s, flow (%.2f, %.2f)",
+					            ox, y, oz, osz, wet ? "here" : "beside it", ws.flow.x, ws.flow.z);
+				}
+				at = end + 1;
+			}
+			HE::propagateTransforms(*m_editorWorld);
+		}
+		// The spray and the falls are particle emitters (WaterSpray.h). The settle frames below only render, so they
+		// would show none: run the particles here, in real 60 Hz steps, for HE_DUMP_PARTICLESECS seconds (default 3).
+		{
+			float secs = 3.0f;
+			if (const char* ps = std::getenv("HE_DUMP_PARTICLESECS"); ps && *ps) secs = static_cast<float>(std::atof(ps));
+			const int steps = std::clamp(static_cast<int>(secs * 60.0f), 0, 6000);
+			HE::propagateTransforms(*m_editorWorld);
+			for (int i = 0; i < steps; ++i) ParticleSystem::update(*m_editorWorld, contentManager(), 1.0f / 60.0f, nullptr);
+			size_t emitters = 0, particles = 0;
+			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
+				if (pws.spray) { ++emitters; particles += pps.particles.size(); }
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray: %zu emitter(s), %zu particle(s) after %.1f s",
+			            emitters, particles, secs);
+			// Where each emitter stands and where its particles are (world metres): the twin of the image for "does the
+			// spray sit where the water falls". The landscape is at ltf.position, so subtract it for terrain-local.
+			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
+			{
+				if (!pws.spray || pps.particles.empty()) continue;
+				glm::vec3 lo(1e30f), hi(-1e30f);
+				for (const auto& pt : pps.particles) { lo = glm::min(lo, pt.position); hi = glm::max(hi, pt.position); }
+				const glm::vec3 at = glm::vec3(HE::worldMatrixOf(*m_editorWorld, pe)[3]) - ltf.position;
+				const glm::vec3 l2 = lo - ltf.position, h2 = hi - ltf.position;
+				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE emitter %016llx at local (%.2f, %.2f, %.2f), %zu particle(s) in "
+				            "(%.2f..%.2f, %.2f..%.2f, %.2f..%.2f)", static_cast<unsigned long long>(pps.particleAssetId.hi),
+				            at.x, at.y, at.z, pps.particles.size(), l2.x, h2.x, l2.y, h2.y, l2.z, h2.z);
+			}
+			// The falls' edges as the spray sees them: every lip, and the lines they were merged into.
+			if (const auto* ltcNow = reg.try_get<TerrainComponent>(land))
+			{
+				for (const HE::water::FallLip& l : HE::water::findFallLips(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall lip at (%.2f, %.2f) dir (%.2f, %.2f) surface %.2f height %.1f",
+					            l.pos.x, l.pos.y, l.dir.x, l.dir.y, l.surfaceY, l.height);
+				for (const HE::water::FallLine& f : HE::water::findFallLines(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall line at (%.2f, %.2f) dir (%.2f, %.2f) half width %.2f "
+					            "surface %.2f height %.1f, %u lip(s), lands %.1f m on at (%.2f, %.2f) y %.2f",
+					            f.center.x, f.center.y, f.dir.x, f.dir.y, f.halfWidth, f.surfaceY, f.height, f.lips, f.run,
+					            f.landing.x, f.landing.y, f.landingY);
+				for (const HE::water::SprayFoot& ft : HE::water::findSprayFeet(*ltcNow))
+					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray foot at (%.2f, %.2f) dir (%.2f, %.2f) drop %.1f strength %.2f",
+					            ft.pos.x, ft.pos.y, ft.dir.x, ft.dir.y, ft.drop, ft.strength);
+			}
+		}
 		const WaterSurface::Stats& ws = WaterSurface::lastStats();
+		// Which material each sheet draws with (the Flow witness: a flowing body must say 0x600,3).
+		for (auto [we, wsc, wmat] : reg.view<WaterSurfaceComponent, MaterialComponent>().each())
+		{
+			const MaterialAsset* wm = contentManager().getMaterial(wmat.materialAssetId);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE body %u draws with material %llx,%llx (%s, shader %s), %zu override(s)",
+				static_cast<unsigned>(wsc.body), static_cast<unsigned long long>(wmat.materialAssetId.hi),
+				static_cast<unsigned long long>(wmat.materialAssetId.lo), wm ? wm->name.c_str() : "not loaded",
+				wm && !wm->customShaderFragGlsl.empty() ? "ready" : "missing", wmat.paramOverrides.size());
+		}
 		// The sheet alone: the landscape's chunks stay in the world (collision, the
 		// field) but are not drawn.
 		if (const char* hg = std::getenv("HE_DUMP_WATERHIDEGROUND"); hg && std::atoi(hg) != 0)
 			for (auto [ce, cc, mc] : reg.view<TerrainChunkComponent, MeshComponent>().each())
+				mc.visible = false;
+		// The ground alone (Thema 232 Schritt 12): the sheets and bands stay in the world but are not
+		// drawn, so a dig witness shows the channel the stroke cut without the water over it.
+		if (const char* hw = std::getenv("HE_DUMP_WATERHIDEWATER"); hw && std::atoi(hw) != 0)
+			for (auto [we, wc, mc] : reg.view<WaterSurfaceComponent, MeshComponent>().each())
 				mc.visible = false;
 		// The number that says what the picture cannot: how far the ground stands
 		// above the sheet's level at the sheet's own vertices (a clipped sheet has
@@ -9497,6 +9974,34 @@ void EditorApplication::dumpFrameHeadless()
 	// loop-driven capture never fires.
 	r->SetOverlayCallback(nullptr);
 	{
+		// HE_DUMP_QUALITYPRESET=Low|Medium|High|Ultra: the quality preset for this
+		// capture only, taken the way a script's Set Quality Level takes it while
+		// the preview plays — into the play-local copy that syncGraphicsSource and
+		// projectShadowSettings follow, so the project's file is never touched. It
+		// comes first: every override below (HE_DUMP_AA, HE_DUMP_GI, …) still wins
+		// over the preset's value.
+		if (const char* v = std::getenv("HE_DUMP_QUALITYPRESET"); v && *v)
+		{
+			HE::QualityPreset preset = HE::QualityPreset::Custom;
+			if (!HE::qualityPresetFromName(v, preset) || preset == HE::QualityPreset::Custom)
+				HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_QUALITYPRESET '%s' is not a preset "
+				                    "(Low, Medium, High, Ultra) — ignored", v);
+			else
+			{
+				m_playGraphics = m_projectLoaded ? m_projectManager.currentProject().settings.graphics
+				                                 : HE::ProjectGraphics{};
+				m_playShadows  = m_projectLoaded ? m_projectManager.currentProject().settings.shadows
+				                                 : HE::ProjectShadowSettings{};
+				if (!m_playGraphics.enabled) EditorGraphics::capture(m_editorConfig, m_playGraphics);
+				HE::applyQualityPreset(preset, m_playGraphics, m_playShadows);
+				m_playQualityActive = true;
+				syncGraphicsSource();   // m_editorConfig now holds the preset's values
+				HE_LOG_INFO(Editor, "EditorApplication: frame dump at quality preset %s",
+				            HE::qualityPresetName(preset));
+			}
+		}
+	}
+	{
 		// HE_DUMP_BLOOM=0|1: the bloom toggle for this capture only — the control
 		// shot that proves a bloom A/B has any bloom in it to compare.
 		IRenderer::BloomSettings bloom{
@@ -9565,6 +10070,13 @@ void EditorApplication::dumpFrameHeadless()
 			aa.specularAAStrength = s > 0.0f ? s : aa.specularAAStrength;
 		}
 		r->SetAntiAliasingSettings(aa);
+		// HE_DUMP_TEXQUALITY=<0|1|2>: texture quality for this capture only, the
+		// A/B knob for he_shot.py (0 Low = two mip levels off, 2 High = all).
+		IRenderer::QualitySettings qs{ m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality };
+		if (const char* v = std::getenv("HE_DUMP_TEXQUALITY"); v && *v) qs.textureQuality = std::atoi(v);
+		// HE_DUMP_MATQUALITY=<0|1|2>: the same for the material quality lane.
+		if (const char* v = std::getenv("HE_DUMP_MATQUALITY"); v && *v) qs.materialQuality = std::atoi(v);
+		r->SetQualitySettings(qs);
 	}
 	{
 		// HE_DUMP_GI: override the persisted GI toggle for this capture only (does
@@ -11352,6 +11864,26 @@ void EditorApplication::dumpFrameHeadless()
 			 + std::to_string(settleFrames) + " frames").c_str());
 		settleFrames = 0;
 	}
+	// HE_DUMP_SKINTEST: the column's upper joint bends by the step every settle frame about the joint between its halves
+	// (y 1.5), the captured frame at step x (frames - 1). The camera stands still: whatever moves in the velocity target
+	// is the skin's own motion.
+	if (const float skStep = mbEnvF("HE_DUMP_SKINTEST"); skStep != 0.0f && s_dumpSkinMesh != HE::UUID{} && m_editorWorld)
+	{
+		auto& reg = m_editorWorld->registry();
+		for (int i = 0; i < settleFrames; ++i)
+		{
+			const glm::vec3 pivot(0.0f, 1.5f, 0.0f);
+			const glm::mat4 bend = glm::translate(glm::mat4(1.0f), pivot)
+			                     * glm::rotate(glm::mat4(1.0f), glm::radians(skStep * float(i)), glm::vec3(0, 0, 1))
+			                     * glm::translate(glm::mat4(1.0f), -pivot);
+			for (auto [e, smc] : reg.view<SkeletalMeshComponent>().each())
+				if (smc.meshAssetId == s_dumpSkinMesh) { smc.boneMatrices = { glm::mat4(1.0f), bend }; smc.poseKey = 0; }
+			r->Render();
+		}
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST bent the column by %.2f deg per frame over %d frames",
+		            skStep, settleFrames);
+		settleFrames = 0;
+	}
 	// HE_DUMP_TODSTEP (day fraction, with HE_DUMP_SKYTEST): the OCCLUDER-motion
 	// witness for the GI shadow mask's temporal clamp (Thema 131). Same shape
 	// as the yaw step: the settle frames run with the sun at TOD - step and only
@@ -11389,6 +11921,35 @@ void EditorApplication::dumpFrameHeadless()
 				("EditorApplication: HE_DUMP_TODSTEP moved the sun by " + std::to_string(todStep)
 				 + " of a day for the last " + std::to_string(atTod) + " frame(s)").c_str());
 			settleFrames = atTod;
+		}
+	}
+	// HE_DUMP_QUALITYSWITCH="tex,mat[,shadowResolution]": a quality change DURING a run, the path
+	// the automatic-quality governor and a script's Set Quality Level take in a game (a renderer
+	// that already has its textures, samplers and shadow array built). The capture's own knobs
+	// (HE_DUMP_TEXQUALITY / MATQUALITY / SHADOW) are the START state: the settle frames render
+	// there, then the new values are pushed and a few more frames render before the capture. The
+	// oracle: the frame must equal a plain run started at the NEW values (same camera, GI off).
+	if (const char* sw = std::getenv("HE_DUMP_QUALITYSWITCH"); sw && *sw)
+	{
+		int tex = 2, mat = 2, res = 0;
+		const int got = std::sscanf(sw, "%d,%d,%d", &tex, &mat, &res);
+		if (got >= 2)
+		{
+			for (int i = 0; i < settleFrames; ++i)
+				r->Render();
+			IRenderer::QualitySettings qs = r->GetQualitySettings();
+			qs.textureQuality  = std::clamp(tex, 0, 2);
+			qs.materialQuality = std::clamp(mat, 0, 2);
+			r->SetQualitySettings(qs);
+			if (got >= 3 && res > 0)
+			{
+				IRenderer::ShadowSettings ss = projectShadowSettings();
+				ss.resolution = res;
+				r->SetShadowSettings(ss);
+			}
+			settleFrames = std::max(settleFrames, 4);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_QUALITYSWITCH to texture %d, material %d%s after the first frames",
+			            qs.textureQuality, qs.materialQuality, got >= 3 ? ", shadow resolution changed" : "");
 		}
 	}
 	// HE_DUMP_PLAYCELLS=1 (with HE_DUMP_SKYTEST, e.g. CAMY=90 PITCH=-89): the witness
@@ -14213,7 +14774,7 @@ void EditorApplication::setupMcpTools()
 
 	HE::Ed::registerHcTools(m_mcp->registry(), std::move(hc));
 
-	// The engine's own API, one tool per pure row of HE::api::registry(). No
+	// The engine's own API, one tool per pure row of HE::impl::registry(). No
 	// list here: what the engine registers is what a client can call, and the
 	// rows that CHANGE the world are refused by the policy in McpToolsApi.cpp
 	// rather than by an omission somebody has to maintain.
@@ -14298,6 +14859,7 @@ void EditorApplication::setupMcpTools()
 			HE::AssetType::BlendSpace,
 			HE::AssetType::PropertyAnimClip,
 			HE::AssetType::Sequence,
+			HE::AssetType::CameraShake,
 			HE::AssetType::StructType,
 			HE::AssetType::EnumType,
 			HE::AssetType::SaveGameTemplate,
@@ -16219,7 +16781,7 @@ void EditorApplication::updatePlayCameraController(float dt)
 	Entity possessed = entt::null;
 	for (const HorizonCode::InstanceId ctrl : m_playerHost.controllers())
 	{
-		const HorizonCode::InstanceId pawn = HE::api::player::possessed(ctrl);
+		const HorizonCode::InstanceId pawn = HE::impl::player::possessed(ctrl);
 		if (pawn != 0 && (possessed = m_entityHost.entityOf(pawn)) != entt::null) break;
 	}
 	// Physics only exists while playing, and this whole function is gated on
@@ -16312,7 +16874,7 @@ void EditorApplication::setPlayMode(bool play)
 	// Same reasoning for the input routing: it is session state. A game that
 	// stopped while its pause menu was up left the mode on UI-only, and without
 	// this the NEXT session would start with gameplay deaf for no visible reason.
-	HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
+	HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 
 	const std::filesystem::path snapshot =
 		std::filesystem::temp_directory_path() / "he_play_snapshot.hescene_bin";
@@ -16327,10 +16889,10 @@ void EditorApplication::setPlayMode(bool play)
 			return;
 		}
 		m_isPlaying = true;
-		HE::api::time::reset(); // play-relative clock (elapsed/frameCount start at 0)
+		HE::impl::time::reset(); // play-relative clock (elapsed/frameCount start at 0)
 		// Open now rather than at the next frame's gate feed, or a rumble from
 		// BeginPlay/OnInit, which run before that frame, would be refused.
-		HE::api::input::setRumbleGate(true, false);
+		HE::impl::input::setRumbleGate(true, false);
 		// Capture warnings/errors for the post-PIE report.
 		{
 			std::lock_guard<std::mutex> lk(m_playLogMutex);
@@ -16347,23 +16909,23 @@ void EditorApplication::setPlayMode(bool play)
 
 		// fs/save sandbox: the project's Saved/ dir. Set HERE — before OnInit and
 		// the script starts below — because Lua/Python dispatch straight into the
-		// HE::api registry without the HC callApi lambda that also assigns it; in
+		// HE::impl registry without the HC callApi lambda that also assigns it; in
 		// a pure Lua/Python project this is the only place the root gets a value.
 		{
 			const std::string& projPath = m_projectManager.currentProject().path;
 			if (!projPath.empty())
-				HE::api::fs::setSandboxRoot(
+				HE::impl::fs::setSandboxRoot(
 					(std::filesystem::path(projPath).parent_path() / "Saved").string());
 		}
 		// The player's settings from that sandbox's prefs, as the packaged game
 		// reads them at start — so a session begins from what was SAVED, not from
 		// the last session's unsaved slider moves. Applied below with the buses.
-		HE::api::settings::load();
+		HE::impl::settings::load();
 		// Savegames: PIE mirrors the packaged game — the project's default
 		// template resolves save.create(), and the play-mode gate opens for the
 		// entity save-state API. Mirrored teardown below.
-		HE::api::save::setDefaultTemplate(m_projectManager.currentProject().defaultSaveTemplate);
-		HE::api::save::setPlayMode(true);
+		HE::impl::save::setDefaultTemplate(m_projectManager.currentProject().defaultSaveTemplate);
+		HE::impl::save::setPlayMode(true);
 
 		// GameInstance OnInit fires first — before scripts, the level and any
 		// widgets — mirroring the packaged game's "before anything loads".
@@ -16407,7 +16969,7 @@ void EditorApplication::setPlayMode(bool play)
 		// initialize(), together with the hold that keeps a body from falling through
 		// a floor whose cell is not built yet — the game's order in startPhysics.
 		if (!m_playCells) m_playCells = std::make_unique<PlayCellStreaming>(contentManager());
-		m_playCells->setApiCtx([this](HE::api::Ctx& c)
+		m_playCells->setApiCtx([this](HE::impl::Ctx& c)
 		{
 			c = apiCtx(m_editorWorld.get(), m_physicsWorld.get(), &contentManager());
 		});
@@ -16430,7 +16992,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_playCells->begin([this] { return m_physicsWorld.get(); });
 		// The script API's streaming group (cellAt, isSettled, pin) asks this runtime
 		// while the session plays; taken away again at Stop. Before any script runs.
-		HE::api::streaming::install(&m_playCells->runtime());
+		HE::impl::streaming::install(&m_playCells->runtime());
 		m_physicsWorld->setRegionHold([this](const glm::vec3& p)
 		{
 			return m_editorWorld && HE::cellHolds(m_playCells->runtime().streamer(), *m_editorWorld, p);
@@ -16449,6 +17011,7 @@ void EditorApplication::setPlayMode(bool play)
 		// differently from the build is not a preview.
 		m_entityHost.setPhysicsWorld(m_physicsWorld.get());
 		m_physicsAccum = 0.0f;
+		m_fixedTickAccum = 0.0f;
 
 		// Start audio for sources marked playOnStart — after the project's
 		// buses are in place (a script may have made more since the project
@@ -16463,40 +17026,100 @@ void EditorApplication::setPlayMode(bool play)
 		// NOT applied: the window is the editor's, and a settings menu tried in
 		// the preview must not take the editor fullscreen.
 		{
-			HE::api::settings::Host host;
+			HE::impl::settings::Host host;
 			host.stickDeadzone = playStickDeadzone();
 			input().stickDeadzone   = playStickDeadzone();
 			input().triggerDeadzone = playTriggerDeadzone();
 			host.vsync         = true;
-			host.fullscreen    = false;
 			host.applyStickDeadzone = [this](float dz) { input().stickDeadzone = dz; };
+			// The display's modes are answered (a menu lists them and can pick one),
+			// the choice is recorded only: no applyDisplay.
+			host.displayModes = [this]
+			{
+				std::vector<HE::impl::settings::DisplayMode> out;
+				if (window())
+					for (const HE::Window::DisplayModeInfo& m : window()->GetFullscreenModes())
+						out.push_back({ m.width, m.height, m.refreshRate });
+				return out;
+			};
+			host.windowResolution = [this]
+			{
+				HE::impl::settings::DisplayMode m;
+				if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
+				{
+					SDL_GetWindowSizeInPixels(w, &m.width, &m.height);
+					if (const SDL_DisplayMode* d = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w))) m.refreshRate = d->refresh_rate;
+				}
+				return m;
+			};
+			// The player's gain, over the mixer's fader; resetPlayerGains at Play stop.
 			host.applyVolume = [this](const std::string& bus, std::optional<float> volume)
 			{
 				if (!m_audioEngine.isInitialized()) return;
-				const HE::AudioBusConfig& cfg = m_projectManager.currentProject().audioBuses;
-				const bool master = bus == HE::api::settings::kMaster;
-				float v = 1.0f;
-				if (volume)      v = *volume;
-				else if (master) v = cfg.masterVolume;
-				else if (const HE::AudioBusDef* def = cfg.find(bus)) v = def->volume;
-				if (master) { m_audioEngine.setMasterVolume(v); return; }
-				if (!m_audioEngine.hasBus(bus)) m_audioEngine.createBus(bus, v);
-				m_audioEngine.setBusVolume(bus, v);
+				const float gain = volume.value_or(1.0f);
+				if (bus == HE::impl::settings::kMaster) { m_audioEngine.setMasterPlayerGain(gain); return; }
+				m_audioEngine.setBusPlayerGain(bus, gain);
 			};
-			host.currentVolume = [this](const std::string& bus)
+			host.buses = [this]
 			{
-				if (!m_audioEngine.isInitialized()) return 1.0f;
-				return bus == HE::api::settings::kMaster ? m_audioEngine.getMasterVolume()
-				                                         : m_audioEngine.getBusVolume(bus);
+				std::vector<std::string> out;
+				for (const HE::AudioBusDef& d : m_projectManager.currentProject().audioBuses.buses) out.push_back(d.name);
+				return out;
 			};
-			HE::api::settings::install(std::move(host));
+			// Graphics quality: the base is the project's own values once it has
+			// them (graphics.enabled), the editor's live Preferences otherwise —
+			// same base dumpFrameHeadless and the Quality page
+			// (ProjectSettingsPanel::drawQualityPage) read, via EditorGraphics::
+			// capture, so a preset set from Play starts from the viewport's
+			// current look rather than from struct defaults. The player's choice
+			// lands in the play-local copy (see m_playGraphics), never in the
+			// project or the editor's Preferences, and the viewport follows it
+			// until play stops.
+			m_playQualityActive = false;
+			syncGraphicsSource();   // m_editorConfig holds the editor's own values now
+			if (m_projectLoaded)
+			{
+				host.baseGraphics = m_projectManager.currentProject().settings.graphics;
+				host.baseShadows  = m_projectManager.currentProject().settings.shadows;
+			}
+			if (!host.baseGraphics.enabled) EditorGraphics::capture(m_editorConfig, host.baseGraphics);
+			host.applyQuality = [this](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
+			{
+				m_playGraphics      = g;
+				m_playShadows       = s;
+				m_playQualityActive = true;
+			};
+			// Upscaler and frame generation: answered from the editor's renderer, so a
+			// settings menu lists what the machine runs; the choice is recorded, not
+			// applied (the viewport's AA stays the Preferences one, like VSync).
+			host.upscaler    = HE::impl::settings::upscalerNameOf(m_editorConfig.AntiAliasing);
+			host.renderScale = m_editorConfig.RenderScale;
+			host.frameGeneration = m_editorConfig.FrameGeneration;
+			host.frameGenerationDynamic = m_editorConfig.FrameGenerationDynamic;
+			host.graphicsSupport = [this]
+			{
+				HE::impl::settings::GraphicsSupport g;
+				IRenderer* const r = renderer();
+				if (!r) return g;
+				const IRenderer::Capabilities c = r->GetCapabilities();
+				g.fsr = c.supportsFSR; g.dlss = c.supportsDLSS; g.xess = c.supportsXeSS; g.metalFX = c.supportsMetalFX;
+				g.renderScale        = c.supportsRenderScale;
+				g.maxFrameGeneration = c.maxFrameGeneration;
+				g.maxFrameGenerationDLSS = c.maxFrameGenerationDLSS;
+				g.maxFrameGenerationXeSS = c.maxFrameGenerationXeSS;
+				g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
+				g.reflex = c.supportsReflex;
+				g.antiLag = c.supportsAntiLag;
+				return g;
+			};
+			HE::impl::settings::install(std::move(host));
 		}
 
 		// Initialise script context and start all enabled scripts
 		m_scriptContext = std::make_unique<ScriptContext>(*m_editorWorld);
 		m_scriptContext->setPhysicsWorld(m_physicsWorld.get());
-		m_scriptContext->setContentManager(&contentManager()); // horizon.setMaterialParam
-		// horizon.app.quit from Lua/Python, and the same answer the HorizonCode
+		m_scriptContext->setContentManager(&contentManager()); // Rendering.Material.setParam
+		// Engine.Platform.App.quit from Lua/Python, and the same answer the HorizonCode
 		// services give in OnInit: in the editor "quit" ends the PREVIEW, not the
 		// tool. Parked rather than acted on — the call arrives from inside a
 		// running script and setPlayMode tears that script's context down.
@@ -16504,7 +17127,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_scriptContext->setQuitHandler([this]{ m_playStopRequested = true; });
 		// What a text script cannot reach on its own, the same set the packaged
 		// game binds in GameApplication::startScripts. Without it a Lua or Python
-		// call lands in HE::api with audio, runtime and entity host null, which
+		// call lands in HE::impl with audio, runtime and entity host null, which
 		// is not an error there but a neutral no-op — audio.* would be silent and
 		// entity.spawnClass dead in exactly the two languages it exists for.
 		// The entity host is handed over BEFORE begin() below, which is safe: it
@@ -16519,6 +17142,7 @@ void EditorApplication::setPlayMode(bool play)
 			hs.destroyObject = g_host.destroyObject;
 			hs.antiCheat     = &m_antiCheat;
 			hs.net           = &m_netSession;
+			hs.bindCtx       = bindHostCtx;     // the window size and a redraw, as graphs get
 			m_scriptContext->setHostServices(std::move(hs));
 		}
 
@@ -16534,6 +17158,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_entityHost.begin(m_gameInstance.runtime(), *m_editorWorld, contentManager());
 		// Handed the entity host so it can find the characters the LEVEL already
 		// placed; it never spawns through it.
+		m_playerHost.setLocalPlayerCount(m_projectManager.currentProject().settings.game.localPlayers);
 		m_playerHost.begin(m_gameInstance.runtime(), contentManager(), &m_entityHost);
 		// The Lua/Python instances hear the same action events — the packaged
 		// game binds them at the same point. The map fills below
@@ -16553,7 +17178,7 @@ void EditorApplication::setPlayMode(bool play)
 
 		// Lua/Python entity scripts start AFTER the hosts, the same order the
 		// packaged game has (GameApplication: hosts, then startScripts). PIE used
-		// to start them first, so an onStart asking horizon.player.controller()
+		// to start them first, so an onBeginPlay asking for its Player controller
 		// got an answer in the shipped game and nothing here — the same
 		// divergence as the level script below, one layer up.
 		m_scriptContext->startWorldScripts(contentManager(), m_scriptInstances);
@@ -16562,7 +17187,7 @@ void EditorApplication::setPlayMode(bool play)
 		// is the order the packaged game has always had (GameApplication brings
 		// the hosts up, then startScripts, then fireLevelLoaded). PIE used to
 		// fire it BEFORE them, and that one line of difference meant a level
-		// script calling Get Player Controller found the controller in the
+		// script calling Get Player found the controller in the
 		// shipped game and nothing in the editor: the possession table is filled
 		// by PlayerHost::begin. A divergence like that costs an evening, because
 		// the thing that works is the one you cannot step through.
@@ -16610,7 +17235,7 @@ void EditorApplication::setPlayMode(bool play)
 			}
 		}
 
-		// horizon.showCursor()/hideCursor(): scripts release/re-grab the PIE
+		// Engine.UI.Cursor.setVisible: scripts release/re-grab the PIE
 		// mouse capture (visible cursor = UI interaction mode).
 		ScriptApi::setCursorHook([this](bool show){ setPlayMouseCaptured(!show); });
 
@@ -16635,18 +17260,23 @@ void EditorApplication::setPlayMode(bool play)
 		// (onStop, Destruct, OnShutdown) still runs, and none of them may start
 		// a buzz that nothing is left to stop — a `duration <= 0` rumble would
 		// otherwise run until the next Play.
-		HE::api::input::setRumbleGate(false, false);
+		HE::impl::input::setRumbleGate(false, false);
 		// The player's settings end with the session: hooks down (they capture
 		// `this`), and the editor's own deadzone and the project's mixer back.
 		// The values stay in memory, unused, until the next Play reloads them.
 		// Their camera half needs no undo: nothing drives a rig outside play.
-		if (HE::api::settings::installed())
+		if (HE::impl::settings::installed())
 		{
-			HE::api::settings::uninstall();
+			HE::impl::settings::uninstall();
+			m_playQualityActive = false;   // the viewport goes back to the project's graphics
 			input().stickDeadzone   = m_editorConfig.GamepadStickDeadzone;
 			input().triggerDeadzone = m_editorConfig.GamepadTriggerDeadzone;
 			if (m_audioEngine.isInitialized())
+			{
+				m_audioEngine.resetPlayerGains();
+				m_audioEngine.resetRuntimeGains();
 				m_audioEngine.applyBusConfig(m_projectManager.currentProject().audioBuses);
+			}
 		}
 		// The session goes with the play session it belongs to. Before the
 		// hosts come down: leave() says goodbye on the wire, and a peer learns
@@ -16656,15 +17286,9 @@ void EditorApplication::setPlayMode(bool play)
 		// scripts, while their runtime is intact.
 		dispatchNetEvents();
 		m_netSession.setWorld(nullptr);
-		// The native module goes FIRST: its onStop runs against the world it was
-		// started on, and everything below this line takes that world apart. The
-		// module is unloaded rather than parked, so outside a play session
-		// logicLoader().logic() is null and the base loop has nothing to tick.
-		if (logicLoader().isLoaded())
-			logicLoader().unload(*m_editorWorld);
-		// The Game Instance's runtime outlives the session; the module's
-		// subscriptions (he::hc::watch) must not.
-		HcWatchEvents::dropNative(m_gameInstance.runtime());
+		// The game library stays loaded: instances of its classes (the Game
+		// Instance among them) may outlive the session, and their code is in it.
+		// Build and Reload swaps it during a session.
 
 		// Runs stopped at a breakpoint die with the session: the GameInstance's
 		// runtime outlives it, and a stopped run of the GameInstance would
@@ -16718,23 +17342,25 @@ void EditorApplication::setPlayMode(bool play)
 		}
 		// PIE-loaded zones die with the snapshot restore below — drop the table
 		// so stale zone ids don't survive into the next play session.
-		HE::api::scene::clearZones();
+		HE::impl::scene::clearZones();
 		// The active save dies with the session too (the old KV store leaked
 		// across PIE runs and even project switches); the play-mode gate closes.
-		HE::api::save::close();
-		HE::api::save::setPlayMode(false);
+		HE::impl::save::close();
+		HE::impl::save::setPlayMode(false);
 		// …and the three other process-wide tables a play session can fill. They
 		// are statics in EngineApi, so without this every PIE run leaks: the
 		// timers of the last one keep counting, its file watches keep stat-ing,
-		// and after sixteen runs that opened a database `db.open` simply refuses
-		// until the editor is restarted. The packaged host does the same three
-		// at shutdown — a play session IS that host's whole life.
-		HE::api::timer::cancelAll();
-		HE::api::fs::clearWatches();
-		HE::api::db::closeAll();
+		// and after sixteen runs that opened a database `Storage.Database.open`
+		// simply refuses until the editor is restarted. The packaged host does the
+		// same three at shutdown — a play session IS that host's whole life, and
+		// so is the preferences' last write, the quit of a game.
+		HE::impl::timer::cancelAll();
+		HE::impl::fs::clearWatches();
+		HE::impl::db::closeAll();
+		HE::impl::prefs::flush();
 		// The streaming group's runtime belongs to the session too; its pins went with
 		// the cells (PlayCellStreaming::end → CellRuntime::clear).
-		HE::api::streaming::install(nullptr);
+		HE::impl::streaming::install(nullptr);
 
 		// The entity host borrows the physics world and end() deliberately does
 		// not clear that pointer (the apps set it before begin()), so it is
@@ -16754,6 +17380,7 @@ void EditorApplication::setPlayMode(bool play)
 		m_landscapePhysics = nullptr;
 		m_physicsWorld.reset();
 		m_physicsAccum = 0.0f;
+		m_fixedTickAccum = 0.0f;
 
 		// Tear down scripts. The host services are withdrawn FIRST, and while the
 		// context that published them is still alive — the setter is a member,
@@ -16842,7 +17469,7 @@ void EditorApplication::stopAppPreview()
 	// The timers the old OnInit started die with it: now that the preview
 	// dispatches them (TimerSystem in the frame), a timer.every left standing
 	// would fire into the restarted graph as a handle it never issued.
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 	// So do its sounds. A looping Play Sound in OnInit otherwise kept playing
 	// through every rebuild (one more copy each time) and through Close Project
 	// into the Hub. All of them, as leaving play mode does: the engine does not
@@ -16939,7 +17566,7 @@ void EditorApplication::endProjectRuntime()
 	// again; it stayed keyed to that path and the reopened app showed nothing.
 	m_appUiStartedFor.clear();
 	m_appPreviewRestartPending = false;
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 	// Edit-mode sounds (the weather beds, an audition) are the project's too.
 	WeatherAudio::stop(m_weatherAudio, m_audioEngine);
 	m_audioEngine.stopAll();
@@ -16964,7 +17591,8 @@ std::string EditorApplication::gameInstancePath()
 void EditorApplication::syncGraphicsSource()
 {
 	const HE::ProjectGraphics* project =
-		m_projectLoaded ? &m_projectManager.currentProject().settings.graphics : nullptr;
+		m_playQualityActive ? &m_playGraphics
+		: m_projectLoaded   ? &m_projectManager.currentProject().settings.graphics : nullptr;
 	// One set of graphics rows (Preferences ▸ Graphics): when the project sets its
 	// own, the viewport shows them — what you see is what ships.
 	const bool follow = project && project->enabled;
@@ -17001,9 +17629,10 @@ float EditorApplication::playTriggerDeadzone()
 IRenderer::ShadowSettings EditorApplication::projectShadowSettings()
 {
 	IRenderer::ShadowSettings out;
-	if (m_projectLoaded)
+	if (m_projectLoaded || m_playQualityActive)
 	{
-		const HE::ProjectShadowSettings& s = m_projectManager.currentProject().settings.shadows;
+		const HE::ProjectShadowSettings& s = m_playQualityActive
+			? m_playShadows : m_projectManager.currentProject().settings.shadows;
 		out.distance     = s.distance;
 		out.cascadeCount = s.cascadeCount;
 		out.resolution   = s.resolution;
@@ -17852,49 +18481,7 @@ std::string EditorApplication::levelScriptKeyForCurrentScene()
 	return levelScriptKeyForUuid(sceneUuidForPath(rel.generic_string()));
 }
 
-// The gate on m_isPlaying is the load-bearing half: outside play mode the editor
-// never calls time::advance at all, so deltaTime() would hand back whatever the
-// last play session left behind and C++ game logic would tick through edit mode
-// on a stale number.
-float EditorApplication::GameLogicDeltaTime(float rawDt)
-{
-	(void)rawDt;
-	return m_isPlaying ? HE::api::time::deltaTime() : 0.0f;
-}
-
 // ── Native C++ game logic in PIE ────────────────────────────────────────────
-
-void EditorApplication::bindGameServices()
-{
-	// Resolvers, not pointers, for the two things a play session replaces: the
-	// physics world is rebuilt on every Play and the editor world is what a
-	// scene switch clears. The ContentManager belongs to the Application and
-	// outlives both, so it is bound flat — the same split GameApplication makes,
-	// and the reason it is worth repeating is that getting it wrong leaves a
-	// dangling pointer inside a loaded dylib.
-	m_gameServicesBinding.world   = [this]() { return m_editorWorld.get(); };
-	m_gameServicesBinding.physics = [this]() { return m_physicsWorld.get(); };
-	m_gameServicesBinding.content = &contentManager();
-	m_gameServicesBinding.antiCheat = [this]() { return &m_antiCheat; };
-	m_gameServicesBinding.runtime   = [this]() { return &m_gameInstance.runtime(); };
-	m_gameServicesBinding.entities  = [this]() { return &m_entityHost; };
-	HE::api::fillSaveServices(m_saveServices, &m_gameServicesBinding);
-	HE::api::fillPhysicsServices(m_physicsServices, &m_gameServicesBinding);
-	HE::api::fillInputServices(m_inputServices, &m_gameServicesBinding);
-	HE::api::fillContentServices(m_contentServices, &m_gameServicesBinding);
-	HE::api::fillAntiCheatServices(m_antiCheatServices, &m_gameServicesBinding);
-	HE::api::fillNetServices(m_netServices, &m_gameServicesBinding);
-	HE::api::fillHcServices(m_hcServices, &m_gameServicesBinding);
-	m_engineServices            = {};
-	m_engineServices.abiVersion = HE_SERVICES_ABI_VERSION;
-	m_engineServices.save       = &m_saveServices;
-	m_engineServices.physics    = &m_physicsServices;
-	m_engineServices.input      = &m_inputServices;
-	m_engineServices.content    = &m_contentServices;
-	m_engineServices.anticheat  = &m_antiCheatServices;
-	m_engineServices.net        = &m_netServices;
-	m_engineServices.hc         = &m_hcServices;
-}
 
 std::filesystem::path EditorApplication::builtGameLogicPath()
 {
@@ -17919,8 +18506,8 @@ void EditorApplication::startGameLogic()
 				"Build and Reload Game Logic to compile the project's Source/ folder");
 		return;
 	}
-	bindGameServices();
-	if (logicLoader().loadAndStart(lib, *m_editorWorld, &m_engineServices))
+	if (logicLoader().isLoaded()) return;   // kept from an earlier session (see play stop)
+	if (logicLoader().load(lib))
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: native game logic started (" +
 			 lib.filename().string() + ")").c_str());
@@ -17934,14 +18521,10 @@ bool EditorApplication::reloadGameLogic()
 	const std::filesystem::path lib = builtGameLogicPath();
 	if (lib.empty()) return false;
 
-	bindGameServices();
-	// The fresh image subscribes again in its onStart; what the old one asked
-	// for goes with it.
-	HcWatchEvents::dropNative(m_gameInstance.runtime());
-	// One call, because the sequence is the trap: reload() alone hands the fresh
-	// image no service tables and every he::* call in it becomes a silent no-op
-	// (GameLogicLoader.h).
-	if (!logicLoader().reloadAndStart(lib, *m_editorWorld, &m_engineServices))
+	// The session's objects of the old library's classes (entity and player
+	// classes, the level script, the Game Instance's native part) all live in
+	// this runtime; they swap to the new code under their ids.
+	if (!logicLoader().reload(lib, &m_gameInstance.runtime()))
 	{
 		HE_LOG_ERROR(Editor, "%s",
 			("EditorApplication: game logic reload failed — nothing is loaded now (" +
@@ -17963,6 +18546,9 @@ void EditorApplication::OnShutdown()
 	// the destructor it would call into a renderer that has been shut down and crash on the way out.
 	m_rvtLandscape.reset();
 	ProjectPreflight::shutdown();   // joins a still-running engine-content check
+	// Preferences changed since their last interval write (an application's
+	// GameInstance runs without Play), written on quit like the game's.
+	HE::impl::prefs::flush();
 	// Give the network back what a session took, FIRST and synchronously: the
 	// UPnP port forward, the IPv6 pinhole, the directory entry. A user who quits
 	// while hosting never presses "leave", and none of those clean themselves up
@@ -17979,11 +18565,11 @@ void EditorApplication::OnShutdown()
 
 	// Shut the gate (stops the pads) while the sink still points at a live
 	// Input, then take the sink down — it captures `this`.
-	HE::api::input::setRumbleGate(false, false);
-	HE::api::input::setRumbleSink({});
+	HE::impl::input::setRumbleGate(false, false);
+	HE::impl::input::setRumbleSink({});
 	// A PIE session's settings hooks capture `this` too (normally already gone
 	// with the session).
-	HE::api::settings::uninstall();
+	HE::impl::settings::uninstall();
 
 	// The recovery snapshot goes only when this is the exit the user asked for:
 	// the UI's quit (after the unsaved-changes prompt — saved, or "Don't Save"
@@ -18012,13 +18598,6 @@ void EditorApplication::OnShutdown()
 	EditorUI::joinPendingExport();
 	EditorUI::joinPendingGameLogicBuild();
 
-	// Quitting straight out of a play session: the native module has to be let
-	// go while the world it was started on is still there, because unload() runs
-	// its onStop against that world. m_editorWorld is a member of THIS object
-	// and the loader a member of the base — the base is destroyed last, so
-	// waiting for either destructor would mean calling onStop on a dead world.
-	if (logicLoader().isLoaded() && m_editorWorld)
-		logicLoader().unload(*m_editorWorld);
 
 	// Which docked panels were open. Written as it changes during the session;
 	// this catches a toggle made in the last half-second before quitting. Before
@@ -18099,7 +18678,6 @@ void EditorApplication::OnShutdown()
 	// below, which returns early in a headless build.
 	if (m_scriptContext) m_scriptContext->setHostServices({});
 	g_host = {};
-	HcWatchEvents::dropNative(m_gameInstance.runtime());
 	m_gameInstance.runtime().onVariableChanged = nullptr;
 	// The sink captured `this` and names the script context; drop it here, for
 	// the reason the block above gives.
@@ -18314,9 +18892,12 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("AntiAliasing",              m_editorConfig.AntiAliasing);
 	globalstate.setCustomConfigEntry("AASharpness",               m_editorConfig.AASharpness);
 	globalstate.setCustomConfigEntry("RenderScale",               m_editorConfig.RenderScale);
+	globalstate.setCustomConfigEntry("FrameGeneration",           m_editorConfig.FrameGeneration);
+	globalstate.setCustomConfigEntry("FrameGenerationDynamic",    m_editorConfig.FrameGenerationDynamic);
 	globalstate.setCustomConfigEntry("SpecularAA",                m_editorConfig.SpecularAA);
 	globalstate.setCustomConfigEntry("SpecularAAStrength",        m_editorConfig.SpecularAAStrength);
 	globalstate.setCustomConfigEntry("GpuParticles",              m_editorConfig.GpuParticles);
+	globalstate.setCustomConfigEntry("ParticleDensity",           m_editorConfig.ParticleDensity);
 	globalstate.setCustomConfigEntry("WeatherSoundInEditor",      m_editorConfig.WeatherSoundInEditor);
 	globalstate.setCustomConfigEntry("GlobalIlluminationEnabled", m_editorConfig.GlobalIlluminationEnabled);
 	globalstate.setCustomConfigEntry("GIIndirectIntensity",       m_editorConfig.GIIndirectIntensity);
@@ -18328,6 +18909,8 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("GIReflBlur",                m_editorConfig.GIReflBlur);
 	globalstate.setCustomConfigEntry("GIReflQuality",             m_editorConfig.GIReflQuality);
 	globalstate.setCustomConfigEntry("GIReflBounces",             m_editorConfig.GIReflBounces);
+	globalstate.setCustomConfigEntry("TextureQuality",            m_editorConfig.TextureQuality);
+	globalstate.setCustomConfigEntry("MaterialQuality",           m_editorConfig.MaterialQuality);
 	globalstate.setCustomConfigEntry("RenderPath",                m_editorConfig.RenderPath);
 	globalstate.setCustomConfigEntry("OcclusionCulling",          m_editorConfig.OcclusionCulling);
 	globalstate.setCustomConfigEntry("RuntimeVirtualTextures",    m_editorConfig.RuntimeVirtualTextures);
@@ -18377,8 +18960,13 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 
 	// Forward OS window focus changes to the GameInstance (fires
 	// OnWindowFocusChanged only while play mode is running).
-	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED)      m_gameInstance.setWindowFocus(true);
-	else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST)   m_gameInstance.setWindowFocus(false);
+	// The play session's Lua/Python scripts hear it too (PlatformEvents).
+	if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED || event.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+	{
+		const bool focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+		if (m_gameInstance.setWindowFocus(focused))
+			PlatformEvents::focusChanged(focused, m_scriptContext.get(), &m_scriptInstances);
+	}
 
 	// ── A file dragged onto the live preview (docs/he-apps-plan.md B7) ───────
 	// The same gesture the packaged application takes, aimed at the panel: the
@@ -18423,7 +19011,7 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 					// a dialog is — see the twin in GameApplication. Only for a
 					// drop that actually reached the application: a file let go
 					// over the Outliner was never handed to it.
-					for (const std::string& p : m_dropPaths) HE::api::fs::grantPath(p);
+					for (const std::string& p : m_dropPaths) HE::impl::fs::grantPath(p);
 					wm.processDrop(m_uiViewportW, m_uiViewportH, m_dropX, m_dropY,
 					               m_dropPaths);
 				}
@@ -18605,9 +19193,9 @@ bool EditorApplication::OnEvent(const SDL_Event& event)
 	// which consumes the key, so the capture's own Escape check never sees it.
 	// Same order as the packaged game.
 	if (m_isPlaying && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat
-	    && event.key.key == SDLK_ESCAPE && HE::api::input::isRebinding())
+	    && event.key.key == SDLK_ESCAPE && HE::impl::input::isRebinding())
 	{
-		HE::api::input::rebindCancel();
+		HE::impl::input::rebindCancel();
 		return true;
 	}
 

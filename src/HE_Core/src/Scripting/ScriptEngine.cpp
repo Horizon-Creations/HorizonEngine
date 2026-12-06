@@ -43,7 +43,7 @@ std::string scriptLogLine(const std::string& message)
 bool parseScriptErrorLocation(const std::string& message, ScriptErrorLocation& out)
 {
 	// Looking for `<script>:<line>:` — the first one. The wrapper text around it
-	// ("Compile error in script 'x': ", "... failed in onUpdate(): ") has colons
+	// ("Compile error in script 'x': ", "... failed in onTick(): ") has colons
 	// of its own, but none of them is followed by digits and another colon, so
 	// the scan can simply walk every ':' and test what follows.
 	const std::size_t n = message.size();
@@ -179,8 +179,25 @@ ScriptEngine::InstanceId ScriptEngine::createInstance(const std::string& scriptN
                                                       uint32_t entityId)
 {
     const InstanceId id = createInstance(scriptName);
-    if (id != kInvalidInstance)
-        setInstanceField(id, "entityId", static_cast<double>(entityId));
+    if (id == kInvalidInstance) return id;
+    // self.entity: the entity it sits on, an Engine.Entity (Scripting.md
+    // "Behavior") once the Engine table is there; the bare id before it.
+    const int base = lua_gettop(m_L);
+    lua_rawgeti(m_L, LUA_REGISTRYINDEX, m_instances[id].luaRef);         // [inst]
+    bool made = false;
+    if (lua_getglobal(m_L, "Engine") == LUA_TTABLE && lua_getfield(m_L, -1, "Entity") == LUA_TTABLE &&
+        lua_getfield(m_L, -1, "new") == LUA_TFUNCTION)                   // [inst, Engine, E, new]
+    {
+        lua_pushinteger(m_L, static_cast<lua_Integer>(entityId));
+        made = lua_pcall(m_L, 1, 1, 0) == LUA_OK;                        // [inst, Engine, E, entity]
+    }
+    if (!made)
+    {
+        lua_settop(m_L, base + 1);                                       // [inst]
+        lua_pushinteger(m_L, static_cast<lua_Integer>(entityId));
+    }
+    lua_setfield(m_L, base + 1, "entity");
+    lua_settop(m_L, base);
     return id;
 }
 
@@ -227,7 +244,8 @@ bool ScriptEngine::callOnStart(InstanceId id)
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onStart")) return true; // not defined
+    // The lifecycle hooks of Scripting::Events, named as in C++, Python and HorizonCode.
+    if (!pushInstanceMethod(m_L, inst->luaRef, "onBeginPlay")) return true; // not defined
     return pcall(1, 0);
 }
 
@@ -236,34 +254,10 @@ bool ScriptEngine::callOnUpdate(InstanceId id, float dt)
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onUpdate")) return true;
+    if (!pushInstanceMethod(m_L, inst->luaRef, "onTick")) return true;
     lua_pushnumber(m_L, static_cast<lua_Number>(dt));
     return pcall(2, 0);
 }
-
-// The handlers that take one integer differ only in the method name, so they
-// share one body.
-bool ScriptEngine::callIntegerMethod(InstanceId id, const char* method, long long arg)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, method)) return true;
-    lua_pushinteger(m_L, static_cast<lua_Integer>(arg));
-    return pcall(2, 0);
-}
-
-bool ScriptEngine::callOnCollisionEnter(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onCollisionEnter", otherEntityId); }
-
-bool ScriptEngine::callOnCollisionExit(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onCollisionExit", otherEntityId); }
-
-bool ScriptEngine::callOnBeginOverlap(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onBeginOverlap", otherEntityId); }
-
-bool ScriptEngine::callOnEndOverlap(InstanceId id, uint32_t otherEntityId)
-{ return callIntegerMethod(id, "onEndOverlap", otherEntityId); }
 
 // The three notify handlers differ only in the method name, so they share one
 // body — three copies of five lines is three places for a typo in a Lua method
@@ -287,65 +281,45 @@ bool ScriptEngine::callOnAnimationNotifyBegin(InstanceId id, const std::string& 
 bool ScriptEngine::callOnAnimationNotifyEnd(InstanceId id, const std::string& name)
 { return callNotifyMethod(id, "onAnimationNotifyEnd", name); }
 
-// The input handlers share the notify body: a string is the whole payload of
-// the button pair, and the axis forms only append their numbers.
-bool ScriptEngine::callOnInputPressed(InstanceId id, const std::string& action)
-{ return callNotifyMethod(id, "onInputPressed", action); }
-
-bool ScriptEngine::callOnInputReleased(InstanceId id, const std::string& action)
-{ return callNotifyMethod(id, "onInputReleased", action); }
-
-bool ScriptEngine::callOnInputAxis(InstanceId id, const std::string& action, float value)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onInputAxis")) return true;
-    lua_pushlstring(m_L, action.c_str(), action.size());
-    lua_pushnumber(m_L, static_cast<lua_Number>(value));
-    return pcall(3, 0);
-}
-
-bool ScriptEngine::callOnInputAxis2D(InstanceId id, const std::string& action, float x, float y)
-{
-    InstanceRef* inst = requireInstance(id);
-    if (!inst) return false;
-
-    if (!pushInstanceMethod(m_L, inst->luaRef, "onInputAxis2D")) return true;
-    lua_pushlstring(m_L, action.c_str(), action.size());
-    lua_pushnumber(m_L, static_cast<lua_Number>(x));
-    lua_pushnumber(m_L, static_cast<lua_Number>(y));
-    return pcall(4, 0);
-}
-
-bool ScriptEngine::callOnTimer(InstanceId id, int handle)
-{ return callIntegerMethod(id, "onTimer", handle); }
-
-bool ScriptEngine::callOnCheatDetected(InstanceId id, int reportId)
-{ return callIntegerMethod(id, "onCheatDetected", reportId); }
-
 bool ScriptEngine::callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg)
 {
     InstanceRef* inst = requireInstance(id);
     if (!inst) return false;
 
-    // The name is the whole difference between the six (ScriptTypes.h).
+    // The name is the whole difference between them (ScriptTypes.h); a handle
+    // argument arrives as its object (Engine.Player, Engine.HttpRequest).
     const char* fn = nullptr;
+    const char* handle = nullptr;
     bool carriesArg = true;
     switch (ev)
     {
-        case NetScriptEvent::PlayerJoined:   fn = "onPlayerJoined";   break;
-        case NetScriptEvent::PlayerLeft:     fn = "onPlayerLeft";     break;
+        case NetScriptEvent::PlayerJoined:   fn = "onPlayerJoined";   handle = "Player"; break;
+        case NetScriptEvent::PlayerLeft:     fn = "onPlayerLeft";     handle = "Player"; break;
+        case NetScriptEvent::HttpResponse:   fn = "onHttpResponse";   handle = "HttpRequest"; break;
         case NetScriptEvent::Connected:      fn = "onConnected";      carriesArg = false; break;
         case NetScriptEvent::Disconnected:   fn = "onDisconnected";   break;
         case NetScriptEvent::SessionStarted: fn = "onSessionStarted"; carriesArg = false; break;
         case NetScriptEvent::SessionEnded:   fn = "onSessionEnded";   carriesArg = false; break;
+        case NetScriptEvent::LanSessionsChanged: fn = "onLanSessionsChanged"; carriesArg = false; break;
     }
     if (!fn) return true;
 
     if (!pushInstanceMethod(m_L, inst->luaRef, fn)) return true;
     if (!carriesArg) return pcall(1, 0);
     lua_pushinteger(m_L, static_cast<lua_Integer>(arg));
+    if (handle)
+    {
+        const int base = lua_gettop(m_L);                      // the number
+        lua_getglobal(m_L, "Engine");
+        if (lua_istable(m_L, -1) && lua_getfield(m_L, -1, handle) == LUA_TTABLE &&
+            lua_getfield(m_L, -1, "new") == LUA_TFUNCTION)
+        {
+            lua_pushvalue(m_L, base);
+            lua_call(m_L, 1, 1);                               // Engine.<handle>.new(arg)
+            lua_replace(m_L, base);
+        }
+        lua_settop(m_L, base);
+    }
     return pcall(2, 0);
 }
 

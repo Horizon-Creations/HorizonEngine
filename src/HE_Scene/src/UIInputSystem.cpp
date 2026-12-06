@@ -10,6 +10,20 @@
 
 namespace UIInputSystem {
 
+namespace {
+// The verdict, in the registry's context (see pointerOverUI). The ELEMENT rather
+// than a bool: the context outlives HorizonWorld::clear, and an element that is
+// gone (a stopped preview, a new level) must not leave the answer stuck at true.
+struct PointerOver { entt::entity top = entt::null; };
+} // namespace
+
+bool pointerOverUI(HorizonWorld& world)
+{
+    const auto& reg = world.registry();
+    const PointerOver* p = reg.ctx().find<PointerOver>();
+    return p && p->top != entt::null && reg.valid(p->top);
+}
+
 void update(HorizonWorld& world, InputState& state,
             float vpWidth, float vpHeight,
             float mouseX, float mouseY,
@@ -59,6 +73,8 @@ void update(HorizonWorld& world, InputState& state,
             }
         }
     }
+
+    reg.ctx().insert_or_assign(PointerOver{ top != 0 ? static_cast<entt::entity>(top) : entt::null });
 
     // Hover transitions (at most one element is hovered — the topmost).
     uint32_t nowHovered = 0;

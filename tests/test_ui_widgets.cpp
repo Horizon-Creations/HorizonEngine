@@ -17,6 +17,7 @@
 #include <Backends/Software/SoftwareRaster.h>
 #include <Hpak/ProjectExporter.h>
 #include <Hpak/ProjectConfig.h>
+#include <Types/TypeRegistry.h>   // UI.WidgetProperty's entries, by value
 #include <Diagnostics/Log.h>   // the circle guard is checked by what it does NOT say
 #include "../src/HE_Editor/UITimelineMath.h"   // header-only: the timeline's seconds ⇄ pixels
 #include <cmath>
@@ -1268,14 +1269,15 @@ TEST_CASE("Lua creates, drives and destroys a widget; world.clear() cleans up")
     ctx.setContentManager(&cm);
     REQUIRE(ctx.loadScript("hud", R"lua(
 local M = {}
-function M.onStart(self)
-    w = horizon.createWidget("mem://hud.hasset")
+function M.onBeginPlay(self)
+    local w = Engine.UI.Widget.create("mem://hud.hasset")
     -- Creating instantiates; showing is the second step (see createShown above).
-    horizon.showWidget(w)
-    horizon.setWidgetZOrder(w, 3)
-    okPub  = horizon.callWidgetFunction(w, "Go")
-    okNone = horizon.callWidgetFunction(w, "Missing")
-    vis    = horizon.isWidgetVisible(w)
+    w:show()
+    w:setZOrder(3)
+    okPub  = w:callFunction("Go")
+    okNone = w:callFunction("Missing")
+    vis    = w:isVisible()
+    wid    = w.id
 end
 return M
 )lua", HE::ScriptLanguage::Lua));
@@ -1285,7 +1287,7 @@ return M
     REQUIRE(ctx.callOnStart(inst));
 
     ScriptEngine& lua = ctx.engine();
-    const int w = (int)lua.getGlobalNumber("w");
+    const int w = (int)lua.getGlobalNumber("wid");
     CHECK(w != 0);
     CHECK(world.widgets().isAlive(w));
     CHECK(world.widgets().zOrder(w) == 3);
@@ -1297,13 +1299,13 @@ return M
     world.widgets().extract(1920.0f, 1080.0f, out);
     CHECK(countGlyphs(out) == 2); // "ok"
 
-    lua.exec("horizon.createWidget('mem://hud.hasset')");
+    lua.exec("Engine.UI.Widget.create('mem://hud.hasset')");
     CHECK(world.widgets().count() == 2);
     world.clear();
     CHECK(world.widgets().count() == 0);
 }
 
-TEST_CASE("showCursor/hideCursor route through the host-app hook")
+TEST_CASE("Engine.UI.Cursor.setVisible routes through the host-app hook")
 {
     bool visible = false; int calls = 0;
     ScriptApi::setCursorHook([&](bool show){ visible = show; ++calls; });
@@ -1312,8 +1314,8 @@ TEST_CASE("showCursor/hideCursor route through the host-app hook")
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("cur", R"lua(
 local M = {}
-function M.onStart(self) horizon.showCursor() end
-function M.onUpdate(self, dt) horizon.hideCursor() end
+function M.onBeginPlay(self) Engine.UI.Cursor.setVisible(true) end
+function M.onTick(self, dt) Engine.UI.Cursor.setVisible(false) end
 return M
 )lua", HE::ScriptLanguage::Lua));
     auto e = world.createEntity("driver");
@@ -6857,31 +6859,44 @@ TEST_CASE("Animation: the end fires an event, and a cancelled one does not")
     const int txt = t.add(HE::UIWidgetType::Text);
     t.find(txt)->setProp("Text", HE::UIPropValue::ofString(""));
 
-    // OnAnimationFinished on the panel writes the property's name into the Text,
-    // so the test can read BOTH that it fired and what it said.
+    // OnAnimationFinished on the panel writes the property (the engine enum
+    // UI.WidgetProperty) into a variable, so the test can read BOTH that it
+    // fired and what it said.
+    (void)HE::impl::registry();   // registers UI.WidgetProperty with the TypeRegistry
     HorizonCode::Graph g;
+    HorizonCode::Variable said_; said_.name = "said"; said_.type = PinType::Enum;
+    said_.typeName = "engine:UI.WidgetProperty";
+    g.variables.push_back(said_);
     HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnAnimationFinished"; ev.elem = panel;
-    // The event carries the property's name, and a node only grows the pin
-    // for it when it says so — the editor sets these from the event table.
-    ev.hasArg = true; ev.propType = PinType::String;
     const int evId = g.addNode(ev);
-    HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = txt;
-    set.s = "Text"; set.propType = PinType::String;
+    HorizonCode::Node set; set.type = NodeType::SetVariable; set.s = "said";
+    set.propType = PinType::Enum; set.typeName = "engine:UI.WidgetProperty";
     const int setId = g.addNode(set);
     REQUIRE(g.connect(evId, 0, setId, 0));   // exec → exec
-    REQUIRE(g.connect(evId, 1, setId, 2));   // the event's String arg → the value
+    REQUIRE(g.connect(evId, 1, setId, 2));   // the event's Property → the value
     registerWidget(cm, t, &g);
+    (void)txt;
 
+    HorizonCode::Runtime rt;
     WidgetManager wm;
+    wm.setRuntime(&rt);
     const int id = createShown(wm, cm, "mem://w.hasset");
     REQUIRE(id != 0);
-    auto said = [&]{ return wm.tree(id)->find(txt)->getPropAny("Text").s; };
+    // The entry's name, as the designer's row without the spaces.
+    auto said = [&]() -> std::string {
+        const HorizonCode::Value v = rt.getVariable(static_cast<HorizonCode::InstanceId>(id), "said");
+        HE::EnumDef def;
+        if (v.type != PinType::Enum || !HE::TypeRegistry::instance().getEnum("engine:UI.WidgetProperty", def)) return {};
+        for (const auto& e : def.entries) if (e.value == v.i) return e.name;
+        return {};
+    };
 
     REQUIRE(wm.animate(id, panel, "Render Opacity", HE::UIPropValue::ofFloat(1.0f), 1.0f));
+    REQUIRE(wm.animate(id, panel, "Corner Radius", HE::UIPropValue::ofFloat(4.0f), 0.3f));
     wm.tick(0.5f);
-    CHECK(said().empty());               // not there yet
+    CHECK(said() == "CornerRadius");     // the short one ended first
     wm.tick(0.6f);
-    CHECK(said() == "Render Opacity");   // …and it names which one ended
+    CHECK(said() == "RenderOpacity");    // …and it names which one ended
 
     // A cancelled one reports nothing. Cancelled is not finished, and a graph
     // that hides the dialog "when the fade ends" must not hide it because
@@ -6892,21 +6907,21 @@ TEST_CASE("Animation: the end fires an event, and a cancelled one does not")
     wm.tick(0.5f);
     CHECK(wm.stopAnimations(id, panel, "Color") == 1);
     wm.tick(1.0f);
-    CHECK(said() == "Render Opacity");   // still the FIRST one's name
+    CHECK(said() == "RenderOpacity");    // still the FIRST one's name
 
     // Replacing one mid-flight is a cancel too, and only the REPLACEMENT's end
     // is announced — once, not twice.
     REQUIRE(wm.animate(id, panel, "Color", HE::UIPropValue::ofColor({0,1,0,1}), 1.0f));
     wm.tick(0.5f);
     REQUIRE(wm.animate(id, panel, "Color", HE::UIPropValue::ofColor({0,0,1,1}), 1.0f));
-    CHECK(said() == "Render Opacity");   // the replaced one said nothing
+    CHECK(said() == "RenderOpacity");    // the replaced one said nothing
     wm.tick(1.5f);
     CHECK(said() == "Color");            // the replacement did
 
     // Zero seconds still announces: a duration turned down to nothing is still
     // an animation that ended, and a graph waiting on it must not hang.
     REQUIRE(wm.animate(id, panel, "Corner Radius", HE::UIPropValue::ofFloat(8.0f), 0.0f));
-    CHECK(said() == "Corner Radius");
+    CHECK(said() == "CornerRadius");
 }
 
 TEST_CASE("Animation: retargeting is smooth, stopping is not a rewind, zero is instant")
@@ -7840,38 +7855,38 @@ TEST_CASE("Clips: a graph plays one by name through the engine API")
     REQUIRE(id != 0);
     wm.showWidget(id);
 
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.world = &world;
     c.content = &cm;
-    CHECK_FALSE(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
-    CHECK_FALSE(HE::api::widget::playAnimation(c, id, "Nope"));
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn"));
-    CHECK(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK_FALSE(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK_FALSE(HE::impl::widget::playAnimation(c, id, "Nope"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn"));
+    CHECK(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
     wm.tick(0.5f);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.5f));
-    CHECK(HE::api::widget::stopAnimationClip(c, id, "FadeIn") == 1);
-    CHECK_FALSE(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));
+    CHECK(HE::impl::widget::stopAnimationClip(c, id, "FadeIn") == 1);
+    CHECK_FALSE(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));
 
     // The looped row overrides what the clip says, which is the only reason it
     // exists beside the plain one.
-    REQUIRE(HE::api::widget::playAnimationLooped(c, id, "FadeIn", true));
+    REQUIRE(HE::impl::widget::playAnimationLooped(c, id, "FadeIn", true));
     wm.tick(2.5f);
-    CHECK(HE::api::widget::isPlayingAnimation(c, id, "FadeIn"));   // still going
-    CHECK(HE::api::widget::stopAnimationClip(c, id, "") == 1);
+    CHECK(HE::impl::widget::isPlayingAnimation(c, id, "FadeIn"));   // still going
+    CHECK(HE::impl::widget::stopAnimationClip(c, id, "") == 1);
 
     // Stop All and Restore, through the rows a graph calls. Restore puts the
     // opacity back to the 1.0 the widget was authored with, from wherever the
     // half-played clip left it.
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn"));
     wm.tick(0.5f);
-    CHECK(HE::api::widget::stopAllAnimations(c, id) == 1);
+    CHECK(HE::impl::widget::stopAllAnimations(c, id) == 1);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.5f));
-    CHECK(HE::api::widget::restoreOriginalState(c, id) == 1);
+    CHECK(HE::impl::widget::restoreOriginalState(c, id) == 1);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(1.0f));
 
     // Backwards and "put it back afterwards", the two knobs the Play node has,
     // through the row rather than through the manager.
-    REQUIRE(HE::api::widget::playAnimation(c, id, "FadeIn", /*restore=*/true, "Backward"));
+    REQUIRE(HE::impl::widget::playAnimation(c, id, "FadeIn", /*restore=*/true, "Backward"));
     wm.tick(0.25f);
     CHECK(wm.tree(id)->find(panel)->renderOpacity == doctest::Approx(0.75f));
     wm.tick(1.0f);
@@ -7879,8 +7894,8 @@ TEST_CASE("Clips: a graph plays one by name through the engine API")
 
     // Nobody wired the Widget pin: with no calling instance either, there is no
     // widget to guess and the call is a no-op rather than a wrong guess.
-    CHECK_FALSE(HE::api::widget::playAnimation(c, 0, "FadeIn"));
-    CHECK(HE::api::widget::stopAllAnimations(c, 0) == 0);
+    CHECK_FALSE(HE::impl::widget::playAnimation(c, 0, "FadeIn"));
+    CHECK(HE::impl::widget::stopAllAnimations(c, 0) == 0);
 }
 
 // A component's clips are the component's: its tracks name elements by the ids
@@ -8074,16 +8089,16 @@ TEST_CASE("Get/Set Property (Ref): by name, inside whatever the reference points
     // (Ref), the page can drive the component's element from outside.
     HorizonWorld world;
     world.setWidgetManager(&wm);
-    HE::api::Ctx c;
+    HE::impl::Ctx c;
     c.world = &world;
     c.content = &cm;
-    CHECK(HE::api::widget::childRef(c, id, "Card") == child);
+    CHECK(HE::impl::widget::childRef(c, id, "Card") == child);
     // The slot has to be a slot: a plain element is not an instance, and a name
     // nobody carries is not one either.
-    CHECK(HE::api::widget::childRef(c, id, "Title") == 0u);
-    CHECK(HE::api::widget::childRef(c, id, "Nope") == 0u);
-    CHECK(HE::api::widget::childRef(c, id, "") == 0u);
-    CHECK(HE::api::widget::childRef(c, 0, "Card") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "Title") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "Nope") == 0u);
+    CHECK(HE::impl::widget::childRef(c, id, "") == 0u);
+    CHECK(HE::impl::widget::childRef(c, 0, "Card") == 0u);
 }
 
 // The layer decides what the arrows MEAN. With a list hanging open, up and down
@@ -10525,7 +10540,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
     ev.hasArg = true; ev.propType = PinType::Int;
     const int evId = g.addNode(std::move(ev));
 
-    const HE::api::ApiFn* fn = HE::api::find("widget.refreshList");
+    const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.refreshList");
     REQUIRE(fn != nullptr);
     HorizonCode::Node call; call.type = NodeType::EngineCall; call.s = fn->id;
     call.hasArg = fn->isExec;
@@ -10552,7 +10567,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
     int id = 0;
     // The dispatch an application installs, standing in for the world the
     // registry row would otherwise need: an Engine Call node lands on the same
-    // WidgetManager method HE::api::widget::setListCount lands on. That is the
+    // WidgetManager method HE::impl::widget::setListCount lands on. That is the
     // whole point of the test — the call arrives from INSIDE a bind.
     HorizonCode::Runtime rt;
     int calls = 0;
@@ -10562,7 +10577,7 @@ TEST_CASE("ListView: a bind that changes the list does not eat the rows it is wa
                           const std::vector<HorizonCode::Value>& args)
             -> std::vector<HorizonCode::Value>
         {
-            if (apiId != "widget.refreshList" || args.size() < 2) return {};
+            if (apiId != "UI.Widget.refreshList" || args.size() < 2) return {};
             // A runaway must fail the test, not hang the suite.
             if (++calls > 200) return {};
             return { HorizonCode::Value::ofBool(wm.refreshList(id, args[1].s)) };
@@ -18913,6 +18928,7 @@ TEST_CASE("Tick: two clips ending in one frame both announce, though the first h
 
 TEST_CASE("Tick: two tweens ending in one frame both announce, though the first handler creates a widget")
 {
+    (void)HE::impl::registry();   // the event names its UI.WidgetProperty
     HandlerRig rig;
     HE::UIWidgetTree t = handlerRigTree(rig.panel);
     rig.build(t, "OnAnimationFinished", PinType::String, rig.panel);

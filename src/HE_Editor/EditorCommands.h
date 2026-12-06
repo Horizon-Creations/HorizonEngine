@@ -10,7 +10,7 @@
 //     to tell the peers,
 //   • the collab remote handlers applied a peer's edit straight to the registry
 //     and deliberately recorded nothing,
-//   • HE::api (the script/HorizonCode registry) wrote into components and knew
+//   • HE::impl (the script/HorizonCode registry) wrote into components and knew
 //     about neither.
 //
 // A fourth caller — the MCP bridge that lets an external client place and move

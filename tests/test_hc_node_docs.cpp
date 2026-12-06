@@ -23,11 +23,11 @@ using namespace HE::Ed;
 
 TEST_CASE("node docs: every engine call in the registry has a description")
 {
-	const std::vector<HE::api::ApiFn>& registry = HE::api::registry();
+	const std::vector<HE::impl::ApiFn>& registry = HE::impl::registry();
 	REQUIRE(registry.size() > 150);
 
 	int checked = 0;
-	for (const HE::api::ApiFn& fn : registry)
+	for (const HE::impl::ApiFn& fn : registry)
 	{
 		const std::string id(fn.id ? fn.id : "");
 		CHECK_MESSAGE(NodeDocs::hasEngineCall(id),
@@ -48,7 +48,7 @@ TEST_CASE("node docs: every engine call in the registry has a description")
 TEST_CASE("node docs: the table has no entry for a call that no longer exists")
 {
 	std::set<std::string> ids;
-	for (const HE::api::ApiFn& fn : HE::api::registry()) ids.insert(fn.id ? fn.id : "");
+	for (const HE::impl::ApiFn& fn : HE::impl::registry()) ids.insert(fn.id ? fn.id : "");
 
 	std::set<std::string> seen;
 	for (int i = 0; i < NodeDocs::explicitCount(); ++i)
@@ -98,7 +98,7 @@ TEST_CASE("node reference: the manual has an entry per callable thing")
 	std::set<std::string> ids;
 	for (const HE::Ed::Docs::Section& s : page->sections) ids.insert(s.id);
 
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		CHECK_MESSAGE(ids.count(fn.id) == 1,
 		              "engine call missing from the node reference: ", std::string(fn.id));
 	for (HorizonCode::NodeType t : HorizonCode::nodeRegistry())
@@ -134,66 +134,69 @@ TEST_CASE("node reference: the manual has an entry per callable thing")
 	const bool reachesTheEntry = std::any_of(hits.begin(), hits.end(),
 		[&](const HE::Ed::Docs::Hit& h) {
 			return lib.pages()[h.page].id == HE::Ed::NodeReference::kPageId &&
-			       lib.pages()[h.page].sections[h.section].id == "physics.addImpulse";
+			       lib.pages()[h.page].sections[h.section].id == "Physics.Body.addImpulse";
 		});
 	CHECK(reachesTheEntry);
 }
 
-TEST_CASE("node docs: env.get / env.set prefix boundary")
+TEST_CASE("node docs: World.Environment getter / setter prefix boundary")
 {
 	REQUIRE(NodeDocs::envFieldCount() > 0);
 	const std::string name(NodeDocs::envFieldName(0));
+	std::string getter = name;
+	getter[0] = static_cast<char>(getter[0] - 'A' + 'a');
+	const std::string E = "World.Environment.";
 
 	// A field name after the prefix is the whole signal.
-	CHECK(NodeDocs::engineCall("env.get" + name).rfind("Reads ", 0) == 0);
-	CHECK(NodeDocs::engineCall("env.set" + name).rfind("Sets ", 0) == 0);
+	CHECK(NodeDocs::engineCall(E + getter).rfind("Reads ", 0) == 0);
+	CHECK(NodeDocs::engineCall(E + "set" + name).rfind("Sets ", 0) == 0);
 
 	// The bare prefix has no field, a near-miss prefix is not the prefix, and an
 	// unknown field or an unrelated id describes nothing.
-	CHECK(NodeDocs::engineCall("env.get").empty());
-	CHECK(NodeDocs::engineCall("env.set").empty());
-	CHECK(NodeDocs::engineCall("env.gettier").empty());
-	CHECK(NodeDocs::engineCall("env.sett").empty());
-	CHECK(NodeDocs::engineCall("env.ge" + name).empty());
-	CHECK(NodeDocs::engineCall("env.get" + name + "X").empty());
-	CHECK(NodeDocs::engineCall("env.").empty());
+	CHECK(NodeDocs::engineCall(E + "set").empty());
+	CHECK(NodeDocs::engineCall(E + "settier").empty());
+	CHECK(NodeDocs::engineCall(E + "ge" + name).empty());
+	CHECK(NodeDocs::engineCall(E + "set" + name + "X").empty());
+	CHECK(NodeDocs::engineCall(E).empty());
+	CHECK(NodeDocs::engineCall("World.Environment").empty());
 	CHECK(NodeDocs::engineCall("").empty());
-	CHECK_FALSE(NodeDocs::hasEngineCall("env.get"));
-	CHECK_FALSE(NodeDocs::hasEngineCall("env.set"));
+	CHECK_FALSE(NodeDocs::hasEngineCall(E + "set"));
 }
 
 TEST_CASE("node docs: the generated sky rows are covered by the field list")
 {
-	// Every env.get…/env.set… pair is built from one sentence keyed by the field
-	// name. A sky property added to the X-list in EngineApi.h therefore shows up
-	// here — undocumented — rather than in the manual.
+	// Every World.Environment / World.Weather getter and setter is built from one
+	// sentence keyed by the field name. A sky property added to the field list
+	// (EnvironmentFields.h) therefore shows up here — undocumented — rather than
+	// in the manual.
+	const auto isSky = [](const std::string& id)
+	{ return id.rfind("World.Environment.", 0) == 0 || id.rfind("World.Weather.", 0) == 0; };
 	int env = 0;
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		const std::string id(fn.id ? fn.id : "");
-		if (id.rfind("env.", 0) != 0) continue;
+		if (!isSky(id)) continue;
 		++env;
 		const std::string doc = NodeDocs::engineCall(id);
 		REQUIRE_MESSAGE(!doc.empty(), "sky property with no description: ", id);
 		// Composed, not hand-written: the get/set wording has to be there.
-		const bool isSet = id.rfind("env.set", 0) == 0;
-		CHECK(doc.rfind(isSet ? "Sets " : "Reads ", 0) == 0);
-		if (isSet)
+		CHECK(doc.rfind(fn.isExec ? "Sets " : "Reads ", 0) == 0);
+		if (fn.isExec)
 			CHECK_MESSAGE(doc.find("Weather component") != std::string::npos,
 			              "a sky WRITE must warn about the Weather override: ", id);
 	}
 	INFO("sky properties documented: " << env);
-	CHECK(env >= 80);
+	CHECK(env >= 140);
 
 	// The other direction: a field sentence whose row was removed from the
-	// engine's X-list would sit here forever, describing something that no
+	// engine's field list would sit here forever, describing something that no
 	// longer exists and that nothing will ever show.
 	std::set<std::string> ids;
-	for (const HE::api::ApiFn& fn : HE::api::registry()) ids.insert(fn.id ? fn.id : "");
+	for (const HE::impl::ApiFn& fn : HE::impl::registry()) ids.insert(fn.id ? fn.id : "");
 	for (int i = 0; i < NodeDocs::envFieldCount(); ++i)
 	{
 		const std::string name(NodeDocs::envFieldName(i));
-		CHECK_MESSAGE(ids.count("env.get" + name) == 1,
+		CHECK_MESSAGE(ids.count("World.Environment.set" + name) + ids.count("World.Weather.set" + name) == 1,
 		              "described sky field is not in the engine's list: ", name);
 	}
 }

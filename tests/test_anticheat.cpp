@@ -943,6 +943,60 @@ TEST_CASE("AntiCheatHost: the project settings become the service's knobs and th
     CHECK(none.forLevel(Level::Suspect) == Response::Log);
 }
 
+// ─── Engine::Net::AntiCheat::expectDisplacement, the public path ─────────────
+// The game names an ENTITY; the anti-cheat speaks network ids. The public call
+// resolves one into the other through the caller's world (the entity's
+// NetworkComponent) and lands in the service as the one-shot allowance: the
+// next move within it passes unseen, a move beyond it is judged as usual.
+#include <Engine/Net/AntiCheat.h>
+#include <Engine/World/Entity.h>
+#include <HorizonScene/EngineApi.h>
+#include <Engine/Context.h>
+
+TEST_CASE("Engine::Net::AntiCheat::expectDisplacement: an entity's allowance reaches the anti-cheat")
+{
+    RigOptions opt;
+    opt.maxSpeed = 1.0f;
+    HostedRig h(opt);
+    const ConnectionId conn = LoopbackTransport::kPeer;
+    HE::impl::Ctx c{};
+    c.world     = &h.rig->serverWorld;
+    c.antiCheat = &h.server;
+    const Engine::Entity mover(static_cast<uint32_t>(h.rig->serverEntity));
+    auto announce = [&](float distance) {
+        Engine::detail::CallerScope scope(c);
+        Engine::Net::AntiCheat::expectDisplacement(mover, distance);
+    };
+
+    // Within the announcement: a 100-unit dash is not an observation.
+    announce(100.0f);
+    h.rig->client->pushInput(glm::vec3(1000.0f, 0, 0), 0.0f, 0.1f);
+    h.frames(4);
+    CHECK(h.rig->serverPos().x == doctest::Approx(100.0f));
+    CHECK(h.rig->svc.observationCount(conn, Kind::Displacement) == 0);
+
+    // Beyond it: announced 10, moved 100 — judged like any other move.
+    announce(10.0f);
+    h.rig->client->pushInput(glm::vec3(1000.0f, 0, 0), 0.0f, 0.1f);
+    h.rig->frames(4);
+    CHECK(h.rig->svc.observationCount(conn, Kind::Displacement) == 1);
+
+    // An entity the replication does not know is no allowance at all (0 would
+    // name no entity): nothing is registered, the next dash is flagged again.
+    {
+        HorizonWorld other;
+        const auto stranger = other.createEntity("Stranger");
+        HE::impl::Ctx o{};
+        o.world = &other;
+        o.antiCheat = &h.server;
+        Engine::detail::CallerScope scope(o);
+        Engine::Net::AntiCheat::expectDisplacement(Engine::Entity(static_cast<uint32_t>(stranger)), 1000.0f);
+    }
+    h.rig->client->pushInput(glm::vec3(1000.0f, 0, 0), 0.0f, 0.1f);
+    h.rig->frames(4);
+    CHECK(h.rig->svc.observationCount(conn, Kind::Displacement) == 2);
+}
+
 // ─── Step 7: the telemetry sink (docs/anti-cheat-plan.md §3.7) ──────────────
 // Reports leave the machine as redacted JSON, in batches, from a worker thread
 // the frame collects. The network is a fake here: what the sink WOULD have

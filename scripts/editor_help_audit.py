@@ -134,7 +134,7 @@ AREAS: dict[str, list[str]] = {
     "animation": ["AnimatorStateMachineEditorPanel.cpp", "AudioEditorPanel.cpp",
                   "AudioWaveformView.cpp",
                   "StaticMeshEditorPanel.cpp", "SkeletalMeshEditorPanel.cpp",
-                  "BoneMaskPanel.cpp", "BlendSpacePanel.cpp",
+                  "BoneMaskPanel.cpp", "CameraShakePanel.cpp", "BlendSpacePanel.cpp",
                   "SequencerPanel.cpp", "SequencerTimeline.cpp",
                   "CinematicPanel.cpp", "CinematicTimeline.cpp"],
     "landscape": ["TerrainTools.cpp", "EnvironmentPanel.cpp"],

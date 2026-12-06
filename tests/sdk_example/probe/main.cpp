@@ -35,12 +35,12 @@ int main()
 
     const auto kernel = HE::BuildSSAOKernel(4);
 
-    // The engine API as generated code calls it: a Free row and a Ctx row
-    // through a Scope (unbound here, so the null Ctx answers).
+    // The engine API as generated code calls it: Engine:: functions inside a
+    // Scope (unbound here, so the caller is none and the answers are neutral).
     HorizonCode::Context unbound;
-    HE::api::Scope api(unbound);
-    const bool apiOk = HE::api::math::clamp(5.0f, 0.0f, 1.0f) == 1.0f &&
-                       HE::api::entity::self(api) == 0u;
+    Engine::Scripting::HorizonCode::Scope api(unbound);
+    const bool apiOk = Engine::Core::Math::clamp(5.0f, 0.0f, 1.0f) == 1.0f &&
+                       Engine::World::Entity::self().id() == 0u;
 
     std::printf("engine=%s profile=%s features=%d%d%d%d\n", HE_VERSION_STRING, HE::kBuildProfileName,
                 HE_FEATURE_DEV_HOTKEYS, HE_FEATURE_PROFILER_CAPTURE, HE_FEATURE_TEST_HOOKS,

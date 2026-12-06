@@ -1,0 +1,158 @@
+# Jahreszeiten: Plan (Thema 330, Schritt 1)
+
+Stand `release/0.8.0` @ 95719458f, 4.12.2026. Nur Doku, kein Code geändert.
+Grundlage: Hive-Posts 2065 (Kontext) und 2068 (Entscheidungen des Menschen, 29.10.), dazu eine
+neue Sichtung des Codes, weil seit dem Anlegen des Themas die Kachel-Welt mit RVT (Thema 355)
+dazugekommen ist. Fundstellen stammen aus dieser Sichtung (gelesen, nichts gebaut oder gerendert).
+
+## 1. Was gilt (Entscheidungen des Menschen, nicht neu aufrollen)
+
+| # | Entscheidung |
+|---|---|
+| E1 | `Season` ist EIN kontinuierlicher, zyklischer Float: 0 Frühling, 1 Sommer, 2 Herbst, 3 Winter, 4 = 0. Nachkommastellen blenden zwischen den Nachbarn. Der Wert ist die Schnittstelle (Script, HorizonCode, Lua, Python); `setSeason(value, fadeSeconds)` ist ein optionaler Helfer. Keine feste Automatik. |
+| E2 | Himmel: je Jahreszeit ein editierbarer Eintrag in der Sky-Komponente (Sonnenhöhe, Tageslänge, Licht-, Himmels-/Nebelfarbe, Wolken-Default), zyklisch interpoliert. Sommer = heutiges Bild, Szene ohne Jahreszeit-Daten = Sommer. |
+| E3 | Schnee bleibt Sache des Wetters (`MF_WeatherSnow`, prozeduraler Schnee). Keine Kopplung Jahreszeit -> Snow Cover. |
+| E4 | Landscape: je Layer und Gruppe eine Textur je Jahreszeit; fehlt eine, gilt Sommer. Mountains Sommer bleibt die bestehende Textur. Sand und Schnee sind prozedural und haben keine Jahreszeit. |
+| E5 | Alles als flache, wiederverwendbare Material-Funktion (`MF_Season`), Builder als einzige Quelle. |
+| E6 | Release 0.8.0: Basisumschaltung reicht, saubere Überblendung in jedem Randfall ist ausdrücklich kein Ziel (`.hive/plan.json`, non_goals). |
+
+## 2. Was die Sichtung geändert hat
+
+| Befund | Fundstelle | Folge für den Plan |
+|---|---|---|
+| Es gibt keine `SkyComponent`; die „Sky-Komponente“ ist `EnvironmentComponent` auf der Sky-Entity | `Components/EnvironmentComponent.h:14` | Season und Tabelle leben dort |
+| Skalare Sky-Felder kommen aus einer X-Liste: eine Zeile gibt Serialisierung, Script get/set, Anzeigenamen, Roundtrip-Tests | `Engine/World/EnvironmentFields.h:12-86` | `season` kostet eine Zeile; kein handgeschriebener API-Code |
+| Sonnenbahn ist im Renderer fest: `sun = normalize(cos a, sin a, 0.45)`, Tag = halber Zyklus | `RenderExtractor.cpp:2598-2606` | Sonnenhöhe/Tageslänge brauchen zwei neue Werte bis in `setDayNight` (~16 Aufrufstellen in den Backends) |
+| Kein Eingang für Himmels- oder Nebelfarbe; Atmosphäre ist physikalisch, analytischer Nebel = `skyColor()` | `SkyShaderSource.h:2545-2620`, `:486` | Ein neuer Tint-Uniform am Ende von `skyColor()` färbt Himmel und Nebel zugleich (3 Sync-Stellen + Metal-Spiegel) |
+| „Day Length“ heißt schon `cycleSeconds` (Echtsekunden je Tag) | `EditorHelp.cpp:1309` | Die Jahreszeit-Spalte heißt „Daylight“ |
+| Wetter besitzt `cloudCoverage`/Nebel über `last*`-Wächter | `WeatherSystem.cpp:169-187` | Jahreszeit nie in die Komponente schreiben, nur auf die gepushte Kopie anwenden |
+| `heLight.weather2.y/z/w` sind frei; gefüllt wird an EINER Stelle für alle Backends, HLSL/MSL entstehen aus dem GLSL | `LightPacking.cpp:84-91`, `MaterialShaderLibrary.cpp:292` | Shader-Transport ist ein Einzeiler, keine Arbeit je Backend |
+| Alle vier Graph-Texturplätze sind belegt (3 Arrays + Trail-Clipmap); ein fünfter liest stumm `heTex0` | `AutoLandscapeMaterial.cpp:245-247, 318`, `MaterialGraph.cpp:1047` | Jahreszeiten gehen in zusätzliche Slices, nicht in neue Texturen |
+| Slice-Wahl: `V = textureSize.z / Groups`, Slice = Block * V + Variante; das Mix-Material nutzt das schon mit 16 Blöcken | `MaterialGraph.cpp:1148-1151, 1418-1428` | Jahreszeit-Blöcke brauchen keinen neuen Codegen |
+| Die Array-Lesungen liegen VOR dem RVT-Write: was dort steht, wird in die Pages gebacken und nie neu gemalt | `AutoLandscapeMaterial.cpp:396`, `RvtSplit.h:105-106` | Ein Jahreszeitwechsel muss Pages ungültig machen (neu, gab es im Thema nicht) |
+| Vier Stellen frieren das Bild beim Backen ein: RVT-Basis, HLOD-Chunks, Fernbild (Slice-Mittelfarben im Pack), GI-Slice-Mittel | `RvtBaseBake.h:45`, `LandscapeHlodBaker.cpp:216`, `LandscapeFarBake.h:15-24`, `GiAutoLandscape.cpp:74-99` | Eigener Teilschritt, sonst ist der Winter in der Ferne grün |
+| Id `0x41F` ist vergeben (Trail-Textur), drei Kommentare nennen sie „frei“ | `TrailClipmap.h:40` | `MF_Season` bekommt `0x499` |
+| Kein Nicht-Landscape-Material ruft heute eine Wetter-/Schnee-Funktion auf | `MatGen/main.cpp` (kein Treffer) | Schritt 6 ist echter Erstnutzer; Namen mit Thema 363 abstimmen |
+
+## 3. Design
+
+### (a) Season-Wert
+
+* Feld `float season = 1.0f` in `EnvironmentComponent`, eine Zeile in `EnvironmentFields.h`.
+  Fehlender Schlüssel lädt den Default, also Sommer. Beim Setzen auf `[0,4)` gefaltet (negative
+  Werte und Werte über 4 sind erlaubt und laufen im Kreis).
+* Fade: zwei Laufzeitfelder (`seasonTarget`, `seasonFadeLeft`, nicht serialisiert wie `flash`),
+  getickt neben `WeatherSystem::update` in `SceneSystems.cpp:141` (läuft im Editor und im Spiel).
+  Der Fade nimmt den kurzen Weg um den Kreis. Handgeschriebene API-Zeile nach dem Muster
+  `World.Water.disturb` (`EngineApi.cpp:7401`).
+* Aufnahmen: `HE_DUMP_SEASON` im Dump-Block (`EditorApplication.cpp:~5894-5960`).
+
+### (b) Sky-Tabelle
+
+`SeasonSky seasonSky[4]` in `EnvironmentComponent`, als handgeschriebenes JSON-Unterobjekt wie der
+Wetter-Block (`SceneSerializer.cpp:735-760`); die X-Liste kann nur Skalare und vec3.
+
+| Spalte | Bedeutung | Sommer (neutral) | Vorschlag Frühling / Herbst / Winter |
+|---|---|---|---|
+| Sun Height | Neigung der Bahn; intern der heutige z-Anteil (0.45), im Inspector als Grad | 0.45 (65,8°) | 52° / 48° / 32° |
+| Daylight | Anteil des Tages mit Sonne | 0.5 | 0.5 / 0.45 / 0.36 |
+| Light Color | Faktor auf `sunColor` | 1,1,1 | leicht kühl / warm / kühl-blass |
+| Sky Tint | Faktor am Ende von `skyColor()`, wirkt auch auf den Nebel | 1,1,1 | neutral / warm / blaugrau |
+| Cloud Offset | Aufschlag auf `cloudCoverage` | 0 | +0.05 / +0.1 / +0.2 |
+
+* **Sommer ist per Konstruktion die Identität** (Faktor 1, Aufschlag 0, die heutigen Konstanten
+  0.45 und 0.5 unverändert gespeichert). So ist „Sommer = heutiges Bild“ bitgleich und hängt nicht
+  an einer Grad-Umrechnung. Folge: Farben und Wolken sind relativ zu den Sky-Werten der Szene.
+* Anwendung an einer Stelle: in `makeEnvironmentSettings` auf die zurückgegebene Kopie
+  (`EnvironmentPush.cpp:8-63`); das deckt Editor, Spiel und Previews. Die Komponente bleibt
+  unberührt, das Wetter merkt nichts.
+* Tageslänge: `timeOfDay` wird so verzerrt, dass 0.5 Mittag und 0/1 Mitternacht bleiben und
+  Aufgang/Untergang bei `0.5 ∓ d/2` liegen; bei `d == 0.5` ist die Verzerrung exakt aus.
+  Die Texte „0.25 = Sonnenaufgang“ gelten dann nur noch im Sommer (`HcNodeDocs.cpp:2608`,
+  `EditorHelp.cpp:1302` anpassen).
+* Grenze: Der Himmel wird unter ~15° Sonnenhöhe zur Dämmerung (`SkyShaderSource.h:2632`).
+  Sun Height im Inspector auf mindestens 20° klemmen, sonst ist der Wintermittag ein Abend.
+* `HorizonWorld::syncEnvironmentLights` (`HorizonWorld.cpp:268`) spiegelt heute die unveränderte
+  `sunColor` auf die Lichter und muss die Jahreszeit-Farbe bekommen.
+* Inspector: Tabelle unter dem Environment-Header (`InspectorPanel.cpp:1282`), ein Hilfe-Eintrag
+  je Spalte (`"Environment/Sun Height"` ...), dazu der Season-Regler.
+
+### (c) Transport zum Shader
+
+* `heLight.weather2.y = season` in `FillMaterialWeather`; neuer Knoten `MatNodeType::Season`
+  (gibt den Rohwert aus), emittiert einmal als GLSL wie der Weather-Knoten (`MaterialGraph.cpp:1263`).
+* `MF_Season` (`Engine/MaterialFunctions/Season/MF_Season.hasset`, Id `0x499`), flach, alle Eingänge
+  mit Default. Ausgänge: `Season A`, `Season B` (0..3), `Blend`, dazu für Materialien ohne
+  Jahreszeit-Texturen `Season Tint` (Farbe) und `Leaf Density` (0..1, im Winter kahl). Die beiden
+  letzten Namen sind die, die Thema 363 Schritt 7 als Parameter anlegt.
+* Eintragen: `weatherFunctionLoader()` (`WeatherMaterialFunctions.cpp:86`), `matfn_gen`
+  (`MatFnGen/main.cpp:556`), `landscape_tex_gen` (`main.cpp:1032`), `knownOccupant`
+  (`test_engine_materials.cpp:382`).
+
+### (d) Array-Layout und RVT
+
+* **Dünn besetzte Jahreszeit-Blöcke.** Ein Block = eine Rolle in einer Jahreszeit (V Slices).
+  Die vier Sommer-Blöcke bleiben vorn, dahinter nur die Blöcke, für die es eine Textur gibt. Die
+  Gruppentabelle (`AutoLandscapeMaterial.h:146`) bekommt je Rolle vier Blocknummern (ohne eigene
+  Textur = Sommer-Block); der Builder setzt `Groups` = Blockzahl und wählt Block A/B über `MF_Season`.
+* Speicher bei 2048², V = 3, BC7 (5,3 MB je Slice und Map, drei Maps):
+
+| Gruppe | Blöcke heute -> neu | Slices | VRAM |
+|---|---|---|---|
+| Forest (Forest Floor x3) | 4 -> 7 | 13 -> 22 | 207 -> 350 MB |
+| Grassland (Meadow x3) | 4 -> 7 | 13 -> 22 | 207 -> 350 MB |
+| Mountains (Grass, Dirt, Rock x3) | 4 -> 13 | 13 -> 40 | 207 -> 636 MB |
+| Desert | 4 | 13 | unverändert |
+| Voll besetzt (verworfen) | 16 | 49 | 780 MB je Gruppe |
+
+* **RVT:** Die Jahreszeit-Mischung steht vor dem Write (sonst kostet sie jeden Frame Texturlesungen
+  und RVT wäre umsonst). Der auf 1/16 gerundete Season-Wert geht in `tileGroundKey`
+  (`RvtLandscapeTiles.cpp:21-35`); eine Änderung malt alle Pages neu, über das vorhandene
+  Mal-Budget. Ein harter Wechsel ist ein Neu-Malen, ein Fade höchstens 16 je Jahreszeit.
+  `RvtSplit` darf den Season-Knoten nicht als „eingefroren“ warnen.
+* **Gebackenes:** RVT-Basis ist über den Page-Hash geschlüsselt und fällt außerhalb der gebackenen
+  Jahreszeit von selbst aufs Malen zurück. Fernbild und GI lesen Slice-Mittelfarben und brauchen die
+  Mittel der Jahreszeit-Blöcke plus dieselbe A/B-Wahl. HLOD-Chunks: erst prüfen, ob der Bäcker nach
+  Thema 355 Schritt 11 noch lebt.
+
+## 4. Schritte (so im Hive eingetragen, Schritt-Ids 1992-1999)
+
+| # | Schritt | Dateien | Fertig, wenn | Kann starten |
+|---|---|---|---|---|
+| 2 | Season-Wert, Sky-Tabelle als Daten, API, Fade, Inspector, `HE_DUMP_SEASON` | `EnvironmentFields.h`, `EnvironmentComponent.h`, `SceneSerializer.cpp`, `SceneSystems.cpp`, `EngineApi.cpp`, `InspectorPanel.cpp`, `EditorHelp.cpp` | alte Szene lädt mit season 1 und neutraler Tabelle; Roundtrip-Test; Script setzt/liest; Fade Winter -> Frühling läuft vorwärts; Help-Audit grün | sofort |
+| 3 | `weather2.y`, Season-Knoten, `MF_Season` | `LightPacking.cpp`, `MaterialGraph.*`, neu `SeasonMaterialFunctions.*`, Gen-Tools | Codegen-Tests GLSL/HLSL/MSL, Builder-Parität, Zyklus-Randfälle (3.5, -0.5, 4.2), ein Handgraph ruft die Funktion | nach 2 |
+| 4 | Himmel: Sonnenbahn, Daylight, Sky Tint, Cloud Offset, Lichter | `EnvironmentPush.cpp`, `EnvironmentSettings.h`, `RenderExtractor.*`, `SkyShaderSource.h`, `MetalRenderer.mm`, Backends (`setDayNight`) | Sommer bitgleich zu vorher auf D3D11/D3D12/Vulkan/GL (NN-WS03), vier Jahreszeit-Bilder, Pass-p50 unverändert; Metal als offener Mac-Schritt | nach 2, parallel zu 3 |
+| 5 | Pack und Builder: Jahreszeit-Blöcke, `<Rolle>_<Jahreszeit>_<Map>.png` | `LandscapeTexGen/main.cpp`, `AutoLandscapeMaterial.*` | Sommer-Graph ohne Jahreszeit-Texturen bytegleich; Parität; Platzhalter-Arrays rendern | nach 3 UND nach Thema 355 Schritt 11 im Release-Branch |
+| 6 | RVT-Schlüssel, Fernbild, GI-Mittel | `RvtLandscapeTiles.cpp`, `RvtSplit.*`, `LandscapeFarBake.*`, `GiAutoLandscape.cpp` | Wechsel Sommer -> Winter malt nah und fern neu, kein grüner Horizont; Mal-Zeit gemessen | nach 5 |
+| 7 | Echte Texturen packen und hochladen | EngineContent | vier Gruppen, vier Jahreszeiten im Bild | nach 5, braucht den Menschen |
+| 8 | Laub/Gras nutzt `MF_Season` + Schnee-Funktion | `MatGen/main.cpp`, Handbuch | ein Nicht-Landscape-Material reagiert ohne eigenen Shadercode | nach 3; mit Thema 363 abstimmen |
+| 9 | Abnahme, Handoff | | he_tests grün, fünf Backends, CI | zuletzt |
+
+Schritte 2, 3 und 4 fassen keine Landscape-Datei an und laufen neben Thema 355. Schritt 5 teilt
+`AutoLandscapeMaterial.cpp` mit 355 und 329 und wartet; das Hive startet je Thema nur einen Schritt
+zur Zeit und in dieser Reihenfolge, Schritt 5 also nicht losschicken, bevor 355 Schritt 11 gemergt ist.
+
+## 5. Offene Punkte für den Menschen
+
+1. **Farben und Wolken relativ zum Sommer** (Faktor/Aufschlag statt absoluter Werte je Eintrag)?
+   Empfohlen, weil nur so der Sommer garantiert bitgleich bleibt.
+2. **Mountains kostet 636 MB statt 207 MB.** Annehmen, oder Jahreszeit-Blöcke von Grass/Dirt nur
+   mit einer Variante packen (braucht eine Variantenzahl je Block im Codegen)?
+3. **Alte Arrays mit neuem Material** sehen falsch aus (V wird aus der Tiefe geteilt). Empfohlen:
+   Arrays mit Jahreszeiten bekommen neue Dateinamen und Ids (ab `0x4CC`), die alten bleiben liegen.
+4. **Mountains Rock:** die Auswahl im Auftrag vom 2.11. nennt für Mountains nur Grass/Dirt; Post 2068
+   sagt, Rock habe ebenfalls vier Jahreszeiten. Liegt die Rock-Auswahl vor?
+
+## Handoff
+
+- **Topic / step:** Thema 330 (Jahreszeiten), Schritt 1 von 9 (Design)
+- **Branch / commit:** release/0.8.0 @ 95719458f, dieses Dokument nicht committet
+- **Done:** Design steht: Season-Wert, Sky-Tabelle, Shader-Transport, Array-Layout, RVT-Anschluss, neue Schrittfolge.
+- **Files touched:** nur `docs/seasons-plan-2026-12-04.md`
+- **Verified:** Fundstellen in Abschnitt 2 durch Lesen des Codes (zwei Sichtungen, 4.12.). Hive-Posts 2065/2068 und die sieben Schritte im Volltext gelesen.
+- **Not verified:** nichts gebaut, nichts gerendert. Speicherzahlen sind aus `docs/landscape-slope-variants-2026-11-03.md` gerechnet, nicht gemessen. Ob `0x499` wirklich frei ist, hat kein Test bestätigt. Fernbild/GI: nur die Bake-Seite gelesen, nicht wie die Mittelfarben zur Laufzeit gemischt werden. Thema-329-Worktree (Path-Layer) nicht gelesen.
+- **Decisions taken:** Season auf der Sky-Entity über die X-Liste; Tabelle wird nur auf die gepushte Kopie angewandt; Transport in `weather2.y`; dünn besetzte Blöcke statt 4x Arrays; Jahreszeit vor dem RVT-Write mit gerundetem Wert im Kachel-Schlüssel.
+- **Decisions suggested, not taken:** die vier Punkte in Abschnitt 5; `merge_into` des Themas zeigt noch auf den 329-Branch, gemeint ist `release/0.8.0`.
+- **Pending:** Schritte 2, 3, 4, dann 5-7 nach Thema 355 Schritt 11, dann 8 und 9.
+- **Traps:** `makeEnvironmentSettings` verändert sein Argument (rückt `timeOfDay` vor), Jahreszeit also auf die Rückgabe. Ein fünfter Graph-Texturplatz schlägt nicht fehl, er liest `heTex0`. `test_scene_serializer.cpp:1334` nagelt die Schlüssel auf der Platte fest. Die Kommentare zu `0x41F` „frei“ sind falsch.
+- **Next steps:** 1. Topic-Branch von `release/0.8.0`. 2. `season` in `EnvironmentFields.h:13ff` eintragen, Test „alte Szene = Sommer“. 3. `SeasonSky`-Tabelle mit JSON-Unterobjekt. 4. Fade neben `SceneSystems.cpp:141`, API-Zeile nach `World.Water.disturb`. 5. Inspector + Hilfe, `python3 scripts/editor_help_audit.py --check`.

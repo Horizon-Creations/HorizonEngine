@@ -72,16 +72,16 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // ── Parameters (column 0) ────────────────────────────────────────────────
     const int pGroundTile = w.param(kAutoLandscapeParamGroundTile, 2.0f, 0.25f, 16.0f, "Tiling",
         "Metres one Grass / Dirt texture covers (world space).");
-    const int pRockTile   = w.param(kAutoLandscapeParamRockTile, 4.0f, 0.25f, 32.0f, "Tiling",
+    const int pRockTile   = w.param(kAutoLandscapeParamRockTile, 8.0f, 0.25f, 32.0f, "Tiling",
         "Metres one Rock / Snow texture covers (world space).");
     // The other two rock sizes (group.rockBySize): a larger tile reads as larger blocks, a smaller one as
     // smaller stones. Boulder Slope is where the large rock takes over from the medium one.
     int pBoulderTile = -1, pPebbleTile = -1, pBoulderSlope = -1;
     if (group.rockBySize)
     {
-        pBoulderTile = w.param(kAutoLandscapeParamBoulderTile, 12.0f, 0.25f, 64.0f, "Tiling",
+        pBoulderTile = w.param(kAutoLandscapeParamBoulderTile, 24.0f, 0.25f, 64.0f, "Tiling",
             "Metres one large rock texture (the steep faces) covers (world space).");
-        pPebbleTile = w.param(kAutoLandscapeParamPebbleTile, 1.5f, 0.1f, 16.0f, "Tiling",
+        pPebbleTile = w.param(kAutoLandscapeParamPebbleTile, 3.0f, 0.1f, 16.0f, "Tiling",
             "Metres one small rock texture (stones on gentle slopes) covers (world space).");
         pBoulderSlope = w.param(kAutoLandscapeParamBoulderSlope, group.boulderSlope, 0.0f, 1.0f, "Rock",
             "Slope (1 - normal.y) where the large rock takes over from the medium rock; the small rock gives way "
@@ -112,6 +112,10 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         "Slope (1 - normal.y) where automatic standing water has faded out completely; it starts to thin "
         "out from a fifth of that, and the damp ground beside a puddle fades out at twice it. "
         "0.08 ~ 23 degrees. Painted puddles ignore it.");
+    // Last of the float parameters: it came later, and the ones before it keep their slots.
+    const int pBreakup    = w.param(kAutoLandscapeParamSlopeBreakup, 1.0f, 0.0f, 2.0f, "Rock",
+        "How far noise moves the slope that picks the rock size (small / medium / large), so the sizes change in "
+        "irregular patches instead of along slope lines (0 = slope lines).");
     // The procedural snow / sand (MF_ProceduralSnow / MF_ProceduralSand). The defaults are the
     // functions' own, the colours the references': see where they are wired below.
     const int pSnowColor = w.node(T::ParamColor, 0);
@@ -154,6 +158,33 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     const int nrm    = w.node(T::NormalWS, 1);
     const int nsplit = w.op(T::SplitRGBA, 1, { { nrm } });
     r.slope = w.op(T::Subtract, 1, { { one }, { nsplit, 1 } });
+    // The slope the ROCK SIZES read (not where rock starts: that edge, the belt, snow and puddles keep the true
+    // slope, as the GI colour and the mesh rules assume): slope x (1 + (fbm - 0.5) x Slope Breakup).
+    const int halfC = w.constF(0.5f, 1);
+    auto worldFbm = [&](float metres) {
+        const int n = w.op(T::Fbm, 1, { { xz }, { w.constF(1.0f / metres, 1) } });
+        r.graph.findNode(n)->p[0] = 1.0f;   // integer hash, as the dirt patches (same number on every driver)
+        return n;
+    };
+    const int slopeWob = w.op(T::Multiply, 1, { { w.op(T::Subtract, 1, { { worldFbm(18.0f) }, { halfC } }) }, { pBreakup } });
+    const int rockSlopeIn = w.op(T::Multiply, 1, { { r.slope }, { w.op(T::Add, 1, { { one }, { slopeWob } }) } });
+    // Which variant of Grass / Dirt a place shows: patches of two world noises (variant 1 where the first is
+    // high, variant 2 over both where the second is), not a draw per hex. A hex of its own variant reads as a
+    // hexagon on the ground (docs/landscape-rock-by-slope-2026-11-04.md); inside a patch the hexes only differ
+    // by offset and turn. Two noises, because on one the middle variant is only the contour between the others.
+    struct Patches { int t1, t2, can[3]; };
+    Patches patches;
+    {
+        const int n1 = worldFbm(16.0f), n2 = worldFbm(23.0f), wd = w.constF(0.1f, 1), eps = w.constF(0.01f, 1);
+        const int e1 = w.constF(0.45f, 1), e2 = w.constF(0.5f, 1);
+        patches.t1 = w.ramp(e1, wd, { n1 }, 1);
+        patches.t2 = w.ramp(e2, wd, { n2 }, 1);
+        auto below = [&](int n, int e) { return w.op(T::Less, 1, { { n }, { w.op(T::Add, 1, { { w.op(T::Add, 1, { { e }, { wd } }) }, { eps } }) } }); };
+        auto above = [&](int n, int e) { return w.op(T::Greater, 1, { { n }, { w.op(T::Subtract, 1, { { e }, { eps } }) } }); };
+        patches.can[0] = w.op(T::And, 1, { { below(n1, e1) }, { below(n2, e2) } });
+        patches.can[1] = w.op(T::And, 1, { { above(n1, e1) }, { below(n2, e2) } });
+        patches.can[2] = above(n2, e2);
+    }
     // The weather, read once: Wetness (pin 0) and Snow Cover (pin 3) drive the procedural surfaces.
     const int weather = w.node(T::Weather, 1);
 
@@ -179,6 +210,9 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // own material, role + 4 * group in the mix material.
     // `variant` >= 0 pins all three maps (and the unbombed debug read) to that variant of the role instead
     // of letting every hex draw its own: one rock size per read (see the Rock block below).
+    // Rock is read on hexes twice as large (a whole repeat each): half a repeat cuts a rock's blocks and
+    // cracks apart, and nothing of its structure is left to see. Set around the rock reads below.
+    int cellPin = pCell;
     auto layerAt = [&](int slice, int uv, int seed, int variant = -1) {
         LayerReads lr;
         const int variantC = variant >= 0 ? w.constF(static_cast<float>(variant), 2) : -1;
@@ -196,9 +230,12 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
             bn->p[2] = static_cast<float>(seed);
             r.graph.connect(uv, 0, b, 0);
             r.graph.connect(slice, 0, b, 1);
-            r.graph.connect(pCell, 0, b, 2);
+            r.graph.connect(cellPin, 0, b, 2);
             r.graph.connect(groups, 0, b, 3);
             if (variantC >= 0) r.graph.connect(variantC, 0, b, 4);
+            // Level: these normal maps do not average to straight up (the rock slices lean by up to 0.15), and a
+            // turned hex turns that lean with it, so every hex was lit differently: light and dark hexagons on a slope.
+            if (bombed == T::NormalMapArrayBombSample) r.graph.connect(groups, 0, b, 5);   // any wire switches it on
             // Compile-time choice: the untaken read is never emitted.
             const int sw = w.op(T::StaticSwitch, 2, { { b }, { p } });
             r.graph.findNode(sw)->s = kAutoLandscapeSwitchBombing;
@@ -225,6 +262,38 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         lr.normal = w.op(T::Lerp, 2, { { b.normal }, { a.normal }, { pickMix, 2 } });
         lr.mask   = w.op(T::Lerp, 2, { { b.mask },   { a.mask },   { pickMix, 2 } });
         lr.height = w.op(T::SplitRGBA, 2, { { lr.mask } });
+        return lr;
+    };
+    // One blend stage over the three channels.
+    struct Surface { int albedo, normal, mask; };
+    auto blend = [&](const Surface& a, const LayerReads& b, int t, int col) {
+        return Surface{ w.op(T::Lerp, col, { { a.albedo }, { b.albedo }, { t } }),
+                        w.op(T::Lerp, col, { { a.normal }, { b.normal }, { t } }),
+                        w.op(T::Lerp, col, { { a.mask },   { b.mask },   { t } }) };
+    };
+    // A read behind an If: see "Layer gates" below for what the conditions are.
+    const bool gated = view == AutoLandscapeView::Lit || view == AutoLandscapeView::Normal
+                    || view == AutoLandscapeView::Surface || view == AutoLandscapeView::BaseColor;
+    auto gate = [&](LayerReads& lr, int cond, int col) {
+        if (!gated) return;
+        const int zeroC = w.node(T::ConstColor, col);
+        { MatGraphNode* c = r.graph.findNode(zeroC); c->p[0] = c->p[1] = c->p[2] = 0.0f; }
+        lr.albedo = w.op(T::If, col, { { cond }, { lr.albedo }, { zeroC } });
+        lr.normal = w.op(T::If, col, { { cond }, { lr.normal }, { zeroC } });
+        lr.mask   = w.op(T::If, col, { { cond }, { lr.mask },   { zeroC } });
+        lr.height = w.op(T::SplitRGBA, col, { { lr.mask } });
+    };
+    // The three variants of a role, each read only inside its patches (`gate`; `also` >= 0 is a condition
+    // the whole role sits behind, folded into each read's own If instead of an If around three).
+    struct Variants { LayerReads v[3]; };
+    auto byPatch = [&](Variants vs, int also, int col) {
+        for (int k = 0; k < 3; ++k)
+            gate(vs.v[k], also < 0 ? patches.can[k] : w.op(T::And, col, { { also }, { patches.can[k] } }), col);
+        const Surface a = blend({ vs.v[0].albedo, vs.v[0].normal, vs.v[0].mask }, vs.v[1], patches.t1, col);
+        const Surface b = blend(a, vs.v[2], patches.t2, col);
+        LayerReads lr;
+        lr.albedo = b.albedo; lr.normal = b.normal; lr.mask = b.mask;
+        lr.height = w.op(T::SplitRGBA, col, { { lr.mask } });
         return lr;
     };
     // A surface the procedural functions make, as the three channel sets the blends take: albedo and
@@ -356,7 +425,8 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         const int role0 = w.constF(0.0f, 2);
         auto sideOf = [&](int groupPin) {
             const int slice = w.op(T::Add, 2, { { role0 }, { w.op(T::Multiply, 2, { { pick, groupPin }, { four } }) } });
-            const LayerReads rd = layerAt(slice, uvGround, 11);
+            const LayerReads rd = byPatch({ { layerAt(slice, uvGround, 11, 0), layerAt(slice, uvGround, 11, 1),
+                                              layerAt(slice, uvGround, 11, 2) } }, -1, 2);
             const int isDesert = w.op(T::Greater, 2, { { pick, groupPin }, { w.constF(2.5f, 2) } });
             LayerReads o;
             o.albedo = w.op(T::Lerp, 2, { { rd.albedo }, { sand.albedo }, { isDesert } });
@@ -376,8 +446,12 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         grass = rvt ? plainSand() : makeSand();
     }
     else
-        grass = layer(AutoLandscapeLayer::Grass, uvGround, 11);
-    LayerReads       dirt  = layer(AutoLandscapeLayer::Dirt,      uvGround, 23);
+        grass = byPatch({ { layer(AutoLandscapeLayer::Grass, uvGround, 11, 0), layer(AutoLandscapeLayer::Grass, uvGround, 11, 1),
+                            layer(AutoLandscapeLayer::Grass, uvGround, 11, 2) } }, -1, 2);
+    // Dirt's variants are put together at its gate (the Ground block).
+    const Variants dirtV{ { layer(AutoLandscapeLayer::Dirt, uvGround, 23, 0), layer(AutoLandscapeLayer::Dirt, uvGround, 23, 1),
+                            layer(AutoLandscapeLayer::Dirt, uvGround, 23, 2) } };
+    LayerReads       dirt;
     // Rock: one texture, or (group.rockBySize) three by size. The sizes are the role's first three
     // variants — 0 medium (the rock this material always had, "Rock Tile Size"), 1 large, 2 small — each
     // pinned to its variant and tiled on its own: the same photograph covers more ground per repeat at
@@ -385,6 +459,7 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // 1-variant array the three read the same slice: one rock at three tilings. In the mix material the
     // arrays hold V variants of every group's role (slice (group * 4 + role) * V + variant).
     LayerReads       rock, rockMedium, rockLarge, rockSmall;
+    cellPin = w.op(T::Multiply, 2, { { pCell }, { w.constF(2.0f, 2) } });
     if (!group.rockBySize)
         rock = layer(AutoLandscapeLayer::Rock, uvRock, 37);
     else
@@ -395,6 +470,7 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         rockSmall  = layer(AutoLandscapeLayer::Rock, w.op(T::Divide, 1, { { xz }, { pPebbleTile } }), 43,
                            kAutoLandscapeRockVariantSmall);
     }
+    cellPin = pCell;
     // Snow is MF_ProceduralSnow, in every group: noise in world space has no tile and no hex seam to
     // hide, and nothing to read. Cover is the weather's Snow Cover slider, Melt its wetness (rain
     // melts it); it takes no gate (see below). The Weather node, not MF_WeatherSnow's Cover output,
@@ -424,13 +500,6 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         const int d = w.op(T::Subtract, col, { { hA, pinA }, { hB, pinB } });
         const int m = w.op(T::Multiply, col, { { d }, { pHeight } });
         return w.op(T::Multiply, col, { { m }, { scale } });
-    };
-    // One blend stage over the three channels.
-    struct Surface { int albedo, normal, mask; };
-    auto blend = [&](const Surface& a, const LayerReads& b, int t, int col) {
-        return Surface{ w.op(T::Lerp, col, { { a.albedo }, { b.albedo }, { t } }),
-                        w.op(T::Lerp, col, { { a.normal }, { b.normal }, { t } }),
-                        w.op(T::Lerp, col, { { a.mask },   { b.mask },   { t } }) };
     };
 
     // ── Painted weights (column 6, read here: the layer gates below need them) ─
@@ -472,21 +541,11 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // condition fails the weight is exactly 0 whatever the layer's texels hold, so
     // reading zeros instead changes no pixel; the If is a real branch, so the 9
     // bombed taps of the layer (albedo, normal, mask x 3 hexes) are not run there.
-    // Grass stays ungated: it is the ground everything else lies on. The mask views
+    // Grass has no gate of its own (it is the ground everything else lies on); its variants and Dirt's
+    // are each read only inside their noise patches (byPatch). The mask views
     // are not gated: they are the automatic masks alone and read no weightmap. Snow has no gate
     // either: it is a function call, which the code generator never moves into a branch (a
     // function body is not branch-pure), so an If around it would only be a mix().
-    const bool gated = view == AutoLandscapeView::Lit || view == AutoLandscapeView::Normal
-                    || view == AutoLandscapeView::Surface || view == AutoLandscapeView::BaseColor;
-    auto gate = [&](LayerReads& lr, int cond, int col) {
-        if (!gated) return;
-        const int zeroC = w.node(T::ConstColor, col);
-        { MatGraphNode* c = r.graph.findNode(zeroC); c->p[0] = c->p[1] = c->p[2] = 0.0f; }
-        lr.albedo = w.op(T::If, col, { { cond }, { lr.albedo }, { zeroC } });
-        lr.normal = w.op(T::If, col, { { cond }, { lr.normal }, { zeroC } });
-        lr.mask   = w.op(T::If, col, { { cond }, { lr.mask },   { zeroC } });
-        lr.height = w.op(T::SplitRGBA, col, { { lr.mask } });
-    };
     auto possible = [&](Wire::Src x, int biasMax, int e0, int paint, int paintPin, int col) {
         const int upper = w.op(T::Add, col, { x, { biasMax } });
         const int can   = w.op(T::Greater, col, { { upper }, { e0 } });
@@ -511,7 +570,8 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         // Dirt: the noise patches (bias scale 0.1), the belt below the rock (no bias), or paint.
         const int noiseCan = possible({ dirtFbm }, w.op(T::Multiply, 3, { { pHeight }, { tenth } }), dirtE0, mD, 1, 3);
         const int beltCan  = w.op(T::Greater, 3, { { r.slope }, { beltE0 } });
-        gate(dirt, w.op(T::Or, 3, { { noiseCan }, { beltCan } }), 3);
+        const int dirtCan  = w.op(T::Or, 3, { { noiseCan }, { beltCan } });
+        dirt = byPatch(dirtV, gated ? dirtCan : -1, 3);
     }
     const int dirtT    = w.op(T::Add, 3, { { dirtFbm }, { heightBias(dirt.height, 2, grass.height, 2, tenth, 3) } });
     const int dirtW    = w.constF(0.06f, 3);
@@ -530,33 +590,44 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     {
         // Small stones on gentle rock slopes, medium rock between, large rock on steep faces: two slope
         // ramps, small -> medium halfway between Rock Slope and Boulder Slope, medium -> large at Boulder
-        // Slope, both over Rock Blend. The weights come from the slope alone (no height bias), so each
-        // size's read can sit behind an If on an upper bound of its own weight: its ramp's range widened
-        // by 0.01 (a float rounding margin; a read that is not needed costs nothing but time), and only
-        // where rock can show at all (rockCan, which includes paint). The size is a property of the
-        // slope, so painted rock gets it the same way.
+        // Slope, both over Rock Blend. Each size's read sits behind an If on an upper bound of its own
+        // weight: its ramp's range widened by the largest height bias plus 0.01 (a float rounding margin;
+        // a read that is not needed costs nothing but time), and only where rock can show at all (rockCan,
+        // which includes paint). The size is a property of the slope, so painted rock gets it the same way.
         const int half2    = w.constF(0.5f, 4);
-        const int eps      = w.constF(0.01f, 4);
+        const int eps0     = w.constF(0.01f, 4);
         const int midSum   = w.op(T::Add, 4, { { pRockSlope }, { pBoulderSlope } });
         const int midSlope = w.op(T::Multiply, 4, { { midSum }, { half2 } });
-        const int tMid     = w.ramp(midSlope, pRockBlend, { r.slope }, 4);
-        const int tBig     = w.ramp(pBoulderSlope, pRockBlend, { r.slope }, 4);
+        // Which size shows is not a slope line: two noises move it (the slow factor above and a finer offset),
+        // and the two rocks' height maps bend the edge like every other transition (heightBias, at half the
+        // strength: the gates below widen by it, and a wide band reads all three sizes).
+        const int sizeWob  = w.op(T::Multiply, 4, { { w.op(T::Subtract, 4, { { worldFbm(7.0f) }, { halfC } }) },
+                                                    { w.op(T::Multiply, 4, { { pBreakup }, { w.constF(0.3f, 4) } }) } });
+        const int sizeIn   = w.op(T::Add, 4, { { rockSlopeIn }, { sizeWob } });
+        const int sizeBias = w.op(T::Multiply, 4, { { pRockBlend }, { half2 } });
+        const int biasMax  = w.op(T::Multiply, 4, { { pHeight }, { sizeBias } });
+        const int eps      = w.op(T::Add, 4, { { eps0 }, { biasMax } });   // the gates' margin: rounding + the largest bias
         // Small stones: until the medium ramp has closed.
         const int midEnd   = w.op(T::Add, 4, { { w.op(T::Add, 4, { { midSlope }, { pRockBlend } }) }, { eps } });
-        const int smallCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Less, 4, { { r.slope }, { midEnd } }) } });
+        const int smallCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Less, 4, { { sizeIn }, { midEnd } }) } });
         // Medium: from where the medium ramp opens until the large one has closed.
         const int midBeg   = w.op(T::Subtract, 4, { { midSlope }, { eps } });
         const int bigEnd   = w.op(T::Add, 4, { { w.op(T::Add, 4, { { pBoulderSlope }, { pRockBlend } }) }, { eps } });
         const int mediumCan = w.op(T::And, 4, { { rockCan },
-            { w.op(T::And, 4, { { w.op(T::Greater, 4, { { r.slope }, { midBeg } }) },
-                                { w.op(T::Less, 4, { { r.slope }, { bigEnd } }) } }) } });
+            { w.op(T::And, 4, { { w.op(T::Greater, 4, { { sizeIn }, { midBeg } }) },
+                                { w.op(T::Less, 4, { { sizeIn }, { bigEnd } }) } }) } });
         // Large: from where the large ramp opens.
         const int bigBeg   = w.op(T::Subtract, 4, { { pBoulderSlope }, { eps } });
-        const int largeCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Greater, 4, { { r.slope }, { bigBeg } }) } });
+        const int largeCan = w.op(T::And, 4, { { rockCan }, { w.op(T::Greater, 4, { { sizeIn }, { bigBeg } }) } });
         gate(rockSmall,  smallCan,  4);
         gate(rockMedium, mediumCan, 4);
         gate(rockLarge,  largeCan,  4);
+        const int tMid = w.ramp(midSlope, pRockBlend, { w.op(T::Add, 4, { { sizeIn },
+                             { heightBias(rockMedium.height, 2, rockSmall.height, 2, sizeBias, 4) } }) }, 4);
         const Surface sm = blend({ rockSmall.albedo, rockSmall.normal, rockSmall.mask }, rockMedium, tMid, 4);
+        const int smSplit = w.op(T::SplitRGBA, 4, { { sm.mask } });
+        const int tBig = w.ramp(pBoulderSlope, pRockBlend, { w.op(T::Add, 4, { { sizeIn },
+                             { heightBias(rockLarge.height, 2, smSplit, 2, sizeBias, 4) } }) }, 4);
         const Surface sl = blend(sm, rockLarge, tBig, 4);
         rock.albedo = sl.albedo;
         rock.normal = sl.normal;

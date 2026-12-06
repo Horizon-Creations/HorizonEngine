@@ -1,4 +1,6 @@
 #include "Backends/Vulkan/VulkanRenderer.h"
+#include "Backends/Streamline/StreamlineDlss.h"   // NVIDIA DLSS through Streamline (AAMethod::DLSS)
+#include "HorizonRendering/Fsr1.h"                // FSR 1's constant blocks (render scale without a temporal upscaler)
 #include <MaterialGraph/RvtLookup.h>   // kRvtTableBinding (40..43), kRvtAlbedoColdBinding (44..46)
 #include <MaterialGraph/RvtSplit.h>    // matFindRvtVolumeParams (a GI-reflection landscape hit's RvtVolumeA/B)
 #include <ContentManager/BlockEncode.h> // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
@@ -19,6 +21,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/packing.hpp>
 #include <stdexcept>
+#include <map>
 #include <vector>
 #include <algorithm>
 #include <filesystem>
@@ -49,7 +52,9 @@
 #include <Backends/Vulkan/VulkanPipelineCacheFile.h> // on-disk VkPipelineCache (REN-808)
 #include <HorizonRendering/MaterialScalars.h>
 #include <HorizonRendering/RenderConstants.h>
+#include <HorizonRendering/CloudDeck.h>      // which transparent draws lie behind the 3D cloud deck
 #include <HorizonRendering/SkyFrameParams.h>
+#include <HorizonRendering/MotionBlurShared.h>   // HE::motionBlurReproject / motionBlurParams
 #include <HorizonRendering/SkyNoise3D.h>
 #include <HorizonRendering/SkyShaderSource.h> // the GL sky, compiled to SPIR-V for the sky pass
 #include <HorizonRendering/SkyEnvBake.h>     // shared CPU sky bake (graph materials' heSkyEnv)
@@ -62,12 +67,21 @@
 #include <HorizonRendering/GraphTextureMisses.h> // graph-texture misses forgotten per content epoch
 #include <MaterialGraph/MaterialGraph.h>      // kMatMaxGraphTextures (heTexP0..3)
 
+#ifndef VK_KHR_compute_shader_derivatives
+// Vulkan headers older than 1.3.296 (Ubuntu's) lack the KHR name; it is VK_NV_compute_shader_derivatives promoted, with
+// the same feature struct and sType (FSR's shaders ask for it, createDevice).
+#define VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME "VK_KHR_compute_shader_derivatives"
+#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR \
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_NV
+typedef VkPhysicalDeviceComputeShaderDerivativesFeaturesNV VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR;
+#endif
+
 static constexpr uint32_t k_maxFramesInFlight = 2;
 
 static void vkCheck(VkResult r, const char* msg)
 {
     if (r != VK_SUCCESS)
-        throw std::runtime_error(std::string("Vulkan: ") + msg);
+        throw std::runtime_error(std::string("Vulkan: ") + msg + " (VkResult " + std::to_string(static_cast<int>(r)) + ")");
 }
 
 namespace
@@ -217,6 +231,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     createScenePipeline();  HE_LOG_INFO(RHI, "%s", "VulkanRenderer: scene pipeline created");
     createCube();           HE_LOG_INFO(RHI, "%s", "VulkanRenderer: initialized successfully");
     createPostFXPipelines();
+    m_fsr.load();   // AMD FSR's loader DLL beside the engine, if it is there (supportsFSR)
     createSkyPipeline();         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: sky pipeline created");
     createDebugLinePipeline();   HE_LOG_INFO(RHI, "%s", "VulkanRenderer: debug line pipeline created");
     createSSAOPipeline();        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: SSAO pipeline created");
@@ -283,7 +298,11 @@ void VulkanRenderer::Shutdown()
     destroyDebugLinePipeline();
     destroyRibbonMeshes();
     destroyPostFXResources();      // the G-buffer targets with them
-    destroyFogResources();         // its Apply pipeline is built against the underwater fog's render pass
+    m_fsr.destroy();               // its resources live on the device (the GPU is idle above)
+    destroyFgHudless();            // (the FG context goes with the proxy swapchain, destroySwapchain below)
+    destroyFgUi();
+    if (m_fgUiRP) { vkDestroyRenderPass(m_device, m_fgUiRP, nullptr); m_fgUiRP = VK_NULL_HANDLE; }
+    destroyFogResources();       // its Apply pipeline is built against the underwater fog's render pass
     destroyDeferredPipelines();    // before the material pipelines' render passes go
     destroyPostFXPipelines();
     // SSAO viewport-size targets (already freed by destroyViewportResources below,
@@ -385,6 +404,12 @@ void VulkanRenderer::Shutdown()
     if (m_ssaoWhiteMem)         { vkFreeMemory           (m_device, m_ssaoWhiteMem,          nullptr); m_ssaoWhiteMem         = VK_NULL_HANDLE; }
     // Skeletal mesh skinning resources
     destroySkeletalMeshCache();
+    if (m_fsrRxPipe) { vkDestroyPipeline(m_device, m_fsrRxPipe, nullptr); m_fsrRxPipe = VK_NULL_HANDLE; }
+    if (m_fsrRxPL)   { vkDestroyPipelineLayout(m_device, m_fsrRxPL, nullptr); m_fsrRxPL = VK_NULL_HANDLE; }
+    if (m_fsrRxPool) { vkDestroyDescriptorPool(m_device, m_fsrRxPool, nullptr); m_fsrRxPool = VK_NULL_HANDLE; }
+    if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
+    if (m_skinVelPipe)         { vkDestroyPipeline      (m_device, m_skinVelPipe,        nullptr);  m_skinVelPipe         = VK_NULL_HANDLE; }
+    if (m_skinVelPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinVelPipeLayout,  nullptr);  m_skinVelPipeLayout   = VK_NULL_HANDLE; }
     if (m_skinnedPipelineHDR)  { vkDestroyPipeline      (m_device, m_skinnedPipelineHDR, nullptr);  m_skinnedPipelineHDR  = VK_NULL_HANDLE; }
     if (m_skinnedPipeline)     { vkDestroyPipeline      (m_device, m_skinnedPipeline,    nullptr);  m_skinnedPipeline     = VK_NULL_HANDLE; }
     if (m_skinnedPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinnedPipeLayout,  nullptr);  m_skinnedPipeLayout   = VK_NULL_HANDLE; }
@@ -408,6 +433,9 @@ void VulkanRenderer::Shutdown()
         if (m_boneUBOPtr[i])  { vkUnmapMemory(m_device, m_boneUBOMem[i]); m_boneUBOPtr[i] = nullptr; }
         if (m_boneUBO[i])     { vkDestroyBuffer(m_device, m_boneUBO[i],   nullptr); m_boneUBO[i]    = VK_NULL_HANDLE; }
         if (m_boneUBOMem[i])  { vkFreeMemory  (m_device, m_boneUBOMem[i], nullptr); m_boneUBOMem[i] = VK_NULL_HANDLE; }
+        if (m_prevBoneUBOPtr[i]) { vkUnmapMemory(m_device, m_prevBoneUBOMem[i]); m_prevBoneUBOPtr[i] = nullptr; }
+        if (m_prevBoneUBO[i])    { vkDestroyBuffer(m_device, m_prevBoneUBO[i], nullptr); m_prevBoneUBO[i] = VK_NULL_HANDLE; }
+        if (m_prevBoneUBOMem[i]) { vkFreeMemory(m_device, m_prevBoneUBOMem[i], nullptr); m_prevBoneUBOMem[i] = VK_NULL_HANDLE; }
     }
     // Destroy secondary windows first
     for (auto& [sdlWin, wd] : m_extraWindows)
@@ -469,6 +497,13 @@ void VulkanRenderer::Shutdown()
     if (m_renderPass)  vkDestroyRenderPass (m_device,   m_renderPass,  nullptr);
     destroySwapchain();
     savePipelineCache();     // every pipeline is built by now; ImGui shut down before us
+    // Streamline after the swapchain it saw made and destroyed, before the device and the instance.
+    HE::StreamlineDlss::instance().shutdown();
+    HE::XessSr::instance().shutdown();   // its context before the device
+    SetLatencyInputPointHook({});
+    m_antiLag.shutdown();                // Anti-Lag back to the driver's control before the device
+    m_fsr.setPlainSwapchainFns({});
+    m_slDeviceWaitIdle = nullptr;
     if (m_device)   vkDestroyDevice    (m_device,              nullptr);
     if (m_surface)  vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
     if (m_debugMessenger)
@@ -585,6 +620,32 @@ void VulkanRenderer::Render()
     // ignored meanwhile, and the capture reads this very image. An sRGB
     // swapchain is left on the old path: the present pass would encode the
     // already gamma-encoded image a second time.
+    // FSR frame generation on the game's swapchain: the first frame that wants it makes the window's swapchain FSR's
+    // proxy (recreateSwapchain: one wait, once per run; on failure a plain swapchain again). FG then switches per frame.
+    const bool fgWant = m_fgWanted >= 2 && m_swapchainPostFx && m_postFxReady && fsrFrame() && m_fgQueues.present.queue
+                     && m_fsr.frameGenAvailable(m_physDevice, m_device);
+    if (fgWant && !m_fgTried)
+    {
+        m_fgTried = true;
+        m_fgProxyWanted = true;
+        recreateSwapchain();
+    }
+    // DLSS Frame Generation (Streamline, DLSS as the upscaler): loaded while the game wants it, and the swapchain made
+    // again through Streamline's proxies on each switch (NVIDIA's pattern: no overhead while it is off). Not on a
+    // swapchain FSR's frame generation already replaced (once per run).
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    const bool dlssgWant = m_fgWanted >= 2 && m_swapchainPostFx && m_postFxReady && dlssFrame() && sl.frameGenAvailable()
+                        && !m_fsr.swapchainReplaced();
+    if (sl.frameGenAvailable() && dlssgWant != sl.frameGenLoaded() && !m_fsr.swapchainReplaced())
+        recreateSwapchain(dlssgWant ? 1 : 0);
+    // Streamline's frame: one token for DLSS's constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G
+    // pairs them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
+    if (sl.initialized())
+    {
+        sl.beginFrame(++m_slFrameIndex);   // the token / sleep / SimulationStart came at LatencyInputPoint where it ran
+        sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
+    }
+
     const bool swapIsSrgb = m_swapFormat == VK_FORMAT_B8G8R8A8_SRGB
                          || m_swapFormat == VK_FORMAT_R8G8B8A8_SRGB
                          || m_swapFormat == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
@@ -596,7 +657,9 @@ void VulkanRenderer::Render()
     if (gameChain)
     {
         if (m_swapExtent.width > 0 && m_swapExtent.height > 0
-            && (!m_gameViewport || m_viewportW != m_swapExtent.width || m_viewportH != m_swapExtent.height))
+            && (!m_gameViewport || m_viewportW != m_swapExtent.width || m_viewportH != m_swapExtent.height
+                || m_sceneW != sceneSizeFor(m_swapExtent.width) || m_sceneH != sceneSizeFor(m_swapExtent.height)
+                || m_fsr1Tail != fsr1For(m_swapExtent.width, m_swapExtent.height)))
         {
             deviceWaitIdle();
             createViewportResources(m_swapExtent.width, m_swapExtent.height);
@@ -633,7 +696,9 @@ void VulkanRenderer::Render()
 
     // Resize viewport resources if the editor requested a different size.
     if (!gameChain && m_viewportReqW > 0 && m_viewportReqH > 0 &&
-        (m_viewportReqW != m_viewportW || m_viewportReqH != m_viewportH))
+        (m_viewportReqW != m_viewportW || m_viewportReqH != m_viewportH
+         || m_sceneW != sceneSizeFor(m_viewportReqW) || m_sceneH != sceneSizeFor(m_viewportReqH)   // or the upscale changed
+         || m_fsr1Tail != fsr1For(m_viewportReqW, m_viewportReqH)))                                 // or FSR 1 <-> a temporal one
     {
         deviceWaitIdle();
         createViewportResources(m_viewportReqW, m_viewportReqH);
@@ -655,6 +720,8 @@ void VulkanRenderer::Render()
         createShadowImages();
         writeShadowDescriptors();
         m_shadowSizeDirty = false;
+        HE_LOG_INFO(RHI, "VulkanRenderer: shadow cascades rebuilt at %ux%u (%d cascades, distance %.0f)",
+                    m_shadowSize, m_shadowSize, m_shadowSettings.cascadeCount, m_shadowSettings.distance);
     }
 
     // The game frame needs the full HDR set: without it DrawViewportFrame takes
@@ -664,19 +731,64 @@ void VulkanRenderer::Render()
     const bool useViewport = !gameChain && m_viewportImage != VK_NULL_HANDLE
                           && m_viewportW > 0 && m_viewportH > 0;
 
+    // Frame generation this frame: its context at the swapchain's size and the hudless copy target (a size change makes
+    // them again; the proxy itself was made again by the resize).
+    m_fgFrame = false;
+    m_dlssgFrame = false;
+    const bool fsrFg = fgWant && gameFrame && m_fsr.swapchainReplaced()
+                    && m_fsr.ensureFrameGen(m_physDevice, m_device, m_swapExtent.width, m_swapExtent.height, m_swapFormat,
+                                            VK_FORMAT_R8G8B8A8_UNORM);
+    const bool dlssFg = dlssgWant && gameFrame && sl.frameGenLoaded();
+    if (fsrFg || dlssFg)
+    {
+        if (!m_fgHudless || m_fgHudlessW != m_swapExtent.width || m_fgHudlessH != m_swapExtent.height)
+        {
+            deviceWaitIdle();
+            destroyFgHudless();
+            VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R8G8B8A8_UNORM;   // the viewport image's
+            ici.extent = { m_swapExtent.width, m_swapExtent.height, 1 };
+            ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT;
+            // A copy target FG reads, and copies from itself.
+            ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            if (vkCreateImage(m_device, &ici, nullptr, &m_fgHudless) == VK_SUCCESS)
+            {
+                VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, m_fgHudless, &req);
+                VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+                mai.allocationSize = req.size;
+                mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                if (vkAllocateMemory(m_device, &mai, nullptr, &m_fgHudlessMem) == VK_SUCCESS)
+                {
+                    vkBindImageMemory(m_device, m_fgHudless, m_fgHudlessMem, 0);
+                    m_fgHudlessW = m_swapExtent.width; m_fgHudlessH = m_swapExtent.height;
+                    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+                    vci.image = m_fgHudless; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+                    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                    if (vkCreateImageView(m_device, &vci, nullptr, &m_fgHudlessView) != VK_SUCCESS) m_fgHudlessView = VK_NULL_HANDLE;
+                }
+                else destroyFgHudless();
+            }
+            else m_fgHudless = VK_NULL_HANDLE;
+        }
+        m_fgFrame = fsrFg && m_fgHudless != VK_NULL_HANDLE;
+        m_dlssgFrame = dlssFg && m_fgHudless != VK_NULL_HANDLE && m_fgHudlessView != VK_NULL_HANDLE;
+        if (m_dlssgFrame) ensureFgUi(m_swapExtent.width, m_swapExtent.height);   // DLSS-G's UI buffer
+    }
+
     const uint32_t fi = m_currentFrame;
 
     {
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
         vkWaitForFences(m_device, 1, &m_frameFence[fi], VK_TRUE, UINT64_MAX);
     }
+    sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command buffer is recorded from here
 
     uint32_t imageIndex = 0;
     VkResult acq;
     {
         HE_PROFILE_SCOPE_N("AcquireImage");
-        acq = vkAcquireNextImageKHR(m_device, m_swapchain, UINT64_MAX,
-                                    m_imageReady[fi], VK_NULL_HANDLE, &imageIndex);
+        acq = m_fsr.acquireNextImage(m_device, m_swapchain, UINT64_MAX,   // FSR's proxy through FFX, else plain
+                                     m_imageReady[fi], VK_NULL_HANDLE, &imageIndex);
     }
     if (acq == VK_ERROR_OUT_OF_DATE_KHR)
     {
@@ -713,7 +825,12 @@ void VulkanRenderer::Render()
         // GI/SSAO/SSR, scene, PostFX, AA resolve, UI canvas. Lives in its own
         // method because RenderSceneImage() records exactly this and nothing of
         // the swapchain part below.
+        // Motion blur runs in, and its previous camera moves with, these real frames only (not a still or an RVT page).
+        m_mbRealFrame = true;
         DrawViewportFrame(cmd);
+        m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;   // whether it ran or not (GL's rule)
+        m_mbHasPrev      = true;
+        m_mbRealFrame    = false;
         if (gameFrame)
         {
             // The image is SHADER_READ_ONLY already (final AA / UI pass), but
@@ -729,6 +846,105 @@ void VulkanRenderer::Render()
             b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+
+            // FSR frame generation: configure, and on a jittered FSR frame its prepare on the upscaler's inputs (depth
+            // and velocity at the scene size, FSR's jitter; encodeFsr's conventions). The proxy generates in its present.
+            const bool fgOn = m_fgFrame && m_fgJitteredFrame && m_viewportDepthImage && m_taaVelocityImage;
+            if (fgOn || m_fgWasOn)
+            {
+                auto depthBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
+                                        VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+                    VkImageMemoryBarrier d{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+                    d.oldLayout = from; d.newLayout = to;
+                    d.srcQueueFamilyIndex = d.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    d.image = m_viewportDepthImage; d.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+                    d.srcAccessMask = sa; d.dstAccessMask = da;
+                    vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &d);
+                };
+                HE::VulkanFsr::FrameGen fg;
+                fg.cmd = cmd;
+                fg.swapchain = m_swapchain;
+                fg.enabled = fgOn;
+                fg.frameID = ++m_fgFrameId;
+                if (fgOn)
+                {
+                    depthBarrier(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };   // the velocity pass's writes, for compute
+                    mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                         0, 1, &mb, 0, nullptr, 0, nullptr);
+                    const glm::mat4& P = m_renderWorld.camera.projection;
+                    const float A = P[2][2], B = P[3][2];
+                    const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
+                    const uint64_t nowNs = SDL_GetTicksNS();
+                    fg.hudless  = { m_fgHudless, VK_FORMAT_R8G8B8A8_UNORM, m_fgHudlessW, m_fgHudlessH, false };
+                    fg.depth    = { m_viewportDepthImage, m_depthFormat, m_sceneW, m_sceneH, false };
+                    fg.velocity = { m_taaVelocityImage, VK_FORMAT_R16G16_SFLOAT, m_sceneW, m_sceneH, false };
+                    fg.renderW = m_sceneW; fg.renderH = m_sceneH;
+                    fg.displayW = m_swapExtent.width; fg.displayH = m_swapExtent.height;
+                    fg.jitter = m_fsrJitter;
+                    fg.nearZ = B / (A - 1.0f); fg.farZ = B / (A + 1.0f);   // as encodeFsr: the projection's own planes
+                    fg.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+                    fg.frameMs = m_fgLastNs ? float(double(nowNs - m_fgLastNs) * 1e-6) : 16.6f;
+                    fg.reset = !m_fgWasOn;
+                    fg.camPos = glm::vec3(inv[3]); fg.camUp = glm::normalize(glm::vec3(inv[1]));
+                    fg.camRight = glm::normalize(glm::vec3(inv[0])); fg.camForward = -glm::normalize(glm::vec3(inv[2]));
+                    m_fgLastNs = nowNs;
+                }
+                if (!m_fsr.frameGen(fg) && fgOn)
+                {
+                    static bool s_fgFailLogged = false;
+                    if (!s_fgFailLogged) { s_fgFailLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: FSR frame generation configure/prepare failed"); }
+                }
+                if (fgOn)
+                    depthBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                 VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
+                if (fgOn && !m_fgWasOn)
+                {
+                    m_fgPresents = 0; m_fgStatsBase = m_fsr.generatedFrames(); m_fgPresentBase = m_fsr.presentCount(m_swapchain);
+                    HE_LOG_INFO(RHI, "%s", "VulkanRenderer: FSR frame generation on (2x)");
+                }
+                else if (!fgOn && m_fgWasOn) HE_LOG_INFO(RHI, "%s", "VulkanRenderer: FSR frame generation off");
+                m_fgWasOn = fgOn;
+            }
+
+            // DLSS Frame Generation: its inputs tagged with this frame's token (the constants came with DLSS's evaluate),
+            // in the layouts they are in at the present, where Streamline's swapchain generates; then the mode.
+            if (sl.frameGenLoaded())
+            {
+                const bool dlssgOn = m_dlssgFrame && m_fgJitteredFrame && m_viewportDepthImage && m_taaVelocityImage;
+                if (dlssgOn)
+                {
+                    constexpr uint32_t kRT = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+                    HE::StreamlineDlss::FrameGenTags t;
+                    t.cmd = cmd;
+                    t.depth   = { m_viewportDepthImage, m_viewportDepthView, uint32_t(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL),
+                                  m_sceneW, m_sceneH, uint32_t(m_depthFormat),
+                                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+                    t.motion  = { m_taaVelocityImage, m_taaVelocityView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                                  m_sceneW, m_sceneH, uint32_t(VK_FORMAT_R16G16_SFLOAT), kRT };
+                    t.hudless = { m_fgHudless, m_fgHudlessView, uint32_t(m_fgHudlessLayout), m_fgHudlessW, m_fgHudlessH,
+                                  uint32_t(VK_FORMAT_R8G8B8A8_UNORM),
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+                    static const bool s_noUi = [] { const char* e = std::getenv("HE_DLSS_FG_NOUI"); return e && *e == '1'; }();
+                    if (m_fgUiValid && !s_noUi)   // HE_DLSS_FG_NOUI=1: hudless only (A/B)
+                        t.ui = { m_fgUi, m_fgUiView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), m_fgUiW, m_fgUiH,
+                                 uint32_t(VK_FORMAT_R8G8B8A8_UNORM), kRT };
+                    t.renderW = m_sceneW; t.renderH = m_sceneH; t.displayW = m_swapExtent.width; t.displayH = m_swapExtent.height;
+                    if (!sl.frameGenTag(t))
+                    {
+                        static bool s_tagLogged = false;
+                        if (!s_tagLogged) { s_tagLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: DLSS Frame Generation tags failed"); }
+                    }
+                }
+                sl.frameGenSetMode(dlssgOn ? m_fgWanted : 1, GetFrameGenerationDynamic());
+                if (dlssgOn && !m_dlssgWasOn) { m_dlssgRendered = m_dlssgShown = 0; }
+                m_dlssgWasOn = dlssgOn;
+            }
         }
     }
     else
@@ -795,7 +1011,31 @@ void VulkanRenderer::Render()
         m_overlayCallback(cmd);
     }
     vkCmdEndRenderPass(cmd);
-    gpuTimerEnd(cmd);   // frame-end timestamp (after all GPU work this frame)
+    // FSR's proxy takes its back buffer in SHADER_READ_ONLY (it composes and interpolates from it on its own queues;
+    // its first command expects that layout, the validation layer showed), not PRESENT_SRC as a real swapchain image.
+    if (m_fsr.swapchainReplaced())
+    {
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_swapImages[imageIndex]; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    // DLSS Frame Generation's back buffers are images of its own that its pacer copies from: it takes them in
+    // TRANSFER_SRC (the validation layer showed its first command expects that), not PRESENT_SRC.
+    else if (sl.frameGenLoaded())
+    {
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_swapImages[imageIndex]; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+    }
+    gpuTimerEnd(cmd);  // frame-end timestamp (after all GPU work this frame)
     vkEndCommandBuffer(cmd);
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -813,6 +1053,7 @@ void VulkanRenderer::Render()
         HE_PROFILE_SCOPE_N("Submit");
         submitGraphics(si, m_frameFence[fi]);
     }
+    sl.marker(HE::StreamlineDlss::Marker::RenderSubmitEnd);
 
     VkPresentInfoKHR pi{};
     pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -824,7 +1065,43 @@ void VulkanRenderer::Render()
     VkResult pres;
     {
         HE_PROFILE_SCOPE_N("Present");
-        pres = vkQueuePresentKHR(m_graphicsQueue, &pi);
+        sl.marker(HE::StreamlineDlss::Marker::PresentStart);
+        m_antiLag.presentPoint();   // VK_AMD_anti_lag's present stage, the same frame as the input stage
+        pres = m_fsr.queuePresent(m_graphicsQueue, &pi);   // FSR's proxy / Streamline's DLSS-G generate inside this
+        sl.marker(HE::StreamlineDlss::Marker::PresentEnd);
+    }
+    // HE_DLSS_FG_STATS=1: frames DLSS-G showed per rendered one (its own count, slDLSSGGetState), every 240 game frames.
+    if (sl.frameGenLoaded() && m_swapchainPostFx)
+    {
+        static const bool s_dgStats = [] { const char* e = std::getenv("HE_DLSS_FG_STATS"); return e && *e == '1'; }();
+        HE::StreamlineDlss::FrameGenState st;
+        if (s_dgStats && sl.frameGenState(st))
+        {
+            m_dlssgShown += st.presented;
+            ++m_dlssgPerFrame[std::min<uint32_t>(st.presented, 3)];
+            if (++m_dlssgRendered % 240 == 0)
+            {
+                HE_LOG_INFO(RHI, "VulkanRenderer: DLSS-G (%s): %llu shown / %llu rendered = %.2f, status 0x%x; last 240: "
+                            "%u x0 %u x1 %u x2 %u x3+", m_dlssgWasOn ? "on" : "off", static_cast<unsigned long long>(m_dlssgShown),
+                            static_cast<unsigned long long>(m_dlssgRendered), double(m_dlssgShown) / double(m_dlssgRendered),
+                            st.status, m_dlssgPerFrame[0], m_dlssgPerFrame[1], m_dlssgPerFrame[2], m_dlssgPerFrame[3]);
+                for (uint32_t& c : m_dlssgPerFrame) c = 0;
+            }
+        }
+    }
+    // HE_FSR_FG_STATS=1: frames FSR generated against frames rendered, every 240 game frames, and the proxy's own
+    // present count (~2x rendered with FG on). ~1 with FG 2x, 0 without.
+    if (m_swapchainPostFx)
+    {
+        static const bool s_fgStats = [] { const char* e = std::getenv("HE_FSR_FG_STATS"); return e && *e == '1'; }();
+        if (s_fgStats && ++m_fgPresents % 240 == 0)
+        {
+            const uint64_t gen = m_fsr.generatedFrames(), shown = m_fsr.presentCount(m_swapchain);
+            HE_LOG_INFO(RHI, "VulkanRenderer: frames (FG %s): %llu generated / %llu rendered = %.2f; proxy presents %llu",
+                        m_fgWasOn ? "on" : "off", static_cast<unsigned long long>(gen - m_fgStatsBase),
+                        static_cast<unsigned long long>(m_fgPresents), double(gen - m_fgStatsBase) / double(m_fgPresents),
+                        static_cast<unsigned long long>(shown - m_fgPresentBase));
+        }
     }
     // OUT_OF_DATE/SUBOPTIMAL after present: the image was still shown, but the
     // swapchain no longer matches the surface — rebuild for the next frame.
@@ -850,6 +1127,8 @@ void VulkanRenderer::Render()
 void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 {
     GpuPassScope _frame(this, "Scene");   // the passes inside it (shadow-free: SSAO, GI, SSR, decals) interrupt it
+    logFsrReactiveStats();   // HE_FSR_REACTIVE_STATS: last frame's mask (a device wait, witness runs only)
+    logTaaVelocityStats();   // HE_TAA_VELOCITY_STATS: last frame's motion (likewise)
     // The shadow, GI and SSAO depth passes and the geometry pass below all take
     // instance-buffer slots from this frame's arena (beginInstanceFrame). Reset here too, not
     // only in Render(): RenderSceneImage records this frame on its own. Same for
@@ -859,6 +1138,8 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     m_sceneMatOffset = 0;
 
     const bool useHDR = m_postFxReady && m_hdrFB && m_ldrFB && m_fxaaFB;
+    // Everything up to FSR draws at the scene size (smaller than the viewport while FSR upscales); the tail at the viewport's.
+    const uint32_t sW = m_sceneW, sH = m_sceneH;
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen HERE, before the first pass: the decal depth pre-pass, the sky and
@@ -867,8 +1148,39 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     // chain resolves it (the HDR branch below) is jittered; the targets were
     // synced to the mode at the top of Render (syncTaaTargets).
     m_taaFrame = useHDR && taaWanted() && m_taaHistoryFB[0] && m_taaVelocityFB
-              && m_taaW == m_viewportW && m_taaH == m_viewportH;
-    if (m_taaFrame)
+              && m_taaW == sW && m_taaH == sH
+              && !(upscalerFrame() && !m_mbRealFrame);   // FSR / DLSS: a still or an RVT page is drawn unjittered, outside its history
+    // FSR: its context sized scene -> viewport (made again on a size change: rare, a settings change) and its own
+    // jitter sequence. FSR gives the offset in pixels the way its dispatch wants it; the Vulkan clip has y down like the
+    // pixels, so the engine's clip shift is (x, y) — D3D12's is (x, -y). Witnessed at 0.5: (x, -y) 1.63 vs 1.36 off-diff.
+    const bool fsrCtx = useHDR && fsrFrame() && (m_taaFrame || sceneScaled());
+    if (fsrCtx && !m_fsr.sizedFor(sW, sH, m_viewportW, m_viewportH))
+    {
+        if (m_fsr.hasContext()) deviceWaitIdle();   // frames in flight still dispatch into the old context
+        m_fsrReset = true;
+    }
+    const bool fsrOk = fsrCtx && m_fsr.ensureContext(m_physDevice, m_device, sW, sH, m_viewportW, m_viewportH);
+    // Intel XeSS: initialised for the viewport size and the quality the scale names (the GPU idle before a re-init).
+    HE::XessSr& xess = HE::XessSr::instance();
+    const bool xessCtx = useHDR && xessFrame() && (m_taaFrame || sceneScaled());
+    const float xessScale = sceneScaled() ? m_renderScale : 1.0f;
+    if (xessCtx && !xess.sizedFor(m_viewportW, m_viewportH, xessScale))
+    {
+        if (xess.initialised()) deviceWaitIdle();
+        m_fsrReset = true;
+    }
+    const bool xessOk = xessCtx && xess.ensure(m_viewportW, m_viewportH, xessScale);
+    if (m_taaFrame && fsrOk)
+    {
+        m_fsrJitter = m_fsr.jitter(m_taaFrameIndex++, sW, m_viewportW);
+        m_taaJitter = m_fsrJitter;
+    }
+    else if (m_taaFrame && xessOk)
+    {
+        m_fsrJitter = HE::XessSr::jitter(m_taaFrameIndex++, sW, m_viewportW);   // XeSS's sequence; the clip shift as FSR's
+        m_taaJitter = m_fsrJitter;
+    }
+    else if (m_taaFrame)
         m_taaJitter = HE::taaJitter(m_taaFrameIndex++);
     m_taaSceneSorted = false;
     // ── Deferred render path (Thema 150): decided before the first pass, so a
@@ -877,7 +1189,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     // lazily at the viewport size; a failed allocation keeps the frame forward
     // (one log line).
     m_deferredFrame = useHDR && m_renderPath == HE::RenderPath::Deferred && m_deferredReady && m_matReady
-                   && ensureGBufferTargets(m_viewportW, m_viewportH);
+                   && ensureGBufferTargets(sW, sH);
 
     // Graph materials' sky cube (heSkyEnv): a transfer, so before every pass.
     updateSkyEnvCube(cmd);
@@ -910,7 +1222,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // ── Ray-traced GI (software compute): G-buffer + shadow rays +
         // temporal + blur + probe update. Extracts the scene itself.
         // Replaces the CSM lookup AND SSAO in scene.frag when it runs.
-        runGi(cmd, m_viewportW, m_viewportH);
+        runGi(cmd, sW, sH);
 
         // ── Deferred (Thema 150, decided at the top): a deferred frame runs the
         // SAME forward trace below, and the resolve composites it through
@@ -934,12 +1246,12 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // whole point of the aoWanted flag.
         const bool aoWanted = !m_giRanThisFrame && m_ssaoEnabled;
         if (aoWanted || ssrWanted)
-            runSSAO(cmd, m_viewportW, m_viewportH, /*reflMrt=*/ssrWanted, aoWanted);
+            runSSAO(cmd, sW, sH, /*reflMrt=*/ssrWanted, aoWanted);
 
         // ── SSR trace + blur chain (own render passes, before the scene) ─
         if (ssrWanted)
         {
-            m_ssrResultView  = RenderForwardSSR(cmd, m_viewportW, m_viewportH);
+            m_ssrResultView  = RenderForwardSSR(cmd, sW, sH);
             m_ssrRanThisFrame = m_ssrResultView != VK_NULL_HANDLE;
         }
 
@@ -954,14 +1266,15 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         VkRenderPassBeginInfo hdrpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         hdrpbi.renderPass  = m_postFxSceneRP;
         hdrpbi.framebuffer = m_hdrFB;
-        hdrpbi.renderArea.extent = { m_viewportW, m_viewportH };
+        hdrpbi.renderArea.extent = { sW, sH };
         hdrpbi.clearValueCount   = 2;
         hdrpbi.pClearValues      = clears;
         vkCmdBeginRenderPass(cmd, &hdrpbi, VK_SUBPASS_CONTENTS_INLINE);
-        DrawScene(cmd, m_viewportW, m_viewportH, /*hdr=*/true);
+        DrawScene(cmd, sW, sH, /*hdr=*/true);
         vkCmdEndRenderPass(cmd);
         m_fogFrameActive = false; // consumed: the world previews and the swapchain fallback must never see it
         m_hdrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        encodeFsrReactive(cmd);   // only when DrawScene took the opaque snapshot (an FSR frame with a blended tail)
 
         // ── TAA velocity (A2): its own pass right after the scene, against the
         // depth the scene pass stored. Runs on every TAA frame, even an empty
@@ -975,7 +1288,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // the same reason Metal takes it after its scene encoder and GL at
         // the end of the geometry pass: earlier and the reflection would
         // show a half-drawn world.
-        if (ssrWanted) CaptureSSRColorHistory(cmd, m_viewportW, m_viewportH);
+        if (ssrWanted) CaptureSSRColorHistory(cmd, sW, sH);
 
         // Underwater fog (Thema 185 Schritt 2): straight onto m_hdrView while it
         // is still COLOR_ATTACHMENT_OPTIMAL (before the barrier below hands it to
@@ -1049,7 +1362,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 
             VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             bi.renderPass = m_underwaterFogRP; bi.framebuffer = m_underwaterFogFB;
-            bi.renderArea.extent = { m_viewportW, m_viewportH };
+            bi.renderArea.extent = { sW, sH };
             vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
 
             // Underwater caustics (Thema 185 Schritt 3), drawn FIRST in this same pass so the
@@ -1101,8 +1414,8 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     m_underwaterCausticsPipeLayout, 0, 1, &m_underwaterFogDS, 0, nullptr);
                 vkCmdPushConstants(cmd, m_underwaterCausticsPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, &ucpc);
-                VkViewport ucvp{0,0,(float)m_viewportW,(float)m_viewportH,0,1}; vkCmdSetViewport(cmd,0,1,&ucvp);
-                VkRect2D ucsc{{0,0},{m_viewportW,m_viewportH}}; vkCmdSetScissor(cmd,0,1,&ucsc);
+                VkViewport ucvp{0,0,(float)sW,(float)sH,0,1}; vkCmdSetViewport(cmd,0,1,&ucvp);
+                VkRect2D ucsc{{0,0},{sW,sH}}; vkCmdSetScissor(cmd,0,1,&ucsc);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             }
 
@@ -1110,8 +1423,8 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 m_underwaterFogPipeLayout, 0, 1, &m_underwaterFogDS, 0, nullptr);
             vkCmdPushConstants(cmd, m_underwaterFogPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, &pc);
-            VkViewport vp{0,0,(float)m_viewportW,(float)m_viewportH,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
-            VkRect2D sc{{0,0},{m_viewportW,m_viewportH}}; vkCmdSetScissor(cmd,0,1,&sc);
+            VkViewport vp{0,0,(float)sW,(float)sH,0,1}; vkCmdSetViewport(cmd,0,1,&vp);
+            VkRect2D sc{{0,0},{sW,sH}}; vkCmdSetScissor(cmd,0,1,&sc);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRenderPass(cmd);
 
@@ -1120,12 +1433,100 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
         }
 
+        // AMD FSR (encodeFsr): after the fog, before motion blur. While upscaling everything below reads m_fsrOutImage
+        // (the tail, viewport size); without it this frame there is nothing to show the scene through.
+        const bool fsrRan = encodeFsr(cmd);
+        if (sceneScaled() && !m_fsr1Tail && !fsrRan)
+        {
+            static bool s_noFsrLogged = false;
+            if (!s_noFsrLogged) { s_noFsrLogged = true; HE_LOG_WARN(RHI, "%s", "VulkanRenderer: upscaled frame without an FSR dispatch"); }
+        }
+        // The tail's size from here to the AA pass: the viewport's, or the scene's when FSR 1 upscales after it.
+        const bool     fsr1 = m_fsr1Tail && m_fsr1In && m_fsr1EasuFB && m_fsr1OutFB;
+        const uint32_t tW = m_tailW, tH = m_tailH;
+
+        // Camera motion blur, after the fog and before the bloom (GL / Metal's place): velocity, then the smear into
+        // m_mbImage, copied back over the tail's HDR (m_hdrImage, or m_fsrOutImage while upscaling) so everything after
+        // reads the blurred image. Real frames of a perspective camera only (m_mbRealFrame: Render()).
+        if (m_mbEnabled && m_mbReady && m_mbRealFrame && m_mbHasPrev && !m_rawCapture && m_mbFB && m_mbVelFB
+            && m_viewportDepthImage && m_renderWorld.camera.projection[3][3] == 0.0f)
+        {
+            _frame.next("MotionBlur");
+            auto imageBarrier = [&](VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
+                                    VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                                    VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+                VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+                b.oldLayout = from; b.newLayout = to;
+                b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = img; b.subresourceRange = { aspect, 0, 1, 0, 1 };
+                b.srcAccessMask = srcAccess; b.dstAccessMask = dstAccess;
+                vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+            };
+            struct { float reproject[16]; glm::vec4 params; float texel[4]; } mbpc{};
+            static_assert(sizeof(mbpc) == 96, "must match the push-constant block of motionblur_velocity/_blur.frag");
+            // The matrices the scene was rasterised with (kVulkanClipFix), so the shader's (uv * 2 - 1, depth) is a Vulkan ndc point.
+            const glm::mat4 reproject = HE::motionBlurReproject(HE::kVulkanClipFix * m_mbPrevViewProj,
+                                                                HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            std::memcpy(mbpc.reproject, &reproject[0][0], sizeof(mbpc.reproject));
+            mbpc.params = HE::motionBlurParams(m_mbIntensity, m_mbMaxBlur, int(tW), int(tH));
+            mbpc.texel[0] = 1.0f / float(tW); mbpc.texel[1] = 1.0f / float(tH);
+            const VkViewport mbvp{ 0, 0, (float)tW, (float)tH, 0, 1 };
+            const VkRect2D   mbsc{ { 0, 0 }, { tW, tH } };
+            auto pass = [&](VkRenderPass rp, VkFramebuffer fb, VkPipeline pipe, VkPipelineLayout layout, VkDescriptorSet ds) {
+                VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                bi.renderPass = rp; bi.framebuffer = fb; bi.renderArea.extent = { tW, tH };
+                vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &ds, 0, nullptr);
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(mbpc), &mbpc);
+                vkCmdSetViewport(cmd, 0, 1, &mbvp);
+                vkCmdSetScissor(cmd, 0, 1, &mbsc);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                vkCmdEndRenderPass(cmd);
+            };
+            // 1. velocity from the depth (off the attachment for the draw, the fog's round trip)
+            imageBarrier(m_viewportDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            pass(m_mbVelRP, m_mbVelFB, m_mbVelPipe, m_mbVelPipeLayout, m_mbVelDS);
+            imageBarrier(m_viewportDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
+            // 2. the smear: {hdr, velocity} → m_mbImage
+            runPostFXBarrier(cmd, m_mbVelImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            runPostFXBarrier(cmd, tailHdrImage(), tailHdrLayout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            tailHdrLayout() = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            pass(m_mbRP, m_mbFB, m_mbPipe, m_mbPipeLayout, m_mbDS);
+            // 3. back over the tail's HDR, readable for the bloom
+            imageBarrier(m_mbImage, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            imageBarrier(tailHdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkImageCopy copy{};
+            copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            copy.extent = { tW, tH, 1 };
+            vkCmdCopyImage(cmd, m_mbImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, tailHdrImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            imageBarrier(tailHdrImage(), VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            tailHdrLayout() = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+
         _frame.next("Bloom");
-        // Transition HDR → SHADER_READ_ONLY for bloom bright pass.
-        runPostFXBarrier(cmd, m_hdrImage,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        // Transition HDR (the tail's: m_fsrOutImage while upscaling) → SHADER_READ_ONLY for bloom bright pass.
+        runPostFXBarrier(cmd, tailHdrImage(),
+            tailHdrLayout(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-        m_hdrLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        tailHdrLayout() = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         // Helper: run one fullscreen blit pass.
         auto blitPass = [&](VkRenderPass rp, VkFramebuffer fb, uint32_t bw, uint32_t bh,
@@ -1143,7 +1544,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             vkCmdEndRenderPass(cmd);
         };
 
-        const uint32_t bw = std::max(1u, m_viewportW/2), bh = std::max(1u, m_viewportH/2);
+        const uint32_t bw = std::max(1u, tW/2), bh = std::max(1u, tH/2);
 
         if (m_bloomEnabled)
         {
@@ -1192,7 +1593,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // ── Tonemap: hdr+bloom[0] → ldrFB ─────────────────────────────
         { const float p[4]={m_rawCapture ? (m_rawSrgb ? -2.0f : -1.0f) : m_exposure,   // x < 0: raw (postfx_tonemap.frag)
                             m_bloomEnabled ? m_bloomStrength : 0.0f, 0, 0};
-          blitPass(m_postFxBlitF8, m_ldrFB, m_viewportW, m_viewportH, m_tonemapPipe, m_postFxDS[3], p); }
+          blitPass(m_postFxBlitF8, m_ldrFB, tW, tH, m_tonemapPipe, m_postFxDS[3], p); }
         m_ldrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
         runPostFXBarrier(cmd, m_ldrImage,
@@ -1216,24 +1617,25 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // instead of filtering ldr. Every history image is SHADER_READ_ONLY
         // outside this block (primed at creation, re-parked after each write).
         VkDescriptorSet aaSet = m_postFxDS[4];
-        const bool aaTaa = m_taaFrame && m_taaHistoryFB[0]
-                        && m_taaW == m_viewportW && m_taaH == m_viewportH;
+        // TAA with FSR 1 resolves at the render size (the tail's), EASU then scales its result: not TAAU (the contract).
+        const bool aaTaa = m_taaFrame && m_aaMethod == HE::AAMethod::TAA && m_taaHistoryFB[0]   // FSR resolved already
+                        && m_taaW == tW && m_taaH == tH;
         if (aaTaa)
         {
             const int cur  = m_taaHistoryCur;
             const int prev = 1 - cur;
             VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             bi.renderPass = m_postFxBlitF8; bi.framebuffer = m_taaHistoryFB[cur];
-            bi.renderArea.extent = { m_viewportW, m_viewportH };
+            bi.renderArea.extent = { tW, tH };
             vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaResolvePipe);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 m_taaResolvePipeLayout, 0, 1, &m_taaResolveDS[cur], 0, nullptr);
-            const float p[4] = { 1.0f / float(m_viewportW), 1.0f / float(m_viewportH),
+            const float p[4] = { 1.0f / float(tW), 1.0f / float(tH),
                                  m_taaHistoryValid ? HE::kTaaHistoryBlend : 0.0f, 0.0f };
             vkCmdPushConstants(cmd, m_taaResolvePipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16, p);
-            VkViewport vp{ 0, 0, (float)m_viewportW, (float)m_viewportH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
-            VkRect2D   sc{ { 0, 0 }, { m_viewportW, m_viewportH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
+            VkViewport vp{ 0, 0, (float)tW, (float)tH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
+            VkRect2D   sc{ { 0, 0 }, { tW, tH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdDraw(cmd, 3, 1, 0, 0);
             vkCmdEndRenderPass(cmd);
             runPostFXBarrier(cmd, m_taaHistoryImage[cur],
@@ -1245,7 +1647,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             if (!s_taaLogged)
             {
                 s_taaLogged = true;
-                HE_LOG_INFO(RHI, "VulkanRenderer: TAA resolve active (%ux%u)", m_viewportW, m_viewportH);
+                HE_LOG_INFO(RHI, "VulkanRenderer: TAA resolve active (%ux%u)", tW, tH);
             }
             // This frame's result IS next frame's history: flip the ping-pong.
             m_taaHistoryCur   = prev;
@@ -1257,15 +1659,98 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // Always runs — it is what writes m_viewportImage. The AA method
         // only decides which pipeline does it (FXAA vs. passthrough); TAA's
         // slot is the sharpen the temporal blur asks for.
-        { const float p[4]={1.0f/float(m_viewportW),1.0f/float(m_viewportH),
+        // With FSR 1 it writes m_fsr1In at the render size (m_fxaaFB, createPostFXResources).
+        { const float p[4]={1.0f/float(tW),1.0f/float(tH),
                             aaTaa ? m_aaSharpness : 0.0f, 0};
           const VkPipeline aaPipe =
               aaTaa                                                ? m_taaSharpenPipe :
               (m_aaMethod == HE::AAMethod::Off  && m_aaBlitPipe) ? m_aaBlitPipe :
               (m_aaMethod == HE::AAMethod::SMAA && m_smaaPipe)   ? m_smaaPipe   :
                                                                    m_fxaaPipe;
-          blitPass(m_postFxFinalRP, m_fxaaFB, m_viewportW, m_viewportH, aaPipe, aaSet, p); }
+          blitPass(m_postFxFinalRP, m_fxaaFB, tW, tH, aaPipe, aaSet, p); }
+
+        // ── AMD FSR 1: EASU (render → viewport size), then RCAS (AA Sharpness) into the viewport image ──
+        // AMD's order: after the AA pass (EASU wants an anti-aliased, perceptual input), before the UI.
+        // HE_FSR1_BILINEAR=1 (witness control): a bilinear stretch of the same frame in EASU's place.
+        if (fsr1)
+        {
+            const uint32_t vW = m_viewportW, vH = m_viewportH;
+            auto colorToRead = [&] {   // the last pass's colour writes, visible to the next pass's sampling
+                VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+            };
+            auto fsr1Pass = [&](VkFramebuffer fb, VkPipeline pipe, VkDescriptorSet ds, const void* con, uint32_t bytes) {
+                VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                bi.renderPass = m_postFxFinalRP; bi.framebuffer = fb; bi.renderArea.extent = { vW, vH };
+                vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_fsr1PipeLayout, 0, 1, &ds, 0, nullptr);
+                vkCmdPushConstants(cmd, m_fsr1PipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, bytes, con);
+                VkViewport vp{ 0, 0, (float)vW, (float)vH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
+                VkRect2D   sc{ { 0, 0 }, { vW, vH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                vkCmdEndRenderPass(cmd);
+            };
+            static const bool s_bilinear = [] { const char* e = std::getenv("HE_FSR1_BILINEAR"); return e && *e == '1'; }();
+            const HE::Fsr1::EasuConstants easu = HE::Fsr1::easu(float(tW), float(tH), float(tW), float(tH), float(vW), float(vH));
+            const HE::Fsr1::RcasConstants rcas = HE::Fsr1::rcas(HE::Fsr1::rcasStops(m_aaSharpness));
+            colorToRead();
+            _frame.next("FSR1 EASU");
+            if (s_bilinear)
+            {
+                const float p[4] = {};
+                blitPass(m_postFxFinalRP, m_fsr1EasuFB, vW, vH, m_aaBlitPipe, m_fsr1EasuDS, p);
+            }
+            else
+                fsr1Pass(m_fsr1EasuFB, m_fsr1EasuPipe, m_fsr1EasuDS, &easu, sizeof(easu));
+            colorToRead();
+            _frame.next("FSR1 RCAS");
+            fsr1Pass(m_fsr1OutFB, m_fsr1RcasPipe, m_fsr1RcasDS, &rcas, sizeof(rcas));
+            // One line per size change, so a capture log shows FSR 1 ran and at which sizes.
+            static uint64_t s_fsr1Logged = 0;
+            const uint64_t sizes = uint64_t(tW) | uint64_t(tH) << 16 | uint64_t(vW) << 32 | uint64_t(vH) << 48;
+            if (sizes != s_fsr1Logged)
+            {
+                s_fsr1Logged = sizes;
+                HE_LOG_INFO(RHI, "VulkanRenderer: FSR 1 (EASU + RCAS) %ux%u -> %ux%u%s", tW, tH, vW, vH,
+                            s_bilinear ? " (HE_FSR1_BILINEAR: bilinear in EASU's place)" : "");
+            }
+        }
         m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        // Frame generation: the finished frame BEFORE its UI, so FG can keep the UI out of the interpolation. Both RGBA8
+        // (a raw copy; the swapchain's BGRA order is FG's backBufferFormat, the hudless one is told apart).
+        if ((m_fgFrame || m_dlssgFrame) && m_fgHudless && m_fgHudlessW == m_viewportW && m_fgHudlessH == m_viewportH)
+        {
+            auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
+                               VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+                VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+                b.oldLayout = from; b.newLayout = to;
+                b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                b.srcAccessMask = sa; b.dstAccessMask = da;
+                vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+            };
+            constexpr VkPipelineStageFlags kXfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            barrier(m_viewportImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kXfer);
+            // Last frame's FG read it (compute, on this queue inside the proxy's present).
+            barrier(m_fgHudless, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kXfer);
+            VkImageCopy copy{};
+            copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            copy.extent = { m_viewportW, m_viewportH, 1 };
+            vkCmdCopyImage(cmd, m_viewportImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_fgHudless, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           1, &copy);
+            barrier(m_fgHudless, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kXfer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            m_fgHudlessLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barrier(m_viewportImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, kXfer,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+        }
 
         _frame.next("UI");
         // ── UI canvas: composite onto viewport image (editor path) ──────
@@ -1291,6 +1776,30 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             vkCmdEndRenderPass(cmd);
             m_viewportLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         }
+        // DLSS-G's UI buffer: the same UI once more, alone, on transparent black (cleared also without any UI: 0 = none).
+        m_fgUiValid = false;
+        if (m_dlssgFrame && m_fgUiFB && m_uiViewportPipeline && m_fgUiW == m_viewportW && m_fgUiH == m_viewportH)
+        {
+            VkClearValue clear0{};
+            VkRenderPassBeginInfo uirpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+            uirpbi.renderPass        = m_fgUiRP;
+            uirpbi.framebuffer       = m_fgUiFB;
+            uirpbi.renderArea.extent = { m_viewportW, m_viewportH };
+            uirpbi.clearValueCount   = 1;
+            uirpbi.pClearValues      = &clear0;
+            vkCmdBeginRenderPass(cmd, &uirpbi, VK_SUBPASS_CONTENTS_INLINE);
+            if (!m_renderWorld.uiObjects.empty())
+            {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_uiViewportPipeline);
+                VkViewport uivp = { 0, 0, float(m_viewportW), float(m_viewportH), 0, 1 };
+                VkRect2D   uisc = { {0,0}, {m_viewportW, m_viewportH} };
+                vkCmdSetViewport(cmd, 0, 1, &uivp);
+                vkCmdSetScissor(cmd,  0, 1, &uisc);
+                runUIPass(cmd, int(m_viewportW), int(m_viewportH));
+            }
+            vkCmdEndRenderPass(cmd);   // leaves it SHADER_READ_ONLY
+            m_fgUiValid = true;
+        }
 
         // bloomRT[1] may still be in COLOR_ATTACHMENT_OPTIMAL — normalize for next frame.
         if (m_bloomLayout[1] == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
@@ -1303,6 +1812,9 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     else
     {
         // ── Fallback: Scene → viewport RT (no PostFX) ─────────────────
+        // Its framebuffer is the scene's size (the depth's): while FSR upscales nothing here could bring it up. Not reached
+        // in practice (upscaling needs the post chain, sceneSizeFor).
+        if (sceneScaled()) return;
         const bool fromUndefined = (m_viewportLayout == VK_IMAGE_LAYOUT_UNDEFINED);
         VkImageMemoryBarrier toColor{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
         toColor.oldLayout = m_viewportLayout; toColor.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1350,6 +1862,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     // The jitter belongs to this frame's viewport passes only; whatever draws
     // after them (a world preview, the swapchain pass — the game's present
     // blit or the direct fallback) rasterises unjittered.
+    m_fgJitteredFrame = m_taaFrame;   // FG's prepare in Render() runs after this, on this frame's jitter
     m_taaFrame = false;
     m_deferredFrame = false; // likewise the deferred path (the world previews draw forward)
 }
@@ -1387,6 +1900,21 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     // chain — false only if a TAA shader (.spv) or pipeline is missing. Only
     // the direct swapchain fallback renders unjittered (m_taaFrame).
     c.supportsTemporalAA = taaReady();
+    // FSR rides on TAA's jitter and velocity; render scale through it or FSR 1 (sceneSizeFor).
+    c.supportsFSR         = c.supportsTemporalAA && m_fsr.available();
+    c.supportsDLSS        = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    c.supportsXeSS        = c.supportsTemporalAA && HE::XessSr::instance().available();
+    // Without one of them (or when it falls back) FSR 1 upscales spatially (fsr1Ready, DrawViewportFrame).
+    c.supportsRenderScale = c.supportsFSR || c.supportsDLSS || c.supportsXeSS || (m_postFxReady && fsr1Ready());
+    // FSR 3.1 frame generation makes one frame per rendered one (the packaged game's swapchain; SetFrameGeneration),
+    // given the proxy's own queues (createDevice).
+    c.maxFrameGeneration = (c.supportsFSR && m_fgQueues.present.queue && m_fsr.frameGenAvailable(m_physDevice, m_device)) ? 2 : 1;
+    // NVIDIA DLSS Frame Generation through Streamline (with DLSS as the upscaler; the device took its needs, createDevice).
+    c.maxFrameGenerationDLSS = (c.supportsDLSS && HE::StreamlineDlss::instance().frameGenAvailable())
+                             ? HE::StreamlineDlss::instance().frameGenMax() : 1;
+    c.dynamicFrameGenerationDLSS = c.maxFrameGenerationDLSS > 1 && HE::StreamlineDlss::instance().frameGenDynamicAvailable();
+    c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
+    c.supportsAntiLag = m_antiLag.available();   // AMD Anti-Lag 2 (VK_AMD_anti_lag)
     // Deferred (Thema 150): G-buffer pass + resolve built at Initialize. Like
     // SSR/TAA it lives on the HDR viewport frame (DrawViewportFrame's useHDR
     // branch), which the editor viewport and the packaged game both run; the
@@ -1497,6 +2025,40 @@ void VulkanRenderer::createInstance()
                        : "VulkanRenderer: validation layer requested but NOT available");
     }
 
+    // Portability implementations (MoltenVK on macOS) only show up in
+    // vkEnumeratePhysicalDevices when the instance opts in: the extension plus the
+    // create flag. SDL asks for the extension on Apple platforms whether or not
+    // the Vulkan library behind it has it, and linked straight to libMoltenVK (no
+    // Khronos loader) it does not: vkCreateInstance then fails with
+    // VK_ERROR_EXTENSION_NOT_PRESENT. So the request is checked against what this
+    // instance lists, and only a listed extension gets the flag. A native driver
+    // lists none of this and goes through exactly the path it did before.
+    VkInstanceCreateFlags instanceFlags = 0;
+    {
+        uint32_t en = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> eprops(en);
+        if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
+        const auto listed = [&](const char* name) {
+            for (const auto& e : eprops)
+                if (std::strcmp(e.extensionName, name) == 0) return true;
+            return false;
+        };
+        if (listed(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME))
+        {
+            bool asked = false;
+            for (const char* x : exts)
+                if (std::strcmp(x, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0) asked = true;
+            if (!asked) exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+            instanceFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        }
+        else
+        {
+            std::erase_if(exts, [](const char* x) {
+                return std::strcmp(x, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0; });
+        }
+    }
+
     // Vulkan 1.2 is required for the HW ray-query GI path (SPIR-V 1.4+,
     // buffer-device-address core). A 1.0 loader has no
     // vkEnumerateInstanceVersion — fetch it dynamically; if the loader can't
@@ -1509,25 +2071,60 @@ void VulkanRenderer::createInstance()
     m_instanceApiVersion = loaderVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2
                                                                : VK_API_VERSION_1_0;
 
-    // MoltenVK (macOS) is a "portability" driver: a Khronos loader >= 1.3.216 hides such a driver
-    // (vkCreateInstance -> VK_ERROR_INCOMPATIBLE_DRIVER, no device) unless the instance asks for
-    // enumeration of them. Only when the loader offers the extension, so Windows/Linux are untouched.
-    VkInstanceCreateFlags instanceFlags = 0;
+#ifdef _WIN32
+    // NVIDIA DLSS through Streamline (StreamlineDlss.h): its Vulkan rule is slInit before the instance, and the instance
+    // (then the device, createDevice) carrying what slGetFeatureRequirements lists. A machine without an NVIDIA GPU learns
+    // that at the device (setVulkanInfo) and Streamline is shut down again there.
+    if (m_instanceApiVersion >= VK_API_VERSION_1_2)
     {
-        uint32_t en = 0;
-        vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
-        std::vector<VkExtensionProperties> eprops(en);
-        if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
-        for (const auto& e : eprops)
-            if (std::strcmp(e.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0)
+        HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+        HE::StreamlineDlss::VkRequirements req;
+        // DLSS-G's needs too: an instance extension the device then does not get costs nothing.
+        if (sl.init(HE::StreamlineDlss::Api::Vulkan) && sl.vkRequirements(req, true))
+        {
+            uint32_t en = 0;
+            vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
+            std::vector<VkExtensionProperties> eprops(en);
+            if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
+            std::string line;
+            for (uint32_t i = 0; i < req.numInstanceExtensions; ++i)
             {
-                const bool listed = std::any_of(exts.begin(), exts.end(), [](const char* n) {
-                    return std::strcmp(n, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0; });
-                if (!listed) exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
-                instanceFlags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-                break;
+                const char* want = req.instanceExtensions[i];
+                const bool have = std::any_of(eprops.begin(), eprops.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, want) == 0; });
+                const bool listed = std::any_of(exts.begin(), exts.end(), [&](const char* n) { return std::strcmp(n, want) == 0; });
+                if (have && !listed) exts.push_back(want);
+                line += std::string(" ") + want + (have ? "" : "(missing)");
             }
+            HE_LOG_INFO(RHI, "VulkanRenderer: Streamline wants instance extensions:%s", line.empty() ? " none" : line.c_str());
+        }
     }
+    // Intel XeSS (XessSr.h): its instance extensions, when this instance is new enough for it; the device decides the rest.
+    {
+        std::vector<const char*> want;
+        uint32_t minApi = 0;
+        if (HE::XessSr::instance().vkInstanceExtensions(want, minApi))
+        {
+            // XeSS 3 wants a Vulkan 1.3 instance: taken where the loader has it (the device is asked again in createDevice).
+            if (minApi > m_instanceApiVersion && minApi <= VK_API_VERSION_1_3 && loaderVersion >= minApi
+                && m_instanceApiVersion >= VK_API_VERSION_1_2)
+                m_instanceApiVersion = minApi;
+            uint32_t en = 0;
+            vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
+            std::vector<VkExtensionProperties> eprops(en);
+            if (en) vkEnumerateInstanceExtensionProperties(nullptr, &en, eprops.data());
+            bool all = m_instanceApiVersion >= minApi;
+            for (const char* w : want)
+                all = all && std::any_of(eprops.begin(), eprops.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, w) == 0; });
+            if (all)
+                for (const char* w : want)
+                    if (!std::any_of(exts.begin(), exts.end(), [&](const char* n) { return std::strcmp(n, w) == 0; }))
+                        exts.push_back(w);
+            m_xessInstanceOk = all;
+            HE_LOG_INFO(RHI, "VulkanRenderer: XeSS wants Vulkan %u.%u and %zu instance extension(s)%s", VK_API_VERSION_MAJOR(minApi),
+                        VK_API_VERSION_MINOR(minApi), want.size(), all ? "" : " — not all here, no XeSS");
+        }
+    }
+#endif
 
     VkApplicationInfo appInfo{};
     appInfo.sType            = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -1541,6 +2138,12 @@ void VulkanRenderer::createInstance()
     ci.ppEnabledExtensionNames = exts.data();
     ci.enabledLayerCount       = static_cast<uint32_t>(layers.size());
     ci.ppEnabledLayerNames     = layers.empty() ? nullptr : layers.data();
+    {
+        std::string names;
+        for (const char* x : exts) { names += x; names += ' '; }
+        HE_LOG_INFO(RHI, "VulkanRenderer: instance extensions: %s(flags 0x%x)", names.c_str(),
+                    static_cast<unsigned>(instanceFlags));
+    }
     vkCheck(vkCreateInstance(&ci, nullptr, &m_instance), "vkCreateInstance");
 
     if (gpuDebug && haveDebugUtils)
@@ -1587,18 +2190,149 @@ void VulkanRenderer::pickPhysicalDevice()
     if (count == 0) throw std::runtime_error("Vulkan: no GPU found");
     std::vector<VkPhysicalDevice> devs(count);
     vkEnumeratePhysicalDevices(m_instance, &count, devs.data());
-    m_physDevice = devs[0];
+    // The GPU choice (Thema 337): the device whose id (vendor:device:number, numbered in Vulkan's order) the
+    // settings named, provided it can draw to the window; else Vulkan's first device, as before.
+    uint32_t pick = 0;
+    {
+        const std::string want = HE::preferredGpuId();
+        HE::GpuSelection sel;
+        sel.requested = want;
+        if (want.empty())
+        {
+            sel.note = "the system's default graphics card";
+        }
+        else
+        {
+            std::vector<HE::GpuInfo> ids;
+            std::map<std::pair<uint32_t, uint32_t>, int> seen;
+            for (VkPhysicalDevice dev : devs)
+            {
+                VkPhysicalDeviceProperties dp{};
+                vkGetPhysicalDeviceProperties(dev, &dp);
+                HE::GpuInfo g;
+                g.id = HE::makeGpuId(dp.vendorID, dp.deviceID, seen[{ dp.vendorID, dp.deviceID }]++);
+                ids.push_back(std::move(g));
+            }
+            const int idx = HE::findGpuIndex(ids, want);
+            bool canPresent = false;
+            if (idx >= 0)
+            {
+                uint32_t qn = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(devs[static_cast<size_t>(idx)], &qn, nullptr);
+                std::vector<VkQueueFamilyProperties> qp(qn);
+                vkGetPhysicalDeviceQueueFamilyProperties(devs[static_cast<size_t>(idx)], &qn, qp.data());
+                for (uint32_t q = 0; q < qn && !canPresent; ++q)
+                {
+                    VkBool32 present = VK_FALSE;
+                    vkGetPhysicalDeviceSurfaceSupportKHR(devs[static_cast<size_t>(idx)], q, m_surface, &present);
+                    canPresent = (qp[q].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present;
+                }
+            }
+            if (idx >= 0 && canPresent)
+            {
+                pick = static_cast<uint32_t>(idx);
+                sel.note = "the chosen graphics card (" + want + ")";
+                HE_LOG_INFO(RHI, "VulkanRenderer: running on the chosen adapter %s (device %u)", want.c_str(), pick);
+            }
+            else
+            {
+                sel.honored = false;
+                sel.note = idx < 0
+                    ? "the chosen graphics card (" + want + ") was not found; the system's default graphics card runs instead"
+                    : "the chosen graphics card (" + want + ") cannot draw to this window; the system's default graphics card runs instead";
+                HE_LOG_WARN(RHI, "VulkanRenderer: %s", sel.note.c_str());
+            }
+        }
+        HE::setGpuSelection(sel);
+    }
+    // HE_VK_DEVICE=amd|nvidia|intel|<index>: another device than the first, for witness runs on a machine with two GPUs
+    // (an AMD iGPU beside an NVIDIA card: Anti-Lag 2). It wins over the settings' choice above; unmatched = that choice.
+    if (const char* want = std::getenv("HE_VK_DEVICE"); want && *want)
+    {
+        const uint32_t vendor = std::strcmp(want, "amd") == 0 ? 0x1002u : std::strcmp(want, "nvidia") == 0 ? 0x10DEu
+                              : std::strcmp(want, "intel") == 0 ? 0x8086u : 0u;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            VkPhysicalDeviceProperties p{};
+            vkGetPhysicalDeviceProperties(devs[i], &p);
+            if (vendor ? p.vendorID == vendor : i == static_cast<uint32_t>(std::atoi(want))) { pick = i; break; }
+        }
+    }
+    m_physDevice = devs[pick];
     // Name the device: a CI image test on a software ICD (lavapipe) must be able
     // to show in its log that "llvmpipe" — and not some other ICD — drew it.
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(m_physDevice, &props);
     char line[384];
     std::snprintf(line, sizeof line,
-        "VulkanRenderer: device 0 of %u: %s (Vulkan %u.%u.%u, driver 0x%x)",
-        count, props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+        "VulkanRenderer: device %u of %u: %s (Vulkan %u.%u.%u, driver 0x%x)",
+        pick, count, props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
         VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion),
         props.driverVersion);
     HE_LOG_INFO(RHI, "%s", line);
+
+    // The same facts for HE::GpuInfo (Thema 337). The driver version is vendor-specific: NVIDIA packs
+    // major.minor.secondary.tertiary into 10/8/8/6 bits, Intel on Windows major(18).minor(14), the rest
+    // follow the Vulkan version packing.
+    m_adapterInfo = HE::GpuInfo{};
+    m_adapterInfo.name   = props.deviceName;
+    m_adapterInfo.vendor = HE::gpuVendorFromPciId(props.vendorID);
+    m_adapterInfo.api    = "Vulkan";
+    m_adapterInfo.vendorId = props.vendorID;
+    m_adapterInfo.deviceId = props.deviceID;
+    m_adapterInfo.software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    {
+        const uint32_t v = props.driverVersion;
+        char drv[48];
+        if (props.vendorID == 0x10de)
+        {
+            const uint32_t major = (v >> 22) & 0x3ff, minor = (v >> 14) & 0xff, sec = (v >> 6) & 0xff, ter = v & 0x3f;
+            if (sec || ter) std::snprintf(drv, sizeof drv, "%u.%u.%u.%u", major, minor, sec, ter);
+            else            std::snprintf(drv, sizeof drv, "%u.%02u", major, minor);
+        }
+#ifdef _WIN32
+        else if (props.vendorID == 0x8086)
+            std::snprintf(drv, sizeof drv, "%u.%u", v >> 14, v & 0x3fff);
+#endif
+        else
+            std::snprintf(drv, sizeof drv, "%u.%u.%u", VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+        m_adapterInfo.driver = drv;
+    }
+    {
+        VkPhysicalDeviceMemoryProperties mem{};
+        vkGetPhysicalDeviceMemoryProperties(m_physDevice, &mem);
+        VkDeviceSize best = 0;
+        for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
+            if ((mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mem.memoryHeaps[i].size > best)
+                best = mem.memoryHeaps[i].size;
+        m_adapterInfo.vramMB = best / (1024ull * 1024ull);
+    }
+
+    // The whole device list, for platforms whose own detection cannot list adapters (Linux; Windows lists
+    // through DXGI and ignores this). Same order Vulkan numbers them in, ordinals among identical ids.
+    {
+        std::vector<HE::GpuInfo> all;
+        std::map<std::pair<uint32_t, uint32_t>, int> seen;
+        for (VkPhysicalDevice dev : devs)
+        {
+            VkPhysicalDeviceProperties dp{};
+            vkGetPhysicalDeviceProperties(dev, &dp);
+            HE::GpuInfo g;
+            g.name = dp.deviceName; g.vendor = HE::gpuVendorFromPciId(dp.vendorID); g.api = "Vulkan";
+            g.vendorId = dp.vendorID; g.deviceId = dp.deviceID;
+            g.software = dp.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+            g.id = HE::makeGpuId(dp.vendorID, dp.deviceID, seen[{ dp.vendorID, dp.deviceID }]++);
+            VkPhysicalDeviceMemoryProperties mp{};
+            vkGetPhysicalDeviceMemoryProperties(dev, &mp);
+            VkDeviceSize best = 0;
+            for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+                if ((mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[i].size > best)
+                    best = mp.memoryHeaps[i].size;
+            g.vramMB = best / (1024ull * 1024ull);
+            all.push_back(std::move(g));
+        }
+        HE::setGpuList(all);
+    }
 }
 
 void VulkanRenderer::createDevice()
@@ -1614,12 +2348,36 @@ void VulkanRenderer::createDevice()
         if ((qProps[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present)
         { m_graphicsFamily = i; break; }
     }
-    float prio = 1.0f;
-    VkDeviceQueueCreateInfo qci{};
-    qci.sType            = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qci.queueFamilyIndex = m_graphicsFamily;
-    qci.queueCount       = 1;
-    qci.pQueuePriorities = &prio;
+    // FSR frame generation's proxy swapchain (VulkanFsr::Queues) submits from its own threads on queues of its own:
+    // present beside the game queue in its family where it has the slots (the swapchain images stay in one family),
+    // async compute and image acquire wherever there is room. Only where the FG runtime is built in; a device without
+    // the slots has no frame generation (maxFrameGeneration 1).
+    std::vector<uint32_t> qUsed(qCount, 0);
+    qUsed[m_graphicsFamily] = 1;
+    struct QSlot { uint32_t family = UINT32_MAX, index = 0; };
+    QSlot fgPresent, fgCompute, fgAcquire;
+#ifdef HE_HAVE_FSR_FG_VK
+    {
+        auto take = [&](auto accept) -> QSlot {
+            for (uint32_t f = 0; f < qCount; ++f)
+                if (qUsed[f] < qProps[f].queueCount && accept(f)) return { f, qUsed[f]++ };
+            return {};
+        };
+        auto flags = [&](uint32_t f) { return qProps[f].queueFlags; };
+        auto presents = [&](uint32_t f) {
+            VkBool32 p = VK_FALSE;
+            vkGetPhysicalDeviceSurfaceSupportKHR(m_physDevice, f, m_surface, &p);
+            return p == VK_TRUE;
+        };
+        fgPresent = take([&](uint32_t f) { return f == m_graphicsFamily; });
+        if (fgPresent.family == UINT32_MAX)
+            fgPresent = take([&](uint32_t f) { return presents(f) && (flags(f) & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)); });
+        fgCompute = take([&](uint32_t f) { return (flags(f) & VK_QUEUE_COMPUTE_BIT) && !(flags(f) & VK_QUEUE_GRAPHICS_BIT); });
+        if (fgCompute.family == UINT32_MAX) fgCompute = take([&](uint32_t f) { return (flags(f) & VK_QUEUE_COMPUTE_BIT) != 0; });
+        fgAcquire = take([&](uint32_t f) { return (flags(f) & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == 0; });
+        if (fgAcquire.family == UINT32_MAX) fgAcquire = take([](uint32_t) { return true; });
+    }
+#endif
 
     // ── Hardware ray tracing probe (VK_KHR_ray_query in compute) ────────────
     // Needs Vulkan 1.2 (instance AND device), the three KHR extensions and the
@@ -1627,6 +2385,22 @@ void VulkanRenderer::createDevice()
     // miss → SW GI only (no behaviour change); HE_GI_FORCE_SW=1 skips the
     // probe entirely, mirroring the Metal backend's override.
     std::vector<const char*> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    // A portability device (MoltenVK) lists VK_KHR_portability_subset, and the spec
+    // makes enabling it mandatory for such a device. Spelled as a string: the macro
+    // lives in vulkan_beta.h, behind VK_ENABLE_BETA_EXTENSIONS.
+    {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> eprops(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, eprops.data());
+        for (const auto& e : eprops)
+            if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
+            {
+                devExts.push_back("VK_KHR_portability_subset");
+                HE_LOG_INFO(RHI, "%s", "VulkanRenderer: portability device (MoltenVK), VK_KHR_portability_subset enabled");
+                break;
+            }
+    }
     VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeat{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR };
     VkPhysicalDeviceRayQueryFeaturesKHR rqFeat{
@@ -1708,34 +2482,406 @@ void VulkanRenderer::createDevice()
         m_tessSupported = have.tessellationShader == VK_TRUE && !(tessEnv && std::strcmp(tessEnv, "0") == 0);
         coreEnable.tessellationShader = m_tessSupported ? VK_TRUE : VK_FALSE;
         HE::setWaterTessellationAvailable(m_tessSupported);
+        coreEnable.shaderInt16 = have.shaderInt16;   // AMD FSR's shaders declare Int16 (VulkanFsr)
+        // ... and its frame generation's read and write storage images without a format.
+        coreEnable.shaderStorageImageReadWithoutFormat  = have.shaderStorageImageReadWithoutFormat;
+        coreEnable.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
         HE_LOG_INFO(RHI, "%s", m_tessSupported
             ? "VulkanRenderer: tessellationShader enabled (material Displacement pin)"
             : "VulkanRenderer: no tessellation (feature missing or HE_TESSELLATION=0), "
               "displacement materials draw untessellated");
     }
 
-    // A portability device (MoltenVK) must have VK_KHR_portability_subset enabled when it advertises it.
+    // A portability device (MoltenVK) must have VK_KHR_portability_subset enabled when it advertises it. AMD FSR's
+    // shaders use compute-shader derivatives where the device has them (VK_KHR_compute_shader_derivatives).
+    VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR derivEnable{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
+    bool wantDerivatives = false;
+    // AMD Anti-Lag 2 is the device extension VK_AMD_anti_lag + its feature (chained below, before the device). Headers
+    // older than the extension (CI images) build without it.
+    bool wantAntiLag = false;
+#ifdef VK_AMD_anti_lag
+    VkPhysicalDeviceAntiLagFeaturesAMD antiLagEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+#endif
     {
         uint32_t n = 0;
         vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
         std::vector<VkExtensionProperties> props(n);
         if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, props.data());
         for (const auto& e : props)
+        {
+#ifdef VK_AMD_anti_lag
+            if (std::strcmp(e.extensionName, VK_AMD_ANTI_LAG_EXTENSION_NAME) == 0 && m_instanceApiVersion >= VK_API_VERSION_1_1)
+            {
+                VkPhysicalDeviceAntiLagFeaturesAMD have{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD };
+                VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                feat2.pNext = &have;
+                vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+                wantAntiLag = have.antiLag == VK_TRUE;
+            }
+#endif
             if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
-            { devExts.push_back("VK_KHR_portability_subset"); break; }
+                devExts.push_back("VK_KHR_portability_subset");
+            else if (std::strcmp(e.extensionName, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) == 0
+                     && m_instanceApiVersion >= VK_API_VERSION_1_1)
+                wantDerivatives = true;
+        }
+        if (wantDerivatives)
+        {
+            VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR have{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
+            VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+            feat2.pNext = &have;
+            vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+            derivEnable.computeDerivativeGroupLinear = have.computeDerivativeGroupLinear;
+            derivEnable.computeDerivativeGroupQuads  = have.computeDerivativeGroupQuads;
+            wantDerivatives = have.computeDerivativeGroupLinear || have.computeDerivativeGroupQuads;
+            if (wantDerivatives) devExts.push_back(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
+        }
+    }
+    derivEnable.pNext = wantHwRt ? static_cast<void*>(&asEnable) : nullptr;
+    void* chain = wantDerivatives ? static_cast<void*>(&derivEnable) : wantHwRt ? static_cast<void*>(&asEnable) : nullptr;
+
+    // FSR frame generation's proxy swapchain paces with timeline semaphores (Vulkan 1.2 core): without them no FG.
+    VkPhysicalDeviceTimelineSemaphoreFeatures timelineEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+    bool timeline = false;
+#ifdef HE_HAVE_FSR_FG_VK
+    {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(m_physDevice, &props);
+        if (m_instanceApiVersion >= VK_API_VERSION_1_2 && props.apiVersion >= VK_API_VERSION_1_2)
+        {
+            VkPhysicalDeviceTimelineSemaphoreFeatures have{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES };
+            VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+            feat2.pNext = &have;
+            vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+            timeline = have.timelineSemaphore == VK_TRUE;
+        }
+    }
+#endif
+
+    // NVIDIA DLSS through Streamline (initialised in createInstance): its device extensions and Vulkan 1.2 features, on an
+    // NVIDIA device that has them all; otherwise Streamline is shut down again here. Its features come as names of
+    // VkPhysicalDeviceVulkan12Features members, and with that struct in the chain the separate 1.2 structs (timeline,
+    // buffer address) must not be: it then carries all of them. DLSS Frame Generation (with Reflex + PC Latency) asks for
+    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (a 1.3 feature:
+    // VK_KHR_synchronization2 on this 1.2 device) and queues of its own after the host's; a device without all of that
+    // keeps DLSS and loses only the frame generation.
+    VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    VkPhysicalDeviceSynchronization2FeaturesKHR sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
+    bool dlssDevice = false, dlssgDevice = false;
+    uint32_t slComputeFamily = m_graphicsFamily, slGraphicsQueues = 0, slComputeQueues = 0;
+    for (uint32_t f = 0; f < qCount; ++f)
+        if ((qProps[f].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qProps[f].queueFlags & VK_QUEUE_GRAPHICS_BIT)) { slComputeFamily = f; break; }
+    if (HE::StreamlineDlss::instance().initialized())
+    {
+        HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(m_physDevice, &props);
+        VkPhysicalDeviceSynchronization2FeaturesKHR haveSync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
+        VkPhysicalDeviceVulkan12Features have12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+        have12.pNext = &haveSync2;
+        VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+        feat2.pNext = &have12;
+        vkGetPhysicalDeviceFeatures2(m_physDevice, &feat2);
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> avail(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, avail.data());
+        auto has = [&](const char* e) { return std::any_of(avail.begin(), avail.end(), [&](const VkExtensionProperties& p) { return std::strcmp(p.extensionName, e) == 0; }); };
+        // One requirement set against the device: "" when it has all of it (extensions, 1.2 features and synchronization2
+        // then wanted in `exts`, `want12`, `wantSync2`), else why not.
+        auto check = [&](const HE::StreamlineDlss::VkRequirements& req, std::vector<const char*>& exts,
+                         VkPhysicalDeviceVulkan12Features& want12, bool& wantSync2) -> std::string {
+            for (uint32_t i = 0; i < req.numFeatures12; ++i)
+            {
+                const std::string_view f(req.features12[i]);
+                VkBool32* want = f == "timelineSemaphore" ? &want12.timelineSemaphore
+                               : f == "descriptorIndexing" ? &want12.descriptorIndexing
+                               : f == "bufferDeviceAddress" ? &want12.bufferDeviceAddress : nullptr;
+                const VkBool32 hasF = f == "timelineSemaphore" ? have12.timelineSemaphore
+                                    : f == "descriptorIndexing" ? have12.descriptorIndexing
+                                    : f == "bufferDeviceAddress" ? have12.bufferDeviceAddress : VK_FALSE;
+                if (!want) return "unknown Vulkan 1.2 feature " + std::string(f);
+                if (!hasF) return "Vulkan 1.2 feature " + std::string(f) + " missing";
+                *want = VK_TRUE;
+            }
+            for (uint32_t i = 0; i < req.numFeatures13; ++i)
+            {
+                const std::string_view f(req.features13[i]);
+                if (f != "synchronization2") return "Vulkan 1.3 feature " + std::string(f) + " asked for";
+                if (!has("VK_KHR_synchronization2") || !haveSync2.synchronization2) return "synchronization2 missing";
+                wantSync2 = true;
+            }
+            for (uint32_t i = 0; i < req.numDeviceExtensions; ++i)
+            {
+                const char* e = req.deviceExtensions[i];
+                // KHR and EXT buffer device address may not both be enabled: the KHR one where the device has it.
+                if (std::strcmp(e, "VK_EXT_buffer_device_address") == 0 && has("VK_KHR_buffer_device_address")) continue;
+                if (!has(e)) return std::string("device extension ") + e + " missing";
+                exts.push_back(e);
+            }
+            return {};
+        };
+        HE::StreamlineDlss::VkRequirements req;
+        std::vector<const char*> slExts;
+        bool srSync2 = false;
+        std::string why;
+        if (props.vendorID != 0x10DE) why = "not an NVIDIA GPU";
+        else if (props.apiVersion < VK_API_VERSION_1_2) why = "device below Vulkan 1.2";
+        else if (!sl.vkRequirements(req)) why = "no requirements from Streamline";
+        else why = check(req, slExts, v12, srSync2);
+        if (why.empty() && srSync2) why = "synchronization2 asked for by DLSS itself";
+        if (why.empty())
+        {
+            dlssDevice = true;
+            // Frame generation: everything DLSS's needs plus its own, and room for its queues behind the host's.
+            HE::StreamlineDlss::VkRequirements reqFg;
+            std::vector<const char*> fgExts;
+            VkPhysicalDeviceVulkan12Features fg12 = v12;
+            bool fgSync2 = false;
+            std::string fgWhy = !sl.frameGenRequested() ? "HE_DLSS_FG=0"
+                              : !sl.vkRequirements(reqFg, true) ? "no requirements from Streamline"
+                              : check(reqFg, fgExts, fg12, fgSync2);
+            if (fgWhy.empty())
+            {
+                const uint32_t gFree = qProps[m_graphicsFamily].queueCount - qUsed[m_graphicsFamily];
+                const uint32_t cFree = qProps[slComputeFamily].queueCount - qUsed[slComputeFamily]
+                                     - (slComputeFamily == m_graphicsFamily ? reqFg.graphicsQueues : 0);
+                if (reqFg.graphicsQueues > gFree || reqFg.computeQueues > cFree) fgWhy = "no free queues for it";
+            }
+            if (fgWhy.empty())
+            {
+                dlssgDevice = true;
+                slExts = fgExts;
+                v12 = fg12;
+                if (fgSync2) { slExts.push_back("VK_KHR_synchronization2"); sync2.synchronization2 = VK_TRUE; }
+                // VK_NV_optical_flow's own dependency on this 1.2 device (core in 1.3; Streamline does not list it).
+                const bool opticalFlow = std::any_of(slExts.begin(), slExts.end(), [](const char* e) { return std::strcmp(e, "VK_NV_optical_flow") == 0; });
+                if (opticalFlow && has("VK_KHR_format_feature_flags2")) slExts.push_back("VK_KHR_format_feature_flags2");
+                slGraphicsQueues = reqFg.graphicsQueues;
+                slComputeQueues = reqFg.computeQueues;
+            }
+            else
+            {
+                HE_LOG_INFO(RHI, "VulkanRenderer: DLSS Frame Generation unavailable (%s)", fgWhy.c_str());
+                sl.dropFrameGen();
+            }
+            for (const char* e : slExts)
+                if (!std::any_of(devExts.begin(), devExts.end(), [&](const char* x) { return std::strcmp(x, e) == 0; }))
+                    devExts.push_back(e);
+        }
+        else
+        {
+            HE_LOG_INFO(RHI, "VulkanRenderer: DLSS unavailable (%s)", why.c_str());
+            sl.shutdown();
+        }
+    }
+    if (dlssDevice)
+    {
+        v12.timelineSemaphore   |= timeline ? VK_TRUE : VK_FALSE;
+        v12.bufferDeviceAddress |= wantHwRt ? VK_TRUE : VK_FALSE;
+        timeline = timeline || v12.timelineSemaphore;
+        rqEnable.pNext = nullptr;   // bdaEnable: in v12 now
+        v12.pNext = chain;
+        chain = &v12;
+        if (dlssgDevice && sync2.synchronization2) { sync2.pNext = chain; chain = &sync2; }
+    }
+    else if (timeline)
+    {
+        timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
+    }
+#ifdef VK_AMD_anti_lag
+    if (wantAntiLag)
+    {
+        antiLagEnable.antiLag = VK_TRUE; antiLagEnable.pNext = chain; chain = &antiLagEnable;
+        devExts.push_back(VK_AMD_ANTI_LAG_EXTENSION_NAME);
+    }
+#endif
+
+    // The queues: the game's, FSR frame generation's, then Streamline's (its first index of each family = the host's count).
+    const uint32_t slGraphicsIndex = qUsed[m_graphicsFamily];
+    qUsed[m_graphicsFamily] += slGraphicsQueues;
+    const uint32_t slComputeIndex = qUsed[slComputeFamily];
+    qUsed[slComputeFamily] += slComputeQueues;
+    const std::vector<float> prios(*std::max_element(qUsed.begin(), qUsed.end()), 1.0f);
+    std::vector<VkDeviceQueueCreateInfo> qcis;
+    for (uint32_t f = 0; f < qCount; ++f)
+    {
+        if (!qUsed[f]) continue;
+        VkDeviceQueueCreateInfo qci{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+        qci.queueFamilyIndex = f;
+        qci.queueCount       = qUsed[f];
+        qci.pQueuePriorities = prios.data();
+        qcis.push_back(qci);
     }
 
     VkDeviceCreateInfo dci{};
     dci.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.pNext                   = wantHwRt ? &asEnable : nullptr;
+    dci.pNext                   = chain;
     dci.pEnabledFeatures        = &coreEnable;
-    dci.queueCreateInfoCount    = 1;
-    dci.pQueueCreateInfos       = &qci;
+#ifdef _WIN32
+    // Intel XeSS (XessSr.h): its device extensions (all present, or no XeSS), and its features patched into the chain the
+    // way Intel asks — VkPhysicalDeviceFeatures2 at the head carrying the core features (pEnabledFeatures then null), so
+    // what XeSS needs lands in the structures already there or in ones it appends (its own memory).
+    VkPhysicalDeviceFeatures2 xessFeat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    bool xessDevice = false;
+    size_t xessExtsFrom = 0;   // devExts from here on are XeSS's
+    if (m_xessInstanceOk)
+    {
+        HE::XessSr& xs = HE::XessSr::instance();
+        std::vector<const char*> want;
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> avail(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, avail.data());
+        std::string missing, line;
+        if (xs.vkDeviceExtensions(m_instance, m_physDevice, want))
+            for (const char* w : want)
+            {
+                line += std::string(" ") + w;
+                if (!std::any_of(avail.begin(), avail.end(), [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, w) == 0; }))
+                    missing += std::string(" ") + w;
+            }
+        else
+            missing = " (no list from XeSS)";
+        if (missing.empty())
+        {
+            xessFeat2.features = coreEnable;
+            xessFeat2.pNext = chain;
+            void* head = &xessFeat2;
+            if (xs.vkPatchDeviceFeatures(m_instance, m_physDevice, &head))
+            {
+                xessDevice = true;
+                xessExtsFrom = devExts.size();
+                for (const char* w : want)
+                    if (!std::any_of(devExts.begin(), devExts.end(), [&](const char* x) { return std::strcmp(x, w) == 0; }))
+                        devExts.push_back(w);
+                dci.pNext = head;
+                dci.pEnabledFeatures = nullptr;
+                // XeSS 3 appends VkPhysicalDeviceVulkan12Features (where ours is not there: no Streamline) and
+                // VkPhysicalDeviceVulkan13Features. Beside them no struct of a feature promoted into them may be: ours
+                // (timeline, buffer device address; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
+                // private data slots without asking for the feature (validation: privateData not enabled) — set where
+                // the device has it.
+                VkPhysicalDeviceVulkan12Features* v12x = nullptr;
+                VkPhysicalDeviceVulkan13Features* v13 = nullptr;
+                for (auto* s = static_cast<VkBaseOutStructure*>(head); s; s = s->pNext)
+                {
+                    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+                        v12x = reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(s);
+                    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+                        v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(s);
+                }
+                for (auto *s = static_cast<VkBaseOutStructure*>(head), *prev = static_cast<VkBaseOutStructure*>(nullptr); s; s = s->pNext)
+                {
+                    bool folded = false;
+                    if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES)
+                    {
+                        v12x->timelineSemaphore |= reinterpret_cast<VkPhysicalDeviceTimelineSemaphoreFeatures*>(s)->timelineSemaphore;
+                        folded = true;
+                    }
+                    else if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)
+                    {
+                        const auto* b = reinterpret_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(s);
+                        v12x->bufferDeviceAddress |= b->bufferDeviceAddress;
+                        v12x->bufferDeviceAddressCaptureReplay |= b->bufferDeviceAddressCaptureReplay;
+                        v12x->bufferDeviceAddressMultiDevice |= b->bufferDeviceAddressMultiDevice;
+                        folded = true;
+                    }
+                    else if (v13 && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
+                    {
+                        v13->synchronization2 |= reinterpret_cast<VkPhysicalDeviceSynchronization2Features*>(s)->synchronization2;
+                        folded = true;
+                    }
+                    if (folded && prev) { prev->pNext = s->pNext; continue; }   // the head is VkPhysicalDeviceFeatures2
+                    prev = s;
+                }
+                if (v13)
+                {
+                    VkPhysicalDeviceVulkan13Features have13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+                    VkPhysicalDeviceFeatures2 q{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+                    q.pNext = &have13;
+                    vkGetPhysicalDeviceFeatures2(m_physDevice, &q);
+                    v13->privateData |= have13.privateData;
+                }
+                std::string types;
+                for (auto* s = static_cast<const VkBaseInStructure*>(head); s; s = s->pNext) types += " " + std::to_string(int(s->sType));
+                HE_LOG_INFO(RHI, "VulkanRenderer: XeSS device extensions:%s; feature chain sTypes:%s",
+                            line.empty() ? " none" : line.c_str(), types.c_str());
+            }
+            else
+                missing = " (features not patched)";
+        }
+        if (!xessDevice) HE_LOG_INFO(RHI, "VulkanRenderer: XeSS unavailable on this device (missing%s)", missing.c_str());
+    }
+#endif
+    dci.queueCreateInfoCount    = static_cast<uint32_t>(qcis.size());
+    dci.pQueueCreateInfos       = qcis.data();
     dci.enabledExtensionCount   = static_cast<uint32_t>(devExts.size());
     dci.ppEnabledExtensionNames = devExts.data();
-    vkCheck(vkCreateDevice(m_physDevice, &dci, nullptr, &m_device), "vkCreateDevice");
+    VkResult devResult = vkCreateDevice(m_physDevice, &dci, nullptr, &m_device);
+#ifdef _WIN32
+    if (devResult != VK_SUCCESS && xessDevice)
+    {
+        // What XeSS asked for is what the device refused: the device again without it (and without XeSS).
+        HE_LOG_WARN(RHI, "VulkanRenderer: vkCreateDevice with XeSS's needs failed (%d) — again without XeSS", int(devResult));
+        xessDevice = false;
+        devExts.resize(xessExtsFrom);
+        dci.pNext = chain;
+        dci.pEnabledFeatures = &coreEnable;
+        dci.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+        dci.ppEnabledExtensionNames = devExts.data();
+        devResult = vkCreateDevice(m_physDevice, &dci, nullptr, &m_device);
+    }
+#endif
+    vkCheck(devResult, "vkCreateDevice");
     vkGetDeviceQueue(m_device, m_graphicsFamily, 0, &m_graphicsQueue);
+    if (wantAntiLag)
+        if (auto fn = vkGetDeviceProcAddr(m_device, "vkAntiLagUpdateAMD"))
+            m_antiLag.initVulkan(m_device, reinterpret_cast<void*>(fn));
+    // Right before the frame's input: Anti-Lag 2's sleep (AMD) or Reflex's frame start and sleep (NVIDIA, Streamline);
+    // each is a no-op on the other's GPU.
+    SetLatencyInputPointHook([this] { m_antiLag.inputPoint(); HE::StreamlineDlss::instance().inputPoint(); });
+#ifdef _WIN32
+    if (xessDevice) HE::XessSr::instance().initVulkan(m_instance, m_physDevice, m_device);
+#endif
     vkGetPhysicalDeviceMemoryProperties(m_physDevice, &m_memoryProperties);
+    if (dlssDevice)
+    {
+        if (!HE::StreamlineDlss::instance().setVulkanInfo(m_instance, m_physDevice, m_device, m_graphicsFamily, slGraphicsIndex,
+                                                         slComputeFamily, slComputeIndex))
+            HE::StreamlineDlss::instance().shutdown();
+        else
+            bindStreamlineSwapchainHooks();
+#ifdef _WIN32
+        // DLSS Frame Generation finds a swapchain's window through the surface it saw made (sl_hooks.h), and that proxy
+        // works only once Streamline knows the device: the main window's surface made again through it, before the first
+        // swapchain (the same window: the present support checked above holds). Destroyed like SDL's at the end.
+        if (HE::StreamlineDlss::instance().frameGenAvailable())
+        {
+            void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(m_sdlWindow), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+            void* s = nullptr;
+            if (HE::StreamlineDlss::instance().vkCreateWin32Surface(m_instance, hwnd, &s))
+            {
+                vkDestroySurfaceKHR(m_instance, m_surface, nullptr);
+                m_surface = static_cast<VkSurfaceKHR>(s);
+            }
+            else
+                HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the window's surface could not be made through Streamline — no DLSS Frame Generation on it");
+        }
+#endif
+    }
+    if (timeline && fgPresent.family != UINT32_MAX && fgCompute.family != UINT32_MAX && fgAcquire.family != UINT32_MAX)
+    {
+        m_fgQueues.game = { m_graphicsQueue, m_graphicsFamily };
+        for (auto [slot, q] : { std::pair{ fgPresent, &m_fgQueues.present }, std::pair{ fgCompute, &m_fgQueues.asyncCompute },
+                                std::pair{ fgAcquire, &m_fgQueues.imageAcquire } })
+        {
+            q->family = slot.family;
+            vkGetDeviceQueue(m_device, slot.family, slot.index, &q->queue);
+        }
+    }
 
     if (wantHwRt)
     {
@@ -1804,16 +2950,24 @@ void VulkanRenderer::createSwapchain(uint32_t w, uint32_t h)
     sci.imageExtent      = m_swapExtent;
     sci.imageArrayLayers = 1;
     sci.imageUsage       = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // DLSS Frame Generation renders the host into images of its own and copies every shown frame into the real ones.
+    if (HE::StreamlineDlss::instance().frameGenLoaded())
+        sci.imageUsage |= caps.supportedUsageFlags & (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     sci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     sci.preTransform     = caps.currentTransform;
     sci.compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sci.presentMode      = m_vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_IMMEDIATE_KHR;
     sci.clipped          = VK_TRUE;
-    vkCheck(vkCreateSwapchainKHR(m_device, &sci, nullptr, &m_swapchain), "vkCreateSwapchainKHR");
+    // Frame generation: FSR's proxy instead (on failure a plain swapchain, and FG stays off for the run).
+    if (!(m_fgProxyWanted && m_fsr.replaceSwapchain(m_physDevice, m_device, m_swapchain, sci, m_fgQueues)))
+    {
+        m_fgProxyWanted = false;
+        vkCheck(m_fsr.createPlainSwapchain(m_device, &sci, &m_swapchain), "vkCreateSwapchainKHR");   // Streamline's proxy with DLSS
+    }
     uint32_t imgCount = 0;
-    vkGetSwapchainImagesKHR(m_device, m_swapchain, &imgCount, nullptr);
+    m_fsr.getSwapchainImages(m_device, m_swapchain, &imgCount, nullptr);   // the proxy's own images through FFX
     m_swapImages.resize(imgCount);
-    vkGetSwapchainImagesKHR(m_device, m_swapchain, &imgCount, m_swapImages.data());
+    m_fsr.getSwapchainImages(m_device, m_swapchain, &imgCount, m_swapImages.data());
     m_swapViews.resize(imgCount);
     for (uint32_t i = 0; i < imgCount; ++i)
     {
@@ -2017,10 +3171,10 @@ void VulkanRenderer::destroySwapchain()
     m_framebuffers.clear();
     m_swapViews.clear();
     m_swapImages.clear();
-    if (m_swapchain) { vkDestroySwapchainKHR(m_device, m_swapchain, nullptr); m_swapchain = VK_NULL_HANDLE; }
+    m_fsr.destroySwapchain(m_device, m_swapchain);   // a proxy with its FG and swapchain contexts (VulkanFsr)
 }
 
-void VulkanRenderer::recreateSwapchain()
+void VulkanRenderer::recreateSwapchain(int dlssgLoad)
 {
     if (!m_device || !m_sdlWindow) return;
 
@@ -2030,12 +3184,23 @@ void VulkanRenderer::recreateSwapchain()
     // later frame once it has a non-zero size again. Recreating at 0×0 is invalid.
     if (w <= 0 || h <= 0) return;
 
-    deviceWaitIdle();
-    destroySwapchain();                                  // also frees depth + framebuffers
+    deviceWaitIdle();                                    // Streamline's proxy: its present queue too
+    destroySwapchain();                                  // also frees depth + framebuffers (and a proxy's FG context)
+    m_fgWasOn = false;                                   // a new FG context: its first prepare resets
+    // DLSS Frame Generation attaches to the swapchain made while it is loaded: switched between the old one and the new.
+    // Any other remake (a resize, vsync) runs without it — NVIDIA: off before window changes — and the next frame that
+    // wants it makes the swapchain again with it.
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    const bool load = dlssgLoad == 1;
+    if (sl.frameGenLoaded() != load && (dlssgLoad >= 0 || sl.frameGenLoaded()))
+        sl.setFrameGenLoaded(load);
+    m_dlssgWasOn = false;
     createSwapchain(static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     createFramebuffers();
     createCommandBuffers();                              // pool kept, buffers reallocated
     createImageSyncObjects();                            // image count may have changed
+    if (dlssgLoad >= 0)
+        HE_LOG_INFO(RHI, "VulkanRenderer: swapchain made again (DLSS Frame Generation %s)", load ? "loaded" : "unloaded");
 }
 
 // ─── Multi-window helpers ────────────────────────────────────────────────────
@@ -2589,6 +3754,12 @@ void VulkanRenderer::createScenePipeline()
         sci.maxLod       = VK_LOD_CLAMP_NONE;
         vkCheck(vkCreateSampler(m_device, &sci, nullptr, &m_albedoSampler), "albedo sampler");
 
+        // The world/material twin with the texture-quality mip floor; a quality pushed
+        // before this ran is honoured here, later ones go through applyTextureQuality().
+        m_textureMinLod = TextureMinLodForQuality(m_quality.textureQuality);
+        sci.minLod      = m_textureMinLod;
+        vkCheck(vkCreateSampler(m_device, &sci, nullptr, &m_worldSampler), "world sampler");
+
         // One combined-image-sampler set per unique textured mesh + override material
         // (+1 for the white default). FREE bit so hot-reload can recycle invalidated sets.
         VkDescriptorPoolSize aps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxMeshTextures + 1 };
@@ -2881,6 +4052,7 @@ void VulkanRenderer::destroyScenePipeline()
     if (m_whiteAlbedoImage)    { vkDestroyImage(m_device, m_whiteAlbedoImage, nullptr);             m_whiteAlbedoImage = VK_NULL_HANDLE; }
     if (m_whiteAlbedoMem)      { vkFreeMemory(m_device, m_whiteAlbedoMem, nullptr);                 m_whiteAlbedoMem = VK_NULL_HANDLE; }
     if (m_albedoSampler)       { vkDestroySampler(m_device, m_albedoSampler, nullptr);              m_albedoSampler = VK_NULL_HANDLE; }
+    if (m_worldSampler)        { vkDestroySampler(m_device, m_worldSampler, nullptr);               m_worldSampler = VK_NULL_HANDLE; }
     if (m_albedoSetLayout)     { vkDestroyDescriptorSetLayout(m_device, m_albedoSetLayout, nullptr); m_albedoSetLayout = VK_NULL_HANDLE; }
     if (m_emptySetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_emptySetLayout, nullptr);  m_emptySetLayout = VK_NULL_HANDLE; }
     if (m_shadowPipeline)                { vkDestroyPipeline(m_device, m_shadowPipeline, nullptr);                m_shadowPipeline = VK_NULL_HANDLE; }
@@ -3022,6 +4194,8 @@ void VulkanRenderer::createMaterialResources()
         case HE::vkmat::DescKind::UniformBuffer:        return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         case HE::vkmat::DescKind::CombinedImageSampler: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         case HE::vkmat::DescKind::StorageBuffer:        return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case HE::vkmat::DescKind::SampledImage:         return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        case HE::vkmat::DescKind::Sampler:              return VK_DESCRIPTOR_TYPE_SAMPLER;
         }
         return VK_DESCRIPTOR_TYPE_MAX_ENUM;
     };
@@ -3067,12 +4241,13 @@ void VulkanRenderer::createMaterialResources()
         if (m_matRvt && !m_matRvtCold)
             HE_LOG_INFO(RHI, "VulkanRenderer: RVT cold pages off: the layout with their %u more samplers does not fit "
                         "maxPerStageDescriptorSamplers %u / SampledImages %u", HE::vkmat::kRvtColdBindingCount, maxSamplers, maxImages);
-        char line[448];
+        char line[512];
         std::snprintf(line, sizeof line,
-            "VulkanRenderer: material set 0 needs %u fragment samplers (%u without heFogVolume, %u without heLandscapeWeights either); "
+            "VulkanRenderer: material set 0 needs %u fragment samplers + %u sampled images (%u images without heFogVolume, %u + %u without heLandscapeWeights either); "
             "device maxPerStageDescriptorSamplers %u, maxPerStageDescriptorSampledImages %u%s -> heLandscapeWeights %s, heFogVolume %s",
-            HE::vkmat::fragmentSamplerCount(true, true), HE::vkmat::fragmentSamplerCount(true, false),
-            HE::vkmat::fragmentSamplerCount(false, false),
+            HE::vkmat::fragmentSamplerCount(true, true), HE::vkmat::fragmentImageCount(true, true),
+            HE::vkmat::fragmentImageCount(true, false),
+            HE::vkmat::fragmentSamplerCount(false, false), HE::vkmat::fragmentImageCount(false, false),
             maxSamplers, maxImages, (cap && *cap) ? " (capped by HE_VK_MAX_STAGE_SAMPLERS)" : "",
             m_matLandscapeWeights ? "bound" : "LEFT OUT (layer-blend materials draw built-in)",
             m_matFogVolume ? "bound" : "LEFT OUT (volumetric fog off)");
@@ -3196,16 +4371,18 @@ void VulkanRenderer::createMaterialResources()
         using HE::vkmat::DescKind;
         using HE::vkmat::countOf;
         static_assert(HE::vkmat::dynamicCount() == HE::vkmat::kDynamicOffsetCount, "bindings 1, 3, 9");
-        VkDescriptorPoolSize ps[5] = {
+        VkDescriptorPoolSize ps[7] = {
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         (countOf(DescKind::UniformBuffer) - HE::vkmat::dynamicCount()) * k_matMaxDraws }, // b0,b8
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, HE::vkmat::dynamicCount()                       * k_matMaxDraws }, // b1,b3,b9
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, countOf(DescKind::CombinedImageSampler) * k_matMaxDraws }, // b2,b4-b7,b10-b18,b31-b33
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, countOf(DescKind::CombinedImageSampler) * k_matMaxDraws }, // b2,b4-b7,b14
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          countOf(DescKind::SampledImage)         * k_matMaxDraws }, // b10-b13,b15-b18,b31-b33
+            { VK_DESCRIPTOR_TYPE_SAMPLER,                countOf(DescKind::Sampler)              * k_matMaxDraws }, // b48,b49 (the shared samplers)
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         countOf(DescKind::StorageBuffer)        * k_matMaxDraws }, // b24-b26 (cluster lists)
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          9 * 8 },   // the tile landscape's nine images (m_lsMatSetLayout), a few sets a frame
         };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpci.maxSets       = k_matMaxDraws;
-        dpci.poolSizeCount = 5;
+        dpci.poolSizeCount = 7;
         dpci.pPoolSizes    = ps;
         if (vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_matPool[f]) != VK_SUCCESS)
         {
@@ -4625,7 +5802,7 @@ void VulkanRenderer::EncodeDecals(VkCommandBuffer cmd, VkImageView depthView,
 
         // heDecalTex must be bound even when the decal is untextured — the shader
         // statically references the sampler; the white default makes it a no-op.
-        VkDescriptorImageInfo texInfo{ m_albedoSampler,
+        VkDescriptorImageInfo texInfo{ worldSampler(),
             texView ? *texView : m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         VkDescriptorImageInfo depthInfo{ m_decalDepthSampler, depthView,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -4973,6 +6150,8 @@ bool VulkanRenderer::createDeferredPipelines()
             case HE::vkmat::DescKind::UniformBuffer:        return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             case HE::vkmat::DescKind::CombinedImageSampler: return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             case HE::vkmat::DescKind::StorageBuffer:        return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        case HE::vkmat::DescKind::SampledImage:         return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        case HE::vkmat::DescKind::Sampler:              return VK_DESCRIPTOR_TYPE_SAMPLER;
             }
             return VK_DESCRIPTOR_TYPE_MAX_ENUM;
         };
@@ -4996,14 +6175,16 @@ bool VulkanRenderer::createDeferredPipelines()
             return fail("resolve pipeline layout failed");
         using HE::vkmat::DescKind;
         using HE::vkmat::resolveCountOf;
-        const VkDescriptorPoolSize ps[3] = {
+        const VkDescriptorPoolSize ps[5] = {
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         resolveCountOf(DescKind::UniformBuffer)        * k_maxFramesInFlight },
             { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, resolveCountOf(DescKind::CombinedImageSampler) * k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          resolveCountOf(DescKind::SampledImage)         * k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_SAMPLER,                resolveCountOf(DescKind::Sampler)              * k_maxFramesInFlight },
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         resolveCountOf(DescKind::StorageBuffer)        * k_maxFramesInFlight },
         };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpci.maxSets       = k_maxFramesInFlight;
-        dpci.poolSizeCount = 3;
+        dpci.poolSizeCount = 5;
         dpci.pPoolSizes    = ps;
         if (vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_resolvePool) != VK_SUCCESS)
             return fail("resolve descriptor pool failed");
@@ -5300,10 +6481,10 @@ void VulkanRenderer::createPostFXPipelines()
     }
 
     // 5 chain sets + m_presentDS (the game's present pass), 2 samplers each,
-    // + 1 underwater-fog set, 1 sampler.
-    VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 13 };
+    // + 1 underwater-fog set, 1 sampler, + motion blur's velocity set (1) and smear set (2), + FSR 1's EASU and RCAS (2 each).
+    VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 20 };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = 7; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+    dpci.maxSets = 11; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
     vkCheck(vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_postFxDSPool), "postfx pool");
 
     VkDescriptorSetLayout layouts[5]; for (auto& l : layouts) l = m_postFxDSLayout;
@@ -5314,6 +6495,11 @@ void VulkanRenderer::createPostFXPipelines()
     vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_presentDS), "present ds alloc");
     dsai.pSetLayouts = &m_underwaterFogDSLayout;
     vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_underwaterFogDS), "underwaterfog ds alloc");
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_mbVelDS), "motion blur velocity ds alloc");   // the depth, like the fog's
+    dsai.pSetLayouts = &m_postFxDSLayout;
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_mbDS), "motion blur smear ds alloc");         // hdr, velocity
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_fsr1EasuDS), "fsr1 easu ds alloc");          // the AA pass's output
+    vkCheck(vkAllocateDescriptorSets(m_device, &dsai, &m_fsr1RcasDS), "fsr1 rcas ds alloc");          // EASU's output
 
     // Dummy 1×1 RGBA8 image for unused binding slots.
     {
@@ -5427,6 +6613,9 @@ void VulkanRenderer::createPostFXPipelines()
     makeBlitRP(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, m_postFxBlitF16);
     makeBlitRP(VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, m_postFxBlitF8);
     makeBlitRP(VK_FORMAT_R8G8B8A8_UNORM,      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, m_postFxFinalRP);
+    // Motion blur's two targets: the velocity (RG16F) and the smear (RGBA16F; m_postFxBlitF16's format, its own pass all the same).
+    makeBlitRP(VK_FORMAT_R16G16_SFLOAT,       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, m_mbVelRP);
+    makeBlitRP(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, m_mbRP);
 
     // ── Pipelines ─────────────────────────────────────────────────────────────
     VkShaderModule vsM  = loadShaderModule("postfx.vert.spv");
@@ -5444,16 +6633,22 @@ void VulkanRenderer::createPostFXPipelines()
     // Same for the caustics (Thema 185 Schritt 3): optional, gated by
     // m_underwaterCausticsReady on its own.
     VkShaderModule ucFS = loadShaderModule("postfx_underwatercaustics.frag.spv");
+    // Motion blur: optional too (m_mbReady).
+    VkShaderModule mbvFS = loadShaderModule("motionblur_velocity.frag.spv");
+    VkShaderModule mbbFS = loadShaderModule("motionblur_blur.frag.spv");
+    // FSR 1: optional too (fsr1Ready() — without it a render scale below 1 needs a temporal upscaler, as before).
+    VkShaderModule easuFS = loadShaderModule("fsr1_easu.frag.spv");
+    VkShaderModule rcasFS = loadShaderModule("fsr1_rcas.frag.spv");
 
     if (!vsM || !tmFS || !fxFS || !smFS || !btFS || !brFS || !blFS)
     {
         HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: PostFX shaders missing — no HDR/bloom/FXAA");
-        for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
+        for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS,easuFS,rcasFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
         return;
     }
 
     auto makePipe = [&](VkShaderModule fs, VkRenderPass rp, VkPipeline& out,
-                        const VkPipelineDepthStencilStateCreateInfo* depth = nullptr) {
+                        const VkPipelineDepthStencilStateCreateInfo* depth = nullptr, VkPipelineLayout layout = VK_NULL_HANDLE) {
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT; stages[0].module = vsM; stages[0].pName = "main";
@@ -5482,7 +6677,7 @@ void VulkanRenderer::createPostFXPipelines()
         pci.pViewportState = &vp; pci.pRasterizationState = &rs;
         pci.pMultisampleState = &ms; pci.pColorBlendState = &cb;
         pci.pDepthStencilState = depth;
-        pci.pDynamicState = &dyn; pci.layout = m_postFxPipeLayout;
+        pci.pDynamicState = &dyn; pci.layout = layout ? layout : m_postFxPipeLayout;
         pci.renderPass = rp; pci.subpass = 0;
         vkCheck(createGraphicsPipelines(1, &pci, nullptr, &out), "postfx pipeline");
     };
@@ -5598,7 +6793,39 @@ void VulkanRenderer::createPostFXPipelines()
 
     createTaaPipelines(vsM);                         // optional — see taaReady()
 
-    for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
+    // Camera motion blur: 96 bytes of push constants (mat4 + 2 x vec4, see the .frag files) over the fog's depth set
+    // (velocity) and the chain's two-image set (smear).
+    if (mbvFS && mbbFS && m_mbVelRP && m_mbRP && m_mbVelDS && m_mbDS)
+    {
+        VkPushConstantRange mbpcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96 };
+        VkPipelineLayoutCreateInfo mbl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        mbl.setLayoutCount = 1; mbl.pushConstantRangeCount = 1; mbl.pPushConstantRanges = &mbpcr;
+        mbl.pSetLayouts = &m_underwaterFogDSLayout;
+        vkCheck(vkCreatePipelineLayout(m_device, &mbl, nullptr, &m_mbVelPipeLayout), "motion blur velocity pipe layout");
+        mbl.pSetLayouts = &m_postFxDSLayout;
+        vkCheck(vkCreatePipelineLayout(m_device, &mbl, nullptr, &m_mbPipeLayout), "motion blur smear pipe layout");
+        makePipe(mbvFS, m_mbVelRP, m_mbVelPipe, nullptr, m_mbVelPipeLayout);
+        makePipe(mbbFS, m_mbRP,    m_mbPipe,    nullptr, m_mbPipeLayout);
+    }
+    m_mbReady = m_mbVelPipe && m_mbPipe;
+    if (!m_mbReady) HE_LOG_WARN(RHI, "%s", "VulkanRenderer: motion blur unavailable (motionblur_*.frag.spv missing or its pipelines failed)");
+
+    // FSR 1: the chain's two-image set (the input at binding 0) + 64 bytes of constants, AMD's 4 uint4 (RCAS reads the
+    // first). EASU writes its RGBA8 intermediate, RCAS the viewport image, both through the AA pass's render pass.
+    if (easuFS && rcasFS)
+    {
+        VkPushConstantRange fpcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 64 };
+        VkPipelineLayoutCreateInfo fl{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        fl.setLayoutCount = 1; fl.pSetLayouts = &m_postFxDSLayout;
+        fl.pushConstantRangeCount = 1; fl.pPushConstantRanges = &fpcr;
+        vkCheck(vkCreatePipelineLayout(m_device, &fl, nullptr, &m_fsr1PipeLayout), "fsr1 pipe layout");
+        makePipe(easuFS, m_postFxFinalRP, m_fsr1EasuPipe, nullptr, m_fsr1PipeLayout);
+        makePipe(rcasFS, m_postFxFinalRP, m_fsr1RcasPipe, nullptr, m_fsr1PipeLayout);
+    }
+    else
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: FSR 1 unavailable (fsr1_*.frag.spv missing) — render scale needs a temporal upscaler");
+
+    for (auto m : {vsM,tmFS,fxFS,smFS,btFS,brFS,blFS,uwFS,ucFS,mbvFS,mbbFS,easuFS,rcasFS}) if (m) vkDestroyShaderModule(m_device,m,nullptr);
 
     m_postFxReady = true;
     // ── HDR-compatible scene pipelines ────────────────────────────────────────
@@ -5699,6 +6926,16 @@ void VulkanRenderer::destroyPostFXPipelines()
     m_underwaterCausticsReady = false;
     if (m_underwaterCausticsPipe)       { vkDestroyPipeline(m_device, m_underwaterCausticsPipe, nullptr); m_underwaterCausticsPipe=VK_NULL_HANDLE; }
     if (m_underwaterCausticsPipeLayout) { vkDestroyPipelineLayout(m_device, m_underwaterCausticsPipeLayout, nullptr); m_underwaterCausticsPipeLayout=VK_NULL_HANDLE; }
+    m_mbReady = false;
+    m_mbVelDS = m_mbDS = VK_NULL_HANDLE;  // freed with the pool below
+    for (auto p : {m_mbVelPipe, m_mbPipe}) if (p) vkDestroyPipeline(m_device, p, nullptr);
+    for (auto l : {m_mbVelPipeLayout, m_mbPipeLayout}) if (l) vkDestroyPipelineLayout(m_device, l, nullptr);
+    for (auto rp : {m_mbVelRP, m_mbRP}) if (rp) vkDestroyRenderPass(m_device, rp, nullptr);
+    m_mbVelPipe = m_mbPipe = VK_NULL_HANDLE; m_mbVelPipeLayout = m_mbPipeLayout = VK_NULL_HANDLE; m_mbVelRP = m_mbRP = VK_NULL_HANDLE;
+    m_fsr1EasuDS = m_fsr1RcasDS = VK_NULL_HANDLE;   // freed with the pool below
+    for (auto p : {m_fsr1EasuPipe, m_fsr1RcasPipe}) if (p) vkDestroyPipeline(m_device, p, nullptr);
+    if (m_fsr1PipeLayout) vkDestroyPipelineLayout(m_device, m_fsr1PipeLayout, nullptr);
+    m_fsr1EasuPipe = m_fsr1RcasPipe = VK_NULL_HANDLE; m_fsr1PipeLayout = VK_NULL_HANDLE;
     m_underwaterFogReady = false;
     m_underwaterFogDS = VK_NULL_HANDLE;   // freed with the pool below
     if (m_underwaterFogPipe)       { vkDestroyPipeline(m_device, m_underwaterFogPipe, nullptr); m_underwaterFogPipe=VK_NULL_HANDLE; }
@@ -5749,33 +6986,55 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     };
 
     const VkImageUsageFlags RTf = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    const uint32_t bw = std::max(1u, w/2), bh = std::max(1u, h/2);
-    // TRANSFER_SRC on the HDR target only: forward SSR copies the finished frame
-    // into m_ssrColorHist for the NEXT frame's trace (CaptureSSRColorHistory).
-    makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, w,  h,  RTf | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    // w x h is the viewport; the HDR target and TAA's follow the scene size, set with the depth. The tail (bloom, LDR,
+    // motion blur, the AA pass) runs at the viewport size, or at the scene's in an FSR 1 set (m_fsr1Tail).
+    if (!m_sceneW || !m_sceneH) { m_sceneW = w; m_sceneH = h; }
+    const uint32_t sw = m_sceneW, sh = m_sceneH;
+    const bool fsr1 = m_fsr1Tail && fsr1Ready();
+    m_tailW = fsr1 ? sw : w;
+    m_tailH = fsr1 ? sh : h;
+    const uint32_t tw = m_tailW, th = m_tailH;
+    const uint32_t bw = std::max(1u, tw/2), bh = std::max(1u, th/2);
+    // TRANSFER_SRC on the HDR target: forward SSR copies the finished frame
+    // into m_ssrColorHist for the NEXT frame's trace (CaptureSSRColorHistory);
+    // TRANSFER_DST: motion blur copies its smear back over it.
+    makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, sw, sh, RTf | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
             m_hdrImage, m_hdrMemory, m_hdrView);
+    if ((sw != w || sh != h) && !fsr1) createFsrOut(w, h);   // a temporal upscaler's display-size output: the tail reads it
     makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh, RTf, m_bloomImage[0],m_bloomMemory[0],m_bloomView[0]);
     makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, bw, bh, RTf, m_bloomImage[1],m_bloomMemory[1],m_bloomView[1]);
-    makeImg(VK_FORMAT_R8G8B8A8_UNORM,      w,  h,  RTf, m_ldrImage,     m_ldrMemory,     m_ldrView);
+    makeImg(VK_FORMAT_R8G8B8A8_UNORM,      tw, th, RTf, m_ldrImage,     m_ldrMemory,     m_ldrView);
     m_hdrLayout = m_bloomLayout[0] = m_bloomLayout[1] = m_ldrLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    // FSR 1: the AA pass's render-size output and EASU's viewport-size one (RGBA8 like the viewport image).
+    if (fsr1)
+    {
+        makeImg(VK_FORMAT_R8G8B8A8_UNORM, tw, th, RTf, m_fsr1In,   m_fsr1InMem,   m_fsr1InView);
+        makeImg(VK_FORMAT_R8G8B8A8_UNORM, w,  h,  RTf, m_fsr1Easu, m_fsr1EasuMem, m_fsr1EasuView);
+    }
 
     // HDR scene framebuffer needs hdrView + viewportDepthView.
     {
         VkImageView atts[] = { m_hdrView, m_viewportDepthView };
         VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
         fci.renderPass = m_postFxSceneRP; fci.attachmentCount = 2; fci.pAttachments = atts;
-        fci.width = w; fci.height = h; fci.layers = 1;
+        fci.width = sw; fci.height = sh; fci.layers = 1;
         vkCheck(vkCreateFramebuffer(m_device, &fci, nullptr, &m_hdrFB), "hdr scene fb");
     }
     makeFB(m_postFxBlitF16, m_bloomView[0], bw, bh, m_bloomFB[0]);
     makeFB(m_postFxBlitF16, m_bloomView[1], bw, bh, m_bloomFB[1]);
-    makeFB(m_postFxBlitF8,  m_ldrView,      w,  h,  m_ldrFB);
-    makeFB(m_postFxFinalRP, m_viewportView, w,  h,  m_fxaaFB);
+    makeFB(m_postFxBlitF8,  m_ldrView,      tw, th, m_ldrFB);
+    // The AA pass: straight into the viewport image, or into FSR 1's input, which EASU and RCAS then bring to it.
+    makeFB(m_postFxFinalRP, fsr1 ? m_fsr1InView : m_viewportView, tw, th, m_fxaaFB);
+    if (fsr1)
+    {
+        makeFB(m_postFxFinalRP, m_fsr1EasuView, w, h, m_fsr1EasuFB);
+        makeFB(m_postFxFinalRP, m_viewportView, w, h, m_fsr1OutFB);
+    }
     // Underwater fog (Thema 185 Schritt 2): a second, LOAD-op framebuffer over
     // the SAME m_hdrView — valid in Vulkan since load/store ops are not part of
     // render-pass compatibility (see m_postFxSceneRP's depth attachment comment).
     if (m_underwaterFogRP)
-        makeFB(m_underwaterFogRP, m_hdrView, w, h, m_underwaterFogFB);
+        makeFB(m_underwaterFogRP, m_hdrView, sw, sh, m_underwaterFogFB);
     // UI overlay framebuffer — uses the same viewport image with LOAD_OP_LOAD render pass.
     if (m_uiViewportRP && m_viewportView)
         makeFB(m_uiViewportRP, m_viewportView, w, h, m_uiViewportFB);
@@ -5784,13 +7043,16 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
     //                         [3]=tonemap, [4]=fxaa
     //                         and the game's present pass (the finished viewport image)
     struct DSEntry { VkDescriptorSet set; VkImageView t0; VkImageView t1; };
-    DSEntry dss[6] = {
-        { m_postFxDS[0], m_hdrView,      m_dummyView    },
+    const VkImageView tailHdr = m_fsrOutView ? m_fsrOutView : m_hdrView;   // after FSR while upscaling
+    DSEntry dss[8] = {
+        { m_postFxDS[0], tailHdr,        m_dummyView    },
         { m_postFxDS[1], m_bloomView[0], m_dummyView    },
         { m_postFxDS[2], m_bloomView[1], m_dummyView    },
-        { m_postFxDS[3], m_hdrView,      m_bloomView[0] },
+        { m_postFxDS[3], tailHdr,        m_bloomView[0] },
         { m_postFxDS[4], m_ldrView,      m_dummyView    },
         { m_presentDS,   m_viewportView ? m_viewportView : m_dummyView, m_dummyView },
+        { fsr1 ? m_fsr1EasuDS : VK_NULL_HANDLE, m_fsr1InView,   m_dummyView },   // EASU (and the bilinear control)
+        { fsr1 ? m_fsr1RcasDS : VK_NULL_HANDLE, m_fsr1EasuView, m_dummyView },   // RCAS
     };
     for (auto& d : dss)
     {
@@ -5819,9 +7081,468 @@ void VulkanRenderer::createPostFXResources(uint32_t w, uint32_t h)
         vkUpdateDescriptorSets(m_device, 1, &dw, 0, nullptr);
     }
 
+    // Camera motion blur's two full-res targets, sets and framebuffers.
+    // shortcut: made with the chain whether the blur is on or not (12 bytes a pixel); made on first use if that matters.
+    if (m_mbReady && m_viewportDepthView)
+    {
+        makeImg(VK_FORMAT_R16G16_SFLOAT, tw, th, RTf, m_mbVelImage, m_mbVelMemory, m_mbVelView);
+        makeImg(VK_FORMAT_R16G16B16A16_SFLOAT, tw, th, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                m_mbImage, m_mbMemory, m_mbView);
+        makeFB(m_mbVelRP, m_mbVelView, tw, th, m_mbVelFB);
+        makeFB(m_mbRP,    m_mbView,    tw, th, m_mbFB);
+        VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, m_viewportDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                                        { VK_NULL_HANDLE, tailHdr,             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+                                        { VK_NULL_HANDLE, m_mbVelView,         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } };
+        VkWriteDescriptorSet mw[3]{};
+        for (int i = 0; i < 3; ++i)
+        {
+            mw[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; mw[i].descriptorCount = 1;
+            mw[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; mw[i].pImageInfo = &ii[i];
+        }
+        mw[0].dstSet = m_mbVelDS; mw[0].dstBinding = 0;
+        mw[1].dstSet = m_mbDS;    mw[1].dstBinding = 0;
+        mw[2].dstSet = m_mbDS;    mw[2].dstBinding = 1;
+        vkUpdateDescriptorSets(m_device, 3, mw, 0, nullptr);
+    }
+
     // TAA's targets follow the same size and read m_ldrView / the viewport
     // depth just (re)built; the GPU is idle (destroyPostFXResources above).
-    if (taaWanted()) createTaaTargets(w, h);
+    if (taaWanted()) createTaaTargets(sw, sh);
+}
+
+// FSR's display-size output while upscaling: written by FSR (STORAGE), read by the tail (SAMPLED), the target of motion
+// blur's copy back (TRANSFER_DST). Parked in SHADER_READ_ONLY between frames.
+void VulkanRenderer::createFsrOut(uint32_t w, uint32_t h)
+{
+    destroyFsrOut();
+    VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    ici.extent = { w, h, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+              | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(m_device, &ici, nullptr, &m_fsrOutImage) != VK_SUCCESS) { m_fsrOutImage = VK_NULL_HANDLE; return; }
+    VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, m_fsrOutImage, &req);
+    VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(m_device, &mai, nullptr, &m_fsrOutMemory) != VK_SUCCESS) { destroyFsrOut(); return; }
+    vkBindImageMemory(m_device, m_fsrOutImage, m_fsrOutMemory, 0);
+    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = m_fsrOutImage; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(m_device, &vci, nullptr, &m_fsrOutView) != VK_SUCCESS) { destroyFsrOut(); return; }
+    m_fsrOutLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_fsrReset = true;
+}
+
+// AMD FSR, right after the fog and before motion blur, bloom and the tonemap. Native AA (scene = viewport): real jittered
+// frames only, the output copied back over m_hdrImage (left COLOR_ATTACHMENT, as the scene pass left it). Upscaling: the
+// tail reads m_fsrOutImage (left SHADER_READ_ONLY). Outside any render pass; m_hdrImage COLOR_ATTACHMENT on entry.
+bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
+{
+    const bool upscale = sceneScaled();
+    const uint32_t sW = m_sceneW, sH = m_sceneH, dW = m_viewportW, dH = m_viewportH;
+    // NVIDIA DLSS (Streamline, StreamlineDlss.h) takes the same place, inputs and output image: only the dispatch differs.
+    const bool dlssOn = dlssFrame();
+    const bool xessOn = xessFrame() && HE::XessSr::instance().sizedFor(dW, dH, upscale ? m_renderScale : 1.0f);
+    if ((!dlssOn && !xessOn && (!fsrFrame() || !m_fsr.sizedFor(sW, sH, dW, dH))) || !m_taaFrame || !m_mbRealFrame
+        || !m_viewportDepthImage || !m_taaVelocityImage) return false;
+    if (!upscale && !m_fsrOutImage) createFsrOut(dW, dH);   // native AA: its own output, made once (no descriptor names it)
+    if (!m_fsrOutImage) return false;
+    GpuPassScope _passTimer(this, dlssOn ? "DLSS" : xessOn ? "XeSS" : "FSR");
+    auto barrier = [&](VkImage img, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
+                       VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage)
+    {
+        if (from == to) return;
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = from; b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img; b.subresourceRange = { aspect, 0, 1, 0, 1 };
+        b.srcAccessMask = srcAccess; b.dstAccessMask = dstAccess;
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    constexpr VkPipelineStageFlags kCompute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    barrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kCompute);
+    barrier(m_viewportDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, kCompute);
+    // The velocity pass left its image SHADER_READ_ONLY for a fragment read: its writes made visible to compute too.
+    {
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kCompute, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+    barrier(m_fsrOutImage, VK_IMAGE_ASPECT_COLOR_BIT, m_fsrOutLayout, VK_IMAGE_LAYOUT_GENERAL,
+            m_fsrOutLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0u : VkAccessFlags(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT),
+            VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, kCompute);
+    m_fsrOutLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+    const glm::mat4& P = m_renderWorld.camera.projection;
+    const float A = P[2][2], B = P[3][2];
+    const uint64_t nowNs = SDL_GetTicksNS();
+    bool ok = false;
+    if (dlssOn)
+    {
+        // Streamline is told each image's layout at the dispatch, and what Vulkan cannot be asked (format, usage).
+        static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
+        static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
+        constexpr uint32_t kRT = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        const glm::mat4 vp = P * m_renderWorld.camera.view;
+        const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
+        HE::StreamlineDlss::Eval ev;
+        ev.cmd = cmd;
+        ev.frameIndex = ++m_dlssFrameIndex;
+        ev.color  = { m_hdrImage, m_hdrView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), sW, sH,
+                      uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT), kRT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT };
+        ev.depth  = { m_viewportDepthImage, m_viewportDepthView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), sW, sH,
+                      uint32_t(m_depthFormat), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+        ev.motion = { m_taaVelocityImage, m_taaVelocityView, uint32_t(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL), sW, sH,
+                      uint32_t(VK_FORMAT_R16G16_SFLOAT), kRT };
+        ev.output = { m_fsrOutImage, m_fsrOutView, uint32_t(VK_IMAGE_LAYOUT_GENERAL), dW, dH, uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT),
+                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT };
+        ev.renderW = sW; ev.renderH = sH; ev.displayW = dW; ev.displayH = dH;
+        ev.scale = upscale ? m_renderScale : 1.0f;
+        // The Vulkan clip has y down like the pixels: the engine's offset is DLSS's as it is (D3D12 flips y).
+        ev.jitter = glm::vec2(m_taaJitter.x, s_jflip ? -m_taaJitter.y : m_taaJitter.y);
+        // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
+        ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
+        ev.viewToClip = P;
+        ev.clipToPrevClip = m_mbHasPrev ? m_mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
+        ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
+        ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
+        ev.nearZ = B / (A - 1.0f); ev.farZ = B / (A + 1.0f);   // kVulkanClipFix: the projection's own planes
+        ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+        ev.aspect = float(dW) / float(std::max(1u, dH));
+        ev.reset = m_fsrReset;
+        ok = HE::StreamlineDlss::instance().evaluate(ev);
+        // DLSS left its own pipeline and descriptor sets bound: everything after binds its own again (the restore
+        // manual hooking asks of the host, Streamline's ProgrammingGuideManualHooking 7.2).
+    }
+    else if (xessOn)
+    {
+        // Inputs SHADER_READ_ONLY, output GENERAL (the barriers above); XeSS binds its own pipelines and sets.
+        static const bool s_jfx = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'x' || *e == 'b'); }();
+        static const bool s_jfy = [] { const char* e = std::getenv("HE_XESS_JITTERFLIP"); return e && (*e == 'y' || *e == 'b'); }();
+        static const bool s_mflip = [] { const char* e = std::getenv("HE_XESS_MVFLIP"); return e && *e == '1'; }();
+        HE::XessSr::Eval ev;
+        ev.cmd = cmd;
+        ev.color  = { m_hdrImage, m_hdrView, uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT), sW, sH };
+        ev.depth  = { m_viewportDepthImage, m_viewportDepthView, uint32_t(m_depthFormat), sW, sH };
+        ev.motion = { m_taaVelocityImage, m_taaVelocityView, uint32_t(VK_FORMAT_R16G16_SFLOAT), sW, sH };
+        ev.output = { m_fsrOutImage, m_fsrOutView, uint32_t(VK_FORMAT_R16G16B16A16_SFLOAT), dW, dH };
+        ev.renderW = sW; ev.renderH = sH;
+        ev.jitter = { s_jfx ? -m_fsrJitter.x : m_fsrJitter.x, s_jfy ? -m_fsrJitter.y : m_fsrJitter.y };
+        // Velocity is uvNow - uvPrev at the render size; XeSS wants render pixels back to the previous frame.
+        ev.mvecScale = s_mflip ? glm::vec2(float(sW), float(sH)) : glm::vec2(-float(sW), -float(sH));
+        ev.reset = m_fsrReset;
+        ok = HE::XessSr::instance().evaluate(ev);
+    }
+    else
+    {
+        HE::VulkanFsr::Dispatch fd;
+        fd.cmd      = cmd;
+        fd.color    = { m_hdrImage, VK_FORMAT_R16G16B16A16_SFLOAT, sW, sH, false };
+        fd.depth    = { m_viewportDepthImage, m_depthFormat, sW, sH, false };
+        fd.velocity = { m_taaVelocityImage, VK_FORMAT_R16G16_SFLOAT, sW, sH, false };
+        fd.output   = { m_fsrOutImage, VK_FORMAT_R16G16B16A16_SFLOAT, dW, dH, true };
+        if (m_fsrReactiveValid) fd.reactive = { m_fsrReactiveImage, VK_FORMAT_R8_UNORM, sW, sH, false };   // SHADER_READ
+        fd.renderW = sW; fd.renderH = sH; fd.displayW = dW; fd.displayH = dH;
+        fd.jitter = m_fsrJitter;
+        // kVulkanClipFix maps GL's whole -1..1 onto 0..1: the depth's planes are the projection's own.
+        fd.nearZ = B / (A - 1.0f); fd.farZ = B / (A + 1.0f);
+        fd.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+        fd.frameMs = m_fsrLastNs ? float(double(nowNs - m_fsrLastNs) * 1e-6) : 16.6f;
+        fd.sharpness = m_aaSharpness;
+        fd.reset = m_fsrReset;
+        m_fsrLastNs = nowNs;
+        // FFX is told the layout each image is in: PIXEL_COMPUTE_READ = SHADER_READ_ONLY, UNORDERED_ACCESS = GENERAL.
+        ok = m_fsr.dispatch(fd);
+    }
+    if (ok) m_fsrReset = false;
+
+    barrier(m_viewportDepthImage, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            kCompute, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT);
+    if (upscale)
+    {
+        barrier(m_fsrOutImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kCompute, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        m_fsrOutLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        m_hdrLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;   // done with for this frame (the next scene pass clears it)
+        return ok;
+    }
+    // Native AA: back over m_hdrImage, which goes on as a colour attachment (the chain below expects it so).
+    if (ok)
+    {
+        barrier(m_fsrOutImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, kCompute, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        m_fsrOutLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kCompute, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        copy.extent = { dW, dH, 1 };
+        vkCmdCopyImage(cmd, m_fsrOutImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        barrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    }
+    else
+        barrier(m_hdrImage, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, kCompute, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+    m_hdrLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    return ok;
+}
+
+bool VulkanRenderer::ensureFsrReactiveTargets()
+{
+    if (m_fsrOpaqueImage && m_fsrReactiveImage) return true;
+    if (!m_sceneW || !m_sceneH || !ensureFsrReactivePipe()) return false;
+    auto make = [&](VkFormat fmt, VkImageUsageFlags usage, VkImage& img, VkDeviceMemory& mem, VkImageView& view) -> bool {
+        VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt; ici.extent = { m_sceneW, m_sceneH, 1 };
+        ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.usage = usage;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(m_device, &ici, nullptr, &img) != VK_SUCCESS) { img = VK_NULL_HANDLE; return false; }
+        VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, img, &req);
+        VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(m_device, &mai, nullptr, &mem) != VK_SUCCESS) { mem = VK_NULL_HANDLE; return false; }
+        vkBindImageMemory(m_device, img, mem, 0);
+        VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vci.image = img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = fmt;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        return vkCreateImageView(m_device, &vci, nullptr, &view) == VK_SUCCESS;
+    };
+    const bool ok = make(VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         m_fsrOpaqueImage, m_fsrOpaqueMemory, m_fsrOpaqueView)
+                 && make(VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                         m_fsrReactiveImage, m_fsrReactiveMemory, m_fsrReactiveView);
+    if (!ok) destroyFsrReactiveTargets();
+    m_fsrReactiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    return ok;
+}
+
+bool VulkanRenderer::ensureFsrReactivePipe()
+{
+    if (m_fsrRxPipe) return true;
+    static bool s_failed = false;   // a missing shader logs once, not per frame
+    if (s_failed) return false;
+    VkDescriptorSetLayoutBinding b[3]{};
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    }
+    VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    slci.bindingCount = 3; slci.pBindings = b;
+    VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    plci.setLayoutCount = 1; plci.pSetLayouts = &m_fsrRxDSL;
+    const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * k_maxFramesInFlight },
+                                         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, k_maxFramesInFlight } };
+    VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dpci.maxSets = k_maxFramesInFlight; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
+    VkShaderModule cs = VK_NULL_HANDLE;
+    bool ok = vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_fsrRxDSL) == VK_SUCCESS
+           && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_fsrRxPL) == VK_SUCCESS
+           && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_fsrRxPool) == VK_SUCCESS
+           && (cs = loadShaderModule("fsr_reactive.comp.spv")) != VK_NULL_HANDLE;
+    if (ok)
+    {
+        VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+        cpi.layout = m_fsrRxPL;
+        ok = createComputePipelines(1, &cpi, nullptr, &m_fsrRxPipe) == VK_SUCCESS;
+        vkDestroyShaderModule(m_device, cs, nullptr);
+    }
+    for (uint32_t i = 0; ok && i < k_maxFramesInFlight; ++i)
+    {
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_fsrRxPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_fsrRxDSL;
+        ok = vkAllocateDescriptorSets(m_device, &dsai, &m_fsrRxSet[i]) == VK_SUCCESS;
+    }
+    if (ok) return true;
+    s_failed = true;
+    HE_LOG_WARN(RHI, "%s", "VulkanRenderer: FSR reactive mask pipeline failed (fsr_reactive.comp.spv) — FSR runs without it");
+    if (m_fsrRxPipe) { vkDestroyPipeline(m_device, m_fsrRxPipe, nullptr); m_fsrRxPipe = VK_NULL_HANDLE; }
+    if (m_fsrRxPL)   { vkDestroyPipelineLayout(m_device, m_fsrRxPL, nullptr); m_fsrRxPL = VK_NULL_HANDLE; }
+    if (m_fsrRxPool) { vkDestroyDescriptorPool(m_device, m_fsrRxPool, nullptr); m_fsrRxPool = VK_NULL_HANDLE; }
+    if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
+    return false;
+}
+
+void VulkanRenderer::destroyFsrReactiveTargets()
+{
+    for (VkImageView* v : { &m_fsrOpaqueView, &m_fsrReactiveView }) if (*v) { vkDestroyImageView(m_device, *v, nullptr); *v = VK_NULL_HANDLE; }
+    for (VkImage* i : { &m_fsrOpaqueImage, &m_fsrReactiveImage }) if (*i) { vkDestroyImage(m_device, *i, nullptr); *i = VK_NULL_HANDLE; }
+    for (VkDeviceMemory* m : { &m_fsrOpaqueMemory, &m_fsrReactiveMemory }) if (*m) { vkFreeMemory(m_device, *m, nullptr); *m = VK_NULL_HANDLE; }
+    if (m_fsrRxReadback)    { vkDestroyBuffer(m_device, m_fsrRxReadback, nullptr); m_fsrRxReadback = VK_NULL_HANDLE; }
+    if (m_fsrRxReadbackMem) { vkFreeMemory(m_device, m_fsrRxReadbackMem, nullptr); m_fsrRxReadbackMem = VK_NULL_HANDLE; }
+    m_fsrReactiveLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_fsrOpaqueTaken = m_fsrReactiveValid = m_fsrRxPending = false;
+}
+
+void VulkanRenderer::logFsrReactiveStats()
+{
+    if (!m_fsrRxPending || !m_fsrRxReadbackMem) return;
+    m_fsrRxPending = false;
+    vkDeviceWaitIdle(m_device);
+    const uint32_t w = m_sceneW, h = m_sceneH;
+    const uint8_t* px = nullptr;
+    if (vkMapMemory(m_device, m_fsrRxReadbackMem, 0, VkDeviceSize(w) * h, 0, (void**)&px) != VK_SUCCESS || !px) return;
+    if (const char* pgm = std::getenv("HE_FSR_REACTIVE_PGM"); pgm && *pgm)   // the mask itself, as a picture
+        if (FILE* fp = std::fopen(pgm, "wb"))
+        {
+            std::fprintf(fp, "P5\n%u %u\n255\n", w, h);
+            std::fwrite(px, 1, size_t(w) * h, fp);
+            std::fclose(fp);
+        }
+    uint64_t marked = 0, sum = 0;
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i) { sum += px[i]; if (px[i] > 25) ++marked; }   // > 0.1
+    vkUnmapMemory(m_device, m_fsrRxReadbackMem);
+    HE_LOG_INFO(RHI, "VulkanRenderer: FSR reactive mask %ux%u: %llu px > 0.1 (%.2f %%), mean %.4f", w, h,
+                static_cast<unsigned long long>(marked), 100.0 * double(marked) / double(w * h),
+                double(sum) / 255.0 / double(w * h));
+}
+
+// FSR reactive mask, part 1: the HDR pass ended (colour/depth ATTACHMENT layouts), m_hdrImage copied, reopened as
+// m_hdrLoadRP the way encodeFogApplyAndReopen reopens it.
+void VulkanRenderer::encodeFsrOpaqueSnapshotAndReopen(VkCommandBuffer cmd, uint32_t w, uint32_t h)
+{
+    if (ensureFsrReactiveTargets())
+    {
+        auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags srcA, VkAccessFlags dstA,
+                           VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.oldLayout = from; b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            b.srcAccessMask = srcA; b.dstAccessMask = dstA;
+            vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        constexpr VkPipelineStageFlags kXfer = VK_PIPELINE_STAGE_TRANSFER_BIT, kColor = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        barrier(m_hdrImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, kColor, kXfer);
+        // The last frame's mask generation read the snapshot: its compute reads before this copy's writes.
+        barrier(m_fsrOpaqueImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kXfer);
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        copy.extent = { w, h, 1 };
+        vkCmdCopyImage(cmd, m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_fsrOpaqueImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        barrier(m_fsrOpaqueImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kXfer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        barrier(m_hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, kXfer, kColor);
+        m_fsrOpaqueTaken = true;
+    }
+    // As encodeFogApplyAndReopen: m_hdrLoadRP's own dependency cannot order the earlier pass's writes before its LOADs.
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                     | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        0, 1, &mb, 0, nullptr, 0, nullptr);
+    VkRenderPassBeginInfo hbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    hbi.renderPass = m_hdrLoadRP; hbi.framebuffer = m_hdrFB;
+    hbi.renderArea.extent = { w, h };
+    vkCmdBeginRenderPass(cmd, &hbi, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport vp{ 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f };
+    const VkRect2D   sc{ { 0, 0 }, { w, h } };
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+}
+
+// FSR reactive mask, part 2: the tail's footprint from the snapshot DrawScene took before it and the finished scene.
+void VulkanRenderer::encodeFsrReactive(VkCommandBuffer cmd)
+{
+    m_fsrReactiveValid = false;
+    if (!m_fsrOpaqueTaken) return;
+    m_fsrOpaqueTaken = false;
+    auto barrier = [&](VkImage img, VkImageLayout from, VkImageLayout to, VkAccessFlags srcA, VkAccessFlags dstA,
+                       VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = from; b.newLayout = to;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = img; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = srcA; b.dstAccessMask = dstA;
+        vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    constexpr VkPipelineStageFlags kCompute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    barrier(m_hdrImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, kCompute);
+    barrier(m_fsrReactiveImage, m_fsrReactiveLayout, VK_IMAGE_LAYOUT_GENERAL,
+            m_fsrReactiveLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0u : VkAccessFlags(VK_ACCESS_SHADER_READ_BIT),
+            VK_ACCESS_SHADER_WRITE_BIT, kCompute, kCompute);
+    {
+        // This slot's set: the frame that used it last has finished (its fence), so it is rewritten here.
+        const VkDescriptorSet set = m_fsrRxSet[m_currentFrame];
+        const VkDescriptorImageInfo opII{ m_albedoSampler, m_fsrOpaqueView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo coII{ m_albedoSampler, m_hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        const VkDescriptorImageInfo rxII{ VK_NULL_HANDLE, m_fsrReactiveView, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet wr[3]{};
+        const VkDescriptorImageInfo* infos[3] = { &opII, &coII, &rxII };
+        for (uint32_t i = 0; i < 3; ++i)
+        {
+            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[i].dstSet = set; wr[i].dstBinding = i;
+            wr[i].descriptorCount = 1; wr[i].pImageInfo = infos[i];
+            wr[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        }
+        vkUpdateDescriptorSets(m_device, 3, wr, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fsrRxPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fsrRxPL, 0, 1, &set, 0, nullptr);
+        vkCmdDispatch(cmd, (m_sceneW + 7) / 8, (m_sceneH + 7) / 8, 1);
+        m_fsrReactiveValid = true;
+    }
+    static const bool s_rxStats = [] { const char* e = std::getenv("HE_FSR_REACTIVE_STATS"); return e && *e == '1'; }();
+    if (s_rxStats && m_fsrReactiveValid)
+    {
+        if (!m_fsrRxReadback)
+        {
+            VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bci.size = VkDeviceSize(m_sceneW) * m_sceneH; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            vkCheck(vkCreateBuffer(m_device, &bci, nullptr, &m_fsrRxReadback), "FSR reactive readback");
+            VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(m_device, m_fsrRxReadback, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            vkCheck(vkAllocateMemory(m_device, &mai, nullptr, &m_fsrRxReadbackMem), "FSR reactive readback mem");
+            vkBindBufferMemory(m_device, m_fsrRxReadback, m_fsrRxReadbackMem, 0);
+        }
+        barrier(m_fsrReactiveImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, kCompute, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy bic{};
+        bic.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        bic.imageExtent = { m_sceneW, m_sceneH, 1 };
+        vkCmdCopyImageToBuffer(cmd, m_fsrReactiveImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_fsrRxReadback, 1, &bic);
+        barrier(m_fsrReactiveImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, kCompute);
+        m_fsrRxPending = true;
+    }
+    else
+        barrier(m_fsrReactiveImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kCompute, kCompute);
+    m_fsrReactiveLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier(m_hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+            kCompute, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+}
+
+void VulkanRenderer::destroyFsrOut()
+{
+    if (m_fsrOutView)   { vkDestroyImageView(m_device, m_fsrOutView, nullptr); m_fsrOutView = VK_NULL_HANDLE; }
+    if (m_fsrOutImage)  { vkDestroyImage(m_device, m_fsrOutImage, nullptr); m_fsrOutImage = VK_NULL_HANDLE; }
+    if (m_fsrOutMemory) { vkFreeMemory(m_device, m_fsrOutMemory, nullptr); m_fsrOutMemory = VK_NULL_HANDLE; }
+    m_fsrOutLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 void VulkanRenderer::destroyPostFXResources()
@@ -5833,10 +7554,18 @@ void VulkanRenderer::destroyPostFXResources()
     destroyGBufferTargets();
     if (m_uiViewportFB) { vkDestroyFramebuffer(m_device, m_uiViewportFB, nullptr); m_uiViewportFB = VK_NULL_HANDLE; }
     if (m_fxaaFB)     { vkDestroyFramebuffer(m_device, m_fxaaFB,     nullptr); m_fxaaFB=VK_NULL_HANDLE; }
+    for (VkFramebuffer* fb : { &m_fsr1EasuFB, &m_fsr1OutFB }) if (*fb) { vkDestroyFramebuffer(m_device, *fb, nullptr); *fb = VK_NULL_HANDLE; }
+    for (VkImageView* v : { &m_fsr1InView, &m_fsr1EasuView }) if (*v) { vkDestroyImageView(m_device, *v, nullptr); *v = VK_NULL_HANDLE; }
+    for (VkImage* i : { &m_fsr1In, &m_fsr1Easu }) if (*i) { vkDestroyImage(m_device, *i, nullptr); *i = VK_NULL_HANDLE; }
+    for (VkDeviceMemory* m : { &m_fsr1InMem, &m_fsr1EasuMem }) if (*m) { vkFreeMemory(m_device, *m, nullptr); *m = VK_NULL_HANDLE; }
     if (m_ldrFB)      { vkDestroyFramebuffer(m_device, m_ldrFB,      nullptr); m_ldrFB=VK_NULL_HANDLE; }
     if (m_bloomFB[1]) { vkDestroyFramebuffer(m_device, m_bloomFB[1], nullptr); m_bloomFB[1]=VK_NULL_HANDLE; }
     if (m_bloomFB[0]) { vkDestroyFramebuffer(m_device, m_bloomFB[0], nullptr); m_bloomFB[0]=VK_NULL_HANDLE; }
     if (m_underwaterFogFB) { vkDestroyFramebuffer(m_device, m_underwaterFogFB, nullptr); m_underwaterFogFB=VK_NULL_HANDLE; }
+    for (VkFramebuffer* fb : { &m_mbVelFB, &m_mbFB }) if (*fb) { vkDestroyFramebuffer(m_device, *fb, nullptr); *fb = VK_NULL_HANDLE; }
+    for (VkImageView* v : { &m_mbVelView, &m_mbView }) if (*v) { vkDestroyImageView(m_device, *v, nullptr); *v = VK_NULL_HANDLE; }
+    for (VkImage* i : { &m_mbVelImage, &m_mbImage }) if (*i) { vkDestroyImage(m_device, *i, nullptr); *i = VK_NULL_HANDLE; }
+    for (VkDeviceMemory* m : { &m_mbVelMemory, &m_mbMemory }) if (*m) { vkFreeMemory(m_device, *m, nullptr); *m = VK_NULL_HANDLE; }
     if (m_hdrFB)      { vkDestroyFramebuffer(m_device, m_hdrFB,      nullptr); m_hdrFB=VK_NULL_HANDLE; }
     if (m_ldrView)    { vkDestroyImageView(m_device, m_ldrView,    nullptr); m_ldrView=VK_NULL_HANDLE; }
     if (m_ldrImage)   { vkDestroyImage    (m_device, m_ldrImage,   nullptr); m_ldrImage=VK_NULL_HANDLE; }
@@ -5849,6 +7578,8 @@ void VulkanRenderer::destroyPostFXResources()
     if (m_hdrView)    { vkDestroyImageView(m_device, m_hdrView,    nullptr); m_hdrView=VK_NULL_HANDLE; }
     if (m_hdrImage)   { vkDestroyImage    (m_device, m_hdrImage,   nullptr); m_hdrImage=VK_NULL_HANDLE; }
     if (m_hdrMemory)  { vkFreeMemory      (m_device, m_hdrMemory,  nullptr); m_hdrMemory=VK_NULL_HANDLE; }
+    destroyFsrOut();
+    destroyFsrReactiveTargets();   // the HDR target's size: made again on the next FSR frame
     m_hdrLayout = m_bloomLayout[0] = m_bloomLayout[1] = m_ldrLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
@@ -5959,6 +7690,89 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
             m_taaVelocityPipe = VK_NULL_HANDLE;
     }
 
+    // Static velocity (Hive 356 step 6; the header's m_taaStaticVelRP): its own pass, the velocity cleared and the depth
+    // sampled through the fog's set (m_underwaterFogDS, SHADER_READ_ONLY), then the objects' pass as a LOAD variant of
+    // m_taaVelocityRP — same attachments, references and dependency, so it stays compatible with every velocity pipeline.
+    // Optional: without its shader the objects' pass clears and draws everything, as before.
+    if (VkShaderModule svFS = loadShaderModule("taa_static_velocity.frag.spv"))
+    {
+        VkAttachmentDescription att{};
+        att.format = VK_FORMAT_R16G16_SFLOAT; att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference ref{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        sub.colorAttachmentCount = 1; sub.pColorAttachments = &ref;
+        VkSubpassDependency dep{};   // last frame's resolve read the velocity before this clear
+        dep.srcSubpass = VK_SUBPASS_EXTERNAL; dep.dstSubpass = 0;
+        dep.srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; dep.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        dep.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+        rpci.attachmentCount = 1; rpci.pAttachments = &att;
+        rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+        rpci.dependencyCount = 1; rpci.pDependencies = &dep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_taaStaticVelRP) != VK_SUCCESS) m_taaStaticVelRP = VK_NULL_HANDLE;
+
+        // The objects' pass again, its colour LOADed (what the static pass wrote) instead of cleared.
+        VkAttachmentDescription atts[2]{};
+        atts[0].format = VK_FORMAT_R16G16_SFLOAT; atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
+        atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        atts[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; atts[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        atts[1].format = m_depthFormat; atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
+        atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        atts[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        atts[1].finalLayout   = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference colorRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkAttachmentReference depthRef{ 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription lsub{};
+        lsub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        lsub.colorAttachmentCount = 1; lsub.pColorAttachments = &colorRef;
+        lsub.pDepthStencilAttachment = &depthRef;
+        VkSubpassDependency ldep{};   // m_taaVelocityRP's, unchanged (part of render-pass compatibility)
+        ldep.srcSubpass = VK_SUBPASS_EXTERNAL; ldep.dstSubpass = 0;
+        ldep.srcStageMask  = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                           | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        ldep.dstStageMask  = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                           | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        ldep.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        ldep.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        rpci.attachmentCount = 2; rpci.pAttachments = atts;
+        rpci.pSubpasses = &lsub; rpci.pDependencies = &ldep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_taaVelocityLoadRP) != VK_SUCCESS) m_taaVelocityLoadRP = VK_NULL_HANDLE;
+
+        VkPushConstantRange pcr{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128 };   // two mat4
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_underwaterFogDSLayout;
+        plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        if (!m_underwaterFogDSLayout || vkCreatePipelineLayout(m_device, &plci, nullptr, &m_taaStaticVelPipeLayout) != VK_SUCCESS)
+            m_taaStaticVelPipeLayout = VK_NULL_HANDLE;
+        if (m_taaVelocityRP && m_taaStaticVelRP && m_taaVelocityLoadRP && m_taaStaticVelPipeLayout)
+        {
+            VkPipelineShaderStageCreateInfo st[2]{};
+            st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = fullscreenVS; st[0].pName = "main";
+            st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = svFS;         st[1].pName = "main";
+            VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            pci.stageCount = 2; pci.pStages = st;
+            pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
+            pci.pViewportState = &vps; pci.pRasterizationState = &rs;
+            pci.pMultisampleState = &ms; pci.pColorBlendState = &cb;
+            pci.pDynamicState = &dyn; pci.layout = m_taaStaticVelPipeLayout;
+            pci.renderPass = m_taaStaticVelRP; pci.subpass = 0;
+            if (createGraphicsPipelines(1, &pci, nullptr, &m_taaStaticVelPipe) != VK_SUCCESS)
+                m_taaStaticVelPipe = VK_NULL_HANDLE;
+        }
+        vkDestroyShaderModule(m_device, svFS, nullptr);
+    }
+    if (!m_taaStaticVelPipe)
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: TAA static velocity unavailable (plants draw their own velocity)");
+
     // Resolve: three samplers (current, history, velocity) through the postFx
     // sampler — texelFetch ignores it, the history's linear fetch uses it.
     {
@@ -6057,6 +7871,10 @@ void VulkanRenderer::destroyTaaPipelines()
     m_taaResolveDS[0] = m_taaResolveDS[1] = m_taaSharpenDS[0] = m_taaSharpenDS[1] = VK_NULL_HANDLE;
     if (m_taaResolveDSL)        { vkDestroyDescriptorSetLayout(m_device, m_taaResolveDSL, nullptr); m_taaResolveDSL = VK_NULL_HANDLE; }
     if (m_taaVelocityRP)        { vkDestroyRenderPass(m_device, m_taaVelocityRP, nullptr); m_taaVelocityRP = VK_NULL_HANDLE; }
+    if (m_taaStaticVelPipe)       { vkDestroyPipeline(m_device, m_taaStaticVelPipe, nullptr); m_taaStaticVelPipe = VK_NULL_HANDLE; }
+    if (m_taaStaticVelPipeLayout) { vkDestroyPipelineLayout(m_device, m_taaStaticVelPipeLayout, nullptr); m_taaStaticVelPipeLayout = VK_NULL_HANDLE; }
+    for (VkRenderPass* rp : { &m_taaStaticVelRP, &m_taaVelocityLoadRP })
+        if (*rp) { vkDestroyRenderPass(m_device, *rp, nullptr); *rp = VK_NULL_HANDLE; }
 }
 
 // Velocity + two history images at the viewport size, their framebuffers and
@@ -6073,7 +7891,8 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
         ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt;
         ici.extent = { w, h, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
-        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        // TRANSFER_SRC: HE_TAA_VELOCITY_STATS copies the velocity out (encodeTaaVelocity).
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
         ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         if (vkCreateImage(m_device, &ici, nullptr, &img) != VK_SUCCESS) { img = VK_NULL_HANDLE; return false; }
         VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, img, &req);
@@ -6102,6 +7921,9 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
         ok = makeFB(m_taaVelocityRP, va, 2, m_taaVelocityFB)
           && makeFB(m_postFxBlitF8, &m_taaHistoryView[0], 1, m_taaHistoryFB[0])
           && makeFB(m_postFxBlitF8, &m_taaHistoryView[1], 1, m_taaHistoryFB[1]);
+        // Static velocity (optional): the velocity image alone; the depth is sampled there, not attached.
+        if (ok && m_taaStaticVelRP && !makeFB(m_taaStaticVelRP, &m_taaVelocityView, 1, m_taaStaticVelFB))
+            m_taaStaticVelFB = VK_NULL_HANDLE;
     }
     if (!ok)
     {
@@ -6170,7 +7992,11 @@ void VulkanRenderer::createTaaTargets(uint32_t w, uint32_t h)
 void VulkanRenderer::destroyTaaTargets()
 {
     if (m_taaVelocityFB) { vkDestroyFramebuffer(m_device, m_taaVelocityFB, nullptr); m_taaVelocityFB = VK_NULL_HANDLE; }
-    if (m_taaVelocityView)   { vkDestroyImageView(m_device, m_taaVelocityView, nullptr); m_taaVelocityView = VK_NULL_HANDLE; }
+    if (m_taaStaticVelFB) { vkDestroyFramebuffer(m_device, m_taaStaticVelFB, nullptr); m_taaStaticVelFB = VK_NULL_HANDLE; }
+    if (m_taaVelReadback)    { vkDestroyBuffer(m_device, m_taaVelReadback, nullptr); m_taaVelReadback = VK_NULL_HANDLE; }
+    if (m_taaVelReadbackMem) { vkFreeMemory(m_device, m_taaVelReadbackMem, nullptr); m_taaVelReadbackMem = VK_NULL_HANDLE; }
+    m_taaVelPending = false;
+    if (m_taaVelocityView)  { vkDestroyImageView(m_device, m_taaVelocityView, nullptr); m_taaVelocityView = VK_NULL_HANDLE; }
     if (m_taaVelocityImage)  { vkDestroyImage    (m_device, m_taaVelocityImage, nullptr); m_taaVelocityImage = VK_NULL_HANDLE; }
     if (m_taaVelocityMemory) { vkFreeMemory      (m_device, m_taaVelocityMemory, nullptr); m_taaVelocityMemory = VK_NULL_HANDLE; }
     for (int i = 0; i < 2; ++i)
@@ -6192,19 +8018,19 @@ void VulkanRenderer::destroyTaaTargets()
 // actually changes, i.e. on a toggle. Must run before this frame's commands.
 void VulkanRenderer::syncTaaTargets()
 {
-    const bool want = taaWanted() && m_ldrView && m_viewportW > 0 && m_viewportH > 0;
-    const bool have = m_taaHistoryImage[0] && m_taaW == m_viewportW && m_taaH == m_viewportH;
+    const bool want = taaWanted() && m_ldrView && m_sceneW > 0 && m_sceneH > 0;
+    const bool have = m_taaHistoryImage[0] && m_taaW == m_sceneW && m_taaH == m_sceneH;
     if (want ? have : !m_taaHistoryImage[0]) return;
     deviceWaitIdle();
-    if (want) createTaaTargets(m_viewportW, m_viewportH);
+    if (want) createTaaTargets(m_sceneW, m_sceneH);
     else      { destroyTaaTargets(); m_taaJitter = glm::vec2(0.0f); }
 }
 
 glm::mat4 VulkanRenderer::taaJittered(const glm::mat4& clipViewProj) const
 {
     return m_taaFrame
-        ? HE::taaJitteredViewProj(clipViewProj, m_taaJitter, static_cast<int>(m_viewportW),
-                                  static_cast<int>(m_viewportH))
+        ? HE::taaJitteredViewProj(clipViewProj, m_taaJitter, static_cast<int>(m_sceneW),
+                                  static_cast<int>(m_sceneH))   // the raster's own size
         : clipViewProj;
 }
 
@@ -6218,11 +8044,73 @@ glm::mat4 VulkanRenderer::taaJittered(const glm::mat4& clipViewProj) const
 void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
 {
     GpuPassScope _passTimer(this, "Velocity");
+    // Last frame's clean matrix with THIS frame's jitter — see taa_velocity.vert: the jitter then cancels out of the
+    // difference. `prevJitHere` is the one for what this frame places (the ground, a cluster's plants, a first-seen
+    // object, every pixel of the static pass): across a floating-origin hop it takes the origin's step
+    // (HE::taaPrevViewProjAt). A remembered model keeps prevJit.
+    const glm::dvec3 originNow = m_renderWorld.worldOrigin;
+    const glm::mat4 prevJit = taaJittered(m_taaPrevViewProj);
+    const glm::mat4 prevJitHere = m_taaPrevOriginKnown ? taaJittered(HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin))
+                                                       : prevJit;
+
+    // Static velocity first (Hive 356 step 6, m_taaStaticVelPipe): every pixel the depth holds gets the camera's own
+    // motion, measured from that depth; what moves of itself draws over it below, and the foliage clusters and what stands
+    // still are left out of the object loop — static by definition, and an alpha-cut card's holes would otherwise carry
+    // the card's motion onto the ground behind its leaves (the smear TAA / FSR / DLSS / XeSS show around foliage in a
+    // moving camera). Only when DrawScene sorted THIS frame. HE_TAA_STATICVEL=0: the old draws (A/B).
+    static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
+    const bool staticVel = s_staticVel && m_taaSceneSorted && m_taaStaticVelPipe && m_taaStaticVelFB && m_taaVelocityLoadRP
+                        && m_underwaterFogDS && m_viewportDepthImage;
+    if (staticVel)
+    {
+        auto depthBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
+                                VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.oldLayout = from; b.newLayout = to;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = m_viewportDepthImage; b.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+            b.srcAccessMask = sa; b.dstAccessMask = da;
+            vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        // The scene pass's depth writes, readable by the fragment shader (the fog's round trip).
+        depthBarrier(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        VkClearValue clear{};   // zero = "did not move" (the sky keeps it)
+        VkRenderPassBeginInfo sbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        sbi.renderPass = m_taaStaticVelRP; sbi.framebuffer = m_taaStaticVelFB;
+        sbi.renderArea.extent = { m_sceneW, m_sceneH };
+        sbi.clearValueCount = 1; sbi.pClearValues = &clear;
+        vkCmdBeginRenderPass(cmd, &sbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaStaticVelPipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaStaticVelPipeLayout, 0, 1, &m_underwaterFogDS, 0, nullptr);
+        // now = viewProjJit * inverse(viewProjJit), prev = prevJitHere * the same inverse, in double (a float inverse of a
+        // tile world's matrices leaves a still camera with visible motion).
+        struct { glm::mat4 now, prev; } sv{ HE::motionBlurReproject(m_taaViewProjJit, m_taaViewProjJit),
+                                            HE::motionBlurReproject(prevJitHere, m_taaViewProjJit) };
+        static_assert(sizeof(sv) == 128, "must match the push-constant block of taa_static_velocity.frag");
+        vkCmdPushConstants(cmd, m_taaStaticVelPipeLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(sv), &sv);
+        const VkViewport svp{ 0, 0, (float)m_sceneW, (float)m_sceneH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &svp);
+        const VkRect2D   ssc{ { 0, 0 }, { m_sceneW, m_sceneH } };          vkCmdSetScissor(cmd, 0, 1, &ssc);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        // Back to the attachment the objects' pass tests against; its colour writes after the static pass's (its LOAD).
+        depthBarrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             0, 1, &mb, 0, nullptr, 0, nullptr);
+    }
+
     VkClearValue clears[2]{};
     clears[0].color = { { 0.0f, 0.0f, 0.0f, 0.0f } };   // zero = "did not move"
     VkRenderPassBeginInfo bi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-    bi.renderPass = m_taaVelocityRP; bi.framebuffer = m_taaVelocityFB;
-    bi.renderArea.extent = { m_viewportW, m_viewportH };
+    bi.renderPass = staticVel ? m_taaVelocityLoadRP : m_taaVelocityRP; bi.framebuffer = m_taaVelocityFB;
+    bi.renderArea.extent = { m_sceneW, m_sceneH };
     bi.clearValueCount = 2; bi.pClearValues = clears;
     vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -6233,19 +8121,11 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         // The tile landscape's ground stands still; the camera's own motion is its velocity. Before the meshes: the pass
         // writes no depth, so what stands on the ground overwrites it (vkls::velocityClip). m_landscapeViewProj is the
         // jittered matrix the ground's own draw used; the pass binds its own pipeline after this.
-        // Last frame's clean matrix with THIS frame's jitter — see taa_velocity.vert: the jitter then cancels out of the
-        // difference. `prevJitHere` is the one for what this frame places (the ground, a cluster's plants, a first-seen
-        // object): across a floating-origin hop it takes the origin's step (HE::taaPrevViewProjAt). A remembered model
-        // keeps prevJit.
-        const glm::dvec3 originNow = m_renderWorld.worldOrigin;
-        const glm::mat4 prevJit = taaJittered(m_taaPrevViewProj);
-        const glm::mat4 prevJitHere = m_taaPrevOriginKnown ? taaJittered(HE::taaPrevViewProjAt(m_taaPrevViewProj, originNow, m_taaPrevOrigin))
-                                                           : prevJit;
         if (m_landscapeFrameLive && m_landscape && HE::landscapePassesOn())
-            m_landscape->drawDepth(cmd, m_taaVelocityRP, VkExtent2D{ m_viewportW, m_viewportH }, m_currentFrame, m_landscapeFrame,
+            m_landscape->drawDepth(cmd, m_taaVelocityRP, VkExtent2D{ m_sceneW, m_sceneH }, m_currentFrame, m_landscapeFrame,
                                    m_landscapeViewProj, &m_taaViewProjJit, false, &prevJitHere);
-        VkViewport vp{ 0, 0, (float)m_viewportW, (float)m_viewportH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
-        VkRect2D   sc{ { 0, 0 }, { m_viewportW, m_viewportH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
+        VkViewport vp{ 0, 0, (float)m_sceneW, (float)m_sceneH, 0, 1 }; vkCmdSetViewport(cmd, 0, 1, &vp);
+        VkRect2D   sc{ { 0, 0 }, { m_sceneW, m_sceneH } };          vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_taaVelocityPipe);
         m_taaCurTransforms.clear();
         for (const uint32_t idx : m_sortedIndices)
@@ -6258,9 +8138,11 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             // static (previous pose = this pose, so the velocity is the camera's own
             // motion), as GL and Metal do (Thema 182, 2f). The entity-keyed history
             // below holds ONE pose per entity, which a cluster must not use: every
-            // plant of a layer shares the terrain's id.
+            // plant of a layer shares the terrain's id. With the static velocity above
+            // the plants are already measured — from what is really there, leaf or ground.
             if (obj.isCluster())
             {
+                if (staticVel) continue;
                 VkDeviceSize offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
                 vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
@@ -6277,6 +8159,9 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             const auto it = m_taaPrevTransforms.find(obj.entityId);
             const bool known = it != m_taaPrevTransforms.end();
             m_taaCurTransforms[obj.entityId] = obj.transform;
+            // Standing still since last frame: the static velocity above measured it already (and an alpha-cut one
+            // without painting its own motion into its holes). A first-seen object counts as standing still too.
+            if (staticVel && (!known || it->second == obj.transform)) continue;
 
             const PushConstants pc{ m_taaViewProjJit * obj.transform, known ? prevJit * it->second : prevJitHere * obj.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
@@ -6285,6 +8170,48 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
         }
+        // Skinned meshes: each one the skinned pass drew, with this frame's palette (its bones-ring slot) and the one
+        // its entity had last frame — the limbs' own motion on top of the camera's. Same rules as the rigid objects:
+        // first seen (or a palette of another size) = no motion of its own; sections share the entity's pose.
+        m_taaCurSkins.clear();
+        static const bool s_noSkinVel = [] { const char* e = std::getenv("HE_TAA_SKINVEL"); return e && *e == '0'; }();
+        if (!s_noSkinVel && m_skinVelPipe && !m_skinVelDraws.empty() && m_prevBoneUBOPtr[m_currentFrame])
+        {
+            constexpr VkDeviceSize kBoneSlotSize = 128 * sizeof(glm::mat4);
+            constexpr uint32_t     kMaxSkinnedVk = 256;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinVelPipe);
+            uint32_t slot = 0;
+            for (const SkinVelDraw& d : m_skinVelDraws)
+            {
+                if (slot >= kMaxSkinnedVk) break;
+                const SkinnedDrawCall& dc = *d.dc;
+                const auto it = m_taaPrevSkins.find(dc.entityId);
+                const bool known = it != m_taaPrevSkins.end() && it->second.bones.size() == dc.boneMatrices.size();
+                const std::vector<glm::mat4>& prevBones = known ? it->second.bones : dc.boneMatrices;
+                auto* dst = reinterpret_cast<glm::mat4*>(static_cast<uint8_t*>(m_prevBoneUBOPtr[m_currentFrame]) + slot * kBoneSlotSize);
+                const size_t n = std::min<size_t>(prevBones.size(), 128);
+                for (size_t b = 0; b < 128; ++b) dst[b] = b < n ? prevBones[b] : glm::mat4(1.0f);
+                if (!m_taaCurSkins.count(dc.entityId)) m_taaCurSkins[dc.entityId] = PrevSkin{ dc.transform, dc.boneMatrices };
+
+                const uint32_t prevOffset = static_cast<uint32_t>(slot * kBoneSlotSize);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinVelPipeLayout, 0, 1,
+                                        &m_boneDescSet[m_currentFrame], 1, &d.bonesOffset);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinVelPipeLayout, 1, 1,
+                                        &m_prevBoneDescSet[m_currentFrame], 1, &prevOffset);
+                const PushConstants pc{ m_taaViewProjJit * dc.transform,
+                                        known ? prevJit * it->second.transform : prevJitHere * dc.transform };
+                vkCmdPushConstants(cmd, m_skinVelPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                const VkBuffer vbs[3] = { d.mesh->vb, d.mesh->boneIdVb, d.mesh->boneWgtVb };
+                const VkDeviceSize offs[3] = { 0, 0, 0 };
+                vkCmdBindVertexBuffers(cmd, 0, 3, vbs, offs);
+                vkCmdBindIndexBuffer(cmd, d.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
+                const VulkanIndexRange range = DrawIndexRange(dc, static_cast<uint32_t>(d.mesh->indexCount));
+                if (range.count > 0) vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
+                ++slot;
+            }
+        }
+        m_taaPrevSkins.swap(m_taaCurSkins);
+
         // Advance the history HERE, at the end of the one pass that consumed
         // it, so a frame is never compared against itself.
         m_taaPrevViewProj = m_taaViewProjClean;
@@ -6293,9 +8220,96 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         m_taaPrevTransforms.swap(m_taaCurTransforms);
     }
     vkCmdEndRenderPass(cmd);
+    // HE_TAA_VELOCITY_STATS=1: this frame's velocity copied out, logged at the next frame's start (logTaaVelocityStats).
+    static const bool s_velStats = [] { const char* e = std::getenv("HE_TAA_VELOCITY_STATS"); return e && *e == '1'; }();
+    if (s_velStats)
+    {
+        const VkDeviceSize bytes = VkDeviceSize(m_sceneW) * m_sceneH * 4;   // RG16F
+        if (m_taaVelReadback && (m_taaVelReadW != m_sceneW || m_taaVelReadH != m_sceneH))
+        {
+            vkDestroyBuffer(m_device, m_taaVelReadback, nullptr); m_taaVelReadback = VK_NULL_HANDLE;
+            vkFreeMemory(m_device, m_taaVelReadbackMem, nullptr); m_taaVelReadbackMem = VK_NULL_HANDLE;
+        }
+        if (!m_taaVelReadback)
+        {
+            VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+            bci.size = bytes; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+            vkCheck(vkCreateBuffer(m_device, &bci, nullptr, &m_taaVelReadback), "TAA velocity readback");
+            VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(m_device, m_taaVelReadback, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            vkCheck(vkAllocateMemory(m_device, &mai, nullptr, &m_taaVelReadbackMem), "TAA velocity readback mem");
+            vkBindBufferMemory(m_device, m_taaVelReadback, m_taaVelReadbackMem, 0);
+            m_taaVelReadW = m_sceneW; m_taaVelReadH = m_sceneH;
+        }
+        runPostFXBarrier(cmd, m_taaVelocityImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy bic{};
+        bic.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        bic.imageExtent = { m_sceneW, m_sceneH, 1 };
+        vkCmdCopyImageToBuffer(cmd, m_taaVelocityImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, m_taaVelReadback, 1, &bic);
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = m_taaVelocityImage; b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                             0, 0, nullptr, 0, nullptr, 1, &b);
+        m_taaVelPending = true;
+        return;
+    }
     runPostFXBarrier(cmd, m_taaVelocityImage,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
+// HE_TAA_VELOCITY_STATS: last frame's velocity (a device wait), D3D12's numbers — moving pixels > 0.25 px and their mean;
+// HE_TAA_VELOCITY_PGM=<file>: |motion| x 16 as a picture; HE_TAA_VELOCITY_RAW=<file>: the signed motion in pixels, float
+// x/y per pixel, rows top-down (A/Bs of a convention, the static velocity's witness).
+void VulkanRenderer::logTaaVelocityStats()
+{
+    if (!m_taaVelPending || !m_taaVelReadbackMem) return;
+    m_taaVelPending = false;
+    vkDeviceWaitIdle(m_device);
+    const uint32_t w = m_taaVelReadW, h = m_taaVelReadH;
+    const uint16_t* px = nullptr;
+    if (vkMapMemory(m_device, m_taaVelReadbackMem, 0, VkDeviceSize(w) * h * 4, 0, (void**)&px) != VK_SUCCESS || !px) return;
+    const char* rawPath = std::getenv("HE_TAA_VELOCITY_RAW");
+    const char* pgmPath = std::getenv("HE_TAA_VELOCITY_PGM");
+    std::vector<float>   raw;
+    std::vector<uint8_t> img;
+    if (rawPath && *rawPath) raw.reserve(size_t(w) * h * 2);
+    if (pgmPath && *pgmPath) img.resize(size_t(w) * h);
+    uint64_t moving = 0;
+    double sumPx = 0.0;
+    for (size_t i = 0, n = size_t(w) * h; i < n; ++i)
+    {
+        const float vx = glm::unpackHalf1x16(px[2 * i]) * float(w);
+        const float vy = glm::unpackHalf1x16(px[2 * i + 1]) * float(h);
+        if (rawPath && *rawPath) { raw.push_back(vx); raw.push_back(vy); }
+        const float m = std::sqrt(vx * vx + vy * vy);
+        if (m > 0.25f) { ++moving; sumPx += m; }
+        if (!img.empty()) img[i] = static_cast<uint8_t>(std::min(255.0f, m * 16.0f));
+    }
+    vkUnmapMemory(m_device, m_taaVelReadbackMem);
+    if (!img.empty())
+        if (FILE* fp = std::fopen(pgmPath, "wb"))
+        {
+            std::fprintf(fp, "P5\n%u %u\n255\n", w, h);
+            std::fwrite(img.data(), 1, img.size(), fp);
+            std::fclose(fp);
+        }
+    if (!raw.empty())
+        if (FILE* fp = std::fopen(rawPath, "wb"))
+        {
+            std::fwrite(raw.data(), sizeof(float), raw.size(), fp);
+            std::fclose(fp);
+        }
+    HE_LOG_INFO(RHI, "VulkanRenderer: velocity %ux%u: %llu px moving > 0.25 px (%.2f %%), mean %.3f px", w, h,
+                static_cast<unsigned long long>(moving), 100.0 * double(moving) / double(uint64_t(w) * h),
+                moving ? sumPx / double(moving) : 0.0);
 }
 
 // ─── Viewport offscreen render target ─────────────────────────────────────────
@@ -6315,6 +8329,7 @@ void VulkanRenderer::destroyViewportResources()
     if (m_viewportImage)       { vkDestroyImage      (m_device, m_viewportImage, nullptr);       m_viewportImage = VK_NULL_HANDLE; }
     if (m_viewportMemory)      { vkFreeMemory        (m_device, m_viewportMemory, nullptr);      m_viewportMemory = VK_NULL_HANDLE; }
     m_viewportW = m_viewportH = 0;
+    m_sceneW = m_sceneH = 0;
     m_viewportLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
@@ -6353,6 +8368,10 @@ void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
         m_viewportMemory = VK_NULL_HANDLE;
     }
     destroyViewportResources();
+    // The scene targets' size: smaller than the viewport while FSR upscales (sceneSizeFor).
+    m_sceneW = sceneSizeFor(w);
+    m_sceneH = sceneSizeFor(h);
+    m_fsr1Tail = fsr1For(w, h);   // smaller without a temporal upscaler: the tail runs at the scene size, FSR 1 after it
 
     // ── Color image (RGBA8, sampled by ImGui, written by scene render pass) ─
     {
@@ -6390,7 +8409,7 @@ void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
         VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
         ici.imageType   = VK_IMAGE_TYPE_2D;
         ici.format      = m_depthFormat;
-        ici.extent      = { w, h, 1 };
+        ici.extent      = { m_sceneW, m_sceneH, 1 };   // the scene's (FSR reads it at the render size)
         ici.mipLevels   = 1;
         ici.arrayLayers = 1;
         ici.samples     = VK_SAMPLE_COUNT_1_BIT;
@@ -6483,8 +8502,10 @@ void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
         fci.renderPass      = m_viewportRenderPass;
         fci.attachmentCount = 2;
         fci.pAttachments    = atts;
-        fci.width           = w;
-        fci.height          = h;
+        // No larger than its smallest attachment: the depth is the scene's. While FSR upscales nothing draws through
+        // this one (the non-HDR fallback; DrawViewportFrame skips it then).
+        fci.width           = m_sceneW;
+        fci.height          = m_sceneH;
         fci.layers          = 1;
         vkCheck(vkCreateFramebuffer(m_device, &fci, nullptr, &m_viewportFramebuffer), "viewport framebuffer");
     }
@@ -6506,8 +8527,8 @@ void VulkanRenderer::createViewportResources(uint32_t w, uint32_t h)
     m_viewportResChanged = true;
 
     createPostFXResources(w, h);
-    createSSAOTargets(w, h);
-    createDecalDepth(m_decalDepthVp, w, h);
+    createSSAOTargets(m_sceneW, m_sceneH);
+    createDecalDepth(m_decalDepthVp, m_sceneW, m_sceneH);
 }
 
 void  VulkanRenderer::SetViewportSize(uint32_t w, uint32_t h)
@@ -6519,6 +8540,90 @@ void  VulkanRenderer::SetViewportSize(uint32_t w, uint32_t h)
 void VulkanRenderer::SetSwapchainPostProcessing(bool enabled)
 {
     m_swapchainPostFx = enabled;   // Render() builds or drops the set
+}
+
+void VulkanRenderer::SetFrameGeneration(int multiplier)
+{
+    m_fgWanted = multiplier;   // acted on in Render(): the game's swapchain frames, with FSR / DLSS (maxFrameGeneration*)
+}
+
+void VulkanRenderer::SetLowLatencyMode(int mode)
+{
+    HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
+    m_antiLag.setEnabled(mode >= 1);                      // AMD Anti-Lag 2: on / off; a no-op without it
+}
+
+void VulkanRenderer::ensureFgUi(uint32_t w, uint32_t h)
+{
+    if (m_fgUi && m_fgUiW == w && m_fgUiH == h) return;
+    deviceWaitIdle();   // Streamline's proxy: its present queue may still read the old one
+    destroyFgUi();
+    if (!m_fgUiRP)
+    {
+        // m_uiViewportRP with a clear from nothing: render-pass compatible (format, samples), so its pipeline draws here.
+        VkAttachmentDescription att{};
+        att.format = VK_FORMAT_R8G8B8A8_UNORM; att.samples = VK_SAMPLE_COUNT_1_BIT;
+        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference ref{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+        VkSubpassDescription sub{};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sub.colorAttachmentCount = 1; sub.pColorAttachments = &ref;
+        VkSubpassDependency dep[2]{};
+        // Last frame's DLSS-G reads (on Streamline's queue, ordered by the present semaphores) before the clear ...
+        dep[0].srcSubpass = VK_SUBPASS_EXTERNAL; dep[0].dstSubpass = 0;
+        dep[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dep[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dep[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        // ... and the UI's writes visible to its shader reads after.
+        dep[1].srcSubpass = 0; dep[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dep[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dep[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        dep[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+        rpci.attachmentCount = 1; rpci.pAttachments = &att; rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+        rpci.dependencyCount = 2; rpci.pDependencies = dep;
+        if (vkCreateRenderPass(m_device, &rpci, nullptr, &m_fgUiRP) != VK_SUCCESS) { m_fgUiRP = VK_NULL_HANDLE; return; }
+    }
+    VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent = { w, h, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (vkCreateImage(m_device, &ici, nullptr, &m_fgUi) != VK_SUCCESS) { m_fgUi = VK_NULL_HANDLE; return; }
+    VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, m_fgUi, &req);
+    VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(m_device, &mai, nullptr, &m_fgUiMem) != VK_SUCCESS) { destroyFgUi(); return; }
+    vkBindImageMemory(m_device, m_fgUi, m_fgUiMem, 0);
+    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = m_fgUi; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = ici.format;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(m_device, &vci, nullptr, &m_fgUiView) != VK_SUCCESS) { destroyFgUi(); return; }
+    VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    fci.renderPass = m_fgUiRP; fci.attachmentCount = 1; fci.pAttachments = &m_fgUiView;
+    fci.width = w; fci.height = h; fci.layers = 1;
+    if (vkCreateFramebuffer(m_device, &fci, nullptr, &m_fgUiFB) != VK_SUCCESS) { destroyFgUi(); return; }
+    m_fgUiW = w; m_fgUiH = h;
+}
+
+void VulkanRenderer::destroyFgUi()
+{
+    if (m_fgUiFB)   { vkDestroyFramebuffer(m_device, m_fgUiFB, nullptr); m_fgUiFB = VK_NULL_HANDLE; }
+    if (m_fgUiView) { vkDestroyImageView(m_device, m_fgUiView, nullptr); m_fgUiView = VK_NULL_HANDLE; }
+    if (m_fgUi)     { vkDestroyImage(m_device, m_fgUi, nullptr); m_fgUi = VK_NULL_HANDLE; }
+    if (m_fgUiMem)  { vkFreeMemory(m_device, m_fgUiMem, nullptr); m_fgUiMem = VK_NULL_HANDLE; }
+    m_fgUiW = m_fgUiH = 0;
+    m_fgUiValid = false;
+}
+
+void VulkanRenderer::destroyFgHudless()
+{
+    if (m_fgHudlessView) { vkDestroyImageView(m_device, m_fgHudlessView, nullptr); m_fgHudlessView = VK_NULL_HANDLE; }
+    if (m_fgHudless)    { vkDestroyImage(m_device, m_fgHudless, nullptr); m_fgHudless = VK_NULL_HANDLE; }
+    if (m_fgHudlessMem) { vkFreeMemory(m_device, m_fgHudlessMem, nullptr); m_fgHudlessMem = VK_NULL_HANDLE; }
+    m_fgHudlessW = m_fgHudlessH = 0;
+    m_fgHudlessLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 }
 
 bool VulkanRenderer::CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& outW, uint32_t& outH)
@@ -7592,6 +9697,8 @@ void VulkanRenderer::stillEnter(uint32_t width, uint32_t height)
     st.liveDepthImage = m_viewportDepthImage; st.liveDepthMemory = m_viewportDepthMemory; st.liveDepthView = m_viewportDepthView;
     st.liveRenderPass = m_viewportRenderPass; st.liveFramebuffer = m_viewportFramebuffer; st.liveSampler = m_viewportSampler;
     st.liveW = m_viewportW; st.liveH = m_viewportH; st.liveReqW = m_viewportReqW; st.liveReqH = m_viewportReqH;
+    st.liveSceneW = m_sceneW; st.liveSceneH = m_sceneH;
+    st.liveFsr1Tail = m_fsr1Tail;
     st.liveLayout = m_viewportLayout;
     st.liveResChanged = m_viewportResChanged;
     st.liveCam = m_editorCamera;
@@ -7651,6 +9758,9 @@ void VulkanRenderer::stillLeave()
     m_viewportSampler     = st.liveSampler;
     m_viewportW          = st.liveW;
     m_viewportH          = st.liveH;
+    m_sceneW             = st.liveSceneW;
+    m_sceneH             = st.liveSceneH;
+    m_fsr1Tail           = st.liveFsr1Tail;
     m_viewportReqW       = st.liveReqW;
     m_viewportReqH       = st.liveReqH;
     m_viewportLayout     = st.liveLayout;
@@ -7672,8 +9782,8 @@ void VulkanRenderer::stillLeave()
         // The tail of createViewportResources, at the live size — unconditionally,
         // see the framebuffer note above.
         createPostFXResources(liveW, liveH);
-        createSSAOTargets(liveW, liveH);
-        createDecalDepth(m_decalDepthVp, liveW, liveH);
+        createSSAOTargets(m_sceneW, m_sceneH);
+        createDecalDepth(m_decalDepthVp, m_sceneW, m_sceneH);
     }
     else
     {
@@ -9225,11 +11335,34 @@ VkResult VulkanRenderer::submitGraphics(const VkSubmitInfo& si, VkFence fence)
     return vkQueueSubmit(m_graphicsQueue, 1, &si, fence);
 }
 
+void VulkanRenderer::bindStreamlineSwapchainHooks()
+{
+    // The hooks Streamline must see under manual hooking (sl_hooks.h), from its vkGetDeviceProcAddr; everything else stays
+    // Vulkan's. The surface ones are not taken: SDL makes and frees the surface, and DLSS Super Resolution does not use it.
+    HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+    auto get = [&](const char* n) { return sl.vkDeviceProc(m_device, n); };
+    HE::VulkanFsr::SwapchainFns f;
+    f.create    = reinterpret_cast<PFN_vkCreateSwapchainKHR>(get("vkCreateSwapchainKHR"));
+    f.destroy   = reinterpret_cast<PFN_vkDestroySwapchainKHR>(get("vkDestroySwapchainKHR"));
+    f.getImages = reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(get("vkGetSwapchainImagesKHR"));
+    f.acquire   = reinterpret_cast<PFN_vkAcquireNextImageKHR>(get("vkAcquireNextImageKHR"));
+    f.present   = reinterpret_cast<PFN_vkQueuePresentKHR>(get("vkQueuePresentKHR"));
+    auto* waitIdle = reinterpret_cast<PFN_vkDeviceWaitIdle>(get("vkDeviceWaitIdle"));
+    if (!f.create || !f.destroy || !f.getImages || !f.acquire || !f.present || !waitIdle)
+    {
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: Streamline's swapchain hooks missing — DLSS off");
+        sl.shutdown();
+        return;
+    }
+    m_fsr.setPlainSwapchainFns(f);
+    m_slDeviceWaitIdle = waitIdle;
+}
+
 void VulkanRenderer::deviceWaitIdle()
 {
     if (!m_device) return;
     flushUploads();
-    vkDeviceWaitIdle(m_device);
+    (m_slDeviceWaitIdle ? m_slDeviceWaitIdle : vkDeviceWaitIdle)(m_device);
     retireUploads();
 }
 
@@ -9938,7 +12071,7 @@ bool VulkanRenderer::resolveAndUploadAlbedo(const HE::UUID& materialId, const st
         set = VK_NULL_HANDLE;
         return false;
     }
-    VkDescriptorImageInfo dii{ m_albedoSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkDescriptorImageInfo dii{ worldSampler(), view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkWriteDescriptorSet ww{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     ww.dstSet          = set;
     ww.dstBinding      = 0;
@@ -10308,6 +12441,12 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
 {
     if (!m_world || m_scenePipeline == VK_NULL_HANDLE || width == 0 || height == 0) return;
 
+    // A frame that goes straight to the swapchain has no HDR target to run the clouds-over-geometry pass in,
+    // so the 3D clouds would only be a backdrop there: draw the sky dome instead, for this frame only.
+    struct CloudModeRestore { int& mode; int saved; ~CloudModeRestore() { mode = saved; } }
+        cloudModeRestore{ m_environment.cloudMode, m_environment.cloudMode };
+    if (!hdr) m_environment.cloudMode = 0;
+
     // Graph-material pipelines queued by WarmupMaterials, built against THIS frame's pass
     // before any draw below can stall on them.
     drainMaterialWarmup(hdr);
@@ -10500,7 +12639,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         f.giGridOrigin  = glm::vec4(m_giGridOrigin, m_giProbeSpacing);
         f.giGridCounts  = glm::vec4(float(m_giGridCounts.x), float(m_giGridCounts.y),
                                     float(m_giGridCounts.z), float(m_giProbesPerRow));
-        f.giParams      = glm::vec4(m_giIndirectIntensity, m_giRanThisFrame ? 1.0f : 0.0f, 0.0f, 0.0f);
+        f.giParams      = glm::vec4(m_giIndirectIntensity, m_giRanThisFrame ? 1.0f : 0.0f, 0.0f, frameMipBias(width, hdr));
         f.ambient       = glm::vec4(m_renderWorld.ambient, 0.0f); // GI-branch floor only
         // Forward SSR: the gate is a REAL trace result this frame, nothing weaker
         // — the same shape as m_ssaoRanThisFrame above.
@@ -10591,6 +12730,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         lit.giParams[0] = static_cast<float>(width);
         lit.giParams[1] = static_cast<float>(height);
         lit.giParams[2] = m_giRanThisFrame ? 1.0f : 0.0f;
+        lit.giParams[3] = frameMipBias(width, hdr);   // graph materials' texture reads (HE_TEX_BIAS)
         // DDGI probe field (Lighting v2.5) — the same grid the frame UBO hands
         // scene.frag's sampleDDGIIrradiance, so a graph material's indirect
         // diffuse matches a built-in neighbour instead of flat ambient while GI
@@ -10728,6 +12868,9 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         std::vector<DrawCall> ribbonDCs;
         std::vector<GpuMesh>  ribbonMeshes;
         std::unordered_map<const DrawCall*, const GpuMesh*> ribbonMeshByDC;
+        // A trail's world-space vertical extent (its band's bounds), for the cloud-deck classification of
+        // the blended draws below; a trail without valid bounds is simply not "behind the deck".
+        std::unordered_map<const DrawCall*, std::pair<float, float>> ribbonYByDC;
         if (!m_renderWorld.ribbonBatches.empty())
         {
             // Reserve BOTH before taking any address: transparentDCs below holds
@@ -10773,11 +12916,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 ribbonMeshes.push_back(rmesh);
                 ribbonDCs.push_back(std::move(dc));
                 ribbonMeshByDC.emplace(&ribbonDCs.back(), &ribbonMeshes.back());
+                if (rb.worldBounds.isValid())
+                    ribbonYByDC.emplace(&ribbonDCs.back(), std::make_pair(rb.worldBounds.min.y, rb.worldBounds.max.y));
                 transparentDCs.push_back(&ribbonDCs.back());
             }
         }
 
-        RenderSorter::sortBackToFront(transparentDCs, camPos);
+        RenderSorter::sortBackToFront(transparentDCs, camPos, m_contentManager);   // material sort priority first
 
         // A3: real instancing applies to the opaque pass only (transparent keeps the
         // per-instance loop for blend + depth sort). allocInstances sub-allocates the
@@ -11044,7 +13189,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             VkImageView tex0View = m_whiteAlbedoView;
                             if (matOvr) { if (matOvr->view) tex0View = matOvr->view; }
                             else if (m.albedoView) tex0View = m.albedoView;
-                            VkDescriptorImageInfo tex0II{ m_albedoSampler, tex0View,
+                            VkDescriptorImageInfo tex0II{ worldSampler(), tex0View,
                                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                             // heTexP0..3 (bindings 4..7): the graph's project textures resolved
                             // above, sampled linear-wrap like heTex0 (the white default where
@@ -11052,7 +13197,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             static_assert(HE::kMatMaxGraphTextures == 4, "heTexP0..3 occupy bindings 4..7");
                             VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
                             for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
-                                texPII[k] = { m_albedoSampler, heTexP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                                texPII[k] = { worldSampler(), heTexP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                             VkWriteDescriptorSet w[HE::vkmat::kBindingCount + 10]{};   // + the landscape's rows (lsDraw)
                             auto wr = [&](int idx, uint32_t binding, VkDescriptorType type,
                                           const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii) {
@@ -11081,12 +13226,12 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             VkDescriptorImageInfo giSunII{ m_albedoSampler,
                                 (m_giRanThisFrame && m_giResult.view) ? m_giResult.view : m_whiteAlbedoView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(10, 10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &giSunII);
+                            wr(10, 10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &giSunII);
                             VkDescriptorImageInfo giLocalII{ m_albedoSampler,
                                 (m_giRanThisFrame && m_giLocalMask.view) ? m_giLocalMask.view : m_whiteAlbedoView,
                                 (m_giRanThisFrame && m_giLocalMask.view) ? VK_IMAGE_LAYOUT_GENERAL
                                                                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(11, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &giLocalII);
+                            wr(11, 11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &giLocalII);
                             // heCsm (binding 12, sampler2DArray): the cascade shadow array
                             // the built-in scene shader samples at binding 1, through the
                             // same nearest/clamp sampler (PCF taps compare single texels).
@@ -11097,7 +13242,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                 (m_shadowView && m_shadowLayoutValid) ? m_shadowSampler : m_albedoSampler,
                                 (m_shadowView && m_shadowLayoutValid) ? m_shadowView    : m_whiteArrayView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(12, 12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &csmII);
+                            wr(12, 12, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &csmII);
                             // heSSRFwd (binding 31): the SAME image the built-in
                             // shaders read at scene binding 8, so a graph
                             // material and a built-in one next to each other
@@ -11108,7 +13253,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                 (m_ssrRanThisFrame && m_ssrResultView) ? m_ssrResultView
                                     : (m_ssrBlackRT.view ? m_ssrBlackRT.view : m_whiteAlbedoView),
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(13, 31, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &ssrII);
+                            wr(13, 31, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &ssrII);
                             // heLocalShadow (binding 13, sampler2DArray): the local
                             // (point/spot) atlas, same nearest/clamp sampler as heCsm.
                             // The white ARRAY view stands in until the atlas was
@@ -11117,7 +13262,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                 localShadows ? m_shadowSampler   : m_albedoSampler,
                                 localShadows ? m_localShadowView : m_whiteArrayView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(14, 13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &localII);
+                            wr(14, 13, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &localII);
                             // heSkyEnv (15): the baked sky cube once updateSkyEnvCube
                             // filled it (fog.z = 1 exactly then), the white cube before.
                             // Linear-CLAMP like GL/Metal's cube sampler; the repeat
@@ -11131,19 +13276,17 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                         : (m_skyEnvValid ? (m_ssaoSampler ? m_ssaoSampler : m_albedoSampler) : m_albedoSampler),
                                 realSky ? m_skyReflCubeView : (m_skyEnvValid ? m_skyEnvView : m_whiteCubeView),
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(15, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &skyII);
+                            wr(15, 15, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &skyII);
                             // heAO (16): this frame's blurred SSAO — the image the
                             // built-in shader reads at scene binding 3, parked in
                             // SHADER_READ_ONLY by the blur pass's finalLayout. White
                             // otherwise; fog.w is 0 then. heLitP texelFetches it, so the
                             // sampler is only there because the descriptor is combined.
-                            VkDescriptorImageInfo whiteII{ m_albedoSampler, m_whiteAlbedoView,
-                                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                             VkDescriptorImageInfo aoII{
                                 m_ssaoRanThisFrame ? m_ssaoSampler      : m_albedoSampler,
                                 m_ssaoRanThisFrame ? m_ssaoBlurRT.view  : m_whiteAlbedoView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(16, 16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &aoII);
+                            wr(16, 16, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &aoII);
                             // heGIIrradiance / heGIVisibility (17/18): the probe atlases
                             // under matGiProbes (the gate FillMaterialGIProbe raised), in
                             // GENERAL like everywhere else they are sampled; white
@@ -11156,17 +13299,30 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             VkDescriptorImageInfo giVisII{ giAtlasSampler,
                                 matGiProbes ? m_giVisAtlas.view : m_whiteAlbedoView,
                                 matGiProbes ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(17, 17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &giIrrII);
-                            wr(18, 18, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &giVisII);
+                            wr(17, 17, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &giIrrII);
+                            wr(18, 18, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &giVisII);
                             // heGIReflFwd (32): this frame's reflection result (frameMatLight
                             // carries giRefl.z from the same m_giReflReady), white otherwise —
-                            // mirrors heSSRFwd's binding-8 pattern above. heCloudShadow (33):
-                            // white, its gate (cloudShadowB.x) stays 0.
+                            // mirrors heSSRFwd's binding-8 pattern above. (heCloudShadow, 33,
+                            // is not declared by the SpirV preamble: its gate never opens here.)
                             VkDescriptorImageInfo giReflII{ giAtlasSampler,
                                 m_giReflReady ? m_giReflFinal.view : m_whiteAlbedoView,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            wr(19, 32, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &giReflII);
-                            wr(20, 33, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &whiteII);
+                            wr(19, 32, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &giReflII);
+                            // heCloudShadow (33): white, its gate (cloudShadowB.x) stays 0 here.
+                            const VkDescriptorImageInfo cloudII{ VK_NULL_HANDLE, m_whiteAlbedoView,
+                                                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                            wr(20, 33, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &cloudII);
+                            // The two shared samplers every SampledImage above is read through
+                            // (VulkanMaterialLayout.h): linear/clamp (the SSAO sampler) and
+                            // nearest/clamp-to-white-border (the shadow sampler). A sampler
+                            // descriptor carries no view.
+                            const VkDescriptorImageInfo sampLinII{
+                                m_ssaoSampler ? m_ssaoSampler : m_albedoSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+                            const VkDescriptorImageInfo sampShII{
+                                m_shadowSampler ? m_shadowSampler : m_albedoSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+                            wr(21, HE::vkmat::kSamplerLinearBinding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &sampLinII);
+                            wr(22, HE::vkmat::kSamplerShadowBinding, VK_DESCRIPTOR_TYPE_SAMPLER, nullptr, &sampShII);
                             // fragmentClustered's light lists (bindings 24..26, Thema
                             // 117): this frame slot's cluster SSBOs, the very buffers
                             // the built-in shader reads at scene bindings 10..12. Written
@@ -11178,20 +13334,21 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             // linear-CLAMP like D3D11's s0 (a [0,1] weight field; a
                             // repeating sampler would bleed the far edge's paint in).
                             // Only when the layout has the row (m_matLandscapeWeights).
-                            static_assert(HE::vkmat::kPreClusterBindingCount == 23,
-                                          "fixed writes w[0..20] + w[21] heFogVolume + w[22] heLandscapeWeights, one per non-cluster row");
+                            static_assert(HE::vkmat::kPreClusterBindingCount == 25,
+                                          "fixed writes w[0..22] + w[23] heFogVolume + w[24] heLandscapeWeights, one per non-cluster row");
                             // heFogVolume (34, Thema 225 step 5): the integrated volume on a frame whose
                             // Inject/Integrate ran (fogVol.w = 1 below), the 1x1x1 dummy otherwise - a
-                            // Translucent material's SPIR-V uses the binding statically, and a 3D sampler
-                            // needs a 3D view. Only when the layout has the row (m_matFogVolume).
+                            // Translucent material's SPIR-V uses the binding statically, and a 3D read
+                            // needs a 3D view. A SampledImage (texelFetch only), so no sampler.
+                            // Only when the layout has the row (m_matFogVolume).
                             const bool fogVolBound = m_fogFrameActive && hdr && m_fogIntegratedTex.view;
-                            const VkDescriptorImageInfo fogII{ m_fogLinearSampler ? m_fogLinearSampler : m_albedoSampler,
+                            const VkDescriptorImageInfo fogII{ VK_NULL_HANDLE,
                                 fogVolBound ? m_fogIntegratedTex.view : m_fogDummy.view,
                                 fogVolBound ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                             uint32_t nWrites = HE::vkmat::kPreClusterBindingCount - 2;
                             if (m_matFogVolume && m_fogDummy.view)
                                 wr(static_cast<int>(nWrites++), HE::vkmat::kFogVolumeBinding,
-                                   VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &fogII);
+                                   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &fogII);
                             VkDescriptorImageInfo weightsII{ m_ssaoSampler ? m_ssaoSampler : m_albedoSampler,
                                                              heWeights, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                             if (m_matLandscapeWeights)
@@ -11654,8 +13811,6 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 VkDescriptorBufferInfo lightBI{ m_resolveLightBuf[f].buf, 0, sizeof(MSL::Lighting) };
                 VkDescriptorBufferInfo uboBI  { m_resolveUboBuf[f].buf,   0, sizeof(MSL::ResolveUniforms) };
                 const VkSampler clampSampler = m_ssaoSampler ? m_ssaoSampler : m_albedoSampler;
-                const VkDescriptorImageInfo whiteII{ m_albedoSampler, m_whiteAlbedoView,
-                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 const VkDescriptorImageInfo giSunII{ m_albedoSampler,
                     (m_giRanThisFrame && m_giResult.view) ? m_giResult.view : m_whiteAlbedoView,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -11719,24 +13874,33 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 };
                 constexpr VkDescriptorType kUbo = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
                 constexpr VkDescriptorType kCis = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                constexpr VkDescriptorType kImg = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+                constexpr VkDescriptorType kSmp = VK_DESCRIPTOR_TYPE_SAMPLER;
                 wr( 0, kUbo, &lightBI, nullptr);
-                wr(10, kCis, nullptr, &giSunII);
-                wr(11, kCis, nullptr, &giLocalII);
-                wr(12, kCis, nullptr, &csmII);
-                wr(13, kCis, nullptr, &localII);
-                wr(15, kCis, nullptr, &skyII);
-                wr(16, kCis, nullptr, &aoII);
-                wr(17, kCis, nullptr, &giIrrII);
-                wr(18, kCis, nullptr, &giVisII);
+                wr(10, kImg, nullptr, &giSunII);
+                wr(11, kImg, nullptr, &giLocalII);
+                wr(12, kImg, nullptr, &csmII);
+                wr(13, kImg, nullptr, &localII);
+                wr(15, kImg, nullptr, &skyII);
+                wr(16, kImg, nullptr, &aoII);
+                wr(17, kImg, nullptr, &giIrrII);
+                wr(18, kImg, nullptr, &giVisII);
                 wr(HE::vkmat::kResolveGB0Binding,   kCis, nullptr, &gbII[0]);
                 wr(HE::vkmat::kResolveGB1Binding,   kCis, nullptr, &gbII[1]);
                 wr(HE::vkmat::kResolveGB2Binding,   kCis, nullptr, &gbII[2]);
                 wr(HE::vkmat::kResolveDepthBinding, kCis, nullptr, &gbII[3]);
                 wr(HE::vkmat::kResolveUboBinding,   kUbo, &uboBI, nullptr);
-                wr(31, kCis, nullptr, &ssrII);
-                wr(32, kCis, nullptr, &giReflII); // heGIReflFwd (frameMatLight carries giRefl.z)
-                wr(33, kCis, nullptr, &whiteII); // heCloudShadow: cloudShadowB.x stays 0
-                static_assert(HE::vkmat::kResolvePreClusterBindingCount == 17,
+                wr(31, kImg, nullptr, &ssrII);
+                wr(32, kImg, nullptr, &giReflII); // heGIReflFwd (frameMatLight carries giRefl.z)
+                const VkDescriptorImageInfo cloudII{ VK_NULL_HANDLE, m_whiteAlbedoView,
+                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                wr(33, kImg, nullptr, &cloudII); // heCloudShadow: cloudShadowB.x stays 0
+                const VkDescriptorImageInfo sampLinII{ clampSampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+                const VkDescriptorImageInfo sampShII{ m_shadowSampler ? m_shadowSampler : m_albedoSampler,
+                                                      VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+                wr(HE::vkmat::kSamplerLinearBinding, kSmp, nullptr, &sampLinII);
+                wr(HE::vkmat::kSamplerShadowBinding, kSmp, nullptr, &sampShII);
+                static_assert(HE::vkmat::kResolvePreClusterBindingCount == 19,
                               "one fixed write per non-cluster row of kResolveBindings");
                 // The lists whenever they exist — the clustered resolve uses them
                 // statically, the 8-light one ignores them.
@@ -11820,6 +13984,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         // Use a dynamic-offset UBO (4d.3+) to handle multiple poses correctly.
         const VkPipeline skinnedPipe = hdr && m_skinnedPipelineHDR
             ? m_skinnedPipelineHDR : m_skinnedPipeline;
+        m_skinVelDraws.clear();   // what this pass draws, drawn again by the velocity pass (encodeTaaVelocity)
         if (skinnedPipe && !cmds.skinnedDrawCalls().empty())
         {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skinnedPipe);
@@ -11909,6 +14074,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
                     ++m_statDraws;
                     m_statTris += range.count / 3;
+                    if (hdr && m_taaFrame) m_skinVelDraws.push_back({ &dc, smesh, dynOffset });
                 }
                 ++skinnedIdx;
             }
@@ -11920,11 +14086,12 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
         }
 
-        // ── Volumetric fog Apply (Thema 225): the seam between "opaque + sky" and "transparent".
-        // The HDR pass ends here (forward: m_postFxSceneRP; deferred: m_hdrLoadRP already), the
-        // full-screen Apply runs on m_hdrView against the sampled scene depth, and the pass resumes
-        // as m_hdrLoadRP (colour + depth LOAD) for the translucent tail. Only on a frame whose
-        // Inject/Integrate ran - mode 0 never takes this branch, so its pass structure is untouched.
+        // ── Volumetric fog Apply (Thema 225): the seam between "opaque + sky" and "transparent". BEFORE
+        // the clouds over the geometry: the Apply leaves the sky's clouds unfogged, so the clouds in front
+        // of a surface are laid over the fogged surface, not fogged with it. The HDR pass ends here, the full-screen
+        // Apply runs on m_hdrView against the sampled scene depth, and the pass resumes as m_hdrLoadRP
+        // (colour + depth LOAD) for the translucent tail. Only on a frame whose Inject/Integrate ran -
+        // mode 0 never takes this branch, so its pass structure is untouched.
         if (m_fogFrameActive && hdr)
         {
             vkCmdEndRenderPass(cmd);
@@ -11935,14 +14102,80 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
         }
 
+        // ── 3D clouds over the opaque geometry: the sky was drawn first, so without this the clouds
+        // are only a backdrop. Everything opaque (static, skinned, the deferred resolve and its forward
+        // replay) is in the HDR colour and depth now, the transparent pass is next and blends over the
+        // result. It reads the REAL depth attachment, so the open pass is closed for the composite and
+        // reopened (LOAD on both) for the transparent draws and the debug lines.
+        //
+        // Transparent draws write no depth, so the composite cannot tell where they are. The ones that lie
+        // wholly behind the cloud deck (HE::transparentBehindClouds: water seen from above the clouds,
+        // say) are drawn first, in the still-open scene pass, so the composite covers them; the rest are
+        // drawn after it, in front of the clouds, exactly as before. Both groups keep the back-to-front
+        // order of the sorted list.
+        const bool cloudComposite = cloudsOverGeometryWanted(hdr);
         const VkPipeline transPipe = hdr && m_sceneTransparentPipelineHDR
             ? m_sceneTransparentPipelineHDR : m_sceneTransparentPipeline;
-        if (!transparentDCs.empty() && transPipe) {
+        size_t behindDeckCount = 0;
+        if (cloudComposite && transPipe && !transparentDCs.empty())
+        {
+            const auto behindDeck = [&](const DrawCall* dc) -> bool
+            {
+                if (auto r = ribbonYByDC.find(dc); r != ribbonYByDC.end())
+                    return HE::transparentBehindClouds(m_environment, camPos.y, r->second.first, r->second.second);
+                const GpuMesh* mesh = resolveMesh(dc->meshAssetId);
+                if (!mesh || !mesh->localBounds.isValid()) return false;   // no bounds: in front, as before
+                if (dc->instanceTotal() > 0)                              // a batch is behind only if every instance is
+                {
+                    bool all = true;
+                    dc->forEachInstance([&](const glm::mat4& t) {
+                        all = all && HE::transparentBehindClouds(m_environment, camPos, mesh->localBounds, t);
+                    });
+                    return all;
+                }
+                return HE::transparentBehindClouds(m_environment, camPos, mesh->localBounds, dc->transform);
+            };
+            behindDeckCount = static_cast<size_t>(
+                std::stable_partition(transparentDCs.begin(), transparentDCs.end(), behindDeck) - transparentDCs.begin());
+        }
+        if (behindDeckCount > 0)
+        {
             allowInstancing = false; // transparent batches keep the per-instance loop (blend + depth sort)
             GpuPassScope _transTimer(this, "Transparent");
             activeMatScenePipe = transPipe; // A4: graph-material draws restore THIS in the transparent pass
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, transPipe);
-            for (const DrawCall* dc : transparentDCs) drawDCVk(*dc);
+            for (size_t i = 0; i < behindDeckCount; ++i) drawDCVk(*transparentDCs[i]);
+        }
+
+        if (cloudComposite)
+        {
+            encodeCloudsOverGeometry(cmd, width, height);
+            // A new pass instance, and the composite bound the sky's pipeline layout at set 0: back to
+            // the scene's, as after the decals. (activeMatScenePipe is transPipe if the draws behind the
+            // deck ran above, else still the opaque one; the transparent pass below binds its own pipeline
+            // again either way.)
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout,
+                                    0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
+        }
+
+        // FSR reactive mask, part 1 (encodeFsrReactive is part 2): the scene as it stands before the blended tail.
+        if (!transparentDCs.empty() && transPipe && hdr && fsrFrame() && m_taaFrame
+            && width == m_sceneW && height == m_sceneH && fsrReactiveWanted())
+        {
+            vkCmdEndRenderPass(cmd);
+            encodeFsrOpaqueSnapshotAndReopen(cmd, width, height);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout,
+                                    0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
+        }
+
+        if (transparentDCs.size() > behindDeckCount && transPipe) {
+            allowInstancing = false; // transparent batches keep the per-instance loop (blend + depth sort)
+            GpuPassScope _transTimer(this, "Transparent");
+            activeMatScenePipe = transPipe; // A4: graph-material draws restore THIS in the transparent pass
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, transPipe);
+            for (size_t i = behindDeckCount; i < transparentDCs.size(); ++i) drawDCVk(*transparentDCs[i]);
         }
 
         // Debug lines on top of opaque+transparent geometry, before post-process.
@@ -11957,8 +14190,9 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
 void VulkanRenderer::createSkyPipeline()
 {
     // ── Descriptor set layout: binding 0 = SkyEnv UBO, binding 1 = moon sampler,
-    //    binding 2 = 3D noise volume (volumetric clouds + nebula) ──
-    VkDescriptorSetLayoutBinding bindings[3]{};
+    //    binding 2 = 3D noise volume (volumetric clouds + nebula), binding 3 = opaque scene depth
+    //    (only the clouds-over-geometry variant of the sky reads it; the other sets never write it) ──
+    VkDescriptorSetLayoutBinding bindings[4]{};
     bindings[0].binding         = 0;
     bindings[0].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     bindings[0].descriptorCount = 1;
@@ -11971,9 +14205,13 @@ void VulkanRenderer::createSkyPipeline()
     bindings[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[2].descriptorCount = 1;
     bindings[2].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+    bindings[3].binding         = 3;
+    bindings[3].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[3].descriptorCount = 1;
+    bindings[3].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo dslci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    dslci.bindingCount = 3;
+    dslci.bindingCount = 4;
     dslci.pBindings    = bindings;
     vkCheck(vkCreateDescriptorSetLayout(m_device, &dslci, nullptr, &m_skyDSLayout),
             "sky descriptor set layout");
@@ -11986,13 +14224,15 @@ void VulkanRenderer::createSkyPipeline()
             "sky pipeline layout");
 
     // ── Descriptor pool (k_maxFramesInFlight UBOs + 2 samplers/set: moon + noise) ─
+    // Per frame: the main sky + six reflection-cube faces (2 samplers each) + the clouds-over-geometry set
+    // (3: moon, noise, depth).
     VkDescriptorPoolSize poolSizes[2]{};
     poolSizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    poolSizes[0].descriptorCount = k_maxFramesInFlight * 7;   // the main sky + six reflection-cube faces per frame
+    poolSizes[0].descriptorCount = k_maxFramesInFlight * 8;
     poolSizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[1].descriptorCount = k_maxFramesInFlight * 7 * 2;   // moon (binding 1) + noise (binding 2)
+    poolSizes[1].descriptorCount = k_maxFramesInFlight * (7 * 2 + 3);
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets       = k_maxFramesInFlight * 7;
+    dpci.maxSets       = k_maxFramesInFlight * 8;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes    = poolSizes;
     vkCheck(vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_skyDSPool), "sky descriptor pool");
@@ -12194,6 +14434,49 @@ void VulkanRenderer::createSkyPipeline()
         for (SkyUBO& face : m_skyReflUBO[i]) makeSkyUboSet(face);
     }
 
+    // ── Clouds-over-geometry sets (one per frame slot): the sky UBO of that slot (the sky draw has written
+    //    this frame's SkyFrameParams into it by the time this set is used), moon + noise as in the sky
+    //    sets, and binding 3 = the opaque depth, pointed at a placeholder until encodeCloudsOverGeometry
+    //    rewrites it each frame. NEAREST sampler: filtering depth would invent surfaces between silhouettes.
+    {
+        static_assert(k_maxFramesInFlight <= 2, "m_skyGeoSet holds two frames");
+        VkSamplerCreateInfo gsci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        gsci.magFilter    = VK_FILTER_NEAREST;
+        gsci.minFilter    = VK_FILTER_NEAREST;
+        gsci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        gsci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        gsci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        vkCheck(vkCreateSampler(m_device, &gsci, nullptr, &m_skyGeoDepthSampler), "sky geo depth sampler");
+        for (uint32_t i = 0; i < k_maxFramesInFlight; ++i)
+        {
+            VkDescriptorSetAllocateInfo gdsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            gdsai.descriptorPool     = m_skyDSPool;
+            gdsai.descriptorSetCount = 1;
+            gdsai.pSetLayouts        = &m_skyDSLayout;
+            vkCheck(vkAllocateDescriptorSets(m_device, &gdsai, &m_skyGeoSet[i]), "sky geo descriptor set");
+
+            VkDescriptorBufferInfo gdbi{ m_skyUBO[i].buf, 0, kSkyUBOBytes };
+            VkDescriptorImageInfo  gMoon{ m_postFxSampler, m_dummyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorImageInfo  gNoise{ m_skyNoiseSampler, m_skyNoiseView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorImageInfo  gDepth{ m_skyGeoDepthSampler, m_dummyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkWriteDescriptorSet gw[4]{};
+            for (uint32_t b = 0; b < 4; ++b)
+            {
+                gw[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                gw[b].dstSet          = m_skyGeoSet[i];
+                gw[b].dstBinding      = b;
+                gw[b].descriptorCount = 1;
+                gw[b].descriptorType  = b == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                               : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            }
+            gw[0].pBufferInfo = &gdbi;
+            gw[1].pImageInfo  = &gMoon;
+            gw[2].pImageInfo  = &gNoise;
+            gw[3].pImageInfo  = &gDepth;
+            vkUpdateDescriptorSets(m_device, 4, gw, 0, nullptr);
+        }
+    }
+
     // ── Dummy 1×1 white moon texture (used until SetMoonTexture is called) ───
     // The real default is the dummy image already created by PostFX; nothing to do.
 
@@ -12210,7 +14493,8 @@ void VulkanRenderer::createSkyPipeline()
     // Fragment: the GL sky (HorizonRendering/SkyShaderSource.h) compiled to
     // SPIR-V here — atmosphere, three-colour nebula, 3D aurora, phased moon,
     // cirrus, 3D volumetric clouds, god rays, the same text GL runs. Its prelude
-    // uses exactly this set layout (0 = UBO, 1 = moon, 2 = noise). Without the
+    // uses exactly this set layout (0 = UBO, 1 = moon, 2 = noise; 3 = scene depth
+    // for the clouds-over-geometry variant only). Without the
     // cross-compiler, or if the compile fails, the reduced shaders/sky.frag
     // (built by glslc) takes over.
     VkShaderModule vs = loadShaderModule("sky.vert.spv");
@@ -12313,6 +14597,128 @@ void VulkanRenderer::createSkyPipeline()
     makeSkyPipeline(m_renderPass, m_skyPipeline);
     if (m_postFxSceneRP)
         makeSkyPipeline(m_postFxSceneRP, m_skyPipelineHDR);
+    // Clouds over the opaque geometry: the same GL sky text built as its HE_SKY_GEO_PASS variant (just the
+    // (L, T) of the slab marched up to the opaque depth at binding 3), blended over the lit colour as
+    // rgb = L + dst * T. Alpha is left alone: the viewport image's alpha is what ImGui composites with.
+    // Needs the full GL sky (the reduced sky.frag fallback has no clouds worth compositing). HDR frames
+    // only: it runs in m_cloudGeoRP (m_postFxSceneRP's attachments, depth read-only), the swapchain
+    // frame keeps the clouds a backdrop.
+#if defined(HE_HAVE_SHADERC)
+    if (m_skyFullModel && m_postFxSceneRP)
+    {
+        // The composite reads the HDR scene's own depth attachment, which cannot be sampled inside the
+        // scene pass: DrawScene closes that pass, flips the depth to DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+        // runs the composite in m_cloudGeoRP (depth attached READ-ONLY, so it is attachment and sampled
+        // texture at once, which that layout allows) and reopens the scene in m_cloudResumeRP (LOAD on
+        // both, what m_hdrLoadRP is for the deferred path, minus the dependence on that path being
+        // built). Both are compatible with m_postFxSceneRP — same formats and samples AND the same
+        // subpass dependency, KEEP IN SYNC with it (createPostFXPipelines): only layouts and load/store
+        // ops differ, which compatibility ignores. Layouts initial == final == the subpass layout, so
+        // the render pass itself transitions nothing; DrawScene's barriers do.
+        auto makeCloudRP = [&](VkImageLayout depthLayout, VkRenderPass& out) {
+            VkAttachmentDescription atts[2]{};
+            atts[0].format         = VK_FORMAT_R16G16B16A16_SFLOAT;
+            atts[0].samples        = VK_SAMPLE_COUNT_1_BIT;
+            atts[0].loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD;
+            atts[0].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
+            atts[0].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            atts[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            atts[0].initialLayout  = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            atts[0].finalLayout    = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            atts[1].format         = m_depthFormat;
+            atts[1].samples        = VK_SAMPLE_COUNT_1_BIT;
+            atts[1].loadOp         = VK_ATTACHMENT_LOAD_OP_LOAD;
+            atts[1].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;   // never DONT_CARE: the transparent pass tests against it
+            atts[1].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            atts[1].initialLayout  = depthLayout;
+            atts[1].finalLayout    = depthLayout;
+            VkAttachmentReference colorRef{ 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            VkAttachmentReference depthRef{ 1, depthLayout };
+            VkSubpassDescription sub{};
+            sub.pipelineBindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            sub.colorAttachmentCount    = 1;
+            sub.pColorAttachments       = &colorRef;
+            sub.pDepthStencilAttachment = &depthRef;
+            VkSubpassDependency dep{};
+            dep.srcSubpass    = VK_SUBPASS_EXTERNAL;
+            dep.dstSubpass    = 0;
+            dep.srcStageMask  = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+            dep.dstStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+            dep.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+            rpci.attachmentCount = 2;
+            rpci.pAttachments    = atts;
+            rpci.subpassCount    = 1;
+            rpci.pSubpasses      = &sub;
+            rpci.dependencyCount = 1;
+            rpci.pDependencies   = &dep;
+            if (vkCreateRenderPass(m_device, &rpci, nullptr, &out) != VK_SUCCESS)
+                out = VK_NULL_HANDLE;
+        };
+        makeCloudRP(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, m_cloudGeoRP);
+        makeCloudRP(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, m_cloudResumeRP);
+
+        VkShaderModule gfs = VK_NULL_HANDLE;
+        const he::shaderc::Result gspv = he::shaderc::compile(HE::glsl::BuildSkyFragmentGLSL450(true),
+                                                              he::shaderc::Stage::Fragment,
+                                                              he::shaderc::Target::SpirvBinary);
+        if (gspv.ok && !gspv.spirv.empty())
+        {
+            VkShaderModuleCreateInfo gci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+            gci.codeSize = gspv.spirv.size() * sizeof(uint32_t);
+            gci.pCode    = gspv.spirv.data();
+            if (vkCreateShaderModule(m_device, &gci, nullptr, &gfs) != VK_SUCCESS) gfs = VK_NULL_HANDLE;
+        }
+        if (gfs)
+        {
+            VkPipelineShaderStageCreateInfo gstages[2] = { stages[0], stages[1] };
+            gstages[1].module = gfs;
+
+            VkPipelineColorBlendAttachmentState gcba{};
+            gcba.blendEnable         = VK_TRUE;
+            gcba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            gcba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            gcba.colorBlendOp        = VK_BLEND_OP_ADD;
+            gcba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            gcba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            gcba.alphaBlendOp        = VK_BLEND_OP_ADD;
+            gcba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                  VK_COLOR_COMPONENT_B_BIT;
+            VkPipelineColorBlendStateCreateInfo gcb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            gcb.attachmentCount = 1;
+            gcb.pAttachments    = &gcba;
+
+            auto makeGeoPipeline = [&](VkRenderPass rp, VkPipeline& out) {
+                VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+                pci.stageCount          = 2;
+                pci.pStages             = gstages;
+                pci.pVertexInputState   = &vi;
+                pci.pInputAssemblyState = &ia;
+                pci.pViewportState      = &vps;
+                pci.pRasterizationState = &rs;
+                pci.pMultisampleState   = &ms;
+                pci.pDepthStencilState  = &ds;   // no test, no write: the depth is sampled, not tested
+                pci.pColorBlendState    = &gcb;
+                pci.pDynamicState       = &dyn;
+                pci.layout              = m_skyPipelineLayout;
+                pci.renderPass          = rp;
+                pci.subpass             = 0;
+                if (createGraphicsPipelines(1, &pci, nullptr, &out) != VK_SUCCESS)
+                {
+                    out = VK_NULL_HANDLE;
+                    HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: clouds-over-geometry pipeline creation failed");
+                }
+            };
+            // Against m_postFxSceneRP: compatible with m_cloudGeoRP, where it runs.
+            makeGeoPipeline(m_postFxSceneRP, m_skyGeoPipelineHDR);
+            vkDestroyShaderModule(m_device, gfs, nullptr);
+        }
+        else
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: the clouds-over-geometry sky did not compile to SPIR-V, "
+                                   "3D clouds stay a backdrop");
+    }
+#endif
     // The reflection cube's faces: ONE RGBA16F colour attachment, cleared, left for the reflection kernels to sample.
     {
         VkAttachmentDescription att{};
@@ -12372,8 +14778,13 @@ void VulkanRenderer::destroySkyPipeline()
         if (m_skyUBO[i].buf)    { vkDestroyBuffer(m_device, m_skyUBO[i].buf, nullptr); m_skyUBO[i].buf = VK_NULL_HANDLE; }
         if (m_skyUBO[i].mem)    { vkFreeMemory(m_device, m_skyUBO[i].mem, nullptr); m_skyUBO[i].mem = VK_NULL_HANDLE; }
     }
-    if (m_skyDSPool)        { vkDestroyDescriptorPool(m_device, m_skyDSPool, nullptr); m_skyDSPool = VK_NULL_HANDLE; }
+    if (m_skyDSPool)        { vkDestroyDescriptorPool(m_device, m_skyDSPool, nullptr); m_skyDSPool = VK_NULL_HANDLE; }   // frees m_skyGeoSet too
+    for (VkDescriptorSet& s : m_skyGeoSet) s = VK_NULL_HANDLE;
     if (m_skyDSLayout)      { vkDestroyDescriptorSetLayout(m_device, m_skyDSLayout, nullptr); m_skyDSLayout = VK_NULL_HANDLE; }
+    if (m_skyGeoPipelineHDR){ vkDestroyPipeline(m_device, m_skyGeoPipelineHDR, nullptr); m_skyGeoPipelineHDR = VK_NULL_HANDLE; }
+    if (m_cloudResumeRP)    { vkDestroyRenderPass(m_device, m_cloudResumeRP, nullptr); m_cloudResumeRP = VK_NULL_HANDLE; }
+    if (m_cloudGeoRP)       { vkDestroyRenderPass(m_device, m_cloudGeoRP, nullptr); m_cloudGeoRP = VK_NULL_HANDLE; }
+    if (m_skyGeoDepthSampler){ vkDestroySampler(m_device, m_skyGeoDepthSampler, nullptr); m_skyGeoDepthSampler = VK_NULL_HANDLE; }
     if (m_skyPipelineHDR)   { vkDestroyPipeline(m_device, m_skyPipelineHDR, nullptr); m_skyPipelineHDR = VK_NULL_HANDLE; }
     if (m_skyPipeline)      { vkDestroyPipeline(m_device, m_skyPipeline, nullptr); m_skyPipeline = VK_NULL_HANDLE; }
     if (m_skyPipelineLayout){ vkDestroyPipelineLayout(m_device, m_skyPipelineLayout, nullptr); m_skyPipelineLayout = VK_NULL_HANDLE; }
@@ -12451,6 +14862,113 @@ void VulkanRenderer::drawSkyFrom(VkCommandBuffer cmd, bool hdr, const glm::mat4&
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipelineLayout,
                             0, 1, &skyUbo.set, 0, nullptr);
     vkCmdDraw(cmd, 3, 1, 0, 0);  // full-screen triangle, no vertex buffer
+}
+
+// Whether this frame composites the 3D clouds over the opaque geometry (see m_skyGeoPipelineHDR). HDR
+// frames only: the swapchain frame's depth is not sampleable, there the clouds stay a backdrop.
+bool VulkanRenderer::cloudsOverGeometryWanted(bool hdr) const
+{
+    const auto& env = m_environment;
+    return hdr && m_skyFullModel && m_skyGeoPipelineHDR && m_cloudGeoRP && m_cloudResumeRP
+        && m_hdrFB && m_viewportDepthImage && m_viewportDepthView
+        && m_skyGeoDepthSampler && m_skyGeoSet[m_currentFrame]
+        && env.skyEnabled && env.cloudMode == 1 && env.cloudCoverage > 0.0f;
+}
+
+// Clouds over the opaque geometry, between the opaque draws and the transparent pass of an HDR frame:
+// closes the open scene pass, flips the HDR depth to DEPTH_STENCIL_READ_ONLY_OPTIMAL, draws one
+// fullscreen triangle in m_cloudGeoRP (colour LOAD, depth attached read-only AND sampled at binding 3),
+// blended over the lit colour as rgb = L + dst * T, flips the depth back and reopens the scene pass in
+// m_cloudResumeRP (LOAD on both) for the caller's transparent draws, debug lines and the pass End in
+// Render(). The SkyFrameParams are the sky draw's own, already in this slot's UBO this frame. Pixels at
+// depth 1 (the sky) are discarded in the shader: the sky draw handled those with the whole slab. The
+// caller restores the scene pipeline and set 0 afterwards.
+void VulkanRenderer::encodeCloudsOverGeometry(VkCommandBuffer cmd, uint32_t width, uint32_t height)
+{
+    GpuPassScope _geoTimer(this, "CloudsGeo");
+    const VkPipelineStageFlags depthStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                                           | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+
+    // The scene pass: m_postFxSceneRP on a forward frame, m_hdrLoadRP on a deferred one. Both end with
+    // colour in COLOR_ATTACHMENT_OPTIMAL and depth in DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+    vkCmdEndRenderPass(cmd);
+
+    // Opaque writes -> the composite: the depth as a sampled texture and read-only attachment (the layout
+    // flip), the colour for its LOAD and blend.
+    {
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        b.newLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image               = m_viewportDepthImage;
+        b.subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask       = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        b.dstAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        vkCmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depthStages,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depthStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 1, &mb, 0, nullptr, 1, &b);
+    }
+
+    // This slot's fence was waited on in Render(), so the set is free to rewrite. NEAREST sampler: the
+    // depth is read with texelFetch anyway, and filtering it would invent surfaces between silhouettes.
+    VkDescriptorImageInfo depthII{ m_skyGeoDepthSampler, m_viewportDepthView,
+                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL };
+    VkDescriptorSet set = m_skyGeoSet[m_currentFrame];
+    VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    w.dstSet          = set;
+    w.dstBinding      = 3;
+    w.descriptorCount = 1;
+    w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo      = &depthII;
+    vkUpdateDescriptorSets(m_device, 1, &w, 0, nullptr);
+
+    VkViewport vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
+    VkRect2D   sc{ { 0, 0 }, { width, height } };
+
+    VkRenderPassBeginInfo gbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    gbi.renderPass        = m_cloudGeoRP;
+    gbi.framebuffer       = m_hdrFB;    // hdrView + the viewport depth, compatible with m_postFxSceneRP
+    gbi.renderArea.extent = { width, height };
+    vkCmdBeginRenderPass(cmd, &gbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyGeoPipelineHDR);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skyPipelineLayout, 0, 1, &set, 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);  // full-screen triangle, no vertex buffer
+    ++m_statDraws;
+    vkCmdEndRenderPass(cmd);
+
+    // Back to what the rest of the frame expects: depth an attachment again (the transparent pass tests
+    // against it, the TAA velocity pass loads it), the composite's colour visible to the next LOAD.
+    {
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+        b.oldLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        b.newLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image               = m_viewportDepthImage;
+        b.subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        b.srcAccessMask       = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+        b.dstAccessMask       = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | depthStages,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depthStages,
+            0, 1, &mb, 0, nullptr, 1, &b);
+    }
+
+    VkRenderPassBeginInfo rbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rbi.renderPass        = m_cloudResumeRP;
+    rbi.framebuffer       = m_hdrFB;
+    rbi.renderArea.extent = { width, height };
+    vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
 }
 
 // The cube's image, face views, framebuffers and sampler, created on the first frame the reflections run (it costs
@@ -13010,6 +15528,62 @@ void VulkanRenderer::DestroyImGuiTexture(void* /*handle*/)
     // images/views/memory/samplers are destroyed (after vkDeviceWaitIdle). The
     // ImGui VkDescriptorSet is owned by ImGui's internal pool and freed on ImGui
     // shutdown, so there is nothing to free here.
+}
+
+void VulkanRenderer::SetQualitySettings(const QualitySettings& s)
+{
+    IRenderer::SetQualitySettings(s);
+    applyTextureQuality();
+}
+
+// Texture quality: Low / Medium keep the world's texture sampler off the finest one or
+// two mip levels (see MetalRenderer::ApplyTextureQuality). A sampler is baked into the
+// cached base-colour sets, so a change rebuilds it and rewrites those sets once; the
+// per-draw material sets pick the new one up on their next write. A quality change is
+// a settings event, not a per-frame one, so the vkDeviceWaitIdle that makes the
+// rewrite legal is acceptable. A texture with a single level is unaffected.
+void VulkanRenderer::applyTextureQuality()
+{
+    const float minLod = TextureMinLodForQuality(m_quality.textureQuality);
+    // Before the scene pipeline there is nothing to rewrite; it creates the sampler
+    // with the quality current at that point.
+    if (!m_device || !m_worldSampler || minLod == m_textureMinLod)
+        return;
+    VkSamplerCreateInfo sci{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    sci.magFilter    = VK_FILTER_LINEAR;
+    sci.minFilter    = VK_FILTER_LINEAR;
+    sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    sci.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sci.minLod       = minLod;
+    sci.maxLod       = VK_LOD_CLAMP_NONE;
+    VkSampler next = VK_NULL_HANDLE;
+    if (vkCreateSampler(m_device, &sci, nullptr, &next) != VK_SUCCESS)
+        return;   // keep the old one; the next push tries again
+    vkDeviceWaitIdle(m_device);
+
+    auto rewrite = [&](VkDescriptorSet set, VkImageView view)
+    {
+        if (!set || !view) return;
+        VkDescriptorImageInfo dii{ next, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        VkWriteDescriptorSet ww{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        ww.dstSet          = set;
+        ww.dstBinding      = 0;
+        ww.descriptorCount = 1;
+        ww.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        ww.pImageInfo      = &dii;
+        vkUpdateDescriptorSets(m_device, 1, &ww, 0, nullptr);
+    };
+    for (auto& kv : m_meshCache)         rewrite(kv.second.albedoSet, kv.second.albedoView);
+    for (auto& kv : m_skeletalMeshCache) rewrite(kv.second.albedoSet, kv.second.texView);
+    for (auto& kv : m_materialTexCache)  rewrite(kv.second.set, kv.second.view);
+
+    vkDestroySampler(m_device, m_worldSampler, nullptr);
+    m_worldSampler  = next;
+    m_textureMinLod = minLod;
+    HE_LOG_INFO(RHI, "VulkanRenderer: texture quality %d - world and material samplers start at mip level %.0f",
+                m_quality.textureQuality, minLod);
 }
 
 void VulkanRenderer::SetSSAOSettings(const SSAOSettings& s)
@@ -15791,12 +18365,21 @@ void VulkanRenderer::SetBloomSettings(const BloomSettings& s)
     m_bloomStrength  = s.intensity;
 }
 
+void VulkanRenderer::SetMotionBlurSettings(const MotionBlurSettings& s)
+{
+    m_mbEnabled   = s.enabled;
+    m_mbIntensity = s.intensity;
+    m_mbMaxBlur   = s.maxBlur;
+}
+
 void VulkanRenderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 {
     // The TAA targets follow at the top of the next Render (syncTaaTargets) —
     // not here, between two passes of a frame being recorded.
     m_aaMethod    = IRenderer::ResolveAAMethod(s.method, GetCapabilities());
     m_aaSharpness = std::clamp(s.sharpness, 0.0f, 1.0f);
+    // The scene size follows at the top of the next Render too (sceneSizeFor); below 1 only with FSR.
+    m_renderScale = std::isfinite(s.renderScale) ? s.renderScale : 1.0f;
 }
 
 void VulkanRenderer::InvalidateMaterial(const HE::UUID& materialId)
@@ -17812,9 +20395,10 @@ void VulkanRenderer::createSkinnedPipeline()
     }
 
     // ── Descriptor pool for per-frame bones sets ──────────────────────────────
-    VkDescriptorPoolSize bonePooSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, k_maxFramesInFlight };
+    // Two sets per frame: this frame's palettes and last frame's (the skinned velocity's m_prevBoneDescSet).
+    VkDescriptorPoolSize bonePooSize{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 * k_maxFramesInFlight };
     VkDescriptorPoolCreateInfo bonesPoolci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    bonesPoolci.maxSets       = k_maxFramesInFlight;
+    bonesPoolci.maxSets       = 2 * k_maxFramesInFlight;
     bonesPoolci.poolSizeCount = 1;
     bonesPoolci.pPoolSizes    = &bonePooSize;
     if (vkCreateDescriptorPool(m_device, &bonesPoolci, nullptr, &m_skinnedDescPool) != VK_SUCCESS)
@@ -17872,6 +20456,94 @@ void VulkanRenderer::createSkinnedPipeline()
         wr.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
         wr.pBufferInfo     = &dbi;
         vkUpdateDescriptorSets(m_device, 1, &wr, 0, nullptr);
+    }
+
+    // ── Last frame's palettes, the same ring shape, for the skinned velocity (set 1 of m_skinVelPipeLayout) ──
+    for (uint32_t i = 0; i < k_maxFramesInFlight; ++i)
+    {
+        VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bci.size  = kBoneUBOTotal;
+        bci.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        if (vkCreateBuffer(m_device, &bci, nullptr, &m_prevBoneUBO[i]) != VK_SUCCESS) { m_prevBoneUBO[i] = VK_NULL_HANDLE; break; }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(m_device, m_prevBoneUBO[i], &req);
+        VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        mai.allocationSize  = req.size;
+        mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(m_device, &mai, nullptr, &m_prevBoneUBOMem[i]) != VK_SUCCESS) { m_prevBoneUBOMem[i] = VK_NULL_HANDLE; break; }
+        vkBindBufferMemory(m_device, m_prevBoneUBO[i], m_prevBoneUBOMem[i], 0);
+        vkMapMemory(m_device, m_prevBoneUBOMem[i], 0, kBoneUBOTotal, 0, &m_prevBoneUBOPtr[i]);
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_skinnedDescPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_skinnedBonesDSL;
+        if (vkAllocateDescriptorSets(m_device, &dsai, &m_prevBoneDescSet[i]) != VK_SUCCESS) { m_prevBoneDescSet[i] = VK_NULL_HANDLE; break; }
+        VkDescriptorBufferInfo dbi{ m_prevBoneUBO[i], 0, kBoneSlotSize };
+        VkWriteDescriptorSet wr{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        wr.dstSet = m_prevBoneDescSet[i]; wr.dstBinding = 0; wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC; wr.pBufferInfo = &dbi;
+        vkUpdateDescriptorSets(m_device, 1, &wr, 0, nullptr);
+    }
+
+    // ── Skinned velocity pipeline (taa_velocity_skinned.vert + taa_velocity.frag on m_taaVelocityRP) ──
+    // Optional: without it skinned meshes keep the velocity clear's zero, as before.
+    if (m_taaVelocityRP && m_prevBoneDescSet[k_maxFramesInFlight - 1])
+    {
+        VkShaderModule svs = loadShaderModule("taa_velocity_skinned.vert.spv");
+        VkShaderModule sfs = loadShaderModule("taa_velocity.frag.spv");
+        VkDescriptorSetLayout velSets[2] = { m_skinnedBonesDSL, m_skinnedBonesDSL };
+        VkPushConstantRange vpcr{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstants) };
+        VkPipelineLayoutCreateInfo vplci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        vplci.setLayoutCount = 2; vplci.pSetLayouts = velSets;
+        vplci.pushConstantRangeCount = 1; vplci.pPushConstantRanges = &vpcr;
+        if (svs && sfs && vkCreatePipelineLayout(m_device, &vplci, nullptr, &m_skinVelPipeLayout) == VK_SUCCESS)
+        {
+            VkPipelineShaderStageCreateInfo st[2]{};
+            st[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   st[0].module = svs; st[0].pName = "main";
+            st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = sfs; st[1].pName = "main";
+            // The skinned pass's three vertex streams; only position, ids and weights are read.
+            const VkVertexInputBindingDescription vb[3] = {
+                { 0, 32u, VK_VERTEX_INPUT_RATE_VERTEX }, { 1, 16u, VK_VERTEX_INPUT_RATE_VERTEX }, { 2, 16u, VK_VERTEX_INPUT_RATE_VERTEX } };
+            const VkVertexInputAttributeDescription va[3] = {
+                { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 },
+                { 4, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0 } };
+            VkPipelineVertexInputStateCreateInfo vvi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            vvi.vertexBindingDescriptionCount = 3; vvi.pVertexBindingDescriptions = vb;
+            vvi.vertexAttributeDescriptionCount = 3; vvi.pVertexAttributeDescriptions = va;
+            VkPipelineInputAssemblyStateCreateInfo via{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            via.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vvp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vvp.viewportCount = 1; vvp.scissorCount = 1;
+            // The skinned pipeline's rasterizer (cull none, CCW), so the raster reproduces its depth; test, never write.
+            VkPipelineRasterizationStateCreateInfo vrs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            vrs.polygonMode = VK_POLYGON_MODE_FILL; vrs.cullMode = VK_CULL_MODE_NONE;
+            vrs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; vrs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo vms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            vms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo vds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            vds.depthTestEnable = VK_TRUE; vds.depthWriteEnable = VK_FALSE; vds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            VkPipelineColorBlendAttachmentState vcba{};
+            vcba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            VkPipelineColorBlendStateCreateInfo vcb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            vcb.attachmentCount = 1; vcb.pAttachments = &vcba;
+            VkDynamicState vdynS[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+            VkPipelineDynamicStateCreateInfo vdyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            vdyn.dynamicStateCount = 2; vdyn.pDynamicStates = vdynS;
+            VkGraphicsPipelineCreateInfo vpci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            vpci.stageCount = 2; vpci.pStages = st;
+            vpci.pVertexInputState = &vvi; vpci.pInputAssemblyState = &via; vpci.pViewportState = &vvp;
+            vpci.pRasterizationState = &vrs; vpci.pMultisampleState = &vms; vpci.pDepthStencilState = &vds;
+            vpci.pColorBlendState = &vcb; vpci.pDynamicState = &vdyn;
+            vpci.layout = m_skinVelPipeLayout; vpci.renderPass = m_taaVelocityRP; vpci.subpass = 0;
+            if (createGraphicsPipelines(1, &vpci, nullptr, &m_skinVelPipe) != VK_SUCCESS)
+            {
+                m_skinVelPipe = VK_NULL_HANDLE;
+                HE_LOG_WARN(RHI, "%s", "VulkanRenderer: skinned velocity pipeline failed — skinned meshes keep zero motion");
+            }
+        }
+        if (svs) vkDestroyShaderModule(m_device, svs, nullptr);
+        if (sfs) vkDestroyShaderModule(m_device, sfs, nullptr);
     }
 
     // ── Shaders: skinned.vert.spv + scene.frag.spv ───────────────────────────

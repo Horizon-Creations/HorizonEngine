@@ -1,0 +1,89 @@
+{
+  "_comment": "Hand-written additions per row id of Core, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "Core.Log.info": {
+    "note": "Lua also accepts a number; Python only a <code>str</code>."
+  },
+  "Core.Math.dot": {
+    "examples": {
+      "file": "view_cone",
+      "lua": "local M = {}\nlocal Math = Engine.Core.Math\n\n-- True when target stands within coneDeg degrees around the way this\n-- entity faces.\nfunction M.canSee(self, target, coneDeg)\n    local me = self.entity:transform()\n    local toTarget = Math.normalize(target:transform():position() - me:position())\n    local limit = Math.cos(Math.radians(coneDeg / 2))\n    return Math.dot(toTarget, me:forward()) >= limit\nend\n\nreturn M\n",
+      "python": "import Engine\n\nMath = Engine.Core.Math\n\nclass ViewCone(Engine.Scripting.Behavior):\n    def canSee(self, target, coneDeg):\n        \"\"\"True when target stands within coneDeg degrees around the way this entity faces.\"\"\"\n        me = self.entity.transform()\n        toTarget = Math.normalize(target.transform().position() - me.position())\n        limit = Math.cos(Math.radians(coneDeg / 2))\n        return Math.dot(toTarget, me.forward()) >= limit\n"
+    }
+  },
+  "Core.String.find": {
+    "note": "Counts characters, not bytes. Lua's own <code>string.sub</code> counts bytes from 1, so cut with <code>substring</code> instead.",
+    "examples": {
+      "file": "settings_line",
+      "lua": "local M = {}\nlocal S = Engine.Core.String\n\n-- \"volume = 75\" -> \"volume\", 75. Positions count characters from 0.\nlocal function parse(line)\n    local eq = S.find(line, \"=\")\n    if eq < 0 then return nil end\n    local key = S.trim(S.substring(line, 0, eq))\n    local rest = S.substring(line, eq + 1, S.length(line))\n    return key, S.toNumber(rest)\nend\n\nfunction M.onBeginPlay(self)\n    local key, value = parse(\"volume = 75\")\n    if key then Engine.Core.Log.info(key .. \" is \" .. value) end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nS = Engine.Core.String\n\ndef parse(line):\n    \"\"\"'volume = 75' -> ('volume', 75.0). Positions count characters from 0.\"\"\"\n    eq = S.find(line, \"=\")\n    if eq < 0:\n        return None\n    key = S.trim(S.substring(line, 0, eq))\n    rest = S.substring(line, eq + 1, S.length(line))\n    return key, S.toNumber(rest)\n\nclass Settings(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        parsed = parse(\"volume = 75\")\n        if parsed:\n            key, value = parsed\n            Engine.Core.Log.info(f\"{key} is {value}\")\n"
+    }
+  },
+  "Core.Random.setSeed": {
+    "examples": {
+      "file": "dice",
+      "lua": "local M = {}\nlocal R = Engine.Core.Random\n\nfunction M.onBeginPlay(self)\n    -- Without this, every launch rolls the same numbers. Seed in one\n    -- script only: every seed restarts the sequence for all of them.\n    R.setSeed(os.time())\nend\n\nfunction M.roll(self)\n    local eyes = R.rangeInt(1, 6)      -- 1 to 6, both included\n    local critical = R.chance(0.05)    -- one in twenty\n    return eyes, critical\nend\n\nreturn M\n",
+      "python": "import time\nimport Engine\n\nR = Engine.Core.Random\n\nclass Dice(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        # Without this, every launch rolls the same numbers. Seed in one\n        # script only: every seed restarts the sequence for all of them.\n        R.setSeed(int(time.time()))\n\n    def roll(self):\n        eyes = R.rangeInt(1, 6)      # 1 to 6, both included\n        critical = R.chance(0.05)    # one in twenty\n        return eyes, critical\n"
+    }
+  },
+  "Core.Random.range": {
+    "note": "Can return <code>min</code>, never <code>max</code>."
+  },
+  "Core.Time.setTimeScale": {
+    "note": "Limited to 0…5."
+  },
+  "Core.Time.pause": {
+    "note": "Input actions stop arriving unless they have <em>Fires while the game is paused</em> ticked.",
+    "examples": {
+      "file": "pause_menu",
+      "lua": "local M = {}\nlocal T = Engine.Core.Time\n\n-- \"Pause\" is an input action with \"Fires while the game is paused\"\n-- ticked; without it the second press would never arrive.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Pause\" then return end\n    if T.isPaused() then\n        T.resume()\n    else\n        T.pause()\n    end\nend\n\nfunction M.onCollisionEnter(self, other, contact)\n    T.hitStop(0.1)   -- a landed hit freezes for a tenth of a second\nend\n\nreturn M\n",
+      "python": "import Engine\n\nT = Engine.Core.Time\n\nclass PauseMenu(Engine.Scripting.Behavior):\n    # \"Pause\" is an input action with \"Fires while the game is paused\"\n    # ticked; without it the second press would never arrive.\n    def onInputPressed(self, player, action):\n        if action != \"Pause\":\n            return\n        if T.isPaused():\n            T.resume()\n        else:\n            T.pause()\n\n    def onCollisionEnter(self, other, contact):\n        T.hitStop(0.1)   # a landed hit freezes for a tenth of a second\n"
+    }
+  },
+  "Core.Time.hitStop": {
+    "note": "0 or less does nothing, and does not end a hit stop that is running."
+  },
+  "Core.Timer.after": {
+    "note": "Also not started when 64 timers are already running: the Timer answers <code>isActive()</code> false."
+  },
+  "Core.Timer.every": {
+    "note": "Not started when the interval is under 0.001 seconds or 64 timers are already running: the Timer answers <code>isActive()</code> false.",
+    "examples": {
+      "file": "reminders",
+      "lua": "local M = {}\n\nfunction M.onBeginPlay(self)\n    self.autosave = Engine.Core.Timer.every(30)\n    self.hint = Engine.Core.Timer.after(5)\nend\n\nfunction M.onTimer(self, timer)\n    if timer == self.autosave then\n        Engine.Core.Log.info(\"autosave\")\n    elseif timer == self.hint then\n        Engine.Core.Log.info(\"Press E to open the door\")\n    end\n    -- any other timer belongs to another script\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass Reminders(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        self.autosave = Engine.Core.Timer.every(30)\n        self.hint = Engine.Core.Timer.after(5)\n\n    def onTimer(self, timer):\n        if timer == self.autosave:\n            Engine.Core.Log.info(\"autosave\")\n        elif timer == self.hint:\n            Engine.Core.Log.info(\"Press E to open the door\")\n        # any other timer belongs to another script\n"
+    }
+  },
+  "Core.Timer.cancelAll": {
+    "note": "That includes the timers of every other script and of the GameInstance."
+  },
+  "Core.DateTime.now": {
+    "examples": {
+      "file": "clock_label",
+      "lua": "local M = {}\nlocal D = Engine.Core.DateTime\n\nfunction M.onBeginPlay(self)\n    local now = D.now()   -- seconds since 1970, with the fraction\n    Engine.Core.Log.info(\"Today is \" .. D.format(now, \"%A, %d.%m.%Y\"))\n    Engine.Core.Log.info(\"It is \" .. D.format(now, \"%H:%M:%S\")\n                         .. \", \" .. D.utcFormat(now, \"%H:%M\") .. \" UTC\")\n    local day = D.weekday(now)\n    if day == D.Weekday.Saturday or day == D.Weekday.Sunday then\n        Engine.Core.Log.info(\"Weekend bonus is on\")\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nD = Engine.Core.DateTime\n\nclass ClockLabel(Engine.Scripting.Behavior):\n    def onBeginPlay(self):\n        now = D.now()   # seconds since 1970, with the fraction\n        Engine.Core.Log.info(\"Today is \" + D.format(now, \"%A, %d.%m.%Y\"))\n        Engine.Core.Log.info(f\"It is {D.format(now, '%H:%M:%S')}, {D.utcFormat(now, '%H:%M')} UTC\")\n        if D.weekday(now) in (D.Weekday.Saturday, D.Weekday.Sunday):\n            Engine.Core.Log.info(\"Weekend bonus is on\")\n"
+    }
+  },
+  "Core.Debug.drawLine": {
+    "examples": {
+      "file": "ground_probe",
+      "lua": "local M = {}\nlocal RED, GREEN = { 1, 0, 0, 1 }, { 0, 1, 0, 1 }\n\nfunction M.onTick(self, dt)\n    local p = self.entity:transform():position()\n    local below = p - Engine.Vec3(0, 2, 0)\n    -- 0 seconds: drawn this frame only, so the shapes follow the entity.\n    Engine.Core.Debug.drawLine(p, below, RED, 0)\n    Engine.Core.Debug.drawSphere(below, 0.25, GREEN, 0)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nRED, GREEN = (1, 0, 0, 1), (0, 1, 0, 1)\n\nclass GroundProbe(Engine.Scripting.Behavior):\n    def onTick(self, dt):\n        p = self.entity.transform().position()\n        below = p - Engine.Vec3(0, 2, 0)\n        # 0 seconds: drawn this frame only, so the shapes follow the entity.\n        Engine.Core.Debug.drawLine(p, below, RED, 0)\n        Engine.Core.Debug.drawSphere(below, 0.25, GREEN, 0)\n"
+    }
+  },
+  "Core.Json.string": {
+    "examples": {
+      "file": "settings_file",
+      "lua": "local M = {}\nlocal J = Engine.Core.Json\nlocal Fs = Engine.Storage.FileSystem\nlocal FILE = \"settings.json\"\n\n-- settings.json in the game's data folder, e.g.\n-- {\"video\": {\"width\": 1920}, \"profiles\": [{\"name\": \"Ada\"}, {\"name\": \"Lin\"}]}\nfunction M.onBeginPlay(self)\n    local doc = Fs.readText(FILE)   -- \"\" when the file is missing\n    local width = J.number(doc, \"video.width\", 1280)\n    for i = 0, J.count(doc, \"profiles\") - 1 do\n        Engine.Core.Log.info(J.string(doc, \"profiles[\" .. i .. \"].name\", \"?\"))\n    end\n    -- The with* functions return the new text; keep it and write it back yourself.\n    doc = J.withNumber(doc, \"video.width\", width)\n    doc = J.withBoolean(doc, \"video.seen\", true)\n    Fs.writeText(FILE, doc)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nJ = Engine.Core.Json\nFs = Engine.Storage.FileSystem\nFILE = \"settings.json\"\n\nclass SettingsFile(Engine.Scripting.Behavior):\n    # settings.json in the game's data folder, e.g.\n    # {\"video\": {\"width\": 1920}, \"profiles\": [{\"name\": \"Ada\"}, {\"name\": \"Lin\"}]}\n    def onBeginPlay(self):\n        doc = Fs.readText(FILE)   # \"\" when the file is missing\n        width = J.number(doc, \"video.width\", 1280)\n        for i in range(J.count(doc, \"profiles\")):\n            Engine.Core.Log.info(J.string(doc, f\"profiles[{i}].name\", \"?\"))\n        # The with* functions return the new text; keep it and write it back yourself.\n        doc = J.withNumber(doc, \"video.width\", width)\n        doc = J.withBoolean(doc, \"video.seen\", True)\n        Fs.writeText(FILE, doc)\n"
+    }
+  },
+  "Core.Json.number": {
+    "note": "Exact for whole numbers up to 16 777 216."
+  },
+  "Core.Json.has": {
+    "note": "<code>true</code> also for a key whose value is <code>null</code>."
+  },
+  "Core.Json.withNumber": {
+    "note": "Writes whole numbers as <code>3.0</code> and keeps about seven digits."
+  }
+}

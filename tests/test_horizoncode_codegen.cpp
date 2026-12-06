@@ -16,7 +16,10 @@
 #include <HorizonCode/HorizonCodeGenSupport.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
 #include <HorizonScene/EngineApi.h>
+#include <Engine/Platform/Hardware.h>   // hardware_rows: the GraphicsApi enum
 #include <Diagnostics/Log.h>   // addSink — the divide-by-zero case reads what reached the log
+#include <Diagnostics/HardwareInfo.h>   // the hardware parity case installs a fake machine
+#include <memory>
 #include <algorithm>
 #include <cmath>
 #include <climits>   // INT_MIN: the bitwise rows' edge operand
@@ -266,9 +269,9 @@ namespace
 					t += valueStr(args[i]);
 				}
 				std::vector<Value> r;
-				if (const HE::api::ApiFn* fn = HE::api::find(id_))
+				if (const HE::impl::ApiFn* fn = HE::impl::find(id_))
 				{
-					HE::api::Ctx ctx;
+					HE::impl::Ctx ctx;
 					r = fn->invoke(ctx, args);
 				}
 				t += ") -> (";
@@ -348,7 +351,7 @@ namespace
 		}
 
 		// A trace without the rows generated code calls DIRECTLY: those never
-		// pass Services::callApi on the compiled side (HE::api::<group>::<fn>
+		// pass Services::callApi on the compiled side (HE::impl::<group>::<fn>
 		// through HorizonEngineApi.h), so only the interpreter would record
 		// them. What they did is compared through their effects instead (the
 		// variables below, and test_hc_codegen_world.cpp against a real world).
@@ -609,15 +612,15 @@ TEST_CASE("codegen: Divide lowers its zero branch onto hc::divideByZero, never a
 	CHECK(all.find(": 0.0f; }())") == std::string::npos);
 }
 
-TEST_CASE("HE::api::math::mod: a zero divisor is an error, a non-zero one is silent")
+TEST_CASE("HE::impl::math::mod: a zero divisor is an error, a non-zero one is silent")
 {
-	// One row behind the Modulo node (both backends), horizon.math.mod in Lua
+	// One row behind the Modulo node (both backends), Engine.Core.Math.mod in Lua
 	// and in Python — so the check lives on the function, not on a graph.
 	LogLines seen;
-	CHECK(HE::api::math::mod(7.0f, 3.0f) == 1.0f);
+	CHECK(HE::impl::math::mod(7.0f, 3.0f) == 1.0f);
 	CHECK(seen.count("", HE::LogLevel::Warning) == 0);
-	CHECK(HE::api::math::mod(7.0f, 0.0f) == 0.0f);   // 0, not NaN
-	CHECK(seen.count("math.mod: modulo by zero", HE::LogLevel::Error) == 1);
+	CHECK(HE::impl::math::mod(7.0f, 0.0f) == 0.0f);   // 0, not NaN
+	CHECK(seen.count("Core.Math.mod: modulo by zero", HE::LogLevel::Error) == 1);
 }
 
 TEST_CASE("codegen parity: bitwise_ops — Int bit operations, full 32-bit patterns, guarded shifts")
@@ -645,7 +648,7 @@ TEST_CASE("codegen parity: bitwise_ops — Int bit operations, full 32-bit patte
 	CHECK(p.var("shrCountNeg").i == 48);     // count -4 → shiftLeft(3, 4)
 	// Thirteen pure calls, thirteen dispatches per backend — no caching, no
 	// extra reads, and every one went through the registry seam.
-	const auto isBit = [](const std::string& t) { return t.rfind("callApi math.", 0) == 0; };
+	const auto isBit = [](const std::string& t) { return t.rfind("callApi Core.Math.", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isBit) == 13);
 }
 
@@ -1217,7 +1220,7 @@ TEST_CASE("codegen parity: engine_pure_multiout (dispatch per data-out read)")
 	// A pure EngineCall re-dispatches at EVERY read: 4 raycast reads (incl. the
 	// same output twice) + 1 math.sin — the trace comparison in fire() already
 	// asserted order/count/args/results across backends; pin the counts here.
-	const auto isRaycast = [](const std::string& t) { return t.rfind("callApi physics.raycast", 0) == 0; };
+	const auto isRaycast = [](const std::string& t) { return t.rfind("callApi Physics.Query.raycast", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isRaycast) == 4);
 	CHECK(p.var("hit").b == false);   // null world → deterministic miss
 	CHECK(p.var("hit2").b == false);
@@ -1237,7 +1240,7 @@ TEST_CASE("codegen parity: animator_sync")
 	// The seam is what matters: same calls, same arguments, same order. Against
 	// a null world both backends get 0 back, and both must agree on that too.
 	CHECK(p.var("wrote").f == 0.0f);
-	const auto isSet = [](const std::string& t) { return t.rfind("callApi animator.setParam", 0) == 0; };
+	const auto isSet = [](const std::string& t) { return t.rfind("callApi Animation.Animator.setParam", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isSet) == 1);
 }
 
@@ -1249,9 +1252,9 @@ TEST_CASE("codegen parity: sequence_transport")
 	// Every row once, in the graph's order, with the same arguments on both
 	// sides (fire() compared the traces). Against a null world the answers are
 	// the neutral ones, and both backends must agree on those as well.
-	const char* rows[] = { "sequence.play", "sequence.setTime", "sequence.getTime",
-	                       "sequence.duration", "sequence.isPlaying", "sequence.bindSlot",
-	                       "sequence.pause", "sequence.stop" };
+	const char* rows[] = { "Animation.Sequence.play", "Animation.Sequence.setTime", "Animation.Sequence.time",
+	                       "Animation.Sequence.duration", "Animation.Sequence.isPlaying",
+	                       "Animation.Sequence.bindSlot", "Animation.Sequence.pause", "Animation.Sequence.stop" };
 	size_t at = 0;
 	for (const char* id : rows)
 	{
@@ -1312,7 +1315,7 @@ TEST_CASE("codegen parity: datetime_double (epoch seconds on Double pins, no nar
 	CHECK(p.var("narrow").f == static_cast<float>(T));
 	// The engine saw the whole number: the argument travels as a Double.
 	const auto sawT = [](const std::string& t)
-	{ return t.rfind("callApi datetime.second(d:1758800007)", 0) == 0; };
+	{ return t.rfind("callApi Core.DateTime.second(d:1758800007)", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), sawT) == 2);
 }
 
@@ -1322,11 +1325,11 @@ TEST_CASE("codegen parity: input_rumble (the writing input rows reach the sink i
 	// backends fire into the SAME sink, one after the other.
 	struct Call { char kind; float a, b; uint32_t ms; };
 	std::vector<Call> calls;
-	HE::api::input::setRumbleSink({
+	HE::impl::input::setRumbleSink({
 		[&](float a, float b, uint32_t ms) { calls.push_back({ 'r', a, b, ms }); return true; },
 		[&](float a, float b, uint32_t ms) { calls.push_back({ 't', a, b, ms }); return true; },
 		[&]()                              { calls.push_back({ 's', 0.0f, 0.0f, 0 }); } });
-	HE::api::input::setRumbleGate(true, false);
+	HE::impl::input::setRumbleGate(true, false);
 
 	ParityPair p("fix/input_rumble");
 	p.fire("Buzz");   // traces + variables compared across backends
@@ -1349,8 +1352,8 @@ TEST_CASE("codegen parity: input_rumble (the writing input rows reach the sink i
 		CHECK(calls[base + 2].kind == 's');
 	}
 
-	HE::api::input::setRumbleGate(false, false);
-	HE::api::input::setRumbleSink({});
+	HE::impl::input::setRumbleGate(false, false);
+	HE::impl::input::setRumbleSink({});
 }
 
 TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service identically)")
@@ -1358,14 +1361,14 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	// A recording service in place of a session's PlayerHost. Both backends
 	// call into the SAME one, one after the other.
 	std::vector<std::string> calls;
-	HE::api::input::setBindingService({
-		[&](const std::string& a, const std::string& d) { calls.push_back("begin " + a + " " + d); return true; },
-		[&]() { calls.push_back("cancel"); },
-		[&]() { calls.push_back("busy?"); return true; },
-		[&]() { calls.push_back("conflict?"); return std::string("Crouch, Use"); },
-		[&](const std::string& a, const std::string& d) { calls.push_back("name " + a + " " + d); return std::string("Left Mouse Button"); },
-		[&]() { calls.push_back("reset"); },
-		[&]() { calls.push_back("save"); return true; } });
+	HE::impl::input::setBindingService({
+		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("begin " + a + " " + d); return true; },
+		[&](size_t) { calls.push_back("cancel"); },
+		[&](size_t) { calls.push_back("busy?"); return true; },
+		[&](size_t) { calls.push_back("conflict?"); return std::string("Crouch, Use"); },
+		[&](const std::string& a, const std::string& d, size_t) { calls.push_back("name " + a + " " + d); return std::string("Left Mouse Button"); },
+		[&](size_t) { calls.push_back("reset"); },
+		[&](size_t) { calls.push_back("save"); return true; } });
 
 	ParityPair p("fix/input_rebind");
 	p.fire("Rebind");   // traces + variables compared across backends
@@ -1373,7 +1376,8 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 	CHECK(p.var("ok").b);
 	CHECK(p.var("busy").b);
 	CHECK(p.var("name").s == "Left Mouse Button");
-	CHECK(p.var("conflict").s == "Crouch, Use");
+	REQUIRE(p.var("conflict").items.size() == 2);   // the host's ", "-joined text, as a list
+	CHECK(p.var("conflict").items[1].s == "Use");
 	CHECK(p.var("saved").b);
 	const std::vector<std::string> one = {
 		"begin Jump gamepad", "busy?", "name Fire keyboard", "conflict?", "cancel", "reset", "save" };
@@ -1385,25 +1389,26 @@ TEST_CASE("codegen parity: input_rebind (the rebinding rows reach the service id
 		CHECK(calls[one.size() + i] == one[i]);     // compiled
 	}
 
-	HE::api::input::setBindingService({});
+	HE::impl::input::setBindingService({});
 }
 
 TEST_CASE("codegen parity: player_settings (the settings rows reach one store identically)")
 {
 	// A recording host in place of an application. The fixture ends with
 	// resetToDefaults, so the compiled run starts where the interpreted one did.
-	HE::api::settings::resetToDefaults();
+	HE::impl::settings::resetToDefaults();
 	std::vector<std::string> calls;
-	HE::api::settings::Host host;
+	HE::impl::settings::Host host;
 	host.stickDeadzone = 0.15f;
 	host.vsync         = true;
-	host.fullscreen    = false;
 	host.applyStickDeadzone = [&](float dz) { calls.push_back("dz " + std::to_string(dz)); };
 	host.applyVSync         = [&](bool on) { calls.push_back(on ? "vsync on" : "vsync off"); };
-	host.applyFullscreen    = [&](bool on) { calls.push_back(on ? "full on" : "full off"); };
+	host.applyDisplay       = [&](HE::WindowMode m, const std::optional<HE::impl::settings::DisplayMode>&)
+	{ calls.push_back(m == HE::WindowMode::Fullscreen ? "full on" : "full off"); };
+	host.buses              = [] { return std::vector<std::string>{ "Music" }; };
 	host.applyVolume = [&](const std::string& bus, std::optional<float> v)
 	{ calls.push_back("vol " + bus + (v ? " " + std::to_string(*v) : " project")); };
-	HE::api::settings::install(std::move(host));
+	HE::impl::settings::install(std::move(host));
 	calls.clear();   // install's own start-up apply is not the fixture's
 
 	ParityPair p("fix/player_settings");
@@ -1412,13 +1417,14 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 	CHECK(p.var("dz").f == doctest::Approx(0.25f));
 	CHECK(p.var("scale").f == doctest::Approx(1.5f));
 	CHECK(p.var("invert").b);
+	CHECK(p.var("mouse").f == doctest::Approx(2.0f));
 	CHECK_FALSE(p.var("vsync").b);
-	CHECK(p.var("full").b);
+	CHECK(p.var("mode").i == 2);   // Settings.Display.WindowMode::Fullscreen
 	CHECK(p.var("music").f == doctest::Approx(0.5f));
 
 	const std::vector<std::string> one = {
 		"dz " + std::to_string(0.25f), "vsync off", "full on", "vol Music " + std::to_string(0.5f),
-		// resetToDefaults: every hook back to the base, the bus to the project's.
+		// Settings.reset: every hook back to the base, the bus to the project's.
 		"dz " + std::to_string(0.15f), "vsync on", "full off", "vol Music project" };
 	REQUIRE(calls.size() == one.size() * 2);
 	for (size_t i = 0; i < one.size(); ++i)
@@ -1428,17 +1434,126 @@ TEST_CASE("codegen parity: player_settings (the settings rows reach one store id
 		CHECK(calls[one.size() + i] == one[i]);     // compiled
 	}
 
-	// settings.save may have written into whatever sandbox an earlier case
+	// Settings.save may have written into whatever sandbox an earlier case
 	// left set; take the key back out so no later case loads it.
-	HE::api::Ctx ctx;
-	HE::api::prefs::remove(ctx, HE::api::settings::kPrefsKey);
-	HE::api::settings::uninstall();
+	HE::impl::Ctx ctx;
+	HE::impl::prefs::remove(ctx, HE::impl::settings::kPrefsKey);
+	HE::impl::settings::uninstall();
+}
+
+TEST_CASE("codegen parity: hardware_rows (the hardware rows read one module identically)")
+{
+    struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
+    struct Fake final : HE::HardwareProvider
+    {
+        HE::HardwareInfo detect() override
+        {
+            HE::HardwareInfo h;
+            h.cpuName = "Parity CPU"; h.cpuCores = 8; h.cpuThreads = 16; h.ramTotalMB = 32768; h.osName = "Parity OS";
+            return h;
+        }
+        uint64_t freeMemoryMB() override { return 1; }
+        bool     onBattery() override    { return false; }
+    };
+    HE::setHardwareProvider(std::make_shared<Fake>());
+    HE::GpuInfo gpu; gpu.name = "Parity GPU"; gpu.vramMB = 12010; gpu.api = "Vulkan";
+    HE::setGpuInfo(gpu);
+    HE::DisplayInfo disp; disp.width = 1920; disp.height = 1080; disp.refreshHz = 144.0f; disp.scale = 1.0f;
+    HE::setDisplayInfo(disp);
+
+    ParityPair p("fix/hardware_rows");
+    p.fire("Apply");
+
+    CHECK(p.var("cpu").s == "Parity CPU");
+    CHECK(p.var("threads").i == 16);
+    CHECK(p.var("ram").i == 32768);
+    CHECK(p.var("gpu").s == "Parity GPU");
+    CHECK(p.var("vram").i == 12010);
+    CHECK(p.var("hz").f == doctest::Approx(144.0f));
+    CHECK(p.var("api").i == static_cast<int>(Engine::Platform::Hardware::GraphicsApi::Vulkan));
+    CHECK(p.var("byName").s == "Parity OS");
+}
+
+TEST_CASE("codegen parity: quality_settings (the quality rows reach one store identically)")
+{
+	HE::impl::settings::resetToDefaults();
+	// A recording host: what the application would be told to draw with.
+	std::vector<std::string> calls;
+	HE::impl::settings::Host host;
+	host.baseGraphics.textureQuality = 2;
+	host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
+	{
+		calls.push_back(std::string(HE::qualityPresetName(g.preset)) + " tex " + std::to_string(g.textureQuality)
+		                + " shadow " + std::to_string(s.resolution) + (g.enabled ? " on" : " off"));
+	};
+	HE::impl::settings::install(std::move(host));
+	calls.clear();
+
+	ParityPair p("fix/quality_settings");
+	p.fire("Apply");
+
+	// Low, then textureQuality 1 over it: no longer a preset, so Custom (4), and
+	// the value reads back as set.
+	CHECK(p.var("preset").i == 4);
+	CHECK(p.var("tex").f == doctest::Approx(1.0f));
+
+	const std::vector<std::string> one = {
+		"Low tex 0 shadow 1024 on",       // setLevel(Overall, Low)
+		"Custom tex 1 shadow 1024 on",    // setValue(textureQuality, 1)
+		"Custom tex 2 shadow 2048 off",   // Settings.reset: the base, as it was handed over
+	};
+	REQUIRE(calls.size() == one.size() * 2);
+	for (size_t i = 0; i < one.size(); ++i)
+	{
+		INFO("call ", i);
+		CHECK(calls[i] == one[i]);                  // interpreter
+		CHECK(calls[one.size() + i] == one[i]);     // compiled
+	}
+	HE::impl::settings::uninstall();
+	HE::impl::settings::resetToDefaults();
+}
+
+TEST_CASE("codegen parity: quality_levels (the Settings enums, interpreted and compiled)")
+{
+	HE::impl::settings::resetToDefaults();
+	std::vector<std::string> calls;
+	HE::impl::settings::Host host;
+	host.applyQuality = [&](const HE::ProjectGraphics& g, const HE::ProjectShadowSettings& s)
+	{
+		calls.push_back("tex " + std::to_string(g.textureQuality) + " shadow " + std::to_string(s.resolution));
+	};
+	HE::impl::settings::install(std::move(host));
+	calls.clear();
+
+	ParityPair p("fix/quality_levels");
+	p.fire("Apply");
+	// Textures set to Low, read back as Low, and the Switch on the enum took its
+	// "low" branch: the same in both halves.
+	CHECK(p.var("route").s == "low");
+
+	p.fire("Shadows");
+	// Set Quality Level (Shadows, Ultra) then Get Quality Level (Shadows): Ultra = 3.
+	CHECK(p.var("shadows").i == 3);
+
+	// fire() runs the interpreted half and then the compiled one for each event, so the
+	// host heard: Apply (interpreted), Apply (compiled), Shadows (interpreted),
+	// Shadows (compiled). Textures stay Low from the first event on.
+	const std::vector<std::string> expected = {
+		"tex 0 shadow 2048", "tex 0 shadow 2048", "tex 0 shadow 4096", "tex 0 shadow 4096" };
+	REQUIRE(calls.size() == expected.size());
+	for (size_t i = 0; i < expected.size(); ++i)
+	{
+		INFO("call ", i);
+		CHECK(calls[i] == expected[i]);
+	}
+	HE::impl::settings::uninstall();
+	HE::impl::settings::resetToDefaults();
 }
 
 TEST_CASE("codegen parity: player_slots (the local-player rows read one table identically)")
 {
 	// Three local players, as PlayerHost would register them.
-	HE::api::player::setControllers({ 11u, 22u, 33u });
+	HE::impl::player::setControllers({ 11u, 22u, 33u });
 
 	ParityPair p("fix/player_slots");
 	p.fire("Who");
@@ -1447,7 +1562,7 @@ TEST_CASE("codegen parity: player_slots (the local-player rows read one table id
 	CHECK(p.var("beyond").ref == 0u);   // no player 10
 	CHECK(p.var("count").i == 3);
 
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 TEST_CASE("codegen parity: engine_exec_cached (one dispatch, cached reads, save round-trip)")
@@ -1455,12 +1570,12 @@ TEST_CASE("codegen parity: engine_exec_cached (one dispatch, cached reads, save 
 	ParityPair p("fix/engine_exec_cached");
 	p.fire("Roll");
 	// Exec EngineCalls dispatch exactly once; both value reads hit the cache.
-	const auto isValue = [](const std::string& t) { return t.rfind("callApi random.value", 0) == 0; };
+	const auto isValue = [](const std::string& t) { return t.rfind("callApi Core.Random.value", 0) == 0; };
 	CHECK(std::count_if(p.interp.trace.begin(), p.interp.trace.end(), isValue) == 1);
 	CHECK(p.var("v1").f == p.var("v1b").f);
 	// The seed arg coerced Float(42.7) → Int(42) — visible in the trace.
 	REQUIRE(!p.interp.trace.empty());
-	CHECK(p.interp.trace[0] == "callApi random.seed(i:42) -> ()");
+	CHECK(p.interp.trace[0] == "callApi Core.Random.setSeed(i:42) -> ()");
 	// save v2: with no active save the set fails and the get returns its
 	// default (-1) — identically on both backends. The VALUE round-trip lives
 	// in test_engine_api's save-v2 cases.
@@ -1532,7 +1647,7 @@ TEST_CASE("codegen parity: casts (the DIRECT lowerings agree with the interprete
 	CHECK(p.var("exact").f == 1.0f);   // exact class          → hc::as<T>
 	CHECK(p.var("base").f  == 1.0f);   // its own engine base  → hc::castBase
 	CHECK(p.var("up").f    == 1.0f);   // Entity, up the chain → hc::castBase
-	CHECK(p.var("side").f  == 1.0f);   // PlayerController     → Failure
+	CHECK(p.var("side").f  == 1.0f);   // Player     → Failure
 	CHECK(p.var("other").f == 1.0f);   // a different class    → Failure
 	CHECK(p.var("null").f  == 1.0f);   // Ref 0                → Failure
 	// The Success branch hands the SAME reference through, not a fresh one.
@@ -1597,9 +1712,10 @@ TEST_CASE("codegen parity: Input Action nodes route their own chains")
 	// generated dispatch would run the wrong one rather than nothing.
 	ParityPair p("fix/input_actions");
 
-	p.fire("Input.Jump.Pressed");
+	p.fire("Input.Jump.Pressed", 42);
 	CHECK(p.var("downs").f == doctest::Approx(1.0f));
 	CHECK(p.var("ups").f   == doctest::Approx(0.0f));
+	CHECK(p.var("who").ref == 42u);   // the Player pin: the elem the host fired it with
 	p.fire("Input.Jump.Pressed");
 	p.fire("Input.Jump.Released");
 	CHECK(p.var("downs").f == doctest::Approx(2.0f));
@@ -1636,24 +1752,26 @@ TEST_CASE("codegen parity: Input Action nodes route their own chains")
 	                                         "Input.Look.Axis2D", "Input.Move.Axis" });
 }
 
-TEST_CASE("codegen parity: OnCheatDetected carries its ticket into the anticheat readers")
+TEST_CASE("codegen parity: OnCheatDetected carries its report into the AntiCheatReport readers")
 {
-	// An Int argument on an event with NO element: the engine table's row
-	// decides the hook the codegen emits (onCheatDetected(int)), and a wrong
-	// `elem` there would produce a method that overrides nothing. Driven by
-	// name on the interpreted side and THROUGH THE HOOK on the compiled one.
+	// The report on an event with NO element: the engine table's row decides the
+	// hook the codegen emits (onCheatDetected(int)), and a wrong `elem` there
+	// would produce a method that overrides nothing. Driven by name on the
+	// interpreted side and THROUGH THE HOOK on the compiled one.
 	ParityPair p("fix/cheat_event");
 	REQUIRE(p.compInst != nullptr);
 
-	p.interp.rt.fireEvent(p.interp.id, "OnCheatDetected", 0, Value::ofInt(42));
+	p.interp.rt.fireEvent(p.interp.id, "OnCheatDetected", 0,
+	                      HorizonCode::eventArgs({ HorizonCode::antiCheatReportValue(42) }));
 	p.compInst->onCheatDetected(42);
 	p.checkParity();
 	CHECK(p.var("ticket").i == 42);
 	// No host in either Ctx: the readers answer their neutral defaults on both
-	// backends, and check answers TRUE — the one inverted default, on both.
+	// backends, and anti-cheat is off on both.
 	CHECK(p.var("level").i == 0);
 	CHECK(p.var("rule").s.empty());
-	CHECK(p.var("ok").b);
+	CHECK_FALSE(p.var("ok").b);
+	CHECK(p.var("mask").i == 12);   // a set of flags, not an entry (Flag | Telemetry)
 }
 
 TEST_CASE("codegen parity: a base class with no variables at all")
@@ -2321,6 +2439,19 @@ TEST_CASE("codegen: the engine-event hooks do exactly what the named path does")
 	// the engine's call sites over.
 	ParityPair p("fix/engine_events");
 	REQUIRE(p.compInst != nullptr);
+
+	// An element event with a value AND the Element pin: the hook is
+	// onAnimationFinished(int elem, int property); no widget host, so Element is 0.
+	{
+		Value prop = Value::ofInt(5);
+		prop.type = PinType::Enum;
+		prop.typeName = "engine:UI.WidgetProperty";
+		p.interp.rt.fireEvent(p.interp.id, "OnAnimationFinished", 3, HorizonCode::eventArgs({ prop }));
+		p.compInst->onAnimationFinished(3, 5);
+		p.checkParity();
+		CHECK(p.var("prop").i == 5);
+		CHECK(p.var("animElem").i == 0);
+	}
 
 	// Element 0 handler answers for every element; the element-2 one only for 2.
 	p.interp.rt.fireEvent(p.interp.id, "OnClicked", 1, {});

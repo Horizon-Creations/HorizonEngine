@@ -265,7 +265,9 @@ public:
 	ThemeAsset*                  getThemeMutable(HE::UUID id);
 	const BoneMaskAsset*         getBoneMask(HE::UUID id) const;
 	BoneMaskAsset*               getBoneMaskMutable(HE::UUID id);
-	const BlendSpaceAsset*       getBlendSpace(HE::UUID id) const;
+	const CameraShakeAsset*      getCameraShake(HE::UUID id) const;
+	CameraShakeAsset*            getCameraShakeMutable(HE::UUID id);
+	const BlendSpaceAsset*     getBlendSpace(HE::UUID id) const;
 	BlendSpaceAsset*             getBlendSpaceMutable(HE::UUID id);
 	const SaveGameTemplateAsset* getSaveGameTemplate(HE::UUID id) const;
 	SaveGameTemplateAsset*       getSaveGameTemplateMutable(HE::UUID id);
@@ -350,6 +352,7 @@ public:
 	HE::UUID registerSaveGameTemplate(SaveGameTemplateAsset asset);
 	HE::UUID registerTheme(ThemeAsset asset);
 	HE::UUID registerBoneMask(BoneMaskAsset asset);
+	HE::UUID registerCameraShake(CameraShakeAsset asset);
 	HE::UUID registerBlendSpace(BlendSpaceAsset asset);
 
 	// Replace a registered asset's payload in place, keeping its UUID so existing
@@ -932,6 +935,7 @@ private:
 	SlotMap<BlendSpaceAsset>         m_blendSpaceAssets;
 	SlotMap<SequenceAsset>           m_sequenceAssets;
 	SlotMap<LandscapeFoliageLayerAsset> m_landscapeFoliageLayerAssets;
+	SlotMap<CameraShakeAsset>        m_cameraShakeAssets;
 
 	// The ONE list of every SlotMap above. A new pool goes here as well, nowhere
 	// else: unloadAsset, forgetProjectContent and retargetAssetReferencesInMemory
@@ -957,7 +961,8 @@ private:
 		       f(m_structTypeAssets)       || f(m_enumTypeAssets)      ||
 		       f(m_saveTemplateAssets)     || f(m_themeAssets)         ||
 		       f(m_boneMaskAssets)         || f(m_blendSpaceAssets)    ||
-		       f(m_sequenceAssets)         || f(m_landscapeFoliageLayerAssets);
+		       f(m_sequenceAssets)         || f(m_landscapeFoliageLayerAssets) ||
+		       f(m_cameraShakeAssets);
 	}
 	template<typename F>
 	void forEachPool(F&& f)

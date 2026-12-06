@@ -267,7 +267,7 @@ TEST_CASE("mcp input: input_bindable's filter narrows the key list only")
 	for (const json& k : r.content["keys"])
 		CHECK(k.get<std::string>().find("Shift") != std::string::npos);
 	// The short lists stay complete — a filter is about the 240 keys.
-	CHECK(r.content["mouseButtons"].size() == 5);
+	CHECK(r.content["mouseButtons"].size() == 9);   // five buttons, four wheel notches
 	CHECK(r.content["axisSources"].size() == 10);
 }
 

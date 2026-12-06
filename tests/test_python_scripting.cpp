@@ -10,14 +10,30 @@
 #include <Scripting/PythonPluginAbi.h>
 #include <Platform/DynLib.h>
 #include <Types/TypeRegistry.h>
+#include <Diagnostics/HardwareInfo.h>
+#include <memory>
 #include <HorizonScene/ScriptContext.h>
 #include <HorizonScene/EngineApi.h>
-#include <HorizonScene/HcWatchEvents.h>             // on_changed_<Var> delivery, as the hosts run it
-#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // on_cheat_detected + horizon.anticheat.*
+#include <HorizonScene/HcWatchEvents.h>             // onChanged_<Var> delivery, as the hosts run it
+#include <HorizonScene/AntiCheat/AntiCheatHost.h>   // onCheatDetected + Engine.Net.AntiCheat
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
+#include <HorizonScene/AntiCheat/AntiCheatService.h>   // the allowance a script announced
+#include <HorizonScene/StorageEvents.h>                  // onFileChanged, as the hosts run it
+#include <HorizonScene/PlatformEvents.h>                 // tray, menu, window and focus
+#include "platform_host_recorder.h"                      // … and the host the functions reach
+#include <HorizonScene/Components/NetworkComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/PhysicsWorld.h>
-#include <HorizonScene/AudioEngine.h>   // a host service the plugin can only read across the module boundary
+#include <HorizonScene/CollisionSystem.h>               // delivers onEnterWater
+#include <HorizonScene/WidgetScriptEvents.h>            // a widget's events, for Python
+#include <Diagnostics/Log.h>                            // a raising handler is logged
+#include <HorizonScene/AudioEngine.h>  // a host service the plugin can only read across the module boundary
 #include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/TagComponent.h>
+#include <HorizonScene/Components/MovementComponent.h>
+#include <HorizonScene/Components/ParticleSystemComponent.h>   // the emitter handle
+#include <HorizonScene/Components/CameraComponent.h>           // the CameraShake asset
+#include <HorizonScene/Components/CameraRigComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>   // the water group's landscape
 #include <HorizonScene/Components/RigidBodyComponent.h> // … and a body that floats on its lake
 #include <HorizonScene/Components/ColliderComponent.h>
@@ -25,6 +41,7 @@
 #include <HorizonScene/WaterRipples.h>                  // … and the rings a script raises
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
+#include <HorizonScene/Components/MaterialComponent.h>   // Material.setParam short forms
 #include <filesystem>   // the save-backed container round trip needs a sandbox root
 #include <limits>
 #include <memory>
@@ -87,40 +104,40 @@ struct PyBackend
 // ─── Test scripts ───────────────────────────────────────────────────────────
 
 // Writes a fixed position on start, integrates dt on update — exercises the
-// horizon module, self.entity_id injection, and ScriptApi delegation.
+// Engine module, self.entity injection, and ScriptApi delegation.
 static const char* kMover = R"py(
-import horizon
+import Engine
 
-class Mover(horizon.Behavior):
+class Mover(Engine.Scripting.Behavior):
     speed  = 2.5
     active = True
     label  = "hero"
     count  = 3
 
-    def on_start(self):
-        horizon.setPosition(self.entity_id, 7.0, 8.0, 9.0)
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, 7.0, 8.0, 9.0)
 
-    def on_update(self, dt):
-        x, y, z = horizon.getPosition(self.entity_id)
-        horizon.setPosition(self.entity_id, x + dt, y, z)
+    def onTick(self, dt):
+        x, y, z = Engine.World.Transform.position(self.entity)
+        Engine.World.Transform.setPosition(self.entity, x + dt, y, z)
 )py";
 
 // on_start echoes the (possibly injected) speed into the entity's X position.
 static const char* kSpeedEcho = R"py(
-import horizon
+import Engine
 
-class Echo(horizon.Behavior):
+class Echo(Engine.Scripting.Behavior):
     speed = 1.0
-    def on_start(self):
-        horizon.setPosition(self.entity_id, self.speed, 0.0, 0.0)
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, self.speed, 0.0, 0.0)
 )py";
 
 static const char* kBadSyntax = "class Broken(:\n    pass\n";
-static const char* kNoBehavior = "import horizon\nclass Plain:\n    pass\n";
+static const char* kNoBehavior = "import Engine\nclass Plain:\n    pass\n";
 static const char* kRaises     = R"py(
-import horizon
-class Boom(horizon.Behavior):
-    def on_start(self):
+import Engine
+class Boom(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         raise ValueError("kaboom")
 )py";
 
@@ -175,7 +192,20 @@ TEST_CASE("PyScriptBackend: rejects source with no Behavior subclass")
     CHECK_FALSE(py->lastError().empty());
 }
 
-// ─── Lifecycle + horizon API round-trip ─────────────────────────────────────
+// The pre-Thema-360 root is gone; a script that still imports it is told where
+// the engine went instead of getting a bare ModuleNotFoundError.
+TEST_CASE("PyScriptBackend: importing horizon names Engine")
+{
+    HorizonWorld world;
+    PyBackend py(world);
+    CHECK_FALSE(py->loadScript("old", "import horizon\nclass Old(horizon.Behavior):\n    pass\n"));
+    CHECK(py->lastError().find("'horizon' is gone") != std::string::npos);
+    CHECK(py->lastError().find("import Engine") != std::string::npos);
+    CHECK_FALSE(py->loadScript("old2", "from horizon import Behavior\n"));
+    CHECK(py->lastError().find("Engine") != std::string::npos);
+}
+
+// ─── Lifecycle + Engine API round-trip ─────────────────────────────────────
 
 TEST_CASE("PyScriptBackend: on_start runs and reaches the world")
 {
@@ -278,11 +308,11 @@ TEST_CASE("PyScriptBackend: an error raised below a helper still points at the s
     // The frame that raises is the helper's (line 4); the innermost frame is
     // what the site names, and it is still a script line.
     REQUIRE(py->loadScript("deep",
-        "import horizon\n"
-        "class Deep(horizon.Behavior):\n"
+        "import Engine\n"
+        "class Deep(Engine.Scripting.Behavior):\n"
         "    def helper(self):\n"
         "        return {}['missing']\n"
-        "    def on_start(self):\n"
+        "    def onBeginPlay(self):\n"
         "        self.helper()\n"));
     auto e  = makeEntity(world, "E");
     auto id = py->createInstance("deep", static_cast<uint32_t>(e));
@@ -347,18 +377,18 @@ TEST_CASE("PyScriptBackend: hotReload swaps behavior, preserves instance data")
     PyBackend py(world);
 
     static const char* v1 = R"py(
-import horizon
-class S(horizon.Behavior):
-    def on_start(self):
+import Engine
+class S(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.hp = 100
-    def on_update(self, dt):
-        horizon.setPosition(self.entity_id, self.hp, 0.0, 0.0)
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.hp, 0.0, 0.0)
 )py";
     static const char* v2 = R"py(
-import horizon
-class S(horizon.Behavior):
-    def on_update(self, dt):
-        horizon.setPosition(self.entity_id, self.hp + 1, 0.0, 0.0)
+import Engine
+class S(Engine.Scripting.Behavior):
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.hp + 1, 0.0, 0.0)
 )py";
 
     REQUIRE(py->loadScript("s", v1));
@@ -395,8 +425,8 @@ TEST_CASE("PyScriptBackend: unload destroys instances")
 // Lua counterpart of kMover's on_start: sets X to 3.
 static const char* kLuaSetX = R"lua(
 local M = {}
-function M.onStart(self)
-    horizon.setPosition(self.entityId, 3, 0, 0)
+function M.onBeginPlay(self)
+    Engine.World.Transform.setPosition(self.entity, 3, 0, 0)
 end
 return M
 )lua";
@@ -421,21 +451,21 @@ TEST_CASE("ScriptContext: Python script routes and reaches the world")
 
 // Behavior that writes math-library results into its entity's position.
 static const char* kPyMath = R"py(
-import horizon
+import Engine
 
-class MathUser(horizon.Behavior):
-    def on_start(self):
-        c  = horizon.math.clamp(5, 0, 3)
-        l  = horizon.math.lerp(0, 10, 0.5)
-        mx = horizon.math.max(2, 9)
-        horizon.setPosition(self.entity_id, c, l, mx)
+class MathUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        c  = Engine.Core.Math.clamp(5, 0, 3)
+        l  = Engine.Core.Math.lerp(0, 10, 0.5)
+        mx = Engine.Core.Math.max(2, 9)
+        Engine.World.Transform.setPosition(self.entity, c, l, mx)
 )py";
 
-TEST_CASE("ScriptContext: registry-driven horizon.math.* (Python)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Math (Python)")
 {
-    // The Math library reaches Python through the HE::api registry (via the
+    // The Math library reaches Python through the HE::impl registry (via the
     // generic _engineCall dispatcher) — proves the registry drives the Python
-    // frontend, matching the Lua horizon.math.* exposure.
+    // frontend, matching the Lua Engine.Core.Math exposure.
     HorizonWorld world;
     ScriptContext ctx(world);
     REQUIRE(ctx.loadScript("pymath", kPyMath, HE::ScriptLanguage::Python));
@@ -451,29 +481,386 @@ TEST_CASE("ScriptContext: registry-driven horizon.math.* (Python)")
     CHECK(t.position.z == doctest::Approx(9.0f));   // max(2, 9)
 }
 
+// Engine.Settings from a Python menu: asserted inside the script. The resolution
+// is a struct, a dict here; the list's entries go back in as they came out, and a
+// plain dict will do too.
+static const char* kPyQuality = R"py(
+import Engine
+from Engine import Settings
+from Engine.Settings import Graphics, Display, Audio
+
+class QualityUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Level, Area, Field = Graphics.QualityLevel, Graphics.QualitySetting, Graphics.QualityField
+        assert Graphics.setLevel(Area.Overall, Level.Ultra) is True
+        assert Graphics.level(Area.Overall) == Level.Ultra
+        assert Graphics.setValue(Field.shadowResolution, 1024) is True
+        assert Graphics.level(Area.Overall) == Level.Custom
+        assert Graphics.value(Field.shadowResolution) == 1024
+        assert Audio.buses() == ["Master", "Music"]
+        Audio.setVolume("Music", 0.5)
+        assert abs(Audio.volume("Music") - 0.5) < 1e-6
+        Display.setWindowMode(Display.WindowMode.Fullscreen)
+        modes = Display.availableResolutions()
+        assert len(modes) == 2 and modes[1]["width"] == 1920
+        Display.setResolution(modes[1])
+        assert Display.resolution()["height"] == 1080
+        Display.setResolution({"width": 2560, "height": 1440, "refreshRate": 144.0})
+        assert Display.resolution()["width"] == 2560
+        Settings.reset()
+        assert Display.windowMode() == Display.WindowMode.Windowed
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Settings reaches the player's settings store (Python)")
+{
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+    HE::impl::settings::Host host;
+    host.applyQuality = [](const HE::ProjectGraphics&, const HE::ProjectShadowSettings&) {};
+    host.displayModes = [] { return std::vector<HE::impl::settings::DisplayMode>{ { 2560, 1440, 144.0f }, { 1920, 1080, 60.0f } }; };
+    host.buses        = [] { return std::vector<std::string>{ "Music" }; };
+    HE::impl::settings::install(std::move(host));
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyquality", kPyQuality, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "QualityHero");
+    auto id = ctx.createInstance("pyquality", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    // The script's asserts ran: the position is its last statement.
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.z == doctest::Approx(3.0f));
+
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+}
+
+// The public engine API (Thema 360) from Python: `import Engine`, spelled like C++.
+static const char* kPyEngineApi = R"py(
+import Engine
+import Engine
+from Engine.Rendering import DLSS
+
+class EngineApiUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Mode = DLSS.DLSSUpscalingMode
+        assert Mode.Off == 0 and Mode.DLAA == 1 and Mode.UltraPerformance == 5
+        assert DLSS.Upscaling.isAvailable() is True
+        assert len(DLSS.Upscaling.availableModes()) == 6
+        Engine.Rendering.DLSS.Upscaling.setMode(Mode.Quality)
+        assert DLSS.Upscaling.mode() == Mode.Quality
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: the public API is `import Engine`, spelled like C++ (Python)")
+{
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+    HE::impl::settings::GraphicsSupport g;
+    g.dlss = true;
+    g.renderScale = true;
+    HE::impl::settings::Host host;
+    host.upscaler = "Off";
+    host.renderScale = 1.0f;
+    host.graphicsSupport = [g] { return g; };
+    HE::impl::settings::install(std::move(host));
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyengineapi", kPyEngineApi, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "EngineApiHero");
+    auto id = ctx.createInstance("pyengineapi", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.z == doctest::Approx(3.0f));   // the asserts ran
+    CHECK(HE::impl::settings::upscaler() == "DLSS");
+
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+}
+
+// Handles from Python: Engine.Entity is an int with the handle's methods.
+static const char* kPyEngineHandles = R"py(
+import Engine
+import Engine
+
+class HandleUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        e = Engine.World.Entity.findByName("HandleHero")
+        assert isinstance(e, Engine.Entity)
+        assert e == self.entity
+        assert e.isValid() is True
+        f = e.transform().forward()
+        assert isinstance(f, Engine.Vec3)
+        assert abs(f[2] + 1.0) < 1e-5 and abs(f.z + 1.0) < 1e-5
+        ahead = f * 2 + Engine.Vec3(1, 0, 0)
+        assert ahead == Engine.Vec3(1, 0, -2)
+        assert abs((f * 3).length() - 3.0) < 1e-5
+        assert Engine.World.Entity.findByName("Nobody").isValid() is False
+        assert e.name() == "HandleHero"
+        e.transform().setScale(Engine.Vec3(2, 2, 2))
+        assert e.transform().scale() == Engine.Vec3(2, 2, 2)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Entity handles carry their methods (Python)")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyhandles", kPyEngineHandles, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "HandleHero");
+    auto id = ctx.createInstance("pyhandles", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
+// Gameplay from Python: Player / PlayerCharacter handles ride Ref pins.
+static const char* kPyGameplay = R"py(
+import Engine
+import Engine
+
+class PlayerUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        p = Engine.Gameplay.Player.localPlayer(0)
+        assert isinstance(p, Engine.Player) and p == 7
+        p.possess(Engine.PlayerCharacter(8))
+        assert p.possessed() == 8
+        assert Engine.Gameplay.Player.localCharacter().controllerOf() == 7
+        assert p.index() == 0 and p.isLocal() is True
+        e = Engine.World.Entity.findByName("GpHero")
+        assert e.movement().isGrounded() is False
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Gameplay Player handles and entity views (Python)")
+{
+    HE::impl::player::clear();
+    HE::impl::player::setControllers({ 7 });
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pygameplay", kPyGameplay, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "GpHero");
+    auto id = ctx.createInstance("pygameplay", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    CHECK(HE::impl::player::possessed(7) == 8u);
+    HE::impl::player::clear();
+}
+
+// A handle that answers another handle (entity.particleEmitter()), and a Color
+// travelling both ways (entity.material()).
+static const char* kPyEngineEffects = R"py(
+import Engine
+import Engine
+
+class FxUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        e = Engine.World.Entity.findByName("FxHero")
+        em = e.particleEmitter()
+        assert isinstance(em, Engine.ParticleEmitter)
+        assert em == e
+        assert em.burst(3) == 3
+        assert em.isPlaying() is True
+        assert Engine.Rendering.Effects.ParticleEmitter.burst(em, 2) == 2
+        assert e.material().setParam("Tint", 1.0, 0.0, 0.0, 1.0) is False   # no material
+        assert tuple(e.material().param("Tint")) == (0.0, 0.0, 0.0, 0.0)
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: a ParticleEmitter handle from an Entity, and Material colours (Python)")
+{
+    ContentManager cm;
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    REQUIRE(ctx.loadScript("pyfx", kPyEngineEffects, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "FxHero");
+    world.registry().emplace<ParticleSystemComponent>(e, ParticleSystemComponent{});
+    auto id = ctx.createInstance("pyfx", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+}
+
+// Backlog C item 24: a Color from Python takes the short forms the flat
+// setMaterialParam had: 1..3 numbers (the rest 0) or a sequence.
+static const char* kPyMaterialShort = R"py(
+import Engine
+import Engine
+
+class Painter(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        e = Engine.World.Entity.findByName("Painted")
+        M = Engine.Rendering.Material
+        assert M.setParam(e, "K", 0.7) is True
+        assert abs(M.param(e, "K")[0] - 0.7) < 1e-5 and M.param(e, "K")[3] == 0.0
+        assert e.material().setParam("Tint", 0.3, 0.4, 0.5) is True
+        assert tuple(round(c, 3) for c in M.param(e, "Tint")) == (0.3, 0.4, 0.5, 0.0)
+        assert e.material().setParam("Tint", (0.6, 0.0, 0.1, 1.0)) is True
+        assert tuple(round(c, 3) for c in M.param(e, "Tint")) == (0.6, 0.0, 0.1, 1.0)
+        # Backlog C item 25: the VFX area has its field.
+        G = Engine.Settings.Graphics
+        assert G.setLevel(G.QualitySetting.VFX, G.QualityLevel.Low) is True
+        assert G.level(G.QualitySetting.VFX) == G.QualityLevel.Low
+        assert abs(G.value(G.QualityField.particleDensity) - 0.25) < 1e-5
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Material.setParam's Color short forms, and the VFX level (Python)")
+{
+    HE::impl::settings::uninstall();
+    HE::impl::settings::resetToDefaults();
+    ContentManager cm;
+    MaterialAsset mat;
+    mat.type = HE::AssetType::Material; mat.name = "scripted";
+    mat.graphParamNames = { "K", "Tint" };
+    mat.shaderParamData = { 0,0,0,0,  0,0,0,0 };
+    const HE::UUID matId = cm.registerMaterial(std::move(mat));
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    auto painted = makeEntity(world, "Painted");
+    world.registry().emplace<MaterialComponent>(painted, MaterialComponent{ matId });
+    REQUIRE(ctx.loadScript("pypaint", kPyMaterialShort, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Painter");
+    auto id = ctx.createInstance("pypaint", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    HE::impl::settings::resetToDefaults();
+}
+
+// Backlog C item 28: the handler argument shapes of steps 7a..backlog C, as the
+// hosts send them (typed Values through callRpc). Lua twin: test_scripting_binding.cpp.
+static const char* kPyShapes = R"py(
+import Engine
+
+class Shapes(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        self.ok = set()
+    def onInputPressed(self, player, action):
+        if isinstance(player, Engine.Player) and action == "Jump": self.ok.add("in")
+    def onInputAxis2D(self, player, action, x, y):
+        if isinstance(player, Engine.Player) and x == 0.5 and y == 0.25: self.ok.add("ax")
+    def onCollisionEnter(self, other, contact):
+        if isinstance(other, Engine.Entity) and other == 7 and contact["impulse"] == 3.0: self.ok.add("col")
+    def onEnterWater(self, entity, speed, position):
+        if isinstance(entity, Engine.Entity) and isinstance(position, Engine.Vec3) and position.y == 2: self.ok.add("wat")
+    def onDragMoved(self, element, at):
+        if isinstance(element, Engine.WidgetElement) and isinstance(at, Engine.Vec2) and at.x == 4: self.ok.add("drag")
+    def onClipFinished(self, widget, clip):
+        if isinstance(widget, Engine.Widget) and clip == "Intro": self.ok.add("clip")
+    def onTimer(self, timer):
+        if isinstance(timer, Engine.Timer) and timer == 9: self.ok.add("tim")
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, float(len(self.ok)), 0, 0)
+)py";
+
+TEST_CASE("ScriptContext: the handler argument shapes of steps 7a..backlog C (Python)")
+{
+    using HorizonCode::Value;
+    auto typed = [](Value v, const char* tn) { v.typeName = tn; return v; };
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyshapes", kPyShapes, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Ears");
+    const auto id = ctx.createInstance("pyshapes", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const Value player = typed(Value::ofRef(1), "handle:Player");
+    Value contact = HE::TypeRegistry::instance().makeDefaultValue(HE::kPhysicsContactStruct);
+    REQUIRE(contact.items.size() == 4);
+    contact.items[3] = Value::ofFloat(3.0f);
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.5f), Value::ofFloat(0.25f) }));
+    CHECK(ctx.callRpc(id, "onCollisionEnter", { typed(Value::ofInt(7), "handle:Entity"), contact }));
+    CHECK(ctx.callRpc(id, "onEnterWater", { typed(Value::ofInt(7), "handle:Entity"), Value::ofFloat(1.0f),
+                                            Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }));
+    CHECK(ctx.callRpc(id, "onDragMoved", { typed(Value::ofInt(5), "handle:WidgetElement"), Value::ofVec2({ 4.0f, 0.0f }) }));
+    CHECK(ctx.callRpc(id, "onClipFinished", { typed(Value::ofRef(3), "handle:Widget"), Value::ofString("Intro") }));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(9) }));
+    INFO("python said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    REQUIRE(ctx.callOnUpdate(id, 0.0f));
+    CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(7.0f));
+}
+
+// An asset pin from Python: the path in, an Engine.CameraShake handle out.
+static const char* kPyCameraShakeAsset = R"py(
+import Engine
+import Engine
+
+class ShakeUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        s = Engine.Rendering.Camera.playShakeAsset("Shakes/Boom.hasset")
+        assert isinstance(s, Engine.CameraShake)
+        assert s.isPlaying() is True
+        s.stop()
+        assert s.isPlaying() is False
+        assert Engine.Rendering.Camera.playShakeAsset("Shakes/Nope.hasset") == 0
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: a CameraShake asset played by path (Python)")
+{
+    const auto dir = std::filesystem::temp_directory_path() / "he_py_camera_shake";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir / "Shakes");
+    ContentManager cm(dir.string());
+    CameraShakeAsset a;
+    a.type = HE::AssetType::CameraShake; a.name = "Boom"; a.path = "Shakes/Boom.hasset";
+    a.json = "{\"duration\":0}";   // endless, so it is still playing when asked
+    REQUIRE(cm.saveAsset(a));
+
+    HorizonWorld world;
+    const auto cam = world.createEntity("Cam");
+    world.addComponent(cam, TransformComponent{});
+    CameraComponent cc;
+    cc.isMain = true;
+    world.registry().emplace<CameraComponent>(cam, cc);
+    world.registry().emplace<CameraRigComponent>(cam);
+
+    ScriptContext ctx(world);
+    ctx.setContentManager(&cm);
+    REQUIRE(ctx.loadScript("pyshake", kPyCameraShakeAsset, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "ShakeHero");
+    auto id = ctx.createInstance("pyshake", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
+    std::filesystem::remove_all(dir, ec);
+}
+
 // Bitwise, both ways: Python's own operators (a language feature, nothing the
 // engine adds) and the six registry rows. Asserted INSIDE the script, so the
 // values never leave Python's exact ints — the position detour the math case
 // above takes would round anything past 2^24 through a float.
 static const char* kPyBitwise = R"py(
-import horizon
+import Engine
 
-class BitUser(horizon.Behavior):
-    def on_start(self):
+class BitUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         assert (0x5A5A5A5A & 0x0FF00FF0) == 173017680
         assert (0x12340000 | 0x5678) == 305419896
         assert (6 ^ 3) == 5 and ~0 == -1 and (1 << 4) == 16 and (256 >> 4) == 16
         # The registry rows: Int in, Int out, bit-exact above 2^24, and the
         # engine's 32-bit semantics (arithmetic shift, guarded counts).
-        assert horizon.math.bitAnd(0x5A5A5A5A, 0x0FF00FF0) == 173017680
-        assert horizon.math.bitOr(0x12340000, 0x5678) == 305419896
-        assert horizon.math.bitXor(-1, 0x0F) == -16
-        assert horizon.math.bitNot(5) == -6
-        assert horizon.math.shiftLeft(3, 4) == 48
-        assert horizon.math.shiftRight(-8, 1) == -4
-        assert horizon.math.shiftRight(-1, 40) == -1
-        assert type(horizon.math.bitAnd(1, 1)) is int
-        horizon.setPosition(self.entity_id, 1.0, 0.0, 0.0)
+        assert Engine.Core.Math.bitAnd(0x5A5A5A5A, 0x0FF00FF0) == 173017680
+        assert Engine.Core.Math.bitOr(0x12340000, 0x5678) == 305419896
+        assert Engine.Core.Math.bitXor(-1, 0x0F) == -16
+        assert Engine.Core.Math.bitNot(5) == -6
+        assert Engine.Core.Math.shiftLeft(3, 4) == 48
+        assert Engine.Core.Math.shiftRight(-8, 1) == -4
+        assert Engine.Core.Math.shiftRight(-1, 40) == -1
+        assert type(Engine.Core.Math.bitAnd(1, 1)) is int
+        Engine.World.Transform.setPosition(self.entity, 1.0, 0.0, 0.0)
 )py";
 
 TEST_CASE("ScriptContext: bitwise — Python's native operators AND the registry rows (Python)")
@@ -497,10 +884,10 @@ TEST_CASE("ScriptContext: bitwise — Python's native operators AND the registry
     // Negative control: an assert that must fail DOES reach lastError, so the
     // green run above was the asserts passing, not the asserts being ignored.
     static const char* kPyBitwiseWrong = R"py(
-import horizon
-class Wrong(horizon.Behavior):
-    def on_start(self):
-        assert horizon.math.shiftRight(-8, 1) == 2147483644, "logical shift"
+import Engine
+class Wrong(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        assert Engine.Core.Math.shiftRight(-8, 1) == 2147483644, "logical shift"
 )py";
     REQUIRE(ctx.loadScript("pybitswrong", kPyBitwiseWrong, HE::ScriptLanguage::Python));
     auto e2  = makeEntity(world, "BitVillain");
@@ -513,18 +900,18 @@ class Wrong(horizon.Behavior):
 
 // Behavior that writes random-library results into its entity's position.
 static const char* kPyRandom = R"py(
-import horizon
+import Engine
 
-class RandUser(horizon.Behavior):
-    def on_start(self):
-        horizon.random.seed(5)
-        x = 1.0 if horizon.random.chance(1.0) else 0.0   # always true
-        y = horizon.random.range(2, 2)                   # degenerate → 2
-        z = float(horizon.random.rangeInt(7, 7))         # degenerate → 7
-        horizon.setPosition(self.entity_id, x, y, z)
+class RandUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Engine.Core.Random.setSeed(5)
+        x = 1.0 if Engine.Core.Random.chance(1.0) else 0.0   # always true
+        y = Engine.Core.Random.range(2, 2)                   # degenerate → 2
+        z = float(Engine.Core.Random.rangeInt(7, 7))         # degenerate → 7
+        Engine.World.Transform.setPosition(self.entity, x, y, z)
 )py";
 
-TEST_CASE("ScriptContext: registry-driven horizon.random.* (Python)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Random (Python)")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -544,21 +931,27 @@ TEST_CASE("ScriptContext: registry-driven horizon.random.* (Python)")
 // Behavior that turns a mixer bus down. Nothing about it is observable from
 // inside Python — the point is entirely on the C++ side of the boundary.
 static const char* kPyAudio = R"py(
-import horizon
+import Engine
+import Engine
 
-class BusUser(horizon.Behavior):
-    def on_start(self):
-        horizon.audio.setBusVolume("SFX", 0.25)
-        # The per-instance transport rows are bound from the same registry; a
-        # missing one is an AttributeError here, which fails on_start. Handle 0
-        # is nobody, so the answers are the neutral ones and nothing is touched.
-        assert horizon.audio.isPaused(0) is False
-        assert horizon.audio.getPitch(0) == 1.0
-        assert horizon.audio.getLength(0) == 0.0
-        horizon.audio.pause(0)
-        horizon.audio.resume(0)
-        horizon.audio.setVolume(0, 0.5)
-        horizon.audio.seek(0, 1.0)
+class BusUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Engine.Audio.Mixer.setVolume("SFX", 0.25)
+        assert Engine.Audio.Mixer.volume("SFX") == 0.25
+        # The Sound's rows are bound from the same registry; a missing one is an
+        # AttributeError here, which fails on_start. Sound 0 is nobody, so the
+        # answers are the neutral ones and nothing is touched.
+        s = Engine.Sound(0)
+        assert s.isPaused() is False
+        assert s.pitch() == 1.0
+        assert s.length() == 0.0
+        s.pause()
+        s.resume()
+        s.setVolume(0.5)
+        s.seek(1.0)
+        # Two results: the Sound and whether it started (a path that is no asset).
+        sound, ok = Engine.Audio.Playback.play("Sounds/missing.hasset")
+        assert ok is False and int(sound) == 0
 )py";
 
 TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine")
@@ -571,11 +964,12 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
     // ACROSS THE MODULE BOUNDARY, out of a dylib loaded at run time, exactly as
     // hostQuitHandler() already was. A missing export would not fail the build.
     //
-    // Headless mode is required, not incidental: setBusVolume early-outs on
+    // Headless mode is required, not incidental: Mixer.setVolume early-outs on
     // !isInitialized(), so an uninitialised engine answers 1.0 either way.
     HorizonWorld world;
     AudioEngine  audio;
     REQUIRE(audio.init(/*noDevice=*/true));
+    REQUIRE(audio.createBus("SFX"));
 
     {
         ScriptContext ctx(world);
@@ -591,8 +985,8 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
 
         // BEFORE THE CHANGE: the plugin's Ctx had audio == nullptr and this was
         // still 1.0 — a Python game with a full soundtrack and no sound.
-        CHECK(audio.hasBus("SFX"));
-        CHECK(audio.getBusVolume("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusRuntimeGain("SFX") == doctest::Approx(0.25f));
+        CHECK(audio.getBusVolume("SFX") == doctest::Approx(1.0f));   // the project's fader untouched
     }
     CHECK(ScriptContext::hostServices().audio == nullptr);   // withdrawn with the context
     audio.shutdown();
@@ -600,22 +994,22 @@ TEST_CASE("PyScriptBackend: an audio call from Python reaches the host's engine"
 
 // Behavior that reads the time + input snapshot into its entity's position.
 static const char* kPyTimeInput = R"py(
-import horizon
+import Engine
 
-class TimeInputUser(horizon.Behavior):
-    def on_start(self):
-        dt = horizon.time.deltaTime()
-        sp = 1.0 if horizon.input.keyDown("Space") else 0.0
-        mx, my = horizon.input.mousePosition()
-        horizon.setPosition(self.entity_id, dt, sp, mx)
+class TimeInputUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        dt = Engine.Core.Time.deltaTime()
+        sp = 1.0 if Engine.Input.Keyboard.isDown(Engine.Input.Key.Space) else 0.0
+        mx, my = Engine.Input.Mouse.position()
+        Engine.World.Transform.setPosition(self.entity, dt, sp, mx)
 )py";
 
-TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Python)")
+TEST_CASE("ScriptContext: registry-driven Engine.Core.Time and Engine.Input (Python)")
 {
-    HE::api::time::reset();
-    HE::api::time::advance(0.5f);
-    HE::api::input::setKeysDown({ "Space" });
-    HE::api::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, 0u, 0.0f);
+    HE::impl::time::reset();
+    HE::impl::time::advance(0.5f);
+    HE::impl::input::setKeysDown({ "Space" });
+    HE::impl::input::setMouse({ 7.0f, 8.0f }, { 0.0f, 0.0f }, 0u, { 0.0f, 0.0f });
 
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -630,7 +1024,7 @@ TEST_CASE("ScriptContext: registry-driven horizon.time.*/input.* (Python)")
     CHECK(t.position.x == doctest::Approx(0.5f));   // time.deltaTime()
     CHECK(t.position.y == doctest::Approx(1.0f));   // input.keyDown("Space")
     CHECK(t.position.z == doctest::Approx(7.0f));   // input.mousePosition().x
-    HE::api::input::clear();
+    HE::impl::input::clear();
 }
 
 TEST_CASE("ScriptContext: Lua and Python coexist without id collision")
@@ -676,9 +1070,9 @@ TEST_CASE("ScriptContext: a Python division by zero is a runtime error with type
 	// lastError, which ScriptContext's HE_SCRIPT_CALL then logs and the
 	// console maps back to the line (Thema 47, Schritte 4+5).
 	static const char* kDivZero = R"py(
-import horizon
-class Div(horizon.Behavior):
-    def on_start(self):
+import Engine
+class Div(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.q = 1.0 / 0.0
 )py";
 	HorizonWorld world;
@@ -712,8 +1106,8 @@ TEST_CASE("PyScriptBackend: non-UTF8 string property is skipped, not a crash")
     HorizonWorld world;
     PyBackend py(world);
     static const char* kSurrogate = R"py(
-import horizon
-class P(horizon.Behavior):
+import Engine
+class P(Engine.Scripting.Behavior):
     good = 5
     tag  = '\udce9'
 )py";
@@ -732,8 +1126,8 @@ TEST_CASE("PyScriptBackend: out-of-range int properties clamp instead of wrappin
     HorizonWorld world;
     PyBackend py(world);
     static const char* kBigInts = R"py(
-import horizon
-class Q(horizon.Behavior):
+import Engine
+class Q(Engine.Scripting.Behavior):
     big   = 10**40
     col   = 0xFFFFFFFF
     small = 7
@@ -795,14 +1189,14 @@ TEST_CASE("ScriptContext: hotReload routes by language when a name exists in bot
     // Reload the LUA "dup" → x=9. Name-only routing (Python-first) would send this
     // Lua source to the Python backend and fail; language routing sends it to Lua.
     static const char* kLuaV2 =
-        "local M={}\nfunction M.onStart(self) horizon.setPosition(self.entityId, 9,0,0) end\nreturn M\n";
+        "local M={}\nfunction M.onBeginPlay(self) Engine.World.Transform.setPosition(self.entity, 9,0,0) end\nreturn M\n";
     CHECK(ctx.hotReloadScript("dup", kLuaV2, HE::ScriptLanguage::Lua));
 
     static const char* kPyV2 = R"py(
-import horizon
-class Mover(horizon.Behavior):
-    def on_start(self):
-        horizon.setPosition(self.entity_id, 42.0, 0.0, 0.0)
+import Engine
+class Mover(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Engine.World.Transform.setPosition(self.entity, 42.0, 0.0, 0.0)
 )py";
     CHECK(ctx.hotReloadScript("dup", kPyV2, HE::ScriptLanguage::Python));
 
@@ -822,11 +1216,11 @@ TEST_CASE("PyScriptBackend: finalizer touching freed physics during teardown is 
     PyBackend py(world);
 
     static const char* kFinalizer = R"py(
-import horizon
-class F(horizon.Behavior):
+import Engine
+class F(Engine.Scripting.Behavior):
     def __del__(self):
-        horizon.setVelocity(self.entity_id, 1.0, 2.0, 3.0)
-        horizon.isGrounded(self.entity_id)
+        Engine.Physics.Body.setVelocity(self.entity, Engine.Vec3(1.0, 2.0, 3.0))
+        Engine.Physics.Body.hasBody(self.entity)
 )py";
     REQUIRE(py->loadScript("f", kFinalizer));
     {
@@ -842,7 +1236,7 @@ class F(horizon.Behavior):
 // PyBackend — so a build without CPython would have failed to compile this file
 // rather than skipping it. It closes at the end of the file now.
 
-TEST_CASE("PyScriptBackend: horizon.enums constants + horizon.structs constructors")
+TEST_CASE("PyScriptBackend: Engine.Scripting.HorizonCode enums constants + structs constructors, Engine.Scripting.Behavior")
 {
     // User-defined types bootstrap from the TypeRegistry at backend creation.
     auto& reg = HE::TypeRegistry::instance();
@@ -868,12 +1262,13 @@ TEST_CASE("PyScriptBackend: horizon.enums constants + horizon.structs constructo
         // x = the Bow constant, y = the constructed struct's hp default, z = 1
         // when __type round-trips.
         static const char* kSrc = R"(
-import horizon
-class Reporter(horizon.Behavior):
-    def on_start(self):
-        s = horizon.structs.PlayerStats()
-        ok = 1.0 if s["__type"] == "Content/T/PlayerStats.hasset" else 0.0
-        horizon.setPosition(self.entity_id, float(horizon.enums.Weapon.Bow), s["hp"], ok)
+import Engine
+HC = Engine.Scripting.HorizonCode
+class Reporter(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        s = HC.structs.PlayerStats()
+        ok = 1.0 if s["__type"] == "Content/T/PlayerStats.hasset" and isinstance(self.entity, Engine.Entity) else 0.0
+        Engine.World.Transform.setPosition(self.entity, float(HC.enums.Weapon.Bow), s["hp"], ok)
 )";
         REQUIRE(py->loadScript("reporter", kSrc));
         auto e  = makeEntity(world, "Hero");
@@ -896,7 +1291,7 @@ TEST_CASE("PyScriptBackend: Set and Map fields cross into Python and back, in or
     // insertion-ordered by the language, so a map's order survives the round
     // trip exactly. A Set crosses as a LIST, not a `set` — a `set` would throw
     // the order away, which is the one thing the container promises to keep.
-    namespace save = HE::api::save;
+    namespace save = HE::impl::save;
     using P = HorizonCode::PinType;
     using CK = HorizonCode::ContainerKind;
     using V = HorizonCode::Value;
@@ -905,7 +1300,7 @@ TEST_CASE("PyScriptBackend: Set and Map fields cross into Python and back, in or
     const auto root = std::filesystem::temp_directory_path() / "he_py_ctr_test";
     std::error_code ec;
     std::filesystem::remove_all(root, ec);
-    HE::api::fs::setSandboxRoot(root.string());
+    HE::impl::fs::setSandboxRoot(root.string());
     save::close();
 
     HE::StructDef bag;
@@ -950,10 +1345,10 @@ TEST_CASE("PyScriptBackend: Set and Map fields cross into Python and back, in or
         // x = 1 when the set arrived as an ordered list, y = 1 when the dict
         // iterated in insertion order (NOT alphabetically), z = its first value.
         static const char* kSrc = R"(
-import horizon
-class Bagger(horizon.Behavior):
-    def on_start(self):
-        b = horizon.save.getStruct("bag")
+import Engine
+class Bagger(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        b = Engine.Storage.SaveGame.structValue("bag")
         ordered = 1.0 if b["tags"] == ["zeta", "alpha"] else 0.0
         keys = list(b["ammo"].keys())
         keyorder = 1.0 if keys == ["zeta", "alpha"] else 0.0
@@ -961,8 +1356,8 @@ class Bagger(horizon.Behavior):
         b["tags"].append("zeta")   # a duplicate — the set drops it
         b["tags"].append("mid")
         b["ammo"]["omega"] = 5
-        horizon.save.setStruct("bag", b)
-        horizon.setPosition(self.entity_id, ordered, keyorder, first)
+        Engine.Storage.SaveGame.setStruct("bag", b)
+        Engine.World.Transform.setPosition(self.entity, ordered, keyorder, first)
 )";
         REQUIRE(py->loadScript("bagger", kSrc));
         auto e  = makeEntity(world, "Bag");
@@ -996,27 +1391,84 @@ class Bagger(horizon.Behavior):
 }
 
 // The Python half of "the application groups reach both text languages" (the Lua
-// half lives in test_scripting_binding.cpp). Same eleven, same one function
-// each, same reason for checking presence rather than effect.
+// half lives in test_scripting_binding.cpp). Same nine, same one function
+// each, same reason for checking presence rather than effect. (json, datetime
+// and timer moved to Engine.Core, which the last line reaches.)
 static const char* kPyAppGroups = R"py(
-import horizon
+import Engine
 
-class AppGroups(horizon.Behavior):
-    def on_start(self):
-        names = [('widget', 'setListCount'), ('theme', 'getMode'),
-                 ('dialog', 'confirm'),      ('clipboard', 'hasText'),
-                 ('process', 'which'),       ('json', 'getNumber'),
-                 ('prefs', 'has'),           ('datetime', 'year'),
-                 ('timer', 'cancel'),        ('db', 'lastError'),
-                 ('print', 'available'),     ('window', 'open')]
+class AppGroups(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        # (widget, theme and dialog are Engine.UI.* now, prefs and db
+        # Engine.Storage.*, reached by path.)
+        # clipboard, process, print and window are Engine.Platform.* now.
+        names = [('Clipboard', 'hasText'),
+                 ('Process', 'which'),
+                 ('Printing', 'isAvailable'), ('Window', 'open')]
         found = 0
         for g, f in names:
-            ns = getattr(horizon, g, None)
+            ns = getattr(Engine.Platform, g, None)
             if ns is not None and callable(getattr(ns, f, None)):
                 found += 1
-        horizon.setPosition(self.entity_id, found,
-                            horizon.json.getNumber('{"a":42}', 'a', 0), 0)
+        found += callable(Engine.Storage.Prefs.has) + callable(Engine.Storage.Database.Connection.lastError)
+        Engine.World.Transform.setPosition(self.entity, found,
+                            Engine.Core.Json.number('{"a":42}', 'a', 0), 0)
 )py";
+
+// Engine.Storage in Python (Storage.md): Prefs by key, a database that takes and
+// gives lists and dicts, the FileWatch and Save handles as their classes.
+static const char* kPyStorage = R"py(
+import Engine
+
+class Store(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        P = Engine.Storage.Prefs
+        P.setString('k', 'v')
+        a = 1.0 if P.string('k') == 'v' and P.has('k') and P.number('k', 3.0) == 3.0 else 0.0
+        db = Engine.Storage.Database.open('py.db')
+        db.execute('CREATE TABLE t(n INTEGER, s TEXT)')
+        db.execute('INSERT INTO t VALUES(?, ?)', [41, 'x'])
+        rows = db.query('SELECT n, s FROM t WHERE n > ?', [40])
+        b = float(rows[0]['n']) if isinstance(rows, list) and rows[0]['s'] == 'x' else -1.0
+        b += 100.0 * db.lastInsertId()
+        db.close()
+        w = Engine.Storage.FileSystem.watch('../outside')
+        s = Engine.Storage.SaveGame.create('nosuchtemplate')
+        c = 1.0 if isinstance(w, Engine.FileWatch) and not w.isValid() else 0.0
+        c += 2.0 if isinstance(s, Engine.Save) and not s.isValid() else 0.0
+        Engine.World.Transform.setPosition(self.entity, a, b, c)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Storage reaches Python")
+{
+    const auto root = std::filesystem::temp_directory_path() / "he_py_storage_test";
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    const std::string oldRoot = HE::impl::fs::sandboxRoot();
+    HE::impl::fs::setSandboxRoot(root.string());
+    const HE::impl::perm::Grants before = HE::impl::perm::get();
+    HE::impl::perm::Grants g = before; g.files = true;
+    HE::impl::perm::set(g);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("store", kPyStorage, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "Store");
+    auto id = ctx.createInstance("store", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.y == doctest::Approx(141.0f));   // the row, and lastInsertId 1
+    CHECK(t.position.z == doctest::Approx(3.0f));
+
+    HE::impl::db::closeAll();
+    HE::impl::prefs::flush();
+    HE::impl::perm::set(before);
+    HE::impl::fs::setSandboxRoot(oldRoot);
+    std::filesystem::remove_all(root, ec);
+}
 
 TEST_CASE("ScriptContext: the application groups reach Python")
 {
@@ -1032,27 +1484,27 @@ TEST_CASE("ScriptContext: the application groups reach Python")
     const auto& t = world.registry().get<TransformComponent>(e);
     // BEFORE THE CHANGE: 0 — bootstrapEngineApiGroups skipped every one of
     // their rows, exactly as the Lua side did.
-    CHECK(t.position.x == doctest::Approx(12.0f));
-    CHECK(t.position.y == doctest::Approx(42.0f));   // …and one of them dispatches
+    CHECK(t.position.x == doctest::Approx(6.0f));
+    CHECK(t.position.y == doctest::Approx(42.0f));   // …and Engine.Core.Json dispatches
 }
 
 // The Python half of the datetime precision probe (Lua: test_scripting_binding).
 // A transform carries floats, so the script does the comparing itself and only
 // hands out small numbers: the drift against time.time() and two match flags.
 static const char* kPyDatetimePrecision = R"py(
-import horizon, time
+import time, Engine
 
-class DtProbe(horizon.Behavior):
-    def on_start(self):
+class DtProbe(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         T = 1758800007  # float(T) would be 1758800000: second 20, not 27
         want = time.localtime(T).tm_sec
-        sec_ok = 1 if horizon.datetime.second(T) == want else 0
-        fmt_ok = 1 if horizon.datetime.format(float(T), '%S') == '%02d' % want else 0
-        drift = abs(horizon.datetime.now() - time.time())
-        horizon.setPosition(self.entity_id, sec_ok, fmt_ok, drift)
+        sec_ok = 1 if Engine.Core.DateTime.second(T) == want else 0
+        fmt_ok = 1 if Engine.Core.DateTime.format(float(T), '%S') == '%02d' % want else 0
+        drift = abs(Engine.Core.DateTime.now() - time.time())
+        Engine.World.Transform.setPosition(self.entity, sec_ok, fmt_ok, drift)
 )py";
 
-TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Python")
+TEST_CASE("ScriptContext: Engine.Core.DateTime keeps whole seconds in Python")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1072,34 +1524,37 @@ TEST_CASE("ScriptContext: horizon.datetime keeps whole seconds in Python")
 }
 
 // ─── Input actions and timers ───────────────────────────────────────────────
-// The events a PlayerController graph gets as Input.<Action>.*, and the timer
+// The events a Player graph gets as Input.<Action>.*, and the timer
 // callback, delivered through the SAME ScriptContext door the apps use. Each
 // handler writes what it heard into the transform, which the test can read
 // without a second channel into the interpreter.
 static const char* kPyInputEcho = R"py(
-import horizon
+import Engine
 
-class Ears(horizon.Behavior):
-    def on_start(self):
+class Ears(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.log = ""
         self.axis = 0.0
         self.ax = 0.0
         self.ay = 0.0
         self.timer = 0
-    def on_input_pressed(self, action):
-        self.log += "+" + action
-    def on_input_released(self, action):
+    # Input events carry the player first, as its Engine.Player object.
+    def onInputPressed(self, player, action):
+        self.log += "+" + action + str(int(player)) + ("P" if isinstance(player, Engine.Player) else "?")
+    def onInputReleased(self, player, action):
         self.log += "-" + action
-    def on_input_axis(self, action, value):
+    def onInputAxis(self, player, action, value):
         self.axis = value
-    def on_input_axis2d(self, action, x, y):
+    def onInputAxis2D(self, player, action, x, y):
         self.ax = x
         self.ay = y
-    def on_timer(self, handle):
-        self.timer = handle
-    def on_update(self, dt):
+    # Backlog C item 22: onTimer (camelCase like every public event) with an Engine.Timer.
+    def onTimer(self, timer):
+        assert isinstance(timer, Engine.Timer), timer
+        self.timer = int(timer)
+    def onTick(self, dt):
         # x = how many edges were heard, y = the axis, z = the timer handle
-        horizon.setPosition(self.entity_id, float(len(self.log)),
+        Engine.World.Transform.setPosition(self.entity, float(len(self.log)),
                             self.axis + self.ax * 10.0 + self.ay * 100.0,
                             float(self.timer))
 )py";
@@ -1115,52 +1570,125 @@ TEST_CASE("ScriptContext: input actions and timers reach a Python instance")
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     REQUIRE(ctx.callOnStart(id));
 
-    CHECK(ctx.callOnInputPressed(id, "Jump"));
-    CHECK(ctx.callOnInputReleased(id, "Jump"));
-    CHECK(ctx.callOnInputAxis(id, "Move", 0.5f));
-    CHECK(ctx.callOnInputAxis2D(id, "Look", 0.25f, 0.75f));
-    CHECK(ctx.callOnTimer(id, 17));
+    using HorizonCode::Value;
+    // As PlayerHost sends it: a Ref typed as the Player handle.
+    Value player = Value::ofRef(7);
+    player.typeName = "handle:Player";
+    CHECK(ctx.callRpc(id, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputReleased", { player, Value::ofString("Jump") }));
+    CHECK(ctx.callRpc(id, "onInputAxis", { player, Value::ofString("Move"), Value::ofFloat(0.5f) }));
+    CHECK(ctx.callRpc(id, "onInputAxis2D", { player, Value::ofString("Look"), Value::ofFloat(0.25f),
+                                             Value::ofFloat(0.75f) }));
+    CHECK(ctx.callRpc(id, "onTimer", { HorizonCode::timerValue(17) }));
+    CHECK(ctx.lastError().empty());
     REQUIRE(ctx.callOnUpdate(id, 0.0f));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(10.0f));     // "+Jump-Jump"
+    CHECK(t.position.x == doctest::Approx(12.0f));     // "+Jump7P-Jump"
     CHECK(t.position.y == doctest::Approx(0.5f + 2.5f + 75.0f));
     CHECK(t.position.z == doctest::Approx(17.0f));
 
-    // A script without the handlers is a no-op success, like every other
-    // optional callback — this is what lets the pump fire at EVERY instance.
+    // A script without the handlers does not claim the call (callRpc answers
+    // false), and nothing fails — this is what lets the pump fire at EVERY instance.
     REQUIRE(ctx.loadScript("deaf", kSpeedEcho, HE::ScriptLanguage::Python));
     auto d = ctx.createInstance("deaf", makeEntity(world, "Deaf"));
-    CHECK(ctx.callOnInputPressed(d, "Jump"));
-    CHECK(ctx.callOnInputAxis2D(d, "Look", 1.0f, 1.0f));
-    CHECK(ctx.callOnTimer(d, 1));
-    CHECK(ctx.callOnCheatDetected(d, 1));
+    CHECK_FALSE(ctx.callRpc(d, "onInputPressed", { player, Value::ofString("Jump") }));
+    CHECK_FALSE(ctx.callRpc(d, "onTimer", { HorizonCode::timerValue(1) }));
+    CHECK_FALSE(ctx.callRpc(d, "onCheatDetected", { HorizonCode::antiCheatReportValue(1) }));
 }
 
-// ─── Anti-cheat: the event and the group reach Python ───────────────────────
-// The plan's own Python example (docs/anti-cheat-plan.md §4.3): on_cheat_detected
-// gets a ticket, the readers open it, respond overrules the policy from inside
-// the handler. The host has a service and no wire, so a game-made observation
-// is the report. The handler writes what it read into the transform, which is
-// the one channel this test has back out of the interpreter.
-static const char* kPyCheatHandler = R"py(
-import horizon
+// ─── Widget events, AudioBus, and a raising handler (backlog A) ─────────────
+// A widget's events reach a Python instance as Lua's do (WidgetScriptEvents):
+// the sender an Engine.WidgetElement, the payload after it. A handler that
+// raises is logged by ScriptContext::callRpc, not swallowed.
+static const char* kPyWidgetEars = R"py(
+import Engine
 
-class Warden(horizon.Behavior):
-    def on_start(self):
-        self.flagged = set()
-    def on_cheat_detected(self, report_id):
-        level = horizon.anticheat.reportLevel(report_id)
-        player = horizon.anticheat.reportPlayer(report_id)
-        rule = horizon.anticheat.reportRule(report_id)
-        if level >= 2:
-            self.flagged.add(player)
-            horizon.anticheat.respond(report_id, 8)   # Flag instead of the policy
-        # x = level, y = player, z = length of the rule name
-        horizon.setPosition(self.entity_id, float(level), float(player), float(len(rule)))
+class Menu(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        self.score = 0.0
+        bus = Engine.Audio.AudioBus("Master")
+        if bus.name() == "Master" and bus.isValid() and not Engine.Audio.AudioBus("Nope").isValid():
+            self.score += 1000.0
+    def onTextChanged(self, element, text):
+        if isinstance(element, Engine.WidgetElement) and text == "hi":
+            self.score += int(element)
+    def onAnimationFinished(self, element, prop):
+        self.score += 100.0 * prop
+    def onDismissed(self, widget):
+        if isinstance(widget, Engine.Widget) and int(widget) == 42:
+            self.score += 0.5
+    def onClipFinished(self, widget, clip):
+        if isinstance(widget, Engine.Widget) and clip == "Intro":
+            self.score += 20.0
+    def onDrop(self, element, payload):
+        raise RuntimeError("drop handler broke")
+    def onTick(self, dt):
+        Engine.World.Transform.setPosition(self.entity, self.score, 0.0, 0.0)
 )py";
 
-TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a readable ticket")
+TEST_CASE("ScriptContext: widget events, AudioBus and a raising handler in Python")
+{
+    (void)HE::impl::registry();
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("menu", kPyWidgetEars, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "Menu");
+    auto id = ctx.createInstance("menu", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+
+    using HorizonCode::Value;
+    // The instance owns widget 42 (it made it); events of a widget nobody's script
+    // made (owner 0) reach it not at all (backlog B item 33).
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnTextChanged", Value::ofString("hi"));
+    WidgetScriptEvents::deliver(&ctx, instances, 0, 42, 7u, "OnTextChanged", Value::ofString("hi"));
+    Value prop = Value::ofInt(3);
+    prop.type = HorizonCode::PinType::Enum;
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnAnimationFinished", HorizonCode::eventArgs({ prop }));
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 0u, "OnDismissed", Value{});
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 0u, "OnClipFinished", Value::ofString("Intro"));
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnTimer", Value::ofInt(1));   // not a widget event: ignored
+
+    static std::vector<std::string> logged;
+    logged.clear();
+    const int sink = HE::Log::addSink([](const HE::Log::Record& r, void*)
+    { if (r.message && std::string(r.message).find("onDrop") != std::string::npos) logged.push_back(r.message); }, nullptr);
+    WidgetScriptEvents::deliver(&ctx, instances, id, 42, 7u, "OnDrop", Value::ofString("card"));
+    HE::Log::removeSink(sink);
+    REQUIRE_FALSE(logged.empty());
+    CHECK(logged[0].find("drop handler broke") != std::string::npos);
+
+    REQUIRE(ctx.callOnUpdate(id, 0.0f));
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(1000.0f + 7.0f + 300.0f + 0.5f + 20.0f));
+}
+
+// ─── Anti-cheat: the event and Engine.Net.AntiCheat reach Python ────────────
+// The plan's own Python example (docs/anti-cheat-plan.md §4.3) in the public
+// form: onCheatDetected gets an Engine.AntiCheatReport, its members read it,
+// respond overrules the policy from inside the handler. The host has a service
+// and no session, so the observation is reported on its connection (a Player
+// needs a roster: test_net_rpc.cpp). The handler writes what it read into the
+// transform, the one channel this test has back out of the interpreter.
+static const char* kPyCheatHandler = R"py(
+import Engine
+
+class Warden(Engine.Scripting.Behavior):
+    def onCheatDetected(self, report):
+        AC = Engine.Net.AntiCheat
+        level = report.level()
+        rule = report.rule()
+        handle = 1.0 if isinstance(report, Engine.AntiCheatReport) else 0.0
+        if level >= AC.AntiCheatLevel.Confirmed and AC.isEnabled():
+            report.respond(AC.AntiCheatResponse.Flag)   # instead of the policy
+        # x = level, y = 10 * handle + the player (none without a roster), z = length of the rule name
+        Engine.World.Transform.setPosition(self.entity, float(level), 10.0 * handle + int(report.player()),
+                                           float(len(rule)))
+)py";
+
+TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance as an AntiCheatReport")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1183,16 +1711,17 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a reada
     svc.setPlayerLabel(5, "Mallory");
     svc.report(5, "Sight", 25.0f, "through a wall");
     int fired = 0;
-    host.setEventSink([&](int reportId, const HE::AntiCheat::Report&) {
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    host.setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
         fired = reportId;
-        CHECK(ctx.callOnCheatDetected(id, reportId));
+        AntiCheatEvents::dispatch(reportId, r, nullptr, &world, nullptr, nullptr, &ctx, &instances);
     });
     REQUIRE(host.pump() == 1);
     REQUIRE(fired != 0);
 
     const auto& t = world.registry().get<TransformComponent>(e);
     CHECK(t.position.x == doctest::Approx(2.0f));   // Confirmed
-    CHECK(t.position.y == doctest::Approx(5.0f));   // the player
+    CHECK(t.position.y == doctest::Approx(10.0f));  // an Engine.AntiCheatReport; no roster, no player
     CHECK(t.position.z == doctest::Approx(5.0f));   // "Sight"
     host.flush();
     CHECK(host.isFlagged(5));
@@ -1201,42 +1730,224 @@ TEST_CASE("ScriptContext: OnCheatDetected reaches a Python instance with a reada
     ctx.setHostServices({});
 }
 
+// ─── Storage.FileSystem's event and the entity's anti-cheat view, in Python ──
+// onFileChanged(self, path) reaches a Python instance through the same
+// StorageEvents::dispatch both applications call; entity.net().expectDisplacement
+// lands in the anti-cheat as the one-shot allowance of that entity's network id.
+static const char* kPyStorageAndDash = R"py(
+import Engine
+
+class Courier(Engine.Scripting.Behavior):
+    def watch(self):
+        Fs = Engine.Storage.FileSystem
+        Fs.makeDirectory('pynotes')
+        self.w = Fs.watch('pynotes')
+        Engine.World.Transform.setPosition(self.entity, 0.0, 1.0 if self.w.isValid() else 0.0, 0.0)
+    def touch(self):
+        Engine.Storage.FileSystem.writeText('pynotes/seen.txt', 'x')
+    def dash(self):
+        Engine.Entity(self.entity).net().expectDisplacement(50.0)
+    def onFileChanged(self, path):
+        # x = how many changes, z = 1 when the path is the one written
+        p = Engine.World.Transform.position(self.entity)
+        Engine.World.Transform.setPosition(self.entity, p.x + 1.0, p.y, 1.0 if path == 'pynotes/seen.txt' else 0.0)
+)py";
+
+TEST_CASE("ScriptContext: onFileChanged and entity.net().expectDisplacement from Python")
+{
+    namespace fsys = std::filesystem;
+    const fsys::path root = fsys::temp_directory_path() / "he_py_storage_events";
+    std::error_code ec;
+    fsys::remove_all(root, ec);
+    const std::string oldRoot = HE::impl::fs::sandboxRoot();
+    HE::impl::fs::setSandboxRoot(root.string());
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    HE::AntiCheat::AntiCheatService svc;
+    HE::AntiCheat::AntiCheatHost    host;
+    host.attach(&svc, nullptr);
+    {
+        ScriptContext::HostServices hs;
+        hs.antiCheat = &host;
+        ctx.setHostServices(std::move(hs));
+    }
+    REQUIRE(ctx.loadScript("courier", kPyStorageAndDash, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Courier");
+    world.registry().emplace_or_replace<NetworkComponent>(e).netId = 7;
+    auto id = ctx.createInstance("courier", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const StorageEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    const auto& t = world.registry().get<TransformComponent>(e);
+
+    // The watch, a baseline scan, the write, and the change arrives once.
+    REQUIRE(ctx.callRpc(id, "watch", {}));
+    CHECK(t.position.y == doctest::Approx(1.0f));   // a valid FileWatch
+    StorageEvents::dispatch(1.1, nullptr, &world, &ctx, &instances);
+    REQUIRE(ctx.callRpc(id, "touch", {}));
+    for (int i = 0; i < 3 && t.position.x < 0.5f; ++i) StorageEvents::dispatch(1.1, nullptr, &world, &ctx, &instances);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.z == doctest::Approx(1.0f));
+
+    // The allowance: a 40-unit move of net id 7 passes once, the same move again does not.
+    REQUIRE(ctx.callRpc(id, "dash", {}));
+    HE::AntiCheat::MoveCheck move;
+    move.netId = 7;
+    move.after = glm::vec3(40.0f, 0.0f, 0.0f);
+    move.deltaTime = 0.1f;
+    move.limits.maxSpeed = 1.0f;
+    CHECK(svc.postApply(5, move));
+    CHECK_FALSE(svc.postApply(5, move));
+
+    ctx.setHostServices({});
+    HE::impl::fs::clearWatches();
+    HE::impl::fs::setSandboxRoot(oldRoot);
+    fsys::remove_all(root, ec);
+}
+
+// ─── Platform's events reach Python (PlatformEvents, as the hosts call it) ───
+static const char* kPyShell = R"py(
+import Engine
+
+class Shell(Engine.Scripting.Behavior):
+    def onTrayItem(self, id):
+        self.tray = id
+    def onMenuItem(self, id):
+        self.menu = id
+    def onWindowClosed(self, window):
+        # x = the window id, y = 1 when it is an Engine.Window
+        Engine.World.Transform.setPosition(self.entity, float(int(window)), 1.0 if isinstance(window, Engine.Window) else 0.0, 0.0)
+    def onWindowFocusChanged(self, focused):
+        p = Engine.World.Transform.position(self.entity)
+        ok = getattr(self, 'tray', '') == 'open' and getattr(self, 'menu', '') == 'save'
+        Engine.World.Transform.setPosition(self.entity, p.x, p.y, (2.0 if ok else 0.0) + (1.0 if focused else 0.0))
+)py";
+
+TEST_CASE("ScriptContext: Platform's tray, menu, window and focus events reach a Python instance")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("shell", kPyShell, HE::ScriptLanguage::Python));
+    auto e = makeEntity(world, "Shell");
+    auto id = ctx.createInstance("shell", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    REQUIRE(ctx.callOnStart(id));
+    const PlatformEvents::InstanceMap instances{ { static_cast<uint32_t>(e), id } };
+    PlatformEvents::trayItem("open", nullptr, &ctx, &instances);
+    PlatformEvents::menuItem("save", nullptr, &ctx, &instances);
+    PlatformEvents::windowClosed(7, nullptr, &ctx, &instances);
+    PlatformEvents::focusChanged(false, &ctx, &instances);
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.x == doctest::Approx(7.0f));
+    CHECK(t.position.y == doctest::Approx(1.0f));
+    CHECK(t.position.z == doctest::Approx(2.0f));   // tray + menu heard, focus lost
+}
+
+// ─── Platform's functions reach the host from Python ─────────────────────────
+// The Lua twin is in test_engine_api_modules.cpp, held to the same expected list
+// (PlatformHostRecorder). The plugin reads HostServices across the module
+// boundary, so this is the case that proves bindCtx crosses it.
+static const char* kPyPlatformHost = R"py(
+import Engine
+
+class PlatformUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        P = Engine.Platform
+        W = P.Window
+        m = W.main()
+        m.setTitle("Notes")
+        m.setSize(Engine.Vec2(800, 600))
+        assert m.size().x == 1280
+        t = W.open("Tools", Engine.Vec2(400, 300))
+        assert t.isValid() and int(t) == 7
+        t.setTitle("Palette")
+        t.setSize(Engine.Vec2(640, 480))
+        assert t.size().x == 400
+        t.close()
+        W.minimize()
+        W.setMaximized(True)
+        assert W.isMaximized() is True
+        P.App.requestRedraw()
+        P.App.setAutostart(True)
+        assert P.App.isAutostartEnabled() is True
+        P.Tray.show("Tip")
+        P.Tray.addItem("show", "Show")
+        P.Tray.clearMenu()
+        P.Tray.hide()
+        P.Menu.add("file", "File")
+        P.Menu.addItem("file", "save", "Save", "Ctrl+S")
+        P.Menu.addSeparator("file")
+        P.Menu.setItemEnabled("save", True)
+        P.Menu.setItemChecked("save", True)
+        assert P.Menu.isItemEnabled("save") is True
+        assert P.Menu.isItemChecked("save") is True
+        P.Menu.clear()
+        assert P.Notification.isAvailable() is True
+        assert P.Notification.show("Hi", "Body") is True
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Platform's window, tray, menu, notification and autostart reach the host (Python)")
+{
+    PlatformHostRecorder host;
+    HE::impl::perm::set({ false, true, false });   // setAutostart needs "Run other programs"
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    {
+        ScriptContext::HostServices hs;
+        hs.bindCtx = host.binder();
+        ctx.setHostServices(std::move(hs));
+    }
+    REQUIRE(ctx.loadScript("pyplatformhost", kPyPlatformHost, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "PlatformHero");
+    auto id = ctx.createInstance("pyplatformhost", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));   // the asserts ran
+    CHECK(host.log == PlatformHostRecorder::expected());
+    ctx.setHostServices({});
+    HE::impl::perm::set({});
+}
+
 // ─── The session's lifecycle reaches Python ──────────────────────────────────
 // docs/gameplay-replication-plan.md §7.4. The six events go through ONE backend
-// method with a kind, so the six snake_case NAMES live in a hand-written table
+// method with a kind, so the hook NAMES live in a hand-written table
 // in PyScriptBackend.cpp — and a typo there is silent: the hook never fires and
 // nothing says so. The handler writes what it saw into the transform, the one
 // channel this file has back out of the interpreter.
 static const char* kPyNetHandler = R"py(
-import horizon
+import Engine
 
-class Lobby(horizon.Behavior):
-    def on_start(self):
+class Lobby(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.joined = -1
         self.left = -1
         self.reason = -1
         self.noarg = 0
-    def on_player_joined(self, player):
+    def onPlayerJoined(self, player):
         self.joined = player
         self._report()
-    def on_player_left(self, player):
+    def onPlayerLeft(self, player):
         self.left = player
         self._report()
-    def on_connected(self):
+    def onConnected(self):
         self.noarg += 1
         self._report()
-    def on_disconnected(self, reason):
+    def onDisconnected(self, reason):
         self.reason = reason
         self._report()
-    def on_session_started(self):
+    def onSessionStarted(self):
         self.noarg += 1
         self._report()
-    def on_session_ended(self):
+    def onSessionEnded(self):
         self.noarg += 1
         self._report()
     def _report(self):
         # x = who joined, y = the disconnect reason, z = how many no-arg hooks ran
-        horizon.setPosition(self.entity_id, float(self.joined), float(self.reason),
+        Engine.World.Transform.setPosition(self.entity, float(self.joined), float(self.reason),
                             float(self.noarg))
 )py";
 
@@ -1262,8 +1973,8 @@ TEST_CASE("ScriptContext: the session's six events reach a Python instance under
     CHECK(ctx.callOnNetEvent(id, NetScriptEvent::SessionEnded,   0));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(4.0f));   // on_player_joined saw the id
-    CHECK(t.position.y == doctest::Approx(3.0f));   // on_disconnected saw the reason
+    CHECK(t.position.x == doctest::Approx(4.0f));   // onPlayerJoined saw the id
+    CHECK(t.position.y == doctest::Approx(3.0f));   // onDisconnected saw the reason
     CHECK(t.position.z == doctest::Approx(3.0f));   // all three no-arg hooks ran
 
     // A script without the handlers is a no-op success, like every other
@@ -1277,33 +1988,33 @@ TEST_CASE("ScriptContext: the session's six events reach a Python instance under
 
 // ─── OnRep reaches Python, with the old value ────────────────────────────────
 // docs/gameplay-replication-plan.md §6.4. The handler's NAME is composed from
-// the variable's (on_rep_<name>), and its argument is a HorizonCode::Value that
+// the variable's (onRep_<name>), and its argument is a HorizonCode::Value that
 // may be a struct or a map — so it crosses as the same dict/list shape every
 // other value takes at this boundary (pyFieldValueToObj), rather than through a
 // second marshaller written for this path.
 static const char* kPyRepHandler = R"py(
-import horizon
+import Engine
 
-class Door(horizon.Behavior):
-    def on_start(self):
+class Door(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.old_health = -1
         self.old_slot = -1
         self.calls = 0
-    def on_rep_health(self, old):
+    def onRep_health(self, old):
         self.old_health = old
         self.calls += 1
         self._report()
-    def on_rep_loadout(self, old):
+    def onRep_loadout(self, old):
         # A struct arrives as a dict keyed by field name.
         self.old_slot = old["slot"]
         self.calls += 1
         self._report()
     def _report(self):
-        horizon.setPosition(self.entity_id, float(self.old_health), float(self.old_slot),
+        Engine.World.Transform.setPosition(self.entity, float(self.old_health), float(self.old_slot),
                             float(self.calls))
 )py";
 
-TEST_CASE("ScriptContext: OnRep reaches a Python instance under on_rep_<name>, with the old value")
+TEST_CASE("ScriptContext: OnRep reaches a Python instance under onRep_<name>, with the old value")
 {
     HorizonWorld world;
     ScriptContext ctx(world);
@@ -1332,7 +2043,7 @@ TEST_CASE("ScriptContext: OnRep reaches a Python instance under on_rep_<name>, w
     CHECK(ctx.callOnRep(id, "loadout", loadout));
 
     const auto& t = world.registry().get<TransformComponent>(e);
-    CHECK(t.position.x == doctest::Approx(42.0f));   // on_rep_health saw the old value
+    CHECK(t.position.x == doctest::Approx(42.0f));   // onRep_health saw the old value
     CHECK(t.position.z == doctest::Approx(2.0f));    // both handlers ran
 
     // The name is used verbatim after the prefix, so a differently-cased
@@ -1348,26 +2059,35 @@ TEST_CASE("ScriptContext: OnRep reaches a Python instance under on_rep_<name>, w
 }
 
 // ─── A watched HorizonCode variable reaches Python (Thema 137 step 5) ────────
-// docs/bind-to-variable-binding-plan.md §4.5: horizon.hc.watch from Python, the
-// change reported at the frame-end compare, routed by HcWatchEvents (the hosts'
-// dispatcher) to on_changed_<Var>(self, source, old, new). The handler takes
-// exactly four parameters — Python refuses a call with more arguments than
-// that, so the arity is the contract and this case pins it.
+// docs/bind-to-variable-binding-plan.md §4.5: Engine.Scripting.HorizonCode.
+// watchVariable from Python, the change reported at the frame-end compare,
+// routed by HcWatchEvents (the hosts' dispatcher) to onChanged_<Var>(self,
+// source, old, new). The handler takes exactly four parameters — Python refuses
+// a call with more arguments than that, so the arity is the contract and this
+// case pins it. Also the Object handle (Scripting step): the Game Instance as
+// Engine.Object, its variable as an Engine.Json, Core.Value's readers, as_.
 static const char* kPyWatcher = R"py(
-import horizon
+import Engine
+HC = Engine.Scripting.HorizonCode
+V = Engine.Core.Value
 
-class Ear(horizon.Behavior):
-    def on_start(self):
+class Ear(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
         self.calls = 0
-        ok = horizon.hc.watch(self.entity_id, 0, "Score")
-        horizon.setPosition(self.entity_id, 1.0 if ok else 0.0, 0.0, 0.0)
-    def on_changed_Score(self, source, old, new):
+        gi = Engine.Scripting.gameInstance()
+        doc = gi.variable("Score")
+        ok = (HC.watchVariable(self.entity, gi, "Score") and isinstance(gi, Engine.Object)
+              and isinstance(doc, Engine.Json) and doc.number("") == 5 and doc == "5"
+              and V.number(doc.number(""), -1) == 5 and V.string(3, "x") == "x" and V.boolean(True)
+              and gi.as_("Content/Nope.hasset") == 0 and getattr(gi, "as")("Content/Nope.hasset") == 0)
+        Engine.World.Transform.setPosition(self.entity, 1.0 if ok else 0.0, 0.0, 0.0)
+    def onChanged_Score(self, source, old, new):
         if source == 0:
             self.calls += 1
-        horizon.setPosition(self.entity_id, float(old), float(new), float(self.calls))
+        Engine.World.Transform.setPosition(self.entity, float(old), float(new), float(self.calls))
 )py";
 
-TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_changed_<Var>(source, old, new)")
+TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as onChanged_<Var>(source, old, new)")
 {
     HorizonWorld world;
     HorizonCode::Runtime rt;
@@ -1380,7 +2100,7 @@ TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_ch
         rt.onVariableChanged = [&](HorizonCode::InstanceId owner, const std::string& var,
                                    const HorizonCode::Value& old, const HorizonCode::Value& now,
                                    const std::vector<uint64_t>& tokens)
-        { HcWatchEvents::dispatch(rt, owner, var, old, now, tokens, &ctx, &instances, nullptr); };
+        { HcWatchEvents::dispatch(rt, owner, var, old, now, tokens, &ctx, &instances); };
 
         HorizonCode::Graph g;
         { HorizonCode::Variable s; s.name = "Score"; s.type = HorizonCode::PinType::Int;
@@ -1394,7 +2114,8 @@ TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_ch
         instances[(uint32_t)e] = id;
         REQUIRE(ctx.callOnStart(id));
         const auto& t = world.registry().get<TransformComponent>(e);
-        CHECK(t.position.x == doctest::Approx(1.0f));    // horizon.hc.watch said yes
+        CHECK(ctx.lastError().empty());
+        CHECK(t.position.x == doctest::Approx(1.0f));    // watchVariable said yes
 
         rt.exchangeState();                               // baseline: nothing
         rt.setVariable(gi, "Score", HorizonCode::Value::ofInt(7));
@@ -1407,36 +2128,35 @@ TEST_CASE("ScriptContext: a watched HorizonCode variable reaches Python as on_ch
     rt.onVariableChanged = nullptr;
 }
 
-// The water group's physics rows (Thema 179 step 5) reach Python as horizon.water.*, the same
+// The water physics rows (Thema 179 step 5) reach Python as Engine.World.Water.*, the same
 // rows Lua and HorizonCode call. Asserted INSIDE the script, so a wrong answer is a raised
 // error and not a position that happens to look right. No physics world is wired in, so the
-// clock stands at 0 and the event lists are empty - the lists themselves are what is checked.
+// clock stands at 0. A position is two numbers (world X, Z).
 static const char* kPyWater = R"py(
-import horizon
+import Engine
 
-class WaterUser(horizon.Behavior):
-    def on_start(self):
-        wet, y = horizon.water.surfaceAt(0.0, 0.0)
+class WaterUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        W = Engine.World.Water
+        wet, y = W.surfaceAt(0.0, 0.0)
         assert wet
         assert 2.5 < y < 3.5, y                      # the lake's level is 3, the waves are +/- 0.24
-        assert 2.5 < horizon.water.depthAt(0.0, 0.0) < 3.5
-        wet2, y2 = horizon.water.surfaceAt(50.0, 50.0)
+        assert 2.5 < W.depthAt(0.0, 0.0) < 3.5
+        wet2, y2 = W.surfaceAt(50.0, 50.0)
         assert not wet2                              # off the landscape
-        assert horizon.water.depthAt(50.0, 50.0) == 0.0
-        assert tuple(horizon.water.flowAt(0.0, 0.0)) == (0.0, 0.0, 0.0)
-        assert horizon.water.setFlow(LAND, LAKE, 0.0, 2.0)
-        fx, fy, fz = horizon.water.flowAt(0.0, 0.0)
+        assert W.depthAt(50.0, 50.0) == 0.0
+        assert tuple(W.flowAt(0.0, 0.0)) == (0.0, 0.0, 0.0)
+        assert W.setFlow(LAND, LAKE, 0.0, 2.0)
+        fx, fy, fz = W.flowAt(0.0, 0.0)
         assert abs(fz - 2.0) < 1e-4 and fx == 0.0, (fx, fz)
-        assert not horizon.water.setFlow(LAND, LAKE + 40, 0.0, 2.0)   # no such body
-        who, entered, speed, where = horizon.water.pollImmersion()
-        assert who == [] and entered == [] and speed == [] and where == []
-        assert horizon.water.submerged(self.entity_id) == 0.0
-        assert horizon.water.buoyancy(self.entity_id) == 0.0
-        horizon.water.disturb(0.0, 0.0, 1.0, 0.5)    # no physics world to hold it: quietly nothing
-        horizon.setPosition(self.entity_id, 1.0, 0.0, 0.0)
+        assert not W.setFlow(LAND, LAKE + 40, 0.0, 2.0)   # no such body
+        assert W.submergedShare(self.entity) == 0.0
+        assert W.buoyancy(self.entity) == 0.0
+        W.disturb(0.0, 0.0, 1.0, 0.5)                # no physics world to hold it: quietly nothing
+        Engine.World.Transform.setPosition(self.entity, 1.0, 0.0, 0.0)
 )py";
 
-TEST_CASE("ScriptContext: registry-driven horizon.water.* physics rows (Python)")
+TEST_CASE("ScriptContext: registry-driven Engine.World.Water physics rows (Python)")
 {
     HorizonWorld world;
     const auto land = world.createEntity("Landscape");
@@ -1467,23 +2187,23 @@ TEST_CASE("ScriptContext: registry-driven horizon.water.* physics rows (Python)"
     CHECK(terrain.water.findBody(lake)->physics.flow.y == doctest::Approx(2.0f));   // and setFlow reached the lake
 }
 
-// The Python example of the manual (Systems, Water Physics), word for word: the text a reader
-// copies is a script that runs. (The Lua one is in test_water_api.cpp.)
-static const char* kPyManualSplash = R"py(import horizon
+// The manual's Python water example (Systems, Water Physics) in its event form: the entry
+// arrives as onEnterWater(entity, speed, position) on every script instance. (The Lua one is in
+// test_water_api.cpp.) The editor's manual (EditorDeps/Docs/he-docs.json) carries this text.
+static const char* kPyManualSplash = R"py(import Engine
 
-class Splash(horizon.Behavior):
+class Splash(Engine.Scripting.Behavior):
     # Rings and a log line where something heavy hits the water, and a wading check.
-    def on_update(self, dt):
-        who, entered, speed, where = horizon.water.pollImmersion()
-        for i in range(len(who)):
-            if entered[i] and speed[i] > 2.0:
-                x, y, z = where[i]                   # a vec3 in a list is [x, y, z]
-                horizon.water.disturb(x, z, 1.0, min(1.0, speed[i] / 6.0))
-                horizon.log(f"entity {who[i]} hit the water at {speed[i]:.1f} m/s")
+    def onEnterWater(self, entity, speed, position):
+        if speed > 2.0:
+            x, y, z = position                   # a vec3 argument is [x, y, z]
+            Engine.World.Water.disturb(x, z, 1.0, min(1.0, speed / 6.0))
+            Engine.Core.Log.info(f"entity {entity} hit the water at {speed:.1f} m/s")
 
-        x, y, z = horizon.getPosition(self.entity_id)
-        wet, surface = horizon.water.surfaceAt(x, z)
-        self.wading = wet and surface > y            # the surface is above my feet
+    def onTick(self, dt):
+        x, y, z = Engine.World.Transform.position(self.entity)
+        wet, surface = Engine.World.Water.surfaceAt(x, z)
+        self.wading = wet and surface > y        # the surface is above my feet
 )py";
 
 TEST_CASE("ScriptContext: the manual's Python water example runs, and rings where the crate landed")
@@ -1529,6 +2249,9 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
     REQUIRE(id != ScriptEngine::kInvalidInstance);
     phys.waterRipples().clear();                                         // the physics' own impact ring is not what is asked
 
+    // The one drain both applications call delivers the entry to the script.
+    CollisionSystem::dispatch(phys, world, ctx, { { static_cast<uint32_t>(crate), id } });
+    CHECK(ctx.lastError().empty());
     CHECK(ctx.callOnUpdate(id, 0.016f));
     CHECK(ctx.lastError().empty());
 
@@ -1542,7 +2265,299 @@ TEST_CASE("ScriptContext: the manual's Python water example runs, and rings wher
         CHECK(r.pos.y == doctest::Approx(-3.0f).epsilon(0.1));
     }
     CHECK(scripted >= 1);
-    CHECK(phys.pollWaterEvents().empty());                               // the script read the news
+    CHECK(phys.pollWaterEvents().empty());                               // the dispatch took the news
+}
+
+// Engine.Physics from Python: a raycast past an excluded entity (handles are ints,
+// so a list of them is a list), the hit's point as an Engine.Vec3, and the
+// collision event with its Contact as a dict.
+static const char* kPyPhysics = R"py(import Engine
+
+class Probe(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        Q = Engine.Physics.Query
+        # Backlog C item 21: ONE RaycastHit, fields as in C++.
+        h = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0))
+        assert isinstance(h, Q.RaycastHit) and h.hit and h.entity == TOP, h
+        assert isinstance(h.entity, Engine.Entity) and isinstance(h.point, Engine.Vec3), h
+        h = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 65535, [Engine.Entity(TOP)])
+        assert h.entity == BOTTOM and abs(h.point.y - 0.5) < 0.05 and h.normal.y > 0.9, h
+        h = Q.boxCast(Engine.Vec3(0, 10, 0), Engine.Vec3(0.2, 0.2, 0.2), Engine.Vec3(), Engine.Vec3(0, -1, 0), 100)
+        assert h.hit and h.entity == TOP and h.distance > 0, h
+        miss = Q.raycast(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100, 0)
+        assert miss.hit is False and miss.entity == 0, miss
+        hits = Q.raycastAll(Engine.Vec3(0, 10, 0), Engine.Vec3(0, -1, 0), 100)
+        assert [x.entity for x in hits] == [TOP, BOTTOM] and all(x.hit for x in hits), hits
+        assert Engine.Entity(TOP).body().hasBody()
+        assert Engine.Physics.JointType.Distance == 4
+        self.heard = None
+
+    def onCollisionEnter(self, other, contact):
+        # Backlog B item 18: the other entity is an Engine.Entity (still an int).
+        assert isinstance(other, Engine.Entity) and other.hasTag("Falling"), other
+        # Backlog C item 20: how hard it landed (a 1 kg box after a 3 m fall: ~7.7 N·s).
+        assert contact["impulse"] > 3.0, contact
+        self.heard = (other, contact["normal"])
+        Engine.World.Transform.setPosition(OUT, 1, abs(contact["normal"][1]), other)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Physics queries and onCollisionEnter with its Contact (Python)")
+{
+    HorizonWorld world;
+    auto box = [&](const char* name, const glm::vec3& pos, RigidBodyType type) {
+        const auto e = world.createEntity(name);
+        TransformComponent t; t.position = pos; t.scale = { 1.0f, 1.0f, 1.0f };
+        world.registry().emplace<TransformComponent>(e, t);
+        RigidBodyComponent rb; rb.type = type; rb.mass = 1.0f;
+        world.registry().emplace<RigidBodyComponent>(e, rb);
+        return e;
+    };
+    const auto top    = box("Top", { 0.0f, 4.0f, 0.0f }, RigidBodyType::Dynamic);
+    const auto bottom = box("Bottom", { 0.0f, 0.0f, 0.0f }, RigidBodyType::Static);
+    world.registry().emplace<TagComponent>(top, TagComponent{ { "Falling" } });
+    const auto out = makeEntity(world, "Out");   // where the handler writes what it heard
+    PhysicsWorld phys;
+    phys.initialize(world);
+
+    ScriptContext ctx(world);
+    ctx.setPhysicsWorld(&phys);
+    const std::string source = "OUT = " + std::to_string(static_cast<uint32_t>(out)) +
+                               "\nTOP = " + std::to_string(static_cast<uint32_t>(top)) +
+                               "\nBOTTOM = " + std::to_string(static_cast<uint32_t>(bottom)) + "\n" + kPyPhysics;
+    REQUIRE(ctx.loadScript("pyphysics", source.c_str(), HE::ScriptLanguage::Python));
+    const auto id = ctx.createInstance("pyphysics", bottom);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    CHECK(ctx.callOnStart(id));
+    INFO("python said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+
+    // The top box falls onto the bottom one: the bottom's script hears it.
+    for (int i = 0; i < 120; ++i)
+    {
+        phys.step(world, 1.0f / 60.0f);
+        CollisionSystem::dispatch(phys, world, ctx, { { static_cast<uint32_t>(bottom), id } });
+    }
+    CHECK(ctx.lastError().empty());
+    const auto& t = world.registry().get<TransformComponent>(out);
+    CHECK(t.position.x == doctest::Approx(1.0f));
+    CHECK(t.position.y == doctest::Approx(1.0f).epsilon(0.02));             // the flat contact's normal
+    CHECK(t.position.z == doctest::Approx(static_cast<float>(static_cast<uint32_t>(top))));
+}
+
+// Backlog B (items 14-17): tags, MoveSpace, the finer Water forms, Engine.Vec2
+// and an event's vectors as Engine.Vec3 / Engine.Vec2, asserted in Python.
+static const char* kPyBacklogB = R"py(import Engine
+
+class Probe(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        e = Engine.World.Entity.findByName("Hero")
+        e.addTag("Coin"); e.addTag("Alpha"); e.addTag("Coin")
+        assert e.tags() == ["Alpha", "Coin"], e.tags()
+        assert e.hasTag("Coin") and not e.hasTag("coin")
+        e.removeTag("Alpha")
+        assert Engine.World.Entity.tags(e) == ["Coin"]
+        L = Engine.Gameplay.Locomotion
+        e.locomotion().setMoveSpace(L.MoveSpace.Camera)
+        assert L.moveSpace(e) == L.MoveSpace.Camera == 1
+        assert e.submergedShare() == 0 and e.water().submergedShare() == 0
+        assert e.lake().reshape() == -1 and not e.lake().setLevel(2)
+        assert not e.lake().body()
+        b = Engine.WaterBody(3)
+        assert b.wetCellCount(e) == 0 and not b.spline(e)
+        T = Engine.World.Trails
+        T.stampFootprint(Engine.Vec2(10.125, 10.125), 1, 0.5, 0, 0.8, T.TrailSurface.Sand)
+        d1 = T.depthAt(Engine.Vec2(10.125, 10.125))
+        assert d1 > 0.5 and d1 == T.depthAt(10.125, 10.125)
+        T.clear()
+        m = Engine.Input.Mouse.position()
+        assert isinstance(m, Engine.Vec2) and len(m) == 2
+        x, y = m
+        v = Engine.Vec2(3, 4)
+        assert v.length() == 5 and (v * 2)[1] == 8 and v == [3, 4]
+
+    def onThing(self, p, q):
+        assert isinstance(p, Engine.Vec3) and p.x == 1 and p[2] == 3, p
+        assert isinstance(q, Engine.Vec2) and q.y == 4, q
+        Engine.World.Transform.setPosition(self.entity, 7, 0, 0)
+)py";
+
+TEST_CASE("ScriptContext: backlog B forms in Python (tags, MoveSpace, Water, Engine.Vec2, event vectors)")
+{
+    HorizonWorld world;
+    const auto hero = makeEntity(world, "Hero");
+    world.registry().emplace<MovementComponent>(hero);
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("probeB", kPyBacklogB, HE::ScriptLanguage::Python));
+    const auto id = ctx.createInstance("probeB", hero);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TagComponent>(hero).tags == std::vector<std::string>{ "Coin" });
+    CHECK(world.registry().get<MovementComponent>(hero).moveSpace == MovementComponent::Space::Camera);
+    REQUIRE(ctx.callRpc(id, "onThing", { HorizonCode::Value::ofVec3({ 1, 2, 3 }), HorizonCode::Value::ofVec2({ 3, 4 }) }));
+    CHECK(ctx.lastError().empty());
+    CHECK(world.registry().get<TransformComponent>(hero).position.x == doctest::Approx(7.0f));
+}
+
+// The fixed tick (item 13 follow-up): onFixedTick(self, dt) in both languages,
+// driven by the same HE::runFixedTicks the game and the editor's Play call.
+// x counts the steps, y is the last dt.
+static const char* kPyFixedTick = R"py(
+import Engine
+
+class Fixed(Engine.Scripting.Behavior):
+    n = 0
+    def onFixedTick(self, dt):
+        self.n += 1
+        Engine.World.Transform.setPosition(self.entity, self.n, dt, 0.0)
+)py";
+
+static const char* kLuaFixedTick = R"lua(
+local M = {}
+function M.onFixedTick(self, dt)
+    self.n = (self.n or 0) + 1
+    Engine.World.Transform.setPosition(self.entity, self.n, dt, 0)
+end
+return M
+)lua";
+
+#include <HorizonScene/FixedTick.h>
+TEST_CASE("Fixed tick: Lua and Python scripts hear onFixedTick at the project's step, clamped")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyfixed",  kPyFixedTick,  HE::ScriptLanguage::Python));
+    REQUIRE(ctx.loadScript("luafixed", kLuaFixedTick, HE::ScriptLanguage::Lua));
+    const auto ePy  = makeEntity(world, "PyFixed");
+    const auto eLua = makeEntity(world, "LuaFixed");
+    ScriptContext::InstanceMap scripts;
+    scripts[static_cast<uint32_t>(ePy)]  = ctx.createInstance("pyfixed", ePy);
+    scripts[static_cast<uint32_t>(eLua)] = ctx.createInstance("luafixed", eLua);
+    for (const auto& [e, id] : scripts) REQUIRE(id != ScriptEngine::kInvalidInstance);
+
+    constexpr float kStep = 1.0f / 64.0f;
+    float accum = 0.0f;
+    CHECK(HE::runFixedTicks(accum, 0.05f, 1.0f, kStep, 5, nullptr, &ctx, scripts).steps == 3);
+    INFO("script said: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    for (const auto e : { ePy, eLua })
+    {
+        CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(3.0f));
+        CHECK(world.registry().get<TransformComponent>(e).position.y == doctest::Approx(kStep));
+    }
+    // A stall: five steps (the cap), the rest dropped.
+    CHECK(HE::runFixedTicks(accum, 2.0f, 1.0f, kStep, 5, nullptr, &ctx, scripts).steps == 5);
+    for (const auto e : { ePy, eLua })
+        CHECK(world.registry().get<TransformComponent>(e).position.x == doctest::Approx(8.0f));
+}
+
+// Engine.Platform from a Python about box: the hardware facts with their enums,
+// the main Window, a refused second window, Run Program's ProcessResult without
+// the permission (nothing starts) and the permission readers. Asserted inside
+// the script; the clipboard is not touched (it is the user's).
+static const char* kPyHardware = R"py(
+import Engine
+
+class AboutBox(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        H = Engine.Platform.Hardware
+        assert H.cpuName() == "Py CPU"
+        assert H.cpuThreads() == 12
+        assert H.gpuName() == "Py GPU"
+        assert H.gpuVramMB() == 6144
+        assert H.graphicsApi() == H.GraphicsApi.D3D11
+        assert H.gpuVendor() == H.GpuVendor.Unknown
+        assert H.info(H.HardwareProperty.RamTotalMB) == "8192"
+        assert "GPU: Py GPU" in H.summary()
+        W = Engine.Platform.Window
+        main = W.main()
+        assert isinstance(main, Engine.Window) and main.isValid()
+        second = W.open("Tools", Engine.Vec2(400, 300))
+        assert not second.isValid()
+        P = Engine.Platform.Process
+        r = P.run("definitely-not-a-program", ["--x"], 1.0)
+        assert isinstance(r, P.ProcessResult) and not r.ok and r.exitCode == -1
+        assert Engine.Platform.Permissions.isProcessesGranted() == False
+        Engine.World.Transform.setPosition(self.entity, 4, 5, 6)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Platform reads the machine's facts (Python)")
+{
+    HE::impl::perm::set({});   // Run Program is refused: nothing is started
+    struct Restore { ~Restore() { HE::setHardwareProvider(nullptr); } } restore;
+    struct Fake final : HE::HardwareProvider
+    {
+        HE::HardwareInfo detect() override
+        {
+            HE::HardwareInfo h;
+            h.cpuName = "Py CPU"; h.cpuCores = 6; h.cpuThreads = 12; h.ramTotalMB = 8192;
+            return h;
+        }
+        uint64_t freeMemoryMB() override { return 1000; }
+        bool     onBattery() override    { return false; }
+    };
+    HE::setHardwareProvider(std::make_shared<Fake>());
+    HE::GpuInfo gpu; gpu.name = "Py GPU"; gpu.vramMB = 6144; gpu.api = "D3D11";
+    HE::setGpuInfo(gpu);
+
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pyhardware", kPyHardware, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "AboutHero");
+    auto id = ctx.createInstance("pyhardware", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    const auto& t = world.registry().get<TransformComponent>(e);
+    CHECK(t.position.z == doctest::Approx(6.0f));   // the script's asserts all held
+}
+
+// Net from Python: the dynamic replicated-variable forms, the entity's net()
+// view, the Player's roster members and an Http request that never starts.
+// Nothing opens a socket.
+static const char* kPyNet = R"py(
+import Engine
+import Engine
+
+class NetUser(Engine.Scripting.Behavior):
+    def onBeginPlay(self):
+        e = Engine.World.Entity.findByName("NetHero")
+        R = Engine.Net.Replication
+        assert R.declareVariable(e, "speed", 1.5) is True
+        assert R.setVariable(e, "speed", 3) is True          # an int into a Float
+        assert R.variable(e, "speed") == 3.0
+        assert R.declareVariable(e, "alive", True) is True    # bool, not int
+        assert R.variableBool(e, "alive") is True
+        assert e.net().declareVariable("aim", Engine.Vec3(4, 5, 6)) is True
+        aim = R.variable(e, "aim")
+        assert isinstance(aim, Engine.Vec3) and aim.y == 5
+        assert e.net().hasVariable("aim") is True
+        assert R.variable(e, "nope") is None
+        assert e.net().callServer("Open", 5, Engine.Vec3(1, 2, 3)) is False   # no class here
+        me = Engine.Net.Session.localPlayer()
+        assert isinstance(me, Engine.Player)
+        assert me.name() == "" and me.ping() == 0
+        assert e.net().callClient(me, "Open") is False
+        assert Engine.Net.Session.status() == Engine.Net.Session.SessionStatus.Idle
+        r = Engine.Net.Http.get("")
+        assert isinstance(r, Engine.HttpRequest) and r.isValid() is False
+        Engine.World.Transform.setPosition(self.entity, 1, 2, 3)
+)py";
+
+TEST_CASE("ScriptContext: Engine.Net replication, views and handles (Python)")
+{
+    HorizonWorld world;
+    ScriptContext ctx(world);
+    REQUIRE(ctx.loadScript("pynet", kPyNet, HE::ScriptLanguage::Python));
+    auto e  = makeEntity(world, "NetHero");
+    auto id = ctx.createInstance("pynet", e);
+    REQUIRE(id != ScriptEngine::kInvalidInstance);
+    const bool started = ctx.callOnStart(id);
+    INFO("python said: " << ctx.lastError());
+    REQUIRE(started);
+    CHECK(world.registry().get<TransformComponent>(e).position.z == doctest::Approx(3.0f));
 }
 
 #endif // HE_HAVE_PYTHON

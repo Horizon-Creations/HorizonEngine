@@ -351,6 +351,14 @@ struct MaterialAsset : public RuntimeAsset
 	// (routed into the sorted alpha-blend pass regardless of the scalar opacity).
 	uint8_t blendMode = 0;
 
+	// Translucent sort priority baked from the graph's Output node (-8..8, 0 default):
+	// blended draws are ordered by it first, the lower priority drawn first, and back
+	// to front within one priority (RenderSorter::blendedBefore). A material that lies ON
+	// another translucent surface — foam and spray on water — gives itself a higher
+	// priority than that surface, whatever their draws' origins say. Derived at load
+	// like blendMode; a packaged material keeps it in the MTRL tail.
+	int8_t  sortPriority = 0;
+
 	// Domain baked from the graph's Output node (HE::MatDomain as uint8):
 	// 0 Surface (geometry in the world), 1 User Interface (widgets, screen
 	// space, unlit by construction). Derived at load like blendMode, so it is
@@ -521,14 +529,18 @@ struct HorizonCodeClassAsset : public RuntimeAsset
 	// Engine base class this graph derives from. Decides the event catalog the
 	// editor offers and how the runtime hosts the instance. Empty = plain Object
 	// (pre-existing assets carry no CHUNK_HCBC and keep loading as before).
-	// Known values: "Entity", "PlayerCharacter", "PlayerController" — see
+	// Known values: "Entity", "PlayerCharacter", "Player" — see
 	// HorizonCode::engineClasses() for the chain they form.
 	std::string baseClass;
 	// The components an instance of this class brings with it (CHUNK_HCCP), in
 	// the prefab payload format: EntityHost::spawn instantiates this subtree and
 	// binds its root to the new instance. Empty = the class has no body of its
-	// own, which is what a plain Object and a PlayerController normally are.
+	// own, which is what a plain Object and a Player normally are.
 	std::vector<uint8_t> componentBlob;
+	// A native C++ class (CHUNK_HCNC): its class name and its header, relative to
+	// the project's Source/. Both empty = a HorizonCode graph class.
+	std::string nativeClass;
+	std::string nativeHeader;
 };
 
 // A named logical input (e.g. "Jump", "MoveForward"). JSON payload:
@@ -565,7 +577,7 @@ struct EnumTypeAsset : public RuntimeAsset
 
 // Savegame field schema: which typed fields (incl. struct/enum refs) a save of
 // this template carries, with defaults. Same JSON shape as CHUNK_STDF
-// (TypeRegistry::structFromJson round-trips it); consumed by HE::api::save.
+// (TypeRegistry::structFromJson round-trips it); consumed by HE::impl::save.
 struct SaveGameTemplateAsset : public RuntimeAsset
 {
 	std::string json;
@@ -585,6 +597,15 @@ struct ThemeAsset : public RuntimeAsset
 // layer because one "UpperBody" is shared by every layer of every humanoid in a
 // project — see BoneMask/BoneMask.h for the whole argument.
 struct BoneMaskAsset : public RuntimeAsset
+{
+	std::string json;
+};
+
+// An authored camera shake: one HE::ShakeInstance's description (amplitudes,
+// frequency, duration, blends, seed) as JSON. The struct lives in HorizonScene
+// with the shake maths, so it is parsed there (HE::shakeFromJson) — the asset
+// layer only carries the text, as it does for a bone mask.
+struct CameraShakeAsset : public RuntimeAsset
 {
 	std::string json;
 };

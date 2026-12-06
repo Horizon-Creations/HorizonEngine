@@ -363,7 +363,7 @@ std::vector<SettingDesc> buildCatalog()
 	// ── Rendering ▸ Post-Processing ─────────────────────────────────────────
 	t.push_back(enumRow("postProcess.antiAliasing", "Anti-Aliasing",
 	                    "Post-Processing", "aa", &EditorConfig::AntiAliasing,
-	                    { "Off", "FXAA", "SMAA", "TAA", "MetalFX" },
+	                    { "Off", "FXAA", "SMAA", "TAA", "MetalFX", "FSR", "DLSS", "XeSS" },
 	                    "Methods the backend cannot do fall back at push time."));
 	t.push_back(floatRow("postProcess.aaSharpness", "AA Sharpness", "Post-Processing",
 	                     "aa", &EditorConfig::AASharpness, 0.0, 1.0,
@@ -371,6 +371,12 @@ std::vector<SettingDesc> buildCatalog()
 	t.push_back(floatRow("postProcess.renderScale", "Render Scale", "Post-Processing",
 	                     "aa", &EditorConfig::RenderScale, 0.25, 2.0,
 	                     "< 1 upscales, > 1 supersamples."));
+	t.push_back(intRow("postProcess.frameGeneration", "Frame Generation", "Post-Processing",
+	                   "aa", &EditorConfig::FrameGeneration, 1, 6,
+	                   "Packaged game: frames shown per rendered one (1 = off), with FSR, DLSS, XeSS or MetalFX."));
+	t.push_back(boolRow("postProcess.frameGenerationDynamic", "Dynamic Frame Generation", "Post-Processing",
+	                    "aa", &EditorConfig::FrameGenerationDynamic,
+	                    "Packaged game with DLSS: generate as many frames as the display's rate needs, Frame Generation at most."));
 	t.push_back(boolRow("postProcess.specularAA", "Specular AA", "Post-Processing",
 	                    "aa", &EditorConfig::SpecularAA,
 	                    "Roughness regularization against shading aliasing."));
@@ -410,7 +416,7 @@ std::vector<SettingDesc> buildCatalog()
 	                     1.0, 22.0, "f-number: f/1.4 blurs most, f/22 next to nothing."));
 	t.push_back(boolRow("postProcess.motionBlurEnabled", "Motion Blur", "Post-Processing",
 	                    "motionblur", &EditorConfig::MotionBlurEnabled,
-	                    "Camera motion blur (OpenGL, Metal)."));
+	                    "Camera motion blur (every GPU backend)."));
 	t.push_back(floatRow("postProcess.motionBlurIntensity", "Shutter",
 	                     "Post-Processing", "motionblur", &EditorConfig::MotionBlurIntensity,
 	                     0.0, 2.0, "Fraction of a frame's motion in the streak; 0.5 = 180° shutter."));
@@ -471,6 +477,10 @@ std::vector<SettingDesc> buildCatalog()
 	                    "gpuparticles", &EditorConfig::GpuParticles,
 	                    "Simulate rain/snow on the GPU instead of the CPU pool. The "
 	                    "backend gates it."));
+	t.push_back(floatRow("effects.particleDensity", "Particle Density", "Effects",
+	                     "particledensity", &EditorConfig::ParticleDensity, 0.1, 1.0,
+	                     "Share of every emitter's and the weather's particles that is drawn "
+	                     "(the VFX quality level)."));
 	t.push_back(boolRow("effects.weatherSoundInEditor", "Weather Sounds in Edit Mode", "Effects",
 	                    "weathersound", &EditorConfig::WeatherSoundInEditor,
 	                    "Hear the scene's weather (rain, wind, snow, storm, thunder) in the "

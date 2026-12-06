@@ -28,7 +28,7 @@
 
 using HorizonCode::PinType;
 using HorizonCode::Value;
-using HE::api::CppForm;
+using HE::impl::CppForm;
 
 namespace {
 
@@ -39,17 +39,28 @@ std::string groupOf(const char* id)
     const std::string s = id;
     return s.substr(0, s.find('.'));
 }
+// A public row's module and submodule ("Core.Timer" of "Core.Timer.after").
+std::string subgroupOf(const char* id)
+{
+    const std::string s = id;
+    const size_t dot = s.find('.');
+    return dot == std::string::npos ? s : s.substr(0, s.find('.', dot + 1));
+}
 
 // Groups whose rows are compiled but not RUN here, because running them does
 // something to the machine (dialogs, processes, files, the network, the window)
 // or reads process-wide state that two consecutive calls see differently (a
-// timer handle, a random draw, the clock). The list is asserted below, so it
-// cannot grow without somebody reading this.
+// timer handle, a random draw, the clock). A group is a registry group or a
+// public Module.Submodule. The list is asserted below, so it cannot grow
+// without somebody reading this.
 const std::set<std::string> kNotRun = {
-    "anticheat", "app", "clipboard", "cursor", "datetime", "db", "dialog", "fs",
-    "http", "log", "net", "prefs", "print", "process", "random", "save", "scene",
-    "settings", "streaming", "time", "timer", "window",
+    "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
+    "Core.Timer", "Net", "Platform.App", "Platform.Clipboard", "Platform.Menu",
+    "Platform.Notification", "Platform.Printing", "Platform.Process", "Platform.Tray",
+    "Platform.Window",
+    "Settings", "Storage", "UI.Cursor", "UI.Dialog", "World.Level", "World.Streaming",
 };
+bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 
 // A deterministic argument of the pin's type. Ints are the probe entity, so the
 // rows that act on an entity act on a real one in the world pass.
@@ -74,10 +85,10 @@ Value scalarSample(PinType t, int entity)
     }
 }
 
-VV samplesFor(const HE::api::ApiFn& fn, int entity)
+VV samplesFor(const HE::impl::ApiFn& fn, int entity)
 {
     VV a;
-    for (const HE::api::ApiParam& p : fn.params)
+    for (const HE::impl::ApiParam& p : fn.params)
     {
         if (!p.isArray) { a.push_back(scalarSample(p.type, entity)); continue; }
         Value arr = Value::ofArray(p.type);
@@ -166,13 +177,13 @@ Entity makeProbe(HorizonWorld& w)
 // The rows the passes below run, in registry order, except that whatever
 // destroys goes last: the world pass would otherwise spend every row after
 // entity.destroy on a dead probe.
-std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> runnable()
+std::vector<std::pair<const HE::impl::ApiFn*, const he_api_direct::Row*>> runnable()
 {
-    std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> out, last;
+    std::vector<std::pair<const HE::impl::ApiFn*, const he_api_direct::Row*>> out, last;
     for (const he_api_direct::Row& r : he_api_direct::rows())
     {
-        const HE::api::ApiFn* fn = HE::api::find(r.id);
-        if (!fn || kNotRun.count(groupOf(r.id))) continue;
+        const HE::impl::ApiFn* fn = HE::impl::find(r.id);
+        if (!fn || notRun(r.id)) continue;
         (std::strstr(r.id, "destroy") ? last : out).push_back({ fn, &r });
     }
     out.insert(out.end(), last.begin(), last.end());
@@ -184,7 +195,7 @@ std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> runnabl
 TEST_CASE("Engine API direct: one direct call per row that has a form, in registry order")
 {
     std::vector<std::string> expected, thunks;
-    for (const auto& fn : HE::api::registry())
+    for (const auto& fn : HE::impl::registry())
         (fn.cppForm == CppForm::Thunk ? thunks : expected).push_back(fn.id);
     std::vector<std::string> generated;
     for (const auto& r : he_api_direct::rows()) generated.push_back(r.id);
@@ -194,15 +205,19 @@ TEST_CASE("Engine API direct: one direct call per row that has a form, in regist
     // (EngineApi.cpp, kThunkRows), so it has to show up here.
     std::sort(thunks.begin(), thunks.end());
     CHECK(thunks == std::vector<std::string>{
-        "net.callAllClients", "net.callClient", "net.callServer",
-        "physics.pollJointBroken", "physics.raycastAll",
-        "save.create", "save.load",
-        "water.levelAt", "water.pollImmersion", "water.surfaceAt" });
+        "Audio.AudioBus.AudioBus", "Audio.AudioBus.isValid", "Audio.AudioBus.name",
+        "Content.Assets.load", "Net.Rpc.callAllClients", "Net.Rpc.callClient", "Net.Rpc.callServer",
+        "Net.Session.lanSessions", "Physics.Query.raycastAll", "Scripting.HorizonCode.variable",
+        "Settings.Audio.buses", "Settings.Display.availableResolutions",
+        "Settings.Display.resolution", "Settings.Display.setResolution",
+        "Storage.SaveGame.setStruct", "Storage.SaveGame.structValue",
+        "World.Level.Zone.level", "World.Level.available", "World.Level.loadedZones",
+        "World.Streaming.cellAt", "World.Streaming.isLoaded" });
 }
 
 TEST_CASE("Engine API direct: every engine event's hook has the signature the emitter writes")
 {
-    // The generated file overrides each hook with HE::api::cpp::hookParams —
+    // The generated file overrides each hook with HE::impl::cpp::hookParams —
     // the list HcCodegen writes too — so this count is the number of hooks
     // that compiled.
     CHECK(he_api_direct::engineEventHookCount() == HorizonCode::engineEvents().size());
@@ -211,7 +226,7 @@ TEST_CASE("Engine API direct: every engine event's hook has the signature the em
 TEST_CASE("Engine API direct: the groups that are compiled but not run are real groups")
 {
     std::set<std::string> groups;
-    for (const auto& fn : HE::api::registry()) groups.insert(groupOf(fn.id));
+    for (const auto& fn : HE::impl::registry()) { groups.insert(groupOf(fn.id)); groups.insert(subgroupOf(fn.id)); }
     for (const std::string& g : kNotRun)
     {
         INFO("group: " << g);
@@ -224,15 +239,41 @@ TEST_CASE("Engine API direct: the groups that are compiled but not run are real 
 TEST_CASE("Engine API direct: same answer as invoke on a null Ctx")
 {
     // Every handle null: each row's tolerance answer, the same either way.
-    HE::api::perm::set({});
+    HE::impl::perm::set({});
     for (const auto& [fn, row] : runnable())
     {
-        HE::api::Ctx a, b;
+        HE::impl::Ctx a, b;
         const VV args = samplesFor(*fn, 1);
         const VV direct = row->call(a, args);
         const VV viaInvoke = fn->invoke(b, args);
         checkSame(fn->id, direct, viaInvoke);
+        if (row->member)
+        {
+            HE::impl::Ctx m;
+            checkSame(fn->id, row->member(m, args), viaInvoke);
+        }
     }
+}
+
+TEST_CASE("Engine API direct: every handle row is emitted in its C++ member form too (backlog C)")
+{
+    // hc_codegen --api-direct writes the call through the member as well
+    // (e.transform().forward()), so a hand-written member that is missing or
+    // typed differently stops the he_tests build, and the passes above compare
+    // its answer with invoke's.
+    size_t handleRows = 0, members = 0;
+    for (const he_api_direct::Row& r : he_api_direct::rows())
+    {
+        const HE::impl::ApiFn* fn = HE::impl::find(r.id);
+        REQUIRE(fn != nullptr);
+        const bool isMember = HE::impl::handleRoleOf(*fn).form != HE::impl::HandleForm::None;
+        INFO("row: " << r.id);
+        CHECK((r.member != nullptr) == isMember);
+        handleRows += isMember;
+        members += r.member != nullptr;
+    }
+    CHECK(members == handleRows);
+    CHECK(members >= 100);   // Entity, Transform, Body, Sound, Widget… not a token sample
 }
 
 TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in lockstep")
@@ -241,24 +282,29 @@ TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in l
     // same order with the same arguments — so A and B stay twins exactly as
     // long as the two paths do the same thing, and every later row reads the
     // state the earlier ones left.
-    HE::api::perm::set({});
+    HE::impl::perm::set({});
     HorizonWorld worldA, worldB;
     const Entity probeA = makeProbe(worldA);
     const Entity probeB = makeProbe(worldB);
     REQUIRE(static_cast<uint32_t>(probeA) == static_cast<uint32_t>(probeB));
     const int probe = static_cast<int>(static_cast<uint32_t>(probeA));
 
-    HE::api::Ctx a{ &worldA, nullptr, nullptr };
-    HE::api::Ctx b{ &worldB, nullptr, nullptr };
+    // World C takes each row's member form where it has one (the same call
+    // otherwise), so it stays the twin of A and B too.
+    HorizonWorld worldC;
+    REQUIRE(static_cast<uint32_t>(makeProbe(worldC)) == static_cast<uint32_t>(probeA));
+    HE::impl::Ctx a{ &worldA, nullptr, nullptr };
+    HE::impl::Ctx b{ &worldB, nullptr, nullptr };
+    HE::impl::Ctx cm{ &worldC, nullptr, nullptr };
     // Two rounds: registry order puts most getters before their setter
     // (getPosition, then setPosition), so only the second round's getters read
     // what the first round's setters wrote. The destroying rows run once, at
     // the very end, as in runnable().
     size_t ran = 0, worldDependent = 0;
-    std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> keep, destroy;
+    std::vector<std::pair<const HE::impl::ApiFn*, const he_api_direct::Row*>> keep, destroy;
     for (const auto& r : runnable())
         (std::strstr(r.first->id, "destroy") ? destroy : keep).push_back(r);
-    std::vector<std::pair<const HE::api::ApiFn*, const he_api_direct::Row*>> twice = keep;
+    std::vector<std::pair<const HE::impl::ApiFn*, const he_api_direct::Row*>> twice = keep;
     twice.insert(twice.end(), keep.begin(), keep.end());
     twice.insert(twice.end(), destroy.begin(), destroy.end());
     for (const auto& [fn, row] : twice)
@@ -267,10 +313,11 @@ TEST_CASE("Engine API direct: same answer as invoke on two identical worlds in l
         const VV direct = row->call(a, args);
         const VV viaInvoke = fn->invoke(b, args);
         checkSame(fn->id, direct, viaInvoke);
+        checkSame(fn->id, (row->member ? row->member : row->call)(cm, args), viaInvoke);
         ++ran;
         // How much of this pass is about the world at all: rows whose answer
         // here is not their null-Ctx answer.
-        HE::api::Ctx none;
+        HE::impl::Ctx none;
         if (mismatches(viaInvoke, fn->invoke(none, args)) > 0)
         {
             ++worldDependent;
@@ -289,14 +336,14 @@ TEST_CASE("Engine API direct: the lockstep pass notices two worlds that differ")
     // twins (the probe stands somewhere else in A) has to see it, or a pass
     // that compares nothing would look exactly like one that found no
     // difference.
-    HE::api::perm::set({});
+    HE::impl::perm::set({});
     HorizonWorld worldA, worldB;
     const Entity probeA = makeProbe(worldA);
     makeProbe(worldB);
     const int probe = static_cast<int>(static_cast<uint32_t>(probeA));
-    HE::api::Ctx a{ &worldA, nullptr, nullptr };
-    HE::api::Ctx b{ &worldB, nullptr, nullptr };
-    HE::api::transform::setPosition(a, static_cast<HE::api::Entity>(probe), { 9.0f, 9.0f, 9.0f });
+    HE::impl::Ctx a{ &worldA, nullptr, nullptr };
+    HE::impl::Ctx b{ &worldB, nullptr, nullptr };
+    HE::impl::transform::setPosition(a, static_cast<HE::impl::Entity>(probe), { 9.0f, 9.0f, 9.0f });
 
     size_t differ = 0;
     for (const auto& [fn, row] : runnable())
@@ -312,25 +359,36 @@ TEST_CASE("Engine API direct: 0 for a self-default pin is the caller, through en
     // The registry's thunk turns an empty Entity pin into the caller; a direct
     // call asks entityOrSelf for the same thing. With no caller (no runtime)
     // both keep the 0 they were given.
-    HE::api::Ctx c;
-    CHECK(HE::api::entityOrSelf(c, 7u, "test") == 7u);
-    CHECK(HE::api::entityOrSelf(c, 0u, "test") == 0u);
-    CHECK(HE::api::widgetOrSelf(c, 5u, "test") == 5u);
-    CHECK(HE::api::widgetOrSelf(c, 0u, "test") == 0u);
+    HE::impl::Ctx c;
+    CHECK(Engine::detail::entityOrSelf(c, 7u, "test") == 7u);
+    CHECK(Engine::detail::entityOrSelf(c, 0u, "test") == 0u);
+    CHECK(Engine::detail::widgetOrSelf(c, 5u, "test") == 5u);
+    CHECK(Engine::detail::widgetOrSelf(c, 0u, "test") == 0u);
 
     // The emitter routes exactly the selfDefault pins through it.
-    const HE::api::ApiFn* jump = HE::api::find("transform.setPosition");
+    const HE::impl::ApiFn* jump = HE::impl::find("World.Transform.setPosition");
     REQUIRE(jump != nullptr);
     REQUIRE(jump->params[0].selfDefault);
-    CHECK(HE::api::cpp::callExpr(*jump, "api", { "e", "p" }) ==
-          "HE::api::transform::setPosition(api, HE::api::entityOrSelf(api, e, \"transform.setPosition\"), p)");
-    const HE::api::ApiFn* sine = HE::api::find("math.sin");
+    CHECK(HE::impl::cpp::callExpr(*jump, "api", { "e", "p" }) ==
+          "Engine::World::Transform::setPosition(Engine::detail::entityOrSelf(api, e, \"World.Transform.setPosition\"), p)");
+    // Backlog B item 30: generated C++ gives an unwired Widget pin the caller,
+    // a wired one widgetOrNone (0 warns and stays 0).
+    const HE::impl::ApiFn* hide = HE::impl::find("UI.Widget.hide");
+    REQUIRE(hide != nullptr);
+    const std::vector<bool> unwired{ false }, wired{ true };
+    CHECK(HE::impl::cpp::callExpr(*hide, "api", { "0u" }, &unwired) ==
+          "Engine::UI::Widget::hide(Engine::detail::widgetOrSelf(api, 0u, \"UI.Widget.hide\"))");
+    CHECK(HE::impl::cpp::callExpr(*hide, "api", { "w" }, &wired) ==
+          "Engine::UI::Widget::hide(Engine::detail::widgetOrNone(api, w, \"UI.Widget.hide\"))");
+    CHECK(Engine::detail::widgetOrNone(c, 0u, "test") == 0u);
+    CHECK(Engine::detail::widgetOrNone(c, 4u, "test") == 4u);
+    const HE::impl::ApiFn* sine = HE::impl::find("Core.Math.sin");
     REQUIRE(sine != nullptr);
     CHECK(sine->cppForm == CppForm::Free);
-    CHECK(HE::api::cpp::callExpr(*sine, "api", { "x" }) == "HE::api::math::sin(x)");
-    const HE::api::ApiFn* all = HE::api::find("physics.raycastAll");
+    CHECK(HE::impl::cpp::callExpr(*sine, "api", { "x" }) == "Engine::Core::Math::sin(x)");
+    const HE::impl::ApiFn* all = HE::impl::find("Physics.Query.raycastAll");
     REQUIRE(all != nullptr);
-    CHECK(HE::api::cpp::callExpr(*all, "api", { "o", "d", "m" }).empty());
+    CHECK(HE::impl::cpp::callExpr(*all, "api", { "o", "d", "m" }).empty());
 }
 
 namespace {
@@ -344,14 +402,13 @@ public:
     const char* classKey() const override { return "test/DirectSpawner.hasset"; }
     void spawnDirect()
     {
-        HE::api::Scope api(m_ctx);
-        HE::api::entity::spawnClass(api, "test/Child.hasset", 1.0f, 2.0f, 3.0f);
+        Engine::Scripting::HorizonCode::Scope api(m_ctx);
+        HE::impl::entity::spawnClass(api, "test/Child.hasset", 1.0f, 2.0f, 3.0f);
     }
     void spawnDispatched()
     {
-        ::hc::callApi(m_ctx, "entity.spawnClass",
-                      { Value::ofString("test/Child.hasset"), Value::ofFloat(1.0f),
-                        Value::ofFloat(2.0f), Value::ofFloat(3.0f) });
+        ::hc::callApi(m_ctx, "World.Entity.spawnClass",
+                      { Value::ofString("test/Child.hasset"), Value::ofVec3({ 1.0f, 2.0f, 3.0f }) });
     }
 };
 
@@ -375,7 +432,7 @@ TEST_CASE("Engine API direct: Scope gets the host's Ctx and names the caller as 
     // One builder for both seams, as in both applications.
     auto build = [&](InstanceId self)
     {
-        HE::api::Ctx c;
+        HE::impl::Ctx c;
         c.runtime = &rt;
         c.self = self;
         c.createObject = svc.createObject;
@@ -383,12 +440,12 @@ TEST_CASE("Engine API direct: Scope gets the host's Ctx and names the caller as 
     };
     svc.callApi = [&](InstanceId self, const std::string& id, const VV& args) -> VV
     {
-        const HE::api::ApiFn* fn = HE::api::find(id);
+        const HE::impl::ApiFn* fn = HE::impl::find(id);
         if (!fn) return {};
-        HE::api::Ctx c = build(self);
+        HE::impl::Ctx c = build(self);
         return fn->invoke(c, args);
     };
-    svc.apiCtx = [&](InstanceId self, HE::api::Ctx& out) { out = build(self); };
+    svc.apiCtx = [&](InstanceId self, HE::impl::Ctx& out) { out = build(self); };
     rt.setServices(svc);
 
     auto owned = makeCompiled<Spawner>();
@@ -405,7 +462,7 @@ TEST_CASE("Engine API direct: Scope gets the host's Ctx and names the caller as 
 
     // The creator is only pushed while the Scope lives.
     {
-        HE::api::Scope outer(build(spId));
+        Engine::Scripting::HorizonCode::Scope outer(build(spId));
     }
     const InstanceId after = rt.add(child, {}, { "test/Child.hasset", "Object" });
     CHECK(rt.creatorOf(after) == 0);
@@ -414,8 +471,8 @@ TEST_CASE("Engine API direct: Scope gets the host's Ctx and names the caller as 
 TEST_CASE("Engine API direct: an unbound Context gives the null Ctx")
 {
     HorizonCode::Context unbound;
-    HE::api::Scope api(unbound);
+    Engine::Scripting::HorizonCode::Scope api(unbound);
     CHECK(api.ctx().world == nullptr);
     CHECK(api.ctx().runtime == nullptr);
-    CHECK(HE::api::entity::self(api) == 0u);
+    CHECK(HE::impl::entity::self(api) == 0u);
 }

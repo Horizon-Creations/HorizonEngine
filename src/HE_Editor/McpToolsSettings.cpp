@@ -224,7 +224,7 @@ std::vector<ProjSetting> buildProjectCatalog()
 	t.push_back(strProj("project.defaultSaveTemplate", "Default Save Template",
 	                    "Application", &ProjectData::defaultSaveTemplate,
 	                    "Content-relative path of the SaveGameTemplate asset "
-	                    "save.create() uses. Empty = the project's single "
+	                    "Storage.SaveGame.create() uses. Empty = the project's single "
 	                    "template if it has exactly one."));
 
 	// ── Look ────────────────────────────────────────────────────────────────

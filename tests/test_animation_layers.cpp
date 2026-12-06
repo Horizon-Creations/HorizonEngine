@@ -701,27 +701,27 @@ TEST_CASE("EngineApi animator.*Layer* steers a layer from gameplay")
     lc.layers.push_back(l);
     rig->world.addComponent(rig->entity, lc);
 
-    HE::api::Ctx ctx{ &rig->world, nullptr, &rig->cm };
-    const auto eid = (int)(HE::api::Entity)rig->entity;
+    HE::impl::Ctx ctx{ &rig->world, nullptr, &rig->cm };
+    const auto eid = (int)(HE::impl::Entity)rig->entity;
     auto call = [&](const char* id, std::vector<HorizonCode::Value> a)
-    { return HE::api::find(id)->invoke(ctx, a); };
+    { return HE::impl::find(id)->invoke(ctx, a); };
     using V = HorizonCode::Value;
 
-    const auto names = call("animator.layerNames", { V::ofInt(eid) })[0];
+    const auto names = call("Animation.Animator.layerNames", { V::ofInt(eid) })[0];
     REQUIRE(names.items.size() == 1);
     CHECK(names.items[0].s == "UpperBody");
 
-    CHECK(call("animator.getLayerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
+    CHECK(call("Animation.Animator.layerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
           == doctest::Approx(0.0f));
 
-    call("animator.setLayerWeight", { V::ofInt(eid), V::ofString("UpperBody"), V::ofFloat(0.6f) });
-    CHECK(call("animator.getLayerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
+    call("Animation.Animator.setLayerWeight", { V::ofInt(eid), V::ofString("UpperBody"), V::ofFloat(0.6f) });
+    CHECK(call("Animation.Animator.layerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
           == doctest::Approx(0.6f));
 
     // Clamped, and clamped where the read can see it: a script that writes 5 and
     // reads back 5 would be told something the pose never used.
-    call("animator.setLayerWeight", { V::ofInt(eid), V::ofString("UpperBody"), V::ofFloat(5.0f) });
-    CHECK(call("animator.getLayerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
+    call("Animation.Animator.setLayerWeight", { V::ofInt(eid), V::ofString("UpperBody"), V::ofFloat(5.0f) });
+    CHECK(call("Animation.Animator.layerWeight", { V::ofInt(eid), V::ofString("UpperBody") })[0].f
           == doctest::Approx(1.0f));
 
     // playLayer restarts the playhead AND re-primes the notifies, so a one-shot
@@ -729,7 +729,7 @@ TEST_CASE("EngineApi animator.*Layer* steers a layer from gameplay")
     SceneSystems::tickAnimation(rig->world, rig->cm, 0.1f);
     CHECK(rig->layers().layers[0].playbackTime == doctest::Approx(0.1f));
 
-    call("animator.playLayer", { V::ofInt(eid), V::ofString("UpperBody") });
+    call("Animation.Animator.playLayer", { V::ofInt(eid), V::ofString("UpperBody") });
     CHECK(rig->layers().layers[0].playbackTime == doctest::Approx(0.0f));
     CHECK_FALSE(rig->layers().layers[0].notifiesPrimed);
 
@@ -739,13 +739,13 @@ TEST_CASE("EngineApi animator.*Layer* steers a layer from gameplay")
 
     // An unknown layer name, and an entity with no layers at all, answer rather
     // than crash — a typo in a graph must be inert, not fatal.
-    CHECK_NOTHROW(call("animator.setLayerWeight", { V::ofInt(eid), V::ofString("nope"), V::ofFloat(1.0f) }));
-    CHECK(call("animator.getLayerWeight", { V::ofInt(eid), V::ofString("nope") })[0].f
+    CHECK_NOTHROW(call("Animation.Animator.setLayerWeight", { V::ofInt(eid), V::ofString("nope"), V::ofFloat(1.0f) }));
+    CHECK(call("Animation.Animator.layerWeight", { V::ofInt(eid), V::ofString("nope") })[0].f
           == doctest::Approx(0.0f));
 
     entt::entity bare = rig->world.createEntity();
     rig->world.addComponent(bare, TransformComponent{});
-    const auto bid = (int)(HE::api::Entity)bare;
-    CHECK_NOTHROW(call("animator.setLayerWeight", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
-    CHECK(call("animator.layerNames", { V::ofInt(bid) })[0].items.empty());
+    const auto bid = (int)(HE::impl::Entity)bare;
+    CHECK_NOTHROW(call("Animation.Animator.setLayerWeight", { V::ofInt(bid), V::ofString("x"), V::ofFloat(1.0f) }));
+    CHECK(call("Animation.Animator.layerNames", { V::ofInt(bid) })[0].items.empty());
 }

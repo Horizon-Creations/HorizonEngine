@@ -76,6 +76,12 @@ TEST_CASE("Dev stats: the compact card carries the editor's numbers and nothing 
 	CHECK(has(lines, "VRAM 3200 / 8192 MB"));
 	CHECK_FALSE(has(lines, "Occluded"));
 	CHECK_FALSE(has(lines, "Renderer"));      // that is the extended block
+	CHECK_FALSE(has(lines, "Shown"));         // one image per rendered frame: nothing to add to the FPS line
+
+	// Frame generation: the display gets two images per rendered frame, so the card says what it shows.
+	in.gpu.framesShown = 2;
+	CHECK(has(HE::formatDevStats(in, false), "Shown 286 FPS (2x)"));
+	in.gpu.framesShown = 1;
 
 	// A backend that does not measure the GPU or the VRAM leaves the lines OUT: a 0
 	// or a -1 there would read as a measurement.
