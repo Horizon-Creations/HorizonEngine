@@ -32,7 +32,21 @@ namespace HE
 
 // ORDER IS IDENTITY: mat_gen derives each file's UUID from its position after
 // the four materials it already writes. Append, never reorder.
-enum class UIEffectMaterial : uint8_t { Sheen = 0, Pulse, Glow, Dissolve, COUNT };
+// Not here on purpose: gradient, border and drop shadow — those are properties
+// every element already has (UIElement.h), and a material that repeats one is
+// a second way to do the same thing.
+enum class UIEffectMaterial : uint8_t
+{
+    Sheen = 0, Pulse, Glow, Dissolve,
+    Glass,        // what is behind the element, blurred and tinted with its colour
+    Stripes,      // diagonal stripes that run: a busy bar
+    Scanlines,    // dark lines across, rolling: an old screen
+    Ripple,       // rings that widen from the middle: a ping
+    Spinner,      // an arc going round a ring: "loading"
+    Wipe,         // the element uncovered from the left as Amount goes 0..1
+    InnerShadow,  // darker towards its own outline: pressed in
+    COUNT
+};
 
 // "UI_Sheen" … — the asset's name and its file stem.
 HE_API const char* uiEffectMaterialName(UIEffectMaterial m);

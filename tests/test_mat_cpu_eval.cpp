@@ -589,4 +589,65 @@ TEST_CASE("UI effect materials: each does what its name says, on the element's o
         // The colour is the element's, untouched: only the alpha is the effect.
         CHECK(approx(run(p, { 0.5f, 0.5f }, {}, base).r, base.r));
     }
+    SUBCASE("Glass: reads what is behind the element")
+    {
+        CHECK(compiled(HE::UIEffectMaterial::Glass).usesBackdrop());
+    }
+    SUBCASE("Stripes: a stripe every 2 x Size pixels along the diagonal, and it runs")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Stripes);
+        HE::MatCpuElement el; el.size = { 100.0f, 20.0f };
+        CHECK(approx(run(p, { 0.16f, 0.0f }, el, base, 0.0f).r, base.r + 0.25f));   // 16 px along: mid stripe
+        CHECK(approx(run(p, { 0.0f, 0.0f }, el, base, 0.0f).r, base.r));            // between two
+        // Speed 40 px/s: after 0.4 s the stripe that was 16 px away is here.
+        CHECK(approx(run(p, { 0.0f, 0.0f }, el, base, 0.4f).r, base.r + 0.25f));
+    }
+    SUBCASE("Scanlines: dark on the line, the plain colour between two")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Scanlines);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        CHECK(approx(run(p, { 0.5f, 0.0f }, el, base, 0.0f).g, base.g * 0.7f));
+        // 2 px on, Spacing 4. Loose: the divisor's zero guard moves it a hair.
+        CHECK(run(p, { 0.5f, 0.05f }, el, base, 0.0f).g == doctest::Approx(base.g).epsilon(0.001));
+    }
+    SUBCASE("Ripple: rings round the middle, round on an element that is not square")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Ripple);
+        HE::MatCpuElement el; el.size = { 200.0f, 100.0f };
+        CHECK(approx(run(p, { 0.5f, 0.5f }, el, base, 0.0f).r, base.r));            // the middle: between rings
+        CHECK(run(p, { 0.6f, 0.5f }, el, base, 0.0f).r == doctest::Approx(base.r + 0.3f).epsilon(0.001));   // 20 px right: a crest
+        CHECK(run(p, { 0.5f, 0.7f }, el, base, 0.0f).r == doctest::Approx(base.r + 0.3f).epsilon(0.001));   // 20 px down: the same crest
+    }
+    SUBCASE("Spinner: an arc on the largest ring that fits, going round, nothing in the middle")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Spinner);
+        HE::MatCpuElement el; el.size = { 200.0f, 100.0f };
+        // The ring is 48 px out (half the height less half of Thickness 4).
+        const glm::vec2 right(0.74f, 0.5f), left(0.26f, 0.5f), bottom(0.5f, 0.98f), middle(0.5f, 0.5f);
+        CHECK(run(p, right, el, base, 0.0f).a == doctest::Approx(1.0f).epsilon(0.001));   // the head starts on the right
+        CHECK(approx(run(p, left,  el, base, 0.0f).a, 0.0f));
+        CHECK(run(p, middle, el, base, 0.0f).a == 0.0f);          // and not a NaN
+        CHECK(run(p, bottom, el, base, 0.25f).a == doctest::Approx(1.0f).epsilon(0.001));   // a quarter turn on (y runs down)
+        CHECK(run(p, right, el, base, 0.25f).a < 0.2f);
+    }
+    SUBCASE("Wipe: Amount 0 shows nothing, 1 everything, in between the left part")
+    {
+        HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Wipe);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        const glm::vec2 leftEdge(0.01f, 0.5f), leftPart(0.2f, 0.5f), rightPart(0.8f, 0.5f), rightEdge(0.99f, 0.5f);
+        CHECK(approx(run(p, leftPart,  el, base).a, 1.0f));       // Amount 0.5
+        CHECK(approx(run(p, rightPart, el, base).a, 0.0f));
+        p.bindParams({ "Amount" }, { 0.0f, 0, 0, 0 });
+        CHECK(approx(run(p, leftEdge, el, base).a, 0.0f));
+        p.bindParams({ "Amount" }, { 1.0f, 0, 0, 0 });
+        CHECK(approx(run(p, rightEdge, el, base).a, 1.0f));
+    }
+    SUBCASE("Inner shadow: darker at the edge, the plain colour in the middle")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::InnerShadow);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        // 2 px in with Width 10: four fifths of Strength 0.5.
+        CHECK(run(p, { 0.5f, 0.05f }, el, base).g == doctest::Approx(base.g * 0.6f).epsilon(0.01));
+        CHECK(approx(run(p, { 0.5f, 0.5f }, el, base).g, base.g));
+    }
 }

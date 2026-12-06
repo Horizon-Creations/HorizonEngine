@@ -125,6 +125,22 @@ constexpr int kOutBaseColor = 0;
 constexpr int kOutOpacity   = 5;
 constexpr float kTau        = 6.2831853f;
 
+// 1 inside the element's own rounded outline, one pixel of antialiasing. A
+// material draws its whole quad, corners included, without it.
+int outline(B& b)
+{
+    return b.un(T::Saturate, b.op(T::Add, b.node(T::BorderDistance), b.k(0.5f)));
+}
+// The Output of a material that covers the element: `color`, cut to the
+// outline. Translucent for that cut alone — a rounded button with one of these
+// on it used to come out square.
+void surface(B& b, int color)
+{
+    const int out = b.output(MatBlendMode::Translucent);
+    b.link(color,      0, out, kOutBaseColor);
+    b.link(outline(b), 0, out, kOutOpacity);
+}
+
 // A highlight that sweeps across the element, tilted so it reads as a
 // reflection and not as a wipe. Element UV, so it runs from one side of THIS
 // element to the other whatever its size.
@@ -151,7 +167,7 @@ MaterialGraph sheen()
 
     const int base = b.node(T::VertexColor);
     const int lit  = b.op(T::Add, base, b.op(T::Multiply, band, strength));
-    b.link(lit, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
+    surface(b, lit);
     return canonical(std::move(b.g));
 }
 
@@ -173,7 +189,7 @@ MaterialGraph pulse()
     b.link(wave,      0, level, 2);
 
     const int base = b.node(T::VertexColor);
-    b.link(b.op(T::Multiply, base, level), 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
+    surface(b, b.op(T::Multiply, base, level));
     return canonical(std::move(b.g));
 }
 
@@ -206,7 +222,7 @@ MaterialGraph glow()
     const int amount = b.op(T::Multiply, b.op(T::Multiply, rim, how), strength);
     const int base   = b.node(T::VertexColor);
     const int lit    = b.op(T::Add, base, b.op(T::Multiply, color, amount));
-    b.link(lit, 0, b.output(MatBlendMode::Opaque), kOutBaseColor);
+    surface(b, lit);
     return canonical(std::move(b.g));
 }
 
@@ -239,7 +255,188 @@ MaterialGraph dissolve()
 
     const int out = b.output(MatBlendMode::Translucent);
     b.link(b.node(T::VertexColor), 0, out, kOutBaseColor);
-    b.link(keep, 0, out, kOutOpacity);
+    b.link(b.op(T::Multiply, keep, outline(b)), 0, out, kOutOpacity);
+    return canonical(std::move(b.g));
+}
+
+// ── Shared by the ones below ─────────────────────────────────────────────────
+// A pattern measured in the element's UV stretches with the element (a ring on
+// a wide button is an ellipse), so these work in PIXELS: `fromCentre` false is
+// the distance from the top-left corner, true from the middle.
+struct Px { int x, y; };
+Px pixels(B& b, bool fromCentre)
+{
+    const int uv   = b.un(T::SplitRGBA, b.node(T::ElementUV));
+    const int size = b.node(T::ElementSize);
+    const int off  = b.k(fromCentre ? 0.5f : 0.0f);
+    const int u    = b.op(T::Subtract, uv, off, 0);
+    const int v    = b.op(T::Subtract, uv, off, 1);
+    Px p;
+    p.x = b.op(T::Multiply, u, size, 0, /*Width*/1);
+    p.y = b.op(T::Multiply, v, size, 0, /*Height*/2);
+    return p;
+}
+// 0 at both ends of a repeat and 1 in its middle, for `value` repeating every
+// `period`: the triangle every stripe, line and ring here is cut from.
+int triangle(B& b, int value, int period)
+{
+    const int phase = b.un(T::Fract, b.op(T::Divide, value, b.nonZero(period)));
+    const int away  = b.un(T::Absolute, b.op(T::Subtract, phase, b.k(0.5f)));
+    return b.un(T::OneMinus, b.op(T::Multiply, away, b.k(2.0f)));
+}
+
+// Frosted glass: what was drawn behind the element, blurred, with the element's
+// own colour mixed in by Tint. The colour is the glass's colour, so a dark
+// panel gives smoked glass and a white one milk glass.
+MaterialGraph glass()
+{
+    B b;
+    const int blur = b.param("Blur", 8.0f);
+    const int tint = b.param("Tint", 0.25f);
+
+    const int behind = b.un(T::Backdrop, blur);
+    const int mixed  = b.node(T::Lerp);
+    b.link(behind,                 0, mixed, 0);
+    b.link(b.node(T::VertexColor), 0, mixed, 1);
+    b.link(tint,                   0, mixed, 2);
+
+    surface(b, mixed);
+    return canonical(std::move(b.g));
+}
+
+// Diagonal stripes that run along the element: the bar that says "working on
+// it" without knowing how far it is. Size and Speed are pixels (per second).
+MaterialGraph stripes()
+{
+    B b;
+    const int speed    = b.param("Speed",    40.0f);
+    const int size     = b.param("Size",     16.0f);
+    const int strength = b.param("Strength", 0.25f);
+
+    const Px  p     = pixels(b, false);
+    const int along = b.op(T::Subtract, b.op(T::Add, p.x, p.y), b.op(T::Multiply, b.node(T::Time), speed));
+    const int tri   = triangle(b, along, b.op(T::Multiply, size, b.k(2.0f)));
+    // The triangle crosses 0.5 at a stripe's edge and climbs 1/Size per pixel:
+    // scaled by Size that is a distance in pixels, so the edge is one pixel soft.
+    const int stripe = b.un(T::Saturate,
+        b.op(T::Add, b.op(T::Multiply, b.op(T::Subtract, tri, b.k(0.5f)), size), b.k(0.5f)));
+
+    const int lit = b.op(T::Add, b.node(T::VertexColor), b.op(T::Multiply, stripe, strength));
+    surface(b, lit);
+    return canonical(std::move(b.g));
+}
+
+// Dark lines across the element, slowly rolling down: a terminal, a hologram,
+// a security monitor. Spacing is pixels from line to line.
+MaterialGraph scanlines()
+{
+    B b;
+    const int spacing  = b.param("Spacing",  4.0f);
+    const int strength = b.param("Strength", 0.3f);
+    const int speed    = b.param("Speed",    12.0f);
+
+    const Px  p    = pixels(b, false);
+    const int y    = b.op(T::Add, p.y, b.op(T::Multiply, b.node(T::Time), speed));
+    const int dark = b.un(T::OneMinus, triangle(b, y, spacing));          // 1 on the line
+    const int keep = b.un(T::OneMinus, b.op(T::Multiply, dark, strength));
+    surface(b, b.op(T::Multiply, b.node(T::VertexColor), keep));
+    return canonical(std::move(b.g));
+}
+
+// Rings that widen from the middle of the element: a ping on a map marker, a
+// button that wants to be pressed. Round on any element, whatever its shape.
+MaterialGraph ripple()
+{
+    B b;
+    const int speed    = b.param("Speed",    60.0f);
+    const int spacing  = b.param("Spacing",  40.0f);
+    const int strength = b.param("Strength", 0.3f);
+
+    const Px  p   = pixels(b, true);
+    const int r2  = b.op(T::Add, b.op(T::Multiply, p.x, p.x), b.op(T::Multiply, p.y, p.y));
+    const int r   = b.op(T::Power, r2, b.k(0.5f));
+    const int tri = triangle(b, b.op(T::Subtract, r, b.op(T::Multiply, b.node(T::Time), speed)), spacing);
+    const int ring = b.op(T::Multiply, tri, tri);                          // a crest, not a ramp
+
+    const int lit = b.op(T::Add, b.node(T::VertexColor), b.op(T::Multiply, ring, strength));
+    surface(b, lit);
+    return canonical(std::move(b.g));
+}
+
+// The "loading" ring: an arc in the element's colour that runs round the
+// largest circle that fits, bright at its head and fading behind and ahead.
+// Nothing else of the element is drawn. Speed is turns per second.
+MaterialGraph spinner()
+{
+    B b;
+    const int speed     = b.param("Speed",     1.0f);
+    const int thickness = b.param("Thickness", 4.0f);
+
+    const Px  p  = pixels(b, true);
+    const int r2 = b.op(T::Add, b.op(T::Multiply, p.x, p.x), b.op(T::Multiply, p.y, p.y));
+    const int r  = b.op(T::Power, r2, b.k(0.5f));
+
+    // Half the shorter side, less half the line: the ring touches the edge.
+    const int size  = b.node(T::ElementSize);
+    const int side  = b.node(T::Lerp);
+    b.link(size, /*Height*/2, side, 0);
+    b.link(size, /*Width*/1,  side, 1);
+    b.link(b.op(T::Less, size, size, 1, 2), 0, side, 2);
+    const int half  = b.op(T::Multiply, thickness, b.k(0.5f));
+    const int mid   = b.op(T::Subtract, b.op(T::Multiply, side, b.k(0.5f)), half);
+    const int onRing = b.un(T::Saturate, b.op(T::Add,
+        b.op(T::Subtract, half, b.un(T::Absolute, b.op(T::Subtract, r, mid))), b.k(0.5f)));
+
+    // How much the pixel's direction agrees with the head's, -1..1. Divided by
+    // the radius instead of normalised: the middle pixel has no direction, and
+    // a normalised zero is a NaN that a mask does not hide.
+    const int angle = b.op(T::Multiply, b.op(T::Multiply, b.node(T::Time), speed), b.k(kTau));
+    const int hx    = b.un(T::Sine, b.op(T::Add, angle, b.k(kTau * 0.25f)));   // cosine
+    const int hy    = b.un(T::Sine, angle);
+    const int agree = b.op(T::Divide, b.op(T::Add, b.op(T::Multiply, p.x, hx), b.op(T::Multiply, p.y, hy)),
+                           b.nonZero(r));
+    const int near  = b.un(T::Saturate, b.op(T::Add, b.op(T::Multiply, agree, b.k(0.5f)), b.k(0.5f)));
+    const int arc   = b.op(T::Multiply, near, b.op(T::Multiply, near, near));
+
+    const int out = b.output(MatBlendMode::Translucent);
+    b.link(b.node(T::VertexColor), 0, out, kOutBaseColor);
+    b.link(b.op(T::Multiply, onRing, arc), 0, out, kOutOpacity);
+    return canonical(std::move(b.g));
+}
+
+// The element uncovered from its left edge as Amount goes from 0 to 1, with a
+// soft front. Dissolve's sibling for things that should appear in ORDER: a
+// line of text, a banner. Drive Amount from a widget animation or a script.
+MaterialGraph wipe()
+{
+    B b;
+    const int amount = b.param("Amount",   0.5f);
+    const int soft   = b.param("Softness", 0.05f);
+
+    // The front runs from 0 to 1 + Softness, so 0 hides all of it and 1 shows
+    // all of it, whatever Softness is.
+    const int u     = b.un(T::SplitRGBA, b.node(T::ElementUV));
+    const int front = b.op(T::Multiply, amount, b.op(T::Add, soft, b.k(1.0f)));
+    const int shown = b.un(T::Saturate, b.op(T::Divide, b.op(T::Subtract, front, u), b.nonZero(soft)));
+
+    const int out = b.output(MatBlendMode::Translucent);
+    b.link(b.node(T::VertexColor), 0, out, kOutBaseColor);
+    b.link(b.op(T::Multiply, shown, outline(b)), 0, out, kOutOpacity);
+    return canonical(std::move(b.g));
+}
+
+// Darker towards its own outline: a field that is set INTO the panel, a slot,
+// a pressed key. Glow's opposite, and it follows the corner radius the same way.
+MaterialGraph innerShadow()
+{
+    B b;
+    const int width    = b.param("Width",    10.0f);
+    const int strength = b.param("Strength", 0.5f);
+
+    const int rim  = b.un(T::Saturate, b.un(T::OneMinus,
+                          b.op(T::Divide, b.node(T::BorderDistance), b.nonZero(width))));
+    const int keep = b.un(T::OneMinus, b.op(T::Multiply, rim, strength));
+    surface(b, b.op(T::Multiply, b.node(T::VertexColor), keep));
     return canonical(std::move(b.g));
 }
 } // namespace
@@ -402,7 +599,9 @@ std::string uiRadialFillMaterialPath() { return "mem://ui-radial-fill"; }
 
 const char* uiEffectMaterialName(UIEffectMaterial m)
 {
-    static constexpr const char* kNames[] = { "UI_Sheen", "UI_Pulse", "UI_Glow", "UI_Dissolve" };
+    static constexpr const char* kNames[] = { "UI_Sheen", "UI_Pulse", "UI_Glow", "UI_Dissolve",
+                                              "UI_Glass", "UI_Stripes", "UI_Scanlines", "UI_Ripple",
+                                              "UI_Spinner", "UI_Wipe", "UI_InnerShadow" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == static_cast<size_t>(UIEffectMaterial::COUNT),
                   "uiEffectMaterialName table out of step with UIEffectMaterial");
     const size_t i = static_cast<size_t>(m);
@@ -422,6 +621,13 @@ std::vector<std::string> uiEffectMaterialParams(UIEffectMaterial m)
     case UIEffectMaterial::Pulse:    return { "Speed", "Min" };
     case UIEffectMaterial::Glow:     return { "Width", "Strength", "Idle", "Glow Color" };
     case UIEffectMaterial::Dissolve: return { "Amount", "Scale" };
+    case UIEffectMaterial::Glass:       return { "Blur", "Tint" };
+    case UIEffectMaterial::Stripes:     return { "Speed", "Size", "Strength" };
+    case UIEffectMaterial::Scanlines:   return { "Spacing", "Strength", "Speed" };
+    case UIEffectMaterial::Ripple:      return { "Speed", "Spacing", "Strength" };
+    case UIEffectMaterial::Spinner:     return { "Speed", "Thickness" };
+    case UIEffectMaterial::Wipe:        return { "Amount", "Softness" };
+    case UIEffectMaterial::InnerShadow: return { "Width", "Strength" };
     default:                         return {};
     }
 }
@@ -433,6 +639,13 @@ MaterialGraph buildUIEffectMaterial(UIEffectMaterial m)
     case UIEffectMaterial::Pulse:    return pulse();
     case UIEffectMaterial::Glow:     return glow();
     case UIEffectMaterial::Dissolve: return dissolve();
+    case UIEffectMaterial::Glass:       return glass();
+    case UIEffectMaterial::Stripes:     return stripes();
+    case UIEffectMaterial::Scanlines:   return scanlines();
+    case UIEffectMaterial::Ripple:      return ripple();
+    case UIEffectMaterial::Spinner:     return spinner();
+    case UIEffectMaterial::Wipe:        return wipe();
+    case UIEffectMaterial::InnerShadow: return innerShadow();
     case UIEffectMaterial::Sheen:
     default:                         return sheen();
     }

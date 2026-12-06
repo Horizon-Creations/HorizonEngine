@@ -811,3 +811,19 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       nie setzt, bekommt also nur das Steuerkreuz. Weg eines echten Pads bis Try nur gelesen, nicht
       gefahren: `Window.cpp:199` startet SDL_INIT_GAMEPAD, das ImGui-SDL3-Backend füllt die Pad-Tasten
       auch ohne NavEnableGamepad (`imgui_impl_sdl3.cpp:891`), ImGui-Nav selbst bleibt aus. Glow/Sheen deckt bei Separator/Toast das ganze Rechteck.
+15. Mehr fertige UI-Materialien (06.12.2026, Mac): `UIEffectMaterial` um sieben verlängert (angehängt, Reihenfolge
+    ist die UUID): `UI_Glass` (Backdrop, Blur/Tint), `UI_Stripes`, `UI_Scanlines`, `UI_Ripple`, `UI_Spinner`,
+    `UI_Wipe` (Amount/Softness), `UI_InnerShadow`. Bauer in `UIEffectMaterials.cpp` (Helfer `pixels`, `triangle`:
+    Muster in Pixeln, nicht in UV, damit ein Ring rund bleibt), Dateien in `EditorDeps/EngineContent/Materials`.
+    Bewusst nicht: Verlauf, Rahmen, Schlagschatten (sind Element-Eigenschaften).
+    - Wurzelfix dabei: ein deckendes Material malte das ganze Quad, ein rundes Element wurde eckig. Alle elf
+      gehen jetzt durch `surface()`/`outline()` (Translucent, auf den eigenen Umriss geschnitten); die vier alten
+      Dateien sind deshalb neu erzeugt (gleiche UUIDs, gleiche Parameter).
+    - `mat_gen` in den Scratchpad, zweimal bytegleich; Water/WaterFoam/WaterSpray/DisplacementDemo gleich wie
+      eingecheckt, nur `UI_*` kopiert. Neue UUIDs `{0x608..0x60E, 1}` kommen in EngineContent sonst nicht vor.
+    - Geprüft: `ctest -j4` 419/419 (ein Lauf mit rotem `test_collab_controller`, einzeln grün: Netz-Flake),
+      je Material eine Verhaltensprüfung in `test_mat_cpu_eval.cpp`, Help-Audit grün. Bild
+      `HE_DUMP_UITEST=effects2` (neu, `EditorApplication.cpp`, `effects2-off` = ohne Material) auf Metal und
+      Vulkan gleich; altes Blatt `effects` auf Metal vorher/nachher bis auf die Zeit-Kacheln gleich.
+    - Nicht geprüft: D3D11/D3D12 (`UI_Glass` ist dort weiß bis Schritt 27), Software-Renderer nur über die
+      CPU-Tests, kein Bild; nichts auf den EngineContent-Server veröffentlicht (braucht das Ja des Owners).

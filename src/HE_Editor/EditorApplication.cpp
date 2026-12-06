@@ -11183,6 +11183,48 @@ void EditorApplication::dumpFrameHeadless()
 				wm.tick(5.0f);
 			}
 	}
+	// HE_DUMP_UITEST=effects2: the ready-made materials after the first four
+	// (UI_Glass … UI_InnerShadow), one rounded panel each, in enum order, over
+	// three bright bars so the glass has something behind it to blur.
+	// HE_DUMP_UITEST=effects2-off: the same panels with no material.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "effects2" || std::string_view(ui) == "effects2-off") && m_editorWorld)
+	{
+		const bool on = std::string_view(ui) == "effects2";
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		const auto panel = [&](float x, float y, float w, float h, glm::vec4 color) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(HE::UIWidgetType::Panel));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+			e.setProp("Color", HE::UIPropValue::ofColor(color));
+			return e;
+		};
+		panel(0.0f, 0.0f, 1280.0f, 720.0f, { 0.12f, 0.13f, 0.16f, 1.0f });
+		panel(0.0f, 110.0f, 1280.0f, 30.0f, { 0.95f, 0.3f, 0.1f, 1.0f });
+		panel(0.0f, 150.0f, 1280.0f, 30.0f, { 0.1f, 0.85f, 0.4f, 1.0f });
+		panel(0.0f, 190.0f, 1280.0f, 30.0f, { 0.95f, 0.85f, 0.1f, 1.0f });
+		int idx = 0;
+		for (int m = static_cast<int>(HE::UIEffectMaterial::Glass); m < static_cast<int>(HE::UIEffectMaterial::COUNT); ++m, ++idx)
+		{
+			HE::UIElement& e = panel(60.0f + static_cast<float>(idx % 4) * 300.0f,
+			                         80.0f + static_cast<float>(idx / 4) * 230.0f, 240.0f, 170.0f,
+			                         { 0.25f, 0.45f, 0.85f, 1.0f });
+			e.cornerRadius = glm::vec4(24.0f);
+			if (on) e.material = HE::uiEffectMaterialPath(static_cast<HE::UIEffectMaterial>(m));
+		}
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiEffect2Witness";
+		wa.path = "__uiEffect2Witness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiEffect2Witness.hasset"))
+				m_editorWorld->widgets().showWidget(inst);
+	}
 	// HE_DUMP_UITEST=text: one line of text at 9, 10, 12, 14, 18 and 24 px, light
 	// on dark and dark on light — what small text looks like on each backend,
 	// for comparing the software rasterizer's glyphs with the GPU's.
