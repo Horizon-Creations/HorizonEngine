@@ -68,7 +68,12 @@ public:
 	void setWaterTable(LandscapeWaterTable table);
 	bool waterEdited() const { return m_water != nullptr; }
 	const LandscapeHlodTable* hlod() const override { return m_base->hlod(); }
-	const LandscapeFarTable* farImage() const override { return m_base->farImage(); }
+	// The far image of the world as it is edited, once the editor baked one (setFarImage, main thread): the pack's own shows the
+	// ground before the edits. The runtime takes it up on its next coarseChanged().
+	const LandscapeFarTable* farImage() const override { return m_far ? m_far.get() : m_base->farImage(); }
+	void setFarImage(std::shared_ptr<const LandscapeFarTable> table) { m_far = std::move(table); }
+	// The pack under the overlay: what a far bake hashes the unedited tiles by.
+	std::shared_ptr<const LandscapeTileSource> baseShared() const { return m_base; }
 	const LandscapeTileSource& base() const { return *m_base; }
 
 	// Main thread. A tile with every level (buildMips); null takes the edit away (the base's tile shows again). The coarse copy is
@@ -109,6 +114,7 @@ public:
 
 private:
 	std::shared_ptr<const LandscapeTileSource> m_base;
+	std::shared_ptr<const LandscapeFarTable> m_far;   // the editor's bake (setFarImage); null: the base's
 	mutable std::mutex m_mutex;
 	std::map<std::pair<int, int>, LandscapeTilePtr> m_tiles;
 	LandscapeCoarseWorld m_coarse;   // a copy of the base's, made at the first edit
@@ -142,13 +148,36 @@ bool landscapeWriteRegionTerrain(const TerrainComponent& terrain, const Landscap
                                  const LandscapeTileTerrainParams& params,
                                  const std::function<LandscapeTilePtr(LandscapeTileKey)>& current,
                                  std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& out,
-                                 const std::vector<uint8_t>* foliageDensity = nullptr);   // the region's (LandscapeRegionTerrain), written back too
+                                 const std::vector<uint8_t>* foliageDensity = nullptr,   // the region's (LandscapeRegionTerrain), written back too
+                                 const std::vector<LandscapeFoliageMask>* foliageMasks = nullptr);   // and the layers' own (side = n x a tile's)
 
 // A streaming rewrite of `packPath` with the overlay's tiles in place of the pack's (water table, cell HLOD and far image carried over):
 // what "bake the edits" and the export's copy do. Written beside and renamed over. `edits` must be an overlay of this pack's world.
 // shortcut: every unchanged tile is decoded once for its share of the coarse world (seconds for 100 km), hand the writer the stored samples
 // when that shows up in an export's time.
-bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error = nullptr);
+//
+// With `change` it is also a job over EVERY tile of the world (the Landscape mode's Fill With Layer, the foliage masks' resets,
+// drying water nobody owns): each tile is read as the overlay shows it and handed to `change`, which says whether it touched it
+// (level 0 only; the mips are made again here). Any thread; `edits` must then be an overlay nobody else writes. `progress`
+// gets (tiles done, tiles in all) and returns false to cancel, which leaves the pack as it was.
+// shortcut: one tile after the other on the calling thread (a tile is decoded and encoded again: about a minute per 10 000),
+// batch them on threads like buildPack when a world of that size is filled often.
+using LandscapeTileChange = std::function<bool(LandscapeTileKey, LandscapeTile&)>;
+bool landscapePackBakeEdits(const std::string& packPath, const LandscapeEditSource& edits, std::string* error = nullptr,
+                            const LandscapeTileChange& change = {}, const std::function<bool(size_t, size_t)>& progress = {});
+
+// The changes the Landscape mode's rows ask for.
+//   Fill With Layer: every texel is `layer` alone. On a world with mixed texture groups the group shares (channels 8-11) stay.
+LandscapeTileChange landscapeFillLayerChange(int layer, bool groupMix);
+//   A foliage mask, the one of all layers (`maskId` 0) or a layer's own: `value` 0..255 fills it, < 0 takes it away (the layer
+//   grows everywhere again). A layer's own mask is made at `side` texels a tile when the tile has none (0: the paint raster).
+LandscapeTileChange landscapeFoliageMaskChange(uint8_t maskId, int value, int side = 0);
+//   Mixed texture groups switched on (`baseGroup` 0..3: channels 8-11 become the groups' shares, every texel all `baseGroup`;
+//   what was painted on them is folded into layer 0, as TerrainPaint::enableGroupMix does) or off (< 0: the shares go).
+//   Only a tile of twelve channels has the four.
+LandscapeTileChange landscapeGroupMixChange(int baseGroup);
+//   Water cells whose owner is not one of `liveBodies` dry up (the cells a row left behind when it went from the water table).
+LandscapeTileChange landscapeDryOwnerlessWaterChange(std::vector<uint16_t> liveBodies);
 
 class LandscapeEditSession
 {
@@ -166,6 +195,21 @@ public:
 	TerrainComponent& terrain() { return m_region.terrain; }
 	// The region's painted foliage density (LandscapeRegionTerrain::foliageDensity, foliageRes() a side): paint it, then commit().
 	std::vector<uint8_t>& foliageDensity() { return m_region.foliageDensity; }
+	// Mixed texture groups: the world's base group (LandscapeWorldComponent::mixBaseGroup, -1 = off). The region terrain is
+	// made with it from the next focus() on, so TerrainPaint keeps the share layers apart and paintInGroup works.
+	void setMixBaseGroup(int group)
+	{
+		if (group == m_params.mixBaseGroup) return;
+		commit();
+		m_params.mixBaseGroup = group;
+		m_n = 0;
+	}
+	// One foliage layer's own mask over the region (FoliageLayer::maskId; LandscapeRegionTerrain::foliageMaskFor): paint it, then
+	// commit(). A layer nobody painted in this region gets a mask at the paint raster. Null for id 0 or without a region.
+	LandscapeFoliageMask* foliageMask(uint8_t id)
+	{
+		return m_n > 0 ? m_region.foliageMaskFor(id, static_cast<uint16_t>(m_edits.geometry().weightDim(0))) : nullptr;
+	}
 	uint32_t foliageRes() const { return m_region.foliageRes; }
 	const glm::dvec3& centre() const { return m_region.centre; }
 	// Metres of a stored height 0 and of 65535 above it: what a height is quantised to when it is written back.
@@ -182,14 +226,31 @@ public:
 	// that everything built from a tile (ground bodies, foliage, navigation, water sheets) is built again from the new one.
 	void endStroke();
 
+	// The world's water table replaced as one undo step (inside a stroke: part of it): a body's settings, the shore clipping, a
+	// lake detached from its spline, every body gone. The tiles' water cells are not touched.
+	void setWaterTable(LandscapeWaterTable table);
+
 	bool canUndo() const { return m_undoAt > 0; }
 	bool canRedo() const { return m_undoAt < m_steps.size(); }
 	bool undo();
 	bool redo();
+	// Where the session stands in its strokes, counted from its start (steps that fell off the front included), and the way
+	// back to such a place: the editor's undo history keeps one with every entry (EditorUndo::setExternalState), so a stroke is
+	// undone and redone with everything else. A place before the oldest step still held is as far back as that step.
+	uint64_t position() const { return m_dropped + m_undoAt; }
+	void     moveTo(uint64_t position);
 
 private:
 	struct Change { LandscapeTileKey key; LandscapeTilePtr before, after; };   // before null: the tile was not edited yet
-	using Step = std::vector<Change>;
+	// A step is the tiles a stroke changed and, when it changed the water table (a body made, a lake's link, a setting), the table
+	// before and after (the runtime's water is made again from a table that is another object: LandscapeWater::update).
+	struct Step
+	{
+		std::vector<Change> tiles;
+		bool water = false;
+		LandscapeWaterTable waterBefore, waterAfter;
+		bool empty() const { return tiles.empty() && !water; }
+	};
 	void apply(const std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>>& tiles, bool finish);
 	LandscapeTilePtr read(LandscapeTileKey key) const;
 
@@ -198,12 +259,14 @@ private:
 	LandscapeRegionTerrain m_region;
 	mutable std::map<std::pair<int, int>, LandscapeTilePtr> m_tiles;   // the region's tiles as they are now: a dab compares against these, not against a fresh load
 	int   m_n = 0;
+	std::vector<uint16_t> m_regionBodies;   // the bodies the region had when it was assembled: one that is gone at commit() was removed
 	LandscapeTileTerrainParams m_params;
 	bool  m_inStroke = false;
 	Step  m_stroke;
 	std::vector<Step> m_steps;
 	size_t m_undoAt = 0;
-	static constexpr size_t kMaxSteps = 32;
+	uint64_t m_dropped = 0;                       // steps that fell off the front
+	static constexpr size_t kMaxSteps = 64;       // as many as the editor's history holds (EditorUndo::kMaxEntries)
 };
 
 } // namespace HE

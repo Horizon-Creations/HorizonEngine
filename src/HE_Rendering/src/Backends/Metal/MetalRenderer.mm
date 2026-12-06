@@ -12,6 +12,7 @@
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <HorizonRendering/ParticleShaderTemplates.h>
 #include <HorizonRendering/ClipSpace.h>       // HE::kMetalClipFix
+#include <HorizonRendering/FarOriginPrecision.h> // HE::setResolveCameraRelative, landscapeCasterDepthBias
 #include <HorizonRendering/GiCasterRange.h>   // HE::GiCasterFilter: which casters enter the GI accel
 #include <HorizonRendering/UnderwaterCausticsShared.h> // shared wave trains for the caustic pass
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
@@ -2590,6 +2591,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 			r.min_distance = 0.02;
 			r.max_distance = 10000.0;
 			intersection_params params;
+			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			params.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> q;
 			q.reset(r, accel, params);
@@ -2622,6 +2624,7 @@ kernel void giShadowRay(uint2 gid [[thread_position_in_grid]],
 		lr.min_distance = 0.02;
 		lr.max_distance = max(distL - 0.1, 0.02); // stop short of the light itself
 		intersection_params lparams;
+		lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 		lparams.accept_any_intersection(true);
 		intersection_query<triangle_data, instancing> lq;
 		lq.reset(lr, accel, lparams);
@@ -2760,6 +2763,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 	r.max_distance = max(P.rayParams.x, 1.0);
 
 	intersection_params params;
+	params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 	intersection_query<triangle_data, instancing> q;
 	q.reset(r, accel, params);
 	q.next();
@@ -2799,6 +2803,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			sr.min_distance = 0.02;
 			sr.max_distance = 10000.0;
 			intersection_params sparams;
+			sparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			sparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> sq;
 			sq.reset(sr, accel, sparams);
@@ -2837,6 +2842,7 @@ kernel void giProbeUpdate(uint2 texel   [[thread_position_in_threadgroup]],
 			lr.min_distance = 0.02;
 			lr.max_distance = max(d - 0.1, 0.02);
 			intersection_params lparams;
+			lparams.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			lparams.accept_any_intersection(true);
 			intersection_query<triangle_data, instancing> lq;
 			lq.reset(lr, accel, lparams);
@@ -3245,6 +3251,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 			r.min_distance = 0.02;
 			r.max_distance = max(P.camPos.w, 1.0);
 			intersection_params params; // committed closest hit (no accept_any)
+			params.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 			intersection_query<triangle_data, instancing> q;
 			q.reset(r, accel, params);
 			q.next();
@@ -3333,6 +3340,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 				sr.min_distance = 0.02;
 				sr.max_distance = 10000.0;
 				intersection_params sp2;
+				sp2.set_triangle_cull_mode(triangle_cull_mode::back);   // the far ground alone is culled (EncodeGIAccelBuild)
 				sp2.accept_any_intersection(true);
 				intersection_query<triangle_data, instancing> sq;
 				sq.reset(sr, accel, sp2);
@@ -7359,9 +7367,11 @@ void MetalRenderer::Shutdown()
 	m_uiTexCache.clear();
 
 	DestroyViewportTarget();
+	RetireTexture(m_rvtPageColor); m_rvtPageColor = nullptr;
+	RetireTexture(m_rvtPageDepth); m_rvtPageDepth = nullptr;
 	DestroyHDRTarget();
 	DestroyGBufferTargets();
-	if (m_gbufferPipeline)             { CFBridgingRelease(m_gbufferPipeline);             m_gbufferPipeline = nullptr; }
+	if (m_gbufferPipeline)            { CFBridgingRelease(m_gbufferPipeline);             m_gbufferPipeline = nullptr; }
 	// Dropped with its twin: EnsureDeferredPipelines keys "already built" off
 	// m_gbufferPipeline, so a surviving instanced PSO would be a stale descriptor.
 	if (m_gbufferInstancedPipeline)    { CFBridgingRelease(m_gbufferInstancedPipeline);    m_gbufferInstancedPipeline = nullptr; }
@@ -7506,6 +7516,11 @@ void MetalRenderer::Shutdown()
 	if (m_giLandMesh.indexBuf)  CFBridgingRelease(m_giLandMesh.indexBuf);
 	m_giLandMesh = GpuMesh{};
 	m_giLandMeshVersion = 0;
+	if (m_giLandFarMesh.blas)      CFBridgingRelease(m_giLandFarMesh.blas);
+	if (m_giLandFarMesh.vertexBuf) CFBridgingRelease(m_giLandFarMesh.vertexBuf);
+	if (m_giLandFarMesh.indexBuf)  CFBridgingRelease(m_giLandFarMesh.indexBuf);
+	m_giLandFarMesh = GpuMesh{};
+	m_giLandFarVersion = m_giLandFarHole = 0;
 	if (m_uiBackdrop) { CFBridgingRelease(m_uiBackdrop); m_uiBackdrop = nullptr; }
 	m_uiBackdropW = m_uiBackdropH = 0;
 	if (m_bloomBrightPipeline)  { CFBridgingRelease(m_bloomBrightPipeline);  m_bloomBrightPipeline = nullptr; }
@@ -9000,6 +9015,9 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				}, "ShadowLoop", /*serial=*/true);
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
+			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
+			// depth in the G-buffer, wrong by metres far from the origin, and that is right now (MetalLandscape::encode, the
+			// camera-relative matrix). Without it: 0 px of self-shadow over Catania 60 km out, looking down and along the ground.
 			EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
 			[enc endEncoding];
 		};
@@ -9364,7 +9382,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	RetireGIObject(m_giInstanceMeshBuf);     m_giInstanceMeshBuf      = nullptr;
 	m_giMeshResources.clear();
 	m_giUniqueBlas.clear();
-	if (m_renderWorld.objects.empty()) return;
+	// A tile landscape with no mesh on it is still a scene: its height clipmap is the one instance.
+	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -9442,57 +9461,53 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(obj.landscapeIndex); // paint sampling at the hit
 		}
-		// The tile landscape's ground: its GI height clipmap (the 2 km around the camera, RenderExtractor's
-		// extractLandscapeGiHeightfield) as one more instance, so rays hit it: the ground shadows itself and what stands behind
-		// it, and light bounces off it. A mesh of at most 513 x 513 vertices, made again when the clipmap is another one.
-		for (const GiHeightfield& hf : m_renderWorld.heightfields)
-		{
-			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
-			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
-			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
-			{
-				const uint32_t stride = std::max(1u, (hf.res - 1 + 511) / 512), n = (hf.res - 1) / stride + 1;
-				const float sx = hf.size.x / static_cast<float>(n - 1), sz = hf.size.y / static_cast<float>(n - 1);
-				const auto hAt = [&](uint32_t i, uint32_t j) {
-					return (*hf.data)[static_cast<size_t>(std::min(j * stride, hf.res - 1)) * hf.res + std::min(i * stride, hf.res - 1)];
-				};
-				std::vector<float> v(static_cast<size_t>(n) * n * 8);
-				for (uint32_t j = 0; j < n; ++j)
-					for (uint32_t i = 0; i < n; ++i)
-					{
-						float* o = &v[(static_cast<size_t>(j) * n + i) * 8];
-						o[0] = -0.5f * hf.size.x + static_cast<float>(i) * sx;   // local space is centred on the clipmap's window
-						o[1] = hAt(i, j);
-						o[2] = -0.5f * hf.size.y + static_cast<float>(j) * sz;
-						const glm::vec3 nrm = glm::normalize(glm::vec3(hAt(i > 0 ? i - 1 : i, j) - hAt(std::min(i + 1, n - 1), j), 2.0f * sx,
-						                                               hAt(i, j > 0 ? j - 1 : j) - hAt(i, std::min(j + 1, n - 1))));
-						o[3] = nrm.x; o[4] = nrm.y; o[5] = nrm.z;
-						o[6] = o[7] = 0.0f;
-					}
-				std::vector<uint32_t> idx;
-				idx.reserve(static_cast<size_t>(n - 1) * (n - 1) * 6);
-				for (uint32_t j = 0; j + 1 < n; ++j)
-					for (uint32_t i = 0; i + 1 < n; ++i)
-					{
-						const uint32_t a = j * n + i, b = a + 1, c = a + n, d = c + 1;
-						idx.insert(idx.end(), { a, c, b, b, c, d });
-					}
-				RetireGIObject(m_giLandMesh.blas);        // frames in flight still trace the old one
-				RetireGIObject(m_giLandMesh.vertexBuf);
-				RetireGIObject(m_giLandMesh.indexBuf);
-				m_giLandMesh = GpuMesh{};
-				m_giLandMesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
-				m_giLandMesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
-				m_giLandMesh.indexCount = static_cast<int>(idx.size());
-				m_giLandMesh.blas = BuildBLAS(m_giLandMesh);
-				m_giLandMeshVersion = hf.version;
-			}
-			if (!m_giLandMesh.blas) break;
-			const glm::mat4 toWorld = glm::inverse(hf.worldToLocal);
+		// The ground as a mesh with its BLAS: at most 513 x 513 vertices of `hf`, without the quads inside `hole` (first and
+		// one past the last quad in x and z; empty = none).
+		const auto groundMesh = [&](GpuMesh& mesh, const GiHeightfield& hf, const glm::vec4& holeLocal) {
+			const uint32_t stride = std::max(1u, (hf.res - 1 + 511) / 512), n = (hf.res - 1) / stride + 1;
+			const float sx = hf.size.x / static_cast<float>(n - 1), sz = hf.size.y / static_cast<float>(n - 1);
+			const auto hAt = [&](uint32_t i, uint32_t j) {
+				return (*hf.data)[static_cast<size_t>(std::min(j * stride, hf.res - 1)) * hf.res + std::min(i * stride, hf.res - 1)];
+			};
+			std::vector<float> v(static_cast<size_t>(n) * n * 8);
+			for (uint32_t j = 0; j < n; ++j)
+				for (uint32_t i = 0; i < n; ++i)
+				{
+					float* o = &v[(static_cast<size_t>(j) * n + i) * 8];
+					o[0] = -0.5f * hf.size.x + static_cast<float>(i) * sx;   // local space is centred on the clipmap's window
+					o[1] = hAt(i, j);
+					o[2] = -0.5f * hf.size.y + static_cast<float>(j) * sz;
+					const glm::vec3 nrm = glm::normalize(glm::vec3(hAt(i > 0 ? i - 1 : i, j) - hAt(std::min(i + 1, n - 1), j), 2.0f * sx,
+					                                               hAt(i, j > 0 ? j - 1 : j) - hAt(i, std::min(j + 1, n - 1))));
+					o[3] = nrm.x; o[4] = nrm.y; o[5] = nrm.z;
+					o[6] = o[7] = 0.0f;
+				}
+			const long hx0 = std::lround((holeLocal.x + 0.5f * hf.size.x) / sx), hx1 = std::lround((holeLocal.z + 0.5f * hf.size.x) / sx);
+			const long hz0 = std::lround((holeLocal.y + 0.5f * hf.size.y) / sz), hz1 = std::lround((holeLocal.w + 0.5f * hf.size.y) / sz);
+			std::vector<uint32_t> idx;
+			idx.reserve(static_cast<size_t>(n - 1) * (n - 1) * 6);
+			for (uint32_t j = 0; j + 1 < n; ++j)
+				for (uint32_t i = 0; i + 1 < n; ++i)
+				{
+					if (static_cast<long>(i) >= hx0 && static_cast<long>(i) < hx1 && static_cast<long>(j) >= hz0 && static_cast<long>(j) < hz1) continue;
+					const uint32_t a = j * n + i, b = a + 1, c = a + n, d = c + 1;
+					idx.insert(idx.end(), { a, c, b, b, c, d });
+				}
+			RetireGIObject(mesh.blas);        // frames in flight still trace the old one
+			RetireGIObject(mesh.vertexBuf);
+			RetireGIObject(mesh.indexBuf);
+			mesh = GpuMesh{};
+			if (idx.empty()) return;
+			mesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
+			mesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
+			mesh.indexCount = static_cast<int>(idx.size());
+			mesh.blas = BuildBLAS(mesh);
+		};
+		const auto groundInstance = [&](const GpuMesh& mesh, const GiHeightfield& hf) {
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
-			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)m_giLandMesh.blas);
-			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)m_giLandMesh.vertexBuf, (__bridge id<MTLBuffer>)m_giLandMesh.indexBuf);
-			instanceTransform.push_back(toWorld);
+			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)mesh.blas);
+			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf, (__bridge id<MTLBuffer>)mesh.indexBuf);
+			instanceTransform.push_back(glm::inverse(hf.worldToLocal));
 			// What a hit shows: with an Auto Landscape material the kernels colour it per hit from slope and height, as on a
 			// TerrainComponent's chunk (RenderWorld::tileLandscapeIndex); this flat colour is for any other material.
 			// The probes' diffuse bounce takes the flat colour either way: the material's ground mean when there is an entry.
@@ -9502,6 +9517,46 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(flat, 0.0f));
 			instanceBaseColor.push_back(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 			instanceLandIndex.push_back(land);
+		};
+		// The tile landscape's ground: its GI height clipmap (the 2 km around the camera, RenderExtractor's
+		// extractLandscapeGiHeightfield) as one more instance, so rays hit it: the ground shadows itself and what stands behind
+		// it, and light bounces off it. Made again when the clipmap is another one.
+		size_t farInstance = SIZE_MAX;   // the far ground's place in the instance list
+		for (const GiHeightfield& hf : m_renderWorld.heightfields)
+		{
+			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
+			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
+			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
+			{
+				groundMesh(m_giLandMesh, hf, glm::vec4(0.0f));
+				m_giLandMeshVersion = hf.version;
+			}
+			if (!m_giLandMesh.blas) break;
+			groundInstance(m_giLandMesh, hf);
+			// The ground past the clipmap (RenderWorld::tileLandscapeFar): the coarse world's grid with the clipmap's rectangle
+			// cut out, so the two never lie over each other, and never without the clipmap: coarse ground under the camera
+			// would stand above the real one. Same colour entry, so the hit's colour does not change at the edge. Its cells are
+			// far larger than the drawn ground's, which therefore lies under it in places: the kernels cull its back faces
+			// (see the instance options below), so a ray that starts under it leaves through it.
+			// Not while the camera stands outside the clipmap (a jump: the new clipmap is still being made), for the same reason.
+			const GiHeightfield& far = m_renderWorld.tileLandscapeFar;
+			const glm::vec3 camLocal = glm::vec3(hf.worldToLocal * glm::vec4(m_renderWorld.camera.position, 1.0f));
+			const bool camInside = std::abs(camLocal.x) <= 0.5f * hf.size.x && std::abs(camLocal.z) <= 0.5f * hf.size.y;
+			if (camInside && far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
+			{
+				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.vertexBuf)
+				{
+					const glm::vec3 c = glm::vec3(glm::inverse(hf.worldToLocal)[3]) - glm::vec3(glm::inverse(far.worldToLocal)[3]);
+					groundMesh(m_giLandFarMesh, far, glm::vec4(c.x - 0.5f * hf.size.x, c.z - 0.5f * hf.size.y, c.x + 0.5f * hf.size.x, c.z + 0.5f * hf.size.y));
+					m_giLandFarVersion = far.version;
+					m_giLandFarHole = hf.version;
+				}
+				if (m_giLandFarMesh.blas)
+				{
+					farInstance = instanceBlasIndex.size();
+					groundInstance(m_giLandFarMesh, far);
+				}
+			}
 			break;
 		}
 		if (uniqueBlas.empty()) return;
@@ -9523,7 +9578,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		for (NSUInteger i = 0; i < count; ++i)
 		{
 			instances[i].accelerationStructureIndex        = instanceBlasIndex[i];
-			instances[i].options                            = MTLAccelerationStructureInstanceOptionOpaque;
+			// Every kernel culls back faces, and only the far ground has any: a ray that starts under its coarse sheet (the
+			// drawn ground is finer) passes through it instead of reading as shadowed or mirroring the ground.
+			instances[i].options                            = MTLAccelerationStructureInstanceOptionOpaque
+			                                                | (i == farInstance ? 0 : MTLAccelerationStructureInstanceOptionDisableTriangleCulling);
 			instances[i].mask                               = 0xFF;
 			instances[i].intersectionFunctionTableOffset    = 0;
 			const glm::mat4& t = instanceTransform[i];
@@ -9803,7 +9861,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	// raster pass, and covers ALL objects, not just casters, since every shaded
 	// pixel needs a shadow value, not just occluders).
 	CullCameraObjects();
-	if (m_sortedIndices.empty()) return;
+	if (m_sortedIndices.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 	// Raster matrix needs the GL→Metal depth remap (like EncodeShadowMap's
@@ -10014,11 +10072,18 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 
 void MetalRenderer::EnsureGIProbeGrid()
 {
-	if (m_renderWorld.objects.empty()) return; // wait for real geometry before committing to a grid
+	// Wait for real geometry before committing to a grid. A tile landscape with no mesh on it is geometry: the grid is then
+	// fitted to its whole world, as it is to a single landscape's chunks (a box that never moves, so the grid never refits).
+	const bool tileOnly = m_renderWorld.objects.empty() && m_renderWorld.tileLandscapeBounds.isValid();
+	if (m_renderWorld.objects.empty() && !tileOnly) return;
 	// Once built, only re-check when the scene's GEOMETRY changed (objects
 	// added/removed, or a mesh rebuilt via InvalidateMesh) — never on motion
 	// alone (GIProbeGrid.h).
-	const uint64_t sig = HE::GIProbeSceneSignature(m_renderWorld.objects);
+	uint64_t sig = HE::GIProbeSceneSignature(m_renderWorld.objects);
+	// The box is origin-relative: a moved floating origin is a new place for it (GIProbeGridNeedsRefit then decides).
+	if (tileOnly)
+		sig += static_cast<uint64_t>(static_cast<int64_t>(m_renderWorld.tileLandscapeBounds.min.x)) * 0x9E3779B97F4A7C15ull
+		     + static_cast<uint64_t>(static_cast<int64_t>(m_renderWorld.tileLandscapeBounds.min.z)) * 0xBF58476D1CE4E5B9ull;
 	if (m_giGridTrack.canSkip(m_giProbeGridBuilt, sig)) return;
 
 	// m_renderWorld holds the frame's walk (ExtractFrame, answered in place by every later
@@ -10039,6 +10104,7 @@ void MetalRenderer::EnsureGIProbeGrid()
 	// one-shot fit — both replaced by the shared FitGIProbeGrid (Thema 80).
 	int unresolved = 0;
 	HE::AABB bounds = HE::GIProbeSceneBounds(m_renderWorld.objects, &unresolved);
+	if (tileOnly) bounds = m_renderWorld.tileLandscapeBounds;
 	if (!bounds.isValid())
 	{
 		// Fallback: a modest default volume around the origin so GI still does
@@ -12511,6 +12577,21 @@ kernel void rvtPack(texture2d<float, access::read> src [[texture(0)]],
 	const float4 c = src.read(gid);
 	dst.write(float4(p.z == 1u ? float2(c.x, c.z) : float2(c.x, c.y), 0.0, 1.0), gid, p.y);
 }
+
+// A page from the scene pass's own target into its pool slice, in the frame's command buffer: what the raw tonemap, the
+// passthrough filter pass and the copy above did in two render passes and a second command buffer (25 % of the painting's
+// main-thread time, sample of a flight, 30.11.). The arithmetic is the raw tonemap's (tonemapFragment, params.x < 0).
+// p: x page size, y slice, z mode (0 all channels, else as rvtPack), w the sRGB curve.
+kernel void rvtStore(texture2d<float, access::read> src [[texture(0)]],
+                     texture2d_array<float, access::write> dst [[texture(1)]],
+                     constant uint4& p [[buffer(0)]],
+                     uint2 gid [[thread_position_in_grid]])
+{
+	if (gid.x >= p.x || gid.y >= p.x) return;
+	float3 c = clamp(src.read(gid).rgb, 0.0, 1.0);
+	if (p.w != 0u) c = select(1.055 * pow(c, float3(1.0 / 2.4)) - 0.055, c * 12.92, c <= 0.0031308);
+	dst.write(p.z == 0u ? float4(c, 1.0) : float4(p.z == 1u ? float2(c.x, c.z) : float2(c.x, c.y), 0.0, 1.0), gid, p.y);
+}
 )MSL";
 
 
@@ -12527,6 +12608,15 @@ kernel void rvtPack(texture2d<float, access::read> src [[texture(0)]],
 // resizes them to the request and the next real frame resizes them back. That
 // is the one cost of not having a second render context, and it is the reason
 // this is a per-request path and not a per-frame one.
+// The copy of a page into its pool slice is the page frame's last command buffer (the queue runs them in order): while it is
+// not completed, the page is still on the GPU (RvtPageRendersInFlight).
+void MetalRenderer::CountRvtPageInFlight(void* commandBuffer)
+{
+	m_rvtPagesInFlight->fetch_add(1);
+	std::shared_ptr<std::atomic<uint32_t>> inFlight = m_rvtPagesInFlight;
+	[(__bridge id<MTLCommandBuffer>)commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>) { inFlight->fetch_sub(1); }];
+}
+
 bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_t width,
                                      uint32_t height, std::vector<uint8_t>& rgba)
 {
@@ -12541,8 +12631,12 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	const uint32_t             liveReqH  = m_viewportReqH;
 	const EditorCameraOverride liveCam   = m_editorCamera;
 
-	m_viewportColor = nullptr;
-	m_viewportDepth = nullptr;
+	// A virtual texture page is drawn into the SAME pair as the page before it (EnsureViewportTarget keeps a pair of the right
+	// size): 24 page renders a frame each made and retired two textures, 15 % of the painting's main-thread time (sample of a
+	// flight, 30.11.). The copies into the pool ride the queue between the renders, so each reads its own picture.
+	const bool pageTarget = camera.rvtSlot >= 0;
+	m_viewportColor = pageTarget ? m_rvtPageColor : nullptr;
+	m_viewportDepth = pageTarget ? m_rvtPageDepth : nullptr;
 	m_viewportReqW  = width;
 	m_viewportReqH  = height;
 	m_editorCamera  = camera;
@@ -12569,9 +12663,30 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	// targets, so the resize rule alone does not cover it), and the viewport
 	// must not blend against the screenshot's afterwards. Both frames take the
 	// current image only — an unconverged edge for one frame, no ghost.
+	// A raw capture runs no temporal pass at all (AA Off, no jitter, no velocity,
+	// the history targets untouched): the viewport keeps its history.
+	const bool liveTaaValid = m_taaHistoryValid;
 	m_taaHistoryValid = false;
 
+	// A raw page goes from the scene pass into its pool slice inside the frame (rvtStore): the slice is found before the
+	// frame, the frame says whether it stored. HE_RVT_PAGE_STORE=0: through the tonemap and filter passes and a copy, as before.
+	static const bool storeOn = [] { const char* e = std::getenv("HE_RVT_PAGE_STORE"); return !(e && *e == '0'); }();
+	uint32_t storeSlice = 0xFFFFFFFFu;
+	m_rvtStoreDst = nullptr;
+	m_rvtStoreDone = false;
+	if (storeOn && pageTarget && camera.rawOutput && camera.rvtLayer >= 0 && camera.rvtLayer < 3 && m_rvtPool[camera.rvtLayer]
+	    && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx
+	    && (storeSlice = RvtHotFor(uint32_t(camera.rvtSlot))) != 0xFFFFFFFFu)
+	{
+		m_rvtStoreDst   = m_rvtPool[camera.rvtLayer];   // after RvtHotFor: it may have grown the pool
+		m_rvtStoreSlice = storeSlice;
+		m_rvtStoreMode  = (m_rvtPack && camera.rvtLayer > 0) ? uint32_t(camera.rvtLayer) : 0u;
+	}
+
 	EncodeFrame(m_primarySdlWindow, m_primaryTarget, /*isPrimary=*/true);
+	const bool stored = m_rvtStoreDone;
+	m_rvtStoreDst = nullptr;
+	m_rvtStoreDone = false;
 
 	// A minimised window makes EncodeFrame return before it draws anything;
 	// m_viewportColor is then still null and CaptureViewport says so.
@@ -12585,7 +12700,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 		rgba.clear();
 		uint32_t hotSlice = 0xFFFFFFFFu;
 		ok = camera.rvtLayer >= 0 && camera.rvtLayer < 3 && m_rvtPool[camera.rvtLayer]
-		  && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx && m_viewportColor;
+		  && uint32_t(camera.rvtSlot) < m_rvtSlots && width == m_rvtPagePx && height == m_rvtPagePx && (stored || m_viewportColor);
 		if (ok)
 		{
 			const uint32_t slot = uint32_t(camera.rvtSlot);
@@ -12596,10 +12711,10 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				// A new picture of this page: an encode of the old one is stale, a cold page is hot again, its age starts over.
 				++m_rvtSlotVer[slot];
 				m_rvtSlotPainted[slot] = m_rvtRealFrames;
-				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; ++m_rvtStateVer; }
+				if (m_rvtSlotCold[slot]) { m_rvtSlotCold[slot] = 0; NoteRvtSlotState(slot); }
 			}
 		}
-		if (ok)
+		if (ok && !stored)
 		{
 			id<MTLTexture> src = (__bridge id<MTLTexture>)m_viewportColor;
 			id<MTLTexture> dst = (__bridge id<MTLTexture>)m_rvtPool[camera.rvtLayer];
@@ -12629,6 +12744,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 					[enc setBytes:args length:sizeof(args) atIndex:0];
 					[enc dispatchThreadgroups:MTLSizeMake((width + 7) / 8, (height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 					[enc endEncoding];
+					CountRvtPageInFlight((__bridge void*)cb);
 					[cb commit];
 				}
 			}
@@ -12641,6 +12757,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 				            toTexture:dst destinationSlice:NSUInteger(hotSlice) destinationLevel:0
 				    destinationOrigin:MTLOriginMake(0, 0, 0)];
 				[blit endEncoding];
+				CountRvtPageInFlight((__bridge void*)cb);
 				[cb commit];
 			}
 		}
@@ -12654,7 +12771,8 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	// The screenshot pair goes the retired way (the command buffer that drew it
 	// is complete — CaptureViewport waited — but the convention is one release
 	// path for viewport textures, not two). The live pair comes straight back.
-	DestroyViewportTarget();
+	if (pageTarget) { m_rvtPageColor = m_viewportColor; m_rvtPageDepth = m_viewportDepth; }   // kept for the next page
+	else            DestroyViewportTarget();
 	m_viewportColor = liveColor;
 	m_viewportDepth = liveDepth;
 	m_viewportReqW  = liveReqW;
@@ -12667,7 +12785,7 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	m_mbEnabled = liveMb; m_ssrEnabled = liveSsr; m_giEnabled = liveGi; m_giReflEnabled = liveGiRefl;
 	m_renderScale = liveScale;
 	m_renderPath  = livePath;
-	m_taaHistoryValid = false;
+	m_taaHistoryValid = camera.rawOutput ? liveTaaValid : false;
 
 	if (!ok) rgba.clear();
 	return ok;
@@ -12693,7 +12811,7 @@ static bool AllocRvtArrays(id<MTLDevice> device, uint32_t slices, uint32_t pageP
 		                                                                             width:pagePx height:pagePx mipmapped:NO];
 		d.textureType = MTLTextureType2DArray;
 		d.arrayLength = slices;
-		d.usage       = MTLTextureUsageShaderRead | (rg ? MTLTextureUsageShaderWrite : MTLTextureUsagePixelFormatView);
+		d.usage       = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | (rg ? 0 : MTLTextureUsagePixelFormatView);   // written by rvtStore
 		d.storageMode = MTLStorageModePrivate;
 		id<MTLTexture> t = [device newTextureWithDescriptor:d];
 		if (!t) { for (int k = 0; k < layer; ++k) { CFBridgingRelease(out[k]); out[k] = nullptr; } return false; }
@@ -12803,6 +12921,33 @@ bool MetalRenderer::CreateRvtPool(uint32_t slots, uint32_t pagePx)
 	return true;
 }
 
+// The pool's slot count is only the limit: hot and cold arrays are allocated as pages arrive (GrowRvtPool / GrowRvtCold) and the
+// hot ones shrink back when unused (UpdateRvtCold step 5), so raising it costs the per-slot bookkeeping and nothing on the GPU yet.
+bool MetalRenderer::GrowRvtPoolSlots(uint32_t slots)
+{
+	if (!m_rvtPool[0] || slots > 2048) return false;
+	if (slots <= m_rvtSlots) return true;
+	// Not past 70 % of the device's working set with the new pages fully used (hot arrays; the cold ASTC copies are a quarter).
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const double more = double(slots - m_rvtSlots) * m_rvtPagePx * m_rvtPagePx * (m_rvtPack ? 8.0 : 12.0) * 1.25;
+	if (double(device.currentAllocatedSize) + more > 0.7 * double(device.recommendedMaxWorkingSetSize))
+	{
+		HE_LOG_INFO(RHI, "MetalRenderer: the RVT pool stays at %u pages: %u would pass 70 %% of the device's working set (%.0f of %.0f MB in use)",
+		            m_rvtSlots, slots, double(device.currentAllocatedSize) / (1024.0 * 1024.0),
+		            double(device.recommendedMaxWorkingSetSize) / (1024.0 * 1024.0));
+		return false;
+	}
+	HE_LOG_INFO(RHI, "MetalRenderer: RVT pool limit %u -> %u pages (up to %.0f MB at full use)", m_rvtSlots, slots,
+	            double(slots) * m_rvtPagePx * m_rvtPagePx * (m_rvtPack ? 8.0 : 12.0) / (1024.0 * 1024.0));
+	m_rvtSlots = slots;
+	m_rvtSlotHot.resize(slots, -1);
+	m_rvtSlotCold.resize(slots, 0);
+	m_rvtSlotBusy.resize(slots, 0);
+	m_rvtSlotVer.resize(slots, 0);
+	m_rvtSlotPainted.resize(slots, 0);
+	return true;
+}
+
 bool MetalRenderer::GrowRvtPool(uint32_t needHot)
 {
 	if (needHot <= m_rvtAllocSlots) return true;
@@ -12837,7 +12982,7 @@ uint32_t MetalRenderer::RvtHotFor(uint32_t slot)
 	const uint32_t hot = m_rvtHotFree.back();
 	m_rvtHotFree.pop_back();
 	m_rvtSlotHot[slot] = int32_t(hot);
-	++m_rvtStateVer;
+	NoteRvtSlotState(slot);
 	return hot;
 }
 
@@ -12897,6 +13042,7 @@ void MetalRenderer::DestroyRvtPool()
 	m_rvtColdAlloc = 0;
 	m_rvtColdOn = false;
 	if (m_rvtPackPso) { CFBridgingRelease(m_rvtPackPso); m_rvtPackPso = nullptr; }
+	if (m_rvtStorePso) { CFBridgingRelease(m_rvtStorePso); m_rvtStorePso = nullptr; }
 	m_rvtSlots = m_rvtAllocSlots = m_rvtPagePx = 0;
 	m_rvtSlotHot.clear(); m_rvtSlotCold.clear(); m_rvtSlotBusy.clear(); m_rvtSlotVer.clear(); m_rvtSlotPainted.clear(); m_rvtHotFree.clear();
 }
@@ -13009,27 +13155,147 @@ void MetalRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 // into a private texture, on the queue ahead of every frame that reads it.
 void MetalRenderer::RetireRvtTable(RvtTable& t)
 {
-	for (int i = 0; i < kRvtTableRing; ++i) { RetireTexture(t.ring[i]); t.ring[i] = nullptr; }
-	RetireTexture(t.staging);   // (any retained object: the buffer goes the same way)
-	t.staging = nullptr;
-	t.stagingDone.reset();
-	t.tex = nullptr;
-	t.ringNext = 0;
+	RetireTexture(t.tex); t.tex = nullptr;
+	for (int i = 0; i < kRvtTableStaging; ++i)
+	{
+		RetireTexture(t.staging[i]); t.staging[i] = nullptr;   // (any retained object: the buffer goes the same way)
+		t.stagingDone[i].reset();
+	}
+	t.stagingNext = 0;
+	t.shadow.clear();
+	t.noteWhole();
+}
+
+void MetalRenderer::RvtTable::noteRoot(int mip, int x, int y)
+{
+	if (mip < 0 || mip >= int(mips)) return;
+	changed = true;
+	if (whole) return;
+	// Under a pending root (or the same one: a page painted is named by the manager and by its slot going hot): nothing to add.
+	for (const Root& r : pending)
+		if (r.mip >= mip && (x >> (r.mip - mip)) == r.x && (y >> (r.mip - mip)) == r.y) return;
+	// The pending ones under it are part of it now.
+	pending.erase(std::remove_if(pending.begin(), pending.end(), [&](const Root& r) {
+		return r.mip < mip && (r.x >> (mip - r.mip)) == x && (r.y >> (mip - r.mip)) == y; }), pending.end());
+	if (pending.size() >= 2048) { noteWhole(); return; }   // cheaper said as "everything"
+	pending.push_back({ uint8_t(mip), uint16_t(x), uint16_t(y) });
+}
+
+// A pool slot changed between hot, cold and empty: its page's entry reads differently now, and so does every entry that falls
+// back to it. Where the slot's page is, the tables' updates say (m_rvtSlotAt); unknown, every table is written whole.
+void MetalRenderer::NoteRvtSlotState(uint32_t slot)
+{
+	if (slot < m_rvtSlotAt.size() && m_rvtSlotAt[slot].known)
+	{
+		const RvtSlotAt& at = m_rvtSlotAt[slot];
+		if (const auto it = m_rvtTables.find(at.table); it != m_rvtTables.end()) { it->second.noteRoot(at.mip, at.x, at.y); return; }
+		for (auto& kv : m_rvtTables) kv.second.noteWhole();   // its table is gone: say everything, once
+		return;
+	}
+	// A slot no table was ever told about is in no table: every entry of a page of its own came through SetRvtPageTable
+	// (IndexRvtTableSlots) or as a root of UpdateRvtPageTable. Nothing reads differently.
+}
+
+void MetalRenderer::IndexRvtTableSlots(const HE::UUID& consumer, const RvtTable& t)
+{
+	if (m_rvtSlotAt.size() < m_rvtSlots) m_rvtSlotAt.resize(m_rvtSlots);
+	for (size_t m = 0; m < t.src.size(); ++m)
+	{
+		const uint32_t ms = t.side >> m;
+		const std::vector<uint32_t>& in = t.src[m];
+		for (size_t i = 0; i < in.size(); ++i)
+		{
+			const uint32_t e = in[i];
+			// an entry of its own page: the effective mip is this one (a fallback names a coarser one)
+			if (e == 0xFFFFFFFFu || ((e >> 24) & 0x3Fu) != m) continue;
+			const uint32_t s = e & 0xFFFFFFu;
+			if (s < m_rvtSlotAt.size()) m_rvtSlotAt[s] = { consumer, uint8_t(m), uint16_t(i % ms), uint16_t(i / ms), true };
+		}
+	}
+}
+
+bool MetalRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                       const std::vector<RvtTableRoot>& roots)
+{
+	const auto found = m_rvtTables.find(consumerMaterial);
+	if (found == m_rvtTables.end() || !found->second.tex) return false;
+	RvtTable& t = found->second;
+	if (mips.size() != t.src.size()) return false;
+	for (size_t m = 0; m < mips.size(); ++m)
+		if (!mips[m] || mips[m]->size() != t.src[m].size()) return false;
+	if (m_rvtSlotAt.size() < m_rvtSlots) m_rvtSlotAt.resize(m_rvtSlots);
+	for (const RvtTableRoot& root : roots)
+	{
+		if (root.mip >= t.mips) continue;
+		// The subtree's entries, copied from the caller's table into ours.
+		for (int k = root.mip; k >= 0; --k)
+		{
+			const uint32_t span = 1u << (root.mip - k), ms = t.side >> k;
+			const uint32_t x0 = uint32_t(root.x) << (root.mip - k), y0 = uint32_t(root.y) << (root.mip - k);
+			if (x0 >= ms || y0 >= ms) continue;
+			const uint32_t w = std::min(span, ms - x0), h = std::min(span, ms - y0);
+			for (uint32_t y = 0; y < h; ++y)
+				std::memcpy(&t.src[size_t(k)][size_t(y0 + y) * ms + x0], &(*mips[size_t(k)])[size_t(y0 + y) * ms + x0], size_t(w) * 4);
+		}
+		t.noteRoot(root.mip, root.x, root.y);
+		// The root's own page, if it has one now, lives in a slot: remembered for NoteRvtSlotState.
+		const uint32_t ms = t.side >> root.mip;
+		if (root.x < ms && root.y < ms)
+		{
+			const uint32_t e = t.src[root.mip][size_t(root.y) * ms + root.x];
+			const uint32_t s = e & 0xFFFFFFu;
+			if (e != 0xFFFFFFFFu && ((e >> 24) & 0x3Fu) == root.mip && s < m_rvtSlotAt.size())
+				m_rvtSlotAt[s] = { consumerMaterial, root.mip, root.x, root.y, true };
+		}
+	}
+	return true;
+}
+
+static bool rvtTableVerify()
+{
+	static const bool on = [] { const char* e = std::getenv("HE_RVT_TABLE_VERIFY"); return e && *e == '1'; }();
+	return on;
 }
 
 void MetalRenderer::UploadRvtTable(RvtTable& t)
 {
 	if (t.src.empty() || !m_device || !m_commandQueue) return;
+	HE_PROFILE_SCOPE_N("Metal::RvtTableUpload");
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	size_t total = 0;
 	for (const auto& m : t.src) total += m.size();
-	// The next ring entry: written 4 uploads after it was last current. Uploads come at most once a real frame and a texture is
-	// released 3 real frames after it is retired (AgeRetiredTextures), so no frame in flight reads it, nor its buffer's last copy.
-	// A table of another shape starts a new ring. Allocating 21 MB twice an upload cost as much as the upload (kernel calls, sample).
-	const int slot = t.ringNext;
-	t.ringNext = (t.ringNext + 1) % kRvtTableRing;
-	id<MTLTexture> nt = (__bridge id<MTLTexture>)t.ring[slot];
-	if (nt && (nt.width != t.side || nt.mipmapLevelCount != t.src.size())) { RetireRvtTable(t); return UploadRvtTable(t); }
+	id<MTLTexture> nt = (__bridge id<MTLTexture>)t.tex;
+	if (nt && (nt.width != t.side || nt.mipmapLevelCount != t.src.size())) { RetireRvtTable(t); nt = nil; }   // another shape
+	const bool freshTexture = !nt;   // holds nothing yet: written whole
+	// What the texture lacks, as rectangles: each pending root's own entry and the squares under it at the finer mips.
+	struct Rect { uint8_t mip; uint16_t x, y, w, h; };
+	std::vector<Rect> rects;
+	size_t pendingEntries = 0;
+	if (!t.whole)
+		for (const RvtTable::Root& root : t.pending)
+			for (int k = root.mip; k >= 0; --k)
+			{
+				const uint32_t span = 1u << (root.mip - k), ms = t.side >> k;
+				const uint32_t x0 = uint32_t(root.x) << (root.mip - k), y0 = uint32_t(root.y) << (root.mip - k);
+				if (x0 >= ms || y0 >= ms) continue;
+				rects.push_back({ uint8_t(k), uint16_t(x0), uint16_t(y0), uint16_t(std::min(span, ms - x0)), uint16_t(std::min(span, ms - y0)) });
+				pendingEntries += size_t(rects.back().w) * rects.back().h;
+			}
+	static const bool partialUploads = [] { const char* e = std::getenv("HE_RVT_TABLE_PARTIAL"); return !(e && *e == '0'); }();
+	const bool willBePartial = partialUploads && !freshTexture && !t.whole && pendingEntries * 4 < total;
+	// The staging buffer: as large as this upload (the rectangles of a partial one are kilobytes), the next of a few used in
+	// turn. The one of four uploads ago is done being copied from, so it is reused; one the GPU still reads, or of the wrong
+	// size, is replaced. Until there is one, nothing is written and everything stays pending.
+	const size_t needBytes = std::max<size_t>((willBePartial ? pendingEntries : total) * 4, 64 * 1024);
+	const int slot = t.stagingNext;
+	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging[slot];
+	if (!staging || staging.length < needBytes || staging.length > needBytes * 8 || !t.stagingDone[slot] || !t.stagingDone[slot]->load())
+	{
+		RetireTexture(t.staging[slot]);   // the GPU may still copy from it: released frames later
+		staging = [device newBufferWithLength:needBytes options:MTLResourceStorageModeShared];
+		t.staging[slot] = staging ? (void*)CFBridgingRetain(staging) : nullptr;
+	}
+	if (!staging) return;
 	if (!nt)
 	{
 		MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Uint
@@ -13039,17 +13305,10 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 		d.storageMode      = MTLStorageModePrivate;
 		nt = [device newTextureWithDescriptor:d];
 		if (!nt) return;
-		t.ring[slot] = (void*)CFBridgingRetain(nt);
+		t.tex = (void*)CFBridgingRetain(nt);
 	}
-	id<MTLBuffer> staging = (__bridge id<MTLBuffer>)t.staging;
-	if (!staging || staging.length < total * 4 || !t.stagingDone || !t.stagingDone->load())
-	{
-		RetireTexture(t.staging);   // the GPU may still copy from it: released frames later
-		staging = [device newBufferWithLength:total * 4 options:MTLResourceStorageModeShared];
-		t.staging = staging ? (void*)CFBridgingRetain(staging) : nullptr;
-	}
-	if (!staging) return;
-	t.stagingDone = std::make_shared<std::atomic<bool>>(false);
+	t.stagingNext = (slot + 1) % kRvtTableStaging;
+	t.stagingDone[slot] = std::make_shared<std::atomic<bool>>(false);
 	// What a slot reads as, once per slot (not per entry): its hot slice, cold (bit 23 + slot), or nothing.
 	std::vector<uint32_t> slotMap(m_rvtSlots, 0xFFFFFFFFu);
 	for (uint32_t s = 0; s < m_rvtSlots; ++s)
@@ -13057,30 +13316,105 @@ void MetalRenderer::UploadRvtTable(RvtTable& t)
 	uint32_t* out = static_cast<uint32_t*>(staging.contents);
 	id<MTLCommandBuffer>      cb   = [(__bridge id<MTLCommandQueue>)m_commandQueue commandBuffer];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+	const uint32_t  nSlots = m_rvtSlots;
+	const uint32_t* map    = slotMap.data();
+	const auto remap = [nSlots, map](uint32_t e) {
+		const uint32_t s = e & 0xFFFFFFu;
+		const uint32_t to = (e == 0xFFFFFFFFu || s >= nSlots) ? 0xFFFFFFFFu : map[s];
+		return to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
+	};
+	// The texture holds the table as it was last written: only what changed since is written now, unless it lacks everything
+	// or most of it. A flight changes some eight pages a frame in a table of 5.6 M entries; remapping and copying all of them
+	// was 2.2 ms of each of its frames. HE_RVT_TABLE_PARTIAL=0: always the whole table (the A/B).
+	const bool partial = willBePartial;
+	// HE_RVT_TABLE_VERIFY=1 (rvtTableVerify): every real frame comes here, changed or not. A CPU copy of what the texture was
+	// sent is compared entry by entry with the whole remapped table (the proof that the roots miss nothing, a slot's change
+	// that noted nothing included), and every 64th time the texture itself is read back and compared with that copy (the
+	// proof that updating it in place behind the frames in flight leaves it as sent). Slow.
+	const bool verify = rvtTableVerify();
+	std::vector<size_t> mipOffset(t.src.size(), 0);
+	for (size_t m = 1; m < t.src.size(); ++m) mipOffset[m] = mipOffset[m - 1] + t.src[m - 1].size();
+	if (verify && t.shadow.size() != total) t.shadow.assign(total, 0xFFFFFFFEu);
 	size_t offset = 0;
-	for (size_t m = 0; m < t.src.size(); ++m)
+	if (partial)
 	{
-		const std::vector<uint32_t>& in = t.src[m];
-		uint32_t* o = out + offset;
-		for (size_t i = 0; i < in.size(); ++i)
+		for (const Rect& r : rects)
 		{
-			const uint32_t e = in[i];
-			const uint32_t slot = e & 0xFFFFFFu;
-			const uint32_t to = (e == 0xFFFFFFFFu || slot >= m_rvtSlots) ? 0xFFFFFFFFu : slotMap[slot];
-			o[i] = to == 0xFFFFFFFFu ? to : ((e >> 24) << 24) | to;   // never painted here: no page
+			const uint32_t ms = t.side >> r.mip;
+			const std::vector<uint32_t>& in = t.src[r.mip];
+			uint32_t* o = out + offset;
+			for (uint32_t y = 0; y < r.h; ++y)
+				for (uint32_t x = 0; x < r.w; ++x)
+				{
+					const size_t at = size_t(r.y + y) * ms + (r.x + x);
+					const uint32_t v = remap(in[at]);
+					o[size_t(y) * r.w + x] = v;
+					if (verify) t.shadow[mipOffset[r.mip] + at] = v;
+				}
+			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:NSUInteger(r.w) * 4 sourceBytesPerImage:NSUInteger(r.w) * r.h * 4
+			          sourceSize:MTLSizeMake(r.w, r.h, 1) toTexture:nt destinationSlice:0 destinationLevel:r.mip
+			   destinationOrigin:MTLOriginMake(r.x, r.y, 0)];
+			offset += size_t(r.w) * r.h;
 		}
-		const NSUInteger ms = t.side >> m;
-		[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
-		          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
-		offset += in.size();
 	}
+	else
+		for (size_t m = 0; m < t.src.size(); ++m)
+		{
+			const std::vector<uint32_t>& in = t.src[m];
+			uint32_t* o = out + offset;
+			// 4 M entries in the top level of a 100 km volume: remapped in chunks on the workers.
+			constexpr size_t kChunk = size_t(1) << 16;
+			parallel_for((in.size() + kChunk - 1) / kChunk, [&](size_t c)
+			{
+				const size_t end = std::min(in.size(), (c + 1) * kChunk);
+				for (size_t i = c * kChunk; i < end; ++i) o[i] = remap(in[i]);
+			}, "RvtTableRemap", 1);
+			if (verify) std::memcpy(t.shadow.data() + offset, o, in.size() * 4);
+			const NSUInteger ms = t.side >> m;
+			[blit copyFromBuffer:staging sourceOffset:offset * 4 sourceBytesPerRow:ms * 4 sourceBytesPerImage:ms * ms * 4
+			          sourceSize:MTLSizeMake(ms, ms, 1) toTexture:nt destinationSlice:0 destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
+			offset += in.size();
+		}
+	t.pending.clear();
+	t.whole = t.changed = false;
 	[blit endEncoding];
-	std::shared_ptr<std::atomic<bool>> done = t.stagingDone;
+	std::shared_ptr<std::atomic<bool>> done = t.stagingDone[slot];
 	[cb addCompletedHandler:^(id<MTLCommandBuffer>) { done->store(true); }];
 	[cb commit];
-	t.tex = t.ring[slot];   // owned by the ring
-	t.stateVer = m_rvtStateVer;
-	t.dirty = false;
+	if (verify)
+	{
+		size_t wrong = 0, first = 0;
+		for (size_t m = 0; m < t.src.size(); ++m)
+			for (size_t i = 0; i < t.src[m].size(); ++i)
+				if (t.shadow[mipOffset[m] + i] != remap(t.src[m][i])) { if (!wrong) first = mipOffset[m] + i; ++wrong; }
+		static uint64_t uploads = 0, partials = 0, bad = 0, readbacks = 0, badGpu = 0;
+		++uploads; partials += partial ? 1 : 0; bad += wrong ? 1 : 0;
+		if (wrong) HE_LOG_ERROR(RHI, "MetalRenderer: RVT table verify: %zu entr(ies) wrong after a %s upload (first at %zu)", wrong, partial ? "partial" : "whole", first);
+		if (uploads % 64 == 0)
+		{
+			// The texture as the GPU has it once everything committed so far has run.
+			id<MTLBuffer> back = [device newBufferWithLength:total * 4 options:MTLResourceStorageModeShared];
+			id<MTLCommandBuffer>      rcb = [(__bridge id<MTLCommandQueue>)m_commandQueue commandBuffer];
+			id<MTLBlitCommandEncoder> rb  = [rcb blitCommandEncoder];
+			for (size_t m = 0; m < t.src.size(); ++m)
+			{
+				const NSUInteger ms = t.side >> m;
+				[rb copyFromTexture:nt sourceSlice:0 sourceLevel:m sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(ms, ms, 1)
+				           toBuffer:back destinationOffset:mipOffset[m] * 4 destinationBytesPerRow:ms * 4 destinationBytesPerImage:ms * ms * 4];
+			}
+			[rb endEncoding];
+			[rcb commit];
+			[rcb waitUntilCompleted];
+			const uint32_t* got = static_cast<const uint32_t*>(back.contents);
+			size_t differ = 0;
+			for (size_t i = 0; i < total; ++i) differ += got[i] != t.shadow[i] ? 1 : 0;
+			++readbacks; badGpu += differ ? 1 : 0;
+			if (differ) HE_LOG_ERROR(RHI, "MetalRenderer: RVT table verify: the texture differs from what was sent in %zu entr(ies)", differ);
+			HE_LOG_INFO(RHI, "MetalRenderer: RVT table verify: %llu uploads (%llu partial), %llu with a wrong entry; %llu readbacks, %llu differing",
+			            static_cast<unsigned long long>(uploads), static_cast<unsigned long long>(partials), static_cast<unsigned long long>(bad),
+			            static_cast<unsigned long long>(readbacks), static_cast<unsigned long long>(badGpu));
+		}
+	}
 }
 
 bool MetalRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
@@ -13099,9 +13433,10 @@ bool MetalRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std:
 	t.src   = mips;
 	t.side  = side;
 	t.mips  = static_cast<uint32_t>(mips.size());
+	t.noteWhole();                           // every entry may be another one
+	IndexRvtTableSlots(consumerMaterial, t);
 	// A new or reshaped table now (the caller checks it exists); a changed one by the next real frame, once however often it is set.
 	if (reshaped) UploadRvtTable(t);
-	else          t.dirty = true;
 	if (!t.tex) { RetireRvtTable(t); m_rvtTables.erase(consumerMaterial); return false; }
 	if (reshaped)
 		HE_LOG_INFO(RHI, "MetalRenderer: RVT page table %ux%u, %zu mips; device now holds %.0f MB",
@@ -13212,7 +13547,7 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 			m_rvtHotFree.push_back(uint32_t(m_rvtSlotHot[d.slot]));
 			m_rvtSlotHot[d.slot] = -1;
 			m_rvtSlotCold[d.slot] = 1;
-			++m_rvtStateVer;
+			NoteRvtSlotState(d.slot);
 		}
 
 		// 2. Readbacks the GPU has finished go to the encoder thread.
@@ -13279,7 +13614,7 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 	const bool pageFrame = !realFrame && (m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround);
 	if (!pageFrame)
 		for (auto& kv : m_rvtTables)
-			if (kv.second.stateVer != m_rvtStateVer || kv.second.dirty) UploadRvtTable(kv.second);
+			if (kv.second.changed || rvtTableVerify()) UploadRvtTable(kv.second);
 
 	// 5. The hot arrays shrink when most of their slices are free: the used ones move to the front of smaller arrays.
 	if (realFrame && now >= m_rvtNextShrinkAt)
@@ -13315,9 +13650,8 @@ void MetalRenderer::UpdateRvtCold(bool realFrame)
 				for (uint32_t i = want; i-- > next;) m_rvtHotFree.push_back(i);
 				HE_LOG_INFO(RHI, "MetalRenderer: RVT hot pool shrank %u -> %u slices (%u in use)", m_rvtAllocSlots, want, next);
 				m_rvtAllocSlots = want;
-				++m_rvtStateVer;
-				// A second upload this frame: a fresh ring (the old textures retire), so the ring's once-a-frame turn still holds.
-				for (auto& kv : m_rvtTables) { RetireRvtTable(kv.second); UploadRvtTable(kv.second); }
+				// Every hot slot has another slice: every table is written whole, behind the copy above on the queue.
+				for (auto& kv : m_rvtTables) { kv.second.noteWhole(); UploadRvtTable(kv.second); }
 			}
 		}
 	}
@@ -17192,7 +17526,7 @@ void* MetalRenderer::BindLandscapeMaterial(void* renderEncoder, const HE::Landsc
 	// What is drawn: the extractor's derived material where the landscape's own cannot be (RenderWorld::tileLandscapeMaterial).
 	// `use`: the virtual texture's consumer, for the patches it serves. A page of the ground (rvtTileGround): the layer's view.
 	const HE::UUID matId = use ? *use
-	                     : m_editorCamera.rvtSlot >= 0 ? m_editorCamera.rvtMaterial
+	                     : (m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround) ? m_editorCamera.rvtMaterial
 	                     : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : frame.materialId;
 	if (matId != HE::UUID{})
 		if (void* pso = GetOrBuildLandscapeMaterialPipeline(matId, gbuffer))
@@ -17239,11 +17573,56 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
 	if (!frame.active || !EnsureLandscape()) return false;
 	MetalLandscape::Shading sh;
-	std::vector<HE::LandscapeRenderPatch> rvtPatches;
+	sh.noFarImage = m_editorCamera.rvtTileGround;
+	std::vector<HE::LandscapeRenderPatch> rvtPatches, farPatches;
 	const bool rvt = TakeRvtTilePatches(frame, /*gbuffer=*/true, rvtPatches);
+	const bool rvtFar = TakeRvtTilePatchesFar(frame, /*gbuffer=*/true, farPatches);
+	// HE_RVT_TIER_LOG=1: which tier draws how much ground, once a second (patches and their area in km²).
+	if (static const bool tierLog = [] { const char* e = std::getenv("HE_RVT_TIER_LOG"); return e && *e == '1'; }(); tierLog && m_editorCamera.rvtSlot < 0)
+	{
+		static int n = 0;
+		if (++n % 120 == 0)
+		{
+			// a patch's area is that of the quarters it draws
+			const auto area = [](const std::vector<HE::LandscapeRenderPatch>& v) {
+				double a = 0.0;
+				for (const auto& p : v) a += double(p.size) * double(p.size) * 0.25 * double(__builtin_popcount(p.quadrants & 15));
+				return a * 1e-6;
+			};
+			// how near the camera the ground stops being the fine tier's: the nearest quarter of another one (horizontal metres)
+			const auto nearest = [&](const std::vector<HE::LandscapeRenderPatch>& v) {
+				float best = 1e9f;
+				for (const auto& p : v)
+					for (int q = 0; q < 4; ++q)
+					{
+						if (!(p.quadrants & (1 << q))) continue;
+						const float h = p.size * 0.5f, x0 = p.x0 + float(q & 1) * h, z0 = p.z0 + float(q >> 1) * h;
+						const float dx = std::max({ x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (x0 + h) });
+						const float dz = std::max({ z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (z0 + h) });
+						best = std::min(best, std::sqrt(dx * dx + dz * dz));
+					}
+				return best;
+			};
+			double restMax = 0.0;
+			for (const auto& p : frame.patches) restMax = std::max(restMax, double(p.size));
+			HE_LOG_INFO(RHI, "RVT tiers: fine %zu patches %.2f km2, far %zu patches %.2f km2, material %zu patches %.2f km2 (largest %.0f m); nearest far %.0f m, nearest material %.0f m; far rect %.0f..%.0f x %.0f..%.0f",
+			            rvtPatches.size(), area(rvtPatches), farPatches.size(), area(farPatches), frame.patches.size(), area(frame.patches), restMax,
+			            nearest(farPatches), nearest(frame.patches), m_tileRvtFarMin.x, m_tileRvtFarMax.x, m_tileRvtFarMin.y, m_tileRvtFarMax.y);
+		}
+	}
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true);
 	const bool drawn = sh.materialPipeline != nullptr;
 	if (!drawn) frame.patches.clear();
+	// HE_LANDSCAPE_SCISSOR=<bits>, a measurement switch: the draws named (1 the material's, 2 the fine virtual-texture tier's, 4 the
+	// far tier's) have their vertices worked and binned and ONE pixel shaded. What the pass costs less is those draws' pixel share.
+	static const int onePixel = [] { const char* e = std::getenv("HE_LANDSCAPE_SCISSOR"); return e ? std::atoi(e) : 0; }();
+	const id<MTLRenderCommandEncoder> scEnc = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
+	const auto scissor = [&](int bit) {
+		if (!onePixel) return;
+		const bool one = (onePixel & bit) != 0;
+		[scEnc setScissorRect:(MTLScissorRect){ 0, 0, static_cast<NSUInteger>(one ? 1 : m_gbW), static_cast<NSUInteger>(one ? 1 : m_gbH) }];
+	};
+	scissor(1);
 	m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	if (drawn && rvt)
 	{
@@ -17251,30 +17630,74 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 		frame.tableUpdates.clear();
 		frame.patches = std::move(rvtPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtConsumer);
+		scissor(2);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
+	if (drawn && rvtFar)
+	{
+		frame.uploads.clear();
+		frame.tableUpdates.clear();
+		frame.patches = std::move(farPatches);
+		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/true, &m_tileRvtFarConsumer);
+		scissor(4);
+		m_landscape.encode(renderEncoder, frame, viewProj, sh);
+	}
+	scissor(0);
 	return drawn;
+}
+
+// Moves what lies wholly inside the absolute rectangle from `patches` to `inside`, QUADRANT by quadrant: a patch that
+// straddles the edge gives the quarters inside and keeps the rest. By the whole patch, a flat node of a kilometre (LandscapeRuntime::
+// setReliefLod) that crosses the fine tier's edge fell to the coarser tier as a whole, up to the camera's feet. `keep`: stays as it is.
+template <typename Keep>
+static void TakeLandscapeQuadrantsInside(std::vector<HE::LandscapeRenderPatch>& patches, std::vector<HE::LandscapeRenderPatch>& inside,
+                                         const glm::dvec2& origin, const glm::dvec2& mn, const glm::dvec2& mx, Keep keep)
+{
+	inside.clear();
+	std::vector<HE::LandscapeRenderPatch> rest;
+	rest.reserve(patches.size());
+	for (const HE::LandscapeRenderPatch& p : patches)
+	{
+		if (keep(p)) { rest.push_back(p); continue; }
+		const double half = double(p.size) * 0.5;
+		uint8_t in = 0;
+		for (int q = 0; q < 4; ++q)
+		{
+			if (!(p.quadrants & (1 << q))) continue;
+			const double x0 = double(p.x0) + origin.x + (q & 1) * half, z0 = double(p.z0) + origin.y + (q >> 1) * half;
+			if (x0 >= mn.x && z0 >= mn.y && x0 + half <= mx.x && z0 + half <= mx.y) in |= static_cast<uint8_t>(1 << q);
+		}
+		if (in) { inside.push_back(p); inside.back().quadrants = in; }
+		if (const uint8_t out = static_cast<uint8_t>(p.quadrants & ~in)) { rest.push_back(p); rest.back().quadrants = out; }
+	}
+	patches.swap(rest);
 }
 
 bool MetalRenderer::TakeRvtTilePatches(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside)
 {
-	if (m_tileRvtConsumer == HE::UUID{} || m_editorCamera.rvtSlot >= 0 || !m_rvtPool[0]) return false;
+	// A page, or the ground image the far image is baked from: the ground's own layer view, never the pages.
+	if (m_tileRvtConsumer == HE::UUID{} || m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround || !m_rvtPool[0]) return false;
 	if (const auto t = m_rvtTables.find(m_tileRvtConsumer); t == m_rvtTables.end() || !t->second.tex) return false;
 	if (!GetOrBuildLandscapeMaterialPipeline(m_tileRvtConsumer, gbuffer)) return false;
 	const glm::dvec2 o(frame.uvOrigin.x, frame.uvOrigin.z);   // patch corners are relative to the floating origin
-	const auto mid = std::stable_partition(frame.patches.begin(), frame.patches.end(), [&](const HE::LandscapeRenderPatch& p) {
-		const double x0 = double(p.x0) + o.x, z0 = double(p.z0) + o.y;
+	TakeLandscapeQuadrantsInside(frame.patches, inside, o, m_tileRvtMin, m_tileRvtMax, [&](const HE::LandscapeRenderPatch& p) {
 		// The native near view: a patch within reach of the camera keeps the material itself.
-		if (m_tileRvtNearM > 0.0f)
-		{
-			const float dx = std::max({ p.x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (p.x0 + p.size) });
-			const float dz = std::max({ p.z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (p.z0 + p.size) });
-			if (dx * dx + dz * dz < m_tileRvtNearM * m_tileRvtNearM) return true;
-		}
-		return !(x0 >= m_tileRvtMin.x && z0 >= m_tileRvtMin.y && x0 + double(p.size) <= m_tileRvtMax.x && z0 + double(p.size) <= m_tileRvtMax.y);
+		if (m_tileRvtNearM <= 0.0f) return false;
+		const float dx = std::max({ p.x0 - frame.cameraRel.x, 0.0f, frame.cameraRel.x - (p.x0 + p.size) });
+		const float dz = std::max({ p.z0 - frame.cameraRel.z, 0.0f, frame.cameraRel.z - (p.z0 + p.size) });
+		return dx * dx + dz * dz < m_tileRvtNearM * m_tileRvtNearM;
 	});
-	inside.assign(mid, frame.patches.end());
-	frame.patches.erase(mid, frame.patches.end());
+	return !inside.empty();
+}
+
+// The second tier: what TakeRvtTilePatches left and lies wholly inside the far rectangle. HE_RVT_FAR_TIER=0 leaves it out (the A/B).
+bool MetalRenderer::TakeRvtTilePatchesFar(HE::LandscapeRenderFrame& frame, bool gbuffer, std::vector<HE::LandscapeRenderPatch>& inside)
+{
+	if (m_tileRvtFarConsumer == HE::UUID{} || m_editorCamera.rvtSlot >= 0 || m_editorCamera.rvtTileGround || !m_rvtPool[0]) return false;
+	if (const auto t = m_rvtTables.find(m_tileRvtFarConsumer); t == m_rvtTables.end() || !t->second.tex) return false;
+	if (!GetOrBuildLandscapeMaterialPipeline(m_tileRvtFarConsumer, gbuffer)) return false;
+	const glm::dvec2 o(frame.uvOrigin.x, frame.uvOrigin.z);
+	TakeLandscapeQuadrantsInside(frame.patches, inside, o, m_tileRvtFarMin, m_tileRvtFarMax, [](const HE::LandscapeRenderPatch&) { return false; });
 	return !inside.empty();
 }
 
@@ -17283,10 +17706,12 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 	if (!frame.active || !EnsureLandscape()) return;   // asked for at the top of EncodeScene; no landscape in this scene: nothing compiled, nothing drawn
 
 	MetalLandscape::Shading sh;
+	sh.noFarImage = m_editorCamera.rvtTileGround;
 	// A virtual texture page of meshes: the ground stays out of it (its uploads are still applied).
 	if (m_editorCamera.rvtSlot >= 0 && !m_editorCamera.rvtTileGround) frame.patches.clear();
-	std::vector<HE::LandscapeRenderPatch> rvtPatches;
+	std::vector<HE::LandscapeRenderPatch> rvtPatches, farPatches;
 	const bool rvt = TakeRvtTilePatches(frame, /*gbuffer=*/false, rvtPatches);
+	const bool rvtFar = TakeRvtTilePatchesFar(frame, /*gbuffer=*/false, farPatches);
 	sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false);
 	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
 	sh.ambient = m_renderWorld.ambient;
@@ -17312,6 +17737,14 @@ void MetalRenderer::EncodeLandscape(void* renderEncoder, const glm::mat4& viewPr
 		frame.tableUpdates.clear();
 		frame.patches = std::move(rvtPatches);
 		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false, &m_tileRvtConsumer);
+		m_landscape.encode(renderEncoder, frame, viewProj, sh);
+	}
+	if (rvtFar)
+	{
+		frame.uploads.clear();
+		frame.tableUpdates.clear();
+		frame.patches = std::move(farPatches);
+		sh.materialPipeline = BindLandscapeMaterial(renderEncoder, frame, /*gbuffer=*/false, &m_tileRvtFarConsumer);
 		m_landscape.encode(renderEncoder, frame, viewProj, sh);
 	}
 }
@@ -17625,8 +18058,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		// depth IS the GL ndc z — scale 1 / bias 0, y flipped (Metal's
 		// gl_FragCoord origin is top-left).
 		HE::MaterialShaderLibrary::ResolveUniforms ru;
-		const glm::mat4 ivp = glm::inverse(viewProj);
-		std::memcpy(ru.invViewProj, &ivp[0][0], 16 * sizeof(float));
+		HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // camera-relative: see FarOriginPrecision.h
 		ru.depthParams[0] = -1.0f;
 		ru.depthParams[1] = 1.0f;
 		ru.depthParams[2] = 0.0f;
@@ -18510,8 +18942,7 @@ void MetalRenderer::EncodeDeferredResolveTile(void* renderEncoder, int width, in
 	HE::MaterialShaderLibrary::ResolveUniforms ru;
 	const glm::mat4 viewProj =
 		m_renderWorld.camera.projection * m_renderWorld.camera.view;
-	const glm::mat4 ivp = glm::inverse(viewProj);
-	std::memcpy(ru.invViewProj, &ivp[0][0], 16 * sizeof(float));
+	HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // camera-relative: see FarOriginPrecision.h
 	ru.depthParams[0] = -1.0f; // same conventions as the two-pass resolve
 	ru.depthParams[1] = 1.0f;
 	ru.depthParams[2] = 0.0f;
@@ -18994,8 +19425,7 @@ void MetalRenderer::EncodeSSRPasses(void* cmdBufPtr, int width, int height)
 			              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
 #endif
 			HE::MaterialShaderLibrary::ResolveUniforms ru;
-			const glm::mat4 ivp = glm::inverse(viewProj);
-			std::memcpy(ru.invViewProj, &ivp[0][0], 16 * sizeof(float));
+			HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // camera-relative: see FarOriginPrecision.h
 			ru.depthParams[0] = -1.0f;
 			ru.depthParams[1] = 1.0f;
 			ru.depthParams[2] = 0.0f;
@@ -20077,7 +20507,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				AgeRetiredGIObjects();
 				EvictIdleGraphArrays();
 			}
-			UpdateRvtCold(!m_captureOnly);   // tables in step with the pages' temperature, cold pages harvested (real frames age them)
+			{
+				HE_PROFILE_SCOPE_N("Metal::RvtCold");
+				UpdateRvtCold(!m_captureOnly);   // tables in step with the pages' temperature, cold pages harvested (real frames age them)
+			}
 
 			// Project shadow resolution changed (SetShadowSettings): swap the
 			// cascade depth array here, before any pass of this frame touches
@@ -20457,11 +20890,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				                                         : glm::vec2(halton(n, 2) - 0.5f, halton(n, 3) - 0.5f);
 				++m_taaFrameIndex;
 			}
-			else if (m_taaHistory)
+			else if (m_taaHistory && !m_rawCapture)
 			{
 				// Freed as soon as the mode is off, and the history is dropped
 				// with it — a stale one would blend against a different world
-				// the moment TAA comes back on.
+				// the moment TAA comes back on. Not by a raw capture (an RVT page,
+				// the far image): its AA reads Off for that frame only, and it
+				// dropped the viewport's history on every frame that painted a page.
 				DestroyTaaTargets();
 				DestroyMetalFX();
 				m_taaJitter = glm::vec2(0.0f);
@@ -20881,6 +21316,37 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 			m_mbHasPrev      = true;
 
+			// A virtual texture page ends here: its picture goes from the scene's target into its pool slice (rvtStore, by
+			// RenderSceneImage's request), in this command buffer. No tonemap pass, no filter pass, no viewport target.
+			if (m_rvtStoreDst && m_captureOnly && m_rawCapture && sceneW == int(m_rvtPagePx) && sceneH == int(m_rvtPagePx))
+			{
+				if (!m_rvtStorePso)
+				{
+					NSError* err = nil;
+					id<MTLDevice> dev = (__bridge id<MTLDevice>)m_device;
+					id<MTLLibrary> lib = [dev newLibraryWithSource:[NSString stringWithUTF8String:kRvtPackMSL] options:nil error:&err];
+					id<MTLFunction> fn = lib ? [lib newFunctionWithName:@"rvtStore"] : nil;
+					id<MTLComputePipelineState> pso = fn ? [dev newComputePipelineStateWithFunction:fn error:&err] : nil;
+					if (pso) m_rvtStorePso = (void*)CFBridgingRetain(pso);
+					else   { HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the RVT page store kernel failed to build"); m_rvtStoreDst = nullptr; }
+				}
+				if (m_rvtStorePso)
+				{
+					id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+					const uint32_t args[4] = { m_rvtPagePx, m_rvtStoreSlice, m_rvtStoreMode, m_rawSrgb ? 1u : 0u };
+					[enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_rvtStorePso];
+					[enc setTexture:(__bridge id<MTLTexture>)sceneHdr atIndex:0];
+					[enc setTexture:(__bridge id<MTLTexture>)m_rvtStoreDst atIndex:1];
+					[enc setBytes:args length:sizeof(args) atIndex:0];
+					[enc dispatchThreadgroups:MTLSizeMake((m_rvtPagePx + 7) / 8, (m_rvtPagePx + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+					[enc endEncoding];
+					CountRvtPageInFlight((__bridge void*)cmdBuf);
+					m_rvtStoreDone = true;
+					flushPass("Tonemap");   // detailed: the same sequence of command buffers as a frame that tonemaps
+				}
+			}
+			if (!m_rvtStoreDone)
+			{
 			// Bright-pass + blur the HDR target into the half-res bloom buffer;
 			// the tonemap below composites it back in. Skipped when bloom is
 			// disabled (m_bloomResult stays null → no glow).
@@ -20995,6 +21461,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			}
 			else if (m_viewportColor)
 				DestroyViewportTarget();
+			}   // !m_rvtStoreDone
 
 			// detailed: commit the Tonemap (+ offscreen FXAA/UI) command buffer; the
 			// Present command buffer (acquired below) is the last one.
@@ -21672,6 +22139,9 @@ IRenderer::Capabilities MetalRenderer::GetCapabilities() const
 #if defined(HE_HAVE_SHADERC)
 	c.landscapeMaterial          = true;   // EncodeLandscape: the ground's material draws the patches
 	c.landscapeRvt               = true;   // SetRvtTileGround, rvtTileGround pages
+	c.landscapeRvtFarTier        = true;   // SetRvtTileGroundFar
+	c.landscapeSkirts            = true;   // MetalLandscape::encode / encodePass
+	c.landscapeGroundImage       = true;   // rvtTileGround read back (the far image's bake)
 	c.landscapePassMask          = kLandscapePassAll;
 	c.landscapePasses            = true;// EncodeLandscapePass / EncodeLandscapeGBuffer / the ground's mesh in the ray structure
 #endif

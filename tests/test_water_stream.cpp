@@ -3,26 +3,13 @@
 #include <HorizonScene/WaterField.h>
 #include <HorizonScene/WaterMesh.h>
 #include <HorizonScene/WaterQuery.h>
-#include <HorizonScene/WaterSurface.h>
 #include <HorizonScene/WaterSpray.h>
-#include <HorizonScene/Components/ParticleSystemComponent.h>
-#include <HorizonScene/ParticleSystem.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
-#include <HorizonScene/TerrainSystem.h>
-#include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
-#include <HorizonScene/Components/MaterialComponent.h>
-#include <ContentManager/ContentManager.h>
-#include <ContentManager/DefaultAssets.h>
-#include <HorizonRendering/RenderExtractor.h>
-#include <HorizonRendering/RenderWorld.h>
-#include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
-#include <filesystem>
 #include <tuple>
 #include <vector>
 
@@ -207,46 +194,6 @@ TEST_CASE("Water stream: the physics query reads the height and the current off 
     CHECK(regions[0].max.y - regions[0].min.y > 10.0f);
 }
 
-TEST_CASE("Water stream: the surface pass draws it with a mesh that follows the ground and the stream's Flow knob")
-{
-    HorizonWorld world;
-    ContentManager cm{ "." };
-    Entity e = world.createEntity("Landscape");
-    world.addComponent(e, TransformComponent{});
-    TerrainComponent tc = rampLand();
-    tc.dirty = true;
-    const uint16_t stream = paintStream(tc, 0.3f);
-    const uint16_t pond = tc.water.createBody(10.4f);
-    REQUIRE(water::addCircle(tc, pond, -26.0f, 20.0f, 2.0f, 1.0f).ok);
-    world.addComponent(e, tc);
-    TerrainSystem::updateTerrains(world, cm);
-
-    Entity streamSurface = entt::null, pondSurface = entt::null;
-    for (auto [en, ws] : world.registry().view<WaterSurfaceComponent>().each())
-    {
-        if (ws.body == stream) streamSurface = en;
-        if (ws.body == pond) pondSurface = en;
-    }
-    REQUIRE(streamSurface != entt::entity{ entt::null });
-    REQUIRE(pondSurface != entt::entity{ entt::null });
-    const auto& ws = world.registry().get<WaterSurfaceComponent>(streamSurface);
-    CHECK(ws.deepest >= 0.3f);
-    CHECK(ws.deepest <= 0.4f);
-    // The stream knob exists whatever the material could be made of: Flow.z = the depth, Flow.w = known.
-    const auto* mat = world.registry().try_get<MaterialComponent>(streamSurface);
-    REQUIRE(mat != nullptr);
-    bool hasFlow = false;
-    for (const MaterialParamOverride& o : mat->paramOverrides)
-        if (o.name == "Flow") { hasFlow = true; CHECK(o.value[2] >= 0.3f); CHECK(o.value[3] == doctest::Approx(1.0f)); }
-    CHECK(hasFlow);
-    // The pond next to it is the ordinary water with no flow knob.
-    const auto* pm = world.registry().try_get<MaterialComponent>(pondSurface);
-    REQUIRE(pm != nullptr);
-    for (const MaterialParamOverride& o : pm->paramOverrides) CHECK_FALSE(o.name == "Flow");
-    // No waterfall band entities any more: one surface per body.
-    CHECK(world.registry().view<WaterSurfaceComponent>().size() == 2u);
-}
-
 TEST_CASE("Water stream: it digs its own channel, so the water stays at or under the old ground (no hovering)")
 {
     TerrainComponent orig = rampLand();
@@ -381,7 +328,7 @@ TEST_CASE("Water joining: a stream that reaches into another stream lies under i
     CHECK(onBFromA > 50u);                                      // A does meaningfully reach into B along the touching run
     CHECK(onAFromB <= 5u);                                      // B does not: at most a boundary-rounding vertex, never a real reach
 
-    // Lowering B's depth must change A's cache key (WaterSurface keeps A's mesh while surfaceHash is unchanged;
+    // Lowering B's depth must change A's cache key (a mesh kept by surfaceHash stays while the hash is unchanged;
     // its join strip, clamped to B's OLD surface, would otherwise poke through B's new one).
     auto hashOfA = [&] {
         water::SurfaceOptions o = optionsFor();
@@ -479,34 +426,6 @@ TEST_CASE("Water joining: two flat bodies of one level reach into each other's f
         CHECK(maxX(sa) < 0.1f);
         (void)b;
     }
-}
-
-TEST_CASE("Water joining: the surface pass draws same-level flat neighbours as ONE sheet, other levels as two")
-{
-    auto surfaces = [](float levelB, size_t& triangles)
-    {
-        HorizonWorld world;
-        ContentManager cm{ "." };
-        Entity e = world.createEntity("Landscape");
-        world.addComponent(e, TransformComponent{});
-        TerrainComponent tc = rampLand(0.0f, 0.0f);
-        tc.dirty = true;
-        const uint16_t a = tc.water.createBody(0.5f);
-        const uint16_t b = tc.water.createBody(levelB);
-        REQUIRE(water::addPolygon(tc, a, { { -20.0f, -10.0f }, { 0.0f, -10.0f }, { 0.0f, 10.0f }, { -20.0f, 10.0f } }).ok);
-        REQUIRE(water::addPolygon(tc, b, { { 0.0f, -10.0f }, { 20.0f, -10.0f }, { 20.0f, 10.0f }, { 0.0f, 10.0f } }).ok);
-        world.addComponent(e, tc);
-        TerrainSystem::updateTerrains(world, cm);
-        triangles = 0;
-        size_t n = 0;
-        for (auto [en, ws] : world.registry().view<WaterSurfaceComponent>().each()) { ++n; triangles += ws.triangles; (void)en; }
-        return n;
-    };
-    size_t trisOne = 0, trisTwo = 0;
-    CHECK(surfaces(0.5f, trisOne) == 1u);          // one water: one sheet, no seam to leave
-    CHECK(surfaces(1.5f, trisTwo) == 2u);          // a metre apart: two waters
-    CHECK(trisOne > 0u);
-    CHECK(trisTwo > 0u);
 }
 
 TEST_CASE("Water stream: the current never points uphill, not even next to the lip of a drop")
@@ -685,121 +604,6 @@ TEST_CASE("Water spray: fast water meeting calm water at the foot of a fall thro
     CHECK(water::sprayStrength(8.0f, 0.5f) == 0.0f);       // too slow
 }
 
-TEST_CASE("Water spray: each fall gets the particle graphs its landscape names, tuned per fall, and loses them again")
-{
-    HorizonWorld world;
-    ContentManager cm{ "." };
-#ifdef HE_EDITOR_DEPS_DIR
-    // The engine's own spray graphs (fx_gen) and their material, found by UUID like in a session.
-    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
-    cm.scanContentDirectory();
-#endif
-    Entity e = world.createEntity("Landscape");
-    world.addComponent(e, TransformComponent{});
-    TerrainComponent tc = cliffLand(8.0f);
-    tc.dirty = true;
-    paintAcross(tc, -10.0f, 22.0f);
-    world.addComponent(e, tc);
-    TerrainSystem::updateTerrains(world, cm);
-
-    std::vector<entt::entity> emitters;
-    for (auto [en, ws] : world.registry().view<WaterSurfaceComponent>().each())
-        if (ws.spray) emitters.push_back(en);
-    REQUIRE_FALSE(emitters.empty());
-    // Three kinds, by the asset each plays: the drops at the foot, the mist over it, the curtain from the lip. The
-    // surface pass only names the asset and tunes it (ParticleEmitterModifiers); the look is the asset's.
-    const water::Field& field = world.registry().get<TerrainComponent>(e).water;
-    ParticleSystemComponent* foot = nullptr;
-    ParticleSystemComponent* mist = nullptr;
-    ParticleSystemComponent* lip = nullptr;
-    for (const entt::entity en : emitters)
-    {
-        auto& c = world.registry().get<ParticleSystemComponent>(en);
-        if (c.particleAssetId == field.fallDrops)   foot = &c;
-        if (c.particleAssetId == field.fallMist)    mist = &c;
-        if (c.particleAssetId == field.fallCurtain) lip  = &c;
-        CHECK(c.configDirty);                           // resolved from the asset on the next particle tick
-    }
-    REQUIRE(foot != nullptr);
-    REQUIRE(mist != nullptr);
-    REQUIRE(lip != nullptr);                            // a fall of 8 m has a lip
-    CHECK(field.fallCurtain == HE::kEngineWaterCurtainParticlesId);
-    // Tuned per fall: the curtain leaves along the current (+X), falls for about sqrt(2 * 8 / 9.8) s, is as wide as the edge.
-    CHECK(lip->modifiers.heading.x > 0.9f);
-    CHECK(lip->modifiers.lifetimeScale == doctest::Approx(std::sqrt(2.0f * 8.0f / 9.8f)).epsilon(0.25));
-    CHECK(lip->modifiers.spawnScale.x >= 1.0f);
-    CHECK(foot->modifiers.rateScale > 1.0f);            // a fall of 8 m throws more than a ripple
-    CHECK(foot->modifiers.heading.x > 0.0f);
-
-#ifdef HE_EDITOR_DEPS_DIR
-    // Resolved as the particle tick does: the graph's look with the fall's tuning on top.
-    for (const entt::entity en : emitters) ParticleSystem::resolveConfig(world.registry().get<ParticleSystemComponent>(en), cm);
-    for (const ParticleSystemComponent* c : { foot, mist, lip })
-    {
-        // Every one is drawn with the spray material the ASSET names, as a particle band (not the GL/Metal sprite).
-        CHECK(c->resolvedConfig.materialAssetId == HE::kEngineWaterSprayMaterialId);
-        CHECK(c->resolvedConfig.billboard != static_cast<uint8_t>(HE::ParticleBillboard::Sprite));
-    }
-    CHECK(mist->resolvedConfig.billboard == static_cast<uint8_t>(HE::ParticleBillboard::Puff));
-    CHECK(foot->resolvedConfig.initialVelocity[1] > 1.0f);   // thrown UP
-    CHECK(foot->playing);
-    CHECK(foot->resolvedConfig.emitRate > 30.0f);
-    CHECK(foot->resolvedConfig.initialVelocity[0] > 0.0f);       // and on, the way the water arrives (+X)
-    CHECK(foot->resolvedConfig.gravity[1] < 0.0f);
-    CHECK(foot->resolvedConfig.endAlpha < foot->resolvedConfig.startAlpha);   // drops fade out
-    REQUIRE(mist != nullptr);
-    CHECK(mist->resolvedConfig.endAlpha < mist->resolvedConfig.startAlpha);
-    CHECK(mist->resolvedConfig.endSize > mist->resolvedConfig.startSize);   // a puff grows
-    CHECK(mist->resolvedConfig.lifetimeMax > foot->resolvedConfig.lifetimeMax);
-    REQUIRE(lip != nullptr);                                      // a fall of 8 m has a lip
-    CHECK(lip->resolvedConfig.initialVelocity[0] > 0.5f);
-    CHECK(lip->resolvedConfig.lifetimeMax > 0.8f);                // it falls for about sqrt(2 * 8 / 9.8) s
-    CHECK(lip->resolvedConfig.billboard == static_cast<uint8_t>(HE::ParticleBillboard::Streak));
-    CHECK(lip->resolvedConfig.fadeIn > 0.0f);     // the top is a soft, even edge, not a row of fresh blobs
-    CHECK(glm::length(glm::vec3(lip->resolvedConfig.spawnHalfB[0], lip->resolvedConfig.spawnHalfB[1],
-                                lip->resolvedConfig.spawnHalfB[2])) == 0.0f);   // born ON the edge line
-    // The curtain is a sheet, not a jet: born across the whole lip (lips stand 1.5 m apart, so the halves overlap),
-    // across the current (+X here), and dense.
-    const glm::vec3 across(lip->resolvedConfig.spawnHalfA[0], lip->resolvedConfig.spawnHalfA[1], lip->resolvedConfig.spawnHalfA[2]);
-    CHECK(glm::length(across) >= 0.75f);
-    CHECK(std::abs(across.x) < 0.25f * glm::length(across));   // the current at the lip is +X within a few degrees
-    CHECK(lip->resolvedConfig.emitRate >= 140.0f);
-    CHECK(lip->resolvedConfig.maxParticles >= static_cast<int>(lip->resolvedConfig.emitRate * lip->resolvedConfig.lifetimeMax * 0.9f));
-#endif
-
-    // Another particle graph named by the landscape is played instead; none named, none placed.
-    {
-        TerrainComponent& live = world.registry().get<TerrainComponent>(e);
-        const HE::UUID mine{ 0xAB, 0xCD };
-        live.water.fallMist = mine;
-        live.water.fallDrops = HE::UUID{};
-        ++live.water.revision;
-        TerrainSystem::updateTerrains(world, cm);
-        int mists = 0, dropsLeft = 0;
-        for (auto [en, ws, ps] : world.registry().view<WaterSurfaceComponent, ParticleSystemComponent>().each())
-        {
-            if (!ws.spray) continue;
-            mists     += ps.particleAssetId == mine ? 1 : 0;
-            dropsLeft += ps.particleAssetId == HE::kEngineWaterDropsParticlesId ? 1 : 0;
-        }
-        CHECK(mists > 0);
-        CHECK(dropsLeft == 0);
-    }
-
-    // The stream is erased: the emitters go with it.
-    TerrainComponent& live = world.registry().get<TerrainComponent>(e);
-    brush::Params er;
-    er.erase = true; er.radius = 40.0f; er.falloff = 1.0f; er.amount = 1.0f;
-    brush::Stroke s;
-    brush::begin(s, live, 5.0f, 0.0f, er);
-    brush::dab(s, live, 5.0f, 0.0f, er);
-    brush::end(s, live);
-    TerrainSystem::updateTerrains(world, cm);
-    size_t left = 0;
-    for (auto [en, ws] : world.registry().view<WaterSurfaceComponent>().each()) if (ws.spray) ++left;
-    CHECK(left == 0u);
-}
-
 TEST_CASE("Water stream: a basin the stroke dug is FILLED up to just under the old ground, with a waterline at its rim")
 {
     // Flat ground at y = 10; Follow Slope with Dig Bed 2 m deep: a basin 2 m deep with a stream of water in it.
@@ -974,62 +778,6 @@ TEST_CASE("Water falls: a shelf in the face makes a cascade, the upper curtain l
     checkFeetUnderTheirCurtains(falls);
 }
 
-TEST_CASE("Water falls: the curtain's water comes down on its own foot")
-{
-#ifdef HE_EDITOR_DEPS_DIR
-    HorizonWorld world;
-    ContentManager cm{ "." };
-    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
-    cm.scanContentDirectory();
-    Entity e = world.createEntity("Landscape");
-    world.addComponent(e, TransformComponent{});
-    TerrainComponent tc = crestLand(false);
-    tc.dirty = true;
-    paintBroad(tc);
-    world.addComponent(e, tc);
-    TerrainSystem::updateTerrains(world, cm);
-    HE::propagateTransforms(world);
-    const water::Field& field = world.registry().get<TerrainComponent>(e).water;
-    const auto falls = water::findFalls(world.registry().get<TerrainComponent>(e));
-    REQUIRE_FALSE(falls.empty());
-    for (int i = 0; i < 240; ++i) ParticleSystem::update(world, cm, 1.0f / 60.0f, nullptr);
-
-    // The drops of each curtain at the end of their fall (the fall's time old) are over that fall's foot.
-    size_t checked = 0, onFoot = 0, pastFoot = 0, all = 0;
-    for (auto [en, ws, ps] : world.registry().view<WaterSurfaceComponent, ParticleSystemComponent>().each())
-    {
-        if (!ws.spray || ps.particleAssetId != field.fallCurtain) continue;
-        const glm::vec3 at = world.registry().get<TransformComponent>(en).position;
-        const water::Fall* fall = nullptr;
-        for (const auto& f : falls)
-            if (!fall || glm::length(f.line.center - glm::vec2(at.x, at.z)) < glm::length(fall->line.center - glm::vec2(at.x, at.z)))
-                fall = &f;
-        REQUIRE(fall != nullptr);
-        const float fallTime = std::sqrt(2.0f * std::max(fall->line.height, 0.5f) / 9.8f);
-        for (const Particle& p : ps.particles)
-        {
-            // No streak of the curtain outlives the fall: none is below the water of its foot or on past where it lands
-            // (a longer life dropped it through the pool, up to 70% of the fall's height under the ground).
-            ++all;
-            const glm::vec2 q = glm::vec2(p.position.x, p.position.z) - fall->line.center;
-            if (p.position.y < fall->foot.surfaceY - 0.8f || glm::dot(q, fall->line.dir) > fall->line.run + 1.0f) ++pastFoot;
-            const float age = p.maxLifetime - p.lifetime;
-            if (age < 0.95f * fallTime || age > 1.05f * fallTime) continue;
-            ++checked;
-            const glm::vec2 d = glm::vec2(p.position.x, p.position.z) - fall->line.center;
-            const float along = glm::dot(d, fall->line.dir), across = std::abs(glm::dot(d, fall->line.across));
-            if (std::abs(along - fall->line.run) <= 1.5f && across <= fall->foot.halfWidth + 1.0f) ++onFoot;
-        }
-    }
-    MESSAGE(onFoot << " of " << checked << " drops at the end of their fall are over their foot");
-    REQUIRE(checked > 20u);
-    CHECK(static_cast<double>(onFoot) >= 0.9 * static_cast<double>(checked));
-    MESSAGE(pastFoot << " of " << all << " curtain particles are below their foot's water or past where it lands");
-    REQUIRE(all > 100u);
-    CHECK(pastFoot == 0u);
-#endif
-}
-
 TEST_CASE("Water stream pools: a hollow inside the water fills up to its spill point as a level, still surface")
 {
     // A bowl: 10 m at the middle, rising 0.02 x r^2 (12 m at r = 10).
@@ -1102,85 +850,6 @@ TEST_CASE("Water stream: over the edge of a plateau the water goes down with the
         CHECK(v.y - terrainHeightAt(tc, v.x, v.z) < 0.6f);
     }
 }
-
-#ifdef HE_EDITOR_DEPS_DIR
-// Thema 232 Schritt 15: a camera standing wet, ankle-deep, in the calm pool at the FOOT of a fall is
-// genuinely "in" that stream body — but the SAME body also carries the fall's curtain, which can reach
-// many metres over the camera's head. Before this step the renderer's per-frame knob
-// (RenderExtractor.cpp waterCameraKnob) gave such a camera an unlimited reach (z = 1e4) into its own
-// body, so every fragment of the curtain far overhead still read as "within reach" and drew the opaque
-// teal underside — even though the camera never left the shallow foot pool, let alone the curtain
-// itself. The fix bounds it by the mesh's own deepest water (WaterSurfaceComponent::deepest).
-TEST_CASE("Water stream underside: a camera wet at the foot of an 8 m fall does not reach the curtain overhead")
-{
-    HorizonWorld world;
-    ContentManager cm{ "." };
-    cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
-    REQUIRE(cm.loadAsset("Engine/Materials/Water.hasset") == HE::kEngineWaterMaterialId);
-
-    Entity landscape = world.createEntity("Landscape");
-    world.addComponent(landscape, TransformComponent{});
-    TerrainComponent tc = cliffLand(8.0f);          // plateau at y = 20 falling to y = 12 over x in [0, 4]
-    tc.dirty = true;
-    const uint16_t body = paintAcross(tc, -10.0f, 22.0f);   // one stream: plateau -> curtain -> foot pool
-    world.addComponent(landscape, tc);
-    TerrainSystem::updateTerrains(world, cm);
-
-    Entity surfaceE = entt::null;
-    for (auto [e, ws] : world.registry().view<WaterSurfaceComponent>().each())
-        if (ws.body == body && !ws.spray) surfaceE = e;
-    REQUIRE((surfaceE != entt::null));
-    const WaterSurfaceComponent& ws = world.registry().get<WaterSurfaceComponent>(surfaceE);
-    // A stream's film/pool, nowhere near the fall's own height: the bound this test is really about.
-    REQUIRE(ws.deepest >= 0.0f);
-    CHECK(ws.deepest < 2.0f);
-
-    const MaterialAsset* mat = cm.getMaterial(world.registry().get<MaterialComponent>(surfaceE).materialAssetId);
-    REQUIRE(mat);
-    int flowIdx = -1;
-    for (size_t k = 0; k < mat->graphParamNames.size(); ++k)
-        if (mat->graphParamNames[k] == "Flow") { flowIdx = static_cast<int>(k); break; }
-    REQUIRE(flowIdx >= 0);
-
-    const water::WaterIndex idx = water::WaterIndex::build(world);
-    water::Surface footSurface;
-    REQUIRE(idx.surfaceAt(20.0f, 0.0f, 0.0, footSurface));   // flat foot plain, well into the painted stream
-
-    RenderExtractor ex;
-    ex.setContentManager(&cm);
-    const auto flowZW = [&](const glm::vec3& camPos) {
-        RenderWorld rw;
-        EditorCameraOverride cam;
-        cam.active   = true;
-        cam.position = camPos;
-        cam.view     = glm::lookAt(cam.position, cam.position + glm::vec3(0, 1, 0.001f), glm::vec3(0, 0, 1));
-        ex.extract(world, rw, 16.0f / 9.0f, &cam);
-        const RenderObject* obj = nullptr;
-        for (const RenderObject& o : rw.objects)
-            if (o.entityId == static_cast<uint32_t>(surfaceE)) obj = &o;
-        REQUIRE(obj != nullptr);
-        REQUIRE(obj->paramOverride.size() >= static_cast<size_t>(flowIdx) * 4 + 4);
-        return std::make_tuple(rw.underwaterCamera.wet, obj->paramOverride[flowIdx * 4 + 2], obj->paramOverride[flowIdx * 4 + 3]);
-    };
-
-    // Ankle-deep in the foot pool: wet, and in this body — but bounded by the mesh's own depth, not unlimited.
-    {
-        const auto [wet, z, w] = flowZW(glm::vec3(20.0f, footSurface.height - 0.02f, 0.0f));
-        REQUIRE(wet);
-        CHECK(w == 1.0f);
-        CHECK(z == doctest::Approx(ws.deepest));
-        CHECK(z < 2.0f);     // not the old unlimited 1e4 — nowhere near the fall's own 8 m
-    }
-    // The same spot, standing beside the pool rather than in it: dry, so the renderer keeps it at -10
-    // (never in reach) exactly as it did before this step.
-    {
-        const auto [wet, z, w] = flowZW(glm::vec3(20.0f, footSurface.height + 2.0f, 0.0f));
-        CHECK_FALSE(wet);
-        CHECK(w == 1.0f);
-        CHECK(z == -10.0f);
-    }
-}
-#endif // HE_EDITOR_DEPS_DIR
 
 // streamPoolOf keeps the pools it made. The key used to be the landscape's address with the field's revision and the height
 // buffer's pointer: a landscape assigned into the place of another one (what a tile session's region terrain is at every

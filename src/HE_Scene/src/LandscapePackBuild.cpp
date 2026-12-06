@@ -1,7 +1,15 @@
 #include "HorizonScene/LandscapePackBuild.h"
 
 #include "HorizonScene/Components/TerrainComponent.h"
+#include "HorizonScene/Components/TransformComponent.h"
+#include "HorizonScene/Components/HierarchyComponent.h"
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include "HorizonScene/Components/MaterialComponent.h"
+#include "HorizonScene/Components/FoliageComponent.h"   // the layers' painted masks go into the tiles
+#include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/TransformHierarchy.h"
 #include "HorizonScene/TerrainHeightmap.h"
+#include <MaterialGraph/AutoLandscapeMaterial.h>   // which Auto Landscape group a terrain's material is
 #include "HorizonScene/TerrainMeshGenerator.h"
 
 #include <algorithm>
@@ -52,12 +60,13 @@ LandscapeBuildResult buildPack(const std::string& path, const LandscapeGeometry&
 	// or failed build leaves the old file alone.
 	const std::string tmp = path + ".part";
 	const size_t total = static_cast<size_t>(tilesX) * static_cast<size_t>(tilesZ);
-	const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, 4);
+	const int coarseLevel = landscapeFirstCoarseLevel(g);
+	const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(g, coarseLevel);
 
 	bool failed = false;
 	{
 		LandscapePackWriter pack;
-		if (!pack.begin(tmp, g, tilesX, tilesZ, 4, heightMinM, heightScaleM)) { r.error = "Cannot write \"" + tmp + "\"."; return r; }
+		if (!pack.begin(tmp, g, tilesX, tilesZ, coarseLevel, heightMinM, heightScaleM)) { r.error = "Cannot write \"" + tmp + "\"."; return r; }
 		if (water && !water->bodies.empty()) pack.setWaterTable(*water);   // the bodies the tiles' owner rasters name
 		unsigned threads = opt.threads ? opt.threads : std::max(1u, std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1u);
 		threads = std::min(threads, 64u);
@@ -182,6 +191,36 @@ std::string lowerExt(const std::string& path)
 }
 } // namespace
 
+LandscapeGeometry landscapeGeometryFor(float tileM, float spacingM)
+{
+	LandscapeGeometry g;
+	g.tileM = tileM <= 128.0f ? 128.0f : tileM <= 256.0f ? 256.0f : 512.0f;
+	const float spacing = spacingM <= 0.5f ? 0.5f : spacingM <= 1.0f ? 1.0f : 2.0f;
+	g.hCells = static_cast<uint16_t>(std::lround(g.tileM / spacing));
+	g.wTexels = static_cast<uint16_t>(std::lround(g.tileM / 4.0f));
+	return g;
+}
+
+LandscapeGeometry landscapeGeometryForTerrain(float sizeM, uint32_t resolution)
+{
+	const float cell = resolution > 1 ? sizeM / static_cast<float>(resolution - 1) : 2.0f;
+	// 25 % of slack either way: a 2048 m terrain of 1025 samples is exactly 2 m, one of 1000 m is 0.98 m and wants 1 m.
+	const float spacing = cell < 0.75f ? 0.5f : cell < 1.5f ? 1.0f : 2.0f;
+	const float tileM = sizeM >= 2048.0f ? 512.0f : sizeM >= 1024.0f ? 256.0f : 128.0f;
+	return landscapeGeometryFor(tileM, spacing);
+}
+
+LandscapeGeometryBudget landscapeGeometryBudget(const LandscapeGeometry& g, float loadRadiusM)
+{
+	LandscapeGeometryBudget b;
+	b.tileBytes = g.decodedBytes() + 3u * static_cast<size_t>(g.wTexels) * g.wTexels;   // + water coverage and owner, foliage
+	b.verticesPerSide = g.heightDim(0);
+	const double tiles = 3.14159265358979 * static_cast<double>(loadRadiusM) * loadRadiusM / (static_cast<double>(g.tileM) * g.tileM);
+	b.tilesInRadius = static_cast<int>(std::ceil(tiles));
+	b.radiusBytes = b.tileBytes * static_cast<size_t>(b.tilesInRadius);
+	return b;
+}
+
 std::string LandscapeBuildResult::summary() const
 {
 	char b[256];
@@ -292,9 +331,41 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 					const auto at = [&](int xx, int zz) { return static_cast<double>(page[(static_cast<size_t>(zz) * wres + xx) * 4 + static_cast<size_t>(k % 4)]); };
 					s[k] = (at(ix, iz) * (1 - fx) + at(ix1, iz) * fx) * (1 - fz) + (at(ix, iz1) * (1 - fx) + at(ix1, iz1) * fx) * fz;
 				}
-				normaliseTo255(s, C, out);
+				if (tc.groupMix && C >= 12)
+				{
+					// Mixed texture groups: layers 0..7 are the paint (their own 255) and 8..11 the groups' shares (their own 255).
+					// One sum over all twelve would halve both.
+					normaliseTo255(s, 8, out);
+					if (s[8] + s[9] + s[10] + s[11] <= 1e-9) s[8 + std::clamp(tc.baseGroup, 0, 3)] = 255.0;
+					normaliseTo255(s + 8, 4, out + 8);
+				}
+				else normaliseTo255(s, C, out);
 			}
 		t.weights.push_back(std::move(w0));
+		// The foliage layers' own masks: each cut into the tile at its own raster, nearest (a mask is painted in whole texels).
+		for (const LandscapeMigrateFoliageMask& fm : params.foliageMasks)
+		{
+			if (fm.id == 0 || fm.res == 0 || fm.density.size() != static_cast<size_t>(fm.res) * fm.res) continue;
+			const double perMetre = static_cast<double>(fm.res) / std::min(tc.sizeX, tc.sizeZ);
+			const int side = std::clamp(static_cast<int>(std::ceil(perMetre * g.tileM - 1e-6)), 1, 4096);
+			LandscapeFoliageMask m;
+			m.id = fm.id;
+			m.side = static_cast<uint16_t>(side);
+			m.density.assign(static_cast<size_t>(side) * side, 255);
+			bool thinned = false;
+			for (int z = 0; z < side; ++z)
+				for (int x = 0; x < side; ++x)
+				{
+					const double px = x0 + (x + 0.5) * g.tileM / side, pz = z0 + (z + 0.5) * g.tileM / side;
+					if (px < 0.0 || pz < 0.0 || px >= tc.sizeX || pz >= tc.sizeZ) continue;   // the tile hangs over the terrain's edge
+					const int mx = std::min(static_cast<int>(fm.res) - 1, static_cast<int>(px / tc.sizeX * fm.res));
+					const int mz = std::min(static_cast<int>(fm.res) - 1, static_cast<int>(pz / tc.sizeZ * fm.res));
+					const uint8_t v = fm.density[static_cast<size_t>(mz) * fm.res + mx];
+					m.density[static_cast<size_t>(z) * side + x] = v;
+					thinned = thinned || v != 255;
+				}
+			if (thinned) t.foliageMasks.push_back(std::move(m));
+		}
 		// Water: the terrain's field (coverage and owner per cell) cut into the tile, at the weights' raster. A field cell is taken as
 		// it is (nearest), not blended: an owner id is a name, and coverage 0 has to stay "no water". A tile no water touches carries
 		// no water rasters at all (a dry tile beside a lake).
@@ -566,6 +637,107 @@ bool LandscapeBuildJob::poll(LandscapeBuildResult& out)
 	if (m_thread.joinable()) m_thread.join();
 	out = std::move(m_result);
 	return true;
+}
+
+// ── Moving a scene off the single landscape ──────────────────────────────────
+LandscapeSceneMigration planSceneLandscapeMigration(HorizonWorld& world)
+{
+	LandscapeSceneMigration plan;
+	auto& reg = world.registry();
+	if (!reg.view<LandscapeWorldComponent>().empty()) { plan.error = "The scene already has a tile landscape."; return plan; }
+	for (auto e : reg.view<TerrainComponent>())
+	{
+		if (plan.terrain != entt::null) { plan.error = "The scene has more than one Terrain: one tile world can take one."; return plan; }
+		plan.terrain = e;
+	}
+	if (plan.terrain == entt::null) { plan.error = "The scene has no Terrain."; return plan; }
+	const entt::entity root = world.rootEntity();
+	if (const auto* h = reg.try_get<HierarchyComponent>(plan.terrain); h && h->parent != entt::null && h->parent != root)
+	{
+		plan.error = "The Terrain sits under another entity: move it to the top of the scene first.";
+		return plan;
+	}
+	if (const auto* t = reg.try_get<TransformComponent>(plan.terrain);
+	    t && (glm::any(glm::notEqual(t->rotation, glm::vec3(0.0f))) || glm::any(glm::notEqual(t->scale, glm::vec3(1.0f)))))
+	{
+		plan.error = "The Terrain is rotated or scaled: a tile world is neither.";
+		return plan;
+	}
+	const TerrainComponent& tc = reg.get<TerrainComponent>(plan.terrain);
+	const glm::vec3 pos = worldPositionOf(world, plan.terrain);
+	plan.terrainCopy = std::make_shared<const TerrainComponent>(tc);
+	// The tiles keep the vertices the terrain has, and a small terrain gets small tiles (the pack's raster is the world's for good).
+	plan.params.geometry = landscapeGeometryForTerrain(std::max(tc.sizeX, tc.sizeZ), tc.resolution);
+	plan.params.yOffsetM = pos.y;   // the field is local to the entity; the pack's heights are the world's
+	plan.shift = glm::dvec3(-(double(pos.x) - double(tc.sizeX) * 0.5), 0.0, -(double(pos.z) - double(tc.sizeZ) * 0.5));
+	if (const auto* mc = reg.try_get<MaterialComponent>(plan.terrain))
+		for (int g = 0; g < kAutoLandscapeGroupCount; ++g)
+			if (mc->materialAssetId == kAutoLandscapeGroups[g].materialId) plan.textureGroup = g;
+	// Mixed texture groups: the shares are in the weights (layers 8..11) and go into the tiles with them; the base group is the
+	// scene's to keep (the terrain's material is the mix material and names no group).
+	if (tc.groupMix)
+	{
+		plan.mixBaseGroup = std::clamp(tc.baseGroup, 0, kAutoLandscapeGroupCount - 1);
+		plan.textureGroup = plan.mixBaseGroup;
+	}
+	// The foliage layers' painted masks go into the tiles, each under an id its layer keeps.
+	if (const auto* fol = reg.try_get<FoliageComponent>(plan.terrain))
+	{
+		FoliageComponent ids = *fol;   // the ids are given out on a copy: the scene changes when the pack is written
+		for (size_t i = 0; i < ids.layers.size(); ++i)
+		{
+			FoliageLayer& l = ids.layers[i];
+			const bool masked = l.maskRes > 0 && l.densityMask.size() == static_cast<size_t>(l.maskRes) * l.maskRes;
+			const uint8_t id = masked ? ids.takeMaskId(l) : l.maskId;
+			plan.foliageMaskIds.push_back(id);
+			if (masked && id != 0) plan.params.foliageMasks.push_back({ id, l.maskRes, l.densityMask });
+		}
+		plan.nextMaskId = ids.nextMaskId;
+		std::sort(plan.params.foliageMasks.begin(), plan.params.foliageMasks.end(),
+		          [](const LandscapeMigrateFoliageMask& a, const LandscapeMigrateFoliageMask& b) { return a.id < b.id; });
+	}
+	return plan;
+}
+
+size_t applySceneLandscapeMigration(HorizonWorld& world, const LandscapeSceneMigration& plan, const LandscapeBuildResult& pack,
+                                    const std::string& packRef)
+{
+	auto& reg = world.registry();
+	if (!pack.ok || !plan.ok() || !reg.valid(plan.terrain) || !reg.all_of<TerrainComponent>(plan.terrain)) return 0;
+	reg.remove<TerrainComponent>(plan.terrain);
+	LandscapeWorldComponent lw;
+	lw.pack = packRef;
+	lw.heightMinM = pack.heightMinM;
+	lw.heightScaleM = pack.heightScaleM;
+	lw.textureGroup = plan.textureGroup;
+	lw.mixBaseGroup = plan.mixBaseGroup;
+	reg.emplace_or_replace<LandscapeWorldComponent>(plan.terrain, lw);
+	// The layers' masks are in the tiles now, under these ids; the scene's copies spanned the terrain and are gone with it.
+	if (auto* fol = reg.try_get<FoliageComponent>(plan.terrain))
+	{
+		for (size_t i = 0; i < fol->layers.size() && i < plan.foliageMaskIds.size(); ++i)
+		{
+			fol->layers[i].maskId = plan.foliageMaskIds[i];
+			fol->layers[i].densityMask.clear();
+			fol->layers[i].dirty = true;
+		}
+		fol->nextMaskId = std::max(fol->nextMaskId, plan.nextMaskId);
+	}
+
+	// The scene moves with the ground: every top-level entity (children follow their parents).
+	const entt::entity root = world.rootEntity();
+	const glm::vec3 shift(plan.shift);
+	size_t moved = 0;
+	for (auto [e, t] : reg.view<TransformComponent>().each())
+	{
+		if (e == root) continue;
+		const auto* h = reg.try_get<HierarchyComponent>(e);
+		if (h && h->parent != entt::null && h->parent != root) continue;
+		t.position += shift;
+		t.dirty = true;
+		++moved;
+	}
+	return moved;
 }
 
 } // namespace HE

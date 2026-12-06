@@ -34,7 +34,7 @@
 #include "HorizonScene/Components/PrefabInstanceComponent.h"
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/EnvironmentLightComponent.h"
-#include "HorizonScene/Components/TerrainChunkComponent.h"
+#include "HorizonScene/Components/LandscapeGenerated.h"
 #include <ContentManager/DefaultAssets.h>   // kLegacyEngineWaterMaterialId
 #include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/Components/TerrainComponent.h"
@@ -194,6 +194,7 @@ namespace
 			{ "maskRes",      l.maskRes },
 		};
 		if (!l.name.empty())                        j["name"]           = l.name;
+		if (l.maskId != 0)                          j["maskId"]         = l.maskId;
 		if (l.visible != def.visible)               j[visibleKey]       = l.visible;
 		if (l.bucketSize != def.bucketSize)         j["bucketSize"]     = l.bucketSize;
 		if (l.castsShadow != def.castsShadow)       j["castsShadow"]    = l.castsShadow;
@@ -243,6 +244,7 @@ namespace
 		l.maxScale        = c.value("maxScale",       l.maxScale);
 		l.drawDistance    = c.value("drawDistance",   l.drawDistance);
 		l.maskRes         = c.value("maskRes",        l.maskRes);
+		l.maskId          = static_cast<uint8_t>(std::clamp(c.value("maskId", 0), 0, 255));
 		l.bucketSize      = c.value("bucketSize",     l.bucketSize);
 		l.castsShadow     = c.value("castsShadow",    l.castsShadow);
 		l.contributesAO   = c.value("contributesAO",  l.contributesAO);
@@ -666,6 +668,7 @@ namespace
 				{ "textureGroup", lw->textureGroup },
 				{ "textureMeters", lw->textureMeters },
 			};
+			if (lw->groupMix()) comps["landscapeWorld"]["mixBaseGroup"] = lw->mixBaseGroup;
 		}
 		// A heightmap stamped onto the tile landscape (LandscapeStamps.h); its place is the entity's transform.
 		if (auto* ls = registry.try_get<LandscapeStampComponent>(entity))
@@ -1209,6 +1212,7 @@ namespace
 				fj["layers"] = std::move(arr);
 			}
 			fj["visible"] = fol->visible;
+			if (fol->nextMaskId > 1) fj["nextMaskId"] = fol->nextMaskId;
 			comps["foliage"] = std::move(fj);
 		}
 		if (auto* c = registry.try_get<UICanvasComponent>(entity))
@@ -1726,6 +1730,7 @@ namespace
 			lw.heightScaleM = c.value("heightScaleM", lw.heightScaleM);
 			lw.textureGroup = c.value("textureGroup", lw.textureGroup);
 			lw.textureMeters = c.value("textureMeters", lw.textureMeters);
+			lw.mixBaseGroup = std::clamp(c.value("mixBaseGroup", -1), -1, 3);
 			registry.emplace_or_replace<LandscapeWorldComponent>(entity, lw);
 		}
 		if (comps.contains("landscapeStamp"))
@@ -2400,6 +2405,7 @@ namespace
 			const json& c = comps["foliage"];
 			FoliageComponent fol;
 			fol.visible = c.value("visible", fol.visible);
+			fol.nextMaskId = static_cast<uint16_t>(std::clamp(c.value("nextMaskId", 1), 1, 256));
 			if (c.contains("layers") && c["layers"].is_array())
 			{
 				fol.layers.clear();

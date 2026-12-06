@@ -182,9 +182,8 @@ public:
 	// data — the user removes them in the Outliner, the engine does not guess.
 	void warnOnDuplicateEnvironmentEntities() const;
 	// Deletes engine-generated entities that a scene file should never have
-	// contained: terrain chunks (TerrainSystem regenerates them from the
-	// TerrainComponent) that came back from disk WITHOUT their TerrainChunkComponent
-	// and are therefore invisible to that regeneration. Called by the scene loader.
+	// contained: the single landscape's chunks and water sheets, which came back
+	// from disk as plain mesh entities. Called by the scene loader.
 	void purgeOrphanedGeneratedEntities();
 
 	// ── Sky & Weather scene entities ───────────────────────────────────────────

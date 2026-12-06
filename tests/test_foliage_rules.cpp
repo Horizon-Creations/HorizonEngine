@@ -11,7 +11,6 @@
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/LayerMeshPresets.h>
 #include <HorizonScene/TerrainPaint.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
@@ -197,30 +196,6 @@ TEST_CASE("Foliage rules: paint weight - the layer grows where its paint layer i
 	// An index past the last paint layer is no rule rather than a crash.
 	layerOf(world, e).weightLayer = 99;
 	CHECK(scatter(world, e).size() == all);
-}
-
-TEST_CASE("Foliage rules: a weight-gated layer re-scatters after a paint stroke, the others do not")
-{
-	HorizonWorld world;
-	ContentManager cm(".");
-	const Entity e = makeRampLand(world, 0.0f);
-	auto& reg = world.registry();
-	auto& fol = reg.get<FoliageComponent>(e);
-	fol.layers.push_back(fol.layers[0]);
-	fol.layers[0].weightLayer = 0;      // gated
-	fol.layers[1].seed        = 12;     // not
-	TerrainSystem::updateTerrains(world, cm);
-	FoliageSystem::update(world);
-	REQUIRE(fol.layers[0].cachedInstances.size() == 2048u);
-
-	auto& tc = reg.get<TerrainComponent>(e);
-	REQUIRE(TerrainPaint::fillLayer(tc, 1));
-	TerrainSystem::updateTerrains(world, cm);
-	CHECK(fol.layers[0].dirty);
-	CHECK(!fol.layers[1].dirty);
-	FoliageSystem::update(world);
-	CHECK(fol.layers[0].cachedInstances.empty());
-	CHECK(fol.layers[1].cachedInstances.size() == 2048u);
 }
 
 TEST_CASE("Foliage rules: the same seed gives the same instances, another seed does not")

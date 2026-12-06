@@ -1,4 +1,6 @@
 #include "HorizonScene/LandscapeStore.h"
+#include "HorizonScene/LandscapeGpuLayout.h"
+#include "HorizonScene/LandscapeRelief.h"
 
 #include <Diagnostics/Log.h>
 
@@ -76,7 +78,11 @@ void LandscapeStore::dropEntry(std::unordered_map<LandscapeTileKey, Entry, Lands
 	switch (it->second.state)
 	{
 	case Entry::State::Loading:  --m_loading; break;
-	case Entry::State::Resident: --m_resident; m_residentBytes -= it->second.tile ? it->second.tile->bytes() : 0; break;
+	case Entry::State::Resident:
+		--m_resident;
+		m_residentBytes -= it->second.tile ? it->second.tile->bytes() : 0;
+		if (it->second.reloading) { it->second.job.cancel(); --m_reloading; }   // drain() discards its result: no entry holds the ticket
+		break;
 	case Entry::State::Failed:   --m_failed; break;
 	}
 	m_tiles.erase(it);
@@ -112,15 +118,37 @@ void LandscapeStore::replace(const std::vector<std::pair<LandscapeTileKey, TileP
 	{
 		const auto it = m_tiles.find(key);
 		if (it == m_tiles.end() || !tile) continue;
-		if (it->second.state == Entry::State::Resident) it->second.tile = tile;
+		if (it->second.state == Entry::State::Resident)
+		{
+			Entry& e = it->second;
+			m_residentBytes -= e.tile ? e.tile->bytes() : 0;
+			if (e.reloading) { e.job.cancel(); e.reloading = false; --m_reloading; e.ticket = 0; }   // the old content, not wanted
+			e.tile = tile;
+			e.shed = false;
+			e.serial = m_nextSerial++;   // other content: the atlas uploads it again
+			m_residentBytes += tile->bytes();
+		}
 		else invalidate({ key });
 	}
+}
+
+double LandscapeStore::sinceScheduledMs(LandscapeTileKey key) const
+{
+	const auto it = m_tiles.find(key);
+	if (it == m_tiles.end() || it->second.scheduledAt.time_since_epoch().count() == 0) return -1.0;
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - it->second.scheduledAt).count();
 }
 
 LandscapeStore::TilePtr LandscapeStore::tile(LandscapeTileKey key) const
 {
 	const auto it = m_tiles.find(key);
-	return (it != m_tiles.end() && it->second.state == Entry::State::Resident) ? it->second.tile : nullptr;
+	return (it != m_tiles.end() && it->second.state == Entry::State::Resident) ? it->second.tile : nullptr;   // null while shed
+}
+
+uint64_t LandscapeStore::serial(LandscapeTileKey key) const
+{
+	const auto it = m_tiles.find(key);
+	return (it != m_tiles.end() && it->second.state == Entry::State::Resident) ? it->second.serial : 0;
 }
 
 bool LandscapeStore::isResident(LandscapeTileKey key) const
@@ -146,7 +174,7 @@ std::vector<LandscapeTileKey> LandscapeStore::residentKeys() const
 
 bool LandscapeStore::settled() const
 {
-	if (!m_havePlan || m_dirty || m_loading != 0) return false;   // before the first update nothing has been planned
+	if (!m_havePlan || m_dirty || m_loading != 0 || m_reloading != 0) return false;   // before the first update nothing has been planned
 	for (const auto& k : m_wanted)
 		if (m_tiles.find(k) == m_tiles.end()) return false;
 	return true;
@@ -317,47 +345,114 @@ void LandscapeStore::pump()
 	{
 		const LandscapeTileKey key = need[i];
 		Entry e;
+		e.scheduledAt = std::chrono::steady_clock::now();
 		e.state  = Entry::State::Loading;
 		e.ticket = m_nextTicket++;
 		e.cancel = m_storeToken.child();
-		const uint64_t ticket = e.ticket;
-		const int maxLevels = m_config.maxLevels;
-		// The job holds the source only WHILE it loads: a queued, cancelled or finished job keeps nothing alive. (A strong pointer in
-		// the closure outlives the job until the pool lets go of it, which holds a pack file open after the store is gone: Windows
-		// cannot delete it then.) A store destroyed before the job runs makes it a no-op.
-		std::weak_ptr<const LandscapeTileSource> source = m_source;
-		std::shared_ptr<Shared> shared = m_shared;
-
-		JobDesc desc;
-		desc.name     = "LandscapeTileLoad";
-		desc.priority = JobPriority::Low;
-		desc.cancel   = e.cancel;
-		desc.onCancelled = [shared, key, ticket] {
-			std::lock_guard<std::mutex> lock(shared->mutex);
-			shared->done.push_back(Done{ key, ticket, Done::Kind::Cancelled, nullptr });
-		};
-		e.job = m_pool->scheduleFn([shared, source, key, ticket, maxLevels] {
-			shared->running.fetch_add(1);
-			auto tile = std::make_shared<LandscapeTile>();
-			bool ok = false;
-			if (!shared->closed.load())
-			{
-				if (auto src = source.lock())
-				{
-					try { ok = src->load(key, maxLevels, *tile); } catch (...) { ok = false; }
-				}   // `src` is gone before the result is published: whoever sees the result can delete the file
-			}
-			{
-				std::lock_guard<std::mutex> lock(shared->mutex);
-				shared->done.push_back(Done{ key, ticket, ok ? Done::Kind::Loaded : Done::Kind::Failed, ok ? tile : nullptr });
-			}
-			shared->running.fetch_sub(1);
-		}, std::move(desc));
+		e.job = startLoad(key, e.ticket, e.cancel, /*derive=*/true);
 		const auto c = m_tiles.emplace(key, std::move(e));
 		(void)c;
 		++m_loading;
 		++m_stats.loadsStarted;
 	}
+}
+
+// One tile's load on the pool. `derive`: also what is made beside a first load (the relief, the atlas layout); a tile that
+// only gets its data back (reloadData) has both already.
+JobHandle LandscapeStore::startLoad(LandscapeTileKey key, uint64_t ticket, const CancelToken& cancel, bool derive)
+{
+	const int maxLevels = m_config.maxLevels;
+	// The job holds the source only WHILE it loads: a queued, cancelled or finished job keeps nothing alive. (A strong pointer in
+	// the closure outlives the job until the pool lets go of it, which holds a pack file open after the store is gone: Windows
+	// cannot delete it then.) A store destroyed before the job runs makes it a no-op.
+	std::weak_ptr<const LandscapeTileSource> source = m_source;
+	std::shared_ptr<Shared> shared = m_shared;
+
+	JobDesc desc;
+	desc.name     = "LandscapeTileLoad";
+	desc.priority = JobPriority::Low;
+	desc.cancel   = cancel;
+	desc.onCancelled = [shared, key, ticket] {
+		std::lock_guard<std::mutex> lock(shared->mutex);
+		shared->done.push_back(Done{ key, ticket, Done::Kind::Cancelled, nullptr });
+	};
+	const int reliefLevels = derive ? m_config.reliefLevels : 0, reliefPatchCells = m_config.reliefPatchCells;
+	const bool packForGpu = derive && m_config.packForGpu;
+	return m_pool->scheduleFn([shared, source, key, ticket, maxLevels, reliefLevels, reliefPatchCells, packForGpu] {
+		shared->running.fetch_add(1);
+		auto tile = std::make_shared<LandscapeTile>();
+		bool ok = false;
+		if (!shared->closed.load())
+		{
+			if (auto src = source.lock())
+			{
+				try { ok = src->load(key, maxLevels, *tile); } catch (...) { ok = false; }
+			}   // `src` is gone before the result is published: whoever sees the result can delete the file
+		}
+		if (ok && reliefLevels > 0)
+			tile->relief = std::make_shared<const LandscapeTileRelief>(landscapeTileRelief(*tile, reliefPatchCells, reliefLevels));
+		if (ok && packForGpu)
+		{
+			auto packed = std::make_shared<LandscapePackedTile>();
+			landscapePackTile(*tile, LandscapeTileImageLayout::forGeometry(tile->geometry), packed->heights, packed->pages);
+			tile->packed = std::move(packed);
+		}
+		{
+			std::lock_guard<std::mutex> lock(shared->mutex);
+			shared->done.push_back(Done{ key, ticket, ok ? Done::Kind::Loaded : Done::Kind::Failed, ok ? tile : nullptr });
+		}
+		shared->running.fetch_sub(1);
+	}, std::move(desc));
+}
+
+// ── Tiles that keep their place and give up their data (topic 355) ───────────
+// A resident tile is held twice once the renderer has it: decoded here and in the GPU atlas (350 + 394 MB on a 100 km
+// world). What reads the decoded tile is all near an anchor: physics, foliage, the GI and water regions, navigation. So a
+// tile farther than dataRadius * dataKeepFactor from every anchor given, and which `mayShed` (the atlas has it) lets go,
+// drops its data and stays resident: tile() says null for it like for one not loaded, its serial stays, so the atlas does
+// not upload it again. Within dataRadius, or when `mayShed` no longer holds (a new atlas needs it), it is loaded again.
+void LandscapeStore::shedData(const std::vector<glm::dvec3>& anchors, float dataRadius, const std::function<bool(LandscapeTileKey)>& mayShed)
+{
+	if (dataRadius <= 0.0f || anchors.empty()) return;
+	const double tileM = m_source->geometry().tileM;
+	const double keepR = static_cast<double>(dataRadius) * std::max(1.0f, m_config.dataKeepFactor), loadR = dataRadius;
+	m_stats.withoutData = 0;
+	for (auto& [key, e] : m_tiles)
+	{
+		if (e.state != Entry::State::Resident) continue;
+		double d = 1e300;   // from the nearest anchor to the tile's square
+		for (const glm::dvec3& a : anchors)
+		{
+			const double dx = std::max({ key.x * tileM - a.x, 0.0, a.x - (key.x + 1) * tileM });
+			const double dz = std::max({ key.z * tileM - a.z, 0.0, a.z - (key.z + 1) * tileM });
+			d = std::min(d, std::sqrt(dx * dx + dz * dz));
+		}
+		const bool may = mayShed(key);
+		if (!e.shed)
+		{
+			if (d > keepR && may && e.tile)
+			{
+				m_residentBytes -= e.tile->bytes();
+				e.tile.reset();
+				e.shed = true;
+				++m_stats.shed;
+			}
+		}
+		else if ((d < loadR || !may) && !e.reloading && !e.reloadFailed && m_reloading < m_config.maxInFlight)
+		{
+			e.reloading = true;
+			e.ticket = m_nextTicket++;
+			e.cancel = m_storeToken.child();
+			// !may: an atlas that started empty (the window moved on a backend that cannot keep it) uploads this tile again,
+			// so its relief and atlas layout are made in the job like a first load's, not on the main thread.
+			e.job = startLoad(key, e.ticket, e.cancel, /*derive=*/!may);
+			++m_reloading;
+		}
+		m_stats.withoutData += e.shed ? 1 : 0;
+	}
+	m_stats.residentBytes = m_residentBytes;   // update() wrote it before this ran
+	// Measured on macOS (30.11., 100 km flight): the heap in use falls by 285 MB, the process footprint by 50: the zones keep
+	// the freed pages for the next allocations of that size (the next tiles), and malloc_zone_pressure_relief gives back 0.
 }
 
 void LandscapeStore::drain(double budgetMs)
@@ -377,6 +472,23 @@ void LandscapeStore::drain(double budgetMs)
 		Done& d = done[i];
 		const auto it = m_tiles.find(d.key);
 		const bool mine = it != m_tiles.end() && it->second.ticket == d.ticket && it->second.state == Entry::State::Loading;
+		// A shed tile's data coming back (shedData): the entry stays what it was, with its tile again.
+		if (it != m_tiles.end() && it->second.ticket == d.ticket && it->second.state == Entry::State::Resident && it->second.reloading)
+		{
+			Entry& e = it->second;
+			e.reloading = false;
+			e.job = JobHandle();
+			--m_reloading;
+			if (d.kind == Done::Kind::Loaded && d.tile)
+			{
+				e.tile = std::move(d.tile);
+				e.shed = false;
+				m_residentBytes += e.tile->bytes();
+				++m_stats.reloads;
+			}
+			else if (d.kind == Done::Kind::Failed) e.reloadFailed = true;   // not asked again; the tile is drawn, its readers wait
+			continue;
+		}
 		if (d.kind == Done::Kind::Cancelled)
 		{
 			++m_stats.loadsCancelled;
@@ -407,6 +519,7 @@ void LandscapeStore::drain(double budgetMs)
 		Entry& e = it->second;
 		e.tile  = std::move(d.tile);
 		e.state = Entry::State::Resident;
+		e.serial = m_nextSerial++;
 		e.job   = JobHandle();
 		--m_loading;
 		++m_resident;

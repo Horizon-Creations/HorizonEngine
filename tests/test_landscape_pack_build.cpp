@@ -325,6 +325,74 @@ TEST_CASE("pack build: a procedural pack serves what the source generates, and r
 	he_test::removeAllQuiet(dir);
 }
 
+TEST_CASE("pack build: tile size and vertex spacing are a choice; the paint raster and the coarse world do not follow the vertices")
+{
+	// The three sizes and spacings the editor offers, each a valid tile with the weights at 4 m.
+	for (const float tileM : { 128.0f, 256.0f, 512.0f })
+		for (const float spacing : { 2.0f, 1.0f, 0.5f })
+		{
+			const LandscapeGeometry g = landscapeGeometryFor(tileM, spacing);
+			CAPTURE(tileM);
+			CAPTURE(spacing);
+			CHECK(g.valid());
+			CHECK(g.tileM == tileM);
+			CHECK(g.tileM / static_cast<float>(g.hCells) == doctest::Approx(spacing));
+			CHECK(g.tileM / static_cast<float>(g.wTexels) == doctest::Approx(4.0f));
+			// the coarse world's first grid is 32 m for every one of them
+			const int level = landscapeFirstCoarseLevel(g);
+			CHECK(level < g.heightLevels());
+			CHECK(spacing * static_cast<float>(1 << level) == doctest::Approx(32.0f));
+		}
+	CHECK(landscapeGeometryFor(512.0f, 2.0f) == LandscapeGeometry{});   // the default tile is unchanged
+
+	// A terrain keeps the vertices it has and gets tiles its size.
+	CHECK(landscapeGeometryForTerrain(2048.0f, 1025) == LandscapeGeometry{});
+	const LandscapeGeometry island = landscapeGeometryForTerrain(500.0f, 1025);   // 0.49 m between vertices
+	CHECK(island.tileM == 128.0f);
+	CHECK(island.hCells == 256);
+	const LandscapeGeometry mid = landscapeGeometryForTerrain(1024.0f, 1025);     // 1 m
+	CHECK(mid.tileM == 256.0f);
+	CHECK(mid.hCells == 256);
+	CHECK(landscapeGeometryForTerrain(100000.0f, 1025).hCells == 256);            // coarser than 2 m: the 2 m tile
+
+	// What a dialog shows: sixteen times the vertices are about sixteen times the heights.
+	const LandscapeGeometryBudget b2 = landscapeGeometryBudget(landscapeGeometryFor(512.0f, 2.0f), 4000.0f);
+	const LandscapeGeometryBudget b05 = landscapeGeometryBudget(landscapeGeometryFor(512.0f, 0.5f), 4000.0f);
+	CHECK(b2.verticesPerSide == 257);
+	CHECK(b05.verticesPerSide == 1025);
+	CHECK(b2.tilesInRadius == b05.tilesInRadius);
+	CHECK(landscapeGeometryFor(512.0f, 0.5f).heightBytes() > 15 * LandscapeGeometry{}.heightBytes());
+	CHECK(b05.tileBytes > 6 * b2.tileBytes);          // the paint (4 m in both) is most of a 2 m tile
+	CHECK(std::abs(landscapeGeometryBudget(landscapeGeometryFor(128.0f, 2.0f), 4000.0f).tilesInRadius - 16 * b2.tilesInRadius) <= 16);
+
+	// A 100 km world at 1 m: 512 cells (513 vertices) a tile, 196 tiles a side. RAM per km2 does not depend on the tile size.
+	const LandscapeGeometry big = landscapeGeometryFor(512.0f, 1.0f);
+	CHECK(big.valid());
+	CHECK(big.hCells == 512);
+	CHECK(big.heightDim(0) == 513);
+	CHECK(static_cast<int>(std::ceil(100000.0f / big.tileM)) == 196);
+	const auto perKm2 = [](const LandscapeGeometry& g) {
+		return static_cast<double>(landscapeGeometryBudget(g, 0.0f).tileBytes) / (static_cast<double>(g.tileM) * g.tileM * 1.0e-6);
+	};
+	CHECK(perKm2(landscapeGeometryFor(128.0f, 1.0f)) == doctest::Approx(perKm2(big)).epsilon(0.02));
+	CHECK(perKm2(big) > 2.0 * perKm2(landscapeGeometryFor(512.0f, 2.0f)));
+
+	// A small, fine pack: 128 m tiles at 0.5 m, written and read back as that.
+	const fs::path dir = tempDir("geo");
+	const std::string pack = (dir / "fine.hlp").string();
+	ProceduralLandscapeParams p;
+	p.geometry = landscapeGeometryFor(128.0f, 0.5f);
+	p.tilesX = p.tilesZ = 4;
+	const LandscapeBuildResult r = buildProceduralPack(pack, p);
+	REQUIRE_MESSAGE(r.ok, r.error);
+	std::string err;
+	const auto src = LandscapePackSource::open(pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry() == p.geometry);
+	CHECK(src->coarseHeightLevel() == landscapeFirstCoarseLevel(p.geometry));
+	he_test::removeAllQuiet(dir);
+}
+
 TEST_CASE("pack build: a cancelled build keeps the old pack; a bad geometry or path says so")
 {
 	const fs::path dir = tempDir("cancel");

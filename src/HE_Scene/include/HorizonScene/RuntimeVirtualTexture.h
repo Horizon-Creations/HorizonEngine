@@ -81,7 +81,16 @@ struct ViewDesc
 	// square above: they are wanted like the square's, and so is every coarser page above them (the fallback chain the shader
 	// would read while a fine one is still missing). Keys of other volumes are ignored. Empty = the square alone.
 	std::vector<PageKey> requested;
+	// How long ago each of them was last reported, in whatever steps the caller counts (parallel to requested; empty = all
+	// just now). Missing pages are painted youngest report first, then nearest: a camera that outruns the painting left a
+	// trail of pages it asked for and never got, behind it and nearer than anything it looks at now, and nearest-first
+	// alone kept painting that trail. The square's pages nobody reported come after every reported one.
+	// kRvtReportOutOfView = no pixel renewed the report for longer than a page in view goes without one: kept while nothing
+	// in view needs its slot (it goes after the pages nobody names at all), and never painted. At 300 m/s that trail held the
+	// pool against the ground ahead.
+	std::vector<uint16_t> requestedAge;
 };
+constexpr uint16_t kRvtReportOutOfView = 0xFFFF;
 
 // One volume and the view it is looked at through, for updateAll().
 struct VolumeView
@@ -158,6 +167,11 @@ public:
 	uint32_t missing(uint16_t volume) const { return volume < m_missing.size() ? m_missing[volume] : 0; }
 	void beginFrame() { ++m_frame; m_stats.renderedLastUpdate = 0; }
 	void setMaxRendersPerFrame(uint32_t n) { m_maxRenders = n; }   // the paint budget; takes effect with the next update
+	// A larger budget for the pages pixels reported within the view's time (ViewDesc::requestedAge): what a fast camera looks
+	// at may take this many, the square around the camera and the first cover keep the plain budget. 0 = the plain one.
+	void setMaxReportedRendersPerFrame(uint32_t n) { m_maxReported = n; }
+	// At most one page a frame whose edge is `metres` or more (0 = no limit): such a page draws kilometres of ground at once.
+	void setWidePageMeters(float metres) { m_wideM = metres; }
 
 	// A content change in a world rect (paint stroke, sculpt, parameter): resident pages that overlap it
 	// (border included) become dirty. Returns how many. `layers` (bit k = layer k) says which of the page's layers the change
@@ -165,6 +179,12 @@ public:
 	uint32_t invalidateRect(uint16_t volume, glm::vec2 mn, glm::vec2 mx, uint8_t layers = kRvtAllLayers);
 	uint32_t invalidateVolume(uint16_t volume, uint8_t layers = kRvtAllLayers);   // material recompiled, switch/parameter changed
 	void     dropVolumePages(uint16_t volume);         // tile unloaded: pages are free again at once
+	// The volume's square moves by `deltaPages` mip-0 pages (its anchor moved; the layout stays): returns a NEW volume id that
+	// holds every page that lands on a page of the moved square at the same mip (its slot and picture kept, no repaint), the
+	// old id is gone. Dropped (slot free): pages of a mip the move is not a whole number of pages at, pages that fall outside,
+	// and the outermost ring of the old square (its border was painted against the old edge). A new id, so feedback still
+	// reporting old coordinates is ignored.
+	uint16_t moveVolume(uint16_t volume, glm::ivec2 deltaPages);
 
 	bool     isResident(const PageKey& k) const { return m_pages.count(k.pack()) != 0; }
 	bool     isDirty(const PageKey& k) const;                  // any layer stale
@@ -174,6 +194,14 @@ public:
 	// The page table of one mip, row-major (y * pagesPerSide + x), with the fallback filled in.
 	// `markStale` (the RVT debug view only): the entry of a page that is resident but dirty gets kPageTableStale.
 	std::vector<uint32_t> pageTable(uint16_t volume, int mip, bool markStale = false) const;
+	// The kept table itself (no copy), and what changed in it since the last take: the roots of the subtrees that were
+	// re-resolved (a page painted for the first time or evicted at (mip, x, y) changes that entry and the entries under it at
+	// every finer mip, nothing else). False: the whole table has to be taken (a new, moved or reset volume, or too many roots
+	// to be worth listing). Either way the list starts empty again. A volume's table is 21 MB once the finest level has 2048
+	// pages a side, and copying and uploading all of it for eight changed pages a frame was 3.8 ms of every frame of a flight.
+	const std::vector<uint32_t>& pageTableRef(uint16_t volume, int mip) const { return m_volumes[volume].table[size_t(mip)]; }
+	struct TableRoot { uint8_t mip = 0; uint16_t x = 0, y = 0; };
+	bool takeTableRoots(uint16_t volume, std::vector<TableRoot>& roots);
 	// Bumped whenever residency changes (a page appeared/vanished): the GPU copy of the table is stale.
 	uint64_t tableVersion(uint16_t volume) const { return m_volumes[volume].tableVersion; }
 	// Bumped whenever a page becomes dirty or is repainted. Not part of tableVersion (a normal table does not show it); the
@@ -182,16 +210,26 @@ public:
 
 	Stats stats() const;
 	uint32_t freeSlots() const { return uint32_t(m_freeSlots.size()); }
+	uint32_t poolSlots() const { return m_poolSlots; }
+	// More slots (the renderer's pool grew to match, IRenderer::GrowRvtPoolSlots): the new ones are free, every page stays.
+	void     growPool(uint32_t poolSlots);
 
 private:
 	struct Page { uint32_t slot = 0; uint64_t lastUsed = 0; uint8_t dirty = 0; bool pinned = false; };   // dirty: stale layers (bit k)
 	// `table` is the page table of every mip, kept up to date page by page (refreshSubtree): rebuilding all of it on every
 	// residency change cost O(pages0^2) per change, a hitch per page once the finest level has ~1000 pages a side.
-	struct Volume { VolumeLayout layout; bool live = false; uint64_t tableVersion = 0; std::vector<std::vector<uint32_t>> table; };
+	struct Volume
+	{
+		VolumeLayout layout; bool live = false; uint64_t tableVersion = 0; std::vector<std::vector<uint32_t>> table;
+		std::vector<TableRoot> roots;     // takeTableRoots
+		bool rootsWhole = true;
+	};
 
 	void resetTable(Volume& v);
 	// Re-resolves the entries under (mip,x,y) at that mip and every finer one, top-down: a page appeared or vanished there.
 	void refreshSubtree(uint16_t volume, int mip, int x, int y);
+	// The whole table at once, coarsest mip first: each entry is its own page or its parent's entry (after a move).
+	void rebuildTable(uint16_t volume);
 	bool acquireSlot(uint32_t& slot);                 // free slot, else evict the least recently used
 	bool isPinnedMip(const Volume& v, int mip) const { return mip >= v.layout.mipCount() - m_pinnedMips; }
 
@@ -200,6 +238,8 @@ private:
 	std::vector<uint32_t>                   m_freeSlots;
 	std::vector<uint32_t>                   m_missing;           // per volume, from the last update
 	uint32_t m_poolSlots, m_maxRenders;
+	uint32_t m_maxReported = 0;
+	float    m_wideM = 0.0f;
 	int      m_pinnedMips;
 	uint64_t m_frame = 1;
 	uint64_t m_dirtyVersion = 0;

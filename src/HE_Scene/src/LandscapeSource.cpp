@@ -180,7 +180,7 @@ void landscapeCoarsePatch(LandscapeCoarseWorld& coarse,const std::vector<std::pa
 const LandscapeCoarseWorld* ProceduralLandscapeSource::coarse() const
 {
 	std::call_once(m_coarseOnce, [this] {
-		const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(m_p.geometry);
+		const LandscapeCoarseLayout layout = LandscapeCoarseLayout::forGeometry(m_p.geometry, landscapeFirstCoarseLevel(m_p.geometry));
 		initCoarse(m_coarse, m_p.geometry, m_p.tilesX, m_p.tilesZ, layout);
 		for (int z = 0; z < m_p.tilesZ; ++z)
 			for (int x = 0; x < m_p.tilesX; ++x) placeCoarse(m_coarse, { x, z }, landscapeCoarseSampleOf(generate({ x, z }), layout));

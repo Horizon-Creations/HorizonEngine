@@ -20,6 +20,7 @@ add_library(HorizonScene SHARED
     src/LandscapeSource.cpp
     src/LandscapeStore.cpp
     src/LandscapeQuadtree.cpp
+    src/LandscapeRelief.cpp
     src/LandscapePatchMesh.cpp
     src/LandscapeAtlas.cpp
     src/LandscapeRuntime.cpp
@@ -56,12 +57,7 @@ add_library(HorizonScene SHARED
     src/CookedStatic.cpp
     src/Components/TransformComponent.cpp
     src/TerrainMeshGenerator.cpp
-    src/TerrainSystem.cpp
-    src/LandscapeHlodBaker.cpp
-    src/LandscapeHlod.cpp
     src/RuntimeVirtualTexture.cpp
-    src/RvtProducer.cpp
-    src/RvtBaseBake.cpp
     src/RvtLandscape.cpp
     src/RvtLandscapeTiles.cpp
     src/TrailSystem.cpp
@@ -72,7 +68,6 @@ add_library(HorizonScene SHARED
     src/WaterLake.cpp
     src/WaterMesh.cpp
     src/WaterTriangulate.cpp
-    src/WaterSurface.cpp
     src/WaterSpray.cpp
     src/WaterObstacle.cpp
     src/WaterQuery.cpp

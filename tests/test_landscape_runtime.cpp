@@ -72,11 +72,17 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK_FALSE(rt.begin(src, shortRadius, &err));
 	CHECK(err.find("loadRadius") != std::string::npos);
 	CHECK_FALSE(rt.active());
-	// a slot table narrower than the loaded disc
+	// a slot table narrower than the loaded disc: the disc never spans more tiles than the world has, and where it does span
+	// more than the table the table grows (small tiles make the disc many tiles), so this starts instead of being refused
 	LandscapeRuntimeConfig narrow;
 	narrow.atlasWindow = 16;
-	CHECK_FALSE(rt.begin(src, narrow, &err));
-	CHECK(err.find("atlasWindow") != std::string::npos);
+	{
+		LandscapeRuntime grown;
+		CHECK_MESSAGE(grown.begin(src, narrow, &err), err);
+		const int need = std::min(2 * static_cast<int>(std::ceil(narrow.store.loadRadius * narrow.store.keepFactor / 512.0f)) + 2, std::max(src->tilesX(), src->tilesZ()));
+		CHECK(grown.atlas()->window() >= need);
+		CHECK((grown.atlas()->window() & (grown.atlas()->window() - 1)) == 0);
+	}
 	// a tile the shaders have no room for: caught before anything is generated
 	ProceduralLandscapeParams wide;
 	wide.tilesX = wide.tilesZ = 2;
@@ -85,13 +91,230 @@ TEST_CASE("landscape runtime: starts only when the parts fit together")
 	CHECK(err.find("weight channels") != std::string::npos);
 	ProceduralLandscapeParams fine;
 	fine.tilesX = fine.tilesZ = 2;
-	fine.geometry.hCells = 1024;                 // nine height mips
-	CHECK_FALSE(rt.begin(std::make_shared<ProceduralLandscapeSource>(fine), cfg, &err));
-	CHECK(err.find("height mips") != std::string::npos);
+	// 0.5 m between vertices (nine height mips) starts: the coarse world stays at 32 m (landscapeFirstCoarseLevel), so the shader's
+	// eight rectangles hold the six levels below it. It was refused while the coarse level was mip 4 for every tile.
+	fine.geometry.hCells = 1024;
+	CHECK(landscapeFirstCoarseLevel(fine.geometry) == 6);
+	CHECK(landscapeFirstCoarseLevel(LandscapeGeometry{}) == 4);
+	{
+		LandscapeRuntime fineRt;
+		CHECK_MESSAGE(fineRt.begin(std::make_shared<ProceduralLandscapeSource>(fine), cfg, &err), err);
+		CHECK(fineRt.quadtree().tileLevels == 5);
+	}
 	// no source, a missing pack
 	CHECK_FALSE(rt.begin(nullptr, cfg, &err));
 	CHECK_FALSE(rt.beginFromPack((std::filesystem::temp_directory_path() / "he_landscape_no_such_pack.bin").string(), cfg, &err));
 	CHECK_FALSE(rt.active());
+}
+
+TEST_CASE("landscape runtime: a far tile keeps its place in the atlas and no decoded copy, and gets it back without a second upload")
+{
+	LandscapeRuntime rt;
+	LandscapeRuntimeConfig cfg;
+	cfg.cpuDataRadiusM = 600.0f;   // the readers' reach in this test (no foliage, no physics)
+	REQUIRE(rt.begin(smallRealWorld(), cfg));
+	const glm::dvec3 camA(1200.0, 300.0, 1200.0), camB(4800.0, 300.0, 4800.0);
+	REQUIRE(settle(rt, camA));
+	const auto countData = [&](const glm::dvec3& cam, size_t& with, size_t& without, bool& nearAllHave) {
+		with = without = 0;
+		nearAllHave = true;
+		for (const LandscapeTileKey k : rt.store()->residentKeys())
+		{
+			const bool has = rt.store()->tile(k) != nullptr;
+			(has ? with : without)++;
+			const double cx = (k.x + 0.5) * 512.0, cz = (k.z + 0.5) * 512.0;
+			if (std::hypot(cx - cam.x, cz - cam.z) < 600.0 && !has) nearAllHave = false;
+			CHECK(rt.atlas()->contains(k));   // drawn either way
+		}
+	};
+	size_t with = 0, without = 0;
+	bool nearOk = false;
+	countData(camA, with, without, nearOk);
+	CHECK(nearOk);
+	CHECK(without > with);   // 6 km of world, the data of two around the camera
+	CHECK(rt.store()->stats().shed == without);
+	size_t held = 0;   // what is counted is what is held: a tile without data counts nothing
+	for (const LandscapeTileKey k : rt.store()->residentKeys())
+		if (const auto t = rt.store()->tile(k)) held += t->bytes();
+	CHECK(rt.store()->stats().residentBytes == held);
+	const uint64_t uploads = rt.atlas()->stats().uploads;
+	CHECK(uploads == with + without);
+
+	// The camera goes to the other end: the tiles there get their data back (one load each), the ones it left give theirs
+	// up, and the atlas uploads nothing: every tile's content is what it holds.
+	REQUIRE(settle(rt, camB));
+	for (int i = 0; i < 10; ++i) REQUIRE(settle(rt, camB));   // a shed is decided the update after the atlas took the tile
+	countData(camB, with, without, nearOk);
+	CHECK(nearOk);
+	CHECK(without > with);
+	CHECK(rt.store()->stats().reloads > 0);
+	CHECK(rt.atlas()->stats().uploads == uploads);
+	LandscapeFrame f;
+	rt.buildFrame(viewProjRelative(camB, glm::dvec3(0.0), glm::dvec3(-1, -0.3, -0.6)), glm::dvec3(0.0), false, f);
+	CHECK(f.uploads.size() == uploads);   // the first frame's, and nothing came after
+	CHECK_FALSE(f.patches.empty());
+
+	// An edit of a tile without data: other content, uploaded once more, and the tile has data again.
+	LandscapeTileKey farKey{ 0, 0 };
+	REQUIRE(rt.store()->isResident(farKey));
+	REQUIRE(rt.store()->tile(farKey) == nullptr);
+	auto edited = std::make_shared<LandscapeTile>();
+	REQUIRE(rt.store()->source().load(farKey, -1, *edited));
+	edited->heights[0][5] = static_cast<uint16_t>(edited->heights[0][5] + 100);
+	const uint64_t before = rt.store()->serial(farKey);
+	rt.tilesReplaced({ { farKey, edited } });
+	CHECK(rt.store()->serial(farKey) != before);
+	CHECK(rt.store()->tile(farKey) == edited);
+	rt.updateAt(camB, glm::vec3(0.0f), 5.0);
+	CHECK(rt.atlas()->stats().uploads == uploads + 1);
+}
+
+TEST_CASE("landscape runtime: a tile's atlas bytes come from its load job, are the packer's, and are handed over once")
+{
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(smallRealWorld(), LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 300.0, 3000.0), origin(0.0);
+	REQUIRE(settle(rt, cam));
+	// Every resident tile was packed beside its load, to exactly what landscapePackTile makes.
+	const LandscapeTileImageLayout tl = LandscapeTileImageLayout::forGeometry(rt.store()->source().geometry());
+	const auto keys = rt.store()->residentKeys();
+	REQUIRE(!keys.empty());
+	size_t packedBefore = 0;
+	for (const LandscapeTileKey k : keys)
+	{
+		const auto t = rt.store()->tile(k);
+		REQUIRE(t);
+		if (!t->packed) continue;
+		++packedBefore;
+		std::vector<uint16_t> h;
+		std::vector<std::vector<uint8_t>> p;
+		landscapePackTile(*t, tl, h, p);
+		REQUIRE(t->packed->heights == h);
+		REQUIRE(t->packed->pages == p);
+	}
+	CHECK(packedBefore == keys.size());
+
+	// The frame that uploads them takes the bytes: the renderer gets the same picture, the tile keeps no second copy, and the
+	// main thread packed nothing.
+	LandscapeRenderFrame f;
+	rt.buildRenderFrame(viewProjRelative(cam, origin, glm::dvec3(1, -0.2, 0.1)), origin, false, f);
+	REQUIRE(f.uploads.size() == keys.size());
+	for (const auto& u : f.uploads)
+	{
+		CHECK(u.heights.size() == static_cast<size_t>(tl.heightW) * tl.heightH);
+		CHECK(u.pages.size() == static_cast<size_t>(tl.weightPages));
+	}
+	for (const LandscapeTileKey k : keys) CHECK_FALSE(rt.store()->tile(k)->packed);
+	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+	REQUIRE(rt.meter().uploads.total > 0);
+	CHECK(rt.meter().uploads.last() == doctest::Approx(static_cast<float>(keys.size())));
+}
+
+TEST_CASE("landscape runtime: the meter counts every tile's wait once and what a frame's selections cost")
+{
+	LandscapeSeries s;
+	CHECK(s.at(0.5) == 0.0f);
+	for (int i = 1; i <= 101; ++i) s.add(static_cast<float>(i));
+	CHECK(s.at(0.5) == doctest::Approx(51.0f));
+	CHECK(s.at(0.95) == doctest::Approx(96.0f));
+	CHECK(s.max() == doctest::Approx(101.0f));
+	for (size_t i = 0; i < LandscapeSeries::kKeep; ++i) s.add(7.0f);   // a ring: the old samples are gone
+	CHECK(s.max() == doctest::Approx(7.0f));
+	s.add(9.0f);
+	CHECK(s.last() == doctest::Approx(9.0f));   // the newest, wherever the ring put it (a slow machine's settle loop wraps it)
+	s.add(7.0f);
+	CHECK(s.total == 101 + LandscapeSeries::kKeep + 2);
+
+	LandscapeRuntime rt;
+	REQUIRE(rt.begin(smallRealWorld(), LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 300.0, 3000.0), origin(0.0);
+	REQUIRE(settle(rt, cam));
+	CHECK(rt.meter().waitMs.total == rt.atlas()->stats().uploads);   // one wait a tile, at its upload
+	CHECK(rt.meter().waitMs.max() >= 0.0f);
+	CHECK(rt.meter().frames > 0);
+	// A frame with two selections: the next update records both, and no tile is missing once everything is in.
+	LandscapeFrame f;
+	rt.buildFrame(viewProjRelative(cam, origin, glm::dvec3(1, -0.2, 0.1)), origin, false, f);
+	rt.buildFrame(viewProjRelative(cam, origin, glm::dvec3(-1, -0.2, 0.3)), origin, false, f);
+	rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+	REQUIRE(rt.meter().selections.total > 0);
+	CHECK(rt.meter().selections.last() == doctest::Approx(2.0f));
+	CHECK(rt.meter().starvedPct.last() == doctest::Approx(0.0f));
+	CHECK_FALSE(rt.meter().report().empty());
+	rt.resetMeter();
+	CHECK(rt.meter().frames == 0);
+	CHECK(rt.meter().waitMs.total == 0);
+}
+
+TEST_CASE("landscape runtime: flat ground is drawn with the tile level's patches and their skirts, hills as before")
+{
+	const glm::dvec3 cam(3000.0, 120.0, 3000.0), origin(0.0);
+	const glm::dmat4 vp = viewProjRelative(cam, origin, glm::dvec3(1, -0.1, 0.2));
+	// The procedural world with every tile's heights set to one value (its far levels keep the hills: they are not asked).
+	struct FlatSource final : LandscapeTileSource
+	{
+		std::shared_ptr<ProceduralLandscapeSource> inner = smallRealWorld();
+		const LandscapeGeometry& geometry() const override { return inner->geometry(); }
+		int  tilesX() const override { return inner->tilesX(); }
+		int  tilesZ() const override { return inner->tilesZ(); }
+		bool load(LandscapeTileKey key, int maxLevels, LandscapeTile& out) const override
+		{
+			if (!inner->load(key, maxLevels, out)) return false;
+			for (auto& level : out.heights) std::fill(level.begin(), level.end(), uint16_t(20000));
+			return true;
+		}
+		bool heightRange(float& minM, float& scaleM) const override { return inner->heightRange(minM, scaleM); }
+		const LandscapeCoarseWorld* coarse() const override { return inner->coarse(); }
+	};
+	const auto frameOf = [&](std::shared_ptr<const LandscapeTileSource> src, bool relief, LandscapeFrame& f) {
+		LandscapeRuntime rt;
+		REQUIRE(rt.begin(src, LandscapeRuntimeConfig{}));
+		rt.setReliefLod(relief);
+		REQUIRE(settle(rt, cam));
+		rt.buildFrame(vp, origin, false, f);
+		REQUIRE(f.active);
+	};
+
+	const auto flatSrc = std::make_shared<FlatSource>();
+	LandscapeFrame off, on;
+	frameOf(flatSrc, false, off);
+	frameOf(flatSrc, true, on);
+	int offFine = 0, onFine = 0;
+	for (const auto& p : off.patches) { offFine += p.level < off.tileLevels; CHECK_FALSE(p.skirt); }
+	for (const auto& p : on.patches)
+	{
+		onFine += p.level < on.tileLevels;
+		if (!p.coarse) CHECK(p.skirt);   // every patch on tiles is flat here, or touches one
+	}
+	CHECK(offFine > 10);   // the camera is 120 m up: levels 0..2 around it
+	CHECK(onFine == 0);
+	CHECK(on.patches.size() < off.patches.size());
+	MESSAGE("flat world: " << off.patches.size() << " patches by distance, " << on.patches.size() << " by relief");
+
+	// The coarse world's finest grid is the tiles' own samples at a coarser stride: what makes all levels one lattice, and
+	// what the flat rule of the levels above the tiles rests on.
+	{
+		const auto real = smallRealWorld();
+		const LandscapeCoarseWorld* cw = real->coarse();
+		REQUIRE(cw);
+		LandscapeTile t;
+		REQUIRE(real->load({ 5, 7 }, -1, t));
+		const int stride = t.geometry.hCells / cw->cellsPerTile, dim = t.geometry.hCells + 1;
+		bool same = true;
+		for (int z = 0; z <= cw->cellsPerTile && same; ++z)
+			for (int x = 0; x <= cw->cellsPerTile && same; ++x)
+				same = cw->heights[0].at(5 * cw->cellsPerTile + x, 7 * cw->cellsPerTile + z) == t.heights[0][static_cast<size_t>(z * stride) * dim + static_cast<size_t>(x * stride)];
+		CHECK(same);
+	}
+
+	// The default hills (3000 m of range, noise down to the cell): the ground under the camera has relief at every level.
+	LandscapeFrame hillsOff, hillsOn;
+	frameOf(smallRealWorld(), false, hillsOff);
+	frameOf(smallRealWorld(), true, hillsOn);
+	int hillsFine = 0;
+	for (const auto& p : hillsOn.patches) hillsFine += p.level < hillsOn.tileLevels;
+	CHECK(hillsFine > 10);
+	MESSAGE("hills: " << hillsOff.patches.size() << " patches by distance, " << hillsOn.patches.size() << " by relief");
 }
 
 TEST_CASE("landscape runtime: the frame covers the view, the fine levels sit on uploaded tiles, uploads come once")

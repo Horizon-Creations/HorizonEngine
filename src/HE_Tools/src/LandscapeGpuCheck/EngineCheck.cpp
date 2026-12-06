@@ -19,8 +19,6 @@
 #include <HorizonScene/RvtLandscape.h>
 #include <HorizonScene/LandscapeStamps.h>
 #include <HorizonScene/Components/LandscapeStampComponent.h>
-#include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <Renderer/IRenderer.h>
 #include <Renderer/RendererFactory.h>
@@ -62,6 +60,17 @@ void landscapePasses(const char* value)
 	else unsetenv("HE_LANDSCAPE_PASSES");
 #endif
 }
+
+// HE_LANDSCAPE_SKIRTS likewise: "0" draws the patches without their skirts (the relief witness's control).
+void landscapeSkirts(const char* value)
+{
+#ifdef _WIN32
+	_putenv_s("HE_LANDSCAPE_SKIRTS", value ? value : "");
+#else
+	if (value) setenv("HE_LANDSCAPE_SKIRTS", value, 1);
+	else unsetenv("HE_LANDSCAPE_SKIRTS");
+#endif
+}
 }
 
 int runEngineCheck(HE::RendererBackend backend, HE::RenderPath path, const std::string& packPath, const std::string& pngPath, const std::string& arrayRoot, bool farMarker)
@@ -99,7 +108,7 @@ int runEngineCheck(HE::RendererBackend backend, HE::RenderPath path, const std::
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		if (!arrayRoot.empty()) { cfg.textureGroup = static_cast<int>(checkGroup()); cfg.textureMeters = 8.0f; }   // Forest (checkGroup)
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
@@ -239,7 +248,7 @@ static int fixedBlendPasses(IRenderer& renderer, HE::RenderPath path, const std:
 	}
 	HE::LandscapeRuntime rt;
 	HE::LandscapeRuntimeConfig cfg;
-	cfg.store.byteBudget = 80ull * 1024 * 1024;
+	cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 	std::string err;
 	if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 	for (const auto t0 = std::chrono::steady_clock::now();;)
@@ -413,7 +422,7 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); return 1; }
 		const auto t0 = std::chrono::steady_clock::now();
@@ -1306,7 +1315,7 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				const HE::UUID marker6 = content.registerMaterial(std::move(m6));
 				content.regenerateMaterialFromGraph(marker6);
 				HE::LandscapeRuntimeConfig pcfg;
-				pcfg.store.byteBudget = 80ull * 1024 * 1024;
+				pcfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 				std::string perr;
 				bool began = rt.beginFromPack(paintedPack, pcfg, &perr);
 				for (const auto t1 = std::chrono::steady_clock::now(); began && std::chrono::steady_clock::now() - t1 < std::chrono::seconds(120);)
@@ -1351,6 +1360,81 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 				std::printf("  the ground alone (no mesh in the scene): %zu of %zu px are ground\n", groundPx, px);
 				if (groundPx < px * 2 / 5) fail("a scene with no mesh still draws the ground with its material", std::to_string(groundPx) + " px");
 			}
+			// ... and has its global illumination: the ground's height clipmap is geometry for the ray structure and the probe grid
+			// (a tile world with nothing on it ran no GI pass at all: topic 355). The renderer says when it fits a grid.
+			if (renderer->GetCapabilities().supportsGlobalIllumination)
+			{
+				int grids = 0;
+				const int sink = HE::Log::addSink(
+					[](const HE::Log::Record& r, void* user) {
+						if (r.category == HE::Log::Cat::RHI && std::strstr(r.message, "GI probe grid built")) ++*static_cast<int*>(user);
+					},
+					&grids);
+				world.setLandscapeRuntime(&rt);
+				for (const auto t2 = std::chrono::steady_clock::now(); !rt.giHeightfield().active() && std::chrono::steady_clock::now() - t2 < std::chrono::seconds(60);)
+				{
+					rt.updateAt(camPos, glm::vec3(0.0f), 5.0, origin);
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				gi.enabled = true;
+				renderer->SetGISettings(gi);
+				std::vector<uint8_t> giAlone;
+				bool ok = rt.giHeightfield().active();
+				for (int i = 0; i < 10 && ok; ++i) ok = shoot(giAlone);
+				gi.enabled = false;
+				renderer->SetGISettings(gi);
+				world.setLandscapeRuntime(nullptr);
+				HE::Log::removeSink(sink);
+				std::printf("  the ground alone, GI on: %d probe grid(s) fitted to the landscape\n", grids);
+				// shortcut: judged on Metal only, the other backends still leave their GI passes without a mesh; judge them when they follow.
+				if (backend == HE::RendererBackend::Metal && (!ok || grids < 1)) fail("a scene with no mesh has its GI (ray structure and probe grid from the ground)");
+			}
+			// Flat ground coarse (LandscapeRuntime::setReliefLod): the ramp is a plane, a stored step at most from every coarser
+			// lattice, so it is drawn with the tile level's patches. The picture stays the ground's, and no pixel of it opens
+			// to what lies behind: the patches meet finer and coarser ones in T-junctions, which their skirts close. The same
+			// frame without the skirts is printed beside it (the control, not judged: a T-junction may or may not light a pixel).
+			if (renderer->GetCapabilities().landscapeSkirts)
+			{
+				const glm::dmat4 vp = glm::dmat4(glm::perspective(glm::radians(70.0f), static_cast<float>(kW) / static_cast<float>(kH), 2.0f, 20000.0f) * ov.view);
+				const auto count = [&](size_t& all, size_t& skirted) {
+					HE::LandscapeFrame f;
+					rt.buildFrame(vp, origin, false, f);
+					all = f.patches.size();
+					skirted = 0;
+					for (const auto& p : f.patches) skirted += p.skirt ? 1 : 0;
+				};
+				const auto holes = [&](const std::vector<uint8_t>& ref, const std::vector<uint8_t>& img) {
+					size_t n = 0;
+					// a hole shows what is behind the ground (the sky, the clear colour): far from the ground's own shade there
+					for (size_t i = 0; i < px; ++i) n += isBlue(&ref[i * 4]) && std::abs(lum(&img[i * 4]) - lum(&ref[i * 4])) > 24.0 ? 1 : 0;
+					return n;
+				};
+				std::vector<uint8_t> byDistance, byRelief, noSkirts;
+				size_t nDistance = 0, nRelief = 0, skirted = 0, none = 0;
+				count(nDistance, none);
+				const bool a = shoot(byDistance);
+				rt.setReliefLod(true);
+				count(nRelief, skirted);
+				const bool b = a && shoot(byRelief);
+				landscapeSkirts("0");
+				const bool c = b && shoot(noSkirts);
+				landscapeSkirts(nullptr);
+				rt.setReliefLod(false);
+				if (!c) fail("RenderSceneImage gave an image (relief level)");
+				else
+				{
+					size_t off = 0;
+					for (size_t i = 0; i < px; ++i)
+						off += std::abs(lum(&byRelief[i * 4]) - lum(&byDistance[i * 4])) > 8.0 ? 1 : 0;
+					const size_t open = holes(byDistance, byRelief), openNoSkirts = holes(byDistance, noSkirts);
+					std::printf("  relief level: %zu patches by distance, %zu by relief (%zu with a skirt); %zu px differ by more than 8/255, %zu ground px opened (%zu without the skirts)\n",
+					            nDistance, nRelief, skirted, off, open, openNoSkirts);
+					writePngFile(pngPath.substr(0, pngPath.size() - 4) + "_relief.png", static_cast<int>(kW), static_cast<int>(kH), byRelief.data());
+					if (!(nRelief < nDistance) || skirted == 0) fail("the plane is drawn with fewer patches when the level follows the relief");
+					if (open > 0) fail("no pixel of the ground opens between patches of different levels", std::to_string(open) + " px");
+					if (off > px / 200) fail("the ground looks the same with the level by relief", std::to_string(off) + " px");
+				}
+			}
 		}
 		renderer->SetLandscapeProvider({});
 		renderer->Shutdown();
@@ -1364,12 +1448,11 @@ int runMaterialCheck(HE::RendererBackend backend, HE::RenderPath path, const std
 	return failures == 0 ? 0 : 1;
 }
 
-// What a frame costs, old landscape against new, through the real renderer: the median wall time of RenderSceneImage (the frame and
+// What a frame costs, through the real renderer: the median wall time of RenderSceneImage (the frame and
 // its read-back, so the read-back is in every number alike and the DIFFERENCES are the scene's) at 1600 x 900.
 //   tile, fixed blend        the landscape's own shader, as before the material path
 //   tile, material           the engine's Auto Landscape material (Forest) on the tile ground, every pass it is in
 //   tile, material, scene only   the same with HE_LANDSCAPE_PASSES=0: without the ground in the shadow, GI, SSAO and velocity passes
-//   terrain, material        a TerrainComponent landscape of 2 x 2 km (1025 samples a side, chunked) with the same material
 // A measurement of this machine under whatever else runs on it: the table says how many frames each number is the median of.
 int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const std::string& packPath, const std::string& arrayRoot)
 {
@@ -1433,8 +1516,8 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 			w.registry().emplace<LightComponent>(e, l);
 		};
 
-		double tileFixed = 0.0, tileMat = 0.0, tileMatScene = 0.0, terrainMat = 0.0, tileRvt = 0.0, tileRvtPageMs = 0.0, terrainRvt = 0.0;
-		bool tileRvtOn = false, terrainRvtOn = false;
+		double tileFixed = 0.0, tileMat = 0.0, tileMatScene = 0.0, tileRvt = 0.0, tileRvtPageMs = 0.0;
+		bool tileRvtOn = false;
 		{
 			HorizonWorld world;
 			const glm::dvec3 origin{ 2048.0, 100.0, 1024.0 };
@@ -1503,56 +1586,6 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 			renderer->SetLandscapeProvider({});
 			renderer->SetWorld(nullptr);
 		}
-		{
-			HorizonWorld world;
-			renderer->SetWorld(&world);
-			sun(world);
-			const HE::AutoLandscapeGroup& grp = HE::autoLandscapeGroup(checkGroup());
-			const MaterialAsset* ma = content.resolveMaterialRef(HE::UUID{}, grp.materialPath);
-			const HE::UUID matId = ma ? ma->id : HE::UUID{};
-			const auto te = world.createEntity("Terrain");
-			TransformComponent tf;
-			tf.position = glm::vec3(1000.0f, 0.0f, 0.0f);   // the camera stands over its near edge and looks along it
-			world.registry().emplace<TransformComponent>(te, tf);
-			TerrainComponent tc;
-			tc.resolution = 1025;
-			tc.sizeX = tc.sizeZ = 2048.0f;
-			tc.heightScale = 0.0f;
-			tc.dirty = true;
-			world.registry().emplace<TerrainComponent>(te, tc);
-			if (matId != HE::UUID{}) world.registry().emplace<MaterialComponent>(te, MaterialComponent{ matId });
-			TerrainSystem::updateTerrains(world, content, renderer.get());
-			HE::propagateTransforms(world);
-			EditorCameraOverride ov;
-			const glm::vec3 eye(0.0f, 60.0f, 0.0f);
-			ov.active = true;
-			ov.view = glm::lookAt(eye, eye + glm::normalize(glm::vec3(1.0f, -0.25f, 0.15f)), glm::vec3(0, 1, 0));
-			ov.position = eye;
-			ov.fovDegrees = 70.0f;
-			ov.nearPlane = 2.0f;
-			ov.farPlane = 20000.0f;
-			terrainMat = matId != HE::UUID{} ? median(ov) : 0.0;
-			// The same landscape with ITS virtual texture driver settled: the fair row to hold the tile ground's against.
-			if (matId != HE::UUID{} && HE::matRvtEnabled() && renderer->GetCapabilities().supportsRvt)
-			{
-				HE::landscape::RvtLandscape drv(content, *renderer);
-				std::vector<uint8_t> img;
-				for (int i = 0, quiet = 0; i < 900 && quiet < 30; ++i)
-				{
-					const auto st = drv.tick(world, eye);
-					renderer->RenderSceneImage(ov, tw, th, img);
-					quiet = (drv.active() && st.pagesPainted == 0) ? quiet + 1 : 0;
-				}
-				terrainRvtOn = drv.active();
-				terrainRvt = median(ov);
-				drv.detach();
-			}
-			std::vector<uint8_t> shot;
-			renderer->RenderSceneImage(ov, kW, kH, shot);
-			if (shot.size() == static_cast<size_t>(kW) * kH * 4)
-				writePngFile(std::string("landscape_") + bname + "_timing_terrain.png", static_cast<int>(kW), static_cast<int>(kH), shot.data());
-			renderer->SetWorld(nullptr);
-		}
 		std::printf("  median of %d frames at %u x %u, ms a frame (with the read-back):\n", kFrames, tw, th);
 		std::printf("    tile landscape, fixed blend              %7.2f\n", tileFixed);
 		if (material)
@@ -1565,10 +1598,6 @@ int runMaterialTiming(HE::RendererBackend backend, HE::RenderPath path, const st
 		if (tileRvt > 0.0)
 			std::printf("    tile landscape, virtual texture          %7.2f   (%+.2f against the material in place; %s; a page costs %.2f ms to paint)\n",
 			            tileRvt, tileRvt - tileMat, tileRvtOn ? "drawn from pages" : "NOT drawn from pages", tileRvtPageMs);
-		if (terrainMat > 0.0) std::printf("    TerrainComponent 2 x 2 km, same material %7.2f   (no pages painted: with RVT on this is a grey ground)\n", terrainMat);
-		if (terrainRvt > 0.0)
-			std::printf("    TerrainComponent, virtual texture        %7.2f   (%s; the tile landscape with its virtual texture is %+.2f against it)\n",
-			            terrainRvt, terrainRvtOn ? "drawn from pages" : "NOT drawn from pages", tileRvt - terrainRvt);
 		renderer->Shutdown();
 	}
 	catch (const std::exception& e)
@@ -1657,7 +1686,7 @@ int runReflectionCheck(const std::string& packPath, const std::string& pngPath)
 
 		HE::LandscapeRuntime rt;
 		HE::LandscapeRuntimeConfig cfg;
-		cfg.store.byteBudget = 80ull * 1024 * 1024;
+		cfg.store.byteBudget = gpucheck::checkBudgetMB(80);
 		std::string err;
 		if (!rt.beginFromPack(packPath, cfg, &err)) { std::printf("  runtime: %s\n", err.c_str()); HE::Log::removeSink(sink); return 1; }
 		const glm::dvec3 camPos{ 2800.0, 750.0, 1024.0 };
