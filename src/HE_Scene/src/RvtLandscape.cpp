@@ -693,6 +693,13 @@ RvtLandscape::FrameStats RvtLandscape::tick(HorizonWorld& live, const glm::vec3&
         uint64_t full = 0, geo = 0;
         const uint64_t h = stateHash(live, l.e, seg, full, geo);
         const bool rvtNodes = seg.analysis && seg.analysis->split.hasRvtNodes;
+        // Seasons: the pages hold the season they were painted at; another season repaints all three layers.
+        if (const auto* smc = reg.try_get<MaterialComponent>(l.e))
+            if (const uint32_t sk = rvtSeasonKey(live, m_cm.getMaterial(smc->materialAssetId)); sk != seg.seasonKey)
+            {
+                if (seg.attached && seg.volumeLive && !seg.baked) st.pagesStale += markStale(seg, 7, st, /*rect=*/nullptr);
+                seg.seasonKey = sk;
+            }
         if (seg.attached && seg.baked)
         {
             // The baked base is a snapshot of the exported ground. An edit the pages read (a sculpt stroke, a paint stroke) ends it for

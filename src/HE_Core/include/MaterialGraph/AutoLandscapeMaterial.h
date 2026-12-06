@@ -222,6 +222,43 @@ inline constexpr int autoLandscapeGroupOfMaterial(const UUID& id)
     return -1;
 }
 
+// ── Seasons (Thema 330 step 5, docs/seasons-plan-2026-12-04.md 3d) ─────────────────────────────
+// A role may read another texture per season. The arrays then hold more BLOCKS than the four roles: block b is
+// V slices (b * V + variant), the four summer blocks first (role r = block r, so summer reads what it always read),
+// then one block per (role, season) that has a texture of its own, in role then season order. A season without one
+// reads the summer block (decision E4); Snow is procedural and Desert has none. The Groups pin is the block count,
+// so V = depth / blocks in the shader like before; the last slice stays WetGround (unread).
+// Season order is MF_Season's: 0 spring, 1 summer, 2 autumn, 3 winter.
+inline constexpr int kAutoLandscapeSeasonCount = 4;
+inline constexpr const char* kAutoLandscapeSeasonNames[kAutoLandscapeSeasonCount] = { "Spring", "Summer", "Autumn", "Winter" };
+struct AutoLandscapeSeasonLayout
+{
+    int blocks;                                                     // summer blocks (4) + season blocks
+    int block[kAutoLandscapeRoleCount][kAutoLandscapeSeasonCount];  // [role][season] -> block
+};
+// Which roles have which seasons (the textures of docs/seasons-textures-2026-12-06.md). Mountains Rock has no winter
+// set (snow on rock is the weather's), so its winter is the summer block.
+inline constexpr AutoLandscapeSeasonLayout autoLandscapeSeasonLayout(AutoLandscapeGroupId id)
+{
+    switch (id)
+    {
+        case AutoLandscapeGroupId::Mountains:
+            return { 12, { { 4, 0, 5, 6 }, { 7, 1, 8, 9 }, { 10, 2, 11, 2 }, { 3, 3, 3, 3 } } };
+        case AutoLandscapeGroupId::Forest:
+        case AutoLandscapeGroupId::Grassland:
+            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } } };
+        default:
+            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } } };
+    }
+}
+// Does `role` read anything but its summer block?
+inline constexpr bool autoLandscapeRoleHasSeasons(const AutoLandscapeSeasonLayout& l, int role)
+{
+    for (int s = 0; s < kAutoLandscapeSeasonCount; ++s)
+        if (l.block[role][s] != role) return true;
+    return false;
+}
+
 // ── The mix material (Thema 233): all four groups on one terrain ──────────────────────────────
 // A terrain with TerrainComponent::groupMix on binds this material instead of its group's. It reads
 // the groups' shares (weight layers 8..11, the Landscape Group Pick node), takes the two strongest
@@ -337,9 +374,13 @@ inline constexpr char kAutoLandscapeRvtName[] = "Landscape";
 // mask B, painted weights and puddles included) minus 0.5, times kAutoLandscapeDisplacementMetres, so the
 // terrain's chunk meshes are tessellated near the camera and pushed along their normal by the texture's
 // own relief (Thema 207's GPU tessellation; the shipped materials are built without it, byte for byte as before).
+// `seasons` (Thema 330 step 5, not for the mix material) reads the group's season blocks (autoLandscapeSeasonLayout): each
+// role with seasons reads the block of MF_Season's Season A and Season B and blends them by its Blend. Only for arrays
+// packed with those blocks (landscape_tex_gen --pack-group --seasons); off builds the graph byte for byte as before.
 HE_API AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view = AutoLandscapeView::Lit,
                                                   AutoLandscapeGroupId group = AutoLandscapeGroupId::Mountains,
-                                                  bool mixed = false, bool displacement = false);
+                                                  bool mixed = false, bool displacement = false,
+                                                  bool seasons = false);
 // Metres a full height range (0..1) of the texture moves the surface; the tessellation clamps to half of it.
 inline constexpr float kAutoLandscapeDisplacementMetres = 0.5f;
 } // namespace HE

@@ -43,6 +43,7 @@ class HorizonWorld;
 class ContentManager;
 class IRenderer;
 struct MaterialComponent;
+struct MaterialAsset;
 namespace HE::landscape { class HlodBaker; }
 namespace HE { struct ProjectRvtSettings; }
 
@@ -195,6 +196,7 @@ namespace HE::landscape
             // Per pool layer (colour, normal, AO + roughness): the hash the resident pages were last marked/painted at. A page change
             // marks stale only the layers whose hash moved (Analysis::layer), a terrain edit only the layers that read that ground.
             uint64_t   layerHash[3] = { 0, 0, 0 };
+            uint32_t   seasonKey = 0;             // the season the resident pages were painted at (rvtSeasonKey), 0 = none read
             uint64_t   uploadedVersion = ~0ull;
             // RVT 2.0 step 6: the pages are painted from the pak's baked pictures (HlodBaker::bakedViews), the page graphs are never
             // built. Ends for good (bakedOff) with the first ground edit the pages read or the first change before the Write node:
@@ -270,6 +272,7 @@ namespace HE::landscape
         {
             uint64_t   key = 0;                  // what the views and the consumer were built from (tileGroundKey); 0 = nothing built
             uint64_t   failedKey = 0;            // a material that cannot be split is not tried again until it changes
+            uint32_t   seasonKey = 0;            // the season the pages were painted at (rvtSeasonKey)
             HE::UUID   view[3], consumer;        // kept for good (same ids, new graphs)
             bool       seen[3] = { false, false, false };
             uint16_t   volume = 0, pending = 0;
@@ -296,5 +299,9 @@ namespace HE::landscape
     // landscape entity's overrides): what the page views, the consumer and the RVT-free stand-in are cut from. `key` changes
     // whenever the result would; 0 = the material is not there or has no graph.
     uint64_t tileGroundKey(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc);
+    // Seasons (Thema 330 step 5): a material that calls MF_Season paints the season of the moment into its pages (the page
+    // paint reads the live lighting block). The season is rounded to 1/16 of a step: a change of that repaints the pages, so a
+    // fade costs at most 16 repaints per season and a hard switch one. 0 = the material reads no season (or there is no sky).
+    uint32_t rvtSeasonKey(HorizonWorld& live, const MaterialAsset* material);
     bool     tileGroundGraph(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc, MaterialGraph& out);
 }

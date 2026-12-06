@@ -5,6 +5,7 @@
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <MaterialGraph/RvtSplit.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 
 namespace HE
 {
@@ -63,9 +64,12 @@ const char* const kMixArrays[3] = { kAutoLandscapeMixAlbedoArray, kAutoLandscape
 } // namespace
 
 AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscapeGroupId groupId, bool mixed,
-                                           bool displacement)
+                                           bool displacement, bool seasons)
 {
     const AutoLandscapeGroup& group = autoLandscapeGroup(groupId);
+    // Season blocks (Thema 330 step 5): not in the mix material, whose fat arrays hold one block per group role.
+    const bool seasonal = seasons && !mixed && autoLandscapeSeasonLayout(groupId).blocks > kAutoLandscapeRoleCount;
+    const AutoLandscapeSeasonLayout seasonLayout = autoLandscapeSeasonLayout(groupId);
     AutoLandscapeGraph r;
     Wire w{ r.graph };
 
@@ -196,7 +200,17 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // then WetGround), V = depth / 4 in the shader. Each hex of a bombed read draws its own
     // variant; a 5-slice array (V = 1) reads exactly the slices it always did.
     // The mix material reads 16 slices (group * 4 + role): the Groups pin is 16, so V = depth / 16.
-    const int groups = w.constF(static_cast<float>(mixed ? kAutoLandscapeMixDepth : kAutoLandscapeRoleCount), 2);
+    // With seasons the arrays hold seasonLayout.blocks blocks of V slices (V = depth / blocks).
+    const int groups = w.constF(static_cast<float>(mixed ? kAutoLandscapeMixDepth
+                                                         : (seasonal ? seasonLayout.blocks : kAutoLandscapeRoleCount)), 2);
+    // MF_Season, read once: Season A (pin 1) and Season B (pin 2) are 0..3, Blend (pin 3) goes from A to B.
+    int seasonCall = -1, seasonOn = -1;
+    if (seasonal)
+    {
+        seasonCall = w.node(T::FunctionCall, 2);
+        r.graph.findNode(seasonCall)->s = kSeasonFunctionPath;
+        seasonOn = w.op(T::Greater, 2, { { seasonCall, 3 }, { w.constF(0.0f, 2) } });   // between two seasons: B is read
+    }
     // Which two groups a fragment mixes, and A's weight in the pair (mix material only).
     int pick = -1, pickMix = -1, four = -1;   // pick: pins 0 (A), 1 (B), 2 (Mix)
     if (mixed)
@@ -250,6 +264,36 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     };
     auto layer = [&](AutoLandscapeLayer L, int uv, int seed, int variant = -1) {
         const int role = w.constF(static_cast<float>(static_cast<int>(L)), 2);
+        if (seasonal && autoLandscapeRoleHasSeasons(seasonLayout, static_cast<int>(L)))
+        {
+            // The block of season s (0..3): block[0] + steps at 0.5, 1.5, 2.5, so a whole number s needs no table.
+            const int* b = seasonLayout.block[static_cast<int>(L)];
+            auto blockOf = [&](int pin) {
+                int sum = w.constF(static_cast<float>(b[0]), 2);
+                for (int k = 1; k < kAutoLandscapeSeasonCount; ++k)
+                {
+                    if (b[k] == b[k - 1]) continue;
+                    const int st = w.op(T::Step, 2, { { w.constF(static_cast<float>(k) - 0.5f, 2) }, { seasonCall, pin } });
+                    sum = w.op(T::Add, 2, { { sum }, { w.op(T::Multiply, 2, { { st }, { w.constF(static_cast<float>(b[k] - b[k - 1]), 2) } }) } });
+                }
+                return sum;
+            };
+            const LayerReads a = layerAt(blockOf(1), uv, seed, variant);
+            LayerReads bR = layerAt(blockOf(2), uv, seed, variant);
+            {   // outside a fade Blend is 0: B is not read at all (an If's sides are emitted in its branch)
+                const int zeroC = w.node(T::ConstColor, 2);
+                { MatGraphNode* c = r.graph.findNode(zeroC); c->p[0] = c->p[1] = c->p[2] = 0.0f; }
+                bR.albedo = w.op(T::If, 2, { { seasonOn }, { bR.albedo }, { zeroC } });
+                bR.normal = w.op(T::If, 2, { { seasonOn }, { bR.normal }, { zeroC } });
+                bR.mask   = w.op(T::If, 2, { { seasonOn }, { bR.mask },   { zeroC } });
+            }
+            LayerReads lr;
+            lr.albedo = w.op(T::Lerp, 2, { { a.albedo }, { bR.albedo }, { seasonCall, 3 } });
+            lr.normal = w.op(T::Lerp, 2, { { a.normal }, { bR.normal }, { seasonCall, 3 } });
+            lr.mask   = w.op(T::Lerp, 2, { { a.mask },   { bR.mask },   { seasonCall, 3 } });
+            lr.height = w.op(T::SplitRGBA, 2, { { lr.mask } });
+            return lr;
+        }
         if (!mixed) return layerAt(role, uv, seed, variant);
         // Two groups' slices on the same hex grid, blended by A's weight: only the slice differs, so
         // the grid is emitted once and the extra cost is the second set of taps and a lerp.

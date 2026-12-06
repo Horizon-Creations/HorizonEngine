@@ -8631,6 +8631,14 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		if (!builtin) // without one, TerrainSystem attaches kDefaultTerrainMaterialId
 			reg.emplace<MaterialComponent>(land, MaterialComponent{ amId });
 		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
+		// HE_DUMP_SEASON=<0..4> with the landscape witness (Thema 330 step 5): the Sky's season, a Sky added if the scene has
+		// none (HE_DUMP_SKYTEST sets it the same way). With a --seasons material the ground follows it.
+		if (const char* sv = std::getenv("HE_DUMP_SEASON"); sv && *sv)
+		{
+			if (m_editorWorld->environmentEntity() == entt::null) m_editorWorld->addSky();
+			if (auto* e = reg.try_get<EnvironmentComponent>(m_editorWorld->environmentEntity()))
+				e->season = wrapSeason(static_cast<float>(std::atof(sv)));
+		}
 		// HE_DUMP_TRAILTEST=1 (Thema 328 step 5b): over the snow plateau (x 12..60) and the plain (x -100..-30, sand)
 		// boot-sized footprints along parallel lines (a press: a pit and nothing else), two tracks DRAGGED through
 		// (z = -8 and z = -16: a groove with a heap on both sides) and a set-down tyre line (z = -22, a pit only). The

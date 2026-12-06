@@ -9,6 +9,8 @@
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
+#include <HorizonScene/Components/EnvironmentComponent.h>
 #include <Renderer/IRenderer.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
@@ -32,6 +34,14 @@ uint64_t tileGroundKey(ContentManager& cm, const HE::UUID& source, const Materia
     if (mc)
         for (const MaterialParamOverride& o : mc->paramOverrides) { mix(o.name.data(), o.name.size()); mix(o.value, sizeof(o.value)); }
     return key ? key : 1;
+}
+
+uint32_t rvtSeasonKey(HorizonWorld& live, const MaterialAsset* material)
+{
+    if (!material || material->nodeGraphJson.find(kSeasonFunctionPath) == std::string::npos) return 0;
+    for (auto [e, env] : live.registry().view<EnvironmentComponent>().each())
+        return static_cast<uint32_t>(std::lround(::wrapSeason(env.season) * 16.0f)) % 64u + 1u;
+    return 0;
 }
 
 bool tileGroundGraph(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc, MaterialGraph& out)
@@ -81,6 +91,16 @@ bool RvtLandscape::tileGroundWanted(HorizonWorld& live)
     const uint64_t key = tileGroundKey(m_cm, source, mc);
     if (key == 0) removeTileGround();
     if (key == 0 || key == t.failedKey) return false;
+    // The season moved (rvtSeasonKey): the same page graphs, painted again.
+    if (const uint32_t sk = rvtSeasonKey(live, m_cm.getMaterial(source)); sk != t.seasonKey)
+    {
+        t.seasonKey = sk;
+        if (key == t.key && m_manager)
+        {
+            if (t.volumeLive)  m_manager->invalidateVolume(t.volume);
+            if (t.pendingLive) m_manager->invalidateVolume(t.pending);
+        }
+    }
     if (key == t.key) return true;
 
     MaterialGraph g;
