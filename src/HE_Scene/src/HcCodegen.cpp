@@ -5522,6 +5522,11 @@ BuildOutcome buildDylib(const std::filesystem::path& genDir, const SdkInfo& sdk,
     DylibBuildSpec spec;
     spec.sourceDir = genDir;
     spec.defines   = sdkDefines(sdk);
+    // Any lib set but release is this engine's own build: the classes pass std
+    // types across that line, so a Debug engine on MSVC needs Debug classes.
+#if defined(_MSC_VER) && defined(_DEBUG)
+    if (sdk.profile != "release") spec.configuration = "Debug";
+#endif
     // One build folder per lib set: a tree configured against dev and then
     // reconfigured against release would be a dev/release mix in one cache.
     if (!sdk.profile.empty())

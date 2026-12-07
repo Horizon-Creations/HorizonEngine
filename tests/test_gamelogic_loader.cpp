@@ -97,8 +97,8 @@ TEST_CASE("GameLogicLoader: a reload with live instances swaps their objects to 
 
     // What EditorApplication::reloadGameLogic calls.
     REQUIRE(loader.reload(libPath, &rt));
-    // Same ids; each object is the new library's: its class key is the literal of
-    // the new library's table row (the old library's are unmapped by now).
+    // Same ids; each object still has a row in the new library's table. Compared
+    // as text: Debug builds do not pool equal string literals.
     for (const InstanceId id : { gi, mover })
     {
         REQUIRE(rt.alive(id));
@@ -106,7 +106,7 @@ TEST_CASE("GameLogicLoader: a reload with live instances swaps their objects to 
         REQUIRE(ci);
         const CompiledClassEntry* row = compiledClasses().find(ci->classKey());
         REQUIRE(row);
-        CHECK(ci->classKey() == row->key);
+        CHECK(std::string(ci->classKey()) == row->key);
     }
     CHECK(rt.gameInstance() == gi);
     CHECK_FALSE(rt.compiledOf(mover)->callFunction("LastRep", false, {}, nullptr));   // a fresh object
