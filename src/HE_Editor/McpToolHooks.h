@@ -439,9 +439,10 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 // (see McpAssetHooks) — and every mutating result says which path it took in
 // `target`, so a client never has to guess whether its change is on disk.
 //
-// What the disk path does NOT do is publish to a collaboration session: an
-// item-level widget edit is CollabDocSync's business and that adapter is bound
-// to an open tab's mirror. Inside a session, work on an open tab.
+// In a collaboration session the disk path reaches the peers as a whole file
+// (ContentManager::saveAsset → publishAsset), not as item-level deltas — those
+// are CollabDocSync's and bound to an open tab's mirror. The write gate's claim
+// (McpClaimHooks) holds the asset's lock meanwhile.
 struct McpWidgetHooks
 {
 	// Play-in-editor. Like the asset, scene and HorizonCode tools and unlike the
