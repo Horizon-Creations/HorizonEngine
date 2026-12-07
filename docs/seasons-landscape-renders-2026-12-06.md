@@ -54,13 +54,67 @@ für Fleck (`*-sheet-fade.jpg`): bei 2.25 ist ein Viertel der Fläche Winter, be
 Runde 1 (Überblendung, zwei Lesungen im Übergang): 25.0 / 26.6 ms nativ. Der Fix holt das fast ganz zurück; der
 Übergang kostet nichts mehr extra. Nicht gemessen: das Neumalen der Seiten, wenn die Jahreszeit um 1/16 weiterläuft.
 
+## Runde 3 (sparsam), 7.12.2026
+
+Build von `claude/project-thread-nec2fg` @ 41af891f: nur Grassland/Meadow und Mountains/Grass haben eigene
+Jahreszeit-Texturen (je 3 Blöcke), Fels bleibt Sommer, Erde wird getönt, Wald-Herbstlaub ist ein Overlay aus einer
+vorhandenen Slice. Bilder mit Präfix `r3-`, sonst gleiche Aufnahme wie oben. Übergang jetzt Sommer → Herbst (1.0..2.0).
+
+**Mountains-Quelle geändert:** Connors laufender Editor hat am 7.12. um 13:19 den EngineContentCache neu
+abgeglichen. Die Mountains-Arrays mit 13 Slices (V = 3), die Runde 1 und 2 nutzten, sind dort weg. Laut Manifest
+liegen auf dem Server die 5-Slice-Arrays (V = 1, 111 848 275 Bytes). Als Sommer-Quelle diente eine Kopie gleicher
+Größe aus dem Worktree `claude-auto-landscape-material-texturen-` (`EditorDeps/EngineContent/Textures/Landscape`).
+Mountains-Zahlen dieser Runde sind deshalb V = 1.
+
+### Größen je Map (RGBA8-Master; GPU-Cook auf Metal = ASTC 4x4, BC7 wird auf dem Mac nicht erzeugt)
+
+| Gruppe | Sommer | Runde 2 (14 Blöcke) | Runde 3 (6 Blöcke) |
+|---|---|---|---|
+| Forest | 13 Slices, 290.8 MB / ASTC 69 MB | 22 Slices, 492.1 MB / 117 MB | keine Jahreszeit-Slices: 290.8 MB / 69 MB |
+| Grassland | 13, 290.8 MB / 69 MB | 22, 492.1 MB / 117 MB | 22, 492.1 MB / 117 MB (unverändert) |
+| Mountains | 5 (V=1), 111.8 MB / 27 MB | 37 (V=3), ~776 MB | 8 (V=1), 179.0 MB / 43 MB; mit V=3 wären es 22 Slices = 492.1 MB |
+
+Für alle drei Maps zusammen: Forest 1476 → 872 MB, Mountains bei V=3 ~2330 → 1476 MB, Grassland gleich.
+
+### Bild
+
+| Prüfung | Ergebnis (Mittel |Δ| 0..255) |
+|---|---|
+| Sommer neu gegen alt, Grassland / Mountains | bitgleich |
+| Sommer neu gegen alt, Forest nativ / Seiten | 0.12 / 0.10, max 46: rund 2700 Pixel in Flecken auf dem Waldboden (`r3-forest-summer-diff-vs-old.jpg`), das Laub-Overlay ist im Sommer nicht ganz aus |
+| Fels | im Bild unverändert; Rampenband je Kanal auf Helligkeit normiert gegen Sommer: Forest 0.04 / 0.05 / 0.10, Grassland 0.01 / 0.02 / 0.04, Mountains 0.02 / 0.02 / 0.05 (Frühling / Herbst / Winter), der Rest ist Licht und Himmel der Jahreszeit |
+| Forest Herbst gegen Sommer, Boden | 23.8; Übergang 1.25 / 1.5 / 1.75 / 2.0: 8.1 / 15.6 / 20.1 / 23.8 |
+| Forest Herbst Seiten gegen nativ | 9.2 (altes Material 8.4), Seiten stimmen |
+
+Auffällig:
+1. **Forest-Herbstlaub** ist kein Fleckenmuster: im Herbst liegt die gelbe Gras-/Laub-Slice fast über dem ganzen
+   Waldboden, die Erdflächen verschwinden. Es liest sich als trockenes Gras, kaum als Laub.
+2. **Grassland-Winter** ist jetzt großflächig rostrot (dry_decay_leaves auf der ganzen Wiese), stärker als vorher.
+3. Mountains-Frühlingsgras weiter sehr flach hellgrün; Herbst und Winter (beige) gut.
+4. Grassland-Frühling: Wiese blass gelbgrün, einzelne kräftig grüne Flecken.
+
+### Kosten (`HE_DUMP_GPUTIME=300`, 1280x720, ganzer Frame, Median aus 3 Läufen, ms)
+
+| | Forest nativ | Forest Seiten | Mountains nativ | Mountains Seiten |
+|---|---|---|---|---|
+| altes Sommer-Material | 6.35 | 5.92 | 6.49 | 5.41 |
+| Jahreszeit-Material, Season 1 | 7.00 | 4.98 | 6.56 | 4.53 |
+| Jahreszeit-Material, Season 2 | 7.32 | 5.96 | 6.27 | 4.99 |
+
+Die absoluten Zahlen sind nicht mit Runde 2 vergleichbar: auch das alte Material fiel von 21.9 auf 6.35 ms. Der Mac
+lief am Netzteil, ohne Stromsparmodus, und parallel lief Connors Editor. Die Läufe über Seiten streuen um ±1 ms, ein
+Unterschied ist dort nicht zu sehen. Nativ kostet Forest +0.65 ms (Sommer) bzw. +0.97 ms (Herbst); Mountains bleibt
+gleich.
+
 ## Handoff
 
-- **Topic / step:** Thema 330, Schritt 5, Bilder und Messung (Runde 2 nach Fix b17fb525)
-- **Branch:** Worktree `../he-seasons`, Build `build-rel`, Basis `claude/project-thread-nec2fg` @ c6a5d941
-- **Done:** Pack aller drei Gruppen, Materialien neu, Forest + Mountains nativ und über Seiten, Kosten nativ + Seiten
-- **Verified:** Bitvergleiche oben (PIL), Bilder angesehen, Logs ohne Fehler, Witness „shipped asset“ in jedem Lauf
-- **Not verified:** andere Backends, Grassland mit dem neuen Material, Seiten auf großem Terrain, Neumal-Kosten beim
-  Jahreszeitwechsel; nichts hochgeladen
-- **Next steps:** 1. Texturwahl Punkte 1–3 mit Connor. 2. Grassland neu rendern. 3. Neumal-Kosten bei laufender Jahreszeit
-  (`World.Environment.fadeSeason`) messen. 4. Andere Backends.
+- **Topic / step:** Thema 330, Schritt 5, Bilder und Messung, Runde 3 (sparsam, 41af891f)
+- **Branch:** Worktree `../he-seasons`, Build `build-rel`, Basis `claude/project-thread-nec2fg` @ 41af891f
+- **Done:** Grassland + Mountains neu gepackt, drei Materialien neu, je 4 Jahreszeiten + Sommer → Herbst für alle drei
+  Gruppen, Forest/Mountains-Herbst über Seiten, Größen, Kosten Forest + Mountains
+- **Verified:** Bitvergleiche (PIL), Bilder angesehen, Logs ohne Fehler, Witness „shipped asset“ in jedem Lauf
+- **Not verified:** andere Backends, Seiten auf großem Terrain, Neumal-Kosten beim Jahreszeitwechsel, Mountains mit
+  V = 3; nichts hochgeladen
+- **Next steps:** 1. Laub-Overlay bei Season 1 ganz aus (Forest-Sommer bitgleich machen). 2. Overlay als Flecken statt
+  Flächendeckung, ggf. eigene Laub-Farbe. 3. Grassland-Winter weniger rot. 4. Mountains-Quelle (V=1 auf dem Server
+  vs. V=3 lokal) mit Connor klären.
