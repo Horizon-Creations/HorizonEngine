@@ -533,6 +533,21 @@ private:
 	std::unordered_map<uint64_t, VkPipeline> m_materialPipelines; // key = hash ^ hdr-bit
 	VkDescriptorSetLayout m_matSetLayout      = VK_NULL_HANDLE;
 	VkPipelineLayout      m_matPipelineLayout = VK_NULL_HANDLE;
+	// A material on a UI quad (runUIPass): the material's set with the two rows the UI domain numbers differently. Its
+	// fragment reads HeUI at binding 8 (per quad, a dynamic offset like U) and heBackdrop at 9, where a mesh's custom
+	// vertex reads HeLighting/HeParams. Keyed by fragment hash and the pass the quad is drawn in.
+	VkDescriptorSetLayout m_uiMatSetLayout      = VK_NULL_HANDLE;
+	VkPipelineLayout      m_uiMatPipelineLayout = VK_NULL_HANDLE;
+	std::unordered_map<uint64_t, VkPipeline> m_uiMaterialPipelines;
+	VkPipeline GetOrBuildUIMaterialPipeline(const HE::UUID& materialId, VkRenderPass rp, bool* usesBackdrop = nullptr);
+	// heBackdrop: what the UI pass has drawn so far, with a mip chain (the blur radius picks a level). Copied out of
+	// the viewport image between two halves of the pass (snapshot in runUIPass).
+	VkImage        m_uiBackdropImg     = VK_NULL_HANDLE;
+	VkDeviceMemory m_uiBackdropMem     = VK_NULL_HANDLE;
+	VkImageView    m_uiBackdropView    = VK_NULL_HANDLE;
+	VkSampler      m_uiBackdropSampler = VK_NULL_HANDLE;
+	uint32_t       m_uiBackdropW = 0, m_uiBackdropH = 0, m_uiBackdropMips = 0;
+	void destroyUIBackdrop();
 	// The tile landscape drawn with a material: the material's set plus the landscape's rows 50-60, and a pipeline layout with
 	// the per-patch push constant (createMaterialResources). Null: the device's fragment stage cannot hold them.
 	VkDescriptorSetLayout m_lsMatSetLayout      = VK_NULL_HANDLE;
@@ -544,6 +559,10 @@ private:
 	MatFrameBuf m_matLightBuf[2];   // HeLighting (64 B, filled once per frame)
 	MatFrameBuf m_matObjBuf[2];     // U ring      (k_matMaxDraws × 256 B, one slot per draw)
 	MatFrameBuf m_matParBuf[2];     // HeParams ring (k_matMaxDraws × 256 B, one slot per draw)
+	// The UI pass's own HeLighting (time, sun, ambient) and the frame the material pool was last reset for: DrawScene
+	// does both for a scene with objects and returns before either in an empty one, which is every world-less app.
+	MatFrameBuf m_uiMatLightBuf[2];
+	uint64_t    m_matResetSerial[2] = {};
 	uint32_t    m_matDrawCursor[2]  = {};    // per-frame ring/descriptor-set cursor
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
@@ -2320,7 +2339,11 @@ private:
 	// swapchain render pass.  In the editor viewport path a separate render pass
 	// with LOAD_OP_LOAD is opened on m_viewportImage after FXAA completes.
 	void createUIPipeline();
-	void runUIPass(VkCommandBuffer cmd, int width, int height);
+	// `rp` and `basePipe`: the pass the caller began and the UI pipeline it bound, which a quad with a material
+	// leaves and the next plain quad returns to. `restartFB`: the framebuffer of a pass that loads (m_uiViewportRP on
+	// the viewport image), which lets the pass be interrupted for a backdrop snapshot; null: no snapshot here.
+	void runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe,
+	               VkFramebuffer restartFB = VK_NULL_HANDLE);
 
 	// Pipeline that targets the swapchain render pass (m_renderPass, BGRA8/etc.).
 	VkPipeline       m_uiPipeline          = VK_NULL_HANDLE;

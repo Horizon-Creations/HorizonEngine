@@ -1,5 +1,6 @@
 #include <UIWidget/UIElements.h>
 #include <Renderer/UIFont.h>
+#include <Application/InputAssets.h>   // inputActionNameFromPath
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
@@ -114,6 +115,12 @@ std::unique_ptr<UIElement> makeUIElement(UIWidgetType t)
         case UIWidgetType::RadioButton:   return std::make_unique<UIRadioButton>();
         case UIWidgetType::TreeView:      return std::make_unique<UITreeView>();
         case UIWidgetType::NamedSlot:     return std::make_unique<UINamedSlot>();
+        case UIWidgetType::Separator:     return std::make_unique<UISeparator>();
+        case UIWidgetType::ContextMenu:   return std::make_unique<UIContextMenu>();
+        case UIWidgetType::InputGlyph:    return std::make_unique<UIInputGlyph>();
+        case UIWidgetType::SafeArea:      return std::make_unique<UISafeArea>();
+        case UIWidgetType::Toast:         return std::make_unique<UIToast>();
+        case UIWidgetType::Carousel:      return std::make_unique<UICarousel>();
         default:                        return std::make_unique<UIPanel>();
     }
 }
@@ -130,7 +137,9 @@ const std::vector<UIWidgetType>& uiWidgetTypeRegistry()
         UIWidgetType::TabBox, UIWidgetType::Splitter,
         UIWidgetType::DatePicker, UIWidgetType::ColorPicker,
         UIWidgetType::Accordion, UIWidgetType::RadioButton, UIWidgetType::TreeView,
-        UIWidgetType::NamedSlot };
+        UIWidgetType::NamedSlot, UIWidgetType::Separator,
+        UIWidgetType::ContextMenu, UIWidgetType::InputGlyph, UIWidgetType::SafeArea,
+        UIWidgetType::Toast, UIWidgetType::Carousel };
     return kAll;
 }
 
@@ -148,7 +157,8 @@ const char* uiWidgetTypeName(UIWidgetType t)
         "VerticalBox", "HorizontalBox", "ScrollBox", "WidgetRef", "Spacer",
         "ListView", "WrapBox", "Grid", "TabBox", "Splitter",
         "DatePicker", "ColorPicker", "Accordion", "RadioButton", "TreeView",
-        "NamedSlot" };
+        "NamedSlot", "Separator", "ContextMenu", "InputGlyph", "SafeArea",
+        "Toast", "Carousel" };
     static_assert(sizeof(kNames) / sizeof(*kNames) == (size_t)UIWidgetType::COUNT,
                   "uiWidgetTypeName table out of step with UIWidgetType");
     const size_t i = (size_t)t;
@@ -441,7 +451,62 @@ void UIWidgetRef::readJson(const nlohmann::json& j)
         }
 }
 
+const UIPropTable& UISafeArea::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UISafeArea::overscan>({ "Overscan", UIPropType::Float, 0.0f, 15.0f }),
+    };
+    return t;
+}
+
+const UIPropTable& UIInputGlyph::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UIInputGlyph::inputAction>({ "Input Action", UIPropType::String }),
+        uiprop::slot<&UIInputGlyph::fontSize>   ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIInputGlyph::color>      ({ "Color", UIPropType::Color }),
+        uiprop::slot<&UIInputGlyph::textColor>  ({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIInputGlyph::autoSize>   ({ "AutoSize", UIPropType::Bool }),
+    };
+    return t;
+}
+
+const UIPropTable& UIToast::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UIToast::fontSize> ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIToast::color>    ({ "Back Color", UIPropType::Color }),
+        uiprop::slot<&UIToast::textColor>({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIToast::duration> ({ "Duration", UIPropType::Float, 0.1f, 60.0f }),
+        uiprop::slot<&UIToast::fade>     ({ "Fade", UIPropType::Float, 0.0f, 5.0f }),
+        uiprop::slot<&UIToast::spacing>  ({ "Spacing", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIToast::maxCount> ({ "Max Count", UIPropType::Int, 1.0f, 16.0f }),
+        uiprop::slot<&UIToast::stackUp>  ({ "Stack Up", UIPropType::Bool }),
+    };
+    return t;
+}
+
 // Nothing of its own — a Spacer is its rect and nothing else.
+const UIPropTable& UISeparator::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UISeparator::color>    ({ "Color", UIPropType::Color }),
+        uiprop::slot<&UISeparator::thickness>({ "Thickness", UIPropType::Float, 0.0f, 200.0f }),
+        // Turning it turns its rect with it: a 200 × 8 line set Vertical is
+        // 8 × 200, not a 200 pixel wide slab with a line down the middle.
+        uiprop::custom({ "Vertical", UIPropType::Bool },
+            [](const UIElement& e) -> UIPropValue
+            { return UIPropValue::ofBool(static_cast<const UISeparator&>(e).vertical); },
+            [](UIElement& e, const UIPropValue& v)
+            {
+                UISeparator& s = static_cast<UISeparator&>(e);
+                if (s.vertical != v.b) std::swap(s.sizeX, s.sizeY);
+                s.vertical = v.b;
+            }),
+    };
+    return t;
+}
+
 const UIPropTable& UISpacer::propTable() const
 {
     static const UIPropTable t = {};
@@ -723,6 +788,10 @@ const UIPropTable& UISlider::propTable() const
         uiprop::slot<&UISlider::value>      ({ "Value", UIPropType::Float }),
         uiprop::slot<&UISlider::minValue>   ({ "Min", UIPropType::Float }),
         uiprop::slot<&UISlider::maxValue>   ({ "Max", UIPropType::Float }),
+        uiprop::slot<&UISlider::step>       ({ "Step", UIPropType::Float }),
+        uiprop::slot<&UISlider::vertical>   ({ "Vertical", UIPropType::Bool }),
+        uiprop::slot<&UISlider::range>      ({ "Range", UIPropType::Bool }),
+        uiprop::slot<&UISlider::valueLow>   ({ "Value Low", UIPropType::Float }),
         uiprop::slot<&UISlider::trackColor> ({ "Track Color", UIPropType::Color }),
         uiprop::slot<&UISlider::fillColor>  ({ "Fill Color", UIPropType::Color }),
         uiprop::slot<&UISlider::handleColor>({ "Handle Color", UIPropType::Color }),
@@ -735,6 +804,8 @@ const UIPropTable& UIProgressBar::propTable() const
     static const UIPropTable t = {
         uiprop::slot<&UIProgressBar::value>    ({ "Value", UIPropType::Float, 0.0f, 1.0f }),
         uiprop::slot<&UIProgressBar::indeterminate>({ "Indeterminate", UIPropType::Bool }),
+        uiprop::slot<&UIProgressBar::radial>   ({ "Radial", UIPropType::Bool }),
+        uiprop::slot<&UIProgressBar::startAngle>({ "Start Angle", UIPropType::Float, 0.0f, 360.0f }),
         uiprop::slot<&UIProgressBar::backColor>({ "Back Color", UIPropType::Color }),
         uiprop::slot<&UIProgressBar::fillColor>({ "Fill Color", UIPropType::Color }),
     };
@@ -867,6 +938,25 @@ const UIPropTable& UIComboBox::propTable() const
         uiprop::slot<&UIComboBox::textColor>     ({ "Text Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::highlightColor>({ "Highlight Color", UIPropType::Color }),
         uiprop::slot<&UIComboBox::autoSize>      ({ "AutoSize", UIPropType::Bool }),
+        // UIText's names: the details panel draws the pair as one 3×3 grid.
+        uiprop::slot<&UIComboBox::alignH>({ "Align H", UIPropType::Int, 0.0f, 2.0f }),
+        uiprop::slot<&UIComboBox::alignV>({ "Align V", UIPropType::Int, 0.0f, 2.0f }),
+    };
+    return t;
+}
+
+const UIPropTable& UIContextMenu::propTable() const
+{
+    // The ComboBox's rows that a menu has, under the same names, so a theme or a
+    // graph that styles one styles the other. No Selected Index and no AutoSize.
+    static const UIPropTable t = {
+        uiprop::slot<&UIComboBox::options>       ({ "Options", UIPropType::StringList }),
+        uiprop::slot<&UIContextMenu::rowHeight>  ({ "Row Height", UIPropType::Float, 8.0f, 200.0f }),
+        uiprop::slot<&UIComboBox::fontSize>      ({ "FontSize", UIPropType::Float, 4.0f, 200.0f }),
+        uiprop::slot<&UIComboBox::backColor>     ({ "Back Color", UIPropType::Color }),
+        uiprop::slot<&UIComboBox::textColor>     ({ "Text Color", UIPropType::Color }),
+        uiprop::slot<&UIComboBox::highlightColor>({ "Highlight Color", UIPropType::Color }),
+        uiprop::slot<&UIContextMenu::openOnRightClick>({ "Open On Right Click", UIPropType::Bool }),
     };
     return t;
 }
@@ -917,6 +1007,7 @@ enum class BaseOffer : std::uint8_t
     MaterialSlot,   // hasMaterialSlot()
     TextureSlot,    // hasTextureSlot()
     FontSlot,       // types whose own table has "FontSize" (the heuristic the details panel uses)
+    Interactive,    // interactive(): the three sounds, which only something you can use makes
 };
 
 struct BaseProp
@@ -938,6 +1029,9 @@ const std::vector<BaseProp>& baseProps()
         { { "Hit Testable", T::Bool }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofBool(e.hitTestable); },
           [](UIElement& e, const V& v) { e.hitTestable = v.b; } },
+        { { "Takes Pointer", T::Bool }, BaseOffer::Always,
+          [](const UIElement& e) { return V::ofBool(e.takesPointer); },
+          [](UIElement& e, const V& v) { e.takesPointer = v.b; } },
         { { "Window Drag", T::Bool }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofBool(e.windowDrag); },
           [](UIElement& e, const V& v) { e.windowDrag = v.b; } },
@@ -973,6 +1067,25 @@ const std::vector<BaseProp>& baseProps()
         { { "Transition", T::Float, 0.0f, 2.0f }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofFloat(e.transition); },
           [](UIElement& e, const V& v) { e.transition = v.f < 0.0f ? 0.0f : v.f; } },
+        // What each state does without a material (UIElement::stateEffects):
+        // three rows per state, on every type for the reason "Transition" is.
+#define HE_UI_STATE_EFFECT_ROWS(Name, State)                                                       \
+        { { Name " Scale", T::Float, 0.5f, 1.5f }, BaseOffer::Always,                                 \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].scale); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].scale = std::max(0.0f, v.f); } }, \
+        { { Name " Tint", T::Color }, BaseOffer::Always,                                              \
+          [](const UIElement& e) { return V::ofColor(e.stateEffects[(int)UIEffectState::State].tint); },  \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].tint = v.col; } },    \
+        { { Name " Offset", T::Vec2 }, BaseOffer::Always,                                             \
+          [](const UIElement& e) { const UIStateEffect& fx = e.stateEffects[(int)UIEffectState::State]; \
+                                   return V::ofVec2({ fx.offsetX, fx.offsetY }); },                   \
+          [](UIElement& e, const V& v) { UIStateEffect& fx = e.stateEffects[(int)UIEffectState::State]; \
+                                         fx.offsetX = v.v2.x; fx.offsetY = v.v2.y; } }
+        HE_UI_STATE_EFFECT_ROWS("Hovered",  Hovered),
+        HE_UI_STATE_EFFECT_ROWS("Pressed",  Pressed),
+        HE_UI_STATE_EFFECT_ROWS("Focused",  Focused),
+        HE_UI_STATE_EFFECT_ROWS("Disabled", Disabled),
+#undef HE_UI_STATE_EFFECT_ROWS
         // No clamp: all three ranges mean something (see UIElement::tabIndex).
         { { "Tab Index", T::Int }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofInt(e.tabIndex); },
@@ -1057,6 +1170,24 @@ const std::vector<BaseProp>& baseProps()
         { { "Material", T::String }, BaseOffer::MaterialSlot,
           [](const UIElement& e) { return V::ofString(e.material); },
           [](UIElement& e, const V& v) { e.material = v.s; } },
+        // The state effects that need a shader. Beside Material and offered
+        // where it is: the engine puts the material it builds for them into that
+        // slot, so a type without one could do nothing with them.
+#define HE_UI_STATE_SHADER_ROWS(Name, State)                                                         \
+        { { Name " Glow", T::Color }, BaseOffer::MaterialSlot,                                          \
+          [](const UIElement& e) { return V::ofColor(e.stateEffects[(int)UIEffectState::State].glow); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].glow = v.col; } },   \
+        { { Name " Sheen", T::Float, 0.0f, 1.0f }, BaseOffer::MaterialSlot,                             \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].sheen); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].sheen = std::clamp(v.f, 0.0f, 1.0f); } }, \
+        { { Name " Desaturate", T::Float, 0.0f, 1.0f }, BaseOffer::Always, /* on the quad colours */      \
+          [](const UIElement& e) { return V::ofFloat(e.stateEffects[(int)UIEffectState::State].desaturate); }, \
+          [](UIElement& e, const V& v) { e.stateEffects[(int)UIEffectState::State].desaturate = std::clamp(v.f, 0.0f, 1.0f); } }
+        HE_UI_STATE_SHADER_ROWS("Hovered",  Hovered),
+        HE_UI_STATE_SHADER_ROWS("Pressed",  Pressed),
+        HE_UI_STATE_SHADER_ROWS("Focused",  Focused),
+        HE_UI_STATE_SHADER_ROWS("Disabled", Disabled),
+#undef HE_UI_STATE_SHADER_ROWS
         // The path is the authored value; the resolved id is transient and the
         // runtime re-resolves it when this changes (WidgetManager watches both).
         { { "Texture", T::String }, BaseOffer::TextureSlot,
@@ -1065,6 +1196,19 @@ const std::vector<BaseProp>& baseProps()
         { { "Font", T::String }, BaseOffer::FontSlot,
           [](const UIElement& e) { return V::ofString(e.font); },
           [](UIElement& e, const V& v) { e.font = v.s; } },
+        // -1 = the type's own default (see UIElement::textAlign).
+        { { "Text Align", T::Int, -1.0f, 2.0f }, BaseOffer::FontSlot,
+          [](const UIElement& e) { return V::ofInt(e.textAlign); },
+          [](UIElement& e, const V& v) { e.textAlign = std::clamp(v.i, -1, 2); } },
+        { { "Hover Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.hoverSound); },
+          [](UIElement& e, const V& v) { e.hoverSound = v.s; } },
+        { { "Click Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.clickSound); },
+          [](UIElement& e, const V& v) { e.clickSound = v.s; } },
+        { { "Focus Sound", T::String }, BaseOffer::Interactive,
+          [](const UIElement& e) { return V::ofString(e.focusSound); },
+          [](UIElement& e, const V& v) { e.focusSound = v.s; } },
         { { "Tooltip", T::String }, BaseOffer::Always,
           [](const UIElement& e) { return V::ofString(e.tooltip); },
           [](UIElement& e, const V& v) { e.tooltip = v.s; } },
@@ -1152,6 +1296,18 @@ const BaseProp* findBaseProp(const std::string& name)
 
 } // namespace
 
+bool uiPropChangesAssets(const std::string& name)
+{
+    if (name == "Material" || name == "Font" || name == "Radial") return true;
+    for (const char* suffix : { " Glow", " Sheen" })
+    {
+        const std::string_view s(suffix);
+        if (name.size() > s.size() && std::string_view(name).substr(name.size() - s.size()) == s)
+            return findBaseProp(name) != nullptr;
+    }
+    return false;
+}
+
 const std::vector<UIPropDesc>& uiBaseProperties()
 {
     static const std::vector<UIPropDesc> t = [] {
@@ -1171,14 +1327,20 @@ std::vector<UIPropDesc> UIElement::allProperties() const
     for (const BaseProp& row : baseProps())
         if (row.offer == BaseOffer::Always || (row.offer == BaseOffer::Surface && surface))
             out.push_back(row.desc);
-    bool hasFontSize = false;
+    bool hasFontSize = false, hasAlignH = false;
     for (const UIPropSlot& s : propTable())
-        if (s.desc.name == "FontSize") { hasFontSize = true; break; }
+    {
+        hasFontSize |= s.desc.name == "FontSize";
+        hasAlignH   |= s.desc.name == "Align H";
+    }
     for (const BaseProp& row : baseProps())
     {
+        // A type with its own Align H (Text, Combo Box) aligns by that one.
+        if (hasAlignH && row.desc.name == "Text Align") continue;
         if ((row.offer == BaseOffer::MaterialSlot && hasMaterialSlot()) ||
             (row.offer == BaseOffer::TextureSlot  && hasTextureSlot())  ||
-            (row.offer == BaseOffer::FontSlot     && hasFontSize))
+            (row.offer == BaseOffer::FontSlot     && hasFontSize)       ||
+            (row.offer == BaseOffer::Interactive  && interactive()))
             out.push_back(row.desc);
     }
     return out;
@@ -1291,11 +1453,14 @@ static void emitTextL(const UIElement& e, const std::string& text, const glm::ve
     HE::emitUITextGlyphs(HE::sharedUIFont(), 0, text, pos, size, sizePx, color, 0, opts, out);
 }
 
+// `centerH` is what the type does when the author chose nothing; the element's
+// Text Align (UIElement::textAlign), once set, decides instead.
 static void emitText(const UIElement& e, const std::string& text, const glm::vec2& pos,
                      const glm::vec2& size, float sizePx, const glm::vec4& color,
                      bool centerH, std::vector<UIRenderObject>& out)
 {
-    HE::UITextLayout opts; opts.alignH = centerH ? 1 : 0;
+    HE::UITextLayout opts;
+    opts.alignH = e.textAlign >= 0 ? std::min(e.textAlign, 2) : (centerH ? 1 : 0);
     emitTextL(e, text, pos, size, sizePx, color, opts, out);
 }
 
@@ -1828,7 +1993,7 @@ void UICheckBox::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                        const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // The tick box is sized by the LABEL, not by the element: it used to be a
     // square as tall as the element, so a checkbox stretched over a whole side
@@ -1855,7 +2020,7 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         // this radius is a SHAPE, and a square switch is a checkbox that has
         // been stretched.
         const glm::vec4 track = checked ? checkColor : bc;
-        quad(out, px.x, by, ctrl, box, track, {}, box * 0.5f);
+        quad(out, px.x, by, ctrl, box, track, mat, box * 0.5f);
         const float inset = box * 0.14f;
         const float knob  = box - 2.0f * inset;
         const float kx = px.x + inset + (checked ? ctrl - box : 0.0f);
@@ -1863,16 +2028,16 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         // is the handle, and a handle that changes colour reads as a second
         // piece of information there is nothing to say with.
         quad(out, kx, by + inset, knob, knob, glm::vec4(1.0f, 1.0f, 1.0f, 0.95f),
-             {}, knob * 0.5f);
+             partMaterial("Mark"), knob * 0.5f);
     }
     else
     {
-        quad(out, px.x, by, box, box, bc, {}, roundedR(box, box, 4.0f));
+        quad(out, px.x, by, box, box, bc, mat, roundedR(box, box, 4.0f));
         if (checked)
         {
             const float inset = box * 0.22f;
             const float cb = box - 2 * inset;
-            quad(out, px.x + inset, by + inset, cb, cb, checkColor, {}, roundedR(cb, cb, 2.0f));
+            quad(out, px.x + inset, by + inset, cb, cb, checkColor, partMaterial("Mark"), roundedR(cb, cb, 2.0f));
         }
     }
     const float gap = m.gap;
@@ -1884,34 +2049,79 @@ void UICheckBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
 // ── Slider ───────────────────────────────────────────────────────────────────
 
 void UISlider::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                      const HE::UUID&, float, std::vector<UIRenderObject>& out) const
+                      const HE::UUID& mat, float, std::vector<UIRenderObject>& out) const
 {
     const float t = normalized();
+    // A range fills from its lower handle instead of from the start.
+    const float span = maxValue - minValue;
+    const float t0 = range && span > 0.0f ? (low() - minValue) / span : 0.0f;
+    // The handle a press or a hover speaks of is the one that would move.
+    const auto handleTint = [&](bool isLow)
+    {
+        if (range && isLow != lowActive) return handleColor;
+        if (st.pressed) return glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
+        if (st.hovered) return glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
+        return handleColor;
+    };
+    if (vertical)
+    {
+        // The same three parts turned a quarter: the fill grows from the bottom.
+        const float trackW = std::max(4.0f, px.w * 0.35f);
+        const float trackX = px.x + (px.w - trackW) * 0.5f;
+        const float fillH  = px.h * (t - t0);
+        const float top    = px.y + px.h - px.h * t;
+        quad(out, trackX, px.y, trackW, px.h, trackColor, partMaterial("Track"), trackW * 0.5f);
+        quad(out, trackX, top, trackW, fillH, fillColor, mat,
+             roundedR(trackW, fillH, trackW * 0.5f));
+        const float hh = px.w * 0.9f;
+        if (range)
+            quad(out, px.x + (px.w - hh) * 0.5f, px.y + px.h - px.h * t0 - hh * 0.5f, hh, hh,
+                 handleTint(true), partMaterial("Handle"), hh * 0.5f);
+        quad(out, px.x + (px.w - hh) * 0.5f, top - hh * 0.5f, hh, hh, handleTint(false), partMaterial("Handle"), hh * 0.5f);
+        return;
+    }
     const float trackH = std::max(4.0f, px.h * 0.35f);
     const float trackY = px.y + (px.h - trackH) * 0.5f;
-    quad(out, px.x, trackY, px.w,     trackH, trackColor, {}, trackH * 0.5f); // pill track
-    quad(out, px.x, trackY, px.w * t, trackH, fillColor,  {}, roundedR(px.w * t, trackH, trackH * 0.5f));
+    const float fillW  = px.w * (t - t0);
+    quad(out, px.x, trackY, px.w,     trackH, trackColor, partMaterial("Track"), trackH * 0.5f); // pill track
+    quad(out, px.x + px.w * t0, trackY, fillW, trackH, fillColor,  mat, roundedR(fillW, trackH, trackH * 0.5f));
     // Handle: a circle centered on the fill position (radius = half its size).
     const float hw = px.h * 0.9f;
-    const float hx = px.x + px.w * t - hw * 0.5f;
-    glm::vec4 hc = handleColor;
-    if (st.pressed) hc = glm::vec4(glm::vec3(handleColor) * 0.85f, handleColor.a);
-    else if (st.hovered) hc = glm::vec4(glm::min(glm::vec3(handleColor) * 1.1f, glm::vec3(1.0f)), handleColor.a);
-    quad(out, hx, px.y + (px.h - hw) * 0.5f, hw, hw, hc, {}, hw * 0.5f);
+    if (range)
+        quad(out, px.x + px.w * t0 - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(true), partMaterial("Handle"), hw * 0.5f);
+    quad(out, px.x + px.w * t - hw * 0.5f, px.y + (px.h - hw) * 0.5f, hw, hw, handleTint(false), partMaterial("Handle"), hw * 0.5f);
 }
 
 // ── ProgressBar ──────────────────────────────────────────────────────────────
 
 void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                           const HE::UUID&, float, std::vector<UIRenderObject>& out) const
+                           const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // The track's radius is stamped (authored property); the FILL keeps its own,
     // because it is a part drawn on the surface rather than the surface itself.
-    quad(out, px.x, px.y, px.w, px.h, backColor, {}, 0.0f);
+    quad(out, px.x, px.y, px.w, px.h, backColor, partMaterial("Track"), 0.0f);
+    if (radial && radialMaterialId != HE::UUID{})
+    {
+        // Unknown length: a quarter going round, one turn per pass of the bar.
+        const float t     = indeterminate ? 0.25f : std::clamp(value, 0.0f, 1.0f);
+        const float turns = startAngle / 360.0f + (indeterminate ? st.time / 1.4f : 0.0f);
+        if (t <= 0.0f) return;
+        // The whole bar is a plain quad: at a full turn the start and the end
+        // line are one, and the mask would leave a seam along it.
+        const bool full = t >= 1.0f;
+        quad(out, px.x, px.y, px.w, px.h, fillColor, full ? HE::UUID{} : radialMaterialId, 0.0f);
+        UIRenderObject& fill = out.back();
+        fill.cornerRadius = cornerRadius * pxScaleY;   // the track's outline, which the pie is cut to
+        // What the material reads as Element State. Nothing else writes it: the
+        // emitter stamps the state onto the element's OWN material's quads.
+        // (z, the alpha, is filled in by the emitter once the fades are in.)
+        if (!full) fill.uiState = { t, turns - std::floor(turns), fillColor.a, 0.0f };
+        return;
+    }
     if (!indeterminate)
     {
         const float t = std::clamp(value, 0.0f, 1.0f);
-        quad(out, px.x, px.y, px.w * t, px.h, fillColor, {}, roundedR(px.w * t, px.h, 4.0f));
+        quad(out, px.x, px.y, px.w * t, px.h, fillColor, mat, roundedR(px.w * t, px.h, 4.0f));
         return;
     }
     // A segment of a third of the track, sliding across it and starting again.
@@ -1930,7 +2140,7 @@ void UIProgressBar::render(const UIWidgetRect& px, const UIElementRenderState& s
     const float x0 = std::max(x, px.x);
     const float x1 = std::min(x + seg, px.x + px.w);
     if (x1 > x0)
-        quad(out, x0, px.y, x1 - x0, px.h, fillColor, {}, roundedR(x1 - x0, px.h, 4.0f));
+        quad(out, x0, px.y, x1 - x0, px.h, fillColor, mat, roundedR(x1 - x0, px.h, 4.0f));
 }
 
 // ── TextInput: the number field's two arrows ─────────────────────────────────
@@ -2040,11 +2250,11 @@ bool UITextInput::applyStep(int dir)
 // ── TextInput ────────────────────────────────────────────────────────────────
 
 void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                         const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                         const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     glm::vec4 bg = backColor;
     if (st.focused) bg = glm::vec4(glm::min(glm::vec3(backColor) + 0.06f, glm::vec3(1.0f)), backColor.a);
-    quad(out, px.x, px.y, px.w, px.h, bg, {}, 0.0f);   // radius is stamped (authored)
+    quad(out, px.x, px.y, px.w, px.h, bg, mat, 0.0f);   // radius is stamped (authored)
     // No border of its own any more. This type used to draw four blue edge
     // quads, from before the manager drew a focus ring for EVERY element type —
     // and two rings around one field is not twice as clear, it is a field with
@@ -2121,8 +2331,11 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
     // empty box that says nothing about itself.
     if (text.empty() && !st.editing)
     {
-        emitText(*this, placeholder, tp, ts, sizePx,
-                 glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), false, out);
+        // Where the typed text will sit.
+        HE::UITextLayout hint;
+        if (textAlign >= 0) hint.alignH = std::min(textAlign, 2);
+        emitTextL(*this, placeholder, tp, ts, sizePx,
+                  glm::vec4(glm::vec3(textColor) * 0.5f, textColor.a * 0.7f), hint, out);
         return;
     }
 
@@ -2203,6 +2416,13 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
             const size_t b = std::min(std::max(byte, ln.begin), ln.end);
             return runWidth(shownFor(text.substr(ln.begin, b - ln.begin)));
         };
+        // Text Align, a line at a time: each line's own free room, shared out
+        // as on a single line (caretAtPoint undoes it the same way).
+        auto lineShift = [&](const HE::UITextVisualLine& ln)
+        {
+            return textAlign > 0
+                ? alignShiftFor(ts.x - shownUpTo(ln, ln.end) - std::max(1.0f, sizePx * 0.08f)) : 0.0f;
+        };
 
         // Selection first, behind the glyphs. Three shapes in one loop: the
         // first line from the anchor to its end, whole lines in between, the
@@ -2222,7 +2442,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
                 const float stub = (ln.end < b) ? sizePx * 0.35f : 0.0f;
                 const float y = lineY(i);
                 if (y + sizePx < px.y || y > px.y + px.h) continue;
-                quad(out, x0 + xa, y, std::max(1.0f, xb - xa + stub), sizePx, selectionColor);
+                quad(out, x0 + lineShift(ln) + xa, y, std::max(1.0f, xb - xa + stub), sizePx, selectionColor);
             }
         }
 
@@ -2237,13 +2457,13 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
             const HE::UITextVisualLine& ln = lines[i];
             const std::string run = shownFor(text.substr(ln.begin, ln.end - ln.begin));
             if (run.empty()) continue;
-            emitTextL(*this, run, { x0, y }, { ts.x, sizePx }, sizePx, textColor, lopts, out);
+            emitTextL(*this, run, { x0 + lineShift(ln), y }, { ts.x, sizePx }, sizePx, textColor, lopts, out);
         }
 
         // The IME's unfinished text, at the caret, on the caret's line.
         float compW = 0.0f;
         const float caretY = lineY(caretLine);
-        const float caretX = shownUpTo(lines[caretLine], caret);
+        const float caretX = lineShift(lines[caretLine]) + shownUpTo(lines[caretLine], caret);
         if (st.editing && !composition.empty())
         {
             HE::UITextLayout copts; copts.alignV = 0;
@@ -2281,7 +2501,16 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         if (total - scrollPx < inner) scrollPx = std::max(0.0f, total - inner);
         if (scrollPx < 0.0f) scrollPx = 0.0f;
     }
-    const glm::vec2 sp{ tp.x - scrollPx, tp.y };
+    // Text Align, for a line shorter than the field: the free room goes to the
+    // left of it (all for right, half for centre), less the caret's own width
+    // so a right-aligned caret is not pushed out. A line that fills the field
+    // scrolls as it always has. Kept for caretAtPoint, which has to undo it.
+    {
+        const float total = widthTo(text.size());
+        const float room  = inner - total - std::max(1.0f, sizePx * 0.08f);
+        alignShiftPx = alignShiftFor(room);
+    }
+    const glm::vec2 sp{ tp.x - scrollPx + alignShiftPx, tp.y };
 
     // Selection behind the text, so the glyphs stay readable on top of it.
     if (st.editing && selectable && hasSelection())
@@ -2292,7 +2521,9 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
              selectionColor);
     }
 
-    emitText(*this, shownFor(text), sp, ts, sizePx, textColor, false, out);
+    // Left from `sp`, whatever Text Align says: the shift above IS the alignment,
+    // and the caret, the selection and a click all measure from that point.
+    emitTextL(*this, shownFor(text), sp, ts, sizePx, textColor, HE::UITextLayout{}, out);
 
     // ── The IME's unfinished text ────────────────────────────────────────────
     // Drawn AT the caret and pushed in front of whatever follows it, because
@@ -2309,7 +2540,7 @@ void UITextInput::render(const UIWidgetRect& px, const UIElementRenderState& st,
         compositionWidth = (f ? HE::measureUIText(*f, composition, sizePx, 0.0f, copts)
                               : HE::measureUIText(composition, sizePx, 0.0f, copts)).x;
 
-        emitText(*this, composition, cp, ts, sizePx, textColor, false, out);
+        emitTextL(*this, composition, cp, ts, sizePx, textColor, HE::UITextLayout{}, out);
         // The underline: one thin quad under the run, at the text's own colour.
         const float h = std::min(px.h - 4.0f, sizePx * 1.25f);
         const float baseY = px.y + (px.h - h) * 0.5f + h;
@@ -2388,13 +2619,17 @@ size_t UITextInput::caretAtPoint(float localX, float localY, float pxScaleY,
         if (idx >= static_cast<long>(lines.size())) idx = static_cast<long>(lines.size()) - 1;
         lo = lines[static_cast<size_t>(idx)].begin;
         hi = lines[static_cast<size_t>(idx)].end;
+        // …and the share of the line's free room Text Align put before it.
+        if (textAlign > 0)
+            localX -= alignShiftFor(wrapWidthPx - runWidth(text.substr(lo, hi - lo))
+                                    - std::max(1.0f, sizePx * 0.08f));
     }
     else
     {
         // The click arrives relative to the field's text area; a single-line
         // field's text may be scrolled sideways, so undo that first or every
         // click past the scroll point lands on the wrong character.
-        localX += scrollPx;
+        localX += scrollPx - alignShiftPx;
     }
 
     if (localX <= 0.0f) return lo;
@@ -2451,7 +2686,7 @@ void UIComboBox::applyAutoSize(float resolvedWidth, float fontScale)
         // the three spans render() lays the closed box out of. contentInset
         // reads the authored radius here, which is the canvas-unit radius, the
         // same space this measurement is in.
-        const float pad = contentInset(cornerRadius.x);
+        const float pad = contentInset(cornerRadius.x, h);
         // `h` and not sizeY: on an axis a stretching anchor owns, sizeY is an
         // inset and not a height, and the arrow would come out the wrong size.
         sizeX = pad + widest + fs * 0.25f + h;
@@ -2459,15 +2694,18 @@ void UIComboBox::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UIComboBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                        const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     glm::vec4 bg = st.hovered ? highlightColor : backColor;
-    quad(out, px.x, px.y, px.w, px.h, bg, {}, 0.0f);   // radius is stamped (authored)
+    quad(out, px.x, px.y, px.w, px.h, bg, mat, 0.0f);   // radius is stamped (authored)
     // The inset follows the ROUNDING, not a fixed number: on a pill-shaped combo
     // a fixed 6 puts the first letters out over the curve.
-    const float pad = contentInset(cornerRadius.x * pxScaleY);
-    emitText(*this, currentText(), { px.x + pad, px.y }, { px.w - px.h - pad, px.h },
-             st.fontPx(fontSize, pxScaleY), textColor, false, out);
+    const float pad = contentInset(cornerRadius.x * pxScaleY, std::min(px.w, px.h));
+    HE::UITextLayout opts;
+    opts.alignH = std::clamp(alignH, 0, 2);
+    opts.alignV = std::clamp(alignV, 0, 2);
+    emitTextL(*this, currentText(), { px.x + pad, px.y }, { px.w - px.h - pad, px.h },
+              st.fontPx(fontSize, pxScaleY), textColor, opts, out);
     // The indicator. It used to be the LETTER "v" set in the UI font, which is
     // what it looked like: a letter. Now it is the same triangle the designer
     // draws, from the same numbers, and it turns over while the list is down —
@@ -2499,6 +2737,140 @@ namespace
 
 void UIPanel::writeJson(nlohmann::json& j) const { j["color"] = colJson(color); }
 void UIPanel::readJson(const nlohmann::json& j)  { color = colFrom(j.value("color", nlohmann::json()), color); }
+
+void UISeparator::render(const UIWidgetRect& px, const UIElementRenderState&,
+                         const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    const float th = thickness * pxScaleY;
+    if (th <= 0.0f) return;
+    if (vertical) quad(out, px.x + (px.w - th) * 0.5f, px.y, th, px.h, color, mat, 0.0f);
+    else          quad(out, px.x, px.y + (px.h - th) * 0.5f, px.w, th, color, mat, 0.0f);
+}
+
+void UIToast::show(std::string text)
+{
+    shown.push_back({ std::move(text), 0.0f, 0.0f });
+    const size_t cap = static_cast<size_t>(std::max(1, maxCount));
+    if (shown.size() > cap) shown.erase(shown.begin(), shown.end() - cap);
+}
+
+void UIToast::advance(float dt)
+{
+    const float life = duration + 2.0f * fade;
+    for (Message& m : shown) m.age += dt;
+    shown.erase(std::remove_if(shown.begin(), shown.end(),
+                    [life](const Message& m) { return m.age >= life; }), shown.end());
+    // The newest sits on the rect, each older one a row further out; the glide
+    // there is what keeps a message from jumping when another arrives.
+    const float k = std::min(1.0f, dt * 14.0f);
+    for (size_t i = 0; i < shown.size(); ++i)
+    {
+        Message& m = shown[i];
+        const float target = static_cast<float>(shown.size() - 1 - i);
+        m.row += (target - m.row) * k;
+        if (std::abs(target - m.row) < 0.002f) m.row = target;
+    }
+}
+
+void UIToast::render(const UIWidgetRect& px, const UIElementRenderState& st,
+                     const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    const float life = duration + 2.0f * fade;
+    const float step = (px.h + spacing * pxScaleY) * (stackUp ? -1.0f : 1.0f);
+    for (const Message& m : shown)
+    {
+        const float a = fade > 0.0f
+            ? std::clamp(std::min(m.age, life - m.age) / fade, 0.0f, 1.0f) : 1.0f;
+        const float y = px.y + m.row * step;
+        glm::vec4 bg = color;     bg.a *= a;
+        glm::vec4 fg = textColor; fg.a *= a;
+        quad(out, px.x, y, px.w, px.h, bg, mat, roundedR(px.w, px.h, 8.0f * pxScaleY));
+        emitText(*this, m.text, { px.x, y }, { px.w, px.h },
+                 st.fontPx(fontSize, pxScaleY), fg, /*centerH=*/true, out);
+    }
+}
+
+void UIToast::writeJson(nlohmann::json& j) const
+{
+    j["fontSize"] = fontSize; j["color"] = colJson(color); j["textColor"] = colJson(textColor);
+    j["duration"] = duration; j["fade"] = fade; j["spacing"] = spacing;
+    j["maxCount"] = maxCount;
+    if (stackUp) j["stackUp"] = true;
+}
+void UIToast::readJson(const nlohmann::json& j)
+{
+    fontSize = j.value("fontSize", fontSize);
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
+    duration = j.value("duration", duration); fade = j.value("fade", fade);
+    spacing = j.value("spacing", spacing);
+    maxCount = std::max(1, j.value("maxCount", maxCount));
+    stackUp = j.value("stackUp", false);
+}
+
+void UISafeArea::writeJson(nlohmann::json& j) const { if (overscan != 0.0f) j["overscan"] = overscan; }
+void UISafeArea::readJson(const nlohmann::json& j)  { overscan = j.value("overscan", 0.0f); }
+
+std::string UIInputGlyph::actionName() const { return HE::inputActionNameFromPath(inputAction); }
+
+std::string UIInputGlyph::label() const
+{
+    if (!shown.empty()) return shown;
+    const std::string a = actionName();
+    return a.empty() ? "?" : a;
+}
+
+void UIInputGlyph::applyAutoSize(float, float fontScale)
+{
+    const int axes = autoSizedAxes();
+    if (axes == 0) return;
+    const float fs = fontSize * fontScale;
+    const std::string text = label();
+    HE::UITextLayout opts;
+    const HE::BakedUIFont* f = HE::UIFontCache::find(fontAtlasKey);
+    const float tw = f ? HE::measureUIText(*f, text, fs, 0.0f, opts).x
+                       : HE::measureUIText(text, fs, 0.0f, opts).x;
+    // A keycap: a single letter sits in a square, a longer name ("Space",
+    // "Left Shoulder") widens it and keeps the same room either side.
+    const float h = fs * 1.7f;
+    if (axes & kAxisX) sizeX = std::max(h, tw + fs * 0.9f);
+    if (axes & kAxisY) sizeY = h;
+}
+
+void UIInputGlyph::render(const UIWidgetRect& px, const UIElementRenderState& st,
+                          const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    quad(out, px.x, px.y, px.w, px.h, color, mat, roundedR(px.w, px.h, 6.0f * pxScaleY));
+    emitText(*this, label(), { px.x, px.y }, { px.w, px.h },
+             st.fontPx(fontSize, pxScaleY), textColor, /*centerH=*/true, out);
+}
+
+void UIInputGlyph::writeJson(nlohmann::json& j) const
+{
+    j["action"] = inputAction; j["fontSize"] = fontSize;
+    j["color"] = colJson(color); j["textColor"] = colJson(textColor);
+    if (!autoSize) j["autoSize"] = false;
+}
+void UIInputGlyph::readJson(const nlohmann::json& j)
+{
+    inputAction = j.value("action", std::string());
+    fontSize = j.value("fontSize", fontSize);
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
+    autoSize = j.value("autoSize", true);
+}
+
+void UISeparator::writeJson(nlohmann::json& j) const
+{
+    j["color"] = colJson(color); j["thickness"] = thickness;
+    if (vertical) j["vertical"] = true;
+}
+void UISeparator::readJson(const nlohmann::json& j)
+{
+    color = colFrom(j.value("color", nlohmann::json()), color);
+    thickness = j.value("thickness", thickness);
+    vertical = j.value("vertical", false);
+}
 
 void UIBoxBase::writeJson(nlohmann::json& j) const
 {
@@ -2997,11 +3369,20 @@ void UISlider::writeJson(nlohmann::json& j) const
     j["value"] = value; j["min"] = minValue; j["max"] = maxValue;
     j["trackColor"] = colJson(trackColor); j["fillColor"] = colJson(fillColor);
     j["handleColor"] = colJson(handleColor);
+    // Only when set, so a slider authored before these saves what it saved.
+    if (step > 0.0f) j["step"] = step;
+    if (vertical)    j["vertical"] = true;
+    if (range)     { j["range"] = true; j["valueLow"] = low(); }
 }
 void UISlider::readJson(const nlohmann::json& j)
 {
     value = j.value("value", value); minValue = j.value("min", minValue);
     maxValue = j.value("max", maxValue);
+    step = std::max(0.0f, j.value("step", 0.0f));
+    vertical = j.value("vertical", false);
+    range    = j.value("range", false);
+    valueLow = j.value("valueLow", 0.0f);
+    valueLow = low();
     trackColor = colFrom(j.value("trackColor", nlohmann::json()), trackColor);
     fillColor = colFrom(j.value("fillColor", nlohmann::json()), fillColor);
     handleColor = colFrom(j.value("handleColor", nlohmann::json()), handleColor);
@@ -3013,11 +3394,15 @@ void UIProgressBar::writeJson(nlohmann::json& j) const
     // Only when it is on, so every bar authored before this saves byte for byte
     // what it saved yesterday — the same rule B8's "Transition" follows.
     if (indeterminate) j["indeterminate"] = true;
+    if (radial) j["radial"] = true;
+    if (startAngle != 0.0f) j["startAngle"] = startAngle;
 }
 void UIProgressBar::readJson(const nlohmann::json& j)
 {
     value = j.value("value", value);
     indeterminate = j.value("indeterminate", indeterminate);
+    radial = j.value("radial", false);
+    startAngle = j.value("startAngle", 0.0f);
     backColor = colFrom(j.value("backColor", nlohmann::json()), backColor);
     fillColor = colFrom(j.value("fillColor", nlohmann::json()), fillColor);
 }
@@ -3080,6 +3465,8 @@ void UIComboBox::writeJson(nlohmann::json& j) const
     j["backColor"] = colJson(backColor); j["textColor"] = colJson(textColor);
     j["highlightColor"] = colJson(highlightColor);
     if (autoSize) j["autoSize"] = true;    // only once set, like every other switch here
+    if (alignH != 0) j["alignH"] = alignH;
+    if (alignV != 1) j["alignV"] = alignV;
 }
 void UIComboBox::readJson(const nlohmann::json& j)
 {
@@ -3087,10 +3474,27 @@ void UIComboBox::readJson(const nlohmann::json& j)
         options = j["options"].get<std::vector<std::string>>();
     selectedIndex = j.value("selectedIndex", selectedIndex);
     autoSize = j.value("autoSize", false);
+    alignH = std::clamp(j.value("alignH", 0), 0, 2);
+    alignV = std::clamp(j.value("alignV", 1), 0, 2);
     fontSize = j.value("fontSize", fontSize);
     backColor = colFrom(j.value("backColor", nlohmann::json()), backColor);
     textColor = colFrom(j.value("textColor", nlohmann::json()), textColor);
     highlightColor = colFrom(j.value("highlightColor", nlohmann::json()), highlightColor);
+}
+
+void UIContextMenu::writeJson(nlohmann::json& j) const
+{
+    j["options"] = options; j["rowHeight"] = rowHeight; j["fontSize"] = fontSize;
+    j["backColor"] = colJson(backColor); j["textColor"] = colJson(textColor);
+    j["highlightColor"] = colJson(highlightColor);
+    if (!openOnRightClick) j["openOnRightClick"] = false;
+}
+void UIContextMenu::readJson(const nlohmann::json& j)
+{
+    UIComboBox::readJson(j);
+    selectedIndex = -1; autoSize = false;
+    rowHeight = j.value("rowHeight", rowHeight);
+    openOnRightClick = j.value("openOnRightClick", true);
 }
 
 // ── TabBox ───────────────────────────────────────────────────────────────────
@@ -3191,6 +3595,128 @@ void UITabBox::render(const UIWidgetRect& px, const UIElementRenderState& st,
         emitText(*this, tabLabels[i], { tx[i] + padPx, px.y }, { w - 2.0f * padPx, tabH },
                  sizePx, textColor, false, out);
     }
+}
+
+// ── Carousel ─────────────────────────────────────────────────────────────────
+
+int UICarousel::stepped(int count, int dir) const
+{
+    if (count < 2) return -1;
+    const int to = page(count) + dir;
+    if (to >= 0 && to < count) return to;
+    return wrap ? (to + count) % count : -1;
+}
+
+UICarousel::Parts UICarousel::parts(const UIWidgetRect& px, float scale, int count,
+                                    float arrowScale) const
+{
+    Parts p;
+    const float aw = showArrows
+        ? std::min(arrowSize * (arrowScale < 0.0f ? scale : arrowScale), px.w * 0.5f) : 0.0f;
+    p.dotD = dotSize * scale;
+    const float dh = showDots ? std::min(p.dotD * 2.5f, px.h) : 0.0f;
+    const float ph = px.h - dh;
+    p.prev = { px.x, px.y, aw, ph };
+    p.next = { px.x + px.w - aw, px.y, aw, ph };
+    p.page = { px.x + aw, px.y, px.w - 2.0f * aw, ph };
+    // A dot and the gap after it are as wide as each other, the row centred.
+    p.dotStep = p.dotD * 2.0f;
+    p.dotX = px.x + (px.w - (static_cast<float>(count) * p.dotStep - p.dotD)) * 0.5f;
+    p.dotY = px.y + ph + (dh - p.dotD) * 0.5f;
+    return p;
+}
+
+int UICarousel::pageAtPoint(const UIWidgetRect& px, float scale, int count, float x, float y) const
+{
+    const Parts p = parts(px, scale, count);
+    auto in = [&](const UIWidgetRect& r)
+    { return r.w > 0.0f && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h; };
+    if (in(p.prev)) return stepped(count, -1);
+    if (in(p.next)) return stepped(count, +1);
+    if (showDots && y >= p.page.y + p.page.h && y < px.y + px.h)
+    {
+        // Each dot answers for its own pitch, half a gap either side: a target
+        // the size of the dot alone is one nobody hits with a thumb.
+        const int i = static_cast<int>(std::floor((x - (p.dotX - p.dotD * 0.5f)) / p.dotStep));
+        if (i >= 0 && i < count) return i;
+    }
+    return -1;
+}
+
+const UIPropTable& UICarousel::propTable() const
+{
+    static const UIPropTable t = {
+        uiprop::slot<&UITabBox::activeTab>       ({ "Page", UIPropType::Int }),
+        uiprop::slot<&UICarousel::wrap>          ({ "Wrap", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::showArrows>    ({ "Show Arrows", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::showDots>      ({ "Show Dots", UIPropType::Bool }),
+        uiprop::slot<&UICarousel::arrowSize>     ({ "Arrow Size", UIPropType::Float, 8.0f, 200.0f }),
+        uiprop::slot<&UICarousel::dotSize>       ({ "Dot Size", UIPropType::Float, 2.0f, 64.0f }),
+        uiprop::slot<&UICarousel::arrowColor>    ({ "Arrow Color", UIPropType::Color }),
+        uiprop::slot<&UICarousel::dotColor>      ({ "Dot Color", UIPropType::Color }),
+        uiprop::slot<&UICarousel::activeDotColor>({ "Active Dot Color", UIPropType::Color }),
+        uiprop::slot<&UITabBox::pageColor>       ({ "Page Color", UIPropType::Color }),
+    };
+    return t;
+}
+
+void UICarousel::render(const UIWidgetRect& px, const UIElementRenderState&,
+                        const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+{
+    // The page count is the Tab Box's label cache: one entry per page, filled
+    // by the layout pass, because render() has no tree to ask.
+    const int count = static_cast<int>(tabLabels.size());
+    const Parts p = parts(px, pxScaleY, count);
+    if (pageColor.a > 0.0f) quad(out, p.page.x, p.page.y, p.page.w, p.page.h, pageColor);
+
+    // A quad cannot be turned, so the arrow is a wedge built of thin upright
+    // bars: one at the point, growing to the full height at the open side.
+    auto arrow = [&](const UIWidgetRect& r, bool left, bool live)
+    {
+        if (r.w <= 0.0f) return;
+        glm::vec4 c = arrowColor; if (!live) c.a *= 0.25f;
+        const float h = std::min(r.w, r.h) * 0.45f, w = h * 0.5f;
+        const int   n = std::max(2, static_cast<int>(w));
+        const float bw = w / static_cast<float>(n);
+        const float cx = r.x + (r.w - w) * 0.5f, cy = r.y + r.h * 0.5f;
+        for (int i = 0; i < n; ++i)
+        {
+            // Bar i of n, counted from the point.
+            const float bh = h * static_cast<float>(i + 1) / static_cast<float>(n);
+            const float bx = left ? cx + static_cast<float>(i) * bw
+                                  : cx + w - static_cast<float>(i + 1) * bw;
+            quad(out, bx, cy - bh * 0.5f, bw, bh, c);
+        }
+    };
+    arrow(p.prev, true,  stepped(count, -1) >= 0);
+    arrow(p.next, false, stepped(count, +1) >= 0);
+
+    if (showDots)
+        for (int i = 0; i < count; ++i)
+            quad(out, p.dotX + static_cast<float>(i) * p.dotStep, p.dotY, p.dotD, p.dotD,
+                 i == page(count) ? activeDotColor : dotColor, {}, p.dotD * 0.5f);
+}
+
+void UICarousel::writeJson(nlohmann::json& j) const
+{
+    j["page"] = activeTab;
+    if (wrap) j["wrap"] = true;
+    if (!showArrows) j["arrows"] = false;
+    if (!showDots) j["dots"] = false;
+    j["arrowSize"] = arrowSize; j["dotSize"] = dotSize;
+    j["arrowColor"] = colJson(arrowColor); j["dotColor"] = colJson(dotColor);
+    j["activeDotColor"] = colJson(activeDotColor); j["pageColor"] = colJson(pageColor);
+}
+void UICarousel::readJson(const nlohmann::json& j)
+{
+    activeTab = j.value("page", 0);
+    wrap = j.value("wrap", false);
+    showArrows = j.value("arrows", true); showDots = j.value("dots", true);
+    arrowSize = j.value("arrowSize", arrowSize); dotSize = j.value("dotSize", dotSize);
+    arrowColor = colFrom(j.value("arrowColor", nlohmann::json()), arrowColor);
+    dotColor = colFrom(j.value("dotColor", nlohmann::json()), dotColor);
+    activeDotColor = colFrom(j.value("activeDotColor", nlohmann::json()), activeDotColor);
+    pageColor = colFrom(j.value("pageColor", nlohmann::json()), pageColor);
 }
 
 void UITabBox::writeJson(nlohmann::json& j) const
@@ -3675,12 +4201,12 @@ const UIPropTable& UIDatePicker::propTable() const
 }
 
 void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                          const HE::UUID&, float pxScaleY,
+                          const HE::UUID& mat, float pxScaleY,
                           std::vector<UIRenderObject>& out) const
 {
     // The full-rect background FIRST: that is the quad the border, the rounding
     // and the gradient are stamped onto (WidgetManager::extract).
-    quad(out, px.x, px.y, px.w, px.h, backColor);
+    quad(out, px.x, px.y, px.w, px.h, backColor, mat);
 
     const Layout L = layoutIn(px);
     const float sizePx = st.fontPx(fontSize, pxScaleY);
@@ -3719,12 +4245,17 @@ void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st
     sideArrow(L.prevArrow, true);
     sideArrow(L.nextArrow, false);
 
+    // The grid's cells stay centred whatever Text Align says: that one is for
+    // the caption, a day number pushed to its cell's edge is only a worse grid.
+    HE::UITextLayout cellText;
+    cellText.alignH = 1;
+
     // The weekday strip.
     const float wdSize = sizePx * 0.85f;
     for (int c = 0; c < kCols; ++c)
-        emitText(*this, weekdayInitial(c, mondayFirst),
-                 { L.weekdays.x + L.cellW * static_cast<float>(c), L.weekdays.y },
-                 { L.cellW, L.weekdays.h }, wdSize, mutedColor, /*centerH=*/true, out);
+        emitTextL(*this, weekdayInitial(c, mondayFirst),
+                  { L.weekdays.x + L.cellW * static_cast<float>(c), L.weekdays.y },
+                  { L.cellW, L.weekdays.h }, wdSize, mutedColor, cellText, out);
 
     // The days. The highlight goes down first so the number reads on top of it.
     const int sel = selectedCell();
@@ -3743,8 +4274,8 @@ void UIDatePicker::render(const UIWidgetRect& px, const UIElementRenderState& st
         dateAtCell(i, dy, dm, dd);
         char num[4];
         std::snprintf(num, sizeof(num), "%d", dd);
-        emitText(*this, num, { cx, cy }, { L.cellW, L.cellH }, sizePx,
-                 cellInMonth(i) ? textColor : mutedColor, /*centerH=*/true, out);
+        emitTextL(*this, num, { cx, cy }, { L.cellW, L.cellH }, sizePx,
+                  cellInMonth(i) ? textColor : mutedColor, cellText, out);
     }
 }
 
@@ -3947,10 +4478,10 @@ const UIPropTable& UIColorPicker::propTable() const
 }
 
 void UIColorPicker::render(const UIWidgetRect& px, const UIElementRenderState&,
-                           const HE::UUID&, float pxScaleY,
+                           const HE::UUID& mat, float pxScaleY,
                            std::vector<UIRenderObject>& out) const
 {
-    quad(out, px.x, px.y, px.w, px.h, backColor);
+    quad(out, px.x, px.y, px.w, px.h, backColor, mat);
 
     // The strips are lengths across the element, so they take the same factor
     // the font does — one number, because a strip that is wide on one axis and
@@ -4056,7 +4587,7 @@ void UIRadioButton::applyAutoSize(float resolvedWidth, float fontScale)
 }
 
 void UIRadioButton::render(const UIWidgetRect& px, const UIElementRenderState& st,
-                           const HE::UUID&, float pxScaleY, std::vector<UIRenderObject>& out) const
+                           const HE::UUID& mat, float pxScaleY, std::vector<UIRenderObject>& out) const
 {
     // A ring with a dot in it: the box drawn fully round, and the mark drawn
     // fully round inside it. Round is the whole picture — a square radio button
@@ -4067,14 +4598,14 @@ void UIRadioButton::render(const UIWidgetRect& px, const UIElementRenderState& s
     const float by  = px.y + (px.h - box) * 0.5f;
     const glm::vec4 bcHover = glm::vec4(glm::vec3(boxColor) * 1.3f, boxColor.a);
     const glm::vec4 bc = glm::mix(boxColor, bcHover, st.hoverAmount());
-    quad(out, px.x, by, box, box, bc, {}, box * 0.5f);
+    quad(out, px.x, by, box, box, bc, mat, box * 0.5f);
     if (checked)
     {
         // A dot rather than a filled circle: the ring stays visible around it,
         // which is what says "one of a set" rather than "a coloured circle".
         const float inset = box * 0.28f;
         const float dot   = box - 2.0f * inset;
-        quad(out, px.x + inset, by + inset, dot, dot, checkColor, {}, dot * 0.5f);
+        quad(out, px.x + inset, by + inset, dot, dot, checkColor, partMaterial("Mark"), dot * 0.5f);
     }
     const float lx = px.x + m.ctrl + m.gap;
     emitText(*this, label, { lx, px.y }, { px.w - m.ctrl - m.gap, px.h },

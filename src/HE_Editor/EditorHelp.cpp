@@ -278,6 +278,46 @@ namespace
 	{ "Component/UI Button", "UI Button",
 	  "A clickable region with a colour per state and an action to fire.",
 	  "", "ui#elements" },
+	{ "Component/World Widget", "World Widget",
+	  "Hangs a Widget asset at this entity while the game runs: a name plate over "
+	  "a head, a sign at a door. The widget is drawn on a flat plate in the scene "
+	  "that stands with its bottom centre on the entity plus the offset. It is an "
+	  "object like any other: smaller with distance, and a wall in front covers it. "
+	  "The mouse works its buttons and sliders where they are seen, unless a "
+	  "collider stands in between. While the game holds the mouse captive, the "
+	  "middle of the picture is the pointer: look at a button and click.",
+	  "", "ui#elements" },
+	{ "World Widget/Widget", "",
+	  "The Widget asset to show. Its canvas is the plate's picture, so give it a "
+	  "small canvas. Pick it from the project's widgets.",
+	  "", "ui#elements" },
+	{ "World Widget/Offset", "",
+	  "Where the plate hangs, measured from the entity's position along the world "
+	  "axes, in metres. Two metres up puts it over a character's head.",
+	  "", "ui#elements" },
+	{ "World Widget/Pixels Per Metre", "",
+	  "How many canvas pixels make one metre of plate. A 256 pixel wide widget at "
+	  "256 is one metre wide; a lower number makes the plate bigger.",
+	  "", "ui#elements" },
+	{ "World Widget/Face Camera", "",
+	  "On, the plate always turns to the camera, as a name plate does. Off, it "
+	  "keeps the entity's rotation, like a sign on a wall, and is seen from both sides.",
+	  "", "ui#elements" },
+	{ "World Widget/Lit", "",
+	  "Off, the plate shows its own colours whatever the light, with soft edges: "
+	  "a name plate that reads at night. On, it is a painted board in the scene: "
+	  "the lights and shadows fall on it, it casts a shadow and reflections show "
+	  "it. Its edges are then cut out instead of blended, so half transparent "
+	  "parts of the widget are either there or not.",
+	  "", "ui#elements" },
+	{ "World Widget/Max Distance", "",
+	  "Farther from the camera than this and the plate is hidden. 0 shows it at "
+	  "any distance.",
+	  "", "ui#elements" },
+	{ "World Widget/Visible", "",
+	  "Switches the plate off without removing the component. Scripts get the "
+	  "live widget with World Widget Of and can set its texts.",
+	  "", "ui#elements" },
 
 	// ── Transform ────────────────────────────────────────────────────────────
 	{ "Transform/Position", "",
@@ -6427,12 +6467,106 @@ namespace
 	  "widget on it moves that widget out to the top level, at the end. To put "
 	  "one between two top-level widgets, drop on one of their rows instead.",
 	  "", "ui#designer" },
+	{ "UI Hierarchy/Open Widget", "Open Widget",
+	  "Opens the widget this element embeds in a tab of its own, where it is "
+	  "edited; every place that embeds it follows. A double click on it on the "
+	  "canvas does the same.",
+	  "", "ui#designer" },
+	{ "UI Palette/List", "List",
+	  "Shows the components as rows of one line (a small picture and the whole "
+	  "name) instead of tiles, so about three times as many fit. Click again for "
+	  "the tiles. Remembered like the panel sizes.",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Duplicate", "Duplicate",
 	  "Copies this widget and everything under it, as a sibling. The copy keeps "
 	  "the properties and the layout, and gets its own name. With several rows "
 	  "selected, every one of them is copied, and one undo removes all the "
 	  "copies.",
 	  "Ctrl+D", "ui#designer" },
+	{ "UI Hierarchy/Wrap In", "Wrap In",
+	  "Puts the selected widgets into a NEW container of the type you pick. The "
+	  "container takes their place among their siblings and is exactly as large "
+	  "as all of them together, so nothing moves on screen. Inside a Panel each "
+	  "widget keeps its rectangle, as a top-left anchored box; inside a layout "
+	  "box (Vertical, Horizontal, Wrap, Grid, Scroll) the box places them, in "
+	  "the order they had. Greyed out when the selection spans more than one "
+	  "parent. One undo takes it back.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Change Type", "Change Type",
+	  "Turns the selected widget into another kind of widget. It keeps its "
+	  "name, its place in the tree, its children, its layout, its material and "
+	  "every property the new type also has under the same name (a Text's "
+	  "text becomes the Text Input's); what the new type does not know is "
+	  "dropped. A type that cannot hold children is greyed out while the widget "
+	  "has some. Graph nodes and animation tracks that name the widget still "
+	  "point at it; one that names a property the new type lacks does nothing "
+	  "until you change it.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Hidden In Designer", "Hidden In Designer",
+	  "Takes the selected widgets, and everything under them, off the canvas "
+	  "while you work: they are not drawn and cannot be clicked there, so what "
+	  "lies behind them can be reached. The layout does not change, and nothing "
+	  "about the widget does: this is not the Visible property, the game still "
+	  "shows them, and it is not saved with the widget. The same switch as the "
+	  "eye on a row.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Locked In Designer", "Locked In Designer",
+	  "Keeps the selected widgets, and everything under them, from being "
+	  "clicked, dragged, resized or moved with the arrow keys on the canvas; a "
+	  "click goes through to what is under them. They can still be selected in "
+	  "the hierarchy and edited in Details. A working aid like the eye: not "
+	  "saved with the widget, and the game knows nothing of it. The same switch "
+	  "as the padlock on a row.",
+	  "", "ui#designer" },
+	{ "ui.designer-hide", "Hide in the designer",
+	  "Click the eye to take this widget and its children off the canvas while "
+	  "you work, for instance a full-screen panel that covers what you want to "
+	  "reach. The layout stays as it is. It is not the Visible property: the "
+	  "game still shows the widget, and the eye is not saved with it.",
+	  "", "ui#designer" },
+	{ "ui.designer-lock", "Lock in the designer",
+	  "Click the padlock to keep this widget and its children from being "
+	  "clicked or moved on the canvas; clicks go through to what is under it. "
+	  "It can still be selected here and edited in Details. Not saved with the "
+	  "widget.",
+	  "", "ui#designer" },
+	{ "ui.hierarchy-search", "Search widgets",
+	  "Type part of a widget's name or of its type. While the box holds text, "
+	  "the tree below is a flat list of the widgets that match; clear it to get "
+	  "the tree back. Rows of the list select, open the menu and carry the eye "
+	  "and the padlock as usual, but cannot be dragged.",
+	  "", "ui#designer" },
+	{ "ui.designer-canvas-menu", "The canvas's right-click menu",
+	  "A right click on a widget on the canvas opens the same menu as a right "
+	  "click on its row: copy, cut, paste, duplicate, wrap in a container, "
+	  "change the type, hide, lock and delete. On a widget outside the "
+	  "selection it selects that one first. Dragging with the right button "
+	  "still pans the view.",
+	  "", "ui#designer" },
+	{ "ui.designer-nudge", "Moving the selection with the arrow keys",
+	  "With the canvas clicked, the arrow keys move the selection by one unit, "
+	  "and by ten with Shift held. Holding a key repeats, and the whole hold is "
+	  "one undo step. A widget placed by a layout box does not move: the box "
+	  "decides where it is.",
+	  "Arrow keys", "ui#designer" },
+	{ "ui.designer-try", "Try",
+	  "Makes the canvas a live copy of the widget, as the game would show it: "
+	  "buttons hover and press, check boxes tick, sliders drag, text fields "
+	  "take typing, Tab and the arrow keys move the focus, a connected gamepad "
+	  "does the same as in the game (D-pad or left stick moves, the stick also "
+	  "diagonally, A activates, B goes back; "
+	  "click the canvas once so it has the keyboard), "
+	  "and the widget's graph runs. Nothing reaches the document; switching Try off shows the "
+	  "widget as authored again. The graph runs in the designer's sandbox: "
+	  "calls into the world, files or the network are refused and listed "
+	  "under the canvas. The pointer takes the cursor each element asks for (a "
+	  "crosshair is drawn at the pointer). The second line at the top names the "
+	  "element the pointer is on and the one that has the focus. "
+	  "While Try is on, everything that edits the widget is greyed out: the "
+	  "palette, the hierarchy, the timeline and Details. Dragging with the "
+	  "right mouse button still pans; a right click that does not move goes "
+	  "to the widget (OnRightClicked, a context menu).",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "
 	  "The clipboard is shared by every open widget, so a card built in one "
@@ -7176,6 +7310,74 @@ namespace
 	  "Nothing, with a size. It draws no pixel and takes no click; all it does is "
 	  "occupy its slot, which in a box is what pushes everything after it along.",
 	  "", "ui#elements" },
+	{ "UI Palette/ContextMenu", "",
+	  "A menu that opens at the pointer. Put it UNDER the element it belongs "
+	  "to: a right-click on that element, or on anything inside it, opens the "
+	  "menu. It draws nothing until then. The entries are its Options; a pick "
+	  "fires On Selection Changed with the entry's index. Its Width is the "
+	  "menu's width. A graph opens it with Open Menu.",
+	  "", "ui#elements" },
+	{ "UI Widget/Track Material", "",
+	  "A User Interface material for the groove behind the fill of a slider or "
+	  "a progress bar. The Material slot above stays the fill's. Empty draws "
+	  "the track in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Handle Material", "",
+	  "A User Interface material for the slider's handle (both handles of a "
+	  "range slider). Empty draws the handle in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Mark Material", "",
+	  "A User Interface material for the mark: a check box's tick, a switch's "
+	  "knob, a radio button's dot. The Material slot above stays the box's. "
+	  "Empty draws the mark in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Hover Sound", "",
+	  "An audio asset played when the pointer comes onto this element. Empty "
+	  "means silent. Only a running widget plays it, the designer does not.",
+	  "", "ui#designer" },
+	{ "UI Widget/Click Sound", "",
+	  "An audio asset played when this element is activated: a click, or "
+	  "Enter while it has the focus. A disabled element makes no sound.",
+	  "", "ui#designer" },
+	{ "UI Widget/Focus Sound", "",
+	  "An audio asset played when this element takes the keyboard or gamepad "
+	  "focus, which is what a menu walked with a controller sounds like.",
+	  "", "ui#designer" },
+	{ "UI Palette/SafeArea", "",
+	  "A container that stays out of what the screen cuts off: a notch, "
+	  "rounded corners, the system's bars, and the edge a television crops. "
+	  "It starts stretched over its parent; hang the HUD inside it and its "
+	  "corners are always readable. It draws nothing itself.",
+	  "", "ui#elements" },
+	{ "UI Widget/Overscan", "",
+	  "Percent of the canvas kept free on every side, for televisions that "
+	  "crop the picture. The device's own cut-off (a notch) is respected "
+	  "anyway; the larger of the two wins per edge. 0 = only the device's.",
+	  "", "ui#elements" },
+	{ "UI Palette/InputGlyph", "",
+	  "A keycap that shows what an Input Action is bound to: the key while the "
+	  "player uses the keyboard, the pad button once they pick up the gamepad, "
+	  "and the new one after a rebind. Put it next to a Text for a prompt like "
+	  "\"Press [E] to open\". In the designer it shows the action's name.",
+	  "", "ui#elements" },
+	{ "UI Widget/Input Action", "",
+	  "The Input Action whose binding this glyph shows. It shows the first "
+	  "binding on the device the player last touched, or the other device's "
+	  "when that one has none.",
+	  "", "ui#elements" },
+	{ "UI Widget/Open On Right Click", "",
+	  "On: a right-click on the menu's parent element opens it. Off: only a "
+	  "graph or script does (Open Menu), for a menu behind a button.",
+	  "", "ui#designer" },
+	{ "UI Palette/Separator", "",
+	  "A dividing line through the middle of its rect: horizontal, or Vertical "
+	  "for one between the items of a row. In a layout box it spans the box on "
+	  "its own. The rect around the line is the room it keeps on either side.",
+	  "", "ui#elements" },
+	{ "UI Widget/Thickness", "",
+	  "How thick the separator's line is, in canvas pixels. The line stays "
+	  "centred in the element's rect.",
+	  "", "ui#designer" },
 	{ "UI Palette/ListView", "",
 	  "A list of any length built from ONE authored row. It holds a COUNT and a "
 	  "row widget, not the items — so ten thousand entries cost the rows the "
@@ -7338,6 +7540,17 @@ namespace
 	  "Only the picture changes; nothing is written to the widget. Needs the "
 	  "renderer-drawn canvas (any backend with a renderer).",
 	  "", "ui#designer" },
+	{ "ui.focus-paths", "Focus",
+	  "Draws where the arrow keys and the gamepad move the focus: a dot on "
+	  "every element they can land on, an arrow to where each direction leads, "
+	  "and a ring on the widget's Start Focus. An element with no arrow coming "
+	  "in cannot be reached without a mouse. Only a picture; nothing is written.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Focus", "",
+	  "The element the keyboard or the gamepad starts on: focused when the "
+	  "widget is shown with nothing in it focused. One per widget; ticking it "
+	  "here takes it from the element that had it.",
+	  "", "ui#widgets" },
 	{ "UI State Preview/Normal", "",
 	  "The selection as authored, with nothing hovering, pressing or focusing it.",
 	  "", "ui#designer" },
@@ -7802,8 +8015,9 @@ namespace
 	{ "UI Widget/Corner Radius", "",
 	  "How far the surface's corners are rounded off, in canvas pixels. It is one "
 	  "number for all four; at half the shorter side the shape becomes a capsule, "
-	  "and no further. Text and the layout boxes do not have it, because they have "
-	  "no surface to round.",
+	  "and no further, so the field stops there: a larger number would change "
+	  "nothing on screen. Text and the layout boxes do not have it, because they "
+	  "have no surface to round.",
 	  "", "ui#elements" },
 	{ "UI Widget/Per Corner", "",
 	  "Rounds each corner on its own: the four fields are laid out where the "
@@ -7875,7 +8089,15 @@ namespace
 	  "Where the text sits inside its own box: the nine cells are left/centre/right "
 	  "across and top/middle/bottom down. This is not the anchor — the anchor places "
 	  "the element in its parent, this places the letters in the element. A caption "
-	  "stretched across a button needs this one.",
+	  "stretched across a button needs this one. A Combo Box has it too: the "
+	  "selected entry sits there, and every row of the open list takes the "
+	  "left/centre/right half of it. Every other control that draws text of its "
+	  "own (a text field's content, the label of a check box or radio button, tab "
+	  "and section captions, list headers, a toast) has the middle row of that grid "
+	  "instead: left, centre or right. No cell lit is Default, what that control has "
+	  "always done; click the lit cell to go back to it. In a text field it "
+	  "moves a line shorter than the field; a longer one scrolls as before. A "
+	  "multi-line field aligns each of its lines by itself.",
 	  "", "ui#designer" },
 	{ "UI Widget/Slot Fill", "",
 	  "0 keeps the widget's own size along the box's axis. Above 0 it takes a "
@@ -7931,7 +8153,97 @@ namespace
 	{ "UI Widget/Pivot", "",
 	  "The point of the widget that its position refers to, and the point it "
 	  "rotates about. 0,0 is the top left corner, 0.5,0.5 the middle, 1,1 the "
-	  "bottom right.",
+	  "bottom right. On the canvas it is the ringed dot in the selected "
+	  "element: drag it to move the pivot while the element stays where it is "
+	  "(it catches at the edges and the middle; hold Alt to place it freely).",
+	  "", "ui#designer" },
+	{ "UI Widget/Step", "",
+	  "The grid a slider's value lands on, counted from Min: dragging and the "
+	  "arrow keys both move in steps of this size. 0 means any value. If the "
+	  "step does not divide the range, the last step below Max is the end.",
+	  "", "ui#designer" },
+	{ "UI Widget/Vertical", "",
+	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
+	  "Down change the value then, and Left and Right move the focus on.",
+	  "", "ui#designer" },
+	{ "UI Widget/Use Material's Value", "",
+	  "Drops this element's own value for the parameter: it shows the "
+	  "material's value again and follows it when the material changes.",
+	  "", "ui#designer" },
+	{ "UI Palette/Carousel", "",
+	  "Pages shown one at a time and turned: its children are the pages. An "
+	  "arrow on either side, a row of dots underneath (click one to jump), a "
+	  "swipe across it, or Left/Right on keys and gamepad once the focus has "
+	  "nowhere further to go inside the page. On Value Changed fires with "
+	  "the new page. The page switches at once; it does not slide. Work on "
+	  "another page in the designer by setting Page.",
+	  "", "ui#elements" },
+	{ "UI Widget/Page", "",
+	  "Which of the carousel's pages shows, counted from 0. Out of range "
+	  "shows the first.",
+	  "", "ui#designer" },
+	{ "UI Widget/Wrap", "",
+	  "After the last page comes the first again, and before the first the "
+	  "last. Off: the arrows stop at the ends and go pale there.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Arrows", "",
+	  "The arrow on either side. They take their width from the page; "
+	  "without them the page is as wide as the carousel.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Dots", "",
+	  "The row of dots under the page, one per page, the shown one "
+	  "highlighted. A click on a dot goes to its page.",
+	  "", "ui#designer" },
+	{ "UI Widget/Arrow Size", "",
+	  "Width of each arrow's column, in canvas pixels. The arrow itself is "
+	  "drawn to fit it.",
+	  "", "ui#designer" },
+	{ "UI Widget/Dot Size", "",
+	  "Diameter of a page dot, in canvas pixels. The row under the page is "
+	  "two and a half dots high.",
+	  "", "ui#designer" },
+	{ "UI Palette/Toast", "",
+	  "Short messages that fade in, stay a moment and fade out by themselves "
+	  "(\"Saved\", \"Item picked up\"). Nothing shows until a graph or script "
+	  "calls Show Toast with this element's name and a text. The element's "
+	  "rect is one message; further ones stack beside it, the newest in "
+	  "place. It never takes a click. The stacked rows lie outside the rect, "
+	  "so do not put it inside a box that clips.",
+	  "", "ui#elements" },
+	{ "UI Widget/Duration", "",
+	  "Seconds a toast message stays fully visible. The two fades come on top.",
+	  "", "ui#designer" },
+	{ "UI Widget/Fade", "",
+	  "Seconds a toast message takes to fade in, and again to fade out. 0 = "
+	  "it is simply there and gone.",
+	  "", "ui#designer" },
+	{ "UI Widget/Max Count", "",
+	  "How many toast messages may be up at once. One more than this and the "
+	  "oldest goes at once.",
+	  "", "ui#designer" },
+	{ "UI Widget/Stack Up", "",
+	  "Older toast messages move up instead of down. For a toast placed at "
+	  "the bottom of the screen.",
+	  "", "ui#designer" },
+	{ "UI Widget/Range", "",
+	  "Gives the slider a second handle: it then holds a span from Value Low "
+	  "to Value, and the fill lies between the two. A press takes the nearer "
+	  "handle. With keys or a gamepad the arrows move one handle, and Enter or "
+	  "the south button switches to the other. On Value Changed fires for "
+	  "either handle, with the value of the one that moved.",
+	  "", "ui#designer" },
+	{ "UI Widget/Value Low", "",
+	  "The lower end of a Range slider. It never passes Value: where the two "
+	  "would cross, the one being moved stops at the other.",
+	  "", "ui#designer" },
+	{ "UI Widget/Radial", "",
+	  "Fills the progress bar as a pie that grows clockwise, cut to the bar's "
+	  "own shape: round it fully for a circular timer, or leave it square for "
+	  "a cooldown over an icon. The element's Material is not used for a "
+	  "radial fill.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Angle", "",
+	  "Where a radial fill begins, in degrees clockwise from straight up.",
 	  "", "ui#designer" },
 	{ "UI Widget/Min Size", "",
 	  "The width and height this widget never goes below, whoever decides its "
@@ -7999,6 +8311,74 @@ namespace
 	  "a title bar is usually a container the pointer passes through, and "
 	  "anything clickable sitting on it — a close button — keeps its click.",
 	  "", "ui#runtime" },
+	{ "UI Widget/Effects", "",
+	  "What this element does while it is hovered, pressed, focused or disabled: "
+	  "a tint, a scale, a shift, a glow, a sheen, a fade to grey. No material and "
+	  "no graph needed; the engine builds the shader for the ones that need one.",
+	  "", "ui#widgets" },
+	{ "UI Widget/Bindings", "",
+	  "Properties of this element that follow something else: a variable of "
+	  "this widget's graph (written into the property every frame while the "
+	  "widget runs) or a parameter the page embedding the widget sets. No "
+	  "node needed for either.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Add Binding", "",
+	  "Pick a property, then a variable of this widget's graph whose type "
+	  "fits, or make the property a new parameter. A number, a switch or a "
+	  "text can feed a text property; numbers feed numbers; a colour a colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/New Parameter", "",
+	  "Offers this property to pages that embed the widget, under the "
+	  "property's name. Rename or remove it in the canvas's Parameters list.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Remove", "",
+	  "Unbinds the property; it keeps the value it holds here.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/State", "",
+	  "Which state's effects are listed below. The canvas shows the selection in "
+	  "that state while you edit (the toolbar's State preview follows).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Tint", "",
+	  "The colour the element leans towards in this state. Alpha is how far: 0 "
+	  "leaves it alone, 1 replaces its colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Scale", "",
+	  "Size in this state, about the element's centre. 1 = as authored. Children "
+	  "grow with it. The clickable area stays where it was.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Offset", "",
+	  "How far the element moves in this state, in canvas units. Children move "
+	  "with it.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Glow", "",
+	  "Light along the inside of the element's outline. Alpha is the strength. "
+	  "Drawn over the element, which keeps its texture and border. Needs the "
+	  "element's Material slot to be empty: an own Material replaces it.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Sheen", "",
+	  "A highlight that sweeps across the element while the state lasts. "
+	  "0..1 = how bright.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Desaturate", "",
+	  "Fades the element's colours towards grey; 1 leaves none. A texture keeps "
+	  "its own colours (tint it instead). The usual look of a "
+	  "disabled control.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Remove", "",
+	  "Takes this effect out of the state (back to its neutral value).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Add Effect", "",
+	  "Adds an effect to the state chosen above. Glow and Sheen are "
+	  "only offered on elements that have a Material slot.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Transition", "",
+	  "Seconds a state change takes to arrive, for all four states and for a "
+	  "button's own hover colours. 0 = at once.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Takes Pointer", "",
+	  "Lets hover and press reach an element that is not a control by itself (a "
+	  "panel, an image). Buttons and the other controls take the pointer anyway.",
+	  "", "ui#widgets" },
 	{ "UI Widget/Clip Children", "",
 	  "Cuts everything inside this widget off at its own edge. Clipped pixels are "
 	  "neither drawn nor clickable — it is what makes a list longer than its box "
@@ -11445,6 +11825,8 @@ namespace
 		{ "UI Graph/",       "editor-ui", "UI Designer", "Widget logic" },
 		{ "UI Theme Preview/", "editor-ui", "UI Designer", "Previewing a theme" },
 		{ "UI State Preview/", "editor-ui", "UI Designer", "Previewing a state" },
+		{ "UI Widget Effects/", "editor-ui", "UI Designer", "State effects" },
+		{ "UI Widget Bindings/", "editor-ui", "UI Designer", "Bindings" },
 		{ "UI Align/",       "editor-ui", "UI Designer", "Lining widgets up" },
 		{ "UI Timeline/",    "editor-ui", "UI Designer", "The timeline" },
 		{ "UI Graph Node/",  "editor-ui", "UI Designer", "Nodes in the graph" },
@@ -11526,7 +11908,7 @@ namespace
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
 		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
-		"UI Text", "UI Image", "UI Button",
+		"UI Text", "UI Image", "UI Button", "World Widget",
 	};
 
 	// The current section, as a stack. A vector rather than one string because

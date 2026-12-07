@@ -12,6 +12,7 @@
 #include <Application/InputAssets.h>
 #include <Diagnostics/Logger.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <type_traits>
 #include <unordered_set>
@@ -319,6 +320,30 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 {
 	if (!m_runtime) return;
 
+	// Which device each player's hands are on, before anything is silenced: a
+	// prompt is mostly read in a menu. Something HELD decides it, never an axis
+	// at rest or the mouse moving, so a drifting stick does not flip every
+	// prompt on screen; with both in use at once it stays where it was.
+	for (LocalPlayer& p : m_players)
+	{
+		bool keys = false, pad = false;
+		if (p.devices.keyboardMouse)
+		{
+			keys = mouse.buttons != 0;
+			for (int sc = 1; sc < SDL_SCANCODE_COUNT && !keys; ++sc)
+				keys = input.IsKeyDown(static_cast<SDL_Scancode>(sc));
+		}
+		// Slot -1 is every pad merged, which is what a lone player holds.
+		for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !pad; ++b)
+			pad = input.isGamepadButtonDown(static_cast<SDL_GamepadButton>(b), p.devices.gamepadSlot);
+		for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT && !pad; ++a)
+			pad = std::abs(input.gamepadAxisFiltered(static_cast<SDL_GamepadAxis>(a),
+			                                         p.devices.gamepadSlot)) > 0.5f;
+		if (!p.devices.keyboardMouse)  p.lastDevice = HE::BindingDevice::Gamepad;
+		else if (pad != keys)          p.lastDevice = pad ? HE::BindingDevice::Gamepad
+		                                                  : HE::BindingDevice::KeyboardMouse;
+	}
+
 	// The captures first, on the raw device state: the mapping below is exactly
 	// what a menu has silenced. A capture that finishes this frame keeps the
 	// frame silent too (wasRebinding) — its release is not a gameplay event.
@@ -622,6 +647,20 @@ std::string PlayerHost::bindingName(const std::string& action, const std::string
 		if (HE::bindingBelongsTo(b, dev))
 			out += (out.empty() ? "" : " / ") + HE::bindingDisplayName(b);
 	return out;
+}
+
+std::string PlayerHost::glyphName(const std::string& action, size_t player) const
+{
+	if (player >= m_players.size()) return {};
+	const LocalPlayer& p = m_players[player];
+	const auto* rows = p.mapping.actionBindings(action);
+	if (!rows) return {};
+	const HE::BindingDevice other = p.lastDevice == HE::BindingDevice::Gamepad
+		? HE::BindingDevice::KeyboardMouse : HE::BindingDevice::Gamepad;
+	for (const HE::BindingDevice dev : { p.lastDevice, other })
+		for (const ActionBinding& b : *rows)
+			if (HE::bindingBelongsTo(b, dev)) return HE::bindingDisplayName(b);
+	return {};
 }
 
 void PlayerHost::resetBindings(size_t player)

@@ -1,5 +1,6 @@
 #pragma once
 #include <UIWidget/UIElement.h>
+#include <cmath>
 // For UICanvasScaleMode: a WidgetRef's rect is the embedded widget's screen, so
 // it carries that widget's scale mode. (No cycle: UIWidgetTree.h includes
 // UIElement.h only.)
@@ -393,6 +394,10 @@ public:
     UICheckBox() { sizeX = 200.0f; sizeY = 28.0f; }
     UIWidgetType type() const override { return UIWidgetType::CheckBox; }
     const char*  typeName() const override { return "CheckBox"; }
+    // The material goes on the box (or the switch's track), not on the mark.
+    bool hasMaterialSlot() const override { return true; }
+    // …which has a slot of its own: the tick, or the switch's knob.
+    std::vector<const char*> materialParts() const override { return { "Mark" }; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UICheckBox>(*this); }
@@ -417,13 +422,81 @@ class HE_API UISlider final : public UIElement
 {
 public:
     float     value = 0.5f, minValue = 0.0f, maxValue = 1.0f;
+    // The grid a drag and the arrow keys land on, counted from Min; 0 = none
+    // (any value, and the keys move a twentieth of the range).
+    float     step = 0.0f;
+    // Bottom to top instead of left to right: Max is at the top.
+    bool      vertical = false;
+    // Two handles, a span from Value Low to Value (a price or level filter).
+    // The fill lies between them. Value stays the upper end, so everything that
+    // reads a slider's Value still reads one. On Value Changed fires for either
+    // handle with the value of the one that moved.
+    bool      range = false;
+    float     valueLow = 0.0f;
+    // Which handle a drag and the keys move (not saved). A press takes the
+    // nearer one; Enter / the pad's south button on a focused range slider
+    // switches, which is how the lower end is reached without a mouse.
+    bool      lowActive = false;
+    bool      pickPending = false;   // a press has not yet said which handle
     glm::vec4 trackColor{ 0.20f, 0.20f, 0.20f, 1.0f };
     glm::vec4 fillColor{ 0.30f, 0.60f, 0.90f, 1.0f };
     glm::vec4 handleColor{ 0.90f, 0.90f, 0.90f, 1.0f };
 
+    // The lower end as it counts: never above Value, whatever was written
+    // into the property (a binding, a script, an old file).
+    float low() const
+    {
+        const float v = valueLow < minValue ? minValue : valueLow;
+        return v > value ? value : v;
+    }
+    // Move the active handle to `v` (snapped; the two never cross). Returns
+    // whether anything changed and, in `moved`, the value to report.
+    bool moveActive(float v, float& moved)
+    {
+        v = snapped(v);
+        if (range && lowActive)
+        {
+            const float nl = v > value ? value : v;
+            if (nl == valueLow) return false;
+            valueLow = moved = nl;
+            return true;
+        }
+        const float nv = range && v < low() ? low() : v;
+        if (range) valueLow = low();
+        if (nv == value) return false;
+        value = moved = nv;
+        return true;
+    }
+    // Which handle a press at fraction `t` of the track takes: the nearer one,
+    // and where they lie on one another the side the pointer is on (both at
+    // Max would otherwise leave the upper one grabbed and nowhere to go).
+    void pickHandle(float t)
+    {
+        const float span = maxValue - minValue;
+        const float tl = span > 0.0f ? (low() - minValue) / span : 0.0f, th = normalized();
+        const float dl = t > tl ? t - tl : tl - t, dh = t > th ? t - th : th - t;
+        lowActive = dl < dh || (dl == dh && (t < th || (t == th && th >= 1.0f)));
+    }
+
+    // `v` clamped to Min..Max and, with a Step, moved to the nearest grid value.
+    // A Step that does not divide the range ends at its last value below Max,
+    // so the drag and the keys stop at the same place.
+    float snapped(float v) const
+    {
+        v = v < minValue ? minValue : (v > maxValue ? maxValue : v);
+        if (step <= 0.0f) return v;
+        // The hair on top keeps 0.1 × 10 on the grid of a 0..1 slider.
+        const float last = std::floor((maxValue - minValue) / step + 1e-4f);
+        const float i    = std::round((v - minValue) / step);
+        return minValue + (i > last ? last : i) * step;
+    }
+
     UISlider() { sizeX = 220.0f; sizeY = 24.0f; }
     UIWidgetType type() const override { return UIWidgetType::Slider; }
     const char*  typeName() const override { return "Slider"; }
+    // The material goes on the FILL: the part that says how far along it is.
+    bool hasMaterialSlot() const override { return true; }
+    std::vector<const char*> materialParts() const override { return { "Track", "Handle" }; }
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UISlider>(*this); }
@@ -464,10 +537,20 @@ public:
     // what it showed before, and a graph writing progress into a bar it has not
     // taken off indeterminate yet must not lose the writes.
     bool      indeterminate = false;
+    // The fill as a pie over the bar's own shape, growing clockwise from Start
+    // Angle (degrees, 0 = up): a cooldown over an icon, a round timer. Drawn by
+    // a material of its own (buildUIRadialFillMaterial), so the element's
+    // Material does not apply to a radial fill.
+    bool      radial = false;
+    float     startAngle = 0.0f;
+    HE::UUID  radialMaterialId{};   // transient: WidgetManager::resolveElementAssets
 
     UIProgressBar() { sizeX = 240.0f; sizeY = 20.0f; cornerRadius = glm::vec4(4.0f); }
     // The TRACK is the surface; the fill drawn on top of it keeps its own colour.
     bool hasSurfaceStyle() const override { return true; }
+    // …and the material: a health bar's picture is its fill, not its trough.
+    bool hasMaterialSlot() const override { return true; }
+    std::vector<const char*> materialParts() const override { return { "Track" }; }
     UIWidgetType type() const override { return UIWidgetType::ProgressBar; }
     bool movesWithTime() const override { return indeterminate; }
     const char*  typeName() const override { return "ProgressBar"; }
@@ -598,6 +681,14 @@ public:
     // is the only place that can work it out — it is the one that knows the
     // field's pixel width — and render() is const for every other element.
     mutable float scrollPx = 0.0f;
+    // How far Text Align moved a short single line to the right, as render()
+    // last worked it out (0 = left, or the line fills the field).
+    mutable float alignShiftPx = 0.0f;
+    // Text Align's share of the room a line leaves in the field (the field's
+    // width less the line's and the caret's): half for centre, all for right.
+    // One rule for render() and caretAtPoint, per line in a multiline field.
+    float alignShiftFor(float roomPx) const
+    { return (textAlign > 0 && roomPx > 0.0f) ? roomPx * (textAlign == 1 ? 0.5f : 1.0f) : 0.0f; }
     // …and downwards, for a multiline field. Same reasoning, same mutability.
     // Exposed through scrollOffsetPtr/maxScrollAmount below so the wheel and the
     // preview's state capture reach it through the machinery they already have
@@ -770,6 +861,7 @@ public:
     // A bordered text field is the standard look for one, so this is arguably
     // the type that needed it most.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // the field's background
     UIWidgetType type() const override { return UIWidgetType::TextInput; }
     const char*  typeName() const override { return "TextInput"; }
     bool interactive() const override { return true; }
@@ -789,7 +881,9 @@ public:
 };
 
 // ── ComboBox ──────────────────────────────────────────────────────────────────
-class HE_API UIComboBox final : public UIElement
+// Not final: a ContextMenu is the open list without the box (see below), and
+// the widget manager's dropdown code serves both through this class.
+class HE_API UIComboBox : public UIElement
 {
 public:
     std::vector<std::string> options{ "Option A", "Option B", "Option C" };
@@ -798,6 +892,10 @@ public:
     glm::vec4   backColor{ 0.15f, 0.15f, 0.15f, 1.0f };
     glm::vec4   textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
     glm::vec4   highlightColor{ 0.25f, 0.35f, 0.50f, 1.0f };
+    // Where the text sits (UIText's two, under the same property names, so the
+    // designer's 3×3 grid serves both): alignH for the closed box and every row
+    // of the list, alignV for the closed box only — a row is one line high.
+    int         alignH = 0, alignV = 1;
 
     // ── The open list (docs/he-apps-plan.md B4) ──────────────────────────────
     // Runtime state, like a slider's value while it is being dragged: which of
@@ -812,7 +910,7 @@ public:
 
     // How tall one row of the open list is, in canvas units. Tied to the closed
     // box so a taller combo gets taller rows instead of a cramped list.
-    float optionHeight() const { return sizeY > 0.0f ? sizeY : 24.0f; }
+    virtual float optionHeight() const { return sizeY > 0.0f ? sizeY : 24.0f; }
 
     // ── The little triangle on the right ─────────────────────────────────────
     // Its geometry, in whatever units the rect handed in is in. It lives here
@@ -828,8 +926,16 @@ public:
     // 0.8 of the radius rather than all of it: at the vertical middle of a row,
     // where text actually sits, the curve has already come most of the way back,
     // so the full radius would push every label needlessly far in.
-    static float contentInset(float radiusPx)
-    { return radiusPx * 0.8f > 6.0f ? radiusPx * 0.8f : 6.0f; }
+    //
+    // `boxHeightPx`: a corner is never rounder than half the box's short side
+    // (heRoundedBoxSDF clamps it there), so the inset stops growing where the
+    // rounding does. Without it a radius of 200 on a 40-high box pushed the text
+    // 160 px in while the shape had stopped changing at 20.
+    static float contentInset(float radiusPx, float boxHeightPx)
+    {
+        const float r = radiusPx < boxHeightPx * 0.5f ? radiusPx : boxHeightPx * 0.5f;
+        return r * 0.8f > 6.0f ? r * 0.8f : 6.0f;
+    }
 
     // ── How round the OPEN LIST may be ───────────────────────────────────────
     // Not "as round as the box". A corner deeper than half a row is a corner
@@ -868,6 +974,7 @@ public:
     UIComboBox() { sizeX = 220.0f; sizeY = 32.0f; cornerRadius = glm::vec4(4.0f); }
     // The closed box is the surface; the open list draws over it.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // the closed box
     UIWidgetType type() const override { return UIWidgetType::ComboBox; }
     const char*  typeName() const override { return "ComboBox"; }
     bool interactive() const override { return true; }
@@ -1204,6 +1311,201 @@ public:
     void readJson(const nlohmann::json&) override;
 };
 
+// ── ContextMenu ──────────────────────────────────────────────────────────────
+// A menu that opens at the pointer: a list of entries and nothing else. Placed
+// under the element it belongs to, it draws nothing and takes no click until a
+// right-click on that element (its parent, or anything inside the parent)
+// opens it, or a graph does (Widget.openMenu). Picking an entry fires
+// OnSelectionChanged with its index — every pick, also the same one twice: a
+// menu holds no selection.
+//
+// It IS the ComboBox's open list, which is why it derives from it: the card,
+// the rows, the highlight, the arrow keys, Enter, Escape and the click outside
+// are the manager's dropdown code, unchanged. What differs is where the card
+// hangs (the anchor below, not under a box), how tall a row is (Row Height —
+// there is no box to take it from) and how wide (this element's Width).
+class HE_API UIContextMenu final : public UIComboBox
+{
+public:
+    float rowHeight = 28.0f;
+    bool  openOnRightClick = true;
+    // Transient: where the open card's top-left is, in canvas units. Set by
+    // WidgetManager::openContextMenu.
+    float anchorX = 0.0f, anchorY = 0.0f;
+
+    UIContextMenu()
+    {
+        sizeX = 180.0f; sizeY = 28.0f; hitTestable = false;
+        options = { "Item A", "Item B" };
+        selectedIndex = -1;
+    }
+    UIWidgetType type() const override { return UIWidgetType::ContextMenu; }
+    const char*  typeName() const override { return "ContextMenu"; }
+    // Nothing to press and nothing to walk onto: it is not there until opened.
+    bool interactive() const override { return false; }
+    // No surface either: the card is the manager's, and a gradient or a
+    // shadow set here would land nowhere.
+    bool hasSurfaceStyle() const override { return false; }
+    bool hasMaterialSlot() const override { return false; }   // …and so would a material
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIContextMenu>(*this); }
+    void applyAutoSize(float, float = 1.0f) override {}
+    int  autoSizedAxes() const override { return 0; }
+    float optionHeight() const override { return rowHeight > 0.0f ? rowHeight : 24.0f; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override {}
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── InputGlyph ───────────────────────────────────────────────────────────────
+// "Press [E] to open": a keycap carrying the name of whatever the Input Action
+// is bound to on the device the player last touched. The element only knows
+// the action; the WidgetManager asks its glyph source (the PlayerHost, wired by
+// the application) every tick and writes the answer into `shown`, so a rebind
+// or a hand moving from the keyboard to the pad changes it by the next frame.
+// With nobody to ask (the designer) it shows the action's name instead — an
+// empty keycap would be a square nobody can place.
+class HE_API UIInputGlyph final : public UIElement
+{
+public:
+    std::string inputAction;   // the Input Action asset's path (its stem is the action)
+    float       fontSize = 18.0f;
+    glm::vec4   color{ 0.16f, 0.16f, 0.19f, 1.0f };   // the keycap
+    glm::vec4   textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+    bool        autoSize = true;
+    std::string shown;         // transient: the binding's name, set by the manager
+
+    UIInputGlyph() { sizeX = 34.0f; sizeY = 30.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // the key cap
+    UIWidgetType type() const override { return UIWidgetType::InputGlyph; }
+    const char*  typeName() const override { return "InputGlyph"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIInputGlyph>(*this); }
+
+    // The action as mappings and scripts name it.
+    std::string actionName() const;
+    // What is written on the keycap.
+    std::string label() const;
+
+    void applyAutoSize(float resolvedWidth, float fontScale = 1.0f) override;
+    int  autoSizedAxes() const override
+    { return autoSize ? ((kAxisX | kAxisY) & ~stretchedAxes()) : 0; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── SafeArea ─────────────────────────────────────────────────────────────────
+// A container whose rect never reaches into what the screen cuts off. It is
+// placed like any element (it starts out stretched over its parent) and then
+// CLIPPED to the canvas minus the larger of two margins per edge: what the
+// device reports (WidgetManager::setSafeInsets — a notch, the system's bars)
+// and Overscan, a share of the canvas the author keeps free on every side for
+// a television that crops its picture and tells nobody. Children anchor to
+// the rect that is left, so a HUD hung in its corners stays readable.
+class HE_API UISafeArea final : public UIElement
+{
+public:
+    float overscan = 0.0f;   // percent of the canvas, each side
+
+    UISafeArea()
+    {
+        anchorMinX = anchorMinY = 0.0f; anchorMaxX = anchorMaxY = 1.0f;
+        posX = posY = 0.0f; sizeX = sizeY = 0.0f; hitTestable = false;
+    }
+    UIWidgetType type() const override { return UIWidgetType::SafeArea; }
+    const char*  typeName() const override { return "SafeArea"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UISafeArea>(*this); }
+    bool acceptsChildren() const override { return true; }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override {}
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── Separator ────────────────────────────────────────────────────────────────
+// A dividing line. The line runs through the MIDDLE of the rect and is
+// Thickness thick, so the rect around it is the room it keeps on either side —
+// a menu's divider is eight pixels of which one is drawn. In a layout box it
+// needs nothing set: a slot fills across the box by default, so a horizontal
+// one in a vertical box is as wide as the box, and a Vertical one in a row as
+// tall as the row.
+class HE_API UISeparator final : public UIElement
+{
+public:
+    glm::vec4 color{ 0.35f, 0.35f, 0.38f, 1.0f };
+    float     thickness = 1.0f;
+    bool      vertical = false;
+
+    UISeparator() { sizeX = 200.0f; sizeY = 8.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // the line
+    UIWidgetType type() const override { return UIWidgetType::Separator; }
+    const char*  typeName() const override { return "Separator"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UISeparator>(*this); }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── Toast ─────────────────────────────────────────────────────────────────────
+// Short messages that fade in, stay for Duration and fade out again. Nothing is
+// there until a graph or script shows one (Widget.showToast), which is why the
+// designer draws a handle for it the way it does for a Context Menu. The rect is
+// ONE message; a second one arriving while the first is still up pushes the
+// older ones along (down, or up with Stack Up), so the newest is always where
+// the element was placed. It takes no click: what is under a message stays
+// usable. The rows beyond the first lie outside the rect, so a parent that
+// clips cuts them off.
+class HE_API UIToast final : public UIElement
+{
+public:
+    float     fontSize = 18.0f;
+    glm::vec4 color{ 0.10f, 0.10f, 0.12f, 0.92f };
+    glm::vec4 textColor{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float     duration = 3.0f;   // seconds fully shown, the two fades not counted
+    float     fade = 0.25f;
+    float     spacing = 6.0f;
+    int       maxCount = 4;      // more than this and the oldest goes at once
+    bool      stackUp = false;
+
+    // What is up right now, oldest first. Runtime only: never saved, and not a
+    // property. `row` is where the message is drawn, in rows away from the
+    // rect; it glides to its place instead of jumping when another arrives.
+    struct Message { std::string text; float age = 0.0f; float row = 0.0f; };
+    std::vector<Message> shown;
+
+    UIToast() { sizeX = 320.0f; sizeY = 44.0f; hitTestable = false; }
+    bool hasMaterialSlot() const override { return true; }   // each message's box
+    UIWidgetType type() const override { return UIWidgetType::Toast; }
+    const char*  typeName() const override { return "Toast"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UIToast>(*this); }
+
+    void show(std::string text);
+    // Ages every message by dt and drops the ones whose time is over.
+    void advance(float dt);
+    bool movesWithTime() const override { return !shown.empty(); }
+
+    const UIPropTable& propTable() const override;
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
 // ── Spacer ────────────────────────────────────────────────────────────────────
 // A gap that is an element. It draws nothing and takes no click; the only thing
 // it does is take up its slot, and in a layout box that is exactly what moves
@@ -1345,6 +1647,7 @@ public:
     bool interactive() const override { return true; }
     // A list has a background, a border and a rounding like any other panel.
     bool hasSurfaceStyle() const override { return true; }
+    bool hasMaterialSlot() const override { return true; }   // that background
     // Rows come from the template, so a drop into the designer would create an
     // element the next frame throws away. Saying no here is what says that.
     bool acceptsChildren() const override { return false; }
@@ -1486,7 +1789,7 @@ public:
 // right edge rather than scrolled or stacked. Said out loud because it is a
 // real limit and not an oversight; a scrolling strip belongs with the rest of
 // B9's polish.
-class HE_API UITabBox final : public UIElement
+class HE_API UITabBox : public UIElement
 {
 public:
     // Which page shows. Authored (so the designer can work on page three) AND
@@ -1550,7 +1853,67 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnTabChanged", UIPropType::Int, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the tab index
+    void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
+                float, std::vector<UIRenderObject>&) const override;
+    void writeJson(nlohmann::json&) const override;
+    void readJson(const nlohmann::json&) override;
+};
+
+// ── Carousel ─────────────────────────────────────────────────────────────────
+// Pages one at a time, turned instead of picked: an arrow either side, a row of
+// dots underneath, a swipe across it, or Left/Right on keys and gamepad once
+// the focus has nowhere further to go inside the page.
+//
+// A Tab Box underneath, on purpose: "the children are the pages and exactly one
+// shows" is the same sentence, and everything that already knows it (which
+// child is hidden, what a reorder does to the shown page, where a page lies)
+// then knows the carousel too. Only the strip is gone — activeTab is its Page.
+//
+// The arrows and the dots take their room from the page instead of lying over
+// it: a container draws before its children, so anything over the page would be
+// under whatever the page holds. The switch is immediate; there is no slide.
+class HE_API UICarousel final : public UITabBox
+{
+public:
+    bool  wrap = false;          // past the last page comes the first again
+    bool  showArrows = true;
+    bool  showDots = true;
+    float arrowSize = 36.0f;     // width of each arrow's column
+    float dotSize = 8.0f;
+    glm::vec4 arrowColor    { 0.92f, 0.92f, 0.95f, 1.0f };
+    glm::vec4 dotColor      { 0.40f, 0.40f, 0.45f, 1.0f };
+    glm::vec4 activeDotColor{ 0.92f, 0.92f, 0.95f, 1.0f };
+
+    UICarousel() { tabHeight = 0.0f; }
+    UIWidgetType type() const override { return UIWidgetType::Carousel; }
+    const char*  typeName() const override { return "Carousel"; }
+    std::unique_ptr<UIElement> clone() const override
+    { return std::make_unique<UICarousel>(*this); }
+
+    // The page shown, clamped the way hidesChild clamps it.
+    int page(int count) const { return activeTab >= 0 && activeTab < count ? activeTab : 0; }
+    // The page `dir` (-1 / +1) away, or -1 when there is none that way.
+    int stepped(int count, int dir) const;
+
+    // ── One arithmetic for the layout, the drawing and the press ─────────────
+    // In whatever pixels `px` is in; `scale` turns authored sizes into those.
+    struct Parts
+    {
+        UIWidgetRect page, prev, next;     // prev/next are zero wide without arrows
+        float dotX = 0.0f, dotY = 0.0f, dotD = 0.0f, dotStep = 0.0f;   // first dot, pitch
+    };
+    // `arrowScale` is the scale of the arrow columns' WIDTH when it is not
+    // `scale` (< 0 = the same): the layout works in canvas units, and on a
+    // canvas stretched unevenly a canvas unit is not as wide as it is high. The
+    // drawing only knows the vertical scale, so the layout is the one to adjust.
+    Parts parts(const UIWidgetRect& px, float scale, int count, float arrowScale = -1.0f) const;
+    // What a press at (x, y) turns to: a page index, or -1 for "nothing".
+    int pageAtPoint(const UIWidgetRect& px, float scale, int count, float x, float y) const;
+
+    const UIPropTable& propTable() const override;
+    std::vector<UIEventDesc> events() const override
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;
@@ -1610,7 +1973,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnSplitChanged", UIPropType::Float, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the ratio
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;
@@ -1704,6 +2067,7 @@ public:
     const char*  typeName() const override { return "Accordion"; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIAccordion>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background behind the sections
 
     bool acceptsChildren() const override { return true; }
     bool laysOutChildren() const override { return true; }
@@ -1769,7 +2133,7 @@ public:
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
-    { return { { "OnSectionToggled", UIPropType::Int, true } }; }
+    { return { { "OnValueChanged", UIPropType::Float, true } }; }   // what the manager fires: the section index
     void render(const UIWidgetRect&, const UIElementRenderState&, const HE::UUID&,
                 float, std::vector<UIRenderObject>&) const override;
     void writeJson(nlohmann::json&) const override;
@@ -1837,6 +2201,7 @@ public:
     bool hasSurfaceStyle() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIDatePicker>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
@@ -1963,6 +2328,7 @@ public:
     bool hasSurfaceStyle() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIColorPicker>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
 
     const UIPropTable& propTable() const override;
     std::vector<UIEventDesc> events() const override
@@ -2030,6 +2396,8 @@ public:
     bool interactive() const override { return true; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UIRadioButton>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the ring, as the check box's field
+    std::vector<const char*> materialParts() const override { return { "Mark" }; }   // the dot
 
     void applyAutoSize(float resolvedWidth, float fontScale = 1.0f) override;
     int  autoSizedAxes() const override
@@ -2190,6 +2558,7 @@ public:
     const char*  typeName() const override { return "TreeView"; }
     std::unique_ptr<UIElement> clone() const override
     { return std::make_unique<UITreeView>(*this); }
+    bool hasMaterialSlot() const override { return true; }   // the background
     bool interactive() const override { return true; }
     bool hasSurfaceStyle() const override { return true; }
 

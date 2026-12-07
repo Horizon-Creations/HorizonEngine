@@ -17,6 +17,8 @@
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/UIEffectMaterials.h>
+#include <UIWidget/UIElement.h>               // UIStateEffect, for the state effect material
 #include <MaterialGraph/MaterialGraph.h>
 // he_materialshader is linked into he_tests in every flavour (the stub answers the
 // compiles); only the cross-compile TEST CASES below are gated on HE_TESTS_HAVE_SHADERC.
@@ -3920,7 +3922,77 @@ TEST_CASE("Engine UI effects: every shipped function cross-compiles for Metal an
 		}
 	}
 }
+
+// The ready-made UI materials (Thema 342) are picked from a slot by people who
+// never open the material editor, so nobody would see the compile error: each
+// goes through the real cross-compiler for every backend that has one.
+TEST_CASE("UI effect materials: every one cross-compiles for Metal, GL, D3D and Vulkan")
+{
+	HE::MaterialShaderLibrary lib;
+	using B = HE::MaterialShaderLibrary::Backend;
+	for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+	{
+		const auto kind = static_cast<HE::UIEffectMaterial>(i);
+		CAPTURE(std::string(HE::uiEffectMaterialName(kind)));
+		const std::string glsl = HE::generateFragment(HE::buildUIEffectMaterial(kind)).glsl;
+		REQUIRE_FALSE(glsl.empty());
+		const uint64_t hash = std::hash<std::string>{}(glsl);
+		for (const B backend : { B::Metal, B::GLSL410, B::HLSL, B::SpirV })
+		{
+			CAPTURE(static_cast<int>(backend));
+			const auto& out = lib.fragment(hash, glsl, backend);
+			CHECK_MESSAGE(out.ok, "cross-compile failed: ", out.log);
+		}
+	}
+}
+
+// …and the one the engine builds by itself from an element's state effects,
+// which nobody ever sees as a graph at all: every effect, on every state.
+TEST_CASE("UI state effect material: all effects on all states cross-compile for Metal, GL, D3D and Vulkan")
+{
+	HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
+	for (HE::UIStateEffect& e : fx)
+	{ e.glow = { 0.4f, 0.7f, 1.0f, 0.8f }; e.sheen = 0.5f; e.desaturate = 0.5f; }
+	const std::string glsl = HE::generateFragment(HE::buildUIStateEffectMaterial(fx)).glsl;
+	REQUIRE_FALSE(glsl.empty());
+	HE::MaterialShaderLibrary lib;
+	using B = HE::MaterialShaderLibrary::Backend;
+	for (const B backend : { B::Metal, B::GLSL410, B::HLSL, B::SpirV })
+	{
+		CAPTURE(static_cast<int>(backend));
+		const auto& out = lib.fragment(std::hash<std::string>{}(glsl), glsl, backend);
+		CHECK_MESSAGE(out.ok, "cross-compile failed: ", out.log);
+	}
+}
 #endif
+
+TEST_CASE("The shipped UI effect materials are exactly what the builders make")
+{
+	// Generated (mat_gen) and committed, like the auto landscape below: a change
+	// to UIEffectMaterials.cpp without re-running the generator would ship the
+	// old graph. Also pins the UUID a widget's Material slot resolves to and
+	// that the file carries its shader (the packer ships the baked text).
+	const std::filesystem::path dir =
+		std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent" / "Materials";
+	ContentManager cm(dir.string());
+	for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+	{
+		const auto kind = static_cast<HE::UIEffectMaterial>(i);
+		const std::string file = std::string(HE::uiEffectMaterialName(kind)) + ".hasset";
+		CAPTURE(file);
+		REQUIRE(std::filesystem::exists(dir / file));
+		const HE::UUID id = cm.loadAsset(file);
+		// mat_gen's block is 0x600, and these follow its four materials.
+		CHECK(id == HE::UUID{ 0x0000000000000604ULL + static_cast<uint64_t>(i), 1 });
+		const MaterialAsset* m = cm.getMaterial(id);
+		REQUIRE(m);
+		CHECK_MESSAGE(m->nodeGraphJson == HE::materialGraphToJson(HE::buildUIEffectMaterial(kind)),
+		              "re-run mat_gen and commit EditorDeps/EngineContent/Materials/" << file);
+		CHECK(m->domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+		CHECK_FALSE(m->customShaderFragGlsl.empty());
+		CHECK(m->graphParamNames.size() == HE::uiEffectMaterialParams(kind).size());
+	}
+}
 
 TEST_CASE("The shipped M_AutoLandscape.hasset is exactly what the builder makes")
 {
@@ -6437,6 +6509,101 @@ TEST_CASE("D3D12: a lit graph material's PSO needs the FULL material root signat
 			const std::string why = drainInfoQueue(w);
 			CHECK_MESSAGE(SUCCEEDED(hr), "the PLAIN PS failed against the pre-cluster signature, hr=", hr, ": ", why);
 		}
+	}
+}
+
+// A UI quad's material (Thema 342): MaterialShaderLibrary::uiVertex with the UI-domain fragment, which D3D12Renderer
+// builds under HE::d3d12mat::UIMaterialRootSignature with the UI canvas PSO's state (no input layout, no depth, RGBA8).
+// Every UI material the engine builds itself has to make a PSO there; heBackdrop (t9) is what the mesh signature lacks.
+TEST_CASE("D3D12: UI-domain materials build against the UI material root signature (WARP, Thema 342)")
+{
+	using Microsoft::WRL::ComPtr;
+	using B = HE::MaterialShaderLibrary::Backend;
+	WarpDevice w;
+	const bool haveWarp = createWarpDevice(w);
+	REQUIRE_MESSAGE(haveWarp, w.log);
+
+	HE::MaterialShaderLibrary lib;
+	std::string err;
+	const auto& uv = lib.uiVertex(B::HLSL);
+	REQUIRE_MESSAGE(uv.ok, uv.log);
+	ComPtr<ID3DBlob> vs = fxcBlob(uv.source, "vs_5_0", err);
+	REQUIRE_MESSAGE(vs.Get() != nullptr, "uiVertex: ", err);
+
+	HE::d3d12mat::UIMaterialRootSignature uiDesc;
+	HE::d3d12mat::DescribeUIMaterialRootSignature(uiDesc);
+	HE::d3d12mat::MaterialRootSignature meshDesc;
+	HE::d3d12mat::DescribeMaterialRootSignature(meshDesc);
+	ComPtr<ID3D12RootSignature> uiRs, meshRs;
+	{
+		const HRESULT hr = makeRootSignature(w.device.Get(), uiDesc.desc, uiRs, err);
+		const std::string why = drainInfoQueue(w);
+		REQUIRE_MESSAGE(SUCCEEDED(hr), "UI material root signature: ", err, why);
+		REQUIRE(SUCCEEDED(makeRootSignature(w.device.Get(), meshDesc.desc, meshRs, err)));
+	}
+	const auto psoAgainst = [&](ID3D12RootSignature* rs, ID3DBlob* ps, ComPtr<ID3D12PipelineState>& out)
+	{
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+		pd.pRootSignature = rs;
+		pd.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+		pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+		pd.SampleMask               = UINT_MAX;
+		pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+		pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+		pd.PrimitiveTopologyType    = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		pd.NumRenderTargets         = 1;
+		pd.RTVFormats[0]            = DXGI_FORMAT_R8G8B8A8_UNORM;
+		pd.SampleDesc.Count         = 1;
+		pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		return w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&out));
+	};
+	const auto pixelShader = [&](const MaterialGraph& g)
+	{
+		const std::string glsl = HE::generateFragment(g).glsl;
+		const auto& f = lib.fragment(std::hash<std::string>{}(glsl), glsl, B::HLSL);
+		REQUIRE_MESSAGE(f.ok, f.log);
+		std::string e;
+		ComPtr<ID3DBlob> ps = fxcBlob(f.source, "ps_5_0", e);
+		REQUIRE_MESSAGE(ps.Get() != nullptr, "UI pixel shader: ", e);
+		return ps;
+	};
+
+	HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
+	for (HE::UIStateEffect& e : fx)
+	{ e.glow = { 0.4f, 0.7f, 1.0f, 0.8f }; e.sheen = 0.5f; e.desaturate = 0.5f; }
+	std::vector<std::pair<std::string, MaterialGraph>> graphs = {
+		{ "state effects", HE::buildUIStateEffectMaterial(fx) },
+		{ "radial fill",   HE::buildUIRadialFillMaterial() },
+		{ "backdrop",      backdropGraph() },
+	};
+	for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+	{
+		const auto kind = static_cast<HE::UIEffectMaterial>(i);
+		graphs.emplace_back(HE::uiEffectMaterialName(kind), HE::buildUIEffectMaterial(kind));
+	}
+	for (const auto& [name, graph] : graphs)
+	{
+		CAPTURE(name);
+		const ComPtr<ID3DBlob> ps = pixelShader(graph);
+		ComPtr<ID3D12PipelineState> pso;
+		const HRESULT hr = psoAgainst(uiRs.Get(), ps.Get(), pso);
+		const std::string why = drainInfoQueue(w);
+		CHECK_MESSAGE(SUCCEEDED(hr), "PSO against the UI signature failed, hr=", hr, ": ", why);
+	}
+
+	// The registers the renderer feeds: HeUI on b8 (through the root parameter a mesh uses for the WPO vertex's
+	// HeLighting) and heBackdrop on t9. The mesh signature has no t9 and must refuse it.
+	const ComPtr<ID3DBlob> glass = pixelShader(backdropGraph());
+	const std::vector<Binding> b = reflectBindings(glass.Get());
+	CHECK(binds(b, D3D_SIT_CBUFFER, 8));
+	CHECK(binds(b, D3D_SIT_TEXTURE, HE::d3d12mat::kUIBackdropReg));
+	CHECK(uiDesc.params[HE::d3d12mat::kRootLightCBVS].Descriptor.ShaderRegister == 8);
+	{
+		ComPtr<ID3D12PipelineState> pso;
+		const HRESULT hr = psoAgainst(meshRs.Get(), glass.Get(), pso);
+		const std::string why = drainInfoQueue(w);
+		CHECK_MESSAGE(hr == E_INVALIDARG, "the mesh signature accepted the backdrop PS (hr=", hr, "): ", why);
+		CHECK(pso.Get() == nullptr);
 	}
 }
 

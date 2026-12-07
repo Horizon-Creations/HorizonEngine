@@ -429,6 +429,7 @@ endif()
 # ─── HorizonRendering DLL ──────────────────────────────────────────────────────
 add_library(HorizonRendering SHARED
     src/RenderExtractor.cpp
+    src/WorldWidgetPlates.cpp
     src/FoliageExtract.cpp
     src/RenderWorld.cpp
     src/FrustumCuller.cpp
@@ -505,7 +506,7 @@ else()
 endif()
 message(STATUS "HorizonRendering: backends linked (${HE_RUNTIME_FLAVOR}): ${HR_BACKENDS}")
 
-# HorizonScene is PRIVATE: only RenderExtractor.cpp touches the ECS —
+# HorizonScene is PRIVATE: only RenderExtractor.cpp and WorldWidgetPlates.cpp touch the ECS —
 # the dependency must never leak to consumers of HorizonRendering.
 target_link_libraries(HorizonRendering
     PUBLIC  HorizonCore

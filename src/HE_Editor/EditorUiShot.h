@@ -20,7 +20,7 @@ namespace HE::Ed::UiShot
 	//   HE_DUMP_UI=<dir>  HE_DUMP_UI_TRIGGER=<file>
 	//
 	// When the trigger file appears, its one line "<name> [frames] [x y]
-	// [band=N]" is read: the next `frames` frames (default 1) go to
+	// [band=N] [click]" is read (click: left click at x y within the burst, needs 4+ frames):the next `frames` frames (default 1) go to
 	// <dir>/<name>-000.bmp, -001 ..., each logged with its frame number and
 	// ImGui time; with x y the mouse is put there for the burst (a hover in a
 	// window nobody can point at); band=N writes only the bottom N rows. The
