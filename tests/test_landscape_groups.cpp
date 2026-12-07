@@ -454,6 +454,16 @@ TEST_CASE("Seasons (Thema 330 step 5): the layout puts every season block once a
 		CHECK_FALSE(HE::autoLandscapeRoleHasSeasons(l, 3));   // snow is procedural
 	}
 	CHECK(HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Desert).blocks == HE::kAutoLandscapeRoleCount);
+	CHECK_FALSE(HE::autoLandscapeHasSeasons(HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Desert)));
+	// Memory: rock never changes, earth is tinted, forest leaves come from a slice the arrays already hold.
+	const HE::AutoLandscapeSeasonLayout forest = HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Forest);
+	CHECK(forest.blocks == HE::kAutoLandscapeRoleCount);
+	CHECK(forest.leafRole >= 0);
+	CHECK(HE::autoLandscapeHasSeasons(forest));
+	int extra = 0;
+	for (int i = 0; i < HE::kAutoLandscapeGroupCount; ++i)
+		extra += HE::autoLandscapeSeasonLayout(static_cast<AutoLandscapeGroupId>(i)).blocks - HE::kAutoLandscapeRoleCount;
+	CHECK(extra == 6);
 }
 
 TEST_CASE("Seasons (Thema 330 step 5): a group's season material reads blocks A and B through MF_Season")
@@ -467,7 +477,7 @@ TEST_CASE("Seasons (Thema 330 step 5): a group's season material reads blocks A 
 		CAPTURE(g.name);
 		const HE::AutoLandscapeGraph plain = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id);
 		const HE::AutoLandscapeGraph seas  = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id, false, false, true);
-		if (l.blocks == HE::kAutoLandscapeRoleCount)
+		if (!HE::autoLandscapeHasSeasons(l))
 		{
 			CHECK(HE::materialGraphToJson(seas.graph) == HE::materialGraphToJson(plain.graph));   // no season: nothing changes
 			continue;

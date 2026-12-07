@@ -23,24 +23,17 @@ import urllib.request
 import zipfile
 
 # <group> -> <role label without the space> -> <season> -> [v1, v2, v3]; "acg:" = ambientCG, else Poly Haven.
+# Only the grass roles change texture with the season (Connor, 2026-12-07): rock stays, earth and the
+# forest floor are tinted in the material, forest autumn leaves come from a slice the arrays already hold.
 PLAN = {
- "Forest": {
-  "ForestFloor": {"Spring": ["forrest_ground_01", "forest_leaves_02", "acg:Ground037"],
-                  "Autumn": ["forest_leaves_04", "leaves_forest_ground", "forest_floor"],
-                  "Winter": ["winter_leaves", "dry_decay_leaves", "forest_ground_06"]}},
  "Grassland": {
   "Meadow": {"Spring": ["leafy_grass", "acg:Grass004", "acg:Ground037"],
              "Autumn": ["forest_leaves_02", "withered_grass", "forest_floor"],
-             "Winter": ["raked_dirt", "brown_mud_03", "winter_leaves"]}},
+             "Winter": ["dry_decay_leaves", "brown_mud_03", "winter_leaves"]}},
  "Mountains": {
   "Grass": {"Spring": ["acg:Grass004", "leafy_grass", "acg:Grass003"],
             "Autumn": ["forest_floor", "forest_leaves_02", "leaves_forest_ground"],
-            "Winter": ["withered_grass", "raked_dirt", "dry_decay_leaves"]},
-  "Dirt": {"Spring": ["brown_mud_02", "brown_mud_03", "forest_ground_05"],
-           "Autumn": ["forest_leaves_04", "park_dirt", "leaves_forest_ground"],
-           "Winter": ["brown_mud", "rocks_ground_08", "forest_ground_06"]},
-  "Rock": {"Spring": ["mossy_rock", "lichen_rock", "rock_3"],
-           "Autumn": ["rock_04", "rock_face_04", "leaf_scattered_gravel"]}},
+            "Winter": ["withered_grass", "brown_mud_03", "dry_decay_leaves"]}},
 }
 
 UA = {"User-Agent": "curl/8"}

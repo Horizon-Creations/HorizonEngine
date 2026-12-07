@@ -68,7 +68,7 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
 {
     const AutoLandscapeGroup& group = autoLandscapeGroup(groupId);
     // Season blocks (Thema 330 step 5): not in the mix material, whose fat arrays hold one block per group role.
-    const bool seasonal = seasons && !mixed && autoLandscapeSeasonLayout(groupId).blocks > kAutoLandscapeRoleCount;
+    const bool seasonal = seasons && !mixed && autoLandscapeHasSeasons(autoLandscapeSeasonLayout(groupId));
     const AutoLandscapeSeasonLayout seasonLayout = autoLandscapeSeasonLayout(groupId);
     AutoLandscapeGraph r;
     Wire w{ r.graph };
@@ -218,6 +218,16 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         const int nc = w.op(T::Add, 2, { { w.op(T::Multiply, 2, { { n }, { w.constF(0.998f, 2) } }) }, { w.constF(0.001f, 2) } });
         seasonPick = w.op(T::Greater, 2, { { seasonCall, 3 }, { nc } });   // 0 at Blend 0, 1 at Blend 1
     }
+    // The season colour of a tinted role: the four tints by MF_Season's weights (pins 4..7, they sum to 1).
+    int seasonTint = -1;
+    if (seasonal)
+        for (int k = 0; k < kAutoLandscapeSeasonCount; ++k)
+        {
+            const int c = w.node(T::ConstColor, 2);
+            for (int ch = 0; ch < 3; ++ch) r.graph.findNode(c)->p[ch] = kAutoLandscapeSeasonTint[k][ch];
+            const int part = w.op(T::Multiply, 2, { { c }, { seasonCall, 4 + k } });
+            seasonTint = seasonTint < 0 ? part : w.op(T::Add, 2, { { seasonTint }, { part } });
+        }
     // Which two groups a fragment mixes, and A's weight in the pair (mix material only).
     int pick = -1, pickMix = -1, four = -1;   // pick: pins 0 (A), 1 (B), 2 (Mix)
     if (mixed)
@@ -287,6 +297,12 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
             };
             const int slice = w.op(T::Lerp, 2, { { blockOf(1) }, { blockOf(2) }, { seasonPick } });
             return layerAt(slice, uv, seed, variant);
+        }
+        if (seasonal && seasonLayout.tint[static_cast<int>(L)])
+        {
+            LayerReads lr = layerAt(role, uv, seed, variant);
+            lr.albedo = w.op(T::Multiply, 2, { { lr.albedo }, { seasonTint } });
+            return lr;
         }
         if (!mixed) return layerAt(role, uv, seed, variant);
         // Two groups' slices on the same hex grid, blended by A's weight: only the slice differs, so
@@ -484,8 +500,29 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         grass = rvt ? plainSand() : makeSand();
     }
     else
+    {
         grass = byPatch({ { layer(AutoLandscapeLayer::Grass, uvGround, 11, 0), layer(AutoLandscapeLayer::Grass, uvGround, 11, 1),
                             layer(AutoLandscapeLayer::Grass, uvGround, 11, 2) } }, -1, 2);
+        // Seasons: fallen leaves on the ground (Forest). The leaf texture is a slice the arrays already hold; it covers the
+        // ground in world-noise patches as autumn comes (all of it at autumn's peak), stays through half of winter (the
+        // winter tint darkens it) and is gone by spring. Read only where it shows (an If, outside the variant gates).
+        if (seasonal && seasonLayout.leafRole >= 0)
+        {
+            const int amount = w.op(T::Add, 2, { { seasonCall, 6 }, { w.op(T::Multiply, 2, { { seasonCall, 7 }, { halfC } }) } });
+            const int n      = w.op(T::Saturate, 2, { { w.op(T::Multiply, 2, { { w.op(T::Subtract, 2, { { worldFbm(5.0f) }, { w.constF(0.3f, 2) } }) },
+                                                                             { w.constF(2.5f, 2) } }) } });
+            // cover = smoothstep(n - 0.1, n + 0.1, amount * 1.2): 0 at amount 0, everywhere at amount 1, soft patch edges.
+            const int a12    = w.op(T::Multiply, 2, { { amount }, { w.constF(1.2f, 2) } });
+            const int cover  = w.op(T::Smoothstep, 2, { { w.op(T::Subtract, 2, { { n }, { w.constF(0.1f, 2) } }) },
+                                                        { w.op(T::Add, 2, { { n }, { w.constF(0.1f, 2) } }) }, { a12 } });
+            LayerReads leaves = layerAt(w.constF(static_cast<float>(seasonLayout.leafRole), 2), uvGround, 13, seasonLayout.leafVariant);
+            leaves.albedo = w.op(T::Multiply, 2, { { leaves.albedo }, { seasonTint } });
+            gate(leaves, w.op(T::Greater, 2, { { cover }, { w.constF(0.0f, 2) } }), 2);
+            const Surface s = blend({ grass.albedo, grass.normal, grass.mask }, leaves, cover, 2);
+            grass.albedo = s.albedo; grass.normal = s.normal; grass.mask = s.mask;
+            grass.height = w.op(T::SplitRGBA, 2, { { grass.mask } });
+        }
+    }
     // Dirt's variants are put together at its gate (the Ground block).
     const Variants dirtV{ { layer(AutoLandscapeLayer::Dirt, uvGround, 23, 0), layer(AutoLandscapeLayer::Dirt, uvGround, 23, 1),
                             layer(AutoLandscapeLayer::Dirt, uvGround, 23, 2) } };

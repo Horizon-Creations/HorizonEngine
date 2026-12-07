@@ -15,6 +15,16 @@ Arrays kommt. Gepackt und hochgeladen ist noch nichts: das braucht Schritt 5 (Ja
 
 ## 2. Auswahl
 
+**Stand 7.12.2026 (Connor: „Stein ändert sich nicht, Erde färben, Laub statt eigener Texturen“):** nur noch die
+Gras-Rollen bekommen eigene Jahreszeit-Texturen (Grassland `Meadow`, Mountains `Grass`, je Frühling/Herbst/Winter).
+Fels bleibt Sommer. Erde (Mountains/Grassland `Dirt`/`Bare Soil`, Forest `ForestFloor`/`Roots`) wird im Material per
+Jahreszeit-Tönung gefärbt (`kAutoLandscapeSeasonTint`). Das Herbstlaub im Wald ist ein Overlay im Material aus der
+schon vorhandenen Slice forest_leaves_02 (Roots v3), nach Welt-Rauschen fleckig verteilt; Decals sind dafür
+ungeeignet (nur Deferred/Metal/D3D, nicht in den RVT-Seiten, ein Projektor je Entity). Zusatzblöcke 14 → 6:
+BC7 etwa 672 → 288 MB, RGBA8-Master etwa 2,8 → 1,2 GB. Die Tabelle unten ist die alte, volle Auswahl; gültig
+ist `PLAN` im Skript (Meadow-Winter jetzt dry_decay_leaves statt raked_dirt, Mountains-Grass-Winter brown_mud_03).
+
+
 | Gruppe / Rolle | Frühling (v1, v2, v3) | Herbst | Winter |
 |---|---|---|---|
 | Forest / ForestFloor | forrest_ground_01, forest_leaves_02, Ground037* | forest_leaves_04, leaves_forest_ground, forest_floor | winter_leaves, dry_decay_leaves, forest_ground_06 |
@@ -103,4 +113,5 @@ Die Dateien liegen nicht in git (wie die Sommer-Quellen); das Skript ist die Que
 - **Decisions taken:** Rock ohne Winter; Frühlingsgras von ambientCG; Dateinamen `<Rolle>_<Jahreszeit>_<Map>[_vN]` wie im Plan.
 - **Decisions suggested, not taken:** Plan Abschnitt 5, Punkte 2 und 3 (Mountains-Speicher, neue Array-Ids) bleiben bei Connor.
 - **Traps:** ambientCG liefert nur ZIPs (2K-PNG, ~70 MB je Set); Normal heißt dort `NormalGL`, `stage` benennt um. Poly Haven will einen User-Agent.
+- **Update 7.12.:** nur Meadow + Mountains Grass mit eigenen Texturen; Fels fix, Erde getönt, Wald-Laub als Material-Overlay (Abschnitt 2).
 - **Next steps:** 1. Schritt 5 (Pack/Builder mit Jahreszeit-Blöcken), liest `<staging>/<Gruppe>` aus `stage`. 2. Schritt 6. 3. Packen mit `--compress`, Upload über `content_sync_put` (Connor gibt frei). 4. Vier Jahreszeiten im Bild auf allen Backends.

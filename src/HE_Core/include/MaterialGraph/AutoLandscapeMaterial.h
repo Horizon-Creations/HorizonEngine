@@ -223,32 +223,42 @@ inline constexpr int autoLandscapeGroupOfMaterial(const UUID& id)
 }
 
 // ── Seasons (Thema 330 step 5, docs/seasons-plan-2026-12-04.md 3d) ─────────────────────────────
-// A role may read another texture per season. The arrays then hold more BLOCKS than the four roles: block b is
-// V slices (b * V + variant), the four summer blocks first (role r = block r, so summer reads what it always read),
-// then one block per (role, season) that has a texture of its own, in role then season order. A season without one
-// reads the summer block (decision E4); Snow is procedural and Desert has none. The Groups pin is the block count,
-// so V = depth / blocks in the shader like before; the last slice stays WetGround (unread).
+// Three ways a role follows the season, cheapest first (Connor, 7.12.: stone does not change, earth is coloured, leaves
+// lie on the forest floor instead of a texture per season):
+//   * nothing: rock (and the procedural snow / sand) look the same all year;
+//   * a colour: `tint` roles multiply their albedo by kAutoLandscapeSeasonTint, blended by MF_Season's four weights
+//     (summer is white, so summer is the material as it was);
+//   * own textures: only the grass roles. The arrays then hold more BLOCKS than the four roles: block b is V slices
+//     (b * V + variant), the four summer blocks first (role r = block r), then one block per (role, season) with a
+//     texture, in role then season order. A season without one reads the summer block. The Groups pin is the block
+//     count, so V = depth / blocks in the shader like before; the last slice stays WetGround (unread).
+// And `leafRole`: in autumn (and fading through winter) role 0 is covered in patches by a leaf texture that is already
+// in the group's arrays (leafRole's variant leafVariant), so the forest floor needs no season set at all.
 // Season order is MF_Season's: 0 spring, 1 summer, 2 autumn, 3 winter.
 inline constexpr int kAutoLandscapeSeasonCount = 4;
 inline constexpr const char* kAutoLandscapeSeasonNames[kAutoLandscapeSeasonCount] = { "Spring", "Summer", "Autumn", "Winter" };
+// Linear albedo factors of a tinted role: spring damp and a touch green, autumn warm, winter dull and dark.
+inline constexpr float kAutoLandscapeSeasonTint[kAutoLandscapeSeasonCount][3] = {
+    { 0.84f, 0.86f, 0.80f }, { 1.0f, 1.0f, 1.0f }, { 1.0f, 0.88f, 0.74f }, { 0.76f, 0.76f, 0.78f } };
 struct AutoLandscapeSeasonLayout
 {
-    int blocks;                                                     // summer blocks (4) + season blocks
-    int block[kAutoLandscapeRoleCount][kAutoLandscapeSeasonCount];  // [role][season] -> block
+    int  blocks;                                                     // summer blocks (4) + season blocks
+    int  block[kAutoLandscapeRoleCount][kAutoLandscapeSeasonCount];  // [role][season] -> block
+    bool tint[kAutoLandscapeRoleCount];                              // the role's albedo takes the season colour
+    int  leafRole = -1, leafVariant = 0;                             // the leaf cover on role 0 (-1: none)
 };
-// Which roles have which seasons (the textures of docs/seasons-textures-2026-12-06.md). Mountains Rock has no winter
-// set (snow on rock is the weather's), so its winter is the summer block.
 inline constexpr AutoLandscapeSeasonLayout autoLandscapeSeasonLayout(AutoLandscapeGroupId id)
 {
     switch (id)
     {
-        case AutoLandscapeGroupId::Mountains:
-            return { 12, { { 4, 0, 5, 6 }, { 7, 1, 8, 9 }, { 10, 2, 11, 2 }, { 3, 3, 3, 3 } } };
-        case AutoLandscapeGroupId::Forest:
-        case AutoLandscapeGroupId::Grassland:
-            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } } };
-        default:
-            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } } };
+        case AutoLandscapeGroupId::Mountains:   // Grass has its own seasons, Dirt is coloured, Rock stays
+            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, true, false, false } };
+        case AutoLandscapeGroupId::Grassland:   // Meadow has its own seasons, Bare Soil is coloured, Stones stay
+            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, true, false, false } };
+        case AutoLandscapeGroupId::Forest:      // floor and roots coloured, leaves from Roots' third variant (forest_leaves_02)
+            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { true, true, false, false }, 1, 2 };
+        default:                                // Desert: sand, hardpan and sandstone do not change
+            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, false, false, false } };
     }
 }
 // Does `role` read anything but its summer block?
@@ -256,6 +266,13 @@ inline constexpr bool autoLandscapeRoleHasSeasons(const AutoLandscapeSeasonLayou
 {
     for (int s = 0; s < kAutoLandscapeSeasonCount; ++s)
         if (l.block[role][s] != role) return true;
+    return false;
+}
+// Does the group follow the season at all (blocks, a tint or leaves)?
+inline constexpr bool autoLandscapeHasSeasons(const AutoLandscapeSeasonLayout& l)
+{
+    if (l.blocks > kAutoLandscapeRoleCount || l.leafRole >= 0) return true;
+    for (bool t : l.tint) if (t) return true;
     return false;
 }
 
