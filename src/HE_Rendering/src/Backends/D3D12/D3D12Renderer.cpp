@@ -18275,6 +18275,159 @@ bool D3D12Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     return ok;
 }
 
+// ─── The game frame's UI pass into a picture (MCP widget_screenshot) ──────────
+// The contract is in IRenderer.h; the steps are GL's (OpenGLRenderer.cpp,
+// RenderUIImage): a target of its own per call, renderUIPass12 — the pass
+// DrawViewportFrame runs — on a borrowed uiObjects list, read back. Recorded the
+// way RenderSceneImage and CaptureViewport record theirs: the GPU is flushed
+// first, so p.frameIndex's allocator and every per-frame ring the pass writes
+// (m_uiCB, the UI material rings) are idle, and the next Render() lands on the
+// same slot and simply resets them. The pass's PSO writes R8G8B8A8_UNORM
+// (uiPsoDesc), so the target is that format and the bytes need no swizzle.
+bool D3D12Renderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                  uint32_t width, uint32_t height,
+                                  const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.cmdQueue || !p.cmdList || !p.m_uiPSO || !p.m_uiAtlasHeap) return false;
+    if (p.rvtStill.kept) rvtStillLeave();   // as CaptureViewport: a kept RVT page set is not this call's business
+    const UINT W = static_cast<UINT>(std::clamp(static_cast<int>(width),  1, 8192));
+    const UINT H = static_cast<UINT>(std::clamp(static_cast<int>(height), 1, 8192));
+    const size_t rowBytes = static_cast<size_t>(W) * 4;
+    const bool hasBackground = rgba.size() == rowBytes * H;
+
+    // Every resource first, so a failure returns before the command list is opened.
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC td{};
+    td.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width            = W;
+    td.Height           = H;
+    td.DepthOrArraySize = 1;
+    td.MipLevels        = 1;
+    td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;   // uiPsoDesc's RTVFormats[0]
+    td.SampleDesc.Count = 1;
+    td.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv{};
+    cv.Format = td.Format;
+    cv.Color[0] = clear.r; cv.Color[1] = clear.g; cv.Color[2] = clear.b; cv.Color[3] = clear.a;
+    D3D12_RESOURCE_STATES targetState = hasBackground ? D3D12_RESOURCE_STATE_COPY_DEST
+                                                      : D3D12_RESOURCE_STATE_RENDER_TARGET;
+    ComPtr<ID3D12Resource> target;
+    if (FAILED(p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, targetState, &cv,
+                                                 IID_PPV_ARGS(&target))))
+        return false;
+
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
+    rtvHd.NumDescriptors = 1;
+    rtvHd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    if (FAILED(p.device->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(&rtvHeap)))) return false;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    p.device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+
+    // One footprint (row pitch aligned by the runtime) serves the upload and the readback alike.
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    p.device->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
+
+    ComPtr<ID3D12Resource> readback;
+    {
+        D3D12_HEAP_PROPERTIES rh{}; rh.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = total; rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_UNKNOWN; rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(p.device->CreateCommittedResource(&rh, D3D12_HEAP_FLAG_NONE, &rd,
+                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))))
+            return false;
+    }
+
+    // The picture behind the UI, row by row into the footprint's pitch. Alive until the wait below: read at execute time.
+    ComPtr<ID3D12Resource> upload;
+    if (hasBackground)
+    {
+        void* mapped = nullptr;
+        upload = p.createUploadBuffer(total, &mapped);
+        if (!upload || !mapped) return false;
+        for (UINT y = 0; y < H; ++y)
+            std::memcpy(static_cast<uint8_t*>(mapped) + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch,
+                        rgba.data() + static_cast<size_t>(y) * rowBytes, rowBytes);
+        upload->Unmap(0, nullptr);
+    }
+
+    p.waitForAllFrames();
+    const UINT fi = p.frameIndex;
+    // DrawScene's per-frame reset, which this pass has no frame of its own to run: the UI material path takes slots from both.
+    p.m_matDrawCursor[fi] = 0;
+    p.m_matSrvCursor[fi]  = 0;
+    p.cmdAllocators[fi]->Reset();
+    p.cmdList->Reset(p.cmdAllocators[fi].Get(), nullptr);
+    ID3D12GraphicsCommandList* cl = p.cmdList.Get();
+
+    if (hasBackground)
+    {
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource       = upload.Get();
+        src.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = fp;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource        = target.Get();
+        dst.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = 0;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        p.barrier12(cl, target.Get(), targetState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        targetState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    if (!hasBackground)
+    {
+        const float clearColor[4] = { clear.r, clear.g, clear.b, clear.a };
+        cl->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+    }
+    const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H), 0.0f, 1.0f };
+    const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(W), static_cast<LONG>(H) };
+    cl->RSSetViewports(1, &vp);
+    cl->RSSetScissorRects(1, &sc);
+
+    // The game frame's own UI pass, on a borrowed list (GL's RenderUIImage does the same swap).
+    std::vector<UIRenderObject> saved;
+    saved.swap(p.m_renderWorld.uiObjects);
+    p.m_renderWorld.uiObjects = uiObjects;
+    p.renderUIPass12(cl, static_cast<int>(fi), static_cast<int>(W), static_cast<int>(H), m_contentManager);
+    p.m_renderWorld.uiObjects.swap(saved);
+
+    p.barrier12(cl, target.Get(), targetState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    {
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource        = target.Get();
+        src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource       = readback.Get();
+        dst.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = fp;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+    cl->Close();
+    ID3D12CommandList* lists[] = { cl };
+    p.cmdQueue->ExecuteCommandLists(1, lists);
+    p.waitForAllFrames();
+    p.drainGpuDebugMessages();   // this list never reaches Render(), which is where they are otherwise logged
+
+    void* mapped = nullptr;
+    const D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(total) };
+    if (FAILED(readback->Map(0, &readRange, &mapped)) || !mapped) return false;
+    rgba.resize(rowBytes * H);
+    for (UINT y = 0; y < H; ++y)
+        std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+                    static_cast<const uint8_t*>(mapped) + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch,
+                    rowBytes);
+    const D3D12_RANGE noWrite{ 0, 0 };
+    readback->Unmap(0, &noWrite);
+    return true;
+}
+
 // ─── Any world into a preview target ──────────────────────────────────────────
 // The contract is in IRenderer.h; the steps are GL's (OpenGLRenderer.cpp) and
 // D3D11's: sky first without depth, grid lines that write no depth, static and

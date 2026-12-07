@@ -124,6 +124,8 @@ public:
 	// below is the part of Render() this borrows, the swapchain half stays behind.
 	bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
 	                       std::vector<uint8_t>& rgba) override;
+	bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects, uint32_t width, uint32_t height,
+	                    const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
 	// Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md): the page pool, one page table per consumer
 	// material, the per-landscape material swap. A page is RenderSceneImage's raw frame copied into a pool slice.
 	bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;

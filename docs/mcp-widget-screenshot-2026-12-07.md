@@ -32,8 +32,10 @@ ein Wegwerf-`WidgetManager` auf einer `HorizonCode::Runtime` mit den Design-Time
 Sprache kommen aus dem Widget-Manager der Editor-Welt. Gezeichnet wird von
 `IRenderer::RenderUIImage` (neu): Metal fährt `EncodeUIPass` (derselbe UI-Pass wie Frame und
 Designer, inkl. Backdrop-Schnitt) in eigene Ziele und liest zurück; Software rastert auf der CPU.
-GL, Vulkan, D3D11/12 haben (noch) keinen Readback und bekommen das Bild des Software-Rasterizers,
-wie der Designer dort auch.
+OpenGL (`RenderUIPass` in ein eigenes FBO), Vulkan (`runUIPass` mit `m_uiViewportRP` in ein eigenes
+RGBA8-Bild, ein Submit mit Warten), D3D11 (`renderUIPass` in ein eigenes Ziel, Staging-Readback)
+und D3D12 lesen ebenfalls zurück (Nachtrag unten); nur wenn ein Backend `false` liefert, kommt das
+Bild des Software-Rasterizers.
 
 **Nur lesend.** Das Asset wird gelesen, wie der ContentManager es hält (die letzte committete
 Designer-Änderung eingeschlossen, die auch Play laden würde). Overrides landen nur in der
@@ -94,11 +96,11 @@ premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
   hätte 2). Safe-Area-Insets 0.
 - Zeitpunkt t = 0: kein Tick, also keine laufenden Animationen/Clips, kein Hover/Fokus außer
   Start-Fokus.
-- GL/Vulkan/D3D: Software-Bild (CPU-Materialien nur für CPU-auswertbare Knoten).
+- Backdrop-Materialien zeichnen auf Vulkan im Screenshot schlicht (ihr Schnappschuss gehört dem
+  Viewport, nicht dem eigenen Ziel).
 
 **Nächste Schritte**
-1. `RenderUIImage` für OpenGL (Readback existiert in `RenderUIPreview` schon für den Dump).
-2. Optional `displayScale`-Argument für `ConstantPixel`/Retina.
+1. Optional `displayScale`-Argument für `ConstantPixel`/Retina.
 
 ## Nachtrag: Claims — welches Asset ein MCP-Client gerade bearbeitet
 
@@ -162,3 +164,22 @@ ImGui-Oberfläche (`HE_DUMP_LIVE` zeigt nur den Viewport).
 `widget_save` schreibt einen offenen Tab auch während Play, wie der Save-Button und Strg+S des
 Designers (beide ohne Play-Sperre). Die Bearbeitungs-Tools bleiben in Play gesperrt. Live in Play
 nicht ausprobiert (kein MCP-Weg, Play zu starten).
+
+## Nachtrag: `RenderUIImage` auf allen GPU-Backends
+
+- **OpenGL**: eigenes FBO je Aufruf, `RenderUIPass` auf geliehener Liste, `glReadPixels`, Zeilen
+  gespiegelt (GL ist bottom-up; der Hintergrund geht gespiegelt hinein). Der UI-Pass blendet Alpha
+  jetzt „over“ (`glBlendFuncSeparate(..., ONE, ONE_MINUS_SRC_ALPHA)` statt a·a) — Farbe unverändert,
+  aber ein transparentes Ziel trägt die richtige Deckung.
+- **Vulkan**: eigenes RGBA8-Bild + Framebuffer auf `m_uiViewportRP`, Clear bzw. Hintergrund per
+  Kopie, `runUIPass` ohne Restart-Framebuffer, Kopie in einen Host-Puffer, `vkQueueWaitIdle` davor
+  und danach. Blend war schon „over“.
+- **D3D11**: eigenes RGBA8-Ziel, `renderUIPass`, Staging-Map; Szene-Pipeline danach wieder gebunden
+  wie `RenderWorldPreview`. Blend war schon „over“.
+- **D3D12**: siehe Commit.
+
+**Verifiziert** (macOS, Release-Editor, `HE_DUMP_RHI`): Metal, OpenGL und Vulkan liefern dasselbe
+Bild von `UI/Slide.hasset` bei 960×540, deckend und transparent (gegen Metal: OpenGL 0,00 %,
+Vulkan 0,12 % der Pixel > 16 Stufen, Kantenglättung); `renderer` meldet jeweils das eigene Backend.
+**Nicht verifiziert**: D3D11 und D3D12 — auf diesem Mac nicht baubar, erst die Windows-CI kompiliert
+sie; live nie gelaufen.

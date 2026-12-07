@@ -12106,6 +12106,107 @@ void* D3D11Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     return wp.ldrSRV.Get();
 }
 
+// ─── The UI pass read back (MCP widget_screenshot) ────────────────────────────
+// The contract is in IRenderer.h; the steps are GL's RenderUIImage: a target of
+// its own per call (RGBA8 UNORM, the viewport target the frame's UI pass draws
+// into), the background uploaded into it or a clear, renderUIPass on a borrowed
+// list, a staging readback. D3D rows already run top-down. The UI blend state
+// blends alpha "over" (createUIPipeline), so a transparent clear comes back
+// premultiplied. Target, viewport and the scene pipeline are put back the way
+// RenderWorldPreview does.
+bool D3D11Renderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                  uint32_t width, uint32_t height,
+                                  const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.context || !p.uiVS) return false;
+    const int W = std::clamp(static_cast<int>(width),  1, 8192);
+    const int H = std::clamp(static_cast<int>(height), 1, 8192);
+    const size_t rowBytes = static_cast<size_t>(W) * 4;
+    const bool hasBackground = rgba.size() == rowBytes * H;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(W); td.Height = static_cast<UINT>(H);
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem     = rgba.data();
+    init.SysMemPitch = static_cast<UINT>(rowBytes);
+    ComPtr<ID3D11Texture2D>        tex;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(p.device->CreateTexture2D(&td, hasBackground ? &init : nullptr, &tex)) ||
+        FAILED(p.device->CreateRenderTargetView(tex.Get(), nullptr, &rtv)))
+        return false;
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(p.device->CreateTexture2D(&sd, nullptr, &staging))) return false;
+
+    ID3D11DeviceContext* ctx = p.context.Get();
+    ComPtr<ID3D11RenderTargetView> prevRTV;
+    ComPtr<ID3D11DepthStencilView> prevDSV;
+    ctx->OMGetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.GetAddressOf());
+    UINT prevVPCount = 1;
+    D3D11_VIEWPORT prevVP{};
+    ctx->RSGetViewports(&prevVPCount, &prevVP);
+
+    if (!hasBackground)
+    {
+        const float c[4] = { clear.r, clear.g, clear.b, clear.a };
+        ctx->ClearRenderTargetView(rtv.Get(), c);
+    }
+    D3D11_VIEWPORT vp{};
+    vp.Width    = static_cast<float>(W);
+    vp.Height   = static_cast<float>(H);
+    vp.MaxDepth = 1.0f;
+    ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetState(p.rasterState.Get());   // what the frame's UI pass inherits after the post chain
+
+    // The game frame's own UI pass, on a borrowed list: swapping (not copying)
+    // keeps the scene's objects intact even if this throws (GL's rule).
+    std::vector<UIRenderObject> saved;
+    saved.swap(p.m_renderWorld.uiObjects);
+    p.m_renderWorld.uiObjects = uiObjects;
+    p.renderUIPass(ctx, W, H, m_contentManager);
+    p.m_renderWorld.uiObjects.swap(saved);
+
+    // The staging Map waits for the GPU.
+    ctx->CopyResource(staging.Get(), tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const bool ok = SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    if (ok)
+    {
+        rgba.resize(rowBytes * H);
+        const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+        for (int y = 0; y < H; ++y)
+            std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+                        src + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+        ctx->Unmap(staging.Get(), 0);
+    }
+
+    // Scene state back: the next DrawScene assumes its pipeline is bound.
+    ctx->OMSetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.Get());
+    if (prevVPCount > 0) ctx->RSSetViewports(1, &prevVP);
+    ctx->OMSetDepthStencilState(p.depthState.Get(), 0);
+    ctx->RSSetState(p.rasterState.Get());
+    ctx->PSSetSamplers(0, 1, p.sampler.GetAddressOf());
+    ctx->IASetInputLayout(p.inputLayout.Get());
+    ctx->VSSetShader(p.vs.Get(), nullptr, 0);
+    ctx->PSSetShader(p.ps.Get(), nullptr, 0);
+    ctx->VSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
+    ctx->VSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
+    ctx->PSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
+    ctx->PSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
+    if (!ok) rgba.clear();
+    return ok;
+}
+
 void D3D11Renderer::SetVSync(bool enabled)
 {
     HE_LOG_INFO(RHI, "%s", enabled ? "D3D11Renderer: VSync enabled" : "D3D11Renderer: VSync disabled");
