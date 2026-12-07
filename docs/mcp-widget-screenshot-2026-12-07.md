@@ -38,8 +38,8 @@ wie der Designer dort auch.
 **Nur lesend.** Das Asset wird gelesen, wie der ContentManager es hält (die letzte committete
 Designer-Änderung eingeschlossen, die auch Play laden würde). Overrides landen nur in der
 Wegwerf-Instanz. Eigene Element-Materialien laufen unter `<pfad>@mcp-screenshot` und werden
-vor der Rückkehr freigegeben. Funktioniert auch während Play-in-Editor (eigener Manager, eigener
-Render-Pass).
+vor der Rückkehr freigegeben. Während Play-in-Editor wird nicht abgelehnt: der Manager und der
+Render-Pass sind eigene, die Play-Welt wird nicht berührt (live nicht ausprobiert, siehe unten).
 
 **Transparent** ist gerades Alpha: der UI-Pass blendet „over“, über (0,0,0,0) kommt die Farbe
 premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
@@ -77,8 +77,13 @@ premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
   Das Bild zeigt Schrift, Theme, Corner Radius, Schatten wie der Designer; bei 1672×724 sitzt
   die oben-links verankerte Hinweisleiste der Folie sichtbar außermittig (Match Height macht den
   Canvas 2494 Einheiten breit) — genau die Art Befund, für die das Tool da ist.
+- Live mit `texts: {"Hint": "← →  Folie wechseln", "Title": "Überschrift"}`: beide Overrides
+  kommen an (Ü gezeichnet), die Pfeile fehlen im Bild — die Standardschrift hat sie nicht. Ein
+  fehlendes Glyph meldet das Tool nicht im JSON, es ist nur im Bild zu sehen.
 
 **Nicht verifiziert**
+- Ein Aufruf während Play-in-Editor (es gibt keinen MCP-Weg, Play zu starten; der Code fasst die
+  Play-Welt nicht an).
 - Pixelvergleich gegen ein Play-Frame (nur angesehen, nicht gegen das Spielbild gediffed).
 - Backdrop-Materialien; ein Widget mit Logik (die Folie hat keine), also auch `sandboxRefused`.
 - Der deployte Editor (`out/deploy/Editor`) ist der alte Build und kennt das Tool erst nach
