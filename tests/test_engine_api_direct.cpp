@@ -50,17 +50,18 @@ std::string subgroupOf(const char* id)
 // Groups whose rows are compiled but not RUN here, because running them does
 // something to the machine (dialogs, processes, files, the network, the window)
 // or reads process-wide state that two consecutive calls see differently (a
-// timer handle, a random draw, the clock). A group is a registry group or a
-// public Module.Submodule. The list is asserted below, so it cannot grow
-// without somebody reading this.
+// timer handle, a random draw, the clock, free memory). An entry is a registry
+// group, a public Module.Submodule or one row. The list is asserted below, so it
+// cannot grow without somebody reading this.
 const std::set<std::string> kNotRun = {
+    "Platform.Hardware.ramFreeMB",
     "Core.DateTime", "Core.Log", "Core.Random", "Core.Time",
     "Core.Timer", "Net", "Platform.App", "Platform.Clipboard", "Platform.Menu",
     "Platform.Notification", "Platform.Printing", "Platform.Process", "Platform.Tray",
     "Platform.Window",
     "Settings", "Storage", "UI.Cursor", "UI.Dialog", "World.Level", "World.Streaming",
 };
-bool notRun(const char* id) { return kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
+bool notRun(const char* id) { return kNotRun.count(id) || kNotRun.count(groupOf(id)) || kNotRun.count(subgroupOf(id)); }
 
 // A deterministic argument of the pin's type. Ints are the probe entity, so the
 // rows that act on an entity act on a real one in the world pass.
@@ -147,7 +148,7 @@ size_t mismatches(const VV& direct, const VV& viaInvoke)
 
 void checkSame(const char* id, const VV& direct, const VV& viaInvoke)
 {
-    INFO("row: " << id);
+    INFO("row: " << std::string(id));   // a bare const char* prints as "1"
     REQUIRE(direct.size() == viaInvoke.size());
     for (size_t k = 0; k < direct.size(); ++k)
     {
@@ -226,7 +227,7 @@ TEST_CASE("Engine API direct: every engine event's hook has the signature the em
 TEST_CASE("Engine API direct: the groups that are compiled but not run are real groups")
 {
     std::set<std::string> groups;
-    for (const auto& fn : HE::impl::registry()) { groups.insert(groupOf(fn.id)); groups.insert(subgroupOf(fn.id)); }
+    for (const auto& fn : HE::impl::registry()) { groups.insert(fn.id); groups.insert(groupOf(fn.id)); groups.insert(subgroupOf(fn.id)); }
     for (const std::string& g : kNotRun)
     {
         INFO("group: " << g);
