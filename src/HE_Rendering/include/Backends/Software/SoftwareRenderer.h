@@ -45,6 +45,9 @@ public:
                      uint32_t width, uint32_t height,
                      const glm::vec4& clear, std::vector<uint8_t>& outRgba8,
                      bool* animated = nullptr) override;
+    bool RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                       uint32_t width, uint32_t height,
+                       const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
     void InvalidateMaterial(const HE::UUID& materialId) override;
     FrameGpuStats GetFrameGpuStats() const override;
 

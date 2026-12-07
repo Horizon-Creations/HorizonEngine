@@ -55,6 +55,8 @@
 #include "McpBridge.h"             // the listener m_mcp points at
 #include "McpToolsApi.h"           // the engine API, turned into tools by the registry itself
 #include "McpCameraGizmos.h"       // the MCP clients' screenshot cameras, drawn in the viewport
+#include "McpToolCommon.h"         // setAssetClaimGate, cleared on the way out
+#include "ContentBrowserPanel.h"   // hasEditorTab: which asset a claim opens a tab for
 #include "ViewportOverlays.h"      // selection boxes + collider outlines, shared with the dump
 #include "SplineTool.h"            // Spline mode: the tool's state for the overlay, the dump witness
 #include <HorizonScene/SplineCurve.h> // the witness aims its hover at a point on the curve
@@ -430,6 +432,8 @@ EditorApplication::~EditorApplication()
 	// which are not all declared before m_mcp. OnShutdown normally did this
 	// already, and stop() is then a no-op.
 	m_mcp->stop();
+	// The write gate's claim hook captures m_mcpClaims and m_tabs.
+	HE::Ed::setAssetClaimGate({});
 }
 
 // The remembered window (config.json keys WindowX/Y/W/H/Maximized). A config
@@ -14904,6 +14908,19 @@ void EditorApplication::updateAssetCollabSync(std::uint64_t nowMs)
 		++it;
 	}
 
+	// An asset an MCP client is working on stays locked until asset_finish (or
+	// the client hangs up), whether or not its tab is dirty: the client writes
+	// most asset types straight to disk, so the dirty-tab claim above never
+	// fires for them. Once the claim is gone, the loop below gives the lock back
+	// unless an open tab still wants it.
+	if (m_collab.inSession())
+		for (const auto& [rel, claim] : m_mcpClaims.all())
+		{
+			m_collab.beginAssetEditSession(rel);
+			m_collab.beginAssetEdit(rel);
+			openRel.insert(rel);
+		}
+
 	// Locks whose tab is gone are released — holding an asset nobody here is
 	// even looking at anymore would block everyone else for no reason.
 	const std::vector<std::string> held = m_collab.heldAssetLocks();
@@ -15132,6 +15149,25 @@ void EditorApplication::setupMcpTools()
 			return m_projectManager.currentProject().name.empty()
 			           ? nullptr : &m_gameInstanceGraph;
 		return HorizonCodeClassPanel::liveGraph(key);
+	};
+
+	// A class nobody opened yet is loaded into the class panel under the
+	// spelling its tab has (or will have: openInBackground pushes p.abs), so the
+	// tab the claim opens finds this state instead of reading a second copy.
+	hc.open = [this](const std::string& key) {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance) return;
+		if (HorizonCodeClassPanel::liveGraph(key)) return;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		if (!p.ok || !HorizonCodeClassPanel::isClassAsset(p.abs)) return;
+		const int idx = EditorTabs::find(m_tabs, p.abs, &contentManager());
+		AppContext ctx = makeContext();
+		HorizonCodeClassPanel::ensureLoaded(ctx, idx >= 0 ? m_tabs[idx].assetPath : p.abs);
+	};
+	hc.claim = [this](const std::string& key) -> std::optional<HE::Ed::ToolResult> {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance)
+			return std::nullopt;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		return p.ok ? HE::Ed::claimAsset(p) : std::nullopt;
 	};
 
 	hc.beginEdit = [this](const std::string& key) {
@@ -15437,6 +15473,36 @@ void EditorApplication::setupMcpTools()
 		return UIEditorPanel::isDirtyByContentPath(rel);
 	};
 	HE::Ed::registerWidgetTools(m_mcp->registry(), contentManager(), std::move(widget));
+
+	// ── Claims: the asset an MCP client is working on ───────────────────────
+	// Every asset family's write gate claims for the caller (McpClaimHooks).
+	// The tab opens behind the human's, never in front of it.
+	HE::Ed::McpClaimHooks claimHooks;
+	claimHooks.openTab = [this](const std::string&, const std::string& abs, bool& opened) {
+		opened = false;
+		if (!ContentBrowserPanel::hasEditorTab(abs)) return std::string();
+		const int idx = EditorTabs::openInBackground(m_tabs, abs, opened, &contentManager());
+		return idx < 0 ? std::string() : m_tabs[idx].assetPath;
+	};
+	claimHooks.isDirty = [](const std::string& tabPath) {
+		return EditorUI::tabHasUnsavedEdits(tabPath);
+	};
+	claimHooks.save = [this](const std::string& tabPath) {
+		AppContext ctx = makeContext();
+		return EditorUI::saveAsset(ctx, tabPath);
+	};
+	claimHooks.closeTab = [this](const std::string& tabPath) {
+		const int idx = EditorTabs::find(m_tabs, tabPath, &contentManager());
+		if (idx < 0) return true;
+		if (idx == m_activeTab) return false;   // the human is looking at it
+		m_tabs[idx].open = false;               // the tab bar erases it next frame
+		return true;
+	};
+	claimHooks.releaseLock = [this](const std::string& rel) {
+		if (m_collab.ownsAssetLock(rel)) m_collab.releaseAssetLock(rel);
+	};
+	HE::Ed::registerClaimTools(m_mcp->registry(), contentManager(), m_mcpClaims,
+	                           std::move(claimHooks));
 
 	// ── What the game is played with ────────────────────────────────────────
 	// The opposite decision from the widget hooks above, and McpInputHooks says
@@ -15809,6 +15875,50 @@ void EditorApplication::setupMcpTools()
 	shot.screenshotDir = [] {
 		return (GlobalState::userDataDir() / "mcp-screenshots").string();
 	};
+	// A picture of a UI widget. The scene behind it is the still above from
+	// the viewport's camera, gizmo strip included.
+	HE::Ed::McpWidgetShotHooks widgetShot;
+	widgetShot.backendName = shot.backendName;
+	widgetShot.screenshotDir = shot.screenshotDir;
+	widgetShot.renderScene = [this, still = shot.renderImage, live = shot.liveCamera](
+		std::uint32_t w, std::uint32_t h, std::vector<std::uint8_t>& rgba) {
+		const EditorCameraOverride cam = live();
+		return m_editorWorld != nullptr && cam.active && still(cam, w, h, rgba);
+	};
+	// What the designer resolves against: the theme, mode and language of the
+	// editor's own widget runtime.
+	widgetShot.configure = [this](WidgetManager& wm) {
+		if (!m_editorWorld) return;
+		const WidgetManager& src = m_editorWorld->widgets();
+		wm.setTheme(src.theme());
+		wm.setThemePreference(src.themeMode() == HE::UIThemeMode::Light
+		                      ? HE::UIThemePreference::Light : HE::UIThemePreference::Dark);
+		wm.setTextCatalog(src.textCatalog());
+		wm.setLanguage(src.language());
+	};
+	// The game's UI pass on this backend; one without a read-back path (GL,
+	// Vulkan, D3D) gets the Software rasterizer's picture, as the designer does.
+	widgetShot.renderUI = [this](const std::vector<UIRenderObject>& quads, std::uint32_t w,
+	                             std::uint32_t h, const glm::vec4& clear,
+	                             std::vector<std::uint8_t>& rgba, std::string& via) {
+		if (IRenderer* r = renderer(); r && r->RenderUIImage(quads, w, h, clear, rgba))
+		{
+			via = getRHIName(m_backend);
+			return true;
+		}
+		static std::unique_ptr<IRenderer> s_cpu;
+		if (!s_cpu)
+		{
+			if (!RendererFactory::Available(HE::RendererBackend::Software)) return false;
+			s_cpu = RendererFactory::Create(HE::RendererBackend::Software);
+			if (!s_cpu) return false;
+			s_cpu->Initialize(nullptr);
+		}
+		s_cpu->SetContentManager(&contentManager());
+		via = "Software";
+		return s_cpu->RenderUIImage(quads, w, h, clear, rgba);
+	};
+	HE::Ed::registerWidgetScreenshotTool(m_mcp->registry(), contentManager(), std::move(widgetShot));
 	HE::Ed::registerScreenshotTools(m_mcp->registry(), std::move(shot));
 
 	// The session. Reading it is always allowed; hosting, joining and leaving
@@ -17103,6 +17213,7 @@ AppContext EditorApplication::makeContext()
 		.team                = &m_team,
 		.mcp                 = m_mcp.get(),
 		.mcpCameras          = &m_mcpCameras,
+		.mcpClaims           = &m_mcpClaims,
 		.notifications       = &m_notifications,
 		.enqueueRetarget     = [this](const std::string& oldRel, const std::string& newRel,
 		                              bool folder) { enqueueRetargetOnDisk(oldRel, newRel, folder); },

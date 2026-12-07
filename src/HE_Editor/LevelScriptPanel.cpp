@@ -2933,12 +2933,13 @@ bool HorizonCodeClassPanel::save(AppContext& ctx, const std::string& path)
 	return saveClassState(*st, ctx);
 }
 
-void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath,
-                                   const ImVec2& pos, const ImVec2& size)
+// Read the class behind a tab into its state, and what its base chain
+// contributes — what render does on a tab's first frame, and what
+// HorizonCodeClassPanel::ensureLoaded does for an MCP client before any frame.
+namespace
 {
-	HcPullUi::bindFrom(ctx);
-	HcExtractUi::bindFrom(ctx);  // …and the Extract on Destruct table may write a struct asset
-	ClassState& st = s_classStates[assetPath];
+void loadClassState(ClassState& st, AppContext& ctx, const std::string& assetPath)
+{
 	if (!st.loaded && ctx.contentManager)
 	{
 		const std::string rel = ctx.contentManager->toContentRelativePath(assetPath);
@@ -2961,13 +2962,10 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 		}
 		st.loaded = true;
 	}
+}
 
-	// Input events belong to the two player classes; everything else comes from
-	// the taxonomy chain, so a class one level down would inherit them without
-	// this line having to learn its name.
-	// Resolve the chain when the base changed (eventsScanTime is the same
-	// "something moved" signal the catalog uses) rather than every frame: it
-	// reads assets.
+void resolveClassChain(ClassState& st, AppContext& ctx)
+{
 	if (st.eventsScanTime < 0.0 && ctx.contentManager)
 	{
 		const HorizonCode::ResolvedClass rc =
@@ -2986,6 +2984,32 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 			st.graph.inheritedFns.push_back(f.proto);
 		st.contentForSeed = ctx.contentManager;
 	}
+}
+} // namespace
+
+bool HorizonCodeClassPanel::ensureLoaded(AppContext& ctx, const std::string& assetPath)
+{
+	ClassState& st = s_classStates[assetPath];
+	loadClassState(st, ctx, assetPath);
+	resolveClassChain(st, ctx);
+	return st.loaded;
+}
+
+void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath,
+                                   const ImVec2& pos, const ImVec2& size)
+{
+	HcPullUi::bindFrom(ctx);
+	HcExtractUi::bindFrom(ctx);  // …and the Extract on Destruct table may write a struct asset
+	ClassState& st = s_classStates[assetPath];
+	loadClassState(st, ctx, assetPath);
+
+	// Input events belong to the two player classes; everything else comes from
+	// the taxonomy chain, so a class one level down would inherit them without
+	// this line having to learn its name.
+	// Resolve the chain when the base changed (eventsScanTime is the same
+	// "something moved" signal the catalog uses) rather than every frame: it
+	// reads assets.
+	resolveClassChain(st, ctx);
 	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "Player") ||
 	                      HorizonCode::engineClassIsA(st.engineBase, "PlayerCharacter");
 	// The header names what this class DERIVES FROM — the class asset when it

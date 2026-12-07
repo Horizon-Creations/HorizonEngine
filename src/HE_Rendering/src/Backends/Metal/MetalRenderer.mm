@@ -11421,6 +11421,92 @@ void* MetalRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObject
 	return t.color;
 }
 
+bool MetalRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                  uint32_t width, uint32_t height,
+                                  const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)m_commandQueue;
+	if (!device || !queue || !m_uiPipeline || width == 0 || height == 0) return false;
+	const int W = static_cast<int>(width), H = static_cast<int>(height);
+	const size_t bytes = (size_t)W * H * 4;
+	const bool behind = rgba.size() == bytes;
+
+	@autoreleasepool
+	{
+		// Its own targets, made per call: a tool call is rare, and the designer's
+		// preview slots must not change size under an open tab. The colour target
+		// is in the swapchain format, as RenderWidgetThumbnail explains.
+		MTLTextureDescriptor* cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
+			width:W height:H mipmapped:NO];
+		cd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+		cd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> color = [device newTextureWithDescriptor:cd];
+		MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kDepthFormat
+			width:W height:H mipmapped:NO];
+		dd.usage = MTLTextureUsageRenderTarget; dd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> depth = [device newTextureWithDescriptor:dd];
+		MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
+			width:W height:H mipmapped:NO];
+		sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+		id<MTLTexture> staging = [device newTextureWithDescriptor:sd];
+		if (!color || !depth || !staging) return false;
+
+		id<MTLCommandBuffer> cb = [queue commandBuffer];
+		if (behind)
+		{
+			// The picture behind goes in through the staging texture (BGRA), then
+			// into the target, and the pass LOADS it instead of clearing.
+			std::vector<uint8_t> bgra(rgba);
+			for (size_t i = 0; i < bgra.size(); i += 4) std::swap(bgra[i], bgra[i + 2]);
+			[staging replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0
+			             withBytes:bgra.data() bytesPerRow:W * 4];
+			id<MTLBlitCommandEncoder> up = [cb blitCommandEncoder];
+			[up copyFromTexture:staging sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+			         sourceSize:MTLSizeMake(W, H, 1) toTexture:color destinationSlice:0
+			   destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+			[up endEncoding];
+		}
+
+		MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		rp.colorAttachments[0].texture     = color;
+		rp.colorAttachments[0].loadAction  = behind ? MTLLoadActionLoad : MTLLoadActionClear;
+		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		rp.colorAttachments[0].clearColor  = MTLClearColorMake(clear.r, clear.g, clear.b, clear.a);
+		rp.depthAttachment.texture     = depth;
+		rp.depthAttachment.loadAction  = MTLLoadActionClear;
+		rp.depthAttachment.storeAction = MTLStoreActionDontCare;
+		rp.depthAttachment.clearDepth  = 1.0;
+
+		// RenderUIPreview's pass on a borrowed list, cmdBuf and pass included so a
+		// Backdrop material can cut the pass and snapshot what is behind it.
+		id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+		std::vector<UIRenderObject> saved;
+		saved.swap(m_renderWorld.uiObjects);
+		m_renderWorld.uiObjects = uiObjects;
+		enc = (__bridge id<MTLRenderCommandEncoder>)
+			EncodeUIPass((__bridge void*)enc, W, H, (__bridge void*)cb, (__bridge void*)rp);
+		m_renderWorld.uiObjects.swap(saved);
+		[enc endEncoding];
+
+		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+		[blit copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+		           sourceSize:MTLSizeMake(W, H, 1) toTexture:staging destinationSlice:0
+		     destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+		[blit synchronizeResource:staging];
+		[blit endEncoding];
+		[cb commit];
+		[cb waitUntilCompleted];
+		if (cb.status != MTLCommandBufferStatusCompleted) return false;
+
+		rgba.resize(bytes);
+		[staging getBytes:rgba.data() bytesPerRow:W * 4
+		       fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+		for (size_t i = 0; i < bytes; i += 4) std::swap(rgba[i], rgba[i + 2]);   // BGRA → RGBA
+	}
+	return true;
+}
+
 bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
                                          const HE::UUID& assetId, uint32_t size,
                                          std::vector<uint8_t>& outRgba8)

@@ -21102,6 +21102,156 @@ VkPipeline VulkanRenderer::GetOrBuildUIMaterialPipeline(const HE::UUID& material
     return pipe;
 }
 
+// The editor viewport's UI pass (m_uiViewportRP: RGBA8, load, alpha "over"), READ BACK — for the MCP
+// tool widget_screenshot. A target, framebuffer and host buffer of its own per call, one submit and a wait:
+// an MCP call is not a frame, and nothing it records may race the frame's own. No restart framebuffer, so
+// a Backdrop material draws plain here (its snapshot is the viewport's, not this target's).
+bool VulkanRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects, uint32_t width,
+                                   uint32_t height, const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    if (!m_device || !m_graphicsQueue || !m_cmdPool || !m_uiViewportRP || !m_uiViewportPipeline) return false;
+    const uint32_t W = std::clamp<uint32_t>(width, 1, 8192), H = std::clamp<uint32_t>(height, 1, 8192);
+    const VkDeviceSize bytes = VkDeviceSize(W) * H * 4;
+    const bool hasBackground = rgba.size() == bytes;
+
+    VkImage image = VK_NULL_HANDLE; VkDeviceMemory imageMem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE; VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory bufMem = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    bool ok = false;
+    vkQueueWaitIdle(m_graphicsQueue);   // the frame's in-flight work must not see this pass's ring use
+    do
+    {
+        VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ici.extent = { W, H, 1 }; ici.mipLevels = 1; ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        if (vkCreateImage(m_device, &ici, nullptr, &image) != VK_SUCCESS) break;
+        VkMemoryRequirements ireq{}; vkGetImageMemoryRequirements(m_device, image, &ireq);
+        VkMemoryAllocateInfo iai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        iai.allocationSize = ireq.size;
+        iai.memoryTypeIndex = findMemoryType(ireq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(m_device, &iai, nullptr, &imageMem) != VK_SUCCESS) break;
+        vkBindImageMemory(m_device, image, imageMem, 0);
+        VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vci.image = image; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        if (vkCreateImageView(m_device, &vci, nullptr, &view) != VK_SUCCESS) break;
+        VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+        fci.renderPass = m_uiViewportRP; fci.attachmentCount = 1; fci.pAttachments = &view;
+        fci.width = W; fci.height = H; fci.layers = 1;
+        if (vkCreateFramebuffer(m_device, &fci, nullptr, &fb) != VK_SUCCESS) break;
+
+        // One host buffer both ways: the background up, the picture back down.
+        VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        bci.size = bytes; bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(m_device, &bci, nullptr, &buf) != VK_SUCCESS) break;
+        VkMemoryRequirements breq{}; vkGetBufferMemoryRequirements(m_device, buf, &breq);
+        VkMemoryAllocateInfo bai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        bai.allocationSize = breq.size;
+        bai.memoryTypeIndex = findMemoryType(breq.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (vkAllocateMemory(m_device, &bai, nullptr, &bufMem) != VK_SUCCESS) break;
+        vkBindBufferMemory(m_device, buf, bufMem, 0);
+        if (hasBackground)
+        {
+            void* p = nullptr;
+            if (vkMapMemory(m_device, bufMem, 0, bytes, 0, &p) != VK_SUCCESS) break;
+            std::memcpy(p, rgba.data(), size_t(bytes));
+            vkUnmapMemory(m_device, bufMem);
+        }
+
+        VkCommandBufferAllocateInfo cbai{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        cbai.commandPool = m_cmdPool; cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY; cbai.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(m_device, &cbai, &cmd) != VK_SUCCESS) break;
+        VkCommandBufferBeginInfo cbi{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &cbi);
+
+        const VkImageSubresourceRange range{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        auto toLayout = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags srcA, VkAccessFlags dstA,
+                            VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+            VkImageMemoryBarrier b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = image; b.subresourceRange = range; b.oldLayout = from; b.newLayout = to;
+            b.srcAccessMask = srcA; b.dstAccessMask = dstA;
+            vkCmdPipelineBarrier(cmd, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        toLayout(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        VkBufferImageCopy region{};
+        region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+        region.imageExtent = { W, H, 1 };
+        if (hasBackground)
+            vkCmdCopyBufferToImage(cmd, buf, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        else
+        {
+            VkClearColorValue c{}; c.float32[0] = clear.r; c.float32[1] = clear.g; c.float32[2] = clear.b; c.float32[3] = clear.a;
+            vkCmdClearColorImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &c, 1, &range);
+        }
+        toLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+
+        VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+        rpbi.renderPass = m_uiViewportRP; rpbi.framebuffer = fb; rpbi.renderArea.extent = { W, H };
+        vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_uiViewportPipeline);
+        VkViewport vp = { 0, 0, float(W), float(H), 0, 1 };
+        VkRect2D   sc = { {0, 0}, {W, H} };
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        // The frame's own pass on a borrowed list, put back even if recording throws.
+        std::vector<UIRenderObject> saved;
+        saved.swap(m_renderWorld.uiObjects);
+        m_renderWorld.uiObjects = uiObjects;
+        bool recorded = true;
+        try { runUIPass(cmd, int(W), int(H), m_uiViewportRP, m_uiViewportPipeline); }
+        catch (const std::exception& e)
+        {
+            HE_LOG_ERROR(RHI, "VulkanRenderer::RenderUIImage failed: %s", e.what());
+            recorded = false;
+        }
+        m_renderWorld.uiObjects.swap(saved);
+        vkCmdEndRenderPass(cmd);   // finalLayout SHADER_READ_ONLY
+        if (!recorded) { vkEndCommandBuffer(cmd); break; }
+
+        toLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &region);
+        VkBufferMemoryBarrier hb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+        hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        hb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; hb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        hb.buffer = buf; hb.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                             0, nullptr, 1, &hb, 0, nullptr);
+        vkEndCommandBuffer(cmd);
+        VkSubmitInfo si{ VK_STRUCTURE_TYPE_SUBMIT_INFO }; si.commandBufferCount = 1; si.pCommandBuffers = &cmd;
+        if (submitGraphics(si, VK_NULL_HANDLE) != VK_SUCCESS) break;
+        vkQueueWaitIdle(m_graphicsQueue);
+
+        void* p = nullptr;
+        if (vkMapMemory(m_device, bufMem, 0, bytes, 0, &p) != VK_SUCCESS) break;
+        rgba.resize(size_t(bytes));
+        std::memcpy(rgba.data(), p, size_t(bytes));
+        vkUnmapMemory(m_device, bufMem);
+        ok = true;
+    } while (false);
+
+    if (cmd)      vkFreeCommandBuffers(m_device, m_cmdPool, 1, &cmd);
+    if (fb)       vkDestroyFramebuffer(m_device, fb, nullptr);
+    if (view)     vkDestroyImageView(m_device, view, nullptr);
+    if (image)    vkDestroyImage(m_device, image, nullptr);
+    if (imageMem) vkFreeMemory(m_device, imageMem, nullptr);
+    if (buf)      vkDestroyBuffer(m_device, buf, nullptr);
+    if (bufMem)   vkFreeMemory(m_device, bufMem, nullptr);
+    return ok;
+}
+
 void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe,
                                VkFramebuffer restartFB)
 {
