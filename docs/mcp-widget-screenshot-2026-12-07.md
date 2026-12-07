@@ -45,6 +45,16 @@ Render-Pass).
 premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
 `RenderSceneImage` mit der Viewport-Kamera wird in das Ziel geladen, der UI-Pass zeichnet darüber.
 
+## Daneben (getrennte Commits)
+
+* `widget_tree`: jedes Element meldet `pivot`; mit `width`/`height` zusätzlich `rect` [x,y,w,h]
+  in Pixeln (`uiElementRect` × Canvas-Skala) und `viewport.scale/units`; `canvas.scaleModeName`.
+* `widget_set_properties` nimmt `Pivot` [x, y] (eigenes Feld, keine Zeile der Property-Tabelle;
+  bewusst nicht in `UIElement::allProperties` aufgenommen, das hätte Details-Panel und HorizonCode
+  geändert).
+* `widget_set_canvas`: `width`, `height`, `scaleMode` (Name, tolerant gegen Leerzeichen/Groß-
+  schreibung, oder 0..5).
+
 ## Handoff
 
 **Erledigt**

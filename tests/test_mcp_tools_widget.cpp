@@ -171,7 +171,7 @@ TEST_CASE("widget tools register under legal names with object schemas")
 	Fixture f("reg");
 	for (const char* n : { "widget_tree", "widget_types", "widget_add", "widget_remove",
 	                       "widget_move", "widget_set_properties", "widget_set_anchor",
-	                       "widget_save" })
+	                       "widget_set_canvas", "widget_save" })
 	{
 		const McpTool* t = f.registry.find(n);
 		REQUIRE_MESSAGE(t != nullptr, n);
@@ -189,6 +189,7 @@ TEST_CASE("widget tools register under legal names with object schemas")
 	CHECK(f.registry.find("widget_move")->mutates);
 	CHECK(f.registry.find("widget_set_properties")->mutates);
 	CHECK(f.registry.find("widget_set_anchor")->mutates);
+	CHECK(f.registry.find("widget_set_canvas")->mutates);
 	CHECK(f.registry.find("widget_save")->mutates);
 }
 
@@ -859,7 +860,8 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 
 	const json base = json{ { "path", "UI/Menu.hasset" }, { "element", id } };
 	for (const char* name : { "widget_add", "widget_remove", "widget_move",
-	                          "widget_set_properties", "widget_set_anchor", "widget_save" })
+	                          "widget_set_properties", "widget_set_anchor", "widget_set_canvas",
+	                          "widget_save" })
 	{
 		json args = base;
 		args["type"] = "Text";
@@ -961,4 +963,66 @@ TEST_CASE("widget_tree reports the pivot and, for a viewport, each element's pix
 	// Half a viewport is refused.
 	json half = base; half["width"] = 1672;
 	CHECK(f.call("widget_tree", half).errorCode == "invalid_payload");
+}
+
+TEST_CASE("Pivot and the scale mode are settable, and show in widget_tree")
+{
+	Fixture f("pivotset");
+	f.writeWidget("UI/Slide.hasset");
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" },
+	                                          { "position", json::array({ 100, 50 }) },
+	                                          { "size", json::array({ 400, 80 }) } }).content["id"];
+	ToolResult r = f.call("widget_set_properties", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                                                     { "properties", { { "Pivot", { 0, 0 } } } } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["set"]["Pivot"] == json::array({ 0.0, 0.0 }));
+	const HE::UIElement* e = elem(f.fromDisk("UI/Slide.hasset"), id);
+	REQUIRE(e != nullptr);
+	CHECK(e->pivotX == 0.0f);
+	CHECK(e->pivotY == 0.0f);
+
+	r = f.call("widget_set_canvas", json{ { "path", "UI/Slide.hasset" }, { "width", 1920 },
+	                                      { "height", 1080 }, { "scaleMode", "match_height" } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["canvas"]["scaleModeName"] == "Match Height");
+	const UIWidgetTree disk = f.fromDisk("UI/Slide.hasset");
+	CHECK(disk.scaleMode == HE::UICanvasScaleMode::MatchHeight);
+	CHECK(disk.canvasWidth == 1920.0f);
+
+	const double s = 724.0 / 1080.0;
+	r = f.call("widget_tree", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                               { "width", 1672 }, { "height", 724 } });
+	const json rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * s).epsilon(0.01));
+	CHECK(rect[1].get<double>() == doctest::Approx(50 * s).epsilon(0.01));
+
+	// With a Designer tab open, the canvas change lands in the tab, like every edit.
+	f.openTab("UI/Slide.hasset");
+	r = f.call("widget_set_canvas", json{ { "path", "UI/Slide.hasset" }, { "scaleMode", 0 } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["target"] == "editor");
+	CHECK(f.live.scaleMode == HE::UICanvasScaleMode::Stretch);
+	CHECK(f.fromDisk("UI/Slide.hasset").scaleMode == HE::UICanvasScaleMode::MatchHeight);
+}
+
+TEST_CASE("widget_set_canvas refuses what it cannot read, and changes nothing then")
+{
+	Fixture f("canvas");
+	f.writeWidget("UI/Slide.hasset");
+	const UIWidgetTree before = f.fromDisk("UI/Slide.hasset");
+	for (const json& bad : { json{ { "scaleMode", "Squash" } }, json{ { "scaleMode", 9 } },
+	                         json{ { "width", 0 } }, json::object() })
+	{
+		json args = bad;
+		args["path"] = "UI/Slide.hasset";
+		const ToolResult r = f.call("widget_set_canvas", args);
+		CHECK_MESSAGE(r.errorCode == "invalid_payload", bad.dump());
+	}
+	CHECK(f.fromDisk("UI/Slide.hasset").scaleMode == before.scaleMode);
+	CHECK(f.fromDisk("UI/Slide.hasset").canvasWidth == before.canvasWidth);
+	// A pivot that is not two numbers is refused like any other vec2.
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" } }).content["id"];
+	const ToolResult r = f.call("widget_set_properties", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                                                           { "properties", { { "Pivot", 0.5 } } } });
+	CHECK(r.errorCode == "invalid_payload");
 }

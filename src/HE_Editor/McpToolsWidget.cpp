@@ -8,7 +8,9 @@
 #include <UIWidget/UIWidgetTree.h>
 
 #include <algorithm>
+#include <cctype>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -849,8 +851,9 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			"Set properties on one element by name — a Text's 'Text' and 'FontSize', a "
 			"Button's 'Normal Color', an Image's 'Texture', a List View's 'Item Count', "
 			"and the ones every element has ('Position', 'Size', 'Visible', 'Slot Fill', "
-			"'Tooltip'). Names and types come from widget_types, or from widget_tree "
-			"with 'element'. A name that element does not have is refused with the list "
+			"'Tooltip'), plus 'Pivot' [x, y] (0..1: the point of the element 'Position' "
+			"places — 0,0 top-left, 0.5,0.5 centre; changing it moves the element). Names "
+			"and types come from widget_types, or from widget_tree with 'element'. A name that element does not have is refused with the list "
 			"of the ones it does — nothing is written until every value has been read, "
 			"so a refusal leaves the widget exactly as it was.";
 		t.mutates     = true;
@@ -887,8 +890,20 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			// know which half landed.
 			const std::vector<UIPropDesc> table = e->allProperties();
 			std::vector<std::pair<std::string, UIPropValue>> pending;
+			// The pivot is a field of every element and not a row of its property
+			// table (the Details panel draws it apart), so it is read here by name.
+			std::optional<UIPropValue> pivot;
 			for (auto it = props.begin(); it != props.end(); ++it)
 			{
+				if (it.key() == "Pivot")
+				{
+					UIPropValue v;
+					std::string why;
+					if (!propValueFromJson(it.value(), UIPropType::Vec2, "Pivot", v, why))
+						return ToolResult::fail("invalid_payload", why);
+					pivot = v;
+					continue;
+				}
 				const auto row = std::find_if(table.begin(), table.end(),
 					[&](const UIPropDesc& pd) { return pd.name == it.key(); });
 				if (row == table.end())
@@ -898,7 +913,7 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 						names += (names.empty() ? "" : ", ") + pd.name;
 					return ToolResult::fail("invalid_payload",
 						"A " + std::string(e->typeName()) + " has no property '" + it.key() +
-						"'. It has: " + names + ".");
+						"'. It has: " + names + ", Pivot.");
 				}
 				UIPropValue v;
 				std::string why;
@@ -909,6 +924,12 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 
 			json written = json::object();
 			std::vector<std::string> names;
+			if (pivot)
+			{
+				e->pivotX = pivot->v2.x;
+				e->pivotY = pivot->v2.y;
+				written["Pivot"] = json::array({ e->pivotX, e->pivotY });
+			}
 			for (const auto& [n, v] : pending)
 			{
 				e->setPropAny(n, v);
@@ -994,6 +1015,85 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 
 			json out = docState(d, *h);
 			out["element"] = elementSummary(*d.tree, *e);
+			return ToolResult::ok(std::move(out));
+		};
+		registry.add(std::move(t));
+	}
+
+	// ── widget_set_canvas ────────────────────────────────────────────────────
+	{
+		McpTool t;
+		t.name        = "widget_set_canvas";
+		t.description =
+			"Set the canvas a widget is authored on: its reference size and the scale "
+			"mode that maps it onto the game's window — 'Stretch' (each axis on its "
+			"own, distorts on a window of another shape), 'Fit Inside', 'Fill "
+			"Outside', 'Match Width', 'Match Height' or 'Constant Pixel'. What a mode "
+			"does to a given window shows in widget_tree with 'width'/'height' and in "
+			"widget_screenshot. Give at least one of the three.";
+		t.mutates     = true;
+		t.inputSchema = objectSchema(json{
+			{ "path",      pathProp() },
+			{ "width",     json{ { "type", "number" }, { "minimum", 1 },
+			                     { "description", "Authored canvas width in canvas units." } } },
+			{ "height",    json{ { "type", "number" }, { "minimum", 1 },
+			                     { "description", "Authored canvas height in canvas units." } } },
+			{ "scaleMode", json{ { "description", "Name ('Stretch', 'Fit Inside', 'Fill "
+			                                      "Outside', 'Match Width', 'Match Height', "
+			                                      "'Constant Pixel'; spaces and case do not "
+			                                      "matter) or its number 0..5." } } },
+		}, { "path" });
+		t.handler = [cm, h](const json& args) -> ToolResult {
+			Doc d = openDoc(*cm, *h, args, /*forWrite=*/true);
+			if (!d.ok) return d.failure;
+
+			constexpr int kModes = static_cast<int>(UICanvasScaleMode::ConstantPixel) + 1;
+			auto squash = [](std::string s) {
+				std::string o;
+				for (unsigned char c : s) if (c != ' ' && c != '_' && c != '-') o += static_cast<char>(std::tolower(c));
+				return o;
+			};
+			std::optional<UICanvasScaleMode> mode;
+			if (hasArg(args, "scaleMode"))
+			{
+				const json& m = args["scaleMode"];
+				if (m.is_number_integer() && m.get<int>() >= 0 && m.get<int>() < kModes)
+					mode = static_cast<UICanvasScaleMode>(m.get<int>());
+				else if (m.is_string())
+					for (int i = 0; i < kModes; ++i)
+						if (squash(uiCanvasScaleModeName(static_cast<UICanvasScaleMode>(i))) ==
+						    squash(m.get<std::string>()))
+							mode = static_cast<UICanvasScaleMode>(i);
+				if (!mode)
+					return ToolResult::fail("invalid_payload",
+						"'scaleMode' is one of Stretch, Fit Inside, Fill Outside, Match Width, "
+						"Match Height, Constant Pixel, or its number 0..5.");
+			}
+			auto size = [&](const char* key, float& into) {
+				if (!hasArg(args, key)) return true;
+				if (!args[key].is_number() || args[key].get<double>() < 1.0) return false;
+				into = args[key].get<float>();
+				return true;
+			};
+			float w = d.tree->canvasWidth, hh = d.tree->canvasHeight;
+			if (!size("width", w) || !size("height", hh))
+				return ToolResult::fail("invalid_payload", "'width' and 'height' are numbers of at least 1.");
+			if (!mode && !hasArg(args, "width") && !hasArg(args, "height"))
+				return ToolResult::fail("invalid_payload",
+					"Give 'width', 'height' or 'scaleMode'; this call would change nothing.");
+
+			d.tree->canvasWidth  = w;
+			d.tree->canvasHeight = hh;
+			if (mode) d.tree->scaleMode = *mode;
+
+			ToolResult scratch;
+			if (ToolResult* r = commit(d, *cm, *h, scratch)) return *r;
+
+			json out = docState(d, *h);
+			out["canvas"] = json{ { "width", d.tree->canvasWidth },
+			                      { "height", d.tree->canvasHeight },
+			                      { "scaleMode", static_cast<int>(d.tree->scaleMode) },
+			                      { "scaleModeName", uiCanvasScaleModeName(d.tree->scaleMode) } };
 			return ToolResult::ok(std::move(out));
 		};
 		registry.add(std::move(t));
