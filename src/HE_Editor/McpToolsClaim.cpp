@@ -32,7 +32,16 @@ void registerClaimTools(McpToolRegistry& registry, ContentManager& content,
 		const McpClientId caller = reg->callingClient();
 		if (const McpAssetClaim* c = book->find(p.rel))
 		{
-			if (c->client == caller) return std::nullopt;
+			if (c->client == caller)
+			{
+				// Find-or-push again: the human may have closed the marked tab.
+				McpAssetClaim again = *c;
+				bool opened = false;
+				if (h->openTab) again.tabPath = h->openTab(p.rel, p.abs, opened);
+				again.openedTab = again.openedTab || opened;
+				book->put(p.rel, std::move(again));
+				return std::nullopt;
+			}
 			return ToolResult::fail("claimed_by_other",
 				"'" + p.rel + "' is being worked on by " + clientName(c->client) +
 				" (its tab is marked in the editor). Wait until it calls asset_finish "

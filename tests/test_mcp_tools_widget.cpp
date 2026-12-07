@@ -1096,9 +1096,12 @@ TEST_CASE("a write claims the asset for its client; another client is refused un
 	CHECK(c->client == 1);
 	CHECK(c->openedTab);
 	CHECK(rig.openCalls == 1);
-	// A second write by the same client does not open anything again.
+	// A second write by the same client asks for the tab again (find-or-push:
+	// the human may have closed it) and keeps the claim its own.
 	REQUIRE_FALSE(callAs(f, 1, "widget_add", add).isError);
-	CHECK(rig.openCalls == 1);
+	CHECK(rig.openCalls == 2);
+	CHECK(rig.claims.find("UI/Hud.hasset")->client == 1);
+	CHECK(rig.claims.find("UI/Hud.hasset")->openedTab);
 
 	// Client 2 is refused, and nothing it asked for lands in the file.
 	CHECK(callAs(f, 2, "widget_add", add).errorCode == "claimed_by_other");

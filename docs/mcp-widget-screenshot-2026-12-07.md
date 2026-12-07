@@ -133,7 +133,24 @@ geht zu, ein dirty bleibt offen.
 einen offenen Tab), `asset_create/move/delete`, `prefab_*`, `scene_*`. Ein Client bekommt den Lock
 einen Roundtrip nach dem ersten Schreiben (die bestehende optimistische Asset-Politik).
 
-**Verifiziert**: he_tests (Claim, `claimed_by_other`, `asset_finish` inkl. fehlgeschlagenem Save
-und fremdem Tab, Client-gone). **Nicht verifiziert**: zwei Editoren in einer Sitzung
-(Lock/Freigabe über die Leitung), die Tab-Markierung nur im laufenden Editor angesehen, falls
-unten so vermerkt.
+Schließt der Mensch den markierten Tab, öffnet der nächste Schreibzugriff desselben Clients ihn
+wieder (find-or-push bei jedem Schreiben).
+
+**Verifiziert**
+- he_tests (Claim, `claimed_by_other`, Wiederöffnen, `asset_finish` inkl. fehlgeschlagenem Save
+  und fremdem Tab, Client-gone); volle Suite grün.
+- Live, ein Editor, zwei MCP-Clients: B bekommt `claimed_by_other`, nach `asset_finish` von A
+  (`closed: true`) schreibt B; nachdem B getrennt hat, schreibt A wieder.
+- Live, zwei Editoren in einer Sitzung (Host + Joiner, `HE_MCP_COLLAB_CONTROL=1`), beide
+  Richtungen: `widget_set_canvas` (Tab nie dirty) → der andere Editor bekommt
+  `locked_by_other`, sieht den neuen Canvas-Wert (die Plattenschreibung geht über
+  `publishAsset` an die Peers), und darf nach `asset_finish` schreiben.
+
+**Nicht verifiziert**: die Tab-Markierung als Bild — der Hidden-Modus hat keinen Dump der
+ImGui-Oberfläche (`HE_DUMP_LIVE` zeigt nur den Viewport).
+
+## Nachtrag: `widget_save` während Play-in-Editor
+
+`widget_save` schreibt einen offenen Tab auch während Play, wie der Save-Button und Strg+S des
+Designers (beide ohne Play-Sperre). Die Bearbeitungs-Tools bleiben in Play gesperrt. Live in Play
+nicht ausprobiert (kein MCP-Weg, Play zu starten).
