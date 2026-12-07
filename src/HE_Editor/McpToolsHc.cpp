@@ -441,6 +441,8 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 		return d;
 	}
 
+	if (h.open) h.open(key);
+
 	// The descriptor comes from the list rather than being invented here: it
 	// carries the frontend's restrictions, and a document that is not in the
 	// list is one the editor is not offering.
@@ -452,9 +454,9 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 	if (!d.g || d.desc.key.empty())
 	{
 		d.failure = ToolResult::fail(
-			kNotFound, "No HorizonCode document '" + key + "'. Call hc_documents — a "
-			           "class asset the editor has never opened is not addressable, "
-			           "and the human has to open its tab first.");
+			kNotFound, "No HorizonCode document '" + key + "'. Call hc_documents; a "
+			           "class is addressed by its content-relative path (asset_list "
+			           "with type 'HorizonCodeClass' lists them).");
 		return d;
 	}
 
@@ -472,6 +474,8 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 			"other peer close or release it, then retry.");
 		return d;
 	}
+	if (mutating && h.claim)
+		if (auto refused = h.claim(key)) { d.failure = std::move(*refused); return d; }
 
 	d.ok = true;
 	return d;

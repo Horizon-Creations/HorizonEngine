@@ -129,8 +129,14 @@ hatte, bleibt offen. `widget_save` bleibt, wie es war.
 **Client weg**: seine Claims fallen ohne Speichern; ein sauberer, vom Claim geöffneter Tab
 geht zu, ein dirty bleibt offen.
 
-**Nicht abgedeckt** (eigene Gates): `hc_*` (Schlüssel statt Pfad; Klassen-Assets brauchen weiter
-einen offenen Tab), `asset_create/move/delete`, `prefab_*`, `scene_*`. Ein Client bekommt den Lock
+**HorizonCode-Klassen** (`hc_*`, eigenes Gate, Schlüssel = content-relativer Pfad): eine Klasse,
+die der Klassen-Editor noch nicht hält, wird beim ersten Zugriff IN den Editor geladen
+(`HorizonCodeClassPanel::ensureLoaded`, unter der Schreibweise, die ihr Tab bekommt — eine
+Kopie, kein zweiter Stand), ein Schreibzugriff claimt sie (`claimAsset`) wie oben. Vorher musste
+der Mensch den Tab erst öffnen. Level Script und Game Instance werden nicht geclaimt (keine
+Content-Assets).
+
+**Nicht abgedeckt** (eigene Gates): `asset_create/move/delete`, `prefab_*`, `scene_*`. Ein Client bekommt den Lock
 einen Roundtrip nach dem ersten Schreiben (die bestehende optimistische Asset-Politik).
 
 Schließt der Mensch den markierten Tab, öffnet der nächste Schreibzugriff desselben Clients ihn
@@ -145,6 +151,8 @@ wieder (find-or-push bei jedem Schreiben).
   Richtungen: `widget_set_canvas` (Tab nie dirty) → der andere Editor bekommt
   `locked_by_other`, sieht den neuen Canvas-Wert (die Plattenschreibung geht über
   `publishAsset` an die Peers), und darf nach `asset_finish` schreiben.
+- Live, HC-Klasse ohne offenen Tab: `hc_get` lädt sie, `hc_add_node` von A claimt, B bekommt
+  `claimed_by_other`, `asset_finish` speichert (`saved: true`) und schließt den Tab.
 
 **Nicht verifiziert**: die Tab-Markierung als Bild — der Hidden-Modus hat keinen Dump der
 ImGui-Oberfläche (`HE_DUMP_LIVE` zeigt nur den Viewport).

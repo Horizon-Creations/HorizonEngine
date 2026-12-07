@@ -272,4 +272,9 @@ std::optional<ToolResult> refuseAssetWrite(const PathCheck& p,
 
 void setAssetClaimGate(AssetClaimGate gate) { g_claimGate = std::move(gate); }
 
+std::optional<ToolResult> claimAsset(const PathCheck& p)
+{
+	return g_claimGate ? g_claimGate(p) : std::nullopt;
+}
+
 } // namespace HE::Ed

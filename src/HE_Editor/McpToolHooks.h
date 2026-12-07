@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -137,11 +138,20 @@ struct McpHcDoc
 
 struct McpHcHooks
 {
-	// Every document a client may address right now. A class asset the editor
-	// has never opened is deliberately absent rather than loaded on demand:
-	// the panel owns that state, and a second copy loaded behind its back would
-	// be the one edit the human's Save then throws away.
+	// Every document a client may address right now: the level script, the
+	// Game Instance graph and every class the class panel holds.
 	std::function<std::vector<McpHcDoc>()> documents;
+
+	// Asked first for every key: a class asset the panel does not hold yet is
+	// loaded INTO the panel (HorizonCodeClassPanel::ensureLoaded), so there is
+	// still one copy and the human's Save writes what the client did. No-op for
+	// anything else.
+	std::function<void(const std::string& key)> open;
+
+	// For a write, after every other refusal: the claim on a class asset
+	// (McpAssetClaims.h — opens its tab, marked, and holds the collab lock until
+	// asset_finish). A refusal (`claimed_by_other`) or nothing.
+	std::function<std::optional<ToolResult>(const std::string& key)> claim;
 
 	// The live graph behind `key`, or null for an unknown one. The pointer is
 	// used within the one call and never stored.

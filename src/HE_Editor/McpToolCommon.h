@@ -105,6 +105,8 @@ std::optional<ToolResult> refuseAssetWrite(const PathCheck& p,
 // Whoever sets it clears it (set to {}) before what it captures goes away.
 using AssetClaimGate = std::function<std::optional<ToolResult>(const PathCheck&)>;
 void setAssetClaimGate(AssetClaimGate gate);
+// The same claim for a writer with a gate of its own (hc_*, addressed by key).
+std::optional<ToolResult> claimAsset(const PathCheck& p);
 
 // ── Finding every asset of a type in the project ─────────────────────────────
 // What the "list them all" half of a tool family needs, and the third caller is

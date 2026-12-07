@@ -15151,6 +15151,25 @@ void EditorApplication::setupMcpTools()
 		return HorizonCodeClassPanel::liveGraph(key);
 	};
 
+	// A class nobody opened yet is loaded into the class panel under the
+	// spelling its tab has (or will have: openInBackground pushes p.abs), so the
+	// tab the claim opens finds this state instead of reading a second copy.
+	hc.open = [this](const std::string& key) {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance) return;
+		if (HorizonCodeClassPanel::liveGraph(key)) return;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		if (!p.ok || !HorizonCodeClassPanel::isClassAsset(p.abs)) return;
+		const int idx = EditorTabs::find(m_tabs, p.abs, &contentManager());
+		AppContext ctx = makeContext();
+		HorizonCodeClassPanel::ensureLoaded(ctx, idx >= 0 ? m_tabs[idx].assetPath : p.abs);
+	};
+	hc.claim = [this](const std::string& key) -> std::optional<HE::Ed::ToolResult> {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance)
+			return std::nullopt;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		return p.ok ? HE::Ed::claimAsset(p) : std::nullopt;
+	};
+
 	hc.beginEdit = [this](const std::string& key) {
 		// Captured BEFORE the mutation and pushed, which is what snapshotNow is
 		// for — so a human can Ctrl+Z what an MCP client did to the level script.
