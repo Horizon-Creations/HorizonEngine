@@ -860,8 +860,7 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 
 	const json base = json{ { "path", "UI/Menu.hasset" }, { "element", id } };
 	for (const char* name : { "widget_add", "widget_remove", "widget_move",
-	                          "widget_set_properties", "widget_set_anchor", "widget_set_canvas",
-	                          "widget_save" })
+	                          "widget_set_properties", "widget_set_anchor", "widget_set_canvas" })
 	{
 		json args = base;
 		args["type"] = "Text";
@@ -882,6 +881,19 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 
 TEST_CASE("a widget a peer holds is refused under the gateway's own code")
 {
+TEST_CASE("widget_save writes an open tab while play-in-editor runs, as the Designer's Save does")
+{
+	Fixture f("playsave");
+	f.writeWidget("UI/Menu.hasset");
+	f.openTab("UI/Menu.hasset");
+	REQUIRE_FALSE(f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Panel" } }).isError);
+	f.playing = true;
+	const ToolResult r = f.call("widget_save", json{ { "path", "UI/Menu.hasset" } });
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["saved"] == true);
+	CHECK(f.saveCalls == 1);
+}
+
 	Fixture f("lock");
 	f.writeWidget("UI/Menu.hasset");
 	f.lockedRel = "UI/Menu.hasset";

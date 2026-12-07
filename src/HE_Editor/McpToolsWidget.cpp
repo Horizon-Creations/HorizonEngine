@@ -1109,11 +1109,17 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			"report target='editor' in that case and leave the tab dirty, exactly as a "
 			"human's edit does. With no tab open they write the file themselves and this "
 			"call has nothing left to do, which it reports rather than treating as an "
-			"error.";
+			"error. Works during play-in-editor, as the Save button does (the edit tools "
+			"do not).";
 		t.mutates     = true;
 		t.inputSchema = objectSchema(json{ { "path", pathProp() } }, { "path" });
 		t.handler = [cm, h](const json& args) -> ToolResult {
-			Doc d = openDoc(*cm, *h, args, /*forWrite=*/true);
+			// Not refused in play mode: the Designer's own Save is not either. The
+			// running session already draws the tab's edits (commitEdit applies them
+			// to the loaded asset); saving only puts the same tree in the file.
+			McpWidgetHooks saveHooks = *h;
+			saveHooks.isPlaying = nullptr;
+			Doc d = openDoc(*cm, saveHooks, args, /*forWrite=*/true);
 			if (!d.ok) return d.failure;
 
 			json out = json::object();
