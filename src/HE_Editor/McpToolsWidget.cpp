@@ -329,7 +329,8 @@ UIElement* elementArg(const Doc& d, const json& args, const char* key, ToolResul
 
 // One element, as the readers report it. Cheap fields only — the property table
 // is the expensive half and only widget_tree's single-element form asks for it.
-json elementSummary(const UIWidgetTree& tree, const UIElement& e)
+json elementSummary(const UIWidgetTree& tree, const UIElement& e,
+                   const UIWidgetCanvas* canvas = nullptr)
 {
 	json j = json::object();
 	j["id"]       = e.id;
@@ -340,6 +341,18 @@ json elementSummary(const UIWidgetTree& tree, const UIElement& e)
 	j["enabled"]  = e.enabled;
 	j["position"] = json::array({ e.posX, e.posY });
 	j["size"]     = json::array({ e.sizeX, e.sizeY });
+	// The point of the element `position` places: 0/0 its top-left corner, 0.5/0.5
+	// (the default) its centre. Invisible in the numbers above and the usual reason
+	// an element sits half off where it was meant to be.
+	j["pivot"]    = json::array({ e.pivotX, e.pivotY });
+	// Where it lands on a screen of the asked size, in pixels: the runtime's
+	// layout (uiElementRect) times the canvas scale.
+	if (canvas)
+	{
+		const UIWidgetRect r = uiElementRect(tree, e, canvas);
+		j["rect"] = json::array({ r.x * canvas->scaleX, r.y * canvas->scaleY,
+		                          r.w * canvas->scaleX, r.h * canvas->scaleY });
+	}
 	const int preset = uiAnchorPresetOf(e);
 	j["anchorPreset"] = preset;
 	if (preset >= 0) j["anchorPresetName"] = anchorPresetName(preset);
@@ -427,11 +440,21 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			"Elements come back in TREE ORDER, which is also sibling order — the order a "
 			"Vertical Box stacks its children in and the order overlapping elements are "
 			"drawn in. Pass 'element' to get one element's full property list (names and "
-			"current values) instead, which is what widget_set_properties takes.";
+			"current values) instead, which is what widget_set_properties takes. Every "
+			"element reports its 'pivot' (the point 'position' places: 0,0 top-left, "
+			"0.5,0.5 centre). Pass 'width' and 'height' (a viewport in pixels) to also get "
+			"each element's 'rect' [x, y, w, h] in pixels as the runtime lays it out at "
+			"that size, and the canvas scale the scale mode resolves to.";
 		t.inputSchema = objectSchema(json{
 			{ "path",    pathProp() },
 			{ "element", elementProp("Report this one element in full — every property "
 			                         "it has, with its value. Omit for the whole tree.") },
+			{ "width",   json{ { "type", "integer" }, { "minimum", 1 },
+			                   { "description", "Viewport width in pixels, for 'rect'. "
+			                                    "Needs 'height'." } } },
+			{ "height",  json{ { "type", "integer" }, { "minimum", 1 },
+			                   { "description", "Viewport height in pixels, for 'rect'. "
+			                                    "Needs 'width'." } } },
 		}, { "path" });
 		t.handler = [cm, h](const json& args) -> ToolResult {
 			Doc d = openDoc(*cm, *h, args, /*forWrite=*/false);
@@ -443,7 +466,22 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			if (d.live) out["dirty"] = h->isDirty ? h->isDirty(d.rel) : true;
 			out["canvas"] = json{ { "width", d.tree->canvasWidth },
 			                      { "height", d.tree->canvasHeight },
-			                      { "scaleMode", static_cast<int>(d.tree->scaleMode) } };
+			                      { "scaleMode", static_cast<int>(d.tree->scaleMode) },
+			                      { "scaleModeName", uiCanvasScaleModeName(d.tree->scaleMode) } };
+			UIWidgetCanvas canvas;
+			const UIWidgetCanvas* vp = nullptr;
+			if (hasArg(args, "width") || hasArg(args, "height"))
+			{
+				const int w = intArg(args, "width", 0), hh = intArg(args, "height", 0);
+				if (w < 1 || hh < 1)
+					return ToolResult::fail("invalid_payload",
+						"'width' and 'height' go together: a viewport of at least 1x1 pixels.");
+				canvas = uiResolveCanvas(*d.tree, static_cast<float>(w), static_cast<float>(hh));
+				vp = &canvas;
+				out["viewport"] = json{ { "width", w }, { "height", hh },
+				                        { "scale", json::array({ canvas.scaleX, canvas.scaleY }) },
+				                        { "units", json::array({ canvas.width, canvas.height }) } };
+			}
 			if (!d.tree->description.empty()) out["description"] = d.tree->description;
 			if (!d.tree->themeAsset.empty())  out["theme"] = d.tree->themeAsset;
 
@@ -452,7 +490,7 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 				ToolResult failure;
 				UIElement* e = elementArg(d, args, "element", failure);
 				if (!e) return failure;
-				json je = elementSummary(*d.tree, *e);
+				json je = elementSummary(*d.tree, *e, vp);
 				je["hasTextureSlot"]  = e->hasTextureSlot();
 				je["hasMaterialSlot"] = e->hasMaterialSlot();
 				json props = json::object();
@@ -465,7 +503,7 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			}
 
 			json arr = json::array();
-			for (const auto& e : d.tree->elements) arr.push_back(elementSummary(*d.tree, *e));
+			for (const auto& e : d.tree->elements) arr.push_back(elementSummary(*d.tree, *e, vp));
 			out["elements"] = std::move(arr);
 			// The roots, separately: "children of 0" is not something the array
 			// above spells out, and a client building a page starts there.

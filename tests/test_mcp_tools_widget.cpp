@@ -911,3 +911,54 @@ TEST_CASE("the reserved Engine namespace is read-only")
 	CHECK_FALSE(f.call("widget_tree", json{ { "path", "Engine/UI/Default.hasset" } }).isError);
 	CHECK(f.fromDisk("Engine/UI/Default.hasset").elements.empty());
 }
+
+// ─── Pivot and where an element lands on a real window ──────────────────────
+// The slide widget that prompted this looked fine in every number widget_tree
+// reported and was wrong on screen: its pivot (0.5, 0.5) put each box's CENTRE
+// at its position, and its Stretch canvas distorted on a wide window. Now the
+// pivot is reported and widget_tree can say where each element lands.
+
+TEST_CASE("widget_tree reports the pivot and, for a viewport, each element's pixels")
+{
+	Fixture f("rect");
+	f.writeWidget("UI/Slide.hasset");
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" },
+	                                          { "position", json::array({ 100, 50 }) },
+	                                          { "size", json::array({ 400, 80 }) } }).content["id"];
+	const json base{ { "path", "UI/Slide.hasset" }, { "element", id } };
+
+	ToolResult r = f.call("widget_tree", base);
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["element"]["pivot"] == json::array({ 0.5, 0.5 }));
+	CHECK_FALSE(r.content["element"].contains("rect"));   // no viewport, no pixels
+
+	// A 1920x1080 Stretch canvas, pivot top-left, on a 1672x724 window.
+	f.openTab("UI/Slide.hasset");
+	f.live = f.fromDisk("UI/Slide.hasset");
+	f.live.canvasWidth = 1920.0f; f.live.canvasHeight = 1080.0f;
+	f.live.scaleMode = HE::UICanvasScaleMode::Stretch;
+	f.live.find(id)->pivotX = f.live.find(id)->pivotY = 0.0f;
+	json vp = base; vp["width"] = 1672; vp["height"] = 724;
+	r = f.call("widget_tree", vp);
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["element"]["pivot"] == json::array({ 0.0, 0.0 }));
+	const double sx = 1672.0 / 1920.0, sy = 724.0 / 1080.0;
+	json rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * sx).epsilon(0.01));
+	CHECK(rect[1].get<double>() == doctest::Approx(50 * sy).epsilon(0.01));
+	CHECK(rect[2].get<double>() == doctest::Approx(400 * sx).epsilon(0.01));
+	CHECK(rect[3].get<double>() == doctest::Approx(80 * sy).epsilon(0.01));
+	CHECK(r.content["canvas"]["scaleModeName"] == "Stretch");
+
+	// Match Height: one scale for both axes.
+	f.live.scaleMode = HE::UICanvasScaleMode::MatchHeight;
+	r = f.call("widget_tree", vp);
+	rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * sy).epsilon(0.01));
+	CHECK(rect[2].get<double>() == doctest::Approx(400 * sy).epsilon(0.01));
+	CHECK(r.content["viewport"]["scale"][0].get<double>() == doctest::Approx(sy));
+
+	// Half a viewport is refused.
+	json half = base; half["width"] = 1672;
+	CHECK(f.call("widget_tree", half).errorCode == "invalid_payload");
+}
