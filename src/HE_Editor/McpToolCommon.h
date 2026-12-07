@@ -96,6 +96,16 @@ std::optional<ToolResult> refuseAssetWrite(const PathCheck& p,
                                            const std::function<bool(const std::string&)>& isDirty,
                                            const WriteGateText& text);
 
+// What refuseAssetWrite asks LAST, once every refusal above has let a write
+// through: the editor's claim on the asset (McpAssetClaims.h). It takes the
+// claim for the calling client, or refuses with `claimed_by_other` when a
+// different MCP client holds it. One process-wide hook rather than a ninth hook
+// in every family's struct, because the answer is the same for all of them.
+// Empty (the default, and every test that does not set it) = no claims.
+// Whoever sets it clears it (set to {}) before what it captures goes away.
+using AssetClaimGate = std::function<std::optional<ToolResult>(const PathCheck&)>;
+void setAssetClaimGate(AssetClaimGate gate);
+
 // ── Finding every asset of a type in the project ─────────────────────────────
 // What the "list them all" half of a tool family needs, and the third caller is
 // what put it here (input first, then material). The rules are asset_list's and

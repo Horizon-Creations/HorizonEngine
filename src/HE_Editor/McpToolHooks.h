@@ -1415,6 +1415,37 @@ struct McpCollabHooks
 void registerCollabTools(McpToolRegistry& registry, ::CollabController& collab,
                          McpCollabHooks hooks);
 
+// ─── Claims: which asset an MCP client is working on ─────────────────────────
+// Every asset family that writes through refuseAssetWrite claims the asset for
+// the calling client (McpAssetClaims.h): its editor tab opens in the background,
+// marked as the client's, a second client is refused with `claimed_by_other`,
+// and in a collaboration session the claim holds the asset's lock. `asset_finish`
+// saves the tab, drops the claim, closes the tab the claim opened and gives the
+// lock back. A client that hangs up has its claims dropped the same way, minus
+// the save. The hooks are the tab bar's and the session's, in tab-path terms
+// (the tab bar's spelling of an asset).
+struct McpClaimHooks
+{
+	// Find the asset's tab, or open one without selecting it. The tab's path, or
+	// "" for a type with no editor tab. `opened` = a tab was opened just now.
+	std::function<std::string(const std::string& contentRel, const std::string& absPath,
+	                          bool& opened)> openTab;
+	std::function<bool(const std::string& tabPath)> isDirty;
+	// The tab's Save. False = the editor could not write it.
+	std::function<bool(const std::string& tabPath)> save;
+	// Close a clean tab. False = it stayed open (it is the one the human looks at).
+	std::function<bool(const std::string& tabPath)> closeTab;
+	// Give a collaboration lock back (no-op outside a session).
+	std::function<void(const std::string& contentRel)> releaseLock;
+};
+
+class McpAssetClaims;
+// Registers asset_finish, sets the write gate's claim hook (setAssetClaimGate)
+// and a client-gone hook. `claims` must outlive the registry's use; the caller
+// clears the gate (setAssetClaimGate({})) before it goes.
+void registerClaimTools(McpToolRegistry& registry, ContentManager& content,
+                        McpAssetClaims& claims, McpClaimHooks hooks);
+
 // ─── The task board ──────────────────────────────────────────────────────────
 // `task_list` reads the project's to-do list (TaskBoard.h) as the Task Board
 // panel shows it, `task_notices` what the team told this editor (the panel's

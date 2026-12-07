@@ -738,6 +738,8 @@ add_executable(he_tests
     # cannot both be exercised in a running editor, because the second one needs
     # the tab to not exist. A UIWidgetTree on the stack plays the tab.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsWidget.cpp
+    # Claims and asset_finish, over the material tools' write gate.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/McpToolsClaim.cpp
     # The input tools, and this binary is the only place their central claim is
     # provable: "would the RUNTIME read this binding". A real ContentManager over
     # a temporary content root plus a real InputMapping answers it — the file the

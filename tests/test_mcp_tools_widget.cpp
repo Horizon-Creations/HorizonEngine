@@ -2,6 +2,8 @@
 
 #include "AssetStubWriter.h"
 #include "EditorAssetTypeCache.h"
+#include "McpAssetClaims.h"
+#include "McpToolCommon.h"
 #include "McpToolHooks.h"
 #include "TestFsUtil.h"
 
@@ -879,8 +881,6 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 	CHECK(f.fromDisk("UI/Menu.hasset").elements.size() == 1);
 }
 
-TEST_CASE("a widget a peer holds is refused under the gateway's own code")
-{
 TEST_CASE("widget_save writes an open tab while play-in-editor runs, as the Designer's Save does")
 {
 	Fixture f("playsave");
@@ -894,6 +894,8 @@ TEST_CASE("widget_save writes an open tab while play-in-editor runs, as the Desi
 	CHECK(f.saveCalls == 1);
 }
 
+TEST_CASE("a widget a peer holds is refused under the gateway's own code")
+{
 	Fixture f("lock");
 	f.writeWidget("UI/Menu.hasset");
 	f.lockedRel = "UI/Menu.hasset";
@@ -1037,4 +1039,126 @@ TEST_CASE("widget_set_canvas refuses what it cannot read, and changes nothing th
 	const ToolResult r = f.call("widget_set_properties", json{ { "path", "UI/Slide.hasset" }, { "element", id },
 	                                                           { "properties", { { "Pivot", 0.5 } } } });
 	CHECK(r.errorCode == "invalid_payload");
+}
+
+// ─── Claims: the asset an MCP client is working on ───────────────────────────
+// The widget tools stand in for every family that writes through
+// refuseAssetWrite; the claim is taken there, not in any one family.
+
+namespace {
+
+// The editor half of the claim hooks: one tab, as flags.
+struct ClaimRig
+{
+	HE::Ed::McpAssetClaims claims;
+	bool        tabOpenedByClaim = true;  // what openTab reports
+	bool        tabDirty = false;
+	bool        saveOk = true;
+	bool        closeOk = true;
+	int         openCalls = 0, saveCalls = 0, closeCalls = 0;
+	std::vector<std::string> released;
+
+	explicit ClaimRig(Fixture& f)
+	{
+		HE::Ed::McpClaimHooks h;
+		h.openTab = [this](const std::string&, const std::string& abs, bool& opened) {
+			++openCalls;
+			opened = tabOpenedByClaim;
+			return abs;
+		};
+		h.isDirty  = [this](const std::string&) { return tabDirty; };
+		h.save     = [this](const std::string&) { ++saveCalls; if (saveOk) tabDirty = false; return saveOk; };
+		h.closeTab = [this](const std::string&) { ++closeCalls; return closeOk; };
+		h.releaseLock = [this](const std::string& rel) { released.push_back(rel); };
+		HE::Ed::registerClaimTools(f.registry, f.content, claims, std::move(h));
+	}
+	~ClaimRig() { HE::Ed::setAssetClaimGate({}); }
+};
+
+ToolResult callAs(Fixture& f, HE::Ed::McpClientId client, const char* name, json args)
+{
+	McpToolRegistry::CallerScope scope(f.registry, client);
+	return f.call(name, std::move(args));
+}
+
+} // namespace
+
+TEST_CASE("a write claims the asset for its client; another client is refused until asset_finish")
+{
+	Fixture f("claim");
+	f.writeWidget("UI/Hud.hasset");
+	ClaimRig rig(f);
+	const json add{ { "path", "UI/Hud.hasset" }, { "type", "Panel" } };
+
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", add).isError);
+	const HE::Ed::McpAssetClaim* c = rig.claims.find("UI/Hud.hasset");
+	REQUIRE(c != nullptr);
+	CHECK(c->client == 1);
+	CHECK(c->openedTab);
+	CHECK(rig.openCalls == 1);
+	// A second write by the same client does not open anything again.
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", add).isError);
+	CHECK(rig.openCalls == 1);
+
+	// Client 2 is refused, and nothing it asked for lands in the file.
+	CHECK(callAs(f, 2, "widget_add", add).errorCode == "claimed_by_other");
+	CHECK(f.fromDisk("UI/Hud.hasset").elements.size() == 2);
+	CHECK(callAs(f, 2, "asset_finish", json{ { "path", "UI/Hud.hasset" } }).errorCode == "claimed_by_other");
+	// Reading is not writing: no claim needed.
+	CHECK_FALSE(callAs(f, 2, "widget_tree", json{ { "path", "UI/Hud.hasset" } }).isError);
+
+	const ToolResult fin = callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } });
+	REQUIRE_FALSE(fin.isError);
+	CHECK(fin.content["claimed"] == true);
+	CHECK(fin.content["closed"] == true);
+	CHECK(rig.claims.find("UI/Hud.hasset") == nullptr);
+	CHECK(rig.released == std::vector<std::string>{ "UI/Hud.hasset" });
+
+	// Free again: client 2 gets it now.
+	REQUIRE_FALSE(callAs(f, 2, "widget_add", add).isError);
+	CHECK(rig.claims.find("UI/Hud.hasset")->client == 2);
+	// Finishing what nobody claimed is not an error.
+	CHECK(callAs(f, 1, "asset_finish", json{ { "path", "UI/Other.hasset" } }).content["claimed"] == false);
+}
+
+TEST_CASE("asset_finish saves a dirty tab first, keeps the claim when it cannot, and leaves a human's tab open")
+{
+	Fixture f("finish");
+	f.writeWidget("UI/Hud.hasset");
+	ClaimRig rig(f);
+	rig.tabOpenedByClaim = false;   // the human had it open already
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", json{ { "path", "UI/Hud.hasset" }, { "type", "Panel" } }).isError);
+	rig.tabDirty = true;
+
+	rig.saveOk = false;
+	CHECK(callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } }).errorCode == "failed");
+	CHECK(rig.claims.find("UI/Hud.hasset") != nullptr);
+	CHECK(rig.released.empty());
+
+	rig.saveOk = true;
+	const ToolResult fin = callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } });
+	REQUIRE_FALSE(fin.isError);
+	CHECK(fin.content["saved"] == true);
+	CHECK(fin.content["dirty"] == false);
+	CHECK(fin.content["closed"] == false);
+	CHECK(rig.closeCalls == 0);
+	CHECK(rig.claims.find("UI/Hud.hasset") == nullptr);
+}
+
+TEST_CASE("a client that hangs up loses its claims without a save, and a dirty tab stays open")
+{
+	Fixture f("gone");
+	f.writeWidget("UI/A.hasset");
+	f.writeWidget("UI/B.hasset");
+	ClaimRig rig(f);
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", json{ { "path", "UI/A.hasset" }, { "type", "Panel" } }).isError);
+	REQUIRE_FALSE(callAs(f, 2, "widget_add", json{ { "path", "UI/B.hasset" }, { "type", "Panel" } }).isError);
+	rig.tabDirty = true;
+
+	f.registry.notifyClientGone(1);
+	CHECK(rig.claims.find("UI/A.hasset") == nullptr);
+	CHECK(rig.claims.find("UI/B.hasset") != nullptr);   // client 2's stays
+	CHECK(rig.saveCalls == 0);
+	CHECK(rig.closeCalls == 0);                         // unsaved: not closed
+	CHECK(rig.released == std::vector<std::string>{ "UI/A.hasset" });
 }

@@ -99,3 +99,41 @@ premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
 **Nächste Schritte**
 1. `RenderUIImage` für OpenGL (Readback existiert in `RenderUIPreview` schon für den Dump).
 2. Optional `displayScale`-Argument für `ConstantPixel`/Retina.
+
+## Nachtrag: Claims — welches Asset ein MCP-Client gerade bearbeitet
+
+Anlass: MCP-Änderungen waren im Editor unsichtbar (ohne offenen Tab gingen sie still auf die
+Platte), und in einer Collab-Sitzung hielt ein MCP-Client keinen Lock auf das, was er schrieb.
+
+**Was passiert.** Jeder Schreibzugriff, der durch das gemeinsame Schreib-Gate der Asset-Familien
+läuft (`refuseAssetWrite`: widget, material, input, type, particle, animator, clip, sequence),
+nimmt dem aufrufenden Client einen **Claim** auf das Asset (`McpAssetClaims.h`, Hook
+`setAssetClaimGate` in `McpToolCommon.h`, Tools in `McpToolsClaim.cpp`):
+
+- Der Tab des Assets öffnet sich **im Hintergrund** (`EditorTabs::openInBackground`, die Auswahl
+  des Menschen bleibt) — nur für Typen, die einen Editor-Tab haben
+  (`ContentBrowserPanel::hasEditorTab`, dieselbe Liste wie der Doppelklick).
+- Im Tab-Balken steht der Tab **abgesetzt rechts** (`ImGuiTabItemFlags_Trailing`), in eigener
+  Farbe, mit „[Claude]“ hinter dem Namen und einem Tooltip mit der Client-Nummer.
+- Ein **anderer MCP-Client** wird mit `claimed_by_other` abgelehnt.
+- In einer **Collab-Sitzung** hält der Claim den Asset-Lock (Lock-Sweep in `EditorApplication`,
+  wie `m_collabUntabbedEdits`), auch wenn der Tab nie dirty wird — die meisten Familien schreiben
+  direkt auf die Platte (das geht über `setOnAssetSaved` → `publishAsset` an die Peers).
+  Die Tools der Peers bekommen `locked_by_other`.
+
+**`asset_finish(path, save=true, close=true)`**: speichert einen dirty Tab (`EditorUI::saveAsset`;
+schlägt das fehl, bleibt der Claim), gibt Claim und Collab-Lock frei und schließt den Tab, wenn der
+Claim ihn geöffnet hat, er sauber ist und nicht vorne liegt. Ein Tab, den der Mensch schon offen
+hatte, bleibt offen. `widget_save` bleibt, wie es war.
+
+**Client weg**: seine Claims fallen ohne Speichern; ein sauberer, vom Claim geöffneter Tab
+geht zu, ein dirty bleibt offen.
+
+**Nicht abgedeckt** (eigene Gates): `hc_*` (Schlüssel statt Pfad; Klassen-Assets brauchen weiter
+einen offenen Tab), `asset_create/move/delete`, `prefab_*`, `scene_*`. Ein Client bekommt den Lock
+einen Roundtrip nach dem ersten Schreiben (die bestehende optimistische Asset-Politik).
+
+**Verifiziert**: he_tests (Claim, `claimed_by_other`, `asset_finish` inkl. fehlgeschlagenem Save
+und fremdem Tab, Client-gone). **Nicht verifiziert**: zwei Editoren in einer Sitzung
+(Lock/Freigabe über die Leitung), die Tab-Markierung nur im laufenden Editor angesehen, falls
+unten so vermerkt.
