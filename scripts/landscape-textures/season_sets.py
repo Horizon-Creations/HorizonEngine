@@ -29,7 +29,7 @@ PLAN = {
  "Grassland": {
   "Meadow": {"Spring": ["leafy_grass", "acg:Grass004", "acg:Ground037"],
              "Autumn": ["forest_leaves_02", "withered_grass", "forest_floor"],
-             "Winter": ["dry_decay_leaves", "brown_mud_03", "winter_leaves"]}},
+             "Winter": ["withered_grass", "brown_mud_03", "winter_leaves"]}},
  "Mountains": {
   "Grass": {"Spring": ["acg:Grass004", "leafy_grass", "acg:Grass003"],
             "Autumn": ["forest_floor", "forest_leaves_02", "leaves_forest_ground"],

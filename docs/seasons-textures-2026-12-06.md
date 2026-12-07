@@ -22,7 +22,7 @@ Jahreszeit-Tönung gefärbt (`kAutoLandscapeSeasonTint`). Das Herbstlaub im Wald
 schon vorhandenen Slice forest_leaves_02 (Roots v3), nach Welt-Rauschen fleckig verteilt; Decals sind dafür
 ungeeignet (nur Deferred/Metal/D3D, nicht in den RVT-Seiten, ein Projektor je Entity). Zusatzblöcke 14 → 6:
 BC7 etwa 672 → 288 MB, RGBA8-Master etwa 2,8 → 1,2 GB. Die Tabelle unten ist die alte, volle Auswahl; gültig
-ist `PLAN` im Skript (Meadow-Winter jetzt dry_decay_leaves statt raked_dirt, Mountains-Grass-Winter brown_mud_03).
+ist `PLAN` im Skript (Meadow-Winter jetzt withered_grass statt raked_dirt; dry_decay_leaves färbte die Wiese rostrot, Mountains-Grass-Winter brown_mud_03).
 
 
 | Gruppe / Rolle | Frühling (v1, v2, v3) | Herbst | Winter |

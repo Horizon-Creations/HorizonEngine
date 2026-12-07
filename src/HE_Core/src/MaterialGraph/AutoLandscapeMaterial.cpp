@@ -504,15 +504,19 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         grass = byPatch({ { layer(AutoLandscapeLayer::Grass, uvGround, 11, 0), layer(AutoLandscapeLayer::Grass, uvGround, 11, 1),
                             layer(AutoLandscapeLayer::Grass, uvGround, 11, 2) } }, -1, 2);
         // Seasons: fallen leaves on the ground (Forest). The leaf texture is a slice the arrays already hold; it covers the
-        // ground in world-noise patches as autumn comes (all of it at autumn's peak), stays through half of winter (the
+        // ground in world-noise patches as autumn comes (about half of it at autumn's peak), stays through half of winter (the
         // winter tint darkens it) and is gone by spring. Read only where it shows (an If, outside the variant gates).
         if (seasonal && seasonLayout.leafRole >= 0)
         {
             const int amount = w.op(T::Add, 2, { { seasonCall, 6 }, { w.op(T::Multiply, 2, { { seasonCall, 7 }, { halfC } }) } });
-            const int n      = w.op(T::Saturate, 2, { { w.op(T::Multiply, 2, { { w.op(T::Subtract, 2, { { worldFbm(5.0f) }, { w.constF(0.3f, 2) } }) },
-                                                                             { w.constF(2.5f, 2) } }) } });
-            // cover = smoothstep(n - 0.1, n + 0.1, amount * 1.2): 0 at amount 0, everywhere at amount 1, soft patch edges.
-            const int a12    = w.op(T::Multiply, 2, { { amount }, { w.constF(1.2f, 2) } });
+            // n = saturate((fbm - 0.3) * 2.5) * 0.8 + 0.15 keeps every edge above 0, so summer (amount 0) reads no leaf.
+            const int n      = w.op(T::Add, 2, { { w.op(T::Multiply, 2, {
+                                   { w.op(T::Saturate, 2, { { w.op(T::Multiply, 2, { { w.op(T::Subtract, 2, { { worldFbm(5.0f) }, { w.constF(0.3f, 2) } }) },
+                                                                                    { w.constF(2.5f, 2) } }) } }) },
+                                   { w.constF(0.8f, 2) } }) }, { w.constF(0.15f, 2) } });
+            // cover = smoothstep(n - 0.1, n + 0.1, amount * 0.65): none in summer, about half the floor in patches at
+            // autumn's peak, so the earth stays visible between the leaves.
+            const int a12    = w.op(T::Multiply, 2, { { amount }, { w.constF(0.65f, 2) } });
             const int cover  = w.op(T::Smoothstep, 2, { { w.op(T::Subtract, 2, { { n }, { w.constF(0.1f, 2) } }) },
                                                         { w.op(T::Add, 2, { { n }, { w.constF(0.1f, 2) } }) }, { a12 } });
             LayerReads leaves = layerAt(w.constF(static_cast<float>(seasonLayout.leafRole), 2), uvGround, 13, seasonLayout.leafVariant);
