@@ -106,15 +106,57 @@ lief am Netzteil, ohne Stromsparmodus, und parallel lief Connors Editor. Die Lä
 Unterschied ist dort nicht zu sehen. Nativ kostet Forest +0.65 ms (Sommer) bzw. +0.97 ms (Herbst); Mountains bleibt
 gleich.
 
+## Runde 4, 7.12.2026
+
+Build von `claude/project-thread-nec2fg` @ b7262d93: Laub-Overlay im Sommer aus, im Herbst nur in Flecken (etwa halbe
+Fläche); Grassland/Meadow Winter v1 = `withered_grass`. Grassland neu gestaged und mit `--pack-seasons` gepackt, alle
+drei `--seasons`-Materialien neu geschrieben, Mountains wie Runde 3 (V = 1). Bilder mit Präfix `r4-`.
+
+### Welche Slice liest das Waldlaub?
+
+Rolle Roots (1), Variante v3 (Index 2) = Albedo-Slice 5 des Forest-Arrays. Herausgeschnitten:
+`r4-forest-leaf-slice.jpg`, neben der Quelle: `r4-forest-leaf-slice-vs-forest_leaves_02.jpg`. **Die Slice ist
+`forest_leaves_02`** (Moos mit verstreutem Laub und Zweigen), also die richtige. Dass es im Bild wie trockenes Gras
+aussieht, liegt an Tönung, Kachelgröße und Abstand der Witness (128 m), nicht an einer falschen Slice.
+
+### Bild (Mittel |Δ| 0..255)
+
+| Prüfung | Ergebnis |
+|---|---|
+| Forest Sommer neu gegen altes Material, nativ | max 1/255 auf 2 Pixeln, sonst bitgleich (Runde 3: max 46 auf ~2700 Pixeln) |
+| dasselbe über RVT-Seiten | bitgleich (max 0) |
+| Grassland Sommer neu gegen alt | bitgleich |
+| Forest Übergang gegen Sommer, Boden: 1.25 / 1.5 / 1.75 / 2.0 | 5.83 / 12.20 / 18.45 / 23.47; Winter 49.80 |
+| Forest Herbst Seiten gegen nativ | 9.03 (altes Material 8.4), Seiten stimmen |
+| Forest Herbst Runde 4 gegen Runde 3, Boden | 2.53 |
+| Grassland Winter Runde 4 gegen Runde 3, Boden | 36.80 (`withered_grass` statt Rost) |
+
+Angesehen (`r4-*-sheet-*.jpg`):
+1. Forest Herbst: das Laub kommt jetzt fleckweise (`r4-forest-sheet-fade.jpg`: bei 1.5 einzelne Inseln auf der Erde).
+   Bei 2.0 deckt es in dieser Ansicht aber deutlich mehr als die Hälfte der Erdflächen, die Erde bleibt nur in
+   Löchern sichtbar. Farbe weiter gelb wie trockenes Gras.
+2. Grassland Winter: kein Rost mehr, die Wiese ist blass grau-beige (verdorrtes Gras), der Erdfleck braun.
+3. Grassland Herbst gelb-orange, Frühling blass gelbgrün mit grünen Flecken (wie Runde 3).
+
+### Kosten (Forest nativ, `HE_DUMP_GPUTIME=300`, 1280x720, ganzer Frame, Median aus 3 Läufen, ms)
+
+| altes Sommer-Material | Jahreszeit-Material, Season 1 | Season 2 |
+|---|---|---|
+| 20.07 | 22.16 (+2.09, +10 %) | 22.15 (+2.08) |
+
+Der Mac lag wieder im ~20-ms-Bereich wie Runde 2 (Runde 3: ~6 ms); Connors Editor lief parallel. Herbst kostet
+nichts gegenüber Sommer; der Aufschlag des Jahreszeit-Materials ist größer als in Runde 2 (+0.95) und 3 (+0.65).
+
 ## Handoff
 
-- **Topic / step:** Thema 330, Schritt 5, Bilder und Messung, Runde 3 (sparsam, 41af891f)
-- **Branch:** Worktree `../he-seasons`, Build `build-rel`, Basis `claude/project-thread-nec2fg` @ 41af891f
-- **Done:** Grassland + Mountains neu gepackt, drei Materialien neu, je 4 Jahreszeiten + Sommer → Herbst für alle drei
-  Gruppen, Forest/Mountains-Herbst über Seiten, Größen, Kosten Forest + Mountains
-- **Verified:** Bitvergleiche (PIL), Bilder angesehen, Logs ohne Fehler, Witness „shipped asset“ in jedem Lauf
-- **Not verified:** andere Backends, Seiten auf großem Terrain, Neumal-Kosten beim Jahreszeitwechsel, Mountains mit
-  V = 3; nichts hochgeladen
-- **Next steps:** 1. Laub-Overlay bei Season 1 ganz aus (Forest-Sommer bitgleich machen). 2. Overlay als Flecken statt
-  Flächendeckung, ggf. eigene Laub-Farbe. 3. Grassland-Winter weniger rot. 4. Mountains-Quelle (V=1 auf dem Server
-  vs. V=3 lokal) mit Connor klären.
+- **Topic / step:** Thema 330, Schritt 5, Bilder und Messung, Runde 4 (b7262d93)
+- **Branch:** Worktree `../he-seasons`, Build `build-rel`, `claude/project-thread-97vhb3` = nec2fg @ b7262d93 + Doku
+- **Done:** Grassland neu gepackt, drei Materialien neu, Forest + Grassland je 4 Jahreszeiten, Forest Sommer → Herbst,
+  Forest Herbst über Seiten, Laub-Slice geprüft, Forest-Kosten nativ
+- **Verified:** Sommer-Bitvergleiche (PIL), Slice 5 = `forest_leaves_02` (aus dem Array geschnitten), Bilder
+  angesehen, Logs ohne Fehler, kein he-seasons-Editor läuft mehr
+- **Not verified:** andere Backends, Mountains (unverändert seit Runde 3), Kosten über Seiten, Neumal-Kosten beim
+  Jahreszeitwechsel; nichts hochgeladen
+- **Next steps:** 1. Herbst-Laubanteil kleiner (bei 2.0 sieht es nach > 50 % aus) oder eigene Laub-Tönung, damit es
+  nicht als Gras liest. 2. Warum +2.1 ms statt +0.65..0.95 ms: Shader-Kosten der Fleckenmaske prüfen (Profil).
+  3. Mountains-Quelle (V=1 Server vs. V=3 lokal) mit Connor klären.
