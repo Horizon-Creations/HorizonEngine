@@ -740,3 +740,304 @@ TEST_CASE("mcpBase64Encode: RFC 4648 with padding")
 	const std::uint8_t bin[] = { 0xFF, 0xFE, 0xFD, 0x00 };
 	CHECK(HE::Ed::mcpBase64Encode(bin, 4) == "//79AA==");
 }
+
+// ─── widget_screenshot: what Play would draw, without Play ───────────────────
+// The widget is real (a .hasset in a temporary content root, built by a real
+// WidgetManager in the design-time sandbox) and only the rasterising is faked:
+// the fake records the quads it was handed and paints the clear colour plus one
+// premultiplied pixel. So the questions are the ones the tool exists for — at a
+// given viewport, do anchor, pivot and the canvas scale mode put the element
+// where the RUNTIME puts it, does a text override reach the instance (and only
+// the instance), does a transparent background come back as straight alpha,
+// and is nothing written.
+
+#include "AssetStubWriter.h"
+#include "EditorAssetTypeCache.h"
+#include "TestFsUtil.h"
+
+#include <ContentManager/Assets.h>
+#include <ContentManager/ContentManager.h>
+#include <UIWidget/UIElement.h>
+#include <UIWidget/UIWidgetTree.h>
+
+namespace {
+
+struct WidgetShotFixture
+{
+	fs::path        root;
+	ContentManager  content;
+	McpToolRegistry registry;
+	bool            haveScene = false;
+
+	struct Call { std::vector<UIRenderObject> quads; std::uint32_t w = 0, h = 0;
+	              glm::vec4 clear{ 0.0f }; bool hadBehind = false; };
+	std::vector<Call> calls;
+
+	WidgetShotFixture()
+	{
+		root = fs::temp_directory_path() /
+		       ("he_mcp_widgetshot_" + std::to_string(
+		            std::chrono::steady_clock::now().time_since_epoch().count()));
+		fs::create_directories(root);
+		content.setContentRoot(root.string());
+		EditorAssetTypeCache::invalidateAll();
+
+		HE::Ed::McpWidgetShotHooks h;
+		h.backendName = [] { return std::string("Fake"); };
+		h.screenshotDir = [this] { return (root / "shots").string(); };
+		h.renderScene = [this](std::uint32_t w, std::uint32_t hh, std::vector<std::uint8_t>& rgba) {
+			if (!haveScene) return false;
+			paint(rgba, w, hh);
+			return true;
+		};
+		h.renderUI = [this](const std::vector<UIRenderObject>& quads, std::uint32_t w,
+		                    std::uint32_t hh, const glm::vec4& clear,
+		                    std::vector<std::uint8_t>& rgba, std::string& via) {
+			calls.push_back({ quads, w, hh, clear, !rgba.empty() });
+			if (rgba.empty())
+			{
+				rgba.resize(static_cast<std::size_t>(w) * hh * 4u);
+				for (std::size_t i = 0; i < rgba.size(); i += 4)
+					for (int c = 0; c < 4; ++c)
+						rgba[i + c] = static_cast<std::uint8_t>(std::lround(clear[c] * 255.0f));
+			}
+			// Half-covering red "over" whatever was there: premultiplied over a
+			// transparent clear, exactly what the GPU pass hands back.
+			const std::uint8_t a = 128;
+			rgba[0] = static_cast<std::uint8_t>((255 * a + rgba[0] * (255 - a)) / 255);
+			rgba[1] = static_cast<std::uint8_t>((rgba[1] * (255 - a)) / 255);
+			rgba[2] = static_cast<std::uint8_t>((rgba[2] * (255 - a)) / 255);
+			rgba[3] = static_cast<std::uint8_t>(a + rgba[3] * (255 - a) / 255);
+			via = "FakeRaster";
+			return true;
+		};
+		HE::Ed::registerWidgetScreenshotTool(registry, content, std::move(h));
+	}
+
+	~WidgetShotFixture()
+	{
+		EditorAssetTypeCache::invalidateAll();
+		he_test::removeAllQuiet(root);
+	}
+
+	// A 1920x1080 page: a red Panel "Box" anchored top-left at (100, 50), 400x80,
+	// and a Text "Title" — the shape of the slide widget that broke.
+	void writePage(const std::string& rel, HE::UICanvasScaleMode mode, float pivot)
+	{
+		const fs::path abs = root / rel;
+		fs::create_directories(abs.parent_path());
+		REQUIRE(HE::Ed::writeAssetStub(abs.string(), rel, fs::path(rel).stem().string(),
+		                               HE::AssetType::Widget));
+		EditorAssetTypeCache::invalidate(abs.string());
+
+		HE::UIWidgetTree t;
+		t.canvasWidth  = 1920.0f;
+		t.canvasHeight = 1080.0f;
+		t.scaleMode    = mode;
+		HE::UIElement& box = *t.find(t.add(HE::UIWidgetType::Panel));
+		box.name = "Box";
+		HE::uiSetAnchorPreset(box, 0);
+		box.pivotX = box.pivotY = pivot;
+		box.posX = 100.0f; box.posY = 50.0f;
+		box.sizeX = 400.0f; box.sizeY = 80.0f;
+		box.setProp("Color", HE::UIPropValue::ofColor({ 0.9f, 0.1f, 0.2f, 1.0f }));
+		HE::UIElement& title = *t.find(t.add(HE::UIWidgetType::Text));
+		title.name = "Title";
+		HE::uiSetAnchorPreset(title, 0);
+		title.pivotX = title.pivotY = 0.0f;
+		title.posX = 100.0f; title.posY = 300.0f;
+		title.sizeX = 800.0f; title.sizeY = 100.0f;
+		title.setProp("Text", HE::UIPropValue::ofString("AB"));
+
+		const HE::UUID id = content.loadAsset(rel);
+		UIWidgetAsset* a = content.getWidgetMutable(id);
+		REQUIRE(a != nullptr);
+		a->treeJson = HE::uiWidgetTreeToJson(t);
+		REQUIRE(content.saveAsset(*a));
+	}
+
+	ToolResult call(json args)
+	{
+		const HE::Ed::McpTool* t = registry.find("widget_screenshot");
+		REQUIRE(t != nullptr);
+		return t->handler(args);
+	}
+
+	// The Box's quad from the last call: the one quad in its colour.
+	const UIRenderObject* box() const
+	{
+		REQUIRE_FALSE(calls.empty());
+		for (const UIRenderObject& q : calls.back().quads)
+			if (std::fabs(q.color.r - 0.9f) < 1e-3f && std::fabs(q.color.g - 0.1f) < 1e-3f)
+				return &q;
+		return nullptr;
+	}
+
+	int glyphs() const
+	{
+		int n = 0;
+		for (const UIRenderObject& q : calls.back().quads) n += q.type == 2;
+		return n;
+	}
+};
+
+std::string fileBytes(const fs::path& p)
+{
+	std::ifstream f(p, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(f), {});
+}
+
+} // namespace
+
+TEST_CASE("widget_screenshot is a registered reader")
+{
+	WidgetShotFixture f;
+	const HE::Ed::McpTool* t = f.registry.find("widget_screenshot");
+	REQUIRE(t != nullptr);
+	CHECK(McpToolRegistry::enforceNameRule(t->name));
+	CHECK_FALSE(t->mutates);
+	CHECK(t->inputSchema["required"] == json::array({ "path" }));
+}
+
+TEST_CASE("widget_screenshot lays the widget out as the runtime does, at the asked viewport")
+{
+	WidgetShotFixture f;
+	const float sx = 1672.0f / 1920.0f, sy = 724.0f / 1080.0f;
+
+	SUBCASE("Stretch, pivot top-left: both axes scale on their own")
+	{
+		f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::Stretch, 0.0f);
+		const ToolResult r = f.call({ { "path", "UI/Slide.hasset" }, { "width", 1672 }, { "height", 724 } });
+		REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+		CHECK(f.calls.back().w == 1672);
+		CHECK(f.calls.back().h == 724);
+		const UIRenderObject* b = f.box();
+		REQUIRE(b != nullptr);
+		CHECK(b->position.x == doctest::Approx(100.0f * sx).epsilon(0.01));
+		CHECK(b->position.y == doctest::Approx(50.0f * sy).epsilon(0.01));
+		CHECK(b->size.x == doctest::Approx(400.0f * sx).epsilon(0.01));
+		CHECK(b->size.y == doctest::Approx(80.0f * sy).epsilon(0.01));
+		CHECK(r.content["canvas"]["scaleMode"] == "Stretch");
+		CHECK(r.content["canvas"]["scale"][0].get<float>() == doctest::Approx(sx));
+		CHECK(r.content["canvas"]["scale"][1].get<float>() == doctest::Approx(sy));
+		CHECK(r.content["renderer"] == "FakeRaster");
+	}
+	SUBCASE("Match Height: one uniform scale, the height's")
+	{
+		f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::MatchHeight, 0.0f);
+		const ToolResult r = f.call({ { "path", "UI/Slide.hasset" }, { "width", 1672 }, { "height", 724 } });
+		REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+		const UIRenderObject* b = f.box();
+		REQUIRE(b != nullptr);
+		CHECK(b->position.x == doctest::Approx(100.0f * sy).epsilon(0.01));
+		CHECK(b->size.x == doctest::Approx(400.0f * sy).epsilon(0.01));
+		CHECK(b->size.y == doctest::Approx(80.0f * sy).epsilon(0.01));
+		CHECK(r.content["canvas"]["scaleMode"] == "Match Height");
+	}
+	SUBCASE("pivot 0.5/0.5 puts the CENTRE at the position — the slide's bug")
+	{
+		f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::Stretch, 0.5f);
+		const ToolResult r = f.call({ { "path", "UI/Slide.hasset" }, { "width", 1672 }, { "height", 724 } });
+		REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+		const UIRenderObject* b = f.box();
+		REQUIRE(b != nullptr);
+		CHECK(b->position.x == doctest::Approx((100.0f - 200.0f) * sx).epsilon(0.01));
+		CHECK(b->position.y == doctest::Approx((50.0f - 40.0f) * sy).epsilon(0.01));
+	}
+	SUBCASE("no size given: the widget's own canvas")
+	{
+		f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::Stretch, 0.0f);
+		const ToolResult r = f.call({ { "path", "UI/Slide.hasset" }, { "output", "file" } });
+		REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+		CHECK(r.content["width"] == 1920);
+		CHECK(r.content["height"] == 1080);
+		std::vector<std::uint8_t> px; int w = 0, h = 0;
+		REQUIRE(HE::heLoadPngRGBA(r.content["path"].get<std::string>(), px, w, h));
+		CHECK(w == 1920);
+		CHECK(h == 1080);
+		CHECK(fs::path(r.content["path"].get<std::string>()).parent_path() == f.root / "shots");
+	}
+}
+
+TEST_CASE("widget_screenshot sets texts on the instance only, and writes nothing")
+{
+	WidgetShotFixture f;
+	f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::Stretch, 0.0f);
+	const fs::path file = f.root / "UI/Slide.hasset";
+	const std::string before = fileBytes(file);
+
+	REQUIRE_FALSE(f.call({ { "path", "UI/Slide.hasset" }, { "width", 640 }, { "height", 360 } }).isError);
+	const int shortText = f.glyphs();
+	const ToolResult r = f.call({ { "path", "UI/Slide.hasset" }, { "width", 640 }, { "height", 360 },
+	                              { "texts", { { "Title", "ABCDEF" } } } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["texts"]["Title"] == 1);
+	CHECK(f.glyphs() > shortText);   // four more letters reached the glyph run
+
+	// The asset — on disk and as the content manager holds it — still says "AB".
+	CHECK(fileBytes(file) == before);
+	HE::UIWidgetTree t;
+	const UIWidgetAsset* a = f.content.getWidget(f.content.loadAsset("UI/Slide.hasset"));
+	REQUIRE(a != nullptr);
+	REQUIRE(HE::uiWidgetTreeFromJson(a->treeJson, t));
+	for (const auto& e : t.elements)
+		if (e->name == "Title") CHECK(e->getPropAny("Text").s == "AB");
+
+	// An unknown name is refused, naming the ones there are.
+	const ToolResult bad = f.call({ { "path", "UI/Slide.hasset" }, { "texts", { { "Titel", "x" } } } });
+	CHECK(bad.isError);
+	CHECK(bad.errorCode == "not_found");
+	CHECK(bad.errorMessage.find("Title") != std::string::npos);
+}
+
+TEST_CASE("widget_screenshot backgrounds: default colour, straight-alpha transparent, the scene")
+{
+	WidgetShotFixture f;
+	f.writePage("UI/Slide.hasset", HE::UICanvasScaleMode::Stretch, 0.0f);
+	auto pixels = [&](const ToolResult& r, std::vector<std::uint8_t>& px) {
+		REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+		REQUIRE(r.imageMime == "image/png");
+		int w = 0, h = 0;
+		REQUIRE(decodePng(r.imageBytes, f.root / "scratch.png", px, w, h));
+		CHECK(w == 64);
+		CHECK(h == 32);
+	};
+	const json base{ { "path", "UI/Slide.hasset" }, { "width", 64 }, { "height", 32 } };
+	std::vector<std::uint8_t> px;
+
+	pixels(f.call(base), px);
+	CHECK(f.calls.back().clear.a == doctest::Approx(1.0f));
+	CHECK(px[4] == 12); CHECK(px[5] == 12); CHECK(px[6] == 14); CHECK(px[7] == 255);
+
+	json tr = base; tr["background"] = "transparent";
+	pixels(f.call(tr), px);
+	CHECK(px[7] == 0);                        // untouched pixels stay clear
+	CHECK(px[0] == 255); CHECK(px[3] == 128); // half red, colour divided back out
+
+	json col = base; col["background"] = "#336699";
+	pixels(f.call(col), px);
+	CHECK(px[4] == 0x33); CHECK(px[5] == 0x66); CHECK(px[6] == 0x99);
+
+	json sc = base; sc["background"] = "scene";
+	CHECK(f.call(sc).errorCode == "unsupported");   // no scene open
+	f.haveScene = true;
+	pixels(f.call(sc), px);
+	CHECK(f.calls.back().hadBehind);
+	CHECK(px[4 * 63] == 255);                 // the scene's gradient, right edge
+
+	json badBg = base; badBg["background"] = "pink";
+	CHECK(f.call(badBg).errorCode == "invalid_args");
+}
+
+TEST_CASE("widget_screenshot refuses what is not a widget")
+{
+	WidgetShotFixture f;
+	CHECK(f.call({ { "path", "UI/Missing.hasset" } }).isError);
+	CHECK(f.call(json::object()).isError);
+	// A file that exists but is no widget.
+	const fs::path abs = f.root / "Mat.hasset";
+	REQUIRE(HE::Ed::writeAssetStub(abs.string(), "Mat.hasset", "Mat", HE::AssetType::Material));
+	EditorAssetTypeCache::invalidate(abs.string());
+	CHECK(f.call({ { "path", "Mat.hasset" } }).errorCode == "invalid_path");
+	CHECK(f.calls.empty());   // nothing was drawn for any of them
+}

@@ -15809,6 +15809,50 @@ void EditorApplication::setupMcpTools()
 	shot.screenshotDir = [] {
 		return (GlobalState::userDataDir() / "mcp-screenshots").string();
 	};
+	// A picture of a UI widget. The scene behind it is the still above from
+	// the viewport's camera, gizmo strip included.
+	HE::Ed::McpWidgetShotHooks widgetShot;
+	widgetShot.backendName = shot.backendName;
+	widgetShot.screenshotDir = shot.screenshotDir;
+	widgetShot.renderScene = [this, still = shot.renderImage, live = shot.liveCamera](
+		std::uint32_t w, std::uint32_t h, std::vector<std::uint8_t>& rgba) {
+		const EditorCameraOverride cam = live();
+		return m_editorWorld != nullptr && cam.active && still(cam, w, h, rgba);
+	};
+	// What the designer resolves against: the theme, mode and language of the
+	// editor's own widget runtime.
+	widgetShot.configure = [this](WidgetManager& wm) {
+		if (!m_editorWorld) return;
+		const WidgetManager& src = m_editorWorld->widgets();
+		wm.setTheme(src.theme());
+		wm.setThemePreference(src.themeMode() == HE::UIThemeMode::Light
+		                      ? HE::UIThemePreference::Light : HE::UIThemePreference::Dark);
+		wm.setTextCatalog(src.textCatalog());
+		wm.setLanguage(src.language());
+	};
+	// The game's UI pass on this backend; one without a read-back path (GL,
+	// Vulkan, D3D) gets the Software rasterizer's picture, as the designer does.
+	widgetShot.renderUI = [this](const std::vector<UIRenderObject>& quads, std::uint32_t w,
+	                             std::uint32_t h, const glm::vec4& clear,
+	                             std::vector<std::uint8_t>& rgba, std::string& via) {
+		if (IRenderer* r = renderer(); r && r->RenderUIImage(quads, w, h, clear, rgba))
+		{
+			via = getRHIName(m_backend);
+			return true;
+		}
+		static std::unique_ptr<IRenderer> s_cpu;
+		if (!s_cpu)
+		{
+			if (!RendererFactory::Available(HE::RendererBackend::Software)) return false;
+			s_cpu = RendererFactory::Create(HE::RendererBackend::Software);
+			if (!s_cpu) return false;
+			s_cpu->Initialize(nullptr);
+		}
+		s_cpu->SetContentManager(&contentManager());
+		via = "Software";
+		return s_cpu->RenderUIImage(quads, w, h, clear, rgba);
+	};
+	HE::Ed::registerWidgetScreenshotTool(m_mcp->registry(), contentManager(), std::move(widgetShot));
 	HE::Ed::registerScreenshotTools(m_mcp->registry(), std::move(shot));
 
 	// The session. Reading it is always allowed; hosting, joining and leaving

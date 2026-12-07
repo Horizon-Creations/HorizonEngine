@@ -1,0 +1,86 @@
+# MCP: `widget_screenshot` — ein Widget so sehen, wie Play es zeichnet (2026-12-07)
+
+Anlass: ein Folien-Widget (`UI/Slide.hasset`) sah in Play kaputt aus — Pivot 0,5/0,5
+statt 0/0, Skalierung „Stretch“ auf einem breiten Fenster, „← →“ nicht in der
+Latin-1-Standardschrift. Über MCP war nichts davon sichtbar: `scene_screenshot`
+zeichnet keine UI, `widget_tree` meldete keinen Pivot.
+
+## Das Werkzeug
+
+`widget_screenshot` (lesend, `mutates=false`), registriert in
+`EditorApplication::setupMcpTools` über `registerWidgetScreenshotTool`
+(`src/HE_Editor/McpToolsScreenshot.cpp`, Hooks `McpWidgetShotHooks` in `McpToolHooks.h`).
+
+| Argument | Bedeutung |
+|---|---|
+| `path` | content-relativer Pfad des Widgets (Pflicht) |
+| `width`, `height` | Viewport in Pixeln, 16..4096, ≤ 3840×2160; Standard: die Canvas-Größe des Widgets |
+| `texts` | `{ "Elementname": "Text" }`; jedes Element dieses Namens mit `Text`-Eigenschaft; unbekannter Name → `not_found` mit der Liste |
+| `background` | `'#rrggbb'`, `'#rrggbbaa'`, `[r,g,b(,a)]`, `'transparent'`, `'scene'`; Standard `#0c0c0e` |
+| `output`, `name` | wie `scene_screenshot` (`inline` ≤ 2,5 MiB PNG, sonst `file`; `batch` trägt keine Bilder) |
+
+Antwort: `width/height`, `canvas` (`authored`, `scaleMode`, `scale` [sx, sy], `units`),
+`quads`, `renderer` (wer gezeichnet hat: Backend-Name oder `Software`), `backend`,
+`texts` (Treffer je Name), `sandboxRefused` (Engine-Aufrufe, die die Sandbox abgelehnt hat),
+`pngBytes`, bei `file` `path`.
+
+**Wie das Bild entsteht.** Genau wie der „Try“-Modus des Designers (`refreshTryRun`):
+ein Wegwerf-`WidgetManager` auf einer `HorizonCode::Runtime` mit den Design-Time-Services
+(`HE::impl::designTimeCallApi`: keine Welt, keine Dateien, kein Netz), `createWidget`
+(PreConstruct + Construct), `showWidget`, Text-Overrides per `setElementProp`, dann
+`WidgetManager::extract(w, h)` — die Quads des Spiels. Theme, Theme-Modus, Textkatalog und
+Sprache kommen aus dem Widget-Manager der Editor-Welt. Gezeichnet wird von
+`IRenderer::RenderUIImage` (neu): Metal fährt `EncodeUIPass` (derselbe UI-Pass wie Frame und
+Designer, inkl. Backdrop-Schnitt) in eigene Ziele und liest zurück; Software rastert auf der CPU.
+GL, Vulkan, D3D11/12 haben (noch) keinen Readback und bekommen das Bild des Software-Rasterizers,
+wie der Designer dort auch.
+
+**Nur lesend.** Das Asset wird gelesen, wie der ContentManager es hält (die letzte committete
+Designer-Änderung eingeschlossen, die auch Play laden würde). Overrides landen nur in der
+Wegwerf-Instanz. Eigene Element-Materialien laufen unter `<pfad>@mcp-screenshot` und werden
+vor der Rückkehr freigegeben. Funktioniert auch während Play-in-Editor (eigener Manager, eigener
+Render-Pass).
+
+**Transparent** ist gerades Alpha: der UI-Pass blendet „over“, über (0,0,0,0) kommt die Farbe
+premultipliziert zurück und wird zurückgeteilt. **`scene`**: das Standbild aus
+`RenderSceneImage` mit der Viewport-Kamera wird in das Ziel geladen, der UI-Pass zeichnet darüber.
+
+## Handoff
+
+**Erledigt**
+- `IRenderer::RenderUIImage` (`IRenderer.h`), Metal (`MetalRenderer.mm`, nach `RenderUIPreview`),
+  Software (`SoftwareRenderer.cpp`, nach `RasterizeUI`).
+- `chooseOutput`/`deliverPng` aus `scene_screenshot` herausgezogen, von beiden Tools benutzt.
+- Tests: `tests/test_mcp_tools_screenshot.cpp` (Abschnitt „widget_screenshot“),
+  `tests/test_mcp_tools_widget.cpp` (Abschnitt „Pivot, the canvas …“).
+
+**Verifiziert**
+- `he_tests --source-file=*test_mcp_tools_screenshot.cpp,*test_mcp_tools_widget.cpp`: 59/59
+  (darin die neuen Fälle: Stretch vs. Match Height bei 1672×724, Pivot 0/0 vs. 0,5/0,5,
+  Standardgröße = Canvas, Text-Override nur in der Instanz und Datei byte-gleich, Hintergründe
+  inkl. gerades Alpha, Ablehnungen).
+- Release-Build `HorizonEditor` (macOS, Metal) grün; live gegen diesen Build mit privatem HOME
+  und privater Kopie von `~/HorizonEngineProjects/Präsi` (Treiber nach dem Muster von
+  `scripts/he_mcp_multiclient.py`): `tools/list` enthält das Tool; `UI/Slide.hasset` bei
+  1920×1080, 1672×724, transparent und vor der Szene (1280×720) kommt als echtes Metal-Bild
+  (`renderer: "Metal"`, 78 Quads, 0,05–0,14 s), inline als Bildblock nach dem Textblock.
+  Das Bild zeigt Schrift, Theme, Corner Radius, Schatten wie der Designer; bei 1672×724 sitzt
+  die oben-links verankerte Hinweisleiste der Folie sichtbar außermittig (Match Height macht den
+  Canvas 2494 Einheiten breit) — genau die Art Befund, für die das Tool da ist.
+
+**Nicht verifiziert**
+- Pixelvergleich gegen ein Play-Frame (nur angesehen, nicht gegen das Spielbild gediffed).
+- Backdrop-Materialien; ein Widget mit Logik (die Folie hat keine), also auch `sandboxRefused`.
+- Der deployte Editor (`out/deploy/Editor`) ist der alte Build und kennt das Tool erst nach
+  einem neuen Deploy.
+
+**Grenzen**
+- Kein Display-Scale-Argument: `ConstantPixel` rechnet mit Skala 1 (ein Retina-Fenster in Play
+  hätte 2). Safe-Area-Insets 0.
+- Zeitpunkt t = 0: kein Tick, also keine laufenden Animationen/Clips, kein Hover/Fokus außer
+  Start-Fokus.
+- GL/Vulkan/D3D: Software-Bild (CPU-Materialien nur für CPU-auswertbare Knoten).
+
+**Nächste Schritte**
+1. `RenderUIImage` für OpenGL (Readback existiert in `RenderUIPreview` schon für den Dump).
+2. Optional `displayScale`-Argument für `ConstantPixel`/Retina.

@@ -35,6 +35,7 @@ struct ExportProfile;   // ProjectManager.h (HE_Tools)
 struct EditorConfig;    // EditorConfig.h
 class CollabController; // CollabController.h (global namespace, like the editor's)
 class TeamController;   // TeamController.h (same)
+class WidgetManager;    // UIWidget/WidgetManager.h (global namespace)
 
 namespace HE::Ed
 {
@@ -1339,6 +1340,42 @@ constexpr std::uint64_t kScreenshotMaxPixels     = 3840ull * 2160ull;
 constexpr std::size_t   kInlineMaxPngBytes       = 2560u * 1024u;
 
 void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks);
+
+// ─── A picture of a UI widget: widget_screenshot ─────────────────────────────
+// What Play would draw for one widget at a viewport size the client names, so
+// a layout bug (anchor, pivot, scale mode, a glyph the font lacks) shows up
+// without Play and without a screenshot from the user. The widget is built the
+// way the Designer's Try mode builds it — createWidget on a throwaway
+// WidgetManager whose HorizonCode runs on the design-time Services (no world,
+// no files, no network) — and its quads are WidgetManager::extract's, the
+// game's own. Only the rasterising is a hook. Nothing is written: no asset, no
+// Designer tab, no world.
+struct McpWidgetShotHooks
+{
+	std::function<std::string()> backendName;
+
+	// Give the throwaway manager what the editor's widget runtime resolves
+	// against (theme, theme mode, text catalog, language). Absent = defaults.
+	std::function<void(WidgetManager& wm)> configure;
+
+	// IRenderer::RenderUIImage, with a fallback when the backend has none.
+	// `rgba` in/out as there. `via` names what drew it ("Metal", "Software").
+	std::function<bool(const std::vector<UIRenderObject>& quads, std::uint32_t width,
+	                   std::uint32_t height, const glm::vec4& clear,
+	                   std::vector<std::uint8_t>& rgba, std::string& via)> renderUI;
+
+	// The scene behind the widget, from the viewport's camera (RenderSceneImage).
+	// Absent or false = background 'scene' is refused.
+	std::function<bool(std::uint32_t width, std::uint32_t height,
+	                   std::vector<std::uint8_t>& rgba)> renderScene;
+
+	// As McpScreenshotHooks::screenshotDir.
+	std::function<std::string()> screenshotDir;
+};
+
+// The reference is captured, so `content` has to outlive the registry.
+void registerWidgetScreenshotTool(McpToolRegistry& registry, ContentManager& content,
+                                  McpWidgetShotHooks hooks);
 
 // ─── The collaboration session ───────────────────────────────────────────────
 // `collab_status` reads what the Collaboration panel shows: idle, hosting,
