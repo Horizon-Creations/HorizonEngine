@@ -47,8 +47,8 @@ std::vector<Docs::Page> firstStepsPages()
 				{ "Add Component -> Rigid Body",
 				  "Set Body Type to Static. This is what makes it solid." },
 				{ "Add Component -> Collider",
-				  "Box for a flat mesh. A Landscape does not need one: terrain builds "
-				  "its collision from its own height field." },
+				  "Box for a flat mesh. A Landscape does not need one: it builds its "
+				  "own collision." },
 			}),
 			warn("A mesh you can see is not a mesh you can stand on", {
 				para("Visibility and collision are unrelated. A floor with no Rigid "

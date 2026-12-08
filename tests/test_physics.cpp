@@ -7,7 +7,7 @@
 #include <HorizonScene/Components/CharacterControllerComponent.h>
 #include <HorizonScene/Components/JointComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
-#include <HorizonScene/Components/TerrainComponent.h>
+#include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/TransformHierarchy.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
@@ -1857,42 +1857,34 @@ TEST_CASE("PhysicsWorld: a character walks in its own collision channel")
     CHECK(build(kChanA, kChanB, unrelated));
 }
 
-TEST_CASE("PhysicsWorld: the landscape sits in the Terrain channel")
+TEST_CASE("PhysicsWorld: a saved collider with the retired height-field shape loads, keeps its value and is the authored box")
 {
-    // The implicit height field is the one body nobody has a component to name a
-    // channel for, so its channel is fixed — and it is Terrain, not Default, so
-    // that "everything but the ground" is a thing a project can express.
     HorizonWorld world;
-    Entity land = world.createEntity("Landscape");
+    Entity e = world.createEntity("Old ground");
     {
         TransformComponent t; t.position = { 0.0f, 0.0f, 0.0f }; t.scale = { 1.0f, 1.0f, 1.0f };
-        world.addComponent(land, t);
-        TerrainComponent tc;
-        tc.resolution = 33;
-        tc.sizeX      = 64.0f;
-        tc.sizeZ      = 64.0f;
-        tc.seed       = 0;      // flat
-        world.addComponent(land, tc);
+        world.addComponent(e, t);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+        world.addComponent(e, rb);
+        ColliderComponent col;
+        col.shape       = ColliderShape::RetiredHeightField;
+        col.halfExtents = { 2.0f, 1.0f, 2.0f };
+        world.addComponent(e, col);
     }
-    Entity box = world.createEntity("Box");
-    {
-        TransformComponent t; t.position = { 0.0f, 5.0f, 0.0f }; t.scale = { 1.0f, 1.0f, 1.0f };
-        world.addComponent(box, t);
-        RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic; rb.collisionLayer = kChanA;
-        world.addComponent(box, rb);
-    }
+    SceneSerializer ser;
+    std::vector<uint8_t> bytes;
+    REQUIRE(ser.saveToMemory(world, bytes));
+    HorizonWorld loaded;
+    REQUIRE(ser.loadFromMemory(loaded, bytes));
+    const auto view = loaded.registry().view<ColliderComponent>();
+    REQUIRE(view.size() == 1);
+    CHECK(static_cast<int>(view.get<ColliderComponent>(view.front()).shape) == 5);
 
     PhysicsWorld phys;
-    HE::CollisionLayerConfig cfg;
-    cfg.setCollides(HE::CollisionLayerConfig::kTerrain, kChanA, false);
-    phys.setCollisionLayers(cfg);
-    phys.initialize(world);
-    for (int i = 0; i < kSteps2s; ++i)
-        phys.step(world, kDt);
-
-    // Blocking Terrain × kChanA is enough to fall through the landscape — which
-    // it would not be if the height field had been left in Default.
-    CHECK(world.registry().get<TransformComponent>(box).position.y < -5.0f);
+    phys.initialize(loaded);
+    const auto hit = phys.raycast({ 0.0f, 10.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, 20.0f);
+    REQUIRE(hit.hit);
+    CHECK(hit.point.y == doctest::Approx(1.0f).epsilon(0.01));
 }
 
 // ─── Layer masks on the queries ───────────────────────────────────────────────

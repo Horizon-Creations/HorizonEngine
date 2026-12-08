@@ -3229,7 +3229,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			// the first time a shape was added. What the cast does NOT survive is
 			// a value that is not an enumerator at all — see the clamp below.
 			static const char* kShapes[] = {
-				"Box", "Sphere", "Capsule", "Mesh", "Convex Hull", "Height Field",
+				"Box", "Sphere", "Capsule", "Mesh", "Convex Hull",
 			};
 			constexpr int kShapeCount = static_cast<int>(sizeof(kShapes) / sizeof(kShapes[0]));
 			// A scene written by a different build — or a corrupted one — can
@@ -3269,7 +3269,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			const ColliderShape shownShape = (curShape < 0 || curShape >= kShapeCount)
 			                                     ? ColliderShape::Box
 			                                     : col->shape;
-			// The last three shapes take their geometry from the entity, so they
+			// The last two shapes take their geometry from the entity, so they
 			// have no size rows at all — and each has a condition that decides
 			// whether it will produce a body. Saying it here beats a log line the
 			// author only finds after wondering why they fell through the world.
@@ -3303,14 +3303,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				if (!registry.all_of<MeshComponent>(entity))
 					hint("This entity has no Mesh, so there is no geometry to hull.");
 				break;
-			case ColliderShape::HeightField:
-				hint("Collides as the entity's Landscape height field — one shape for the "
-				     "whole terrain, independent of chunking and LOD.");
-				if (!registry.all_of<TerrainComponent>(entity))
-					hint("This entity has no Landscape, so there is no height field to use.");
-				if (!bodyIsStatic)
-					hint("A height field can only be a static body. Set Body Type to Static.");
-				break;
+			default: break;   // shownShape is clamped to the shapes above
 			}
 			EditorWidgets::checkbox("Is Trigger", &col->isTrigger); trackEdit();
 		}

@@ -1400,8 +1400,8 @@ namespace
 	// The APPEND-ONLY rule in Types/Enums.h protects the BACKWARDS direction (an
 	// old scene keeps meaning what it meant); it says nothing about the forwards
 	// one, which is the direction that bites here. An old build reading a scene
-	// that uses Mesh/Convex Hull/Height Field (3..5, added with the runtime-shapes
-	// work) cast the value straight through, so every one of them landed as
+	// that uses a shape added later (3..5, the runtime-shapes work) cast the value
+	// straight through, so every one of them landed as
 	// Box == 0: the imported house collided as a crate again, with nothing in the
 	// log to point at. Box is still the only answer — there is no other shape to
 	// fall back to — but it is now said out loud, and it matches what physics does
@@ -1409,7 +1409,8 @@ namespace
 	// builds a box). Reported once per unknown value, not once per entity.
 	ColliderShape jsonToColliderShape(uint8_t raw, ColliderShape fallback)
 	{
-		if (raw <= static_cast<uint8_t>(ColliderShape::HeightField))
+		// The retired value counts as known: rewriting it would change the file on save.
+		if (raw <= static_cast<uint8_t>(ColliderShape::RetiredHeightField))
 			return static_cast<ColliderShape>(raw);
 
 		static std::mutex                s_mutex;
