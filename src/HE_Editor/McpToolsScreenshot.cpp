@@ -3,16 +3,24 @@
 #include "McpToolCommon.h"   // the argument readers and the schema helpers
 
 #include <Application/AppIcon.h>   // hePngEncode — the engine's one PNG writer
+#include <ContentManager/ContentManager.h>
+#include <HorizonCode/HorizonCodeRuntime.h>
+#include <HorizonScene/EngineApi.h>   // HE::impl::designTimeCallApi — the sandbox
+#include <UIWidget/UIElement.h>
+#include <UIWidget/UIWidgetTree.h>
+#include <UIWidget/WidgetManager.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -366,11 +374,12 @@ struct SizeChoice
 	ToolResult    failure = ToolResult::ok(json::object());
 };
 
-SizeChoice chooseSize(const json& args)
+SizeChoice chooseSize(const json& args, int defW = static_cast<int>(kScreenshotDefaultWidth),
+                      int defH = static_cast<int>(kScreenshotDefaultHeight))
 {
 	SizeChoice s;
-	const int w = intArg(args, "width",  static_cast<int>(kScreenshotDefaultWidth));
-	const int h = intArg(args, "height", static_cast<int>(kScreenshotDefaultHeight));
+	const int w = intArg(args, "width",  defW);
+	const int h = intArg(args, "height", defH);
 	if (w < 16 || h < 16 || w > static_cast<int>(kScreenshotMaxSide) ||
 	    h > static_cast<int>(kScreenshotMaxSide))
 	{
@@ -395,12 +404,103 @@ SizeChoice chooseSize(const json& args)
 // A name for an unnamed file: the wall clock to the millisecond, which sorts
 // and does not collide across two clients in the same frame only because the
 // counter after it does.
-std::string generatedBaseName()
+std::string generatedBaseName(const char* prefix)
 {
 	using namespace std::chrono;
 	static unsigned s_seq = 0;
 	const auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-	return "scene_" + std::to_string(ms) + "_" + std::to_string(++s_seq);
+	return prefix + std::to_string(ms) + "_" + std::to_string(++s_seq);
+}
+
+// `output`, `name` and the directory, read and checked the same way for every
+// screenshot tool — and BEFORE anything is rendered, so a client that cannot be
+// given a file does not pay for a frame it will never see.
+struct OutputChoice
+{
+	std::string           output = "inline";
+	std::string           baseName;   // empty = generated
+	std::filesystem::path dir;
+	bool                  ok = false;
+	ToolResult            failure = ToolResult::ok(json::object());
+};
+
+OutputChoice chooseOutput(const json& args, const std::function<std::string()>& screenshotDir)
+{
+	OutputChoice o;
+	if (hasArg(args, "output")) o.output = strArg(args, "output");
+	if (o.output != "inline" && o.output != "file")
+	{
+		o.failure = ToolResult::fail("invalid_args", "'output' must be 'inline' or 'file'.");
+		return o;
+	}
+	if (hasArg(args, "name"))
+	{
+		o.baseName = strArg(args, "name");
+		if (!safeBaseName(o.baseName))
+		{
+			o.failure = ToolResult::fail("invalid_args",
+				"'name' may contain only letters, digits, '_' and '-' (1..64 characters), "
+				"without an extension.");
+			return o;
+		}
+		if (o.output != "file")
+		{
+			o.failure = ToolResult::fail("invalid_args", "'name' only applies to output 'file'.");
+			return o;
+		}
+	}
+	if (o.output == "file")
+	{
+		const std::string d = screenshotDir ? screenshotDir() : std::string();
+		if (d.empty())
+		{
+			o.failure = ToolResult::fail("no_directory",
+				"The editor has no screenshot directory to write into; use output 'inline'.");
+			return o;
+		}
+		o.dir = d;
+	}
+	o.ok = true;
+	return o;
+}
+
+// The picture out, the same way for every screenshot tool: `file` into the
+// directory, `inline` as an image block within the shim's budget.
+ToolResult deliverPng(const std::vector<std::uint8_t>& rgba, std::uint32_t w, std::uint32_t h,
+                      const OutputChoice& out, const char* prefix, json result)
+{
+	const std::vector<std::uint8_t> png =
+		hePngEncode(rgba.data(), static_cast<int>(w), static_cast<int>(h));
+	if (png.empty())
+		return ToolResult::fail("encode_failed", "The PNG encoder produced no bytes.");
+	result["pngBytes"] = png.size();
+
+	if (out.output == "file")
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(out.dir, ec);
+		const std::filesystem::path path =
+			out.dir / ((out.baseName.empty() ? generatedBaseName(prefix) : out.baseName) + ".png");
+		std::ofstream f(path, std::ios::binary | std::ios::trunc);
+		if (f) f.write(reinterpret_cast<const char*>(png.data()),
+		               static_cast<std::streamsize>(png.size()));
+		if (!f)
+			return ToolResult::fail("write_failed",
+				"Could not write " + path.string() + ".");
+		result["path"] = path.string();
+		return ToolResult::ok(std::move(result));
+	}
+
+	if (png.size() > kInlineMaxPngBytes)
+		return ToolResult::fail("too_large",
+			"The PNG is " + std::to_string(png.size()) + " bytes, over the " +
+			std::to_string(kInlineMaxPngBytes) + "-byte limit for an inline image "
+			"(the client's frame limit). Ask for a smaller width/height, or use "
+			"output 'file' and read the path.");
+	ToolResult r  = ToolResult::ok(std::move(result));
+	r.imageBytes  = png;
+	r.imageMime   = "image/png";
+	return r;
 }
 
 } // namespace
@@ -500,9 +600,11 @@ void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks
 				"No scene is open, so there is nothing to render. Open a project and a "
 				"scene first (scene_open).");
 
-		const std::string output = hasArg(args, "output") ? strArg(args, "output") : "inline";
-		if (output != "inline" && output != "file")
-			return ToolResult::fail("invalid_args", "'output' must be 'inline' or 'file'.");
+		// The directory is checked BEFORE the camera is touched and the render
+		// runs, so a client that cannot be given a file neither pays for a frame
+		// it will never see nor finds its camera moved by a refused call.
+		const OutputChoice out = chooseOutput(args, h.screenshotDir);
+		if (!out.ok) return out.failure;
 		bool render = true;
 		if (hasArg(args, "render"))
 		{
@@ -511,33 +613,8 @@ void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks
 			render = args["render"].get<bool>();
 		}
 
-		std::string baseName;
-		if (hasArg(args, "name"))
-		{
-			baseName = strArg(args, "name");
-			if (!safeBaseName(baseName))
-				return ToolResult::fail("invalid_args",
-					"'name' may contain only letters, digits, '_' and '-' (1..64 characters), "
-					"without an extension.");
-			if (output != "file")
-				return ToolResult::fail("invalid_args",
-					"'name' only applies to output 'file'.");
-		}
-
 		const SizeChoice size = chooseSize(args);
 		if (!size.ok) return size.failure;
-		// The directory is checked BEFORE the camera is touched and the render
-		// runs, so a client that cannot be given a file neither pays for a frame
-		// it will never see nor finds its camera moved by a refused call.
-		std::filesystem::path dir;
-		if (output == "file")
-		{
-			const std::string d = h.screenshotDir ? h.screenshotDir() : std::string();
-			if (d.empty())
-				return ToolResult::fail("no_directory",
-					"The editor has no screenshot directory to write into; use output 'inline'.");
-			dir = d;
-		}
 		// From here on the client's camera IS updated, whatever the renderer
 		// says next: a move is a move even when the picture fails.
 		const CameraChoice cam = chooseCamera(h, s->table, ctx.client, args);
@@ -546,7 +623,7 @@ void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks
 		json result{
 			{ "width",     size.w },
 			{ "height",    size.h },
-			{ "output",    output },
+			{ "output",    out.output },
 			{ "rendered",  render },
 			{ "camera",    cameraJson(cam, ctx.client) },
 		};
@@ -570,40 +647,269 @@ void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks
 				"camera has been updated regardless.");
 		}
 
-		const std::vector<std::uint8_t> png =
-			hePngEncode(rgba.data(), static_cast<int>(size.w), static_cast<int>(size.h));
-		if (png.empty())
-			return ToolResult::fail("encode_failed", "The PNG encoder produced no bytes.");
-		result["pngBytes"] = png.size();
-
-		if (output == "file")
-		{
-			std::error_code ec;
-			std::filesystem::create_directories(dir, ec);
-			const std::filesystem::path path =
-				dir / ((baseName.empty() ? generatedBaseName() : baseName) + ".png");
-			std::ofstream f(path, std::ios::binary | std::ios::trunc);
-			if (f) f.write(reinterpret_cast<const char*>(png.data()),
-			               static_cast<std::streamsize>(png.size()));
-			if (!f)
-				return ToolResult::fail("write_failed",
-					"Could not write " + path.string() + ".");
-			result["path"] = path.string();
-			return ToolResult::ok(std::move(result));
-		}
-
-		if (png.size() > kInlineMaxPngBytes)
-			return ToolResult::fail("too_large",
-				"The PNG is " + std::to_string(png.size()) + " bytes, over the " +
-				std::to_string(kInlineMaxPngBytes) + "-byte limit for an inline image "
-				"(the client's frame limit). Ask for a smaller width/height, or use "
-				"output 'file' and read the path.");
-		ToolResult r  = ToolResult::ok(std::move(result));
-		r.imageBytes  = png;
-		r.imageMime   = "image/png";
-		return r;
+		return deliverPng(rgba, size.w, size.h, out, "scene_", std::move(result));
 	};
 	registry.add(std::move(shot));
+}
+
+// ─── A picture of a UI widget ────────────────────────────────────────────────
+// The rationale is in McpToolHooks.h beside McpWidgetShotHooks. What the handler
+// promises:
+//
+//   • THE QUADS ARE THE GAME'S. createWidget + showWidget + extract on a
+//     throwaway WidgetManager, which is the runtime path itself, not the
+//     designer's picture of it: anchors, pivot, the canvas scale mode at the
+//     asked viewport, theme, fonts, materials, PreConstruct and Construct all
+//     land as they would in Play. The graph runs on the design-time Services
+//     (the Designer's Try mode), so a Construct that reaches for the world, a
+//     file or the network gets nothing — and those calls are reported.
+//
+//   • NOTHING IS WRITTEN. The asset is read as the content manager holds it
+//     (a Designer tab's last committed edit included, which is also what Play
+//     would load), text overrides go into the throwaway instance only, and the
+//     element materials the instance made are released before returning.
+//
+//   • TRANSPARENT IS STRAIGHT ALPHA. The UI pass blends "over", so over a clear
+//     of (0,0,0,0) the colour comes back premultiplied; it is divided back out
+//     so the PNG composites like the game frame did.
+namespace
+{
+
+// "#rrggbb", "#rrggbbaa" or [r, g, b(, a)] in 0..1.
+bool colorFromJson(const json& j, glm::vec4& out)
+{
+	if (j.is_array() && (j.size() == 3 || j.size() == 4))
+	{
+		for (std::size_t i = 0; i < j.size(); ++i)
+		{
+			if (!j[i].is_number()) return false;
+			out[static_cast<int>(i)] = std::clamp(j[i].get<float>(), 0.0f, 1.0f);
+		}
+		if (j.size() == 3) out.a = 1.0f;
+		return true;
+	}
+	if (!j.is_string()) return false;
+	const std::string s = j.get<std::string>();
+	if (s.size() != 7 && s.size() != 9) return false;
+	if (s[0] != '#') return false;
+	for (std::size_t i = 1; i < s.size(); ++i)
+		if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+	auto byte = [&](std::size_t at) { return std::stoi(s.substr(at, 2), nullptr, 16) / 255.0f; };
+	out = glm::vec4(byte(1), byte(3), byte(5), s.size() == 9 ? byte(7) : 1.0f);
+	return true;
+}
+
+} // namespace
+
+void registerWidgetScreenshotTool(McpToolRegistry& registry, ContentManager& content,
+                                  McpWidgetShotHooks hooks)
+{
+	ContentManager* cm = &content;
+	auto h = std::make_shared<McpWidgetShotHooks>(std::move(hooks));
+
+	McpTool t;
+	t.name    = "widget_screenshot";
+	t.mutates = false;
+	t.description =
+		"Render a UI Widget asset the way the running game draws it and return it as a "
+		"PNG — to check layout (anchors, pivot, the canvas scale mode), text, fonts, "
+		"theme and materials without starting Play. The widget is built exactly as "
+		"Play builds it (its PreConstruct/Construct run, in a sandbox without world, "
+		"files or network), laid out for a viewport of 'width' x 'height' pixels "
+		"(default: the widget's authored canvas size) and drawn by the editor's "
+		"renderer through the game's own UI pass. Reading only: the asset, an open "
+		"Designer tab and the scene are not touched, and it works during "
+		"play-in-editor. 'texts' sets the Text of elements by name first, for text "
+		"a script would set at runtime. 'background': a colour ('#rrggbb', "
+		"'#rrggbbaa' or [r,g,b,a] in 0..1; default dark grey), 'transparent', or "
+		"'scene' (the scene from the viewport camera behind the widget). 'output' "
+		"as in scene_screenshot: 'inline' (image block, up to ~2.5 MB of PNG) or "
+		"'file' (path returned; use this from `batch`). The result reports the "
+		"resolved canvas (scale mode, scale factors, size in canvas units), the "
+		"renderer that drew it and any engine calls the sandbox refused.";
+	t.inputSchema = objectSchema(json{
+		{ "path",       stringProp("Content-relative path of the UI Widget asset, e.g. "
+		                           "'UI/MainMenu.hasset'.") },
+		{ "width",      intProp("Viewport width in pixels (the game window's client area). "
+		                        "Default: the widget's canvas width.", 16,
+		                        static_cast<int>(kScreenshotMaxSide)) },
+		{ "height",     intProp("Viewport height in pixels. Default: the widget's canvas "
+		                        "height.", 16, static_cast<int>(kScreenshotMaxSide)) },
+		{ "texts",      json{ { "type", "object" },
+		                      { "additionalProperties", json{ { "type", "string" } } },
+		                      { "description", "Element name to the text it should show, "
+		                                       "e.g. {\"Title\": \"Hello\"}. Every element "
+		                                       "of that name that has a 'Text' property "
+		                                       "gets it; an unknown name is refused." } } },
+		{ "background", json{ { "description", "'transparent', 'scene', '#rrggbb', "
+		                                       "'#rrggbbaa' or [r,g,b(,a)] in 0..1. "
+		                                       "Default '#0c0c0e'." } } },
+		{ "output",     json{ { "type", "string" }, { "enum", json::array({ "inline", "file" }) },
+		                      { "description", "'inline' (default): PNG as an image content "
+		                                       "block. 'file': PNG on disk, path returned." } } },
+		{ "name",       stringProp("File base name for output 'file' (letters, digits, '_', "
+		                           "'-'; '.png' is appended). Omit for a generated name.") },
+	}, { "path" });
+	t.handler = [cm, h](const json& args) -> ToolResult {
+		const PathCheck p = checkPath(*cm, strArg(args, "path"), /*mustExist=*/true, "path");
+		if (!p.ok) return p.failure;
+		const OutputChoice out = chooseOutput(args, h->screenshotDir);
+		if (!out.ok) return out.failure;
+
+		// The background. Default: the designer's dark canvas, opaque, because a
+		// transparent PNG shows dark text on whatever the viewer happens to use.
+		std::string bgName = "color";
+		glm::vec4 clear(12.0f / 255.0f, 12.0f / 255.0f, 14.0f / 255.0f, 1.0f);
+		if (hasArg(args, "background"))
+		{
+			const json& b = args["background"];
+			if (b == "transparent") { bgName = "transparent"; clear = glm::vec4(0.0f); }
+			else if (b == "scene")  bgName = "scene";
+			else if (!colorFromJson(b, clear))
+				return ToolResult::fail("invalid_args",
+					"'background' is 'transparent', 'scene', '#rrggbb', '#rrggbbaa' or an "
+					"array [r,g,b(,a)] of numbers in 0..1.");
+		}
+		if (bgName == "scene" && !h->renderScene)
+			return ToolResult::fail("unsupported",
+				"This editor has no scene to draw behind the widget; use a colour or "
+				"'transparent'.");
+
+		if (hasArg(args, "texts"))
+		{
+			const json& tx = args["texts"];
+			bool fine = tx.is_object();
+			if (fine) for (auto it = tx.begin(); it != tx.end(); ++it) fine = fine && it->is_string();
+			if (!fine)
+				return ToolResult::fail("invalid_args",
+					"'texts' is an object of element name to string, e.g. "
+					"{\"Title\": \"Hello\"}.");
+		}
+
+		const HE::UUID assetId = cm->loadAsset(p.rel);
+		if (assetId == HE::UUID{} || !cm->getWidget(assetId))
+			return ToolResult::fail("invalid_path",
+				"'" + p.rel + "' is not a UI Widget asset. asset_list with type 'Widget' "
+				"names them.");
+
+		// The sandbox, as the Designer's Try mode builds it: the manager is
+		// declared after the runtime it runs on, so it goes first, and neither
+		// fires anything on the way out.
+		std::vector<std::string> refused;
+		HorizonCode::Runtime rt;
+		WidgetManager wm;
+		wm.setRuntime(&rt);
+		HorizonCode::Runtime::Services svc;
+		svc.callApi = HE::impl::designTimeCallApi(&wm, &refused);
+		rt.setServices(std::move(svc));
+		if (h->configure) h->configure(wm);
+		// One material per element for this tool's instances, released on the
+		// way out, so repeated calls leave nothing behind in the content manager.
+		const std::string ownKey = p.rel + "@mcp-screenshot";
+		wm.setOwnMaterialKey(ownKey);
+		struct Release
+		{
+			ContentManager& c; const std::string& k;
+			~Release() { WidgetManager::releaseOwnMaterials(c, k); }
+		} release{ *cm, ownKey };
+
+		const int inst = wm.createWidget(*cm, p.rel);
+		const HE::UIWidgetTree* tree = inst ? wm.tree(inst) : nullptr;
+		if (!tree)
+			return ToolResult::fail("failed",
+				"'" + p.rel + "' could not be instantiated (its widget tree does not "
+				"parse). widget_tree reports what the asset holds.");
+		wm.showWidget(inst);
+
+		const SizeChoice size = chooseSize(args,
+			std::max(16, static_cast<int>(std::lround(tree->canvasWidth))),
+			std::max(16, static_cast<int>(std::lround(tree->canvasHeight))));
+		if (!size.ok) return size.failure;
+
+		json texts = json::object();
+		if (hasArg(args, "texts"))
+		{
+			std::vector<std::string> missing;
+			for (auto it = args["texts"].begin(); it != args["texts"].end(); ++it)
+			{
+				std::vector<int> ids;
+				for (const auto& e : tree->elements)
+				{
+					if (!e || e->name != it.key()) continue;
+					const auto props = e->allProperties();
+					if (std::any_of(props.begin(), props.end(),
+					                [](const UIPropDesc& d) { return d.name == "Text"; }))
+						ids.push_back(e->id);
+				}
+				if (ids.empty()) { missing.push_back(it.key()); continue; }
+				for (int id : ids)
+					wm.setElementProp(inst, id, "Text",
+					                  UIPropValue::ofString(it.value().get<std::string>()));
+				texts[it.key()] = ids.size();
+			}
+			if (!missing.empty())
+			{
+				std::string have, want;
+				for (const auto& e : tree->elements)
+				{
+					if (!e || e->name.empty()) continue;
+					const auto props = e->allProperties();
+					if (std::any_of(props.begin(), props.end(),
+					                [](const UIPropDesc& d) { return d.name == "Text"; }))
+						have += (have.empty() ? "" : ", ") + e->name;
+				}
+				for (const std::string& m : missing) want += (want.empty() ? "" : ", ") + m;
+				return ToolResult::fail("not_found",
+					"No element with a 'Text' property is named " + want + ". " +
+					(have.empty() ? std::string("This widget has no named text elements.")
+					              : "Named text elements: " + have + "."));
+			}
+		}
+
+		std::vector<UIRenderObject> quads;
+		wm.extract(static_cast<float>(size.w), static_cast<float>(size.h), quads);
+
+		std::vector<std::uint8_t> rgba;
+		const std::size_t bytes = static_cast<std::size_t>(size.w) * size.h * 4u;
+		if (bgName == "scene" &&
+		    (!h->renderScene(size.w, size.h, rgba) || rgba.size() != bytes))
+			return ToolResult::fail("unsupported",
+				"The renderer could not draw the scene behind the widget (no scene open, "
+				"or a minimised window). Use a colour or 'transparent'.");
+		std::string via;
+		if (!h->renderUI || !h->renderUI(quads, size.w, size.h, clear, rgba, via) ||
+		    rgba.size() != bytes)
+			return ToolResult::fail("unsupported",
+				"The renderer could not draw the widget at " + std::to_string(size.w) + "x" +
+				std::to_string(size.h) + ".");
+		if (bgName == "transparent")
+			for (std::size_t i = 0; i < bytes; i += 4)
+				if (const int a = rgba[i + 3]; a > 0 && a < 255)
+					for (int c = 0; c < 3; ++c)
+						rgba[i + c] = static_cast<std::uint8_t>(std::min(255, (rgba[i + c] * 255 + a / 2) / a));
+
+		const HE::UIWidgetCanvas canvas =
+			HE::uiResolveCanvas(*tree, static_cast<float>(size.w), static_cast<float>(size.h));
+		json result{
+			{ "path",       p.rel },
+			{ "width",      size.w },
+			{ "height",     size.h },
+			{ "output",     out.output },
+			{ "background", bgName },
+			{ "canvas",     json{
+				{ "authored",  json::array({ tree->canvasWidth, tree->canvasHeight }) },
+				{ "scaleMode", uiCanvasScaleModeName(tree->scaleMode) },
+				{ "scale",     json::array({ canvas.scaleX, canvas.scaleY }) },
+				{ "units",     json::array({ canvas.width, canvas.height }) } } },
+			{ "quads",      quads.size() },
+			{ "renderer",   via },
+		};
+		if (h->backendName) result["backend"] = h->backendName();
+		if (!texts.empty()) result["texts"] = std::move(texts);
+		if (!refused.empty()) result["sandboxRefused"] = refused;
+		return deliverPng(rgba, size.w, size.h, out, "widget_", std::move(result));
+	};
+	registry.add(std::move(t));
 }
 
 } // namespace HE::Ed

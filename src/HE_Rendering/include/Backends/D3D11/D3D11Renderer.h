@@ -33,6 +33,9 @@ public:
     // into a fresh pair at the requested size and read back, nothing is presented.
     bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
                            std::vector<uint8_t>& rgba) override;
+    // The frame's own UI pass into a width x height RGBA8 target, read back (MCP widget_screenshot); IRenderer.h.
+    bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects, uint32_t width, uint32_t height,
+                        const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
     // Runtime Virtual Texture page pool (Thema 333); RenderSceneImage fills a slice when the camera says so.
     bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
     void  DestroyRvtPool() override;

@@ -426,6 +426,8 @@ void ThemeAssetPanel::applyProjectTheme(AppContext& ctx)
 {
 	if (!ctx.world || !ctx.contentManager || !ctx.projectManager) return;
 	const ProjectData& proj = ctx.projectManager->currentProject();
+	// Play-in-editor answers UI.Theme.* the way the packaged build will.
+	ctx.world->widgets().setThemeSwitching(projectSupportsThemes(proj));
 	// The mode first, and whatever the theme turns out to be: "System" is a rule
 	// and a project that names no theme still gets to say which half of the
 	// default it starts in.
@@ -545,8 +547,14 @@ void ThemeAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 	// Here rather than in a settings window, for the same reason the savegame
 	// template's "set as default" is on the template: the answer belongs to the
 	// thing you are looking at, and a project setting three menus away is one
-	// nobody finds.
-	if (ctx.projectManager)
+	// nobody finds. Application projects only: a game is not offered a theme
+	// to pick, and says so instead of showing a button that does nothing.
+	if (ctx.projectManager && !projectSupportsThemes(ctx.projectManager->currentProject()))
+	{
+		ImGui::Spacing();
+		ImGui::TextDisabled("Themes are used by application projects. This is a game project.");
+	}
+	else if (ctx.projectManager)
 	{
 		ProjectData& proj = ctx.projectManager->currentProject();
 		const bool isProjectTheme = proj.theme == st.relPath;

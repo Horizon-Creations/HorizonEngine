@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class ContentManager;
@@ -85,12 +86,29 @@ public:
     // texture id and source size and font atlas key written onto the element,
     // the material's id returned (UUID{} = none). What the designer uses to
     // draw a tree no manager owns through the same renderer path.
-    static HE::UUID resolveElementAssets(ContentManager& content, HE::UIElement& e);
+    //
+    // The two in-memory materials an element can need (its parameter instance,
+    // its state-effect material) are normally found by their VALUES, so equal
+    // elements share one and a value never used again leaves one behind. That
+    // is right for a widget that is running and wrong for one being edited: a
+    // drag in the designer walks through a hundred values. With `ownKey` (one
+    // per element, e.g. "UI/Menu.hasset#12") the element has ONE of each, kept
+    // under that key and rewritten in place when its values change;
+    // releaseOwnMaterials unloads every one whose key starts with a prefix.
+    static HE::UUID resolveElementAssets(ContentManager& content, HE::UIElement& e,
+                                         const std::string* ownKey = nullptr);
+    static void releaseOwnMaterials(ContentManager& content, const std::string& ownKeyPrefix);
 
     void destroyWidget(int id);
     void showWidget(int id);
     void hideWidget(int id);
     void setZOrder(int id, int z);
+    // Take the widget off the screen and onto a plate in the world
+    // (UIWidgetTree::inWorld, WorldWidgetComponent): it is drawn only by
+    // extract(worldWindowOf(id), plate width, plate height) and takes no input.
+    void setInWorld(int id);
+    std::vector<int> worldWidgets() const;
+    static constexpr uint32_t worldWindowOf(int id) { return 0x80000000u | static_cast<uint32_t>(id); }
 
     // ── What the application looks like ──────────────────────────────────────
     // The theme every widget's bound properties resolve against (see
@@ -121,6 +139,18 @@ public:
              : m_themePref == HE::UIThemePreference::Dark   ? HE::UIThemeMode::Dark
                                                             : m_systemMode;
     }
+    // May a SCRIPT swap the theme or its mode (UI.Theme.*)? On by default and
+    // for applications; a game's host turns it off (projectSupportsThemes).
+    // Deliberately not a gate on setTheme itself: the host still applies what
+    // the project stored, so a game that shipped with a project theme before
+    // themes became an application feature keeps booting with it.
+    void setThemeSwitching(bool on) { m_themeSwitching = on; }
+    // For a manager that shows a document WHILE IT IS EDITED (the designer's
+    // design-time run and Try): its elements keep materials of their own under
+    // this key instead of one per set of values (see resolveElementAssets).
+    // One widget instance per such manager; empty = off, the running game.
+    void setOwnMaterialKey(std::string key) { m_ownMaterialKey = std::move(key); }
+    bool themeSwitching() const { return m_themeSwitching; }
 
     // ── The language everything is written in ────────────────────────────────
     // The catalog every widget's bound text resolves against (see
@@ -188,6 +218,12 @@ public:
     // filter or an edit of the underlying data is written with: the list never
     // saw the items, so it cannot notice they changed.
     bool refreshList(int widgetId, const std::string& listName);
+    // Opens the ContextMenu element called `menuName` at the pointer. False when
+    // there is none, it has no entries, or it is already open.
+    bool openContextMenu(int widgetId, const std::string& menuName);
+    // Shows a message on the Toast element of that name. False when there is
+    // no such element or it is not a Toast.
+    bool showToast(int widgetId, const std::string& toastName, const std::string& text);
     // Selection, by item index. Setting fires OnSelectionChanged when the set
     // actually changes; -1 to select means "clear".
     bool setListSelected(int widgetId, const std::string& listName, int index, bool on);
@@ -228,6 +264,8 @@ public:
     // …and the same question for ONE window. Grabs are window-modal: a dialog
     // in a tool window seals that window, and the main window carries on.
     bool hasModalIn(uint32_t windowId) const;
+    // Any layer at all in that window (a dialog, an open menu, a dropdown).
+    bool hasLayerIn(uint32_t windowId) const { return topGrabOf(windowId) != nullptr; }
 
     // ── The application's menu bar (plan A6) ─────────────────────────────────
     // A strip along the top of the render target, drawn by the MANAGER and not
@@ -532,6 +570,17 @@ public:
     using ScriptEventSink = std::function<void(int widgetId, uint32_t element, const char* event,
                                                const HorizonCode::Value& arg)>;
     void setScriptEventSink(ScriptEventSink sink) { m_scriptEventSink = std::move(sink); }
+    // Who plays an element's Hover / Click / Focus Sound: called with the audio
+    // asset's path, at the moment the matching event fires. The manager has no
+    // audio of its own (that lives a layer up); without a sink the UI is silent.
+    using SoundSink = std::function<void(const std::string& audioPath)>;
+    void setSoundSink(SoundSink sink) { m_soundSink = std::move(sink); }
+    // Who knows what an Input Action is bound to: asked every tick for every
+    // InputGlyph with the action's name, answers with the text for the keycap
+    // ("E", "Gamepad A"). Without one, or for an empty answer, the glyph shows
+    // the action's name.
+    using InputGlyphSource = std::function<std::string(const std::string& action)>;
+    void setInputGlyphSource(InputGlyphSource src) { m_inputGlyphSource = std::move(src); }
     // A drawn menu-bar entry was chosen (a click or its shortcut): the app's door
     // to OnMenuItem at the Game Instance AND its Lua/Python scripts
     // (PlatformEvents::menuItem). Unset: the Game Instance alone.
@@ -616,6 +665,29 @@ public:
     // HE::impl::ui::pointerOverUI — finds out that this frame's click belongs to
     // the UI: pressing "Start" in a menu must not also fire into the world.
     bool pointerOverUI() const { return m_pointerOverUI; }
+    // The question BEFORE the pointer is handed over: would the UI of this
+    // window answer at this point (an element under it, or a dialog, menu or
+    // dropdown that owns the window)? Changes nothing. A host with more than
+    // one place the mouse can be (the screen and a plate in the world) asks
+    // this to decide which window the one pointer is in this frame…
+    bool pointerWouldHit(uint32_t windowId, float vpWidth, float vpHeight, float x, float y);
+    // …and this, because a press belongs to the window it began in until it is let go.
+    bool pointerHeld() const { return m_wasDown; }
+    // After processPointer: is the pointer on an element of this widget that
+    // REACTS (hovered or pressed), not merely on one that is in the way? A
+    // panel blocks a cursor; it is not something a crosshair presses.
+    bool pointerOnInteractive(int widgetId) const
+    {
+        const Instance* w = find(widgetId);
+        return w && (w->hoveredElem != 0 || w->pressedElem != 0);
+    }
+    // Which element of this widget the pointer is on (0 = none): the designer's
+    // Try names it.
+    int hoveredElement(int widgetId) const
+    {
+        const Instance* w = find(widgetId);
+        return w ? w->hoveredElem : 0;
+    }
 
     // Keyboard routing for the focused TextInput (the apps call these). All are
     // no-ops when no TextInput is focused.
@@ -739,11 +811,18 @@ public:
     // options, and moving the focus to the button behind it would be answering
     // a question nobody asked. Same idea as the focus trap in a modal, one
     // level further in.
-    enum class NavDir { Up, Down, Left, Right };
+    // The diagonals move the focus only: a list, a slider or an open dropdown
+    // steps on the four straight ones.
+    enum class NavDir { Up, Down, Left, Right, UpLeft, UpRight, DownLeft, DownRight };
     // True when the focus moved (or a focused slider took the step, or an open
     // list moved its highlight) — false means nothing here wanted the key and
     // the caller may still have it.
     bool navigate(NavDir dir, float vpWidth, float vpHeight);
+    // The pad's left stick, handed over every frame (x right, y down, -1..1):
+    // pushed out it is one step in the nearest of the eight directions, and
+    // the next step needs another direction or the stick let go first, the
+    // way a held D-pad is one step. True when that step moved something.
+    bool navigateStick(float x, float y, float vpWidth, float vpHeight);
     // Fire what a click would fire on the focused element: a button clicks, a
     // checkbox toggles, a combo opens — or, with a list already open, the
     // entry the keys walked to is taken. False when nothing is focused.
@@ -854,6 +933,14 @@ public:
     // settings — which is the whole reason a second window has to carry its own
     // scale rather than the last one anybody set. The windowless overloads mean
     // the main window, so a single-window host is unchanged.
+    // What the screen cuts off at each edge of the viewport, in viewport pixels
+    // (a notch, rounded corners, the system's bars). A SafeArea element keeps
+    // its children out of it; nothing else moves. 0 is "nothing is cut off".
+    void  setSafeInsets(float left, float top, float right, float bottom)
+    {
+        m_safeInsets[0] = std::max(0.0f, left);  m_safeInsets[1] = std::max(0.0f, top);
+        m_safeInsets[2] = std::max(0.0f, right); m_safeInsets[3] = std::max(0.0f, bottom);
+    }
     void  setDisplayScale(float s) { setDisplayScale(0u, s); }
     float displayScale() const { return displayScale(0u); }
     void  setDisplayScale(uint32_t windowId, float s);
@@ -881,13 +968,23 @@ private:
     // Every canvas in here goes through this, so the display scale is applied
     // in ONE place instead of at forty call sites that each have to remember.
     HE::UIWidgetCanvas resolveCanvas(const HE::UIWidgetTree& t, float vpW, float vpH) const
-    { return HE::uiResolveCanvas(t, vpW, vpH, m_displayScale); }
+    { return withSafeInsets(HE::uiResolveCanvas(t, vpW, vpH, m_displayScale)); }
+    // Pixels to canvas units, the same division every pointer position goes through.
+    HE::UIWidgetCanvas withSafeInsets(HE::UIWidgetCanvas c) const
+    {
+        c.safeLeft  = m_safeInsets[0] / std::max(1e-4f, c.scaleX);
+        c.safeTop   = m_safeInsets[1] / std::max(1e-4f, c.scaleY);
+        c.safeRight = m_safeInsets[2] / std::max(1e-4f, c.scaleX);
+        c.safeBottom = m_safeInsets[3] / std::max(1e-4f, c.scaleY);
+        return c;
+    }
+    float m_safeInsets[4] = { 0.0f, 0.0f, 0.0f, 0.0f };   // left, top, right, bottom; viewport pixels
     // …and the same for a tree in a NAMED window, which is what every call
     // site that has an Instance in hand uses: the scale belongs to the screen
     // the window is on, and two windows can be on two screens.
     HE::UIWidgetCanvas resolveCanvas(const HE::UIWidgetTree& t, uint32_t windowId,
                                      float vpW, float vpH) const
-    { return HE::uiResolveCanvas(t, vpW, vpH, displayScale(windowId)); }
+    { return withSafeInsets(HE::uiResolveCanvas(t, vpW, vpH, displayScale(windowId))); }
     float m_displayScale = 1.0f;   // the main window's
     // …and every other window's, by SDL window id. A map rather than a field
     // per window: a window that never says anything about its scale (the
@@ -969,8 +1066,18 @@ private:
         // moment both values have arrived at 0 — isAnimating() reads whether it
         // is empty, and an entry that stays behind after the pointer left is an
         // event-driven application that never sleeps again.
-        struct Blend { float hover = 0.0f; float press = 0.0f; };
+        struct Blend { float hover = 0.0f; float press = 0.0f; float focus = 0.0f; float disabled = 0.0f; };
         std::unordered_map<int, Blend> blends;
+        // Focus and disabled have no "nobody = 0" rest like hover: an element
+        // can sit focused or disabled for good, and an entry kept for that is
+        // the application that never sleeps. So the tick remembers what it LAST
+        // SAW, an entry exists only on the way from that to the new state, and
+        // an element without one draws what the tick last saw.
+        // blendDisabled holds only elements with a Transition and a Disabled
+        // state effect; nothing else has anything to blend.
+        int  blendFocusElem = 0;
+        std::unordered_set<int> blendDisabled;
+        bool blendSeeded = false;     // false until the first tick has looked
         // This widget's script instance in the runtime (owns the graph + the
         // private variable store); 0 = no logic graph.
         HorizonCode::InstanceId scriptId = 0;
@@ -994,6 +1101,11 @@ private:
         // keyboard/gamepad navigation last landed on.
         int focusedElem   = 0;
         int draggingSlider = 0;    // slider being dragged
+        // The carousel a press landed in (on it or on anything in its page) and
+        // where: letting go far enough to the side turns the page instead of
+        // clicking. 0 when the press was on an arrow or a dot, which answered.
+        int   swipeElem = 0;
+        float swipeX    = 0.0f;
         // TextInput whose selection is being dragged out with the mouse held
         // down. Its own field rather than a flag on draggingSlider, because the
         // two do entirely different things with the same pointer stream.
@@ -1293,6 +1405,15 @@ private:
     // features need it long after the call that reported it: a context menu
     // opens at it, and a tooltip is drawn beside it.
     float m_pointerX = 0.0f, m_pointerY = 0.0f;
+    // The size of the window that pointer was in. A host's wheel and
+    // double-click arrive in SCREEN pixels; while the pointer is on a plate in
+    // the world its place is the plate's canvas, which only processPointer was told.
+    float m_pointerVpW = 0.0f, m_pointerVpH = 0.0f;
+    void  pointerPlace(float& vpWidth, float& vpHeight, float& x, float& y) const
+    {
+        if ((m_pointerWindow & 0x80000000u) == 0) return;
+        vpWidth = m_pointerVpW; vpHeight = m_pointerVpH; x = m_pointerX; y = m_pointerY;
+    }
     // …and how big the render target last was. A popup is placed by a call that
     // gets no viewport (a graph says "open this menu here"), and placing needs
     // the canvas, which needs the viewport. Remembered from the last frame, like
@@ -1314,6 +1435,12 @@ private:
     // when it is not null. One place, because three keyboard paths ask the same
     // question and each of them getting the cast slightly wrong is three bugs.
     HE::UIComboBox* openDropdown(Instance** owner = nullptr);
+    void pickDropdownOption(int widgetId, int elemId, int index);
+    // Shows that page of a carousel and tells its graph. A focus left on the
+    // page that went is dropped. False when the page is the one showing.
+    bool turnCarousel(Instance& w, int carouselElem, int page);
+    bool openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
+                           float px, float py);
     // The element of a widget by the name it carries in the designer (0 = none).
     int elementIdByName(int widgetId, const std::string& name) const;
     // The element called `name` inside what a script instance stands for: the
@@ -1354,6 +1481,10 @@ private:
     HorizonCode::Runtime  m_ownRuntime;        // fallback when none is injected
     HorizonCode::Runtime* m_runtime = nullptr; // injected shared runtime (null → own)
     ScriptEventSink       m_scriptEventSink;   // Lua/Python's door (setScriptEventSink)
+    SoundSink             m_soundSink;
+    InputGlyphSource      m_inputGlyphSource;
+    // One of an element's three sounds, if it has that one and is usable.
+    void playElementSound(const Instance& w, int elem, std::string HE::UIElement::* which);
     MenuItemSink          m_menuItemSink;      // setMenuItemSink
     // True while runDesignTimePreConstruct builds its instance: compiled
     // classes are skipped for the widget and every embed.
@@ -1368,6 +1499,7 @@ private:
     // an application that draws in whatever was in that memory.
     HE::UITheme           m_theme = HE::uiDefaultTheme();
     HE::UIThemePreference m_themePref = HE::UIThemePreference::System;
+    bool                  m_themeSwitching = true;
     // The theme THIS instance resolves against: its own when the asset named
     // one (UIWidgetTree::themeAsset), the application's otherwise. Shared and
     // const, so ten widgets pointing at one theme parse it once and none of them
@@ -1382,6 +1514,7 @@ private:
     HE::UITextCatalog     m_catalog;
     std::string           m_language;
     bool m_visualDirty = true;     // see consumeVisualDirty
+    std::string m_ownMaterialKey;  // see setOwnMaterialKey
     // The clock every indeterminate progress bar reads (UIElementRenderState::
     // time). Wrapped rather than left to grow: a float that has been counting
     // for a day has lost the resolution a 1.4-second cycle is made of.
@@ -1396,6 +1529,7 @@ private:
     // KEYBOARD. Cleared by every focus change, so it can only ever be true for
     // the element the focus is on right now (see isEditingText).
     bool m_focusEditing = false;
+    int  m_stickDir = -1;   // navigateStick: the sector (0 = right, clockwise) the stick stands in, -1 = let go
     HE::UICursor m_hoverCursor = HE::UICursor::Default; // cursor the hovered element wants
     // The element a drag is currently hovering over, and would land on (0 = none).
     // Held across frames because the OS sends the position while the drag moves
@@ -1478,3 +1612,12 @@ private:
     // the same event with a different answer.
     void finishDrag(bool accepted, Instance* targetW, int targetElem);
 };
+
+// ── A graph variable's value as a property's (UIElement::varBindings) ────────
+// Numbers go to numbers either way round, a colour to a colour, and anything
+// that is one number, a switch or a text goes to a String — "Score: 12" is the
+// binding everybody wants first. False when the two do not go together; `out`
+// is then untouched. The designer asks with a default-constructed Value of the
+// variable's type to decide which variables to offer for a property.
+HE_API bool uiPropFromScriptValue(const HorizonCode::Value& v, HE::UIPropType want,
+                                  HE::UIPropValue& out);

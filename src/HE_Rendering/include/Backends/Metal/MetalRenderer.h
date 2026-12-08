@@ -161,6 +161,9 @@ public:
 	void* RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
 	                      uint32_t width, uint32_t height,
 	                      const glm::vec4& clear, uint32_t slot) override;
+	bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+	                    uint32_t width, uint32_t height,
+	                    const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
 	void  InvalidateMesh    (const HE::UUID& meshId)     override;
 	void  InvalidateTexture (const HE::UUID& textureId)  override;
 	void  SetBloomSettings(const BloomSettings& settings) override;

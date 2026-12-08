@@ -25,10 +25,11 @@ struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
 // baseColor.a = the instance's landscape index + 1 (0 = not a landscape chunk) — written by the host into the
 // reflection-only copy, where the shadow/probe kernels never look.
 struct GiInst { mat4 invTransform; vec4 baseColor; ivec4 offsets; };
-// Painted / auto landscape — HE::GiLandscape (GiLandscape.h), host mirror VulkanRenderer::GILandGpu (192 bytes).
+// Painted / auto landscape — HE::GiLandscape (GiLandscape.h), host mirror VulkanRenderer::GILandGpu (224 bytes).
 // cfg: xy = 1/(sizeX,sizeZ), z = uvTiling, w = layer count (< 0 = auto landscape: layer = Grass/Dirt/Rock/Snow
-// means, autoWet/autoSlope/autoSnow as in GiLandscape.h).
-struct GiLand { mat4 worldToLocal; vec4 cfg; vec4 layer[4]; vec4 autoWet; vec4 autoSlope; vec4 autoSnow; };
+// means, autoWet/autoSlope/autoSnow as in GiLandscape.h). rvtA/rvtB: drawn from the Runtime Virtual Texture — the
+// consumer's RvtVolumeA/B (RvtLookup.h; rvtB.w = mip count, 0 = not from pages), see giRvtAlbedo below.
+struct GiLand { mat4 worldToLocal; vec4 cfg; vec4 layer[4]; vec4 autoWet; vec4 autoSlope; vec4 autoSnow; vec4 rvtA; vec4 rvtB; };
 
 layout(std430, set = 0, binding = 0) readonly buffer GiNodes { GiNode giNodes[]; };
 layout(std430, set = 0, binding = 1) readonly buffer GiTris  { GiTri  giTris[];  };
@@ -42,6 +43,13 @@ layout(std430, set = 0, binding = 9) readonly buffer GiLands { GiLand giLands[];
 layout(set = 0, binding = 10) uniform sampler2D uLandWeights[4];   // one per landscape, in giLands order
 layout(set = 0, binding = 11) uniform accelerationStructureEXT uTlas;   // this frame's TLAS (instance custom index = giInsts index)
 layout(set = 0, binding = 12) uniform samplerCube uSkyRefl;        // the real sky (clouds, weather) around the camera, for rays that miss; uRays.z = 1 when baked
+// A landscape drawn from the RVT (giLands[].rvtB.w > 0): its page table (one per landscape, in giLands order,
+// read with texelFetch only — the sampler is nearest/clamp, see m_rvtSampler) and the pool's albedo (hot sRGB
+// view, cold BC7 with bit 23 of the table entry, both read bilinearly through a linear/clamp sampler). Valid
+// dummy views when no landscape reads the RVT this frame (VulkanRenderer::runGiReflections).
+layout(set = 0, binding = 13) uniform usampler2D uRvtTables[4];
+layout(set = 0, binding = 14) uniform sampler2DArray uRvtHot;
+layout(set = 0, binding = 15) uniform sampler2DArray uRvtCold;
 layout(set = 0, binding = 8) uniform GiReflUBO {
     vec4 uCamPos;      // xyz = camera world position
     vec4 uSunDir;      // xyz = direction TOWARD the sun, w = local light count
@@ -51,7 +59,8 @@ layout(set = 0, binding = 8) uniform GiReflUBO {
     vec4 uGridCounts;  // xyz = probes per axis, w = probes per atlas row
     vec4 uReflParams;  // x = max ray distance, y = max roughness, z = indirect intensity, w = probe atlases valid
     vec4 uFrame;       // x = jitter seed, y = width, z = height, w = 1 -> glossy cone jitter
-    vec4 uRays;        // x = rays per glossy pixel (tier), y = instance count, z = 1 -> uSkyRefl holds this frame's sky
+    vec4 uRays;        // x = rays per glossy pixel (tier), y = instance count, z = 1 -> uSkyRefl holds this frame's
+                        // sky, w = radians per screen pixel (the real output height/FOV), the RVT hit's footprint
     vec4 uLightPosRange[8];  // xyz pos, w range
     vec4 uLightColorType[8]; // rgb colour*intensity, w type (1 point, 2 spot)
     vec4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
@@ -116,6 +125,55 @@ vec3 giAutoLandAlbedo(int li, vec3 pos, vec3 n)
     float pms   = giLands[li].autoSlope.w;
     float flat_ = (1.0 - smoothstep(0.2 * pms, pms, slope)) * (1.0 - snow);
     return mix(s2, giLands[li].autoWet.rgb, giLands[li].autoWet.w * flat_);
+}
+
+// How far one pixel's footprint stretches in world XZ where the ray meets the surface — the rasterizer's largest XZ
+// derivative: 1/cos of the incidence along the in-surface ray direction, times that direction's XZ share (a cliff
+// hit from above stretches upwards, not across the ground), never below the unstretched side. Mirrors the Metal
+// kernel's giRvtStretch (MetalRenderer.mm) line for line.
+float giRvtStretch(vec3 rd, vec3 n)
+{
+    float c  = max(abs(dot(rd, n)), 0.1);
+    vec3  t  = rd - n * dot(rd, n);
+    float lt = length(t);
+    return max((lt > 1e-4 ? length(t.xz) / lt : 1.0) / c, 1.0);
+}
+
+// A landscape drawn from the Runtime Virtual Texture: the hit's colour from the pages (the real ground, textures
+// and all) instead of the folded means below. RvtLookup.h's page math: the nearest page at the mip whose texel
+// matches `footprint` (metres the reflected pixel covers there), the table already pointing a missing page at its
+// nearest coarser one. Returns false (no page there, or this landscape is not drawn from a Runtime Virtual
+// Texture) so the caller falls back to the paint/auto means. Mirrors MetalRenderer.mm's giRvtAlbedo (HW and SW
+// kernels) line for line — rvtB.y = border + 256 * volume id (mod), bit 23 of the table entry = the cold (BC7)
+// pool. `li` selects this landscape's page table among uRvtTables (a constant index per branch — dynamic sampler-
+// array indexing is a device feature, same convention as uLandWeights above); the pool is the same for every
+// landscape.
+bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)
+{
+    albedoOut = vec3(0.0);
+    vec4 rvtA = giLands[li].rvtA, rvtB = giLands[li].rvtB;
+    if (rvtB.w < 0.5) return false;
+    vec2 uv = (hitPos.xz - rvtA.xy) / max(rvtA.z, 1e-3);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return false;
+    int mipCount = max(int(rvtB.w + 0.5), 1);
+    int pps0     = max(int(rvtB.z + 0.5), 1);
+    int mip = clamp(int(floor(log2(max(footprint / max(rvtA.w, 1e-4), 1.0)))), 0, mipCount - 1);
+    int pps = max(pps0 >> mip, 1);
+    ivec2 pg = clamp(ivec2(uv * float(pps)), ivec2(0), ivec2(pps - 1));
+    uint e = (li == 0) ? texelFetch(uRvtTables[0], pg, mip).r
+           : (li == 1) ? texelFetch(uRvtTables[1], pg, mip).r
+           : (li == 2) ? texelFetch(uRvtTables[2], pg, mip).r
+                       : texelFetch(uRvtTables[3], pg, mip).r;
+    if (e == 0xFFFFFFFFu) return false;
+    int slot = int(e & 0x7FFFFFu);
+    int eff  = int((e >> 24) & 0x3Fu);
+    int ppsE = max(pps0 >> eff, 1);
+    vec2 g  = uv * float(ppsE);
+    float ps = rvtB.x, bd = mod(rvtB.y, 256.0);
+    vec2 tuv = (bd + fract(g) * ps) / (ps + 2.0 * bd);
+    albedoOut = ((e & 0x800000u) != 0u) ? textureLod(uRvtCold, vec3(tuv, float(slot)), 0.0).rgb
+                                        : textureLod(uRvtHot,  vec3(tuv, float(slot)), 0.0).rgb;
+    return true;
 }
 
 // The hit's emissive: two halves per lane (r,g in .z; b in .w's low half).
@@ -291,7 +349,16 @@ void main()
         int li = int(giInsts[hitInst].baseColor.a + 0.5) - 1;
         if (li >= 0 && li < 4 && li < giLands.length())
         {
-            if (giLands[li].cfg.w < -0.5)
+            // Metres one SCREEN pixel covers at the hit, seen through the mirror (uRays.w = radians per screen
+            // pixel from the real projection/output height, NOT the trace's own resolution; widened by the lobe,
+            // GGX alpha = roughness^2 — a mirror adds nothing): the RVT mip the rasterizer would pick for that
+            // ground seen directly. Mirrors the Metal kernel's footprint line for line.
+            float footprint = (length(pv.xyz - uCamPos.xyz) + dist) * uRays.w * giRvtStretch(Rs, hitN)
+                            + dist * rough * rough;
+            vec3 rvtAlbedo;
+            if (giRvtAlbedo(li, hitPos, footprint, rvtAlbedo))
+                albedo = rvtAlbedo;
+            else if (giLands[li].cfg.w < -0.5)
                 albedo = giAutoLandAlbedo(li, hitPos, hitN);
             else if (int(giLands[li].cfg.w) > 0)
             {

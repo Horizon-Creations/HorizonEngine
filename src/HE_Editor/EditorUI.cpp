@@ -2189,6 +2189,11 @@ static void drawEditorTabBar(AppContext& ctx)
     if (const std::string req = MaterialEditorPanel::takeOpenRequest(); !req.empty())
         EditorTabs::openOrFocus(s_tabs, s_activeTab, s_tabSelectRequest, req, {},
                                 ctx.contentManager);
+    // …and an embedded widget opened from the widget designer (a double click on
+    // it, or "Open Widget"). A content path there, so it is resolved here.
+    if (const std::string req = UIEditorPanel::takeOpenRequest(); !req.empty() && ctx.contentManager)
+        EditorTabs::openOrFocus(s_tabs, s_activeTab, s_tabSelectRequest,
+                                ctx.contentManager->resolveAbsolutePath(req), {}, ctx.contentManager);
 
     // The texture viewer: a just-imported image, or a raw-image tab whose Import
     // ran and which now becomes the asset's tab (`replacing`) rather than a second
@@ -2324,6 +2329,22 @@ static void drawEditorTabBar(AppContext& ctx)
                     probe += ' ';
                 }
             }
+            // An asset an MCP client is working on (McpAssetClaims.h): set apart
+            // at the right end of the bar, in its own colour, with a marker.
+            // After the dirty suffix, so the saved-check above still lines up.
+            const HE::Ed::McpAssetClaim* claim =
+                ctx.mcpClaims ? ctx.mcpClaims->byTabPath(tab.assetPath) : nullptr;
+            if (claim)
+            {
+                flags  |= ImGuiTabItemFlags_Trailing;
+                suffix += "  [Claude]";
+                const ImVec4 tint(0.42f, 0.26f, 0.10f, 1.0f), lit(0.60f, 0.38f, 0.14f, 1.0f);
+                ImGui::PushStyleColor(ImGuiCol_Tab, tint);
+                ImGui::PushStyleColor(ImGuiCol_TabDimmed, tint);
+                ImGui::PushStyleColor(ImGuiCol_TabHovered, lit);
+                ImGui::PushStyleColor(ImGuiCol_TabSelected, lit);
+                ImGui::PushStyleColor(ImGuiCol_TabDimmedSelected, lit);
+            }
             std::string shown;
             shown.reserve(tab.label.size() + suffix.size() + 7 + tab.assetPath.size());
             shown += tab.label;
@@ -2332,6 +2353,14 @@ static void drawEditorTabBar(AppContext& ctx)
             shown += tab.assetPath.empty() ? std::string_view("scene") : std::string_view(tab.assetPath);
             const bool tabOpen =
                 ImGui::BeginTabItem(shown.c_str(), tab.closable ? &pOpen : nullptr, flags);
+            if (claim)
+            {
+                ImGui::PopStyleColor(5);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Claude is working on this (MCP client #%llu).\n"
+                                      "Released when it calls asset_finish or disconnects.",
+                                      static_cast<unsigned long long>(claim->client));
+            }
             if (mark.check)
             {
                 // The tab's own rect, straight after BeginTabItem (whatever

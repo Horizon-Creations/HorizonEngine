@@ -3,6 +3,8 @@
 #include <UIWidget/UIElements.h>
 #include <UIWidget/UIWidgetTree.h>
 #include <UIWidget/UIWidgetBinding.h>
+#include <MaterialGraph/MaterialGraph.h>   // MatDomain, for the state effect material
+#include <MaterialGraph/UIEffectMaterials.h>   // the radial fill's path
 #include <HorizonCode/HorizonCode.h>
 #include <Renderer/UIFont.h>
 #include <ContentManager/ContentManager.h>
@@ -14,6 +16,19 @@
 #include <UIWidget/WidgetManager.h>
 #include <UIWidget/UIShortcut.h>
 #include <HorizonScene/EngineApi.h>
+#include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonRendering/WorldWidgetPlates.h>
+#include <HorizonRendering/RenderExtractor.h>
+#include <HorizonRendering/RenderWorld.h>
+#include <ContentManager/DefaultAssets.h>
+#include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/CameraComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/PhysicsWorld.h>
+#include <glm/gtc/matrix_transform.hpp>
 #include <Backends/Software/SoftwareRaster.h>
 #include <Hpak/ProjectExporter.h>
 #include <Hpak/ProjectConfig.h>
@@ -21,6 +36,7 @@
 #include <Diagnostics/Log.h>   // the circle guard is checked by what it does NOT say
 #include "../src/HE_Editor/UITimelineMath.h"   // header-only: the timeline's seconds ⇄ pixels
 #include <cmath>
+#include <map>
 #include <cstdio>
 #include <fstream>
 #include <algorithm>
@@ -64,6 +80,21 @@ namespace
 }
 
 // ═══ Element hierarchy ═══════════════════════════════════════════════════════
+
+// An event an element advertises has to be one the graph can listen for: Tab
+// Box, Splitter and Accordion once listed names ("OnTabChanged",
+// "OnSplitChanged", "OnSectionToggled") that nothing fired and no Event node knew.
+TEST_CASE("every element's events are events the graph knows")
+{
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+        for (const HE::UIEventDesc& ev : HE::makeUIElement(t)->allEvents())
+        {
+            INFO(HE::uiWidgetTypeName(t) << " " << ev.name);
+            CHECK(HorizonCode::engineEventHasElement(ev.name));
+            const HorizonCode::EngineEventDesc* known = HorizonCode::findEngineEvent(ev.name);
+            CHECK(known != nullptr);
+        }
+}
 
 TEST_CASE("makeUIElement produces the right subclass for every type")
 {
@@ -183,12 +214,18 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Value", UIPropType::Float },
             { "Min", UIPropType::Float },
             { "Max", UIPropType::Float },
+            { "Step", UIPropType::Float },
+            { "Vertical", UIPropType::Bool },
+            { "Range", UIPropType::Bool },
+            { "Value Low", UIPropType::Float },
             { "Track Color", UIPropType::Color },
             { "Fill Color", UIPropType::Color },
             { "Handle Color", UIPropType::Color } } },
         { UIWidgetType::ProgressBar, {
             { "Value", UIPropType::Float },
             { "Indeterminate", UIPropType::Bool },
+            { "Radial", UIPropType::Bool },
+            { "Start Angle", UIPropType::Float },
             { "Back Color", UIPropType::Color },
             { "Fill Color", UIPropType::Color } } },
         { UIWidgetType::TextInput, {
@@ -218,7 +255,9 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Back Color", UIPropType::Color },
             { "Text Color", UIPropType::Color },
             { "Highlight Color", UIPropType::Color },
-            { "AutoSize", UIPropType::Bool } } },
+            { "AutoSize", UIPropType::Bool },
+            { "Align H", UIPropType::Int },
+            { "Align V", UIPropType::Int } } },
         // The layout boxes share one table: the slot algorithm reads these two
         // BY NAME (see boxSlotRect), so renaming them silently un-pads every
         // box in every saved widget.
@@ -370,6 +409,46 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Collapsed", UIPropType::String } } },
         // A hole with a name on it — and the name is the base "Name" row.
         { UIWidgetType::NamedSlot, {} },
+        { UIWidgetType::Separator, {
+            { "Color", UIPropType::Color },
+            { "Thickness", UIPropType::Float },
+            { "Vertical", UIPropType::Bool } } },
+        { UIWidgetType::ContextMenu, {
+            { "Options", UIPropType::StringList },
+            { "Row Height", UIPropType::Float },
+            { "FontSize", UIPropType::Float },
+            { "Back Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "Highlight Color", UIPropType::Color },
+            { "Open On Right Click", UIPropType::Bool } } },
+        { UIWidgetType::InputGlyph, {
+            { "Input Action", UIPropType::String },
+            { "FontSize", UIPropType::Float },
+            { "Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "AutoSize", UIPropType::Bool } } },
+        { UIWidgetType::SafeArea, {
+            { "Overscan", UIPropType::Float } } },
+        { UIWidgetType::Toast, {
+            { "FontSize", UIPropType::Float },
+            { "Back Color", UIPropType::Color },
+            { "Text Color", UIPropType::Color },
+            { "Duration", UIPropType::Float },
+            { "Fade", UIPropType::Float },
+            { "Spacing", UIPropType::Float },
+            { "Max Count", UIPropType::Int },
+            { "Stack Up", UIPropType::Bool } } },
+        { UIWidgetType::Carousel, {
+            { "Page", UIPropType::Int },
+            { "Wrap", UIPropType::Bool },
+            { "Show Arrows", UIPropType::Bool },
+            { "Show Dots", UIPropType::Bool },
+            { "Arrow Size", UIPropType::Float },
+            { "Dot Size", UIPropType::Float },
+            { "Arrow Color", UIPropType::Color },
+            { "Dot Color", UIPropType::Color },
+            { "Active Dot Color", UIPropType::Color },
+            { "Page Color", UIPropType::Color } } },
     };
 
     // Every registered type is covered, in registry order — a new widget type
@@ -1163,11 +1242,13 @@ TEST_CASE("Exactly the container types accept children")
         // Splitter because its two are its panes.
         // …and an Accordion because its children are its sections.
         HE::UIWidgetType::TabBox, HE::UIWidgetType::Splitter,
-        HE::UIWidgetType::Accordion,
+        HE::UIWidgetType::Accordion, HE::UIWidgetType::Carousel,
         // A NamedSlot is a hole: what is in it is its default content. And a
         // WidgetRef takes children because they are what the page puts INTO
         // the component's slots — the graft moves them there.
-        HE::UIWidgetType::NamedSlot, HE::UIWidgetType::WidgetRef };
+        HE::UIWidgetType::NamedSlot, HE::UIWidgetType::WidgetRef,
+        // …and a SafeArea because keeping its children out of the notch is all it does.
+        HE::UIWidgetType::SafeArea };
     for (HE::UIWidgetType ty : HE::uiWidgetTypeRegistry())
     {
         auto e = HE::makeUIElement(ty);
@@ -6639,7 +6720,35 @@ TEST_CASE("Navigation: the focus goes where the direction points")
     // which is how a caller knows it may still act on it.
     CHECK_FALSE(wm.navigate(Nav::Up, 400.0f, 400.0f));
     CHECK_FALSE(wm.navigate(Nav::Left, 400.0f, 400.0f));
+
+    // A diagonal jumps across the corner instead of going round it.
+    CHECK(wm.navigate(Nav::DownRight, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[3]);
+    CHECK(wm.navigate(Nav::UpLeft, 400.0f, 400.0f));
     CHECK(wm.focusedElement() == b[0]);
+    CHECK_FALSE(wm.navigate(Nav::UpLeft, 400.0f, 400.0f));   // nothing lies that way
+
+    // The stick: pushed out is ONE step however long it is held, and it steps
+    // again once it has been let go (or points somewhere else).
+    CHECK(wm.navigateStick(0.8f, 0.8f, 400.0f, 400.0f));       // down-right (y runs down)
+    CHECK(wm.focusedElement() == b[3]);
+    CHECK_FALSE(wm.navigateStick(0.8f, 0.8f, 400.0f, 400.0f));
+    CHECK_FALSE(wm.navigateStick(0.4f, 0.4f, 400.0f, 400.0f));  // half way back: still held
+    CHECK(wm.navigateStick(-1.0f, 0.05f, 400.0f, 400.0f));      // swept to the left: a step
+    CHECK(wm.focusedElement() == b[2]);
+    CHECK_FALSE(wm.navigateStick(0.0f, 0.0f, 400.0f, 400.0f));  // let go moves nothing…
+    CHECK(wm.navigateStick(0.0f, -1.0f, 400.0f, 400.0f));       // …and arms the next push
+    CHECK(wm.focusedElement() == b[0]);
+    // Held on the line between two directions it does not flip back and forth:
+    // 20° is "right", 25° is past the border but not by enough, 130° is a turn.
+    wm.navigateStick(0.0f, 0.0f, 400.0f, 400.0f);
+    CHECK(wm.navigateStick(0.940f, 0.342f, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[1]);
+    CHECK_FALSE(wm.navigateStick(0.906f, 0.423f, 400.0f, 400.0f));
+    CHECK_FALSE(wm.navigateStick(0.940f, 0.342f, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b[1]);
+    CHECK(wm.navigateStick(-0.643f, 0.766f, 400.0f, 400.0f));   // 130°: down-left, to the far corner
+    CHECK(wm.focusedElement() == b[2]);
 }
 
 TEST_CASE("Navigation: disabled, hidden and clipped-away elements are skipped")
@@ -8633,6 +8742,139 @@ TEST_CASE("Navigation: Tab Index reorders the route and takes elements off it")
     CHECK(wm.focusedElement() == loose);
 }
 
+// Text Align for the text a control draws itself: saved only once set, a check
+// box's label and a field's content move with it, and a click in a right-aligned
+// field still lands on the character under it.
+TEST_CASE("Text Align: a control's own text takes left, centre or right")
+{
+    HE::UIWidgetTree t;
+    const int c = t.add(HE::UIWidgetType::CheckBox);
+    CHECK(HE::uiWidgetTreeToJson(t).find("textAlign") == std::string::npos);
+    t.find(c)->setPropAny("Text Align", HE::UIPropValue::ofInt(2));
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(c)->textAlign == 2);
+
+    // The label: its first glyph is the first quad after the box and the tick.
+    auto lastGlyphRight = [](const HE::UIElement& e)
+    {
+        std::vector<UIRenderObject> q;
+        e.render({ 0.0f, 0.0f, 300.0f, 40.0f }, {}, {}, 1.0f, q);
+        REQUIRE_FALSE(q.empty());
+        return q.back().position.x + q.back().size.x;
+    };
+    HE::UICheckBox box;
+    box.label = "Sound";
+    const float left = lastGlyphRight(box);
+    box.textAlign = 1;
+    const float centre = lastGlyphRight(box);
+    box.textAlign = 2;
+    const float right = lastGlyphRight(box);
+    CHECK(centre > left + 20.0f);
+    CHECK(right > centre + 20.0f);
+    CHECK(right <= 300.5f);
+
+    // The field: the text moves, and the click that aims at its last letter
+    // puts the caret after it, as it does when the text is on the left.
+    HE::UITextInput field;
+    field.text = "abc";
+    auto textRight = [&]
+    {
+        std::vector<UIRenderObject> q;
+        field.render({ 0.0f, 0.0f, 300.0f, 40.0f }, {}, {}, 1.0f, q);
+        float r = 0.0f;
+        for (const UIRenderObject& o : q)
+            if (o.type == 2) r = std::max(r, o.position.x + o.size.x);   // glyph quads
+        return r;
+    };
+    const float fieldLeft = textRight();
+    CHECK(field.alignShiftPx == doctest::Approx(0.0f));
+    field.textAlign = 2;
+    const float fieldRight = textRight();
+    CHECK(fieldRight > fieldLeft + 100.0f);
+    CHECK(field.alignShiftPx > 100.0f);
+    // caretAtPoint takes x relative to the text area: the far right is past "c",
+    // the shifted start is before "a".
+    CHECK(field.caretAtPoint(field.alignShiftPx + 500.0f, 20.0f, 1.0f, 1.0f) == 3);
+    CHECK(field.caretAtPoint(field.alignShiftPx + 1.0f, 20.0f, 1.0f, 1.0f) == 0);
+    CHECK(field.caretAtPoint(1.0f, 20.0f, 1.0f, 1.0f) == 0);
+
+    // Several lines: each line goes to the right edge by itself, and a click
+    // on the second line finds its letters where they now are.
+    HE::UITextInput area;
+    area.multiline = true;
+    area.text = "ab\nabcdef";
+    auto lineRights = [&]
+    {
+        std::vector<UIRenderObject> q;
+        area.render({ 0.0f, 0.0f, 300.0f, 120.0f }, {}, {}, 1.0f, q);
+        std::map<long, float> byRow;   // glyph row (rounded baseline band) → right edge
+        float top = 1e9f;
+        for (const UIRenderObject& o : q) if (o.type == 2) top = std::min(top, o.position.y);
+        for (const UIRenderObject& o : q)
+            if (o.type == 2)
+            {
+                const long row = static_cast<long>(std::floor((o.position.y - top) / area.fontSize));
+                byRow[row] = std::max(byRow[row], o.position.x + o.size.x);
+            }
+        return byRow;
+    };
+    const std::map<long, float> leftRows = lineRights();
+    REQUIRE(leftRows.size() == 2);
+    area.textAlign = 2;
+    const std::map<long, float> rightRows = lineRights();
+    REQUIRE(rightRows.size() == 2);
+    CHECK(rightRows.begin()->second > leftRows.begin()->second + 100.0f);
+    CHECK(rightRows.begin()->second == doctest::Approx(rightRows.rbegin()->second).epsilon(0.02));
+    const float secondLineY = area.fontSize * 1.7f;
+    CHECK(area.caretAtPoint(1.0f, secondLineY, 1.0f, 1.0f) == 3);       // left of the line: its start
+    CHECK(area.caretAtPoint(5000.0f, secondLineY, 1.0f, 1.0f) == 9);    // right of it: its end
+    area.textAlign = 0;
+    lineRights();
+    const size_t mid = area.caretAtPoint(leftRows.rbegin()->second * 0.5f, secondLineY, 1.0f, 1.0f);
+    area.textAlign = 2;
+    lineRights();
+    // The same letters, moved: the old middle of the line is now left of it.
+    CHECK(mid > 3);
+    CHECK(area.caretAtPoint(leftRows.rbegin()->second * 0.5f, secondLineY, 1.0f, 1.0f) == 3);
+}
+
+// Every type that offers Text Align moves its text with it (a Tab Box's tab is
+// as wide as its label, so there is no room to move in), and a Date Picker's
+// day cells stay centred whatever it says.
+TEST_CASE("Text Align: every type that offers it honours it")
+{
+    int moved = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        auto e = HE::makeUIElement(t);
+        bool offered = false;
+        for (const HE::UIPropDesc& d : e->allProperties()) offered |= d.name == "Text Align";
+        if (!offered) continue;
+        auto glyphs = [&]
+        {
+            std::vector<UIRenderObject> q, g;
+            e->render({ 0.0f, 0.0f, 600.0f, 300.0f }, {}, {}, 1.0f, q);
+            for (const UIRenderObject& o : q) if (o.type == 2) g.push_back(o);
+            return g;
+        };
+        e->textAlign = 0;
+        const std::vector<UIRenderObject> left = glyphs();
+        e->textAlign = 2;
+        const std::vector<UIRenderObject> right = glyphs();
+        if (left.empty()) continue;   // draws no text until it is given some
+        INFO(HE::uiWidgetTypeName(t));
+        REQUIRE(right.size() == left.size());
+        bool any = false;
+        for (size_t i = 0; i < left.size(); ++i) any |= right[i].position.x > left[i].position.x + 1.0f;
+        if (t != HE::UIWidgetType::TabBox) { CHECK(any); }
+        if (any) ++moved;
+        if (t == HE::UIWidgetType::DatePicker)
+            CHECK(right.back().position.x == doctest::Approx(left.back().position.x));
+    }
+    CHECK(moved >= 4);
+}
+
 // A base property that is not saved when it is at its default is a base property
 // that costs nothing: every widget authored before it existed writes the same
 // bytes it always did.
@@ -8763,6 +9005,165 @@ TEST_CASE("Navigation: left and right step a focused slider instead of leaving i
     // At the maximum the key stops being consumed.
     CHECK_FALSE(wm.navigate(Nav::Right, 400.0f, 400.0f));
     CHECK(wm.focusedElement() == sl);
+}
+
+TEST_CASE("Slider: a Step snaps drag and keys, Vertical runs bottom to top; neither is saved unset")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    { HE::UIElement& e = *t.find(sl);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 30.0f; e.sizeY = 200.0f;
+      // As authored before the two existed: nothing of them in the file.
+      nlohmann::json was; e.writeJson(was);
+      CHECK_FALSE(was.contains("step"));
+      CHECK_FALSE(was.contains("vertical"));
+      e.setProp("Max", HE::UIPropValue::ofFloat(10.0f));
+      e.setProp("Value", HE::UIPropValue::ofFloat(0.0f));
+      e.setProp("Step", HE::UIPropValue::ofFloat(2.0f));
+      e.setProp("Vertical", HE::UIPropValue::ofBool(true));
+      nlohmann::json now; e.writeJson(now);
+      HE::UISlider back; back.readJson(now);
+      CHECK(back.step == doctest::Approx(2.0f));
+      CHECK(back.vertical); }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int wid = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wid != 0);
+    const HE::UIWidgetTree* live = wm.tree(wid);
+    REQUIRE(live != nullptr);
+    auto value = [&] { return live->find(sl)->getProp("Value").f; };
+
+    // 70 px below the top of 200 = 65% up = 6.5, which the grid of 2 makes 6
+    // (and the same x on a horizontal slider would have been 50%).
+    wm.processPointer(400.0f, 400.0f, 15.0f, 190.0f, true, true);
+    wm.processPointer(400.0f, 400.0f, 15.0f, 70.0f, true, true);
+    CHECK(value() == doctest::Approx(6.0f));
+    wm.processPointer(400.0f, 400.0f, 15.0f, 70.0f, false, true);
+
+    // Up is one Step more; at the top the key is no longer the slider's.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.navigate(Nav::Down, 400.0f, 400.0f));
+    REQUIRE(wm.focusedElement() == sl);
+    CHECK(wm.navigate(Nav::Up, 400.0f, 400.0f));
+    CHECK(value() == doctest::Approx(8.0f));
+    CHECK(wm.navigate(Nav::Down, 400.0f, 400.0f));
+    CHECK(value() == doctest::Approx(6.0f));
+
+    // The fill stands on the bottom edge and is as tall as the value.
+    std::vector<UIRenderObject> quads;
+    live->find(sl)->render({ 0.0f, 0.0f, 30.0f, 200.0f }, {}, {}, 1.0f, quads);
+    REQUIRE(quads.size() == 3);
+    CHECK(quads[1].size.y == doctest::Approx(120.0f));
+    CHECK(quads[1].position.y + quads[1].size.y == doctest::Approx(200.0f));
+
+    // A Step that does not divide the range: the last grid value is the end,
+    // for the drag and for the keys alike (0 3 6 9, never 10).
+    HE::UISlider odd; odd.maxValue = 10.0f; odd.step = 3.0f;
+    CHECK(odd.snapped(10.0f) == doctest::Approx(9.0f));
+    CHECK(odd.snapped(9.0f + 3.0f) == doctest::Approx(9.0f));
+    HE::UISlider fine; fine.step = 0.1f;   // 1.0 is ON this grid, float or not
+    CHECK(fine.snapped(1.0f) == doctest::Approx(1.0f));
+}
+
+TEST_CASE("Slider: Range has two handles that never cross, by mouse and by keys; unset it saves nothing")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    { HE::UIElement& e = *t.find(sl);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 20.0f;
+      nlohmann::json was; e.writeJson(was);
+      CHECK_FALSE(was.contains("range"));
+      CHECK_FALSE(was.contains("valueLow"));
+      // …and the picture of a plain slider is the three quads it always was.
+      std::vector<UIRenderObject> plain;
+      e.render({ 0.0f, 0.0f, 200.0f, 20.0f }, {}, {}, 1.0f, plain);
+      REQUIRE(plain.size() == 3);
+      CHECK(plain[1].position.x == doctest::Approx(0.0f));
+      CHECK(plain[1].size.x == doctest::Approx(100.0f));
+      e.setProp("Max", HE::UIPropValue::ofFloat(10.0f));
+      e.setProp("Value", HE::UIPropValue::ofFloat(8.0f));
+      e.setProp("Range", HE::UIPropValue::ofBool(true));
+      e.setProp("Value Low", HE::UIPropValue::ofFloat(2.0f));
+      nlohmann::json now; e.writeJson(now);
+      HE::UISlider back; back.readJson(now);
+      CHECK(back.range);
+      CHECK(back.valueLow == doctest::Approx(2.0f));
+      // A file that has them the wrong way round is read as a span all the same.
+      now["valueLow"] = 9.0f;
+      HE::UISlider crossed; crossed.readJson(now);
+      CHECK(crossed.low() == doctest::Approx(8.0f)); }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int wid = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(wid != 0);
+    auto hi = [&] { return wm.tree(wid)->find(sl)->getProp("Value").f; };
+    auto lo = [&] { return static_cast<const HE::UISlider*>(wm.tree(wid)->find(sl))->low(); };
+    const auto drag = [&](float fromX, float toX)
+    {
+        wm.processPointer(400.0f, 400.0f, fromX, 10.0f, true, true);
+        wm.processPointer(400.0f, 400.0f, toX, 10.0f, true, true);
+        wm.processPointer(400.0f, 400.0f, toX, 10.0f, false, true);
+    };
+
+    // The fill lies between the handles, and there are two of those.
+    { std::vector<UIRenderObject> quads;
+      wm.tree(wid)->find(sl)->render({ 0.0f, 0.0f, 200.0f, 20.0f }, {}, {}, 1.0f, quads);
+      REQUIRE(quads.size() == 4);
+      CHECK(quads[1].position.x == doctest::Approx(40.0f));
+      CHECK(quads[1].size.x == doctest::Approx(120.0f)); }
+
+    // A press near the lower handle takes that one; it stops at the upper.
+    drag(50.0f, 100.0f);
+    CHECK(lo() == doctest::Approx(5.0f));
+    CHECK(hi() == doctest::Approx(8.0f));
+    drag(100.0f, 190.0f);
+    CHECK(lo() == doctest::Approx(8.0f));
+    CHECK(hi() == doctest::Approx(8.0f));
+    // Both on one spot: the side the pointer is on decides.
+    drag(170.0f, 200.0f);
+    CHECK(hi() == doctest::Approx(10.0f));
+    CHECK(lo() == doctest::Approx(8.0f));
+    drag(165.0f, 200.0f);               // nearer the lower one, up to the end
+    CHECK(lo() == doctest::Approx(10.0f));
+    // Both at Max: a press there has to free the lower one, or nothing moves.
+    drag(200.0f, 100.0f);
+    CHECK(lo() == doctest::Approx(5.0f));
+    CHECK(hi() == doctest::Approx(10.0f));
+    // The upper one stops at the lower.
+    drag(190.0f, 20.0f);
+    CHECK(hi() == doctest::Approx(5.0f));
+    CHECK(lo() == doctest::Approx(5.0f));
+    drag(120.0f, 160.0f);
+    CHECK(hi() == doctest::Approx(8.0f));
+
+    // Keys: the arrows move the handle last taken (the upper), Enter switches.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.setFocus(wid, sl));
+    CHECK(wm.navigate(Nav::Right, 400.0f, 400.0f));
+    CHECK(hi() == doctest::Approx(8.5f));
+    CHECK(wm.activateFocused());
+    CHECK(wm.navigate(Nav::Left, 400.0f, 400.0f));
+    CHECK(lo() == doctest::Approx(4.5f));
+    CHECK(hi() == doctest::Approx(8.5f));
+
+    // A Value written below the lower end (a script, a binding) takes it along.
+    wm.tree(wid);
+    const_cast<HE::UIElement*>(wm.tree(wid)->find(sl))->setProp("Value", HE::UIPropValue::ofFloat(3.0f));
+    CHECK(lo() == doctest::Approx(3.0f));
 }
 
 TEST_CASE("Navigation: the focused element gets a ring drawn around it")
@@ -11685,6 +12086,432 @@ TEST_CASE("ComboBox: the open list still picks the right row on a scaled canvas"
     }
 }
 
+TEST_CASE("UI sounds: hover, click and focus each hand their asset to the sink, a disabled element none")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto button = [&](float y, const char* tag)
+    {
+        const int id = t.add(HE::UIWidgetType::Button);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 50.0f;
+        e.setPropAny("Hover Sound", HE::UIPropValue::ofString(std::string("hover-") + tag));
+        e.setPropAny("Click Sound", HE::UIPropValue::ofString(std::string("click-") + tag));
+        e.setPropAny("Focus Sound", HE::UIPropValue::ofString(std::string("focus-") + tag));
+        return id;
+    };
+    const int a = button(0.0f, "a");
+    const int b = button(100.0f, "b");
+    t.find(b)->enabled = false;
+    // Offered where there is something to use, and in the file only when set.
+    {
+        const auto props = t.find(a)->allProperties();
+        CHECK(std::any_of(props.begin(), props.end(), [](const HE::UIPropDesc& d){ return d.name == "Click Sound"; }));
+        const auto panel = HE::makeUIElement(HE::UIWidgetType::Panel)->allProperties();
+        CHECK_FALSE(std::any_of(panel.begin(), panel.end(), [](const HE::UIPropDesc& d){ return d.name == "Click Sound"; }));
+        HE::UIWidgetTree plain; plain.add(HE::UIWidgetType::Button);
+        CHECK(HE::uiWidgetTreeToJson(plain).find("Sound") == std::string::npos);
+        HE::UIWidgetTree back;
+        REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+        CHECK(back.find(a)->focusSound == "focus-a");
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    std::vector<std::string> heard;
+    wm.setSoundSink([&](const std::string& p) { heard.push_back(p); });
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    // Onto the button: its hover sound, once — resting there is not hovering again.
+    wm.processPointer(400.0f, 400.0f, 50.0f, 25.0f, false, true);
+    wm.processPointer(400.0f, 400.0f, 60.0f, 25.0f, false, true);
+    CHECK(heard == std::vector<std::string>{ "hover-a" });
+    heard.clear();
+    clickAt(wm, 50.0f, 25.0f);
+    CHECK(std::count(heard.begin(), heard.end(), "click-a") == 1);
+    heard.clear();
+    wm.setFocus(id, a);
+    CHECK(std::count(heard.begin(), heard.end(), "focus-a") == 1);
+
+    // The disabled one makes no sound, whatever is done to it.
+    heard.clear();
+    wm.processPointer(400.0f, 400.0f, 50.0f, 125.0f, false, true);
+    clickAt(wm, 50.0f, 125.0f);
+    for (const std::string& s : heard) CHECK(s.back() != 'b');
+}
+
+TEST_CASE("Start Focus: shown with it focused; uiNavTarget is the walk the arrows take")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto button = [&](float x, float y)
+    {
+        const int id = t.add(HE::UIWidgetType::Button);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = y; e.sizeX = 100.0f; e.sizeY = 40.0f;
+        return id;
+    };
+    // An L: a over b, c to the right of b.
+    const int a = button(0.0f, 0.0f), b = button(0.0f, 100.0f), c = button(200.0f, 100.0f);
+    const auto any = [](const HE::UIElement& e) { return e.interactive(); };
+    CHECK(HE::uiNavTarget(t, nullptr, a, 1, any) == b);       // down
+    CHECK(HE::uiNavTarget(t, nullptr, b, 0, any) == a);       // up
+    CHECK(HE::uiNavTarget(t, nullptr, b, 3, any) == c);       // right
+    CHECK(HE::uiNavTarget(t, nullptr, c, 2, any) == b);       // left
+    CHECK(HE::uiNavTarget(t, nullptr, a, 0, any) == 0);       // nothing above
+    CHECK(HE::uiNavTarget(t, nullptr, 0, 1, any) == a);       // from nowhere: top-left
+    CHECK(HE::uiNavTarget(t, nullptr, a, 1, [&](const HE::UIElement& e) { return e.id == c; }) == c);
+
+    // Unset it is not in the file; set, it survives it.
+    CHECK(HE::uiWidgetTreeToJson(t).find("startFocus") == std::string::npos);
+    t.startFocus = c;
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.startFocus == c);
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = wm.createWidget(cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    CHECK(wm.focusedElement() == 0);
+    wm.showWidget(id);
+    CHECK(wm.focusedElement() == c);
+    // Showing it again does not drag the focus back.
+    REQUIRE(wm.setFocus(id, a));
+    wm.showWidget(id);
+    CHECK(wm.focusedElement() == a);
+    // With the focus dropped, the first arrow lands on the start, whatever its direction.
+    wm.setFocus(id, 0);
+    CHECK(wm.navigate(WidgetManager::NavDir::Up, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == c);
+    CHECK(wm.navigate(WidgetManager::NavDir::Left, 400.0f, 400.0f));
+    CHECK(wm.focusedElement() == b);
+
+    // A second one shown BEHIND an open dialog leaves the focus in the dialog.
+    wm.showModal(id);
+    REQUIRE(wm.setFocus(id, a));
+    const int hud = wm.createWidget(cm, "mem://w.hasset");
+    REQUIRE(hud != 0);
+    wm.showWidget(hud);
+    CHECK(wm.focusedElement() == a);
+}
+
+TEST_CASE("Variable bindings: a bound property follows the graph's variable every tick, with no node")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    const int label = t.add(HE::UIWidgetType::Text);
+    const int bar   = t.add(HE::UIWidgetType::ProgressBar);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString("authored"));
+    t.find(label)->setVarBinding("Text", "Score");
+    t.find(label)->setVarBinding("Color", "Tint");
+    t.find(bar)->setVarBinding("Value", "Health");
+    t.find(bar)->setVarBinding("Visible", "Score");      // a number is not a switch: ignored
+    // Nothing bound, nothing in the file; bound, it comes back.
+    {
+        HE::UIWidgetTree plain; plain.add(HE::UIWidgetType::Text);
+        CHECK(HE::uiWidgetTreeToJson(plain).find("varBindings") == std::string::npos);
+        HE::UIWidgetTree back;
+        REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+        CHECK(back.find(label)->varBindingFor("Text") == "Score");
+        CHECK(back.find(bar)->varBindingFor("Value") == "Health");
+        back.find(bar)->setVarBinding("Value", "");
+        CHECK(back.find(bar)->varBindingFor("Value").empty());
+    }
+    HorizonCode::Graph g;
+    auto var = [&](const char* name, PinType type)
+    { HorizonCode::Variable v; v.name = name; v.type = type; g.variables.push_back(v); };
+    var("Score", PinType::Int); var("Health", PinType::Float); var("Tint", PinType::Color);
+    registerWidget(cm, t, &g);
+
+    HorizonCode::Runtime rt;
+    WidgetManager wm;
+    wm.setRuntime(&rt);
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    const auto inst = static_cast<HorizonCode::InstanceId>(id);
+    auto text = [&] { return wm.tree(id)->find(label)->getProp("Text").s; };
+
+    // Until the first tick it shows what was authored.
+    CHECK(text() == "authored");
+    HorizonCode::Value score; score.type = PinType::Int; score.i = 12;
+    HorizonCode::Value health; health.type = PinType::Float; health.f = 0.25f;
+    HorizonCode::Value tint; tint.type = PinType::Color; tint.col = { 1.0f, 0.0f, 0.0f, 1.0f };
+    rt.setVariable(inst, "Score", score);
+    rt.setVariable(inst, "Health", health);
+    rt.setVariable(inst, "Tint", tint);
+    wm.tick(0.016f);
+    CHECK(text() == "12");                                // a whole number, no tail
+    CHECK(wm.tree(id)->find(bar)->getProp("Value").f == doctest::Approx(0.25f));
+    CHECK(wm.tree(id)->find(label)->getProp("Color").col == glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    CHECK(wm.tree(id)->find(bar)->visible);
+
+    score.i = 13;
+    rt.setVariable(inst, "Score", score);
+    wm.tick(0.016f);
+    CHECK(text() == "13");
+
+    // What goes with what.
+    HE::UIPropValue out;
+    HorizonCode::Value f; f.type = PinType::Float; f.f = 1.5f;
+    CHECK(uiPropFromScriptValue(f, HE::UIPropType::String, out));
+    CHECK(out.s == "1.5");
+    CHECK(uiPropFromScriptValue(f, HE::UIPropType::Int, out));
+    CHECK(out.i == 2);
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Bool, out));
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Color, out));
+    f.isArray = true;
+    CHECK_FALSE(uiPropFromScriptValue(f, HE::UIPropType::Float, out));
+}
+
+TEST_CASE("SafeArea: its children stay out of the device's insets and the Overscan, the larger winning per edge")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 200.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int safe = t.add(HE::UIWidgetType::SafeArea);
+    const int fill = t.add(HE::UIWidgetType::Panel);
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    {
+        HE::UIElement& p = *t.find(fill);
+        p.parentId = safe;
+        p.anchorMinX = p.anchorMinY = 0.0f; p.anchorMaxX = p.anchorMaxY = 1.0f;
+        p.posX = p.posY = p.sizeX = p.sizeY = 0.0f;
+        p.setProp("Color", HE::UIPropValue::ofColor(red));
+    }
+    // With nothing cut off it is its parent, and nothing of it is in the file.
+    CHECK(HE::uiWidgetTreeToJson(t).find("overscan") == std::string::npos);
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(t, *t.find(fill));
+        CHECK(r.x == doctest::Approx(0.0f));
+        CHECK(r.w == doctest::Approx(400.0f));
+    }
+    // Overscan alone works without any device (the designer): 10 % a side.
+    t.find(safe)->setProp("Overscan", HE::UIPropValue::ofFloat(10.0f));
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(t, *t.find(fill));
+        CHECK(r.x == doctest::Approx(40.0f));
+        CHECK(r.y == doctest::Approx(20.0f));
+        CHECK(r.w == doctest::Approx(320.0f));
+        CHECK(r.h == doctest::Approx(160.0f));
+    }
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(safe)->getProp("Overscan").f == doctest::Approx(10.0f));
+    registerWidget(cm, t);
+
+    // On a device: a 60 px notch on the left beats the 40 of the overscan,
+    // a 5 px bar at the bottom loses to its 20.
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    wm.setSafeInsets(60.0f, 0.0f, 0.0f, 5.0f);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 200.0f, out);
+    const UIRenderObject* q = nullptr;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) q = &o;
+    REQUIRE(q != nullptr);
+    CHECK(q->position.x == doctest::Approx(60.0f));
+    CHECK(q->position.y == doctest::Approx(20.0f));
+    CHECK(q->size.x == doctest::Approx(300.0f));
+    CHECK(q->size.y == doctest::Approx(160.0f));
+
+    // The insets are PIXELS: on a screen twice the canvas a 100 px notch is
+    // 50 canvas units (more than the overscan's 40) and lands at pixel 100.
+    wm.setSafeInsets(100.0f, 0.0f, 0.0f, 0.0f);
+    out.clear();
+    wm.extract(800.0f, 400.0f, out);
+    q = nullptr;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) q = &o;
+    REQUIRE(q != nullptr);
+    CHECK(q->position.x == doctest::Approx(100.0f));
+    CHECK(q->position.y == doctest::Approx(40.0f));
+}
+
+TEST_CASE("InputGlyph: the keycap carries what the source answers for its action, the action's name without one")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int g = t.add(HE::UIWidgetType::InputGlyph);
+    const glm::vec4 cap(0.0f, 1.0f, 0.0f, 1.0f);
+    t.find(g)->setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
+    t.find(g)->setProp("Color", HE::UIPropValue::ofColor(cap));
+    registerWidget(cm, t);
+
+    // The file holds the action, never what was last shown.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    const auto* saved = dynamic_cast<const HE::UIInputGlyph*>(back.find(g));
+    REQUIRE(saved != nullptr);
+    CHECK(saved->inputAction == "Input/Jump.hasset");
+    CHECK(saved->actionName() == "Jump");
+    CHECK(HE::UIInputGlyph().label() == "?");
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto live = [&] { return dynamic_cast<const HE::UIInputGlyph*>(wm.tree(id)->find(g)); };
+    auto capWidth = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == cap) return o.size.x;
+        return -1.0f;
+    };
+    // Nobody to ask: the action's name, so the keycap is never empty.
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Jump");
+
+    std::string asked, answer = "E";
+    wm.setInputGlyphSource([&](const std::string& a) { asked = a; return answer; });
+    wm.tick(0.0f);
+    CHECK(asked == "Jump");
+    CHECK(live()->label() == "E");
+    const float one = capWidth();
+    CHECK(one > 0.0f);
+    // A single letter sits in a square.
+    CHECK(one == doctest::Approx(live()->sizeY));
+
+    // The player picks up the pad: the next tick shows it, and the keycap grows.
+    answer = "Left Shoulder";
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Left Shoulder");
+    CHECK(capWidth() > one * 2.0f);
+
+    // An action nothing is bound to falls back to its name.
+    answer.clear();
+    wm.tick(0.0f);
+    CHECK(live()->label() == "Jump");
+}
+
+TEST_CASE("ContextMenu: a right-click on its parent opens it at the pointer, a pick fires every time")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int label = t.add(HE::UIWidgetType::Text);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString(""));
+    t.find(label)->hitTestable = false;
+    const int panel = t.add(HE::UIWidgetType::Panel);
+    {
+        HE::UIElement& e = *t.find(panel);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 400.0f; e.sizeY = 400.0f;
+    }
+    const int menu = t.add(HE::UIWidgetType::ContextMenu);
+    {
+        HE::UIElement& e = *t.find(menu);
+        e.parentId = panel; e.name = "Menu";
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.sizeX = 100.0f;
+        HE::UIPropValue opts; opts.type = HE::UIPropType::StringList; opts.list = { "Cut", "Copy", "Paste" };
+        e.setProp("Options", opts);
+        e.setProp("Row Height", HE::UIPropValue::ofFloat(30.0f));
+    }
+
+    HorizonCode::Graph g;
+    HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnSelectionChanged"; ev.elem = menu;
+    const int evId = g.addNode(ev);
+    HorizonCode::Node lit; lit.type = NodeType::ConstString; lit.s = "PICK";
+    const int litId = g.addNode(lit);
+    HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = label;
+    set.s = "Text"; set.propType = PinType::String;
+    const int setId = g.addNode(set);
+    g.connect(evId, 0, setId, 0);
+    g.connect(litId, 0, setId, 2);
+    registerWidget(cm, t, &g);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto live = [&] { return dynamic_cast<const HE::UIContextMenu*>(wm.tree(id)->find(menu)); };
+    auto text = [&] { return wm.tree(id)->find(label)->getProp("Text").s; };
+    auto clearText = [&] {
+        const_cast<HE::UIWidgetTree*>(wm.tree(id))->find(label)->setProp("Text", HE::UIPropValue::ofString("")); };
+    auto rightClick = [&](float x, float y) {
+        wm.processPointer(400.0f, 400.0f, x, y, false, true, /*secondary=*/true);
+        wm.processPointer(400.0f, 400.0f, x, y, false, true, false); };
+    // The card: the first quad the open list draws.
+    auto card = [&] {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        UIRenderObject found{};
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.size.x == doctest::Approx(100.0f) && o.size.y == doctest::Approx(90.0f)) found = o;
+        return found; };
+
+    // Closed, it is not there: nothing drawn, and a left click opens nothing.
+    CHECK(card().size.x == 0.0f);
+    clickAt(wm, 200.0f, 200.0f);
+    CHECK_FALSE(live()->open);
+
+    // The right button, released: the card hangs from the pointer and STAYS.
+    rightClick(200.0f, 200.0f);
+    REQUIRE(live()->open);
+    CHECK(card().position.x == doctest::Approx(200.0f));
+    CHECK(card().position.y == doctest::Approx(200.0f));
+    wm.processPointer(400.0f, 400.0f, 210.0f, 245.0f, false, true);   // moved onto the second row
+    CHECK(live()->hoverIndex == 1);
+    clickAt(wm, 210.0f, 245.0f);
+    CHECK_FALSE(live()->open);
+    CHECK(text() == "PICK");
+    CHECK(live()->selectedIndex == -1);          // a menu keeps no selection…
+
+    // …so the same entry again is a second command.
+    clearText();
+    rightClick(200.0f, 200.0f);
+    clickAt(wm, 210.0f, 245.0f);
+    CHECK(text() == "PICK");
+
+    // A click beside the card closes it and picks nothing.
+    clearText();
+    rightClick(200.0f, 200.0f);
+    clickAt(wm, 50.0f, 50.0f);
+    CHECK_FALSE(live()->open);
+    CHECK(text().empty());
+
+    // Near the bottom right corner it grows the other way and stays on screen.
+    rightClick(380.0f, 380.0f);
+    REQUIRE(live()->open);
+    CHECK(card().position.x == doctest::Approx(280.0f));
+    CHECK(card().position.y == doctest::Approx(290.0f));
+    // Enter takes what the arrows walked to.
+    using Nav = WidgetManager::NavDir;
+    wm.navigate(Nav::Down, 400.0f, 400.0f);
+    wm.navigate(Nav::Down, 400.0f, 400.0f);
+    CHECK(live()->hoverIndex == 1);
+    CHECK(wm.activateFocused());
+    CHECK_FALSE(live()->open);
+    CHECK(text() == "PICK");
+
+    // A graph opens it by name, at the pointer; with the switch off, only a graph does.
+    CHECK(wm.openContextMenu(id, "Menu"));
+    CHECK_FALSE(wm.openContextMenu(id, "Menu"));   // open already
+    clickAt(wm, 50.0f, 50.0f);
+    CHECK_FALSE(wm.openContextMenu(id, "Nope"));
+    const_cast<HE::UIWidgetTree*>(wm.tree(id))->find(menu)->setProp("Open On Right Click", HE::UIPropValue::ofBool(false));
+    rightClick(200.0f, 200.0f);
+    CHECK_FALSE(live()->open);
+}
+
 TEST_CASE("Tooltip: the wait is the feature, and waiting is a redraw")
 {
     TempWidgetDir dir;
@@ -11918,8 +12745,40 @@ TEST_CASE("ComboBox: the open list survives a pill-shaped box")
     CHECK(rad == doctest::Approx(rowH * 0.5f));
     CHECK(rad < cb->maxCornerRadius());          // it really was cut down
     // 2. The text starts clear of that curve rather than at a fixed inset.
-    CHECK(HE::UIComboBox::contentInset(rad) > 6.0f);
-    CHECK(HE::UIComboBox::contentInset(0.0f) == doctest::Approx(6.0f));
+    CHECK(HE::UIComboBox::contentInset(rad, rowH) > 6.0f);
+    CHECK(HE::UIComboBox::contentInset(0.0f, rowH) == doctest::Approx(6.0f));
+    // 3. …and stops where the rounding stops: a radius past half the box's
+    //    height changes neither the shape nor where the text begins.
+    CHECK(HE::UIComboBox::contentInset(500.0f, 40.0f)
+          == doctest::Approx(HE::UIComboBox::contentInset(20.0f, 40.0f)));
+    {
+        HE::UIComboBox box;
+        box.sizeX = 200.0f; box.sizeY = 40.0f;
+        auto firstGlyphX = [&](float radius, int alignH)
+        {
+            box.cornerRadius = glm::vec4(radius);
+            box.alignH = alignH;
+            std::vector<UIRenderObject> q;
+            box.render({ 0.0f, 0.0f, 200.0f, 40.0f }, {}, {}, 1.0f, q);
+            REQUIRE(q.size() > 2);
+            return q[1].position.x;   // q[0] is the box
+        };
+        CHECK(firstGlyphX(20.0f, 0) == doctest::Approx(firstGlyphX(500.0f, 0)));
+        // Align H moves the text: centred starts further right than left.
+        CHECK(firstGlyphX(4.0f, 1) > firstGlyphX(4.0f, 0) + 10.0f);
+        CHECK(firstGlyphX(4.0f, 2) > firstGlyphX(4.0f, 1) + 10.0f);
+        // Saved only when it is not the default, and read back.
+        box.alignH = 2; box.alignV = 0;
+        nlohmann::json j; box.writeJson(j);
+        HE::UIComboBox back; back.readJson(j);
+        CHECK(back.alignH == 2);
+        CHECK(back.alignV == 0);
+        nlohmann::json plain; HE::UIComboBox{}.writeJson(plain);
+        CHECK_FALSE(plain.contains("alignH"));
+        HE::UIComboBox old; old.readJson(plain);   // a file from before the property
+        CHECK(old.alignH == 0);
+        CHECK(old.alignV == 1);
+    }
 
     HE::sw::Image img;
     img.resize(640, 300);
@@ -12448,7 +13307,7 @@ TEST_CASE("Base properties: the enumerable list and the if-chain agree")
     }
     // Not in either list, so it falls through to the TYPE's table and misses
     // there too — which is what the panel reports as "no longer exists".
-    CHECK(HE::uiBaseProperties().size() == 53);
+    CHECK(HE::uiBaseProperties().size() == 82);
 }
 
 // allProperties() and uiBaseProperties() are cut from one table (CORE-603).
@@ -12474,10 +13333,22 @@ TEST_CASE("Base properties: allProperties offers the shared rows exactly as uiBa
         CHECK(d->minV == base.minV);
         CHECK(d->maxV == base.maxV);
     }
-    // A panel has the material and texture slots; it lacks only Font.
-    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 1);
+    // A panel has the material and texture slots; it lacks Font and Text Align
+    // (it draws no text) and, not being interactive, the three sound slots.
+    CHECK(offered == static_cast<int>(HE::uiBaseProperties().size()) - 5);
     CHECK(find("Font") == nullptr);
-    CHECK(find("Accepts Drop") != nullptr);
+    CHECK(find("Text Align") == nullptr);
+    // Text Align is for controls without an Align H of their own.
+    CHECK(HE::UICheckBox{}.allProperties().size() > 0);
+    {
+        auto offers = [](const HE::UIElement& el)
+        { for (const HE::UIPropDesc& d : el.allProperties()) if (d.name == "Text Align") return true; return false; };
+        CHECK(offers(HE::UICheckBox{}));
+        CHECK(offers(HE::UITextInput{}));
+        CHECK_FALSE(offers(HE::UIText{}));
+        CHECK_FALSE(offers(HE::UIComboBox{}));
+    }
+    CHECK(find("Click Sound") == nullptr);    CHECK(find("Accepts Drop") != nullptr);
     CHECK(find("Draggable") != nullptr);
     CHECK(find("Drag Payload") != nullptr);
 
@@ -13703,14 +14574,17 @@ TEST_CASE("Engine components: every shipped one loads, draws, and means what it 
     REQUIRE(std::filesystem::is_directory(dir));
 
     std::vector<std::string> names;
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    // Recursive: the game blocks live in Widgets/Game.
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
         if (entry.path().extension() == ".hasset")
-            names.push_back(entry.path().filename().string());
+            names.push_back(std::filesystem::relative(entry.path(), dir).generic_string());
     std::sort(names.begin(), names.end());
-    // The plan's first twelve, plus B9's Divider and Badge. A fifteenth is
-    // welcome and has to be looked at: this number is the prompt to check it
-    // against the list, not a cap.
-    CHECK(names.size() == 14);
+    // The plan's first twelve, B9's Divider and Badge, and the six game blocks
+    // (Health Bar, Dialogue Box, Pause Menu, Settings Page, Inventory Slot and
+    // Grid), and the nine example looks of one screen (Widgets/Examples).
+    // Another is welcome and has to be looked at: this number is the prompt to
+    // check it against the list, not a cap.
+    CHECK(names.size() == 29);
 
     ContentManager cm(dir.string());
     for (const std::string& file : names)
@@ -13782,10 +14656,17 @@ TEST_CASE("Engine components: their colours belong to the theme, not to them")
     REQUIRE(std::filesystem::is_directory(dir));
     ContentManager cm(dir.string());
 
-    for (const auto& entry : std::filesystem::directory_iterator(dir))
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
     {
         if (entry.path().extension() != ".hasset") continue;
-        const std::string file = entry.path().filename().string();
+        const std::string file = std::filesystem::relative(entry.path(), dir).generic_string();
+        // The game blocks wear one fixed look on purpose (parchment, wood): a
+        // game's interface belongs to its world, and themes are an application
+        // feature. They are still held to the contrast check below.
+        if (file.rfind("Game/", 0) == 0) continue;
+        // The example looks are the opposite of a theme on purpose: each fixes
+        // every colour by hand, which is the thing they are there to show.
+        if (file.rfind("Examples/", 0) == 0) continue;
         CAPTURE(file);
         const UIWidgetAsset* asset = cm.getWidget(cm.loadAsset(file));
         REQUIRE(asset);
@@ -13949,9 +14830,13 @@ TEST_CASE("Engine components: the contact sheet")
     REQUIRE(std::filesystem::is_directory(dir));
 
     std::vector<std::string> names;
-    for (const auto& e : std::filesystem::directory_iterator(dir))
-        if (e.path().extension() == ".hasset") names.push_back(e.path().filename().string());
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir))
+        if (e.path().extension() == ".hasset")
+            names.push_back(std::filesystem::relative(e.path(), dir).generic_string());
     std::sort(names.begin(), names.end());
+    // The example looks are whole screens, not components for a slot: they get
+    // a sheet of their own below.
+    std::erase_if(names, [](const std::string& n) { return n.rfind("Examples/", 0) == 0; });
 
     // The manager reads assets relative to a content root; pointing it at the
     // EngineContent root is what makes "Widgets/Card.hasset" the same file the
@@ -14037,6 +14922,70 @@ TEST_CASE("Engine components: the contact sheet")
             std::fwrite(&img.rgba[i], 1, 3, f);
         std::fclose(f);
         MESSAGE("component sheet written to " << shot.string());
+    }
+}
+
+// The example looks: one screen, nine rows of widget_gen's table. What is worth
+// pinning is the claim they exist to make — the SAME tree every time, and a
+// look that is nothing but property values — plus that each is readable and its
+// buttons answer the pointer. No picture from here: through HE::sw::draw the
+// buttons came out white and every text in one face (presumably the state
+// effects' material and the Engine/ font paths; not looked into), so the picture
+// is taken on a real backend (HE_DUMP_UITEST=look, docs/images/widget-342-example-looks-metal.png).
+TEST_CASE("Engine components: the example looks are one tree in nine dresses")
+{
+    const std::filesystem::path root = std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent";
+    REQUIRE(std::filesystem::is_directory(root / "Widgets" / "Examples"));
+    std::vector<std::string> names;
+    for (const auto& e : std::filesystem::directory_iterator(root / "Widgets" / "Examples"))
+        if (e.path().extension() == ".hasset") names.push_back(e.path().filename().string());
+    std::sort(names.begin(), names.end());
+    REQUIRE(names.size() == 9);
+
+    std::vector<std::string> shape;   // type and name of every element but the window strip's
+    for (std::size_t n = 0; n < names.size(); ++n)
+    {
+        CAPTURE(names[n]);
+        ContentManager cm(root.string());
+        WidgetManager wm;
+        const int id = createShown(wm, cm, ("Widgets/Examples/" + names[n]).c_str());
+        REQUIRE(id != 0);
+        const HE::UIWidgetTree& t = *wm.tree(id);
+
+        std::vector<std::string> mine;
+        int start = 0;
+        for (const auto& ep : t.elements)
+        {
+            if (!ep) continue;
+            // No look brings an image or a material: that is the whole point.
+            CHECK(ep->type() != HE::UIWidgetType::Image);
+            CHECK(ep->material.empty());
+            if (ep->name == "Start") start = ep->id;
+            if (ep->name == "Title Bar" || ep->name == "Close" || ep->name == "X") continue;
+            mine.push_back(std::to_string(static_cast<int>(ep->type())) + ":" + ep->name);
+        }
+        if (shape.empty()) shape = mine;
+        CHECK(mine == shape);
+        for (const HE::UIContrastFinding& f : HE::uiCheckContrast(t, { 0.0f, 0.0f, 0.0f, 1.0f }))
+        {
+            const HE::UIElement* e = t.find(f.elementId);
+            FAIL_CHECK("unreadable: " << (e ? e->name : "?") << " at " << f.ratio << ", needs " << f.required);
+        }
+
+        // The middle of the first button (the card is centred on 960 x 600).
+        // Every look says what a hovered button does, and hovering changes what
+        // is drawn. (Not WHAT it changes to: a sheen moves with the clock.)
+        REQUIRE(start != 0);
+        const HE::UIStateEffect& hover =
+            t.find(start)->stateEffects[static_cast<int>(HE::UIEffectState::Hovered)];
+        CHECK((hover.tint.a > 0.0f || hover.glow.a > 0.0f || hover.sheen > 0.0f || hover.scale != 1.0f));
+        std::vector<UIRenderObject> rest, out;
+        wm.extract(960.0f, 600.0f, rest);
+        wm.processPointer(960.0f, 600.0f, 315.0f, 445.0f, false, true);
+        CHECK(wm.hoveredElement(id) == start);
+        wm.extract(960.0f, 600.0f, out);
+        CHECK(out.size() > 15);
+        CHECK_FALSE(out == rest);
     }
 }
 
@@ -15911,6 +16860,425 @@ TEST_CASE("Transition: a hover travels to its colour instead of jumping there")
     CHECK_FALSE(wm.isAnimating());
 }
 
+TEST_CASE("State effects: a hovered panel grows and leans to its tint over the Transition time, and takes its child along")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int panel = t.add(HE::UIWidgetType::Panel);
+    {
+        HE::UIElement& e = *t.find(panel);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 100.0f; e.posY = 100.0f; e.sizeX = 200.0f; e.sizeY = 60.0f;
+        e.setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 0.0f, 1.0f }));
+        // A panel is not a control: without this the pointer passes it by and
+        // the effect below never has a hover to answer to.
+        e.setPropAny("Takes Pointer", HE::UIPropValue::ofBool(true));
+        e.setPropAny("Hovered Scale", HE::UIPropValue::ofFloat(1.05f));
+        e.setPropAny("Hovered Tint",  HE::UIPropValue::ofColor({ 1.0f, 1.0f, 1.0f, 0.5f }));
+        e.transition = 0.2f;
+    }
+    // A child the pointer passes through, at the panel's top-left corner.
+    int child = 0;
+    {
+        auto c = HE::makeUIElement(HE::UIWidgetType::Panel);
+        c->parentId = panel; c->hitTestable = false;
+        HE::uiSetAnchorPreset(*c, 0); c->pivotX = c->pivotY = 0.0f;
+        c->posX = 0.0f; c->posY = 0.0f; c->sizeX = 20.0f; c->sizeY = 20.0f;
+        child = t.add(std::move(c));
+    }
+    REQUIRE(child != 0);
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    // The panel is the widest solid in the frame, its child the narrowest.
+    auto quads = [&](UIRenderObject& big, UIRenderObject& small)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        REQUIRE(out.size() >= 2);
+        big = small = out[0];
+        for (const UIRenderObject& o : out)
+        {
+            if (o.type != 0) continue;
+            if (o.size.x > big.size.x)   big = o;
+            if (o.size.x < small.size.x) small = o;
+        }
+    };
+    UIRenderObject big, small;
+
+    quads(big, small);
+    CHECK(big.size.x == 200.0f);
+    CHECK(big.color.r == 0.0f);
+    CHECK(small.size.x == 20.0f);
+
+    // Halfway in time: neither end, in size and in colour.
+    wm.processPointer(400.0f, 400.0f, 250.0f, 140.0f, false, true);
+    wm.tick(0.1f);
+    quads(big, small);
+    CHECK(big.size.x > 200.0f);
+    CHECK(big.size.x < 210.0f);
+    CHECK(big.color.r > 0.0f);
+    CHECK(big.color.r < 0.5f);
+
+    // Arrived: 5 % larger about its centre, halfway to white.
+    wm.tick(0.2f);
+    quads(big, small);
+    CHECK(big.size.x == doctest::Approx(210.0f));
+    CHECK(big.size.y == doctest::Approx(63.0f));
+    CHECK(big.position.x == doctest::Approx(95.0f));
+    CHECK(big.position.y == doctest::Approx(98.5f));
+    CHECK(big.color.r == doctest::Approx(0.5f));
+    // The child grew by the same factor about the PANEL's centre, so it still
+    // sits in the panel's corner — and it kept its own colour.
+    CHECK(small.size.x == doctest::Approx(21.0f));
+    CHECK(small.position.x == doctest::Approx(95.0f));
+    CHECK(small.position.y == doctest::Approx(98.5f));
+
+    // Away again: a journey back, and then exactly what it was.
+    wm.processPointer(400.0f, 400.0f, 10.0f, 10.0f, false, true);
+    wm.tick(0.1f);
+    quads(big, small);
+    CHECK(big.size.x > 200.0f);
+    CHECK(big.size.x < 210.0f);
+    wm.tick(0.2f);
+    quads(big, small);
+    CHECK(big.size.x == 200.0f);
+    CHECK(big.position.x == 100.0f);
+    CHECK(big.color.r == 0.0f);
+    CHECK(small.size.x == 20.0f);
+}
+
+TEST_CASE("State effects: focus and disabled blend over the Transition time too, a hover effect alone takes no pointer")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    // Four rows, told apart by where their centre is: a scale keeps it.
+    auto row = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.transition = 0.2f;
+        return id;
+    };
+    const int btn = row(HE::UIWidgetType::Button, 0.0f);
+    t.find(btn)->stateEffects[(int)HE::UIEffectState::Focused].scale = 1.1f;
+    const int later = row(HE::UIWidgetType::Panel, 100.0f);      // disabled while running
+    t.find(later)->stateEffects[(int)HE::UIEffectState::Disabled].scale = 0.9f;
+    const int born = row(HE::UIWidgetType::Panel, 200.0f);       // disabled from the start
+    t.find(born)->stateEffects[(int)HE::UIEffectState::Disabled].scale = 0.5f;
+    t.find(born)->enabled = false;
+    const int plain = row(HE::UIWidgetType::Panel, 300.0f);      // a hover effect, no Takes Pointer
+    t.find(plain)->stateEffects[(int)HE::UIEffectState::Hovered].scale = 1.5f;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+
+    auto width = [&](float centreY)
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && std::abs(o.position.y + o.size.y * 0.5f - centreY) < 0.01f) return o.size.x;
+        return -1.0f;
+    };
+
+    // Disabled from the start is simply there, before and after the first tick.
+    CHECK(width(220.0f) == doctest::Approx(100.0f));
+    wm.tick(0.1f);
+    CHECK(width(220.0f) == doctest::Approx(100.0f));
+
+    // Focus: a journey there…
+    REQUIRE(wm.setFocus(id, btn));
+    CHECK(width(20.0f) == 200.0f);               // the frame before the tick is still at rest
+    wm.tick(0.1f);
+    CHECK(width(20.0f) > 200.0f);
+    CHECK(width(20.0f) < 220.0f);
+    wm.tick(0.2f);
+    CHECK(width(20.0f) == doctest::Approx(220.0f));
+    // …and standing focused keeps nothing awake.
+    CHECK_FALSE(wm.isAnimating());
+
+    // Disabled while running: a journey too.
+    REQUIRE(wm.setElementProp(id, later, "Enabled", HE::UIPropValue::ofBool(false)));
+    wm.tick(0.1f);
+    CHECK(width(120.0f) < 200.0f);
+    CHECK(width(120.0f) > 180.0f);
+    wm.tick(0.2f);
+    CHECK(width(120.0f) == doctest::Approx(180.0f));
+    CHECK_FALSE(wm.isAnimating());
+
+    // A hover effect does not make a panel take the pointer.
+    wm.processPointer(400.0f, 400.0f, 100.0f, 320.0f, false, true);
+    wm.tick(0.3f);
+    CHECK(width(320.0f) == 200.0f);
+}
+
+// Glow and sheen are LIGHT on a quad of their own, over the element: the
+// element's surface keeps its border and corners (a generated material IN the
+// surface's place cost it both, and its texture, gradient and alpha — seen on
+// Metal, GL and Software, HE_DUMP_UITEST=effects). Desaturate needs no shader.
+TEST_CASE("Separator: a line through the middle of its rect, spanning a layout box across its axis")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto box = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 300.0f; e.sizeY = 100.0f;
+        return id;
+    };
+    const int col = box(HE::UIWidgetType::VerticalBox, 0.0f);
+    const int row = box(HE::UIWidgetType::HorizontalBox, 200.0f);
+    const int h = t.add(HE::UIWidgetType::Separator);
+    const int v = t.add(HE::UIWidgetType::Separator);
+    t.find(h)->parentId = col;
+    t.find(v)->parentId = row;
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    for (int id : { h, v })
+    {
+        t.find(id)->setProp("Color", HE::UIPropValue::ofColor(red));
+        t.find(id)->setProp("Thickness", HE::UIPropValue::ofFloat(2.0f));
+    }
+    // Turning it turns the rect: 200 × 8 becomes 8 × 200, and back.
+    t.find(v)->setProp("Vertical", HE::UIPropValue::ofBool(true));
+    CHECK(t.find(v)->sizeX == doctest::Approx(8.0f));
+    CHECK(t.find(v)->sizeY == doctest::Approx(200.0f));
+    t.find(v)->setProp("Vertical", HE::UIPropValue::ofBool(true));     // set again: nothing turns
+    CHECK(t.find(v)->sizeX == doctest::Approx(8.0f));
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    std::vector<UIRenderObject> lines;
+    for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) lines.push_back(o);
+    REQUIRE(lines.size() == 2);
+    // In the column: as wide as the box, 2 thick, centred in its 8 px slot.
+    CHECK(lines[0].size.x == doctest::Approx(300.0f));
+    CHECK(lines[0].size.y == doctest::Approx(2.0f));
+    CHECK(lines[0].position.y == doctest::Approx(3.0f));
+    // In the row: as tall as the box, centred in its 8 px slot.
+    CHECK(lines[1].size.x == doctest::Approx(2.0f));
+    CHECK(lines[1].size.y == doctest::Approx(100.0f));
+    CHECK(lines[1].position.x == doctest::Approx(3.0f));
+    CHECK(lines[1].position.y == doctest::Approx(200.0f));
+
+    // The type survives the file under its name, with Vertical.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    const auto* sep = dynamic_cast<const HE::UISeparator*>(back.find(v));
+    REQUIRE(sep != nullptr);
+    CHECK(sep->vertical);
+    CHECK(sep->thickness == doctest::Approx(2.0f));
+}
+
+TEST_CASE("ProgressBar: a radial fill is one quad with the pie material, amount/start/alpha in its state")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto bar = [&](float y, float value, bool radial)
+    {
+        const int id = t.add(HE::UIWidgetType::ProgressBar);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 80.0f; e.sizeY = 80.0f;
+        e.cornerRadius = glm::vec4(40.0f);
+        e.setProp("Value", HE::UIPropValue::ofFloat(value));
+        e.setProp("Fill Color", HE::UIPropValue::ofColor({ 0.0f, 1.0f, 0.0f, 0.5f }));
+        if (radial)
+        {
+            e.setProp("Radial", HE::UIPropValue::ofBool(true));
+            e.setProp("Start Angle", HE::UIPropValue::ofFloat(90.0f));
+        }
+        return id;
+    };
+    // Unset, neither is in the file.
+    { nlohmann::json j; t.find(bar(300.0f, 0.3f, false))->writeJson(j);
+      CHECK_FALSE(j.contains("radial")); CHECK_FALSE(j.contains("startAngle")); }
+    const int part = bar(0.0f, 0.3f, true);
+    bar(100.0f, 0.0f, true);
+    bar(200.0f, 1.0f, true);
+    t.find(part)->renderOpacity = 0.5f;
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    REQUIRE(createShown(wm, cm, "mem://w.hasset") != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto quadsAt = [&](float y)
+    {
+        std::vector<UIRenderObject> q;
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == y) q.push_back(o);
+        return q;
+    };
+    const HE::UUID pie = cm.idForPath(HE::uiRadialFillMaterialPath());
+    REQUIRE(pie != HE::UUID{});
+
+    // Track, then the fill over the WHOLE rect with the track's outline.
+    const auto p = quadsAt(0.0f);
+    REQUIRE(p.size() == 2);
+    CHECK(p[0].materialAssetId == HE::UUID{});
+    CHECK(p[1].materialAssetId == pie);
+    CHECK(p[1].size.x == doctest::Approx(80.0f));
+    CHECK(p[1].cornerRadius.x == doctest::Approx(40.0f));
+    CHECK(p[1].uiState.x == doctest::Approx(0.3f));
+    CHECK(p[1].uiState.y == doctest::Approx(0.25f));           // 90° = a quarter turn
+    CHECK(p[1].uiState.z == doctest::Approx(0.25f));           // fill alpha × the element's opacity
+    // Empty draws no fill; full is a plain quad (no seam where the lines meet).
+    CHECK(quadsAt(100.0f).size() == 1);
+    const auto f = quadsAt(200.0f);
+    REQUIRE(f.size() == 2);
+    CHECK(f[1].materialAssetId == HE::UUID{});
+    CHECK(f[1].color.g == doctest::Approx(1.0f));
+    // Linear is what it was: a fill 30% wide.
+    const auto l = quadsAt(300.0f);
+    REQUIRE(l.size() == 2);
+    CHECK(l[1].size.x == doctest::Approx(24.0f));
+}
+
+TEST_CASE("State effects: glow gets a material on an overlay quad, the surface stays; desaturate greys the quad")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto row = [&](HE::UIWidgetType type, float y)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        return id;
+    };
+    const int a = row(HE::UIWidgetType::Panel, 0.0f);
+    const int b = row(HE::UIWidgetType::Panel, 100.0f);
+    const int c = row(HE::UIWidgetType::Panel, 200.0f);          // desaturate only
+    const int plain = row(HE::UIWidgetType::Panel, 300.0f);      // none
+    for (int id : { a, b })
+        t.find(id)->setPropAny("Hovered Glow", HE::UIPropValue::ofColor({ 0.4f, 0.7f, 1.0f, 0.8f }));
+    {
+        HE::UIElement& e = *t.find(a);
+        e.cornerRadius = glm::vec4(8.0f);
+        e.borderWidth = 2.0f; e.borderColor = { 1.0f, 0.0f, 0.0f, 1.0f };
+    }
+    {
+        HE::UIElement& e = *t.find(c);
+        e.setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+        e.enabled = false;
+        e.setPropAny("Disabled Desaturate", HE::UIPropValue::ofFloat(1.0f));
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    wm.tick(1.0f);                               // the disabled blend arrives
+
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto quadsAt = [&](float y)
+    {
+        std::vector<UIRenderObject> q;
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == y) q.push_back(o);
+        return q;
+    };
+    const auto qa = quadsAt(0.0f), qb = quadsAt(100.0f), qc = quadsAt(200.0f);
+    REQUIRE(qa.size() == 2);
+    // The surface: no material, its border and corners as authored.
+    CHECK(qa[0].materialAssetId == HE::UUID{});
+    CHECK(qa[0].borderWidth == 2.0f);
+    CHECK(qa[0].cornerRadius == glm::vec4(8.0f));
+    // The light: the material, the same rect, the outline to be cut to.
+    const HE::UUID ma = qa[1].materialAssetId;
+    CHECK(ma != HE::UUID{});
+    CHECK(qa[1].position == qa[0].position);
+    CHECK(qa[1].size == qa[0].size);
+    CHECK(qa[1].cornerRadius == glm::vec4(8.0f));
+    CHECK(qa[1].borderWidth == 0.0f);
+    REQUIRE(qb.size() == 2);
+    CHECK(qb[1].materialAssetId == ma);          // same values, one material
+    // Desaturate: one quad, no material, grey at the red's brightness (and the
+    // disabled dim on top).
+    REQUIRE(qc.size() == 1);
+    CHECK(qc[0].materialAssetId == HE::UUID{});
+    CHECK(qc[0].color.r == doctest::Approx(0.299f * HE::kUIDisabledDim));
+    CHECK(qc[0].color.g == doctest::Approx(qc[0].color.r));
+    CHECK(qc[0].color.b == doctest::Approx(qc[0].color.r));
+    CHECK(quadsAt(300.0f).size() == 1);          // no effect, no overlay
+    (void)plain;
+
+    // A real UI material with a shader, and nothing on disk.
+    const MaterialAsset* m = cm.getMaterial(ma);
+    REQUIRE(m);
+    CHECK(m->domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+    CHECK_FALSE(m->customShaderFragGlsl.empty());
+    CHECK_FALSE(m->graphParamNames.empty());     // the glow's colour and strength are parameters
+    CHECK(std::filesystem::is_empty(dir.path));
+
+    // A Text has no material slot: no glow offered. Desaturate is on its colour.
+    HE::UIWidgetTree other;
+    const HE::UIElement& text = *other.find(other.add(HE::UIWidgetType::Text));
+    bool glow = false, grey = false;
+    for (const HE::UIPropDesc& d : text.allProperties())
+    { glow = glow || d.name == "Hovered Glow"; grey = grey || d.name == "Disabled Desaturate"; }
+    CHECK_FALSE(glow);
+    CHECK(grey);
+}
+
+TEST_CASE("State effects: saved losslessly, and not at all when there are none")
+{
+    HE::UIWidgetTree t;
+    const int plain = t.add(HE::UIWidgetType::Panel);
+    CHECK(HE::uiWidgetTreeToJson(t).find("stateEffects") == std::string::npos);
+
+    HE::UIElement& e = *t.find(plain);
+    e.stateEffects[(int)HE::UIEffectState::Hovered].scale = 1.05f;
+    e.stateEffects[(int)HE::UIEffectState::Pressed].offsetY = 2.0f;
+    e.stateEffects[(int)HE::UIEffectState::Disabled].tint = { 0.5f, 0.5f, 0.5f, 0.75f };
+    e.stateEffects[(int)HE::UIEffectState::Focused].glow = { 0.25f, 0.5f, 1.0f, 0.5f };
+    e.stateEffects[(int)HE::UIEffectState::Focused].sheen = 0.25f;
+    e.stateEffects[(int)HE::UIEffectState::Disabled].desaturate = 0.5f;
+    const std::string saved = HE::uiWidgetTreeToJson(t);
+
+    HE::UIWidgetTree r;
+    REQUIRE(HE::uiWidgetTreeFromJson(saved, r));
+    CHECK(HE::uiWidgetTreeToJson(r) == saved);
+    const HE::UIElement& back = *r.find(plain);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Pressed].offsetY == 2.0f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Disabled].tint.a == 0.75f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Focused].glow.a == 0.5f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Focused].sheen == 0.25f);
+    CHECK(back.stateEffects[(int)HE::UIEffectState::Disabled].desaturate == 0.5f);
+    // …and a copy carries them.
+    CHECK(back.clone()->stateEffects[(int)HE::UIEffectState::Hovered].scale == 1.05f);
+}
+
 // ═══ B10: contrast ═══════════════════════════════════════════════════════════
 // The numbers here are WCAG 2.1's, and they are checked against the values the
 // standard itself publishes rather than against what the code happens to
@@ -16057,6 +17425,25 @@ TEST_CASE("Contrast: a field's text stands on the field, a button's on the butto
 // The check exists to be RUN over what ships, not only over trees a test built.
 // This is the run: every component in the engine library, dressed by the
 // default theme, in both modes.
+TEST_CASE("Contrast: text over a picture is not judged against what lies behind the picture")
+{
+    HE::UIWidgetTree t;
+    const int card = t.add(HE::UIWidgetType::Panel);
+    t.find(card)->setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 0.0f, 0.0f }));
+    const int picture = t.add(HE::UIWidgetType::Image);
+    t.find(picture)->parentId = card;
+    const int text = t.add(HE::UIWidgetType::Text);
+    t.find(text)->parentId = card;
+    t.find(text)->setProp("Color", HE::UIPropValue::ofColor({ 0.1f, 0.1f, 0.1f, 1.0f }));
+
+    // Dark ink on a dark page, and no picture: a finding.
+    const glm::vec4 page(0.05f, 0.05f, 0.05f, 1.0f);
+    CHECK(HE::uiCheckContrast(t, page).size() == 1);
+    // The same ink on parchment: the check cannot see parchment and says nothing.
+    t.find(picture)->texture = "UI/Parchment.hasset";
+    CHECK(HE::uiCheckContrast(t, page).empty());
+}
+
 #ifdef HE_EDITOR_DEPS_DIR
 TEST_CASE("Contrast: every shipped component is legible in both modes")
 {
@@ -16074,10 +17461,10 @@ TEST_CASE("Contrast: every shipped component is legible in both modes")
         const glm::vec4 page =
             HE::uiDefaultTheme().colorFor(HE::UIThemeRole::Background, mode);
 
-        for (const auto& entry : std::filesystem::directory_iterator(dir))
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(dir))
         {
             if (entry.path().extension() != ".hasset") continue;
-            const std::string file = entry.path().filename().string();
+            const std::string file = std::filesystem::relative(entry.path(), dir).generic_string();
             CAPTURE(file);
             const HE::UUID id = cm.loadAsset(file);
             REQUIRE(id != HE::UUID{});
@@ -17461,7 +18848,7 @@ TEST_CASE("ComboBox: AutoSize measures every option, not the selected one")
     CHECK(cb->sizeX < w);
     // The arrow keeps its square: the width always leaves at least the height
     // free on the right, plus the rounded inset on the left.
-    CHECK(cb->sizeX > cb->sizeY + HE::UIComboBox::contentInset(cb->cornerRadius.x));
+    CHECK(cb->sizeX > cb->sizeY + HE::UIComboBox::contentInset(cb->cornerRadius.x, cb->sizeY));
 }
 
 TEST_CASE("ComboBox: no options is still a box somebody can click")
@@ -19052,4 +20439,1224 @@ TEST_CASE("Click: an OnClicked that creates a widget leaves the clicked one rele
     wm.processPointer(400.0f, 400.0f, 200.0f, 200.0f, true, true);
     wm.processPointer(400.0f, 400.0f, 200.0f, 200.0f, false, true);
     CHECK(created == 2);
+}
+
+// The slot and the drawing cannot disagree: a type that offers a material puts
+// it on exactly one quad, and a type that offers none draws none with it — a
+// slot nothing reads is a control that does nothing.
+TEST_CASE("Material slot: every type that offers one draws it on one quad, every other on none")
+{
+    const HE::UUID mat{ 3, 5 };
+    int withSlot = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        CAPTURE(std::string(HE::uiWidgetTypeName(t)));
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        if (auto* toast = dynamic_cast<HE::UIToast*>(e.get())) toast->show("hi");   // draws nothing while silent
+        int n = 0;
+        std::size_t quads[2] = { 0, 0 };
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::vector<UIRenderObject> out;
+            e->render({ 0.0f, 0.0f, 200.0f, 120.0f }, HE::UIElementRenderState{}, pass ? mat : HE::UUID{}, 1.0f, out);
+            quads[pass] = out.size();
+            for (const UIRenderObject& o : out) if (o.materialAssetId == mat) ++n;
+        }
+        CHECK(n == (e->hasMaterialSlot() ? 1 : 0));
+        CHECK(quads[0] == quads[1]);   // a material adds no quad
+        withSlot += e->hasMaterialSlot() ? 1 : 0;
+    }
+    // Panel, Image, Button, CheckBox, Slider, ProgressBar, TextInput, ComboBox,
+    // RadioButton, ListView, TreeView, Accordion, DatePicker, ColorPicker,
+    // Separator, Toast, InputGlyph.
+    CHECK(withSlot == 17);
+}
+
+// More than one slot: a part the type names takes its own material on its own
+// quad, beside the main slot's, and the path survives a save by the part's name.
+TEST_CASE("Material slot: a type's parts take their own material")
+{
+    const HE::UUID mainMat{ 3, 5 }, partMat{ 7, 9 };
+    int parts = 0;
+    for (HE::UIWidgetType t : HE::uiWidgetTypeRegistry())
+    {
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        if (auto* c = dynamic_cast<HE::UICheckBox*>(e.get()))    c->checked = true;   // the mark is drawn when ticked
+        if (auto* r = dynamic_cast<HE::UIRadioButton*>(e.get())) r->checked = true;
+        for (const char* part : e->materialParts())
+        {
+            CAPTURE(std::string(HE::uiWidgetTypeName(t)) + " / " + part);
+            CHECK(e->hasMaterialSlot());   // the designer offers the parts inside the Material section
+            e->partMaterials = { { part, "", partMat } };
+            std::vector<UIRenderObject> out;
+            e->render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mainMat, 1.0f, out);
+            int onPart = 0, onMain = 0;
+            for (const UIRenderObject& o : out)
+            {
+                onPart += o.materialAssetId == partMat ? 1 : 0;
+                onMain += o.materialAssetId == mainMat ? 1 : 0;
+            }
+            CHECK(onPart >= 1);
+            CHECK(onMain == 1);
+            ++parts;
+        }
+    }
+    CHECK(parts == 5);   // Slider Track + Handle, ProgressBar Track, CheckBox Mark, RadioButton Mark
+
+    HE::UIWidgetTree t;
+    const int plain = t.add(HE::UIWidgetType::Slider);
+    const std::string before = HE::uiWidgetTreeToJson(t);
+    CHECK(before.find("partMaterials") == std::string::npos);   // nothing set, nothing written
+    t.find(plain)->partMaterials = { { "Handle", "Materials/Knob.hasset", {} }, { "Gone", "Materials/Old.hasset", {} } };
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    REQUIRE(back.find(plain));
+    // "Gone" is a part no type names: carried, not dropped.
+    CHECK(HE::uiWidgetTreeToJson(back) == HE::uiWidgetTreeToJson(t));
+    CHECK(back.find(plain)->partMaterials.size() == 2);
+}
+
+// …and the whole way: the authored PATH of a part becomes the id on that
+// part's quad of a running widget, and the quad carries the element's state
+// for the material to read. A slider without parts emits what it always did.
+TEST_CASE("Material slot: a part's path reaches its quad in a running widget, with the element's state")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    MaterialAsset knob;
+    knob.type = HE::AssetType::Material;
+    knob.name = "Knob";
+    knob.path = "mem://mats/knob.hasset";
+    knob.customShaderFragGlsl = "// shader";
+    const HE::UUID knobId = cm.registerMaterial(std::move(knob));
+
+    auto quadsOf = [&](bool withPart, bool disabled)
+    {
+        HE::UIWidgetTree t;
+        t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+        t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+        const int s = t.add(HE::UIWidgetType::Slider);
+        HE::UIElement& e = *t.find(s);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 20.0f; e.posY = 20.0f; e.sizeX = 200.0f; e.sizeY = 24.0f;
+        e.enabled = !disabled;
+        if (withPart) e.partMaterials = { { "Handle", "mem://mats/knob.hasset", {} } };
+        const std::string path = std::string("mem://w") + (withPart ? "p" : "") + (disabled ? "d" : "") + ".hasset";
+        registerWidget(cm, t, nullptr, path.c_str());
+        WidgetManager wm;
+        REQUIRE(createShown(wm, cm, path.c_str()) != 0);
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 400.0f, out);
+        return out;
+    };
+    const auto plain = quadsOf(false, false);
+    const auto with  = quadsOf(true, false);
+    REQUIRE(with.size() == plain.size());
+    int onHandle = 0;
+    for (std::size_t i = 0; i < with.size(); ++i)
+    {
+        if (with[i].materialAssetId == knobId) ++onHandle;
+        CHECK(plain[i].materialAssetId == HE::UUID{});
+        CHECK(with[i].position.x == doctest::Approx(plain[i].position.x));
+    }
+    CHECK(onHandle == 1);
+    // Disabled is the fourth of the state's amounts.
+    for (const UIRenderObject& o : quadsOf(true, true))
+        if (o.materialAssetId == knobId) CHECK(o.uiState.w == doctest::Approx(1.0f));
+}
+
+// Thema 342: the material slot beyond Panel/Image/Button. Each of these draws
+// several quads, so the material goes on exactly ONE of them — the part that
+// carries the picture — and an element without a material draws what it drew.
+TEST_CASE("Material slot: ProgressBar, Slider and CheckBox put it on one quad")
+{
+    const HE::UUID mat{ 3, 5 };
+    const auto withMaterial = [&](HE::UIElement& e, const HE::UUID& m) {
+        std::vector<UIRenderObject> out;
+        e.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, m, 1.0f, out);
+        int n = 0;
+        for (const UIRenderObject& o : out) if (o.materialAssetId == mat) ++n;
+        return std::pair<int, std::size_t>{ n, out.size() };
+    };
+    for (HE::UIWidgetType t : { HE::UIWidgetType::ProgressBar, HE::UIWidgetType::Slider,
+                                HE::UIWidgetType::CheckBox })
+    {
+        CAPTURE(std::string(HE::uiWidgetTypeName(t)));
+        auto e = HE::makeUIElement(t);
+        REQUIRE(e);
+        CHECK(e->hasMaterialSlot());
+        const auto [with, quadsWith] = withMaterial(*e, mat);
+        const auto [without, quadsWithout] = withMaterial(*e, HE::UUID{});
+        CHECK(with == 1);
+        CHECK(without == 0);
+        CHECK(quadsWith == quadsWithout);   // a material adds no quad
+    }
+    // The fill is the one that gets it: on a bar, the second quad (the first is the track).
+    HE::UIProgressBar bar;
+    std::vector<UIRenderObject> out;
+    bar.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mat, 1.0f, out);
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].materialAssetId == HE::UUID{});
+    CHECK(out[1].materialAssetId == mat);
+    // The switch form of a checkbox puts it on the track, not the knob.
+    HE::UICheckBox sw;
+    sw.switchStyle = true;
+    out.clear();
+    sw.render({ 0.0f, 0.0f, 200.0f, 24.0f }, HE::UIElementRenderState{}, mat, 1.0f, out);
+    REQUIRE(out.size() >= 2);
+    CHECK(out[0].materialAssetId == mat);
+    CHECK(out[1].materialAssetId == HE::UUID{});
+}
+
+// A widget at an entity (WorldWidgetComponent) is an object of the scene: it is
+// never on the screen and takes no input; its picture goes into a texture that
+// is redrawn only when the widget changes, and a quad showing it stands with
+// its bottom centre on the entity's position + offset; too far, switched off or
+// hidden by its script there is no quad; and it goes when its entity does.
+TEST_CASE("World widgets: the plate is a quad in the scene showing the widget, and goes with its entity")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 120.0f; t.canvasHeight = 30.0f;
+    const int fill = t.add(HE::UIWidgetType::Panel);
+    HE::uiSetAnchorPreset(*t.find(fill), HE::kUIAnchorFill);
+    t.find(fill)->setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+    const int button = t.add(HE::UIWidgetType::Button);
+    {
+        HE::UIElement& e = *t.find(button);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 10.0f; e.posY = 5.0f; e.sizeX = 40.0f; e.sizeY = 20.0f;
+    }
+    t.startFocus = button;
+    registerWidget(cm, t);
+    const std::string asset = "mem://w.hasset";
+    // A copied tree keeps its start focus (the instance is a copy of the asset's).
+    CHECK(HE::UIWidgetTree(t).startFocus == button);
+
+    HorizonWorld world;
+    auto& reg = world.registry();
+    WidgetManager& wm = world.widgets();
+    const Entity npc = world.createEntity("Npc");
+    TransformComponent at;
+    at.position = { 0.0f, 1.0f, -5.0f };
+    reg.emplace_or_replace<TransformComponent>(npc, at);
+    WorldWidgetComponent ww;
+    ww.widgetAsset = asset;
+    ww.offset = glm::vec3(0.0f, 2.0f, 0.0f);
+    ww.pixelsPerMetre = 60.0f;   // 120 x 30 pixels: a plate of 2 m x 0.5 m
+    ww.maxDistance = 0.0f;
+    ww.faceCamera = false;       // stands as the entity does: the extract below needs no camera
+    reg.emplace<WorldWidgetComponent>(npc, ww);
+
+    HE::syncWorldWidgets(world, cm);
+    const int id = reg.get<WorldWidgetComponent>(npc).widgetId;
+    REQUIRE(id != 0);
+    CHECK(wm.isVisible(id));
+    HE::syncWorldWidgets(world, cm);
+    CHECK(reg.get<WorldWidgetComponent>(npc).widgetId == id);   // not remade every frame
+
+    // Not on the screen, and not where the pad starts, start focus or not.
+    std::vector<UIRenderObject> screen;
+    wm.extract(800.0f, 400.0f, screen);
+    CHECK(screen.empty());
+    CHECK(wm.focusedElement() == 0);
+    CHECK_FALSE(wm.navigate(WidgetManager::NavDir::Down, 800.0f, 400.0f));
+    CHECK(wm.focusedElement() == 0);
+
+    // No picture yet, so no quad.
+    RenderExtractor ex;
+    RenderWorld     rw;
+    const auto plateObject = [&]() -> const RenderObject*
+    {
+        ex.extract(world, rw, 1.0f);
+        const HE::UUID mat = reg.get<WorldWidgetComponent>(npc).plateMaterial;
+        for (const RenderObject& o : rw.objects)
+            if (o.entityId == static_cast<uint32_t>(npc) && o.materialAssetId == mat) return &o;
+        return nullptr;
+    };
+    CHECK(plateObject() == nullptr);
+
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    const WorldWidgetComponent& live = reg.get<WorldWidgetComponent>(npc);
+    const HE::UUID matId = live.plateMaterial;
+    REQUIRE(!(matId == HE::UUID{}));
+    CHECK(live.plateSize.x == doctest::Approx(2.0f));
+    CHECK(live.plateSize.y == doctest::Approx(0.5f));
+    const MaterialAsset* mat = cm.getMaterial(matId);
+    REQUIRE(mat != nullptr);
+    CHECK(mat->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Translucent));
+    CHECK(mat->doubleSided);
+    CHECK_FALSE(mat->customShaderFragGlsl.empty());
+    REQUIRE(mat->graphTextureIds.size() == 1);   // by UUID: the only binding a backend uploads again
+    const HE::UUID texId = mat->graphTextureIds[0];
+    // The corner pixel of the texture's FIRST row, which is the widget's bottom left.
+    const auto corner = [&]() -> glm::ivec4
+    {
+        const TextureAsset* tex = cm.getTexture(texId);
+        REQUIRE(tex != nullptr);
+        return { tex->data[0], tex->data[1], tex->data[2], tex->data[3] };
+    };
+    {
+        const TextureAsset* tex = cm.getTexture(texId);
+        REQUIRE(tex != nullptr);
+        CHECK(tex->width  == 240);   // twice the canvas
+        CHECK(tex->height == 60);
+        CHECK(tex->mipLevels > 1);
+        CHECK(tex->srgb);
+    }
+    CHECK(corner() == glm::ivec4(255, 0, 0, 255));
+
+    // The quad: the default quad mesh, bottom centre on position + offset.
+    {
+        const RenderObject* o = plateObject();
+        REQUIRE(o != nullptr);
+        CHECK(o->meshAssetId == HE::kDefaultQuadMeshId);
+        CHECK_FALSE(o->castsShadow);
+        CHECK(glm::length(glm::vec3(o->transform[0])) == doctest::Approx(2.0f));
+        CHECK(glm::length(glm::vec3(o->transform[1])) == doctest::Approx(0.5f));
+        CHECK(o->transform[3].x == doctest::Approx(0.0f));
+        CHECK(o->transform[3].y == doctest::Approx(1.0f + 2.0f + 0.25f));
+        CHECK(o->transform[3].z == doctest::Approx(-5.0f));
+    }
+
+    // Lit: the same texture on a lit, cut-out material (the G-buffer's kind, so
+    // lights, shadows and reflections work on it), and the plate casts a shadow.
+    {
+        reg.get<WorldWidgetComponent>(npc).lit = true;
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        const HE::UUID litId = reg.get<WorldWidgetComponent>(npc).plateMaterial;
+        CHECK_FALSE(litId == matId);
+        const MaterialAsset* litMat = cm.getMaterial(litId);
+        REQUIRE(litMat != nullptr);
+        CHECK(litMat->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Masked));
+        CHECK_FALSE(litMat->customShaderGBufGlsl.empty());
+        REQUIRE(litMat->graphTextureIds.size() == 1);
+        CHECK(litMat->graphTextureIds[0] == texId);
+        const RenderObject* o = plateObject();
+        REQUIRE(o != nullptr);
+        CHECK(o->castsShadow);
+        // What a traced ray gets for the whole board: the picture's mean colour,
+        // told again when the picture changes.
+        CHECK(litMat->approxBaseColor[0] > litMat->approxBaseColor[2] + 0.3f);
+        REQUIRE(wm.setElementProp(id, fill, "Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 1.0f, 1.0f })));
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == litId);
+        const MaterialAsset* blue = cm.getMaterial(litId);
+        REQUIRE(blue != nullptr);
+        CHECK(blue->approxBaseColor[2] > blue->approxBaseColor[0] + 0.3f);
+        CHECK(blue->graphTextureIds == std::vector<HE::UUID>{ texId });
+        REQUIRE(wm.setElementProp(id, fill, "Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f })));
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        reg.get<WorldWidgetComponent>(npc).lit = false;
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == matId);
+        CHECK_FALSE(plateObject()->castsShadow);
+    }
+
+    // Nothing changed: the same texture, not drawn again (the pixel a test wrote stays).
+    const_cast<TextureAsset*>(cm.getTexture(texId))->data[1] = 77;
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == matId);
+    CHECK(corner().g == 77);
+
+    // The widget changes while it hangs there, and the texture follows.
+    REQUIRE(wm.setElementProp(id, fill, "Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 1.0f, 1.0f })));
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK(reg.get<WorldWidgetComponent>(npc).plateMaterial == matId);
+    CHECK(corner() == glm::ivec4(0, 0, 255, 255));
+
+    // Hidden by its own script (World Widget Of -> Hide Widget): no quad; shown again, it is back.
+    wm.hideWidget(id);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK(plateObject() == nullptr);
+    wm.showWidget(id);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK(plateObject() != nullptr);
+
+    // Too far or switched off: no quad, and back again. The camera of an empty scene is at the origin.
+    WorldWidgetComponent& edit = reg.get<WorldWidgetComponent>(npc);
+    edit.maxDistance = 2.0f;
+    CHECK(plateObject() == nullptr);
+    edit.maxDistance = 50.0f;
+    CHECK(plateObject() != nullptr);
+    edit.visible = false;
+    CHECK(plateObject() == nullptr);
+
+    // It survives the scene file, without the live instance or its plate.
+    SceneSerializer ser;
+    const Entity copy = world.createEntity("Copy");
+    REQUIRE(ser.applyEntityComponents(world, copy, ser.serializeEntityComponents(world, npc)));
+    {
+        const WorldWidgetComponent& read = reg.get<WorldWidgetComponent>(copy);
+        CHECK(read.widgetAsset == asset);
+        CHECK(read.visible == false);
+        CHECK(read.maxDistance == 50.0f);
+        CHECK(read.pixelsPerMetre == 60.0f);
+        CHECK_FALSE(read.faceCamera);
+        CHECK(read.widgetId == 0);
+        CHECK(read.plateMaterial == HE::UUID{});
+    }
+    world.destroyEntity(copy);
+
+    // The entity goes and takes the widget with it; a screen widget stays.
+    const int hud = wm.createWidget(cm, asset);
+    world.destroyEntity(npc);
+    HE::syncWorldWidgets(world, cm);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK_FALSE(wm.isAlive(id));
+    CHECK(wm.isAlive(hud));
+
+    // The next plate takes over the texture the last one left: a game that
+    // spawns and despawns name plates does not pile up textures.
+    const Entity next = world.createEntity("Next");
+    reg.emplace_or_replace<TransformComponent>(next, TransformComponent{});
+    WorldWidgetComponent again;
+    again.widgetAsset = asset;
+    reg.emplace<WorldWidgetComponent>(next, again);
+    HE::syncWorldWidgets(world, cm);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    CHECK(reg.get<WorldWidgetComponent>(next).plateMaterial == matId);
+    CHECK(corner() == glm::ivec4(255, 0, 0, 255));   // …showing ITS widget, the asset's red
+}
+
+TEST_CASE("World widgets: the mouse works the widget on a plate, through the camera")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    // 200 x 100 pixels: a checkbox on the left half, a slider on the right.
+    HE::UIWidgetTree t;
+    t.canvasWidth = 200.0f; t.canvasHeight = 100.0f;
+    const auto place = [&](int id, float x)
+    {
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = x; e.posY = 0.0f; e.sizeX = 100.0f; e.sizeY = 100.0f;
+    };
+    const int cb = t.add(HE::UIWidgetType::CheckBox);
+    t.find(cb)->setProp("Label", HE::UIPropValue::ofString(""));
+    place(cb, 0.0f);
+    const int sl = t.add(HE::UIWidgetType::Slider);
+    t.find(sl)->setProp("Value", HE::UIPropValue::ofFloat(0.0f));
+    place(sl, 100.0f);
+    registerWidget(cm, t);
+
+    HorizonWorld world;
+    auto& reg = world.registry();
+    WidgetManager& wm = world.widgets();
+    const Entity sign = world.createEntity("Sign");
+    TransformComponent at;
+    at.position = { 0.0f, 0.0f, -5.0f };
+    reg.emplace_or_replace<TransformComponent>(sign, at);
+    WorldWidgetComponent ww;
+    ww.widgetAsset    = "mem://w.hasset";
+    ww.offset         = glm::vec3(0.0f, -0.5f, 0.0f);   // the plate's centre on the entity
+    ww.pixelsPerMetre = 100.0f;                          // 2 m x 1 m
+    ww.maxDistance    = 0.0f;
+    ww.faceCamera     = false;
+    reg.emplace<WorldWidgetComponent>(sign, ww);
+    HE::syncWorldWidgets(world, cm);
+    HE::updateWorldWidgetPlates(world, cm, nullptr);
+    const int id = reg.get<WorldWidgetComponent>(sign).widgetId;
+    REQUIRE(id != 0);
+    REQUIRE(wm.tree(id) != nullptr);
+    // Asked afresh each time: making another widget moves the instances.
+    const auto checked = [&] { return wm.tree(id)->find(cb)->getProp("Checked").b; };
+    const auto value   = [&] { return wm.tree(id)->find(sl)->getProp("Value").f; };
+
+    // At the origin looking down -Z, 90 degrees over a 400 x 400 window: five
+    // metres away one metre is 40 pixels, so the plate is x 160…240, y 180…220.
+    const glm::mat4 view = glm::mat4(1.0f);
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 100.0f);
+    const auto point = [&](const PhysicsWorld* phys, float x, float y, bool down)
+    {
+        return HE::processPointerWithWorldWidgets(world, phys, view, proj, 400.0f, 400.0f, x, y, down, true);
+    };
+    const auto click = [&](const PhysicsWorld* phys, float x, float y)
+    {
+        point(phys, x, y, true);
+        point(phys, x, y, false);
+    };
+
+    // Beside the plate nothing is hit; on it, the checkbox is, and it lights up
+    // on the plate (its picture changes) until the mouse leaves again.
+    const auto picture = [&]
+    {
+        std::vector<UIRenderObject> quads;
+        wm.extract(WidgetManager::worldWindowOf(id), 200.0f, 100.0f, quads);
+        return quads;
+    };
+    CHECK_FALSE(point(nullptr, 100.0f, 100.0f, false));
+    const std::vector<UIRenderObject> idle = picture();
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    CHECK(picture() != idle);
+    CHECK_FALSE(point(nullptr, 100.0f, 100.0f, false));
+    CHECK(picture() == idle);
+    // A captured mouse (no pointer at all) lets go of it as well.
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    CHECK_FALSE(HE::processPointerWithWorldWidgets(world, nullptr, view, proj, 400.0f, 400.0f,
+                                                   180.0f, 200.0f, false, /*valid=*/false));
+    CHECK(picture() == idle);
+    CHECK(point(nullptr, 180.0f, 200.0f, false));
+    click(nullptr, 180.0f, 200.0f);
+    CHECK(checked());
+    click(nullptr, 100.0f, 100.0f);   // a click into the air changes nothing
+    CHECK(checked());
+
+    // The slider: pressed an eighth along, dragged far off the plate (it keeps
+    // following and stops at its end), and back to its middle.
+    point(nullptr, 205.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(0.125f));
+    point(nullptr, 300.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(1.0f));
+    point(nullptr, 220.0f, 200.0f, true);
+    CHECK(value() == doctest::Approx(0.5f));
+    point(nullptr, 220.0f, 200.0f, false);
+
+    // The entity moves and the pointer follows the plate, not where it was.
+    {
+        TransformComponent& tr = reg.get<TransformComponent>(sign);
+        tr.position = { 1.0f, 0.0f, -5.0f };
+        click(nullptr, 180.0f + 40.0f, 200.0f);   // the checkbox moved a metre = 40 pixels
+        CHECK_FALSE(checked());
+        tr.position = { 0.0f, 0.0f, -5.0f };
+    }
+
+    // A widget on the screen is drawn over the world and takes the mouse first.
+    {
+        HE::UIWidgetTree hudTree;
+        const int hudBox = hudTree.add(HE::UIWidgetType::CheckBox);
+        hudTree.find(hudBox)->setProp("Label", HE::UIPropValue::ofString(""));
+        HE::uiSetAnchorPreset(*hudTree.find(hudBox), HE::kUIAnchorFill);
+        registerWidget(cm, hudTree, nullptr, "mem://hud.hasset");
+        const int hud = createShown(wm, cm, "mem://hud.hasset");
+        REQUIRE(hud != 0);
+        click(nullptr, 180.0f, 200.0f);
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
+        CHECK_FALSE(checked());
+
+        // The same point as a CROSSHAIR (a game holding the mouse captive):
+        // it aims at the plate and the widget on the screen has no pointer.
+        const auto aim = [&](float x, float y, bool down)
+        {
+            return HE::processPointerWithWorldWidgets(world, nullptr, view, proj, 400.0f, 400.0f, x, y, down,
+                                                      true, false, /*worldOnly=*/true);
+        };
+        std::vector<UIRenderObject> hudIdle;
+        point(nullptr, -10.0f, -10.0f, false);
+        wm.extract(0u, 400.0f, 400.0f, hudIdle);
+        CHECK(aim(180.0f, 200.0f, false));
+        std::vector<UIRenderObject> hudAimed;
+        wm.extract(0u, 400.0f, 400.0f, hudAimed);
+        CHECK(hudAimed == hudIdle);                       // no hover on the screen
+        aim(180.0f, 200.0f, true);
+        aim(180.0f, 200.0f, false);
+        CHECK(checked());
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);   // as the cursor left it
+        CHECK_FALSE(aim(100.0f, 100.0f, false));          // into the air: on nothing
+        // A dialog up: the crosshair presses nothing behind it.
+        wm.showModal(hud);
+        aim(180.0f, 200.0f, true);
+        aim(180.0f, 200.0f, false);
+        CHECK(checked());
+        CHECK(wm.tree(hud)->find(hudBox)->getProp("Checked").b);
+        wm.destroyWidget(hud);
+        // …but a layer on the SIGN is the sign's own (an open dropdown there
+        // has to be pickable): the crosshair still works it.
+        wm.showModal(id);
+        aim(180.0f, 200.0f, true);                        // back to unticked for what follows
+        aim(180.0f, 200.0f, false);
+        CHECK_FALSE(checked());
+        wm.closeTopLayer();
+        wm.showWidget(id);
+
+        // A plate that only SHOWS something (a name plate, a health bar) is
+        // not "the UI has the pointer": the game keeps its fire button while
+        // the crosshair is on it.
+        HE::UIWidgetTree barTree;
+        barTree.canvasWidth = 200.0f; barTree.canvasHeight = 100.0f;
+        HE::uiSetAnchorPreset(*barTree.find(barTree.add(HE::UIWidgetType::Panel)), HE::kUIAnchorFill);
+        HE::uiSetAnchorPreset(*barTree.find(barTree.add(HE::UIWidgetType::ProgressBar)), HE::kUIAnchorFill);
+        registerWidget(cm, barTree, nullptr, "mem://bar.hasset");
+        const Entity foe = world.createEntity("Foe");
+        TransformComponent ft; ft.position = { 0.0f, 2.5f, -5.0f };   // its plate: x 160…240, y 80…120
+        reg.emplace_or_replace<TransformComponent>(foe, ft);
+        WorldWidgetComponent bar = ww;
+        bar.widgetAsset = "mem://bar.hasset";
+        reg.emplace<WorldWidgetComponent>(foe, bar);
+        HE::syncWorldWidgets(world, cm);
+        HE::updateWorldWidgetPlates(world, cm, nullptr);
+        REQUIRE(reg.get<WorldWidgetComponent>(foe).widgetId != 0);
+        CHECK_FALSE(aim(200.0f, 100.0f, false));
+        CHECK_FALSE(aim(200.0f, 100.0f, true));
+        aim(200.0f, 100.0f, false);
+        world.destroyEntity(foe);
+        HE::syncWorldWidgets(world, cm);
+    }
+
+    // A wall in front of the left half shields the checkbox and not the slider.
+    {
+        const Entity wall = world.createEntity("Wall");
+        TransformComponent wt; wt.position = { -0.8f, 0.0f, -3.0f };
+        world.addComponent(wall, wt);
+        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
+        world.addComponent(wall, rb);
+        ColliderComponent col;
+        col.shape = ColliderShape::Box;
+        col.halfExtents = { 0.7f, 2.0f, 0.1f };   // x -1.5 … -0.1, three metres away
+        world.addComponent(wall, col);
+        // …and a trigger across the whole plate ("Press E" zone) blocks nothing.
+        const Entity zone = world.createEntity("Zone");
+        TransformComponent zt; zt.position = { 0.0f, 0.0f, -4.0f };
+        world.addComponent(zone, zt);
+        world.addComponent(zone, rb);
+        ColliderComponent trig = col;
+        trig.halfExtents = { 3.0f, 3.0f, 0.2f };
+        trig.isTrigger   = true;
+        world.addComponent(zone, trig);
+        PhysicsWorld phys;
+        phys.initialize(world);
+        // Three metres away a metre is 66.7 pixels: -0.5 m on the plate is seen
+        // through x = 180, which at the wall's distance is -0.3 m, inside it.
+        CHECK_FALSE(point(&phys, 180.0f, 200.0f, false));
+        click(&phys, 180.0f, 200.0f);
+        CHECK_FALSE(checked());
+        point(&phys, 220.0f, 200.0f, true);
+        CHECK(value() == doctest::Approx(0.5f));
+        point(&phys, 230.0f, 200.0f, true);
+        CHECK(value() == doctest::Approx(0.75f));
+        point(&phys, 230.0f, 200.0f, false);
+    }
+
+    // What the game and the editor call: the same, with the camera the picture
+    // is drawn with. A scene camera at the origin looks down -Z at the plate's
+    // checkbox half, which is moved onto the view axis so no lens matters.
+    {
+        const Entity camera = world.createEntity("Camera");
+        reg.emplace_or_replace<TransformComponent>(camera, TransformComponent{});
+        CameraComponent cam; cam.isMain = true;
+        reg.emplace_or_replace<CameraComponent>(camera, cam);
+        reg.get<TransformComponent>(sign).position = { 0.5f, 0.0f, -5.0f };
+        const bool before = checked();
+        CHECK(HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, false, true));
+        HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, true, true);
+        HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 400.0f, 200.0f, false, true);
+        CHECK(checked() != before);
+        // The corner of the window looks past it.
+        CHECK_FALSE(HE::processWorldWidgetPointer(world, nullptr, nullptr, 800.0f, 400.0f, 5.0f, 5.0f, false, true));
+        reg.get<TransformComponent>(sign).position = { 0.0f, 0.0f, -5.0f };
+        world.destroyEntity(camera);
+    }
+
+    // A click on a box moves no focus, on a plate as on the screen. Focus that
+    // does get there (a clicked text field, a script) stays while the plate is shown…
+    click(nullptr, 180.0f, 200.0f);
+    CHECK(wm.focusedWidget() == 0);
+    REQUIRE(wm.setFocus(id, cb));
+    point(nullptr, 100.0f, 100.0f, false);
+    CHECK(wm.focusedWidget() == id);
+    // …and a plate that is switched off gives it up, and takes nothing.
+    reg.get<WorldWidgetComponent>(sign).visible = false;
+    point(nullptr, 100.0f, 100.0f, false);
+    CHECK(wm.focusedWidget() == 0);
+    CHECK_FALSE(point(nullptr, 180.0f, 200.0f, false));
+}
+
+TEST_CASE("Toast: messages fade in, stack and go on their own; a click passes through; none of it is saved")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto add = [&](HE::UIWidgetType type, const char* name)
+    {
+        const int id = t.add(type);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.name = name;
+        return id;
+    };
+    const int check = add(HE::UIWidgetType::CheckBox, "check");
+    const int toast = add(HE::UIWidgetType::Toast, "toast");      // on top of the checkbox
+    t.find(toast)->setProp("Back Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+    t.find(toast)->setProp("Duration", HE::UIPropValue::ofFloat(1.0f));
+    t.find(toast)->setProp("Fade", HE::UIPropValue::ofFloat(0.5f));
+    t.find(toast)->setProp("Spacing", HE::UIPropValue::ofFloat(10.0f));
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto rows = [&]
+    {
+        std::vector<UIRenderObject> out, r;
+        wm.extract(400.0f, 400.0f, out);
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.color.r == 1.0f && o.color.g == 0.0f && o.color.b == 0.0f) r.push_back(o);
+        std::sort(r.begin(), r.end(), [](const UIRenderObject& a, const UIRenderObject& b)
+                  { return a.position.y < b.position.y; });
+        return r;
+    };
+
+    // Nothing there, and nothing keeping the application awake.
+    CHECK(rows().empty());
+    CHECK_FALSE(wm.isAnimating());
+    CHECK_FALSE(wm.showToast(id, "nope", "x"));
+    CHECK_FALSE(wm.showToast(id, "check", "x"));      // not a Toast
+    CHECK(rows().empty());
+
+    // Showing one asks for frames by itself: no input follows in this test.
+    wm.consumeVisualDirty();
+    REQUIRE(wm.showToast(id, "toast", "Saved"));
+    CHECK(wm.consumeVisualDirty());
+    CHECK(wm.isAnimating());
+    wm.tick(0.25f);                                   // half way in
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 1);
+        CHECK(r[0].color.a == doctest::Approx(0.5f));
+        CHECK(r[0].position.y == doctest::Approx(0.0f));
+        CHECK(r[0].size.x == doctest::Approx(200.0f));
+    }
+    wm.tick(0.5f);
+    CHECK(rows()[0].color.a == doctest::Approx(1.0f));
+
+    // A second one takes the place; the first moves a row (its height + Spacing) on.
+    REQUIRE(wm.showToast(id, "toast", "Second"));
+    wm.tick(0.5f);
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 2);
+        CHECK(r[0].position.y == doctest::Approx(0.0f));
+        CHECK(r[1].position.y == doctest::Approx(50.0f));
+    }
+
+    // What is under a message stays usable.
+    clickAt(wm, 10.0f, 20.0f);
+    CHECK(wm.tree(id)->find(check)->getProp("Checked").b);
+
+    // The messages are not part of the element: it saves what it was authored as.
+    nlohmann::json authored, live;
+    t.find(toast)->writeJson(authored);
+    wm.tree(id)->find(toast)->writeJson(live);
+    CHECK(authored == live);
+
+    // Left alone they go, and then nothing asks for frames any more.
+    int ticks = 0;
+    while (wm.isAnimating() && ticks < 100) { wm.tick(0.1f); ++ticks; }
+    CHECK(ticks < 100);
+    CHECK(rows().empty());
+
+    // A message shown on a widget that is then hidden runs out all the same:
+    // it is not waiting there when the widget comes back.
+    REQUIRE(wm.showToast(id, "toast", "Unseen"));
+    wm.hideWidget(id);
+    wm.tick(5.0f);
+    wm.showWidget(id);
+    CHECK(rows().empty());
+    CHECK_FALSE(wm.isAnimating());
+
+    // Stack Up stacks the other way, and Max Count drops the oldest at once.
+    const HE::UIElement& liveToast = *wm.tree(id)->find(toast);
+    REQUIRE(wm.setElementProp(id, toast, "Stack Up", HE::UIPropValue::ofBool(true)));
+    REQUIRE(wm.setElementProp(id, toast, "Max Count", HE::UIPropValue::ofInt(2)));
+    for (const char* s : { "a", "b", "c" }) REQUIRE(wm.showToast(id, "toast", s));
+    wm.tick(0.5f);
+    {
+        const auto r = rows();
+        REQUIRE(r.size() == 2);
+        CHECK(r[0].position.y == doctest::Approx(-50.0f));
+        CHECK(r[1].position.y == doctest::Approx(0.0f));
+    }
+    const auto& shown = static_cast<const HE::UIToast&>(liveToast).shown;
+    REQUIRE(shown.size() == 2);
+    CHECK(shown[0].text == "b");
+    CHECK(shown[1].text == "c");
+
+    // The round trip keeps every authored property.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(toast)->getProp("Duration").f == doctest::Approx(1.0f));
+    CHECK(back.find(toast)->getProp("Fade").f == doctest::Approx(0.5f));
+}
+
+TEST_CASE("Carousel: its children are pages, turned by the arrows, the dots, a swipe and the pad")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 300.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    const int car = t.add(HE::UIWidgetType::Carousel);
+    { HE::UIElement& e = *t.find(car);
+      HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.sizeX = 400.0f; e.sizeY = 300.0f; }
+    const glm::vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
+    t.find(car)->setProp("Active Dot Color", HE::UIPropValue::ofColor(red));
+    // Three pages, a checkbox filling each: same coordinates, so only the page
+    // showing can tell them apart, and a click on the page leaves a mark.
+    int pages[3] = {}, checks[3] = {};
+    for (int i = 0; i < 3; ++i)
+    {
+        pages[i] = t.add(HE::UIWidgetType::Panel);
+        t.find(pages[i])->parentId = car;
+        checks[i] = t.add(HE::UIWidgetType::CheckBox);
+        HE::UIElement& c = *t.find(checks[i]);
+        c.parentId = pages[i];
+        c.setProp("AutoSize", HE::UIPropValue::ofBool(false));
+        HE::uiSetAnchorPreset(c, HE::kUIAnchorFill);
+        HE::uiSetAnchorInsetsX(c, 0.0f, 0.0f);
+        HE::uiSetAnchorInsetsY(c, 0.0f, 0.0f);
+    }
+    // Unset switches save nothing, and the page comes back.
+    {
+        nlohmann::json j; t.find(car)->writeJson(j);
+        CHECK_FALSE(j.contains("wrap"));
+        CHECK_FALSE(j.contains("arrows"));
+        CHECK_FALSE(j.contains("dots"));
+    }
+    // The carousel's graph hears a turn: On Value Changed writes into a label.
+    const int label = t.add(HE::UIWidgetType::Text);
+    t.find(label)->setProp("Text", HE::UIPropValue::ofString(""));
+    t.find(label)->hitTestable = false;
+    HorizonCode::Graph g;
+    {
+        HorizonCode::Node ev; ev.type = NodeType::Event; ev.s = "OnValueChanged"; ev.elem = car;
+        const int evId = g.addNode(ev);
+        HorizonCode::Node lit; lit.type = NodeType::ConstString; lit.s = "TURNED";
+        const int litId = g.addNode(lit);
+        HorizonCode::Node set; set.type = NodeType::SetProperty; set.elem = label;
+        set.s = "Text"; set.propType = PinType::String;
+        const int setId = g.addNode(set);
+        g.connect(evId, 0, setId, 0);
+        g.connect(litId, 0, setId, 2);
+    }
+    registerWidget(cm, t, &g);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    auto page    = [&]{ return wm.tree(id)->find(car)->getProp("Page").i; };
+    auto checked = [&](int i){ return wm.tree(id)->find(checks[i])->getProp("Checked").b; };
+    auto shown   = [&](int i){ return HE::uiElementEffectiveVisible(*wm.tree(id), *wm.tree(id)->find(checks[i])); };
+    auto move    = [&](float x, float y, bool down){ wm.processPointer(400.0f, 300.0f, x, y, down, true); };
+    auto click   = [&](float x, float y){ move(x, y, true); move(x, y, false); };
+    auto activeDotX = [&]
+    {
+        std::vector<UIRenderObject> out;
+        wm.extract(400.0f, 300.0f, out);
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == red) return o.position.x;
+        return -1.0f;
+    };
+
+    // The page is what the arrows (36 a side) and the dot row (20) leave.
+    {
+        const HE::UIWidgetRect r = HE::uiElementRect(*wm.tree(id), *wm.tree(id)->find(pages[0]));
+        CHECK(r.x == doctest::Approx(36.0f));
+        CHECK(r.y == doctest::Approx(0.0f));
+        CHECK(r.w == doctest::Approx(328.0f));
+        CHECK(r.h == doctest::Approx(280.0f));
+    }
+    CHECK(page() == 0);
+    CHECK(shown(0)); CHECK_FALSE(shown(1)); CHECK_FALSE(shown(2));
+    CHECK(activeDotX() == doctest::Approx(180.0f));      // three dots of 8, 8 apart, centred
+
+    // The arrows. At the first page the left one does nothing without Wrap.
+    click(18.0f, 100.0f);
+    CHECK(page() == 0);
+    CHECK(wm.tree(id)->find(label)->getProp("Text").s.empty());   // nothing turned, nothing said
+    click(382.0f, 100.0f);
+    CHECK(page() == 1);
+    CHECK(wm.tree(id)->find(label)->getProp("Text").s == "TURNED");
+    CHECK(shown(1)); CHECK_FALSE(shown(0));
+    CHECK(activeDotX() == doctest::Approx(196.0f));
+    // A plain click on the page is the page's: it reaches what is on it.
+    click(200.0f, 100.0f);
+    CHECK(checked(1)); CHECK_FALSE(checked(0));
+    CHECK(page() == 1);
+
+    // A dot goes straight to its page.
+    click(216.0f, 290.0f);
+    CHECK(page() == 2);
+    click(382.0f, 100.0f);                               // the last page: no further
+    CHECK(page() == 2);
+    REQUIRE(wm.setElementProp(id, car, "Wrap", HE::UIPropValue::ofBool(true)));
+    click(382.0f, 100.0f);
+    CHECK(page() == 0);
+    click(18.0f, 100.0f);
+    CHECK(page() == 2);
+    REQUIRE(wm.setElementProp(id, car, "Wrap", HE::UIPropValue::ofBool(false)));
+    click(184.0f, 290.0f);
+    CHECK(page() == 0);
+
+    // A swipe: pressed on the page, let go well to the left. The next page
+    // comes, and what was under the finger is not clicked.
+    move(300.0f, 100.0f, true); move(200.0f, 100.0f, true); move(100.0f, 100.0f, false);
+    CHECK(page() == 1);
+    CHECK_FALSE(checked(0));
+    CHECK(checked(1));                                   // still from the click above, not toggled
+    move(100.0f, 100.0f, true); move(300.0f, 100.0f, false);   // and back
+    CHECK(page() == 0);
+    // A press that barely moved is a click, not a swipe.
+    move(200.0f, 100.0f, true); move(210.0f, 100.0f, false);
+    CHECK(page() == 0);
+    CHECK(checked(0));
+
+    // Keys and gamepad: Right from the last thing on the page turns it, and
+    // the focus goes with it. At the last page it has nowhere to go.
+    using Nav = WidgetManager::NavDir;
+    REQUIRE(wm.setFocus(id, checks[0]));
+    CHECK(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 1);
+    CHECK(wm.focusedElement() == checks[1]);
+    CHECK(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 2);
+    CHECK(wm.focusedElement() == checks[2]);
+    CHECK_FALSE(wm.navigate(Nav::Right, 400.0f, 300.0f));
+    CHECK(page() == 2);
+    CHECK(wm.navigate(Nav::Left, 400.0f, 300.0f));
+    CHECK(page() == 1);
+
+    // A page turned by the mouse does not leave the focus on the page that went.
+    CHECK(wm.focusedElement() == checks[1]);
+    click(184.0f, 290.0f);
+    CHECK(page() == 0);
+    CHECK(wm.focusedElement() != checks[1]);
+
+    // The round trip.
+    t.find(car)->setProp("Page", HE::UIPropValue::ofInt(2));
+    t.find(car)->setProp("Wrap", HE::UIPropValue::ofBool(true));
+    t.find(car)->setProp("Show Arrows", HE::UIPropValue::ofBool(false));
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    CHECK(back.find(car)->type() == HE::UIWidgetType::Carousel);
+    CHECK(back.find(car)->getProp("Page").i == 2);
+    CHECK(back.find(car)->getProp("Wrap").b);
+    CHECK_FALSE(back.find(car)->getProp("Show Arrows").b);
+    CHECK(back.find(car)->getProp("Show Dots").b);
+    // Without arrows the page is as wide as the carousel.
+    CHECK(HE::uiElementRect(back, *back.find(pages[0])).w == doctest::Approx(400.0f));
+
+    // A canvas stretched twice as wide as it is high. The arrows are drawn
+    // from the vertical scale (36 pixels, not 72), so the page has to begin
+    // exactly where the arrow column ends, and a press on the drawn arrow turns.
+    t.scaleMode = HE::UICanvasScaleMode::Stretch;
+    t.find(car)->setProp("Page", HE::UIPropValue::ofInt(0));
+    t.find(car)->setProp("Wrap", HE::UIPropValue::ofBool(false));
+    t.find(car)->setProp("Show Arrows", HE::UIPropValue::ofBool(true));
+    const glm::vec4 green(0.0f, 1.0f, 0.0f, 1.0f);
+    t.find(pages[0])->setProp("Color", HE::UIPropValue::ofColor(green));
+    registerWidget(cm, t, nullptr, "mem://stretched.hasset");
+    WidgetManager wide;
+    const int sid = createShown(wide, cm, "mem://stretched.hasset");
+    REQUIRE(sid != 0);
+    {
+        std::vector<UIRenderObject> out;
+        wide.extract(800.0f, 300.0f, out);
+        const UIRenderObject* pageQuad = nullptr;
+        for (const UIRenderObject& o : out) if (o.type == 0 && o.color == green) { pageQuad = &o; break; }
+        REQUIRE(pageQuad);
+        CHECK(pageQuad->position.x == doctest::Approx(36.0f));
+        CHECK(pageQuad->size.x == doctest::Approx(728.0f));
+    }
+    auto widePage = [&]{ return wide.tree(sid)->find(car)->getProp("Page").i; };
+    wide.processPointer(800.0f, 300.0f, 50.0f, 100.0f, true, true);    // on the page, not an arrow
+    wide.processPointer(800.0f, 300.0f, 50.0f, 100.0f, false, true);
+    CHECK(widePage() == 0);
+    wide.processPointer(800.0f, 300.0f, 780.0f, 100.0f, true, true);   // the drawn right arrow
+    wide.processPointer(800.0f, 300.0f, 780.0f, 100.0f, false, true);
+    CHECK(widePage() == 1);
+}
+
+TEST_CASE("Material parameters on an element: applied when the widget is created, the material itself untouched")
+{
+    TempWidgetDir dir;
+    ContentManager cm(dir.path.string());
+
+    // A material with two parameters. No graph: the shader text only has to be
+    // the same on the instance, which is what "one pipeline" means.
+    const char* matPath = "mem://mats/ui-glow.hasset";
+    MaterialAsset master;
+    master.type = HE::AssetType::Material;
+    master.name = "UI Glow";
+    master.path = matPath;
+    master.customShaderFragGlsl = "// shader";
+    master.graphParamNames = { "Glow", "Speed" };
+    master.shaderParamData = { 0.1f, 0.2f, 0.3f, 0.4f,   5.0f, 0.0f, 0.0f, 0.0f };
+    const HE::UUID masterId = cm.registerMaterial(std::move(master));
+
+    HE::UIWidgetTree t;
+    t.canvasWidth = 400.0f; t.canvasHeight = 400.0f;
+    t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+    auto panel = [&](float y)
+    {
+        const int id = t.add(HE::UIWidgetType::Panel);
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+        e.posX = 0.0f; e.posY = y; e.sizeX = 100.0f; e.sizeY = 50.0f;
+        e.material = matPath;
+        return id;
+    };
+    const int plain = panel(0.0f), a = panel(100.0f), b = panel(200.0f), c = panel(300.0f);
+    t.find(a)->materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+    t.find(b)->materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+    // A different value, and a name the material does not have: carried, ignored.
+    t.find(c)->materialParams = { { "Glow", { 9.0f, 0.0f, 0.0f, 0.0f } }, { "Nope", { 7.0f, 0.0f, 0.0f, 0.0f } } };
+
+    // Saved with the widget; nothing is written for an element that has none.
+    HE::UIWidgetTree back;
+    REQUIRE(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(t), back));
+    REQUIRE(back.find(a)->materialParams.size() == 1);
+    CHECK(back.find(a)->materialParams[0].name == "Glow");
+    CHECK(back.find(a)->materialParams[0].value[2] == doctest::Approx(3.0f));
+    CHECK(back.find(c)->materialParams.size() == 2);
+    CHECK(back.find(plain)->materialParams.empty());
+    {
+        HE::UIWidgetTree bare;
+        bare.add(HE::UIWidgetType::Panel);
+        CHECK(HE::uiWidgetTreeToJson(bare).find("materialParams") == std::string::npos);
+    }
+    registerWidget(cm, t);
+
+    WidgetManager wm;
+    const int id = createShown(wm, cm, "mem://w.hasset");
+    REQUIRE(id != 0);
+    std::vector<UIRenderObject> out;
+    wm.extract(400.0f, 400.0f, out);
+    auto materialAt = [&](float y)
+    {
+        for (const UIRenderObject& o : out)
+            if (o.type == 0 && o.position.y == doctest::Approx(y) && o.materialAssetId != HE::UUID{})
+                return o.materialAssetId;
+        return HE::UUID{};
+    };
+    const HE::UUID mPlain = materialAt(0.0f), mA = materialAt(100.0f),
+                   mB = materialAt(200.0f), mC = materialAt(300.0f);
+    // No values of its own: the material itself. With values: an instance, one
+    // per distinct set, shared by the elements that say the same.
+    CHECK(mPlain == masterId);
+    REQUIRE(mA != HE::UUID{});
+    CHECK(mA != masterId);
+    CHECK(mA == mB);
+    CHECK(mC != masterId);
+    CHECK(mC != mA);
+
+    float v[4] = {};
+    REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+    CHECK(v[0] == doctest::Approx(1.0f)); CHECK(v[3] == doctest::Approx(4.0f));
+    REQUIRE(cm.getMaterialParam(mA, "Speed", v));           // not set on the element: the material's
+    CHECK(v[0] == doctest::Approx(5.0f));
+    REQUIRE(cm.getMaterialParam(mC, "Glow", v));
+    CHECK(v[0] == doctest::Approx(9.0f));
+    REQUIRE(cm.getMaterialParam(masterId, "Glow", v));      // the asset is as it was
+    CHECK(v[0] == doctest::Approx(0.1f));
+    CHECK(cm.getMaterial(mA)->customShaderFragGlsl == cm.getMaterial(masterId)->customShaderFragGlsl);
+
+    // A script sets parameters on the material while the game runs: what the
+    // element did not set follows with the next tick (nobody syncs by hand),
+    // what it set stays.
+    const float speed[4] = { 8.0f, 0.0f, 0.0f, 0.0f }, glow[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
+    REQUIRE(cm.setMaterialParam(masterId, "Speed", speed, 4));
+    REQUIRE(cm.setMaterialParam(masterId, "Glow", glow, 4));
+    wm.tick(0.016f);
+    REQUIRE(cm.getMaterialParam(mA, "Speed", v));
+    CHECK(v[0] == doctest::Approx(8.0f));
+    REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+    CHECK(v[0] == doctest::Approx(1.0f));
+
+    // An element being EDITED (the designer's ownKey): one instance of its own,
+    // rewritten as the value is dragged, so a hundred steps leave no hundred
+    // materials behind; released by its key, and made again when asked for.
+    {
+        HE::UIPanel e;
+        e.material = matPath;
+        const std::string key = "UI/Doc.hasset#7";
+        const size_t before = cm.enumerateIds().size();
+        HE::UUID own{};
+        for (int step = 1; step <= 100; ++step)
+        {
+            e.materialParams = { { "Glow", { static_cast<float>(step), 0.0f, 0.0f, 0.0f } } };
+            const HE::UUID id = WidgetManager::resolveElementAssets(cm, e, &key);
+            REQUIRE(id != HE::UUID{});
+            if (step == 1) own = id;
+            CHECK(id == own);
+        }
+        CHECK(cm.enumerateIds().size() == before + 1);
+        CHECK(own != mA);
+        REQUIRE(cm.getMaterialParam(own, "Glow", v));
+        CHECK(v[0] == doctest::Approx(100.0f));
+        // Another parameter instead: the first one is the material's again.
+        e.materialParams = { { "Speed", { 2.0f, 0.0f, 0.0f, 0.0f } } };
+        CHECK(WidgetManager::resolveElementAssets(cm, e, &key) == own);
+        REQUIRE(cm.getMaterialParam(own, "Glow", v));
+        CHECK(v[0] == doctest::Approx(0.5f));
+        REQUIRE(cm.getMaterialParam(own, "Speed", v));
+        CHECK(v[0] == doctest::Approx(2.0f));
+        // The shared instance of the running widget is untouched by all this.
+        REQUIRE(cm.getMaterialParam(mA, "Glow", v));
+        CHECK(v[0] == doctest::Approx(1.0f));
+
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+        CHECK(cm.enumerateIds().size() == before);
+        CHECK(cm.getMaterial(own) == nullptr);
+        const HE::UUID again = WidgetManager::resolveElementAssets(cm, e, &key);
+        REQUIRE(cm.getMaterial(again) != nullptr);
+        REQUIRE(cm.getMaterialParam(again, "Speed", v));
+        CHECK(v[0] == doctest::Approx(2.0f));
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+
+        // The same for the state-effect material: one per element, however
+        // many values it went through.
+        HE::UIPanel fx;
+        const size_t beforeFx = cm.enumerateIds().size();
+        HE::UUID ownFx{};
+        for (int step = 1; step <= 5; ++step)
+        {
+            fx.stateEffects[1].glow.a = 0.1f * static_cast<float>(step);
+            const HE::UUID id = WidgetManager::resolveElementAssets(cm, fx, &key);
+            if (step == 1) { REQUIRE(id != HE::UUID{}); ownFx = id; }
+            CHECK(id == ownFx);
+        }
+        CHECK(cm.enumerateIds().size() == beforeFx + 1);
+        WidgetManager::releaseOwnMaterials(cm, "UI/Doc.hasset#");
+        CHECK(cm.enumerateIds().size() == beforeFx);
+    }
+}
+
+TEST_CASE("Wrap in a container: nothing moves on screen, the container takes the first one's place")
+{
+    HE::UIWidgetTree t;
+    t.canvasWidth = 800.0f; t.canvasHeight = 600.0f;
+    const int host = t.add(HE::UIWidgetType::Panel);
+    { HE::UIElement& e = *t.find(host); HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+      e.posX = 100.0f; e.posY = 50.0f; e.sizeX = 500.0f; e.sizeY = 400.0f; }
+    // Three children with three different anchors, so "kept where it was" is
+    // not an accident of all of them being top-left boxes.
+    auto child = [&](int preset, float x, float y, float w, float h)
+    {
+        const int id = t.add(HE::UIWidgetType::Image);
+        REQUIRE(t.moveElement(id, host, 0));
+        HE::UIElement& e = *t.find(id);
+        HE::uiSetAnchorPreset(e, preset);
+        e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+        return id;
+    };
+    const int a = child(0, 20.0f, 20.0f, 100.0f, 40.0f);
+    const int b = child(5, 0.0f, 0.0f, 80.0f, 80.0f);     // middle centre, default pivot
+    const int c = child(10, -30.0f, -30.0f, 60.0f, 30.0f); // bottom right
+    const int outside = t.add(HE::UIWidgetType::Text);     // another parent: the canvas
+
+    const HE::UIWidgetRect ra = HE::uiElementRect(t, *t.find(a)), rb = HE::uiElementRect(t, *t.find(b)),
+                           rc = HE::uiElementRect(t, *t.find(c));
+    auto same = [](const HE::UIWidgetRect& x, const HE::UIWidgetRect& y)
+    {
+        return x.x == doctest::Approx(y.x) && x.y == doctest::Approx(y.y)
+            && x.w == doctest::Approx(y.w) && x.h == doctest::Approx(y.h);
+    };
+
+    // Refused, and the tree as it was: two parents, and a type that takes no children.
+    const std::size_t before = t.elements.size();
+    CHECK(HE::uiWrapElements(t, { a, outside }, HE::UIWidgetType::Panel) == 0);
+    CHECK(HE::uiWrapElements(t, { a, b }, HE::UIWidgetType::Text) == 0);
+    CHECK(t.elements.size() == before);
+
+    // b and c into a Panel: it stands where b stood among the host's children.
+    const int wrap = HE::uiWrapElements(t, { c, b }, HE::UIWidgetType::Panel);
+    REQUIRE(wrap != 0);
+    CHECK(t.find(wrap)->type() == HE::UIWidgetType::Panel);
+    CHECK(t.childrenOf(host) == std::vector<int>{ a, wrap });
+    CHECK(t.childrenOf(wrap) == std::vector<int>{ b, c });
+    CHECK(same(HE::uiElementRect(t, *t.find(a)), ra));
+    CHECK(same(HE::uiElementRect(t, *t.find(b)), rb));
+    CHECK(same(HE::uiElementRect(t, *t.find(c)), rc));
+    // …and it is exactly as large as the two together.
+    const HE::UIWidgetRect rw = HE::uiElementRect(t, *t.find(wrap));
+    CHECK(rw.x == doctest::Approx(std::min(rb.x, rc.x)));
+    CHECK(rw.y == doctest::Approx(std::min(rb.y, rc.y)));
+    CHECK(rw.x + rw.w == doctest::Approx(std::max(rb.x + rb.w, rc.x + rc.w)));
+    CHECK(rw.y + rw.h == doctest::Approx(std::max(rb.y + rb.h, rc.y + rc.h)));
+
+    // A selection that names a child of a selected element wraps the root only.
+    const int outer = HE::uiWrapElements(t, { wrap, b }, HE::UIWidgetType::VerticalBox);
+    REQUIRE(outer != 0);
+    CHECK(t.childrenOf(outer) == std::vector<int>{ wrap });
+    CHECK(t.childrenOf(wrap) == std::vector<int>{ b, c });
+
+    // Inside a layout box the new container takes the row's place in the order.
+    HE::UIWidgetTree v;
+    const int box = v.add(HE::UIWidgetType::VerticalBox);
+    int rows[3];
+    for (int& r : rows) { r = v.add(HE::UIWidgetType::Button); REQUIRE(v.moveElement(r, box, 0)); }
+    const int row = HE::uiWrapElements(v, { rows[1] }, HE::UIWidgetType::HorizontalBox);
+    REQUIRE(row != 0);
+    CHECK(v.childrenOf(box) == std::vector<int>{ rows[0], row, rows[2] });
+    CHECK(v.childrenOf(row) == std::vector<int>{ rows[1] });
+}
+
+TEST_CASE("Change an element's type: id, place, children and shared properties stay")
+{
+    HE::UIWidgetTree t;
+    const int first = t.add(HE::UIWidgetType::Image);
+    const int id    = t.add(HE::UIWidgetType::Text);
+    const int last  = t.add(HE::UIWidgetType::Image);
+    {
+        HE::UIElement& e = *t.find(id);
+        e.name = "Title";
+        HE::uiSetAnchorPreset(e, 5);
+        e.posX = 12.0f; e.posY = 34.0f; e.sizeX = 200.0f; e.sizeY = 40.0f;
+        e.material = "mats/glow.hasset";
+        e.materialParams = { { "Glow", { 1.0f, 2.0f, 3.0f, 4.0f } } };
+        e.setPropAny("Text", HE::UIPropValue::ofString("Hello"));
+        REQUIRE(e.getPropAny("Text").s == "Hello");
+    }
+
+    CHECK_FALSE(HE::uiCanChangeElementType(t, id, HE::UIWidgetType::Text));       // already one
+    CHECK_FALSE(HE::uiCanChangeElementType(t, id, HE::UIWidgetType::WidgetRef));
+    CHECK_FALSE(HE::uiCanChangeElementType(t, 9999, HE::UIWidgetType::Panel));
+    REQUIRE(HE::uiChangeElementType(t, id, HE::UIWidgetType::TextInput));
+
+    const HE::UIElement& e = *t.find(id);
+    CHECK(e.type() == HE::UIWidgetType::TextInput);
+    CHECK(e.name == "Title");                                  // a typed name stays
+    CHECK(e.posX == doctest::Approx(12.0f));
+    CHECK(e.sizeX == doctest::Approx(200.0f));
+    CHECK(HE::uiAnchorPresetOf(e) == 5);
+    CHECK(e.material == "mats/glow.hasset");
+    REQUIRE(e.materialParams.size() == 1);
+    // Same place among its siblings.
+    CHECK(t.childrenOf(0) == std::vector<int>{ first, id, last });
+    // A property both types have keeps its value.
+    CHECK(e.getPropAny("Text").s == "Hello");
+
+    // The type's own default name follows the type.
+    REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Panel));
+    CHECK(t.find(first)->name == t.find(first)->typeName());
+
+    // Children: only to something that takes them.
+    const int kid = t.add(HE::UIWidgetType::Image);
+    REQUIRE(t.moveElement(kid, first, 0));
+    CHECK_FALSE(HE::uiCanChangeElementType(t, first, HE::UIWidgetType::Text));
+    CHECK_FALSE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Text));
+    REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::VerticalBox));
+    CHECK(t.childrenOf(first) == std::vector<int>{ kid });
+
+    // Every type into every other: none may throw or lose the element, and the
+    // result must survive the file form.
+    for (int from = 0; from < static_cast<int>(HE::UIWidgetType::COUNT); ++from)
+        for (int to = 0; to < static_cast<int>(HE::UIWidgetType::COUNT); ++to)
+        {
+            HE::UIWidgetTree one;
+            const int e1 = one.add(static_cast<HE::UIWidgetType>(from));
+            if (!HE::uiCanChangeElementType(one, e1, static_cast<HE::UIWidgetType>(to))) continue;
+            CAPTURE(from); CAPTURE(to);
+            REQUIRE(HE::uiChangeElementType(one, e1, static_cast<HE::UIWidgetType>(to)));
+            REQUIRE(one.find(e1) != nullptr);
+            CHECK(one.find(e1)->type() == static_cast<HE::UIWidgetType>(to));
+            HE::UIWidgetTree back;
+            CHECK(HE::uiWidgetTreeFromJson(HE::uiWidgetTreeToJson(one), back));
+        }
 }

@@ -49,6 +49,7 @@
 #include "TeamSyncController.h"
 #include "McpClaudeProbe.h"      // Tool Status: can Claude actually reach this editor
 #include "McpLockBook.h"         // external locks, per MCP client
+#include "McpAssetClaims.h"      // which asset each MCP client is working on
 #include "DeferredHandleRetireList.h" // Vulkan viewport descriptor sets, freed behind the GPU
 #include "EditorCommands.h"
 #include "PlayCellStreaming.h"   // a split scene's cells streamed while playing
@@ -587,6 +588,9 @@ struct AppContext
 	// it, the bridge erases from it, both on the frame thread. Null in a
 	// headless/test context.
 	const HE::Ed::McpClientCameras* mcpCameras = nullptr;
+	// Which assets MCP clients are working on, for the tab bar's mark. READ ONLY;
+	// null in a headless/test context.
+	const HE::Ed::McpAssetClaims* mcpClaims = nullptr;
 
 	// Things that happened without the user asking — a peer that could not apply
 	// a delete, a scan that could not read a file, an asset nobody answered
@@ -961,6 +965,9 @@ private:
 	// the book records who asked, and a client going hands back exactly its own
 	// share (McpLockBook.h, plan §20.3).
 	HE::Ed::McpLockBook m_mcpLocks;
+	// The assets MCP clients are working on (McpAssetClaims.h): marked tabs,
+	// and in a session, held locks (updateCollabAssetLocks).
+	HE::Ed::McpAssetClaims m_mcpClaims;
 	void rememberMcpLock(std::uint64_t subject);
 	void releaseMcpLocksOf(HE::Ed::McpClientId client);
 	void updateMcpLocks(std::uint64_t nowMs);

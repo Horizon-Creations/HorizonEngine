@@ -249,6 +249,8 @@ ToolResult failEngineReadOnly(const std::string& rel)
 		"the project's own content instead.");
 }
 
+namespace { AssetClaimGate g_claimGate; }
+
 std::optional<ToolResult> refuseAssetWrite(const PathCheck& p,
                                            const std::function<bool()>& isPlaying,
                                            const std::function<bool(const std::string&)>& lockedByOther,
@@ -264,7 +266,15 @@ std::optional<ToolResult> refuseAssetWrite(const PathCheck& p,
 			"' right now. Wait until they let go, or work on something else.");
 	if (text.dirty && isDirty && isDirty(p.rel))
 		return ToolResult::fail("dirty", "'" + p.rel + "' " + text.dirty);
+	if (g_claimGate) return g_claimGate(p);
 	return std::nullopt;
+}
+
+void setAssetClaimGate(AssetClaimGate gate) { g_claimGate = std::move(gate); }
+
+std::optional<ToolResult> claimAsset(const PathCheck& p)
+{
+	return g_claimGate ? g_claimGate(p) : std::nullopt;
 }
 
 } // namespace HE::Ed
