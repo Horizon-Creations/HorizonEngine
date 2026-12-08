@@ -31,7 +31,8 @@ namespace HE
 // The result is one immutable FoliageStore per (tile, layer), terrain-local (centred on the tile) plus the tile's centre in the absolute
 // world. The renderer takes them through the same bucket logic as the single landscape (FoliageExtract.cpp) with the tile's centre minus
 // the floating origin as the terrain position: part of the renderer step. A store is never rebuilt behind the renderer's back (the LOD
-// memory keys on its address): it stays the same object until its tile is dropped or the layers change.
+// memory keys on its address): it stays the same object until its tile is dropped or the layers change, or the tile's content changes
+// (a sculpt or repaint: LandscapeStore::serial), when another object takes its place once the new scatter is done.
 //
 // Scatters run on the job pool at low priority. Like the store, the object closes in its destructor: a job that has not started does nothing,
 // and the running ones are waited for.
@@ -99,6 +100,7 @@ private:
 		LandscapeTileKey tile;
 		glm::dvec3  centre{ 0.0 };
 		bool        done = false;
+		uint64_t    serial = 0;     // the tile content this scatter is made from (LandscapeStore::serial)
 		uint64_t    ticket = 0;
 		CancelToken cancel;
 		JobHandle   job;

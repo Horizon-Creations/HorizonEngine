@@ -143,8 +143,8 @@ public:
 
 	// An edit committed to the source changed these tiles: drop the resident entry (the next update() loads it again) and cancel a
 	// load in flight (its result, if one still arrives, carries the old ticket and is thrown away like any other stale one, see
-	// drain()). A key never in the map is a no-op. There is no per-tile revision yet: add one with the first consumer that caches a
-	// TilePtr past an eviction and needs to tell it went stale (foliage or physics fan-out).
+	// drain()). A key never in the map is a no-op. What was built from the tile (the atlas, the ground bodies, the foliage) sees
+	// it by serial().
 	void invalidate(const std::vector<LandscapeTileKey>& keys);
 	// An edit in progress: a resident tile takes the new content in place and stays resident (the atlas sees another tile behind the
 	// key and uploads it again into the same slot), so nothing falls back to the far levels between two dabs. A tile that is loading

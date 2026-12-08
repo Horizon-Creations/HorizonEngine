@@ -32,20 +32,25 @@ void LandscapePhysics::update(PhysicsWorld& physics, const LandscapeStore& store
 		return d;
 	};
 
-	// 1. ground that no anchor needs any more
+	// 1. ground that no anchor needs any more; and ground whose tile has other content since it was built (an edit,
+	// LandscapeStore::serial), which is built again below. While such a tile is being read again (serial 0) the old ground
+	// stays, so nothing on it falls through.
+	std::vector<std::pair<double, LandscapeTileKey>> want;
 	for (auto it = m_fields.begin(); it != m_fields.end();)
 	{
-		if (distOf(it->second.x, it->second.z) > keep)
+		const double d = distOf(it->second.key.x, it->second.key.z);
+		if (d > keep)
 		{
 			physics.removeGroundField(it->first);
 			it = m_fields.erase(it);
 			++m_stats.removed;
+			continue;
 		}
-		else ++it;
+		if (const uint64_t now = store.serial(it->second.key); now != 0 && now != it->second.serial) want.emplace_back(d, it->second.key);
+		++it;
 	}
 
 	// 2. ground that is wanted and not there: nearest first, within the budget
-	std::vector<std::pair<double, LandscapeTileKey>> want;
 	for (const glm::dvec3& a : anchors)
 	{
 		const int x0 = std::max(0, static_cast<int>(std::floor((a.x - m_config.radius) / tileM)));
@@ -83,9 +88,11 @@ void LandscapePhysics::update(PhysicsWorld& physics, const LandscapeStore& store
 		const float step = g.tileM / static_cast<float>(n - 1);
 		const glm::vec3 corner(static_cast<float>(key.x * tileM - origin.x), static_cast<float>(heightMinM - origin.y),
 		                       static_cast<float>(key.z * tileM - origin.z));
+		// A field built again takes the place of the old one (a key is used once, PhysicsWorld::addGroundField).
+		if (m_fields.erase(pack(key)) != 0) { physics.removeGroundField(pack(key)); ++m_stats.removed; }
 		if (physics.addGroundField(pack(key), heights.data(), n, corner, step, step, m_config.reportAs))
 		{
-			m_fields.emplace(pack(key), key);
+			m_fields.emplace(pack(key), Field{ key, store.serial(key) });
 			++m_stats.built;
 			++built;
 		}
@@ -96,7 +103,7 @@ void LandscapePhysics::update(PhysicsWorld& physics, const LandscapeStore& store
 
 void LandscapePhysics::clear(PhysicsWorld& physics)
 {
-	for (const auto& [packed, key] : m_fields) physics.removeGroundField(packed);
+	for (const auto& [packed, field] : m_fields) physics.removeGroundField(packed);
 	m_stats.removed += m_fields.size();
 	m_fields.clear();
 	m_stats.fields = 0;

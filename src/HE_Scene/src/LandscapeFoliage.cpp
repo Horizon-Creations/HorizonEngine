@@ -93,7 +93,7 @@ void LandscapeFoliage::setLayers(const std::vector<FoliageLayer>& layers)
 std::shared_ptr<const FoliageStore> LandscapeFoliage::storeOf(LandscapeTileKey tile, size_t layer) const
 {
 	const auto it = m_entries.find(Key{ pack(tile), static_cast<uint32_t>(layer) });
-	return (it != m_entries.end() && it->second.done) ? it->second.store : nullptr;
+	return it != m_entries.end() ? it->second.store : nullptr;
 }
 
 void LandscapeFoliage::draws(std::vector<LandscapeFoliageDraw>& out) const
@@ -101,7 +101,7 @@ void LandscapeFoliage::draws(std::vector<LandscapeFoliageDraw>& out) const
 	out.clear();
 	for (const auto& [k, e] : m_entries)
 	{
-		if (!e.done || !e.store || e.store->buckets.empty()) continue;
+		if (!e.store || e.store->buckets.empty()) continue;   // not scattered yet; one being scattered again still has its old plants
 		out.push_back({ e.tile, e.centre, k.layer, e.store });
 	}
 }
@@ -157,7 +157,16 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 	}
 	for (auto it = m_entries.begin(); it != m_entries.end();)
 	{
-		if (keep.count(it->first)) { ++it; continue; }
+		if (keep.count(it->first))
+		{
+			// The tile has other content since this scatter (a sculpt, a repaint): scatter it again. A job still running is let
+			// finish first, so a stroke that goes on is followed and not starved. serial 0 = being read again: wait for it.
+			const Entry& e = it->second;
+			if (e.done)
+				if (const uint64_t now = store.serial(e.tile); now != 0 && now != e.serial) need.push_back({ 0.0, e.tile, it->first.layer });
+			++it;
+			continue;
+		}
 		if (!it->second.done) it->second.job.cancel();
 		++m_stats.dropped;
 		it = m_entries.erase(it);
@@ -178,14 +187,16 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 		if (starts >= m_config.maxStartsPerUpdate || pending >= m_config.maxInFlight) break;
 		const std::shared_ptr<const LandscapeTile> tile = store.tile(n.tile);
 		if (!tile) continue;   // not in memory yet: next time
-		Entry e;
+		const Key key{ pack(n.tile), n.layer };
+		Entry& e = m_entries[key];   // one scattered again keeps its old store until the new one is there
 		e.tile = n.tile;
 		e.centre = landscapeTileCentre(n.tile, tile->geometry);
+		e.done = false;
+		e.serial = store.serial(n.tile);
 		e.ticket = m_nextTicket++;
 		e.cancel = m_token.child();
 		FoliageLayer layer = m_layers[n.layer];
 		layer.seed = tileSeed(layer.seed, n.tile);
-		const Key key{ pack(n.tile), n.layer };
 		const uint64_t ticket = e.ticket;
 		const LandscapeTileTerrainParams params{ heightMinM, heightScaleM };
 		std::shared_ptr<Shared> shared = m_shared;
@@ -241,7 +252,6 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 			}
 			shared->running.fetch_sub(1);
 		}, std::move(desc));
-		m_entries.emplace(key, std::move(e));
 		++m_stats.started;
 		++starts;
 		++pending;

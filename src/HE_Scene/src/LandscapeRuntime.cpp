@@ -533,7 +533,10 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	}
 	m_meter.atlasMs.add(msSince(t0));
 
-	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
+	{
+		HE_PROFILE_SCOPE_N("Landscape::foliage");
+		m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
+	}
 	m_water.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM }, m_source->water());
 	m_gi.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
 	m_gi.updateFar(m_winCoarse.get(), m_winTile, m_coarseRevision, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
@@ -546,6 +549,7 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 		LandscapePhysicsConfig pc = m_ground.config();
 		pc.reportAs = m_landscapeEntity;
 		m_ground.setConfig(pc);
+		HE_PROFILE_SCOPE_N("Landscape::ground");
 		m_ground.update(*m_physics, *m_store, anchors, origin, m_config.heightMinM, m_config.heightScaleM);
 	}
 }
