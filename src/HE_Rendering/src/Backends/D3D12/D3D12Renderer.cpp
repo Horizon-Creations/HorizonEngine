@@ -5913,11 +5913,12 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12Resource>       m_uiBackdrop;
     ComPtr<ID3D12DescriptorHeap> m_uiBackdropRtvHeap; // one per mip
     UINT m_uiBackdropW = 0, m_uiBackdropH = 0, m_uiBackdropMips = 0;
+    UINT m_uiBackdropRtvSize = 0;
 
     D3D12_CPU_DESCRIPTOR_HANDLE uiBackdropRtv(UINT mip) const
     {
         D3D12_CPU_DESCRIPTOR_HANDLE h = m_uiBackdropRtvHeap->GetCPUDescriptorHandleForHeapStart();
-        h.ptr += static_cast<SIZE_T>(mip) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        h.ptr += static_cast<SIZE_T>(mip) * m_uiBackdropRtvSize;
         return h;
     }
 
@@ -5935,6 +5936,7 @@ float2 main(In i) : SV_Target
             hd.NumDescriptors = k_maxUIBackdropMips;
             hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
             if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_uiBackdropRtvHeap)))) return false;
+            m_uiBackdropRtvSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         }
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC rd{};
@@ -13982,6 +13984,8 @@ void D3D12Renderer::Shutdown()
     m_impl->m_uiMatRootSig.Reset();
     m_impl->m_uiMaterialPSOs.clear();
     m_impl->m_uiMatPass.clear();
+    m_impl->m_uiBackdrop.Reset(); // null: ensureUIBackdrop makes it and its views anew
+    m_impl->m_uiBackdropRtvHeap.Reset();
     m_impl->m_matShaderLib.clear();
     for (UINT i = 0; i < k_frameCount; ++i)
     {

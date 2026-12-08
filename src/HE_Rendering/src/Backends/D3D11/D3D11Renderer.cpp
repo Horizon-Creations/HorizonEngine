@@ -8196,6 +8196,8 @@ void D3D11Renderer::Shutdown()
     m_impl->m_uiMaterialShaders.clear();
     m_impl->m_uiMatPass.clear();
     m_impl->m_matUICB.Reset();
+    m_impl->m_uiBackdrop.Reset();
+    m_impl->m_uiBackdropSRV.Reset(); // null: the next snapshot makes both anew
     m_impl->m_matShaderLib.clear();
     m_impl->m_matLightCB.Reset();
     m_impl->m_matObjCB.Reset();

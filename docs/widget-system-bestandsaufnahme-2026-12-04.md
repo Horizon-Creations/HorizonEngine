@@ -866,3 +866,4 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     - Nicht geprüft: der Pfad direkt in die Swapchain, der DLSS-G/XeSS-FG-Puffer, D3D11 mit Debug-Layer, ein echtes
       Ändern der Viewport-Größe im Editor, gepacktes Spiel. Kosten nicht gemessen (nur Frames mit Milchglas zahlen:
       je Quad eine Kopie in voller Größe plus die Kette).
+    - Nächster Schritt: aus Schritt 27 folgt keiner; offen ist nur das eben Ungeprüfte.
