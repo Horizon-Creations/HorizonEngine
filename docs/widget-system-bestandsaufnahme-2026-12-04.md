@@ -842,8 +842,8 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       (`materials`, `look-neon`, `effects2`; `effects` 132 Pixel in `UI_Dissolve`). Gegen Vulkan weicht `effects2`
       nur in der Glas-Kachel ab (60..300 x 80..250). `docs/images/widget-342-effects-{d3d11,d3d12,vulkan,opengl}.png`
       erneuert (alte Vorlagen im Bild), `materials`/`look-neon` unverändert.
-    - `ctest -j4` 419/421; `sdk_example_project` (ohne vcvars gestartet) und `test_team_sync` (eine Zeitprüfung
-      unter Last) bestehen im Nachlauf mit vcvars. WARP-Fall einzeln: 62 Prüfungen. Hilfe-Audit 1371/1371.
+    - `ctest -j4` 419/421; `sdk_example_project` (ohne vcvars gestartet, `rc` fehlte) und `test_team_sync` (`waiting`
+      0 statt 2, Ursache nicht untersucht) bestehen im Nachlauf. WARP-Fall einzeln: 62 Prüfungen. Hilfe-Audit 1371/1371.
     - Gesehen, nicht geändert: im Neon-Look zeichnet OpenGL die obere Rahmenzeile des Textfelds dünner als
       D3D11/D3D12/Vulkan (Bildzeile 408, kein Material-Quad).
     - Nächster Schritt: Schritt 27, wann entscheidet der Mensch (Welle des Themas noch nicht offen).
