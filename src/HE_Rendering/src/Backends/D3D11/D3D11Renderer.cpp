@@ -6,7 +6,6 @@
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <ContentManager/TextureBlockDecode.h> // CPU BC1/BC3/BC4/BC5 expand when the device cannot sample them
 #include <HorizonRendering/RenderWorld.h>
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/RvtTilePatches.h>   // the tile ground's patches a virtual texture's consumer serves
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
@@ -1756,10 +1755,6 @@ struct D3D11RendererImpl
     uint64_t                         rvtRealFrames = 0;
     bool                             rvtColdOn     = false; // HE_RVT_COLD on and bc7enc built into this binary
     RvtColdWork* rvtWork = nullptr;                         // the encode jobs and the readbacks in flight (defined below)
-    // SetRvtLandscape: per landscape entity, the material its chunks are drawn with now and the consumer that replaces it
-    struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-    std::unordered_map<uint32_t, RvtSwap> rvtSwaps;
-    HE::RvtNearChunks rvtNear;   // SetRvtNearChunks: chunks that keep their material
     ComPtr<ID3D11DepthStencilView>   rvtPageDSV;
     ComPtr<ID3D11ShaderResourceView> rvtPageDepthSRV;
     ComPtr<ID3D11RenderTargetView>   viewportRTV;
@@ -3494,7 +3489,7 @@ struct D3D11RendererImpl
     int      giHfTopLevel = 0;
     float    giHfMaxH = 0.0f;
     bool     giHfActive = false;
-    std::vector<GIInstanceGpu>       giShadowInstancesCpu;   // giInstancesCpu without the terrain chunks while giHfActive
+    std::vector<GIInstanceGpu>       giShadowInstancesCpu;   // the sun-shadow kernel's list (shadowFilter)
     int  giShadowInstanceCount = 0;
     ComPtr<ID3D11Buffer>             giShadowInstanceSB;
     ComPtr<ID3D11ShaderResourceView> giShadowInstanceSRV;
@@ -3733,7 +3728,7 @@ struct D3D11RendererImpl
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             if (casterFilter.keeps(obj)) giInstancesCpu.push_back(inst);
-            if (shadowFilter.keeps(obj) && !(giHfActive && obj.terrainChunk)) giShadowInstancesCpu.push_back(inst);
+            if (shadowFilter.keeps(obj)) giShadowInstancesCpu.push_back(inst);
             if (!casterFilter.keeps(obj)) continue;
             if (giReflEnabled)
             {
@@ -8296,20 +8291,6 @@ void D3D11Renderer::DrawScene(int width, int height)
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
-    // The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material. The
-    // object's parameter block is the landscape material's, in ITS order: left in place it would overwrite the consumer's
-    // volume parameters (RvtVolumeA/B), so it goes (a far LOD stand-in material cleared it for the same reason).
-    else if (!p.rvtSwaps.empty() && p.rvtPageTex)
-        for (RenderObject& o : p.m_renderWorld.objects)
-            if (o.terrainChunk)
-                if (const auto sw = p.rvtSwaps.find(o.terrainEntity); sw != p.rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-                // the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-                if (const HE::UUID to = p.rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-                {
-                    o.materialAssetId = to;
-                    o.paramOverride.clear();
-                    o.sections.clear();
-                }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -11385,7 +11366,6 @@ void D3D11Renderer::DestroyRvtPool()
     for (int layer = 0; layer < 3; ++layer) { p.rvtPoolSRV[layer].Reset(); p.rvtPool[layer].Reset(); }
     for (int layer = 0; layer < 3; ++layer) { p.rvtColdSRV[layer].Reset(); p.rvtCold[layer].Reset(); }
     p.rvtTables.clear();
-    p.rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
     p.rvtPageTex.Reset(); p.rvtPageRTV[0].Reset(); p.rvtPageRTV[1].Reset(); p.rvtPageSRV.Reset();
     p.rvtPageDepth.Reset(); p.rvtPageDSV.Reset(); p.rvtPageDepthSRV.Reset();
     p.rvtSlots = p.rvtAlloc = p.rvtPagePx = p.rvtColdAlloc = 0;
@@ -11478,28 +11458,9 @@ bool D3D11Renderer::RenderRvtPage(const EditorCameraOverride& camera, uint32_t p
     return true;
 }
 
-void D3D11Renderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-    if (consumerMaterial == HE::UUID{}) m_impl->rvtSwaps.erase(terrainEntity);
-    else                               m_impl->rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
-void D3D11Renderer::SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities)
-{
-    m_impl->rvtNear.set(terrainEntity, chunkEntities);
-}
-
-void D3D11Renderer::SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial)
-{
-    m_impl->rvtNear.setWhole(terrainEntity, wholeMaterial);
-}
-
 void D3D11Renderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-    auto& p = *m_impl;
-    p.rvtTables.erase(consumerMaterial);
-    for (auto it = p.rvtSwaps.begin(); it != p.rvtSwaps.end();)
-        it = it->second.consumerMat == consumerMaterial ? p.rvtSwaps.erase(it) : std::next(it);
+    m_impl->rvtTables.erase(consumerMaterial);
 }
 
 bool D3D11Renderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)

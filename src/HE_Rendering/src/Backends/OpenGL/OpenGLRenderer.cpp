@@ -6819,7 +6819,7 @@ void OpenGLRenderer::UpdateGIAccel()
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
-		if (shadowFilter.keeps(obj) && !(m_giHfActive && obj.terrainChunk)) m_giShadowInstancesCpu.push_back(inst);
+		if (shadowFilter.keeps(obj)) m_giShadowInstancesCpu.push_back(inst);
 		if (casterFilter.keeps(obj)) m_giInstancesCpu.push_back(inst);
 	}
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
@@ -6883,7 +6883,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
 	if (m_giShadowSep)
 	{
-		// The shadow kernel's own list: thinned by distance and without the terrain chunks the height field answers for.
+		// The shadow kernel's own list, thinned by distance.
 		if (!m_giShadowInstanceSSBO) glGenBuffers(1, &m_giShadowInstanceSSBO);
 		m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
 		const GIInstanceGpu dummy{};   // never size 0
@@ -7450,11 +7450,10 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 	glUseProgram(m_giShadowCSProgram);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_giNodeSSBO);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_giTriSSBO);
-	// Without the terrain chunks while the height field stands in for them (EnsureGiHeightfield).
 	const bool sepOn = m_giShadowSep && m_giShadowInstanceSSBO;
-	// Test hook (scripts/he_gi_hf_check.py negative control): chunks stay out of the list but the field is not marched.
+	// Test hook (scripts/he_gi_hf_check.py negative control): the field is uploaded but not marched.
 	static const bool s_hfMute = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD_MUTE"); return v && v[0] == '1'; }();
-	// The tile landscape's clipmap has no chunk meshes to leave out, so its two lists are the same one and `sepOn` is false:
+	// The tile landscape's clipmap is no mesh and in no list, so `sepOn` says nothing about it:
 	// with `sepOn` alone in this condition the clipmap never occluded anything.
 	const bool hfTile = !m_renderWorld.heightfields.empty() && m_renderWorld.heightfields[0].key == kLandscapeGiHeightfieldKey;
 	const bool hfOn  = (sepOn || hfTile) && m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty();
@@ -12359,7 +12358,6 @@ void OpenGLRenderer::DestroyRvtPool()
 	if (m_primarySdlWindow && m_glContext)
 		SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
 	else if (m_rvtPool[0] || !m_rvtTables.empty()) return;
-	m_rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
 	for (auto& kv : m_rvtTables) if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
 	m_rvtTables.clear();
 	for (unsigned int& t : m_rvtPool) { if (t) glDeleteTextures(1, &t); t = 0; }
@@ -12367,16 +12365,8 @@ void OpenGLRenderer::DestroyRvtPool()
 	m_rvtPack = false;   // the pack program itself is renderer-lifetime, not pool-lifetime
 }
 
-void OpenGLRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-	if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
-	else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
 void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-	for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
-		it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
 	const auto t = m_rvtTables.find(consumerMaterial);
 	if (t == m_rvtTables.end()) return;
 	if (m_primarySdlWindow && m_glContext) SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
@@ -13495,19 +13485,6 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			o.materialAssetId = m_editorCamera.rvtMaterial;
 			o.sections.clear();
 		}
-	// The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and not
-	// the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
-	else if (!m_rvtSwaps.empty() && m_rvtPool[0])
-		for (RenderObject& o : m_renderWorld.objects)
-			if (o.terrainChunk)
-				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-				{
-					o.materialAssetId = to;
-					o.paramOverride.clear();
-					o.sections.clear();
-				}
 
 	// GI acceleration structures (GL 4.3 compute port, Checkpoint GL-A): CPU
 	// BLAS build + SSBO upload from THIS extraction — no-op unless GI is on and

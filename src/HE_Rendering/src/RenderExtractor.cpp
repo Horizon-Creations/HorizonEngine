@@ -525,7 +525,6 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				ma = contentManager->getMaterial(mid);
 				if (!ma) break;
 				HE::GiLandscape ls;
-				ls.terrainEntity = static_cast<uint32_t>(le);
 				auto ov = [lmat](const std::string& name, float& v) {
 					if (lmat)
 						for (const auto& o : lmat->paramOverrides)
@@ -733,13 +732,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				// Settle the entity's row (each entity is in one block, so a row has one writer).
 				// Not resolved yet (mesh not resident) stays Pending and is walked again next frame. A final
 				// one-section result with nothing that varies per frame is kept; the rest is walked for good:
-				// own params, the engine water's wind-driven ones, and terrain chunks (landscapeIndex points
-				// into this frame's out.landscapes).
+				// own params and the engine water's wind-driven ones.
 				// A LOD row is settled for all its levels at once in phase 3, whatever level this frame drew.
 				const bool lodRow = lodComp && lodComp->levels.size() > 1;
 				if (row >= 0 && (kind != Kind::Unresolved || lodRow))
 				{
-					const bool steady = !obj.terrainChunk && !(matComp && !matComp->paramOverrides.empty())
+					const bool steady = !(matComp && !matComp->paramOverrides.empty())
 					                 && matId != HE::kEngineWaterMaterialId;
 					const bool fixed = kind == Kind::OneSection && steady && !lodRow;
 					if (lodRow && steady && contentManager)

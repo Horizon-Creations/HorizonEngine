@@ -8704,7 +8704,7 @@ void MetalRenderer::ExtractFrame(float aspect)
 	                        env.cloudCoverage);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
-	ApplyRvtSwaps();
+	ApplyRvtPageMaterial();
 }
 
 void MetalRenderer::RefineObjectBounds()
@@ -9256,10 +9256,9 @@ void MetalRenderer::EncodeGISwAccelBuild()
 // Rebuilt per frame: it is a handful of 192-byte entries, and the weightmap
 // TEXTURES come from the same UUID-keyed cache the raster path uses (uploaded
 // once, re-uploaded only when the paint changes).
-int MetalRenderer::BuildGILandscapeTable(std::vector<void*>& outWeightTex, std::vector<void*>* outRvtTables)
+int MetalRenderer::BuildGILandscapeTable(std::vector<void*>& outWeightTex)
 {
 	outWeightTex.clear();
-	if (outRvtTables) outRvtTables->clear();
 	RetireGIObject(m_giLandBuf); m_giLandBuf = nullptr;
 	if (m_renderWorld.landscapes.empty() || !m_device) return 0;
 
@@ -9284,39 +9283,8 @@ int MetalRenderer::BuildGILandscapeTable(std::vector<void*>& outWeightTex, std::
 		g.autoWet   = ls.autoWet;
 		g.autoSlope = ls.autoSlope;
 		g.autoSnow  = ls.autoSnow;
-		// Drawn from the RVT right now: the hit reads the pages (RvtLookup.h's math, in giRvtAlbedo). The volume's two
-		// vectors are the consumer material's own parameters, the table the one SetRvtPageTable keeps for it.
-		void* rvtTable = nullptr;
-		if (outRvtTables && m_rvtPool[0] && m_contentManager)
-			if (const auto sw = m_rvtSwaps.find(ls.terrainEntity); sw != m_rvtSwaps.end())
-				if (const auto t = m_rvtTables.find(sw->second.consumerMat); t != m_rvtTables.end() && t->second.tex)
-					if (const MaterialAsset* cm = m_contentManager->getMaterial(sw->second.consumerMat))
-					{
-						// The volume vectors: "RvtVolumeA/B" in the driver's own consumer, "RVT <name> Volume A/B" in a
-						// material's live part behind its RVT Read node (RVT 2.0, matRvtVolumeParamName).
-						const auto slotOf = [&](char which) -> int {
-							const std::string own = std::string("RvtVolume") + which, tail = std::string(" Volume ") + which;
-							for (size_t k = 0; k < cm->graphParamNames.size(); ++k)
-							{
-								const std::string& n = cm->graphParamNames[k];
-								if (n == own || (n.rfind("RVT ", 0) == 0 && n.size() > tail.size()
-								                 && n.compare(n.size() - tail.size(), tail.size(), tail) == 0))
-									return static_cast<int>(k);
-							}
-							return -1;
-						};
-						const int a = slotOf('A'), b = slotOf('B');
-						if (a >= 0 && b >= 0 && cm->shaderParamData.size() >= size_t(std::max(a, b) + 1) * 4)
-						{
-							const float* d = cm->shaderParamData.data();
-							g.rvtA = glm::vec4(d[a * 4], d[a * 4 + 1], d[a * 4 + 2], d[a * 4 + 3]);
-							g.rvtB = glm::vec4(d[b * 4], d[b * 4 + 1], d[b * 4 + 2], d[b * 4 + 3]);
-							rvtTable = t->second.tex;
-						}
-					}
 		gpu.push_back(g);
 		outWeightTex.push_back(wm);
-		if (outRvtTables) outRvtTables->push_back(rvtTable);
 	}
 	if (gpu.empty()) return 0;
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
@@ -13118,7 +13086,6 @@ void MetalRenderer::StopRvtColdWork()
 void MetalRenderer::DestroyRvtPool()
 {
 	StopRvtColdWork();
-	m_rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
 	// The GPU may still be reading these in a frame in flight: retire, do not release.
 	for (auto& kv : m_rvtTables) RetireRvtTable(kv.second);
 	m_rvtTables.clear();
@@ -13131,19 +13098,6 @@ void MetalRenderer::DestroyRvtPool()
 	if (m_rvtStorePso) { CFBridgingRelease(m_rvtStorePso); m_rvtStorePso = nullptr; }
 	m_rvtSlots = m_rvtAllocSlots = m_rvtPagePx = 0;
 	m_rvtSlotHot.clear(); m_rvtSlotCold.clear(); m_rvtSlotBusy.clear(); m_rvtSlotVer.clear(); m_rvtSlotPainted.clear(); m_rvtHotFree.clear();
-}
-
-void MetalRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-	if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
-	else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-	HE_LOG_INFO(RHI, "MetalRenderer: RVT swap %s; device now holds %.0f MB", consumerMaterial == HE::UUID{} ? "off" : "on",
-	            double(((__bridge id<MTLDevice>)m_device).currentAllocatedSize) / (1024.0 * 1024.0));
-}
-
-void MetalRenderer::SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities)
-{
-	m_rvtNear.set(terrainEntity, chunkEntities);
 }
 
 // The feedback ring: buffers the GPU writes in a frame and the completion handler harvests. Shared so a handler that runs
@@ -13221,8 +13175,6 @@ bool MetalRenderer::ReadRvtFeedback(std::vector<uint32_t>& keys)
 
 void MetalRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-	for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
-		it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
 	const auto t = m_rvtTables.find(consumerMaterial);
 	if (t == m_rvtTables.end()) return;
 	RetireRvtTable(t->second);
@@ -13780,35 +13732,17 @@ void MetalRenderer::BindRvtForDraw(void* renderEncoder, const HE::UUID& material
 			[enc setFragmentTexture:(__bridge id<MTLTexture>)m_rvtCold[layer] atIndex:NSUInteger(22 + layer)];
 }
 
-// The landscapes drawn from the virtual texture (SetRvtLandscape): their terrain chunks take the consumer material, and not
-// the object's own parameter block (laid out for the old material; it would overwrite the volume parameters). Done on the
-// renderer's view of the frame after a walk, never in the world; idempotent (a second pass finds the consumer, not the original).
-void MetalRenderer::ApplyRvtSwaps()
+// A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
+// after the walk, on the renderer's view of the frame and never in the world. Section lists would override it; terrain
+// has none.
+void MetalRenderer::ApplyRvtPageMaterial()
 {
-	// A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
-	// after the walk. Section lists would override it; terrain has none.
-	if (m_editorCamera.rvtMaterial != HE::UUID{})
-	{
-		for (RenderObject& o : m_renderWorld.objects)
-		{
-			o.materialAssetId = m_editorCamera.rvtMaterial;
-			o.sections.clear();
-		}
-		return;
-	}
-	if (m_rvtSwaps.empty() || !m_rvtPool[0]) return;
+	if (m_editorCamera.rvtMaterial == HE::UUID{}) return;
 	for (RenderObject& o : m_renderWorld.objects)
-		if (o.terrainChunk)
-			if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-			{
-				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-				{
-					o.materialAssetId = to;
-					o.paramOverride.clear();
-					o.sections.clear();
-				}
-			}
+	{
+		o.materialAssetId = m_editorCamera.rvtMaterial;
+		o.sections.clear();
+	}
 }
 
 void MetalRenderer::RetireTexture(void* texture)
@@ -17845,7 +17779,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height),
 	                    &m_editorCamera);
-	ApplyRvtSwaps();
+	ApplyRvtPageMaterial();
 	m_extractor.extractUI(*m_world, static_cast<float>(uiWidth), static_cast<float>(uiHeight),
 	                      m_renderWorld);
 
@@ -19855,8 +19789,8 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 		// Painted landscapes: the table + one weightmap texture each, so a hit on
 		// a terrain reads the PAINT at that point instead of one averaged colour
 		// for the whole landscape (see GiLandscape.h).
-		std::vector<void*> landTex, landRvt;
-		const int landCount = BuildGILandscapeTable(landTex, &landRvt);
+		std::vector<void*> landTex;
+		const int landCount = BuildGILandscapeTable(landTex);
 		// The real sky (clouds, weather) for rays that miss — see EncodeSkyReflCube.
 		// Baked on this command buffer ahead of the trace encoder below.
 		EncodeSkyReflCube((__bridge void*)cmdBuf);
@@ -19955,11 +19889,10 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 			[enc setTexture:(__bridge id<MTLTexture>)(i < (int)landTex.size() && landTex[i]
 			                                          ? landTex[i] : m_dummyTexture)
 			        atIndex:9 + i];
-		// A landscape drawn from the RVT: its page table at 13..16 and the pool's albedo (hot sRGB view, cold ASTC) at
-		// 17/18, so a hit reads the real ground (giRvtAlbedo). Typed dummies where there is none (Metal checks the type).
+		// The kernels' page lookup (giRvtAlbedo): the page tables at 13..16 and the pool's albedo (hot sRGB view, cold
+		// ASTC) at 17/18. No landscape has a table today; typed dummies (Metal checks the type).
 		for (int i = 0; i < HE::kGiMaxLandscapes; ++i)
-			[enc setTexture:(__bridge id<MTLTexture>)(i < (int)landRvt.size() && landRvt[i] ? landRvt[i] : m_rvtDummyTable)
-			        atIndex:13 + i];
+			[enc setTexture:(__bridge id<MTLTexture>)m_rvtDummyTable atIndex:13 + i];
 		[enc setTexture:(__bridge id<MTLTexture>)(m_rvtPoolAlbedoSrgb ? m_rvtPoolAlbedoSrgb : m_whiteArrayTexture) atIndex:17];
 		[enc setTexture:(__bridge id<MTLTexture>)(m_rvtCold[0] ? m_rvtCold[0] : m_whiteArrayTexture) atIndex:18];
 		const MTLSize tgSize  = MTLSizeMake(8, 8, 1);
@@ -20118,7 +20051,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height),
 	                    &m_editorCamera);
-	ApplyRvtSwaps();
+	ApplyRvtPageMaterial();
 
 	// Rasterised with this frame's subpixel jitter when TAA is on (no-op
 	// otherwise). The clean matrix stays available for the velocity pass, which
@@ -21282,7 +21215,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					m_extractor.extract(*m_world, m_renderWorld,
 					                    static_cast<float>(sceneW) / static_cast<float>(std::max(1, sceneH)),
 					                    &m_editorCamera);
-					ApplyRvtSwaps();
+					ApplyRvtPageMaterial();
 					m_prepassViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 					// The sky's clock, HE_SKY_TIME included (EncodeScene's drawSky): on the wall
 					// clock alone the pinned A/B captures drew the low-res clouds at another
