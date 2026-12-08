@@ -774,8 +774,10 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   - convert on open, the old 40 km witness scene, on all four backends: 6241 tiles in 1.4-1.7 s, the scene saved with a
     tile landscape and no terrain
   - reopening that project on all four: no second conversion, no load error, the ground drawn with its material
-- **Not verified:** Catania (no such project on NN-WS03); a picture against a build from before the cut (D3D); the game
-  or an export; collision on the converted world; the AMD iGPU; Vulkan validation; Linux (CI).
+- **Not verified:** Catania against the baseline: NN-WS03 has no HorizonEngine project of that name (the `CataniaGame`
+  folders on F: are Unreal projects), and no frame times or pictures were compared with a build from before the cut
+  (`release/0.8.0` would be one). Also not: the game or an export, collision on the converted world, the AMD iGPU,
+  Vulkan validation, Linux (CI).
 - **Not seen:** post 3184 arrives cut off after about 500 characters for every reader. Item 1 (the merge) is known,
   with renderer-perf's correction of it; whatever items 2 and later asked for was not done.
 - **Seen, not touched:** a noisy band in the far ground of Vulkan's `landscape_gpu_check` picture
@@ -783,5 +785,7 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   `test_landscape_groups.cpp:383` says `--group 1`, the tool takes the name; `landscape_*.png` from an earlier run lie
   untracked in the root of the `C:/hw355` worktree.
 - **Traps:** with a scratch APPDATA the editor has no engine content cache: the landscape arrays are gitignored and the
-  ground is white with `Cannot load asset` errors. For pictures keep the real APPDATA and redirect `HE_CONFIG_DIR`.
-- **Next steps:** 1. Items 2+ of post 3184 and the Mac half (renderer-perf), then close 1877. 2. Step 21, step 22.
+  ground is white with `Cannot load asset` errors. For pictures keep the real APPDATA and redirect `HE_CONFIG_DIR`;
+  such a GL run also warms the real program cache (`glprogcache`), so the next GL capture builds by the cached path.
+- **Next steps:** 1. Items 2+ of post 3184 and the Mac half (renderer-perf); the queen decides when 1877 closes.
+  2. Step 21, step 22.
