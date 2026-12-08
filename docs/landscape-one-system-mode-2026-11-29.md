@@ -654,6 +654,7 @@ into the topic branch at a green CI only: a bee on NN-WS03 builds the topic bran
 4. [ ] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material done; the backends' own leftovers are step 21.
 5. [ ] Witnesses and tests: SUBJECT and FLOOR both deleted; the FLOOR ones wait for a tile ground port, step 22.
 6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
+   The Windows half is done (8.12., last handoff below).
 7. [x] Handoff with every lost capability named (below).
 
 ### Step 11 survey (4.12., two read-only passes; kept so nobody classifies this twice)
@@ -755,3 +756,32 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   `WaterSurface` (`git grep -n "TerrainSystem\|WaterSurface" -- src`).
 - **Next steps:** 1. Log in on NN-WS03, then the hardware check of step 11 and step 16 there. 2. The Desert flecks
   (above). 3. Step 21, then step 22.
+
+## Handoff (step 11, Windows part, release merged, 8.12., NN-WS03)
+
+- **Topic / step:** 355, step 11 (1877), the Windows half only. The Mac half is renderer-perf's.
+- **Commits:** `b7521ae34` = `release/0.8.0` (`b40ae79e9`) merged into `020063950`, plus this note.
+- **Conflicts:** `M_AutoLandscape_Desert.hasset` regenerated (`landscape_tex_gen EditorDeps/EngineContent/Materials
+  --material --group Desert`): 146758 bytes here and on the Mac; with release's file `test_landscape_groups.cpp:383`
+  fails (seen). `EditorApplication.cpp` includes: release's `UIEffectMaterials.h` is in, `GiLandscape.h` stays deleted
+  (its only user, the AUTOLANDMIRROR dump, left with the old path).
+- **Verified (MSVC Release, RTX 4070, tree `F:/hw355b`):**
+  - all targets build; the C++ warnings of the files recompiled (an incremental tree) are in doctest, `TrailSystem.cpp`,
+    `RendererFactory.cpp` and test files, none in a line of the removal or the merge
+  - ctest 419 of 419 (inside vcvars, scratch APPDATA); `editor_help_audit.py --check` exit 0
+  - `landscape_gpu_check --only d3d11|d3d12|vulkan|gl` exit 0. D3D11 / D3D12 print the same result lines as on 4.12.;
+    Vulkan / GL differ by tens of pixels, as two runs of 4.12. do among themselves
+  - convert on open, the old 40 km witness scene, on all four backends: 6241 tiles in 1.4-1.7 s, the scene saved with a
+    tile landscape and no terrain
+  - reopening that project on all four: no second conversion, no load error, the ground drawn with its material
+- **Not verified:** Catania (no such project on NN-WS03); a picture against a build from before the cut (D3D); the game
+  or an export; collision on the converted world; the AMD iGPU; Vulkan validation; Linux (CI).
+- **Not seen:** post 3184 arrives cut off after about 500 characters for every reader. Item 1 (the merge) is known,
+  with renderer-perf's correction of it; whatever items 2 and later asked for was not done.
+- **Seen, not touched:** a noisy band in the far ground of Vulkan's `landscape_gpu_check` picture
+  (`engine_material_deferred`), there on 4.12. before and after step 16 as well; the hint in
+  `test_landscape_groups.cpp:383` says `--group 1`, the tool takes the name; `landscape_*.png` from an earlier run lie
+  untracked in the root of the `C:/hw355` worktree.
+- **Traps:** with a scratch APPDATA the editor has no engine content cache: the landscape arrays are gitignored and the
+  ground is white with `Cannot load asset` errors. For pictures keep the real APPDATA and redirect `HE_CONFIG_DIR`.
+- **Next steps:** 1. Items 2+ of post 3184 and the Mac half (renderer-perf), then close 1877. 2. Step 21, step 22.
