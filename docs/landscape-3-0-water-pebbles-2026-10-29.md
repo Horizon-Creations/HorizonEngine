@@ -24,8 +24,10 @@ It now holds a real set, the same in all four groups:
 
 The arrays are texture content, not in the repository: they come from the EngineContent server. The twelve
 changed arrays have to be published with `content_sync_put put <EngineContentCache> Textures/Landscape/...`
-from a build that has the SFTP endpoint compiled in. On 2026-12-08 the cached server manifest listed only
-Mountains' old 5-slice arrays; the group arrays existed only locally.
+from a build that has the SFTP endpoint compiled in (`cmake/EngineContentCredentials.cmake`). On 2026-12-08
+`content_sync_put verify` found all twelve files on the server at the 13-slice size, but the server's
+`manifest.json` (87 entries) listed only Mountains' old 5-slice entries and none of the group arrays, so a
+client's sync does not fetch them. `put` uploads the files and merges their entries into the manifest.
 
 ## What this step adds
 
