@@ -831,3 +831,19 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
       Alpha 1, `MaterialGraph.cpp:3089`); ein halbtransparentes Element mit Material ist deckend, vorher wie jetzt.
     - Nicht geprüft: D3D11/D3D12 (`UI_Glass` ist dort weiß bis Schritt 27), Software-Renderer nur über die
       CPU-Tests, kein Bild; nichts auf den EngineContent-Server veröffentlicht (braucht das Ja des Owners).
+16. Schritt 26 abgeschlossen (08.12.2026, NN-WS03, RTX 4070, Stand `2e5b9bd97`), kein Code geändert:
+    - Entscheidung der Queen (Antrag 198, ersetzt „Nicht erfüllt" aus Punkt 13): 26 gilt ohne die Probe `glass` als
+      erfüllt, `glass` auf D3D11/D3D12 gehört zur Abnahme von Schritt 27 (Id 2035). Der Hive-Check von 26 endet bis
+      dahin mit Exit 1.
+    - `ui_material` D3D11 und D3D12: `red TR` (234,36,0), `green BL` (16,233,0), `blue check` (25,76,204) bestehen;
+      `glass` 255/255/255 statt 163/164/167. Vulkan 4/4.
+    - Punkte 14 und 15 erstmals auf D3D gezeichnet (`effects`, `effects2`, `HE_SKY_TIME=0.6`): elf `UI_*` samt
+      Umriss-Schnitt, Streifen auf dem Füll-Quad, Ripple auf dem Slider-Teil „Handle". D3D11 = D3D12 pixelgleich
+      (`materials`, `look-neon`, `effects2`; `effects` 132 Pixel in `UI_Dissolve`). Gegen Vulkan weicht `effects2`
+      nur in der Glas-Kachel ab (60..300 x 80..250). `docs/images/widget-342-effects-{d3d11,d3d12,vulkan,opengl}.png`
+      erneuert (alte Vorlagen im Bild), `materials`/`look-neon` unverändert.
+    - `ctest -j4` 419/421; `sdk_example_project` (ohne vcvars gestartet) und `test_team_sync` (eine Zeitprüfung
+      unter Last) bestehen im Nachlauf mit vcvars. WARP-Fall einzeln: 62 Prüfungen. Hilfe-Audit 1371/1371.
+    - Gesehen, nicht geändert: im Neon-Look zeichnet OpenGL die obere Rahmenzeile des Textfelds dünner als
+      D3D11/D3D12/Vulkan (Bildzeile 408, kein Material-Quad).
+    - Nächster Schritt: Schritt 27, wann entscheidet der Mensch (Welle des Themas noch nicht offen).
