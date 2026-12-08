@@ -110,6 +110,7 @@ endif()
 add_executable(HorizonEditor WIN32
 	main.cpp
 	EditorApplication.cpp
+	DumpGroundWitnesses.cpp
 	EditorUndo.cpp
 	EditorSelection.cpp
 	EditorRewards.cpp

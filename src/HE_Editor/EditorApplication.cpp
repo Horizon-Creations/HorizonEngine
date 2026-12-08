@@ -7651,6 +7651,8 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		lw.textureGroup = group;
 		m_editorWorld->registry().emplace<LandscapeWorldComponent>(e, lw);
 	}
+
+	buildDumpGroundWitnesses(r);   // the witnesses that stand on a landscape (DumpGroundWitnesses.cpp)
 }
 
 void EditorApplication::dumpFrameHeadless()
@@ -7873,6 +7875,7 @@ void EditorApplication::dumpFrameHeadless()
 	// capture shows, built before the environment push and the warmup below.
 	HE::UUID s_matTestId{}; // material-test id, reused by the preview-path witness below
 
+	dumpGroundMidRun(true); // HE_DUMP_AUTOLANDARRIVEAT=early: the arrays land before the scene
 	buildDumpWitnessScenes(r, s_matTestId);
 
 	pushEnvironment(0.0f); // scene environment from the World entity (no auto-advance)
@@ -9465,16 +9468,16 @@ void EditorApplication::dumpFrameHeadless()
 	int settleFrames = 3;
 	if (const char* sf = std::getenv("HE_DUMP_FRAMES"); sf && *sf)
 		settleFrames = std::clamp(std::atoi(sf), 1, 240);
-	// HE_DUMP_TILEWORLD: the dump renders without scene ticks, so the tile landscape is started and streamed in here, with the same
-	// calls the frame loop makes (the runtime on the world, the provider on the renderer, update around the editor camera).
-	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); tw && *tw && m_editorWorld && r)
+	// HE_DUMP_TILEWORLD (and the ground of a landscape witness): the dump renders without scene ticks, so the tile landscape is started
+	// and streamed in here, with the same calls the frame loop makes (the runtime on the world, the provider on the renderer, update
+	// around the editor camera).
+	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); ((tw && *tw) || m_dumpTileGround) && m_editorWorld && r)
 	{
 		m_editorWorld->setLandscapeRuntime(&m_landscape);
 		if (!m_landscapeBound)
 		{
 			r->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
-				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
-			});
+				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);			});
 			m_landscape.setReliefLod(r->GetCapabilities().landscapeSkirts);
 			m_landscape.setWindowKeepsAtlas(r->GetCapabilities().landscapeCoarseRevision);
 			m_landscapeBound = true;
@@ -9556,6 +9559,25 @@ void EditorApplication::dumpFrameHeadless()
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWORLD %s: %zu tile(s) resident, renderer draws the ground with %s, %zu tile(s) read again for stamps",
 		            settled ? "streamed in" : "DID NOT SETTLE", m_landscape.active() ? m_landscape.store()->residentKeys().size() : size_t(0),
 		            r->GetCapabilities().landscapeMaterial ? "its material" : "the fixed blend", stampTiles);
+		// Foliage and water are built on jobs after the tiles are in and drawn through hidden entities: the frame loop's calls until
+		// both rest.
+		const auto pumpProxies = [&]() {
+			for (int i = 0; i < 3000; ++i)
+			{
+				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
+				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
+				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()
+				    && m_landscape.foliage().stats().pending == 0 && !m_landscape.water().stats().building) break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		};
+		if (m_dumpTileGround && settled)
+		{
+			pumpProxies();
+			HE_LOG_INFO(Editor, "EditorApplication: witness ground: %zu foliage and %zu water proxy entit(ies), %zu foliage instances",
+			            m_landscapeProxies.stats().foliageEntities, m_landscapeProxies.stats().waterEntities, m_landscape.foliage().stats().instances);
+			finishDumpGround(r);
+		}
 		// HE_DUMP_TILEWATER=x,z,radius: one stroke of the tile brush's Water tool there, then the frame loop's calls until the water
 		// sheet of the new lake is an entity (LandscapeWorldProxies).
 		if (const char* twa = std::getenv("HE_DUMP_TILEWATER"); twa && *twa && settled)
@@ -9564,13 +9586,7 @@ void EditorApplication::dumpFrameHeadless()
 			std::sscanf(twa, "%f,%f,%f", &wx, &wz, &wr);
 			LandscapeWorldTools::setRuntime(&m_landscape);
 			const bool painted = LandscapeWorldTools::paintLake(wx, wz, wr);
-			for (int i = 0; i < 3000; ++i)
-			{
-				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
-				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
-				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()) break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
+			pumpProxies();
 			const HE::LandscapeWaterTable* table = m_landscape.edits() ? m_landscape.edits()->water() : nullptr;
 			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWATER %s: %zu edited tile(s), %zu water bod(ies) in the overlay's table",
 			            painted ? "painted" : "NOT PAINTED", m_landscape.edits() ? m_landscape.edits()->editedKeys().size() : size_t(0),
@@ -10010,6 +10026,7 @@ void EditorApplication::dumpFrameHeadless()
 	}
 	for (int i = 0; i < settleFrames; ++i)
 	{
+		if (i == settleFrames / 2) dumpGroundMidRun(false);
 		if (dumpRvt) dumpRvtTick();
 		r->Render();
 		// HE_DUMP_SETTLEMS: a pause after each settle frame, so material pipelines that build in the
@@ -10017,6 +10034,7 @@ void EditorApplication::dumpFrameHeadless()
 		if (const char* sm = std::getenv("HE_DUMP_SETTLEMS"); sm && *sm)
 			std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(sm), 0, 5000)));
 	}
+	dumpGroundRawTest(r);
 
 	// HE_DUMP_COOKTEST row witness: after the settle frames, log what the cooked
 	// block actually did with CookTest* — `reg.ctx().find` only LOOKS, it never

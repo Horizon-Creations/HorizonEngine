@@ -50,6 +50,8 @@ public:
 	// Place the camera at a world position looking along a forward direction
 	// (used by headless captures / scripted views to aim the camera deterministically).
 	void setOrientation(const glm::vec3& pos, const glm::vec3& forwardDir);
+	// The view as it is, somewhere else (a headless capture whose whole scene was moved under it).
+	void moveBy(const glm::vec3& offset) { m_position += offset; }
 
 	// Aim along a world axis (and go orthographic), keeping the pivot where it
 	// is: the thing in the middle of the view stays in the middle, seen from

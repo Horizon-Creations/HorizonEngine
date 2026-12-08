@@ -259,10 +259,85 @@ CASES = {
             ("linear cube brighter than sRGB cube", lambda p: sum(p["left"]) > sum(p["right"]) + 45),
         ]},
     },
-    # Four cases stood on the old single landscape, whose dump witnesses went with it (topic 355
-    # step 11): "landscape" (painted layers), "layer_meshes" (HE_DUMP_AUTOLANDMESHES), "gi_stripes"
-    # (GI self-shadow stripes at y = 300) and "underwater" (HE_DUMP_WATERLAKE=bowl). They come back
-    # on the tile ground with step 22 of that topic; their text: git show fa654129d:scripts/he_vk_imagetests.py
+    # "landscape" (painted layers) and "gi_stripes" (GI self-shadow stripes at y = 300) are not back: both
+    # stood on HE_DUMP_LANDSCAPELAYERS, which went with the single landscape for good (topic 355 step 11);
+    # their text: git show fa654129d:scripts/he_vk_imagetests.py. The two below stand on tiles since step 22.
+    # Layer meshes on the instancing path (Thema 180 Schritt 5, docs/auto-landscape-material-2-instancing-2026-10-21.md):
+    # the six preset meshes (tuft, pebble, rocks A/B/C, snow drift - engine FILES, loaded by the
+    # witness) scattered over the Auto Landscape witness relief with the default terrain
+    # material, seen from above. "off" has no layer; x4 and x16 scatter four and sixteen times
+    # the preset density. The verdicts: the meshes are in the picture (off vs x4 differs), all
+    # 16 level files came with their engine UUID (a mesh that is not resident is never culled
+    # and a backend draws a fallback), the cluster path ran (the FoliageExtract line), and the
+    # draw count does not follow the instance count: x16 carries ~4x the instances (triangles)
+    # of x4 in the same number of draws (`flat`: draws may differ by at most the tolerance,
+    # triangles must grow). Measured on Metal and OpenGL (macOS, 21.10.2026), top-down view:
+    # draws 9 (off) / 20 (x4) / 20 (x16), triangles 78336 / 436732 / 1534532, identical on both
+    # backends; off vs x4 mean |d| 1.7 (Metal) and 2.1 (GL), so 0.8 is about half. D3D12 counts
+    # the shadow cascades in its draws (docs/foliage-instancing-lod-plan-2026-10-10.md 17.4),
+    # which is why the verdict compares x4 with x16 and never with off.
+    "layer_meshes": {
+        "base": {"AUTOLAND": "builtin", "SKYTEST": "1", "CAMX": "-20", "CAMY": "345", "CAMZ": "0",
+                 "PITCH": "-89", "YAW": "0", "TOD": "0.4", "CLOUDMODE": "0", "COVERAGE": "0",
+                 "AA": "0", "RENDERPATH": "0"},
+        "variants": {
+            "off": {"dump": {}},
+            "x4":  {"dump": {"AUTOLANDMESHES": "tuft,pebble,rocka,rockb,rockc,snowdrift",
+                             "AUTOLANDMESHDENS": "4"}, "env": {"HE_FOLIAGE_STATS": "1"}},
+            "x16": {"dump": {"AUTOLANDMESHES": "tuft,pebble,rocka,rockb,rockc,snowdrift",
+                             "AUTOLANDMESHDENS": "16"}, "env": {"HE_FOLIAGE_STATS": "1"}},
+        },
+        "pairs": [("off", "x4", 0.8), ("x4", "x16", None)],
+        "require": {v: ["HE_DUMP_AUTOLANDMESHES 6 layer(s), 16 of 16 level mesh(es) loaded with their engine UUID",
+                        "FoliageExtract: 6 layer(s)"] for v in ("x4", "x16")},
+        "forbid": {v: ["HE_DUMP_AUTOLANDMESHES 6 layer(s), 0 of", "cluster(s) for 0 of"] for v in ("x4", "x16")},
+        "flat": [("x4", "x16", 2)],
+    },
+    # Underwater (Thema 205 step 4, docs/underwater-look-acceptance-2026-10-15.md): the
+    # bowl lake of scripts/underwater_look_shots.py (HE_DUMP_WATERLAKE=bowl, surface at
+    # Y 302), camera 2 m under it. "floor" and "floor_off" are the view "floor" with the
+    # caustic net on and off (UWCAUSTICS=0): the net is postfx_underwatercaustics.frag,
+    # the pipeline Thema 185 step 4 added and step 2 of 205 rewrote. "up" is the view
+    # "up": the underside of the surface, drawn by the Water material's underside branch
+    # (205 step 3) — Snell's window (sky, bright) above the rim, total internal
+    # reflection (water colour, dark) below it. These are the first Vulkan pictures of
+    # either under the validation layer on CI; the hardware acceptance stays on NN-WS03.
+    #
+    # Measured on Metal (M5, 15.10.2026), not yet on lavapipe: floor on vs off mean |Δ|
+    # 11.73; up window (0.45, 0.12) rgb (171, 190, 203) vs below the rim (0.50, 0.85)
+    # (34, 99, 112). Vulkan draws this scene brighter (the floor nearly white, Thema 185
+    # §8.1) and the net saturates there: 185's net measured 0.23 on Vulkan against 0.63
+    # on GL. 1.5 was a third of 11.73 scaled by that factor — it failed when the net was
+    # silently off (0), not when it was one shade weaker.
+    #
+    # Commit ae454c76 (27.10.2026, "gain 0.12 and a soft ceiling so the lines stop
+    # clipping to white") deliberately dimmed the net — kGain 0.45->0.05/0.12, kMaxLine
+    # 0.2 caps every line's brightness, kDark 0.6->0.3 — to fix lines that blew out to
+    # white. That retuning lowered the real on/off delta on lavapipe to 0.8653, bit-for-bit
+    # identical across three independent CI runs on three different commits since
+    # (40591581239, 40559168721, 40534310520): this is the new deterministic baseline,
+    # not flake. 0.5 keeps the same margin the old threshold had (a fraction of the
+    # measured baseline) and still fails hard on a silently-disabled net (delta 0).
+    # Re-tighten if the net is retuned again.
+    "underwater": {
+        "base": {"WATERLAKE": "bowl", "SKYTEST": "1", "TOD": "0.45", "COVERAGE": "0.2",
+                 "CLOUDMODE": "0", "AA": "0", "BLOOM": "0", "RENDERPATH": "1",
+                 "CAMX": "0", "CAMY": "300", "YAW": "180"},
+        "variants": {
+            "floor_off": {"dump": {"CAMZ": "28", "PITCH": "-20", "UWCAUSTICS": "0"},
+                          "env": {"HE_SKY_TIME": "5"}},
+            "floor":     {"dump": {"CAMZ": "28", "PITCH": "-20"}, "env": {"HE_SKY_TIME": "5"}},
+            "up":        {"dump": {"CAMZ": "20", "PITCH": "35"}, "env": {"HE_SKY_TIME": "5"}},
+        },
+        "pairs": [("floor_off", "floor", 0.5)],
+        "require": {v: ["HE_DUMP_WATERLAKE witness landscape added"]
+                    for v in ("floor_off", "floor", "up")},
+        "samples": {"up": {"window": (0.45, 0.12), "below_rim": (0.50, 0.85)}},
+        "checks": {"up": [
+            ("Snell's window is brighter than the reflection below the rim (Metal: rgb sum 557 vs 244)",
+             lambda p: sum(p["window"]) > sum(p["below_rim"]) + 90),
+        ]},
+    },
     # Water Ripple node (Thema 179 Schritt 4, docs/water-physics-plan.md §14/§16): the
     # shipped Engine/Materials/Water.hasset on a 40 m plane (HE_DUMP_WATERTEST), one ring
     # of a crate's size at 0.8 s age written straight into the block (HE_DUMP_WATERRIPPLE,
