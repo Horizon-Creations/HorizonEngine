@@ -830,6 +830,9 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   views. Each authors a `TerrainComponent` as before and the editor's scene conversion makes tiles; the camera moves with
   the scene, so positions in the log are the moved ones. A witness that places something afterwards adds
   `m_dumpGroundShift`. TEXARRAY / TEXBOMB stand on 128 m at y 274.24, FOLIAGETEST on 512 m (was 400).
+- **Weaker than before:** GIREFIT has two small crates on opposite ground corners so a probe grid exists off Metal; the
+  old second landscape is a slab. Its "validation stays quiet" half is NOT met on Vulkan (TLAS error, below); D3D12 with
+  the debug layer was quiet. RAWTEST's raw sRGB green reads 170 where its log line says 169.
 - **Struck knobs:** TRAILTESS and TRAILDRAG's refine / LOD / seam numbers (no tessellated trails on tiles); WATERTESS,
   spray and fall logs, per-sheet logs (one water material, no spray); SAVESCENE / AUTOLANDSAVE (scene files for perf
   runs); FOLIAGETEST's scatter time (jobs).
@@ -843,7 +846,9 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
 - **Verified (MSVC Release, RTX 4070, `F:/hw355b`):** ctest 418/418 before and after the merge of origin; help audit; every
   witness run hidden on D3D12 and its frame looked at; TRAILTEST against a control; ARRIVE early = mid, 0 pixels apart;
   GIREFIT logs two grids on D3D12 and Vulkan; `layer_meshes` on D3D11 / D3D12 / Vulkan, `underwater` on Vulkan.
-- **Not verified:** Metal, GL, Linux / lavapipe (CI). The Mountains texture arrays are not in this machine's cache: the
+- **Not verified:** Metal, GL, Linux / lavapipe (CI), also not that the new file compiles with GCC or Clang. The Linux
+  job "Vulkan image tests (offscreen)" gates and now runs the two restored cases: a red there may only mean they were
+  never run on lavapipe against the tile ground. The Mountains texture arrays are not in this machine's cache: the
   frames used placeholders from `landscape_tex_gen`, so material looks are not judged. No picture was compared with one
   from before step 11. AUTOLANDMIX / GROUP / SIZE were not run. No timings. The ~35 scripts under `scripts/` that call
   these witnesses were not run.
@@ -853,7 +858,8 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   - Vulkan: the TLAS is kept when its buffer is large enough although the structure was created smaller
     (`VulkanRenderer.cpp` ~16396): a validation error when an instance is added (GIREFIT shows it).
   - Floating origin: materials read absolute positions, the trail field holds scene positions and `FloatingOrigin` does
-    not shift it. With an origin of (64, 0, 64) no footprint showed. Water ripples likely the same (code only).
+    not shift it. With an origin of (64, 0, 64) no footprint showed (code read, one observation). Water ripples likely
+    the same (code only).
   - A converted flat terrain gets a 1 m height range and edits clamp to it (`LandscapeEdit.cpp:428`; code only).
   - From the code only: the tile navmesh does not rebuild after an edit (GI clipmap likely too), and a sleeping body on a
     replaced ground field is not woken.
