@@ -289,11 +289,9 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 		{
 			LandscapeWaterBody wb;
 			wb.id = b.id;
+			// Everything of the body, streams and outlines too (the pack's frame starts at the terrain's min corner).
+			landscapeBodyToTable(b, static_cast<double>(tc.sizeX) * 0.5, static_cast<double>(tc.sizeZ) * 0.5, wb);
 			wb.level = b.level + params.yOffsetM;
-			wb.physics = b.physics;
-			wb.underwaterFog = b.underwaterFog;
-			wb.underwaterCaustics = b.underwaterCaustics;
-			wb.tessellation = b.tessellation;
 			waterTable.bodies.push_back(wb);
 		}
 	}

@@ -92,6 +92,11 @@ TEST_CASE("pack build: a migrated terrain brings its water: the bodies as the pa
 		for (uint32_t x = 50; x < 54; ++x) { f.coverage[z * 64 + x] = 255; f.owner[z * 64 + x] = pond; }
 	f.clipToGround = false;
 	f.shoreOvershoot = 0.75f;
+	// What makes a body a stream or a drawn lake comes along too: once the converted scene is saved, the pack is the only copy.
+	f.findBody(pond)->stream = true;
+	f.findBody(pond)->streamDepth = 0.6f;
+	f.findBody(pond)->flowAuto = true;
+	f.findBody(lake)->polygon = { { -10.0f, -20.0f }, { 30.0f, -20.0f }, { 30.0f, 5.0f } };   // around the terrain's centre
 
 	LandscapeMigrateParams mp;
 	mp.geometry = smallGeometry();
@@ -109,6 +114,12 @@ TEST_CASE("pack build: a migrated terrain brings its water: the bodies as the pa
 	REQUIRE(pack->water()->find(pond));
 	CHECK(pack->water()->find(lake)->level == doctest::Approx(145.0f));
 	CHECK(pack->water()->find(pond)->level == doctest::Approx(265.0f));
+	CHECK(pack->water()->find(pond)->stream);
+	CHECK(pack->water()->find(pond)->streamDepth == doctest::Approx(0.6f));
+	CHECK(pack->water()->find(pond)->flowAuto);
+	REQUIRE(pack->water()->find(lake)->polygon.size() == 3);
+	CHECK(pack->water()->find(lake)->polygon[0].x == doctest::Approx(1024.0 - 10.0));   // absolute, like the ground
+	CHECK(pack->water()->find(lake)->polygon[0].y == doctest::Approx(1024.0 - 20.0));
 	CHECK_FALSE(pack->water()->clipToGround);
 	CHECK(pack->water()->shoreOvershoot == doctest::Approx(0.75f));
 
