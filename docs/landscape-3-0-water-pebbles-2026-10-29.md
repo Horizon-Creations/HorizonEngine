@@ -5,6 +5,28 @@
 > finds the layer by its name, so only the channel number below is out of date. The mix material has no
 > WetGround slice in its arrays and reads the small rock of its two groups for the pebbles instead.
 
+## The pebble texture (2026-12-08)
+
+Until then the WetGround slice of every group's arrays held `landscape_tex_gen`'s placeholder (a dark
+checkerboard with a yellow orientation "L"), so painted pebbles showed a checkerboard with yellow flecks.
+It now holds a real set, the same in all four groups:
+
+* **Source:** Poly Haven "Dry River Pebbles" (`dry_river_pebbles`, author Amal Kumar, **CC0**), 2k:
+  `_diff_2k.jpg`, `_nor_gl_2k.png`, `_rough_2k.jpg`, `_ao_2k.jpg`, `_disp_2k.jpg` (35 MB, MD5 checked
+  against the Poly Haven API).
+* **Staged** with `scripts/landscape-textures/stage_polyhaven.py <root> <staging> --size 2048`, `<root>/WetGround/`
+  holding the five files: normal renormalised (mean |n| 0.988 before), height stretched 0.231..0.922 -> 0..1.
+* **Packed** with `landscape_tex_gen <pack-dir> --pack <staging> --size 2048` (only `WetGround_*.png` staged:
+  slice 4 of the arrays it writes is the pebbles, the other slices are placeholders and are not used).
+* **Put in** with `scripts/landscape-textures/replace_slice.py <pack-dir>/T_Landscape_<Map>_Array.hasset 4
+  <group array> 12 <out>` for the three maps of Mountains, Forest, Grassland and Desert (13 slices = 4 roles x 3
+  variants + WetGround, so the WetGround slice is 12). The script checks that no other byte of the array moved.
+
+The arrays are texture content, not in the repository: they come from the EngineContent server. The twelve
+changed arrays have to be published with `content_sync_put put <EngineContentCache> Textures/Landscape/...`
+from a build that has the SFTP endpoint compiled in. On 2026-12-08 the cached server manifest listed only
+Mountains' old 5-slice arrays; the group arrays existed only locally.
+
 ## What this step adds
 
 * A paint-only layer **"Water"** at weight channel **9** in all four groups' auto-landscape

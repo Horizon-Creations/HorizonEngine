@@ -38,8 +38,10 @@
 //   own (kLooseGroupIndexBase) so they cannot collide with Mountains' or another
 //   group's same-named role (every group but Mountains calls one of its roles
 //   "Snow"). The 5th slice (WetGround) is read only by the painted Water layer's
-//   pebbles (Thema 329) and is never packed for any group, Mountains included by
-//   this mode; it keeps its dark, shiny placeholder in every array.
+//   pebbles (Thema 329) and is never packed by this mode; it writes the
+//   placeholder. The river-bed pebbles go in afterwards with
+//   scripts/landscape-textures/replace_slice.py (the same set in every group; see
+//   docs/landscape-3-0-water-pebbles-2026-10-29.md).
 //
 //   Variants (Thema 180, Schritt 3): every option that builds the arrays takes --variants N
 //   (default 1). The arrays then hold 4 * N + 1 slices: layer g's variant v is slice g * N + v
