@@ -17,6 +17,9 @@
 namespace HE
 {
 
+// The most layers a 2D texture array has on D3D11, D3D12, Metal and desktop Vulkan / GL: the most tiles that can be resident.
+inline constexpr size_t kLandscapeMaxAtlasLayers = 2048;
+
 // ── World-scale landscape: the tile store and its streaming (Thema 326, step 1) ──
 // Keeps the tiles around the anchors (the camera, a player) in memory and nothing else: tiles come in
 // from a LandscapeTileSource on the job pool (low priority, so frame work overtakes them), the main

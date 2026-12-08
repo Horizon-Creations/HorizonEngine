@@ -258,8 +258,9 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 	float minM = params.heightMinM, scaleM = params.heightScaleM;
 	if (scaleM <= 0.0f)
 	{
-		minM = std::floor(lo);
-		scaleM = std::max(1.0f, std::ceil(hi - minM));
+		// Of the heights as stored (yOffsetM added): the field's own range would clamp a terrain that does not stand at y = 0.
+		minM = std::floor(lo + params.yOffsetM);
+		scaleM = std::max(1.0f, std::ceil(hi + params.yOffsetM - minM));
 	}
 
 	// Weights: the three pages are 4 channels each; a missing page is zero, no paint at all is layer 0.

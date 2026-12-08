@@ -153,6 +153,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 	const TerrainComponent tc = alignedTerrain(true);
 	LandscapeMigrateParams mp;
 	mp.geometry = smallGeometry();
+	mp.yOffsetM = 300.0f;   // the terrain entity stands 300 m up: the pack's range has to hold the world heights, not the field's
 	const auto r = migrateTerrainToPack(tc, (dir / "world.hlp").string(), mp);
 	REQUIRE_MESSAGE(r.ok, r.error);
 	CHECK(r.tilesX == 4);
@@ -181,7 +182,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 				for (int x = 0; x <= 32; ++x)
 				{
 					const double metres = mn + t.heights[0][static_cast<size_t>(z) * 33 + x] * quantum;
-					const double want = tc.sculptHeights[static_cast<size_t>(tz * 32 + z) * 129 + static_cast<size_t>(tx * 32 + x)];
+					const double want = tc.sculptHeights[static_cast<size_t>(tz * 32 + z) * 129 + static_cast<size_t>(tx * 32 + x)] + 300.0;
 					REQUIRE(std::abs(metres - want) <= quantum * 0.51);
 				}
 		}
@@ -227,7 +228,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 	REQUIRE(back.sculptHeights.size() == 33u * 33u);
 	for (int z = 0; z <= 32; ++z)
 		for (int x = 0; x <= 32; ++x)
-			REQUIRE(std::abs(static_cast<double>(back.sculptHeights[static_cast<size_t>(z) * 33 + x]) - tc.sculptHeights[static_cast<size_t>(32 + z) * 129 + static_cast<size_t>(64 + x)]) <= quantum * 0.51);
+			REQUIRE(std::abs(static_cast<double>(back.sculptHeights[static_cast<size_t>(z) * 33 + x]) - (tc.sculptHeights[static_cast<size_t>(32 + z) * 129 + static_cast<size_t>(64 + x)] + 300.0)) <= quantum * 0.51);
 	he_test::removeAllQuiet(dir);
 }
 
