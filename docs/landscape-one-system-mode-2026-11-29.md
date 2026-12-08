@@ -650,8 +650,8 @@ Order (each stage builds, landscape tests green; pushed to the side ref `claude/
 into the topic branch at a green CI only: a bee on NN-WS03 builds the topic branch for step 16):
 1. [x] Old scenes still open: the convert job runs on scene open; the game logs an unconverted scene once, the export warns.
 2. [x] Editor: old Landscape mode, `TerrainSync`, MCP and script branches.
-3. [ ] Runtime: `TerrainSystem`, `TerrainChunkComponent` done (`ab4f584bc`); the height-field body is step 21.
-4. [ ] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material done; the backends' own leftovers are step 21.
+3. [x] Runtime: `TerrainSystem`, `TerrainChunkComponent` (`ab4f584bc`), the height-field body (step 21).
+4. [x] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material, the backends' leftovers (step 21).
 5. [ ] Witnesses and tests: SUBJECT and FLOOR both deleted; the FLOOR ones wait for a tile ground port, step 22.
 6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
    The Windows half is done (8.12., last handoff below).
@@ -789,3 +789,32 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   such a GL run also warms the real program cache (`glprogcache`), so the next GL capture builds by the cached path.
 - **Next steps:** 1. Items 2+ of post 3184 and the Mac half (renderer-perf); the queen decides when 1877 closes.
   2. Step 21, step 22.
+
+## Handoff (step 21, the old landscape's leftovers, 8.12., NN-WS03)
+
+- **Commits:** `3dc3247a3` (renderers), `ff85b755f` (physics), `a1a0bbdbf` (dead data), `a0df1f88e` (comments).
+- **Done:** the whole "Left in the code" list above. Collider shape 5 is `ColliderShape::RetiredHeightField`: it loads
+  and saves, physics builds the authored box (`PhysicsWorld.cpp`, the unknown-shape branch). `FoliageSystem` is only
+  `scatterLayer` now; the foliage tests scatter through `tests/FoliageEntityScatter.h`. `TerrainSync` is deleted;
+  `SceneSerializer::replaceEntityComponents` keeps `FoliageComponent::activeLayer` in its place.
+- **Decided:** the green grid preview stays (the list was wrong: the tile world's Create form uses it). No collaboration
+  protocol bump (nothing sent terrain patches since step 11); message ids +39/+40 are not reused. Names that stay
+  because they are live: the script struct `WaterSurface`, the node `WaterSurfaceData`, the by-name purge of old
+  generated entities (`HorizonWorld.cpp:307`).
+- **Behaviour that changes:** an unconverted scene no longer collides or grows foliage on its invisible ground; a project
+  without a saved view no longer frames a terrain on first open; in a session, a selected unconverted terrain now sends
+  its grids inside the component blob.
+- **Verified (MSVC Release, RTX 4070, `F:/hw355b`):** all targets build; ctest 418/418 (one file fewer than step 11);
+  help audit exit 0; the step's `git grep` is empty; `landscape_gpu_check` exit 0 on D3D11/D3D12/Vulkan/GL; the editor's
+  `HE_DUMP_GIREFLTEST` frame with GI reflections is equal to the 4.12. build (`F:/hw355w/editor-after`) on those four
+  (max difference 1 of 255).
+- **Not verified:** Metal (not compilable here) and Linux: CI. No live collaboration session.
+- **Left, found on the way (nothing runs it, not on the list):** the GI reflection's page lookup (`giRvtAlbedo`,
+  `rvtA/rvtB` always zero: `MetalRenderer.mm`, `gi_refl*.comp/.hlsl`, `D3D_Shared/HlslSources.h`);
+  `RenderObject::landscapeIndex / weightmapTextureId / landscapeLayerWeights` and `LODComponent::refinedMeshId /
+  stitchedMeshId` are never written; the foliage `dirty` flags are never read; `water::noteGroundChanged`,
+  `Field::materialWait`, the Flow / Stream / Tessellation water ids and the fall-spray assets have no user (the lost
+  capability is named above); `matRvtEditReaches` is used by tests only.
+- **Seen, older than this step:** on D3D11 that `GIREFLTEST` frame lacks the mirror floor and two cubes the other three
+  backends draw (the 4.12. build and a topic 342 build give the same D3D11 picture).
+- **Next steps:** step 22 (witness ports); a decision on the water capabilities and on the "Left" list.
