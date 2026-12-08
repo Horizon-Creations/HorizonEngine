@@ -18529,7 +18529,9 @@ bool D3D12Renderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
     std::vector<UIRenderObject> saved;
     saved.swap(p.m_renderWorld.uiObjects);
     p.m_renderWorld.uiObjects = uiObjects;
-    p.renderUIPass12(cl, static_cast<int>(fi), static_cast<int>(W), static_cast<int>(H), m_contentManager);
+    // The image's own target (in RENDER_TARGET by now, either path above) for the backdrop snapshots.
+    p.renderUIPass12(cl, static_cast<int>(fi), static_cast<int>(W), static_cast<int>(H), m_contentManager,
+                     target.Get(), rtv);
     p.m_renderWorld.uiObjects.swap(saved);
 
     p.barrier12(cl, target.Get(), targetState, D3D12_RESOURCE_STATE_COPY_SOURCE);
