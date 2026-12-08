@@ -822,3 +822,43 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
 - **Seen, older than this step:** on D3D11 that `GIREFLTEST` frame lacks the mirror floor and two cubes the other three
   backends draw (the 4.12. build and a topic 342 build give the same D3D11 picture).
 - **Next steps:** step 22 (witness ports); a decision on the water capabilities and on the "Left" list.
+
+## Handoff (step 22, tile ground witnesses and guards, 8.12., NN-WS03)
+
+- **Commits:** `c1424f899`, `67e1c6c22`, `105b8397f`, `e7e22bc4b`, then the merge of origin (release/0.8.0's UI backdrop).
+- **Witnesses:** all of step 11's port list run on tiles, in `src/HE_Editor/DumpGroundWitnesses.cpp`, same switches and
+  views. Each authors a `TerrainComponent` as before and the editor's scene conversion makes tiles; the camera moves with
+  the scene, so positions in the log are the moved ones. A witness that places something afterwards adds
+  `m_dumpGroundShift`. TEXARRAY / TEXBOMB stand on 128 m at y 274.24, FOLIAGETEST on 512 m (was 400).
+- **Struck knobs:** TRAILTESS and TRAILDRAG's refine / LOD / seam numbers (no tessellated trails on tiles); WATERTESS,
+  spray and fall logs, per-sheet logs (one water material, no spray); SAVESCENE / AUTOLANDSAVE (scene files for perf
+  runs); FOLIAGETEST's scatter time (jobs).
+- **Guards:** `tests/test_landscape_edit.cpp`, cases "tile ground guards: ...": layers 4..11 in the atlas uploads, the
+  collider follows sculpt and undo, foliage re-scatters after sculpt and repaint, the water sheet follows a sculpt.
+- **Bugs fixed on the way:** collider and foliage did not follow an edit; the atlas asked for more than 2048 array layers,
+  so 128 / 256 m tile worlds drew nothing (D3D12, Vulkan); a converted terrain's height offset was outside the pack's
+  range; the conversion dropped `stream`, `streamDepth`, the outline and more, so a stream became a flat sheet for good.
+- **CI:** `he_vk_imagetests.py` cases `layer_meshes` and `underwater` and the Windows layer-mesh step are back.
+  `landscape` and `gi_stripes` are not: they stood on LANDSCAPELAYERS.
+- **Verified (MSVC Release, RTX 4070, `F:/hw355b`):** ctest 418/418 before and after the merge of origin; help audit; every
+  witness run hidden on D3D12 and its frame looked at; TRAILTEST against a control; ARRIVE early = mid, 0 pixels apart;
+  GIREFIT logs two grids on D3D12 and Vulkan; `layer_meshes` on D3D11 / D3D12 / Vulkan, `underwater` on Vulkan.
+- **Not verified:** Metal, GL, Linux / lavapipe (CI). The Mountains texture arrays are not in this machine's cache: the
+  frames used placeholders from `landscape_tex_gen`, so material looks are not judged. No picture was compared with one
+  from before step 11. AUTOLANDMIX / GROUP / SIZE were not run. No timings. The ~35 scripts under `scripts/` that call
+  these witnesses were not run.
+- **Found, not fixed:**
+  - GI off Metal: only Metal reads `RenderWorld::tileLandscapeBounds`, so the probe grid fits mesh objects only (a tile
+    world without meshes gets none). The mirror witnesses show sky where the ground should be (seen D3D12, Vulkan).
+  - Vulkan: the TLAS is kept when its buffer is large enough although the structure was created smaller
+    (`VulkanRenderer.cpp` ~16396): a validation error when an instance is added (GIREFIT shows it).
+  - Floating origin: materials read absolute positions, the trail field holds scene positions and `FloatingOrigin` does
+    not shift it. With an origin of (64, 0, 64) no footprint showed. Water ripples likely the same (code only).
+  - A converted flat terrain gets a 1 m height range and edits clamp to it (`LandscapeEdit.cpp:428`; code only).
+  - From the code only: the tile navmesh does not rebuild after an edit (GI clipmap likely too), and a sleeping body on a
+    replaced ground field is not woken.
+  - Step 11's two other deleted guards (0..1 UVs under a layer blend, the water material's id) were not in this step.
+- **Waiting for the owner (Hive request 202, open, nothing built):** per-body Flow / Stream / Tessellated materials,
+  spray at a fall, the underside only for a camera in the body.
+- **Next steps:** 1. the water answer. 2. the tile ground in the probe grid and the ray structure off Metal. 3. the Vulkan
+  TLAS size. 4. read CI on this branch.
