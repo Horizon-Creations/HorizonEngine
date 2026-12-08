@@ -3,14 +3,13 @@
 //
 // What this file holds the layer list to: an old scene loads into layer 0 and
 // saves byte for byte as before; layers scatter, paint and draw independently;
-// every layer's assets reach an export. The collab half (one mask grid per
-// layer) is in test_terrain_sync.cpp, the Landscape panel's brush in
+// every layer's assets reach an export. The Landscape panel's brush is in
 // test_terrain_tools_ui.cpp.
 #include "doctest.h"
 #include "../src/HE_Rendering/src/FoliageExtract.h"
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonScene/FoliagePaint.h>
-#include <HorizonScene/FoliageSystem.h>
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/SceneSystems.h>
@@ -255,7 +254,7 @@ TEST_CASE("Foliage layers: each layer scatters on its own, and layer 0 as it alw
 		FoliageComponent f;
 		f.layers[0] = grassLayer(42);
 		const Entity e = makeLand(w, f);
-		FoliageSystem::update(w);
+		scatterEntityFoliage(w);
 		alone = w.registry().get<FoliageComponent>(e).layers[0].cachedInstances;
 		REQUIRE(alone.size() == 720u);   // 60 * 60 * 0.2
 	}
@@ -266,7 +265,7 @@ TEST_CASE("Foliage layers: each layer scatters on its own, and layer 0 as it alw
 	fol.layers.push_back(grassLayer(43));
 	fol.layers[1].density = 0.05f;
 	const Entity e = makeLand(world, fol);
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	auto& live = world.registry().get<FoliageComponent>(e);
 	REQUIRE(live.layers[0].cachedInstances.size() == alone.size());
 	CHECK(std::equal(alone.begin(), alone.end(), live.layers[0].cachedInstances.begin()));
@@ -280,7 +279,7 @@ TEST_CASE("Foliage layers: each layer scatters on its own, and layer 0 as it alw
 	REQUIRE(FoliagePaint::paint(live.layers[1], world.registry().get<TerrainComponent>(e),
 	                            0.0f, 0.0f, 20.0f, 0.0f, 1.0f, 0.0f));
 	CHECK_FALSE(live.layers[0].dirty);
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	CHECK(live.layers[0].store == store0);
 	CHECK(live.layers[1].store != store1);
 	CHECK(live.layers[1].cachedInstances.size() < 180u);
@@ -288,15 +287,9 @@ TEST_CASE("Foliage layers: each layer scatters on its own, and layer 0 as it alw
 
 	// The ground moving (the component's own flag) re-scatters every layer.
 	live.dirty = true;
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	CHECK(live.layers[0].store != store0);
 	CHECK(std::equal(alone.begin(), alone.end(), live.layers[0].cachedInstances.begin()));
-
-	// Adding or removing a layer is a change a retained RenderWorld must hear of.
-	const uint32_t rev2 = live.revision;
-	live.layers.pop_back();
-	FoliageSystem::update(world);
-	CHECK(live.revision > rev2);
 }
 
 TEST_CASE("Foliage layers: the extraction draws every visible layer with its own mesh")
@@ -309,7 +302,7 @@ TEST_CASE("Foliage layers: the extraction draws every visible layer with its own
 	fol.layers[1].materialAssetId = HE::UUID{ 0x77, 0x88 };
 	fol.layers[1].castsShadow     = false;
 	const Entity e = makeLand(world, fol);
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 
 	auto meshesDrawn = [&](RenderWorld& out) {
 		std::unordered_set<HE::UUID> meshes;
@@ -404,4 +397,19 @@ TEST_CASE("Foliage layers: a new layer gets a seed of its own and becomes the ac
 	CHECK(fol.activeIndex() == 2u);
 	fol.activeLayer = -4;
 	CHECK(fol.activeIndex() == 0u);
+}
+
+TEST_CASE("Foliage layers: replacing an entity's components keeps the editor's active layer")
+{
+	HorizonWorld world;
+	const Entity e = world.createEntity("Landscape");
+	FoliageComponent fol;
+	fol.layers.resize(3);
+	world.registry().emplace<FoliageComponent>(e, fol);
+	SceneSerializer ser;
+	const std::vector<uint8_t> blob = ser.serializeEntityComponents(world, e);
+
+	world.registry().get<FoliageComponent>(e).activeLayer = 2;
+	REQUIRE(ser.replaceEntityComponents(world, e, blob));
+	CHECK(world.registry().get<FoliageComponent>(e).activeLayer == 2);
 }

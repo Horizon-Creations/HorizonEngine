@@ -1,4 +1,4 @@
-// Foliage on the world-scale landscape (Thema 326, step 3): the tile adapter, the scatter core that is shared with the single landscape,
+// Foliage on the world-scale landscape (Thema 326, step 3): the tile adapter, the scatter core,
 // and LandscapeFoliage, which scatters each (tile, layer) near the camera and lets go of it again. Real scatter, no timing.
 #include "doctest.h"
 #include <HorizonScene/Components/FoliageComponent.h>
@@ -123,42 +123,21 @@ TEST_CASE("landscape tile terrain: a tile as a TerrainComponent keeps its height
 	CHECK(landscapeTileTerrain(broken, {}).sizeX == 0.0f);
 }
 
-TEST_CASE("foliage: the public scatter is the entity path's scatter, instance for instance")
+TEST_CASE("foliage: rescattering a layer replaces its instances instead of piling them up")
 {
 	const ProceduralLandscapeSource src([] { ProceduralLandscapeParams p; p.geometry = smallGeometry(); p.tilesX = p.tilesZ = 3; return p; }());
 	const TerrainComponent tc = landscapeTileTerrain(src.generate({ 1, 1 }), { kMin, kScale });
 
-	FoliageLayer viaApi = grass(0.002f, 100.0f, 5);
-	viaApi.slopeMax = 0.3f;
-	viaApi.heightMin = 100.0f;
-	viaApi.weightLayer = 2;
-	FoliageSystem::scatterLayer(tc, glm::vec3(0.0f), viaApi);
-
-	HorizonWorld w;
-	const Entity e = w.createEntity("Terrain");
-	w.registry().emplace<TerrainComponent>(e, tc);
-	FoliageComponent fol;
-	fol.layers[0] = grass(0.002f, 100.0f, 5);
-	fol.layers[0].slopeMax = 0.3f;
-	fol.layers[0].heightMin = 100.0f;
-	fol.layers[0].weightLayer = 2;
-	w.registry().emplace<FoliageComponent>(e, fol);
-	FoliageSystem::update(w);
-	const FoliageLayer& viaEntity = w.registry().get<FoliageComponent>(e).layers[0];
-
-	REQUIRE(viaApi.store);
-	REQUIRE(viaEntity.store);
-	REQUIRE(viaApi.cachedInstances.size() == viaEntity.cachedInstances.size());
-	CHECK(viaApi.cachedInstances.size() > 0);
-	CHECK(std::memcmp(viaApi.cachedInstances.data(), viaEntity.cachedInstances.data(), viaApi.cachedInstances.size() * sizeof(glm::mat4)) == 0);
-	REQUIRE(viaApi.store->local.size() == viaEntity.store->local.size());
-	CHECK(std::memcmp(viaApi.store->local.data(), viaEntity.store->local.data(), viaApi.store->local.size() * sizeof(glm::mat4)) == 0);
-	CHECK(viaApi.store->buckets.size() == viaEntity.store->buckets.size());
-
-	// rescattering clears first: calling it twice does not pile up
-	const size_t n = viaApi.cachedInstances.size();
-	FoliageSystem::scatterLayer(tc, glm::vec3(0.0f), viaApi);
-	CHECK(viaApi.cachedInstances.size() == n);
+	FoliageLayer layer = grass(0.002f, 100.0f, 5);
+	layer.slopeMax = 0.3f;
+	layer.heightMin = 100.0f;
+	layer.weightLayer = 2;
+	FoliageSystem::scatterLayer(tc, glm::vec3(0.0f), layer);
+	REQUIRE(layer.store);
+	const size_t n = layer.cachedInstances.size();
+	CHECK(n > 0);
+	FoliageSystem::scatterLayer(tc, glm::vec3(0.0f), layer);
+	CHECK(layer.cachedInstances.size() == n);
 }
 
 TEST_CASE("landscape foliage: each tile near the camera is scattered on its own, on the ground, the same every time, and let go of when far")

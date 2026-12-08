@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include "TestFsUtil.h"
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonScene.h>
 #include <HorizonScene/FoliageSystem.h>
 #include <HorizonScene/FoliagePaint.h>
@@ -28,33 +29,10 @@ TEST_CASE("FoliageSystem generates expected number of instances")
     fol.dirty       = true;
     reg.emplace<FoliageComponent>(e, fol);
 
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
 
     const auto& f = reg.get<FoliageComponent>(e);
-    CHECK(!f.dirty);
     CHECK(f.layers[0].cachedInstances.size() == 250u);
-}
-
-TEST_CASE("FoliageSystem clears dirty flag after update")
-{
-    HorizonWorld world;
-    auto& reg = world.registry();
-    auto e = world.createEntity("T");
-    reg.emplace<TerrainComponent>(e, TerrainComponent{});
-
-    FoliageComponent fol;
-    fol.layers[0].meshAssetId = HE::UUID{1,0};
-    fol.layers[0].density = 0.01f;
-    fol.dirty = true;
-    reg.emplace<FoliageComponent>(e, fol);
-
-    FoliageSystem::update(world);
-    CHECK(!reg.get<FoliageComponent>(e).dirty);
-
-    // Second update with dirty=false should not regenerate
-    const size_t before = reg.get<FoliageComponent>(e).layers[0].cachedInstances.size();
-    FoliageSystem::update(world); // dirty=false → no-op
-    CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.size() == before);
 }
 
 TEST_CASE("FoliageSystem instances are deterministic across calls")
@@ -68,7 +46,7 @@ TEST_CASE("FoliageSystem instances are deterministic across calls")
         reg.emplace<TerrainComponent>(e, tc);
         FoliageComponent fol; fol.layers[0].meshAssetId = HE::UUID{1,0}; fol.layers[0].density = 0.5f; fol.layers[0].seed = 7;
         reg.emplace<FoliageComponent>(e, fol);
-        FoliageSystem::update(w);
+        scatterEntityFoliage(w);
         return reg.get<FoliageComponent>(e).layers[0].cachedInstances;
     };
 
@@ -80,23 +58,6 @@ TEST_CASE("FoliageSystem instances are deterministic across calls")
     REQUIRE(i1.size() == i2.size());
     for (size_t k = 0; k < i1.size(); ++k)
         CHECK(i1[k] == i2[k]);
-}
-
-TEST_CASE("FoliageSystem skips entities without TerrainComponent")
-{
-    HorizonWorld world;
-    auto& reg = world.registry();
-    auto e = world.createEntity("NoTerrain");
-
-    FoliageComponent fol;
-    fol.layers[0].meshAssetId = HE::UUID{1,0};
-    fol.layers[0].density = 1.f;
-    fol.dirty = true;
-    reg.emplace<FoliageComponent>(e, fol);
-
-    FoliageSystem::update(world); // should not crash
-    // Without TerrainComponent the view won't match this entity; dirty is still true
-    CHECK(reg.get<FoliageComponent>(e).dirty);
 }
 
 TEST_CASE("FoliageSystem skips FoliageComponent with null mesh")
@@ -112,7 +73,7 @@ TEST_CASE("FoliageSystem skips FoliageComponent with null mesh")
     fol.dirty = true;
     reg.emplace<FoliageComponent>(e, fol);
 
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     // dirty=false but cachedInstances should be empty (skipped due to null mesh)
     CHECK(!reg.get<FoliageComponent>(e).dirty);
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.empty());
@@ -135,7 +96,7 @@ TEST_CASE("FoliageSystem places instances at terrain height")
     fol.dirty = true;
     reg.emplace<FoliageComponent>(e, fol);
 
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
 
     const auto& instances = reg.get<FoliageComponent>(e).layers[0].cachedInstances;
     REQUIRE(!instances.empty());
@@ -222,7 +183,7 @@ TEST_CASE("FoliagePaint allocates a full mask that changes nothing")
     HorizonWorld world;
     auto& reg = world.registry();
     auto e = makeMaskedLayer(world);
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     const std::vector<glm::mat4> uniform = reg.get<FoliageComponent>(e).layers[0].cachedInstances;
     REQUIRE(uniform.size() == 2000u);   // 100*100*0.2
 
@@ -234,7 +195,7 @@ TEST_CASE("FoliagePaint allocates a full mask that changes nothing")
     CHECK(FoliagePaint::coverage(fol.layers[0]) == doctest::Approx(1.0f));
 
     // A full mask is the uniform layer: same count, same poses, same order.
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     const auto& masked = reg.get<FoliageComponent>(e).layers[0].cachedInstances;
     REQUIRE(masked.size() == uniform.size());
     for (size_t i = 0; i < masked.size(); ++i) CHECK(masked[i] == uniform[i]);
@@ -250,7 +211,7 @@ TEST_CASE("FoliagePaint erase leaves the circle empty and the rest untouched")
     HorizonWorld world;
     auto& reg = world.registry();
     auto e = makeMaskedLayer(world);
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     const std::vector<glm::mat4> uniform = reg.get<FoliageComponent>(e).layers[0].cachedInstances;
 
     auto& fol = reg.get<FoliageComponent>(e);
@@ -263,7 +224,7 @@ TEST_CASE("FoliagePaint erase leaves the circle empty and the rest untouched")
     CHECK(FoliagePaint::sample(fol.layers[0], tc, -40.f, 40.f) == doctest::Approx(1.0f));
     CHECK(FoliagePaint::coverage(fol.layers[0]) < 1.0f);
 
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     const auto& masked = reg.get<FoliageComponent>(e).layers[0].cachedInstances;
     CHECK(masked.size() < uniform.size());
     CHECK(!masked.empty());
@@ -302,7 +263,7 @@ TEST_CASE("FoliagePaint half-density target thins the scatter in proportion")
     FoliagePaint::fillMask(fol.layers[0], 0.5f);
     CHECK(FoliagePaint::coverage(fol.layers[0]) == doctest::Approx(0.5f).epsilon(0.01));
 
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     const size_t n = reg.get<FoliageComponent>(e).layers[0].cachedInstances.size();
     // 5000 candidates kept with probability 0.5 → 2500 ± a generous band.
     CHECK(n > 2200u);
@@ -311,14 +272,14 @@ TEST_CASE("FoliagePaint half-density target thins the scatter in proportion")
     // Fill at 0 → nothing at all, dirty again.
     FoliagePaint::fillMask(fol.layers[0], 0.0f);
     CHECK(fol.layers[0].dirty);
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.empty());
 
     // Clearing the mask is back to the uniform layer.
     FoliagePaint::clearMask(fol.layers[0]);
     CHECK(fol.layers[0].densityMask.empty());
     CHECK(fol.layers[0].dirty);
-    FoliageSystem::update(world);
+    scatterEntityFoliage(world);
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.size() == 5000u);
 }
 

@@ -29,7 +29,7 @@
 #include <HorizonRendering/RenderPass.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderWorld.h>
-#include <HorizonScene/FoliageSystem.h>
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/LayerMeshPresets.h>
 #include <HorizonScene/SceneSystems.h>
@@ -111,7 +111,7 @@ namespace
 					REQUIRE(cm.loadAsset(HE::layerMeshLevelPath(kind, n)) == HE::layerMeshLevelId(kind, n));
 			}
 			reg.emplace<FoliageComponent>(terrain, fol);
-			FoliageSystem::update(world);
+			scatterEntityFoliage(world);
 		}
 
 		FoliageComponent& fol() { return world.registry().get<FoliageComponent>(terrain); }
@@ -370,7 +370,7 @@ TEST_CASE("Layer meshes: one walk per frame, and the next frame sees a changed r
 
 	// Outside the frame, an edit and a re-scatter: the next frame is a new walk with fewer plants.
 	for (FoliageLayer& l : land.fol().layers) { l.slopeMax = 0.0f; l.dirty = true; }
-	FoliageSystem::update(land.world);
+	scatterEntityFoliage(land.world);
 	{
 		RenderExtractor::FrameScope frame(ex);
 		ex.extract(land.world, rw, 16.0f / 9.0f, &kAcross);

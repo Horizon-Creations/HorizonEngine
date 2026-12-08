@@ -12,14 +12,13 @@
 namespace TerrainSculpt
 {
 
-// Only the chunks under the rect have to be rebuilt. `dirty` is left alone:
-// setting it would rebuild all 64+ of them, which is the difference between a
-// brush and a regeneration. Public so a caller that edits sculptHeights
-// directly outside this file's own ops (WaterLake.cpp's ground-patch restore,
-// Thema 174 Schritt 14) can mark the same rect dirty the same way.
+// Only the rect under the brush changed. `dirty` is left alone: that one means
+// "all of it", which is the difference between a brush and a regeneration.
+// Public so a caller that edits sculptHeights directly outside this file's own
+// ops (WaterLake.cpp's ground-patch restore, Thema 174 Schritt 14) can mark the
+// same rect dirty the same way.
 void markRegionDirty(TerrainComponent& tc, float mnX, float mnZ, float mxX, float mxZ)
 {
-    tc.rvtJournal.noteRect(mnX, mnZ, mxX, mxZ, TerrainComponent::RvtJournal::kHeight);   // the Runtime Virtual Texture pages under it are stale too
     if (tc.regionDirty)
     {
         tc.dirtyMinX = std::min(tc.dirtyMinX, mnX); tc.dirtyMaxX = std::max(tc.dirtyMaxX, mxX);

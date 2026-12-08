@@ -30,8 +30,8 @@ namespace HE
 static_assert(PhysicsWorld::kGroundOwner == 0xFFFFFFFEu, "LandscapeRuntime's default ground owner is PhysicsWorld::kGroundOwner");
 namespace
 {
-// A key over what a layer's scatter depends on (not the runtime state, not the mask, which a tile landscape ignores). FoliageSystem does not
-// bump FoliageComponent::revision for an entity without a TerrainComponent, so the runtime keeps its own.
+// A key over what a layer's scatter depends on (not the runtime state, not the mask, which a tile landscape ignores): nothing else
+// watches the landscape's layer settings, so the runtime does.
 uint64_t foliageKey(const std::vector<FoliageLayer>& layers, bool visible)
 {
 	uint64_t h = 1469598103934665603ull;

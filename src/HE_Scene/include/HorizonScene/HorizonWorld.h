@@ -109,7 +109,7 @@ public:
 	// The application's HE::LandscapeRuntime, if the scene streams one (null otherwise); not owned,
 	// not touched by clear() — the application sets it once per frame (GameApplication/EditorApplication),
 	// whatever HorizonWorld clear() does to the rest. The render extractor reads it to put the resident
-	// tiles' height clipmap into RenderWorld::heightfields, same as a TerrainComponent's builtField.
+	// tiles' height clipmap into RenderWorld::heightfields.
 	const HE::LandscapeRuntime* landscapeRuntime() const { return m_landscapeRuntime; }
 	void setLandscapeRuntime(const HE::LandscapeRuntime* runtime) { m_landscapeRuntime = runtime; }
 

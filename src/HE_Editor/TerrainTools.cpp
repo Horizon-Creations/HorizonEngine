@@ -232,11 +232,9 @@ namespace
 	// every call; `seed`, `densityMask` and `visible` are the editor's own and are never
 	// touched. A layer nobody tagged — hand-added, or from a different asset/entry — is
 	// never read or written, so this never clobbers what the author tuned (the same
-	// add-only promise `applyGroupMeshes` makes, plus update). Spawning itself stays
-	// FoliageSystem's: this only sets the fields it already scatters from and flags the
-	// layer dirty, so the next `FoliageSystem::update()` (not this call) does the actual
-	// per-frame work — no placement work happens here. Returns how many entries were
-	// added or refreshed.
+	// add-only promise `applyGroupMeshes` makes, plus update). No placement happens
+	// here: this only sets the fields the tile runtime scatters from. Returns how many
+	// entries were added or refreshed.
 	int applyFoliageSet(AppContext& ctx, entt::registry& reg, entt::entity terrain,
 	                     HE::UUID setId, const LandscapeFoliageLayerAsset& set)
 	{

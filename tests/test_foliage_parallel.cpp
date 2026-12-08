@@ -12,7 +12,7 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/SkyNoise3D.h>
-#include <HorizonScene/FoliageSystem.h>
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
@@ -72,7 +72,7 @@ namespace
 				}
 			}
 			reg.emplace<FoliageComponent>(terrain, fol);
-			FoliageSystem::update(world);
+			scatterEntityFoliage(world);
 			for (const FoliageLayer& l : reg.get<FoliageComponent>(terrain).layers) REQUIRE(l.store);
 		}
 	};
@@ -270,7 +270,7 @@ TEST_CASE("Foliage extract bench: moving camera, one thread against the pool" * 
 		l.dirty = true;
 	}
 	fol.dirty = true;
-	FoliageSystem::update(f.world);
+	scatterEntityFoliage(f.world);
 	size_t total = 0;
 	for (const FoliageLayer& l : fol.layers) total += l.store ? l.store->local.size() : 0;
 	std::printf("[bench] %zu stored instances\n", total);
@@ -295,66 +295,6 @@ TEST_CASE("Foliage extract bench: moving camera, one thread against the pool" * 
 	}
 	std::printf("[bench] whole extract, moving camera, median of 600: one thread %.3f ms, pool %.3f ms\n",
 	            median(serial), median(pool));
-}
-
-// ── The scatter: layers as pool jobs ──────────────────────────────────────────
-TEST_CASE("Foliage scatter: layers scattered together are the layers scattered alone")
-{
-	auto makeLayer = [](int i) {
-		FoliageLayer l;
-		l.meshAssetId  = HE::kDefaultCubeMeshId;
-		l.density      = 0.02f + 0.01f * static_cast<float>(i);
-		l.seed         = 100 + 31 * i;
-		l.minScale     = 0.5f + 0.1f * static_cast<float>(i);
-		l.bucketSize   = (i % 2) ? 32.0f : 64.0f;
-		return l;
-	};
-	auto makeWorld = [](HorizonWorld& w, const std::vector<FoliageLayer>& layers) {
-		auto& reg = w.registry();
-		const entt::entity t = w.createEntity("Terrain");
-		TransformComponent tf; tf.position = { 3.0f, 1.0f, -2.0f };
-		reg.emplace_or_replace<TransformComponent>(t, tf);
-		TerrainComponent tc;
-		tc.sizeX = tc.sizeZ = 300.0f; tc.heightScale = 4.0f; tc.seed = 9;
-		reg.emplace<TerrainComponent>(t, tc);
-		FoliageComponent fol;
-		fol.layers = layers;
-		reg.emplace<FoliageComponent>(t, fol);
-		FoliageSystem::update(w);
-		return t;
-	};
-
-	std::vector<FoliageLayer> layers;
-	for (int i = 0; i < 5; ++i) layers.push_back(makeLayer(i));
-	HorizonWorld together;
-	const entt::entity tt = makeWorld(together, layers);
-	const FoliageComponent& all = together.registry().get<FoliageComponent>(tt);
-	REQUIRE(all.layers.size() == 5u);
-
-	for (int i = 0; i < 5; ++i)
-	{
-		HorizonWorld alone;
-		const entt::entity ta = makeWorld(alone, { layers[static_cast<size_t>(i)] });
-		const FoliageLayer& a = alone.registry().get<FoliageComponent>(ta).layers[0];
-		const FoliageLayer& b = all.layers[static_cast<size_t>(i)];
-		REQUIRE(a.store);
-		REQUIRE(b.store);
-		REQUIRE(a.cachedInstances.size() == b.cachedInstances.size());
-		CHECK(a.cachedInstances.size() > 100u);
-		CHECK(sameBytes(a.cachedInstances.data(), b.cachedInstances.data(), a.cachedInstances.size() * sizeof(glm::mat4)));
-		REQUIRE(a.store->local.size() == b.store->local.size());
-		CHECK(sameBytes(a.store->local.data(), b.store->local.data(), a.store->local.size() * sizeof(glm::mat4)));
-		REQUIRE(a.store->buckets.size() == b.store->buckets.size());
-	}
-	// Dirtying one layer afterwards re-scatters that layer alone and leaves the others' stores untouched.
-	FoliageComponent& mut = together.registry().get<FoliageComponent>(tt);
-	const auto keep = mut.layers[3].store;
-	const uint32_t rev = mut.revision;
-	mut.layers[1].dirty = true;
-	FoliageSystem::update(together);
-	CHECK(mut.layers[3].store == keep);
-	CHECK(mut.revision == rev + 1);
-	CHECK(mut.layers[1].store);
 }
 
 // ── Bench (not run by default): the sky noise volume's cost (Thema 238) ───────────

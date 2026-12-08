@@ -14,7 +14,6 @@
 #include "CollabDocSync.h"   // DocMirror for the two documents the editor owns
 #include "CollabUndo.h"
 #include "StructuralSync.h"  // StructPassGate: when the per-frame structure diff runs
-#include "TerrainSync.h"     // an entity's component blob without its grids
 #include "SceneAutosave.h"   // the solo recovery snapshot, independent of a session
 #include "AssetAutosave.h"   // the same for dirty asset tabs
 #include "NotificationStore.h"

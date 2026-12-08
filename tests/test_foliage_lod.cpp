@@ -14,7 +14,7 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/RenderPass.h>
 #include <HorizonRendering/RenderWorld.h>
-#include <HorizonScene/FoliageSystem.h>
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/SceneSystems.h>
@@ -76,7 +76,7 @@ namespace
 			l.lods          = std::move(lods);
 			l.lodHysteresis = hysteresis;
 			reg.emplace<FoliageComponent>(terrain, fol);
-			FoliageSystem::update(world);
+			scatterEntityFoliage(world);
 			REQUIRE(layer().store);
 			REQUIRE(layer().store->local.size() > 1000u);
 		}
@@ -474,7 +474,7 @@ TEST_CASE("Foliage levels: a layer of one scale keeps the plain distance rule")
 	Field f({ lod(30.0f, HE::kDefaultQuadMeshId) }, 0.0f);
 	f.layer().minScale = f.layer().maxScale = 1.0f;
 	f.layer().dirty = true;
-	FoliageSystem::update(f.world);
+	scatterEntityFoliage(f.world);
 	const glm::vec3 cam(0.0f, 2.0f, 0.0f);
 	RenderExtractor ex;
 	const auto got = levelsOf(drawn(extractWith(ex, f, cam)), { HE::kDefaultCubeMeshId, HE::kDefaultQuadMeshId });
@@ -534,7 +534,7 @@ TEST_CASE("Foliage levels: the level memory follows the stores, so a re-scatter 
 	for (int i = 0; i < 5; ++i)   // what a held sculpt brush does: a new store every frame
 	{
 		f.layer().dirty = true;
-		FoliageSystem::update(f.world);
+		scatterEntityFoliage(f.world);
 		extractOnce();
 		REQUIRE(mem.layers.size() == 1u);
 		CHECK(mem.layers.begin()->first == f.layer().store.get());
@@ -585,27 +585,6 @@ TEST_CASE("Foliage levels: each level's cluster box holds that level's mesh at e
 }
 
 // ─── Settings, file, export ─────────────────────────────────────────────────
-
-TEST_CASE("Foliage levels: a change to a level bumps the revision, without a re-scatter")
-{
-	Field f({ lod(30.0f, HE::kDefaultQuadMeshId) });
-	auto& comp = f.world.registry().get<FoliageComponent>(f.terrain);
-	const auto store = f.layer().store;
-	const uint32_t r0 = comp.revision;
-	f.layer().lods[0].distance = 35.0f;
-	FoliageSystem::update(f.world);
-	CHECK(comp.revision == r0 + 1);
-	f.layer().lods[0].density = 0.5f;
-	FoliageSystem::update(f.world);
-	CHECK(comp.revision == r0 + 2);
-	f.layer().lods.push_back(lod(60.0f));
-	FoliageSystem::update(f.world);
-	CHECK(comp.revision == r0 + 3);
-	f.layer().lodHysteresis = 4.0f;
-	FoliageSystem::update(f.world);
-	CHECK(comp.revision == r0 + 4);
-	CHECK(f.layer().store == store);   // the same scatter all along
-}
 
 TEST_CASE("Foliage levels: they save and load in both forms, sorted and clamped, and a layer without them writes no key")
 {

@@ -11,7 +11,6 @@
 #include "HorizonScene/WeatherSystem.h"
 #include "HorizonScene/ParticleSystem.h"
 #include "HorizonScene/RopeTrailSystem.h"
-#include "HorizonScene/FoliageSystem.h"
 #include "HorizonScene/LODSystem.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/Components/WeatherComponent.h"
@@ -160,7 +159,6 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
         pushGpuParticleParams(world, renderer, cameraPos, dt, gpuParticles, clock, weather);
     }
     { HE_PROFILE_SCOPE_N("ParticleSystem"); ParticleSystem::update(world, cm, dt, physics); } // entity-bound emitters only — precipitation is WeatherSystem's own pool
-    { HE_PROFILE_SCOPE_N("Foliage");        FoliageSystem::update(world); }
     // Effect geometry like the particles above it, and ahead of LOD for the same
     // reason everything else is: LOD swaps meshes, and nothing that produces one
     // should run after it.

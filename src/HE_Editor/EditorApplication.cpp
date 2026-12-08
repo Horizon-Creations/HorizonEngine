@@ -721,10 +721,8 @@ void EditorApplication::OnInit()
 		if (!m_editorWorld->registry().valid(e)) return;
 		// Replace, not update: every blob on this wire is a whole entity's state
 		// (serializeEntityComponents at the sender, from every build that ever
-		// sent one), so a component it lacks was removed over there. A
-		// landscape's grids are the exception: they travel as patches
-		// (TerrainSync), so the blob has none and ours stay.
-		HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, blob);
+		// sent one), so a component it lacks was removed over there.
+		SceneSerializer().replaceEntityComponents(*m_editorWorld, e, blob);
 		// Mark the transform dirty so the renderer rebuilds its matrix; other
 		// components are read fresh each frame.
 		if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
@@ -839,12 +837,11 @@ void EditorApplication::OnInit()
 			if (e == entt::null) return;
 			// Both sides of a Components entry are whole states (EditorCommands
 			// records them so), so the undo can take a component away again.
-			// A landscape's grids in it come back here too; TerrainSync sends them.
-			HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, bytes);
+			SceneSerializer().replaceEntityComponents(*m_editorWorld, e, bytes);
 			if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
 				tc->dirty = true;
 			m_collab.publishComponents(static_cast<std::uint32_t>(entt::to_integral(e)),
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
+			                           SceneSerializer().serializeEntityComponents(*m_editorWorld, e));
 		});
 
 	// ── Authored-asset sync ──────────────────────────────────────────────────
@@ -5535,11 +5532,9 @@ void EditorApplication::OnRender(float dt)
 				// light, collider, script, name… Serializing one entity is cheap,
 				// and publishComponents hashes the result so an entity that is
 				// merely selected rather than edited sends nothing.
-				// A landscape's grids stay out (megabytes of base64 per frame);
-				// TerrainSync sends them as patches, whoever holds the entity.
 				{
 					const std::vector<std::uint8_t> comps =
-						HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, selected);
+						SceneSerializer().serializeEntityComponents(*m_editorWorld, selected);
 					if (!comps.empty())
 					{
 						m_collab.publishComponents(
@@ -11735,15 +11730,7 @@ void EditorApplication::setupEditorCommands()
 	};
 	h.publishComponents = [this](std::uint32_t handle,
 	                             const std::vector<std::uint8_t>& blob) {
-		// The whole state, but a landscape without its grids: TerrainSync sends
-		// what the command changed in them, as patches.
-		const auto e = static_cast<Entity>(static_cast<entt::id_type>(handle));
-		if (m_editorWorld && m_editorWorld->registry().valid(e) &&
-		    m_editorWorld->registry().any_of<TerrainComponent, FoliageComponent>(e))
-			m_collab.publishComponents(handle,
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
-		else
-			m_collab.publishComponents(handle, blob);
+		m_collab.publishComponents(handle, blob);
 	};
 	h.preloadAssetRefs = [this] {
 		SceneSystems::preloadAssetRefs(*m_editorWorld, contentManager());
@@ -13809,20 +13796,6 @@ void EditorApplication::loadProjectCameraView(const std::string& projectPath)
 	{
 		m_editorCamera.resetToDefault();
 		m_editorCamera.setOrthographic(false);
-		// A landscape in the scene: framed whole (the largest one), since the
-		// origin view stands inside any landscape with hills.
-		const TerrainComponent* best = nullptr;
-		glm::vec3 at(0.0f);
-		for (auto [e, tc] : m_editorWorld->registry().view<TerrainComponent>().each())
-			if (!best || tc.sizeX * tc.sizeZ > best->sizeX * best->sizeZ)
-			{
-				best = &tc;
-				const auto* xf = m_editorWorld->registry().try_get<TransformComponent>(e);
-				at = xf ? xf->position : glm::vec3(0.0f);
-			}
-		if (best)
-			m_editorCamera.frameArea(at + glm::vec3(0.0f, best->heightScale * 0.25f, 0.0f),
-			                         best->sizeX * 0.5f, best->sizeZ * 0.5f);
 	}
 	m_cameraViewProject = projectPath;
 }

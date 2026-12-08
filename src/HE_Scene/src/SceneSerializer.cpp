@@ -4062,12 +4062,17 @@ bool SceneSerializer::replaceEntityComponents(HorizonWorld& world, Entity entity
     const json comps = json::from_cbor(data, /*strict=*/true, /*allow_exceptions=*/false);
     if (comps.is_discarded() || !comps.is_object()) return false;
 
+    // Which foliage layer the editor works on is not in the blob: a peer's update or an undo must not move that selection.
+    const auto* foliage = registry.try_get<FoliageComponent>(entity);
+    const int activeLayer = foliage ? foliage->activeLayer : 0;
+
     // Removal first, so a key that is both gone and re-added cannot be undone
     // by the order of the two halves.
     removeComponentsAbsentFrom(registry, entity, comps);
     applyComponents(registry, entity, comps);
     if (auto it = comps.find("__name"); it != comps.end() && it->is_string())
         registry.emplace_or_replace<NameComponent>(entity, NameComponent{ *it });
+    if (auto* f = registry.try_get<FoliageComponent>(entity)) f->activeLayer = activeLayer;
     return true;
 }
 

@@ -6,7 +6,7 @@
 // loads as "no rule" and an untouched layer saves none of the new keys; and the
 // scatter writes instance data only, never an entity per instance.
 #include "doctest.h"
-#include <HorizonScene/FoliageSystem.h>
+#include "FoliageEntityScatter.h"
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/LayerMeshPresets.h>
@@ -60,7 +60,7 @@ namespace
 	const std::vector<glm::mat4>& scatter(HorizonWorld& world, Entity e)
 	{
 		layerOf(world, e).dirty = true;
-		FoliageSystem::update(world);
+		scatterEntityFoliage(world);
 		return layerOf(world, e).cachedInstances;
 	}
 
@@ -234,7 +234,7 @@ TEST_CASE("Foliage rules: two layers with one mesh and different seeds do not gr
 	second->meshAssetId = fol.layers[0].meshAssetId;
 	second->density     = fol.layers[0].density;
 	second->slopeMin    = 0.05f;
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	REQUIRE(fol.layers.size() == 2u);
 	CHECK(fol.layers[0].seed != fol.layers[1].seed);
 	std::vector<std::vector<float>> shared;
@@ -409,12 +409,12 @@ TEST_CASE("Layer meshes: a preset fills the layer and its rules put it on the gr
 	auto& fol = world.registry().get<FoliageComponent>(e);
 	HE::applyLayerMeshPreset(fol.layers[0], HE::LayerMeshKind::RockA);
 	fol.layers[0].density = 0.2f;
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	REQUIRE(!fol.layers[0].cachedInstances.empty());
 	for (const glm::mat4& m : fol.layers[0].cachedInstances) CHECK(m[3].x > -2.5f);   // none on the flat half
 	HE::applyLayerMeshPreset(fol.layers[0], HE::LayerMeshKind::Tuft);
 	fol.layers[0].density = 0.2f;
-	FoliageSystem::update(world);
+	scatterEntityFoliage(world);
 	REQUIRE(!fol.layers[0].cachedInstances.empty());
 	for (const glm::mat4& m : fol.layers[0].cachedInstances) CHECK(m[3].x < 2.5f);    // none on the slope
 }
