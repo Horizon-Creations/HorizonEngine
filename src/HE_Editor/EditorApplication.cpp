@@ -8652,6 +8652,25 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			TerrainPaint::paintGroup(ltc,  34.0f, 0.0f, static_cast<int>(HE::AutoLandscapeGroupId::Desert),    26.0f, 8.0f, 1.0f);
 			TerrainPaint::paintGroup(ltc,   0.0f, 44.0f, static_cast<int>(HE::AutoLandscapeGroupId::Grassland), 16.0f, 8.0f, 1.0f);
 		}
+		// HE_DUMP_AUTOLANDPAINT=1 (Thema 329): the two paint-only layers on the plain, so one capture shows both through
+		// the page (RVT) path: Path (layer 6) as a 6 m wide track along z = -6 from x = -30 to -90, Water (layer 7, the
+		// river-bed pebbles) as a disc of 8 m (+4 m falloff) at (-50, 12). Camera: CAMX=-20 CAMY=315 CAMZ=0 PITCH=-20 YAW=-90.
+		// With RVT on give it HE_DUMP_FRAMES=90: after 8 frames the plain still showed without its sand and puddles (with a
+		// Dirt-only track too, so not the new layers), after 90 it is right. Cause not looked into.
+		if (const char* ap = std::getenv("HE_DUMP_AUTOLANDPAINT"); ap && *ap && *ap != '0')
+		{
+			if (ltc.layerWeights.empty()) ltc.weightRes = 256;
+			TerrainPaint::ensureWeightmap(ltc);
+			// HE_DUMP_AUTOLANDPAINTLAYER=<n>: the track in layer n instead, and no disc (the control: a layer from before Thema 329).
+			const char* tl = std::getenv("HE_DUMP_AUTOLANDPAINTLAYER");
+			const bool trackOnly = tl && *tl;
+			const int pathLayer  = trackOnly ? std::atoi(tl) : static_cast<int>(HE::AutoLandscapePaintLayer::Path);
+			const int waterLayer = static_cast<int>(HE::AutoLandscapePaintLayer::Water);
+			for (float x = -90.0f; x <= -30.0f; x += 1.0f)
+				TerrainPaint::paint(ltc, x, -6.0f, pathLayer, 2.0f, 1.0f, 1.0f);
+			if (!trackOnly)
+				TerrainPaint::paint(ltc, -50.0f, 12.0f, waterLayer, 8.0f, 4.0f, 1.0f);
+		}
 		reg.emplace<TerrainComponent>(land, ltc);
 		if (!builtin) // without one, TerrainSystem attaches kDefaultTerrainMaterialId
 			reg.emplace<MaterialComponent>(land, MaterialComponent{ amId });

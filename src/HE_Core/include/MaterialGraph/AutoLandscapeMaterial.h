@@ -93,9 +93,16 @@ inline constexpr char kAutoLandscapeMaskArray[]   = "Engine/Textures/Landscape/T
 // The paint layers, in weightmap-channel order (a Landscape Layer Blend node's
 // names, '\n'-separated → MaterialAsset::graphLayerNames → the Landscape tool's
 // layer list). Auto is layer 0 on purpose: an unpainted landscape resolves to it.
-inline constexpr char kAutoLandscapePaintLayerNames[] = "Auto\nGrass\nDirt\nRock\nSnow\nPuddles";
-enum class AutoLandscapePaintLayer : int { Auto = 0, Grass = 1, Dirt = 2, Rock = 3, Snow = 4, Puddles = 5 };
-inline constexpr int kAutoLandscapePaintLayerCount = 6;
+// Path (channel 6) and Water (channel 7) are the paint-only layers of Thema 329: no automatic rule,
+// weight 0 until painted, so a landscape painted before them shows neither. Channels 8..11 stay the
+// group shares of a mixed terrain (TerrainComponent::groupMix). Water is the river-bed pebbles the
+// Water tool paints along its water (WaterBrush Params::pebbleLayer); it reads the arrays' WetGround
+// slice (AutoLandscapeMaterial.cpp).
+inline constexpr char kAutoLandscapePaintLayerNames[] = "Auto\nGrass\nDirt\nRock\nSnow\nPuddles\nPath\nWater";
+enum class AutoLandscapePaintLayer : int { Auto = 0, Grass = 1, Dirt = 2, Rock = 3, Snow = 4, Puddles = 5, Path = 6, Water = 7 };
+inline constexpr int kAutoLandscapePaintLayerCount = 8;
+// How far a Path texel's colour is pulled from Dirt's read toward the group's pathTone (0 = plain dirt).
+inline constexpr float kAutoLandscapePathToneShare = 0.5f;
 
 // Slice order of the three arrays (landscape_tex_gen kLayers). WetGround is slice
 // 4 of the arrays only; the material does not read it (puddles are an overlay).
@@ -152,6 +159,9 @@ struct AutoLandscapeGroup
     const char* arrayPaths[3];      // Albedo, Normal, Mask: the heTexP0..2 order of the graph
     const char* paintLayerNames;    // '\n'-separated, kAutoLandscapePaintLayerNames' channel order
     const char* roleLabels[4];      // the group's name for role Grass, Dirt, Rock, Snow
+    // Path's worn-ground tone (linear RGB): Path reads Dirt's texture and pulls its colour half way
+    // (kAutoLandscapePathToneShare) to this, since there is no room for a texture of its own.
+    float       pathTone[3];
     // The default value of the parameters a group tunes (the others keep the Mountains value).
     float rockSlope, dirtAmount, snowHeight;
     // Role 0 (the ground everything else lies on) is made by MF_ProceduralSand instead of read from
@@ -180,22 +190,25 @@ inline constexpr AutoLandscapeGroup kAutoLandscapeGroups[kAutoLandscapeGroupCoun
       kAutoLandscapeMaterialId, kAutoLandscapeMaterialPath,
       { kAutoLandscapeAlbedoArray, kAutoLandscapeNormalArray, kAutoLandscapeMaskArray },
       kAutoLandscapePaintLayerNames, { "Grass", "Dirt", "Rock", "Snow" },
+      { 0.311f, 0.251f, 0.184f },   // path: sRGB (150, 136, 118)
       0.12f, 0.35f, 60.0f, false, 0.40f },
     { AutoLandscapeGroupId::Forest, "Forest",
       { 0x0000000000000415ULL, 0x0000000000000001ULL }, "Engine/Materials/M_AutoLandscape_Forest.hasset",
       { "Engine/Textures/Landscape/T_Landscape_Forest_Albedo_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Forest_Normal_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Forest_Mask_Array.hasset" },
-      "Auto\nForest Floor\nRoots\nMossy Rock\nSnow\nPuddles",
+      "Auto\nForest Floor\nRoots\nMossy Rock\nSnow\nPuddles\nPath\nWater",
       { "Forest Floor", "Roots", "Mossy Rock", "Snow" },
+      { 0.190f, 0.128f, 0.066f },   // path: sRGB (120, 100, 74)
       0.10f, 0.50f, 2000.0f, false, 0.35f },
     { AutoLandscapeGroupId::Grassland, "Grassland",
       { 0x0000000000000419ULL, 0x0000000000000001ULL }, "Engine/Materials/M_AutoLandscape_Grassland.hasset",
       { "Engine/Textures/Landscape/T_Landscape_Grassland_Albedo_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Grassland_Normal_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Grassland_Mask_Array.hasset" },
-      "Auto\nMeadow\nBare Soil\nStones\nSnow\nPuddles",
+      "Auto\nMeadow\nBare Soil\nStones\nSnow\nPuddles\nPath\nWater",
       { "Meadow", "Bare Soil", "Stones", "Snow" },
+      { 0.399f, 0.302f, 0.139f },   // path: sRGB (168, 148, 104)
       0.20f, 0.20f, 2000.0f, false, 0.40f },
     // Untuned first numbers (Thema 233 step 6): sand holds steep dune flanks, so rock shows late, little
     // hardpan, no snow in reach.
@@ -204,8 +217,9 @@ inline constexpr AutoLandscapeGroup kAutoLandscapeGroups[kAutoLandscapeGroupCoun
       { "Engine/Textures/Landscape/T_Landscape_Desert_Albedo_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Desert_Normal_Array.hasset",
         "Engine/Textures/Landscape/T_Landscape_Desert_Mask_Array.hasset" },
-      "Auto\nSand\nHardpan\nSandstone\nSnow\nPuddles",
+      "Auto\nSand\nHardpan\nSandstone\nSnow\nPuddles\nPath\nWater",
       { "Sand", "Hardpan", "Sandstone", "Snow" },
+      { 0.560f, 0.399f, 0.235f },   // path: sRGB (196, 168, 132)
       0.30f, 0.15f, 2000.0f, true, 0.55f },
 };
 

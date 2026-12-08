@@ -187,11 +187,15 @@ TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant gr
 	// them once for V = 1 and once for V > 1 (see the grouped test above).
 	// Grass and Dirt are three read sets each now (one per variant, each behind the If of its noise patch, so a
 	// pixel still runs one of them outside a patch edge): 9 read sets in the text instead of 5.
-	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 162u);
-	CHECK(countOf(lit.glsl, "_V == 1) {") == 27u);
-	CHECK(countOf(lit.glsl, "_s0))") == 36u);   // 27 taps + the 9 normal reads' mean (Level)
-	// Level: every bombed normal read takes its slice's mean off each hex (9 reads x 3 hexes, V = 1 and V > 1 text).
-	CHECK(countOf(lit.glsl, ", 32.0).xy * 2.0 - 1.0;") == 54u);
+	// Thema 329 merge: two painted read sets on top, Path (the Dirt slice, seed 61) and the Water layer's
+	// pebbles (the WetGround slice, seed 53). Both sit behind the If of their paint weight, so an unpainted
+	// pixel still runs the 27 reads above: 9 + 2 = 11 read sets in the text.
+	// textureGrad: 11 sets x 3 maps x 3 hexes x 2 texts (V = 1 and V > 1) = 198.
+	CHECK(countOf(lit.glsl, "textureGrad(heTexP") == 198u);
+	CHECK(countOf(lit.glsl, "_V == 1) {") == 33u);   // 11 sets x 3 maps
+	CHECK(countOf(lit.glsl, "_s0))") == 44u);   // 33 taps + the 11 normal reads' mean (Level)
+	// Level: every bombed normal read takes its slice's mean off each hex (11 reads x 3 hexes, V = 1 and V > 1 text).
+	CHECK(countOf(lit.glsl, ", 32.0).xy * 2.0 - 1.0;") == 66u);
 	// Every bombed read is pinned to a variant (no draw per hex: that was the hexagons on the ground), turned
 	// per hex, and the normal ones levelled (a leaning map lit every turned hex differently).
 	for (const HE::MatGraphNode& n : g.nodes)
@@ -205,11 +209,12 @@ TEST_CASE("The auto landscape graph reads variants: 27 hex reads, one variant gr
 		CHECK(level == normal);
 		CHECK(n.p[0] == 1.0f);
 	}
-	CHECK(countOf(lit.glsl, "heBombGridV(") == 6u);    // the definition and one call per read set: grass, dirt and the three rock sizes (five seeds)
+	// The definition and one call per seed: grass, dirt, the three rock sizes, path and pebbles = 1 + 7.
+	CHECK(countOf(lit.glsl, "heBombGridV(") == 8u);
 	CHECK(lit.glsl.find("heBombGrid(n") == std::string::npos);
-	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n" })
+	// 53 was the snow's seed before MF_ProceduralSnow; the Water layer's pebbles reuse it (Thema 329 step 4).
+	for (const char* seed : { ", 11u, n", ", 23u, n", ", 37u, n", ", 53u, n", ", 61u, n" })
 		CHECK_MESSAGE(lit.glsl.find(seed) != std::string::npos, seed);
-	CHECK(lit.glsl.find(", 53u, n") == std::string::npos);   // the snow's old seed: no bombed snow read left
 	// No new parameter, no new texture slot.
 	CHECK(lit.params.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))));   // the Mountains' 15 plus the three rock sizes
 

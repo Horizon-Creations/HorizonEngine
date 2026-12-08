@@ -471,6 +471,29 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
                            kAutoLandscapeRockVariantSmall);
     }
     cellPin = pCell;
+    // Path (Thema 329, step 3): a paint-only layer, weight 0 until painted, gated below. It has no texture of its
+    // own: a graph reads at most kMatMaxGraphTextures (4) textures and the three arrays plus the trail texture
+    // take all four. So it is Dirt's variant 0, read on its own hex seed, its colour pulled half way to the
+    // group's worn-path tone (AutoLandscapeGroup::pathTone; the mix material uses Mountains' tone, as it uses
+    // Mountains' tuned parameters): a path is compacted, more even ground of the same soil. Normal and mask (AO,
+    // roughness, height) are Dirt's own: every read of `layer` must be used, an unused one is an orphan the RVT
+    // split would leave in the live program.
+    LayerReads path = layer(AutoLandscapeLayer::Dirt, uvGround, 61, 0);
+    {
+        const int tone = w.node(T::ConstColor, 2);
+        MatGraphNode* c = r.graph.findNode(tone);
+        c->p[0] = group.pathTone[0]; c->p[1] = group.pathTone[1]; c->p[2] = group.pathTone[2];
+        path.albedo = w.op(T::Lerp, 2, { { path.albedo }, { tone }, { w.constF(kAutoLandscapePathToneShare, 2) } });
+    }
+    // Water (Thema 329, step 4): the river-bed pebbles the Water tool paints along the shore and bed of its
+    // water, and a layer the human can paint by hand. Paint-only like Path. No texture of its own either: a
+    // group's material reads the arrays' WetGround slice, the one slice nothing else reads (a group's pebble
+    // photograph is packed into that slice). The mix material's fat arrays have no WetGround slice (16 slices:
+    // group * 4 + role), so there it reads the small rock (stones on gentle slopes) of the two groups instead.
+    // Pinned to variant 0 like every bombed read (a variant drawn per hex was the hexagons on the ground); the
+    // WetGround slice has one variant anyway (slice 4 * V).
+    LayerReads pebbles = mixed ? layer(AutoLandscapeLayer::Rock, uvGround, 53, kAutoLandscapeRockVariantSmall)
+                               : layer(AutoLandscapeLayer::WetGround, uvGround, 53, 0);
     // Snow is MF_ProceduralSnow, in every group: noise in world space has no tile and no hex seam to
     // hide, and nothing to read. Cover is the weather's Snow Cover slider, Melt its wetness (rain
     // melts it); it takes no gate (see below). The Weather node, not MF_WeatherSnow's Cover output,
@@ -492,8 +515,8 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         r.graph.connect(trailHeap, 0, call, kSnowInDisturbanceHeap);
         snow = surfaceOf(call, 2);
     }
-    // Slice 4 of the arrays (WetGround) is not read: puddles are an overlay on
-    // the ground below, not a layer of their own.
+    // Slice 4 of the arrays (WetGround) is the Water layer's pebbles (above), not the puddles':
+    // puddles are an overlay on the ground below, not a layer of their own.
 
     // (hA − hB) × Height Blend × scale — the height bias of a transition.
     auto heightBias = [&](int hA, int pinA, int hB, int pinB, int scale, int col) {
@@ -526,12 +549,14 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         for (int src : perLayer) r.graph.connect(src, 0, n, pin++);
         return n;
     };
-    //                                     Auto  Grass Dirt  Rock  Snow  Puddles
-    const int wA = layerBlend({ none, ux, uy, uz, none, none }, 6);  // (grass, dirt, rock)
-    const int wB = layerBlend({ none, none, none, none, ux, uy }, 6); // (snow, puddles, -)
+    //                                     Auto  Grass Dirt  Rock  Snow  Puddles Path  Water
+    const int wA = layerBlend({ none, ux, uy, uz, none, none, none, none }, 6);  // (grass, dirt, rock)
+    const int wB = layerBlend({ none, none, none, none, ux, uy, uz, none }, 6);  // (snow, puddles, path)
+    const int wC = layerBlend({ none, none, none, none, none, none, none, ux }, 6); // (water, -, -)
     const int wASplit = w.op(T::SplitRGBA, 6, { { wA } });
     const int wBSplit = w.op(T::SplitRGBA, 6, { { wB } });
-    const int mG = wASplit, mD = wASplit, mR = wASplit, mS = wBSplit, mP = wBSplit;
+    const int wCSplit = w.op(T::SplitRGBA, 6, { { wC } });
+    const int mG = wASplit, mD = wASplit, mR = wASplit, mS = wBSplit, mP = wBSplit, mPath = wBSplit, mWater = wCSplit;
 
     // ── Layer gates: read a layer only where it can have weight ──────────────
     // Each of Dirt, Rock and Snow sits behind an If whose condition is an UPPER
@@ -552,6 +577,9 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         const int drawn = w.op(T::Greater, col, { { paint, paintPin }, { zero } });
         return w.op(T::Or, col, { { can }, { drawn } });
     };
+    // Path and Water have no automatic rule: they are read only where they are painted.
+    gate(path,    w.op(T::Greater, 6, { { mPath, 2 },  { zero } }), 6);
+    gate(pebbles, w.op(T::Greater, 6, { { mWater, 0 }, { zero } }), 6);
 
     // ── Ground: grass, dirt patches, dirt belt below the rock (column 3) ─────
     const int invDirt  = w.op(T::Divide, 3, { { one }, { pDirtSize } });
@@ -676,20 +704,22 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // Everything above is the AUTOMATIC distribution (s2). The landscape's painted
     // weightmap sits on top of it: layer 0 "Auto" is what an unpainted terrain reads
     // (the engine's 1x1 (1,0,0,0) default), so a fresh landscape looks exactly as
-    // before, and painting Grass / Dirt / Rock / Snow / Puddles moves weight from
-    // Auto to that layer — painting Auto again hands the spot back to the automatic
-    // rules. The weights of a texel sum to 1, so the final surface is
-    //     Auto x s2 + Grass x grass + Dirt x dirt + Rock x rock + Snow x snow
+    // before, and painting Grass / Dirt / Rock / Snow / Puddles / Path / Water moves weight
+    // from Auto to that layer — painting Auto again hands the spot back to the automatic
+    // rules. Path and Water have no automatic rule of their own (Thema 329): weight 0 until
+    // painted. The weights of a texel sum to 1, so the final surface is
+    //     Auto x s2 + Grass x grass + Dirt x dirt + Rock x rock + Snow x snow + Path x path + Water x pebbles
     // and Puddles is not a surface but the strength of the water overlay below.
     //
     // The weights are read through the engine's own Landscape Layer Blend node, fed
     // unit vectors: input k = (1,0,0) / (0,1,0) / (0,0,1) makes channel x / y / z of
-    // the blended result BE layer k's weight. Two nodes carry the five painted
-    // layers; a texel that sums to nothing falls back to input 0 = (0,0,0) = "no
-    // paint", i.e. fully automatic.
-    const int sumGD  = w.op(T::Add, 6, { { mG, 0 }, { mD, 1 } });
-    const int sumRS  = w.op(T::Add, 6, { { mR, 2 }, { mS, 0 } });
-    const int sumAll = w.op(T::Add, 6, { { sumGD }, { sumRS } });
+    // the blended result BE layer k's weight. Three nodes carry the seven painted
+    // layers (Path rides wB's third slot, Water is alone in wC); a texel that sums to
+    // nothing falls back to input 0 = (0,0,0) = "no paint", i.e. fully automatic.
+    const int sumGD    = w.op(T::Add, 6, { { mG, 0 }, { mD, 1 } });
+    const int sumRS    = w.op(T::Add, 6, { { mR, 2 }, { mS, 0 } });
+    const int sumPathW = w.op(T::Add, 6, { { mPath, 2 }, { mWater, 0 } });
+    const int sumAll   = w.op(T::Add, 6, { { w.op(T::Add, 6, { { sumGD }, { sumRS } }) }, { sumPathW } });
     // How much of the AUTOMATIC PUDDLES survives painted ground. A puddle is a thin
     // wet/glossy film, and a film left at half strength over ground the user has painted
     // over reads as a leftover sheen, not as "half painted". So it dies three times as fast
@@ -705,11 +735,11 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
     // (RVT: the painted Snow layer's entry is the ground too; its share lies as snow over the Read, live.)
     const LayerReads snowEntry = rvt ? LayerReads{ s2.albedo, s2.normal, s2.mask, s2.mask } : snow;
     const int mixAlbedo = layerBlend({ s2.albedo, grass.albedo, dirt.albedo, rock.albedo,
-                                       snowEntry.albedo, s2.albedo }, 6);
+                                       snowEntry.albedo, s2.albedo, path.albedo, pebbles.albedo }, 6);
     const int mixNormal = layerBlend({ s2.normal, grass.normal, dirt.normal, rock.normal,
-                                       snowEntry.normal, s2.normal }, 6);
+                                       snowEntry.normal, s2.normal, path.normal, pebbles.normal }, 6);
     const int mixMask   = layerBlend({ s2.mask, grass.mask, dirt.mask, rock.mask,
-                                       snowEntry.mask, s2.mask }, 6);
+                                       snowEntry.mask, s2.mask, path.mask, pebbles.mask }, 6);
     Surface s3{ mixAlbedo, mixNormal, mixMask };
     if (rvt)
     {
@@ -736,7 +766,8 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         // The ground's shares as the painted weights give them (the same two Layer Blend nodes the page reads):
         // what the paint leaves to the automatic rules.
         const int sumGDR   = w.op(T::Add, 10, { { w.op(T::Add, 10, { { mG, 0 }, { mD, 1 } }) }, { mR, 2 } });
-        const int paintedS = w.op(T::Saturate, 10, { { w.op(T::Add, 10, { { sumGDR }, { mS, 0 } }) } });
+        const int sumGDRS  = w.op(T::Add, 10, { { sumGDR }, { mS, 0 } });
+        const int paintedS = w.op(T::Saturate, 10, { { w.op(T::Add, 10, { { sumGDRS }, { sumPathW } }) } });
         const int autoShare = w.op(T::OneMinus, 10, { { paintedS } });
         if (sandLive.albedo)
         {

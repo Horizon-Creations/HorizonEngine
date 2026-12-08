@@ -87,6 +87,7 @@ static float       s_waterBedRough    = 0.2f;   // Bed Roughness, 0..1
 static bool        s_waterCloseBed    = true;   // the eraser gives the dug ground back under the water it dries
 static bool        s_waterFollow      = true;   // the default: water lies on the ground, runs down slopes, fills hollows, falls off edges (Params::followSlope)
 static bool        s_waterAutoFlow    = false;  // painted water runs downhill (Body::flowAuto), see the help
+static bool        s_waterPebbles     = false;  // also paint the material's Water layer (river-bed pebbles) along the shore (Thema 329 step 4)
 static HE::water::brush::Stroke s_waterStroke;  // the stroke under the button, if any (ids, never entities)
 static int         s_waterResEdit     = 0;      // the grid slider's pending value
 static bool        s_waterResEditing  = false;
@@ -156,6 +157,7 @@ namespace
 		if (has("snow") || has("ice"))                   return IM_COL32(222, 232, 245, 255);
 		if (has("puddle") || has("water") || has("wet")) return IM_COL32( 74, 127, 168, 255);
 		if (has("sand") || has("beach"))                 return IM_COL32(214, 190, 130, 255);
+		if (has("path") || has("trail") || has("track")) return IM_COL32(168, 150, 112, 255);
 		uint32_t h = 2166136261u;
 		for (char c : n) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
 		float r, g, b;
@@ -608,6 +610,25 @@ namespace
 	}
 }
 
+// The weight layer the terrain's material names "Water" (the Water layer of the auto landscape
+// materials, Thema 329 step 4), -1 when it has none. A name match, not a fixed channel, so a custom
+// material that declares such a layer works too and one that does not paints nothing.
+static int waterLayerOf(AppContext& ctx, entt::registry& reg, entt::entity ent)
+{
+	const auto* mc = reg.try_get<MaterialComponent>(ent);
+	if (!mc || mc->materialAssetId == HE::UUID{} || !ctx.contentManager) return -1;
+	const MaterialAsset* m = ctx.contentManager->getMaterial(mc->materialAssetId);
+	if (!m) return -1;
+	for (size_t i = 0; i < m->graphLayerNames.size() && i < static_cast<size_t>(kTerrainMaxLayers); ++i)
+	{
+		const std::string& n = m->graphLayerNames[i];
+		if (n.size() == 5 && (n[0] | 32) == 'w' && (n[1] | 32) == 'a' && (n[2] | 32) == 't'
+		    && (n[3] | 32) == 'e' && (n[4] | 32) == 'r')
+			return static_cast<int>(i);
+	}
+	return -1;
+}
+
 void sculptInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot,
                       const ImVec2& rectMin, const ImVec2& rectMax,
                       bool navigating, bool viewportHovered, float dt,
@@ -784,6 +805,14 @@ void sculptInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot,
 			waterParams.closeBed        = s_waterCloseBed;
 			waterParams.autoFlow        = s_waterAutoFlow;
 			waterParams.followSlope     = s_waterFollow;
+			// Pebbles: the weight layer is whichever one the terrain's material calls "Water" (the
+			// auto landscape materials: channel 7, the same in every group, so the Active Group of the
+			// Paint tab decides only whose share the stroke feeds). A material without one paints none.
+			if (s_waterPebbles)
+			{
+				waterParams.pebbleLayer = waterLayerOf(ctx, terrainReg, terrainEnt);
+				waterParams.pebbleGroup = s_activeGroup;
+			}
 
 			ImDrawList* dl    = ImGui::GetWindowDrawList();
 			const float viewW = rectMax.x - rectMin.x;
@@ -2253,6 +2282,18 @@ void renderPanel(AppContext& ctx)
                 EditorWidgets::helpForLabel("Flow From Slope##water");
                 EditorWidgets::checkbox("Follow Slope##water", &s_waterFollow);
                 EditorWidgets::helpForLabel("Follow Slope##water");
+
+                // The shore: river-bed pebbles on the material's Water layer.
+                sectionLabel("Shore");
+                {
+                    const int pebbleLayer = waterLayerOf(ctx, reg, terrainEnt);
+                    ImGui::BeginDisabled(pebbleLayer < 0);
+                    EditorWidgets::checkbox("Paint Pebbles##water", &s_waterPebbles);
+                    EditorWidgets::helpForLabel("Paint Pebbles##water");
+                    ImGui::EndDisabled();
+                    if (pebbleLayer < 0)
+                        dimText("This material has no Water layer");
+                }
 
                 // The grid the water lives on: cells per side over the whole
                 // landscape. A drag like the weightmap's, applied when the field is
