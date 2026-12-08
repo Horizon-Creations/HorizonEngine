@@ -792,7 +792,8 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
 
 ## Handoff (step 21, the old landscape's leftovers, 8.12., NN-WS03)
 
-- **Commits:** `3dc3247a3` (renderers), `ff85b755f` (physics), `a1a0bbdbf` (dead data), `a0df1f88e` (comments).
+- **Commits:** `3dc3247a3` (renderers), `ff85b755f` (physics), `a1a0bbdbf` (dead data), `a0df1f88e` (comments), and the commit
+  after this note's first version (underwater id, test comments; full build and ctest rerun after it).
 - **Done:** the whole "Left in the code" list above. Collider shape 5 is `ColliderShape::RetiredHeightField`: it loads
   and saves, physics builds the authored box (`PhysicsWorld.cpp`, the unknown-shape branch). `FoliageSystem` is only
   `scatterLayer` now; the foliage tests scatter through `tests/FoliageEntityScatter.h`. `TerrainSync` is deleted;
@@ -800,7 +801,8 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
 - **Decided:** the green grid preview stays (the list was wrong: the tile world's Create form uses it). No collaboration
   protocol bump (nothing sent terrain patches since step 11); message ids +39/+40 are not reused. Names that stay
   because they are live: the script struct `WaterSurface`, the node `WaterSurfaceData`, the by-name purge of old
-  generated entities (`HorizonWorld.cpp:307`).
+  generated entities (`HorizonWorld.cpp:307`). `UnderwaterCameraData::terrainEntity / bodyId` went too: their reader
+  (`waterCameraKnob`) left in step 11, so the water's "underside only for a camera in this body" knob is not set either.
 - **Behaviour that changes:** an unconverted scene no longer collides or grows foliage on its invisible ground; a project
   without a saved view no longer frames a terrain on first open; in a session, a selected unconverted terrain now sends
   its grids inside the component blob.
@@ -812,7 +814,9 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
 - **Left, found on the way (nothing runs it, not on the list):** the GI reflection's page lookup (`giRvtAlbedo`,
   `rvtA/rvtB` always zero: `MetalRenderer.mm`, `gi_refl*.comp/.hlsl`, `D3D_Shared/HlslSources.h`);
   `RenderObject::landscapeIndex / weightmapTextureId / landscapeLayerWeights` and `LODComponent::refinedMeshId /
-  stitchedMeshId` are never written; the foliage `dirty` flags are never read; `water::noteGroundChanged`,
+  stitchedMeshId` are never written; the foliage `dirty` flags lost their engine reader IN THIS STEP and stay on purpose
+  (the brushes' change record, asserted by tests, and what `tests/FoliageEntityScatter.h` picks layers by);
+  `water::noteGroundChanged`,
   `Field::materialWait`, the Flow / Stream / Tessellation water ids and the fall-spray assets have no user (the lost
   capability is named above); `matRvtEditReaches` is used by tests only.
 - **Seen, older than this step:** on D3D11 that `GIREFLTEST` frame lacks the mirror floor and two cubes the other three

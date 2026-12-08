@@ -29,8 +29,7 @@ namespace
         tc.resolution  = kRes;
         tc.heightScale = 20.0f;
         tc.seed        = seed;
-        // A fresh component starts dirty (nothing is built yet); clear it the way
-        // TerrainSystem does after the first build, so a check that the
+        // A fresh component starts dirty; clear it, so a check that the
         // generator did not set it means something.
         tc.dirty       = false;
         return tc;

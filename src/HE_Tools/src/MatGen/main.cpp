@@ -725,7 +725,7 @@ Mb waterMaterial()
         "w = reserved, no effect yet.", 7);
     // The current (Thema 232 step 3). x, y only move with the Flow Static Switch on (a body with a
     // current, set by the Landscape tool or water.setFlow); z, w are read in EVERY permutation (Schritt
-    // 16: the renderer sets them per frame and per surface, waterCameraKnob in RenderExtractor.cpp) —
+    // 16: per frame and per surface, which nothing sets since the single landscape's water pass left) —
     // z = the mesh's own deepest water (m, -1 = unknown), w = 1 when z
     // is known: a camera further below a fragment's plane than that is not in this water (even when the
     // camera is wet elsewhere in the same body — a tall stream's foot pool and its cliff curtain far

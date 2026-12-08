@@ -2163,8 +2163,6 @@ UnderwaterCameraData queryUnderwaterCamera(HorizonWorld& world, const glm::vec3&
 	// lower (bed) bound above was ever checked, which among other things made
 	// the Schritt 2 post pass fog the view of a plane flying over a distant lake.
 	out.wet = signedDepth >= 0.0f;
-	out.terrainEntity = static_cast<uint32_t>(surf.terrain);
-	out.bodyId        = surf.body;
 
 	// The post pass's tint (Thema 185 Schritt 2): a Beer-Lambert ramp of the CAMERA's
 	// own depth, reshaped by the body's falloff curve — 0 at the surface (shallowColor),
