@@ -3038,7 +3038,8 @@ float2 main(In i) : SV_Target
 
     // Inline resource barrier helper used in the PostFX pass chain.
     void barrier12(ID3D12GraphicsCommandList* cl, ID3D12Resource* res,
-                   D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+                   D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+                   UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES)
     {
         if (before == after) return;
         D3D12_RESOURCE_BARRIER b{};
@@ -3046,7 +3047,7 @@ float2 main(In i) : SV_Target
         b.Transition.pResource   = res;
         b.Transition.StateBefore = before;
         b.Transition.StateAfter  = after;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.Subresource = subresource;
         cl->ResourceBarrier(1, &b);
     }
 
@@ -4956,7 +4957,8 @@ float2 main(In i) : SV_Target
     // A material on a UI quad (renderUIPass12, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex under the
     // UI material root signature (D3D12MaterialRootSignature.h). Keyed by fragment hash; null = cached failure, plain quad.
     ComPtr<ID3D12RootSignature> m_uiMatRootSig;
-    std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> m_uiMaterialPSOs;
+    struct UIMatPSO { ComPtr<ID3D12PipelineState> pso; bool backdrop = false; }; // backdrop: samples heBackdrop
+    std::unordered_map<uint64_t, UIMatPSO> m_uiMaterialPSOs;
     std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
     // The UI pass's own HeLighting: m_matLightCB is the scene draws' and upload memory is read at execute time.
     ComPtr<ID3D12Resource> m_uiMatLightCB[k_frameCount]; uint8_t* m_uiMatLightPtr[k_frameCount]{};
@@ -4966,6 +4968,7 @@ float2 main(In i) : SV_Target
         HE::UUID             id;
         ID3D12PipelineState* pso = nullptr;
         UINT                 blk = 0;       // its descriptor table: two blocks of the material SRV ring
+        bool                 backdrop = false; // its t9 is m_uiBackdrop: snapshot before each of its quads
         float                params[HE::kMatParamFloats] = {};
     };
     std::vector<UIMatEntry> m_uiMatPass;
@@ -5902,6 +5905,108 @@ float2 main(In i) : SV_Target
     struct UIImage12 { ComPtr<ID3D12Resource> tex; int slot = -1; };
     std::unordered_map<std::string, UIImage12> m_uiImageCache;
     UINT m_uiImageNextSlot = 0;
+
+    // heBackdrop: what the UI pass has drawn so far, with a mip chain (the blur radius picks a level). Rests in
+    // PIXEL_SHADER_RESOURCE. The per-mip SRVs the downsample reads sit behind the images in m_uiAtlasHeap.
+    static constexpr UINT k_maxUIBackdropMips = 15; // a 16384 target
+    static constexpr UINT k_uiBackdropSlot    = k_maxUIFontAtlases + k_maxUIImages;
+    ComPtr<ID3D12Resource>       m_uiBackdrop;
+    ComPtr<ID3D12DescriptorHeap> m_uiBackdropRtvHeap; // one per mip
+    UINT m_uiBackdropW = 0, m_uiBackdropH = 0, m_uiBackdropMips = 0;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE uiBackdropRtv(UINT mip) const
+    {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = m_uiBackdropRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += static_cast<SIZE_T>(mip) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        return h;
+    }
+
+    bool ensureUIBackdrop(UINT w, UINT h)
+    {
+        if (m_uiBackdrop && m_uiBackdropW == w && m_uiBackdropH == h) return true;
+        if (!aaBlitPSO) return false; // it downsamples
+        waitForAllFrames(); // a size change, rare: a frame in flight may still read the old one and its descriptors
+        m_uiBackdrop.Reset();
+        UINT mips = 1;
+        for (UINT s = std::max(w, h); s > 1; s >>= 1) ++mips;
+        if (!m_uiBackdropRtvHeap)
+        {
+            D3D12_DESCRIPTOR_HEAP_DESC hd{};
+            hd.NumDescriptors = k_maxUIBackdropMips;
+            hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_uiBackdropRtvHeap)))) return false;
+        }
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rd.Width            = w;
+        rd.Height           = h;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels        = static_cast<UINT16>(mips);
+        rd.Format           = DXGI_FORMAT_R8G8B8A8_UNORM; // viewportRT's and the swapchain's
+        rd.SampleDesc.Count = 1;
+        rd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&m_uiBackdrop))))
+            return false;
+        for (UINT m = 0; m < mips; ++m)
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format                    = rd.Format;
+            sv.ViewDimension             = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sv.Shader4ComponentMapping   = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sv.Texture2D.MostDetailedMip = m;
+            sv.Texture2D.MipLevels       = 1;
+            device->CreateShaderResourceView(m_uiBackdrop.Get(), &sv, uiAtlasCpu(k_uiBackdropSlot + m));
+            D3D12_RENDER_TARGET_VIEW_DESC rv{};
+            rv.Format             = rd.Format;
+            rv.ViewDimension      = D3D12_RTV_DIMENSION_TEXTURE2D;
+            rv.Texture2D.MipSlice = m;
+            device->CreateRenderTargetView(m_uiBackdrop.Get(), &rv, uiBackdropRtv(m));
+        }
+        m_uiBackdropW = w; m_uiBackdropH = h; m_uiBackdropMips = mips;
+        return true;
+    }
+
+    // Copies `target` (in RENDER_TARGET, the size of the backdrop) into m_uiBackdrop and downsamples the chain. Leaves
+    // pipeline, root signature, heaps, render target, viewport, scissor and topology changed.
+    void snapshotUIBackdrop(ID3D12GraphicsCommandList* cmd, ID3D12Resource* target)
+    {
+        HE_PROFILE_SCOPE_N("UIBackdropSnapshot");
+        ID3D12Resource* bd = m_uiBackdrop.Get();
+        constexpr D3D12_RESOURCE_STATES rt  = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        constexpr D3D12_RESOURCE_STATES psr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        barrier12(cmd, target, rt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        barrier12(cmd, bd, psr, D3D12_RESOURCE_STATE_COPY_DEST, 0);
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = target; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.pResource = bd;     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        barrier12(cmd, bd, D3D12_RESOURCE_STATE_COPY_DEST, psr, 0);
+        barrier12(cmd, target, D3D12_RESOURCE_STATE_COPY_SOURCE, rt);
+
+        // Each level is the one above, read with the post chain's linear blit at half size.
+        cmd->SetPipelineState(aaBlitPSO.Get());
+        cmd->SetGraphicsRootSignature(postFxRootSig.Get());
+        ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
+        cmd->SetDescriptorHeaps(1, heaps);
+        cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (UINT m = 1; m < m_uiBackdropMips; ++m)
+        {
+            barrier12(cmd, bd, psr, rt, m);
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = uiBackdropRtv(m);
+            cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+            const UINT mw = std::max(1u, m_uiBackdropW >> m), mh = std::max(1u, m_uiBackdropH >> m);
+            const D3D12_VIEWPORT vp{ 0, 0, static_cast<float>(mw), static_cast<float>(mh), 0.0f, 1.0f };
+            const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(mw), static_cast<LONG>(mh) };
+            cmd->RSSetViewports(1, &vp);
+            cmd->RSSetScissorRects(1, &sc);
+            cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(k_uiBackdropSlot + m - 1));
+            cmd->DrawInstanced(3, 1, 0, 0);
+            barrier12(cmd, bd, rt, psr, m);
+        }
+    }
 
     D3D12_CPU_DESCRIPTOR_HANDLE uiAtlasCpu(UINT slot) const
     {
@@ -6843,30 +6948,34 @@ float2 main(In i) : SV_Target
     }
 
     // The PSO of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
-    ID3D12PipelineState* uiMaterialPSO(const HE::UUID& materialId, ContentManager& cm)
+    // Null: no custom shader. A null pso in it: it did not build.
+    const UIMatPSO* uiMaterialPSO(const HE::UUID& materialId, ContentManager& cm)
     {
         uint64_t hash = 0;
         if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
-        if (auto it = m_uiMaterialPSOs.find(hash); it != m_uiMaterialPSOs.end()) return it->second.Get();
-        ComPtr<ID3D12PipelineState>& pso = m_uiMaterialPSOs[hash]; // success or failure: no retry per frame
+        if (auto it = m_uiMaterialPSOs.find(hash); it != m_uiMaterialPSOs.end()) return &it->second;
+        UIMatPSO& m = m_uiMaterialPSOs[hash]; // success or failure: no retry per frame
+        // Read off the source, as GL does: the one thing a graph, an instance and a packed build share.
+        m.backdrop = m_uiMatFrag.find("heBackdrop") != std::string::npos;
         ComPtr<ID3DBlob> vs, ps;
         if (!HE::d3dui::compile(m_matShaderLib,
                 HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D12),
                 hash, m_uiMatFrag, "D3D12Renderer", vs, ps))
-            return nullptr;
+            return &m;
         const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiMatRootSig.Get(), vs.Get(), ps.Get());
-        if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
+        if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m.pso))))
         {
             HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: UI material PSO creation failed, the quad draws plain");
-            pso.Reset();
+            m.pso.Reset();
         }
-        return pso.Get();
+        return &m;
     }
 
     // This pass's entry for a material, made on the first quad that wears it: PSO, parameters and a descriptor table of
     // two blocks of this frame's material SRV ring (the table of the UI material root signature). pso null = draw plain.
-    // Records texture uploads, so call it before the pass state is bound.
-    void addUIMaterialEntry(ID3D12GraphicsCommandList* cmd, int fi, const HE::UUID& materialId, ContentManager* cm)
+    // Records texture uploads, so call it before the pass state is bound. w/h: the pass's target, for the backdrop.
+    void addUIMaterialEntry(ID3D12GraphicsCommandList* cmd, int fi, const HE::UUID& materialId, ContentManager* cm,
+                            int w, int h)
     {
         for (const UIMatEntry& e : m_uiMatPass)
             if (e.id == materialId) return;
@@ -6875,7 +6984,8 @@ float2 main(In i) : SV_Target
         UINT& cur = m_matSrvCursor[fi];
         static_assert(HE::d3d12mat::kUISrvCount <= 2 * HE::d3d12mat::kSrvPerDraw, "the UI table must fit in two ring blocks");
         if (cur + 2 > k_matMaxDraws) return; // ring full
-        ID3D12PipelineState* pso = uiMaterialPSO(materialId, *cm);
+        const UIMatPSO* mp = uiMaterialPSO(materialId, *cm);
+        ID3D12PipelineState* pso = mp ? mp->pso.Get() : nullptr;
         ID3D12Resource* white = pso ? whiteArrayTexture(cmd) : nullptr; // one slice: a Texture2D view of it is legal
         if (!white) return;
 
@@ -6900,7 +7010,9 @@ float2 main(In i) : SV_Target
             srvForTexture(heTexP[k] ? heTexP[k] : white, matSrvCpu(e.blk + HE::d3d12mat::kSlotTexP0 + k),
                           (arrayMask >> k) & 1u);
         srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kSlotLandscapeWeights));
-        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kUISlotBackdrop)); // no backdrop yet
+        // The same texture for every snapshot of the pass, so one view; white for a material that reads none.
+        e.backdrop = mp->backdrop && ensureUIBackdrop(static_cast<UINT>(w), static_cast<UINT>(h));
+        srvForTexture(e.backdrop ? m_uiBackdrop.Get() : white, matSrvCpu(e.blk + HE::d3d12mat::kUISlotBackdrop));
         e.pso = pso;
     }
 
@@ -6995,8 +7107,8 @@ float2 main(In i) : SV_Target
             m_uiAtlasDescSize =
                 device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             D3D12_DESCRIPTOR_HEAP_DESC hd{};
-            hd.NumDescriptors = k_maxUIFontAtlases + k_maxUIImages;
-            hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            hd.NumDescriptors = k_uiBackdropSlot + k_maxUIBackdropMips; // atlases, images, backdrop mips
+            hd.Type          = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             hd.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_uiAtlasHeap))))
             {
@@ -7015,7 +7127,9 @@ float2 main(In i) : SV_Target
         return true;
     }
 
-    void renderUIPass12(ID3D12GraphicsCommandList* cmd, int fi, int w, int h, ContentManager* cm)
+    // target/targetRtv: the bound w x h target, in RENDER_TARGET, for the backdrop snapshots. Null: take none.
+    void renderUIPass12(ID3D12GraphicsCommandList* cmd, int fi, int w, int h, ContentManager* cm,
+                        ID3D12Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE targetRtv)
     {
         GpuPassScope _passTimer(this, "UI");
         if (!m_uiPSO || !m_uiAtlasHeap || m_renderWorld.uiObjects.empty()) return;
@@ -7032,7 +7146,7 @@ float2 main(In i) : SV_Target
             else if (obj.type == 0)
             {
                 if (materials && obj.materialAssetId != HE::UUID{})
-                    addUIMaterialEntry(cmd, fi, obj.materialAssetId, cm);
+                    addUIMaterialEntry(cmd, fi, obj.materialAssetId, cm, w, h);
                 if (obj.textureAssetId != HE::UUID{}) // also under a material: what it draws if that does not build
                     uiImageSlotFor(cmd, obj.textureAssetId, cm);
             }
@@ -7135,13 +7249,28 @@ float2 main(In i) : SV_Target
         int qi = 0;
         for (const UIRenderObject& obj : m_renderWorld.uiObjects) {
             if (qi >= static_cast<int>(k_maxUIQuads)) break;
-            applyClip(obj.clipRect);
+            const UIMatEntry* mat = nullptr;
             if (obj.type == 0 && obj.materialAssetId != HE::UUID{})
             {
                 const auto it = std::find_if(m_uiMatPass.begin(), m_uiMatPass.end(),
                     [&](const UIMatEntry& e) { return e.id == obj.materialAssetId; });
-                if (it != m_uiMatPass.end() && it->pso && drawMaterialQuad(*it, obj)) continue;
+                if (it != m_uiMatPass.end() && it->pso) mat = &*it;
             }
+            // The backdrop (GL's snapshotBackdrop), taken anew for each quad that reads it so a frosted dialog over a
+            // panel blurs the panel. Then the pass's own state again, the scissor through applyClip.
+            if (mat && mat->backdrop && target)
+            {
+                snapshotUIBackdrop(cmd, target);
+                cmd->OMSetRenderTargets(1, &targetRtv, FALSE, nullptr);
+                const D3D12_VIEWPORT vp{ 0, 0, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f };
+                cmd->RSSetViewports(1, &vp);
+                cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                bindUIState();
+                materialBound = false;
+                appliedClip = glm::vec4(-1.0f);
+            }
+            applyClip(obj.clipRect);
+            if (mat && drawMaterialQuad(*mat, obj)) continue;
             if (materialBound) // back to the UI's own pipeline, signature and heap
             {
                 bindUIState();
@@ -16238,8 +16367,8 @@ void D3D12Renderer::DrawViewportFrame()
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         p.viewportState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        const auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
         {
-            auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
             p.cmdList->OMSetRenderTargets(1, &uirtv, FALSE, nullptr);
             D3D12_VIEWPORT uivp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
             D3D12_RECT     uisc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
@@ -16248,8 +16377,10 @@ void D3D12Renderer::DrawViewportFrame()
         }
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                         m_contentManager);
+                         m_contentManager, p.viewportRT.Get(), uirtv);
         // DLSS-G's / XeSS-FG's UI buffer: the same UI once more, alone (the same constants rewritten into the same slots).
+        // No snapshot there, the buffer holds no scene to blur: a frosted quad reads the one the pass above left.
+        // shortcut: with several frosted quads each reads the last one's snapshot; one texture per quad if that shows.
         if ((p.dlssgFrame || p.xfgFrame) && p.fgUi && p.viewportW == p.fgUi->GetDesc().Width && p.viewportH == p.fgUi->GetDesc().Height)
         {
             p.barrier12(p.cmdList.Get(), p.fgUi.Get(), p.fgUiState, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -16258,7 +16389,7 @@ void D3D12Renderer::DrawViewportFrame()
             p.cmdList->OMSetRenderTargets(1, &urtv, FALSE, nullptr);
             p.cmdList->ClearRenderTargetView(urtv, clear0, 0, nullptr);
             p.renderUIPass12(p.cmdList.Get(), p.frameIndex, static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                             m_contentManager);
+                             m_contentManager, nullptr, urtv);
             p.fgUiState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             p.barrier12(p.cmdList.Get(), p.fgUi.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, p.fgUiState);
         }
@@ -16293,8 +16424,7 @@ void D3D12Renderer::DrawViewportFrame()
 
         // ── 2D UI canvas on the viewport RT (still in RENDER_TARGET state) ─
         {
-            auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
-            p.cmdList->OMSetRenderTargets(1, &uirtv, FALSE, nullptr);
+            p.cmdList->OMSetRenderTargets(1, &vrtv, FALSE, nullptr);
             D3D12_VIEWPORT uivp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
             D3D12_RECT     uisc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
             p.cmdList->RSSetViewports(1, &uivp);
@@ -16302,7 +16432,7 @@ void D3D12Renderer::DrawViewportFrame()
         }
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                         m_contentManager);
+                         m_contentManager, p.viewportRT.Get(), vrtv);
 
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -16745,7 +16875,8 @@ void D3D12Renderer::Render()
                 p.cmdList->RSSetViewports(1, &uivp);
                 p.cmdList->RSSetScissorRects(1, &uisc);
             }
-            p.renderUIPass12(p.cmdList.Get(), p.frameIndex, p.width, p.height, m_contentManager);
+            p.renderUIPass12(p.cmdList.Get(), p.frameIndex, p.width, p.height, m_contentManager,
+                             p.renderTargets[p.frameIndex].Get(), rtv);
         }
     }
     // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).

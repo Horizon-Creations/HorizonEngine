@@ -1527,7 +1527,7 @@ struct D3D11RendererImpl
 
     // A material on a UI quad (renderUIPass, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex.
     // Keyed by fragment hash; a null vs is a cached failure and the quad draws plain.
-    struct UIMatShaders { ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; };
+    struct UIMatShaders { ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; bool backdrop = false; };
     std::unordered_map<uint64_t, UIMatShaders> m_uiMaterialShaders;
     std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
     // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
@@ -1540,6 +1540,10 @@ struct D3D11RendererImpl
     };
     std::vector<UIMatEntry> m_uiMatPass;
     ComPtr<ID3D11Buffer>    m_matUICB; // HeUI — b8 PS, filled per UI quad
+    // heBackdrop (t9): what the UI pass has drawn so far, with a mip chain — the blur radius picks a level.
+    ComPtr<ID3D11Texture2D>          m_uiBackdrop;
+    ComPtr<ID3D11ShaderResourceView> m_uiBackdropSRV;
+    int                              m_uiBackdropW = 0, m_uiBackdropH = 0;
 
     // ── Screen-space decals (forward) ───────────────────────────────────────
     // docs/decals-cross-backend-plan.md §6b. D3D11 has no G-buffer, so a decal is
@@ -6119,6 +6123,8 @@ struct D3D11RendererImpl
             sh = {};
             return nullptr;
         }
+        // Read off the source, as GL does: the one thing a graph, an instance and a packed build share.
+        sh.backdrop = m_uiMatFrag.find("heBackdrop") != std::string::npos;
         return &sh;
     }
 
@@ -7771,6 +7777,42 @@ struct D3D11RendererImpl
             }
         };
 
+        // The backdrop of a material that reads it (GL's snapshotBackdrop), taken anew for each such quad so a frosted
+        // dialog over a panel blurs the panel. A copy is not a draw: the target stays bound and the scissor is no part
+        // of it. False: no texture, the quad keeps the white default.
+        auto snapshotBackdrop = [&]() -> bool
+        {
+            HE_PROFILE_SCOPE_N("UIBackdropSnapshot");
+            ComPtr<ID3D11RenderTargetView> rtv;
+            ctx->OMGetRenderTargets(1, &rtv, nullptr);
+            if (!rtv) return false;
+            if (!m_uiBackdropSRV || m_uiBackdropW != width || m_uiBackdropH != height)
+            {
+                m_uiBackdrop.Reset();
+                m_uiBackdropSRV.Reset();
+                D3D11_RENDER_TARGET_VIEW_DESC vd{};
+                rtv->GetDesc(&vd);
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width            = static_cast<UINT>(width);
+                d.Height           = static_cast<UINT>(height);
+                d.ArraySize        = 1;      // MipLevels 0 = the full chain
+                d.Format           = vd.Format;
+                d.SampleDesc.Count = 1;
+                d.BindFlags        = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                d.MiscFlags        = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+                if (FAILED(device->CreateTexture2D(&d, nullptr, &m_uiBackdrop)) ||
+                    FAILED(device->CreateShaderResourceView(m_uiBackdrop.Get(), nullptr, &m_uiBackdropSRV)))
+                    return false;
+                m_uiBackdropW = width;
+                m_uiBackdropH = height;
+            }
+            ComPtr<ID3D11Resource> target;
+            rtv->GetResource(&target);
+            ctx->CopySubresourceRegion(m_uiBackdrop.Get(), 0, 0, 0, 0, target.Get(), 0, nullptr);
+            ctx->GenerateMips(m_uiBackdropSRV.Get());
+            return true;
+        };
+
         // A quad with a node-graph material (GL: the matProg branch of its UI loop): the material's fragment on uiVertex,
         // same strip, same blend. DISCARD maps leave the scene's earlier draws their contents, so its CBs serve here too.
         m_uiMatPass.clear();
@@ -7789,13 +7831,12 @@ struct D3D11RendererImpl
             if (!materialBound)
             {
                 // What the UI-domain shaders read (HLSL pins): U b1 VS; HeLighting b0, HeParams b3, HeUI b8 PS;
-                // heTex0 t2 and heBackdrop t9 white (no backdrop yet); s2/s4..s7 wrap, s9 clamp.
+                // heTex0 t2 white, heBackdrop t9 per material below; s2/s4..s7 wrap, s9 clamp.
                 ctx->VSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
                 ctx->PSSetConstantBuffers(0, 1, m_matLightCB.GetAddressOf());
                 ctx->PSSetConstantBuffers(3, 1, m_matParamCB.GetAddressOf());
                 ctx->PSSetConstantBuffers(8, 1, m_matUICB.GetAddressOf());
                 ctx->PSSetShaderResources(2, 1, dummyTexture.GetAddressOf());
-                ctx->PSSetShaderResources(9, 1, dummyTexture.GetAddressOf());
                 ID3D11SamplerState* wrap = m_matSampler.Get();
                 ID3D11SamplerState* wrap4[4] = { wrap, wrap, wrap, wrap };
                 ctx->PSSetSamplers(2, 1, &wrap);
@@ -7811,6 +7852,11 @@ struct D3D11RendererImpl
                 ctx->PSSetShaderResources(4, 4, m.texP);
                 upload(m_matParamCB.Get(), m.params, sizeof(m.params));
                 boundMaterial = m.id;
+            }
+            if (m.sh->backdrop)   // after the snapshot: GenerateMips may have taken the slot
+            {
+                ctx->PSSetShaderResources(9, 1, snapshotBackdrop() ? m_uiBackdropSRV.GetAddressOf()
+                                                                   : dummyTexture.GetAddressOf());
             }
             const HE::d3dui::UBlock u = HE::d3dui::quadU(obj, width, height);
             upload(m_matObjCB.Get(), &u, sizeof(u));

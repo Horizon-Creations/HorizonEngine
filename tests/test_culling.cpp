@@ -3374,7 +3374,9 @@ TEST_CASE("UI image quads have a texture path on D3D11 and D3D12 (Thema 157)")
 	CHECK(d3d11.find("uiTexCache.erase(key)") != std::string::npos);
 	// D3D12: the UI pass binds only m_uiAtlasHeap, so the images need their own
 	// region there (not the 16 font slots); uploads are recorded before the draws.
-	CHECK(d3d12.find("hd.NumDescriptors = k_maxUIFontAtlases + k_maxUIImages;") != std::string::npos);
+	// The backdrop's mips (Thema 342) follow that region in the same heap.
+	CHECK(d3d12.find("= k_maxUIFontAtlases + k_maxUIImages;") != std::string::npos);
+	CHECK(d3d12.find("hd.NumDescriptors = k_uiBackdropSlot + k_maxUIBackdropMips;") != std::string::npos);
 	CHECK(d3d12.find("uiImageSlotFor(cmd, obj.textureAssetId, cm)") != std::string::npos);
 	CHECK(d3d12.find("m_uiImageCache.find(graphTexKey(id, {}))") != std::string::npos);
 }

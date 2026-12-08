@@ -472,7 +472,7 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
 
 **Nächste Schritte:**
 1. Owner hat entschieden (05.12.2026): wird behoben. Erledigt auf Vulkan (Punkt 12) und auf D3D11/D3D12
-   (Punkt 13, 06.12.2026). Offen ist nur der Backdrop auf D3D (Schritt 27).
+   (Punkt 13, 06.12.2026), der Backdrop auf D3D mit Schritt 27 (Punkt 17, 08.12.2026).
 2. Gepacktes Spiel, erledigt (Metal): `tests/test_app_todo.cpp` „A packed game draws a world widget and its
    mouse reaches it" exportiert ein Spiel mit Erreichbarkeitsfilter und startet es viermal versteckt
    (je 300 Frames). Die Startszene trägt ein Schild mit Checkbox und ein zweites auf einem fallenden
@@ -847,3 +847,22 @@ im Schatten dunkler, gepacktes oder laufendes Spiel; die Designer-Leinwand ist i
     - Gesehen, nicht geändert: im Neon-Look zeichnet OpenGL die obere Rahmenzeile des Textfelds dünner als
       D3D11/D3D12/Vulkan (Bildzeile 408, kein Material-Quad).
     - Nächster Schritt: Schritt 27, wann entscheidet der Mensch (Welle des Themas noch nicht offen).
+17. Backdrop auf D3D11 und D3D12 (08.12.2026, NN-WS03, RTX 4070, Schritt 27):
+    - Beide: ein Schnappschuss mit Mip-Kette vor **jedem** Quad, dessen Fragment `heBackdrop` enthält (wie GL, wo
+      „veraltet nach jedem Quad" dasselbe ergibt). `HeUI screen.z` stand schon auf 0.
+    - D3D11 (`renderUIPass`, `snapshotBackdrop`): `CopySubresourceRegion` + `GenerateMips` aus dem gebundenen Target,
+      also auch direkt in die Swapchain.
+    - D3D12 (`ensureUIBackdrop`, `snapshotUIBackdrop`): Kopie nach Mip 0, jede Stufe mit dem vorhandenen `aaBlitPSO`
+      aus der darüber; die Mip-SRVs liegen hinter den Bildern in `m_uiAtlasHeap`. `renderUIPass12` bekommt jetzt
+      Target und RTV; `barrier12` kann eine einzelne Subresource.
+    - `shortcut:` im UI-Puffer von DLSS-G/XeSS-FG gibt es keinen Schnappschuss, jedes Milchglas-Quad liest dort den
+      letzten des Hauptdurchgangs.
+    - Geprüft: `ui_material` D3D11 und D3D12 4/4, `glass` 163/164/167 (Abweichung 0). Blatt `materials` pixelgleich
+      auf D3D11, D3D12, Vulkan, OpenGL. `effects2` (mit `UI_Glass`): D3D11 = D3D12, zu Vulkan 7 Pixel um 1; die
+      Glas-Kachel weicht von OpenGL in 1 Pixel um 1 ab (der Rest des Blatts bewegt sich, GL ignoriert `HE_SKY_TIME`).
+      D3D12 mit Debug-Layer und GPU-Validierung ohne Meldung, auch mit einmalig erzwungenem Neuanlegen der Textur je
+      Frame (Größenwechsel-Pfad). `ctest -j4` 421/421 (Quelltext-Wächter in `test_culling.cpp` nachgezogen),
+      Hilfe-Audit 1371/1371. `docs/images/widget-342-materials-{d3d11,d3d12}.png` erneuert (nur die Kachel anders).
+    - Nicht geprüft: der Pfad direkt in die Swapchain, der DLSS-G/XeSS-FG-Puffer, D3D11 mit Debug-Layer, ein echtes
+      Ändern der Viewport-Größe im Editor, gepacktes Spiel. Kosten nicht gemessen (nur Frames mit Milchglas zahlen:
+      je Quad eine Kopie in voller Größe plus die Kette).
