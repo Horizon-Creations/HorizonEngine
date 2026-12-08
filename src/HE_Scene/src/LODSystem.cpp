@@ -55,11 +55,9 @@ void LODSystem::update(HorizonWorld& world, const glm::vec3& cameraPos)
         // Composed from the parent chain rather than read out of tc.worldMatrix.
         // That matrix is only as fresh as the last propagateTransforms, and NOTHING
         // in SceneSystems::tickWorld runs one: for an entity created this frame it
-        // is still the identity. Terrain is exactly that case, and it is not a
-        // corner one — TerrainSystem builds the chunk entities at the TOP of
-        // tickWorld and LOD picks their level at the BOTTOM of the same tick, so a
-        // fresh chunk grid would measure every chunk from the world origin and
-        // settle on one level for all of them, then pop a frame later.
+        // is still the identity. A system that creates a grid of entities earlier in
+        // the same tick is exactly that case: LOD would measure every one of them
+        // from the world origin, settle on one level for all, then pop a frame later.
         //
         // Identity-safe: an entity without a TransformComponent answers (0,0,0),
         // the same fallback this had before.

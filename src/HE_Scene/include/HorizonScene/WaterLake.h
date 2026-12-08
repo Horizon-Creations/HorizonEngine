@@ -305,8 +305,7 @@ namespace HE::water::lake
     };
     Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const std::string& name = "Lake");
 
-    // The per-frame hook (TerrainSystem::updateTerrains, before the chunks are
-    // rebuilt): every lake whose outline moved since the last call is reshaped
+    // The per-frame hook: every lake whose outline moved since the last call is reshaped
     // and, if it digs its own bed, re-dug under the new outline (see "WHAT EDITS
     // TOUCH WHAT" above). A lake seen for the first time only records the
     // fingerprint, so a load or an undo reshapes and re-digs nothing. Returns how

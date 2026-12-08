@@ -227,7 +227,7 @@ void pump(HorizonWorld& world)
 {
 	State& s = st();
 	auto& reg = world.registry();
-	// A tile lake follows its spline (the single landscape's sync runs in TerrainSystem; a world without one never gets there).
+	// A tile lake follows its spline. Skipped while the scene still holds a single landscape, which waits to be converted.
 	if (!s_playing && reg.view<TerrainComponent>().empty()) HE::water::lake::syncSplines(world);
 	// A heightmap file picked for a stamp (browseStampFile): into the entity's component, or into the Stamp tool's next stamp.
 	if (s.stampFileReady.exchange(false, std::memory_order_acquire))

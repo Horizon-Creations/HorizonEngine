@@ -886,7 +886,7 @@ namespace nav {
 // world matrix composed on the spot (HE::worldMatrixOf — never the stored one).
 //
 // WHAT RUNS WHEN. The rows change the model; the water SURFACE is built by the world
-// tick (TerrainSystem::updateTerrains), so a lake made in this frame has its sheet at
+// tick, so a lake made in this frame has its sheet at
 // the next one. Moving a lake's spline reshapes its water by itself in that same
 // tick; `reshapeLake` is for a caller that wants it now and wants the number. Nothing
 // here digs except `createLake` with dig, `createLakeAtGround` with dig and `digLake`:

@@ -167,11 +167,10 @@ bool opFromName(const char* name, Op& out)
 
 void ensureHeights(TerrainComponent& tc)
 {
-    // ── The 2ⁿ+1 snap, taken here instead of at the next regen ───────────────
-    // TerrainSystem does this on its next pass anyway (so chunk LOD0 vertices land
-    // exactly on source grid points). Doing it BEFORE the brush is what keeps a
-    // caller's arithmetic honest: at resolution 128 the grid step is size/127,
-    // and one regen later it is size/128 with every height resampled.
+    // ── The 2ⁿ+1 snap ────────────────────────────────────────────────────────
+    // Taken BEFORE the brush so a caller's arithmetic stays honest: at resolution
+    // 128 the grid step is size/127, on the 2ⁿ+1 ladder it is size/128 with every
+    // height resampled.
     // A field that exists at its resolution is taken as it is: a region of fine tiles (LandscapeTileTerrain.h) is up to 4097 a
     // side and only ever lives on the stack. The cap is for a landscape entity, whose meshes and body stop at 1025.
     const bool whole = tc.resolution >= 2 && tc.sculptHeights.size() == static_cast<size_t>(tc.resolution) * tc.resolution;

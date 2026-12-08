@@ -6063,7 +6063,7 @@ float2 main(In i) : SV_Target
     bool m_matRingWarned = false;
     std::vector<std::pair<ComPtr<ID3D12Resource>, int>> m_retiredTextures;
     // Recycle mesh-texture heap slots freed by invalidation so a repeatedly-edited mesh
-    // (e.g. per-frame terrain sculpt, TerrainSystem::InvalidateMesh) can't exhaust the
+    // (e.g. a mesh re-uploaded every frame of a brush stroke) can't exhaust the
     // 1024-slot region. A freed slot is only reusable once past frames in flight (its old
     // descriptor may still be referenced), so it waits out the same countdown as the resource.
     std::vector<std::pair<UINT, int>> m_freeSlotPending; // (slot, countdown)

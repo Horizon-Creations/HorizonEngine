@@ -38,7 +38,7 @@ namespace HE
 struct LandscapeWaterConfig
 {
 	int   tilesPerSide = 4;
-	float uvMetersPerTile = 1.0f;   // WaterSurface::kUvMetersPerTile, the single landscape's value
+	float uvMetersPerTile = 1.0f;   // one UV unit per metre, the single landscape's value
 };
 
 struct LandscapeWaterSheet

@@ -1312,8 +1312,8 @@ namespace
 		{
 			// The built-in environment sun/moon lights and what a landscape generates
 			// for itself (terrain chunks, water surfaces) are never serialised — all
-			// are recreated on load (ensureEnvironmentLights / TerrainSystem from the
-			// TerrainComponent), so the scene file stays clean.
+			// are recreated on load (ensureEnvironmentLights; the landscape's own
+			// runtime), so the scene file stays clean.
 			if (isEngineGenerated(registry, entity))
 				continue;
 
@@ -2851,8 +2851,7 @@ namespace
 		// dedicated Sky/Weather entities so the whole engine sees one uniform model.
 		world.migrateLegacyRootEnvironment();
 		// Scenes written before collectSubtree skipped engine-generated entities can
-		// carry frozen terrain chunks that nothing owns any more — drop them so the
-		// TerrainSystem rebuilds the landscape from scratch.
+		// carry frozen terrain chunks that nothing owns any more — drop them.
 		world.purgeOrphanedGeneratedEntities();
 		// Built-in sun/moon lights aren't serialised — recreate / re-attach them under
 		// the Sky entity (or tear down strays when the scene has no sky). Also adopts
@@ -2992,8 +2991,8 @@ namespace
 
 	// ── Prefab helpers (placed after applyComponents so they can call it) ────
 	// Engine-generated children are skipped for the same reason buildSceneJson
-	// skips them: they are recreated from their owner (ensureEnvironmentLights /
-	// TerrainSystem) on every machine and every load. Writing them into a blob is
+	// skips them: they are recreated from their owner (ensureEnvironmentLights, the
+	// landscape runtime) on every machine and every load. Writing them into a blob is
 	// actively destructive — neither marker component is serialised, so the copy
 	// comes back as an ORDINARY entity that its owner no longer manages: a full-
 	// intensity "Sun" the day-night pass never dims (which then outshines the real
