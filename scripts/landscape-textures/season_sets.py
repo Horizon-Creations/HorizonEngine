@@ -26,14 +26,17 @@ import zipfile
 # Only the grass roles change texture with the season (Connor, 2026-12-07): rock stays, earth and the
 # forest floor are tinted in the material, forest autumn leaves come from a slice the arrays already hold.
 PLAN = {
+ # Round 5 (9.12.): picked against photos of Central European meadows and alpine pastures. Spring is fresh
+ # blades coming through last year's straw, not a lawn (Grass004 read as flat lime green); autumn meadow is
+ # khaki to rust dry grass, no fallen leaves away from trees; winter is flattened, pale and wet dead grass.
  "Grassland": {
-  "Meadow": {"Spring": ["leafy_grass", "acg:Grass004", "acg:Ground037"],
-             "Autumn": ["forest_leaves_02", "withered_grass", "forest_floor"],
+  "Meadow": {"Spring": ["forrest_ground_01", "acg:Grass002", "acg:Ground037"],
+             "Autumn": ["leafy_grass", "sparse_grass", "forrest_ground_03"],
              "Winter": ["withered_grass", "brown_mud_03", "winter_leaves"]}},
  "Mountains": {
-  "Grass": {"Spring": ["acg:Grass004", "leafy_grass", "acg:Grass003"],
-            "Autumn": ["forest_floor", "forest_leaves_02", "leaves_forest_ground"],
-            "Winter": ["withered_grass", "brown_mud_03", "dry_decay_leaves"]}},
+  "Grass": {"Spring": ["acg:Grass002", "forrest_ground_01", "acg:Ground037"],
+            "Autumn": ["sparse_grass", "leafy_grass", "forrest_ground_03"],
+            "Winter": ["withered_grass", "brown_mud_03", "winter_leaves"]}},
 }
 
 UA = {"User-Agent": "curl/8"}
