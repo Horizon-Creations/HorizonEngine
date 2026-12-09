@@ -94,6 +94,7 @@ namespace
 	// Kept apart from s_tileBaked so the state stays Stale/Idle (the far image is not up to date).
 	uint64_t                                    s_tileFailedRev = ~0ull;
 	uint64_t                                    s_tileFailedGround = 0;
+	double                                      s_tileFailedAt = 0.0;   // ...or half a minute: regions that load later, an atlas that arrives
 	uint64_t                                    s_tileSeen = 0;
 	double                                      s_tileChangeAt = 0.0;
 	std::string                                 s_tileSummary;
@@ -230,6 +231,7 @@ namespace
 		{
 			s_tileFailedRev = j.revision;
 			s_tileFailedGround = groundPainterHash();
+			s_tileFailedAt = now();
 			std::snprintf(line, sizeof(line), "Far image: nothing came out (%d of %d region(s) failed).", j.stats.failed, j.stats.regions);
 		}
 		else
@@ -302,7 +304,7 @@ namespace
 		if (ctx.editorConfig.LandscapeFarBake != 2 || userBusy || ctx.isPlaying || s_tileJob) return;
 		// A new edit, or another material (or the material became readable): the regions loaded now, after a few quiet seconds.
 		const bool painterChanged = s_tileBaked != ~0ull && groundPainterHash() != 0 && groundPainterHash() != s_tileBakedPainter;
-		const bool failedHere = rev == s_tileFailedRev && groundPainterHash() == s_tileFailedGround;
+		const bool failedHere = rev == s_tileFailedRev && groundPainterHash() == s_tileFailedGround && t - s_tileFailedAt < 30.0;
 		if ((rev != s_tileBaked || painterChanged) && !failedHere && t - s_tileChangeAt >= 4.0) bakeTileWorld(ctx, /*walk=*/false);
 	}
 }
