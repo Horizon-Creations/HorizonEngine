@@ -5,7 +5,7 @@
 #include <HorizonScene/TransformHierarchy.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/HierarchyComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
+#include <HorizonScene/Components/LandscapeGenerated.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>

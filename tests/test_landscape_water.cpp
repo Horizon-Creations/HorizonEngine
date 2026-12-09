@@ -12,6 +12,15 @@
 #include <HorizonScene/TerrainMeshGenerator.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/WaterField.h>
+#include <HorizonScene/WaterQuery.h>
+#include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/EngineApi.h>
+#include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>
 
 #include <algorithm>
 #include <cmath>
@@ -199,6 +208,40 @@ TEST_CASE("water table: round trip, the bounds a reader holds, damaged tables re
 	CHECK(back.bodies[1].level == doctest::Approx(-4.25f));
 	CHECK(back.find(900) != nullptr);
 	CHECK(back.find(4) == nullptr);
+
+	// Version 2 (topic 355 step 8): a lake's link, outline and bed and a stream's flag come back; the same table without them is version 1.
+	CHECK(blob[4] == 1);
+	{
+		LandscapeWaterTable lakes = t;
+		LandscapeWaterBody& lake = lakes.bodies[1];
+		lake.sourceSpline = HE::UUID{ 0x1122334455667788ull, 0x99aabbccddeeff00ull };
+		lake.polygon = { { 70000.125, 70010.5 }, { 70100.0, 70010.5 }, { 70050.0, 70090.25 } };
+		lake.digsBed = true;
+		lake.dugDepth = 2.5f;
+		lake.dugBank = 4.0f;
+		lake.flowAuto = true;
+		lakes.bodies[0].stream = true;
+		lakes.bodies[0].streamDepth = 0.8f;
+		lakes.bodies[0].brushBed.enabled = true;
+		lakes.bodies[0].brushBed.maxDepth = 3.0f;
+		const auto v2 = encodeLandscapeWaterTable(lakes);
+		CHECK(v2[4] == 2);
+		LandscapeWaterTable got;
+		REQUIRE_MESSAGE(decodeLandscapeWaterTable(v2.data(), v2.size(), got, &err), err);
+		REQUIRE(got.bodies.size() == 2);
+		CHECK(landscapeWaterBodyEq(got.bodies[0], lakes.bodies[0]));
+		CHECK(landscapeWaterBodyEq(got.bodies[1], lakes.bodies[1]));
+		CHECK(got.bodies[1].polygon[2].y == 70090.25);   // absolute metres, in double
+		LandscapeWaterTable none;
+		for (size_t n = 0; n < v2.size(); ++n) CHECK_FALSE(decodeLandscapeWaterTable(v2.data(), n, none));
+		// A region centred 70 km out sees the outline around its centre and gives the same row back.
+		const water::Body body = landscapeBodyFromTable(got.bodies[1], 70050.0, 70050.0);
+		CHECK(body.polygon[0].x == doctest::Approx(-49.875f));
+		CHECK(body.sourceSpline == lake.sourceSpline);
+		LandscapeWaterBody row = got.bodies[1];
+		landscapeBodyToTable(body, 70050.0, 70050.0, row);
+		CHECK(landscapeWaterBodyEq(row, got.bodies[1]));
+	}
 
 	// damaged: every truncation, a wrong magic, a size that does not match, a count the blob cannot hold, id 0, an id twice, a level that is NaN
 	LandscapeWaterTable x;
@@ -764,6 +807,65 @@ TEST_CASE("landscape runtime: a world with a sea gets a water region around the 
 			if (rt.waterSurfaceAt(x, z, q)) { ++wet; REQUIRE(q.level == doctest::Approx(1500.0f)); REQUIRE(q.body == 1); }
 		}
 	CHECK(wet > 0);
+
+	// The same water through what gameplay asks (topic 355, step 10): the water index (buoyancy, World.Water.surfaceAt) takes
+	// the region as one more landscape under the tile world's entity, the script reads answer from it, and a script's write
+	// on a tile world is refused (its water is the pack's).
+	{
+		HorizonWorld world;
+		const entt::entity land = world.createEntity("Landscape");
+		world.registry().emplace<LandscapeWorldComponent>(land);
+		world.setLandscapeRuntime(&rt);
+		double wx = 0.0, wz = 0.0;
+		bool found = false;
+		for (double x = 1100.0; x < 3000.0 && !found; x += 97.0)
+			for (double z = 1100.0; z < 3000.0 && !found; z += 97.0)
+			{
+				LandscapeWaterQuery q;
+				if (rt.waterSurfaceAt(x, z, q) && q.depth > 1.0f) { wx = x; wz = z; found = true; }
+			}
+		REQUIRE(found);
+		const water::WaterIndex index = water::WaterIndex::build(world);
+		CHECK(index.landscapes() == 1);
+		water::Surface s;
+		REQUIRE(index.surfaceAt(static_cast<float>(wx), static_cast<float>(wz), 0.0, s));
+		CHECK(s.terrain == land);
+		CHECK(s.level == doctest::Approx(1500.0f));
+		CHECK(s.depth > 0.5f);
+
+		impl::Ctx c{ &world, nullptr, nullptr };
+		const auto e = static_cast<impl::Entity>(land);
+		CHECK(impl::water::bodyAt(c, e, static_cast<float>(wx), static_cast<float>(wz)) == 1);
+		float level = 0.0f;
+		REQUIRE(impl::water::levelAt(c, e, static_cast<float>(wx), static_cast<float>(wz), level));
+		CHECK(level == doctest::Approx(1500.0f));
+		CHECK(impl::water::wetCells(c, e, 1) > 0);
+		CHECK(impl::water::paint(c, e, static_cast<float>(wx), static_cast<float>(wz), 20.0f, 5.0f) == 0);   // read-only
+		CHECK(impl::water::bodyAt(c, e, static_cast<float>(wx), static_cast<float>(wz)) == 1);
+
+		// And the physics itself: a light box let go just under the surface is carried by the tile sea.
+		const entt::entity box = world.createEntity("Box");
+		TransformComponent at;
+		at.position = { static_cast<float>(wx), 1499.5f, static_cast<float>(wz) };
+		world.addComponent(box, at);
+		RigidBodyComponent rb;
+		rb.type = RigidBodyType::Dynamic;
+		rb.mass = 100.0f;
+		rb.density = 500.0f;
+		world.addComponent(box, rb);
+		ColliderComponent col;
+		col.shape = ColliderShape::Box;
+		col.halfExtents = glm::vec3(0.5f);
+		world.addComponent(box, col);
+		PhysicsWorld phys;
+		phys.initialize(world);
+		phys.setThreadCount(1);
+		phys.setWaterPhysics(true);
+		for (int i = 0; i < 240; ++i) phys.step(world, 1.0f / 60.0f);
+		CHECK(phys.submergedFraction(static_cast<uint32_t>(box)) > 0.2f);
+		CHECK(world.registry().get<TransformComponent>(box).position.y > 1498.0f);   // it floats; without the water it would be 80 m down
+		world.setLandscapeRuntime(nullptr);
+	}
 	rt.reset();
 	CHECK(rt.waterRegion() == nullptr);
 

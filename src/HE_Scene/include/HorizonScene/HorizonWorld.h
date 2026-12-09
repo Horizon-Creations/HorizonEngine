@@ -109,7 +109,7 @@ public:
 	// The application's HE::LandscapeRuntime, if the scene streams one (null otherwise); not owned,
 	// not touched by clear() — the application sets it once per frame (GameApplication/EditorApplication),
 	// whatever HorizonWorld clear() does to the rest. The render extractor reads it to put the resident
-	// tiles' height clipmap into RenderWorld::heightfields, same as a TerrainComponent's builtField.
+	// tiles' height clipmap into RenderWorld::heightfields.
 	const HE::LandscapeRuntime* landscapeRuntime() const { return m_landscapeRuntime; }
 	void setLandscapeRuntime(const HE::LandscapeRuntime* runtime) { m_landscapeRuntime = runtime; }
 
@@ -182,9 +182,8 @@ public:
 	// data — the user removes them in the Outliner, the engine does not guess.
 	void warnOnDuplicateEnvironmentEntities() const;
 	// Deletes engine-generated entities that a scene file should never have
-	// contained: terrain chunks (TerrainSystem regenerates them from the
-	// TerrainComponent) that came back from disk WITHOUT their TerrainChunkComponent
-	// and are therefore invisible to that regeneration. Called by the scene loader.
+	// contained: the single landscape's chunks and water sheets, which came back
+	// from disk as plain mesh entities. Called by the scene loader.
 	void purgeOrphanedGeneratedEntities();
 
 	// ── Sky & Weather scene entities ───────────────────────────────────────────

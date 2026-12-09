@@ -11,7 +11,7 @@
 #include "VulkanUploadAlloc.h"
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
-#include <HorizonRendering/RvtNearChunks.h>
+#include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -135,10 +135,9 @@ public:
 	// CreateRvtPool never set it (A/B switch HE_RVT_PACK=0, or before the pool exists).
 	uint32_t RvtLayerChannels(int layer) const override;
 	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override { m_rvtNear.set(terrainEntity, chunkEntities); }
-	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	// The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
 	// (DrawScene's drawGroundMaterial splits the frame's patches with HE::splitRvtTilePatches).
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
@@ -146,6 +145,11 @@ public:
 	HE::UUID   m_tileRvtConsumer{};
 	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
 	float      m_tileRvtNearM = 0.0f;
+	// The second, coarser tier around it: the patches the first left that lie wholly inside this rectangle.
+	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+	{ m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
+	HE::UUID   m_tileRvtFarConsumer{};
+	glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
 	void  BeginRvtPages(uint32_t pagePx) override;
 	void  EndRvtPages() override;
@@ -622,13 +626,15 @@ private:
 	void rvtPackReleaseTransient();
 	bool ensureRvtPackPipeline();
 	void rvtPackPage(VkCommandBuffer cmd, VkImage srcImage, int layer, VkImage dstImage, uint32_t hotSlice, uint32_t px);
-	struct RvtTable
+	struct RvtTable : HE::RvtTableMirror   // src: the manager's own form (ReadbackRvtPageTable's answer)
 	{
-		RvtImage img; uint32_t side = 0, mips = 0;
-		std::vector<std::vector<uint32_t>> src;   // the manager's own form (ReadbackRvtPageTable's answer)
-		uint64_t                            stateVer = 0;
+		RvtImage img;
+		bool     uploaded = false;   // the image holds a table (SHADER_READ_ONLY layout); a fresh one is UNDEFINED
 	};
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;   // per consumer material
+	HE::RvtSlotPages                       m_rvtSlotPages;
+	std::vector<uint32_t>                  m_rvtTableScratch;   // the entries of one upload, as the shader reads them
+	std::vector<VkBufferImageCopy>         m_rvtTableCopies;
 	// ── Cold pages (Thema 333 step 9, counterpart of Metal 6j / D3D11/D3D12's identical scheme): a page not repainted
 	// for HE_RVT_COLD_AFTER real frames is read back from its hot slice, BC7-encoded on a worker thread and kept in a
 	// second, slot-indexed image set; its hot slice returns to the free list. Readback is synchronous (rvtOneShot
@@ -641,18 +647,14 @@ private:
 	std::vector<uint32_t> m_rvtSlotVer;
 	std::vector<uint64_t> m_rvtSlotPainted;
 	std::vector<uint32_t> m_rvtHotFree;
-	uint64_t    m_rvtStateVer   = 1;
 	uint64_t    m_rvtRealFrames = 0;
 	bool        m_rvtColdOn     = false;
 	struct RvtColdWork;                 // the encoder thread and its result queue (defined near VulkanRenderer::CreateRvtPool)
 	RvtColdWork* m_rvtWork = nullptr;
 	bool        rvtGrowCold(uint32_t slot);
 	uint32_t    rvtHotFor(uint32_t slot);
-	void        rvtUploadTable(RvtTable& t, bool freshImage = false);
+	void        rvtFlushTable(RvtTable& t);   // what the table notes as lacking goes into the next upload batch
 	void        UpdateRvtCold();
-	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;    // per landscape entity
-	HE::RvtNearChunks                      m_rvtNear;     // SetRvtNearChunks: chunks that keep their material
 	bool rvtOneShot(const std::function<void(VkCommandBuffer)>& record);
 	bool rvtMakeImage(VkFormat format, uint32_t w, uint32_t h, uint32_t layers, uint32_t mips, VkImageUsageFlags usage,
 	                  VkImageCreateFlags flags, RvtImage& out);
@@ -2075,8 +2077,7 @@ private:
 	// bones UBO ring.
 	GiBuffer m_giInstanceBuf[3]; // k_maxFramesInFlight (static_assert at use site)
 	int      m_giInstanceCount = 0;
-	// The landscape's height field for the software shadow kernel (gi_shadow.comp, binding 9): with it the kernel reads
-	// m_giShadowInstanceBuf (the instances without the terrain chunks) instead. HE_GI_HEIGHTFIELD=0 = off.
+	// The landscape's height field for the software shadow kernel (gi_shadow.comp, binding 9). HE_GI_HEIGHTFIELD=0 = off.
 	bool ensureGiHeightfield(const GiHeightfield& hf);
 	bool uploadHeightPyramid(const HE::GiHeightPyramid& pyr, VkImage& image, VkDeviceMemory& memory, VkImageView& view);
 	void retireGiHeightfield();
@@ -2100,8 +2101,7 @@ private:
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at
 	// HE::kGiMaxLandscapes, with a weightmap view per entry (the white fallback for an auto entry or one not
 	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 224 bytes, std430. rvtA/
-	// rvtB: drawn from the RVT — the consumer's RvtVolumeA/B (RvtLookup.h), filled the way
-	// MetalRenderer::BuildGILandscapeTable does.
+	// rvtB: the volume of a page table (RvtLookup.h) the hit would read; zero, nothing fills them today.
 	struct GILandGpu
 	{
 		glm::mat4 worldToLocal{1.0f};
@@ -2113,10 +2113,6 @@ private:
 	static_assert(sizeof(GILandGpu) == 224, "gi_refl.comp's GiLand is 224 bytes");
 	GiBuffer    m_giLandBuf[3];
 	VkImageView m_giLandWeightView[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
-	// A landscape drawn from the RVT (updateGiAccel): the consumer's page table view for this slot, bound at the
-	// dispatch (runGiReflections) the same way the weightmaps above are — VK_NULL_HANDLE = this slot keeps its
-	// folded means, the table binds the 1x1 dummy (m_rvtDummyTable).
-	VkImageView m_giLandRvtTableView[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
 
 	// ── Hardware ray tracing (VK_KHR_ray_query in compute) ──────────────────
 	// When the device offers VK_KHR_acceleration_structure + VK_KHR_ray_query

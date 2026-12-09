@@ -10,7 +10,7 @@
 #include <HorizonScene/Components/LightComponent.h>
 #include <HorizonScene/Components/HierarchyComponent.h>
 #include <HorizonScene/Components/EnvironmentLightComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
+#include <HorizonScene/Components/LandscapeGenerated.h>
 #include <glm/glm.hpp>
 #include <cmath>
 
@@ -117,9 +117,9 @@ TEST_CASE("ViewportActions: Select All takes what the Outliner lists and keeps t
 	const Entity a    = meshAt(world, "A", { 0, 0, 0 });
 	const Entity aKid = meshAt(world, "A.kid", { 1, 0, 0 }, a);
 	const Entity b    = meshAt(world, "B", { 5, 0, 0 });
-	// A terrain chunk and something under it: generated, not in the Outliner.
-	const Entity chunk = world.createEntity("Chunk");
-	reg.emplace<TerrainChunkComponent>(chunk, TerrainChunkComponent{ b, 0, 0 });
+	// A landscape proxy and something under it: generated, not in the Outliner.
+	const Entity chunk = world.createEntity("Proxy");
+	reg.emplace<LandscapeProxyComponent>(chunk);
 	world.reparentEntity(chunk, b);
 	const Entity underChunk = world.createEntity("UnderChunk");
 	world.reparentEntity(underChunk, chunk);

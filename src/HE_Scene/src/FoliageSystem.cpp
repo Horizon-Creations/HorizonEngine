@@ -1,14 +1,9 @@
 #include "HorizonScene/FoliageSystem.h"
 #include "HorizonScene/FoliagePaint.h"
 #include "HorizonScene/TerrainPaint.h"
-#include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/TerrainComponent.h"
-#include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/TerrainMeshGenerator.h"
-#include <Diagnostics/Log.h>
-#include <Diagnostics/Profiler.h>
-#include <JobSystem/JobSystem.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <algorithm>
 #include <cmath>
@@ -32,44 +27,6 @@ namespace
     {
         state = wangHash(state);
         return static_cast<float>(state & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
-    }
-
-    // ── FoliageComponent::revision ──────────────────────────────────────────
-    // A fingerprint of every setting the extraction reads that is NOT a scatter
-    // input (those set `dirty`, which re-scatters and bumps the revision itself).
-    uint64_t hashBytes(uint64_t h, const void* data, size_t n)
-    {
-        const auto* b = static_cast<const unsigned char*>(data);
-        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 0x100000001B3ull; }
-        return h;
-    }
-    template <class T> uint64_t mix(uint64_t h, const T& v) { return hashBytes(h, &v, sizeof(T)); }
-
-    uint64_t settingsKeyOf(const FoliageComponent& f)
-    {
-        uint64_t h = 0xCBF29CE484222325ull;
-        h = mix(h, f.visible);
-        h = mix(h, f.layers.size());   // adding or removing a layer changes what is drawn
-        for (const FoliageLayer& l : f.layers)
-        {
-            h = mix(h, l.visible);
-            h = mix(h, l.meshAssetId.hi);     h = mix(h, l.meshAssetId.lo);
-            h = mix(h, l.materialAssetId.hi); h = mix(h, l.materialAssetId.lo);
-            h = mix(h, l.minScale);           h = mix(h, l.maxScale);
-            h = mix(h, l.drawDistance);
-            h = mix(h, l.bucketSize);
-            h = mix(h, l.castsShadow);        h = mix(h, l.contributesAO);
-            h = mix(h, l.shadowDistance);
-            h = mix(h, l.lodHysteresis);
-            h = mix(h, l.lods.size());
-            for (const FoliageLod& d : l.lods)
-            {
-                h = mix(h, d.meshAssetId.hi);     h = mix(h, d.meshAssetId.lo);
-                h = mix(h, d.materialAssetId.hi); h = mix(h, d.materialAssetId.lo);
-                h = mix(h, d.distance);           h = mix(h, d.density);
-            }
-        }
-        return h;
     }
 
     // The bucket edge actually used: a layer asking for 0 (or less) gets the default,
@@ -99,7 +56,7 @@ namespace
             if (static_cast<int64_t>(nx) * nz <= kMaxBuckets) break;
             edge *= 2.0f;
         }
-        store->bucketSize = bucketSize;   // what was ASKED: that is what FoliageSystem compares against
+        store->bucketSize = bucketSize;   // what was ASKED, not the edge the grid ended up with
         store->edge       = edge;
         store->gridX      = nx;
         store->gridZ      = nz;
@@ -182,36 +139,15 @@ namespace
 
     // One layer's scatter: the layout every layer always had, from the layer's own
     // seed, density, scale range and mask. Writes cachedInstances and store.
-    void scatterLayer(uint32_t logId, const glm::vec3& origin, size_t li,
-                      FoliageLayer& layer, const TerrainComponent& terrain, bool warn)
+    void scatterLayer(const glm::vec3& origin, FoliageLayer& layer, const TerrainComponent& terrain)
     {
-        if (layer.meshAssetId == HE::UUID{})
-        {
-            if (warn)
-                HE_LOG_WARN(Foliage, "Entity %u: foliage layer %zu has no mesh assigned — "
-                                     "nothing will be scattered", logId, li);
-            return;
-        }
+        if (layer.meshAssetId == HE::UUID{}) return;
 
         const float sizeX  = terrain.sizeX;
         const float sizeZ  = terrain.sizeZ;
         const float area   = sizeX * sizeZ;
         const int   count  = static_cast<int>(area * layer.density);
-        if (count <= 0)
-        {
-            if (warn)
-                HE_LOG_WARN(Foliage, "Entity %u: foliage layer %zu density %.4f over a %.0fx%.0f "
-                                     "terrain yields 0 instances", logId, li,
-                            layer.density, sizeX, sizeZ);
-            return;
-        }
-        // Scattering is O(count) and rebuilt whenever the layer is dirtied; a
-        // density typo (0.5/m² over a 1 km terrain) is otherwise felt only as a
-        // mysterious multi-second editor freeze.
-        if (warn && count > 200000)
-            HE_LOG_WARN(Foliage, "Entity %u: scattering %d foliage instances in layer %zu "
-                                 "(density %.4f over %.0fx%.0f) — this is very expensive",
-                        logId, count, li, layer.density, sizeX, sizeZ);
+        if (count <= 0) return;
 
         layer.cachedInstances.reserve(static_cast<size_t>(count));
         // The same instances, terrain-local, in generation order: the input of the
@@ -241,7 +177,6 @@ namespace
         const bool     ruled     = sloped || highRule || weighted;
         const uint32_t weightSalt = keepSalt ^ 0x68E31DA4u;
         const float    slopeStep  = terrainSlopeStep(terrain);
-        int placed = 0;
 
         uint32_t rngState = static_cast<uint32_t>(layer.seed) ^ 0xABCD1234u;
         for (int i = 0; i < count; ++i)
@@ -293,78 +228,17 @@ namespace
             const glm::vec3 worldPos = origin + glm::vec3(lx, ly, lz);
             m[3] = glm::vec4(worldPos, 1.0f);
             layer.cachedInstances.push_back(m);
-            ++placed;
         }
 
         layer.store = sortIntoBuckets(local, sizeX, sizeZ, layer.bucketSize);
-
-        if (warn)   // the per-tile path scatters hundreds of these and says nothing
-            HE_LOG_DEBUG(Foliage, "Entity %u: scattered %d of %d foliage instance(s) of layer %zu "
-                                  "over %.0fx%.0f%s into %zu bucket(s)",
-                         logId, placed, count, li, sizeX, sizeZ,
-                         masked ? " (density mask)" : "", layer.store->buckets.size());
     }
 }
 
 // The scatter of one layer over a terrain that is not an entity (a tile of the world-scale landscape builds a TerrainComponent on
-// the stack for each tile it scatters). Exactly the layout the entity path gives for the same terrain, layer and origin.
-void FoliageSystem::scatterLayer(const TerrainComponent& terrain, const glm::vec3& origin, FoliageLayer& layer, uint32_t logId)
+// the stack for each tile it scatters). The layout is a contract: the same terrain, layer and origin give the same instances.
+void FoliageSystem::scatterLayer(const TerrainComponent& terrain, const glm::vec3& origin, FoliageLayer& layer)
 {
     layer.cachedInstances.clear();
     layer.store.reset();
-    ::scatterLayer(logId, origin, 0, layer, terrain, false);
-}
-
-void FoliageSystem::update(HorizonWorld& world)
-{
-    auto& registry = world.registry();
-
-    // A scatter is a sequential random stream of up to hundreds of thousands of draws, so one
-    // layer cannot be split without changing the layout of every saved scene (seed contract).
-    // Layers, though, never touch each other: each reads the terrain and writes its own
-    // cachedInstances and store. So the dirty layers are collected here, in the order the serial
-    // walk met them, and scattered as pool jobs; the wall time is the biggest layer's, not the sum.
-    struct Job { entt::entity entity; size_t li; FoliageLayer* layer; const TerrainComponent* terrain; };
-    std::vector<Job> jobs;
-
-    auto view = registry.view<FoliageComponent, TerrainComponent>();
-    for (auto [entity, foliage, terrain] : view.each())
-    {
-        // A setting the extraction reads changed (mesh, distance, flags, a layer
-        // added or removed …): not a re-scatter, but whoever keeps a RenderWorld
-        // across frames must hear of it.
-        const uint64_t key = settingsKeyOf(foliage);
-        if (key != foliage.settingsKey) { foliage.settingsKey = key; ++foliage.revision; }
-
-        // The ground moved under every layer (sculpt, Mountain, heightmap import).
-        const bool all = foliage.dirty;
-        foliage.dirty = false;
-
-        for (size_t li = 0; li < foliage.layers.size(); ++li)
-        {
-            FoliageLayer& layer = foliage.layers[li];
-            if (all) layer.dirty = true;
-
-            // The store is sorted into a grid of the layer's bucket size: a different
-            // size asks for a different grid, which only a re-scatter can produce.
-            if (layer.store && layer.store->bucketSize != layer.bucketSize)
-                layer.dirty = true;
-
-            if (!layer.dirty) continue;
-            layer.dirty = false;
-            layer.cachedInstances.clear();
-            layer.store.reset();
-            ++foliage.revision;
-            jobs.push_back({ entity, li, &layer, &terrain });
-        }
-    }
-
-    // One layer is a job of its own: a scatter that large has no use for a grain.
-    parallel_for(jobs.size(), [&](size_t j) {
-        HE_PROFILE_SCOPE_N("FoliageScatterLayer");
-        glm::vec3 origin(0.f);   // the terrain's world position, if it has one
-        if (const auto* tf = registry.try_get<TransformComponent>(jobs[j].entity))
-            origin = tf->position;
-        ::scatterLayer(static_cast<uint32_t>(jobs[j].entity), origin, jobs[j].li, *jobs[j].layer, *jobs[j].terrain, true);
-    }, "FoliageScatter", 1);
+    ::scatterLayer(origin, layer, terrain);
 }

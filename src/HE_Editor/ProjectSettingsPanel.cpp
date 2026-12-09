@@ -1091,12 +1091,9 @@ void drawVirtualTexturePage(AppContext& ctx)
 	ImGui::SeparatorText("Landscape");
 	hint("On or off is the editor's global switch (Preferences > Display > Runtime Virtual Texture) and, in the game, its "
 	     "config.json; this page is how this project tunes it.");
-	if (EditorWidgets::checkbox("Native near view", &s.nativeNear)) commit = true;
-	hint("Close to the camera the landscape keeps its own material (as sharp as the material is); only chunks farther away "
-	     "than where a finest-level texel covers one pixel are drawn from pages. Costs the full material on the near chunks.");
 	if (EditorWidgets::checkbox("Native near view on tile landscapes", &s.tileNativeNear)) commit = true;
-	hint("The same for a Tile Landscape. Off by default: its patches are 128 m and larger, so far more ground than the near "
-	     "radius leaves the pages.");
+	hint("Close to the camera the ground keeps its own material (as sharp as the material is). Off by default: a Tile "
+	     "Landscape's patches are 128 m and larger, so far more ground than the near radius leaves the pages.");
 
 	ImGui::SeparatorText("Pool");
 	{
@@ -1129,9 +1126,6 @@ void drawVirtualTexturePage(AppContext& ctx)
 	Row::dragFloat("Near radius##rvtnear", &s.nearRadiusM, 1.0f, HE::ProjectRvtSettings::kMinRadius,
 	               HE::ProjectRvtSettings::kMaxRadius, "%.0f m");
 	commit |= ImGui::IsItemDeactivatedAfterEdit();
-	Row::dragFloat("Activation radius##rvtactive", &s.activationRadiusM, 5.0f, HE::ProjectRvtSettings::kMinRadius,
-	               HE::ProjectRvtSettings::kMaxRadius, "%.0f m");
-	commit |= ImGui::IsItemDeactivatedAfterEdit();
 	Row::sliderInt("Pages per frame##rvtbudget", &s.maxPagesPerFrame, HE::ProjectRvtSettings::kMinPagesPerFrame,
 	               HE::ProjectRvtSettings::kMaxPagesPerFrame);
 	commit |= ImGui::IsItemDeactivatedAfterEdit();
@@ -1144,11 +1138,10 @@ void drawVirtualTexturePage(AppContext& ctx)
 	const HE::landscape::RvtLandscape::DebugInfo d = ctx.rvtDebugInfo ? ctx.rvtDebugInfo() : HE::landscape::RvtLandscape::DebugInfo{};
 	if (!d.running)
 	{
-		ImGui::TextDisabled("%s", supported ? "Not running: the global switch is off, or no landscape is within the activation radius."
+		ImGui::TextDisabled("%s", supported ? "Not running: the global switch is off, or the scene has no tile landscape."
 		                                    : "Not running: this backend has no virtual texture.");
 		return;
 	}
-	ImGui::Text("%u of %u landscape(s) drawn from pages", d.activeSegments, d.segments);
 	ImGui::Text("Pool: %u of %u pages in use, %u stale", d.resident, d.poolSlots, d.stale);
 	if (d.starved)
 	{

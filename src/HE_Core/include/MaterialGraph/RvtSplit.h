@@ -50,33 +50,6 @@ inline std::string matRvtVolumeParamName(const std::string& rvtName, char which)
     return "RVT " + rvtName + (which == 'A' ? " Volume A" : " Volume B");
 }
 
-// A consumer material's own RvtVolumeA/B (the driver's native consumer, RvtLandscape.cpp/RvtLandscapeTiles.cpp) or an
-// RVT 2.0 Read node's matRvtVolumeParamName pair, among `graphParamNames`/`shaderParamData` (MaterialAsset's resolved
-// Param Vector4 slots, 4 floats each, same layout generateFragment emits). Used by a GI-reflection hit that draws its
-// landscape from the RVT (the three kernel ports — Metal has its own copy inline, see MetalRenderer.mm's
-// BuildGILandscapeTable) to find the volume the hit should read. False (outA/outB untouched) when either name is
-// missing or shaderParamData is too short for it — the caller keeps its flat fallback colour.
-inline bool matFindRvtVolumeParams(const std::vector<std::string>& graphParamNames, const std::vector<float>& shaderParamData,
-                                    std::array<float, 4>& outA, std::array<float, 4>& outB)
-{
-    auto slotOf = [&](char which) -> int
-    {
-        const std::string own = std::string("RvtVolume") + which, tail = std::string(" Volume ") + which;
-        for (size_t k = 0; k < graphParamNames.size(); ++k)
-        {
-            const std::string& n = graphParamNames[k];
-            if (n == own || (n.rfind("RVT ", 0) == 0 && n.size() > tail.size()
-                             && n.compare(n.size() - tail.size(), tail.size(), tail) == 0))
-                return static_cast<int>(k);
-        }
-        return -1;
-    };
-    const int a = slotOf('A'), b = slotOf('B');
-    if (a < 0 || b < 0 || shaderParamData.size() < static_cast<size_t>(std::max(a, b) + 1) * 4) return false;
-    for (int i = 0; i < 4; ++i) { outA[static_cast<size_t>(i)] = shaderParamData[static_cast<size_t>(a) * 4 + i]; outB[static_cast<size_t>(i)] = shaderParamData[static_cast<size_t>(b) * 4 + i]; }
-    return true;
-}
-
 struct MatRvtPage
 {
     std::string rvtName;          // the Write node's `s`

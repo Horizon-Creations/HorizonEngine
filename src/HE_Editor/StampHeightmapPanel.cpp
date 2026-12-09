@@ -9,9 +9,10 @@
 #include "LandscapeWorldTools.h"   // the Stamp tool's heightmap file
 
 #include <HorizonScene/HorizonWorld.h>
-#include <HorizonScene/TerrainSystem.h>
+#include <HorizonScene/TerrainMeshGenerator.h>   // the test landscape is one mesh of the picture
 #include <HorizonScene/Components/LandscapeStampComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
+#include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <ContentManager/Assets.h>
@@ -78,11 +79,11 @@ struct State
 	ImVec2 dragStart{}, dragLast{};    // in pixels of the picture
 	std::string status;
 
-	// The test landscape: a one-terrain world drawn by the renderer's world preview.
+	// The test landscape: a world of one mesh entity drawn by the renderer's world preview.
 	std::unique_ptr<HorizonWorld> world;
 	Entity terrain = entt::null;
-	ContentManager* worldContent = nullptr;   // whose assets the terrain's chunks, material and texture are; another one (another project) starts over
-	HE::UUID groundTexture, groundMaterial;
+	ContentManager* worldContent = nullptr;   // whose assets the mesh, material and texture are; another one (another project) starts over
+	HE::UUID groundMesh, groundTexture, groundMaterial;
 	EditorCamera cam;
 	bool  camFramed = false, previewDirty = true, previewSaid = false, groundColours = true;
 	double lastPreview = 0.0;
@@ -178,13 +179,14 @@ void releasePreview(AppContext& ctx, State& s)
 {
 	if (s.world && s.worldContent == ctx.contentManager)
 	{
-		TerrainSystem::releaseWorld(*s.world, *ctx.contentManager, ctx.renderer);
+		if (ctx.renderer) ctx.renderer->InvalidateMesh(s.groundMesh);
+		ctx.contentManager->unloadAsset(s.groundMesh);
 		ctx.contentManager->unloadAsset(s.groundMaterial);
 		ctx.contentManager->unloadAsset(s.groundTexture);
 	}
 	s.world.reset();
 	s.terrain = entt::null;
-	s.groundTexture = s.groundMaterial = HE::UUID{};
+	s.groundMesh = s.groundTexture = s.groundMaterial = HE::UUID{};
 	s.previewDirty = true;
 }
 
@@ -520,10 +522,6 @@ void drawPreview(AppContext& ctx, State& s, const ImVec2& avail)
 		s.worldContent = ctx.contentManager;
 		s.terrain = s.world->createEntity("Test Landscape");
 		s.world->addComponent(s.terrain, TransformComponent{});
-		TerrainComponent tc;
-		tc.resolution = kPreviewResolution;
-		tc.lodDistanceScale = 16.0f;   // one object looked at as a whole: no chunk of it is "far"
-		s.world->addComponent(s.terrain, tc);
 
 		// The ground's material: the picture as colours (StampHeightmap::groundColours), laid once over the whole terrain.
 		TextureAsset tex;
@@ -544,12 +542,12 @@ void drawPreview(AppContext& ctx, State& s, const ImVec2& avail)
 		s.world->addComponent(s.terrain, MaterialComponent{ s.groundMaterial });
 		s.previewDirty = true;
 	}
-	// The terrain follows the picture: at once when a button made the change, ten times a second during a stroke (513 x 513
-	// heights and the chunks from them are too much for every frame of one).
+	// The mesh follows the picture: at once when a button made the change, ten times a second during a stroke (513 x 513
+	// heights and the mesh from them are too much for every frame of one).
 	if (s.previewDirty && (!s.dragging || ImGui::GetTime() - s.lastPreview > 0.1))
 	{
 		// The picture resampled onto the terrain's grid, in metres. Row 0 of the picture is the terrain's -Z edge, as on a stamp.
-		TerrainComponent& tc = s.world->registry().get<TerrainComponent>(s.terrain);
+		TerrainComponent tc;   // only the shape the mesh is generated from: the world holds the mesh, no landscape
 		tc.sizeX = tc.sizeZ = s.previewSize;
 		tc.resolution = kPreviewResolution;
 		const int res = static_cast<int>(kPreviewResolution);
@@ -565,8 +563,18 @@ void drawPreview(AppContext& ctx, State& s, const ImVec2& avail)
 				const float top = at(ix, iy) + (at(jx, iy) - at(ix, iy)) * tx, bottom = at(ix, jy) + (at(jx, jy) - at(ix, jy)) * tx;
 				tc.sculptHeights[static_cast<size_t>(z) * res + x] = (top + (bottom - top) * ty) * s.previewHeight;
 			}
-		tc.dirty = true;
-		TerrainSystem::updateTerrains(*s.world, *ctx.contentManager, ctx.renderer);
+		StaticMeshAsset mesh = generateTerrainMesh(tc);
+		mesh.name = "StampHeightmapGround";
+		if (s.groundMesh == HE::UUID{})
+		{
+			s.groundMesh = ctx.contentManager->registerStaticMesh(std::move(mesh));
+			s.world->addComponent(s.terrain, MeshComponent{ s.groundMesh });
+		}
+		else
+		{
+			ctx.contentManager->replaceStaticMesh(s.groundMesh, std::move(mesh));
+			ctx.renderer->InvalidateMesh(s.groundMesh);
+		}
 		if (TextureAsset* tex = ctx.contentManager->getTextureMutable(s.groundTexture))
 		{
 			SH::groundColours(s.map, s.previewSize, s.previewHeight, s.groundColours, tex->data);

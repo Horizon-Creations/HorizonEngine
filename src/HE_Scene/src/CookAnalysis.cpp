@@ -64,7 +64,7 @@ namespace
 			b |= bit(CookBlocker::Replication);
 		// LODSystem::update swaps the mesh id by distance among the levels, which the cooked row holds
 		// one by one (CookedStatic::lodFirst), so several levels no longer block. A refined mesh does:
-		// TerrainSystem hooks it in and out at runtime (terrain tessellation), nothing a row can hold.
+		// it is hooked in and out at runtime, nothing a row can hold.
 		if (const auto* lod = reg.try_get<LODComponent>(e); lod && lod->refinedMeshId != HE::UUID{})
 			b |= bit(CookBlocker::Lod);
 		if (reg.all_of<TrailComponent>(e) || reg.all_of<RopeComponent>(e)) b |= bit(CookBlocker::Geometry);

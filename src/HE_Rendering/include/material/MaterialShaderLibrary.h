@@ -338,6 +338,10 @@ public:
         float depthParams[4]    = {};
         float clusterParams[4]  = {}; // x/y/z = grid dims, w = gridZ / log(far/near)
         float clusterCamFwd[4]  = {}; // xyz = camera forward (view-z), w = cluster near
+        // xyz is added to the position the shader reconstructs (after the divide by w). 0 = invViewProj is the absolute inverse(proj *
+        // view); the camera's position = invViewProj has no translation in it (HorizonRendering/FarOriginPrecision.h). Fill both
+        // or neither; a backend that has not moved over leaves it 0.
+        float camOrigin[4]      = {};
     };
 
     // ── SSR (docs/ssr-plan.md §4.5 — deferred path, Metal v1) ────────────────
@@ -607,12 +611,16 @@ public:
     // not have) and 25-30, none of them with a sampler slot.
     const Compiled& landscapeFragment(uint64_t sourceHash, const std::string& glsl, Backend backend, bool clustered);
     // `patchAsPushConstant`: LsPatch as a push-constant block instead of the uniform block at 58 (the SPIR-V form: Vulkan pushes it).
-    static std::string landscapeVertexSource(bool patchAsPushConstant = false);
+    // clipCameraRelative: the backend hands uViewProj with uCameraRel.xyz folded in (HE_LS_CLIP_CAMERA_RELATIVE, see the main()).
+    static std::string landscapeVertexSource(bool patchAsPushConstant = false, bool clipCameraRelative = false);
     // `separateImages`: the landscape's images as textures without a sampler (the SPIR-V form; the vertex source's push-constant
     // form has them too). A Vulkan set then holds them as SAMPLED_IMAGE descriptors, which do not count as samplers.
     // `filtered`: the weight pages are read with one linear sample where the footprint is the fragment's own tile's (the
     // backend's samplers on bindings 52-57 are linear, clamped), instead of four fetches. Not with `separateImages`.
-    static std::string landscapeFragmentSource(const std::string& glsl, bool separateImages = false, bool filtered = false);
+    // `farImage`: a fragment whose tile is not in the atlas draws the baked far image (binding 62, uTile.w = 1 when bound) and
+    // returns before the graph (HE_LS_FAR); the backend binds it. Metal (texture 31) and D3D11/D3D12 (t56, s0).
+    static std::string landscapeFragmentSource(const std::string& glsl, bool separateImages = false, bool filtered = false,
+                                               bool farImage = false);
 
     // ── Volumetric fog kernels (Thema 225, docs/volumetric-fog-plan.md §10) ──────────────
     // GLSL-450 sources in src/material/FogVolumeShaderSource.h, cross-compiled like every

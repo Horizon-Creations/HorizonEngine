@@ -13,6 +13,7 @@
 //   * the instance cap, the counters, the revision, the flags, and the cost scaling with
 //     buckets rather than instances.
 #include "doctest.h"
+#include "FoliageEntityScatter.h"
 #include "../src/HE_Rendering/src/FoliageExtract.h"
 #include <Renderer/IRenderer.h>
 #include <HorizonRendering/CommandBuffer.h>
@@ -100,7 +101,7 @@ namespace
 			fol.layers[0].maxScale     = 1.5f;
 			fol.layers[0].drawDistance = drawDistance;
 			reg.emplace<FoliageComponent>(terrain, fol);
-			FoliageSystem::update(world);
+			scatterEntityFoliage(world);
 		}
 		FoliageComponent& fol() { return world.registry().get<FoliageComponent>(terrain); }
 		const glm::mat4& terrainWorld() { return world.registry().get<TransformComponent>(terrain).worldMatrix; }
@@ -343,46 +344,20 @@ TEST_CASE("FoliageSystem: the cached layout is the one the scatter always produc
 	CHECK(worstPos <= 1.0e-4f);
 }
 
-TEST_CASE("FoliageComponent::revision counts re-scatters and settings the extraction reads")
+TEST_CASE("FoliageSystem: the store follows the layer's bucket size, and a layer without a mesh has none")
 {
 	Field f(50.0f, 0.1f, 80.0f);
 	auto& fol = f.fol();
-	const uint32_t r0 = fol.revision;
-	CHECK(r0 > 0u);                       // the scatter in the constructor
 
-	FoliageSystem::update(f.world);       // nothing changed
-	CHECK(fol.revision == r0);
-
-	fol.layers[0].drawDistance = 120.0f;            // a setting the extraction reads
-	FoliageSystem::update(f.world);
-	CHECK(fol.revision > r0);
-	const uint32_t r1 = fol.revision;
-	FoliageSystem::update(f.world);
-	CHECK(fol.revision == r1);
-
-	fol.layers[0].castsShadow = false;
-	FoliageSystem::update(f.world);
-	CHECK(fol.revision > r1);
-	const uint32_t r2 = fol.revision;
-
-	fol.dirty = true;                     // a re-scatter
-	FoliageSystem::update(f.world);
-	CHECK(fol.revision > r2);
-	CHECK(fol.layers[0].store);
-
-	// A different bucket grid is a different store: asked for, it is rebuilt.
-	const uint32_t r3 = fol.revision;
 	fol.layers[0].bucketSize = 16.0f;
-	FoliageSystem::update(f.world);
-	CHECK(fol.revision > r3);
+	scatterEntityFoliage(f.world);
 	REQUIRE(fol.layers[0].store);
 	CHECK(fol.layers[0].store->bucketSize == doctest::Approx(16.0f));
 	CHECK(fol.layers[0].store->gridX == 4);         // 50 m / 16 m, rounded up
 
 	// A layer with no mesh has nothing to extract.
 	fol.layers[0].meshAssetId = HE::UUID{};
-	fol.dirty = true;
-	FoliageSystem::update(f.world);
+	scatterEntityFoliage(f.world);
 	CHECK_FALSE(fol.layers[0].store);
 	CHECK(fol.layers[0].cachedInstances.empty());
 }
@@ -1002,8 +977,7 @@ TEST_CASE("A RenderWorld copy keeps the instances it was extracted from across a
 	REQUIRE(!first.empty());
 
 	f.fol().layers[0].seed  = 99;               // a different scatter replaces the store
-	f.fol().dirty = true;
-	FoliageSystem::update(f.world);
+	scatterEntityFoliage(f.world);
 	const RenderWorld fresh = extractField(f, cam, true);
 	CHECK(drawnInstances(fresh) != first);
 	CHECK(drawnInstances(kept) == first);

@@ -14,8 +14,8 @@ struct TerrainComponent;
 // ─── The water surface as geometry ───────────────────────────────────────────
 // Pure CPU, no ContentManager, no renderer, no entity: a TerrainComponent on the
 // stack in, a StaticMeshAsset out, which is what lets a test ask "is the area of
-// the mesh the area of the lake" without a window. WaterSurface.h is the part that
-// puts the result into a world.
+// the mesh the area of the lake" without a window. LandscapeWorldProxies is the part
+// that puts the result into a world.
 //
 // FROM THE FIELD TO A MESH, in four steps (all per BODY: a body is one surface at
 // one level, and its mesh is one draw):
@@ -321,7 +321,7 @@ namespace HE::water
         glm::vec2 uvOrigin{ 0.0f, 0.0f };
         float     uvMetersPerTile = 1.0f;
         // Shore clipping against the ground. Off here, on in the field
-        // (Field::clipToGround): WaterSurface passes the field's settings, a caller
+        // (Field::clipToGround): the world's caller passes the field's settings, a caller
         // that wants only the footprint of the cells gets exactly that.
         bool      clipToGround = false;
         float     shoreOvershoot = kDefaultShoreOvershoot;
@@ -349,7 +349,7 @@ namespace HE::water
         // (Thema 206 Schritt 8): the material reads e back off the WORLD normal
         // (mat3(uModel) * n, normalized), which scales the baked tilt by sx/sy before the
         // shader ever sees it — the shader has no uniform to undo that with. The caller
-        // (WaterSurface.cpp) sets this to the landscape's own sy/sx so the BAKED tilt
+        // sets this to the landscape's own sy/sx so the BAKED tilt
         // already cancels it: default 1 keeps every mesh without a scaled landscape (and
         // every existing test) byte for bit what it was.
         float     shoreTiltScale = 1.0f;

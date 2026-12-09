@@ -14,7 +14,6 @@
 #include "CollabDocSync.h"   // DocMirror for the two documents the editor owns
 #include "CollabUndo.h"
 #include "StructuralSync.h"  // StructPassGate: when the per-frame structure diff runs
-#include "TerrainSync.h"     // landscape grids and settings over the session
 #include "SceneAutosave.h"   // the solo recovery snapshot, independent of a session
 #include "AssetAutosave.h"   // the same for dirty asset tabs
 #include "NotificationStore.h"
@@ -54,6 +53,7 @@
 #include "EditorCommands.h"
 #include "PlayCellStreaming.h"   // a split scene's cells streamed while playing
 #include <HorizonScene/LandscapeRuntime.h>   // the world-scale tile landscape (Thema 326)
+#include <HorizonScene/LandscapeHlodProxies.h>
 #include <HorizonScene/LandscapeWorldProxies.h>
 #include <HorizonScene/LandscapeStamps.h>
 #include <atomic>
@@ -92,6 +92,7 @@ struct SDLDialogBridge
 // header of their own so the settings table the MCP tools drive can be
 // compiled — and tested — without this file's ImGui/SDL/renderer stack.
 #include "EditorConfig.h"
+#include "EditorFlythrough.h"
 
 // One captured warning/error from a play session (post-PIE report).
 struct PlayLogEntry
@@ -789,12 +790,19 @@ private:
 	bool        m_landscapeToolsBound = false;   // LandscapeWorldTools::setRuntime(&m_landscape) was called
 	HE::LandscapeStampSync    m_landscapeStamps;    // LandscapeStampComponent entities -> the runtime's overlay
 	HE::LandscapeWorldProxies m_landscapeProxies;   // its foliage and water as entities the renderers draw already
+	HE::LandscapeHlodProxies  m_hlodProxies;        // the baked stand-ins of the streaming cells Play has not built (CellProxyBake)
+	void syncCellProxies();                         // once a frame, after the cell streaming of the play session
 	bool m_landscapeBound = false;
 	// The headless dump's rings (HE_DUMP_WATERRIPPLE): no physics runs there, so the witness
 	// builds the block itself and pushEnvironment hands it to the renderer instead of the
 	// physics world's. Off outside the dump.
 	WaterRippleBlock m_dumpRipples;
 	bool             m_dumpRipplesOn = false;
+	// A landscape witness of the dump (HE_DUMP_AUTOLAND, _WATERLAKE, …) authored a ground: it is
+	// turned into a tile world and streamed in before the capture.
+	bool             m_dumpTileGround = false;
+	// What that conversion moved the scene by; a witness that places something afterwards adds it.
+	glm::vec3        m_dumpGroundShift{ 0.0f };
 	// The step is the PROJECT's (ProjectPhysicsSettings::fixedDt, read from
 	// currentProject().settings where the accumulator steps): the packaged game
 	// reads the same file, so it simulates at the rate the editor previewed at.
@@ -850,6 +858,8 @@ private:
 
 	// Editor scene-view camera
 	EditorCamera m_editorCamera;
+	// A camera flight from the command line (HE_FLYTHROUGH, scripts/he_flythrough.py): moves m_editorCamera, writes the frames.
+	HE::Ed::Flythrough m_flythrough;
 
 	// Live collaboration. Poll-driven: pumped once per frame from OnRender.
 	CollabController m_collab;
@@ -967,10 +977,7 @@ private:
 	void updateMcpLocks(std::uint64_t nowMs);
 	bool mcpLockedByOther(std::uint64_t subject);
 	CollabUndo       m_collabUndo;
-	// Landscape edits: diffed each frame like the entity set below, so every
-	// tool that shapes, paints or plants a landscape replicates (TerrainSync.h).
-	HE::Ed::TerrainSync m_terrainSync;
-	bool                m_terrainSyncLive = false;   // in a session last frame
+	bool             m_collabWasInSession = false;   // in a session last frame
 	// Entities the session already knows about. Diffed (whenever the structure
 	// epoch moved, and once a second regardless) so every creation and deletion
 	// path is covered without hooking any of them.
@@ -1458,7 +1465,14 @@ private:
 	bool          m_dumpDone = false;
 	void dumpFrameHeadless();
 	// The HE_DUMP_* witness scenes dumpFrameHeadless builds before its capture.
-	void buildDumpWitnessScenes(IRenderer* r, HE::UUID& matTestId, HE::UUID& layerMatId);
+	void buildDumpWitnessScenes(IRenderer* r, HE::UUID& matTestId);
+	// The ones that stand on a landscape (DumpGroundWitnesses.cpp): their scenes and the ground
+	// turned into tiles; what runs once it is streamed in; before the scene / halfway through the
+	// settle frames; the raw-output oracle after them.
+	void buildDumpGroundWitnesses(IRenderer* r);
+	void finishDumpGround(IRenderer* r);
+	void dumpGroundMidRun(bool beforeScene);
+	void dumpGroundRawTest(IRenderer* r);
 	// Live-frame witness (HE_DUMP_LIVE=<file.bmp> + HE_DUMP_LIVE_TRIGGER=<file>):
 	// the running editor's viewport, captured whenever the trigger file appears,
 	// so an outside driver can look at what the viewport draws AFTER its MCP

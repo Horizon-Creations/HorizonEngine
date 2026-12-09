@@ -110,6 +110,7 @@ endif()
 add_executable(HorizonEditor WIN32
 	main.cpp
 	EditorApplication.cpp
+	DumpGroundWitnesses.cpp
 	EditorUndo.cpp
 	EditorSelection.cpp
 	EditorRewards.cpp
@@ -312,6 +313,9 @@ add_executable(HorizonEditor WIN32
 	InspectorPrefabKeys.cpp
 	TerrainTools.cpp
 	LandscapeFarBake.cpp
+	# ...and the distant proxies of a split scene's streaming cells, baked the same way (Thema 355 step 6).
+	CellProxyBake.cpp
+	EditorFlythrough.cpp
 	LandscapeWorldTools.cpp
 	ViewportPanel.cpp
 	ViewportActions.cpp
@@ -388,7 +392,6 @@ add_executable(HorizonEditor WIN32
 	CollabPanel.cpp
 	CollabPresenceBar.cpp
 	CollabUndo.cpp
-	TerrainSync.cpp
 	TeamController.cpp
 	TeamSyncController.cpp
 	TeamSyncView.cpp

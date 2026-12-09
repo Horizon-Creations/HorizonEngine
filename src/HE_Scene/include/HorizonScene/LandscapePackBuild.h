@@ -2,6 +2,9 @@
 #include "HorizonScene/LandscapeSource.h"
 #include "HorizonScene/LandscapeTile.h"
 
+#include <entt/entt.hpp>
+#include <glm/glm.hpp>
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -11,6 +14,7 @@
 #include <vector>
 
 struct TerrainComponent;
+class HorizonWorld;
 
 namespace HE
 {
@@ -47,6 +51,25 @@ struct LandscapeBuildResult
 	std::string summary() const;       // one line for a status text
 };
 
+// ── Choosing a geometry (topic 355, step 7) ──────────────────────────────────
+// A tile of `tileM` metres with `spacingM` between vertices: 512 / 256 / 128 m and 2 / 1 / 0.5 m are what the editor offers
+// (values in between snap to the next of them). The paint, water and foliage rasters stay at 4 m whatever the vertices are.
+LandscapeGeometry landscapeGeometryFor(float tileM, float spacingM);
+// What a terrain of `sizeM` metres with `resolution` samples a side keeps its detail in: the vertex spacing it has (2 m at the
+// coarsest, 0.5 m at the finest) and tiles small enough that it is at least four of them a side (a 300 m island on 128 m tiles is
+// 3 x 3 tiles; anything from 2 km on has the 512 m tile). A 500 m terrain of 1025 samples is 0.49 m between vertices: on 2 m tiles
+// it lost three samples of four when it was converted.
+LandscapeGeometry landscapeGeometryForTerrain(float sizeM, uint32_t resolution);
+// What a geometry costs, for a dialog: one tile in memory, and the tiles a load radius keeps.
+struct LandscapeGeometryBudget
+{
+	size_t tileBytes = 0;        // decoded, all mips (the GPU atlas holds about the same again)
+	int    tilesInRadius = 0;
+	size_t radiusBytes = 0;
+	int    verticesPerSide = 0;
+};
+LandscapeGeometryBudget landscapeGeometryBudget(const LandscapeGeometry& g, float loadRadiusM);
+
 struct LandscapeBuildOptions
 {
 	LandscapeCodec codec = LandscapeCodec::best();
@@ -64,15 +87,57 @@ LandscapeBuildResult buildProceduralPack(const std::string& path, const Procedur
 // (sculptHeights, else the noise: computeTerrainHeightField) sampled bilinearly at the tiles' raster; with a terrain whose cell is the tile's
 // raster (1025 samples over 2048 m against a 2 m tile) that is an exact copy. The three weight pages become the tile's 12 channels (a terrain
 // with no paint is layer 0 everywhere). `heightScaleM <= 0` fits the range of the terrain: min = floor(lowest), scale = the span above it.
+// A foliage layer's painted mask as the single landscape holds it (FoliageLayer::densityMask, res x res over the whole terrain),
+// to be cut into the tiles under `id` (FoliageLayer::maskId). A tile the mask leaves at 255 everywhere carries none.
+struct LandscapeMigrateFoliageMask
+{
+	uint8_t              id = 0;
+	uint32_t             res = 0;
+	std::vector<uint8_t> density;
+};
 struct LandscapeMigrateParams
 {
 	LandscapeGeometry geometry;
+	// The layers' masks (ids ascending). Each keeps its own raster: a tile's mask is as many texels a side as the terrain's
+	// mask has over a tile's length, rounded up, read at texel centres (an exact copy where a tile is a whole number of them).
+	std::vector<LandscapeMigrateFoliageMask> foliageMasks;
 	float originX = 0.0f, originZ = 0.0f;
 	float heightMinM = 0.0f, heightScaleM = 0.0f;
 	float yOffsetM = 0.0f;   // the terrain entity's height in the world: the field is local to it
 };
 LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& terrain, const std::string& path, const LandscapeMigrateParams& params,
                                           const LandscapeBuildOptions& options = {});
+
+// ── Moving a scene off the single landscape (topic 355, step 9) ───────────────────────────────────────
+// A scene whose ground is one TerrainComponent becomes a tile world in two steps, so the pack can be written on a worker:
+//   plan  (main thread): which terrain, what the pack is made from, and how far the scene moves;
+//   migrateTerrainToPack(*plan.terrain, path, plan.params) on any thread;
+//   apply (main thread): the scene changed to match.
+// The tile world starts at world (0, 0) and has no position of its own, while the terrain lies centred on its entity. So the whole
+// scene moves: every top-level entity by `shift`, which puts the terrain's south-west corner at (0, 0); children move with their
+// parents, so nothing changes place relative to the ground. The terrain's entity stays (its name, children, material, references to
+// it): its TerrainComponent and the chunk meshes it made go, a LandscapeWorldComponent naming the pack comes. Its MaterialComponent
+// is what the tile ground is drawn with (with the entity's parameter overrides), as before.
+struct LandscapeSceneMigration
+{
+	entt::entity terrain = entt::null;
+	std::shared_ptr<const TerrainComponent> terrainCopy;   // what the pack is written from (the scene may go on changing meanwhile)
+	LandscapeMigrateParams params;
+	glm::dvec3   shift{ 0.0 };     // added to every top-level entity's position
+	int          textureGroup = 0; // the Auto Landscape group of the terrain's material, else 0 (its own material is kept anyway)
+	int          mixBaseGroup = -1; // TerrainComponent::baseGroup of a terrain with the group mix on (LandscapeWorldComponent::mixBaseGroup)
+	// The mask id each foliage layer of the terrain's entity gets (0 = none: it has no mask), by layer index, and the counter after
+	// them: set on the layers when the pack is written, where their masks then live (params.foliageMasks).
+	std::vector<uint8_t> foliageMaskIds;
+	uint16_t     nextMaskId = 1;
+	std::string  error;            // not possible: no terrain, more than one, a tile landscape already, a rotated or scaled terrain
+	bool ok() const { return error.empty() && terrain != entt::null && terrainCopy; }
+};
+LandscapeSceneMigration planSceneLandscapeMigration(HorizonWorld& world);
+// `pack` is the result of writing the pack, `packRef` the path the component names (project-relative where it can be). Returns how
+// many top-level entities moved. Nothing happens for a failed pack.
+size_t applySceneLandscapeMigration(HorizonWorld& world, const LandscapeSceneMigration& plan, const LandscapeBuildResult& pack,
+                                    const std::string& packRef);
 
 // ── Height map import ────────────────────────────────────────────────────────
 // One grid of equally sized files (a single picture is a grid of one). Pixel (px, pz) of the whole grid is the sample at world

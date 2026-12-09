@@ -104,3 +104,15 @@ client's sync does not fetch them. `put` uploads the files and merges their entr
   channel 9 = Water.
 * Trap: a local named `water` already exists further down `buildAutoLandscapeGraph` (the water ramp); the
   pebble LayerReads is called `pebbles`.
+
+### On the tile world (2026-12-09, PR #254 after Thema 355)
+
+* The single landscape's tools are gone in release/0.8.0, so the Shore section of `TerrainTools.cpp` went with them.
+  The pebbles are now the Water tab's **Paint Pebbles** in `LandscapeWorldTools.cpp` (`tileWaterLayer`, the `waterPebbles`
+  brush field, `case 10` of `brushInViewport`): the same `WB::Params::pebbleLayer` on the edit session's region terrain,
+  whose commit writes all 12 channels back into the tiles. The group is the Paint tab's Paint Group on a mixed world.
+* Path needs no code of its own on tiles: the Paint tab lists the material's layer names, so Path is its row 6.
+* `HE_DUMP_AUTOLANDPAINT` lives in `DumpGroundWitnesses.cpp` now (track x -60..-30, disc at (-45, 14), inside the 128 m
+  witness), painted on the terrain before the conversion to tiles.
+* Test: `test_landscape_world_ui.cpp`, "Path paints layer 6, the Water brush's pebbles paint and erase the material's
+  Water layer" (through `brushInViewport`, read back from the edited tiles).

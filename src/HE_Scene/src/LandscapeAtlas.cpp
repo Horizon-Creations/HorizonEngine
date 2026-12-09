@@ -62,11 +62,15 @@ void LandscapeAtlas::sync(const LandscapeStore& store, std::vector<Upload>& uplo
 	// 1b. a tile the store replaced in place (an edit): the same slot, uploaded again, no table change
 	for (const auto& [k, slot] : m_slotOf)
 	{
-		const LandscapeStore::TilePtr t = store.tile(k);
+		// By the content's serial, not by the pointer: a tile whose data was shed and loaded again (LandscapeStore::shedData)
+		// is another object with the same content, and is not uploaded a second time.
+		const uint64_t serial = store.serial(k);
 		const auto was = m_tileOf.find(k);
-		if (!t || (was != m_tileOf.end() && was->second == t.get())) continue;
+		if (serial == 0 || (was != m_tileOf.end() && was->second == serial)) continue;
+		const LandscapeStore::TilePtr t = store.tile(k);
+		if (!t) continue;
 		if (uploads.size() >= maxUploads) { ++m_stats.deferred; continue; }
-		m_tileOf[k] = t.get();
+		m_tileOf[k] = serial;
 		uploads.push_back({ k, slot, t });
 		++m_stats.uploads;
 	}
@@ -76,6 +80,10 @@ void LandscapeAtlas::sync(const LandscapeStore& store, std::vector<Upload>& uplo
 	{
 		if (m_slotOf.count(k)) continue;
 		if (uploads.size() >= maxUploads) { ++m_stats.deferred; continue; }
+		// A resident tile without its data (shed for another atlas, before a new one began): the store loads it again as
+		// soon as it hears this atlas does not hold it (shedData's mayShed), and it is taken then.
+		LandscapeStore::TilePtr t = store.tile(k);
+		if (!t) { ++m_stats.deferred; continue; }
 		const uint32_t e = entry(k);
 		if (m_tableOwner[e].x != -1 && !(m_tableOwner[e] == k))
 		{
@@ -89,8 +97,8 @@ void LandscapeAtlas::sync(const LandscapeStore& store, std::vector<Upload>& uplo
 		m_table[e] = slot;
 		m_tableOwner[e] = k;
 		table.push_back({ e, slot });
-		uploads.push_back({ k, slot, store.tile(k) });
-		m_tileOf[k] = uploads.back().tile.get();
+		uploads.push_back({ k, slot, std::move(t) });
+		m_tileOf[k] = store.serial(k);
 		++m_stats.uploads;
 	}
 	m_stats.used = m_slotOf.size();

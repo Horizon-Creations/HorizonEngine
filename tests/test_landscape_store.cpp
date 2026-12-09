@@ -213,6 +213,65 @@ TEST_CASE("landscape tile: format version 1 is fixed byte for byte")
 	CHECK(back == t);
 }
 
+TEST_CASE("landscape tile: the foliage layers' own masks are a tail of the same format; a blob without them reads as before")
+{
+	LandscapeGeometry g;
+	g.tileM = 128.0f; g.hCells = 2; g.wTexels = 2; g.channels = 1;
+	LandscapeTile t;
+	t.geometry = g;
+	t.heights = { { 100, 200, 300, 400, 500, 600, 700, 800, 900 } };
+	t.weights = { { 10, 20, 30, 40 } };
+	t.buildMips();
+	t.foliageDensity = { 255, 255, 0, 255 };
+	// Two layers, each at its own raster: id 2 at 1 x 1, id 7 at 3 x 3 (ascending by id, as a decoded tile holds them).
+	t.foliageMasks = { { 2, 1, { 128 } }, { 7, 3, { 1, 2, 3, 4, 5, 6, 7, 8, 9 } } };
+
+	LandscapeCodec stored; stored.backend = LandscapeCodec::Backend::Store; stored.predictor = false;
+	const std::vector<uint8_t> blob = encodeLandscapeTile(t, stored);
+	// The version-1 body as the test above fixes it (flags aside), then the two tails written out by hand.
+	const std::vector<uint8_t> tail = {
+	    0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF,                                   // foliage density (flag bit 2)
+	    0x02,                                                                                                   // two masks (flag bit 3)
+	    0x02, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x80,                                   // id 2, side 1
+	    0x07, 0x03, 0x00, 0x09, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9,              // id 7, side 3
+	};
+	REQUIRE(blob.size() == 81 + tail.size());
+	CHECK(blob[6] == (4 | 8));
+	CHECK(std::vector<uint8_t>(blob.begin() + 81, blob.end()) == tail);
+
+	LandscapeTile back;
+	std::string err;
+	REQUIRE_MESSAGE(decodeLandscapeTile(blob.data(), blob.size(), back, -1, &err), err);
+	CHECK(back == t);
+	REQUIRE(back.foliageMask(7) != nullptr);
+	CHECK(back.foliageMask(7)->side == 3);
+	CHECK(back.foliageMask(3) == nullptr);
+	CHECK(back.bytes() == t.bytes());
+	// with the real codec too
+	const std::vector<uint8_t> packed = encodeLandscapeTile(t);
+	REQUIRE(decodeLandscapeTile(packed.data(), packed.size(), back, -1, &err));
+	CHECK(back == t);
+
+	// A mask is a change: two tiles that differ only in one are not equal (what a brush's commit compares).
+	LandscapeTile other = t;
+	other.foliageMasks[1].density[4] = 200;
+	CHECK_FALSE(other == t);
+
+	// A blob from before the masks (density only, flags 4) decodes as it did, with no masks.
+	std::vector<uint8_t> older(blob.begin(), blob.begin() + 81 + 12);
+	older[6] = 4;
+	REQUIRE_MESSAGE(decodeLandscapeTile(older.data(), older.size(), back, -1, &err), err);
+	CHECK(back.foliageDensity == t.foliageDensity);
+	CHECK(back.foliageMasks.empty());
+
+	// Damage: a count that runs past the blob, a mask of side 0.
+	std::vector<uint8_t> bad(blob.begin(), blob.begin() + 81 + 12 + 1);
+	CHECK_FALSE(decodeLandscapeTile(bad.data(), bad.size(), back, -1, &err));
+	bad = blob;
+	bad[81 + 12 + 2] = 0;   // side of the first mask
+	CHECK_FALSE(decodeLandscapeTile(bad.data(), bad.size(), back, -1, &err));
+}
+
 TEST_CASE("landscape tile: damaged input is refused, never read past the end")
 {
 	const LandscapeTile t = ProceduralLandscapeSource(smallWorld()).generate({ 1, 1 });
@@ -405,6 +464,21 @@ TEST_CASE("landscape store: walking 100 km keeps the resident set inside the kep
 	        << s.loadsStarted << " loads, " << s.loadsCancelled << " cancelled, " << s.loadsDiscarded << " discarded, "
 	        << s.evictions << " evicted, " << s.plans << " plans");
 	CHECK(s.maxUpdateMs < 100.0);
+}
+
+TEST_CASE("landscape store: no more tiles than the world has, nor than a texture array holds")
+{
+	// 128 m tiles make the default budget over 10 000 of them: more than a texture array holds, and a renderer then drew no ground.
+	ProceduralLandscapeParams p = smallWorld(3);
+	p.geometry = LandscapeGeometry{};
+	p.geometry.tileM = 128.0f;
+	p.geometry.hCells = 64;
+	p.geometry.wTexels = 32;
+	const LandscapeStore small(std::make_shared<ProceduralLandscapeSource>(p), LandscapeStoreConfig{});
+	CHECK(small.stats().maxTiles == 9);
+	p.tilesX = p.tilesZ = 200;
+	const LandscapeStore large(std::make_shared<ProceduralLandscapeSource>(p), LandscapeStoreConfig{});
+	CHECK(large.stats().maxTiles == kLandscapeMaxAtlasLayers);
 }
 
 TEST_CASE("landscape store: a budget smaller than the ring shrinks the radius, never the budget")

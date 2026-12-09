@@ -228,7 +228,6 @@ std::vector<Docs::Page> worldPages()
 				{ "Capsule", "Characters" },
 				{ "Convex Hull", "An irregular prop that still needs to move" },
 				{ "Mesh", "Detailed static geometry — the exact triangles" },
-				{ "Height Field", "Terrain. The landscape uses it by itself" },
 			}),
 			warn("A Mesh collider cannot move", {
 				para("It is a triangle soup, and physics cannot solve one against "

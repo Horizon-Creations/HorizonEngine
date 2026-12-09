@@ -117,8 +117,10 @@ inline constexpr ParticipantId kInvalidParticipant = 0;
 // and dropped rather than fatal — but that only means a stray frame between two
 // builds of the SAME version is harmless. It is not a licence to skip a bump:
 // there is no mixed-version session for the frame to be dropped in.)
-// v14: landscape patches (sendTerrainPatch). A v13 peer would drop every one, so
-// two people would shape two different landscapes and never be told.
+// v14: landscape patches (a rectangle of a landscape grid per message). A v13 peer
+// would drop every one, so two people would shape two different landscapes.
+// (The patch messages left with the single landscape; nothing sent them any more,
+// so their removal was no bump of its own.)
 // v15: HorizonCode graphs send declared events, comment boxes and the Extract
 // spec as document deltas (two new item kinds). The frame set is unchanged, but a
 // v14 peer skips an item kind it does not know, so a Custom Event declared in the
@@ -128,7 +130,7 @@ inline constexpr ParticipantId kInvalidParticipant = 0;
 // host persists the session's state at that moment. A v15 host drops the frame,
 // and the client's save would stay on the client's disk without anybody told.
 // v17: a landscape carries several foliage layers, each with its own density mask.
-// The masks travel as TerrainPatch fields 16 + layer (field 4 is gone), and the
+// The masks travel as landscape patch fields 16 + layer (field 4 is gone), and the
 // component blob gains a "layers" list. A v16 peer drops the new fields and
 // reads a multi-layer component as one empty layer: a bump.
 // v18: an asset is addressed by its UUID, not by its path. The lock subject of an
@@ -138,7 +140,7 @@ inline constexpr ParticipantId kInvalidParticipant = 0;
 // path the frame carries. A v17 peer derives its subjects from paths: the same asset
 // would be two different locks across the two builds, which is a bump. The join also
 // carries a ProjectFingerprint (two new rejection reasons), appended to the request.
-// v19: a landscape has a third weight page (layers 8..11), TerrainPatch field 4 again
+// v19: a landscape has a third weight page (layers 8..11), patch field 4 again
 // (the retired foliage-mask id, free since v17). A v17 peer drops the field, so paint on
 // layers 8..11 would exist on one machine only: a bump.
 inline constexpr std::uint16_t kCollabProtocolVersion = 19;
@@ -574,35 +576,6 @@ public:
 
     void onComponents(std::function<void(ParticipantId, const ComponentUpdate&)> fn) {
         m_onComponents = std::move(fn);
-    }
-
-    // ── Landscape patches ──
-    // A rectangle of one of a landscape's grids (heights, layer weights, the
-    // foliage mask) or its settings, as raw bytes. The bytes mean nothing here:
-    // HorizonNet carries them, the editor (TerrainSync) knows the fields. A
-    // landscape is too big for the component blob (megabytes of base64 per
-    // frame) and too shared for its lock: two people shape one landscape.
-    //
-    // So there is no lock on this channel. Order is what keeps everyone equal
-    // instead: the host applies patches in the order they reach it and relays
-    // every one to EVERYBODY, its sender included. The echo is the sender's
-    // acknowledgement — until it comes back, the sender re-applies its own
-    // patch over anything a peer's patch overwrote in the meantime, so all
-    // machines end with the host's order (TerrainSync.h).
-    struct TerrainPatch {
-        std::uint64_t             netId = 0;
-        std::uint32_t             seq   = 0;   // the sender's own counter, for its echo
-        std::uint8_t              field = 0;   // TerrainSync::Field
-        std::uint32_t             res   = 0;   // side length of the grid the rect is in
-        std::uint32_t             x0 = 0, z0 = 0, w = 0, h = 0;
-        std::vector<std::uint8_t> bytes;
-    };
-
-    bool sendTerrainPatch(const TerrainPatch& patch);
-
-    // `own` is true for the echo of a patch this participant sent itself.
-    void onTerrainPatch(std::function<void(ParticipantId, const TerrainPatch&, bool own)> fn) {
-        m_onTerrainPatch = std::move(fn);
     }
 
     // ── Structural changes ──
@@ -1134,8 +1107,6 @@ private:
     void handleComponentsRelay(BitReader& r);                      // client
 
     // Landscape patches
-    void handleTerrainUpdate(ConnectionId conn, BitReader& r);     // host
-    void handleTerrainRelay(BitReader& r);                         // client
 
     // Structural
     void handleStructuralUpdate(ConnectionId conn, BitReader& r);  // host
@@ -1274,7 +1245,6 @@ private:
                                                                 m_onLockQuery;
     std::function<void(ParticipantId, const std::string&)>     m_onDocSaved;
     std::function<void(ParticipantId, const ComponentUpdate&)>  m_onComponents;
-    std::function<void(ParticipantId, const TerrainPatch&, bool)> m_onTerrainPatch;
     std::function<void(ParticipantId, const StructuralChange&)> m_onStructural;
     std::function<void(ParticipantId, const AssetUpdate&)>     m_onAsset;
     std::function<void(ParticipantId, const std::string&, std::uint32_t)>

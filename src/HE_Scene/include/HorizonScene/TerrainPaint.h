@@ -33,9 +33,8 @@ namespace TerrainPaint
     // on layer 4+, the third by the first on layer 8+; until then strokes on 0..3
     // (or 0..7) behave exactly as with four (or eight) layers.
     //
-    // Sets tc.weightsDirty so TerrainSystem re-uploads the texture, and widens
-    // the sculpt region-dirty rect so callers can reuse it. Returns false when
-    // the layer index is out of range or the terrain has no weightmap.
+    // Sets tc.weightsDirty. Returns false when the layer index is out of range
+    // or the terrain has no weightmap.
     bool paint(TerrainComponent& tc, float localX, float localZ,
                int layer, float radius, float falloff, float strength);
 

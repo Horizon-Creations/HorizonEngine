@@ -3,17 +3,13 @@
 #include <HorizonScene/WaterBrush.h>
 #include <HorizonScene/WaterField.h>
 #include <HorizonScene/WaterMesh.h>
-#include <HorizonScene/WaterSurface.h>
 #include <HorizonScene/TerrainSculpt.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
-#include <ContentManager/ContentManager.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -129,7 +125,7 @@ TEST_CASE("Water brush: a stroke on dry ground starts a body at the ground under
     CHECK(water::bodyAt(tc, 30.0f, 30.0f) == water::kNoBody);
     CHECK(tc.water.dirty);
     CHECK(tc.water.revision > 0u);
-    // The model's own flags: a water stroke must not make the terrain rebuild its chunks.
+    // The model's own flags: a water stroke must not mark the ground as changed.
     CHECK_FALSE(tc.dirty);
     CHECK_FALSE(tc.regionDirty);
 }
@@ -448,7 +444,7 @@ namespace
 {
     // Thema 188: the pit a digging stroke leaves against the sheet the water mesh
     // actually builds from it (water::buildSurface with the field's own shore
-    // clipping, the mesh WaterSurface draws). A terrain vertex the stroke lowered
+    // clipping). A terrain vertex the stroke lowered
     // that no triangle of the sheet covers is ground dug away with no water over it
     // — the dry crater at the rim.
     struct PitVsSheet
@@ -474,7 +470,7 @@ namespace
         float    widestShelf = 0.0f; // metres from such a vertex to the nearest lowered one, at most
     };
 
-    // The sheet the field's own settings build for `body`, the mesh WaterSurface draws.
+    // The sheet the field's own settings build for `body`.
     water::SurfaceMesh sheetOf(const TerrainComponent& tc, uint16_t body)
     {
         water::SurfaceOptions opt;
@@ -885,53 +881,6 @@ TEST_CASE("Water brush dig: a landscape that never had baked heights is baked, n
     drag(tc, { 0.0f, 0.0f }, { 0.0f, 0.0f }, p, 1);
     CHECK(tc.sculptHeights.size() == 65u * 65u);
     CHECK(terrainHeightAt(tc, 24.0f, 24.0f) == doctest::Approx(far0).epsilon(1e-4));      // out of reach: the noise shape stays
-}
-
-// ── The sheet ────────────────────────────────────────────────────────────────
-
-TEST_CASE("Water brush: a stroke shows up as a water sheet over the painted spot, without rebuilding the landscape")
-{
-    HorizonWorld world;
-    ContentManager cm{ "." };
-    const Entity e = world.createEntity("Landscape");
-    world.registry().emplace<TransformComponent>(e);
-    TerrainComponent land = makeLand(0.0f);
-    land.dirty = true;                                        // the first update builds the chunks
-    world.registry().emplace<TerrainComponent>(e, land);
-    TerrainSystem::updateTerrains(world, cm);
-    auto& tc = world.registry().get<TerrainComponent>(e);
-    REQUIRE_FALSE(tc.dirty);
-    CHECK(world.registry().view<WaterSurfaceComponent>().size() == 0u);
-
-    brush::Params p = params();
-    p.levelOffset = 1.0f;                                     // one metre under water at the press
-    // Ground is flat at 0 and the level 1.0: the whole painted disc is under the sheet.
-    const brush::Stroke s = drag(tc, { 0.0f, 0.0f }, { 4.0f, 0.0f }, p, 4);
-    TerrainSystem::updateTerrains(world, cm);
-
-    CHECK_FALSE(tc.dirty);                                    // chunks untouched
-    auto view = world.registry().view<WaterSurfaceComponent, TransformComponent>();
-    int sheets = 0;
-    for (auto [we, ws, wt] : view.each())
-    {
-        ++sheets;
-        CHECK(ws.body == s.body);
-        CHECK(wt.position.y == doctest::Approx(1.0f));
-        const StaticMeshAsset* mesh = cm.getStaticMesh(ws.meshId);
-        REQUIRE(mesh);
-        float lo = 1e9f, hi = -1e9f;
-        for (size_t i = 0; i + 2 < mesh->vertices.size(); i += 3)
-        {
-            const float x = mesh->vertices[i] + wt.position.x;
-            lo = std::min(lo, x); hi = std::max(hi, x);
-        }
-        // Brush centres 0..4, radius 4 + falloff 2: the sheet spans about -5 to 9 in x.
-        CHECK(lo >= -6.5f);
-        CHECK(lo <= -3.0f);
-        CHECK(hi >= 7.0f);
-        CHECK(hi <= 10.5f);
-    }
-    CHECK(sheets == 1);
 }
 
 // ── Undo and the file ────────────────────────────────────────────────────────

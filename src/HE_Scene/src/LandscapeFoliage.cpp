@@ -93,7 +93,7 @@ void LandscapeFoliage::setLayers(const std::vector<FoliageLayer>& layers)
 std::shared_ptr<const FoliageStore> LandscapeFoliage::storeOf(LandscapeTileKey tile, size_t layer) const
 {
 	const auto it = m_entries.find(Key{ pack(tile), static_cast<uint32_t>(layer) });
-	return (it != m_entries.end() && it->second.done) ? it->second.store : nullptr;
+	return it != m_entries.end() ? it->second.store : nullptr;
 }
 
 void LandscapeFoliage::draws(std::vector<LandscapeFoliageDraw>& out) const
@@ -101,7 +101,7 @@ void LandscapeFoliage::draws(std::vector<LandscapeFoliageDraw>& out) const
 	out.clear();
 	for (const auto& [k, e] : m_entries)
 	{
-		if (!e.done || !e.store || e.store->buckets.empty()) continue;
+		if (!e.store || e.store->buckets.empty()) continue;   // not scattered yet; one being scattered again still has its old plants
 		out.push_back({ e.tile, e.centre, k.layer, e.store });
 	}
 }
@@ -157,7 +157,16 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 	}
 	for (auto it = m_entries.begin(); it != m_entries.end();)
 	{
-		if (keep.count(it->first)) { ++it; continue; }
+		if (keep.count(it->first))
+		{
+			// The tile has other content since this scatter (a sculpt, a repaint): scatter it again. A job still running is let
+			// finish first, so a stroke that goes on is followed and not starved. serial 0 = being read again: wait for it.
+			const Entry& e = it->second;
+			if (e.done)
+				if (const uint64_t now = store.serial(e.tile); now != 0 && now != e.serial) need.push_back({ 0.0, e.tile, it->first.layer });
+			++it;
+			continue;
+		}
 		if (!it->second.done) it->second.job.cancel();
 		++m_stats.dropped;
 		it = m_entries.erase(it);
@@ -178,14 +187,16 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 		if (starts >= m_config.maxStartsPerUpdate || pending >= m_config.maxInFlight) break;
 		const std::shared_ptr<const LandscapeTile> tile = store.tile(n.tile);
 		if (!tile) continue;   // not in memory yet: next time
-		Entry e;
+		const Key key{ pack(n.tile), n.layer };
+		Entry& e = m_entries[key];   // one scattered again keeps its old store until the new one is there
 		e.tile = n.tile;
 		e.centre = landscapeTileCentre(n.tile, tile->geometry);
+		e.done = false;
+		e.serial = store.serial(n.tile);
 		e.ticket = m_nextTicket++;
 		e.cancel = m_token.child();
 		FoliageLayer layer = m_layers[n.layer];
 		layer.seed = tileSeed(layer.seed, n.tile);
-		const Key key{ pack(n.tile), n.layer };
 		const uint64_t ticket = e.ticket;
 		const LandscapeTileTerrainParams params{ heightMinM, heightScaleM };
 		std::shared_ptr<Shared> shared = m_shared;
@@ -202,9 +213,28 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 				const TerrainComponent tc = landscapeTileTerrain(*tile, params);
 				if (tc.sizeX > 0.0f)
 				{
-					// The tile's painted density (one mask for every layer), where it has one.
+					// What thins this layer on this tile: the tile's painted density (one mask for every layer) times the layer's
+					// own mask in the tile (LandscapeTile::foliageMasks under FoliageLayer::maskId), each where the tile has one.
+					// Never the mask the layer carries in the scene: that one spans a single landscape, not a tile (a migrated
+					// terrain's masks are in the tiles; laid over every tile it repeated itself 512 m apart).
+					layer.densityMask.clear();
 					const size_t wt = static_cast<size_t>(tile->geometry.weightDim(0));
-					if (tile->foliageDensity.size() == wt * wt)
+					const bool all = tile->foliageDensity.size() == wt * wt;
+					const LandscapeFoliageMask* own = layer.maskId != 0 ? tile->foliageMask(layer.maskId) : nullptr;
+					if (own && own->valid())
+					{
+						layer.maskRes = own->side;
+						layer.densityMask = own->density;
+						if (all)
+							for (uint32_t z = 0; z < own->side; ++z)
+								for (uint32_t x = 0; x < own->side; ++x)
+								{
+									const size_t dx = std::min(wt - 1, static_cast<size_t>(x) * wt / own->side), dz = std::min(wt - 1, static_cast<size_t>(z) * wt / own->side);
+									uint8_t& v = layer.densityMask[static_cast<size_t>(z) * own->side + x];
+									v = static_cast<uint8_t>((static_cast<unsigned>(v) * tile->foliageDensity[dz * wt + dx] + 127u) / 255u);
+								}
+					}
+					else if (all)
 					{
 						layer.maskRes = static_cast<uint32_t>(wt);
 						layer.densityMask = tile->foliageDensity;
@@ -222,7 +252,6 @@ void LandscapeFoliage::update(const LandscapeStore& store, const std::vector<glm
 			}
 			shared->running.fetch_sub(1);
 		}, std::move(desc));
-		m_entries.emplace(key, std::move(e));
 		++m_stats.started;
 		++starts;
 		++pending;

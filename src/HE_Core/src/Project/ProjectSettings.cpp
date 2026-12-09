@@ -602,9 +602,7 @@ bool ProjectSettings::operator==(const ProjectSettings& o) const
         && rvt.poolPages == o.rvt.poolPages
         && nearlyEqual(rvt.metersPerTexel, o.rvt.metersPerTexel)
         && nearlyEqual(rvt.nearRadiusM, o.rvt.nearRadiusM)
-        && nearlyEqual(rvt.activationRadiusM, o.rvt.activationRadiusM)
         && rvt.maxPagesPerFrame == o.rvt.maxPagesPerFrame
-        && rvt.nativeNear == o.rvt.nativeNear
         && rvt.tileNativeNear == o.rvt.tileNativeNear
         && antiCheat.enabled == o.antiCheat.enabled
         && antiCheat.integrityCheck == o.antiCheat.integrityCheck
@@ -704,7 +702,6 @@ void ProjectSettings::clamp()
         rvt.poolPages         = std::clamp(rvt.poolPages, R::kMinPoolPages, R::kMaxPoolPages);
         rvt.metersPerTexel    = std::clamp(finiteOr(rvt.metersPerTexel, R{}.metersPerTexel), R::kMinTexel, R::kMaxTexel);
         rvt.nearRadiusM       = std::clamp(finiteOr(rvt.nearRadiusM, R{}.nearRadiusM), R::kMinRadius, R::kMaxRadius);
-        rvt.activationRadiusM = std::clamp(finiteOr(rvt.activationRadiusM, R{}.activationRadiusM), R::kMinRadius, R::kMaxRadius);
         rvt.maxPagesPerFrame  = std::clamp(rvt.maxPagesPerFrame, R::kMinPagesPerFrame, R::kMaxPagesPerFrame);
     }
 
@@ -819,9 +816,7 @@ void ProjectSettings::toJson(json& out) const
     out["rvt"] = { { "poolPages",         rvt.poolPages },
                    { "metersPerTexel",    rvt.metersPerTexel },
                    { "nearRadiusM",       rvt.nearRadiusM },
-                   { "activationRadiusM", rvt.activationRadiusM },
                    { "maxPagesPerFrame",  rvt.maxPagesPerFrame },
-                   { "nativeNear",        rvt.nativeNear },
                    { "tileNativeNear",    rvt.tileNativeNear } };
 
     out["renderDefaults"] = {
@@ -970,9 +965,7 @@ void ProjectSettings::fromJson(const json& in)
         readNumber(r, "poolPages",         rvt.poolPages);
         readNumber(r, "metersPerTexel",    rvt.metersPerTexel);
         readNumber(r, "nearRadiusM",       rvt.nearRadiusM);
-        readNumber(r, "activationRadiusM", rvt.activationRadiusM);
         readNumber(r, "maxPagesPerFrame",  rvt.maxPagesPerFrame);
-        readBool  (r, "nativeNear",        rvt.nativeNear);   // missing (a file from before) = the default, on
         readBool  (r, "tileNativeNear",    rvt.tileNativeNear);   // missing = the default, off
     }
     {

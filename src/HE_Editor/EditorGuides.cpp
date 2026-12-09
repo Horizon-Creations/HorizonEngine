@@ -342,9 +342,9 @@ namespace
 				  "default capsule 2.0 m tall with a radius of 0.3 m." },
 			}),
 			warn("Box and Mesh colliders are ignored on a character", {
-				para("A Character Controller understands a capsule. Give it a Box, Mesh, "
-				     "Convex Hull or Height Field collider and it falls back to the same "
-				     "default capsule as if there were no Collider at all — quietly."),
+				para("A Character Controller understands a capsule. Give it a Box, Mesh "
+				     "or Convex Hull collider and it falls back to the same default "
+				     "capsule as if there were no Collider at all — quietly."),
 				para("The entity's scale is not applied to the capsule either. Scaling "
 				     "the transform to make a bigger enemy changes the mesh and leaves "
 				     "the thing that collides exactly where it was; set the Collider's "

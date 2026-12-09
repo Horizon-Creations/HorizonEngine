@@ -12,14 +12,13 @@
 namespace TerrainSculpt
 {
 
-// Only the chunks under the rect have to be rebuilt. `dirty` is left alone:
-// setting it would rebuild all 64+ of them, which is the difference between a
-// brush and a regeneration. Public so a caller that edits sculptHeights
-// directly outside this file's own ops (WaterLake.cpp's ground-patch restore,
-// Thema 174 Schritt 14) can mark the same rect dirty the same way.
+// Only the rect under the brush changed. `dirty` is left alone: that one means
+// "all of it", which is the difference between a brush and a regeneration.
+// Public so a caller that edits sculptHeights directly outside this file's own
+// ops (WaterLake.cpp's ground-patch restore, Thema 174 Schritt 14) can mark the
+// same rect dirty the same way.
 void markRegionDirty(TerrainComponent& tc, float mnX, float mnZ, float mxX, float mxZ)
 {
-    tc.rvtJournal.noteRect(mnX, mnZ, mxX, mxZ, TerrainComponent::RvtJournal::kHeight);   // the Runtime Virtual Texture pages under it are stale too
     if (tc.regionDirty)
     {
         tc.dirtyMinX = std::min(tc.dirtyMinX, mnX); tc.dirtyMaxX = std::max(tc.dirtyMaxX, mxX);
@@ -168,12 +167,14 @@ bool opFromName(const char* name, Op& out)
 
 void ensureHeights(TerrainComponent& tc)
 {
-    // ── The 2ⁿ+1 snap, taken here instead of at the next regen ───────────────
-    // TerrainSystem does this on its next pass anyway (so chunk LOD0 vertices land
-    // exactly on source grid points). Doing it BEFORE the brush is what keeps a
-    // caller's arithmetic honest: at resolution 128 the grid step is size/127,
-    // and one regen later it is size/128 with every height resampled.
-    const uint32_t r0 = std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
+    // ── The 2ⁿ+1 snap ────────────────────────────────────────────────────────
+    // Taken BEFORE the brush so a caller's arithmetic stays honest: at resolution
+    // 128 the grid step is size/127, on the 2ⁿ+1 ladder it is size/128 with every
+    // height resampled.
+    // A field that exists at its resolution is taken as it is: a region of fine tiles (LandscapeTileTerrain.h) is up to 4097 a
+    // side and only ever lives on the stack. The cap is for a landscape entity, whose meshes and body stop at 1025.
+    const bool whole = tc.resolution >= 2 && tc.sculptHeights.size() == static_cast<size_t>(tc.resolution) * tc.resolution;
+    const uint32_t r0 = whole ? tc.resolution : std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
     uint32_t cells = r0 - 1, p = 1;
     while (p < cells) p <<= 1;
     const uint32_t snapped = p + 1;
