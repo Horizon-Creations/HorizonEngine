@@ -996,6 +996,18 @@ Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const 
 
 namespace
 {
+    // Whether the mean of the spline's control points lies on the tile world (absolute metres from its corner, as groundFor asks).
+    bool centreInside(HorizonWorld& world, Entity spline, const glm::dvec2& sizeM)
+    {
+        const auto* sc = world.registry().try_get<SplineComponent>(spline);
+        if (!sc || sc->controlPoints.empty()) return false;
+        const glm::mat4 sw = HE::worldMatrixOf(world, spline);
+        glm::dvec2 sum(0.0);
+        for (const glm::vec3& p : sc->controlPoints) { const glm::vec3 w(sw * glm::vec4(p, 1.0f)); sum += glm::dvec2(w.x, w.z); }
+        const glm::dvec2 c = sum / static_cast<double>(sc->controlPoints.size());
+        return c.x >= 0.0 && c.y >= 0.0 && c.x <= sizeM.x && c.y <= sizeM.y;
+    }
+
     // The tile worlds' lakes: the table names them, the region around a moved one is asked for only then.
     uint32_t syncTileSplines(HorizonWorld& world, const std::vector<std::pair<HE::UUID, Entity>>& splines)
     {
@@ -1020,8 +1032,13 @@ namespace
                 const bool first = seen == 0;
                 if (first || seen == key) { seen = key; continue; }
                 const Ground g = groundFor(world, te, se, digMargin(16.0f));
-                // No region (no pack open for editing): the move stays pending and is tried again.
-                if (!g.tc) continue;
+                if (!g.tc)
+                {
+                    // No region now (the game plays in the editor): the move stays pending and is tried on the next call. A spline
+                    // that left the world can never be followed: let it go, or the failing focus drops the session's region every frame.
+                    if (!centreInside(world, se, size)) seen = key;
+                    continue;
+                }
                 seen = key;
                 std::vector<glm::vec2> poly;
                 if (!polygonIn(world, se, g, poly)) continue;

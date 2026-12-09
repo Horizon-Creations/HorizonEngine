@@ -861,9 +861,12 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 
 	// What the editor's tile tools install (LandscapeWorldTools.cpp, installLakeGround), on this test's session.
 	double pondX = 0.0, pondZ = 0.0;
+	bool refuseRegion = false;   // as while the game plays in the editor
+	int acquires = 0;
 	L::TileGround hooks;
 	hooks.acquire = [&](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
-		if (!session.focus(x, z, radius)) return nullptr;
+		++acquires;
+		if (refuseRegion || !session.focus(x, z, radius)) return nullptr;
 		centre = session.centre();
 		return &session.terrain();
 	};
@@ -924,7 +927,10 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 	CHECK(L::syncSplines(scene) == 0);                                // first sight only records
 	const uint64_t beforeMove = session.position();
 	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
-	CHECK(L::syncSplines(scene) == 1);
+	refuseRegion = true;                                              // no region now: the move is not consumed...
+	CHECK(L::syncSplines(scene) == 0);
+	refuseRegion = false;
+	CHECK(L::syncSplines(scene) == 1);                                // ...and lands once a region can be had
 	// Undo (the editor puts the spline back and moves the session): the sync finds the lake where its spline is and adds no step,
 	// which would cut the redo off. Redo likewise.
 	const uint64_t afterMove = session.position();
@@ -942,6 +948,14 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 	for (const glm::dvec2& p : row->polygon) { minX = std::min(minX, p.x); maxX = std::max(maxX, p.x); }
 	CHECK(0.5 * (minX + maxX) == doctest::Approx(cx + 40.0).epsilon(0.001));
 	CHECK(L::syncSplines(scene) == 0);
+	// Dragged off the world the lake cannot follow: the sync lets that move go instead of asking for a region on every call.
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 100000.0f;
+	const int asked = acquires;
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(acquires == asked + 1);
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x -= 100000.0f;
+	CHECK(L::syncSplines(scene) == 0);                                // back where the lake is: nothing to reshape
 
 	// A pond the brush painted elsewhere becomes a lake with a spline of its own.
 	pondX = 0.5 * 512.0; pondZ = 2.5 * 512.0;
