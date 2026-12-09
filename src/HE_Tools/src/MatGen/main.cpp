@@ -39,6 +39,7 @@
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/UIEffectMaterials.h>
 #include <Physics/WaterWaves.h>
 #include <Types/UUID.h>
 
@@ -1821,12 +1822,27 @@ int main(int argc, char** argv)
     entries.push_back({ "DisplacementDemo", displacementDemoMaterial(), &kDisplacementDemoParams, false });
     entries.push_back({ "WaterSpray", waterSprayMaterial(), &kWaterSprayParams, true });
     entries.push_back({ "WaterFoam", waterFoamMaterial(), &kWaterFoamParams, true });
-    entries.push_back({ "SeasonLeaves", seasonLeavesMaterial(), &kSeasonLeavesParams, true });
 
     // SeasonLeaves calls engine material functions. The check below compiles them from the
     // builders; the load in pass 2 reads the files matfn_gen wrote next to the output folder
     // (<EngineContent>/MaterialFunctions), so matfn_gen runs before mat_gen.
     const std::string engineRoot = std::filesystem::path(outDir).parent_path().string();
+
+    // The ready-made UI materials (UI_Sheen …). Their graphs are built in
+    // HE_Core (UIEffectMaterials.h) because the tests compile against the same
+    // builders; here they only get a file and the same checks as the rest.
+    // Sized up front: the entries keep a pointer into it.
+    std::vector<std::set<std::string>> uiParams(static_cast<size_t>(UIEffectMaterial::COUNT));
+    for (size_t i = 0; i < uiParams.size(); ++i)
+    {
+        const auto kind = static_cast<UIEffectMaterial>(i);
+        for (const std::string& n : uiEffectMaterialParams(kind)) uiParams[i].insert(n);
+        Mb mb;
+        mb.g = buildUIEffectMaterial(kind);
+        entries.push_back({ uiEffectMaterialName(kind), std::move(mb), &uiParams[i], false });
+    }
+    // After the UI materials: they took entries 4..14 on release/0.8.0 first, so SeasonLeaves is 15.
+    entries.push_back({ "SeasonLeaves", seasonLeavesMaterial(), &kSeasonLeavesParams, true });
 
     int ok = 0, index = 0;
     for (Entry& e : entries)

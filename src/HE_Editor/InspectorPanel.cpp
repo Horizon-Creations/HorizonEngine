@@ -408,14 +408,16 @@ void renderMultiSelection(AppContext& ctx, HorizonWorld& world, Entity primary)
 #endif
 
 #ifdef HE_IMGUI_ENABLED
-// A Font asset path for UITextComponent, combo-picked from the project's Font
-// assets — the same list+selectable shape as the widget Font slot
+// An asset PATH of one type, combo-picked from the project's assets of that
+// type: the Font of a UITextComponent, the Widget of a World Widget. For the
+// font — the same list+selectable shape as the widget Font slot
 // (UIEditorPanel.cpp's local assetSlot, for the "FontSize" elements). The
 // field itself is a path string, like UIElement::font, not a UUID: step 2
 // resolves it at runtime the same way widgets do (see
 // docs/font-asset-survey-2026-10-29.md); whether it becomes a UUID is step 3's
 // serialization decision, not this slot's.
-static bool fontPathSlot(AppContext& ctx, const char* label, std::string& path, const char* idSuffix)
+static bool assetPathSlot(AppContext& ctx, const char* label, std::string& path, const char* idSuffix,
+                          HE::AssetType type)
 {
 	const bool inlineSlot = Row::labelCell(label);
 	if (!inlineSlot)
@@ -434,7 +436,7 @@ static bool fontPathSlot(AppContext& ctx, const char* label, std::string& path, 
 			path.clear();
 			changed = true;
 		}
-		for (const auto& a : HcEditorUtil::listAssets(ctx.contentManager, HE::AssetType::Font))
+		for (const auto& a : HcEditorUtil::listAssets(ctx.contentManager, type))
 		{
 			if (ImGui::Selectable((a.label + "##" + a.path).c_str(), path == a.path))
 			{
@@ -4342,7 +4344,7 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			if (Row::inputText("Text##txt", buf, sizeof(buf))) { txt->text = buf; trackEdit(); }
 			Row::dragFloat("Font Size##txt", &txt->fontSize, 0.5f, 4.0f, 256.0f); trackEdit();
 			Row::colorEdit4("Color##txt",    glm::value_ptr(txt->color)); trackEdit();
-			if (fontPathSlot(ctx, "Font##txt", txt->font, "uitext")) trackEdit();
+			if (assetPathSlot(ctx, "Font##txt", txt->font, "uitext", HE::AssetType::Font)) trackEdit();
 			ImGui::TextDisabled("Empty = default UI font.");
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<UITextComponent>(entity); }
@@ -4371,6 +4373,24 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			if (Row::inputText("OnClick##btn", buf, sizeof(buf))) { btn->onClickFunction = buf; trackEdit(); }
 		}
 		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<UIButtonComponent>(entity); }
+	}
+
+	// ── World Widget ────────────────────────────────────────────────────────
+	if (auto* ww = registry.try_get<WorldWidgetComponent>(entity))
+	{
+		if (componentHeader("World Widget", true, removed))
+		{
+			if (assetPathSlot(ctx, "Widget##ww", ww->widgetAsset, "ww", HE::AssetType::Widget)) trackEdit();
+			Row::dragFloat3("Offset##ww", &ww->offset.x, 0.05f); trackEdit();
+			Row::dragFloat("Pixels Per Metre##ww", &ww->pixelsPerMetre, 1.0f, 8.0f, 4096.0f, "%.0f px"); trackEdit();
+			EditorWidgets::checkbox("Face Camera##ww", &ww->faceCamera); trackEdit();
+			EditorWidgets::checkbox("Lit##ww", &ww->lit); trackEdit();
+			Row::dragFloat("Max Distance##ww", &ww->maxDistance, 0.5f, 0.0f, 100000.0f, "%.1f m"); trackEdit();
+			EditorWidgets::checkbox("Visible##ww", &ww->visible); trackEdit();
+			hint("Shown while the game runs, as a plate in the scene: smaller with "
+			     "distance, and hidden by what stands in front.");
+		}
+		if (removed) { if (undo) undo->snapshotNow(removeLabel.c_str()); registry.remove<WorldWidgetComponent>(entity); }
 	}
 
 	// ── Replication ─────────────────────────────────────────────────────────
@@ -4593,6 +4613,7 @@ constexpr AddRow kGameplayRows[] = {
 	addRow<StreamingComponent>("Streaming"),
 	addRow<MobilityComponent>("Mobility"),
 	addRow<TagComponent>("Tags"),
+	addRow<WorldWidgetComponent>("World Widget"),
 };
 constexpr AddRow kNavigationRows[] = {
 	addRow<NavMeshComponent>("Nav Mesh"),

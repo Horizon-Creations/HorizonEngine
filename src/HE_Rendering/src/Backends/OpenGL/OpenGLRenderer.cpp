@@ -8765,7 +8765,10 @@ void OpenGLRenderer::RenderUIPass(int pw, int ph)
 
 	glDisable(GL_DEPTH_TEST);
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	// Alpha "over" as well (ONE, 1-a), not a*a: the colour is the same, and an
+	// offscreen target cleared to transparent (RenderUIImage, thumbnails) keeps a
+	// coverage the caller can un-premultiply — as Metal and Software do.
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	glBindVertexArray(m_fsVAO);
 
 	bool         basicBound    = false; // solid/glyph program currently active?
@@ -11692,6 +11695,78 @@ void* OpenGLRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObjec
 	glViewport(prevVP[0], prevVP[1], prevVP[2], prevVP[3]);
 	glUseProgram(0);
 	return reinterpret_cast<void*>(static_cast<uintptr_t>(t.color));
+}
+
+bool OpenGLRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                   uint32_t width, uint32_t height,
+                                   const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+	if (!m_uiProgram) return false;
+	const int W = std::clamp(static_cast<int>(width),  1, 8192);
+	const int H = std::clamp(static_cast<int>(height), 1, 8192);
+	const size_t rowBytes = static_cast<size_t>(W) * 4;
+	const bool hasBackground = rgba.size() == rowBytes * H;
+
+	// A target of its own per call: the preview slots belong to the designer.
+	GLuint fbo = 0, color = 0, depth = 0;
+	glGenFramebuffers(1, &fbo);
+	glGenTextures(1, &color);
+	glBindTexture(GL_TEXTURE_2D, color);
+	// GL rows run bottom-up: the background goes in flipped, the read comes out flipped.
+	std::vector<uint8_t> flipped;
+	if (hasBackground)
+	{
+		flipped.resize(rgba.size());
+		for (int y = 0; y < H; ++y)
+			std::memcpy(flipped.data() + static_cast<size_t>(y) * rowBytes,
+			            rgba.data() + static_cast<size_t>(H - 1 - y) * rowBytes, rowBytes);
+	}
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+	             hasBackground ? flipped.data() : nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glGenRenderbuffers(1, &depth);
+	glBindRenderbuffer(GL_RENDERBUFFER, depth);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+
+	GLint prevFBO = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFBO);
+	GLint prevVP[4]; glGetIntegerv(GL_VIEWPORT, prevVP);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+	const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (complete)
+	{
+		glViewport(0, 0, W, H);
+		if (!hasBackground)
+		{
+			glClearColor(clear.r, clear.g, clear.b, clear.a);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
+		glClear(GL_DEPTH_BUFFER_BIT);
+		// The game frame's own UI pass, on a borrowed list (see RenderWidgetThumbnail).
+		std::vector<UIRenderObject> saved;
+		saved.swap(m_renderWorld.uiObjects);
+		m_renderWorld.uiObjects = uiObjects;
+		RenderUIPass(W, H);
+		m_renderWorld.uiObjects.swap(saved);
+
+		std::vector<uint8_t> raw(rowBytes * H);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
+		rgba.resize(raw.size());
+		for (int y = 0; y < H; ++y)
+			std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+			            raw.data() + static_cast<size_t>(H - 1 - y) * rowBytes, rowBytes);
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFBO);
+	glViewport(prevVP[0], prevVP[1], prevVP[2], prevVP[3]);
+	glUseProgram(0);
+	glDeleteRenderbuffers(1, &depth);
+	glDeleteTextures(1, &color);
+	glDeleteFramebuffers(1, &fbo);
+	return complete;
 }
 
 void* OpenGLRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /*meshId*/,

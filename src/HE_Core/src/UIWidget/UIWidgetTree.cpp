@@ -295,12 +295,17 @@ namespace
         outMin = ref + pos - pivot * outSize;
     }
 
+    // The canvas as a rect.
+    UIWidgetRect canvasRectOf(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
+    {
+        if (canvas) return { 0.0f, 0.0f, canvas->width, canvas->height };
+        return { 0.0f, 0.0f, tree.canvasWidth, tree.canvasHeight };
+    }
+
     UIWidgetRect parentRectOf(const UIWidgetTree& tree, const UIElement& e,
                               const UIWidgetCanvas* canvas)
     {
-        UIWidgetRect parent{ 0.0f, 0.0f,
-                             canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        UIWidgetRect parent = canvasRectOf(tree, canvas);
         if (e.parentId != 0)
             if (const UIElement* p = tree.find(e.parentId))
             {
@@ -341,9 +346,71 @@ const char* uiCanvasScaleModeName(UICanvasScaleMode m)
     return "Stretch";
 }
 
+int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int fromElem, int dir,
+                const std::function<bool(const UIElement&)>& focusable)
+{
+    auto centre = [&](const UIElement& e, float& cx, float& cy)
+    {
+        const UIWidgetRect r = uiElementRect(tree, e, canvas);
+        cx = r.x + r.w * 0.5f; cy = r.y + r.h * 0.5f;
+    };
+    const UIElement* from = fromElem != 0 ? tree.find(fromElem) : nullptr;
+    float fx = 0.0f, fy = 0.0f;
+    if (from) centre(*from, fx, fy);
+
+    int   best = 0;
+    float bestCost = 0.0f;
+    for (const auto& ep : tree.elements)
+    {
+        const UIElement& e = *ep;
+        if (e.id == fromElem || !focusable(e)) continue;
+        float cx = 0.0f, cy = 0.0f;
+        centre(e, cx, cy);
+        float cost = 0.0f;
+        if (!from)
+        {
+            // Nothing focused yet: take the top-most, then left-most candidate,
+            // which is where a menu expects to start.
+            cost = cy * 10000.0f + cx;
+        }
+        else
+        {
+            const float dx = cx - fx, dy = cy - fy;
+            // Along the direction, and how far off to the side. The lateral
+            // term is weighted so a candidate straight ahead beats a nearer one
+            // that is well off to the side — that is what makes a grid feel
+            // like a grid.
+            // The direction as a unit vector (y runs down): the four of the
+            // keys and the D-pad, then the four diagonals a stick can point at.
+            static const float kDir[8][2] = {
+                { 0.0f, -1.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 1.0f, 0.0f },
+                { -0.70710678f, -0.70710678f }, { 0.70710678f, -0.70710678f },
+                { -0.70710678f,  0.70710678f }, { 0.70710678f,  0.70710678f } };
+            const float* u = kDir[dir >= 0 && dir < 8 ? dir : 3];
+            const float along   = dx * u[0] + dy * u[1];
+            const float lateral = std::fabs(dx * u[1] - dy * u[0]);
+            if (along <= 0.5f) continue;   // not in this direction at all
+            cost = along + lateral * 2.0f;
+        }
+        if (best == 0 || cost < bestCost) { best = e.id; bestCost = cost; }
+    }
+    return best;
+}
+
 UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                float displayScale)
 {
+    if (tree.inWorld)
+    {
+        // A plate in the world: the authored canvas fills the plate's picture,
+        // whatever scale mode the asset was authored with for the day it covers a screen.
+        UIWidgetCanvas c;
+        c.width  = std::max(1.0f, tree.canvasWidth);
+        c.height = std::max(1.0f, tree.canvasHeight);
+        c.scaleX = vpWidth  / c.width;
+        c.scaleY = vpHeight / c.height;
+        return c;
+    }
     return uiResolveCanvasFor(tree.canvasWidth, tree.canvasHeight, tree.scaleMode,
                               vpWidth, vpHeight, displayScale);
 }
@@ -839,6 +906,11 @@ namespace
         const UIWidgetRect b = uiElementRect(tree, tabs, canvas);
         float bus = 1.0f, bvs = 1.0f;
         uiElementUnitScale(tree, tabs, bus, bvs, canvas);
+        // A carousel has no strip; its page is what its arrows and dots leave.
+        if (const auto* car = dynamic_cast<const UICarousel*>(&tabs))
+            return car->parts(b, bvs, uiChildCountOf(tree, tabs.id),
+                              canvas && canvas->scaleX > 0.0f
+                                  ? bvs * canvas->scaleY / canvas->scaleX : bvs).page;
         const float strip = std::min(b.h, tabs.tabHeight * bvs);
         return { b.x, b.y + strip, b.w, std::max(0.0f, b.h - strip) };
     }
@@ -1167,7 +1239,9 @@ namespace
         if (!canvas) return !s.hasCanvas;
         return s.hasCanvas &&
                canvas->scaleX == s.canvas.scaleX && canvas->scaleY == s.canvas.scaleY &&
-               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height;
+               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height &&
+               canvas->safeLeft  == s.canvas.safeLeft  && canvas->safeTop    == s.canvas.safeTop &&
+               canvas->safeRight == s.canvas.safeRight && canvas->safeBottom == s.canvas.safeBottom;
     }
 
     LayoutMemo* memoFor(const UIWidgetTree& tree, const UIElement& e,
@@ -1404,11 +1478,23 @@ UIWidgetRect uiElementRect(const UIWidgetTree& tree, const UIElement& e,
     // Deeper than there are elements means the chain loops: the canvas, which
     // is what an element with no parent gets.
     if (t_rectNesting > tree.elements.size() + 1)
-        return { 0.0f, 0.0f, canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        return canvasRectOf(tree, canvas);
     const RectNesting nesting;
     UIWidgetRect r = uiElementRectUnbounded(tree, e, canvas);
     applySizeBounds(tree, e, canvas, r);
+    if (e.type() == UIWidgetType::SafeArea)
+    {
+        // Clipped, not moved: whatever of it lies in the cut-off margin goes,
+        // and a safe area somebody made smaller than the screen stays that.
+        const UIWidgetRect cr = canvasRectOf(tree, canvas);
+        const float cw = cr.w, ch = cr.h;
+        const float os = static_cast<const UISafeArea&>(e).overscan * 0.01f;
+        const float x0 = std::max(r.x, cr.x + std::max(canvas ? canvas->safeLeft : 0.0f, cw * os));
+        const float y0 = std::max(r.y, cr.y + std::max(canvas ? canvas->safeTop  : 0.0f, ch * os));
+        const float x1 = std::min(r.x + r.w, cr.x + cw - std::max(canvas ? canvas->safeRight  : 0.0f, cw * os));
+        const float y1 = std::min(r.y + r.h, cr.y + ch - std::max(canvas ? canvas->safeBottom : 0.0f, ch * os));
+        r = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
+    }
     if (m) { m->rect = r; m->have |= LayoutMemo::kRect; }
     return r;
 }
@@ -1894,10 +1980,7 @@ std::vector<UISnapLine> uiSnapCandidates(const UIWidgetTree& tree, const UIEleme
     }
     else
     {
-        UIWidgetRect c{};
-        c.w = canvas ? canvas->width  : tree.canvasWidth;
-        c.h = canvas ? canvas->height : tree.canvasHeight;
-        push(c, 0);
+        push(canvasRectOf(tree, canvas), 0);
     }
 
     for (const auto& sp : tree.elements)
@@ -2274,23 +2357,52 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         o["anchorMax"] = { e.anchorMaxX, e.anchorMaxY };
     }
     if (!e.material.empty()) o["material"] = e.material;
+    for (const UIElement::PartMaterial& p : e.partMaterials)
+        if (!p.material.empty()) o["partMaterials"][p.part] = p.material;
+    // Only once there are any, so a widget saved before this existed is the
+    // same bytes after a load and a save.
+    if (!e.materialParams.empty())
+    {
+        nlohmann::json ps = nlohmann::json::object();
+        for (const UIElement::MaterialParam& p : e.materialParams)
+            ps[p.name] = { p.value[0], p.value[1], p.value[2], p.value[3] };
+        o["materialParams"] = std::move(ps);
+    }
     if (!e.texture.empty())  o["texture"]  = e.texture;
     if (!e.font.empty())     o["font"]     = e.font;
     if (!e.hitTestable)      o["hitTestable"] = false;
+    if (e.takesPointer)      o["takesPointer"] = true;
     if (e.windowDrag)        o["windowDrag"] = true;
     // Written only when it says something, so every widget authored before
     // tooltips existed saves byte-identical.
     if (!e.tooltip.empty())  o["tooltip"] = e.tooltip;
+    if (!e.hoverSound.empty()) o["hoverSound"] = e.hoverSound;
+    if (!e.clickSound.empty()) o["clickSound"] = e.clickSound;
+    if (!e.focusSound.empty()) o["focusSound"] = e.focusSound;
     if (e.clipChildren)      o["clipChildren"] = true;
     if (e.focusFrame)        o["focusFrame"] = true;
     if (e.acceptsDrop)       o["acceptsDrop"] = true;
     if (e.draggable)         o["draggable"] = true;
     if (!e.dragPayload.empty()) o["dragPayload"] = e.dragPayload;
     if (e.renderOpacity < 1.0f) o["renderOpacity"] = e.renderOpacity;
+    if (e.textAlign >= 0)    o["textAlign"] = e.textAlign;
     // Written only when there IS one, like every other addition to this list:
     // 0 is the old behaviour, so a widget that never asked for a transition
     // saves byte-identical.
     if (e.transition > 0.0f) o["transition"] = e.transition;
+    // Same rule again, per state and per value: only what was set is written.
+    for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+    {
+        const UIStateEffect& fx = e.stateEffects[s];
+        if (!fx.active()) continue;
+        nlohmann::json& j = o["stateEffects"][kUIEffectStateKeys[s]];
+        if (fx.scale != 1.0f) j["scale"] = fx.scale;
+        if (fx.tint.a > 0.0f) j["tint"] = { fx.tint.r, fx.tint.g, fx.tint.b, fx.tint.a };
+        if (fx.offsetX != 0.0f || fx.offsetY != 0.0f) j["offset"] = { fx.offsetX, fx.offsetY };
+        if (fx.glow.a > 0.0f) j["glow"] = { fx.glow.r, fx.glow.g, fx.glow.b, fx.glow.a };
+        if (fx.sheen > 0.0f)      j["sheen"] = fx.sheen;
+        if (fx.desaturate > 0.0f) j["desaturate"] = fx.desaturate;
+    }
     // Same rule, and here it matters twice over: 0 means "take my place from the
     // tree", which is what every element authored before Tab Index existed does.
     if (e.tabIndex != 0)     o["tabIndex"] = e.tabIndex;
@@ -2379,6 +2491,12 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         for (const auto& [prop, key] : e.textKeys) keys[prop] = key;
         o["textKeys"] = std::move(keys);
     }
+    if (!e.varBindings.empty())
+    {
+        nlohmann::json vars = nlohmann::json::object();
+        for (const auto& [prop, var] : e.varBindings) vars[prop] = var;
+        o["varBindings"] = std::move(vars);
+    }
     // Only when switched ON, like everything else optional here — so a widget
     // authored before styles existed still saves byte-identically. That the key
     // then cannot tell "predates styles" from "switched off" is fine: both mean
@@ -2426,18 +2544,53 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->layer    = o.value("layer", 0);
     e->visible  = o.value("visible", true);
     e->material = o.value("material", std::string());
+    if (const auto pm = o.find("partMaterials"); pm != o.end() && pm->is_object())
+        for (const auto& [part, path] : pm->items())
+            if (path.is_string()) e->partMaterials.push_back({ part, path.get<std::string>(), {} });
+    if (const auto ps = o.find("materialParams"); ps != o.end() && ps->is_object())
+        for (auto it = ps->begin(); it != ps->end(); ++it)
+        {
+            UIElement::MaterialParam p; p.name = it.key();
+            if (it.value().is_array())
+                for (size_t k = 0; k < 4 && k < it.value().size(); ++k)
+                    if (it.value()[k].is_number()) p.value[k] = it.value()[k].get<float>();
+            e->materialParams.push_back(std::move(p));
+        }
     e->texture  = o.value("texture", std::string());
     e->font     = o.value("font", std::string());
     e->hitTestable   = o.value("hitTestable", true);
+    e->takesPointer  = o.value("takesPointer", false);
     e->windowDrag    = o.value("windowDrag", false);
     e->tooltip       = o.value("tooltip", std::string());
+    e->hoverSound    = o.value("hoverSound", std::string());
+    e->clickSound    = o.value("clickSound", std::string());
+    e->focusSound    = o.value("focusSound", std::string());
     e->clipChildren  = o.value("clipChildren", false);
     e->focusFrame    = o.value("focusFrame", false);
     e->acceptsDrop   = o.value("acceptsDrop", false);
     e->draggable     = o.value("draggable", false);
     e->dragPayload   = o.value("dragPayload", std::string{});
     e->renderOpacity = o.value("renderOpacity", 1.0f);
+    e->textAlign     = std::clamp(o.value("textAlign", -1), -1, 2);
     e->transition    = std::max(0.0f, o.value("transition", 0.0f));
+    if (const auto fxs = o.find("stateEffects"); fxs != o.end() && fxs->is_object())
+        for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+        {
+            const auto j = fxs->find(kUIEffectStateKeys[s]);
+            if (j == fxs->end() || !j->is_object()) continue;
+            UIStateEffect& fx = e->stateEffects[s];
+            fx.scale = std::max(0.0f, j->value("scale", 1.0f));
+            if (const auto t = j->find("tint"); t != j->end() && t->is_array() && t->size() == 4)
+                fx.tint = { (*t)[0].get<float>(), (*t)[1].get<float>(),
+                            (*t)[2].get<float>(), (*t)[3].get<float>() };
+            if (const auto off = j->find("offset"); off != j->end() && off->is_array() && off->size() == 2)
+            { fx.offsetX = (*off)[0].get<float>(); fx.offsetY = (*off)[1].get<float>(); }
+            if (const auto g = j->find("glow"); g != j->end() && g->is_array() && g->size() == 4)
+                fx.glow = { (*g)[0].get<float>(), (*g)[1].get<float>(),
+                            (*g)[2].get<float>(), (*g)[3].get<float>() };
+            fx.sheen      = std::clamp(j->value("sheen", 0.0f), 0.0f, 1.0f);
+            fx.desaturate = std::clamp(j->value("desaturate", 0.0f), 0.0f, 1.0f);
+        }
     e->tabIndex      = o.value("tabIndex", 0);
     e->enabled       = o.value("enabled", true);
     e->slotFill      = o.value("slotFill", 0.0f);
@@ -2501,6 +2654,10 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
         for (auto it = keys->begin(); it != keys->end(); ++it)
             if (it.value().is_string())
                 e->setTextKey(it.key(), it.value().get<std::string>());
+    if (const auto vars = o.find("varBindings"); vars != o.end() && vars->is_object())
+        for (auto it = vars->begin(); it != vars->end(); ++it)
+            if (it.value().is_string())
+                e->setVarBinding(it.key(), it.value().get<std::string>());
     // Missing means FALSE here, against the field's own default of true: an
     // element that predates styles kept the colours somebody typed into it, and
     // opening that widget must not repaint it. New elements are constructed, not
@@ -2537,6 +2694,7 @@ std::string uiWidgetTreeToJson(const UIWidgetTree& tree)
     // byte-identical to before descriptions existed.
     if (!tree.description.empty()) j["description"] = tree.description;
     if (!tree.themeAsset.empty())  j["themeAsset"]  = tree.themeAsset;
+    if (tree.startFocus != 0)      j["startFocus"]  = tree.startFocus;
 
     // The knobs this widget offers its hosts. Only once it declares one, so a
     // page (which is every widget authored before components existed) saves
@@ -2663,6 +2821,7 @@ bool widgetTreeFromText(const std::string& json, UIWidgetTree& out,
     t.nextId       = j.value("nextId", 1);
     t.description  = j.value("description", std::string());
     t.themeAsset   = j.value("themeAsset", std::string());
+    t.startFocus   = j.value("startFocus", 0);
 
     if (const auto jp = j.find("params"); jp != j.end() && jp->is_array())
         for (const auto& o : *jp)
@@ -2975,6 +3134,7 @@ const char* surfacePropOf(const UIElement& e)
     case UIWidgetType::ComboBox:    return "Back Color";
     case UIWidgetType::ListView:    return "Back Color";
     case UIWidgetType::ProgressBar: return "Back Color";
+    case UIWidgetType::Toast:       return "Back Color";
     case UIWidgetType::TabBox:      return "Tab Color";
     // The heading band, not the body: the body is whatever the author put in
     // the section and has its own surface, and the only text an accordion draws
@@ -3005,6 +3165,7 @@ const char* textPropOf(const UIElement& e)
     case UIWidgetType::DatePicker: return "Text Color";
     case UIWidgetType::RadioButton: return "Text Color";
     case UIWidgetType::TreeView:   return "Text Color";
+    case UIWidgetType::Toast:      return "Text Color";
     default:                      return nullptr;
     }
 }
@@ -3060,8 +3221,14 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
         const char* againstProp = nullptr;
         std::vector<const UIElement*> chain;
         int guard = 0;
+        // A PICTURE under the text: a textured Image drawn before it in the
+        // same parent, at any level on the way up (the parchment under a card's
+        // text). Its colours are in the texture, which this check cannot read,
+        // and measuring against whatever lies behind the picture would report
+        // a number about a place the text does not stand on. Not judged.
+        bool onPicture = false;
         for (const UIElement* c = &e;
-             c && guard++ <= static_cast<int>(tree.elements.size());)
+             c && !onPicture && guard++ <= static_cast<int>(tree.elements.size());)
         {
             if (const char* sp = surfacePropOf(*c))
             {
@@ -3072,8 +3239,16 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
                 // Opaque: nothing behind it can show through, so stop.
                 if (colorProp(*c, sp).a >= 0.999f) break;
             }
+            for (const auto& sp : tree.elements)
+            {
+                if (!sp || sp.get() == c) break;
+                if (sp->parentId == c->parentId && sp->type() == UIWidgetType::Image &&
+                    sp->visible && !sp->texture.empty())
+                { onPicture = true; break; }
+            }
             c = c->parentId != 0 ? tree.find(c->parentId) : nullptr;
         }
+        if (onPicture) continue;
         glm::vec4 back = backdrop;
         back.a = 1.0f;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
@@ -3271,8 +3446,7 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
         }
         else
         {
-            frame.w = canvas ? canvas->width  : tree.canvasWidth;
-            frame.h = canvas ? canvas->height : tree.canvasHeight;
+            frame = canvasRectOf(tree, canvas);
         }
     }
 
@@ -3344,6 +3518,47 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
 }
 
 
+// How far each state is in, indexed by UIEffectState: the blended amounts where
+// a manager drives them (an element with a Transition), else 0 or 1.
+static void stateEffectWeights(const UIWidgetTree& tree, const UIElement& e,
+                               const UIElementRenderState& st, float* w)
+{
+	w[static_cast<int>(UIEffectState::Hovered)]  = st.hoverAmount();
+	w[static_cast<int>(UIEffectState::Pressed)]  = st.pressAmount();
+	w[static_cast<int>(UIEffectState::Focused)]  =
+		st.focusT >= 0.0f ? st.focusT : (st.focused ? 1.0f : 0.0f);
+	w[static_cast<int>(UIEffectState::Disabled)] =
+		st.disabledT >= 0.0f ? st.disabledT : (uiElementEffectiveEnabled(tree, e) ? 0.0f : 1.0f);
+}
+
+UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
+                                const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                                const UIElementRenderState& st)
+{
+	bool any = false;
+	for (const UIStateEffect& fx : e.stateEffects) any = any || fx.active();
+	if (!any) return {};                        // nearly every element, every frame
+
+	float w[static_cast<int>(UIEffectState::COUNT)];
+	stateEffectWeights(tree, e, st, w);
+	float scale = 1.0f, ox = 0.0f, oy = 0.0f;
+	for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+	{
+		const UIStateEffect& fx = e.stateEffects[s];
+		scale *= 1.0f + (fx.scale - 1.0f) * w[s];
+		ox += fx.offsetX * w[s];
+		oy += fx.offsetY * w[s];
+	}
+	if (scale == 1.0f && ox == 0.0f && oy == 0.0f) return {};
+
+	float eus = 1.0f, evs = 1.0f;
+	uiElementUnitScale(tree, e, eus, evs, &canvas);
+	const glm::vec2 centre((rect.x + rect.w * 0.5f) * canvas.scaleX,
+	                       (rect.y + rect.h * 0.5f) * canvas.scaleY);
+	return { scale, centre * (1.0f - scale)
+	                + glm::vec2(ox * canvas.scaleX * eus, oy * canvas.scaleY * evs) };
+}
+
 bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetRect& rect,
                    const UIWidgetCanvas& canvas, const UIElementRenderState& st,
                    const HE::UUID& matId, std::vector<UIRenderObject>& out, UIEmitted* info)
@@ -3406,7 +3621,21 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 		out.push_back(std::move(sh));
 	}
 	const size_t firstQuad = out.size();
-	e.render(px, st, matId, sy * evs, out);
+	// A material with no path on the element is the one its state effects
+	// generated (WidgetManager::resolveElementAssets): light, drawn on a quad
+	// of its own OVER the element's — the surface keeps its texture, border,
+	// gradient and corners, which a material in its place would all replace.
+	const bool fxOverlay = matId != HE::UUID{} && e.material.empty();
+	e.render(px, st, fxOverlay ? HE::UUID{} : matId, sy * evs, out);
+	if (fxOverlay && out.size() > firstQuad)
+	{
+		UIRenderObject light;
+		light.position        = { px.x, px.y };
+		light.size            = { px.w, px.h };
+		light.materialAssetId = matId;
+		light.cornerRadius    = e.cornerRadius * (sy * evs);   // the outline the light is cut to
+		out.push_back(std::move(light));
+	}
 
 	// ── The element's state, handed to its material (D5 Schicht 1) ───
 	// Stamped onto the quads that actually carry the material, not onto
@@ -3417,13 +3646,28 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 	// Through hoverAmount()/pressAmount(), never the raw hoverT/pressT:
 	// those carry the -1 "nobody is driving this" sentinel, and a
 	// negative hover in a shader is a black button.
-	if (matId != HE::UUID{})
+	if (matId != HE::UUID{} || !e.partMaterials.empty())
 	{
-		const glm::vec4 state(st.hoverAmount(), st.pressAmount(),
-		                      st.focused ? 1.0f : 0.0f,
-		                      e.enabled ? 0.0f : 1.0f);
+		// The same four amounts the state effects blend by, so a focus or a
+		// disable that eases on the quad eases in the shader too. Disabled
+		// through the ancestors: a button in a disabled form IS disabled.
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		glm::vec4 state(w[0], w[1], w[2], w[3]);
+		// A material never sees its quad's alpha (it gets the colour's rgb), so
+		// the light of a fading element is faded here: all of it is
+		// proportional to the state.
+		if (fxOverlay) state *= HE::uiElementEffectiveOpacity(tree, e);
+		// …the element's own material, or one of its parts' (a knob's).
+		const auto ofThisElement = [&](const HE::UUID& id)
+		{
+			if (id == HE::UUID{}) return false;
+			if (id == matId) return true;
+			for (const UIElement::PartMaterial& p : e.partMaterials) if (p.id == id) return true;
+			return false;
+		};
 		for (size_t qi = firstQuad; qi < out.size(); ++qi)
-			if (out[qi].materialAssetId == matId) out[qi].uiState = state;
+			if (ofThisElement(out[qi].materialAssetId)) out[qi].uiState = state;
 	}
 
 	// ── The border, stamped onto the element's SURFACE ────────────────
@@ -3482,6 +3726,57 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 		}
 	}
 
+	// ── State effects without a material ──────────────────────────────
+	// The tint leans the element's OWN quads towards a colour (not the
+	// shadow: a shadow that turns white on hover is a glow nobody asked
+	// for). The scale and shift take everything, shadow included, and the
+	// ancestors' with them, so a label moves with its button.
+	{
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		// Towards grey first, so the tint keeps its colour. Every colour the
+		// quads carry; what a TEXTURE holds is beyond a quad's reach.
+		float grey = 0.0f;
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+			grey += e.stateEffects[s].desaturate * w[s];
+		if (grey = std::min(grey, 1.0f); grey > 0.0f)
+			for (size_t i = firstQuad; i < out.size(); ++i)
+				for (glm::vec4* c : { &out[i].color, &out[i].borderColor, &out[i].gradientColor })
+				{
+					const float lum = 0.299f * c->r + 0.587f * c->g + 0.114f * c->b;
+					c->r += (lum - c->r) * grey;
+					c->g += (lum - c->g) * grey;
+					c->b += (lum - c->b) * grey;
+				}
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+		{
+			const glm::vec4& tint = e.stateEffects[s].tint;
+			const float k = std::clamp(tint.a * w[s], 0.0f, 1.0f);
+			if (k <= 0.0f) continue;
+			for (size_t i = firstQuad; i < out.size(); ++i)
+			{
+				out[i].color.r += (tint.r - out[i].color.r) * k;
+				out[i].color.g += (tint.g - out[i].color.g) * k;
+				out[i].color.b += (tint.b - out[i].color.b) * k;
+			}
+		}
+		const UIStateXform fx =
+			uiStateEffectXform(tree, e, rect, canvas, st).then(st.inherited);
+		if (!fx.identity())
+			for (size_t i = emitStart; i < out.size(); ++i)
+			{
+				UIRenderObject& o = out[i];
+				o.position = o.position * fx.scale + fx.shift;
+				o.size    *= fx.scale;
+				// Every length on the quad, or a grown box keeps a thin
+				// border and a tight corner.
+				o.cornerRadius    *= fx.scale;
+				o.borderWidth     *= fx.scale;
+				o.blur            *= fx.scale;
+				o.innerShadowBlur *= fx.scale;
+			}
+	}
+
 	// Inherited opacity and the disabled dim, applied to whatever the
 	// element emitted — same reason as the clip below: a widget type
 	// with five quads gets both right without knowing they exist.
@@ -3504,6 +3799,12 @@ bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetR
 			out[i].color.a *= alpha;
 		}
 	}
+	// A part drawn with a material of the TYPE's making (the radial fill of a
+	// ProgressBar) gets its final alpha as state.z: a material is handed the
+	// quad colour's rgb and nothing else.
+	for (size_t i = emitStart; i < out.size(); ++i)
+		if (out[i].materialAssetId != HE::UUID{} && out[i].materialAssetId != matId)
+			out[i].uiState.z = out[i].color.a;
 
 	// Every quad the element just emitted inherits the clip. Stamped
 	// here rather than passed into render(), so no widget type has to
@@ -3595,6 +3896,116 @@ void uiEmitRing(const UIWidgetTree& tree, const UIElement& ringOn, const UIWidge
 		                  std::max(rclip.w * sx, 0.0f), std::max(rclip.h * sy, 0.0f));
 		for (std::size_t k = ringFirst; k < out.size(); ++k) out[k].clipRect = r;
 	}
+}
+
+// ── Wrap in a container / change the type ────────────────────────────────────
+
+// Make `e` sit exactly on `target` (canvas units) as a top-left anchored box.
+// The anchor is given up on purpose: inside a container that was just sized to
+// fit, "where it was" is the only thing worth keeping.
+static void placeElementAt(const UIWidgetTree& tree, UIElement& e, const UIWidgetRect& target,
+                           const UIWidgetCanvas* canvas)
+{
+    uiSetAnchorPreset(e, 0);
+    e.pivotX = e.pivotY = 0.0f;
+    float us = 1.0f, vs = 1.0f;
+    uiElementUnitScale(tree, e, us, vs, canvas);
+    if (us <= 0.0f) us = 1.0f;
+    if (vs <= 0.0f) vs = 1.0f;
+    e.sizeX = target.w / us;
+    e.sizeY = target.h / vs;
+    const UIWidgetRect now = uiElementRect(tree, e, canvas);
+    e.posX += (target.x - now.x) / us;
+    e.posY += (target.y - now.y) / vs;
+}
+
+int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWidgetType container,
+                   const UIWidgetCanvas* canvas)
+{
+    const std::vector<int> roots = uiSelectionRoots(tree, ids);
+    if (roots.empty()) return 0;
+    const UIElement* first = tree.find(roots.front());
+    if (!first) return 0;
+    const int parentId = first->parentId;
+    for (int id : roots)
+        if (const UIElement* e = tree.find(id); !e || e->parentId != parentId) return 0;
+    if (!makeUIElement(container)->acceptsChildren()) return 0;
+
+    // Where everything is now, and in which order it stands among its siblings.
+    struct Item { int id; UIWidgetRect r; };
+    std::vector<Item> items;
+    for (int sib : tree.childrenOf(parentId))
+        if (std::find(roots.begin(), roots.end(), sib) != roots.end())
+            items.push_back({ sib, uiElementRect(tree, *tree.find(sib), canvas) });
+    float x0 = items[0].r.x, y0 = items[0].r.y, x1 = x0 + items[0].r.w, y1 = y0 + items[0].r.h;
+    for (const Item& it : items)
+    {
+        x0 = std::min(x0, it.r.x);          y0 = std::min(y0, it.r.y);
+        x1 = std::max(x1, it.r.x + it.r.w); y1 = std::max(y1, it.r.y + it.r.h);
+    }
+    const UIWidgetRect bounds{ x0, y0, x1 - x0, y1 - y0 };
+
+    const int wrapId = tree.add(container);
+    // In the place of the first of them, so a row in a box stays where it was.
+    if (!tree.moveElement(wrapId, parentId, items.front().id))
+    {
+        tree.removeSubtree(wrapId);
+        return 0;
+    }
+    UIElement* wrap = tree.find(wrapId);
+    const UIElement* parent = parentId != 0 ? tree.find(parentId) : nullptr;
+    if (parent && parent->laysOutChildren())
+    {
+        // The box places it; all it can say is how much room it wants.
+        wrap->sizeX = bounds.w;
+        wrap->sizeY = bounds.h;
+    }
+    else
+        placeElementAt(tree, *wrap, bounds, canvas);
+
+    for (const Item& it : items) tree.moveElement(it.id, wrapId, 0);
+    // A container that does not place its children leaves each where it was.
+    if (!wrap->laysOutChildren())
+        for (const Item& it : items)
+            placeElementAt(tree, *tree.find(it.id), it.r, canvas);
+    return wrapId;
+}
+
+bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    const UIElement* e = tree.find(id);
+    if (!e || e->type() == type || type == UIWidgetType::WidgetRef
+        || e->type() == UIWidgetType::WidgetRef) return false;
+    return tree.childrenOf(id).empty() || makeUIElement(type)->acceptsChildren();
+}
+
+bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    if (!uiCanChangeElementType(tree, id, type)) return false;
+    for (auto& slot : tree.elements)
+    {
+        if (!slot || slot->id != id) continue;
+        // Through the file form: everything every element has (place, anchors,
+        // material, bindings, effects) comes across with it. What the new type
+        // does not know is dropped, which is what changing the type means.
+        nlohmann::json o = uiElementToJsonObj(*slot);
+        o["type"] = uiWidgetTypeName(type);
+        std::unique_ptr<UIElement> fresh;
+        try { fresh = uiElementFromJsonObj(o); }
+        catch (const nlohmann::json::exception&) { return false; }
+        if (!fresh || fresh->type() != type) return false;
+        // The type's own properties by NAME and kind: a Text's "Text" is the
+        // Button's "Text", whatever each of them calls it in its file form.
+        for (const UIPropDesc& was : slot->properties())
+            for (const UIPropDesc& now : fresh->properties())
+                if (now.name == was.name && now.type == was.type)
+                    fresh->setProp(now.name, slot->getProp(was.name));
+        // The default name is the type's; one somebody typed stays.
+        if (fresh->name == slot->typeName()) fresh->name = fresh->typeName();
+        slot = std::move(fresh);
+        return true;
+    }
+    return false;
 }
 
 } // namespace HE

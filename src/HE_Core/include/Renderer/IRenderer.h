@@ -1189,7 +1189,7 @@ public:
     static constexpr uint32_t kUIPreviewSlots = 4;
 
     // The same on the CPU: the quads drawn into `outRgba8` (width x height,
-    // top-down, cleared to the opaque `clear`) exactly as this backend draws a
+    // top-down, cleared to `clear`, alpha included) exactly as this backend draws a
     // frame. Only the Software backend has it — it is how the widget designer
     // shows an application that SHIPS on the software renderer its real
     // picture (its materials run on the CPU, as in the app). `animated`
@@ -1204,6 +1204,18 @@ public:
                                   uint32_t /*width*/, uint32_t /*height*/,
                                   const glm::vec4& /*clear*/, uint32_t /*slot*/ = 0)
     { return nullptr; }
+    // RenderUIPreview's pass READ BACK, for the MCP tool widget_screenshot: the
+    // quads drawn by the game frame's own UI pass into a target of exactly
+    // width x height, returned in `rgba` as RGBA8, top-down. On entry `rgba` is
+    // either empty (the target is cleared to `clear`, alpha included) or
+    // width*height*4 bytes of the picture BEHIND the UI — the scene, which the
+    // pass then draws over the way a game frame does. The UI pipelines blend
+    // "over", so over a transparent clear the colour comes back premultiplied.
+    // false = no such path on this backend (the caller falls back to Software).
+    virtual bool RenderUIImage(const std::vector<UIRenderObject>& /*uiObjects*/,
+                               uint32_t /*width*/, uint32_t /*height*/,
+                               const glm::vec4& /*clear*/, std::vector<uint8_t>& /*rgba*/)
+    { return false; }
 
     virtual bool RenderWidgetThumbnail(const std::vector<UIRenderObject>& /*uiObjects*/,
                                        uint32_t /*size*/, std::vector<uint8_t>& /*outRgba8*/)

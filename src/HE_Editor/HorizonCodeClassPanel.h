@@ -65,6 +65,11 @@ namespace HorizonCodeClassPanel
 	// would mean scanning the map twice with a second path convention.
 	struct Held { std::string contentPath; bool dirty = false; };
 	void appendHeld(std::vector<Held>& out);
+	// Load the class behind `assetPath` (the tab's spelling) now, without a
+	// frame: for an MCP client, whose tab opens in the background and is never
+	// rendered until the human looks at it. The state render then finds is this
+	// one, so there is still one copy. False = it is not a class asset.
+	bool ensureLoaded(AppContext& ctx, const std::string& assetPath);
 	// save(), addressed the same way. True when the write went through.
 	bool saveByContentPath(AppContext& ctx, const std::string& contentPath);
 

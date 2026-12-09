@@ -6,7 +6,7 @@
 #include <vector>
 #include "AssetAutosave.h"
 
-namespace HE { struct UIWidgetTree; }
+namespace HE { struct UIWidgetTree; class UIElement; struct UIWidgetRect; }
 
 // The UI Widget editor (UMG-style) — a top-level editor tab opened by
 // double-clicking a UI Widget asset in the Content Browser. Edits the
@@ -79,6 +79,47 @@ namespace UIEditorPanel
 	// The toolbar's State for an open designer (0 = Normal, 1 = Hovered,
 	// 2 = Pressed, 3 = Focused, 4 = Disabled) — what a click in its popup sets.
 	void setPreviewState(const std::string& assetPath, int state);
+	// The toolbar's Focus view for an open designer — what a click on it sets.
+	void setFocusPaths(const std::string& assetPath, bool on);
+	// The eye and the padlock of a hierarchy row, and the hierarchy's search
+	// box, for an open designer — what a click on each / typing sets. View
+	// state: none of it is saved with the widget.
+	void setDesignHidden(const std::string& assetPath, int elementId, bool hidden);
+	void setDesignLocked(const std::string& assetPath, int elementId, bool locked);
+	void setHierarchyFilter(const std::string& assetPath, const std::string& text);
+	// The toolbar's Try for an open designer — what a click on it sets — and
+	// the tree of the live instance it runs (null while Try is off).
+	void setTryMode(const std::string& assetPath, bool on);
+	const HE::UIWidgetTree* tryTree(const std::string& assetPath);
+	// Details → Canvas → Preview size, by its row (0 = Authored size, 3 = 2560 x 1080).
+	// Takes effect while nothing is selected, as the combo itself does.
+	void setPreviewSize(const std::string& assetPath, int index);
+	// Embed a widget at the root of an open designer's page, as dropping it
+	// from the content browser onto the hierarchy does. The new element's id.
+	int  addWidgetRef(AppContext& ctx, const std::string& assetPath, const std::string& widgetPath);
+	// What one pixel of a drag on a Details number field changes, and the
+	// bounds the value is held in (lo >= hi = none).
+	float dragSpeedFor(const HE::UIElement& e, const std::string& prop, float& lo, float& hi);
+	// A widget (content path) the designer wants opened in a tab of its own: a
+	// double click on an embedded widget, or its "Open Widget". Empty = none;
+	// taking it clears it. The editor's tab bar asks once a frame.
+	std::string takeOpenRequest();
+	// Try's second line: what the pointer is on and what has the focus.
+	std::string tryStatus(const std::string& assetPath);
+	// What the canvas shows while an element is dragged: how far `in` is from
+	// the left, top, right and bottom of `frame`.
+	void distancesToFrame(const HE::UIWidgetRect& in, const HE::UIWidgetRect& frame, float d[4]);
+	// The canvas zoom of an open designer, and the per-document memory of it
+	// (zoom, pan, preview size, snapping) that survives closing the tab. The
+	// memory lives in the editor's config; a test without one asks for it in
+	// memory, which also empties it.
+	float canvasZoom(const std::string& assetPath);
+	void  setCanvasZoom(const std::string& assetPath, float zoom);
+	void  keepViewsInMemory(bool on);
+	// The palette's "List" switch: components as rows instead of tiles.
+	void  setPaletteList(bool on);
+	// The primary selection of an open designer (0 = none).
+	int  selectedElement(const std::string& assetPath);
 	int  hierarchyRowsDrawn();
 
 }

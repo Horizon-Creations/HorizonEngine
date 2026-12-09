@@ -476,7 +476,7 @@ TEST_CASE("Engine season leaves: tint and leaf fall from MF_Season, snow from MF
 	cm.setEngineContentRoot(engineRoot().string());
 
 	const HE::UUID id = cm.loadAsset("Engine/Materials/SeasonLeaves.hasset");
-	CHECK(id == HE::UUID{ 0x0000000000000604ULL, 0x0000000000000001ULL });   // mat_gen entry 4 (0x600 block)
+	CHECK(id == HE::UUID{ 0x000000000000060FULL, 0x0000000000000001ULL });   // mat_gen entry 15 (0x600 block, after the UI materials)
 	const MaterialAsset* m = cm.getMaterial(id);
 	REQUIRE(m);
 	CHECK(m->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Masked));

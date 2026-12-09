@@ -22,6 +22,7 @@
 #include <HorizonScene/Components/NavMeshComponent.h>
 #include <HorizonScene/Components/NavAgentComponent.h>
 #include <HorizonScene/Components/UICanvasComponent.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/UIElementComponent.h>
 #include <HorizonScene/Components/WeatherComponent.h>
 #include <HorizonScene/Components/PrefabInstanceComponent.h>
@@ -67,7 +68,7 @@ namespace
 		{ "Navigation",           anyOf<NavMeshComponent, NavAgentComponent> },
 		// Every in-world UI element carries UIElementComponent; the canvas that
 		// roots them carries UICanvasComponent and nothing else.
-		{ "UI",                   anyOf<UICanvasComponent, UIElementComponent> },
+		{ "UI",                   anyOf<UICanvasComponent, UIElementComponent, WorldWidgetComponent> },
 		{ "Weather",              anyOf<WeatherComponent> },
 		{ "Prefab Instance",      anyOf<PrefabInstanceComponent> },
 	};

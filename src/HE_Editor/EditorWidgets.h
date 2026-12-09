@@ -288,6 +288,23 @@ bool helpForKey(const char* key);
 // should not search the table a second time. Null is fine: returns false.
 bool helpForEntry(const HE::Ed::Help::Entry* entry);
 
+// ── The eye and the padlock ──────────────────────────────────────────────────
+// A row's "shown" and "locked" marks (Outliner, widget hierarchy). Drawn from
+// primitives rather than glyphs: the editor font has no eye or lock in it, and
+// a shape drawn through GetColorU32 dims with the row the way a glyph would
+// not. `min` is the top-left of a `size`×`size` box.
+void drawEye(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool open);
+void drawPadlock(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool locked);
+
+// The ImGui shape for the cursor a hovered UI element asks for (WidgetManager::
+// hoverCursor, as an int so this header needs no UI include). ImGui owns the
+// cursor in the editor, so a widget shown inside it — play in the viewport, Try
+// in the designer — goes through setMouseCursorForUI. Crosshair has no ImGui
+// shape: the system cursor is hidden (ImGuiMouseCursor_None) and a cross is
+// drawn at the pointer instead; the packaged game gets the real one from SDL.
+ImGuiMouseCursor mouseCursorForUI(int uiCursor);
+void setMouseCursorForUI(int uiCursor);
+
 // A dimmed "?" after a control that carries the same entry — for the places
 // where hovering the control itself is not discoverable enough (a section
 // heading, a group of buttons). Draws on the current line.

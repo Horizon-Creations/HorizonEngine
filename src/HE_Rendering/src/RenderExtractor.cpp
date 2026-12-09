@@ -13,6 +13,8 @@
 #include <HorizonScene/EnvironmentPush.h>   // the ONE EnvironmentComponent → settings map
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/CookedStatic.h>           // flat rows of the static meshes (entity cooking)
 #include <HorizonScene/EntityActive.h>            // the "Active" switch, inherited down the tree
 #include <HorizonScene/Components/TransformComponent.h>
@@ -1696,6 +1698,35 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		}
 	}
 
+	// ── World widgets ───────────────────────────────────────────────────────
+	// A widget hanging at an entity (WorldWidgetComponent): one quad showing the
+	// texture updateWorldWidgetPlates drew it into, bottom centre on the entity's
+	// position + offset. An object of the scene like the editor's icons —
+	// depth-tested, so a wall covers it — and like them it casts no shadow and
+	// darkens no AO.
+	void extractWorldWidgets(HorizonWorld& world, RenderWorld& out)
+	{
+		const glm::mat4 camWorld = glm::inverse(out.camera.view);
+		for (auto [e, c] : world.registry().view<WorldWidgetComponent>().each())
+		{
+			// Where and whether: the pointer asks the same two functions (WorldWidgetSystem.h).
+			if (!HE::worldWidgetPlateShown(world, e, c, out.camera.position)) continue;
+			const glm::mat4 m = HE::worldWidgetPlateTransform(world, e, c, camWorld);
+
+			RenderObject obj;
+			obj.meshAssetId     = HE::kDefaultQuadMeshId;
+			obj.materialAssetId = c.plateMaterial;
+			obj.transform       = m;
+			obj.worldBounds     = kUnitCube.transformed(m);
+			obj.entityId        = static_cast<uint32_t>(e);
+			// A lit plate is a board in the scene and throws its shadow; an unlit
+			// one is a label and throws none.
+			obj.castsShadow     = c.lit;
+			obj.contributesAO   = false;
+			out.objects.push_back(obj);
+		}
+	}
+
 	// ── Trails ──────────────────────────────────────────────────────────────
 	// The opposite choice, for the opposite data rate. RopeTrailSystem only ages
 	// and emits the points; the band itself is retriangulated HERE, every frame,
@@ -2530,6 +2561,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// camera position extractCamera resolved above.
 	extractRopes(reg, out);
 	extractTrails(reg, out);
+	extractWorldWidgets(world, out);
 	{
 		HE_PROFILE_SCOPE_N("Extract::waterObstacles");
 		if (!m_waterFoam) m_waterFoam = std::make_unique<HE::WaterFoamMemory>();

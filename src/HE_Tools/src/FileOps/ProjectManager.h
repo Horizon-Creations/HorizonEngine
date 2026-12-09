@@ -414,6 +414,12 @@ struct ProjectData
 	HE::ProjectSettings settings;
 };
 
+// Themes are an application feature: a game styles its widgets directly and is
+// not offered a theme to pick. Its own question, not "is this an app?", so the
+// rule can move without every caller that asks about worlds or renderers moving
+// with it. The runtime's twin is in Hpak/ProjectConfig.h.
+inline bool projectSupportsThemes(const ProjectData& p) { return p.appProject; }
+
 class HE_TOOLS_API ProjectManager
 {
 public:

@@ -43,6 +43,18 @@ int main(int argc, char** argv)
 		HE::Log::setConsoleEnabled(false);
 	HE::Log::setThreadName("Test");
 
+	// CTest gives every test file a temp directory of its own (TMPDIR, see
+	// tests/CMakeLists.txt) and creates it at configure time. macOS clears
+	// unused ones out of /var/folders after a few days, and a test whose temp
+	// directory is gone fails somewhere far from the cause (a marker file that
+	// was never written, a child process that aborts). So it is made here.
+	for (const char* var : { "TMPDIR", "TMP", "TEMP" })
+		if (const char* dir = std::getenv(var); dir && *dir)
+		{
+			std::error_code ec;
+			std::filesystem::create_directories(dir, ec);
+		}
+
 	// The collab tests host twenty-five sessions, and hosting is not a local act:
 	// it announces itself on the LAN every two seconds, asks the router to
 	// forward a port, and registers the session on the public directory. On a
