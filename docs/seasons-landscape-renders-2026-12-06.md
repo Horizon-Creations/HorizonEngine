@@ -205,15 +205,20 @@ zwei Läufe desselben Builds vor dem Fix wichen auf der Augenhöhe schon um 24 3
 
 Im Bild (`r6-far-oben.jpg`, `r6-far-auge.jpg`, Spalten Fernbild | volles Material | \|Δ\| ×8):
 1. Herbst und Winter passen: keine sichtbare Naht mehr, Rest nur an den Schnee-Rändern.
-2. **Frühling** bleibt sichtbar daneben (17.3, vor allem Blau −31): das volle Material ist in der Ferne blaugrün, das
-   umgefärbte Fernbild gelbgrüner; an der Atlas-Kante ist die Treppe schwach zu sehen. Der Faktor ist der Mittelwert der
-   Slices (Frühling gegen Sommer), das Material zeigt in der Ferne offenbar etwas anderes als diesen Mittelwert. Offen.
+2. **Frühling** bleibt sichtbar daneben (17.3, vor allem Blau −31). Hier ist das volle Material die Seite, die abweicht:
+   sein Frühlingsgras wird mit der Entfernung blaugrün (Augenhöhe, Zeilenmittel von nah nach Horizont: Blau 65 → 148),
+   das Sommergras bleibt über dieselben Zeilen bei (169, 152, 100). Die Mips des Frühlings-Slices (4) sind farbstabil
+   ((56, 75, 35) auf Mip 0 bis (57, 76, 36) auf Mip 11), das Fernbild folgt dem Slice-Mittel. Die Blauverschiebung kommt
+   also aus dem Material-/RVT-Pfad im Frühling, nicht aus dem Fernbild; Ursache offen.
 3. Gemalte Schichten (das Erd-F) werden nicht umgefärbt (nur der Auto-Anteil): im Frühling/Herbst steht das F in
    Sommerfarbe im Fernbild, im vollen Material nicht.
 
-Frame-Arbeit (`--stats-only`, oben, Season 1 gegen 3, je 3 Läufe abwechselnd, 301 Bilder): p50 2.8 / 2.8 / 2.8 gegen
-2.8 / 2.8 / 2.8 ms, p95 3.1–3.2 ms beide. Das ist CPU-Frame-Arbeit, keine GPU-Zeit: `HE_DUMP_GPUTIME` gibt es nur im
-Dump-Pfad, der kein Fernbild lädt. Ein Unterschied ist nicht messbar; Winter ändert zusätzlich Sonne und Himmel.
+GPU-Zeit (`he_perf_capture.py --no-counters`, Ansicht „oben“ als Editor-Kamera, Metal, 2840 × 1528, VSync aus, 2400
+Bilder Aufwärmen, 600 gemessen, Fernbild in jedem Lauf geladen, abwechselnd): Sommer p50 10.97 / 10.82 / 10.80 ms,
+Winter 10.97 / 10.90 / 10.95 ms, Mittel 10.86 gegen 10.94 ms (+0.08 ms, 0.7 %, im Bereich der Streuung von Lauf zu
+Lauf). Winter ändert zusätzlich Sonne, Himmel und Wolken; die Umfärbung selbst ist darin nicht messbar.
+
+Ohne RVT nach dem Fix (Winter, oben): Fernbild an gegen aus 9.9 (vor dem Fix 13.4), Höhenschnee weiß.
 
 ## Handoff
 
@@ -233,6 +238,7 @@ Dump-Pfad, der kein Fernbild lädt. Ein Unterschied ist nicht messbar; Winter ä
   Gerendert mit privatem HOME und `HE_CONFIG_DIR` je Lauf (Env-Kopf oben); nichts hochgeladen.
 - **Runde 6 (9.12., 271c550e + Fix):** Fernbild-Umfärbung mit RVT repariert (`MaterialShaderLibrary.cpp` Far-Early-out,
   `LightPacking` `PackLandscapeRockRule`, `RenderExtractor.cpp` Fels-Regel), `test_material_graph` 124/124. Verifiziert
-  nur Metal mit RVT; nicht: Vulkan/D3D, ohne RVT nach dem Fix, echte GPU-Zeit, he_tests komplett. Offen: Frühling
-  Fernbild gegen Material (17.3), gemalte Schichten folgen der Jahreszeit im Fernbild nicht. Falle: jeder Build kopiert
+  Metal mit und ohne RVT, GPU-Zeit S1/S3; nicht: Vulkan/D3D (nur SPIR-V-Compile im Test), he_tests komplett; der Test
+  läuft ohne RVT, der RVT-Bodenshader selbst ist nicht darin. Offen: Frühlingsgras im vollen Material wird in der
+  Ferne blaugrün (Ursache), gemalte Schichten folgen der Jahreszeit im Fernbild nicht. Falle: jeder Build kopiert
   `EditorDeps/EngineContent` in den Deploy und überschreibt das Jahreszeit-Material (danach wieder hineinkopieren).
