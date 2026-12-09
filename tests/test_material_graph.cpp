@@ -9911,15 +9911,22 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 {
 	using B = HE::MaterialShaderLibrary::Backend;
 	HE_TEST::RvtOffScope rvtOff;
-	// A season material gets the recolouring in its far early-out; the summer-only material does not.
+	// Every material with the rock rule gets the recolouring in its far early-out, the summer-only one too: with RVT the
+	// ground drawn there only samples the pages (the Season node is in the page painter), so whether it applies is the
+	// extractor's call through weather2.z (0 unless the material follows the season). A material without the rule: none.
 	const HE::MatShaderGen seasons = HE::generateFragment(
 		HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, HE::AutoLandscapeGroupId::Mountains, false, false, true).graph,
 		HE::weatherFunctionLoader());
 	REQUIRE(seasons.glsl.find("heLight.weather2.y") != std::string::npos);
 	const std::string farSrc = HE::MaterialShaderLibrary::landscapeFragmentSource(seasons.glsl, false, true, /*farImage=*/true);
 	CHECK(farSrc.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	// The rock rule from the block, not from the shader's parameters (the RVT ground's shader has none of them).
+	CHECK(farSrc.find("floatBitsToUint(heLight.weather2.w)") != std::string::npos);
 	const HE::MatShaderGen plain = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
-	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("weather2.z") == std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	HE::MaterialGraph flat;
+	flat.connect(flat.addNode(HE::MatNodeType::ConstColor), 0, flat.addNode(HE::MatNodeType::Output), HE::kMatOutputBaseColorPin);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(HE::generateFragment(flat).glsl, false, true, true).find("weather2.z") == std::string::npos);
 	// It compiles where the far image is drawn.
 	HE::MaterialShaderLibrary lib;
 	for (const B b : { B::Metal, B::SpirV })
@@ -9939,4 +9946,11 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 	std::memcpy(&q, &packed, sizeof(q));
 	const glm::vec3 back = glm::exp2(glm::vec3(float((q >> 14) & 127u), float((q >> 7) & 127u), float(q & 127u)) * (6.0f / 127.0f) - 3.0f);
 	for (int i = 0; i < 3; ++i) CHECK(std::fabs(std::log2(back[i] / tint[i])) <= 3.0f / 127.0f + 1e-4f);
+	// The rock rule: slope and blend at 10 bits, decoded like the shader.
+	const float rock = HE::PackLandscapeRockRule(0.42f, 0.07f);
+	CHECK(rock >= 1.0f);
+	CHECK(rock < 2.0f);
+	std::memcpy(&q, &rock, sizeof(q));
+	CHECK(float((q >> 10) & 1023u) / 1023.0f == doctest::Approx(0.42f).epsilon(0.002));
+	CHECK(float(q & 1023u) / 1023.0f == doctest::Approx(0.07f).epsilon(0.01));
 }

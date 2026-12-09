@@ -2051,13 +2051,17 @@ std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& gl
             // and the ground share of it (the automatic share, not rock) takes the season's ground colour against summer's, a
             // factor the extractor works out from the material's season blocks (SetLandscapeSeasonGroundTint) and packs into
             // heLight.weather2.z: three log2 ratios, 7 bits each, in the mantissa; 0 = as baked. Before the snow, which lies on
-            // top. Only for a material that reads the season (the Season node reads weather2.y) and has the rock rule.
-            const std::string rockSlope = paramExpr(kAutoLandscapeParamRockSlope), rockBlend = paramExpr(kAutoLandscapeParamRockBlend);
-            const std::string season = (rockSlope.empty() || rockBlend.empty() || s.find("heLight.weather2.y") == std::string::npos) ? std::string()
+            // top. For the auto landscape (the one with the snow above); whether it follows the season is the extractor's call
+            // (weather2.z stays 0 otherwise). The rock rule (Rock Slope / Blend) comes from weather2.w, not from the shader's
+            // parameters: with RVT the ground drawn here only samples the pages and has neither the rule nor the Season node.
+            const std::string season = snow.empty() ? std::string()
                 : "if (heLight.weather2.z > 0.0) { uint heQ = floatBitsToUint(heLight.weather2.z); "
                   "vec3 heT = exp2(vec3(float((heQ >> 14u) & 127u), float((heQ >> 7u) & 127u), float(heQ & 127u)) * (6.0 / 127.0) - 3.0); "
-                  "float heG = (1.0 - smoothstep(" + rockSlope + ", " + rockSlope + " + max(" + rockBlend + ", 1e-3), 1.0 - normalize(vNormal).y)) "
-                  "* heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r; heFar.rgb *= mix(vec3(1.0), heT, heG); } ";
+                  "uint heR = floatBitsToUint(heLight.weather2.w); float heRs = float((heR >> 10u) & 1023u) / 1023.0; "
+                  "float heG = (1.0 - smoothstep(heRs, heRs + max(float(heR & 1023u) / 1023.0, 1e-3), 1.0 - normalize(vNormal).y)) "
+                  "* heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r "
+                  // the height snow baked into the image is the material's Snow Color and stays as it is
+                  "* smoothstep(0.03, 0.15, distance(heFar.rgb, " + col + ")); heFar.rgb *= mix(vec3(1.0), heT, heG); } ";
             const std::string body = gbuffer
                 ? "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oGB0 = vec4(heFar.rgb, 0.0); "
                   "oGB1 = vec4(heOctEncode(normalize(vNormal)) * 0.5 + 0.5, 0.9, 0.5); oGB2 = vec4(0.0, 0.0, 0.0, heFar.a); "

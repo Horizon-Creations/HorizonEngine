@@ -81,7 +81,7 @@ void FillMaterialWind(const ::EnvironmentSettings& env, MaterialShaderLibrary::L
 	out.counts[1]   = static_cast<float>(IRenderer::MaterialQualityLevel()) + 1.0f;
 }
 
-namespace { float s_landscapeSeasonTint = 0.0f; }   // SetLandscapeSeasonGroundTint, packed
+namespace { float s_landscapeSeasonTint = 0.0f, s_landscapeRockRule = 0.0f; }   // SetLandscapeSeasonGroundTint, packed
 
 void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary::Lighting& out)
 {
@@ -94,6 +94,16 @@ void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary
     // Season node reads that as summer, the picture a material has without seasons.
     out.weather2[1] = env.season + 1.0f;
     out.weather2[2] = s_landscapeSeasonTint;
+    out.weather2[3] = s_landscapeRockRule;
+}
+
+float PackLandscapeRockRule(float rockSlope, float rockBlend)
+{
+    const auto q = [](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f)); };
+    const uint32_t bits = 0x3F800000u | (q(rockSlope) << 10) | q(rockBlend);
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
 }
 
 float PackLandscapeSeasonGroundTint(const glm::vec3& tint)
@@ -111,9 +121,10 @@ float PackLandscapeSeasonGroundTint(const glm::vec3& tint)
     return f;
 }
 
-void SetLandscapeSeasonGroundTint(const glm::vec3& tint)
+void SetLandscapeSeasonGroundTint(const glm::vec3& tint, float rockSlope, float rockBlend)
 {
     s_landscapeSeasonTint = PackLandscapeSeasonGroundTint(tint);
+    s_landscapeRockRule = PackLandscapeRockRule(rockSlope, rockBlend);
 }
 
 // The Lighting tail and the block the scene packs are the same three arrays: a size that
