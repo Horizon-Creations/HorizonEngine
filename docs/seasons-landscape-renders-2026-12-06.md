@@ -220,6 +220,36 @@ Lauf). Winter ändert zusätzlich Sonne, Himmel und Wolken; die Umfärbung selbs
 
 Ohne RVT nach dem Fix (Winter, oben): Fernbild an gegen aus 9.9 (vor dem Fix 13.4), Höhenschnee weiß.
 
+## Runde 7 (Frühling blaugrün), 9.12.2026
+
+Offen-Punkt 2 aus Runde 6: das Frühlingsgras des vollen Materials wurde mit der Entfernung blaugrün (Augenhöhe, Zeilenmittel
+nah → Horizont: Blau 65 → 148), Sommer nicht. **Ursache: Rauheit, nicht Farbe.** Die Mask-Slices der Runde-5-Arrays
+(Mask G = Rauheit) liegen bei 0.94 für Sommergras, aber bei **0.36** für das Frühlingsgras (ambientCG `Grass002`, die
+Rauheitskarte ist so dunkel). Unter flachem Blickwinkel spiegelt so ein Boden den blauen Himmel, je weiter weg, desto
+mehr; das Fernbild (Albedo-Mittel) hat keinen Glanz, daher die 17.3. Die Sommer-Arrays waren mit `--min-roughness 0.75`
+gepackt (`landscape-reflective-displacement-2026-11-04.md`), `--pack-seasons` in Runde 5 ohne. Grassland hat dasselbe in
+den Varianten: Meadow Spring v2 0.36, v3 0.46, Winter v2 0.52, v3 0.59.
+
+**Fix:** `landscape_tex_gen --pack-seasons` setzt den Boden 0.75 jetzt selbst, wenn `--min-roughness` fehlt
+(`src/HE_Tools/src/LandscapeTexGen/main.cpp`). Mountains und Grassland damit neu gepackt (ohne Flag; Mountains
+byte-gleich zu einem Lauf mit `--min-roughness 0.75`), Materialien unverändert, Testwelt und `.far` wie Runde 6.
+Frühlingsgras-Slice danach G 191 (0.75).
+
+| Fernbereich, Mittel \|Δ\| Fernbild gegen volles Material | Frühling | Sommer | Herbst | Winter |
+|---|---|---|---|---|
+| oben, Runde 6 | 17.3 | 1.8 | 3.6 | 3.3 |
+| oben, Runde 7 | 4.4 | 1.8 | 3.7 | 3.4 |
+| auge, Runde 6 | 10.2 | 4.1 | 7.0 | 9.1 |
+| auge, Runde 7 | 7.1 | 4.1 | 6.9 | 9.1 |
+
+Frühlingsgras Augenhöhe nah → Horizont jetzt (82, 118, 56) → (84, 124, 79), Blau 56 → 79 statt 65 → 148. Volles
+Material gegen Runde 6: Sommer und Herbst bitgleich (0 px), Winter 3 / 3 217 px bis 9 Stufen (Streaming-Rauschen der
+Augenhöhe, Winter-Gras liegt mit 0.81 über dem Boden), Frühling ändert sich überall (max 64 / 82). Sommer-Kontrolle mit
+dem ausgelieferten Material bitgleich (max 0). Bögen: `r7-far-oben.jpg`, `r7-far-auge.jpg`.
+
+GPU-Zeit (wie Runde 6, Frühling, oben, abwechselnd, Fernbild in jedem Lauf geladen): Runde-5-Arrays p50 16.17 / 16.03 /
+16.21 ms, neu 16.21 / 16.00 / 15.90 ms, Mittel 16.14 gegen 16.04 ms. Kein Unterschied (nur Texturinhalt geändert).
+
 ## Handoff
 
 - **Topic / step:** Thema 330, Schritt 5, Bilder und Messung, Runde 4 (b7262d93)
@@ -242,3 +272,7 @@ Ohne RVT nach dem Fix (Winter, oben): Fernbild an gegen aus 9.9 (vor dem Fix 13.
   läuft ohne RVT, der RVT-Bodenshader selbst ist nicht darin. Offen: Frühlingsgras im vollen Material wird in der
   Ferne blaugrün (Ursache), gemalte Schichten folgen der Jahreszeit im Fernbild nicht. Falle: jeder Build kopiert
   `EditorDeps/EngineContent` in den Deploy und überschreibt das Jahreszeit-Material (danach wieder hineinkopieren).
+- **Runde 7 (9.12., f2e1d636 + Fix):** Frühling-Blaugrün = Rauheit 0.36 im Season-Pack; `--pack-seasons` floort jetzt
+  auf 0.75 (`LandscapeTexGen/main.cpp`). Frühling 17.3 → 4.4 (oben). Verifiziert Metal mit RVT, GPU-Zeit; neu gepackte
+  Arrays liegen nur im Scratch/Deploy des Worktrees, nichts hochgeladen. Zum Ausliefern: Arrays mit dem neuen Werkzeug
+  packen (Forest wurde nicht neu gepackt; seine Runde-4-Arrays haben dasselbe Problem, wenn eine Season-Karte < 0.75 ist).

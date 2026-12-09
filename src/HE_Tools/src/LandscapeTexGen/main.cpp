@@ -1320,6 +1320,7 @@ int main(int argc, char** argv)
                              "                 and writes no loose per-layer files; a mode flag, goes with --group\n"
                              "  --compress bc7|astc write the group arrays block-compressed (BC7 desktop / ASTC 4x4 Apple, slice means baked), not RGBA8; platform-specific, NOT for shared EngineContent\n"
                              "  --min-roughness F  floor (0..1) for the roughness of real texture files; wet-mud maps average 0.5 and look like mirrors\n"
+                             "                     (--pack-seasons: 0.75 unless given, the floor the summer arrays were packed with)\n"
                              "  --match-variants F pull the colour of the per-hex variants (Grass, Dirt roles) toward variant 1 (0..1): the texture bombing otherwise shows every hex as a patch\n"
                              "  the mode flag (--arrays-only/--material/--pack/--loose) must come right after <output-dir>; given\n"
                              "  later (e.g. after --group) it is not recognised and the tool refuses rather than silently falling\n"
@@ -1418,8 +1419,15 @@ int main(int argc, char** argv)
     {
         if (argc <= 3) { std::fprintf(stderr, "landscape_tex_gen: --pack-seasons needs a <png-dir>\n"); return 2; }
         std::string from = outDir;
+        bool floorGiven = false;
         for (int i = 4; i + 1 < argc; ++i)
+        {
             if (std::string(argv[i]) == "--from") from = argv[i + 1];
+            if (std::string(argv[i]) == "--min-roughness") floorGiven = true;
+        }
+        // The summer slices come from arrays packed with a floor of 0.75; a season block without it was a mirror
+        // (Mountains spring grass at 0.36: blue-green with distance, the sky in it at grazing angles).
+        if (!floorGiven) gMinRoughnessByte = toByte(0.75f);
         return packSeasons(outDir, argv[3], from, group);
     }
     if (groupIndex != 0)
