@@ -50,9 +50,9 @@ namespace TerrainSculpt
     // therefore keeps its fBm shape and the brush edits THAT, instead of flattening
     // the landscape on first touch.
     //
-    // Also snaps `resolution` to the 2ⁿ+1 the chunk builder will snap it to anyway
-    // (TerrainSystem::updateTerrains), resampling any heights that already exist.
-    // Doing it here rather than leaving it to the next regen is what keeps a
+    // Also snaps `resolution` to the 2ⁿ+1 ladder every landscape is on,
+    // resampling any heights that already exist.
+    // Doing it here, before anything is written, is what keeps a
     // caller's numbers meaningful: heights written at 128 would otherwise be
     // resampled to 129 behind its back, and the vertex it addressed would no
     // longer be the vertex it read back.
@@ -81,10 +81,9 @@ namespace TerrainSculpt
     //   amount    per-op, see the Op comments above
     //
     // Calls ensureHeights first, so a terrain that has never been sculpted is
-    // valid input. Sets the region-dirty rect (terrain-local XZ, brush extent) so
-    // TerrainSystem regenerates only the chunks under the brush rather than all of
-    // them; `dirty` is deliberately NOT set, which is the difference between a
-    // dab and a rebuild.
+    // valid input. Sets the region-dirty rect (terrain-local XZ, brush extent);
+    // `dirty` is deliberately NOT set, which is the difference between a dab and
+    // a rebuild.
     //
     // Returns ok = false for a degenerate terrain (non-positive size) or a
     // non-positive radius+falloff. A dab that lands entirely off the terrain is
@@ -222,10 +221,8 @@ namespace TerrainSculpt
     // see ExcavateParams::bankIn.
     //
     // Like apply: calls ensureHeights first, writes sculptHeights only, and marks
-    // the region-dirty rect (the vertices that moved, plus one grid step so the
-    // chunks that share a border vertex both rebuild). `dirty` stays as it was.
-    // TerrainSystem rebuilds every LOD level of each chunk the rect touches and
-    // hands the same rect to the water surface for its shore clipping.
+    // the region-dirty rect (the vertices that moved, plus one grid step so what
+    // shares a border vertex with them is covered). `dirty` stays as it was.
     //
     // UNDO IS THE CALLER'S, as with apply: take the editor's undo step
     // (EditorUndo::snapshotNow) once, then call this once. sculptHeights is saved

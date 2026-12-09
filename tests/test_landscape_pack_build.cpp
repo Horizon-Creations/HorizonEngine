@@ -92,6 +92,11 @@ TEST_CASE("pack build: a migrated terrain brings its water: the bodies as the pa
 		for (uint32_t x = 50; x < 54; ++x) { f.coverage[z * 64 + x] = 255; f.owner[z * 64 + x] = pond; }
 	f.clipToGround = false;
 	f.shoreOvershoot = 0.75f;
+	// What makes a body a stream or a drawn lake comes along too: once the converted scene is saved, the pack is the only copy.
+	f.findBody(pond)->stream = true;
+	f.findBody(pond)->streamDepth = 0.6f;
+	f.findBody(pond)->flowAuto = true;
+	f.findBody(lake)->polygon = { { -10.0f, -20.0f }, { 30.0f, -20.0f }, { 30.0f, 5.0f } };   // around the terrain's centre
 
 	LandscapeMigrateParams mp;
 	mp.geometry = smallGeometry();
@@ -109,6 +114,12 @@ TEST_CASE("pack build: a migrated terrain brings its water: the bodies as the pa
 	REQUIRE(pack->water()->find(pond));
 	CHECK(pack->water()->find(lake)->level == doctest::Approx(145.0f));
 	CHECK(pack->water()->find(pond)->level == doctest::Approx(265.0f));
+	CHECK(pack->water()->find(pond)->stream);
+	CHECK(pack->water()->find(pond)->streamDepth == doctest::Approx(0.6f));
+	CHECK(pack->water()->find(pond)->flowAuto);
+	REQUIRE(pack->water()->find(lake)->polygon.size() == 3);
+	CHECK(pack->water()->find(lake)->polygon[0].x == doctest::Approx(1024.0 - 10.0));   // absolute, like the ground
+	CHECK(pack->water()->find(lake)->polygon[0].y == doctest::Approx(1024.0 - 20.0));
 	CHECK_FALSE(pack->water()->clipToGround);
 	CHECK(pack->water()->shoreOvershoot == doctest::Approx(0.75f));
 
@@ -153,6 +164,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 	const TerrainComponent tc = alignedTerrain(true);
 	LandscapeMigrateParams mp;
 	mp.geometry = smallGeometry();
+	mp.yOffsetM = 300.0f;   // the terrain entity stands 300 m up: the pack's range has to hold the world heights, not the field's
 	const auto r = migrateTerrainToPack(tc, (dir / "world.hlp").string(), mp);
 	REQUIRE_MESSAGE(r.ok, r.error);
 	CHECK(r.tilesX == 4);
@@ -181,7 +193,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 				for (int x = 0; x <= 32; ++x)
 				{
 					const double metres = mn + t.heights[0][static_cast<size_t>(z) * 33 + x] * quantum;
-					const double want = tc.sculptHeights[static_cast<size_t>(tz * 32 + z) * 129 + static_cast<size_t>(tx * 32 + x)];
+					const double want = tc.sculptHeights[static_cast<size_t>(tz * 32 + z) * 129 + static_cast<size_t>(tx * 32 + x)] + 300.0;
 					REQUIRE(std::abs(metres - want) <= quantum * 0.51);
 				}
 		}
@@ -227,7 +239,7 @@ TEST_CASE("pack build: a migrated terrain comes back out of the store as the sam
 	REQUIRE(back.sculptHeights.size() == 33u * 33u);
 	for (int z = 0; z <= 32; ++z)
 		for (int x = 0; x <= 32; ++x)
-			REQUIRE(std::abs(static_cast<double>(back.sculptHeights[static_cast<size_t>(z) * 33 + x]) - tc.sculptHeights[static_cast<size_t>(32 + z) * 129 + static_cast<size_t>(64 + x)]) <= quantum * 0.51);
+			REQUIRE(std::abs(static_cast<double>(back.sculptHeights[static_cast<size_t>(z) * 33 + x]) - (tc.sculptHeights[static_cast<size_t>(32 + z) * 129 + static_cast<size_t>(64 + x)] + 300.0)) <= quantum * 0.51);
 	he_test::removeAllQuiet(dir);
 }
 
@@ -322,6 +334,74 @@ TEST_CASE("pack build: a procedural pack serves what the source generates, and r
 	REQUIRE(pack2->load({ 2, 1 }, -1, b));
 	CHECK(b == ProceduralLandscapeSource(p).generate({ 2, 1 }));
 	CHECK_FALSE(b == source.generate({ 2, 1 }));
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("pack build: tile size and vertex spacing are a choice; the paint raster and the coarse world do not follow the vertices")
+{
+	// The three sizes and spacings the editor offers, each a valid tile with the weights at 4 m.
+	for (const float tileM : { 128.0f, 256.0f, 512.0f })
+		for (const float spacing : { 2.0f, 1.0f, 0.5f })
+		{
+			const LandscapeGeometry g = landscapeGeometryFor(tileM, spacing);
+			CAPTURE(tileM);
+			CAPTURE(spacing);
+			CHECK(g.valid());
+			CHECK(g.tileM == tileM);
+			CHECK(g.tileM / static_cast<float>(g.hCells) == doctest::Approx(spacing));
+			CHECK(g.tileM / static_cast<float>(g.wTexels) == doctest::Approx(4.0f));
+			// the coarse world's first grid is 32 m for every one of them
+			const int level = landscapeFirstCoarseLevel(g);
+			CHECK(level < g.heightLevels());
+			CHECK(spacing * static_cast<float>(1 << level) == doctest::Approx(32.0f));
+		}
+	CHECK(landscapeGeometryFor(512.0f, 2.0f) == LandscapeGeometry{});   // the default tile is unchanged
+
+	// A terrain keeps the vertices it has and gets tiles its size.
+	CHECK(landscapeGeometryForTerrain(2048.0f, 1025) == LandscapeGeometry{});
+	const LandscapeGeometry island = landscapeGeometryForTerrain(500.0f, 1025);   // 0.49 m between vertices
+	CHECK(island.tileM == 128.0f);
+	CHECK(island.hCells == 256);
+	const LandscapeGeometry mid = landscapeGeometryForTerrain(1024.0f, 1025);     // 1 m
+	CHECK(mid.tileM == 256.0f);
+	CHECK(mid.hCells == 256);
+	CHECK(landscapeGeometryForTerrain(100000.0f, 1025).hCells == 256);            // coarser than 2 m: the 2 m tile
+
+	// What a dialog shows: sixteen times the vertices are about sixteen times the heights.
+	const LandscapeGeometryBudget b2 = landscapeGeometryBudget(landscapeGeometryFor(512.0f, 2.0f), 4000.0f);
+	const LandscapeGeometryBudget b05 = landscapeGeometryBudget(landscapeGeometryFor(512.0f, 0.5f), 4000.0f);
+	CHECK(b2.verticesPerSide == 257);
+	CHECK(b05.verticesPerSide == 1025);
+	CHECK(b2.tilesInRadius == b05.tilesInRadius);
+	CHECK(landscapeGeometryFor(512.0f, 0.5f).heightBytes() > 15 * LandscapeGeometry{}.heightBytes());
+	CHECK(b05.tileBytes > 6 * b2.tileBytes);          // the paint (4 m in both) is most of a 2 m tile
+	CHECK(std::abs(landscapeGeometryBudget(landscapeGeometryFor(128.0f, 2.0f), 4000.0f).tilesInRadius - 16 * b2.tilesInRadius) <= 16);
+
+	// A 100 km world at 1 m: 512 cells (513 vertices) a tile, 196 tiles a side. RAM per km2 does not depend on the tile size.
+	const LandscapeGeometry big = landscapeGeometryFor(512.0f, 1.0f);
+	CHECK(big.valid());
+	CHECK(big.hCells == 512);
+	CHECK(big.heightDim(0) == 513);
+	CHECK(static_cast<int>(std::ceil(100000.0f / big.tileM)) == 196);
+	const auto perKm2 = [](const LandscapeGeometry& g) {
+		return static_cast<double>(landscapeGeometryBudget(g, 0.0f).tileBytes) / (static_cast<double>(g.tileM) * g.tileM * 1.0e-6);
+	};
+	CHECK(perKm2(landscapeGeometryFor(128.0f, 1.0f)) == doctest::Approx(perKm2(big)).epsilon(0.02));
+	CHECK(perKm2(big) > 2.0 * perKm2(landscapeGeometryFor(512.0f, 2.0f)));
+
+	// A small, fine pack: 128 m tiles at 0.5 m, written and read back as that.
+	const fs::path dir = tempDir("geo");
+	const std::string pack = (dir / "fine.hlp").string();
+	ProceduralLandscapeParams p;
+	p.geometry = landscapeGeometryFor(128.0f, 0.5f);
+	p.tilesX = p.tilesZ = 4;
+	const LandscapeBuildResult r = buildProceduralPack(pack, p);
+	REQUIRE_MESSAGE(r.ok, r.error);
+	std::string err;
+	const auto src = LandscapePackSource::open(pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry() == p.geometry);
+	CHECK(src->coarseHeightLevel() == landscapeFirstCoarseLevel(p.geometry));
 	he_test::removeAllQuiet(dir);
 }
 

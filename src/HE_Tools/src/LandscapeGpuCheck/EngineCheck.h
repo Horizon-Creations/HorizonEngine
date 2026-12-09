@@ -7,6 +7,10 @@
 
 namespace gpucheck
 {
+// A scene's tile budget: `mb` megabytes of the default tile (512 m, 2 m between vertices), scaled to the tile --hcells asks for, so
+// every scene keeps the same NUMBER of tiles and the same ground in and outside the atlas whatever the spacing (main.cpp).
+size_t checkBudgetMB(size_t mb);
+
 // The REAL renderer (RendererFactory, a hidden window, the backend's own scene pass) draws the ramp world through IRenderer::SetLandscapeProvider
 // and RenderSceneImage, and the picture is compared with where the plane is. Returns the number of failed checks. The image is tone-mapped,
 // so this checks WHERE the ground is and that it is ground, not exact colours (the offscreen checks do that, on the same shaders).

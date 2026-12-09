@@ -4,6 +4,8 @@
 
 #import <Metal/Metal.h>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -51,7 +53,7 @@ struct MetalLandscape::Impl
 	id<MTLDevice> device = nil;
 	id<MTLRenderPipelineState> pipeline = nil;
 	id<MTLDepthStencilState> depth = nil;
-	id<MTLBuffer> indices = nil;
+	id<MTLBuffer> indices = nil, skirtIndices = nil;
 	id<MTLTexture> tileHeights = nil, slotTable = nil, coarseHeights = nil;
 	id<MTLTexture> weights[3] = { nil, nil, nil };
 	id<MTLTexture> coarseWeights[3] = { nil, nil, nil };
@@ -66,7 +68,7 @@ struct MetalLandscape::Impl
 	{
 		tileHeights = slotTable = coarseHeights = farAlbedo = nil;
 		for (int i = 0; i < 3; ++i) weights[i] = coarseWeights[i] = nil;
-		indices = nil;
+		indices = skirtIndices = nil;
 		world.reset();
 	}
 
@@ -222,6 +224,8 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 			}
 			makeFar();
 			m.indices =[m.device newBufferWithBytes:w.patchIndices.data() length:w.patchIndices.size() * sizeof(uint16_t) options:MTLResourceStorageModeShared];
+			if (!w.skirtIndices.empty())
+				m.skirtIndices = [m.device newBufferWithBytes:w.skirtIndices.data() length:w.skirtIndices.size() * sizeof(uint16_t) options:MTLResourceStorageModeShared];
 			m.world = f.world;
 			m.coarseRevision = w.coarseRevision;
 			++m.stats.generations;
@@ -280,14 +284,21 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 
 		// ── encode ──
 		Globals g{};
-		std::memcpy(g.viewProj, &viewProj[0][0], sizeof(g.viewProj));
 		std::memcpy(g.aux0, &shading.aux0[0][0], sizeof(g.aux0));
 		std::memcpy(g.aux1, &shading.aux1[0][0], sizeof(g.aux1));
 		g.cameraRel[0] = f.cameraRel.x; g.cameraRel[1] = f.cameraRel.y; g.cameraRel[2] = f.cameraRel.z; g.cameraRel[3] = f.slabDistance;
+		// The matrix every vertex function multiplies (position - cameraRel) with: the camera's translation goes in here, in
+		// double, with the very floats the shader subtracts. Any pass's matrix: cameraRel is only the point the numbers are
+		// kept small around (a shadow cascade is given the main camera too).
+		{
+			const glm::mat4 rel(glm::dmat4(viewProj) * glm::translate(glm::dmat4(1.0), glm::dvec3(g.cameraRel[0], g.cameraRel[1], g.cameraRel[2])));
+			std::memcpy(g.viewProj, &rel[0][0], sizeof(g.viewProj));
+		}
 		g.world[0] = w.worldMaxX; g.world[1] = w.worldMaxZ; g.world[2] = w.tileM; g.world[3] = w.heightScaleM;
 		g.heightInfo[0] = w.heightMinM; g.heightInfo[1] = static_cast<float>(w.tilesX); g.heightInfo[2] = static_cast<float>(w.tilesZ); g.heightInfo[3] = static_cast<float>(w.tableWindow);
 		g.origin[0] = static_cast<float>(f.origin.x); g.origin[1] = static_cast<float>(f.origin.y); g.origin[2] = static_cast<float>(f.origin.z);
 		g.tile[0] = w.hCells; g.tile[1] = w.wTexels; g.tile[2] = w.tileLevels;
+		g.tile[3] = m.farAlbedo && !shading.noFarImage ? 1 : 0;   // the material variant's heLsFar (uTile.w): the far image on texture 31 is bound
 		for (int l = 0; l < w.heightLevels && l < 8; ++l)
 			for (int c = 0; c < 4; ++c) g.heightRect[l][c] = w.heightRect[l][c];
 		for (int gi = 0; gi < w.coarseGridCount && gi < 16; ++gi)
@@ -301,7 +312,7 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 		const double k = tex ? 1.0 / static_cast<double>(w.textureMeters) : 1.0;
 		g.texMaps[0] = tex && shading.normalArray && !w.normalArrayPath.empty() ? 1.0f : 0.0f;
 		g.texMaps[1] = tex && shading.maskArray && !w.maskArrayPath.empty() ? 1.0f : 0.0f;
-		g.texMaps[2] = m.farAlbedo ? 1.0f : 0.0f;
+		g.texMaps[2] = m.farAlbedo && !shading.noFarImage ? 1.0f : 0.0f;
 		g.tex[0] = static_cast<float>(k); g.tex[1] = tex ? 1.0f : 0.0f;
 		// uvOrigin, not origin: the absolute floating origin (origin is the render window's, LandscapeRenderFrame.h).
 		g.tex[2] = static_cast<float>(f.uvOrigin.x * k - std::floor(f.uvOrigin.x * k)); g.tex[3] = static_cast<float>(f.uvOrigin.z * k - std::floor(f.uvOrigin.z * k));
@@ -332,6 +343,9 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 				[enc setFragmentTexture:m.weights[p] atIndex:25 + static_cast<NSUInteger>(p)];
 				[enc setFragmentTexture:m.coarseWeights[p] atIndex:28 + static_cast<NSUInteger>(p)];
 			}
+			// The far image where the material variant reads it (MaterialShaderLibrary's MSL pin: binding 62 -> texture 31,
+			// HE_LS_FAR); uTile.w says whether it is there. Without one any 2D texture, the shader does not read it.
+			[enc setFragmentTexture:m.farAlbedo ? m.farAlbedo : m.coarseWeights[0] atIndex:31];
 		}
 		else
 		{
@@ -349,6 +363,9 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 		}
 
 		const uint32_t total = w.quadrantFirst[3] + w.quadrantCount[3];
+		// HE_LANDSCAPE_SKIRTS=0: landscape_gpu_check's control (read each call: the check switches it between two frames).
+		const char* skirtEnv = std::getenv("HE_LANDSCAPE_SKIRTS");
+		const bool skirts = !(skirtEnv && *skirtEnv == '0');
 		for (const LandscapeRenderPatch& p : f.patches)
 		{
 			PatchData pd{};
@@ -371,6 +388,16 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 					++m.stats.drawCalls;
 				}
 			}
+			// The skirts of a patch that meets a neighbour of another level without the morph (LandscapePatchMesh.h): same
+			// quadrants, the index buffer of its own.
+			if (p.skirt && m.skirtIndices && skirts)
+				for (int q = 0; q < 4; ++q)
+				{
+					if (!(p.quadrants & (1 << q)) || w.skirtCount[q] == 0) continue;
+					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:w.skirtCount[q] indexType:MTLIndexTypeUInt16 indexBuffer:m.skirtIndices
+					         indexBufferOffset:static_cast<NSUInteger>(w.skirtFirst[q]) * sizeof(uint16_t)];
+					++m.stats.drawCalls;
+				}
 			++m.stats.patches;
 		}
 	}

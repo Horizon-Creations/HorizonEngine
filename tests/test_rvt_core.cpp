@@ -1,7 +1,9 @@
 #include "doctest.h"
+#include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonScene/RuntimeVirtualTexture.h>
 #include <algorithm>
 #include <set>
+#include <unordered_map>
 
 // Runtime Virtual Textures, the CPU side (Thema 333, step 1): the layout of a volume, which pages a camera
 // needs, that a frame in which nothing changed paints nothing, dirty rects, the shared pool and the page table.
@@ -137,6 +139,110 @@ TEST_CASE("RVT page table: the table kept page by page equals resolve() of every
 	m.removeVolume(a);
 	const uint16_t c = m.addVolume(square512());   // reuses a's id: a fresh, empty table
 	check(c);
+}
+
+TEST_CASE("RVT page table: a reader that copies only the subtrees takeTableRoots names holds the whole table")
+{
+	// What a renderer does with IRenderer::UpdateRvtPageTable (HE::RvtTableMirror): its own copy of the table, brought up to
+	// date from the named subtrees alone, and its texture, written from the pending rectangles alone. A small pool, so pages
+	// are evicted as well as painted.
+	RvtManager m(40, 16);
+	const uint16_t v = m.addVolume(square512());
+	const VolumeLayout& L = m.layout(v);
+	HE::RvtTableMirror mine;
+	mine.side = uint32_t(L.pagesPerSide(0));
+	mine.mips = uint32_t(L.mipCount());
+	mine.src.resize(mine.mips);
+	std::vector<std::vector<uint32_t>> texture;
+	const auto takeAll = [&] {
+		for (int mip = 0; mip < L.mipCount(); ++mip) mine.src[size_t(mip)] = m.pageTableRef(v, mip);
+		mine.noteWhole();
+	};
+	const auto upload = [&] {
+		if (mine.whole) texture = mine.src;
+		else
+			for (const auto& r : mine.pending)
+				HE::forEachRvtRootRect(mine.side, r.mip, r.x, r.y, [&](int k, uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+					const uint32_t n = mine.side >> k;
+					for (uint32_t y = y0; y < y0 + h; ++y)
+						std::copy_n(mine.src[size_t(k)].begin() + y * n + x0, w, texture[size_t(k)].begin() + y * n + x0);
+				});
+		mine.pending.clear();
+		mine.whole = mine.changed = false;
+	};
+	std::vector<RvtManager::TableRoot> roots;
+	CHECK_FALSE(m.takeTableRoots(v, roots));   // a new volume: everything
+	takeAll();
+	upload();
+	uint32_t seed = 777u;
+	const auto rnd = [&](float lo, float hi) { seed = seed * 1664525u + 1013904223u; return lo + (hi - lo) * float(seed >> 8) / float(1u << 24); };
+	size_t named = 0, wholes = 0;
+	for (int f = 0; f < 80; ++f)
+	{
+		m.beginFrame();
+		ViewDesc view = viewAt(rnd(0, 512), rnd(0, 512), 40.0f);
+		view.requested = { PageKey{ v, 0, uint16_t(rnd(0, 16)), uint16_t(rnd(0, 16)) } };
+		m.updateAll({ VolumeView{ v, view } });
+		if (f == 40) m.dropVolumePages(v);   // resets the table: the next take says "everything"
+		if (f % 3 != 0) continue;            // several frames' changes in one take
+		if (!m.takeTableRoots(v, roots)) { ++wholes; takeAll(); }
+		else
+		{
+			std::vector<const std::vector<uint32_t>*> table;
+			for (int mip = 0; mip < L.mipCount(); ++mip) table.push_back(&m.pageTableRef(v, mip));
+			std::vector<IRenderer::RvtTableRoot> rr;
+			for (const RvtManager::TableRoot& r : roots) rr.push_back({ r.mip, r.x, r.y });
+			named += rr.size();
+			REQUIRE(mine.copyRoots(table, rr));
+		}
+		upload();
+		for (int mip = 0; mip < L.mipCount(); ++mip) REQUIRE(texture[size_t(mip)] == m.pageTable(v, mip));
+	}
+	CHECK(named > 20);
+	CHECK(wholes >= 1);
+	// Nothing changed since the last take: an empty list, not "everything".
+	m.takeTableRoots(v, roots);   // what the last frames left
+	CHECK(m.takeTableRoots(v, roots));
+	CHECK(roots.empty());
+}
+
+TEST_CASE("RVT table mirror: pending roots hold no repeats, and a slot that changes notes its own page only")
+{
+	HE::RvtTableMirror t;
+	t.side = 64;
+	t.mips = 7;
+	for (uint32_t n = 64; n; n >>= 1) t.src.emplace_back(size_t(n) * n, 0xFFFFFFFFu);
+	t.whole = false;
+	t.noteRoot(0, 1, 1);
+	t.noteRoot(1, 0, 0);   // covers (0; 1, 1), which goes
+	t.noteRoot(0, 0, 1);   // under (1; 0, 0): nothing to add
+	REQUIRE(t.pending.size() == 1);
+	CHECK(t.pending[0].mip == 1);
+
+	t.src[0][2 * 64 + 3] = 5u;                // slot 5: the own page of (0; 3, 2)
+	t.src[0][0] = 7u | (2u << 24);            // slot 7: only a coarser page standing in here
+	const HE::UUID id{};
+	HE::RvtSlotPages slots;
+	slots.indexTable(id, t, 8);
+	std::unordered_map<HE::UUID, HE::RvtTableMirror> tables{ { id, t } };
+	HE::RvtTableMirror& held = tables.at(id);
+	held.pending.clear();
+	held.changed = false;
+	slots.noteSlot(7, tables);                // nothing it knows of reads differently
+	CHECK_FALSE(held.changed);
+	slots.noteSlot(5, tables);
+	REQUIRE(held.pending.size() == 1);
+	CHECK((held.pending[0].mip == 0 && held.pending[0].x == 3 && held.pending[0].y == 2));
+
+	// The slot's table released: another table, which names none of its pages, is not sent again.
+	std::unordered_map<HE::UUID, HE::RvtTableMirror> others;
+	HE::RvtTableMirror& other = others[HE::UUID{ 1, 2 }];
+	other.whole = false;
+	slots.noteSlot(5, others);
+	CHECK_FALSE(other.changed);
+
+	for (int i = 0; i < 2100; ++i) held.noteRoot(0, i % 64, i / 64);
+	CHECK(held.whole);                        // past a couple of thousand roots it is cheaper to say "everything"
 }
 
 TEST_CASE("RVT feedback: a reported page far outside the camera square is painted with its ancestors, then nothing")
@@ -373,6 +479,146 @@ TEST_CASE("RVT: a pool too small for the view starves instead of evicting what t
 	CHECK(s.starved > 0);
 	CHECK(s.wantedMissing > 0);
 	CHECK(m.isResident({ v, 4, 0, 0 }));              // the coverage pages went in first
+}
+
+TEST_CASE("RVT: a pool that grew takes the pages it starved for, and keeps every page it had")
+{
+	RvtManager m(10, 100000);
+	const uint16_t v = m.addVolume(square512());
+	m.beginFrame();
+	m.update(v, viewAt(256, 256));
+	const Stats before = m.stats();
+	REQUIRE(before.starved > 0);
+	const std::vector<uint32_t> table0 = m.pageTable(v, 4);
+	m.growPool(200);
+	CHECK(m.poolSlots() == 200);
+	CHECK(m.freeSlots() == 190);
+	CHECK(m.pageTable(v, 4) == table0);              // nothing that was resident moved
+	m.growPool(100);                                 // never shrinks
+	CHECK(m.poolSlots() == 200);
+	m.beginFrame();
+	m.update(v, viewAt(256, 256));
+	const Stats after = m.stats();
+	CHECK(after.starved == before.starved);          // the view fits now: no request found the pool full
+	CHECK(after.resident > 10);
+	CHECK(after.wantedMissing == 0);
+}
+
+TEST_CASE("RVT: a moved volume keeps the pages that land on its new grid, with their slots, and frees the rest")
+{
+	RvtManager m(1000, 100000);
+	const uint16_t v = m.addVolume(square512());
+	m.beginFrame();
+	m.update(v, viewAt(256, 256, 1024.0f));            // every page of every mip
+	REQUIRE(m.stats().resident == 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1);
+	const uint32_t slot88 = m.pageTable(v, 0)[8 * 16 + 8] & 0xFFFFFFu;
+	const uint32_t slot1 = m.pageTable(v, 1)[4 * 8 + 4] & 0xFFFFFFu;
+
+	const uint16_t w = m.moveVolume(v, { 4, -2 });     // 128 m east, 64 m south
+	CHECK(w != v);
+	CHECK_FALSE(m.hasVolume(v));
+	CHECK(m.stats().resident + m.freeSlots() == m.poolSlots());   // every slot is a page or free, none twice
+	CHECK((m.pageTable(w, 0)[10 * 16 + 4] & 0xFFFFFFu) == slot88); // mip 0 (8, 8) is (4, 10) now, same picture
+	CHECK((m.pageTable(w, 1)[5 * 8 + 2] & 0xFFFFFFu) == slot1);    // mip 1 moves by (2, -1)
+	CHECK_FALSE(m.isResident(PageKey{ w, 0, 11, 9 }));             // was (15, 7): the old edge ring is dropped
+	CHECK_FALSE(m.isResident(PageKey{ w, 2, 3, 0 }));              // 2 pages south at mip 2 is half a page: mip 2 dropped
+	CHECK_FALSE(m.isResident(PageKey{ w, 0, 15, 5 }));             // east strip: nothing there before
+	// The rebuilt table is the one resolve() gives entry by entry.
+	const VolumeLayout L(square512());
+	for (int mip = 0; mip < L.mipCount(); ++mip)
+	{
+		const std::vector<uint32_t> t = m.pageTable(w, mip);
+		const int n = L.pagesPerSide(mip);
+		for (int y = 0; y < n; ++y)
+			for (int x = 0; x < n; ++x) REQUIRE(t[size_t(y) * size_t(n) + size_t(x)] == m.resolve(w, mip, x, y));
+	}
+	// The moved square fills in what it lacks and wants nothing twice.
+	m.beginFrame();
+	m.update(w, viewAt(256, 256, 1024.0f));
+	CHECK(m.stats().resident == 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1);
+	CHECK(m.stats().resident + m.freeSlots() == m.poolSlots());
+}
+
+TEST_CASE("RVT: wide pages are painted one a frame")
+{
+	RvtManager m(1000, 100000);
+	m.setWidePageMeters(256.0f);                       // mip 3 (256 m, 4 pages) and mip 4 (512 m, 1 page)
+	const uint16_t v = m.addVolume(square512());
+	for (int frame = 0; frame < 5; ++frame)
+	{
+		m.beginFrame();
+		const std::vector<PageRender> r = m.update(v, viewAt(256, 256, 1024.0f));
+		CHECK(countMip(r, 3) + countMip(r, 4) == 1);
+		if (frame == 0) CHECK(countMip(r, 0) == 256);    // the rest is not held up
+	}
+	m.beginFrame();
+	CHECK(m.update(v, viewAt(256, 256, 1024.0f)).empty());   // all five there after five frames
+}
+
+TEST_CASE("RVT: reported pages are painted youngest report first, an out-of-view report is not painted, and reports have their own budget")
+{
+	RvtManager m(1000, 100000);
+	const uint16_t v = m.addVolume(square512());       // mip 0: 16 x 16 pages of 32 m
+	m.beginFrame();
+	m.update(v, viewAt(16, 16, 1.0f));                  // the camera's own page of every mip: nothing is bare afterwards
+	m.setMaxRendersPerFrame(1);
+
+	// Near the camera but reported long ago, against far and reported just now: the trail of a fast camera loses.
+	ViewDesc view = viewAt(16, 16, 1.0f);
+	view.requested    = { PageKey{ v, 0, 2, 0 }, PageKey{ v, 0, 15, 15 } };
+	view.requestedAge = { 3, 0 };
+	m.beginFrame();
+	std::vector<PageRender> r = m.update(v, view);
+	REQUIRE(r.size() == 1);
+	CHECK(r[0].key.x * (1 << r[0].key.mip) >= 8);       // the young report or an ancestor of it: the far side, not the near page
+
+	// A report no pixel renewed is not painted at all.
+	view.requested    = { PageKey{ v, 0, 5, 9 } };
+	view.requestedAge = { kRvtReportOutOfView };
+	m.beginFrame();
+	CHECK(m.update(v, view).empty());
+
+	// Reports may take the larger budget; the square's own pages stay at the plain one.
+	m.setMaxReportedRendersPerFrame(3);
+	view = viewAt(400, 16, 1.0f);                       // a new square: mip 0-2 pages nobody reported
+	view.requested    = { PageKey{ v, 0, 9, 9 }, PageKey{ v, 0, 9, 10 }, PageKey{ v, 0, 10, 9 }, PageKey{ v, 0, 10, 10 } };
+	view.requestedAge = { 0, 0, 0, 0 };
+	m.beginFrame();
+	r = m.update(v, view);
+	REQUIRE(r.size() == 3);
+	for (const PageRender& p : r)                       // all three under the reported block, none at the camera
+	{
+		glm::vec2 mn, mx;
+		m.layout(v).pageRect(p.key.mip, p.key.x, p.key.y, mn, mx, false);
+		CHECK(mn.x < 11 * 32.0f);
+		CHECK(mx.x > 9 * 32.0f);
+		CHECK(mx.y > 9 * 32.0f);                        // the camera's row is y < 32
+	}
+}
+
+TEST_CASE("RVT: a report nobody renewed holds no slot against a page in view")
+{
+	// The two coarsest mips whole (pinned, 5 pages), the camera's page of the three finer ones, and one reported page with its
+	// two ancestors below those: a pool of 11, full.
+	RvtManager m(11, 100000);
+	const uint16_t v = m.addVolume(square512());
+	ViewDesc view = viewAt(16, 16, 1.0f);
+	view.requested    = { PageKey{ v, 0, 5, 9 } };
+	view.requestedAge = { 0 };
+	m.beginFrame();
+	m.update(v, view);
+	REQUIRE(m.stats().resident == 11);
+	REQUIRE(m.freeSlots() == 0);
+	REQUIRE(m.stats().starved == 0);
+
+	// The camera has left that page behind (its report is out of view) and looks at another: it and its two ancestors get the three slots.
+	view.requested    = { PageKey{ v, 0, 5, 9 }, PageKey{ v, 0, 15, 15 } };
+	view.requestedAge = { kRvtReportOutOfView, 0 };
+	m.beginFrame();
+	const std::vector<PageRender> r = m.update(v, view);
+	CHECK(r.size() == 3);
+	CHECK(m.stats().starved == 0);
+	CHECK(m.stats().wantedMissing == 0);
 }
 
 TEST_CASE("RVT page table: every entry falls back to the nearest resident coarser page")

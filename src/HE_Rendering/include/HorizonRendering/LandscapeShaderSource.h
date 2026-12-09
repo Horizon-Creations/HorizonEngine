@@ -59,6 +59,12 @@ float heightOfCoarseGrid(ivec2 g, int grid)
     return uHeightInfo.x + float(v) * (uWorld.w / 65535.0);
 }
 
+// The slot of the tile looked up last, for this vertex: a vertex reads up to eleven heights (its own, the morph's two, two
+// normals of four), nearly all in its own tile, and each paid a slot-table fetch before the height's (1 M vertices a frame on a
+// 100 km world: topic 355, the removal's acceptance).
+ivec2 heLsVTile = ivec2(-1);
+uint  heLsVSlot = 65535u;
+
 float heightOfTile(ivec2 g, int level)
 {
     int cpt = uTile.x >> level;      // cells of a tile at this mip
@@ -75,7 +81,13 @@ float heightOfTile(ivec2 g, int level)
         if ((step.x != 0 && l.x != 0) || (step.y != 0 && l.y != 0)) continue;     // only a border point is shared
         ivec2 tt = t - step;
         if (tt.x < 0 || tt.y < 0) continue;
-        uint slot = texelFetch(uSlotTable, ivec2(tt.x & mask, tt.y & mask), 0).r;
+        uint slot = heLsVSlot;
+        if (tt != heLsVTile)
+        {
+            slot = texelFetch(uSlotTable, ivec2(tt.x & mask, tt.y & mask), 0).r;
+            heLsVTile = tt;
+            heLsVSlot = slot;
+        }
         if (slot == 65535u) continue;
         ivec2 ll = l + step * cpt;
         ivec4 r = uHeightRect[level];
@@ -93,7 +105,11 @@ float heightAt(ivec2 g)
 
 void main()
 {
+    // A skirt vertex (LandscapePatchMesh::skirtIndices, vertex ids from 4225 up): the backend's grid buffer holds it as its grid
+    // vertex with 128 added to i (HE::landscapeGridWithSkirts); it lies a quarter cell lower.
     ivec2 ij = ivec2(aGrid + vec2(0.5));
+    bool skirt = ij.x >= 128;
+    if (skirt) ij.x -= 128;
     float cell = uPatchPos.z / 64.0;
     vec2 xz = uPatchPos.xy + vec2(ij) * cell;
     ivec2 g = uPatch.yz + ij;
@@ -113,6 +129,7 @@ void main()
         else                { a = g + ivec2(-1, -1); b = g + ivec2(1, 1); }   // on the triangulation's diagonal
         h = mix(h, 0.5 * (heightAt(a) + heightAt(b)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     vWorldRel = vec3(xz.x, h - uOrigin.y, xz.y);
     gl_Position = uViewProj * vec4(vWorldRel, 1.0);
 }
@@ -125,6 +142,7 @@ out vec4 fragColor;
 
 uniform vec4  uWorld;                // x = world max x, y = world max z (absolute), z = tile size
 uniform vec4  uHeightInfo;           // y = tiles in x, z = tiles in z, w = slot table window
+uniform vec4  uCameraRel;            // xyz = camera, origin-relative (the vertex stage's, one uniform of the program)
 uniform vec3  uOrigin;
 uniform ivec4 uTile;                 // y = weight texels of a tile at level 0
 uniform vec4  uLayerColor[12];       // flat colour of each of the twelve layers (the material graph replaces this in part B)
@@ -155,6 +173,11 @@ void main()
     tile = clamp(tile, ivec2(0), ivec2(int(uHeightInfo.y), int(uHeightInfo.z)) - ivec2(1));
     int mask = int(uHeightInfo.w) - 1;
     uint slot = texelFetch(uSlotTable, ivec2(tile.x & mask, tile.y & mask), 0).r;
+    // The table is toroidal: a tile a whole window away reads the entry of one near the camera. A streamed atlas holds tiles within half a
+    // window of the camera less one (LandscapeRuntime's needWindow), so a tile farther out is not in it whatever its entry says. A world no
+    // wider than the table (keepAll widens it to the world) has no aliases, and every tile is resident wherever the camera is.
+    ivec2 away = abs(tile - ivec2(floor((uCameraRel.xz + uOrigin.xz) / uWorld.z)));
+    if (max(uHeightInfo.y, uHeightInfo.z) > uHeightInfo.w && max(away.x, away.y) >= int(uHeightInfo.w) / 2) slot = 65535u;
 
     // Every derivative is taken here, before the branches on the slot: inside them (non-uniform control flow) an implicit one is undefined,
     // so the filtered accesses below pass theirs explicitly.
@@ -433,7 +456,11 @@ static float lsHeightAt(int2 g, constant LsGlobals& G, constant LsPatch& P, text
 static float3 lsWorldRel(uint vid, constant LsGlobals& G, constant LsPatch& P, texture2d_array<ushort, access::read> tiles,
                          texture2d<ushort, access::read> slots, texture2d<ushort, access::read> coarse)
 {
-    int2 ij = int2(int(vid % 65u), int(vid / 65u));
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower.
+    bool skirt = vid >= 4225u;
+    uint sk = skirt ? vid - 4225u : 0u;
+    int line = int(sk / 65u), t = int(sk % 65u);
+    int2 ij = !skirt ? int2(int(vid % 65u), int(vid / 65u)) : (line < 3 ? int2(t, 32 * line) : int2(32 * (line - 3), t));
     float cell = P.patchPos.z / 64.0;
     float2 xz = P.patchPos.xy + float2(ij) * cell;
     int2 g = P.patch.yz + ij;
@@ -453,6 +480,7 @@ static float3 lsWorldRel(uint vid, constant LsGlobals& G, constant LsPatch& P, t
         else                { a = g + int2(-1, -1); b = g + int2(1, 1); }   // on the triangulation's diagonal
         h = mix(h, 0.5 * (lsHeightAt(a, G, P, tiles, slots, coarse) + lsHeightAt(b, G, P, tiles, slots, coarse)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     // Vertices beyond the world's edge (the top node is bigger than the world) are pulled ONTO it: those triangles collapse. The scene
     // fragment discards beyond the edge anyway; a pass without a fragment function (a shadow map) would cast phantom ground there.
     xz = clamp(xz + G.origin.xz, float2(0.0), G.world.xy) - G.origin.xz;
@@ -468,7 +496,10 @@ vertex LsVertexOut vertexMain(uint vid [[vertex_id]],
 {
     LsVertexOut o;
     o.worldRel = lsWorldRel(vid, G, P, tiles, slots, coarse);
-    o.position = G.viewProj * float4(o.worldRel, 1.0);
+    // viewProj takes the position relative to the camera (MetalLandscape::encode folds cameraRel into it, in double): the
+    // origin-relative product cancels numbers of the size of the origin distance, and the depth does not survive that
+    // (MaterialShaderLibrary's kLandscapeMaterialVertexMain says how).
+    o.position = G.viewProj * float4(o.worldRel - G.cameraRel.xyz, 1.0);
     return o;
 }
 
@@ -491,7 +522,7 @@ vertex LsVelOut vertexVelocity(uint vid [[vertex_id]],
 {
     float4 p = float4(lsWorldRel(vid, G, P, tiles, slots, coarse), 1.0);
     LsVelOut o;
-    o.position = G.viewProj * p;
+    o.position = G.viewProj * float4(p.xyz - G.cameraRel.xyz, 1.0);   // camera-relative, as vertexMain: the same depth as the scene's
     o.clipNow = G.aux0 * p;
     o.clipPrev = G.aux1 * p;
     return o;
@@ -525,6 +556,8 @@ fragment float4 fragmentMain(LsVertexOut in [[stage_in]],
     tile = clamp(tile, int2(0), int2(int(G.heightInfo.y), int(G.heightInfo.z)) - int2(1));
     int mask = int(G.heightInfo.w) - 1;
     uint slot = slots.read(uint2(uint(tile.x & mask), uint(tile.y & mask))).r;
+    int2 away = abs(tile - int2(floor((G.cameraRel.xz + G.origin.xz) / G.world.z)));   // the toroidal table (see the GLSL)
+    if (max(G.heightInfo.y, G.heightInfo.z) > G.heightInfo.w && max(away.x, away.y) >= int(G.heightInfo.w) / 2) slot = 65535u;
 
     // Every derivative before the branches on the slot, the filtered accesses below pass theirs explicitly (see the GLSL).
     constexpr sampler smp(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
@@ -748,7 +781,11 @@ float lsHeightAt(int2 g)
 
 LsVertexOut VSMain(uint vid : SV_VertexID)
 {
-    int2 ij = int2(int(vid % 65u), int(vid / 65u));
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower.
+    bool skirt = vid >= 4225u;
+    uint sk = skirt ? vid - 4225u : 0u;
+    int skLine = int(sk / 65u), skT = int(sk % 65u);
+    int2 ij = !skirt ? int2(int(vid % 65u), int(vid / 65u)) : (skLine < 3 ? int2(skT, 32 * skLine) : int2(32 * (skLine - 3), skT));
     float cell = patchPos.z / 64.0;
     float2 xz = patchPos.xy + float2(ij) * cell;
     int2 g = lsPatch.yz + ij;
@@ -768,6 +805,7 @@ LsVertexOut VSMain(uint vid : SV_VertexID)
         else                { a = g + int2(-1, -1); b = g + int2(1, 1); }   // on the triangulation's diagonal
         h = lerp(h, 0.5 * (lsHeightAt(a) + lsHeightAt(b)), m);
     }
+    if (skirt) h -= 0.25 * cell;
     LsVertexOut o;
     o.worldRel = float3(xz.x, h - origin.y, xz.y);
     o.position = mul(viewProj, float4(o.worldRel, 1.0));
@@ -804,6 +842,8 @@ float4 PSMain(LsVertexOut pin) : SV_Target
     tl = clamp(tl, int2(0, 0), int2(int(heightInfo.y), int(heightInfo.z)) - int2(1, 1));
     int mask = int(heightInfo.w) - 1;
     uint slot = slotTable.Load(int3(tl.x & mask, tl.y & mask, 0)).r;
+    int2 away = abs(tl - int2(floor((cameraRel.xz + origin.xz) / world.z)));   // the toroidal table (see the GLSL)
+    if (max(heightInfo.y, heightInfo.z) > heightInfo.w && max(away.x, away.y) >= int(heightInfo.w) / 2) slot = 65535u;
 
     float3 n = normalize(cross(dx, dy));
     if (n.y < 0.0) n = -n;

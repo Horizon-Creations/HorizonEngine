@@ -57,10 +57,6 @@ struct CameraData {
 // fog gate on every backend is therefore density > 0, never wet.
 struct UnderwaterCameraData {
     bool  wet         = false;  // a water surface covers the camera's XZ, AND camera.y is between that body's bed and its surface level (inclusive) — not above the surface, not under the bed
-    // Which body of water the camera is in (the Surface's terrain entity and body id): the water material shows its underside
-    // only to a camera in ITS body (RenderExtractor sets the material's Flow knob per surface). Meaningful only if wet.
-    uint32_t terrainEntity = 0xFFFFFFFFu;
-    uint16_t bodyId = 0;
     float surfaceY    = 0.0f;   // world Y of that surface (the flat body level the material shades waves on top of; meaningful only if wet)
     float signedDepth = 0.0f;   // surfaceY - camera.y: > 0 means the camera is below the surface. 0 when !wet.
     glm::vec3 tintColor { 0.045f, 0.20f, 0.22f };   // resolved shallow→deep blend; meaningful only if density > 0
@@ -557,6 +553,13 @@ public:
     // The entry of `landscapes` that is the tile landscape's ground (RenderExtractor), -1 = none: what a backend gives the
     // instance it makes of the GI height clipmap, so a ray's hit on the ground is coloured like one on a landscape chunk.
     int32_t tileLandscapeIndex = -1;
+    // The tile landscape's whole world, origin-relative (invalid = no tile landscape): what the GI probe grid is fitted to in a
+    // scene with no mesh in it, as it is fitted to a single landscape's chunks.
+    HE::AABB tileLandscapeBounds;
+    // The tile landscape's ground PAST the GI height clipmap (LandscapeGi.h, the far ground): a square of the coarse world on its
+    // own grid, res == 0 for none. Not an entry of `heightfields`, whose backends take one field: a backend that traces
+    // triangles puts it into its ray structure with the clipmap's rectangle cut out, and only together with the clipmap.
+    GiHeightfield tileLandscapeFar;
     // The material a backend draws the tile landscape's ground with, when it is not the one LandscapeRenderFrame::materialId names
     // (RenderExtractor's tileGroundMaterial: the landscape's material with its virtual-texture read evaluated in place and the
     // entity's parameter overrides in it). Null: the frame's own.

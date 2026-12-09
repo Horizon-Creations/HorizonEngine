@@ -119,7 +119,7 @@ namespace HE::water
     // The physics of ONE body of water, the settings a designer gives a lake or a
     // river. They live with the body (and are saved with it, only when they differ
     // from these defaults), not on a component of their own: the water has no entity
-    // that is saved (WaterSurface keeps generated children), and "which water is this"
+    // that is saved (its sheets are generated), and "which water is this"
     // is exactly what a Body is. The waves a floating body rides are NOT here: they
     // are the material's (Physics/WaterWaves.h), one definition for what you see and
     // what carries the crate.
@@ -408,8 +408,8 @@ namespace HE::water
         // default (it costs GPU time, and Metal draws the surface flat either way).
         bool  tessellation   = false;
         // The material every water sheet of this landscape is drawn with: an ordinary material
-        // asset, the engine's Water by default. The surface pass makes its Static Switch
-        // variants from it (Tessellation, Flow, Stream — WaterSurface.cpp); a material without
+        // asset, the engine's Water by default. Its Static Switches (Tessellation, Flow,
+        // Stream) are what a sheet variant turns on; a material without
         // those switches draws as it is everywhere. It reads the sheet through the Water
         // Surface material node.
         HE::UUID material = HE::kEngineWaterMaterialId;
@@ -428,7 +428,7 @@ namespace HE::water
         // rather compare numbers than watch a flag. A loaded field starts dirty
         // over the whole terrain (the surface is rebuilt, never saved).
         bool     dirty = false;
-        // Ticks until WaterSurface tries to load a missing water material again.
+        // Ticks until a missing water material is tried again.
         uint32_t materialWait = 0;
         float    dirtyMinX = 0.0f, dirtyMinZ = 0.0f, dirtyMaxX = 0.0f, dirtyMaxZ = 0.0f;
         uint64_t revision = 0;
@@ -543,9 +543,8 @@ namespace HE::water
     // rebuilt. A clipped sheet follows the ground, so the rectangle (terrain-
     // local, `whole` = everything) is marked dirty for the water surface, grown
     // by one terrain cell because the ground is bilinear between its vertices.
-    // Does nothing when there is no water or no clipping. Called by TerrainSystem
-    // where it regenerates chunks; never sets TerrainComponent::dirty or
-    // regionDirty (that direction would loop).
+    // Does nothing when there is no water or no clipping. Never sets
+    // TerrainComponent::dirty or regionDirty (that direction would loop).
     void noteGroundChanged(TerrainComponent& tc, bool whole,
                            float minX = 0.0f, float minZ = 0.0f, float maxX = 0.0f, float maxZ = 0.0f);
 

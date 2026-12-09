@@ -5,6 +5,9 @@
 #include "HorizonScene/TerrainMeshGenerator.h"
 #include "HorizonScene/Components/TerrainComponent.h"
 #include "HorizonScene/Components/EnvironmentComponent.h"
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include "HorizonScene/LandscapeRuntime.h"   // a tile world's water region
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -51,21 +54,18 @@ void WaterIndex::refresh(HorizonWorld& world)
         break;
     }
     std::vector<Entry> next;
-    for (auto [entity, tc] : reg.view<TerrainComponent>().each())
+    // One landscape's field into the snapshot; `e` comes with its entity, field and place.
+    const auto add = [&](Entry e)
     {
-        const Field& f = tc.water;
+        const Field& f = e.tc->water;
         // A field with bodies but no grid has no water to speak of; nothing to ask.
-        if (f.bodies.empty() || !f.allocated()) continue;
-
-        Entry e;
-        e.entity       = entity;
-        e.tc           = &tc;
-        e.localToWorld = HE::worldMatrixOf(world, entity);
-        if (!finiteMat(e.localToWorld)) continue;
+        if (f.bodies.empty() || !f.allocated()) return;
+        const entt::entity entity = e.entity;
+        if (!finiteMat(e.localToWorld)) return;
         // x/z of the local space must be reachable from the world's x/z alone: the
         // 2×2 block of the map that takes local (x, z) to world (x, z) has to invert.
         const float det = e.localToWorld[0][0] * e.localToWorld[2][2] - e.localToWorld[2][0] * e.localToWorld[0][2];
-        if (!(std::abs(det) > 1.0e-12f)) continue;
+        if (!(std::abs(det) > 1.0e-12f)) return;
         e.worldToLocal = glm::inverse(e.localToWorld);
 
         // The turn of the landscape without its scale, for carrying the current into
@@ -88,8 +88,33 @@ void WaterIndex::refresh(HorizonWorld& world)
                 e.keyGrid = old.keyGrid;  e.keyBodies = old.keyBodies;
                 break;
             }
-        next.push_back(e);
+        next.push_back(std::move(e));
+    };
+    for (auto [entity, tc] : reg.view<TerrainComponent>().each())
+    {
+        Entry e;
+        e.entity       = entity;
+        e.tc           = &tc;
+        e.localToWorld = HE::worldMatrixOf(world, entity);
+        add(std::move(e));
     }
+    // A tile world has no TerrainComponent; its water is the region the runtime keeps loaded
+    // around the camera (LandscapeWater.h), a terrain of its own with heights in absolute
+    // metres. It joins as one more landscape under the tile world's entity, so buoyancy, the
+    // script queries and the underwater camera see a tile lake like any other. The region is
+    // replaced as a whole when it changes: the entry holds it for as long as it is asked.
+    if (const HE::LandscapeRuntime* rt = world.landscapeRuntime(); rt && rt->active())
+        if (const auto region = rt->waterRegion(); region && region->terrain)
+            for (const entt::entity entity : reg.view<LandscapeWorldComponent>())
+            {
+                Entry e;
+                e.entity       = entity;
+                e.keep         = region->terrain;
+                e.tc           = e.keep.get();
+                e.localToWorld = glm::translate(glm::mat4(1.0f), glm::vec3(region->centre - world.origin()));
+                add(std::move(e));
+                break;   // one runtime, one tile world
+            }
     std::sort(next.begin(), next.end(),
               [](const Entry& a, const Entry& b) { return static_cast<uint32_t>(a.entity) < static_cast<uint32_t>(b.entity); });
     m_entries = std::move(next);

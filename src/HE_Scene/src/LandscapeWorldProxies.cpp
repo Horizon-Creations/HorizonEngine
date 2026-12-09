@@ -2,7 +2,6 @@
 #include "HorizonScene/LandscapeRuntime.h"
 #include "HorizonScene/LandscapeWater.h"
 #include "HorizonScene/HorizonWorld.h"
-#include "HorizonScene/WaterSurface.h"
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/LandscapeProxyComponent.h"
 #include "HorizonScene/Components/MaterialComponent.h"
@@ -49,7 +48,7 @@ namespace
 
 	void ensureWaterMaterial(ContentManager& cm)
 	{
-		cm.ensureResident(kEngineWaterMaterialId);   // by reference, as WaterSurface loads a field's material (Thema 232)
+		cm.ensureResident(kEngineWaterMaterialId);   // by reference, so that it is loaded (Thema 232)
 	}
 }
 
@@ -134,13 +133,11 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 			reg.emplace<LandscapeProxyComponent>(e, proxy);
 
 			FoliageComponent fc;
-			fc.dirty = false;                       // FoliageSystem must not scatter it again (it has no terrain, and the store is ready)
 			fc.layers.assign(1, layers[d.layer]);
 			FoliageLayer& l = fc.layers[0];
 			l.cachedInstances.clear();
 			l.cachedInstances.shrink_to_fit();
 			l.densityMask.clear();                  // a mask over a landscape's 0..1 means nothing per tile (LandscapeFoliage.h)
-			l.dirty = false;
 			l.store = d.store;
 			reg.emplace<FoliageComponent>(e, std::move(fc));
 			m_foliage[key] = e;
@@ -150,10 +147,7 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 		{
 			FoliageComponent& fc = reg.get<FoliageComponent>(e);
 			if (!fc.layers.empty() && fc.layers[0].store != d.store)
-			{
 				fc.layers[0].store = d.store;
-				++fc.revision;
-			}
 			reg.get<LandscapeProxyComponent>(e).centre = d.centre;
 		}
 		place(reg, e, d.centre, origin);
@@ -204,7 +198,7 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 
 				MeshComponent mc;
 				mc.meshAssetId = meshId;
-				mc.castsShadow = false;     // a translucent sheet; its shadow would be a hard grey slab (as WaterSurface)
+				mc.castsShadow = false;     // a translucent sheet; its shadow would be a hard grey slab 
 				mc.dirty = true;
 				reg.emplace_or_replace<MeshComponent>(e, mc);
 

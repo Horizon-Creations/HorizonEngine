@@ -10,8 +10,10 @@
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>
+#include <HorizonRendering/RvtTableMirror.h>   // forEachRvtRootRect
 #include "Backends/Vulkan/VulkanLandscapeLayout.h"   // HE::vkls::velocityClip, shared by every backend's ground
 #include <HorizonRendering/TemporalAA.h>              // HE::taaPrevViewProjAt
+#include <HorizonRendering/FarOriginPrecision.h>      // HE::setResolveCameraRelative
 #include <HorizonRendering/SsaoKernel.h>     // shared SSAO kernel + rotation noise
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / resolution / blur per tier (all backends)
@@ -6817,7 +6819,7 @@ void OpenGLRenderer::UpdateGIAccel()
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
-		if (shadowFilter.keeps(obj) && !(m_giHfActive && obj.terrainChunk)) m_giShadowInstancesCpu.push_back(inst);
+		if (shadowFilter.keeps(obj)) m_giShadowInstancesCpu.push_back(inst);
 		if (casterFilter.keeps(obj)) m_giInstancesCpu.push_back(inst);
 	}
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
@@ -6881,7 +6883,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
 	if (m_giShadowSep)
 	{
-		// The shadow kernel's own list: thinned by distance and without the terrain chunks the height field answers for.
+		// The shadow kernel's own list, thinned by distance.
 		if (!m_giShadowInstanceSSBO) glGenBuffers(1, &m_giShadowInstanceSSBO);
 		m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
 		const GIInstanceGpu dummy{};   // never size 0
@@ -7448,11 +7450,10 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 	glUseProgram(m_giShadowCSProgram);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_giNodeSSBO);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_giTriSSBO);
-	// Without the terrain chunks while the height field stands in for them (EnsureGiHeightfield).
 	const bool sepOn = m_giShadowSep && m_giShadowInstanceSSBO;
-	// Test hook (scripts/he_gi_hf_check.py negative control): chunks stay out of the list but the field is not marched.
+	// Test hook (scripts/he_gi_hf_check.py negative control): the field is uploaded but not marched.
 	static const bool s_hfMute = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD_MUTE"); return v && v[0] == '1'; }();
-	// The tile landscape's clipmap has no chunk meshes to leave out, so its two lists are the same one and `sepOn` is false:
+	// The tile landscape's clipmap is no mesh and in no list, so `sepOn` says nothing about it:
 	// with `sepOn` alone in this condition the clipmap never occluded anything.
 	const bool hfTile = !m_renderWorld.heightfields.empty() && m_renderWorld.heightfields[0].key == kLandscapeGiHeightfieldKey;
 	const bool hfOn  = (sepOn || hfTile) && m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty();
@@ -12357,7 +12358,6 @@ void OpenGLRenderer::DestroyRvtPool()
 	if (m_primarySdlWindow && m_glContext)
 		SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
 	else if (m_rvtPool[0] || !m_rvtTables.empty()) return;
-	m_rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
 	for (auto& kv : m_rvtTables) if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
 	m_rvtTables.clear();
 	for (unsigned int& t : m_rvtPool) { if (t) glDeleteTextures(1, &t); t = 0; }
@@ -12365,16 +12365,8 @@ void OpenGLRenderer::DestroyRvtPool()
 	m_rvtPack = false;   // the pack program itself is renderer-lifetime, not pool-lifetime
 }
 
-void OpenGLRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-	if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
-	else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
 void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-	for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
-		it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
 	const auto t = m_rvtTables.find(consumerMaterial);
 	if (t == m_rvtTables.end()) return;
 	if (m_primarySdlWindow && m_glContext) SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
@@ -12384,6 +12376,7 @@ void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 
 bool OpenGLRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
 {
+	HE_PROFILE_SCOPE_N("GL::RvtTableSet");
 	if (!m_rvtSlots || !m_primarySdlWindow || !m_glContext || mips.empty() || mips.size() > 12) return false;
 	uint32_t side = 1;
 	while (uint64_t(side) * side < mips[0].size()) ++side;
@@ -12427,6 +12420,34 @@ bool OpenGLRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
 		m_rvtTables.erase(consumerMaterial);
 		return false;
 	}
+	return true;
+}
+
+// The texture holds the manager's entries as they are (no hot/cold rewrite here): only the named subtrees are written, straight
+// from the borrowed table. No glGetError: rectangles checked against the table's own shape, and the call would sync the driver.
+bool OpenGLRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                        const std::vector<RvtTableRoot>& roots)
+{
+	HE_PROFILE_SCOPE_N("GL::RvtTableUpdate");
+	const auto found = m_rvtTables.find(consumerMaterial);
+	if (found == m_rvtTables.end() || !found->second.tex || !m_primarySdlWindow || !m_glContext) return false;
+	const RvtTable& t = found->second;
+	if (mips.size() != t.mips) return false;
+	for (uint32_t m = 0; m < t.mips; ++m)
+		if (!mips[m] || mips[m]->size() != size_t(t.side >> m) * (t.side >> m)) return false;
+	SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
+	glBindTexture(GL_TEXTURE_2D, t.tex);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+	for (const RvtTableRoot& root : roots)
+		if (root.mip < t.mips)
+			HE::forEachRvtRootRect(t.side, root.mip, root.x, root.y, [&](int m, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+				const uint32_t ms = t.side >> m;
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, int(ms));
+				glTexSubImage2D(GL_TEXTURE_2D, m, int(x), int(y), int(w), int(h), GL_RED_INTEGER, GL_UNSIGNED_INT,
+				                mips[size_t(m)]->data() + size_t(y) * ms + x);
+			});
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+	glBindTexture(GL_TEXTURE_2D, 0);
 	return true;
 }
 
@@ -13053,6 +13074,7 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 
 	// The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
 	OpenGLLandscape::Shading sh;
+	sh.noFarImage = m_editorCamera.rvtTileGround;
 	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
 	sh.ambient = m_renderWorld.ambient;
 	for (const LightData& l : m_renderWorld.lights)
@@ -13135,7 +13157,10 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 		};
 		// Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which reads
 		// the pages; when the consumer's variant does not build they go back to the ground's own material.
-		if (!page && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0] && m_rvtTables.count(m_tileRvtConsumer))
+		// The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the layer's
+		// view on the whole ground, never from the pages.
+		const bool groundImage = !page && m_editorCamera.rvtTileGround;
+		if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0] && m_rvtTables.count(m_tileRvtConsumer))
 		{
 			std::vector<HE::LandscapeRenderPatch> inside;
 			HE::splitRvtTilePatches(frame, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, inside);
@@ -13150,10 +13175,27 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 			}
 			else
 				frame.patches.insert(frame.patches.end(), inside.begin(), inside.end());
+			// The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+			if (m_tileRvtFarConsumer != HE::UUID{} && m_rvtTables.count(m_tileRvtFarConsumer))
+			{
+				std::vector<HE::LandscapeRenderPatch> outer;
+				HE::splitRvtTilePatchesFar(frame, m_tileRvtFarMin, m_tileRvtFarMax, inside, outer);
+				if (!outer.empty() && bindMaterial(m_tileRvtFarConsumer))
+				{
+					frame.patches.swap(outer);
+					m_landscape.draw(frame, viewProj, sh);
+					frame.patches.swap(outer);
+					frame.uploads.clear();        // executed by that draw
+					frame.tableUpdates.clear();
+					any = true;
+				}
+				else
+					frame.patches.insert(frame.patches.end(), outer.begin(), outer.end());
+			}
 		}
 		// What the rest is drawn with: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived
 		// material where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-		bindMaterial(page ? m_editorCamera.rvtMaterial
+		bindMaterial((page || groundImage) ? m_editorCamera.rvtMaterial
 		             : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : frame.materialId);
 	}
 #endif
@@ -13443,19 +13485,6 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			o.materialAssetId = m_editorCamera.rvtMaterial;
 			o.sections.clear();
 		}
-	// The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and not
-	// the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
-	else if (!m_rvtSwaps.empty() && m_rvtPool[0])
-		for (RenderObject& o : m_renderWorld.objects)
-			if (o.terrainChunk)
-				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-				{
-					o.materialAssetId = to;
-					o.paramOverride.clear();
-					o.sections.clear();
-				}
 
 	// GI acceleration structures (GL 4.3 compute port, Checkpoint GL-A): CPU
 	// BLAS build + SSBO upload from THIS extraction — no-op unless GI is on and
@@ -13697,8 +13726,13 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.
 				if (boundProgram != m_depthProgram) glUseProgram(m_depthProgram);
-				// The tile landscape's ground casts into the same layer, with the polygon offset that is on.
+				// The tile landscape's ground casts into the same layer. In the sun's cascades it takes its own constant bias, as on
+				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
+				// light's layer is a perspective depth and keeps the plain offset.
+				const bool sunCascade = target == m_shadowDepthTex;
+				if (sunCascade) glPolygonOffset(2.0f, HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, layer));
 				DrawLandscapeDepth(vp);
+				if (sunCascade) glPolygonOffset(2.0f, 4.0f);   // back to the meshes' offset for the next layer
 			};
 
 			if (shadows)
@@ -15195,7 +15229,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// [0,1] → ndc z = d*2-1) + the G-buffer view (SetViewMode /
 				// HE_DUMP_GBUFFER).
 				HE::MaterialShaderLibrary::ResolveUniforms ru;
-				std::memcpy(ru.invViewProj, glm::value_ptr(invViewProj), 16 * sizeof(float));
+				HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // see FarOriginPrecision.h
 				ru.depthParams[0] = 1.0f;
 				ru.depthParams[1] = 2.0f;
 				ru.depthParams[2] = -1.0f;
@@ -16209,6 +16243,9 @@ IRenderer::Capabilities OpenGLRenderer::GetCapabilities() const
 #endif
 	c.supportsRvt                = m_rvtSupported;   // a page is that raw capture blitted into the pool (the programs come from the cross-compiler)
 	c.landscapeRvt               = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (DrawLandscape)
+	c.landscapeRvtFarTier        = c.landscapeRvt;   // SetRvtTileGroundFar
+	c.landscapeSkirts            = true;             // OpenGLLandscape::draw, both loops (forEachLandscapeSkirt)
+	c.landscapeGroundImage       = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; DrawLandscape)
 	// SSR: the FORWARD variant only (docs/ssr-cross-backend-plan.md checkpoint
 	// A) — the reflection MRT pre-pass plus last frame's HDR copy, exactly
 	// Metal's Option-A path. The deferred composite (A6) is not built, so in

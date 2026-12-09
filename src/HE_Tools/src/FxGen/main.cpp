@@ -7,8 +7,8 @@
 // this is not part of the normal build graph.
 //
 // What they are: the spray of a fall in the landscape water (Thema 232). A landscape's water names them
-// (Field::fallCurtain/fallDrops/fallMist, defaulting to these ids); WaterSurface places one emitter each at
-// every fall and tunes it with ParticleEmitterModifiers (rate, life, size, heading, width — by the fall's
+// (Field::fallCurtain/fallDrops/fallMist, defaulting to these ids); one emitter of each belongs at
+// every fall, tuned with ParticleEmitterModifiers (rate, life, size, heading, width — by the fall's
 // height, the current and the width of its edge). The LOOK is all here, in the graphs: an ordinary asset a
 // project can open in the Particle Graph Editor, copy and replace. The values are the ones for strength 0,
 // a fall of 1 s (the modifiers scale the life by the fall time), the water leaving along +X, one lip's

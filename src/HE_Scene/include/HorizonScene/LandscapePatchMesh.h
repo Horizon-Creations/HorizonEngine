@@ -25,6 +25,15 @@ struct LandscapePatchMesh
 	uint32_t              quadrantFirst[4] = { 0, 0, 0, 0 };   // q = dx + 2 * dz
 	uint32_t              quadrantCount[4] = { 0, 0, 0, 0 };
 
+	// Skirts (topic 355: a node drawn coarser than its neighbours because its ground is flat meets them in T-junctions, and
+	// within the tolerance not at the same height). Six more rows of cells + 1 vertices after the grid's: vertex
+	// vertexCount() + line * (cells + 1) + t is the grid vertex t along line 0..2 = j of 0, cells / 2, cells and line 3..5 =
+	// i of 0, cells / 2, cells, pushed down by the vertex shader. An index buffer of its own (the grid's is drawn as before,
+	// then these for a patch with LandscapePatch::skirt), the four quadrants one after the other like `indices`.
+	std::vector<uint16_t> skirtIndices;
+	uint32_t              skirtFirst[4] = { 0, 0, 0, 0 };
+	uint32_t              skirtCount[4] = { 0, 0, 0, 0 };
+
 	int vertexCount() const { return (cells + 1) * (cells + 1); }
 	// `cells` must be even and at most 255 (uint16 indices and the vertex position in bytes).
 	static LandscapePatchMesh build(int cells = 64);

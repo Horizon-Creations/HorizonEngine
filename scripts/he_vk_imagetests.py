@@ -191,8 +191,7 @@ CASES = {
     # the probe irradiance alone. "sw" forces the software BVH; on lavapipe "on"
     # takes the VK_KHR_ray_query path.
     #
-    # Not the painted terrain of the GI doc §7.2 — that one has its own case
-    # ("landscape", below), which judges the paint, not the GI.
+    # Not the painted terrain of the GI doc §7.2: this case judges the GI, not the paint.
     "gi": {
         "base": {"GIREFLTEST": "1", "GIREFL": "0", "SKYTEST": "1", "CAMY": "3", "CAMZ": "0",
                  "PITCH": "-12", "TOD": "0.4", "CLOUDMODE": "0", "COVERAGE": "0",
@@ -260,31 +259,9 @@ CASES = {
             ("linear cube brighter than sRGB cube", lambda p: sum(p["left"]) > sum(p["right"]) + 45),
         ]},
     },
-    # Painted terrain (Thema 143): a red field with a green disc in the middle and
-    # a blue one bottom left, drawn by a Landscape Layer Blend graph that samples
-    # the weightmap at material binding 14 (heLandscapeWeights). Before that row
-    # was in the Vulkan material layout, lavapipe died with SIGSEGV in the first
-    # draw (GI on or off) and NVIDIA drew the whole terrain red. Seen from straight
-    # above; the probes are the verdict — an A/B cannot tell "painted" from
-    # "unpainted", the colour under the disc can. Measured on an RTX 4070 (Vulkan,
-    # 05.10.2026): the leading channel wins by 59 (green) / 37 (blue) / 85 (red)
-    # steps with GI off, 87 / 41 / 101 with GI on; unpainted, all three read red.
-    "landscape": {
-        "base": {"LANDSCAPELAYERS": "1", "SKYTEST": "1", "CAMX": "0", "CAMY": "392",
-                 "CAMZ": "0", "PITCH": "-89", "TOD": "0.4", "CLOUDMODE": "0",
-                 "COVERAGE": "0"},
-        "variants": {
-            "gi_off": {"dump": {"GI": "0"}},
-            "gi_on":  {"dump": {"GI": "1"}},
-        },
-        "pairs": [("gi_off", "gi_on", None)],
-        "require": {"gi_off": ["HE_DUMP_LANDSCAPELAYERS witness landscape added",
-                               "-> heLandscapeWeights bound"],
-                    "gi_on":  ["HE_DUMP_LANDSCAPELAYERS witness landscape added",
-                               "-> heLandscapeWeights bound"]},
-        "probes": {v: [("green disc", 0.50, 0.50, "g"), ("blue disc", 0.32, 0.70, "b"),
-                       ("red field", 0.50, 0.20, "r")] for v in ("gi_off", "gi_on")},
-    },
+    # "landscape" (painted layers) and "gi_stripes" (GI self-shadow stripes at y = 300) are not back: both
+    # stood on HE_DUMP_LANDSCAPELAYERS, which went with the single landscape for good (topic 355 step 11);
+    # their text: git show fa654129d:scripts/he_vk_imagetests.py. The two below stand on tiles since step 22.
     # Layer meshes on the instancing path (Thema 180 Schritt 5, docs/auto-landscape-material-2-instancing-2026-10-21.md):
     # the six preset meshes (tuft, pebble, rocks A/B/C, snow drift - engine FILES, loaded by the
     # witness) scattered over the Auto Landscape witness relief with the default terrain
@@ -315,67 +292,6 @@ CASES = {
                         "FoliageExtract: 6 layer(s)"] for v in ("x4", "x16")},
         "forbid": {v: ["HE_DUMP_AUTOLANDMESHES 6 layer(s), 0 of", "cluster(s) for 0 of"] for v in ("x4", "x16")},
         "flat": [("x4", "x16", 2)],
-    },
-    # Black GI stripes (Thema 159, docs/gi-stripes-vulkan-d3d-ursache-2026-10-07.md):
-    # the GI sun-shadow mask starts its rays at the GI G-buffer position + 5 cm
-    # along the normal. While that position was RGBA16F, its ULP at y = 300
-    # (0.25 m) swallowed the offset and every surface shadowed itself: dense
-    # row stripes on the flat painted terrain, horizontal bands on the sphere.
-    # The witness scenes sit at y = 300 on purpose — at y = 0 the bug is
-    # invisible. Same view as scripts/gi-stripes-repro/cap159.ps1 -Scene layers.
-    # Measured on an RTX 4070 (Vulkan, 07.10.2026), stripe energy terrain /
-    # sphere: 5.22 / 5.58 before the fix (RGBA16F), 0.15 / 0.41 after; GI off
-    # 0.00 / 0.58. The same numbers on OpenGL, D3D11 and D3D12 (4.34-6.11 before).
-    # gi_off is the control that the boxes hold no stripes of their own.
-    "gi_stripes": {
-        "base": {"LANDSCAPELAYERS": "1", "MATERIALTEST": "1", "SKYTEST": "1",
-                 "CAMX": "0", "CAMY": "306", "CAMZ": "20", "PITCH": "-20", "TOD": "0.35",
-                 "CLOUDMODE": "0", "COVERAGE": "0", "CLOUDSHADOWS": "0", "SSAO": "0",
-                 "AA": "0", "MOTIONBLUR": "0", "DOF": "0", "BLOOM": "0", "SSR": "0",
-                 "RENDERPATH": "0", "FRAMES": "40"},
-        "variants": {
-            "gi_off": {"dump": {"GI": "0"}},
-            "gi_on":  {"dump": {"GI": "1"}},
-        },
-        "pairs": [("gi_off", "gi_on", None)],
-        "require": {"gi_off": ["HE_DUMP_LANDSCAPELAYERS witness landscape added",
-                               "HE_DUMP_MATERIALTEST sphere"],
-                    "gi_on":  ["HE_DUMP_LANDSCAPELAYERS witness landscape added",
-                               "HE_DUMP_MATERIALTEST sphere", "GI probe grid"]},
-        "stripes": {v: [("terrain", 0.08, 0.78, 0.92, 0.98, STRIPE_MAX),
-                        ("sphere",  0.37, 0.17, 0.63, 0.47, STRIPE_MAX)] for v in ("gi_off", "gi_on")},
-    },
-    # Water Ripple node (Thema 179 Schritt 4, docs/water-physics-plan.md §14/§16): the
-    # shipped Engine/Materials/Water.hasset on a 40 m plane (HE_DUMP_WATERTEST), one ring
-    # of a crate's size at 0.8 s age written straight into the block (HE_DUMP_WATERRIPPLE,
-    # no physics, no time advance — the same string twice is the same image). Steps 1-3
-    # built the node and filled Metal/OpenGL; this step adds the three missing
-    # FillMaterialWater calls (D3D11Renderer.cpp:6443, D3D12Renderer.cpp:10201,
-    # VulkanRenderer.cpp:7755) — before them Vulkan bound sizeof(Lighting) bytes (the
-    # ABI tail was already there) but never copied the block in, so the ring was computed
-    # by the shader against a zeroed waterRipples.x (count 0) and the loop never ran: off
-    # and on were byte-identical. "off" (no ring) is the same picture as before Schritt 3's
-    # shader change touched this material (the branch is dead at count 0, §14.3's Mac
-    # byte-identical control).
-    #
-    # Judged at half the measured number, the convention every other case here follows.
-    # Measured on this exact case: RTX 4070 (real Vulkan, driver 1.4.341, 12.10.2026) off vs
-    # on mean |Δ| 0.2445 (max 104, 51702 px, 2.6 % of pixels off by more than 2); lavapipe
-    # (llvmpipe LLVM 20.1.2, Vulkan 1.4.318, CI run 38213877852 on ff3411bd) mean |Δ| 0.2451
-    # (max 104, 51289 px, 2.603 %). Before the three FillMaterialWater calls of Schritt 4,
-    # off and on were byte-identical (mean |Δ| 0), so 0.12 fails exactly when the ring is
-    # gone, with a factor of two of room for the backend difference (19 to 400 px).
-    "water_ripple": {
-        "base": {"WATERTEST": "1", "SKYTEST": "1", "TOD": "0.4", "CAMY": "4", "CAMZ": "6",
-                 "PITCH": "-25", "CLOUDMODE": "0", "COVERAGE": "0"},
-        "variants": {
-            "off": {},
-            "on":  {"dump": {"WATERRIPPLE": "0,-3,0.8,1,0.8"}},
-        },
-        "pairs": [("off", "on", 0.12)],
-        "require": {"off": ["HE_DUMP_WATERTEST engine water plane added"],
-                    "on":  ["HE_DUMP_WATERTEST engine water plane added",
-                            "HE_DUMP_WATERRIPPLE 1 ring(s)"]},
     },
     # Underwater (Thema 205 step 4, docs/underwater-look-acceptance-2026-10-15.md): the
     # bowl lake of scripts/underwater_look_shots.py (HE_DUMP_WATERLAKE=bowl, surface at
@@ -421,6 +337,38 @@ CASES = {
             ("Snell's window is brighter than the reflection below the rim (Metal: rgb sum 557 vs 244)",
              lambda p: sum(p["window"]) > sum(p["below_rim"]) + 90),
         ]},
+    },
+    # Water Ripple node (Thema 179 Schritt 4, docs/water-physics-plan.md §14/§16): the
+    # shipped Engine/Materials/Water.hasset on a 40 m plane (HE_DUMP_WATERTEST), one ring
+    # of a crate's size at 0.8 s age written straight into the block (HE_DUMP_WATERRIPPLE,
+    # no physics, no time advance — the same string twice is the same image). Steps 1-3
+    # built the node and filled Metal/OpenGL; this step adds the three missing
+    # FillMaterialWater calls (D3D11Renderer.cpp:6443, D3D12Renderer.cpp:10201,
+    # VulkanRenderer.cpp:7755) — before them Vulkan bound sizeof(Lighting) bytes (the
+    # ABI tail was already there) but never copied the block in, so the ring was computed
+    # by the shader against a zeroed waterRipples.x (count 0) and the loop never ran: off
+    # and on were byte-identical. "off" (no ring) is the same picture as before Schritt 3's
+    # shader change touched this material (the branch is dead at count 0, §14.3's Mac
+    # byte-identical control).
+    #
+    # Judged at half the measured number, the convention every other case here follows.
+    # Measured on this exact case: RTX 4070 (real Vulkan, driver 1.4.341, 12.10.2026) off vs
+    # on mean |Δ| 0.2445 (max 104, 51702 px, 2.6 % of pixels off by more than 2); lavapipe
+    # (llvmpipe LLVM 20.1.2, Vulkan 1.4.318, CI run 38213877852 on ff3411bd) mean |Δ| 0.2451
+    # (max 104, 51289 px, 2.603 %). Before the three FillMaterialWater calls of Schritt 4,
+    # off and on were byte-identical (mean |Δ| 0), so 0.12 fails exactly when the ring is
+    # gone, with a factor of two of room for the backend difference (19 to 400 px).
+    "water_ripple": {
+        "base": {"WATERTEST": "1", "SKYTEST": "1", "TOD": "0.4", "CAMY": "4", "CAMZ": "6",
+                 "PITCH": "-25", "CLOUDMODE": "0", "COVERAGE": "0"},
+        "variants": {
+            "off": {},
+            "on":  {"dump": {"WATERRIPPLE": "0,-3,0.8,1,0.8"}},
+        },
+        "pairs": [("off", "on", 0.12)],
+        "require": {"off": ["HE_DUMP_WATERTEST engine water plane added"],
+                    "on":  ["HE_DUMP_WATERTEST engine water plane added",
+                            "HE_DUMP_WATERRIPPLE 1 ring(s)"]},
     },
     # Volumetric fog (Thema 225 step 5, docs/volumetric-fog-plan.md, docs/volumetric-fog-vulkan-2026-11-02.md):
     # the FOGTEST "slits" witness (a 14 m wall with three 1.2 m slits 14 m ahead of the camera at

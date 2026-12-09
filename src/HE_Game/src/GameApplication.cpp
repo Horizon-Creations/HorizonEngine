@@ -1710,6 +1710,7 @@ void GameApplication::updateLandscape(float dt)
 		renderer()->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
 			if (m_world) m_landscape.buildRenderFrame(vp, m_world->origin(), zeroToOne, out);
 		});
+		m_landscape.setReliefLod(renderer()->GetCapabilities().landscapeSkirts);   // flat ground coarse, where the skirts are drawn
 		// A backend that can swap the far data alone lets a render window move without emptying the tile atlas.
 		m_landscape.setWindowKeepsAtlas(renderer()->GetCapabilities().landscapeCoarseRevision);
 		m_landscapeBound = true;

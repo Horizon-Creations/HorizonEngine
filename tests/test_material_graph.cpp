@@ -2050,6 +2050,11 @@ TEST_CASE("tile landscape variant on D3D: the HLSL of the patch vertex and of th
 		// the landscape's images are read without a filter: no live sampler of theirs, the dead ones on s0
 		CHECK(fr.at("_heLsSlotTable_sampler") == "s0");
 		CHECK(fr.at("_heLsTileWeights0_sampler") == "s0");
+		// the baked far image (HE_LS_FAR) behind them, filtered: the one live sampler on s0 (heLandscapeWeights, s0's live user
+		// elsewhere, is gone in this variant); D3D12's landscape table covers t47..t56 (kLandscapeSrvCount)
+		CHECK(fr.at("heLsFarImage") == t(L::kHlslLandscapeFirstSrv + 9));
+		CHECK(fr.at("_heLsFarImage_sampler") == "s0");
+		CHECK(f.source.find("_heLandscapeWeights_sampler") == std::string::npos);
 		// nothing of the landscape's lands on a register a material binds (its own rows end at t46)
 		for (const auto& [name, reg] : fr)
 			if (name.rfind("heLs", 0) == 0) CHECK_MESSAGE(std::atoi(reg.c_str() + 1) >= static_cast<int>(L::kHlslLandscapeFirstSrv), name, " ", reg);
@@ -2124,6 +2129,12 @@ TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragm
 	}
 	const auto& spv = lib.landscapeFragment(0x326, gen.glsl, B::SpirV, false);
 	CHECK_MESSAGE(spv.ok, "landscapeFragment (SPIR-V) failed: ", spv.log);
+	// Vulkan's far image (HE_LS_FAR) has no sampler, like the nine before it: the fragment stage is at sixteen samplers on
+	// MoltenVK already. The variant filters it by hand and never asks for a sampler read of it.
+	const std::string spvFar = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, /*separateImages=*/true, false, /*farImage=*/true);
+	CHECK(spvFar.find("#define HE_LS_FAR_FETCH 1") != std::string::npos);
+	CHECK(spvFar.find("binding = 62) uniform texture2D heLsFarImage;") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, false, /*filtered=*/true, /*farImage=*/true).find("HE_LS_FAR_FETCH 1") == std::string::npos);
 }
 
 TEST_CASE("UI quad vertex cross-compiles for Metal and GL")

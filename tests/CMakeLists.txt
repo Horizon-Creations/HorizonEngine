@@ -74,6 +74,8 @@ add_executable(he_tests
     # TAA on D3D11/D3D12/Vulkan (Thema 78, Schritt 6): host jitter + the HLSL
     # velocity/resolve/sharpen drawn on WARP (Windows only for the latter).
     test_temporal_aa.cpp
+    # The deferred resolve's world position with the camera tens of km from the origin (topic 355, step 3).
+    test_resolve_reconstruct.cpp
     # Camera motion blur on D3D11/D3D12/Vulkan: the reprojection far from the origin, the HLSL on FXC.
     test_motion_blur.cpp
     test_upscaler_fallback.cpp
@@ -121,9 +123,8 @@ add_executable(he_tests
     # is a question only a pointer can answer.
     test_outliner_ui.cpp
     test_inspector_ui.cpp
-    # The Landscape panel's Foliage brush, driven the same way: mode well,
-    # Grow/Erase well, and a drag over a top-down viewport into the mask.
-    test_terrain_tools_ui.cpp
+    # Setup's rows on the landscape entity (Apply Group Meshes, Apply Foliage), driven the same way.
+    test_landscape_setup_rows_ui.cpp
     # The Spline mode's viewport tool and panel, driven headless like the Landscape
     # tools above (the real SplineTool, a real AppContext, a hand-fed mouse).
     test_spline_tool_ui.cpp
@@ -174,6 +175,7 @@ add_executable(he_tests
     # The reward moments: once per frame, once per build run, the fade.
     test_editor_rewards.cpp
     test_editorcamera.cpp
+    test_flythrough.cpp
     test_camera_bookmarks.cpp
     test_asset_thumbnail_cache.cpp
     test_rendergraph.cpp
@@ -232,7 +234,6 @@ add_executable(he_tests
     test_terrain_excavate.cpp
     # The refined level near the camera: Catmull-Rom between the samples,
     # displacement, the build/release life cycle and its budget.
-    test_terrain_tessellation.cpp
     # Greyscale heightmap → heights: the pixel path, the texture and file
     # wrappers (8/16-bit PGM, .r16), orientation and the down-sampling box.
     test_terrain_heightmap.cpp
@@ -322,9 +323,11 @@ add_executable(he_tests
     test_landscape_window.cpp
     test_landscape_cell_regions.cpp
     test_landscape_pack_build.cpp
+    test_landscape_scene_migration.cpp
     test_landscape_region_streaming.cpp
     test_landscape_store.cpp
     test_landscape_quadtree.cpp
+    test_landscape_relief.cpp
     test_landscape_render.cpp
     test_landscape_runtime.cpp
     test_landscape_shader.cpp
@@ -413,7 +416,6 @@ add_executable(he_tests
     # The game bakes the sky noise in the background while SDL starts (Thema 228)
     test_sky_noise_prewarm.cpp
     # The planner for the baked far-landscape material: needed resolution and the downscaling to a byte budget (Thema 228 request, for 326)
-    test_landscape_hlod_plan.cpp
     # Runtime Virtual Textures, CPU side: layout, page requests, dirty rects, pool/LRU, page table (Thema 333, step 1)
     test_rvt_core.cpp
     # The RVT read as a graph node: shared lookup, t40..t43 pins, no live sampler, FXC (Thema 333 step 3)
@@ -423,12 +425,10 @@ add_executable(he_tests
     # Block encoder for RVT cold pages: ASTC (Metal, step 6j) and BC7 (Windows, step 9)
     test_block_encode.cpp
     # The RVT change journal on TerrainComponent: strokes leave a rect, rebuilds leave all (Thema 333 step 4)
-    test_rvt_journal.cpp
     # RVT 2.0 step 3: what makes a page stale, derived from the page subgraphs (Thema 335)
     test_rvt_page_invalidation.cpp
     # RVT 2.0 step 4: the auto landscape material cut at Write/Read: base before the Write, snow/sand/puddles/trails after the Read (Thema 335)
     test_rvt_auto_landscape.cpp
-    test_rvt_base_bake.cpp
     # two real exports of a project, filtered and not; a no-op without HE_REACH_PROJECT
     test_bench_export_reach.cpp
     # BC1/BC4/BC5 next to BC7/BC3: enum + block math, encoders (2D and arrays), CPU decoders (Thema 180, Schritt 10)
@@ -439,8 +439,6 @@ add_executable(he_tests
     test_bench_landscape_arrays.cpp
     # size / encode time / zstd of ONE baked landscape tile map per side and format; a no-op without HE_BENCH_TILE_PNG (Thema 228, for 326)
     test_bench_hlod_tile.cpp
-    test_hlod_baker.cpp
-    test_hlod_assets.cpp
     test_async_streaming.cpp
     test_crash_handler.cpp
     test_logging.cpp
@@ -558,7 +556,6 @@ add_executable(he_tests
     test_collab_controller.cpp
     test_collab_settle.cpp
     test_collab_undo.cpp
-    test_terrain_sync.cpp
     test_editor_commands.cpp
     test_mcp_bridge.cpp
     test_mcp_lock_book.cpp
@@ -843,9 +840,6 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/HcWatch.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/GitController.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/CollabUndo.cpp
-    # Landscape grids over a session (test_terrain_sync.cpp): diff, patch, the
-    # host-ordered reconciliation. Scene + HorizonNet only, no ImGui.
-    ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainSync.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/CollabDocSync.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorAssetTypeCache.cpp
     # The Input Mapping panel's model: the decoded asset, its JSON codec and the
@@ -1044,12 +1038,14 @@ add_executable(he_tests
     # help table, the multi-edit diff, the HorizonCode class listing, the
     # Landscape tools) is already in this binary for the other panels.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/InspectorPanel.cpp
-    # The Landscape tools, for test_terrain_tools_ui.cpp: same AppContext, same
+    # The Landscape tools, for test_landscape_setup_rows_ui.cpp and test_landscape_world_ui.cpp: same AppContext, same
     # per-file HE_IMGUI_ENABLED. Everything they call (TerrainPaint/FoliagePaint
     # in HorizonScene, RenderWorld, the toolbar, the widgets) is already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
     # Its Setup tab's Far Landscape section (the bake itself is HorizonScene's).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeFarBake.cpp
+    # The camera flight's path (test_flythrough.cpp).
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorFlythrough.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
     # The Spline mode's tool, for test_spline_tool_ui.cpp: same AppContext, same
     # per-file HE_IMGUI_ENABLED; SplineEdit and the point gizmo are already here.
@@ -1158,8 +1154,10 @@ add_executable(he_tests
     # The profiler's Streaming tab and the editor's split/merge of streaming
     # cells, for test_streaming_view.cpp (Thema 153, Schritt 6). Its one
     # outside symbol, the Scene window's show flags, is stubbed in
-    # WidgetDesignerLinkStubs.cpp.
+    # WidgetDesignerLinkStubs.cpp. Its Bake Cell Proxies button calls CellProxyBake
+    # (the editor's bake of the cells' distant proxies, which needs AppContext only as a type).
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/StreamingDebugView.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/CellProxyBake.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/imgui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/imgui_draw.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/vendor/imgui/imgui_tables.cpp
@@ -1186,7 +1184,7 @@ set_source_files_properties(
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/TerrainTools.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/LandscapeWorldTools.cpp
     test_landscape_world_ui.cpp
-    test_terrain_tools_ui.cpp
+    test_landscape_setup_rows_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/SplineTool.cpp
     test_spline_tool_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/AudioMixerPanel.cpp

@@ -7,7 +7,6 @@
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/RenderExtractor.h>
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -62,10 +61,9 @@ public:
 	// CreateRvtPool never set it (A/B switch HE_RVT_PACK=0, or before the pool exists).
 	uint32_t RvtLayerChannels(int layer) const override;
 	bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
+	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override { m_rvtNear.set(terrainEntity, chunkEntities); }
-	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	// The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
 	// (DrawLandscape splits the frame's patches with HE::splitRvtTilePatches).
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
@@ -73,6 +71,11 @@ public:
 	HE::UUID   m_tileRvtConsumer{};
 	glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
 	float      m_tileRvtNearM = 0.0f;
+	// The second, coarser tier around it: the patches the first left that lie wholly inside this rectangle.
+	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+	{ m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
+	HE::UUID   m_tileRvtFarConsumer{};
+	glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
 	bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
 	                       std::vector<uint8_t>& rgba) override;
@@ -533,9 +536,6 @@ private:
 	bool         ensureRvtPackPipeline();
 	struct RvtTable { unsigned int tex = 0; uint32_t side = 0, mips = 0; };
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;   // per consumer material
-	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;    // per landscape entity
-	HE::RvtNearChunks                      m_rvtNear;     // SetRvtNearChunks: chunks that keep their material
 	void         BindRvtForDraw(const HE::UUID& material);
 	unsigned int m_clusterSSBO[3]   = { 0, 0, 0 }; // lights, grid, index list
 	void         CreateClusterSSBOs();
@@ -1531,15 +1531,14 @@ private:
 	size_t       m_giTriCap          = 0;
 	unsigned int m_giInstanceSSBO    = 0;
 	int          m_giInstanceCount   = 0;
-	// The landscape's height field for the shadow kernel (kGiHeightfieldGLSL): with it the shadow kernel's
-	// instance list leaves the terrain chunks out. HE_GI_HEIGHTFIELD=0 = off.
+	// The landscape's height field for the shadow kernel (kGiHeightfieldGLSL). HE_GI_HEIGHTFIELD=0 = off.
 	bool EnsureGiHeightfield(const GiHeightfield& hf);
 	unsigned int m_giHfTex = 0;
 	unsigned long long m_giHfVersion = 0, m_giHfKey = ~0ull;
 	int          m_giHfTopLevel = 0;
 	float        m_giHfMaxH = 0.0f;
 	bool         m_giHfActive = false;
-	bool         m_giShadowSep = false;   // the shadow kernel walks m_giShadowInstanceSSBO (thinned / without chunks)
+	bool         m_giShadowSep = false;   // the shadow kernel walks m_giShadowInstanceSSBO (thinned by distance)
 	std::vector<GIInstanceGpu> m_giShadowInstancesCpu;
 	unsigned int m_giShadowInstanceSSBO = 0;
 	int          m_giShadowInstanceCount = 0;

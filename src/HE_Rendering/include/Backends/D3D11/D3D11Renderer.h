@@ -45,9 +45,6 @@ public:
     uint32_t RvtLayerChannels(int layer) const override;
     bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
     bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-    void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-    void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override;
-    void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override;
     // The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
     // (DrawScene's drawGroundMaterial splits the frame's patches with HE::splitRvtTilePatches).
     void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
@@ -55,6 +52,11 @@ public:
     HE::UUID   m_tileRvtConsumer{};
     glm::dvec2 m_tileRvtMin{ 0.0 }, m_tileRvtMax{ 0.0 };
     float      m_tileRvtNearM = 0.0f;
+    // The second, coarser tier around it: the patches the first left that lie wholly inside this rectangle.
+    void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
+    { m_tileRvtFarConsumer = consumerMaterial; m_tileRvtFarMin = minXZ; m_tileRvtFarMax = maxXZ; }
+    HE::UUID   m_tileRvtFarConsumer{};
+    glm::dvec2 m_tileRvtFarMin{ 0.0 }, m_tileRvtFarMax{ 0.0 };
     void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
     // One page through the lean page pass (RenderSceneImage routes camera.rvtSlot >= 0 here).
     bool  RenderRvtPage(const EditorCameraOverride& camera, uint32_t px);

@@ -6,6 +6,8 @@
 #include "HorizonScene/LandscapeNavigation.h"
 #include "HorizonScene/LandscapePhysics.h"
 #include "HorizonScene/LandscapeQuadtree.h"
+#include "HorizonScene/LandscapeMeter.h"
+#include "HorizonScene/LandscapeRelief.h"
 #include "HorizonScene/LandscapeSource.h"
 #include "HorizonScene/LandscapeStore.h"
 #include "HorizonScene/LandscapeWater.h"
@@ -18,6 +20,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -53,6 +56,12 @@ struct LandscapeRuntimeConfig
 	// multiple of atlasWindow, at least four of them; 0 = always the whole world. A world that fits is drawn exactly as without one.
 	int      renderWindowTiles = 256;
 	size_t   maxUploadsPerFrame = 8;
+	// The coarsest cell a flat node may be drawn with (setReliefLod): larger triangles change the picture near the camera
+	// (LandscapeRuntime.cpp, the flat rule).
+	float    reliefMaxCellM = 32.0f;
+	// A tile farther than this (or than the farthest reader of decoded tiles, whichever is more) from the camera and every
+	// physics / navigation anchor keeps its place in the atlas and no decoded copy (LandscapeStore::shedData). 0 = all keep it.
+	float    cpuDataRadiusM = 3000.0f;
 	float    heightMinM = 0.0f;               // metres of a stored height 0 ...
 	float    heightScaleM = 3000.0f;          // ... and of 65535 above it
 	// World-UV ground: the albedo array of this texture group (HE::AutoLandscapeGroupId), one tile per `textureMeters`; -1 = flat colours.
@@ -81,6 +90,7 @@ struct LandscapeFrame
 		float    size = 0.0f;         // node edge in metres
 		float    morphStart = 0.0f;   // distances (landscapeMorphDistance) between which the odd vertices morph, see LandscapeQuadtree.h
 		float    morphEnd = 0.0f;
+		bool     skirt = false;       // LandscapePatch::skirt
 	};
 	bool                              active = false;
 	std::vector<Patch>                patches;
@@ -162,6 +172,7 @@ public:
 	// reads it (HorizonWorld::landscapeRuntime()) and turns it into the GI shadow kernel's HE::GiHeightfield. Inactive
 	// (LandscapeGiHeightfield::active() == false) until the first window finishes building.
 	const LandscapeGiHeightfield& giHeightfield() const { return m_gi.heightfield(); }
+	const LandscapeGiHeightfield& giFarHeightfield() const { return m_gi.farHeightfield(); }   // the ground past the clipmap (LandscapeGi.h)
 	const LandscapeGiStats&       giStats() const { return m_gi.stats(); }
 
 	// Navigation (step 3). With a config the runtime builds a tiled navmesh around the anchors (LandscapeNavigation.h); null takes it away. Anchors
@@ -204,6 +215,10 @@ public:
 	// The whole world's edge lengths in metres (not the render window's).
 	glm::dvec2 worldSizeM() const;
 	LandscapeEditSource* edits() const { return m_edits.get(); }
+	// The same overlay, kept alive by the caller: a far bake on a worker reads it while the runtime may be reset.
+	std::shared_ptr<LandscapeEditSource> editsShared() const { return m_edits; }
+	// Counts every change of the far data (coarseChanged): the editor's automatic far bake watches it.
+	uint64_t coarseRevision() const { return m_coarseRevision; }
 	const std::filesystem::path& packFile() const { return m_packFile; }
 	void tilesReplaced(const std::vector<std::pair<LandscapeTileKey, std::shared_ptr<const LandscapeTile>>>& tiles);
 	void coarseChanged(const std::vector<LandscapeTileKey>* keys = nullptr);   // `keys`: the tiles whose far data changed (takeChangedTiles names them)
@@ -221,6 +236,23 @@ public:
 	const LandscapeAtlas*  atlas() const { return m_atlas.get(); }
 	const LandscapeQuadtreeConfig& quadtree() const { return m_quadtree; }
 	const LandscapeRuntimeConfig&  config() const { return m_config; }
+	// Flat ground is drawn with coarser patches (LandscapeRelief.h, LandscapeNodeFlat). Off by default: the patches then
+	// carry LandscapePatch::skirt, which only a renderer with Capabilities::landscapeSkirts draws, so the owner turns it on
+	// for such a renderer. HE_LANDSCAPE_RELIEF_LOD=0 keeps it off (the A/B).
+	void setReliefLod(bool on);
+	bool reliefLod() const { return m_reliefLod; }
+	// The rectangles (absolute min x, min z, max x, max z) whose inside is drawn differently from their outside: the virtual
+	// texture tiers of the ground (RvtLandscape names them each tick; index 0 the fine one, 1 the far one; a zero-size
+	// rectangle = none). A flat node that crosses the edge of one is split there like any other, so a tier is not lost to a
+	// patch that is larger than it: on flat ground the whole world is otherwise ONE patch, which lies in no tier. Const: it is
+	// the reader of the world's runtime who knows them.
+	void setTierRects(const glm::dvec4& fine, const glm::dvec4& far_) const { m_tierRects[0] = fine; m_tierRects[1] = far_; }
+	// What the streaming costs a frame and how late the ground is (LandscapeMeter.h). resetMeter() starts a measurement.
+	const LandscapeMeter& meter() const { return m_meter; }
+	// Where the landscape's memory is, in a line: the tiles decoded on the CPU, the atlas the renderer holds for them (as
+	// allocated: every slot, used or not), the coarse world. Megabytes.
+	std::string memoryReport() const;
+	void resetMeter() { m_meter.reset(); }
 	// How often update() tried to start from a pack (a failing pack counts once, not once a frame).
 	int beginAttempts() const { return m_beginAttempts; }
 
@@ -231,6 +263,27 @@ private:
 	std::filesystem::path          m_projectRoot;
 	LandscapeRuntimeConfig         m_config;
 	LandscapeQuadtreeConfig        m_quadtree;
+	bool                           m_reliefLod = false;
+	mutable glm::dvec4             m_tierRects[2] = { glm::dvec4(0.0), glm::dvec4(0.0) };   // setTierRects
+	// The relief of the levels above the tiles (updateCoarseRelief).
+	struct CoarseRelief
+	{
+		struct Level { int nx = 0, nz = 0; std::vector<float> error; };   // per node, height steps
+		const LandscapeCoarseWorld* of = nullptr;
+		uint64_t                    revision = 0;
+		std::vector<Level>          levels;   // [i - 1]: the coarse grid i (level tileLevels + 1 + i) against grid 0
+	};
+	std::shared_ptr<const CoarseRelief>              m_coarseRelief;      // of the coarse window drawn now, else null
+	std::future<std::shared_ptr<const CoarseRelief>> m_coarseReliefJob;
+	std::vector<std::vector<uint16_t>>               m_roughCount;        // [level - tileLevels - 1][node]: rough tiles in memory under it
+	std::vector<int>                                 m_roughNx;
+	bool                                             m_roughDirty = true;
+	LandscapeTileKey                                 m_roughWin{ 0, 0 };
+	void  updateCoarseRelief();
+	float reliefToleranceSteps() const;
+	LandscapeMeter                 m_meter;
+	float                          m_frameSelectMs = 0.0f, m_framePackMs = 0.0f, m_frameStarvedPct = -1.0f;   // since the last update()
+	int                            m_frameSelections = 0, m_frameUploads = 0;
 	std::unique_ptr<LandscapeStore> m_store;
 	std::unique_ptr<LandscapeAtlas> m_atlas;
 	glm::dvec3 m_camera{ 0.0 };
@@ -266,6 +319,8 @@ private:
 	std::string                              m_materialPath;                    // its asset path when it is the texture group's
 	uint32_t                                 m_landscapeEntity = 0xFFFFFFFEu;   // PhysicsWorld::kGroundOwner until a component names the entity
 	mutable std::unordered_set<LandscapeTileKey, LandscapeTileKeyHash> m_changedTiles;   // takeChangedTiles
+	// What each tile in the atlas would lose at a coarser level (LandscapeRelief.h), made when the tile is uploaded.
+	std::unordered_map<LandscapeTileKey, LandscapeTileRelief, LandscapeTileKeyHash> m_relief;
 	std::vector<LandscapeAtlas::Upload>      m_pendingUploads;
 	std::vector<LandscapeAtlas::Release>     m_pendingReleases;
 	std::vector<LandscapeAtlas::TableUpdate> m_pendingTable;

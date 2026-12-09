@@ -106,7 +106,7 @@ struct ProfSceneCounters
 };
 
 // Mesh-streaming counters: how often a landscape's meshes are rebuilt on the CPU and
-// re-created on the GPU. Producers sit in HE_Scene (TerrainSystem, LODSystem) and in
+// re-created on the GPU. Producers sit in HE_Scene (LODSystem) and in
 // the renderer backends, so the live totals live behind one HE_API function (one
 // instance across the DLLs). Relaxed atomics: the producers are on the main thread
 // today, the atomics only keep a future worker thread honest.

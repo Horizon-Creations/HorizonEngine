@@ -682,8 +682,6 @@ static json profileToJson(const ExportProfile& p)
 	j["bakeFarLandscape"]      = p.bakeFarLandscape;
 	j["farLandscapeBudgetMB"]  = p.farLandscapeBudgetMB;
 	j["bakeCellHlod"]          = p.bakeCellHlod;
-	j["bakeRvtBase"]           = p.bakeRvtBase;
-	j["rvtBaseBudgetMB"]       = p.rvtBaseBudgetMB;
 	j["onlyReferenced"]        = p.onlyReferenced;
 	j["alwaysIncludePatterns"] = p.alwaysIncludePatterns;
 	return j;
@@ -725,9 +723,6 @@ static ExportProfile profileFromJson(const json& j)
 	p.bakeCellHlod          = jsonBool(j, "bakeCellHlod", true);
 	p.farLandscapeBudgetMB  = (j.contains("farLandscapeBudgetMB") && j["farLandscapeBudgetMB"].is_number_integer())
 	                              ? std::clamp(j["farLandscapeBudgetMB"].get<int>(), 16, 16384) : 512;
-	p.bakeRvtBase           = jsonBool(j, "bakeRvtBase", true);
-	p.rvtBaseBudgetMB       = (j.contains("rvtBaseBudgetMB") && j["rvtBaseBudgetMB"].is_number_integer())
-	                              ? std::clamp(j["rvtBaseBudgetMB"].get<int>(), 16, 16384) : 256;
 	p.onlyReferenced        = jsonBool(j, "onlyReferenced", true);
 	if (auto it = j.find("alwaysIncludePatterns"); it != j.end() && it->is_array())
 		for (const auto& e : *it)
@@ -1941,8 +1936,8 @@ static json startupSceneJson(ProjectPreset preset)
 		// A Static rigid body and DELIBERATELY NO ColliderComponent. That is not
 		// an omission, it is the only shape that matches: a Box collider uses its
 		// AUTHORED half extents and ignores the entity's scale entirely (see the
-		// KNOWN LIMITATION note in PhysicsWorld::buildColliderShape — Mesh, Hull
-		// and Height Field scale, the three primitives do not). An authored box
+		// KNOWN LIMITATION note in PhysicsWorld::buildColliderShape — Mesh and
+		// Hull scale, the three primitives do not). An authored box
 		// under a 60x0.5x60 floor was therefore a 1 m cube in the middle of it,
 		// and the player walked off it and fell through the world. Left without
 		// one, the fallback builds the box from the composed world scale, and

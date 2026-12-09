@@ -547,7 +547,7 @@ std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint1
 {
     // Keyed by the field's identity, not the landscape's address: a landscape built where another one stood (a region
     // terrain assembled again, a scene loaded again) has that address, often that height buffer and the same revision.
-    struct Entry { uint64_t field; uint16_t body; uint64_t revision, ground; const float* heights; size_t count;
+    struct Entry { uint64_t field; uint16_t body; uint64_t revision; const float* heights; size_t count;
                    std::shared_ptr<const StreamPool> pool; };
     static std::mutex mutex;
     static std::vector<Entry> cache;      // a handful: one per stream being looked at
@@ -555,7 +555,7 @@ std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint1
     {
         std::lock_guard<std::mutex> lock(mutex);
         for (const Entry& e : cache)
-            if (e.field == f.identity.value && e.body == body && e.revision == f.revision && e.ground == tc.builtFieldVersion &&
+            if (e.field == f.identity.value && e.body == body && e.revision == f.revision &&
                 e.heights == tc.sculptHeights.data() && e.count == tc.sculptHeights.size())
                 return e.pool;
     }
@@ -619,7 +619,7 @@ std::shared_ptr<const StreamPool> streamPoolOf(const TerrainComponent& tc, uint1
     }
     std::lock_guard<std::mutex> lock(mutex);
     if (cache.size() >= 16) cache.erase(cache.begin());
-    cache.push_back({ f.identity.value, body, f.revision, tc.builtFieldVersion, tc.sculptHeights.data(), tc.sculptHeights.size(), pool });
+    cache.push_back({ f.identity.value, body, f.revision, tc.sculptHeights.data(), tc.sculptHeights.size(), pool });
     return pool;
 }
 
