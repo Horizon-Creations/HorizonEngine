@@ -20,7 +20,8 @@ namespace HE
 //
 // Anchors keep ground under them within `radius` (1.5 km), and ground stays until every anchor is beyond radius * keepFactor,
 // the same hysteresis the store uses. Ground is built from the store's resident tiles only, nearest first and at most
-// `maxBuildsPerUpdate` per update (a shape build is real work on the stepping thread; how much has not been measured).
+// `maxBuildsPerUpdate` per update (a shape build is real work on the stepping thread; how much has not been measured). Ground of
+// a tile that changed (a sculpt) is built again the same way.
 //
 // Order in a frame: LandscapeStore::update, then update() here, then PhysicsWorld::step. A body that steps over a tile whose
 // ground is not there yet falls through it: holdsAt() is the test for PhysicsWorld::setRegionHold that keeps such bodies out of
@@ -74,7 +75,8 @@ public:
 
 private:
 	LandscapePhysicsConfig m_config;
-	std::unordered_map<uint64_t, LandscapeTileKey> m_fields;   // by packed key
+	struct Field { LandscapeTileKey key; uint64_t serial = 0; };   // serial: the tile content it was built from
+	std::unordered_map<uint64_t, Field> m_fields;                  // by packed key
 	LandscapePhysicsStats m_stats;
 };
 

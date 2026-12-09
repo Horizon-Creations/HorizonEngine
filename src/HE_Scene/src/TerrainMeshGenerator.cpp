@@ -404,8 +404,8 @@ namespace
 
     // Is a coarser `N`-vertex-per-side grid an exact power-of-two stride subset of a
     // `baseN`-vertex-per-side grid built over the same (u0,v0,u1,v1)? True for the chunk LOD
-    // sequence `verts = lod0Cells>>k + 1` (65, 33, 17, 9, …) that TerrainSystem::buildChunk
-    // generates; false (and the caller falls back to resampling) for anything else.
+    // sequence `verts = lod0Cells>>k + 1` (65, 33, 17, 9, …);
+    // false (and the caller falls back to resampling) for anything else.
     bool strideOf(uint32_t baseN, uint32_t N, uint32_t& stride)
     {
         if (baseN < 2 || N < 2 || N > baseN) return false;

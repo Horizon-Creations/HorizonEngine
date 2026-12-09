@@ -4,6 +4,7 @@
 #include <ContentManager/ContentManager.h>
 #include <MaterialGraph/MatCpuEval.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/UIEffectMaterials.h>
 #include <Backends/Software/SoftwareRenderer.h>
 #include <UIWidget/UIElements.h>
 #include <UIWidget/UIWidgetTree.h>
@@ -378,4 +379,277 @@ TEST_CASE("CPU material: a Time material keeps the widget manager animating")
     };
     CHECK(animates(materialPath(true, "Clock.hasset")));
     CHECK_FALSE(animates(materialPath(false, "Still.hasset")));
+}
+
+// ── The ready-made UI materials (Thema 342, UIEffectMaterials.h) ─────────────
+// Their three rules, checked: each compiles for the GPU in the UI domain with
+// exactly the knobs it promises and no texture, and each runs on the CPU.
+TEST_CASE("UI effect materials: every one compiles for the GPU and for the software renderer")
+{
+    for (int i = 0; i < static_cast<int>(HE::UIEffectMaterial::COUNT); ++i)
+    {
+        const auto kind = static_cast<HE::UIEffectMaterial>(i);
+        CAPTURE(std::string(HE::uiEffectMaterialName(kind)));
+        const MaterialGraph g = HE::buildUIEffectMaterial(kind);
+
+        const HE::MatShaderGen gen = HE::generateFragment(g);
+        CHECK_FALSE(gen.glsl.empty());
+        CHECK(gen.domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+        CHECK(gen.textures.empty());
+        std::vector<std::string> got;
+        for (const HE::MatParamSlot& s : gen.params) got.push_back(s.name);
+        std::vector<std::string> want = HE::uiEffectMaterialParams(kind);
+        std::sort(got.begin(), got.end());
+        std::sort(want.begin(), want.end());
+        CHECK(got == want);
+
+        HE::MatCpuProgram p;
+        std::string err;
+        CHECK_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+    }
+    CHECK(HE::uiEffectMaterialPath(HE::UIEffectMaterial::Glow) == "Engine/Materials/UI_Glow.hasset");
+}
+
+// The generated material is only the LIGHT, drawn on a quad over the element
+// (it used to replace the element's surface, which cost the element its
+// texture, border, gradient, corners and alpha): alpha 0 wherever no state
+// asks for light, the light's own colour where one does.
+TEST_CASE("UI radial fill material: a pie clockwise from the start, amount and alpha off the quad")
+{
+    const MaterialGraph g = HE::buildUIRadialFillMaterial();
+    const HE::MatShaderGen gen = HE::generateFragment(g);
+    CHECK_FALSE(gen.glsl.empty());
+    CHECK(gen.params.empty());          // nothing shared between two bars
+    HE::MatCpuProgram p;
+    std::string err;
+    REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+
+    const glm::vec3 fill(0.2f, 0.9f, 0.5f);
+    // The four directions, 30 px out from the middle of a 100 px square.
+    const glm::vec2 right(0.8f, 0.5f), left(0.2f, 0.5f);
+    // Slightly off the axes, so no sample sits on a line's antialiased pixel.
+    const glm::vec2 upRight(0.7f, 0.3f), downRight(0.7f, 0.7f), downLeft(0.3f, 0.7f), upLeft(0.3f, 0.3f);
+    const auto at = [&](float amount, float startTurns, glm::vec2 uv, float alpha = 1.0f)
+    {
+        HE::MatCpuElement e; e.size = { 100.0f, 100.0f };
+        e.state = { amount, startTurns, alpha, 0.0f };
+        return run(p, uv, e, fill);
+    };
+
+    // A quarter from the top: only the upper right.
+    CHECK(approx(at(0.25f, 0.0f, upRight).a, 1.0f));
+    CHECK(approx(at(0.25f, 0.0f, downRight).a, 0.0f));
+    CHECK(approx(at(0.25f, 0.0f, downLeft).a, 0.0f));
+    CHECK(approx(at(0.25f, 0.0f, upLeft).a, 0.0f));
+    // Half: the right side.
+    CHECK(approx(at(0.5f, 0.0f, right).a, 1.0f));
+    CHECK(approx(at(0.5f, 0.0f, left).a, 0.0f));
+    // Three quarters: everything but the upper left (the union past half a turn).
+    CHECK(approx(at(0.75f, 0.0f, upRight).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, downRight).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, downLeft).a, 1.0f));
+    CHECK(approx(at(0.75f, 0.0f, upLeft).a, 0.0f));
+    // Started a quarter turn on (from the right): a quarter is the lower right.
+    CHECK(approx(at(0.25f, 0.25f, downRight).a, 1.0f));
+    CHECK(approx(at(0.25f, 0.25f, upRight).a, 0.0f));
+    // The colour is the quad's, the alpha is what the quad says.
+    const glm::vec4 c = at(0.5f, 0.0f, right, 0.4f);
+    CHECK(approx(c.g, 0.9f));
+    CHECK(approx(c.a, 0.4f));
+    // Outside the rounded outline there is nothing: a circle's corner.
+    HE::MatCpuElement round; round.size = { 100.0f, 100.0f }; round.radius = glm::vec4(50.0f);
+    round.state = { 0.75f, 0.0f, 1.0f, 0.0f };
+    CHECK(approx(run(p, { 0.95f, 0.05f }, round, fill).a, 0.0f));
+}
+
+TEST_CASE("UI state effect material: light only, glow and sheen each answer to their own state")
+{
+    HE::UIStateEffect fx[static_cast<int>(HE::UIEffectState::COUNT)];
+    CHECK(HE::uiStateEffectMaterialPath(fx).empty());            // nothing set, no material
+    // Desaturate is done on the quad colours and needs no shader.
+    fx[(int)HE::UIEffectState::Disabled].desaturate = 1.0f;
+    CHECK(HE::uiStateEffectMaterialPath(fx).empty());
+    fx[(int)HE::UIEffectState::Hovered].glow        = { 0.0f, 0.0f, 1.0f, 1.0f };
+    fx[(int)HE::UIEffectState::Focused].sheen       = 0.5f;
+    const std::string path = HE::uiStateEffectMaterialPath(fx);
+    CHECK_FALSE(path.empty());
+
+    const MaterialGraph g = HE::buildUIStateEffectMaterial(fx);
+    const HE::MatShaderGen gen = HE::generateFragment(g);
+    CHECK_FALSE(gen.glsl.empty());
+    CHECK(gen.domain == static_cast<uint8_t>(HE::MatDomain::UserInterface));
+    CHECK(gen.textures.empty());
+    // The numbers are parameters, only what is ON shapes the shader: other
+    // numbers on the same settings give the same source (one pipeline), and
+    // the element's values are the defaults, so the graph alone shows them.
+    CHECK(gen.params.size() == 3);                               // glow colour + strength, sheen
+    {
+        HE::UIStateEffect same[static_cast<int>(HE::UIEffectState::COUNT)];
+        same[(int)HE::UIEffectState::Hovered].glow  = { 1.0f, 0.5f, 0.0f, 0.3f };
+        same[(int)HE::UIEffectState::Focused].sheen = 0.9f;
+        CHECK(HE::generateFragment(HE::buildUIStateEffectMaterial(same)).glsl == gen.glsl);
+        int used = 0;
+        for (const auto& k : HE::uiStateEffectMaterialParams(same)) used += k.used ? 1 : 0;
+        CHECK(used == 3);
+    }
+    HE::MatCpuProgram p;
+    std::string err;
+    REQUIRE_MESSAGE(p.compile(g, {}, nullptr, &err), err);
+
+    const glm::vec3 base(0.2f, 0.3f, 0.4f);                      // the quad's colour: must not show
+    HE::MatCpuElement rest; rest.size = { 100.0f, 40.0f };
+    const glm::vec2 edge(0.5f, 0.05f), middle(0.5f, 0.5f);       // 2 px and 20 px in
+
+    // At rest nothing is drawn, anywhere and at any time.
+    CHECK(approx(run(p, edge, rest, base, 1.0f).a, 0.0f));
+    CHECK(approx(run(p, { 0.5f, 0.5f }, rest, base, 1.0f).a, 0.0f));
+
+    HE::MatCpuElement hover = rest; hover.state.x = 1.0f;
+    const glm::vec4 lit = run(p, edge, hover, base);
+    CHECK(lit.a > 0.5f);                                         // light at the edge…
+    CHECK(lit.b > 0.95f);                                        // …blue…
+    CHECK(lit.r < 0.05f);                                        // …and only blue, not the quad's colour
+    CHECK(approx(run(p, middle, hover, base).a, 0.0f));          // 12 px wide, the middle is past it
+    // Half hovered is half the light: the Transition blend reaches the shader.
+    HE::MatCpuElement half = rest; half.state.x = 0.5f;
+    CHECK(approx(run(p, edge, half, base).a, lit.a * 0.5f));
+
+    // Focused: the bar is at 0.7 at t = 1 s (the ready-made Sheen's timing);
+    // u + 0.4 v = 0.7 in the middle row is u = 0.5.
+    HE::MatCpuElement focus = rest; focus.state.z = 1.0f;
+    const glm::vec4 band = run(p, middle, focus, base, 1.0f);
+    CHECK(approx(band.a, 0.5f));
+    CHECK(band.r > 0.95f);                                       // white
+    CHECK(approx(run(p, { 0.1f, 0.5f }, focus, base, 1.0f).a, 0.0f));
+
+    // Other values, another material; the same values, the same one.
+    HE::UIStateEffect other[static_cast<int>(HE::UIEffectState::COUNT)];
+    other[(int)HE::UIEffectState::Hovered].glow = { 0.0f, 0.0f, 1.0f, 0.5f };
+    CHECK(HE::uiStateEffectMaterialPath(other) != path);
+    CHECK(HE::uiStateEffectMaterialPath(fx) == path);
+}
+
+TEST_CASE("UI effect materials: each does what its name says, on the element's own colour")
+{
+    const glm::vec3 base(0.2f, 0.3f, 0.4f);
+    const auto compiled = [](HE::UIEffectMaterial kind) {
+        HE::MatCpuProgram p;
+        std::string err;
+        REQUIRE_MESSAGE(p.compile(HE::buildUIEffectMaterial(kind), {}, nullptr, &err), err);
+        return p;
+    };
+
+    SUBCASE("Sheen: a band where the bar is, the plain colour everywhere else")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Sheen);
+        // Speed 0.5, so at t = 1 s the cycle is half way: the bar sits at 0.7.
+        const glm::vec4 on  = run(p, { 0.7f, 0.0f }, {}, base, 1.0f);
+        const glm::vec4 off = run(p, { 0.1f, 0.0f }, {}, base, 1.0f);
+        CHECK(approx(on.r, base.r + 0.4f));          // Strength, in full
+        CHECK(approx(off.r, base.r));
+        CHECK(approx(off.b, base.b));
+        // …and at the start of a cycle the bar is off the element entirely.
+        CHECK(approx(run(p, { 0.0f, 0.0f }, {}, base, 0.0f).r, base.r));
+    }
+    SUBCASE("Pulse: between Min and the full colour, one breath per second")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Pulse);
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.25f).g == doctest::Approx(base.g).epsilon(0.001));
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.75f).g == doctest::Approx(base.g * 0.6f).epsilon(0.001));
+        CHECK(run(p, { 0.5f, 0.5f }, {}, base, 0.0f).g  == doctest::Approx(base.g * 0.8f).epsilon(0.001));
+    }
+    SUBCASE("Glow: along the edge, faint at rest and stronger under the pointer")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Glow);
+        HE::MatCpuElement rest;  rest.size = { 100.0f, 40.0f };
+        HE::MatCpuElement hover = rest; hover.state.x = 1.0f;
+        const glm::vec2 edge(0.5f, 0.05f), middle(0.5f, 0.5f);   // 2 px and 20 px in
+        CHECK(run(p, edge, rest, base).b  > base.b + 0.01f);
+        CHECK(run(p, edge, hover, base).b > run(p, edge, rest, base).b + 0.1f);
+        // Width is 12 px: the middle of a 40 px element is past it, hovered or not.
+        CHECK(approx(run(p, middle, hover, base).b, base.b));
+        CHECK(approx(run(p, middle, hover, base).r, base.r));
+    }
+    SUBCASE("Dissolve: Amount 0 keeps everything, 1 keeps nothing, in between a share")
+    {
+        HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Dissolve);
+        // A real size: every sample is pixels inside the outline the material cuts to.
+        HE::MatCpuElement big; big.size = { 200.0f, 200.0f };
+        const auto kept = [&](float amount) {
+            p.bindParams({ "Amount" }, { amount, 0, 0, 0 });
+            int n = 0;
+            for (int y = 0; y < 20; ++y)
+                for (int x = 0; x < 20; ++x)
+                    if (run(p, { (x + 0.5f) / 20.0f, (y + 0.5f) / 20.0f }, big, base).a > 0.5f) ++n;
+            return n;
+        };
+        CHECK(kept(0.0f) == 400);
+        CHECK(kept(1.0f) == 0);
+        const int some = kept(0.3f);
+        CHECK(some > 200);
+        CHECK(some < 360);
+        // The colour is the element's, untouched: only the alpha is the effect.
+        CHECK(approx(run(p, { 0.5f, 0.5f }, {}, base).r, base.r));
+    }
+    SUBCASE("Glass: reads what is behind the element")
+    {
+        CHECK(compiled(HE::UIEffectMaterial::Glass).usesBackdrop());
+    }
+    SUBCASE("Stripes: a stripe every 2 x Size pixels along the diagonal, and it runs")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Stripes);
+        HE::MatCpuElement el; el.size = { 100.0f, 20.0f };
+        CHECK(approx(run(p, { 0.16f, 0.0f }, el, base, 0.0f).r, base.r + 0.25f));   // 16 px along: mid stripe
+        CHECK(approx(run(p, { 0.0f, 0.0f }, el, base, 0.0f).r, base.r));            // between two
+        // Speed 40 px/s: after 0.4 s the stripe that was 16 px away is here.
+        CHECK(approx(run(p, { 0.0f, 0.0f }, el, base, 0.4f).r, base.r + 0.25f));
+    }
+    SUBCASE("Scanlines: dark on the line, the plain colour between two")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Scanlines);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        CHECK(approx(run(p, { 0.5f, 0.0f }, el, base, 0.0f).g, base.g * 0.7f));
+        // 2 px on, Spacing 4. Loose: the divisor's zero guard moves it a hair.
+        CHECK(run(p, { 0.5f, 0.05f }, el, base, 0.0f).g == doctest::Approx(base.g).epsilon(0.001));
+    }
+    SUBCASE("Ripple: rings round the middle, round on an element that is not square")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Ripple);
+        HE::MatCpuElement el; el.size = { 200.0f, 100.0f };
+        CHECK(approx(run(p, { 0.5f, 0.5f }, el, base, 0.0f).r, base.r));            // the middle: between rings
+        CHECK(run(p, { 0.6f, 0.5f }, el, base, 0.0f).r == doctest::Approx(base.r + 0.3f).epsilon(0.001));   // 20 px right: a crest
+        CHECK(run(p, { 0.5f, 0.7f }, el, base, 0.0f).r == doctest::Approx(base.r + 0.3f).epsilon(0.001));   // 20 px down: the same crest
+    }
+    SUBCASE("Spinner: an arc on the largest ring that fits, going round, nothing in the middle")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Spinner);
+        HE::MatCpuElement el; el.size = { 200.0f, 100.0f };
+        // The ring is 48 px out (half the height less half of Thickness 4).
+        const glm::vec2 right(0.74f, 0.5f), left(0.26f, 0.5f), bottom(0.5f, 0.98f), middle(0.5f, 0.5f);
+        CHECK(run(p, right, el, base, 0.0f).a == doctest::Approx(1.0f).epsilon(0.001));   // the head starts on the right
+        CHECK(approx(run(p, left,  el, base, 0.0f).a, 0.0f));
+        CHECK(run(p, middle, el, base, 0.0f).a == 0.0f);          // and not a NaN
+        CHECK(run(p, bottom, el, base, 0.25f).a == doctest::Approx(1.0f).epsilon(0.001));   // a quarter turn on (y runs down)
+        CHECK(run(p, right, el, base, 0.25f).a < 0.2f);
+    }
+    SUBCASE("Wipe: Amount 0 shows nothing, 1 everything, in between the left part")
+    {
+        HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::Wipe);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        const glm::vec2 leftEdge(0.01f, 0.5f), leftPart(0.2f, 0.5f), rightPart(0.8f, 0.5f), rightEdge(0.99f, 0.5f);
+        CHECK(approx(run(p, leftPart,  el, base).a, 1.0f));       // Amount 0.5
+        CHECK(approx(run(p, rightPart, el, base).a, 0.0f));
+        p.bindParams({ "Amount" }, { 0.0f, 0, 0, 0 });
+        CHECK(approx(run(p, leftEdge, el, base).a, 0.0f));
+        p.bindParams({ "Amount" }, { 1.0f, 0, 0, 0 });
+        CHECK(approx(run(p, rightEdge, el, base).a, 1.0f));
+    }
+    SUBCASE("Inner shadow: darker at the edge, the plain colour in the middle")
+    {
+        const HE::MatCpuProgram p = compiled(HE::UIEffectMaterial::InnerShadow);
+        HE::MatCpuElement el; el.size = { 100.0f, 40.0f };
+        // 2 px in with Width 10: four fifths of Strength 0.5.
+        CHECK(run(p, { 0.5f, 0.05f }, el, base).g == doctest::Approx(base.g * 0.6f).epsilon(0.01));
+        CHECK(approx(run(p, { 0.5f, 0.5f }, el, base).g, base.g));
+    }
 }

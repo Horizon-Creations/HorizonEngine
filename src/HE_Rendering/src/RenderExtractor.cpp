@@ -13,6 +13,8 @@
 #include <HorizonScene/EnvironmentPush.h>   // the ONE EnvironmentComponent → settings map
 #include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/TransformHierarchy.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+#include <HorizonScene/WorldWidgetSystem.h>
 #include <HorizonScene/CookedStatic.h>           // flat rows of the static meshes (entity cooking)
 #include <HorizonScene/EntityActive.h>            // the "Active" switch, inherited down the tree
 #include <HorizonScene/Components/TransformComponent.h>
@@ -523,7 +525,6 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				ma = contentManager->getMaterial(mid);
 				if (!ma) break;
 				HE::GiLandscape ls;
-				ls.terrainEntity = static_cast<uint32_t>(le);
 				auto ov = [lmat](const std::string& name, float& v) {
 					if (lmat)
 						for (const auto& o : lmat->paramOverrides)
@@ -731,13 +732,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				// Settle the entity's row (each entity is in one block, so a row has one writer).
 				// Not resolved yet (mesh not resident) stays Pending and is walked again next frame. A final
 				// one-section result with nothing that varies per frame is kept; the rest is walked for good:
-				// own params, the engine water's wind-driven ones, and terrain chunks (landscapeIndex points
-				// into this frame's out.landscapes).
+				// own params and the engine water's wind-driven ones.
 				// A LOD row is settled for all its levels at once in phase 3, whatever level this frame drew.
 				const bool lodRow = lodComp && lodComp->levels.size() > 1;
 				if (row >= 0 && (kind != Kind::Unresolved || lodRow))
 				{
-					const bool steady = !obj.terrainChunk && !(matComp && !matComp->paramOverrides.empty())
+					const bool steady = !(matComp && !matComp->paramOverrides.empty())
 					                 && matId != HE::kEngineWaterMaterialId;
 					const bool fixed = kind == Kind::OneSection && steady && !lodRow;
 					if (lodRow && steady && contentManager)
@@ -1579,6 +1579,35 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		}
 	}
 
+	// ── World widgets ───────────────────────────────────────────────────────
+	// A widget hanging at an entity (WorldWidgetComponent): one quad showing the
+	// texture updateWorldWidgetPlates drew it into, bottom centre on the entity's
+	// position + offset. An object of the scene like the editor's icons —
+	// depth-tested, so a wall covers it — and like them it casts no shadow and
+	// darkens no AO.
+	void extractWorldWidgets(HorizonWorld& world, RenderWorld& out)
+	{
+		const glm::mat4 camWorld = glm::inverse(out.camera.view);
+		for (auto [e, c] : world.registry().view<WorldWidgetComponent>().each())
+		{
+			// Where and whether: the pointer asks the same two functions (WorldWidgetSystem.h).
+			if (!HE::worldWidgetPlateShown(world, e, c, out.camera.position)) continue;
+			const glm::mat4 m = HE::worldWidgetPlateTransform(world, e, c, camWorld);
+
+			RenderObject obj;
+			obj.meshAssetId     = HE::kDefaultQuadMeshId;
+			obj.materialAssetId = c.plateMaterial;
+			obj.transform       = m;
+			obj.worldBounds     = kUnitCube.transformed(m);
+			obj.entityId        = static_cast<uint32_t>(e);
+			// A lit plate is a board in the scene and throws its shadow; an unlit
+			// one is a label and throws none.
+			obj.castsShadow     = c.lit;
+			obj.contributesAO   = false;
+			out.objects.push_back(obj);
+		}
+	}
+
 	// ── Trails ──────────────────────────────────────────────────────────────
 	// The opposite choice, for the opposite data rate. RopeTrailSystem only ages
 	// and emits the points; the band itself is retriangulated HERE, every frame,
@@ -2134,8 +2163,6 @@ UnderwaterCameraData queryUnderwaterCamera(HorizonWorld& world, const glm::vec3&
 	// lower (bed) bound above was ever checked, which among other things made
 	// the Schritt 2 post pass fog the view of a plane flying over a distant lake.
 	out.wet = signedDepth >= 0.0f;
-	out.terrainEntity = static_cast<uint32_t>(surf.terrain);
-	out.bodyId        = surf.body;
 
 	// The post pass's tint (Thema 185 Schritt 2): a Beer-Lambert ramp of the CAMERA's
 	// own depth, reshaped by the body's falloff curve — 0 at the surface (shallowColor),
@@ -2410,6 +2437,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// camera position extractCamera resolved above.
 	extractRopes(reg, out);
 	extractTrails(reg, out);
+	extractWorldWidgets(world, out);
 	{
 		HE_PROFILE_SCOPE_N("Extract::waterObstacles");
 		if (!m_waterFoam) m_waterFoam = std::make_unique<HE::WaterFoamMemory>();

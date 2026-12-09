@@ -48,7 +48,7 @@ struct FoliageLayer {
     float    minScale     = 0.8f;
     float    maxScale     = 1.2f;
     float    drawDistance = 80.f;    // instances beyond this distance are not submitted
-    bool     dirty        = true;    // set true to regenerate this layer's cachedInstances
+    bool     dirty        = true;    // "this layer changed", set by the editing code
 
     // ── Painted density mask ────────────────────────────────────────────────
     // One byte per texel, row-major over the terrain's 0..1 UV range like the
@@ -134,10 +134,9 @@ struct FoliageLayer {
     std::shared_ptr<const FoliageStore> store;
 };
 
-// Scatters foliage mesh instances across the terrain of the same entity, one
-// scatter per layer. FoliageSystem::update() computes each layer's
-// cachedInstances (and the bucketed `store` the renderer reads) when the layer,
-// or the whole component, is dirty.
+// The foliage layers of a landscape. The tile runtime scatters them tile by tile
+// (LandscapeFoliage, FoliageSystem::scatterLayer) and hangs the bucketed `store`
+// of each on a proxy entity of its own.
 // RenderExtractor does NOT walk the instances: it classifies each layer's
 // buckets against the camera and emits one cluster RenderObject per visible
 // bucket (FoliageExtract.cpp). GeometryPass / RenderSorter::batchDepthRuns
@@ -145,13 +144,12 @@ struct FoliageLayer {
 // instancing the same-mesh batching always gave is unchanged.
 struct FoliageComponent {
     // More than this many layers on one landscape is a scene nobody authored by
-    // hand; the editor stops adding there, the loader drops the rest, and the
-    // collab mask sync (TerrainSync, one grid id per layer) relies on the bound.
+    // hand; the editor stops adding there and the loader drops the rest.
     static constexpr size_t kMaxLayers = 32;
 
     bool visible = true;    // extractor skips invisible (zone hiding)
-    // Re-scatter EVERY layer: the ground under them moved (sculpt, Mountain,
-    // heightmap import). A change to one layer sets that layer's own `dirty`.
+    // "The ground under every layer moved" (sculpt, Mountain, heightmap import).
+    // A change to one layer sets that layer's own `dirty`.
     bool dirty   = true;
 
     // Never empty in a component the loader or the editor made: a fresh
@@ -171,15 +169,10 @@ struct FoliageComponent {
     }
 
     // ── Runtime (not serialised) ────────────────────────────────────────────
-    // Bumped by FoliageSystem::update on every re-scatter of any layer and on every
-    // change of a setting the extraction depends on (mesh, material, distances,
-    // scale range, visibility, the flags, the layer count). A retained / persistent
-    // RenderWorld can key on it to know whether the foliage it holds is stale
-    // (same pattern as HorizonWorld::structureEpoch).
+    // Bumped by whoever swaps a layer's `store` under a live entity. A retained /
+    // persistent RenderWorld keys on it to know whether the foliage it holds is
+    // stale (same pattern as HorizonWorld::structureEpoch).
     uint32_t revision = 0;
-
-    // FoliageSystem's memory of the settings the last `revision` bump saw.
-    uint64_t settingsKey = 0;
 
     // The layer the editor works on: the inspector shows its fields and the
     // Landscape panel's Foliage brush paints its mask. Editor state, so it is

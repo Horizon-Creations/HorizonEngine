@@ -650,10 +650,11 @@ Order (each stage builds, landscape tests green; pushed to the side ref `claude/
 into the topic branch at a green CI only: a bee on NN-WS03 builds the topic branch for step 16):
 1. [x] Old scenes still open: the convert job runs on scene open; the game logs an unconverted scene once, the export warns.
 2. [x] Editor: old Landscape mode, `TerrainSync`, MCP and script branches.
-3. [ ] Runtime: `TerrainSystem`, `TerrainChunkComponent` done (`ab4f584bc`); the height-field body is step 21.
-4. [ ] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material done; the backends' own leftovers are step 21.
+3. [x] Runtime: `TerrainSystem`, `TerrainChunkComponent` (`ab4f584bc`), the height-field body (step 21).
+4. [x] Renderers: the extractor's terrain entries, the RVT segments, the chunk far material, the backends' leftovers (step 21).
 5. [ ] Witnesses and tests: SUBJECT and FLOOR both deleted; the FLOOR ones wait for a tile ground port, step 22.
 6. [ ] Full ctest, help audit, Metal pictures (Catania, a converted old-form scene), Windows hardware check on NN-WS03.
+   The Windows half is done (8.12., last handoff below).
 7. [x] Handoff with every lost capability named (below).
 
 ### Step 11 survey (4.12., two read-only passes; kept so nobody classifies this twice)
@@ -755,3 +756,115 @@ CMake: `TerrainSystem.cpp`, `TerrainMeshGenerator.cpp` in `src/HE_Scene/CMakeLis
   `WaterSurface` (`git grep -n "TerrainSystem\|WaterSurface" -- src`).
 - **Next steps:** 1. Log in on NN-WS03, then the hardware check of step 11 and step 16 there. 2. The Desert flecks
   (above). 3. Step 21, then step 22.
+
+## Handoff (step 11, Windows part, release merged, 8.12., NN-WS03)
+
+- **Topic / step:** 355, step 11 (1877), the Windows half only. The Mac half is renderer-perf's.
+- **Commits:** `b7521ae34` = `release/0.8.0` (`b40ae79e9`) merged into `020063950`, plus this note.
+- **Conflicts:** `M_AutoLandscape_Desert.hasset` regenerated (`landscape_tex_gen EditorDeps/EngineContent/Materials
+  --material --group Desert`): 146758 bytes here and on the Mac; with release's file `test_landscape_groups.cpp:383`
+  fails (seen). `EditorApplication.cpp` includes: release's `UIEffectMaterials.h` is in, `GiLandscape.h` stays deleted
+  (its only user, the AUTOLANDMIRROR dump, left with the old path).
+- **Verified (MSVC Release, RTX 4070, tree `F:/hw355b`):**
+  - all targets build; the C++ warnings of the files recompiled (an incremental tree) are in doctest, `TrailSystem.cpp`,
+    `RendererFactory.cpp` and test files, none in a line of the removal or the merge
+  - ctest 419 of 419 (inside vcvars, scratch APPDATA); `editor_help_audit.py --check` exit 0
+  - `landscape_gpu_check --only d3d11|d3d12|vulkan|gl` exit 0. D3D11 / D3D12 print the same result lines as on 4.12.;
+    Vulkan / GL differ by tens of pixels, as two runs of 4.12. do among themselves
+  - convert on open, the old 40 km witness scene, on all four backends: 6241 tiles in 1.4-1.7 s, the scene saved with a
+    tile landscape and no terrain
+  - reopening that project on all four: no second conversion, no load error, the ground drawn with its material
+- **Not verified:** Catania against the baseline: NN-WS03 has no HorizonEngine project of that name (the `CataniaGame`
+  folders on F: are Unreal projects), and no frame times or pictures were compared with a build from before the cut
+  (`release/0.8.0` would be one). Also not: the game or an export, collision on the converted world, the AMD iGPU,
+  Vulkan validation, Linux (CI).
+- **Not seen:** post 3184 arrives cut off after about 500 characters for every reader. Item 1 (the merge) is known,
+  with renderer-perf's correction of it; whatever items 2 and later asked for was not done.
+- **Seen, not touched:** a noisy band in the far ground of Vulkan's `landscape_gpu_check` picture
+  (`engine_material_deferred`), there on 4.12. before and after step 16 as well; the hint in
+  `test_landscape_groups.cpp:383` says `--group 1`, the tool takes the name; `landscape_*.png` from an earlier run lie
+  untracked in the root of the `C:/hw355` worktree.
+- **Traps:** with a scratch APPDATA the editor has no engine content cache: the landscape arrays are gitignored and the
+  ground is white with `Cannot load asset` errors. For pictures keep the real APPDATA and redirect `HE_CONFIG_DIR`;
+  such a GL run also warms the real program cache (`glprogcache`), so the next GL capture builds by the cached path.
+- **Next steps:** 1. Items 2+ of post 3184 and the Mac half (renderer-perf); the queen decides when 1877 closes.
+  2. Step 21, step 22.
+
+## Handoff (step 21, the old landscape's leftovers, 8.12., NN-WS03)
+
+- **Commits:** `3dc3247a3` (renderers), `ff85b755f` (physics), `a1a0bbdbf` (dead data), `a0df1f88e` (comments), and the commit
+  after this note's first version (underwater id, test comments; full build and ctest rerun after it).
+- **Done:** the whole "Left in the code" list above. Collider shape 5 is `ColliderShape::RetiredHeightField`: it loads
+  and saves, physics builds the authored box (`PhysicsWorld.cpp`, the unknown-shape branch). `FoliageSystem` is only
+  `scatterLayer` now; the foliage tests scatter through `tests/FoliageEntityScatter.h`. `TerrainSync` is deleted;
+  `SceneSerializer::replaceEntityComponents` keeps `FoliageComponent::activeLayer` in its place.
+- **Decided:** the green grid preview stays (the list was wrong: the tile world's Create form uses it). No collaboration
+  protocol bump (nothing sent terrain patches since step 11); message ids +39/+40 are not reused. Names that stay
+  because they are live: the script struct `WaterSurface`, the node `WaterSurfaceData`, the by-name purge of old
+  generated entities (`HorizonWorld.cpp:307`). `UnderwaterCameraData::terrainEntity / bodyId` went too: their reader
+  (`waterCameraKnob`) left in step 11, so the water's "underside only for a camera in this body" knob is not set either.
+- **Behaviour that changes:** an unconverted scene no longer collides or grows foliage on its invisible ground; a project
+  without a saved view no longer frames a terrain on first open; in a session, a selected unconverted terrain now sends
+  its grids inside the component blob.
+- **Verified (MSVC Release, RTX 4070, `F:/hw355b`):** all targets build; ctest 418/418 (one file fewer than step 11);
+  help audit exit 0; the step's `git grep` is empty; `landscape_gpu_check` exit 0 on D3D11/D3D12/Vulkan/GL; the editor's
+  `HE_DUMP_GIREFLTEST` frame with GI reflections is equal to the 4.12. build (`F:/hw355w/editor-after`) on those four
+  (max difference 1 of 255).
+- **Not verified:** Metal (not compilable here) and Linux: CI. No live collaboration session.
+- **Left, found on the way (nothing runs it, not on the list):** the GI reflection's page lookup (`giRvtAlbedo`,
+  `rvtA/rvtB` always zero: `MetalRenderer.mm`, `gi_refl*.comp/.hlsl`, `D3D_Shared/HlslSources.h`);
+  `RenderObject::landscapeIndex / weightmapTextureId / landscapeLayerWeights` and `LODComponent::refinedMeshId /
+  stitchedMeshId` are never written; the foliage `dirty` flags lost their engine reader IN THIS STEP and stay on purpose
+  (the brushes' change record, asserted by tests, and what `tests/FoliageEntityScatter.h` picks layers by);
+  `water::noteGroundChanged`,
+  `Field::materialWait`, the Flow / Stream / Tessellation water ids and the fall-spray assets have no user (the lost
+  capability is named above); `matRvtEditReaches` is used by tests only.
+- **Seen, older than this step:** on D3D11 that `GIREFLTEST` frame lacks the mirror floor and two cubes the other three
+  backends draw (the 4.12. build and a topic 342 build give the same D3D11 picture).
+- **Next steps:** step 22 (witness ports); a decision on the water capabilities and on the "Left" list.
+
+## Handoff (step 22, tile ground witnesses and guards, 8.12., NN-WS03)
+
+- **Commits:** `c1424f899`, `67e1c6c22`, `105b8397f`, `e7e22bc4b`, then the merge of origin (release/0.8.0's UI backdrop).
+- **Witnesses:** all of step 11's port list run on tiles, in `src/HE_Editor/DumpGroundWitnesses.cpp`, same switches and
+  views. Each authors a `TerrainComponent` as before and the editor's scene conversion makes tiles; the camera moves with
+  the scene, so positions in the log are the moved ones. A witness that places something afterwards adds
+  `m_dumpGroundShift`. TEXARRAY / TEXBOMB stand on 128 m at y 274.24, FOLIAGETEST on 512 m (was 400).
+- **Weaker than before:** GIREFIT has two small crates on opposite ground corners so a probe grid exists off Metal; the
+  old second landscape is a slab. Its "validation stays quiet" half is NOT met on Vulkan (TLAS error, below); D3D12 with
+  the debug layer was quiet. RAWTEST's raw sRGB green reads 170 where its log line says 169.
+- **Struck knobs:** TRAILTESS and TRAILDRAG's refine / LOD / seam numbers (no tessellated trails on tiles); WATERTESS,
+  spray and fall logs, per-sheet logs (one water material, no spray); SAVESCENE / AUTOLANDSAVE (scene files for perf
+  runs); FOLIAGETEST's scatter time (jobs).
+- **Guards:** `tests/test_landscape_edit.cpp`, cases "tile ground guards: ...": layers 4..11 in the atlas uploads, the
+  collider follows sculpt and undo, foliage re-scatters after sculpt and repaint, the water sheet follows a sculpt.
+- **Bugs fixed on the way:** collider and foliage did not follow an edit; the atlas asked for more than 2048 array layers,
+  so 128 / 256 m tile worlds drew nothing (D3D12, Vulkan); a converted terrain's height offset was outside the pack's
+  range; the conversion dropped `stream`, `streamDepth`, the outline and more, so a stream became a flat sheet for good.
+- **CI:** `he_vk_imagetests.py` cases `layer_meshes` and `underwater` and the Windows layer-mesh step are back.
+  `landscape` and `gi_stripes` are not: they stood on LANDSCAPELAYERS.
+- **Verified (MSVC Release, RTX 4070, `F:/hw355b`):** ctest 418/418 before and after the merge of origin; help audit; every
+  witness run hidden on D3D12 and its frame looked at; TRAILTEST against a control; ARRIVE early = mid, 0 pixels apart;
+  GIREFIT logs two grids on D3D12 and Vulkan; `layer_meshes` on D3D11 / D3D12 / Vulkan, `underwater` on Vulkan.
+- **Not verified:** Metal, GL, Linux / lavapipe (CI), also not that the new file compiles with GCC or Clang. The Linux
+  job "Vulkan image tests (offscreen)" gates and now runs the two restored cases: a red there may only mean they were
+  never run on lavapipe against the tile ground. The Mountains texture arrays are not in this machine's cache: the
+  frames used placeholders from `landscape_tex_gen`, so material looks are not judged. No picture was compared with one
+  from before step 11. AUTOLANDMIX / GROUP / SIZE were not run. No timings. The ~35 scripts under `scripts/` that call
+  these witnesses were not run.
+- **Found, not fixed:**
+  - GI off Metal: only Metal reads `RenderWorld::tileLandscapeBounds`, so the probe grid fits mesh objects only (a tile
+    world without meshes gets none). The mirror witnesses show sky where the ground should be (seen D3D12, Vulkan).
+  - Vulkan: the TLAS is kept when its buffer is large enough although the structure was created smaller
+    (`VulkanRenderer.cpp` ~16396): a validation error when an instance is added (GIREFIT shows it).
+  - Floating origin: materials read absolute positions, the trail field holds scene positions and `FloatingOrigin` does
+    not shift it. With an origin of (64, 0, 64) no footprint showed (code read, one observation). Water ripples likely
+    the same (code only).
+  - A converted flat terrain gets a 1 m height range and edits clamp to it (`LandscapeEdit.cpp:428`; code only).
+  - From the code only: the tile navmesh does not rebuild after an edit (GI clipmap likely too), and a sleeping body on a
+    replaced ground field is not woken.
+  - Step 11's two other deleted guards (0..1 UVs under a layer blend, the water material's id) were not in this step.
+- **Waiting for the owner (Hive request 202, open, nothing built):** per-body Flow / Stream / Tessellated materials,
+  spray at a fall, the underside only for a camera in the body.
+- **Next steps:** 1. the water answer. 2. the tile ground in the probe grid and the ray structure off Metal. 3. the Vulkan
+  TLAS size. 4. read CI on this branch.

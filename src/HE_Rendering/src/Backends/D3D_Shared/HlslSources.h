@@ -1580,7 +1580,10 @@ void GiProbeCS(uint3 gtid : SV_GroupThreadID, uint3 groupId : SV_GroupID)
 //  · no baked sky for a ray that misses (a miss writes confidence 0, and the
 //    composite keeps the sky-cube term — GL's own behaviour without the bake);
 //  · landscapes: the reflection-only instance copy carries the landscape table index + 1 in baseColor.a (0 = not a
-//    landscape chunk); t7 is the table (HE::GiLandscape, GiLandscape.h), t8..t11 the four painted weightmaps;
+//    landscape chunk); t7 is the table (HE::GiLandscape, GiLandscape.h), t8..t11 the four painted weightmaps; a
+//    landscape drawn from the Runtime Virtual Texture (giLands[].rvtB.w > 0) reads the pages instead (giRvtAlbedo),
+//    t14..t17 the four page tables, t18/t19 the hot/cold pool (RvtLookup.h; D3D12Renderer::BuildGILandscapeTable-
+//    equivalent in updateGiAccel fills rvtA/rvtB from the consumer material's RvtVolumeA/B);
 //  · no bounce loop (GL has none either: one segment).
 // The receiver's roughness is norm.a of the prepass (GiGBufPS); the hit's
 // emissive travels in GiInst.offsets.z/.w as two packed halves (the struct stays
@@ -1596,7 +1599,8 @@ cbuffer GiReflCB : register(b0)
     float4 uGridCounts;  // xyz = probes per axis, w = probes per atlas row
     float4 uReflParams;  // x = max ray distance, y = max roughness, z = indirect intensity, w = probe atlases valid
     float4 uFrame;       // x = jitter seed, y = width, z = height, w = 1 -> glossy cone jitter
-    float4 uRays;        // x = rays per glossy pixel (tier), z = 1 -> uSkyRefl holds this frame's sky
+    float4 uRays;        // x = rays per glossy pixel (tier), z = 1 -> uSkyRefl holds this frame's sky,
+                         // w = radians per screen pixel (the real output height/FOV), the RVT hit's footprint
     float4 uLightPosRange[8];  // xyz pos, w range
     float4 uLightColorType[8]; // rgb colour*intensity, w type (1 point, 2 spot)
     float4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
@@ -1608,10 +1612,11 @@ Texture2D<float2>   uGIVis  : register(t6); // DDGI visibility atlas
 RWTexture2D<float4> uOut    : register(u0); // rgb radiance, a confidence
 SamplerState        uLinSamp : register(s1); // linear + clamp
 
-// Painted / auto landscape — HE::GiLandscape; host mirror GILandGpu (192 bytes). cfg: xy = 1/(sizeX,sizeZ),
+// Painted / auto landscape — HE::GiLandscape; host mirror GILandGpu (224 bytes). cfg: xy = 1/(sizeX,sizeZ),
 // z = uvTiling, w = layer count (< 0 = auto landscape: layer = Grass/Dirt/Rock/Snow means, autoWet/autoSlope/
-// autoSnow as in GiLandscape.h).
-struct GiLand { float4x4 worldToLocal; float4 cfg; float4 layer[4]; float4 autoWet; float4 autoSlope; float4 autoSnow; };
+// autoSnow as in GiLandscape.h). rvtA/rvtB: drawn from the Runtime Virtual Texture — the consumer's RvtVolumeA/B
+// (RvtLookup.h; rvtB.w = mip count, 0 = not from pages), see giRvtAlbedo below.
+struct GiLand { float4x4 worldToLocal; float4 cfg; float4 layer[4]; float4 autoWet; float4 autoSlope; float4 autoSnow; float4 rvtA; float4 rvtB; };
 StructuredBuffer<GiLand> giLands : register(t7);
 Texture2D<float4> uLandW0 : register(t8);   // one weightmap per landscape, in giLands order
 Texture2D<float4> uLandW1 : register(t9);
@@ -1620,6 +1625,16 @@ Texture2D<float4> uLandW3 : register(t11);
 // The real sky (clouds, weather) around the camera for rays that miss, baked each frame (D3D12Renderer::renderSkyReflCube).
 // uRays.z = 0: no bake, a miss returns nothing and the composite's cloudless cubemap shows instead.
 TextureCube<float4> uSkyRefl : register(t12);
+// A landscape drawn from the RVT (giLands[].rvtB.w > 0): its page table (one per landscape, in giLands order) and the
+// pool's albedo (hot sRGB view, cold BC7 with bit 23 of the table entry) a hit reads instead of the folded means.
+// Bound through the same host convention as D3D12's material draws (RvtLookup.h t40..t46) — valid null views when no
+// landscape reads the RVT this frame (D3D12Renderer::runGiReflections / D3D11 leaves them unbound and unread).
+Texture2D<uint>         uRvtTable0 : register(t14);
+Texture2D<uint>         uRvtTable1 : register(t15);
+Texture2D<uint>         uRvtTable2 : register(t16);
+Texture2D<uint>         uRvtTable3 : register(t17);
+Texture2DArray<float4>  uRvtHot    : register(t18);
+Texture2DArray<float4>  uRvtCold   : register(t19);
 
 static const int kOctSize = 8; // must match the host's kGIProbeOctSize
 
@@ -1639,6 +1654,53 @@ float3 giAutoLandAlbedo(GiLand L, float3 pos, float3 n)
     float pms   = L.autoSlope.w;
     float flat_ = (1.0 - smoothstep(0.2 * pms, pms, slope)) * (1.0 - snow);
     return lerp(s2, L.autoWet.rgb, L.autoWet.w * flat_);
+}
+
+// How far one pixel's footprint stretches in world XZ where the ray meets the surface — the rasterizer's largest XZ
+// derivative: 1/cos of the incidence along the in-surface ray direction, times that direction's XZ share (a cliff
+// hit from above stretches upwards, not across the ground), never below the unstretched side. Mirrors the Metal
+// kernel's giRvtStretch (MetalRenderer.mm) line for line.
+float giRvtStretch(float3 rd, float3 n)
+{
+    float c  = max(abs(dot(rd, n)), 0.1);
+    float3 t = rd - n * dot(rd, n);
+    float lt = length(t);
+    return max((lt > 1e-4 ? length(t.xz) / lt : 1.0) / c, 1.0);
+}
+
+// A landscape drawn from the Runtime Virtual Texture: the hit's colour from the pages (the real ground, textures and
+// all) instead of the folded means above. RvtLookup.h's page math: the nearest page at the mip whose texel matches
+// `footprint` (metres the reflected pixel covers there), the table already pointing a missing page at its nearest
+// coarser one. Returns false (no page there, or this landscape is not drawn from a Runtime Virtual Texture) so the
+// caller falls back to the paint/auto means. Mirrors MetalRenderer.mm's giRvtAlbedo (HW and SW kernels) line for
+// line — rvtB.y = border + 256 * volume id (fmod), bit 23 of the table entry = the cold (BC7) pool. `li` (not a
+// Texture2D parameter: fxc does not take resource objects through a ternary/local) selects this landscape's page
+// table among uRvtTable0..3; the pool (uRvtHot/uRvtCold) is the same for every landscape.
+bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)
+{
+    albedoOut = float3(0.0, 0.0, 0.0);
+    if (L.rvtB.w < 0.5) return false;
+    float2 uv = (hitPos.xz - L.rvtA.xy) / max(L.rvtA.z, 1e-3);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return false;
+    int mipCount = max(int(L.rvtB.w + 0.5), 1);
+    int pps0     = max(int(L.rvtB.z + 0.5), 1);
+    int mip = clamp(int(floor(log2(max(footprint / max(L.rvtA.w, 1e-4), 1.0)))), 0, mipCount - 1);
+    int pps = max(pps0 >> mip, 1);
+    int2 pg = clamp(int2(uv * float(pps)), int2(0, 0), int2(pps - 1, pps - 1));
+    uint e = (li == 0) ? uRvtTable0.Load(int3(pg, mip))
+           : (li == 1) ? uRvtTable1.Load(int3(pg, mip))
+           : (li == 2) ? uRvtTable2.Load(int3(pg, mip))
+                       : uRvtTable3.Load(int3(pg, mip));
+    if (e == 0xFFFFFFFFu) return false;
+    int slot = int(e & 0x7FFFFFu);
+    int eff  = int((e >> 24) & 0x3Fu);
+    int ppsE = max(pps0 >> eff, 1);
+    float2 g  = uv * float(ppsE);
+    float ps = L.rvtB.x, bd = fmod(L.rvtB.y, 256.0);
+    float2 tuv = (bd + frac(g) * ps) / (ps + 2.0 * bd);
+    albedoOut = ((e & 0x800000u) != 0u) ? uRvtCold.SampleLevel(uLinSamp, float3(tuv, float(slot)), 0.0).rgb
+                                        : uRvtHot.SampleLevel(uLinSamp, float3(tuv, float(slot)), 0.0).rgb;
+    return true;
 }
 
 // Closest hit with the triangle index (the shadow/probe kernels use the cheaper
@@ -1885,12 +1947,25 @@ void GiReflCS(uint3 gid3 : SV_DispatchThreadID)
         // follows the hit's slope and height (hitN faces the ray). Mirrors the GL, Metal and Vulkan kernels.
         {
             int li = int(giInsts[hitInst].baseColor.a + 0.5) - 1;
-            uint nLands, strideLands;
-            giLands.GetDimensions(nLands, strideLands);
-            if (li >= 0 && li < 4 && uint(li) < nLands)
+            // No GetDimensions() bound here (dropped): undefined on a root-bound StructuredBuffer per the D3D12
+            // spec — no size travels with a root SRV. It was returning a count smaller than giLandsCpu.size() with
+            // >= 2 landscapes, silently discarding every hit on landscape index >= 1 (found while bringing up the
+            // RVT page read below — two landscapes in the witness tripped it; not RVT-specific). giLandsCpu/
+            // giLandSB are rebuilt together every frame, so li < 4 already bounds a valid index into whatever is
+            // actually there.
+            if (li >= 0 && li < 4)
             {
                 GiLand L = giLands[li];
-                if (L.cfg.w < -0.5)
+                // Metres one SCREEN pixel covers at the hit, seen through the mirror (uRays.w = radians per screen
+                // pixel from the real projection/output height, NOT the trace's own resolution; widened by the lobe,
+                // GGX alpha = roughness^2 — a mirror adds nothing): the RVT mip the rasterizer would pick for that
+                // ground seen directly. Mirrors the Metal kernel's footprint line for line.
+                float footprint = (length(pv.xyz - uCamPos.xyz) + dist) * uRays.w * giRvtStretch(Rs, hitN)
+                                + dist * rough * rough;
+                float3 rvtAlbedo;
+                if (giRvtAlbedo(L, li, hitPos, footprint, rvtAlbedo))
+                    albedo = rvtAlbedo;
+                else if (L.cfg.w < -0.5)
                     albedo = giAutoLandAlbedo(L, hitPos, hitN);
                 else if (int(L.cfg.w) > 0)
                 {

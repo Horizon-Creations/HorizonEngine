@@ -20,6 +20,10 @@ namespace ContentBrowserPanel
 	void render(AppContext& ctx, int& tabSelectRequest,
 	            const std::function<void(const std::string&)>& openSceneGuarded);
 
+	// Does this asset open in an editor tab of its own (what a double-click on it
+	// does)? Scenes are not: they replace the world in the scene tab.
+	bool hasEditorTab(const std::string& fullPath);
+
 	// Requested by fast local content edits (create/rename) that want the file list
 	// updated this frame without the heavyweight "##ContentRefresh" progress modal.
 	// Consumed at the top of EditorUI::render(), outside the content-folder shared lock.

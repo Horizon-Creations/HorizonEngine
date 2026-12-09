@@ -68,7 +68,10 @@ void LandscapeStore::setConfig(const LandscapeStoreConfig& config)
 	m_tileBytes = std::max<size_t>(1, g.decodedBytes(m_config.maxLevels));
 	// A world with water carries two more rasters per tile (coverage u8, owner u16, at the weights' level 0): three bytes a texel.
 	if (m_source->water() && m_config.maxLevels != 0) m_tileBytes += static_cast<size_t>(g.weightDim(0)) * g.weightDim(0) * 3;
-	m_maxTiles  = m_config.keepAll ? static_cast<size_t>(m_source->tilesX()) * static_cast<size_t>(m_source->tilesZ()) : m_config.byteBudget / m_tileBytes;
+	// Without keepAll the budget decides, but never past the world nor past what a texture array holds: every resident tile is a layer
+	// of the renderers' atlas. 128 m tiles made the budget 13 000 of them, and the atlas was then never created: no ground at all.
+	const size_t world = static_cast<size_t>(m_source->tilesX()) * static_cast<size_t>(m_source->tilesZ());
+	m_maxTiles  = m_config.keepAll ? world : std::min({ m_config.byteBudget / m_tileBytes, world, kLandscapeMaxAtlasLayers });
 	m_stats.maxTiles = m_maxTiles;
 	m_dirty = true;
 }

@@ -7,7 +7,6 @@
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/RenderExtractor.h>
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -65,9 +64,6 @@ public:
 	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
 	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override { m_rvtNear.set(terrainEntity, chunkEntities); }
-	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	// The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
 	// (DrawLandscape splits the frame's patches with HE::splitRvtTilePatches).
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
@@ -113,6 +109,9 @@ public:
 	                              uint32_t size, std::vector<uint8_t>& outRgba8) override;
 	bool  RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiObjects,
 	                            uint32_t size, std::vector<uint8_t>& outRgba8) override;
+	bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+	                    uint32_t width, uint32_t height,
+	                    const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
 	void* RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
 	                      uint32_t width, uint32_t height,
 	                      const glm::vec4& clear, uint32_t slot) override;
@@ -537,9 +536,6 @@ private:
 	bool         ensureRvtPackPipeline();
 	struct RvtTable { unsigned int tex = 0; uint32_t side = 0, mips = 0; };
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;   // per consumer material
-	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;    // per landscape entity
-	HE::RvtNearChunks                      m_rvtNear;     // SetRvtNearChunks: chunks that keep their material
 	void         BindRvtForDraw(const HE::UUID& material);
 	unsigned int m_clusterSSBO[3]   = { 0, 0, 0 }; // lights, grid, index list
 	void         CreateClusterSSBOs();
@@ -1535,15 +1531,14 @@ private:
 	size_t       m_giTriCap          = 0;
 	unsigned int m_giInstanceSSBO    = 0;
 	int          m_giInstanceCount   = 0;
-	// The landscape's height field for the shadow kernel (kGiHeightfieldGLSL): with it the shadow kernel's
-	// instance list leaves the terrain chunks out. HE_GI_HEIGHTFIELD=0 = off.
+	// The landscape's height field for the shadow kernel (kGiHeightfieldGLSL). HE_GI_HEIGHTFIELD=0 = off.
 	bool EnsureGiHeightfield(const GiHeightfield& hf);
 	unsigned int m_giHfTex = 0;
 	unsigned long long m_giHfVersion = 0, m_giHfKey = ~0ull;
 	int          m_giHfTopLevel = 0;
 	float        m_giHfMaxH = 0.0f;
 	bool         m_giHfActive = false;
-	bool         m_giShadowSep = false;   // the shadow kernel walks m_giShadowInstanceSSBO (thinned / without chunks)
+	bool         m_giShadowSep = false;   // the shadow kernel walks m_giShadowInstanceSSBO (thinned by distance)
 	std::vector<GIInstanceGpu> m_giShadowInstancesCpu;
 	unsigned int m_giShadowInstanceSSBO = 0;
 	int          m_giShadowInstanceCount = 0;

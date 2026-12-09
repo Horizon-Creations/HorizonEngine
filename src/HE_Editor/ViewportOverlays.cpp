@@ -238,13 +238,8 @@ namespace HE::Ed::ViewportOverlays
 				out.aabb(wlo, whi, color);
 				break;
 			}
-			case ColliderShape::HeightField:
-				// Deliberately nothing: the height field IS the landscape
-				// mesh in the viewport, and a box around a whole terrain
-				// would hide the scene inside it.
-				break;
 			default:
-				// An enum value this build does not know. Silent here on
+				// An enum value this build does not have. Silent here on
 				// purpose — PhysicsWorld logs it once where it matters, and
 				// a debug overlay is not the place to repeat that per frame.
 				break;

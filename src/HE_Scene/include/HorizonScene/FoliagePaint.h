@@ -36,9 +36,8 @@ namespace FoliagePaint
     //             layer density, 0 erases (that is the exclusion brush), and
     //             anything between thins the scatter to that fraction
     //
-    // Sets fol.dirty so FoliageSystem re-scatters this layer on its next
-    // update. Returns false when the terrain has no area or the brush covers
-    // no texel.
+    // Sets fol.dirty. Returns false when the terrain has no area or the brush
+    // covers no texel.
     bool paint(FoliageLayer& fol, const TerrainComponent& tc,
                float localX, float localZ,
                float radius, float falloff, float strength, float target);

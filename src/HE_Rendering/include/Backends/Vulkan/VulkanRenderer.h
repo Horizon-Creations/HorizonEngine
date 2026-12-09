@@ -11,7 +11,6 @@
 #include "VulkanUploadAlloc.h"
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
@@ -125,6 +124,8 @@ public:
 	// below is the part of Render() this borrows, the swapchain half stays behind.
 	bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
 	                       std::vector<uint8_t>& rgba) override;
+	bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects, uint32_t width, uint32_t height,
+	                    const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
 	// Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md): the page pool, one page table per consumer
 	// material, the per-landscape material swap. A page is RenderSceneImage's raw frame copied into a pool slice.
 	bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
@@ -137,9 +138,6 @@ public:
 	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
 	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override { m_rvtNear.set(terrainEntity, chunkEntities); }
-	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	// The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
 	// (DrawScene's drawGroundMaterial splits the frame's patches with HE::splitRvtTilePatches).
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
@@ -541,6 +539,21 @@ private:
 	std::unordered_map<uint64_t, VkPipeline> m_materialPipelines; // key = hash ^ hdr-bit
 	VkDescriptorSetLayout m_matSetLayout      = VK_NULL_HANDLE;
 	VkPipelineLayout      m_matPipelineLayout = VK_NULL_HANDLE;
+	// A material on a UI quad (runUIPass): the material's set with the two rows the UI domain numbers differently. Its
+	// fragment reads HeUI at binding 8 (per quad, a dynamic offset like U) and heBackdrop at 9, where a mesh's custom
+	// vertex reads HeLighting/HeParams. Keyed by fragment hash and the pass the quad is drawn in.
+	VkDescriptorSetLayout m_uiMatSetLayout      = VK_NULL_HANDLE;
+	VkPipelineLayout      m_uiMatPipelineLayout = VK_NULL_HANDLE;
+	std::unordered_map<uint64_t, VkPipeline> m_uiMaterialPipelines;
+	VkPipeline GetOrBuildUIMaterialPipeline(const HE::UUID& materialId, VkRenderPass rp, bool* usesBackdrop = nullptr);
+	// heBackdrop: what the UI pass has drawn so far, with a mip chain (the blur radius picks a level). Copied out of
+	// the viewport image between two halves of the pass (snapshot in runUIPass).
+	VkImage        m_uiBackdropImg     = VK_NULL_HANDLE;
+	VkDeviceMemory m_uiBackdropMem     = VK_NULL_HANDLE;
+	VkImageView    m_uiBackdropView    = VK_NULL_HANDLE;
+	VkSampler      m_uiBackdropSampler = VK_NULL_HANDLE;
+	uint32_t       m_uiBackdropW = 0, m_uiBackdropH = 0, m_uiBackdropMips = 0;
+	void destroyUIBackdrop();
 	// The tile landscape drawn with a material: the material's set plus the landscape's rows 50-60, and a pipeline layout with
 	// the per-patch push constant (createMaterialResources). Null: the device's fragment stage cannot hold them.
 	VkDescriptorSetLayout m_lsMatSetLayout      = VK_NULL_HANDLE;
@@ -552,6 +565,10 @@ private:
 	MatFrameBuf m_matLightBuf[2];   // HeLighting (64 B, filled once per frame)
 	MatFrameBuf m_matObjBuf[2];     // U ring      (k_matMaxDraws × 256 B, one slot per draw)
 	MatFrameBuf m_matParBuf[2];     // HeParams ring (k_matMaxDraws × 256 B, one slot per draw)
+	// The UI pass's own HeLighting (time, sun, ambient) and the frame the material pool was last reset for: DrawScene
+	// does both for a scene with objects and returns before either in an empty one, which is every world-less app.
+	MatFrameBuf m_uiMatLightBuf[2];
+	uint64_t    m_matResetSerial[2] = {};
 	uint32_t    m_matDrawCursor[2]  = {};    // per-frame ring/descriptor-set cursor
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
@@ -577,6 +594,15 @@ private:
 	uint32_t    m_rvtAlloc = 0;                    // slices the arrays hold now: they start small and grow with the pages in use
 	bool        rvtGrowPool(uint32_t slot);
 	VkSampler   m_rvtSampler = VK_NULL_HANDLE; // nearest/clamp: the lookup is texelFetch, the descriptor is combined
+	// A GI-reflection hit drawn from the RVT samples the pool bilinearly (gi_refl.comp's giRvtAlbedo, unlike the
+	// rasterizer's texelFetch-only heRvtSample): linear/clamp. Created lazily in createGiReflPipelines (not here —
+	// the GI-reflection descriptor set always declares these bindings, with or without an active RVT pool, unlike
+	// the material set's RVT bindings which only exist when HE_RVT is compiled in). m_rvtDummyTable: a 1x1
+	// R32_UINT page table (value irrelevant — rvtB.w gates every read of it) bound at a landscape slot that is not
+	// drawn from the RVT this frame (a valid view of the shader's declared dimension/format; Vulkan has no null-
+	// descriptor equivalent of D3D12's CreateShaderResourceView(nullptr, ...)).
+	VkSampler   m_rvtLinearSampler = VK_NULL_HANDLE;
+	RvtImage    m_rvtDummyTable;
 	// HE_RVT_PACK (Thema 333 step 10, counterpart of Metal 6k / D3D11/D3D12's step 10): layers 1/2 hold two channels
 	// (VK_FORMAT_R8G8_UNORM) instead of four. A page can't get there with vkCmdCopyImage (the format changes), so a
 	// tiny fullscreen draw reads the just-drawn page (a transient sampled view of the viewport image) and writes the
@@ -629,9 +655,6 @@ private:
 	uint32_t    rvtHotFor(uint32_t slot);
 	void        rvtFlushTable(RvtTable& t);   // what the table notes as lacking goes into the next upload batch
 	void        UpdateRvtCold();
-	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;    // per landscape entity
-	HE::RvtNearChunks                      m_rvtNear;     // SetRvtNearChunks: chunks that keep their material
 	bool rvtOneShot(const std::function<void(VkCommandBuffer)>& record);
 	bool rvtMakeImage(VkFormat format, uint32_t w, uint32_t h, uint32_t layers, uint32_t mips, VkImageUsageFlags usage,
 	                  VkImageCreateFlags flags, RvtImage& out);
@@ -1534,10 +1557,11 @@ private:
 	};
 	SkyUBO                m_skyUBO[2];
 	// GI-reflection sky cube (the Vulkan twin of OpenGL's RenderSkyReflCube / Metal's EncodeSkyReflCube, topic 173):
-	// the REAL sky - clouds, weather - drawn around the camera into six 128x128 faces every frame the reflections run.
-	// A reflection ray that hits nothing reads it, so a water surface mirrors the clouds; without it a miss returned
-	// nothing and the material fell back to the cloudless analytic heSkyEnv cube. HE_GIREFL_SKY=0 turns it off.
-	static constexpr int kSkyReflCubeSize = 512;
+	// the REAL sky - clouds, weather - drawn around the camera into six 256x256 faces, a rotating slice of them per frame
+	// (see kSkyReflFacesPerFrame below). A reflection ray that hits nothing reads it, so a water surface mirrors the
+	// clouds; without it a miss returned nothing and the material fell back to the cloudless analytic heSkyEnv cube.
+	// HE_GIREFL_SKY=0 turns it off.
+	static constexpr int kSkyReflCubeSize = 256;
 	SkyUBO                m_skyReflUBO[2][6];
 	VkRenderPass          m_skyReflRP        = VK_NULL_HANDLE;
 	VkPipeline            m_skyReflPipe      = VK_NULL_HANDLE;
@@ -1549,8 +1573,10 @@ private:
 	VkSampler             m_skyReflSampler   = VK_NULL_HANDLE;
 	bool                  m_skyReflValid     = false;   // this frame's cube holds the sky (the kernels read it only then)
 	// The clouds drift slowly and the cube is camera-centred, so only kSkyReflFacesPerFrame of its six faces are redrawn
-	// each frame (all six cost 0.3 ms on the RTX 4070); the others keep their last picture. The first frame draws all six.
-	static constexpr uint32_t kSkyReflFacesPerFrame = 2;
+	// each frame; the others keep their last picture. The first frame draws all six. Sized like Metal's fix (16335996d,
+	// docs/gi-rvt-metal-2026-11-20.md): 256x256 x 1 face/frame instead of 512x512 x 2 - the bake was the single biggest
+	// GPU cost in a GI-reflection frame (baseline: docs/gi-rvt-windows-baseline-2026-11-30.md).
+	static constexpr uint32_t kSkyReflFacesPerFrame = 1;
 	bool                  m_skyReflBaked     = false;
 	uint32_t              m_skyReflPhase     = 0;
 	bool                  ensureSkyReflCube();
@@ -1965,7 +1991,7 @@ private:
 	// probe atlases hold valid data this frame (gates the indirect term and
 	// matches D3D12's `probesValid` parameter). Returns true iff m_giReflTex
 	// holds this frame's result.
-	bool runGiReflections(VkCommandBuffer cmd, bool diffuseActive, bool useHw);   // useHw: this frame's TLAS is up
+	bool runGiReflections(VkCommandBuffer cmd, bool diffuseActive, bool useHw, int outputHeight);   // useHw: this frame's TLAS is up; outputHeight: the real screen height (not m_giReflH), a landscape hit's RVT footprint
 	void createGiReflHwPipeline();             // gi_refl_hw.comp (ray query); failure leaves reflections on the SW kernel
 
 	static constexpr int   kGIProbeOctSize     = 8;
@@ -2051,8 +2077,7 @@ private:
 	// bones UBO ring.
 	GiBuffer m_giInstanceBuf[3]; // k_maxFramesInFlight (static_assert at use site)
 	int      m_giInstanceCount = 0;
-	// The landscape's height field for the software shadow kernel (gi_shadow.comp, binding 9): with it the kernel reads
-	// m_giShadowInstanceBuf (the instances without the terrain chunks) instead. HE_GI_HEIGHTFIELD=0 = off.
+	// The landscape's height field for the software shadow kernel (gi_shadow.comp, binding 9). HE_GI_HEIGHTFIELD=0 = off.
 	bool ensureGiHeightfield(const GiHeightfield& hf);
 	bool uploadHeightPyramid(const HE::GiHeightPyramid& pyr, VkImage& image, VkDeviceMemory& memory, VkImageView& view);
 	void retireGiHeightfield();
@@ -2075,15 +2100,17 @@ private:
 	GiBuffer m_giReflInstanceBuf[3];
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at
 	// HE::kGiMaxLandscapes, with a weightmap view per entry (the white fallback for an auto entry or one not
-	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 192 bytes, std430.
+	// resident). Only kept current while m_giReflEnabled. Mirrors the kernel's GiLand — 224 bytes, std430. rvtA/
+	// rvtB: the volume of a page table (RvtLookup.h) the hit would read; zero, nothing fills them today.
 	struct GILandGpu
 	{
 		glm::mat4 worldToLocal{1.0f};
 		glm::vec4 cfg{0.0f};       // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
 		glm::vec4 layer[4]{};
 		glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+		glm::vec4 rvtA{0.0f}, rvtB{0.0f};
 	};
-	static_assert(sizeof(GILandGpu) == 192, "gi_refl.comp's GiLand is 192 bytes");
+	static_assert(sizeof(GILandGpu) == 224, "gi_refl.comp's GiLand is 224 bytes");
 	GiBuffer    m_giLandBuf[3];
 	VkImageView m_giLandWeightView[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
 
@@ -2310,7 +2337,11 @@ private:
 	// swapchain render pass.  In the editor viewport path a separate render pass
 	// with LOAD_OP_LOAD is opened on m_viewportImage after FXAA completes.
 	void createUIPipeline();
-	void runUIPass(VkCommandBuffer cmd, int width, int height);
+	// `rp` and `basePipe`: the pass the caller began and the UI pipeline it bound, which a quad with a material
+	// leaves and the next plain quad returns to. `restartFB`: the framebuffer of a pass that loads (m_uiViewportRP on
+	// the viewport image), which lets the pass be interrupted for a backdrop snapshot; null: no snapshot here.
+	void runUIPass(VkCommandBuffer cmd, int width, int height, VkRenderPass rp, VkPipeline basePipe,
+	               VkFramebuffer restartFB = VK_NULL_HANDLE);
 
 	// Pipeline that targets the swapchain render pass (m_renderPass, BGRA8/etc.).
 	VkPipeline       m_uiPipeline          = VK_NULL_HANDLE;

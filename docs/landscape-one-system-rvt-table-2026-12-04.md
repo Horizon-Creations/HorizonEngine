@@ -33,24 +33,26 @@ slow frames in `Rvt::paint`; the three later pairs were quiet (after 21-27, befo
 - **Verified (Windows, MSVC Release):**
   - temporary GPU read-back of the whole table after each upload, removed before the commit: OpenGL 650 partial updates
     (852 roots), Vulkan 1300 uploads (1284 partial), no wrong entry
-  - Vulkan with validation and sync validation: the same two hazard messages before and after (a render pass, and a copy
-    after a clear on images the RVT does not clear), none from the table
-  - `landscape_gpu_check --only gl` / `vulkan` exit 0, same report lines as before the change
+  - Vulkan with validation and sync validation: the same two hazard messages before and after (a render pass, and a
+    copy after a clear, both at frames 5-10), none new
+  - `landscape_gpu_check --only gl` / `vulkan` exit 0 on the final code (the tool makes no RVT table: it only says
+    nothing else broke)
   - manual far bake on the 40 km witness world (79 x 79 tiles): "100 region(s) painted from the material", OpenGL 91.4 s,
     Vulkan 96.8 s; the two `.far` images differ by at most 1 level and show mountain, snow and the F, not mirrored
-  - ctest: CTEST_RESULT
+  - ctest 419 of 419 on the final code (`sdk_example_project` has to run inside vcvars, it configures a project)
+- **Changed after the captures:** a slot whose table was released notes nothing (it re-sent every other table as a whole);
+  that branch does not run in a flight. Covered by `test_rvt_core` only.
 - **Not verified:** MoltenVK; the AMD iGPU; a reshape of the table while frames are in flight (only the first set ran).
 - **Decisions taken:** partial updates rather than a cheaper whole upload (D3D, step 18: the cost stays); Vulkan uploads
   at Set / Update time, as before, not later in `UpdateRvtCold`; Metal not touched (cannot be compiled here).
 - **Suggested, not taken:** D3D11 / D3D12 still upload the whole table (5.2 / 6.7 ms a frame in step 18's run): the same
   `RvtTableMirror` would do for them. Metal keeps its own older copy of these rules and could use the header.
-- **Pending:** Vulkan page painting in flight is 15-20 ms a frame (`Rvt::paint`; OpenGL 4-5) and is now the largest RVT
+- **Pending:** Vulkan page painting in flight is about 15 ms a frame (`Rvt::paint`; OpenGL 4-5) and is now the largest RVT
   cost there. Opening an old scene logs `[ERROR] This scene holds a landscape of the old single kind` (`SceneSystems.cpp`)
   right before the editor converts it.
 - **Traps:** PowerShell `>` keeps stdout only, so capture `landscape_gpu_check` through `cmd /c "… 2>&1"` to compare
   runs. `far_to_png.py` calls a `zstd` binary NN-WS03 does not have (`compression.zstd` does it). A flight with the
   read-back on every upload ran for more than 15 minutes.
-
-## Step 11's Windows hardware check (same worktree; step 11 not marked done)
-
-STEP11_RESULT
+- **Seen on the way, for step 11 (not its hardware check):** its commits up to `3b4dc69b5` compile with MSVC and ctest
+  passes on Windows; convert-on-open ran on the 100 km (196 x 196 tiles, 7.0 s) and 40 km (79 x 79, 1.2 s) witness scenes.
+- **Next steps:** 1. the D3D11 / D3D12 table upload through `RvtTableMirror`. 2. Vulkan page painting in flight.

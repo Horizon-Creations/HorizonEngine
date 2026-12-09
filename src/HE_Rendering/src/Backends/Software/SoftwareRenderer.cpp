@@ -424,9 +424,27 @@ bool SoftwareRenderer::RasterizeUI(const std::vector<UIRenderObject>& uiObjects,
     HE::sw::Image img;
     img.resize(static_cast<int>(width), static_cast<int>(height));
     auto b = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
-    img.clear(b(clear.r), b(clear.g), b(clear.b), 255);
+    img.clear(b(clear.r), b(clear.g), b(clear.b), b(clear.a));
     HE::sw::draw(img, uiObjects, drawOptions(uiObjects, animated));
     outRgba8 = std::move(img.rgba);
+    return true;
+}
+
+bool SoftwareRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                     uint32_t width, uint32_t height,
+                                     const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    if (width == 0 || height == 0) return false;
+    HE::sw::Image img;
+    img.resize(static_cast<int>(width), static_cast<int>(height));
+    if (rgba.size() == img.rgba.size()) img.rgba = std::move(rgba);   // the picture behind
+    else
+    {
+        auto b = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        img.clear(b(clear.r), b(clear.g), b(clear.b), b(clear.a));
+    }
+    HE::sw::draw(img, uiObjects, drawOptions(uiObjects, nullptr));
+    rgba = std::move(img.rgba);
     return true;
 }
 

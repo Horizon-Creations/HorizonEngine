@@ -353,6 +353,15 @@ int listRow(HorizonWorld& world, int widgetId, const std::string& listName, int 
 	// 64-bit in the runtime and 32-bit across the script boundary.
 	return static_cast<int>(world.widgets().listRow(widgetId, listName, index));
 }
+bool openMenu(HorizonWorld& world, int widgetId, const std::string& menuName)
+{
+	return world.widgets().openContextMenu(widgetId, menuName);
+}
+bool showToast(HorizonWorld& world, int widgetId, const std::string& toastName, const std::string& text)
+{
+	return world.widgets().showToast(widgetId, toastName, text);
+}
+
 bool refreshList(HorizonWorld& world, int widgetId, const std::string& listName)
 {
 	return world.widgets().refreshList(widgetId, listName);
@@ -390,6 +399,11 @@ bool closeTopLayer(HorizonWorld& world)
 bool setTheme(HorizonWorld& world, ContentManager* content, const std::string& path)
 {
 	if (!content || path.empty()) return false;
+	if (!world.widgets().themeSwitching())
+	{
+		HE_LOG_WARN(Script, "%s", "UI.Theme.set: themes belong to application projects — ignored in a game");
+		return false;
+	}
 	const HE::UUID id = content->loadAsset(path);
 	const ThemeAsset* a = id == HE::UUID{} ? nullptr : content->getTheme(id);
 	if (!a)
@@ -409,6 +423,11 @@ bool setTheme(HorizonWorld& world, ContentManager* content, const std::string& p
 
 void setThemeMode(HorizonWorld& world, const std::string& mode)
 {
+	if (!world.widgets().themeSwitching())
+	{
+		HE_LOG_WARN(Script, "%s", "UI.Theme.setPreference: themes belong to application projects — ignored in a game");
+		return;
+	}
 	// By NAME, like the backend in config.json: "Dark" survives a renumbering of
 	// the enum and reads in a save file, a 1 does neither. Three words, not two:
 	// "System" is a RULE and not a colour, and an application that follows the

@@ -7,6 +7,8 @@
 #include <UIWidget/UIElements.h>
 #include <UIWidget/UITheme.h>
 #include <UIWidget/UIWidgetTree.h>
+#include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/ScriptApi.h>
 
 #include <cstring>
 #include <filesystem>
@@ -968,4 +970,37 @@ TEST_CASE("Theme: a field of the wrong JSON type is skipped, not thrown on")
     const HE::UIThemeStyleValue* normal = button->find("Normal Color");
     REQUIRE(normal);
     CHECK(normal->color[static_cast<int>(HE::UIThemeMode::Dark)] == glm::vec4(0, 0, 1, 1));
+}
+
+// Themes are an application feature (Thema 342). A game's host turns script
+// switching off; what a game's widgets LOOK like must not move with that, so
+// the built-in theme keeps resolving their bound properties.
+TEST_CASE("Theme: a game cannot switch it from script, and its widgets look the same")
+{
+    ProjectConfig game, app;
+    app.appMode = true;
+    CHECK_FALSE(projectSupportsThemes(game));
+    CHECK(projectSupportsThemes(app));
+
+    HorizonWorld world;
+    WidgetManager& wm = world.widgets();
+    CHECK(wm.themeSwitching());                       // default: as before
+    wm.setThemePreference(HE::UIThemePreference::Dark);
+    const std::string before = wm.theme().name;
+
+    wm.setThemeSwitching(projectSupportsThemes(game));
+    ContentManager content;
+    CHECK_FALSE(ScriptApi::setTheme(world, &content, "Any/Theme.hasset"));
+    ScriptApi::setThemeMode(world, "Light");
+    CHECK(wm.themePreference() == HE::UIThemePreference::Dark);
+    CHECK(wm.theme().name == before);
+
+    // The host's own calls still work: a stored project theme keeps applying.
+    HE::UITheme amber = HE::uiAmberTheme();
+    wm.setTheme(amber);
+    CHECK(wm.theme().name == amber.name);
+
+    wm.setThemeSwitching(projectSupportsThemes(app));
+    ScriptApi::setThemeMode(world, "Light");
+    CHECK(wm.themePreference() == HE::UIThemePreference::Light);
 }

@@ -37,7 +37,8 @@ Notes:
 import os, sys, subprocess, shutil, pathlib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
-EDITOR = REPO / "out" / "deploy" / "Editor" / "HorizonEditor"
+# HE_SHOT_EDITOR: a deploy elsewhere (a worktree's private DEPLOY_DIR, or the .exe on Windows).
+EDITOR = pathlib.Path(os.environ.get("HE_SHOT_EDITOR") or REPO / "out" / "deploy" / "Editor" / "HorizonEditor")
 # A Release editor dumps within seconds; a DEBUG deploy spends ~160 s in the
 # Metal init before its first frame, so a fixed 90 s reported "no image" for a
 # run that was merely slow. Override per shell: HE_SHOT_TIMEOUT=400.
@@ -64,10 +65,13 @@ def run_once(out_png: str, kv: dict) -> bool:
     # The dump may have crashed on teardown; the BMP is what matters.
     if not os.path.exists(bmp) or os.path.getsize(bmp) < 1024:
         return False
-    r = subprocess.run(["sips", "-s", "format", "png", bmp, "--out", out_png],
-                       capture_output=True)
+    if shutil.which("sips"):
+        subprocess.run(["sips", "-s", "format", "png", bmp, "--out", out_png], capture_output=True)
+    else:  # Windows/Linux: Pillow
+        from PIL import Image
+        Image.open(bmp).convert("RGB").save(out_png)
     os.remove(bmp)
-    return r.returncode == 0 and os.path.exists(out_png)
+    return os.path.exists(out_png)
 
 
 def main():

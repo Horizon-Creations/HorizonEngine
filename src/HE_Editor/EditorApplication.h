@@ -14,7 +14,6 @@
 #include "CollabDocSync.h"   // DocMirror for the two documents the editor owns
 #include "CollabUndo.h"
 #include "StructuralSync.h"  // StructPassGate: when the per-frame structure diff runs
-#include "TerrainSync.h"     // an entity's component blob without its grids
 #include "SceneAutosave.h"   // the solo recovery snapshot, independent of a session
 #include "AssetAutosave.h"   // the same for dirty asset tabs
 #include "NotificationStore.h"
@@ -49,6 +48,7 @@
 #include "TeamSyncController.h"
 #include "McpClaudeProbe.h"      // Tool Status: can Claude actually reach this editor
 #include "McpLockBook.h"         // external locks, per MCP client
+#include "McpAssetClaims.h"      // which asset each MCP client is working on
 #include "DeferredHandleRetireList.h" // Vulkan viewport descriptor sets, freed behind the GPU
 #include "EditorCommands.h"
 #include "PlayCellStreaming.h"   // a split scene's cells streamed while playing
@@ -587,6 +587,9 @@ struct AppContext
 	// it, the bridge erases from it, both on the frame thread. Null in a
 	// headless/test context.
 	const HE::Ed::McpClientCameras* mcpCameras = nullptr;
+	// Which assets MCP clients are working on, for the tab bar's mark. READ ONLY;
+	// null in a headless/test context.
+	const HE::Ed::McpAssetClaims* mcpClaims = nullptr;
 
 	// Things that happened without the user asking — a peer that could not apply
 	// a delete, a scan that could not read a file, an asset nobody answered
@@ -795,6 +798,11 @@ private:
 	// physics world's. Off outside the dump.
 	WaterRippleBlock m_dumpRipples;
 	bool             m_dumpRipplesOn = false;
+	// A landscape witness of the dump (HE_DUMP_AUTOLAND, _WATERLAKE, …) authored a ground: it is
+	// turned into a tile world and streamed in before the capture.
+	bool             m_dumpTileGround = false;
+	// What that conversion moved the scene by; a witness that places something afterwards adds it.
+	glm::vec3        m_dumpGroundShift{ 0.0f };
 	// The step is the PROJECT's (ProjectPhysicsSettings::fixedDt, read from
 	// currentProject().settings where the accumulator steps): the packaged game
 	// reads the same file, so it simulates at the rate the editor previewed at.
@@ -961,6 +969,9 @@ private:
 	// the book records who asked, and a client going hands back exactly its own
 	// share (McpLockBook.h, plan §20.3).
 	HE::Ed::McpLockBook m_mcpLocks;
+	// The assets MCP clients are working on (McpAssetClaims.h): marked tabs,
+	// and in a session, held locks (updateCollabAssetLocks).
+	HE::Ed::McpAssetClaims m_mcpClaims;
 	void rememberMcpLock(std::uint64_t subject);
 	void releaseMcpLocksOf(HE::Ed::McpClientId client);
 	void updateMcpLocks(std::uint64_t nowMs);
@@ -1455,6 +1466,13 @@ private:
 	void dumpFrameHeadless();
 	// The HE_DUMP_* witness scenes dumpFrameHeadless builds before its capture.
 	void buildDumpWitnessScenes(IRenderer* r, HE::UUID& matTestId);
+	// The ones that stand on a landscape (DumpGroundWitnesses.cpp): their scenes and the ground
+	// turned into tiles; what runs once it is streamed in; before the scene / halfway through the
+	// settle frames; the raw-output oracle after them.
+	void buildDumpGroundWitnesses(IRenderer* r);
+	void finishDumpGround(IRenderer* r);
+	void dumpGroundMidRun(bool beforeScene);
+	void dumpGroundRawTest(IRenderer* r);
 	// Live-frame witness (HE_DUMP_LIVE=<file.bmp> + HE_DUMP_LIVE_TRIGGER=<file>):
 	// the running editor's viewport, captured whenever the trigger file appears,
 	// so an outside driver can look at what the viewport draws AFTER its MCP

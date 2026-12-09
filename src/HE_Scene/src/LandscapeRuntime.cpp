@@ -30,8 +30,8 @@ namespace HE
 static_assert(PhysicsWorld::kGroundOwner == 0xFFFFFFFEu, "LandscapeRuntime's default ground owner is PhysicsWorld::kGroundOwner");
 namespace
 {
-// A key over what a layer's scatter depends on (not the runtime state, not the mask, which a tile landscape ignores). FoliageSystem does not
-// bump FoliageComponent::revision for an entity without a TerrainComponent, so the runtime keeps its own.
+// A key over what a layer's scatter depends on (not the runtime state, not the mask, which a tile landscape ignores): nothing else
+// watches the landscape's layer settings, so the runtime does.
 uint64_t foliageKey(const std::vector<FoliageLayer>& layers, bool visible)
 {
 	uint64_t h = 1469598103934665603ull;
@@ -533,7 +533,10 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 	}
 	m_meter.atlasMs.add(msSince(t0));
 
-	m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
+	{
+		HE_PROFILE_SCOPE_N("Landscape::foliage");
+		m_foliage.update(*m_store, { cameraAbsolute }, m_config.heightMinM, m_config.heightScaleM);
+	}
 	m_water.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM }, m_source->water());
 	m_gi.update(*m_store, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
 	m_gi.updateFar(m_winCoarse.get(), m_winTile, m_coarseRevision, cameraAbsolute, { m_config.heightMinM, m_config.heightScaleM });
@@ -546,6 +549,7 @@ void LandscapeRuntime::updateAt(const glm::dvec3& cameraAbsolute, const glm::vec
 		LandscapePhysicsConfig pc = m_ground.config();
 		pc.reportAs = m_landscapeEntity;
 		m_ground.setConfig(pc);
+		HE_PROFILE_SCOPE_N("Landscape::ground");
 		m_ground.update(*m_physics, *m_store, anchors, origin, m_config.heightMinM, m_config.heightScaleM);
 	}
 }

@@ -33,6 +33,8 @@
 #include <HorizonScene/RootMotion.h>
 #include <HorizonScene/SequenceSystem.h>
 #include <HorizonScene/AudioSystem.h>
+#include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonRendering/WorldWidgetPlates.h>
 #include <HorizonScene/CollisionSystem.h>
 #include <HorizonScene/AnimationNotifySystem.h>
 #include <HorizonScene/TimerSystem.h>
@@ -72,6 +74,8 @@
 #include <Types/UUID.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>                // the host services a Ctx carries (see g_host)
 #include <unordered_set>
@@ -758,6 +762,7 @@ void GameApplication::OnInit()
 	// downstream ask, and reaching into m_config at each of them invites one of
 	// them being forgotten.
 	m_appMode = m_config.appMode;
+	m_widgets.setThemeSwitching(projectSupportsThemes(m_config));
 	if (m_appMode)
 	{
 		HE_LOG_INFO(Core, "%s", "GameApplication: application mode — no world, no physics, "
@@ -1056,6 +1061,16 @@ void GameApplication::OnInit()
 	m_widgets.setScriptEventSink([this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
 	{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances, m_widgets.scriptOwner(widget),
 	                              widget, element, event, arg); });
+	m_widgets.setSoundSink([this](const std::string& path)
+	{
+		// An element's Hover / Click / Focus Sound: flat (no position), on the
+		// asset's own bus. Silent while audio is not running.
+		if (!m_audioEngine.isInitialized() || path.empty()) return;
+		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
+	});
+	// What an InputGlyph writes on its keycap: player one's binding on the device in hand.
+	m_widgets.setInputGlyphSource([this](const std::string& action) { return m_playerHost.glyphName(action); });
 	// The drawn menu bar's entries (Windows, Linux) reach the scripts too, like the macOS bar's below.
 	m_widgets.setMenuItemSink([this](const std::string& id)
 	{ PlatformEvents::menuItem(id, &m_gameInstance.runtime(), m_scriptContext.get(), &m_scriptInstances); });
@@ -2405,7 +2420,7 @@ void GameApplication::updateUIInput()
 
 	SDL_Window* const primary = window() ? window()->GetNativeWindow() : nullptr;
 	float mx = 0.0f, my = 0.0f;
-	const SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
+	SDL_MouseButtonFlags buttons = SDL_GetMouseState(&mx, &my);
 
 	// ── Which window are those coordinates in? ───────────────────────────────
 	// SDL_GetMouseState reports relative to the window the mouse is OVER, so
@@ -2435,6 +2450,65 @@ void GameApplication::updateUIInput()
 	const float sx = ww > 0 ? static_cast<float>(pw) / ww : 1.0f;
 	const float sy = wh > 0 ? static_cast<float>(ph) / wh : 1.0f;
 
+	// HE_GAME_POINTER=<fx>,<fy>,<down>,<up>: a witness mouse for a run nobody sits at (a hidden window has
+	// none). The cursor is shown, as a game's own menu would have it, and rests at that fraction of the
+	// window; the left button goes down on frame <down>, up on frame <up>, and two frames later the mouse
+	// is off in the corner, so what the click left behind is not mixed with a hover. Only the raw mouse is
+	// replaced: capture, input mode and the hit test below are the game's own.
+	// A fifth field of 1 (…,<up>,1) leaves the mouse captive instead: then only the button is the witness's,
+	// and what it clicks is whatever the middle of the picture looks at.
+	struct WitnessPointer { bool on = false; float fx = 0.0f, fy = 0.0f; int down = 0, up = 0, captive = 0; };
+	static const WitnessPointer s_witness = [] {
+		WitnessPointer p;
+		const char* e = std::getenv("HE_GAME_POINTER");
+		p.on = e && std::sscanf(e, "%f,%f,%d,%d,%d", &p.fx, &p.fy, &p.down, &p.up, &p.captive) >= 4;
+		return p;
+	}();
+	if (s_witness.on)
+	{
+		if (m_mouseCaptured && !s_witness.captive) setMouseCaptured(false);
+		const int  frame = static_cast<int>(m_frameIndex);
+		const bool away  = frame >= s_witness.up + 2;
+		mx = away ? 0.0f : s_witness.fx * ww;
+		my = away ? 0.0f : s_witness.fy * wh;
+		buttons = frame >= s_witness.down && frame < s_witness.up ? SDL_BUTTON_LMASK : 0;
+	}
+	// HE_GAME_PAD=<button>,<down>,<up>[:<button>,<down>,<up>…]: the same for a controller. A virtual pad is
+	// attached (SDL announces it like a real one, and Input opens it like a real one) and each SDL gamepad
+	// button is held from frame <down> to frame <up>. Everything after SDL is the game's own path.
+	struct WitnessPad { SDL_Joystick* stick = nullptr; struct Press { int button, down, up; }; std::vector<Press> presses; };
+	static const WitnessPad s_witnessPad = [] {
+		WitnessPad p;
+		const char* e = std::getenv("HE_GAME_PAD");
+		WitnessPad::Press press{};
+		for (int used = 0; e && std::sscanf(e, "%d,%d,%d%n", &press.button, &press.down, &press.up, &used) == 3; )
+		{
+			p.presses.push_back(press);
+			e += used;
+			if (*e == ':') ++e;
+		}
+		if (p.presses.empty()) return p;
+		// A window nobody sees never has the focus, and SDL drops pad input for an application in the
+		// background. Only with the witness: a real game in the background should stay deaf.
+		SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+		SDL_VirtualJoystickDesc desc;
+		SDL_INIT_INTERFACE(&desc);
+		desc.type     = SDL_JOYSTICK_TYPE_GAMEPAD;
+		desc.naxes    = SDL_GAMEPAD_AXIS_COUNT;
+		desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+		desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;   // every one of them is there
+		desc.axis_mask   = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+		p.stick = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&desc));
+		if (!p.stick) HE_LOG_WARN(Input, "HE_GAME_PAD: no virtual pad (%s)", SDL_GetError());
+		return p;
+	}();
+	if (s_witnessPad.stick)
+		for (const WitnessPad::Press& p : s_witnessPad.presses)
+		{
+			const int frame = static_cast<int>(m_frameIndex);
+			SDL_SetJoystickVirtualButton(s_witnessPad.stick, p.button, frame >= p.down && frame < p.up);
+		}
+
 	// The system scaling, asked fresh every frame rather than watched for
 	// SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: it is one cheap call, and it is
 	// right the frame the window is dragged onto a second monitor with a
@@ -2445,9 +2519,24 @@ void GameApplication::updateUIInput()
 	// …for THIS window. Two windows on two monitors have two of these, and the
 	// one that matters is the one the pointer is in.
 	m_widgets.setDisplayScale(uiWindow, w ? SDL_GetWindowDisplayScale(w) : 1.0f);
+	// What the screen cuts off (a notch in fullscreen): the main window's, in
+	// pixels, asked every frame for the same reason. A SafeArea element reads it.
+	{
+		int mw = 0, mh = 0, mpw = 0, mph = 0;
+		SDL_Rect safe{};
+		if (primary && SDL_GetWindowSize(primary, &mw, &mh) && mw > 0 && mh > 0 &&
+		    SDL_GetWindowSizeInPixels(primary, &mpw, &mph) && SDL_GetWindowSafeArea(primary, &safe))
+		{
+			const float px = static_cast<float>(mpw) / mw, py = static_cast<float>(mph) / mh;
+			m_widgets.setSafeInsets(safe.x * px, safe.y * py,
+			                        (mw - safe.x - safe.w) * px, (mh - safe.y - safe.h) * py);
+		}
+	}
 
 	// While the fly-look holds the mouse captive there is no visible cursor —
-	// hover states clear and nothing is clickable (Esc releases the mouse).
+	// hover states clear and nothing ON THE SCREEN is clickable (Esc releases the
+	// mouse). A widget in the world still is: the middle of the picture is the
+	// crosshair, and it points at plates (`crosshair` below).
 	//
 	// Game-only routing joins that condition rather than skipping this function:
 	// processPointer still has to RUN with an invalid pointer, because that is
@@ -2472,11 +2561,21 @@ void GameApplication::updateUIInput()
 	// ("the pointer is on something clickable") is kept, not dropped: it is what
 	// masks the mouse buttons out of gameplay next frame, so pressing a menu
 	// button does not also fire the weapon behind it.
-	m_uiWantsPointer =
-		m_world->widgets().processPointer(uiWindow,
-		                                  static_cast<float>(pw), static_cast<float>(ph),
-		                                  mx * sx, my * sy,
-		                                  uiLmb, pointerValid, uiRmb);
+	// The main window also looks into the world: a widget on a plate there
+	// (WorldWidgetComponent) is pointed at through the camera.
+	// With the mouse captive that pointer is the middle of the picture and is
+	// for the plates alone: a first-person game presses the button on a sign by
+	// looking at it and clicking.
+	const bool crosshair = m_mouseCaptured && uiTakesInput && !m_frameResize.active();
+	m_uiWantsPointer = uiWindow == 0u
+		? HE::processWorldWidgetPointer(*m_world, m_physicsWorld.get(), nullptr,
+		                                static_cast<float>(pw), static_cast<float>(ph),
+		                                crosshair ? pw * 0.5f : mx * sx, crosshair ? ph * 0.5f : my * sy,
+		                                uiLmb, pointerValid || crosshair, uiRmb, crosshair)
+		: m_world->widgets().processPointer(uiWindow,
+		                                    static_cast<float>(pw), static_cast<float>(ph),
+		                                    mx * sx, my * sy,
+		                                    uiLmb, pointerValid, uiRmb);
 
 	// Tell the OS where the focused field is, so an input method opens its
 	// candidate list beside it instead of in the corner of the screen. Pushed
@@ -2622,6 +2721,13 @@ void GameApplication::updateUIInput()
 				break;
 			}
 		if (edges & (1u << 4)) m_world->widgets().activateFocused();
+		// The left stick walks the focus too, diagonals included — but only
+		// while the UI has the input to itself: with the game also listening
+		// the stick is the character's.
+		if (!rebinding && HE::impl::input::mode() == HE::impl::input::Mode::UIOnly)
+			m_world->widgets().navigateStick(in.gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTX),
+			                                 in.gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTY),
+			                                 static_cast<float>(pw), static_cast<float>(ph));
 	}
 
 	std::vector<UIInputSystem::PointerEvent> events;
@@ -3454,7 +3560,13 @@ void GameApplication::OnRender(float deltaTime)
 	// Live widgets: per-frame logic tick (EventTick). RAW dt on purpose — the
 	// pause menu is a widget, and a menu that stops ticking when the game pauses
 	// cannot animate, count down, or hand the player a way back out.
-	if (m_world) m_world->widgets().tick(deltaTime);
+	if (m_world)
+	{
+		// Widgets hanging at entities (WorldWidgetComponent) exist before their first tick.
+		HE::syncWorldWidgets(*m_world, contentManager());
+		m_world->widgets().tick(deltaTime);
+		HE::updateWorldWidgetPlates(*m_world, contentManager(), renderer());   // their plates show what the tick left
+	}
 
 	// An animation is the one thing that changes the picture without anyone
 	// touching the machine, and an event-driven application sleeps until

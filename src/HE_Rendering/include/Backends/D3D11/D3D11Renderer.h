@@ -33,6 +33,9 @@ public:
     // into a fresh pair at the requested size and read back, nothing is presented.
     bool  RenderSceneImage(const EditorCameraOverride& camera, uint32_t width, uint32_t height,
                            std::vector<uint8_t>& rgba) override;
+    // The frame's own UI pass into a width x height RGBA8 target, read back (MCP widget_screenshot); IRenderer.h.
+    bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects, uint32_t width, uint32_t height,
+                        const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
     // Runtime Virtual Texture page pool (Thema 333); RenderSceneImage fills a slice when the camera says so.
     bool  CreateRvtPool(uint32_t slots, uint32_t pagePx) override;
     void  DestroyRvtPool() override;
@@ -42,9 +45,6 @@ public:
     uint32_t RvtLayerChannels(int layer) const override;
     bool  SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips) override;
     bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-    void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
-    void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override;
-    void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override;
     // The tile landscape's ground under a virtual texture: the consumer and the absolute XZ rectangle its pages cover
     // (DrawScene's drawGroundMaterial splits the frame's patches with HE::splitRvtTilePatches).
     void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override

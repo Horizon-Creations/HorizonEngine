@@ -15,7 +15,6 @@
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/FrameUploadRing.h>
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/FogVolume.h>
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/GiBvh.h>
@@ -117,10 +116,7 @@ public:
 	bool  UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
 	                         const std::vector<RvtTableRoot>& roots) override;
 	bool  ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips) override;
-	void  SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial) override;
 	void  ReleaseRvtConsumer(const HE::UUID& consumerMaterial) override;
-	void  SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities) override;
-	void  SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial) override { m_rvtNear.setWhole(terrainEntity, wholeMaterial); }
 	void  SetRvtTileGround(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ, float nativeNearM) override
 	{ m_tileRvtConsumer = consumerMaterial; m_tileRvtMin = minXZ; m_tileRvtMax = maxXZ; m_tileRvtNearM = nativeNearM; }
 	void  SetRvtTileGroundFar(const HE::UUID& consumerMaterial, const glm::dvec2& minXZ, const glm::dvec2& maxXZ) override
@@ -161,6 +157,9 @@ public:
 	void* RenderUIPreview(const std::vector<UIRenderObject>& uiObjects,
 	                      uint32_t width, uint32_t height,
 	                      const glm::vec4& clear, uint32_t slot) override;
+	bool  RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+	                    uint32_t width, uint32_t height,
+	                    const glm::vec4& clear, std::vector<uint8_t>& rgba) override;
 	void  InvalidateMesh    (const HE::UUID& meshId)     override;
 	void  InvalidateTexture (const HE::UUID& textureId)  override;
 	void  SetBloomSettings(const BloomSettings& settings) override;
@@ -765,9 +764,6 @@ private:
 	void     UploadRvtTable(RvtTable& t);
 	void     UpdateRvtCold(bool realFrame);        // once per frame: refresh tables, harvest cold pages, apply encodes, shrink the hot arrays
 	void     StopRvtColdWork();
-	struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-	std::unordered_map<uint32_t, RvtSwap>  m_rvtSwaps;                   // per landscape entity
-	HE::RvtNearChunks m_rvtNear;                                         // SetRvtNearChunks: chunks that keep their material
 	// The lookup's feedback (HE_RVT_FEEDBACK, RvtLookup.h): a ring of Shared buffers of kRvtFeedbackSlots uints, one bound per
 	// frame at fragment buffer kRvtFeedbackBufferIndex; the frame's completion handler harvests it (the keys go to a shared list
 	// ReadRvtFeedback drains) and clears it for reuse. A frame that finds no free buffer binds the sink (written, never read).
@@ -784,8 +780,8 @@ private:
 	// Binds the consumer's table and the pool at fragment textures 18..21 (the pins of MaterialShaderLibrary) for a draw whose
 	// material owns a table; the defaults otherwise. Called at the opaque material draw sites.
 	void     BindRvtForDraw(void* renderEncoder, const HE::UUID& material);
-	// After a walk (ExtractFrame and the passes that extract on their own): the swapped landscapes' chunks take the consumer.
-	void     ApplyRvtSwaps();
+	// After a walk (ExtractFrame and the passes that extract on their own): a page render's view material on every object.
+	void     ApplyRvtPageMaterial();
 	void* m_linearSampler   = nullptr; // id<MTLSamplerState>
 	// Graph-material project textures (heTexP0..3, MSL texture/sampler 1..4):
 	// linear + mips like m_linearSampler, but REPEAT. Every other backend tiles
@@ -1540,8 +1536,8 @@ private:
 		glm::vec4 autoWet{0.0f};   // auto only — HE::GiLandscape::autoWet / autoSlope / autoSnow
 		glm::vec4 autoSlope{0.0f};
 		glm::vec4 autoSnow{0.0f};
-		// Drawn from the RVT: the consumer's RvtVolumeA/B (RvtLookup.h; rvtB.w = mip count, 0 = not from pages). The table
-		// is bound per entry at the kernels' rvtTables slot, the pools beside it.
+		// The volume of a page table the hit would read (RvtLookup.h; rvtB.w = mip count, 0 = not from pages). Zero,
+		// nothing fills them today.
 		glm::vec4 rvtA{0.0f};
 		glm::vec4 rvtB{0.0f};
 	};
@@ -1551,7 +1547,7 @@ private:
 	// Packs RenderWorld::landscapes into m_giLandBuf and returns how many made it
 	// (capped at HE::kGiMaxLandscapes); `outWeightTex` receives each one's
 	// weightmap texture in the same order, for the kernel's texture array.
-	int BuildGILandscapeTable(std::vector<void*>& outWeightTex, std::vector<void*>* outRvtTables = nullptr);
+	int BuildGILandscapeTable(std::vector<void*>& outWeightTex);
 	std::unordered_map<HE::UUID, GISwBlasRange> m_giSwBlasCache;
 	std::vector<HE::GiBvhNode>     m_giSwNodesCpu;
 	std::vector<HE::GiBvhTriangle> m_giSwTrisCpu;

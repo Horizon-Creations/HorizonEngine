@@ -2066,6 +2066,30 @@ static void drawCppClassDialog(AppContext& ctx)
 
 #endif // HE_IMGUI_ENABLED
 
+bool hasEditorTab(const std::string& fullPath)
+{
+	return CppClassEditorPanel::isCppSourceAsset(fullPath) ||
+	       AudioEditorPanel::isAudioAsset(fullPath) ||
+	       TextureViewerPanel::isTextureAsset(fullPath) ||
+	       ScriptEditorPanel::isScriptAsset(fullPath) ||
+	       MaterialEditorPanel::isMaterialAsset(fullPath) ||
+	       MaterialEditorPanel::isMaterialFunctionAsset(fullPath) ||
+	       UIEditorPanel::isWidgetAsset(fullPath) ||
+	       HorizonCodeClassPanel::isClassAsset(fullPath) ||
+	       InputAssetPanel::isInputAsset(fullPath) ||
+	       TypeAssetPanel::isTypeAsset(fullPath) ||
+	       ThemeAssetPanel::isThemeAsset(fullPath) ||
+	       SkeletalMeshEditorPanel::isSkeletalMeshAsset(fullPath) ||
+	       StaticMeshEditorPanel::isStaticMeshAsset(fullPath) ||
+	       ParticleGraphEditorPanel::isParticleAsset(fullPath) ||
+	       AnimatorStateMachineEditorPanel::isAnimatorStateMachineAsset(fullPath) ||
+	       BoneMaskPanel::isBoneMaskAsset(fullPath) ||
+	       CameraShakePanel::isCameraShakeAsset(fullPath) ||
+	       BlendSpacePanel::isBlendSpaceAsset(fullPath) ||
+	       SequencerPanel::isSequencerAsset(fullPath) ||
+	       CinematicPanel::isCinematicAsset(fullPath);
+}
+
 void render(AppContext& ctx, int& tabSelectRequest,
             const std::function<void(const std::string&)>& openSceneGuarded)
 {
@@ -2934,26 +2958,7 @@ void render(AppContext& ctx, int& tabSelectRequest,
 			// .wav/.ogg opens the audio tab (auditioning a source file must not require
 			// importing it first). Both predicates are raw extension checks, not
 			// HAsset sniffs, so they must be tested explicitly here.
-			if (!(CppClassEditorPanel::isCppSourceAsset(fullPath) ||
-			      AudioEditorPanel::isAudioAsset(fullPath) ||
-			      TextureViewerPanel::isTextureAsset(fullPath) ||
-			      ScriptEditorPanel::isScriptAsset(fullPath) ||
-			      MaterialEditorPanel::isMaterialAsset(fullPath) ||
-			      MaterialEditorPanel::isMaterialFunctionAsset(fullPath) ||
-			      UIEditorPanel::isWidgetAsset(fullPath) ||
-			      HorizonCodeClassPanel::isClassAsset(fullPath) ||
-			      InputAssetPanel::isInputAsset(fullPath) ||
-			      TypeAssetPanel::isTypeAsset(fullPath) ||
-			      ThemeAssetPanel::isThemeAsset(fullPath) ||
-			      SkeletalMeshEditorPanel::isSkeletalMeshAsset(fullPath) ||
-			      StaticMeshEditorPanel::isStaticMeshAsset(fullPath) ||
-			      ParticleGraphEditorPanel::isParticleAsset(fullPath) ||
-			      AnimatorStateMachineEditorPanel::isAnimatorStateMachineAsset(fullPath) ||
-			      BoneMaskPanel::isBoneMaskAsset(fullPath) ||
-			      CameraShakePanel::isCameraShakeAsset(fullPath) ||
-			      BlendSpacePanel::isBlendSpaceAsset(fullPath) ||
-			      SequencerPanel::isSequencerAsset(fullPath) ||
-			      CinematicPanel::isCinematicAsset(fullPath)))
+			if (!hasEditorTab(fullPath))
 				return; // no dedicated editor for this type — same no-op the old inline dispatch had
 
 			// Find-or-push, and the tab bar's one-shot select (else ImGui keeps the
@@ -4084,7 +4089,8 @@ void render(AppContext& ctx, int& tabSelectRequest,
 				if (EditorWidgets::menuItem("Struct")) tryCreate("NewStruct", ".hasset", HE::AssetType::StructType);
 				if (EditorWidgets::menuItem("Enum"))   tryCreate("NewEnum",   ".hasset", HE::AssetType::EnumType);
 				if (EditorWidgets::menuItem("SaveGame Template")) tryCreate("NewSaveTemplate", ".hasset", HE::AssetType::SaveGameTemplate);
-				if (EditorWidgets::menuItem("Theme")) tryCreate("NewTheme", ".hasset", HE::AssetType::Theme);
+				// No "Theme" here: themes are for application projects
+				// (projectSupportsThemes), and those take the flat list above.
 				ImGui::EndMenu();
 			}
 

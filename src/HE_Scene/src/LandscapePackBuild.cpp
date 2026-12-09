@@ -258,8 +258,9 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 	float minM = params.heightMinM, scaleM = params.heightScaleM;
 	if (scaleM <= 0.0f)
 	{
-		minM = std::floor(lo);
-		scaleM = std::max(1.0f, std::ceil(hi - minM));
+		// Of the heights as stored (yOffsetM added): the field's own range would clamp a terrain that does not stand at y = 0.
+		minM = std::floor(lo + params.yOffsetM);
+		scaleM = std::max(1.0f, std::ceil(hi + params.yOffsetM - minM));
 	}
 
 	// Weights: the three pages are 4 channels each; a missing page is zero, no paint at all is layer 0.
@@ -288,11 +289,9 @@ LandscapeBuildResult migrateTerrainToPack(const TerrainComponent& tc, const std:
 		{
 			LandscapeWaterBody wb;
 			wb.id = b.id;
+			// Everything of the body, streams and outlines too (the pack's frame starts at the terrain's min corner).
+			landscapeBodyToTable(b, static_cast<double>(tc.sizeX) * 0.5, static_cast<double>(tc.sizeZ) * 0.5, wb);
 			wb.level = b.level + params.yOffsetM;
-			wb.physics = b.physics;
-			wb.underwaterFog = b.underwaterFog;
-			wb.underwaterCaustics = b.underwaterCaustics;
-			wb.tessellation = b.tessellation;
 			waterTable.bodies.push_back(wb);
 		}
 	}

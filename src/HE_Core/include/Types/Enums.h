@@ -276,7 +276,7 @@ namespace HE
         Sphere  = 1,
         Capsule = 2,
 
-        // The three below take their geometry from the entity itself rather than
+        // The two below take their geometry from the entity itself rather than
         // from the collider's own numbers, which is why an imported mesh no
         // longer has to pretend it is a crate.
         Mesh        = 3,  // triangle soup of the entity's mesh (LOD0). STATIC bodies
@@ -284,8 +284,9 @@ namespace HE
         ConvexHull  = 4,  // convex hull of that same mesh; fine on a dynamic body.
                           // Jolt caps a hull at 256 points and FAILS rather than
                           // simplifying, so a dense mesh may build no shape at all.
-        HeightField = 5,  // the entity's TerrainComponent height field. STATIC only,
-                          // and meaningless on an entity without a terrain.
+        RetiredHeightField = 5,  // was the single landscape's height field. A scene that
+                                 // holds it still loads and saves it; physics builds the
+                                 // authored box, as for any shape it does not have.
     };
 
     // What kind of joint holds two rigid bodies together. Like ColliderShape

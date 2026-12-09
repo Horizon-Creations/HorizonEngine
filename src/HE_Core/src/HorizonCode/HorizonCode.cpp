@@ -1986,6 +1986,11 @@ bool nodeFromJsonObj(const nlohmann::json& e, Node& n)
         else if (n.s == "OnUnhovered" || n.s == "OnMouseLeave") n.s = "OnHoverExit";
     }
     n.propType = (PinType)e.value("propType", (int)P::Float);
+    // A Tab Box, Splitter and Accordion had events of their own that the graph
+    // never knew; they fire OnValueChanged now, with a Float (two were Int).
+    if (n.type == NodeType::Event &&
+        (n.s == "OnTabChanged" || n.s == "OnSplitChanged" || n.s == "OnSectionToggled"))
+    { n.s = "OnValueChanged"; n.propType = P::Float; }
     n.hasArg   = e.value("hasArg", false);
     n.access   = e.value("access", 0);
     // Absent means "not overridable" — every graph authored before this

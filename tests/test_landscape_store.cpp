@@ -466,6 +466,21 @@ TEST_CASE("landscape store: walking 100 km keeps the resident set inside the kep
 	CHECK(s.maxUpdateMs < 100.0);
 }
 
+TEST_CASE("landscape store: no more tiles than the world has, nor than a texture array holds")
+{
+	// 128 m tiles make the default budget over 10 000 of them: more than a texture array holds, and a renderer then drew no ground.
+	ProceduralLandscapeParams p = smallWorld(3);
+	p.geometry = LandscapeGeometry{};
+	p.geometry.tileM = 128.0f;
+	p.geometry.hCells = 64;
+	p.geometry.wTexels = 32;
+	const LandscapeStore small(std::make_shared<ProceduralLandscapeSource>(p), LandscapeStoreConfig{});
+	CHECK(small.stats().maxTiles == 9);
+	p.tilesX = p.tilesZ = 200;
+	const LandscapeStore large(std::make_shared<ProceduralLandscapeSource>(p), LandscapeStoreConfig{});
+	CHECK(large.stats().maxTiles == kLandscapeMaxAtlasLayers);
+}
+
 TEST_CASE("landscape store: a budget smaller than the ring shrinks the radius, never the budget")
 {
 	auto src = std::make_shared<ProceduralLandscapeSource>(smallWorld(40));

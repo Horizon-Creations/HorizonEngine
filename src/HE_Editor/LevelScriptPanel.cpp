@@ -36,7 +36,6 @@
 #include <HorizonScene/Components/NameComponent.h>
 // The collider outline and the click box measure the shapes whose geometry is
 // the entity's own, so they read the two components that carry it.
-#include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/LODComponent.h>
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HcClassResolve.h>
@@ -1967,8 +1966,8 @@ void drawSubtreeGizmos(entt::registry& reg, Entity root, Entity selected,
 // the entity's mesh rather than the collider's own numbers.
 const HE::AABB* previewMeshBounds(ContentManager& cm, const HE::UUID& id);
 
-// Local-space bounds of the three shapes that take their geometry FROM THE
-// ENTITY (Mesh, Convex Hull, Height Field) — false when the source is not there
+// Local-space bounds of the two shapes that take their geometry FROM THE
+// ENTITY (Mesh, Convex Hull) — false when the source is not there
 // to measure. Min and max, not half extents: a mesh's bounds need not straddle
 // the entity's origin, and centring them would move the outline off the model.
 //
@@ -1988,20 +1987,6 @@ bool colliderSourceBounds(const entt::registry& reg, Entity e,
                           const ColliderComponent& col, ContentManager* content,
                           glm::vec3& outMin, glm::vec3& outMax)
 {
-	if (col.shape == ColliderShape::HeightField)
-	{
-		const auto* tc = reg.try_get<TerrainComponent>(e);
-		if (!tc) return false;
-		// The landscape's FOOTPRINT, centred like buildHeightFieldShape's offset
-		// of (-sizeX/2, 0, -sizeZ/2). Vertical extent is the noise envelope
-		// (±heightScale) rather than the real surface: the true min/max means
-		// scanning up to a million samples, which is not something an overlay
-		// redrawn every frame gets to do. A sculpted terrain can therefore poke
-		// out of this box — it is a handle to grab, not a collision proxy.
-		outMin = { -tc->sizeX * 0.5f, -tc->heightScale, -tc->sizeZ * 0.5f };
-		outMax = {  tc->sizeX * 0.5f,  tc->heightScale,  tc->sizeZ * 0.5f };
-		return true;
-	}
 	if (col.shape != ColliderShape::Mesh && col.shape != ColliderShape::ConvexHull)
 		return false;
 	if (!content) return false;
@@ -2132,17 +2117,17 @@ void drawSubtreeGizmos(entt::registry& reg, Entity root, Entity selected,
 		}
 		else
 		{
-			// Box, and the three entity-sourced shapes. `else` used to mean Box
-			// alone, so a Mesh, Convex Hull or Height Field collider — all three
-			// pickable in the Details panel since the runtime-shape work — was
-			// outlined with half extents it does not read.
+			// Box, and the two entity-sourced shapes. `else` used to mean Box
+			// alone, so a Mesh or Convex Hull collider — both pickable in the
+			// Details panel since the runtime-shape work — was outlined with
+			// half extents it does not read.
 			glm::vec3 lo, hi;
 			if (!colliderSourceBounds(reg, e, col, content, lo, hi))
 			{
 				// Box, and the honest answer for a mesh shape whose asset is not
-				// loaded or a Height Field on an entity with no terrain: physics
-				// builds authoredBox() from these very numbers in exactly those
-				// cases, so the outline still shows what would collide.
+				// loaded or a shape this build does not have: physics builds
+				// authoredBox() from these very numbers in exactly those cases,
+				// so the outline still shows what would collide.
 				hi = glm::max(col.halfExtents, glm::vec3(0.01f));
 				lo = -hi;
 			}
@@ -2379,10 +2364,10 @@ HE::AABB previewPickBox(AppContext& ctx, entt::registry& reg, Entity e)
 		glm::vec3 lo, hi;
 		if (colliderSourceBounds(reg, e, *col, ctx.contentManager, lo, hi))
 		{
-			// Mesh / Convex Hull / Height Field: the geometry is the entity's,
-			// so the click box is the source's. This branch used to fall through
-			// to the sphere case below and hand a whole landscape a box of
-			// `radius` — a field none of the three shapes reads.
+			// Mesh / Convex Hull: the geometry is the entity's, so the click box
+			// is the source's. This branch used to fall through to the sphere
+			// case below and hand the entity a box of `radius` — a field neither
+			// shape reads.
 			box.expand(lo); box.expand(hi);
 		}
 		else if (col->shape == ColliderShape::Sphere || col->shape == ColliderShape::Capsule)
@@ -2933,12 +2918,13 @@ bool HorizonCodeClassPanel::save(AppContext& ctx, const std::string& path)
 	return saveClassState(*st, ctx);
 }
 
-void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath,
-                                   const ImVec2& pos, const ImVec2& size)
+// Read the class behind a tab into its state, and what its base chain
+// contributes — what render does on a tab's first frame, and what
+// HorizonCodeClassPanel::ensureLoaded does for an MCP client before any frame.
+namespace
 {
-	HcPullUi::bindFrom(ctx);
-	HcExtractUi::bindFrom(ctx);  // …and the Extract on Destruct table may write a struct asset
-	ClassState& st = s_classStates[assetPath];
+void loadClassState(ClassState& st, AppContext& ctx, const std::string& assetPath)
+{
 	if (!st.loaded && ctx.contentManager)
 	{
 		const std::string rel = ctx.contentManager->toContentRelativePath(assetPath);
@@ -2961,13 +2947,10 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 		}
 		st.loaded = true;
 	}
+}
 
-	// Input events belong to the two player classes; everything else comes from
-	// the taxonomy chain, so a class one level down would inherit them without
-	// this line having to learn its name.
-	// Resolve the chain when the base changed (eventsScanTime is the same
-	// "something moved" signal the catalog uses) rather than every frame: it
-	// reads assets.
+void resolveClassChain(ClassState& st, AppContext& ctx)
+{
 	if (st.eventsScanTime < 0.0 && ctx.contentManager)
 	{
 		const HorizonCode::ResolvedClass rc =
@@ -2986,6 +2969,32 @@ void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath
 			st.graph.inheritedFns.push_back(f.proto);
 		st.contentForSeed = ctx.contentManager;
 	}
+}
+} // namespace
+
+bool HorizonCodeClassPanel::ensureLoaded(AppContext& ctx, const std::string& assetPath)
+{
+	ClassState& st = s_classStates[assetPath];
+	loadClassState(st, ctx, assetPath);
+	resolveClassChain(st, ctx);
+	return st.loaded;
+}
+
+void HorizonCodeClassPanel::render(AppContext& ctx, const std::string& assetPath,
+                                   const ImVec2& pos, const ImVec2& size)
+{
+	HcPullUi::bindFrom(ctx);
+	HcExtractUi::bindFrom(ctx);  // …and the Extract on Destruct table may write a struct asset
+	ClassState& st = s_classStates[assetPath];
+	loadClassState(st, ctx, assetPath);
+
+	// Input events belong to the two player classes; everything else comes from
+	// the taxonomy chain, so a class one level down would inherit them without
+	// this line having to learn its name.
+	// Resolve the chain when the base changed (eventsScanTime is the same
+	// "something moved" signal the catalog uses) rather than every frame: it
+	// reads assets.
+	resolveClassChain(st, ctx);
 	const bool isPlayer = HorizonCode::engineClassIsA(st.engineBase, "Player") ||
 	                      HorizonCode::engineClassIsA(st.engineBase, "PlayerCharacter");
 	// The header names what this class DERIVES FROM — the class asset when it

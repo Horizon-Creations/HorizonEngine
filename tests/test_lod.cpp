@@ -239,7 +239,7 @@ TEST_CASE("LODSystem measures an entity spawned THIS frame where it actually is"
 TEST_CASE("LODSystem composes the parent chain for a chunk that has not propagated")
 {
     // The terrain case, which is the one that actually happens in the engine:
-    // TerrainSystem creates the chunk entities at the top of tickWorld and LOD
+    // a system creates chunk entities at the top of tickWorld and LOD
     // picks their level at the bottom of the SAME tick. A chunk is a CHILD, so its
     // local position is only the per-chunk offset — the world position needs the
     // parent chain, and worldMatrix has not been written on either of them yet.

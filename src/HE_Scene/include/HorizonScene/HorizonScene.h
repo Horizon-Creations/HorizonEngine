@@ -55,6 +55,7 @@
 #include "Components/UITextComponent.h"
 #include "Components/UIImageComponent.h"
 #include "Components/UIButtonComponent.h"
+#include "Components/WorldWidgetComponent.h"
 #include "UISystem.h"
 #include <UIWidget/WidgetManager.h>
 #include "TerrainMeshGenerator.h"

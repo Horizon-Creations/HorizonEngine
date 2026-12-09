@@ -133,13 +133,11 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 			reg.emplace<LandscapeProxyComponent>(e, proxy);
 
 			FoliageComponent fc;
-			fc.dirty = false;                       // FoliageSystem must not scatter it again (it has no terrain, and the store is ready)
 			fc.layers.assign(1, layers[d.layer]);
 			FoliageLayer& l = fc.layers[0];
 			l.cachedInstances.clear();
 			l.cachedInstances.shrink_to_fit();
 			l.densityMask.clear();                  // a mask over a landscape's 0..1 means nothing per tile (LandscapeFoliage.h)
-			l.dirty = false;
 			l.store = d.store;
 			reg.emplace<FoliageComponent>(e, std::move(fc));
 			m_foliage[key] = e;

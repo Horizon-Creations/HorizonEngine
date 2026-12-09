@@ -1936,8 +1936,8 @@ static json startupSceneJson(ProjectPreset preset)
 		// A Static rigid body and DELIBERATELY NO ColliderComponent. That is not
 		// an omission, it is the only shape that matches: a Box collider uses its
 		// AUTHORED half extents and ignores the entity's scale entirely (see the
-		// KNOWN LIMITATION note in PhysicsWorld::buildColliderShape — Mesh, Hull
-		// and Height Field scale, the three primitives do not). An authored box
+		// KNOWN LIMITATION note in PhysicsWorld::buildColliderShape — Mesh and
+		// Hull scale, the three primitives do not). An authored box
 		// under a 60x0.5x60 floor was therefore a 1 m cube in the middle of it,
 		// and the player walked off it and fell through the world. Left without
 		// one, the fallback builds the box from the composed world scale, and

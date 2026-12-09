@@ -32,7 +32,7 @@ constexpr UUID kDefaultGridTextureId  = { 0x0000000000000004ULL, 0x0000000000000
 
 // A flat neutral-grey, double-sided, rough material with no texture — keeps
 // terrain readable without visual noise. Assigned to newly created Landscape
-// entities and to every terrain chunk the TerrainSystem spawns.
+// entities.
 constexpr UUID kDefaultTerrainMaterialId = { 0x0000000000000005ULL, 0x0000000000000001ULL };
 
 // A 1×1 billboard quad in the XY plane, normal pointing +Z.
@@ -98,8 +98,8 @@ constexpr int kEditorIconTextureSize = 64;
 constexpr UUID kEngineWaterMaterialId = { 0x0000000000000600ULL, 0x0000000000000001ULL };
 
 // The same water with its "Tessellation" Static Switch on: the swell as real geometry
-// (a runtime Material Instance WaterSurface registers under this id when a landscape's
-// water asks for tessellation; never a file, never saved).
+// (the id of a runtime Material Instance for a landscape water that asks for
+// tessellation; never a file, never saved).
 constexpr UUID kEngineWaterTessellatedMaterialId = { 0x0000000000000600ULL, 0x0000000000000002ULL };
 
 // The same water with its "Flow" Static Switch on (Thema 232 step 3): the ripples, the foam lace and
@@ -115,7 +115,7 @@ constexpr UUID kEngineWaterFlowTessellatedMaterialId = { 0x0000000000000600ULL, 
 // tessellated. Same kind of in-memory Material Instance as the others.
 constexpr UUID kEngineWaterStreamMaterialId          = { 0x0000000000000600ULL, 0x0000000000000005ULL };
 
-// The spray of a waterfall: its falling curtain, the drops at its foot and the mist over it (WaterSurface's
+// The spray of a waterfall: its falling curtain, the drops at its foot and the mist over it (the fall's
 // spray emitters, drawn as particle bands, RenderWorld.h kParticleBandLevels). Lit, translucent, a soft
 // frayed blob on each particle's quad, faded by the alpha the band's UV carries. Content path
 // "Engine/Materials/WaterSpray.hasset", mat_gen's third material ({0x600 + 2, 1}).
@@ -128,8 +128,8 @@ constexpr UUID kEngineWaterFoamMaterialId            = { 0x0000000000000603ULL, 
 
 // The particle graphs of a fall's spray, fx_gen's output ("Engine/Particles/…"): the curtain falling from the lip,
 // the drops thrown up at the foot and the mist over it. A landscape's water names them (Field::fallCurtain,
-// fallDrops, fallMist — any particle graph can take their place); WaterSurface places one emitter each and tunes
-// it with ParticleEmitterModifiers. They draw with the spray material. The 0x700 block is fx_gen's.
+// fallDrops, fallMist — any particle graph can take their place); an emitter of each is tuned per fall
+// with ParticleEmitterModifiers. They draw with the spray material. The 0x700 block is fx_gen's.
 constexpr UUID kEngineWaterCurtainParticlesId        = { 0x0000000000000700ULL, 0x0000000000000001ULL };
 constexpr UUID kEngineWaterDropsParticlesId          = { 0x0000000000000701ULL, 0x0000000000000001ULL };
 constexpr UUID kEngineWaterMistParticlesId           = { 0x0000000000000702ULL, 0x0000000000000001ULL };

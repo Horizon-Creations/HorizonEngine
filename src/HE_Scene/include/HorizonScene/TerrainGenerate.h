@@ -135,8 +135,8 @@ namespace TerrainGenerate
     //
     // Calls TerrainSculpt::ensureHeights first, so a terrain that has never been
     // sculpted is valid input (a seeded one keeps its fBm shape underneath). Sets
-    // the region-dirty rect to the area's bounding box so TerrainSystem rebuilds
-    // only the chunks under it; `dirty` is NOT set (ensureHeights may still set
+    // the region-dirty rect to the area's bounding box, the part of the ground
+    // that changed; `dirty` is NOT set (ensureHeights may still set
     // it when it has to snap the resolution to 2ⁿ+1).
     //
     // Returns ok = false for a degenerate terrain (non-positive size) or a

@@ -21,13 +21,16 @@
 #include <HorizonScene/WaterLake.h>
 #include <HorizonScene/LandscapeFoliage.h>
 #include <HorizonScene/Components/FoliageComponent.h>
+#include <HorizonScene/PhysicsWorld.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <set>
 #include <thread>
@@ -1619,4 +1622,230 @@ TEST_CASE("landscapePackBakeEdits with a change is a job over every tile: Fill W
 	REQUIRE_MESSAGE(run(landscapeDryOwnerlessWaterChange({})), err);
 	CHECK(!tileOf({ 1, 0 }).hasWater());
 	std::filesystem::remove(packFile);
+}
+
+// ── What the single landscape's deleted tests guarded, on tiles (topic 355, step 22) ─────────────────────────
+// Each goes the whole way from a stroke of the real brush to what reads the ground afterwards.
+namespace
+{
+// An editable 12 x 12 world and a stroke place in the middle of tile (5, 5).
+struct Guard
+{
+	static constexpr double c = 5.5 * 512.0;
+	const LandscapeTileKey key{ 5, 5 };
+	const glm::dvec3 cam{ c, 900.0, c };
+	std::shared_ptr<LandscapeEditSource> edits;
+	LandscapeRuntime rt;
+	std::unique_ptr<LandscapeEditSession> session;
+
+	explicit Guard(float seaLevelM = std::numeric_limits<float>::quiet_NaN())
+	{
+		ProceduralLandscapeParams p;
+		p.tilesX = p.tilesZ = 12;
+		if (!std::isnan(seaLevelM)) p.seaLevelM = seaLevelM;
+		edits = std::make_shared<LandscapeEditSource>(std::make_shared<ProceduralLandscapeSource>(p));
+		REQUIRE(rt.begin(edits, LandscapeRuntimeConfig{}));
+		session = std::make_unique<LandscapeEditSession>(rt, *edits);
+	}
+	// Frames until `ready`, as the editor's loop does them (the camera stays).
+	template <class F> bool until(F&& ready)
+	{
+		for (int i = 0; i < 30000; ++i)
+		{
+			rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+			if (rt.store()->settled() && ready()) return true;
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return false;
+	}
+	// Local coordinates of the middle of the tile in the region the session holds.
+	glm::vec2 mid() const { return { static_cast<float>(c - session->centre().x), static_cast<float>(c - session->centre().z) }; }
+	// Every height sample within `radius` of the middle of the tile, set to what f(old) says.
+	template <class F> void sculpt(float radius, F&& f)
+	{
+		TerrainComponent& tc = session->terrain();
+		const float cell = tc.sizeX / static_cast<float>(tc.resolution - 1);
+		const glm::vec2 m = mid();
+		for (uint32_t z = 0; z < tc.resolution; ++z)
+			for (uint32_t x = 0; x < tc.resolution; ++x)
+				if (std::hypot(x * cell - tc.sizeX * 0.5f - m.x, z * cell - tc.sizeZ * 0.5f - m.y) <= radius)
+				{
+					float& h = tc.sculptHeights[static_cast<size_t>(z) * tc.resolution + x];
+					h = f(h);
+				}
+	}
+};
+} // namespace
+
+TEST_CASE("tile ground guards: paint on layers 4..11 reaches the atlas upload every backend copies from, and the far levels")
+{
+	Guard g;
+	const glm::dmat4 vp = glm::perspective(glm::radians(70.0), 16.0 / 9.0, 1.0, 40000.0)
+	                      * glm::lookAt(g.cam, g.cam + glm::dvec3(1, -0.1, 0.2), glm::dvec3(0.0, 1.0, 0.0));
+	REQUIRE(g.until([&] { return g.rt.atlas()->contains(g.key); }));
+	LandscapeRenderFrame before;
+	g.rt.buildRenderFrame(vp, glm::dvec3(0.0), false, before);
+	REQUIRE(before.active);
+	REQUIRE(before.world->weightPages == 3);
+
+	REQUIRE(g.session->focus(g.c, g.c, 220.0));
+	g.session->beginStroke();
+	for (int layer = 4; layer < 12; ++layer)   // eight dabs in a row, each a layer of its own
+		REQUIRE(TerrainPaint::paint(g.session->terrain(), g.mid().x - 175.0f + 50.0f * static_cast<float>(layer - 4), g.mid().y, layer, 20.0f, 4.0f, 1.0f));
+	g.session->endStroke();
+	const LandscapeTilePtr tile = g.edits->edited(g.key);
+	REQUIRE(tile);
+	REQUIRE(g.until([&] { return g.rt.atlas()->contains(g.key) && g.rt.atlas()->stats().used == g.rt.store()->residentKeys().size(); }));
+	LandscapeRenderFrame after;
+	g.rt.buildRenderFrame(vp, glm::dvec3(0.0), false, after);
+
+	const uint16_t slot = g.rt.atlas()->slotOf(g.key);
+	const LandscapeRenderUpload* upload = nullptr;
+	for (const LandscapeRenderUpload& u : after.uploads)
+		if (u.slot == slot) upload = &u;   // the last one for the slot is what the image holds
+	REQUIRE(upload);
+	REQUIRE(upload->pages.size() == 3);
+	const size_t wt = static_cast<size_t>(tile->geometry.weightDim(0)), channels = tile->geometry.channels;
+	for (size_t layer = 4; layer < 12; ++layer)
+	{
+		CAPTURE(layer);
+		size_t best = 0;   // the texel in the middle of this layer's dab
+		for (size_t t = 0; t < wt * wt; ++t)
+			if (tile->weights[0][t * channels + layer] > tile->weights[0][best * channels + layer]) best = t;
+		const uint8_t painted = tile->weights[0][best * channels + layer];
+		REQUIRE(painted > 200);
+		CHECK(upload->pages[layer / 4][((best / wt) * after.world->weightW + best % wt) * 4 + layer % 4] == painted);
+	}
+	// The far levels (the coarse weights, uploaded as a whole) took the second and the third page too.
+	CHECK(after.world->coarseWeights[1] != before.world->coarseWeights[1]);
+	CHECK(after.world->coarseWeights[2] != before.world->coarseWeights[2]);
+}
+
+TEST_CASE("tile ground guards: the collider follows a sculpt, during the stroke, after it and on undo")
+{
+	HorizonWorld w;
+	PhysicsWorld phys;
+	phys.initialize(w);
+	Guard g;
+	LandscapePhysicsConfig pc;
+	pc.radius = 700.0f;
+	pc.maxBuildsPerUpdate = 50;
+	g.rt.setPhysics(&phys, pc);
+	const auto ground = [&] {
+		const PhysicsWorld::RaycastHit hit = phys.raycast({ static_cast<float>(g.c), 5000.0f, static_cast<float>(g.c) }, { 0.0f, -1.0f, 0.0f }, 10000.0f);
+		REQUIRE(hit.hit);
+		return hit.point.y;
+	};
+	REQUIRE(g.until([&] { return g.rt.ground().hasGround(g.key); }));
+	const float before = ground();
+
+	REQUIRE(g.session->focus(g.c, g.c, 40.0));
+	g.session->beginStroke();
+	g.sculpt(20.0f, [](float h) { return h + 60.0f; });
+	REQUIRE(g.session->commit() == 1);
+	g.rt.updateAt(g.cam, glm::vec3(0.0f), 5.0);   // the tile took the dab in place: one frame
+	CHECK(ground() == doctest::Approx(before + 60.0f).epsilon(0.001));
+	g.session->endStroke();                       // read again from the overlay: the old ground stays meanwhile
+	g.rt.updateAt(g.cam, glm::vec3(0.0f), 0.0);
+	CHECK(g.rt.ground().hasGround(g.key));
+	REQUIRE(g.until([&] { return g.rt.store()->isResident(g.key); }));
+	CHECK(ground() == doctest::Approx(before + 60.0f).epsilon(0.001));
+
+	REQUIRE(g.session->undo());
+	REQUIRE(g.until([&] { return g.rt.store()->isResident(g.key); }));
+	CHECK(ground() == doctest::Approx(before).epsilon(0.001));
+	g.rt.setPhysics(nullptr);   // its ground lives in that world: give it back first
+}
+
+TEST_CASE("tile ground guards: foliage is scattered again after a sculpt and after a repaint")
+{
+	Guard g;
+	FoliageLayer layer;
+	layer.meshAssetId = HE::UUID{ 1, 0 };
+	layer.density = 0.002f;
+	layer.drawDistance = 100.0f;
+	layer.weightLayer = 5;   // grows where layer 5 is painted
+	g.rt.setFoliageLayers({ layer });
+	// One stroke of the paint brush over the whole tile and its surroundings.
+	const auto repaint = [&](int to) {
+		REQUIRE(g.session->focus(g.c, g.c, 600.0));
+		g.session->beginStroke();
+		REQUIRE(TerrainPaint::paint(g.session->terrain(), g.mid().x, g.mid().y, to, 600.0f, 1.0f, 1.0f));
+		g.session->endStroke();
+	};
+	repaint(5);
+	REQUIRE(g.until([&] { return g.rt.foliage().storeOf(g.key, 0) && g.rt.foliage().stats().pending == 0; }));
+	const std::shared_ptr<const FoliageStore> painted = g.rt.foliage().storeOf(g.key, 0);
+	REQUIRE(painted->local.size() > 100);
+	const auto lowest = [](const FoliageStore& s) {
+		float y = 1e30f;
+		for (const glm::mat4& m : s.local) y = std::min(y, m[3].y);
+		return y;
+	};
+
+	// Sculpt: every plant stands on the new ground.
+	REQUIRE(g.session->focus(g.c, g.c, 600.0));
+	g.session->beginStroke();
+	g.sculpt(2000.0f, [](float h) { return h + 60.0f; });
+	g.session->endStroke();
+	REQUIRE(g.until([&] { return g.rt.foliage().storeOf(g.key, 0) != painted && g.rt.foliage().stats().pending == 0; }));
+	const std::shared_ptr<const FoliageStore> raised = g.rt.foliage().storeOf(g.key, 0);
+	CHECK(raised->local.size() == painted->local.size());
+	CHECK(lowest(*raised) == doctest::Approx(lowest(*painted) + 60.0f).epsilon(0.001));
+
+	// Repaint: the rule's layer is gone from the tile, and so are the plants.
+	repaint(0);
+	REQUIRE(g.until([&] { return g.rt.foliage().storeOf(g.key, 0) != raised && g.rt.foliage().stats().pending == 0; }));
+	const std::shared_ptr<const FoliageStore> repainted = g.rt.foliage().storeOf(g.key, 0);
+	CHECK((!repainted || repainted->local.empty()));
+}
+
+TEST_CASE("tile ground guards: the water sheet follows a sculpt and comes back on undo")
+{
+	Guard g(1500.0f);   // a sea
+	REQUIRE(g.until([&] { return g.rt.waterRegion() != nullptr; }));
+	// The ground under the middle of the tile, first dug well below the sea: certainly water.
+	REQUIRE(g.session->focus(g.c, g.c, 90.0));
+	g.session->beginStroke();
+	g.sculpt(60.0f, [](float) { return 1400.0f; });
+	g.session->endStroke();
+	LandscapeWaterQuery q;
+	const auto wet = [&] { return g.rt.waterSurfaceAt(g.c, g.c, q); };
+	// A hole in the ground is no water by itself: the water brush puts the sea's cells there.
+	REQUIRE(g.session->focus(g.c, g.c, 90.0));
+	g.session->beginStroke();
+	REQUIRE(water::addCircle(g.session->terrain(), 1, g.mid().x, g.mid().y, 50.0f, 1.0f).ok);
+	g.session->endStroke();
+	REQUIRE(g.until([&] { return wet(); }));
+	CHECK(q.depth == doctest::Approx(100.0f).epsilon(0.05));
+	// Is a triangle of a sheet drawn over the middle of the tile (a little off it, so no edge runs through the point)?
+	const auto sheetCovers = [&] {
+		const std::shared_ptr<const LandscapeWaterRegion> r = g.rt.waterRegion();
+		for (const LandscapeWaterSheet& s : r->sheets)
+		{
+			const glm::dvec2 p(g.c + 0.37 - r->centre.x - s.surface.center.x, g.c + 0.61 - r->centre.z - s.surface.center.y);
+			const auto& m = s.surface.mesh;
+			for (size_t i = 0; i + 2 < m.indices.size(); i += 3)
+			{
+				const auto at = [&](size_t k) { return glm::dvec2(m.vertices[m.indices[i + k] * 3], m.vertices[m.indices[i + k] * 3 + 2]); };
+				const auto side = [&](const glm::dvec2& a, const glm::dvec2& b) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); };
+				const double s0 = side(at(0), at(1)), s1 = side(at(1), at(2)), s2 = side(at(2), at(0));
+				if ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE(sheetCovers());
+
+	// An island is raised there: the region is built again without water on it.
+	const uint64_t revision = g.rt.waterRegion()->revision;
+	REQUIRE(g.session->focus(g.c, g.c, 90.0));
+	g.session->beginStroke();
+	g.sculpt(40.0f, [](float) { return 1600.0f; });
+	g.session->endStroke();
+	REQUIRE(g.until([&] { return g.rt.waterRegion()->revision != revision && !wet(); }));
+	CHECK_FALSE(sheetCovers());
+	REQUIRE(g.session->undo());
+	REQUIRE(g.until([&] { return wet(); }));
+	CHECK(sheetCovers());
 }

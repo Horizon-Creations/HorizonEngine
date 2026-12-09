@@ -886,7 +886,7 @@ namespace nav {
 // world matrix composed on the spot (HE::worldMatrixOf — never the stored one).
 //
 // WHAT RUNS WHEN. The rows change the model; the water SURFACE is built by the world
-// tick (TerrainSystem::updateTerrains), so a lake made in this frame has its sheet at
+// tick, so a lake made in this frame has its sheet at
 // the next one. Moving a lake's spline reshapes its water by itself in that same
 // tick; `reshapeLake` is for a caller that wants it now and wants the number. Nothing
 // here digs except `createLake` with dig, `createLakeAtGround` with dig and `digLake`:
@@ -1060,6 +1060,10 @@ namespace widget {
     // handle Set External / Call External take, exactly like addChild's.
     int  listRow(Ctx&, int id, const std::string& listName, int index);
     bool refreshList(Ctx&, int id, const std::string& listName);
+    bool openMenu(Ctx&, int id, const std::string& menuName);
+    bool showToast(Ctx&, int id, const std::string& toastName, const std::string& text);
+    // The live widget of the entity's World Widget component; 0 before it exists.
+    int  ofEntity(Ctx&, Entity e);
     bool setListSelected(Ctx&, int id, const std::string& listName, int index, bool selected);
     int  listSelected(Ctx&, int id, const std::string& listName);   // -1 = none
     bool scrollListToItem(Ctx&, int id, const std::string& listName, int index);

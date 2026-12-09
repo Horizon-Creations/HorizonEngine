@@ -37,6 +37,7 @@
 #include <ContentManager/Assets.h>
 #include <ContentManager/DefaultAssets.h>
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/UIEffectMaterials.h>
 #include <Physics/WaterWaves.h>
 #include <Types/UUID.h>
 
@@ -724,8 +725,8 @@ Mb waterMaterial()
         "w = reserved, no effect yet.", 7);
     // The current (Thema 232 step 3). x, y only move with the Flow Static Switch on (a body with a
     // current, set by the Landscape tool or water.setFlow); z, w are read in EVERY permutation (Schritt
-    // 16: the renderer sets them per frame and per surface, waterCameraKnob in RenderExtractor.cpp) —
-    // z = the mesh's own deepest water (m, WaterSurfaceComponent::deepest, -1 = unknown), w = 1 when z
+    // 16: per frame and per surface, which nothing sets since the single landscape's water pass left) —
+    // z = the mesh's own deepest water (m, -1 = unknown), w = 1 when z
     // is known: a camera further below a fragment's plane than that is not in this water (even when the
     // camera is wet elsewhere in the same body — a tall stream's foot pool and its cliff curtain far
     // overhead are the same body, Schritt 15) and sees the top side, not the underside.
@@ -1029,7 +1030,7 @@ Mb waterMaterial()
     // read by sx/sy, since mat3(uModel) is what every backend's vertex stage puts the normal
     // through (MaterialShaderLibrary.cpp) — the shader itself still can't see that scale to
     // undo it, so the mesh bakes the inverse ratio in instead (SurfaceOptions::shoreTiltScale,
-    // WaterMesh.h/WaterSurface.cpp's shoreTiltScaleOf), and the two cancel.
+    // WaterMesh.h), and the two cancel.
     const Pin shoreE{ waterData, 0 };   // the Water Surface node decodes it (MaterialGraph.cpp)
     const Pin shoreD{ waterData, 1 };
 
@@ -1461,7 +1462,7 @@ const std::set<std::string> kDisplacementDemoParams = { "Height", "TopColor", "G
 
 // ── Water spray (Thema 232) ──────────────────────────────────────────────────
 // The particles of a waterfall's curtain, the drops thrown at its foot and the mist
-// over it (WaterSurface.cpp's spray emitters). Drawn as a particle BAND (RenderWorld.h,
+// over it (the fall's spray emitters). Drawn as a particle BAND (RenderWorld.h,
 // kParticleBandLevels): one quad per particle in world space, a Streak stretched along
 // the drop's velocity, a Puff turned by its own angle, so the shape is this graph's and
 // the same on every backend. The band's UV carries the particle:
@@ -1749,6 +1750,20 @@ int main(int argc, char** argv)
     entries.push_back({ "DisplacementDemo", displacementDemoMaterial(), &kDisplacementDemoParams, false });
     entries.push_back({ "WaterSpray", waterSprayMaterial(), &kWaterSprayParams, true });
     entries.push_back({ "WaterFoam", waterFoamMaterial(), &kWaterFoamParams, true });
+
+    // The ready-made UI materials (UI_Sheen …). Their graphs are built in
+    // HE_Core (UIEffectMaterials.h) because the tests compile against the same
+    // builders; here they only get a file and the same checks as the rest.
+    // Sized up front: the entries keep a pointer into it.
+    std::vector<std::set<std::string>> uiParams(static_cast<size_t>(UIEffectMaterial::COUNT));
+    for (size_t i = 0; i < uiParams.size(); ++i)
+    {
+        const auto kind = static_cast<UIEffectMaterial>(i);
+        for (const std::string& n : uiEffectMaterialParams(kind)) uiParams[i].insert(n);
+        Mb mb;
+        mb.g = buildUIEffectMaterial(kind);
+        entries.push_back({ uiEffectMaterialName(kind), std::move(mb), &uiParams[i], false });
+    }
 
     int ok = 0, index = 0;
     for (Entry& e : entries)

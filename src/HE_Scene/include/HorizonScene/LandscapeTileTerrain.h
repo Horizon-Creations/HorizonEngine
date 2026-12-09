@@ -16,9 +16,8 @@ namespace HE
 // twelve weight channels. So instead of teaching each of them about tiles, a tile is converted into a TerrainComponent that
 // lives on the STACK of whoever works with it.
 //
-// NEVER put the result into a registry. A TerrainComponent in a registry is picked up by TerrainSystem (it builds chunk meshes), by
-// the physics (an implicit height field body under the ground fields of LandscapePhysics) and by the render extractor's GI
-// landscape table (four entries in all): all three would treat a tile as a landscape of its own.
+// NEVER put the result into a registry. A TerrainComponent in a registry means a saved single landscape: the editor would convert
+// it into a landscape world on the next scene open, and the tile would become a landscape of its own.
 //
 // Local space of the result is the one of every TerrainComponent: centred, x and z in [-tileM / 2, tileM / 2]. `sculptHeights` hold
 // absolute metres (heightMinM + stored * heightScaleM / 65535), so the terrain's world position has a y of 0 and height rules

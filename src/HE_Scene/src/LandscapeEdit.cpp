@@ -778,7 +778,7 @@ void LandscapeEditSession::apply(const std::vector<std::pair<LandscapeTileKey, L
 		else m_tiles.erase({ key.x, key.z });
 	}
 	// In place where the tile is resident (the atlas uploads it again into its slot); a removed edit, or `finish`, goes through the
-	// drop-and-reload path, which is also what makes ground bodies, foliage, navigation and water build again.
+	// drop-and-reload path. Both give the tile another serial, which is what ground bodies, foliage and water build again from.
 	std::vector<std::pair<LandscapeTileKey, LandscapeTilePtr>> inPlace;
 	std::vector<LandscapeTileKey> reload;
 	for (const auto& [key, tile] : tiles)

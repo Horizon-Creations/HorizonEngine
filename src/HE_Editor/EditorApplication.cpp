@@ -19,6 +19,7 @@
 #include "TeamSyncView.h"          // a conflict notification opens its window
 #include "SceneDiskWatch.h"        // the open scene's file stamp: our own save is not a pull
 #include "EditorTheme.h"           // the brand palette every piece of chrome derives from
+#include "EditorWidgets.h"         // mouseCursorForUI
 #include "LevelScriptPanel.h"      // kTabPath — the level script is a virtual tab
 #include "HorizonCodeClassPanel.h" // the class tabs an MCP client may author
 #include "UIEditorPanel.h"         // …and the Designer tabs it may author widgets in
@@ -55,6 +56,8 @@
 #include "McpBridge.h"             // the listener m_mcp points at
 #include "McpToolsApi.h"           // the engine API, turned into tools by the registry itself
 #include "McpCameraGizmos.h"       // the MCP clients' screenshot cameras, drawn in the viewport
+#include "McpToolCommon.h"         // setAssetClaimGate, cleared on the way out
+#include "ContentBrowserPanel.h"   // hasEditorTab: which asset a claim opens a tab for
 #include "ViewportOverlays.h"      // selection boxes + collider outlines, shared with the dump
 #include "SplineTool.h"            // Spline mode: the tool's state for the overlay, the dump witness
 #include <HorizonScene/SplineCurve.h> // the witness aims its hover at a point on the curve
@@ -101,6 +104,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <Hpak/ProjectExporter.h>  // sceneUuidForPath + levelScriptKeyForUuid: the level script's key in PIE
 #include <CppTypesHeaderGen.h>     // Source/Generated/GameTypes.h (C++ projects)
 #include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/UIEffectMaterials.h>   // HE_DUMP_UITEST=effects
 #include <material/MaterialShaderLibrary.h> // HE_DUMP_MATPRECOMPILE witness
 #include <material/MaterialShaderBake.h>
 #include <glm/gtc/quaternion.hpp>
@@ -119,6 +123,8 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/NavigationSystem.h>
 #include <HorizonScene/ParticleSystem.h>
 #include <HorizonScene/WeatherSystem.h>
+#include <HorizonScene/WorldWidgetSystem.h>
+#include <HorizonRendering/WorldWidgetPlates.h>
 #include <HorizonScene/RopeTrailSystem.h>
 #include <HorizonScene/Components/RopeComponent.h>
 #include <HorizonScene/Components/TrailComponent.h>
@@ -300,6 +306,8 @@ namespace fs = std::filesystem;
 
 namespace
 {
+// HE_DUMP_UITEST=world built its scene (HE_DUMP_WORLDLIVE then changes it during the capture).
+bool s_worldPlateWitness = false;
 // ── The host half of every HE::impl::Ctx this file builds ─────────────────────
 // The editor's twin of the block in GameApplication.cpp, and deliberately the
 // same shape: what a Ctx carries that belongs to the APPLICATION rather than to
@@ -409,6 +417,8 @@ EditorApplication::~EditorApplication()
 	// which are not all declared before m_mcp. OnShutdown normally did this
 	// already, and stop() is then a no-op.
 	m_mcp->stop();
+	// The write gate's claim hook captures m_mcpClaims and m_tabs.
+	HE::Ed::setAssetClaimGate({});
 }
 
 // The remembered window (config.json keys WindowX/Y/W/H/Maximized). A config
@@ -711,10 +721,8 @@ void EditorApplication::OnInit()
 		if (!m_editorWorld->registry().valid(e)) return;
 		// Replace, not update: every blob on this wire is a whole entity's state
 		// (serializeEntityComponents at the sender, from every build that ever
-		// sent one), so a component it lacks was removed over there. A
-		// landscape's grids are the exception: they travel as patches
-		// (TerrainSync), so the blob has none and ours stay.
-		HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, blob);
+		// sent one), so a component it lacks was removed over there.
+		SceneSerializer().replaceEntityComponents(*m_editorWorld, e, blob);
 		// Mark the transform dirty so the renderer rebuilds its matrix; other
 		// components are read fresh each frame.
 		if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
@@ -829,12 +837,11 @@ void EditorApplication::OnInit()
 			if (e == entt::null) return;
 			// Both sides of a Components entry are whole states (EditorCommands
 			// records them so), so the undo can take a component away again.
-			// A landscape's grids in it come back here too; TerrainSync sends them.
-			HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, bytes);
+			SceneSerializer().replaceEntityComponents(*m_editorWorld, e, bytes);
 			if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
 				tc->dirty = true;
 			m_collab.publishComponents(static_cast<std::uint32_t>(entt::to_integral(e)),
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
+			                           SceneSerializer().serializeEntityComponents(*m_editorWorld, e));
 		});
 
 	// ── Authored-asset sync ──────────────────────────────────────────────────
@@ -1982,6 +1989,18 @@ void EditorApplication::OnInit()
 		[this](int widget, uint32_t element, const char* event, const HorizonCode::Value& arg)
 		{ WidgetScriptEvents::deliver(m_scriptContext.get(), m_scriptInstances,
 		                              m_editorWorld->widgets().scriptOwner(widget), widget, element, event, arg); });
+	m_editorWorld->widgets().setSoundSink([this](const std::string& path)
+	{
+		// An element's Hover / Click / Focus Sound: flat (no position), on the
+		// asset's own bus. Silent while audio is not running.
+		if (!m_audioEngine.isInitialized() || path.empty()) return;
+		const AudioAsset* a = contentManager().getAudio(contentManager().loadAsset(path));
+		if (a && !a->audioData.empty()) m_audioEngine.play(*a);
+	});
+	// What an InputGlyph writes on its keycap: player one's binding on the device
+	// in hand. Outside play there are no players and the glyph shows the action's name.
+	m_editorWorld->widgets().setInputGlyphSource(
+		[this](const std::string& action) { return m_playerHost.glyphName(action); });
 	// …and that one runtime reports every node it executes to the editor, which
 	// is what lights nodes up on the canvas while a level plays or a widget is
 	// previewed (HcExecTrace.h). Installed once, here, for the same reason the
@@ -4443,8 +4462,12 @@ void EditorApplication::OnRender(float dt)
 		// no entity classes to tick.
 		if (uiLive && m_editorWorld)
 		{
+			// Widgets hanging at entities (WorldWidgetComponent) exist before their first tick.
+			HE::syncWorldWidgets(*m_editorWorld, contentManager());
 			// Raw dt — see the gameDt note above: the pause menu keeps ticking.
 			m_editorWorld->widgets().tick(dt);
+			// …and their plates show what the tick left (WorldWidgetPlates.h).
+			HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), renderer());
 			// Latent HorizonCode flow (Delay nodes) — PIE only, like the tick.
 			// Game seconds by default (a pause stops the wait), real seconds for
 			// the Delays whose Real Time pin is set — which is how a pause menu
@@ -4610,7 +4633,8 @@ void EditorApplication::OnRender(float dt)
 
 		// In-game UI pointer input (hover/click) + script event dispatch. The
 		// viewport panel feeds the pointer (reportPlayUIPointer); while the PIE
-		// mouse capture is engaged there is no cursor, so the pointer is invalid.
+		// mouse capture is engaged there is no cursor, so the pointer is invalid
+		// for the screen and becomes a crosshair for widgets in the world.
 		// Frozen with the rest of the session: this ends in callOnUIEvent, and a
 		// click that runs script code while the world stands still is not a pause.
 		if (uiLive && m_editorWorld && m_uiViewportW > 0.0f && m_uiViewportH > 0.0f)
@@ -4632,9 +4656,21 @@ void EditorApplication::OnRender(float dt)
 			// focused "Rebind" button again. Same rule as the packaged game.
 			const bool rebinding = HE::impl::input::isRebinding();
 			const bool uiDown    = m_uiPointerDown && !rebinding;
-			const bool uiWantsPointer = m_editorWorld->widgets().processPointer(
-				m_uiViewportW, m_uiViewportH, m_uiPointerX, m_uiPointerY,
-				uiDown, uiPointerLive, m_uiPointerRight && uiPointerLive && !rebinding);
+			// Through the camera the preview is drawn with, so a widget on a
+			// plate in the world (WorldWidgetComponent) takes the mouse too.
+			// With the play mouse captive the pointer is the middle of the
+			// picture and aims at plates only, as in the packaged game.
+			// The buttons are then the PHYSICAL ones: mid-capture ImGui's mouse
+			// is zeroed (NoMouse), so what the viewport panel reports is up.
+			const bool crosshair = m_playMouseCaptured && uiTakesInput;
+			const bool uiAims    = uiPointerLive || crosshair;
+			const SDL_MouseButtonFlags held = crosshair && !rebinding ? SDL_GetMouseState(nullptr, nullptr) : 0;
+			const bool uiWantsPointer = HE::processWorldWidgetPointer(
+				*m_editorWorld, m_physicsWorld.get(), renderer() ? &renderer()->GetEditorCamera() : nullptr,
+				m_uiViewportW, m_uiViewportH,
+				crosshair ? m_uiViewportW * 0.5f : m_uiPointerX, crosshair ? m_uiViewportH * 0.5f : m_uiPointerY,
+				crosshair ? (held & SDL_BUTTON_LMASK) != 0 : uiDown, uiAims,
+				crosshair ? (held & SDL_BUTTON_RMASK) != 0 : m_uiPointerRight && uiAims && !rebinding, crosshair);
 
 			// A double-click means "open this": the word under it in a text
 			// field, and otherwise the list row under it. The same order the
@@ -4715,31 +4751,19 @@ void EditorApplication::OnRender(float dt)
 						break;
 					}
 				if (edges & (1u << 4)) m_editorWorld->widgets().activateFocused();
+				// The left stick, as in the game (GameApplication): only while
+				// the UI has the input to itself.
+				if (!rebinding && HE::impl::input::mode() == HE::impl::input::Mode::UIOnly)
+					m_editorWorld->widgets().navigateStick(
+						input().gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTX),
+						input().gamepadAxisFiltered(SDL_GAMEPAD_AXIS_LEFTY), m_uiViewportW, m_uiViewportH);
 			}
 
 			// Reflect the hovered element's cursor in the PIE viewport. ImGui owns
 			// the cursor in the editor, so route through ImGui::SetMouseCursor.
 			if (m_uiPointerValid && !m_playMouseCaptured)
-			{
-				ImGuiMouseCursor mc = ImGuiMouseCursor_Arrow;
-				switch (m_editorWorld->widgets().hoverCursor())
-				{
-					case HE::UICursor::Hand:      mc = ImGuiMouseCursor_Hand;      break;
-					case HE::UICursor::Text:      mc = ImGuiMouseCursor_TextInput; break;
-					case HE::UICursor::ResizeWE:  mc = ImGuiMouseCursor_ResizeEW;  break;
-					case HE::UICursor::ResizeNS:  mc = ImGuiMouseCursor_ResizeNS;  break;
-					case HE::UICursor::ResizeNWSE:mc = ImGuiMouseCursor_ResizeNWSE;break;
-					case HE::UICursor::ResizeNESW:mc = ImGuiMouseCursor_ResizeNESW;break;
-					case HE::UICursor::Move:      mc = ImGuiMouseCursor_ResizeAll; break;
-					case HE::UICursor::No:        mc = ImGuiMouseCursor_NotAllowed;break;
-					case HE::UICursor::Wait:      mc = ImGuiMouseCursor_Wait;      break;
-					// Crosshair has no ImGui shape, so in the preview it stays
-					// the arrow. The packaged application gets the real one from
-					// SDL — this is the editor's limit, not the enum's.
-					default:                      mc = ImGuiMouseCursor_Arrow;     break;
-				}
-				ImGui::SetMouseCursor(mc);
-			}
+				EditorWidgets::setMouseCursorForUI(
+					static_cast<int>(m_editorWorld->widgets().hoverCursor()));
 
 			// Entity UI (canvas elements in the scene) runs BEHIND the widgets, so
 			// it is told the pointer is not there at all while a widget has it —
@@ -5171,6 +5195,10 @@ void EditorApplication::OnRender(float dt)
 			if (show.streamingCells && !m_isPlaying && m_editorWorld)
 				StreamingDebugView::appendCellLines(*m_editorWorld, m_editorCamera.position(),
 				                                    StreamingDebugView::previewPins(), dbg);
+			// The tile landscape's tiles by what the store does with them (the profiler's
+			// Streaming tab has the numbers).
+			if (show.landscapeTiles && !m_isPlaying && m_editorWorld)
+				StreamingDebugView::appendLandscapeTileLines(*m_editorWorld, m_editorCamera.position(), dbg);
 
 			// Timed debug primitives from HC/script debug.* calls ride along with
 			// the editor's own gizmo lines (they age with real dt in play mode,
@@ -5504,11 +5532,9 @@ void EditorApplication::OnRender(float dt)
 				// light, collider, script, name… Serializing one entity is cheap,
 				// and publishComponents hashes the result so an entity that is
 				// merely selected rather than edited sends nothing.
-				// A landscape's grids stay out (megabytes of base64 per frame);
-				// TerrainSync sends them as patches, whoever holds the entity.
 				{
 					const std::vector<std::uint8_t> comps =
-						HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, selected);
+						SceneSerializer().serializeEntityComponents(*m_editorWorld, selected);
 					if (!comps.empty())
 					{
 						m_collab.publishComponents(
@@ -6038,6 +6064,46 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				const int chk = g.addNode(HE::MatNodeType::Checker); // UV falls back to vUV
 				g.connect(col, 0, out, 0);
 				g.connect(chk, 0, out, 4); // OpacityMask
+			}
+			else if (std::string(mt) == "worldchecker" || std::string(mt) == "worldcheckersum")
+			{
+				// World-position precision witness for Checker and Sine (Thema 357): 5 cm squares and 6 cm stripes
+				// laid over the world. With HE_DUMP_MATTESTPOS far out along X the squares' edges stay clean;
+				// "worldcheckersum" sends the position through a Lerp first, which reads the rounded sum: the
+				// same pattern the way it drew before, as the control in the same binary.
+				const int out   = g.addNode(HE::MatNodeType::Output);
+				const int wp    = g.addNode(HE::MatNodeType::WorldPos);
+				int pos = wp;
+				if (std::string(mt) == "worldcheckersum")
+				{
+					pos = g.addNode(HE::MatNodeType::Lerp);
+					g.connect(wp, 0, pos, 0);
+					g.connect(wp, 0, pos, 1);
+				}
+				const int split = g.addNode(HE::MatNodeType::SplitRGBA);
+				const int xy    = g.addNode(HE::MatNodeType::CombineRGBA);
+				const int scale = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(scale)->p[0] = 20.0f;
+				const int chk   = g.addNode(HE::MatNodeType::Checker);
+				const int freq  = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(freq)->p[0] = 100.0f;   // radians a metre: a stripe every 6.3 cm
+				const int dim   = g.addNode(HE::MatNodeType::ConstFloat);
+				g.findNode(dim)->p[0] = 0.3f;
+				const int glow  = g.addNode(HE::MatNodeType::Multiply);
+				const int phase = g.addNode(HE::MatNodeType::Multiply);
+				const int sn    = g.addNode(HE::MatNodeType::Sine);
+				g.connect(pos, 0, split, 0);
+				g.connect(split, 0, xy, 0);
+				g.connect(split, 1, xy, 1);
+				g.connect(xy, 0, chk, 0);
+				g.connect(scale, 0, chk, 1);
+				g.connect(pos, 0, phase, 0);
+				g.connect(freq, 0, phase, 1);
+				g.connect(phase, 0, sn, 0);
+				g.connect(chk, 0, out, 0);   // BaseColor: the squares
+				g.connect(sn, 0, glow, 0);
+				g.connect(dim, 0, glow, 1);
+				g.connect(glow, 0, out, 4);  // Emissive: the stripes along X, dim enough to leave the squares readable
 			}
 			else if (std::string(mt) == "wind")
 			{
@@ -7585,6 +7651,8 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		lw.textureGroup = group;
 		m_editorWorld->registry().emplace<LandscapeWorldComponent>(e, lw);
 	}
+
+	buildDumpGroundWitnesses(r);   // the witnesses that stand on a landscape (DumpGroundWitnesses.cpp)
 }
 
 void EditorApplication::dumpFrameHeadless()
@@ -7807,6 +7875,7 @@ void EditorApplication::dumpFrameHeadless()
 	// capture shows, built before the environment push and the warmup below.
 	HE::UUID s_matTestId{}; // material-test id, reused by the preview-path witness below
 
+	dumpGroundMidRun(true); // HE_DUMP_AUTOLANDARRIVEAT=early: the arrays land before the scene
 	buildDumpWitnessScenes(r, s_matTestId);
 
 	pushEnvironment(0.0f); // scene environment from the World entity (no auto-advance)
@@ -8112,6 +8181,40 @@ void EditorApplication::dumpFrameHeadless()
 					std::filesystem::path(contentManager().contentRoot()) / fo.path, frc);
 			}
 		}
+		// The engine's font shelf (Engine/Fonts): one tile per face, side by side
+		// in fonts.ppm, in the directory's sorted order.
+		{
+			std::vector<std::string> shelf;
+			std::error_code sec;
+			for (const auto& it : std::filesystem::directory_iterator(
+			         std::filesystem::path(contentManager().engineContentRoot()) / "Fonts", sec))
+				if (it.path().extension() == ".hasset") shelf.push_back("Engine/Fonts/" + it.path().filename().string());
+			std::sort(shelf.begin(), shelf.end());
+			AssetThumbnailCache::setContext(r, &contentManager(), dir.string());
+			const int TS = (int)AssetThumbnailCache::thumbnailSize();
+			std::vector<uint8_t> sheet(shelf.size() * (size_t)TS * TS, 60);
+			for (size_t n = 0; n < shelf.size(); ++n)
+			{
+				std::vector<uint8_t> fp;
+				if (!AssetThumbnailCache::fontThumbnail(contentManager().loadAsset(shelf[n]), fp))
+				{
+					HE_LOG_WARN(Editor, "%s", ("EditorApplication: thumbnail witness: no tile for " + shelf[n]).c_str());
+					continue;
+				}
+				for (int y = 0; y < TS; ++y)
+					for (int x = 0; x < TS; ++x)
+					{
+						const float a = fp[((size_t)y * TS + x) * 4 + 3] / 255.0f;
+						sheet[(size_t)y * shelf.size() * TS + n * TS + x] = (uint8_t)(255 * a + 60 * (1.0f - a));
+					}
+			}
+			if (std::ofstream f((dir / "fonts.ppm").string(), std::ios::binary); f && !shelf.empty())
+			{
+				f << "P5\n" << shelf.size() * TS << " " << TS << "\n255\n";
+				f.write(reinterpret_cast<const char*>(sheet.data()), (std::streamsize)sheet.size());
+			}
+			AssetThumbnailCache::setContext(nullptr, nullptr, "");
+		}
 		// A material with NO node graph exercises the OTHER material branch — the
 		// built-in-PBR fallback, which the interactive preview never reaches (it
 		// returns "no preview" there) and which is therefore only visible here.
@@ -8194,7 +8297,100 @@ void EditorApplication::dumpFrameHeadless()
 	// The same sheet on Metal, GL and Software is the proof that the CPU
 	// interpreter (MatCpuProgram) draws what the GPU draws. Nothing here reads
 	// Time: two captures could not agree on the clock.
-	if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "materials" && m_editorWorld)
+	// HE_DUMP_UITEST=world: World Widgets as objects of the scene (Thema 342
+	// step 23), for PITCH=0 CAMX=0 CAMY=2.6 CAMZ=0. A health bar over a cube
+	// 5 m away with a second cube standing in front of its right half, which
+	// has to cover it; the same bar over a cube 10 m away, half the size; and a
+	// dialogue box that does not face the camera but keeps its entity's turn.
+	if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "world" && m_editorWorld)
+	{
+		auto& reg = m_editorWorld->registry();
+		auto cube = [&](const char* name, const glm::vec3& at, float turnY)
+		{
+			const auto e = m_editorWorld->createEntity(name);
+			TransformComponent tc;
+			tc.position = at;
+			tc.rotation = { 0.0f, turnY, 0.0f };
+			reg.emplace_or_replace<TransformComponent>(e, tc);
+			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
+			return e;
+		};
+		for (const glm::vec3 at : { glm::vec3(-0.8f, 2.0f, -5.0f), glm::vec3(-4.5f, 2.0f, -10.0f) })
+		{
+			WorldWidgetComponent ww;
+			ww.widgetAsset = "Engine/Widgets/Game/HealthBar.hasset";
+			ww.offset = { 0.0f, 0.7f, 0.0f };   // a little over the cube's top face
+			ww.pixelsPerMetre = 128.0f;
+			reg.emplace<WorldWidgetComponent>(cube("PlateCube", at, 0.0f), ww);
+		}
+		cube("Blocker", { -0.1f, 3.1f, -3.8f }, 0.0f);
+		{
+			WorldWidgetComponent sign;
+			sign.widgetAsset    = "Engine/Widgets/Game/DialogueBox.hasset";
+			sign.offset         = { 0.0f, 0.6f, 0.0f };
+			sign.pixelsPerMetre = 300.0f;
+			sign.faceCamera     = false;
+			reg.emplace<WorldWidgetComponent>(cube("SignCube", { 2.2f, 1.6f, -4.5f }, -40.0f), sign);
+		}
+		// HE_DUMP_WORLDLIT=1: every plate lit (WorldWidgetComponent::lit), to see
+		// the scene's light, a shadow and the reflections on them.
+		if (const char* lit = std::getenv("HE_DUMP_WORLDLIT"); lit && *lit == '1')
+			for (auto [e, c] : reg.view<WorldWidgetComponent>().each()) c.lit = true;
+		// The editor is not playing, so nothing else makes the instances or draws their
+		// plates.
+		s_worldPlateWitness = true;
+		HE::syncWorldWidgets(*m_editorWorld, contentManager());
+		HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), renderer());
+	}
+	// HE_DUMP_UITEST=pause | settings: the shipped game block of that name, as
+	// a game would show it. =blocks: a page embedding HealthBar, DialogueBox
+	// and InventoryGrid (Thema 342 step 24).
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "pause" || std::string_view(ui) == "settings") && m_editorWorld)
+	{
+		const char* path = std::string_view(ui) == "pause" ? "Engine/Widgets/Game/PauseMenu.hasset"
+		                                                    : "Engine/Widgets/Game/SettingsPage.hasset";
+		// HE_DUMP_UITHEME=Light | Dark: the mode the blocks' roles resolve in.
+		if (const char* mode = std::getenv("HE_DUMP_UITHEME"))
+			m_editorWorld->widgets().setThemePreference(HE::uiThemePreferenceFromName(mode));
+		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path))
+			m_editorWorld->widgets().showWidget(inst);
+	}
+	// HE_DUMP_UITEST=look with HE_DUMP_UILOOK=<name>: one of the example looks
+	// (Engine/Widgets/Examples), as a game would show it.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "look" && m_editorWorld)
+	{
+		const char* look = std::getenv("HE_DUMP_UILOOK");
+		const std::string path = std::string("Engine/Widgets/Examples/") + (look && *look ? look : "Modern") + ".hasset";
+		if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), path.c_str()))
+			m_editorWorld->widgets().showWidget(inst);
+	}
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "blocks" && m_editorWorld)
+	{
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		auto embed = [&](const char* asset, float x, float y, float w, float h)
+		{
+			HE::UIElement& e = *t.find(t.add(HE::UIWidgetType::WidgetRef));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+			e.setProp("Widget", HE::UIPropValue::ofString(asset));
+		};
+		embed("Engine/Widgets/Game/HealthBar.hasset",     60.0f,  60.0f, 220.0f,  26.0f);
+		embed("Engine/Widgets/Game/DialogueBox.hasset",   60.0f, 470.0f, 720.0f, 190.0f);
+		embed("Engine/Widgets/Game/InventoryGrid.hasset", 810.0f, 60.0f, 412.0f, 388.0f);
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiBlocksWitness";
+		wa.path = "__uiBlocksWitness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiBlocksWitness.hasset"))
+				m_editorWorld->widgets().showWidget(inst);
+	}
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST"); ui && std::string_view(ui) == "materials" && m_editorWorld)
 	{
 		using MT = HE::MatNodeType;
 		HE::UIWidgetTree t;
@@ -8354,6 +8550,14 @@ void EditorApplication::dumpFrameHeadless()
 			g.connect(m, 0, o, kBase);
 			materialTile(g, 0);
 		}
+		// Row 3: tile 11's material twice more, each element with its own Tint
+		// (UIElement::materialParams) — red, green; the tile above keeps the material's.
+		for (int k = 0; k < 2; ++k)
+		{
+			HE::UIElement& e = panel(60.0f + k * 300.0f, 590.0f, 240.0f, 110.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+			e.material = "__matWitness11.hasset";
+			e.materialParams = { { "Tint", { k == 0 ? 1.0f : 0.1f, k == 0 ? 0.1f : 1.0f, 0.1f, 1.0f } } };
+		}
 
 		UIWidgetAsset wa;
 		wa.type = HE::AssetType::Widget;
@@ -8362,6 +8566,226 @@ void EditorApplication::dumpFrameHeadless()
 		wa.treeJson = HE::uiWidgetTreeToJson(t);
 		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
 			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiMaterialWitness.hasset"))
+				m_editorWorld->widgets().showWidget(inst);
+	}
+	// HE_DUMP_UITEST=effects: Thema 342 on a real backend. Row 0: a material on
+	// a ProgressBar's fill, a Slider's fill and a CheckBox's box, and the shipped
+	// UI_Glow. Row 1: UI_Sheen, UI_Pulse, UI_Dissolve, and a button the pointer
+	// rests on (Hovered: scale, tint, glow). Row 2: three DISABLED panels, each
+	// with one kind of state effect (quad: tint+offset+scale; generated
+	// material: desaturate; generated material: glow).
+	// HE_DUMP_UITEST=effects-off is the same sheet with no material and no
+	// effect set: the negative control every tile has to differ from.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "effects" || std::string_view(ui) == "effects-off") && m_editorWorld)
+	{
+		const bool on = std::string_view(ui) == "effects";
+		using MT = HE::MatNodeType;
+		using FX = HE::UIEffectState;
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		int idx = 0;
+		auto tile = [&](HE::UIWidgetType type, float w, float h) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(type));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = 60.0f + static_cast<float>(idx % 4) * 300.0f;
+			e.posY = 80.0f + static_cast<float>(idx / 4) * 170.0f;
+			e.sizeX = w; e.sizeY = h;
+			++idx;
+			return e;
+		};
+		{   // the page
+			HE::UIElement& bg = *t.find(t.add(HE::UIWidgetType::Panel));
+			HE::uiSetAnchorPreset(bg, 0);
+			bg.pivotX = bg.pivotY = 0.0f; bg.sizeX = 1280.0f; bg.sizeY = 720.0f;
+			bg.setProp("Color", HE::UIPropValue::ofColor({ 0.12f, 0.13f, 0.16f, 1.0f }));
+		}
+		std::string checker;
+		if (on)
+		{   // orange/blue checker, UI domain
+			HE::MaterialGraph g;
+			const int o = g.addNode(MT::Output);
+			g.findNode(o)->p[3] = 1.0f;
+			const int a = g.addNode(MT::ConstColor), b = g.addNode(MT::ConstColor);
+			g.findNode(a)->p[0] = 0.9f; g.findNode(a)->p[1] = 0.4f; g.findNode(a)->p[2] = 0.1f;
+			g.findNode(b)->p[0] = 0.1f; g.findNode(b)->p[1] = 0.3f; g.findNode(b)->p[2] = 0.8f;
+			const int ch = g.addNode(MT::Checker), s = g.addNode(MT::ConstFloat), l = g.addNode(MT::Lerp);
+			g.findNode(s)->p[0] = 6.0f;
+			g.connect(s, 0, ch, 1); g.connect(a, 0, l, 0); g.connect(b, 0, l, 1); g.connect(ch, 0, l, 2);
+			g.connect(l, 0, o, HE::kMatOutputBaseColorPin);
+			MaterialAsset ma;
+			ma.name = "__fxWitnessChecker"; ma.path = checker = "__fxWitnessChecker.hasset";
+			ma.nodeGraphJson = HE::materialGraphToJson(g);
+			contentManager().regenerateMaterialFromGraph(contentManager().registerMaterial(std::move(ma)));
+		}
+		const glm::vec4 blue{ 0.25f, 0.45f, 0.85f, 1.0f };
+		{ auto& e = tile(HE::UIWidgetType::ProgressBar, 240, 40); e.setProp("Value", HE::UIPropValue::ofFloat(0.7f)); e.material = checker; }
+		{ auto& e = tile(HE::UIWidgetType::Slider, 240, 40);      e.setProp("Value", HE::UIPropValue::ofFloat(0.6f)); e.material = checker; }
+		{ auto& e = tile(HE::UIWidgetType::CheckBox, 60, 60);     e.setProp("Checked", HE::UIPropValue::ofBool(true)); e.material = checker; }
+		for (HE::UIEffectMaterial m : { HE::UIEffectMaterial::Glow, HE::UIEffectMaterial::Sheen,
+		                                HE::UIEffectMaterial::Pulse, HE::UIEffectMaterial::Dissolve })
+		{
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor(blue));
+			if (on) e.material = HE::uiEffectMaterialPath(m);
+		}
+		{   // tile 7: under the pointer
+			auto& e = tile(HE::UIWidgetType::Button, 240, 110);
+			if (on)
+			{
+				auto& fx = e.stateEffects[static_cast<int>(FX::Hovered)];
+				fx.scale = 1.15f; fx.tint = { 1.0f, 0.2f, 0.2f, 0.6f }; fx.glow = { 1.0f, 1.0f, 0.3f, 1.0f };
+			}
+		}
+		for (int k = 0; k < 3; ++k)
+		{   // tiles 8-10: disabled
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor(blue));
+			e.enabled = false;
+			if (!on) continue;
+			auto& fx = e.stateEffects[static_cast<int>(FX::Disabled)];
+			if (k == 0) { fx.tint = { 0.1f, 0.9f, 0.2f, 0.8f }; fx.offsetY = 30.0f; fx.scale = 0.7f; }
+			if (k == 1) { fx.desaturate = 1.0f; fx.sheen = 0.8f; }
+			if (k == 2) fx.glow = { 1.0f, 0.3f, 0.9f, 1.0f };
+		}
+		{   // tile 11: a rounded, bordered, half-transparent panel must keep its
+			// shape under the generated material (disabled: desaturate)
+			auto& e = tile(HE::UIWidgetType::Panel, 240, 110);
+			e.setProp("Color", HE::UIPropValue::ofColor({ 0.9f, 0.5f, 0.1f, 0.5f }));
+			e.cornerRadius = glm::vec4(24.0f);
+			e.borderWidth = 4.0f; e.borderColor = { 1.0f, 1.0f, 1.0f, 1.0f };
+			e.enabled = false;
+			if (on)
+			{
+				e.stateEffects[static_cast<int>(FX::Disabled)].desaturate = 0.5f;
+				e.stateEffects[static_cast<int>(FX::Disabled)].glow = { 0.2f, 1.0f, 1.0f, 1.0f };
+			}
+		}
+		{   // tile 12: a textured, gradient-less image keeps its picture under a glow
+			TextureAsset ta;
+			ta.name = "__fxWitnessTex"; ta.path = "__fxWitnessTex.hasset";
+			ta.width = 8; ta.height = 4; ta.channels = 4; ta.srgb = true;
+			ta.data.resize(8 * 4 * 4);
+			for (uint32_t y = 0; y < 4; ++y)
+				for (uint32_t x = 0; x < 8; ++x)
+				{
+					uint8_t* p = &ta.data[(y * 8 + x) * 4];
+					p[0] = static_cast<uint8_t>(30 + 28 * x); p[1] = static_cast<uint8_t>(40 + 60 * y);
+					p[2] = (x + y) % 3 == 0 ? 220 : 40; p[3] = 255;
+				}
+			contentManager().registerTexture(std::move(ta));
+			auto& e = tile(HE::UIWidgetType::Image, 240, 110);
+			e.texture = "__fxWitnessTex.hasset";
+			e.enabled = false;
+			if (on) e.stateEffects[static_cast<int>(FX::Disabled)].glow = { 1.0f, 1.0f, 1.0f, 1.0f };
+		}
+		// tiles 13-15: the radial fill (off = the same bars filled linearly).
+		// A translucent third on a circle, 70% from the right on a rounded
+		// square, and a 50% bar that is as wide as a bar.
+		const auto radial = [&](float w, float h, float value, float start, float radius, float fillA)
+		{
+			auto& e = tile(HE::UIWidgetType::ProgressBar, w, h);
+			e.setProp("Value", HE::UIPropValue::ofFloat(value));
+			e.setProp("Fill Color", HE::UIPropValue::ofColor({ 0.2f, 0.9f, 0.5f, fillA }));
+			e.cornerRadius = glm::vec4(radius);
+			if (on)
+			{
+				e.setProp("Radial", HE::UIPropValue::ofBool(true));
+				e.setProp("Start Angle", HE::UIPropValue::ofFloat(start));
+			}
+		};
+		radial(110, 110, 0.33f, 0.0f, 55.0f, 0.5f);
+		radial(110, 110, 0.70f, 90.0f, 16.0f, 1.0f);
+		radial(240, 60, 0.50f, 0.0f, 8.0f, 1.0f);
+		// tile 16: an input glyph. No players here, so it shows the action's name.
+		// Beside the checkbox: a fifth row would be below the sheet.
+		{
+			auto& e = tile(HE::UIWidgetType::InputGlyph, 60, 40);
+			e.setProp("Input Action", HE::UIPropValue::ofString("Input/Jump.hasset"));
+			e.posX = 800.0f; e.posY = 95.0f;
+		}
+
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiEffectWitness";
+		wa.path = "__uiEffectWitness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiEffectWitness.hasset"))
+			{
+				auto& wm = m_editorWorld->widgets();
+				wm.showWidget(inst);
+				// Rest the pointer on tile 7 and let every blend arrive.
+				wm.processPointer(1280.0f, 720.0f, 60.0f + 3 * 300.0f + 120.0f, 80.0f + 170.0f + 55.0f, false, true);
+				wm.tick(5.0f);
+			}
+	}
+	// HE_DUMP_UITEST=effects2: the ready-made materials after the first four
+	// (UI_Glass … UI_InnerShadow), one rounded panel each, in enum order, over
+	// three bright bars so the glass has something behind it to blur.
+	// HE_DUMP_UITEST=effects2-off: the same panels with no material.
+	else if (const char* ui = std::getenv("HE_DUMP_UITEST");
+	         ui && (std::string_view(ui) == "effects2" || std::string_view(ui) == "effects2-off") && m_editorWorld)
+	{
+		const bool on = std::string_view(ui) == "effects2";
+		HE::UIWidgetTree t;
+		t.canvasWidth = 1280.0f; t.canvasHeight = 720.0f;
+		t.scaleMode = HE::UICanvasScaleMode::ConstantPixel;
+		const auto panel = [&](float x, float y, float w, float h, glm::vec4 color) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(HE::UIWidgetType::Panel));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+			e.setProp("Color", HE::UIPropValue::ofColor(color));
+			return e;
+		};
+		panel(0.0f, 0.0f, 1280.0f, 720.0f, { 0.12f, 0.13f, 0.16f, 1.0f });
+		panel(0.0f, 110.0f, 1280.0f, 30.0f, { 0.95f, 0.3f, 0.1f, 1.0f });
+		panel(0.0f, 150.0f, 1280.0f, 30.0f, { 0.1f, 0.85f, 0.4f, 1.0f });
+		panel(0.0f, 190.0f, 1280.0f, 30.0f, { 0.95f, 0.85f, 0.1f, 1.0f });
+		int idx = 0;
+		for (int m = static_cast<int>(HE::UIEffectMaterial::Glass); m < static_cast<int>(HE::UIEffectMaterial::COUNT); ++m, ++idx)
+		{
+			HE::UIElement& e = panel(60.0f + static_cast<float>(idx % 4) * 300.0f,
+			                         80.0f + static_cast<float>(idx / 4) * 230.0f, 240.0f, 170.0f,
+			                         { 0.25f, 0.45f, 0.85f, 1.0f });
+			e.cornerRadius = glm::vec4(24.0f);
+			if (on) e.material = HE::uiEffectMaterialPath(static_cast<HE::UIEffectMaterial>(m));
+		}
+		// Third row: a material where it does NOT cover the element. On a bar it
+		// is the fill quad that carries it, on a slider's part the handle — the
+		// cut to the outline has to follow that quad, not the element's rect.
+		const auto control = [&](HE::UIWidgetType type, float x, float w, float h) -> HE::UIElement&
+		{
+			HE::UIElement& e = *t.find(t.add(type));
+			HE::uiSetAnchorPreset(e, 0);
+			e.pivotX = e.pivotY = 0.0f;
+			e.posX = x; e.posY = 560.0f; e.sizeX = w; e.sizeY = h;
+			e.setProp("Value", HE::UIPropValue::ofFloat(0.6f));
+			return e;
+		};
+		{
+			HE::UIElement& bar = control(HE::UIWidgetType::ProgressBar, 60.0f, 240.0f, 40.0f);
+			bar.cornerRadius = glm::vec4(20.0f);
+			if (on) bar.material = HE::uiEffectMaterialPath(HE::UIEffectMaterial::Stripes);
+			HE::UIElement& slider = control(HE::UIWidgetType::Slider, 360.0f, 240.0f, 40.0f);
+			if (on)
+			{
+				slider.material = HE::uiEffectMaterialPath(HE::UIEffectMaterial::Stripes);
+				slider.partMaterials.push_back({ "Handle", HE::uiEffectMaterialPath(HE::UIEffectMaterial::Ripple), {} });
+			}
+		}
+		UIWidgetAsset wa;
+		wa.type = HE::AssetType::Widget;
+		wa.name = "__uiEffect2Witness";
+		wa.path = "__uiEffect2Witness.hasset";
+		wa.treeJson = HE::uiWidgetTreeToJson(t);
+		if (contentManager().registerWidget(std::move(wa)) != HE::UUID{})
+			if (const int inst = m_editorWorld->widgets().createWidget(contentManager(), "__uiEffect2Witness.hasset"))
 				m_editorWorld->widgets().showWidget(inst);
 	}
 	// HE_DUMP_UITEST=text: one line of text at 9, 10, 12, 14, 18 and 24 px, light
@@ -9044,16 +9468,16 @@ void EditorApplication::dumpFrameHeadless()
 	int settleFrames = 3;
 	if (const char* sf = std::getenv("HE_DUMP_FRAMES"); sf && *sf)
 		settleFrames = std::clamp(std::atoi(sf), 1, 240);
-	// HE_DUMP_TILEWORLD: the dump renders without scene ticks, so the tile landscape is started and streamed in here, with the same
-	// calls the frame loop makes (the runtime on the world, the provider on the renderer, update around the editor camera).
-	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); tw && *tw && m_editorWorld && r)
+	// HE_DUMP_TILEWORLD (and the ground of a landscape witness): the dump renders without scene ticks, so the tile landscape is started
+	// and streamed in here, with the same calls the frame loop makes (the runtime on the world, the provider on the renderer, update
+	// around the editor camera).
+	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); ((tw && *tw) || m_dumpTileGround) && m_editorWorld && r)
 	{
 		m_editorWorld->setLandscapeRuntime(&m_landscape);
 		if (!m_landscapeBound)
 		{
 			r->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
-				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
-			});
+				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);			});
 			m_landscape.setReliefLod(r->GetCapabilities().landscapeSkirts);
 			m_landscape.setWindowKeepsAtlas(r->GetCapabilities().landscapeCoarseRevision);
 			m_landscapeBound = true;
@@ -9135,6 +9559,25 @@ void EditorApplication::dumpFrameHeadless()
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWORLD %s: %zu tile(s) resident, renderer draws the ground with %s, %zu tile(s) read again for stamps",
 		            settled ? "streamed in" : "DID NOT SETTLE", m_landscape.active() ? m_landscape.store()->residentKeys().size() : size_t(0),
 		            r->GetCapabilities().landscapeMaterial ? "its material" : "the fixed blend", stampTiles);
+		// Foliage and water are built on jobs after the tiles are in and drawn through hidden entities: the frame loop's calls until
+		// both rest.
+		const auto pumpProxies = [&]() {
+			for (int i = 0; i < 3000; ++i)
+			{
+				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
+				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
+				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()
+				    && m_landscape.foliage().stats().pending == 0 && !m_landscape.water().stats().building) break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		};
+		if (m_dumpTileGround && settled)
+		{
+			pumpProxies();
+			HE_LOG_INFO(Editor, "EditorApplication: witness ground: %zu foliage and %zu water proxy entit(ies), %zu foliage instances",
+			            m_landscapeProxies.stats().foliageEntities, m_landscapeProxies.stats().waterEntities, m_landscape.foliage().stats().instances);
+			finishDumpGround(r);
+		}
 		// HE_DUMP_TILEWATER=x,z,radius: one stroke of the tile brush's Water tool there, then the frame loop's calls until the water
 		// sheet of the new lake is an entity (LandscapeWorldProxies).
 		if (const char* twa = std::getenv("HE_DUMP_TILEWATER"); twa && *twa && settled)
@@ -9143,13 +9586,7 @@ void EditorApplication::dumpFrameHeadless()
 			std::sscanf(twa, "%f,%f,%f", &wx, &wz, &wr);
 			LandscapeWorldTools::setRuntime(&m_landscape);
 			const bool painted = LandscapeWorldTools::paintLake(wx, wz, wr);
-			for (int i = 0; i < 3000; ++i)
-			{
-				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
-				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
-				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()) break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
+			pumpProxies();
 			const HE::LandscapeWaterTable* table = m_landscape.edits() ? m_landscape.edits()->water() : nullptr;
 			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWATER %s: %zu edited tile(s), %zu water bod(ies) in the overlay's table",
 			            painted ? "painted" : "NOT PAINTED", m_landscape.edits() ? m_landscape.edits()->editedKeys().size() : size_t(0),
@@ -9250,6 +9687,30 @@ void EditorApplication::dumpFrameHeadless()
 			("EditorApplication: HE_DUMP_PANYAW/PANMOVE panned the camera by " + std::to_string(panYaw)
 			 + " deg / " + std::to_string(panMove) + " units per frame over "
 			 + std::to_string(settleFrames) + " frames").c_str());
+		settleFrames = 0;
+	}
+	// HE_DUMP_UITEST=world with HE_DUMP_WORLDLIVE=1: the bars drop to a quarter
+	// half way through the settle frames. The capture then shows a texture that
+	// was replaced under the running renderer (replaceTexture + InvalidateTexture),
+	// not the one registered before the first frame.
+	if (std::getenv("HE_DUMP_WORLDLIVE") && s_worldPlateWitness && m_editorWorld)
+	{
+		for (int i = 0; i < settleFrames; ++i)
+		{
+			if (i == settleFrames / 2)
+				for (auto [e, ww] : m_editorWorld->registry().view<WorldWidgetComponent>().each())
+				{
+					const HE::UIWidgetTree* tree = m_editorWorld->widgets().tree(ww.widgetId);
+					if (!tree) continue;
+					for (const auto& el : tree->elements)
+						if (el->name == "Bar")
+							m_editorWorld->widgets().setElementProp(ww.widgetId, el->id, "Value",
+							                                        HE::UIPropValue::ofFloat(0.25f));
+				}
+			m_editorWorld->widgets().tick(1.0f / 60.0f);   // what a running game does between the two
+			HE::updateWorldWidgetPlates(*m_editorWorld, contentManager(), r);
+			r->Render();
+		}
 		settleFrames = 0;
 	}
 	// HE_DUMP_SKINTEST: the column's upper joint bends by the step every settle frame about the joint between its halves
@@ -9565,6 +10026,7 @@ void EditorApplication::dumpFrameHeadless()
 	}
 	for (int i = 0; i < settleFrames; ++i)
 	{
+		if (i == settleFrames / 2) dumpGroundMidRun(false);
 		if (dumpRvt) dumpRvtTick();
 		r->Render();
 		// HE_DUMP_SETTLEMS: a pause after each settle frame, so material pipelines that build in the
@@ -9572,6 +10034,7 @@ void EditorApplication::dumpFrameHeadless()
 		if (const char* sm = std::getenv("HE_DUMP_SETTLEMS"); sm && *sm)
 			std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(sm), 0, 5000)));
 	}
+	dumpGroundRawTest(r);
 
 	// HE_DUMP_COOKTEST row witness: after the settle frames, log what the cooked
 	// block actually did with CookTest* — `reg.ctx().find` only LOOKS, it never
@@ -10186,6 +10649,19 @@ void EditorApplication::updateAssetCollabSync(std::uint64_t nowMs)
 		++it;
 	}
 
+	// An asset an MCP client is working on stays locked until asset_finish (or
+	// the client hangs up), whether or not its tab is dirty: the client writes
+	// most asset types straight to disk, so the dirty-tab claim above never
+	// fires for them. Once the claim is gone, the loop below gives the lock back
+	// unless an open tab still wants it.
+	if (m_collab.inSession())
+		for (const auto& [rel, claim] : m_mcpClaims.all())
+		{
+			m_collab.beginAssetEditSession(rel);
+			m_collab.beginAssetEdit(rel);
+			openRel.insert(rel);
+		}
+
 	// Locks whose tab is gone are released — holding an asset nobody here is
 	// even looking at anymore would block everyone else for no reason.
 	const std::vector<std::string> held = m_collab.heldAssetLocks();
@@ -10414,6 +10890,25 @@ void EditorApplication::setupMcpTools()
 			return m_projectManager.currentProject().name.empty()
 			           ? nullptr : &m_gameInstanceGraph;
 		return HorizonCodeClassPanel::liveGraph(key);
+	};
+
+	// A class nobody opened yet is loaded into the class panel under the
+	// spelling its tab has (or will have: openInBackground pushes p.abs), so the
+	// tab the claim opens finds this state instead of reading a second copy.
+	hc.open = [this](const std::string& key) {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance) return;
+		if (HorizonCodeClassPanel::liveGraph(key)) return;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		if (!p.ok || !HorizonCodeClassPanel::isClassAsset(p.abs)) return;
+		const int idx = EditorTabs::find(m_tabs, p.abs, &contentManager());
+		AppContext ctx = makeContext();
+		HorizonCodeClassPanel::ensureLoaded(ctx, idx >= 0 ? m_tabs[idx].assetPath : p.abs);
+	};
+	hc.claim = [this](const std::string& key) -> std::optional<HE::Ed::ToolResult> {
+		if (key == HE::Ed::kMcpDocLevelScript || key == HE::Ed::kMcpDocGameInstance)
+			return std::nullopt;
+		const HE::Ed::PathCheck p = HE::Ed::checkPath(contentManager(), key, /*mustExist=*/true, "key");
+		return p.ok ? HE::Ed::claimAsset(p) : std::nullopt;
 	};
 
 	hc.beginEdit = [this](const std::string& key) {
@@ -10714,6 +11209,36 @@ void EditorApplication::setupMcpTools()
 		return UIEditorPanel::isDirtyByContentPath(rel);
 	};
 	HE::Ed::registerWidgetTools(m_mcp->registry(), contentManager(), std::move(widget));
+
+	// ── Claims: the asset an MCP client is working on ───────────────────────
+	// Every asset family's write gate claims for the caller (McpClaimHooks).
+	// The tab opens behind the human's, never in front of it.
+	HE::Ed::McpClaimHooks claimHooks;
+	claimHooks.openTab = [this](const std::string&, const std::string& abs, bool& opened) {
+		opened = false;
+		if (!ContentBrowserPanel::hasEditorTab(abs)) return std::string();
+		const int idx = EditorTabs::openInBackground(m_tabs, abs, opened, &contentManager());
+		return idx < 0 ? std::string() : m_tabs[idx].assetPath;
+	};
+	claimHooks.isDirty = [](const std::string& tabPath) {
+		return EditorUI::tabHasUnsavedEdits(tabPath);
+	};
+	claimHooks.save = [this](const std::string& tabPath) {
+		AppContext ctx = makeContext();
+		return EditorUI::saveAsset(ctx, tabPath);
+	};
+	claimHooks.closeTab = [this](const std::string& tabPath) {
+		const int idx = EditorTabs::find(m_tabs, tabPath, &contentManager());
+		if (idx < 0) return true;
+		if (idx == m_activeTab) return false;   // the human is looking at it
+		m_tabs[idx].open = false;               // the tab bar erases it next frame
+		return true;
+	};
+	claimHooks.releaseLock = [this](const std::string& rel) {
+		if (m_collab.ownsAssetLock(rel)) m_collab.releaseAssetLock(rel);
+	};
+	HE::Ed::registerClaimTools(m_mcp->registry(), contentManager(), m_mcpClaims,
+	                           std::move(claimHooks));
 
 	// ── What the game is played with ────────────────────────────────────────
 	// The opposite decision from the widget hooks above, and McpInputHooks says
@@ -11086,6 +11611,50 @@ void EditorApplication::setupMcpTools()
 	shot.screenshotDir = [] {
 		return (GlobalState::userDataDir() / "mcp-screenshots").string();
 	};
+	// A picture of a UI widget. The scene behind it is the still above from
+	// the viewport's camera, gizmo strip included.
+	HE::Ed::McpWidgetShotHooks widgetShot;
+	widgetShot.backendName = shot.backendName;
+	widgetShot.screenshotDir = shot.screenshotDir;
+	widgetShot.renderScene = [this, still = shot.renderImage, live = shot.liveCamera](
+		std::uint32_t w, std::uint32_t h, std::vector<std::uint8_t>& rgba) {
+		const EditorCameraOverride cam = live();
+		return m_editorWorld != nullptr && cam.active && still(cam, w, h, rgba);
+	};
+	// What the designer resolves against: the theme, mode and language of the
+	// editor's own widget runtime.
+	widgetShot.configure = [this](WidgetManager& wm) {
+		if (!m_editorWorld) return;
+		const WidgetManager& src = m_editorWorld->widgets();
+		wm.setTheme(src.theme());
+		wm.setThemePreference(src.themeMode() == HE::UIThemeMode::Light
+		                      ? HE::UIThemePreference::Light : HE::UIThemePreference::Dark);
+		wm.setTextCatalog(src.textCatalog());
+		wm.setLanguage(src.language());
+	};
+	// The game's UI pass on this backend; one without a read-back path (GL,
+	// Vulkan, D3D) gets the Software rasterizer's picture, as the designer does.
+	widgetShot.renderUI = [this](const std::vector<UIRenderObject>& quads, std::uint32_t w,
+	                             std::uint32_t h, const glm::vec4& clear,
+	                             std::vector<std::uint8_t>& rgba, std::string& via) {
+		if (IRenderer* r = renderer(); r && r->RenderUIImage(quads, w, h, clear, rgba))
+		{
+			via = getRHIName(m_backend);
+			return true;
+		}
+		static std::unique_ptr<IRenderer> s_cpu;
+		if (!s_cpu)
+		{
+			if (!RendererFactory::Available(HE::RendererBackend::Software)) return false;
+			s_cpu = RendererFactory::Create(HE::RendererBackend::Software);
+			if (!s_cpu) return false;
+			s_cpu->Initialize(nullptr);
+		}
+		s_cpu->SetContentManager(&contentManager());
+		via = "Software";
+		return s_cpu->RenderUIImage(quads, w, h, clear, rgba);
+	};
+	HE::Ed::registerWidgetScreenshotTool(m_mcp->registry(), contentManager(), std::move(widgetShot));
 	HE::Ed::registerScreenshotTools(m_mcp->registry(), std::move(shot));
 
 	// The session. Reading it is always allowed; hosting, joining and leaving
@@ -11179,15 +11748,7 @@ void EditorApplication::setupEditorCommands()
 	};
 	h.publishComponents = [this](std::uint32_t handle,
 	                             const std::vector<std::uint8_t>& blob) {
-		// The whole state, but a landscape without its grids: TerrainSync sends
-		// what the command changed in them, as patches.
-		const auto e = static_cast<Entity>(static_cast<entt::id_type>(handle));
-		if (m_editorWorld && m_editorWorld->registry().valid(e) &&
-		    m_editorWorld->registry().any_of<TerrainComponent, FoliageComponent>(e))
-			m_collab.publishComponents(handle,
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
-		else
-			m_collab.publishComponents(handle, blob);
+		m_collab.publishComponents(handle, blob);
 	};
 	h.preloadAssetRefs = [this] {
 		SceneSystems::preloadAssetRefs(*m_editorWorld, contentManager());
@@ -12380,6 +12941,7 @@ AppContext EditorApplication::makeContext()
 		.team                = &m_team,
 		.mcp                 = m_mcp.get(),
 		.mcpCameras          = &m_mcpCameras,
+		.mcpClaims           = &m_mcpClaims,
 		.notifications       = &m_notifications,
 		.enqueueRetarget     = [this](const std::string& oldRel, const std::string& newRel,
 		                              bool folder) { enqueueRetargetOnDisk(oldRel, newRel, folder); },
@@ -13252,20 +13814,6 @@ void EditorApplication::loadProjectCameraView(const std::string& projectPath)
 	{
 		m_editorCamera.resetToDefault();
 		m_editorCamera.setOrthographic(false);
-		// A landscape in the scene: framed whole (the largest one), since the
-		// origin view stands inside any landscape with hills.
-		const TerrainComponent* best = nullptr;
-		glm::vec3 at(0.0f);
-		for (auto [e, tc] : m_editorWorld->registry().view<TerrainComponent>().each())
-			if (!best || tc.sizeX * tc.sizeZ > best->sizeX * best->sizeZ)
-			{
-				best = &tc;
-				const auto* xf = m_editorWorld->registry().try_get<TransformComponent>(e);
-				at = xf ? xf->position : glm::vec3(0.0f);
-			}
-		if (best)
-			m_editorCamera.frameArea(at + glm::vec3(0.0f, best->heightScale * 0.25f, 0.0f),
-			                         best->sizeX * 0.5f, best->sizeZ * 0.5f);
 	}
 	m_cameraViewProject = projectPath;
 }

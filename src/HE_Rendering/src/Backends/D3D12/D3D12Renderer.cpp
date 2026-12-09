@@ -7,7 +7,6 @@
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>   // the tile landscape's height clipmap for the GI shadow kernels
 #include <HorizonRendering/RvtTilePatches.h>  // the tile ground's patches a virtual texture's consumer serves
-#include <HorizonRendering/RvtNearChunks.h>
 #include <HorizonRendering/GiCasterRange.h>
 #include <Diagnostics/EngineProfiler.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -68,6 +67,7 @@
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
 #include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
 #include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale without a temporal upscaler
+#include "Backends/D3D_Shared/UIMaterialD3D.h"    // a material on a UI quad, shared with D3D11 (Thema 342)
 #include "Backends/D3D12/D3D12MaterialRootSignature.h" // A4: the material root signature, shared with he_tests (Thema 56)
 #include "Backends/D3D12/D3D12Landscape.h"            // the world-scale landscape (Thema 326)
 #include "Backends/D3D12/D3D12Fsr.h"                  // AMD FSR (AAMethod::FSR)
@@ -3037,7 +3037,8 @@ float2 main(In i) : SV_Target
 
     // Inline resource barrier helper used in the PostFX pass chain.
     void barrier12(ID3D12GraphicsCommandList* cl, ID3D12Resource* res,
-                   D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
+                   D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+                   UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES)
     {
         if (before == after) return;
         D3D12_RESOURCE_BARRIER b{};
@@ -3045,7 +3046,7 @@ float2 main(In i) : SV_Target
         b.Transition.pResource   = res;
         b.Transition.StateBefore = before;
         b.Transition.StateAfter  = after;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.Subresource = subresource;
         cl->ResourceBarrier(1, &b);
     }
 
@@ -4746,9 +4747,6 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12DescriptorHeap>           rvtTableHeap;     // CPU-only, one SRV per table
     std::vector<UINT>                      rvtTableFree;
     static constexpr UINT                  kRvtMaxTables = 256;
-    struct RvtSwap { HE::UUID landscapeMat, consumerMat; };
-    std::unordered_map<uint32_t, RvtSwap>  rvtSwaps;         // per landscape entity
-    HE::RvtNearChunks                      rvtNear;          // SetRvtNearChunks: chunks that keep their material
     // The live state a still sets aside (RenderSceneImage): everything its frame reads that the request changes.
     struct RvtStill
     {
@@ -4902,6 +4900,33 @@ float2 main(In i) : SV_Target
         m_graphTexCache.emplace(key, std::move(res));
         return raw;
     }
+    // heTexP0..3 of a graph material: its project textures, null where a slot is empty or unloadable — except an array
+    // slot of `arrayMask` (Texture Array Sample, Thema 158), which gets the white array: a null Texture2D view is the
+    // wrong dimension there. The slot list is snapshotted BEFORE any resolve: a resolve may load, and a load can move
+    // the material asset out from under a held pointer.
+    void graphTextureSlots(ID3D12GraphicsCommandList* cl, const HE::UUID& materialId, ContentManager* cm,
+                           uint32_t arrayMask, ID3D12Resource* (&out)[HE::kMatMaxGraphTextures])
+    {
+        HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+        std::string gPaths[HE::kMatMaxGraphTextures];
+        size_t nTex = 0;
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+        {
+            nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+                std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+            for (size_t i = 0; i < nTex; ++i)
+            {
+                if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+                if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+            }
+        }
+        for (size_t i = 0; i < HE::kMatMaxGraphTextures; ++i)
+        {
+            const bool array = (arrayMask >> i) & 1u;
+            out[i] = i < nTex ? resolveGraphTexture(cl, gIds[i], gPaths[i], cm, array) : nullptr;
+            if (!out[i] && array) out[i] = whiteArrayTexture(cl);
+        }
+    }
     // 1x1x1 white texture array: what an EMPTY sampler2DArray heTexP slot views (the
     // white default GL/Vulkan/D3D11/Metal bind there too). Uploaded on first use.
     ComPtr<ID3D12Resource> m_whiteArrayTex;
@@ -4924,6 +4949,25 @@ float2 main(In i) : SV_Target
     bool                         m_matHlslLogged = false;            // one-time dump of generated HLSL for HW verify
     static constexpr UINT        k_matMaxDraws   = 1024;             // U/HeParams ring slots per frame
     static constexpr UINT        k_matSlot       = HE::kMatParamBytes; // stride/slot of the U and HeParams rings (U=176, HeParams=kMatParamBytes)
+
+    // A material on a UI quad (renderUIPass12, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex under the
+    // UI material root signature (D3D12MaterialRootSignature.h). Keyed by fragment hash; null = cached failure, plain quad.
+    ComPtr<ID3D12RootSignature> m_uiMatRootSig;
+    struct UIMatPSO { ComPtr<ID3D12PipelineState> pso; bool backdrop = false; }; // backdrop: samples heBackdrop
+    std::unordered_map<uint64_t, UIMatPSO> m_uiMaterialPSOs;
+    std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
+    // The UI pass's own HeLighting: m_matLightCB is the scene draws' and upload memory is read at execute time.
+    ComPtr<ID3D12Resource> m_uiMatLightCB[k_frameCount]; uint8_t* m_uiMatLightPtr[k_frameCount]{};
+    // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
+    struct UIMatEntry
+    {
+        HE::UUID             id;
+        ID3D12PipelineState* pso = nullptr;
+        UINT                 blk = 0;       // its descriptor table: two blocks of the material SRV ring
+        bool                 backdrop = false; // its t9 is m_uiBackdrop: snapshot before each of its quads
+        float                params[HE::kMatParamFloats] = {};
+    };
+    std::vector<UIMatEntry> m_uiMatPass;
 
     // Image-based-ambient sky cube for graph materials (heSkyEnv, t15 = SRV block
     // slot kSlotSkyEnv, static sampler s15) — Thema 126. The SAME
@@ -5858,6 +5902,110 @@ float2 main(In i) : SV_Target
     std::unordered_map<std::string, UIImage12> m_uiImageCache;
     UINT m_uiImageNextSlot = 0;
 
+    // heBackdrop: what the UI pass has drawn so far, with a mip chain (the blur radius picks a level). Rests in
+    // PIXEL_SHADER_RESOURCE. The per-mip SRVs the downsample reads sit behind the images in m_uiAtlasHeap.
+    static constexpr UINT k_maxUIBackdropMips = 15; // a 16384 target
+    static constexpr UINT k_uiBackdropSlot    = k_maxUIFontAtlases + k_maxUIImages;
+    ComPtr<ID3D12Resource>       m_uiBackdrop;
+    ComPtr<ID3D12DescriptorHeap> m_uiBackdropRtvHeap; // one per mip
+    UINT m_uiBackdropW = 0, m_uiBackdropH = 0, m_uiBackdropMips = 0;
+    UINT m_uiBackdropRtvSize = 0;
+
+    D3D12_CPU_DESCRIPTOR_HANDLE uiBackdropRtv(UINT mip) const
+    {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = m_uiBackdropRtvHeap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += static_cast<SIZE_T>(mip) * m_uiBackdropRtvSize;
+        return h;
+    }
+
+    bool ensureUIBackdrop(UINT w, UINT h)
+    {
+        if (m_uiBackdrop && m_uiBackdropW == w && m_uiBackdropH == h) return true;
+        if (!aaBlitPSO) return false; // it downsamples
+        waitForAllFrames(); // a size change, rare: a frame in flight may still read the old one and its descriptors
+        m_uiBackdrop.Reset();
+        UINT mips = 1;
+        for (UINT s = std::max(w, h); s > 1; s >>= 1) ++mips;
+        if (!m_uiBackdropRtvHeap)
+        {
+            D3D12_DESCRIPTOR_HEAP_DESC hd{};
+            hd.NumDescriptors = k_maxUIBackdropMips;
+            hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_uiBackdropRtvHeap)))) return false;
+            m_uiBackdropRtvSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+        }
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rd.Width            = w;
+        rd.Height           = h;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels        = static_cast<UINT16>(mips);
+        rd.Format           = DXGI_FORMAT_R8G8B8A8_UNORM; // viewportRT's and the swapchain's
+        rd.SampleDesc.Count = 1;
+        rd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&m_uiBackdrop))))
+            return false;
+        for (UINT m = 0; m < mips; ++m)
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC sv{};
+            sv.Format                    = rd.Format;
+            sv.ViewDimension             = D3D12_SRV_DIMENSION_TEXTURE2D;
+            sv.Shader4ComponentMapping   = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            sv.Texture2D.MostDetailedMip = m;
+            sv.Texture2D.MipLevels       = 1;
+            device->CreateShaderResourceView(m_uiBackdrop.Get(), &sv, uiAtlasCpu(k_uiBackdropSlot + m));
+            D3D12_RENDER_TARGET_VIEW_DESC rv{};
+            rv.Format             = rd.Format;
+            rv.ViewDimension      = D3D12_RTV_DIMENSION_TEXTURE2D;
+            rv.Texture2D.MipSlice = m;
+            device->CreateRenderTargetView(m_uiBackdrop.Get(), &rv, uiBackdropRtv(m));
+        }
+        m_uiBackdropW = w; m_uiBackdropH = h; m_uiBackdropMips = mips;
+        return true;
+    }
+
+    // Copies `target` (in RENDER_TARGET, the size of the backdrop) into m_uiBackdrop and downsamples the chain. Leaves
+    // pipeline, root signature, heaps, render target, viewport, scissor and topology changed.
+    void snapshotUIBackdrop(ID3D12GraphicsCommandList* cmd, ID3D12Resource* target)
+    {
+        HE_PROFILE_SCOPE_N("UIBackdropSnapshot");
+        ID3D12Resource* bd = m_uiBackdrop.Get();
+        constexpr D3D12_RESOURCE_STATES rt  = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        constexpr D3D12_RESOURCE_STATES psr = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+
+        barrier12(cmd, target, rt, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        barrier12(cmd, bd, psr, D3D12_RESOURCE_STATE_COPY_DEST, 0);
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = target; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.pResource = bd;     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        cmd->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        barrier12(cmd, bd, D3D12_RESOURCE_STATE_COPY_DEST, psr, 0);
+        barrier12(cmd, target, D3D12_RESOURCE_STATE_COPY_SOURCE, rt);
+
+        // Each level is the one above, read with the post chain's linear blit at half size.
+        cmd->SetPipelineState(aaBlitPSO.Get());
+        cmd->SetGraphicsRootSignature(postFxRootSig.Get());
+        ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
+        cmd->SetDescriptorHeaps(1, heaps);
+        cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        for (UINT m = 1; m < m_uiBackdropMips; ++m)
+        {
+            barrier12(cmd, bd, psr, rt, m);
+            const D3D12_CPU_DESCRIPTOR_HANDLE rtv = uiBackdropRtv(m);
+            cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+            const UINT mw = std::max(1u, m_uiBackdropW >> m), mh = std::max(1u, m_uiBackdropH >> m);
+            const D3D12_VIEWPORT vp{ 0, 0, static_cast<float>(mw), static_cast<float>(mh), 0.0f, 1.0f };
+            const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(mw), static_cast<LONG>(mh) };
+            cmd->RSSetViewports(1, &vp);
+            cmd->RSSetScissorRects(1, &sc);
+            cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(k_uiBackdropSlot + m - 1));
+            cmd->DrawInstanced(3, 1, 0, 0);
+            barrier12(cmd, bd, rt, psr, m);
+        }
+    }
+
     D3D12_CPU_DESCRIPTOR_HANDLE uiAtlasCpu(UINT slot) const
     {
         D3D12_CPU_DESCRIPTOR_HANDLE h = m_uiAtlasHeap->GetCPUDescriptorHandleForHeapStart();
@@ -6022,7 +6170,7 @@ float2 main(In i) : SV_Target
     bool m_matRingWarned = false;
     std::vector<std::pair<ComPtr<ID3D12Resource>, int>> m_retiredTextures;
     // Recycle mesh-texture heap slots freed by invalidation so a repeatedly-edited mesh
-    // (e.g. per-frame terrain sculpt, TerrainSystem::InvalidateMesh) can't exhaust the
+    // (e.g. a mesh re-uploaded every frame of a brush stroke) can't exhaust the
     // 1024-slot region. A freed slot is only reusable once past frames in flight (its old
     // descriptor may still be referenced), so it waits out the same countdown as the resource.
     std::vector<std::pair<UINT, int>> m_freeSlotPending; // (slot, countdown)
@@ -6765,6 +6913,107 @@ float2 main(In i) : SV_Target
         if (sceneSrvHeap) createDepthSrv(depthBuffer.Get(), k_decalSceneDepthSlot);
     }
 
+    // The UI canvas PSO, for the built-in quad and a material's (uiMaterialPSO): vertices from SV_VertexID, alpha
+    // blend, no depth test, RGBA8 output (final viewport/swapchain RT).
+    static D3D12_GRAPHICS_PIPELINE_STATE_DESC uiPsoDesc(ID3D12RootSignature* rs, ID3DBlob* vs, ID3DBlob* ps)
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = rs;
+        pd.VS = { vs->GetBufferPointer(), vs->GetBufferSize() };
+        pd.PS = { ps->GetBufferPointer(), ps->GetBufferSize() };
+        pd.InputLayout           = { nullptr, 0 };
+        pd.SampleMask            = UINT_MAX;
+        pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        pd.DepthStencilState.DepthEnable = FALSE;
+        auto& rt = pd.BlendState.RenderTarget[0];
+        rt.BlendEnable    = TRUE;
+        rt.SrcBlend       = D3D12_BLEND_SRC_ALPHA;
+        rt.DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
+        rt.BlendOp        = D3D12_BLEND_OP_ADD;
+        // Alpha "over" (as D3D11/Vulkan): an opaque target stays opaque —
+        // ZERO let a drop shadow punch a see-through hole into the editor
+        // viewport, which ImGui composites with blending.
+        rt.SrcBlendAlpha  = D3D12_BLEND_ONE;
+        rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        rt.BlendOpAlpha   = D3D12_BLEND_OP_ADD;
+        rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pd.NumRenderTargets      = 1;
+        pd.RTVFormats[0]         = DXGI_FORMAT_R8G8B8A8_UNORM;
+        pd.SampleDesc.Count      = 1;
+        return pd;
+    }
+
+    // The PSO of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
+    // Null: no custom shader. A null pso in it: it did not build.
+    const UIMatPSO* uiMaterialPSO(const HE::UUID& materialId, ContentManager& cm)
+    {
+        uint64_t hash = 0;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
+        if (auto it = m_uiMaterialPSOs.find(hash); it != m_uiMaterialPSOs.end()) return &it->second;
+        UIMatPSO& m = m_uiMaterialPSOs[hash]; // success or failure: no retry per frame
+        // Read off the source, as GL does: the one thing a graph, an instance and a packed build share.
+        m.backdrop = m_uiMatFrag.find("heBackdrop") != std::string::npos;
+        ComPtr<ID3DBlob> vs, ps;
+        if (!HE::d3dui::compile(m_matShaderLib,
+                HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D12),
+                hash, m_uiMatFrag, "D3D12Renderer", vs, ps))
+            return &m;
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiMatRootSig.Get(), vs.Get(), ps.Get());
+        if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m.pso))))
+        {
+            HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: UI material PSO creation failed, the quad draws plain");
+            m.pso.Reset();
+        }
+        return &m;
+    }
+
+    // This pass's entry for a material, made on the first quad that wears it: PSO, parameters and a descriptor table of
+    // two blocks of this frame's material SRV ring (the table of the UI material root signature). pso null = draw plain.
+    // Records texture uploads, so call it before the pass state is bound. w/h: the pass's target, for the backdrop.
+    void addUIMaterialEntry(ID3D12GraphicsCommandList* cmd, int fi, const HE::UUID& materialId, ContentManager* cm,
+                            int w, int h)
+    {
+        for (const UIMatEntry& e : m_uiMatPass)
+            if (e.id == materialId) return;
+        UIMatEntry& e = m_uiMatPass.emplace_back();
+        e.id = materialId;
+        UINT& cur = m_matSrvCursor[fi];
+        static_assert(HE::d3d12mat::kUISrvCount <= 2 * HE::d3d12mat::kSrvPerDraw, "the UI table must fit in two ring blocks");
+        if (cur + 2 > k_matMaxDraws) return; // ring full
+        const UIMatPSO* mp = uiMaterialPSO(materialId, *cm);
+        ID3D12PipelineState* pso = mp ? mp->pso.Get() : nullptr;
+        ID3D12Resource* white = pso ? whiteArrayTexture(cmd) : nullptr; // one slice: a Texture2D view of it is legal
+        if (!white) return;
+
+        uint32_t arrayMask = 0;
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+            arrayMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+        graphTextureSlots(cmd, materialId, cm, arrayMask, heTexP);
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(materialId); ma && !ma->shaderParamData.empty())
+            std::memcpy(e.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+
+        // The material template (the preamble's other SRVs, read only behind gates the UI lighting leaves at 0), then
+        // white wherever the UI domain reads: heTex0, empty graph slots, the landscape weights and heBackdrop.
+        e.blk = (static_cast<UINT>(fi) * k_matMaxDraws + cur) * k_matSrvPerDraw;
+        cur += 2;
+        device->CopyDescriptorsSimple(k_matSrvPerDraw, matSrvCpu(e.blk), matSrvStagingCpu(0),
+                                      D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kSlotTex0));
+        for (UINT k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            srvForTexture(heTexP[k] ? heTexP[k] : white, matSrvCpu(e.blk + HE::d3d12mat::kSlotTexP0 + k),
+                          (arrayMask >> k) & 1u);
+        srvForTexture(white, matSrvCpu(e.blk + HE::d3d12mat::kSlotLandscapeWeights));
+        // The same texture for every snapshot of the pass, so one view; white for a material that reads none.
+        e.backdrop = mp->backdrop && ensureUIBackdrop(static_cast<UINT>(w), static_cast<UINT>(h));
+        srvForTexture(e.backdrop ? m_uiBackdrop.Get() : white, matSrvCpu(e.blk + HE::d3d12mat::kUISlotBackdrop));
+        e.pso = pso;
+    }
+
     bool createUIPipeline()
     {
         UINT flags = 0;
@@ -6827,33 +7076,8 @@ float2 main(In i) : SV_Target
             }
         }
 
-        // PSO: alpha blend, no depth test, RGBA8 output (final viewport/swapchain RT).
         {
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
-            pd.pRootSignature = m_uiRootSig.Get();
-            pd.VS = { vsB->GetBufferPointer(), vsB->GetBufferSize() };
-            pd.PS = { psB->GetBufferPointer(), psB->GetBufferSize() };
-            pd.InputLayout           = { nullptr, 0 };
-            pd.SampleMask            = UINT_MAX;
-            pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-            pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-            pd.DepthStencilState.DepthEnable = FALSE;
-            auto& rt = pd.BlendState.RenderTarget[0];
-            rt.BlendEnable    = TRUE;
-            rt.SrcBlend       = D3D12_BLEND_SRC_ALPHA;
-            rt.DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
-            rt.BlendOp        = D3D12_BLEND_OP_ADD;
-            // Alpha "over" (as D3D11/Vulkan): an opaque target stays opaque —
-            // ZERO let a drop shadow punch a see-through hole into the editor
-            // viewport, which ImGui composites with blending.
-            rt.SrcBlendAlpha  = D3D12_BLEND_ONE;
-            rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-            rt.BlendOpAlpha   = D3D12_BLEND_OP_ADD;
-            rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-            pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-            pd.NumRenderTargets      = 1;
-            pd.RTVFormats[0]         = DXGI_FORMAT_R8G8B8A8_UNORM;
-            pd.SampleDesc.Count      = 1;
+            const D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = uiPsoDesc(m_uiRootSig.Get(), vsB.Get(), psB.Get());
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m_uiPSO))))
             {
                 HE_LOG_ERROR(RHI, "%s", "D3D12 UI PSO creation failed");
@@ -6881,8 +7105,8 @@ float2 main(In i) : SV_Target
             m_uiAtlasDescSize =
                 device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             D3D12_DESCRIPTOR_HEAP_DESC hd{};
-            hd.NumDescriptors = k_maxUIFontAtlases + k_maxUIImages;
-            hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+            hd.NumDescriptors = k_uiBackdropSlot + k_maxUIBackdropMips; // atlases, images, backdrop mips
+            hd.Type          = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
             hd.Flags          = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
             if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&m_uiAtlasHeap))))
             {
@@ -6901,7 +7125,9 @@ float2 main(In i) : SV_Target
         return true;
     }
 
-    void renderUIPass12(ID3D12GraphicsCommandList* cmd, int fi, int w, int h, ContentManager* cm)
+    // target/targetRtv: the bound w x h target, in RENDER_TARGET, for the backdrop snapshots. Null: take none.
+    void renderUIPass12(ID3D12GraphicsCommandList* cmd, int fi, int w, int h, ContentManager* cm,
+                        ID3D12Resource* target, D3D12_CPU_DESCRIPTOR_HANDLE targetRtv)
     {
         GpuPassScope _passTimer(this, "UI");
         if (!m_uiPSO || !m_uiAtlasHeap || m_renderWorld.uiObjects.empty()) return;
@@ -6909,23 +7135,82 @@ float2 main(In i) : SV_Target
         // Record any missing atlas/image uploads BEFORE the pass state is bound so
         // the copies + COPY_DEST→PSR barriers sit ahead of the draws that sample them.
         const int defaultSlot = uiAtlasSlotFor(cmd, 0);
+        m_uiMatPass.clear();
+        const bool materials = m_matReady && m_uiMatRootSig && cm;
         for (const UIRenderObject& obj : m_renderWorld.uiObjects)
         {
             if (obj.type == 2 && obj.fontAtlasKey != 0)
                 uiAtlasSlotFor(cmd, obj.fontAtlasKey);
-            else if (obj.type == 0 && obj.textureAssetId != HE::UUID{})
-                uiImageSlotFor(cmd, obj.textureAssetId, cm);
+            else if (obj.type == 0)
+            {
+                if (materials && obj.materialAssetId != HE::UUID{})
+                    addUIMaterialEntry(cmd, fi, obj.materialAssetId, cm, w, h);
+                if (obj.textureAssetId != HE::UUID{}) // also under a material: what it draws if that does not build
+                    uiImageSlotFor(cmd, obj.textureAssetId, cm);
+            }
         }
 
-        cmd->SetPipelineState(m_uiPSO.Get());
-        cmd->SetGraphicsRootSignature(m_uiRootSig.Get());
         cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
-        cmd->SetDescriptorHeaps(1, heaps);
         // Solid quads never sample the atlas, but the table must still point at a
         // valid descriptor — slot 0 is at worst a null SRV.
         int boundSlot = std::max(defaultSlot, 0);
-        cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(static_cast<UINT>(boundSlot)));
+        auto bindUIState = [&]
+        {
+            cmd->SetPipelineState(m_uiPSO.Get());
+            cmd->SetGraphicsRootSignature(m_uiRootSig.Get());
+            ID3D12DescriptorHeap* heaps[] = { m_uiAtlasHeap.Get() };
+            cmd->SetDescriptorHeaps(1, heaps);
+            cmd->SetGraphicsRootDescriptorTable(1, uiAtlasGpu(static_cast<UINT>(boundSlot)));
+        };
+        bindUIState();
+
+        // A quad with a node-graph material (GL: the matProg branch of its UI loop): the material's fragment on uiVertex,
+        // same strip, same blend. Constants from the mesh material rings, two slots a quad (DrawScene resets the cursor).
+        bool materialBound = false;      // the material heap and root signature are bound
+        bool materialLit   = false;      // this pass wrote its HeLighting
+        const UIMatEntry* boundEntry = nullptr;
+        auto drawMaterialQuad = [&](const UIMatEntry& m, const UIRenderObject& obj) -> bool
+        {
+            HE_PROFILE_SCOPE_N("UIMaterialQuad");
+            UINT& cur = m_matDrawCursor[fi];
+            if (cur + 2 > k_matMaxDraws) return false; // ring full: plain
+            const UINT64 at = static_cast<UINT64>(cur) * k_matSlot; // U and HeParams here, HeUI in the slot after
+            cur += 2;
+            if (!materialLit)
+            {
+                const HE::MaterialShaderLibrary::Lighting lit = HE::d3dui::frameLighting(m_renderWorld);
+                std::memcpy(m_uiMatLightPtr[fi], &lit, sizeof(lit));
+                materialLit = true;
+            }
+            if (!materialBound)
+            {
+                ID3D12DescriptorHeap* mheaps[] = { m_matSrvHeap.Get() };
+                cmd->SetDescriptorHeaps(1, mheaps);
+                cmd->SetGraphicsRootSignature(m_uiMatRootSig.Get());
+                cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCB,
+                                                       m_uiMatLightCB[fi]->GetGPUVirtualAddress());
+                materialBound = true;
+                boundEntry = nullptr;
+            }
+            if (boundEntry != &m)
+            {
+                cmd->SetPipelineState(m.pso);
+                cmd->SetGraphicsRootDescriptorTable(HE::d3d12mat::kRootSrvTable, matSrvGpu(m.blk));
+                boundEntry = &m;
+            }
+            const HE::d3dui::UBlock    u    = HE::d3dui::quadU(obj, w, h);
+            const HE::d3dui::HeUIBlock heUI = HE::d3dui::quadHeUI(obj, w, h);
+            std::memcpy(m_matObjPtr[fi] + at, &u, sizeof(u));
+            std::memcpy(m_matObjPtr[fi] + at + k_matSlot, &heUI, sizeof(heUI));
+            std::memcpy(m_matParamPtr[fi] + at, m.params, sizeof(m.params));
+            const D3D12_GPU_VIRTUAL_ADDRESS objVA = m_matObjRing[fi]->GetGPUVirtualAddress() + at;
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootObjectCB, objVA);
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCBVS, objVA + k_matSlot); // b8: HeUI here
+            cmd->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCB,
+                                                   m_matParamRing[fi]->GetGPUVirtualAddress() + at);
+            cmd->DrawInstanced(4, 1, 0, 0);
+            return true;
+        };
 
         // 256-byte CB slots (k_uiCBSlot), so the added rows cost nothing.
         struct UICB { glm::vec4 rect; glm::vec4 color; glm::vec4 uvRect;
@@ -6962,7 +7247,33 @@ float2 main(In i) : SV_Target
         int qi = 0;
         for (const UIRenderObject& obj : m_renderWorld.uiObjects) {
             if (qi >= static_cast<int>(k_maxUIQuads)) break;
+            const UIMatEntry* mat = nullptr;
+            if (obj.type == 0 && obj.materialAssetId != HE::UUID{})
+            {
+                const auto it = std::find_if(m_uiMatPass.begin(), m_uiMatPass.end(),
+                    [&](const UIMatEntry& e) { return e.id == obj.materialAssetId; });
+                if (it != m_uiMatPass.end() && it->pso) mat = &*it;
+            }
+            // The backdrop (GL's snapshotBackdrop), taken anew for each quad that reads it so a frosted dialog over a
+            // panel blurs the panel. Then the pass's own state again, the scissor through applyClip.
+            if (mat && mat->backdrop && target)
+            {
+                snapshotUIBackdrop(cmd, target);
+                cmd->OMSetRenderTargets(1, &targetRtv, FALSE, nullptr);
+                const D3D12_VIEWPORT vp{ 0, 0, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f };
+                cmd->RSSetViewports(1, &vp);
+                cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                bindUIState();
+                materialBound = false;
+                appliedClip = glm::vec4(-1.0f);
+            }
             applyClip(obj.clipRect);
+            if (mat && drawMaterialQuad(*mat, obj)) continue;
+            if (materialBound) // back to the UI's own pipeline, signature and heap
+            {
+                bindUIState();
+                materialBound = false;
+            }
             if (obj.type == 2)
             {
                 // A glyph may use an imported font's atlas; unknown keys fall back
@@ -8840,15 +9151,17 @@ float2 main(In i) : SV_Target
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
-    // 192 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths.
+    // 224 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths. rvtA/rvtB:
+    // the volume of a page table (RvtLookup.h) the hit would read; zero, nothing fills them today.
     struct GILandGpu
     {
         glm::mat4 worldToLocal{1.0f};
         glm::vec4 cfg{0.0f};   // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
         glm::vec4 layer[4]{};
         glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+        glm::vec4 rvtA{0.0f}, rvtB{0.0f};
     };
-    static_assert(sizeof(GILandGpu) == 192, "HLSL GiLand is 192 bytes");
+    static_assert(sizeof(GILandGpu) == 224, "HLSL GiLand is 224 bytes");
     static constexpr int   kGIProbeOctSize     = 8;
 
     bool  giSupported          = true;  // FL 11.0 guarantees CS 5.0; pipeline failure clears it
@@ -9116,10 +9429,17 @@ float2 main(In i) : SV_Target
     //  [45] the GI-reflection sky cube (TextureCube, t12): the real sky a missed ray reads (renderSkyReflCube)
     //  [46..49] the shadow kernel's table while the tile landscape's height clipmap is in: gbufPos (t0), gbufNorm (t1),
     //           the clipmap (t5), a null view (t6)
-    static constexpr UINT k_giSrvSlots   = 50;
+    //  [50..53] the trace's landscapes drawn from the RVT: their page tables (t14..t17; null views where a slot's
+    //           landscape is not one). [54] the RVT pool's hot albedo (Texture2DArray, sRGB view, t18), [55] cold
+    //           (BC7, t19) — one for every landscape, not per-slot. Same root parameter as [41..45] (a second range,
+    //           registers are not contiguous with t8..t12 since t13 is the HW kernel's TLAS).
+    static constexpr UINT k_giSrvSlots   = 56;
     static constexpr UINT k_giHfTable    = 46;
     static constexpr UINT k_giReflLand   = 41;
     static constexpr UINT k_giReflSky    = 45;
+    static constexpr UINT k_giReflRvtTables = 50; // t14..t17, 4 slots
+    static constexpr UINT k_giReflRvtHot    = 54; // t18
+    static constexpr UINT k_giReflRvtCold   = 55; // t19
     static constexpr UINT k_giReflCompute = 23; // table base of the trace dispatch
     static constexpr UINT k_giReflUav     = 27;
     static constexpr UINT k_giReflTabRaw  = 29;
@@ -9547,12 +9867,18 @@ float2 main(In i) : SV_Target
             uavRange.OffsetInDescriptorsFromTableStart = 0;
 
             // [8] SRV table t8..t11 = the four landscape weightmaps of the reflection trace, t12 = its sky cube (heap slots
-            // k_giReflLand..k_giReflSky).
-            D3D12_DESCRIPTOR_RANGE landRange{};
-            landRange.RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-            landRange.NumDescriptors                    = 5;
-            landRange.BaseShaderRegister                = 8;
-            landRange.OffsetInDescriptorsFromTableStart = 0;
+            // k_giReflLand..k_giReflSky), t14..t19 = a landscape drawn from the RVT: its page table + the pool's hot/cold
+            // albedo (heap slots k_giReflRvtTables..k_giReflRvtCold). Two ranges in the same table: t13 (between them) is
+            // the HW kernel's TLAS, a separate root SRV (params[9]), so the registers are not contiguous.
+            D3D12_DESCRIPTOR_RANGE landRanges[2]{};
+            landRanges[0].RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            landRanges[0].NumDescriptors                    = 5;
+            landRanges[0].BaseShaderRegister                = 8;
+            landRanges[0].OffsetInDescriptorsFromTableStart = 0;
+            landRanges[1].RangeType                         = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            landRanges[1].NumDescriptors                    = 6; // t14..t17 tables, t18 hot, t19 cold
+            landRanges[1].BaseShaderRegister                = 14;
+            landRanges[1].OffsetInDescriptorsFromTableStart = 9; // heap k_giReflLand(41) + 9 = k_giReflRvtTables(50)
 
             D3D12_ROOT_PARAMETER params[11]{};
             // [10] CBV b2 = the height clipmap's block of the two shadow kernels (GiHfCB). The other kernels never name it.
@@ -9593,8 +9919,8 @@ float2 main(In i) : SV_Target
             // The reflection trace (SW kernel only, which never names the TLAS) binds its landscape TABLE to this
             // same root SRV: a root SRV is just a buffer address, whether it names a structured buffer or a TLAS.
             params[8].ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            params[8].DescriptorTable.NumDescriptorRanges = 1;
-            params[8].DescriptorTable.pDescriptorRanges   = &landRange;
+            params[8].DescriptorTable.NumDescriptorRanges = 2;
+            params[8].DescriptorTable.pDescriptorRanges   = landRanges;
             params[8].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
             // [9] root SRV t13 = the TLAS of the HW reflection kernel (gi_refl_hw.hlsl). The shadow/probe HW kernels name it t7;
             // the reflection trace needs t7 for its landscape table, so its TLAS lives here.
@@ -9810,6 +10136,21 @@ float2 main(In i) : SV_Target
                     cv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
                     cv.TextureCube.MipLevels   = 1;
                     device->CreateShaderResourceView(nullptr, &cv, giSrvCpu(k_giReflSky));
+                }
+                // A landscape drawn from the RVT: page tables (R32_UINT, like heRvtTable) + the pool's hot/cold
+                // albedo (Texture2DArray — rewritten every runGiReflections call, this is only the "never undefined"
+                // floor for a frame that somehow dispatches before that, same discipline as the rest of this heap).
+                for (UINT s = k_giReflRvtTables; s < k_giReflRvtTables + 4; ++s)
+                    nullSrv(s, DXGI_FORMAT_R32_UINT);
+                {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC av{};
+                    av.Format                   = DXGI_FORMAT_R8G8B8A8_UNORM;
+                    av.ViewDimension            = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+                    av.Shader4ComponentMapping  = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    av.Texture2DArray.MipLevels = 1;
+                    av.Texture2DArray.ArraySize = 1;
+                    device->CreateShaderResourceView(nullptr, &av, giSrvCpu(k_giReflRvtHot));
+                    device->CreateShaderResourceView(nullptr, &av, giSrvCpu(k_giReflRvtCold));
                 }
                 nullUav(k_giReflUav,     DXGI_FORMAT_R16G16B16A16_FLOAT); // reflection trace (u0)
                 nullUav(k_giReflUav + 1, DXGI_FORMAT_R16G16B16A16_FLOAT); // filler (u1)
@@ -10366,11 +10707,13 @@ float2 main(In i) : SV_Target
     }
 
     // GI-reflection sky cube (the D3D12 twin of OpenGL's RenderSkyReflCube / Metal's EncodeSkyReflCube, topic 173): the REAL
-    // sky - clouds, weather - drawn around the camera into six 128x128 faces; a reflection ray that hits nothing reads it, so a
+    // sky - clouds, weather - drawn around the camera into six 256x256 faces; a reflection ray that hits nothing reads it, so a
     // mirror shows clouds instead of the cloudless analytic cube. Only kSkyReflFacesPerFrame of the six faces are redrawn per
-    // frame (the clouds drift slowly; all six cost 0.3 ms), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off.
-    static constexpr UINT k_skyReflSize = 512;
-    static constexpr UINT k_skyReflFacesPerFrame = 2;
+    // frame (the clouds drift slowly), the first frame draws all of them. HE_GIREFL_SKY=0 turns it off. Sized like Metal's fix
+    // (16335996d, docs/gi-rvt-metal-2026-11-20.md): 256x256 x 1 face/frame instead of 512x512 x 2 - the bake was the single
+    // biggest GPU cost in a GI-reflection frame (baseline: docs/gi-rvt-windows-baseline-2026-11-30.md).
+    static constexpr UINT k_skyReflSize = 256;
+    static constexpr UINT k_skyReflFacesPerFrame = 1;
     ComPtr<ID3D12Resource>       skyReflTex;       // Texture2DArray x6, RGBA16F
     ComPtr<ID3D12DescriptorHeap> skyReflRtvHeap;   // 6 face RTVs
     D3D12_RESOURCE_STATES        skyReflState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
@@ -10465,7 +10808,7 @@ float2 main(In i) : SV_Target
     // giReflTex in PIXEL_SHADER_RESOURCE and giSrvHeap bound; the caller restores
     // the scene target. true = giReflTex is this frame's result.
     bool runGiReflections(ID3D12GraphicsCommandList* cl, UINT fi, const RenderWorld& rw,
-                          bool probesValid, const IRenderer::EnvironmentSettings& env)
+                          bool probesValid, const IRenderer::EnvironmentSettings& env, int outputHeight)
     {
         GpuPassScope _passTimer(this, "GIRefl");
         createGiReflPipelines();
@@ -10542,7 +10885,12 @@ float2 main(In i) : SV_Target
             // tier, exactly as the GL port does (a ladder that read 1/1/4 otherwise).
             cb.frame      = glm::vec4(giReflFrameSeed, static_cast<float>(giShadowW),
                                       static_cast<float>(giShadowH), tier.rays > 1 ? 1.0f : 0.0f);
-            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, 0.0f);
+            // .w = radians per screen pixel, from the REAL output height/FOV (not giShadowH, the half-res trace
+            // size): a landscape hit drawn from the RVT picks the mip the rasterizer would pick for that ground
+            // seen directly (giRvtAlbedo's footprint). Mirrors MetalRenderer::EncodeGIReflections's rp.rvt.x.
+            const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
+                                                   * static_cast<float>(std::max(outputHeight, 1)));
+            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
             if (giReflCBPtr[fi]) std::memcpy(giReflCBPtr[fi], &cb, sizeof(cb));
             // The count CB is also written by the shadow/probe dispatches (same
             // value); a reflection-only frame has neither, so it is written here too.
@@ -10591,10 +10939,30 @@ float2 main(In i) : SV_Target
                 landBarriered[k] = landTex[k];
                 barrier12(cl, landTex[k], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
             }
+            // The kernel's page lookup (giRvtAlbedo in kGiReflCSHLSL): the page tables (t14..t17, null views: no
+            // landscape has one today) and the pool's hot (sRGB, t18) / cold (BC7, t19) albedo, copied from the material
+            // template's staging (matSrvStagingCpu(kSlotRvtAlbedo[Cold])). Same PIXEL_SHADER_RESOURCE -> kBoth -> back
+            // dance as the weightmaps above.
+            ID3D12Resource* rvtBarriered[2] = {};
+            for (UINT k = 0; k < 4; ++k)
+                srvIntoHeapSlot(nullptr, DXGI_FORMAT_R32_UINT, giSrvCpu(k_giReflRvtTables + k));
+            if (rvtPool[0])
+            {
+                device->CopyDescriptorsSimple(1, giSrvCpu(k_giReflRvtHot), matSrvStagingCpu(HE::d3d12mat::kSlotRvtAlbedo),
+                                               D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                device->CopyDescriptorsSimple(1, giSrvCpu(k_giReflRvtCold), matSrvStagingCpu(HE::d3d12mat::kSlotRvtAlbedoCold),
+                                               D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+                rvtBarriered[0] = rvtPool[0].Get();
+                rvtBarriered[1] = rvtCold[0].Get();
+                for (ID3D12Resource* r : rvtBarriered)
+                    if (r) barrier12(cl, r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
+            }
             cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8), static_cast<UINT>((giShadowH + 7) / 8), 1);
             for (UINT k = 0; k < 4; ++k)
                 if (landBarriered[k]) barrier12(cl, landBarriered[k], kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            for (ID3D12Resource* r : rvtBarriered)
+                if (r) barrier12(cl, r, kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             // UAV write -> pixel-shader sampling (blur / mix / the materials).
             toState(giReflRawTex.Get(), giReflRawState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
@@ -11788,6 +12156,18 @@ void D3D12RendererImpl::createMaterialResources()
             m_lsMatRootSig.Reset();
         }
     }
+    {
+        // Materials on UI quads (uiMaterialPSO). Without it such a quad draws in its plain colour.
+        HE::d3d12mat::UIMaterialRootSignature uiRs;
+        HE::d3d12mat::DescribeUIMaterialRootSignature(uiRs);
+        ComPtr<ID3DBlob> uiSig, uiErr;
+        if (FAILED(D3D12SerializeRootSignature(&uiRs.desc, D3D_ROOT_SIGNATURE_VERSION_1, &uiSig, &uiErr)) ||
+            FAILED(device->CreateRootSignature(0, uiSig->GetBufferPointer(), uiSig->GetBufferSize(), IID_PPV_ARGS(&m_uiMatRootSig))))
+        {
+            HE_LOG_WARN(RHI, "%s", "D3D12Renderer: the UI material root signature failed, widgets draw without their materials");
+            m_uiMatRootSig.Reset();
+        }
+    }
 
     // Two heaps, kept separate from sceneSrvHeap so the material draw doesn't disturb the
     // A1/A2/A3 mesh-texture slot allocator (the draw path switches the bound heap and
@@ -11901,7 +12281,10 @@ void D3D12RendererImpl::createMaterialResources()
                                                reinterpret_cast<void**>(&m_matObjPtr[f]));
         m_matParamRing[f] = createUploadBuffer(static_cast<UINT64>(k_matMaxDraws) * k_matSlot,
                                                reinterpret_cast<void**>(&m_matParamPtr[f]));
-        if (!m_matLightCB[f] || !m_matObjRing[f] || !m_matParamRing[f])
+        m_uiMatLightCB[f] = createUploadBuffer(
+            alignUp(static_cast<UINT>(sizeof(HE::MaterialShaderLibrary::Lighting)), k_cbSlot),
+            reinterpret_cast<void**>(&m_uiMatLightPtr[f]));
+        if (!m_matLightCB[f] || !m_matObjRing[f] || !m_matParamRing[f] || !m_uiMatLightCB[f])
         {
             HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: A4 material ring allocation failed");
             return; // m_matReady stays false → draw path stays on the built-in PBR path
@@ -13651,9 +14034,15 @@ void D3D12Renderer::Shutdown()
     m_impl->m_whiteArrayTex.Reset();
     m_impl->m_pendingTexInval.clear();
     m_impl->m_matRootSig.Reset();
+    m_impl->m_uiMatRootSig.Reset();
+    m_impl->m_uiMaterialPSOs.clear();
+    m_impl->m_uiMatPass.clear();
+    m_impl->m_uiBackdrop.Reset(); // null: ensureUIBackdrop makes it and its views anew
+    m_impl->m_uiBackdropRtvHeap.Reset();
     m_impl->m_matShaderLib.clear();
     for (UINT i = 0; i < k_frameCount; ++i)
     {
+        m_impl->m_uiMatLightCB[i].Reset(); m_impl->m_uiMatLightPtr[i] = nullptr;
         m_impl->m_matLightCB[i].Reset();   m_impl->m_matLightPtr[i] = nullptr;
         m_impl->m_matObjRing[i].Reset();   m_impl->m_matObjPtr[i]   = nullptr;
         m_impl->m_matParamRing[i].Reset(); m_impl->m_matParamPtr[i] = nullptr;
@@ -13708,6 +14097,10 @@ void D3D12Renderer::Shutdown()
 
 void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 {
+    // A4: this frame slot's material ring/descriptor cursors, reset once per frame and BEFORE the early returns: the UI
+    // pass that follows takes slots from them too, also behind a scene with nothing in it.
+    m_impl->m_matDrawCursor[m_impl->frameIndex] = 0;
+    m_impl->m_matSrvCursor[m_impl->frameIndex]  = 0;
     if (!m_world || !m_impl->pso || width <= 0 || height <= 0) return;
     auto& p = *m_impl;
     auto* cl = static_cast<ID3D12GraphicsCommandList*>(cmdListPtr);
@@ -13761,19 +14154,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
-    // The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and
-    // not the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
-    else if (!p.rvtSwaps.empty() && p.rvtPool[0])
-        for (RenderObject& o : p.m_renderWorld.objects)
-            if (o.terrainChunk)
-                if (const auto sw = p.rvtSwaps.find(o.terrainEntity); sw != p.rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-                // the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-                if (const HE::UUID to = p.rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-                {
-                    o.materialAssetId = to;
-                    o.paramOverride.clear();
-                    o.sections.clear();
-                }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -14077,12 +14457,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     };
     fillPerFrame(false, p.ssaoEnabled && p.ssaoReady);
 
-    // A4: reset this frame slot's material ring/descriptor cursors once per frame.
-    if (p.m_matReady)
-    {
-        p.m_matDrawCursor[p.frameIndex] = 0;
-        p.m_matSrvCursor[p.frameIndex]  = 0;
-    }
     // Fill the shared HeLighting CB (identical for every graph-material draw
     // this frame). A lambda because giParams.z is only known after the GI
     // passes ran (rewritten in the backbuffer branch — the GPU reads the mapped
@@ -14548,7 +14922,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // After the probe update: the trace shades its hits from the atlases it
             // just refreshed.
             if (maskOk && giReflWanted)
-                p.runGiReflections(cl, p.frameIndex, p.m_renderWorld, giShadingActive, m_environment);
+                p.runGiReflections(cl, p.frameIndex, p.m_renderWorld, giShadingActive, m_environment, height);
 
             // Restore the scene RTV + depth + viewport after the GI passes
             // changed them.
@@ -14886,38 +15260,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
 
                         // heTexP0..3 = the graph's project textures (Texture Sample nodes),
                         // the template's null view where a slot is empty or unloadable.
-                        // The slot list is snapshotted BEFORE any resolve: a resolve may
-                        // load, and a load can move the material asset out from under a
-                        // held pointer — which is also why `ma` below is fetched only
-                        // AFTER this block.
-                        //
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) gets a
-                        // Texture2DArray view — over the white array when it is empty: the
-                        // template's null view is a Texture2D, the wrong dimension there.
-                        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures] = {};
-                        uint32_t heTexPArrays = 0;
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                heTexPArrays = matKey->texArrays;   // the mask of this very source, scanned once per DrawScene
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                heTexP[i] = p.resolveGraphTexture(cl, gIds[i], gPaths[i], m_contentManager,
-                                                                  (heTexPArrays >> i) & 1u);
-                            for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                if (((heTexPArrays >> i) & 1u) && !heTexP[i])
-                                    heTexP[i] = p.whiteArrayTexture(cl);
-                        }
+                        // Resolving may load, which can move the material asset — which is
+                        // why `ma` below is fetched only AFTER this.
+                        const uint32_t heTexPArrays = matKey->texArrays; // the mask of this very source, scanned once per DrawScene
+                        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+                        p.graphTextureSlots(cl, dc.materialAssetId, m_contentManager, heTexPArrays, heTexP);
 
                         // heLandscapeWeights (t14, block slot kSlotLandscapeWeights) = the
                         // object's landscape weightmap, PER DRAW like D3D11 t14 / Vulkan
@@ -16079,8 +16426,8 @@ void D3D12Renderer::DrawViewportFrame()
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_RENDER_TARGET);
         p.viewportState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        const auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
         {
-            auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
             p.cmdList->OMSetRenderTargets(1, &uirtv, FALSE, nullptr);
             D3D12_VIEWPORT uivp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
             D3D12_RECT     uisc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
@@ -16089,8 +16436,10 @@ void D3D12Renderer::DrawViewportFrame()
         }
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                         m_contentManager);
+                         m_contentManager, p.viewportRT.Get(), uirtv);
         // DLSS-G's / XeSS-FG's UI buffer: the same UI once more, alone (the same constants rewritten into the same slots).
+        // No snapshot there, the buffer holds no scene to blur: a frosted quad reads the one the pass above left.
+        // shortcut: with several frosted quads each reads the last one's snapshot; one texture per quad if that shows.
         if ((p.dlssgFrame || p.xfgFrame) && p.fgUi && p.viewportW == p.fgUi->GetDesc().Width && p.viewportH == p.fgUi->GetDesc().Height)
         {
             p.barrier12(p.cmdList.Get(), p.fgUi.Get(), p.fgUiState, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -16099,7 +16448,7 @@ void D3D12Renderer::DrawViewportFrame()
             p.cmdList->OMSetRenderTargets(1, &urtv, FALSE, nullptr);
             p.cmdList->ClearRenderTargetView(urtv, clear0, 0, nullptr);
             p.renderUIPass12(p.cmdList.Get(), p.frameIndex, static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                             m_contentManager);
+                             m_contentManager, nullptr, urtv);
             p.fgUiState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             p.barrier12(p.cmdList.Get(), p.fgUi.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, p.fgUiState);
         }
@@ -16134,8 +16483,7 @@ void D3D12Renderer::DrawViewportFrame()
 
         // ── 2D UI canvas on the viewport RT (still in RENDER_TARGET state) ─
         {
-            auto uirtv = p.viewportRtvHeap->GetCPUDescriptorHandleForHeapStart();
-            p.cmdList->OMSetRenderTargets(1, &uirtv, FALSE, nullptr);
+            p.cmdList->OMSetRenderTargets(1, &vrtv, FALSE, nullptr);
             D3D12_VIEWPORT uivp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
             D3D12_RECT     uisc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
             p.cmdList->RSSetViewports(1, &uivp);
@@ -16143,7 +16491,7 @@ void D3D12Renderer::DrawViewportFrame()
         }
         p.renderUIPass12(p.cmdList.Get(), p.frameIndex,
                          static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
-                         m_contentManager);
+                         m_contentManager, p.viewportRT.Get(), vrtv);
 
         p.barrier12(p.cmdList.Get(), p.viewportRT.Get(),
                     p.viewportState, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -16586,7 +16934,8 @@ void D3D12Renderer::Render()
                 p.cmdList->RSSetViewports(1, &uivp);
                 p.cmdList->RSSetScissorRects(1, &uisc);
             }
-            p.renderUIPass12(p.cmdList.Get(), p.frameIndex, p.width, p.height, m_contentManager);
+            p.renderUIPass12(p.cmdList.Get(), p.frameIndex, p.width, p.height, m_contentManager,
+                             p.renderTargets[p.frameIndex].Get(), rtv);
         }
     }
     // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
@@ -17362,10 +17711,9 @@ void D3D12Renderer::DestroyRvtPool()
 {
     auto& p = *m_impl;
     if (!p.device) return;
-    const bool any = p.rvtPool[0] || p.rvtPool[1] || p.rvtPool[2] || !p.rvtTables.empty() || !p.rvtSwaps.empty();
+    const bool any = p.rvtPool[0] || p.rvtPool[1] || p.rvtPool[2] || !p.rvtTables.empty();
     if (any) p.waitForAllFrames();     // frames in flight read the pool and the tables
     if (p.rvtWork) { p.rvtWork->stop(); delete p.rvtWork; p.rvtWork = nullptr; }
-    p.rvtSwaps.clear();                // the pool the consumers read is gone: draw the landscapes themselves again
     for (auto& kv : p.rvtTables) p.rvtTableFree.push_back(kv.second.heapIndex);
     p.rvtTables.clear();
     for (auto& r : p.rvtPool) r.Reset();
@@ -17379,27 +17727,9 @@ void D3D12Renderer::DestroyRvtPool()
     p.writeRvtNullViews();
 }
 
-void D3D12Renderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-    if (consumerMaterial == HE::UUID{}) m_impl->rvtSwaps.erase(terrainEntity);
-    else                               m_impl->rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
-void D3D12Renderer::SetRvtNearChunks(uint32_t terrainEntity, const std::vector<uint32_t>& chunkEntities)
-{
-    m_impl->rvtNear.set(terrainEntity, chunkEntities);
-}
-
-void D3D12Renderer::SetRvtNearMaterial(uint32_t terrainEntity, const HE::UUID& wholeMaterial)
-{
-    m_impl->rvtNear.setWhole(terrainEntity, wholeMaterial);
-}
-
 void D3D12Renderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
     auto& p = *m_impl;
-    for (auto it = p.rvtSwaps.begin(); it != p.rvtSwaps.end();)
-        it = it->second.consumerMat == consumerMaterial ? p.rvtSwaps.erase(it) : std::next(it);
     const auto t = p.rvtTables.find(consumerMaterial);
     if (t == p.rvtTables.end()) return;
     p.waitForAllFrames();              // a recorded frame may still read this table
@@ -18013,6 +18343,161 @@ bool D3D12Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     if (!keep || !ok) rvtStillLeave();
     if (!ok) rgba.clear();
     return ok;
+}
+
+// ─── The game frame's UI pass into a picture (MCP widget_screenshot) ──────────
+// The contract is in IRenderer.h; the steps are GL's (OpenGLRenderer.cpp,
+// RenderUIImage): a target of its own per call, renderUIPass12 — the pass
+// DrawViewportFrame runs — on a borrowed uiObjects list, read back. Recorded the
+// way RenderSceneImage and CaptureViewport record theirs: the GPU is flushed
+// first, so p.frameIndex's allocator and every per-frame ring the pass writes
+// (m_uiCB, the UI material rings) are idle, and the next Render() lands on the
+// same slot and simply resets them. The pass's PSO writes R8G8B8A8_UNORM
+// (uiPsoDesc), so the target is that format and the bytes need no swizzle.
+bool D3D12Renderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                  uint32_t width, uint32_t height,
+                                  const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.cmdQueue || !p.cmdList || !p.m_uiPSO || !p.m_uiAtlasHeap) return false;
+    if (p.rvtStill.kept) rvtStillLeave();   // as CaptureViewport: a kept RVT page set is not this call's business
+    const UINT W = static_cast<UINT>(std::clamp(static_cast<int>(width),  1, 8192));
+    const UINT H = static_cast<UINT>(std::clamp(static_cast<int>(height), 1, 8192));
+    const size_t rowBytes = static_cast<size_t>(W) * 4;
+    const bool hasBackground = rgba.size() == rowBytes * H;
+
+    // Every resource first, so a failure returns before the command list is opened.
+    D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC td{};
+    td.Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    td.Width            = W;
+    td.Height           = H;
+    td.DepthOrArraySize = 1;
+    td.MipLevels        = 1;
+    td.Format           = DXGI_FORMAT_R8G8B8A8_UNORM;   // uiPsoDesc's RTVFormats[0]
+    td.SampleDesc.Count = 1;
+    td.Flags            = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    D3D12_CLEAR_VALUE cv{};
+    cv.Format = td.Format;
+    cv.Color[0] = clear.r; cv.Color[1] = clear.g; cv.Color[2] = clear.b; cv.Color[3] = clear.a;
+    D3D12_RESOURCE_STATES targetState = hasBackground ? D3D12_RESOURCE_STATE_COPY_DEST
+                                                      : D3D12_RESOURCE_STATE_RENDER_TARGET;
+    ComPtr<ID3D12Resource> target;
+    if (FAILED(p.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, targetState, &cv,
+                                                 IID_PPV_ARGS(&target))))
+        return false;
+
+    ComPtr<ID3D12DescriptorHeap> rtvHeap;
+    D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
+    rtvHd.NumDescriptors = 1;
+    rtvHd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    if (FAILED(p.device->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(&rtvHeap)))) return false;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    p.device->CreateRenderTargetView(target.Get(), nullptr, rtv);
+
+    // One footprint (row pitch aligned by the runtime) serves the upload and the readback alike.
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+    UINT64 total = 0;
+    p.device->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
+
+    ComPtr<ID3D12Resource> readback;
+    {
+        D3D12_HEAP_PROPERTIES rh{}; rh.Type = D3D12_HEAP_TYPE_READBACK;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width = total; rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_UNKNOWN; rd.SampleDesc.Count = 1;
+        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(p.device->CreateCommittedResource(&rh, D3D12_HEAP_FLAG_NONE, &rd,
+                   D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback))))
+            return false;
+    }
+
+    // The picture behind the UI, row by row into the footprint's pitch. Alive until the wait below: read at execute time.
+    ComPtr<ID3D12Resource> upload;
+    if (hasBackground)
+    {
+        void* mapped = nullptr;
+        upload = p.createUploadBuffer(total, &mapped);
+        if (!upload || !mapped) return false;
+        for (UINT y = 0; y < H; ++y)
+            std::memcpy(static_cast<uint8_t*>(mapped) + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch,
+                        rgba.data() + static_cast<size_t>(y) * rowBytes, rowBytes);
+        upload->Unmap(0, nullptr);
+    }
+
+    p.waitForAllFrames();
+    const UINT fi = p.frameIndex;
+    // DrawScene's per-frame reset, which this pass has no frame of its own to run: the UI material path takes slots from both.
+    p.m_matDrawCursor[fi] = 0;
+    p.m_matSrvCursor[fi]  = 0;
+    p.cmdAllocators[fi]->Reset();
+    p.cmdList->Reset(p.cmdAllocators[fi].Get(), nullptr);
+    ID3D12GraphicsCommandList* cl = p.cmdList.Get();
+
+    if (hasBackground)
+    {
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource       = upload.Get();
+        src.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        src.PlacedFootprint = fp;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource        = target.Get();
+        dst.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        dst.SubresourceIndex = 0;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+        p.barrier12(cl, target.Get(), targetState, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        targetState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    cl->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    if (!hasBackground)
+    {
+        const float clearColor[4] = { clear.r, clear.g, clear.b, clear.a };
+        cl->ClearRenderTargetView(rtv, clearColor, 0, nullptr);
+    }
+    const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H), 0.0f, 1.0f };
+    const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(W), static_cast<LONG>(H) };
+    cl->RSSetViewports(1, &vp);
+    cl->RSSetScissorRects(1, &sc);
+
+    // The game frame's own UI pass, on a borrowed list (GL's RenderUIImage does the same swap).
+    std::vector<UIRenderObject> saved;
+    saved.swap(p.m_renderWorld.uiObjects);
+    p.m_renderWorld.uiObjects = uiObjects;
+    // shortcut: no backdrop snapshot here, so a frosted quad is not blurred in this image (the target's format is not
+    // known to match the backdrop's for the copy); pass target.Get() once that is checked on hardware.
+    p.renderUIPass12(cl, static_cast<int>(fi), static_cast<int>(W), static_cast<int>(H), m_contentManager, nullptr, rtv);
+    p.m_renderWorld.uiObjects.swap(saved);
+
+    p.barrier12(cl, target.Get(), targetState, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    {
+        D3D12_TEXTURE_COPY_LOCATION src{};
+        src.pResource        = target.Get();
+        src.Type             = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        D3D12_TEXTURE_COPY_LOCATION dst{};
+        dst.pResource       = readback.Get();
+        dst.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = fp;
+        cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
+    cl->Close();
+    ID3D12CommandList* lists[] = { cl };
+    p.cmdQueue->ExecuteCommandLists(1, lists);
+    p.waitForAllFrames();
+    p.drainGpuDebugMessages();   // this list never reaches Render(), which is where they are otherwise logged
+
+    void* mapped = nullptr;
+    const D3D12_RANGE readRange{ 0, static_cast<SIZE_T>(total) };
+    if (FAILED(readback->Map(0, &readRange, &mapped)) || !mapped) return false;
+    rgba.resize(rowBytes * H);
+    for (UINT y = 0; y < H; ++y)
+        std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+                    static_cast<const uint8_t*>(mapped) + fp.Offset + static_cast<size_t>(y) * fp.Footprint.RowPitch,
+                    rowBytes);
+    const D3D12_RANGE noWrite{ 0, 0 };
+    readback->Unmap(0, &noWrite);
+    return true;
 }
 
 // ─── Any world into a preview target ──────────────────────────────────────────

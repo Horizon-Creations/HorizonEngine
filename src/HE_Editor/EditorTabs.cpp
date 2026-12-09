@@ -55,6 +55,19 @@ int find(const std::vector<AppContext::EditorTab>& tabs, const std::string& asse
 	return -1;
 }
 
+int openInBackground(std::vector<AppContext::EditorTab>& tabs, const std::string& assetPath,
+                     bool& created, const ContentManager* cm)
+{
+	created = false;
+	if (assetPath.empty()) return -1;
+	int idx = find(tabs, assetPath, cm);
+	if (idx >= 0) { tabs[idx].open = true; return idx; }
+	const std::string shown = isVirtual(assetPath) ? assetPath : fs::path(assetPath).stem().string();
+	tabs.push_back({ shown, assetPath, true, true });
+	created = true;
+	return static_cast<int>(tabs.size()) - 1;
+}
+
 int openOrFocus(std::vector<AppContext::EditorTab>& tabs, int& activeTab, int& selectRequest,
                 const std::string& assetPath, const std::string& label, const ContentManager* cm)
 {

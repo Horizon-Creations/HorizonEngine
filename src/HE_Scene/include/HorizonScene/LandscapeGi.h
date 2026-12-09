@@ -32,7 +32,7 @@ namespace HE
 // shadow kernel reads one frame behind the tiles rather than going dark for one.
 //
 // `active()` is false until the first region finishes: RenderExtractor pushes nothing into
-// RenderWorld::heightfields until then, exactly like a TerrainComponent with no builtField yet.
+// RenderWorld::heightfields until then.
 struct LandscapeGiConfig
 {
 	int tilesPerSide = 4;

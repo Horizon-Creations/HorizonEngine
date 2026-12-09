@@ -10,8 +10,8 @@ struct TerrainComponent;
 // no longer lies on it but FALLS, the top of the face throws a curtain of falling particles, and where that curtain lands
 // the water throws spray (drops, mist). Where a fast stream runs into calm water without a fall (a long steep slide into a
 // pool) it throws spray too, at the line where it meets the calm water. Pure CPU like the rest of the water model: the
-// landscape in, the falls and feet out; WaterSurface.cpp turns them into particle emitters (generated children of the
-// landscape, never saved).
+// landscape in, the falls and feet out, ready for particle emitters. (Nothing places those emitters since the
+// single landscape's surface pass was removed.)
 namespace HE::water
 {
     inline constexpr float kSprayMinSpeed  = 1.5f;    // m/s: water slower than this does not throw spray

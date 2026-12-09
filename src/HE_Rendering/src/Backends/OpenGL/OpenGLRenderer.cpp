@@ -6819,7 +6819,7 @@ void OpenGLRenderer::UpdateGIAccel()
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
-		if (shadowFilter.keeps(obj) && !(m_giHfActive && obj.terrainChunk)) m_giShadowInstancesCpu.push_back(inst);
+		if (shadowFilter.keeps(obj)) m_giShadowInstancesCpu.push_back(inst);
 		if (casterFilter.keeps(obj)) m_giInstancesCpu.push_back(inst);
 	}
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
@@ -6883,7 +6883,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
 	if (m_giShadowSep)
 	{
-		// The shadow kernel's own list: thinned by distance and without the terrain chunks the height field answers for.
+		// The shadow kernel's own list, thinned by distance.
 		if (!m_giShadowInstanceSSBO) glGenBuffers(1, &m_giShadowInstanceSSBO);
 		m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
 		const GIInstanceGpu dummy{};   // never size 0
@@ -7450,11 +7450,10 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 	glUseProgram(m_giShadowCSProgram);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_giNodeSSBO);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_giTriSSBO);
-	// Without the terrain chunks while the height field stands in for them (EnsureGiHeightfield).
 	const bool sepOn = m_giShadowSep && m_giShadowInstanceSSBO;
-	// Test hook (scripts/he_gi_hf_check.py negative control): chunks stay out of the list but the field is not marched.
+	// Test hook (scripts/he_gi_hf_check.py negative control): the field is uploaded but not marched.
 	static const bool s_hfMute = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD_MUTE"); return v && v[0] == '1'; }();
-	// The tile landscape's clipmap has no chunk meshes to leave out, so its two lists are the same one and `sepOn` is false:
+	// The tile landscape's clipmap is no mesh and in no list, so `sepOn` says nothing about it:
 	// with `sepOn` alone in this condition the clipmap never occluded anything.
 	const bool hfTile = !m_renderWorld.heightfields.empty() && m_renderWorld.heightfields[0].key == kLandscapeGiHeightfieldKey;
 	const bool hfOn  = (sepOn || hfTile) && m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty();
@@ -8766,7 +8765,10 @@ void OpenGLRenderer::RenderUIPass(int pw, int ph)
 
 	glDisable(GL_DEPTH_TEST);
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	// Alpha "over" as well (ONE, 1-a), not a*a: the colour is the same, and an
+	// offscreen target cleared to transparent (RenderUIImage, thumbnails) keeps a
+	// coverage the caller can un-premultiply — as Metal and Software do.
+	glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 	glBindVertexArray(m_fsVAO);
 
 	bool         basicBound    = false; // solid/glyph program currently active?
@@ -11695,6 +11697,78 @@ void* OpenGLRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObjec
 	return reinterpret_cast<void*>(static_cast<uintptr_t>(t.color));
 }
 
+bool OpenGLRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                   uint32_t width, uint32_t height,
+                                   const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+	if (!m_uiProgram) return false;
+	const int W = std::clamp(static_cast<int>(width),  1, 8192);
+	const int H = std::clamp(static_cast<int>(height), 1, 8192);
+	const size_t rowBytes = static_cast<size_t>(W) * 4;
+	const bool hasBackground = rgba.size() == rowBytes * H;
+
+	// A target of its own per call: the preview slots belong to the designer.
+	GLuint fbo = 0, color = 0, depth = 0;
+	glGenFramebuffers(1, &fbo);
+	glGenTextures(1, &color);
+	glBindTexture(GL_TEXTURE_2D, color);
+	// GL rows run bottom-up: the background goes in flipped, the read comes out flipped.
+	std::vector<uint8_t> flipped;
+	if (hasBackground)
+	{
+		flipped.resize(rgba.size());
+		for (int y = 0; y < H; ++y)
+			std::memcpy(flipped.data() + static_cast<size_t>(y) * rowBytes,
+			            rgba.data() + static_cast<size_t>(H - 1 - y) * rowBytes, rowBytes);
+	}
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+	             hasBackground ? flipped.data() : nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glGenRenderbuffers(1, &depth);
+	glBindRenderbuffer(GL_RENDERBUFFER, depth);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, W, H);
+
+	GLint prevFBO = 0; glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFBO);
+	GLint prevVP[4]; glGetIntegerv(GL_VIEWPORT, prevVP);
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+	const bool complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (complete)
+	{
+		glViewport(0, 0, W, H);
+		if (!hasBackground)
+		{
+			glClearColor(clear.r, clear.g, clear.b, clear.a);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
+		glClear(GL_DEPTH_BUFFER_BIT);
+		// The game frame's own UI pass, on a borrowed list (see RenderWidgetThumbnail).
+		std::vector<UIRenderObject> saved;
+		saved.swap(m_renderWorld.uiObjects);
+		m_renderWorld.uiObjects = uiObjects;
+		RenderUIPass(W, H);
+		m_renderWorld.uiObjects.swap(saved);
+
+		std::vector<uint8_t> raw(rowBytes * H);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, raw.data());
+		rgba.resize(raw.size());
+		for (int y = 0; y < H; ++y)
+			std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+			            raw.data() + static_cast<size_t>(H - 1 - y) * rowBytes, rowBytes);
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFBO);
+	glViewport(prevVP[0], prevVP[1], prevVP[2], prevVP[3]);
+	glUseProgram(0);
+	glDeleteRenderbuffers(1, &depth);
+	glDeleteTextures(1, &color);
+	glDeleteFramebuffers(1, &fbo);
+	return complete;
+}
+
 void* OpenGLRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /*meshId*/,
                                            const HE::UUID& materialId,
                                            const std::vector<ParticlePreviewInstance>& particles,
@@ -12284,7 +12358,6 @@ void OpenGLRenderer::DestroyRvtPool()
 	if (m_primarySdlWindow && m_glContext)
 		SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
 	else if (m_rvtPool[0] || !m_rvtTables.empty()) return;
-	m_rvtSwaps.clear();   // the pool the consumers read is gone: draw the landscapes themselves again
 	for (auto& kv : m_rvtTables) if (kv.second.tex) glDeleteTextures(1, &kv.second.tex);
 	m_rvtTables.clear();
 	for (unsigned int& t : m_rvtPool) { if (t) glDeleteTextures(1, &t); t = 0; }
@@ -12292,16 +12365,8 @@ void OpenGLRenderer::DestroyRvtPool()
 	m_rvtPack = false;   // the pack program itself is renderer-lifetime, not pool-lifetime
 }
 
-void OpenGLRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-	if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
-	else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
 void OpenGLRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-	for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
-		it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
 	const auto t = m_rvtTables.find(consumerMaterial);
 	if (t == m_rvtTables.end()) return;
 	if (m_primarySdlWindow && m_glContext) SDL_GL_MakeCurrent(m_primarySdlWindow, static_cast<SDL_GLContext>(m_glContext));
@@ -13420,19 +13485,6 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			o.materialAssetId = m_editorCamera.rvtMaterial;
 			o.sections.clear();
 		}
-	// The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and not
-	// the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
-	else if (!m_rvtSwaps.empty() && m_rvtPool[0])
-		for (RenderObject& o : m_renderWorld.objects)
-			if (o.terrainChunk)
-				if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-				// the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-				if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-				{
-					o.materialAssetId = to;
-					o.paramOverride.clear();
-					o.sections.clear();
-				}
 
 	// GI acceleration structures (GL 4.3 compute port, Checkpoint GL-A): CPU
 	// BLAS build + SSBO upload from THIS extraction — no-op unless GI is on and

@@ -48,6 +48,7 @@
 #include "HorizonScene/Components/UITextComponent.h"
 #include "HorizonScene/Components/UIImageComponent.h"
 #include "HorizonScene/Components/UIButtonComponent.h"
+#include "HorizonScene/Components/WorldWidgetComponent.h"
 #include "HorizonScene/Components/AnimatorStateMachineComponent.h"
 #include "HorizonScene/Components/AnimatorComponent.h"
 #include "HorizonScene/Components/AnimatorBlendComponent.h"
@@ -1264,6 +1265,19 @@ namespace
 				{ "onClickFunction", btn->onClickFunction },
 			};
 		}
+		if (auto* ww = registry.try_get<WorldWidgetComponent>(entity))
+		{
+			// The live instance and its plate are runtime: nothing of them is a scene.
+			comps["worldwidget"] = {
+				{ "widget",      ww->widgetAsset },
+				{ "offset",      vec3ToJson(ww->offset) },
+				{ "pixelsPerMetre", ww->pixelsPerMetre },
+				{ "faceCamera",  ww->faceCamera },
+				{ "lit",         ww->lit },
+				{ "maxDistance", ww->maxDistance },
+				{ "visible",     ww->visible },
+			};
+		}
 		// The "Active" switch, off. An empty object rather than a flag on the
 		// entity record (where the Outliner's lock sits): being switched off is
 		// gameplay state — off in the editor is off in the packaged game — so it
@@ -1298,8 +1312,8 @@ namespace
 		{
 			// The built-in environment sun/moon lights and what a landscape generates
 			// for itself (terrain chunks, water surfaces) are never serialised — all
-			// are recreated on load (ensureEnvironmentLights / TerrainSystem from the
-			// TerrainComponent), so the scene file stays clean.
+			// are recreated on load (ensureEnvironmentLights; the landscape's own
+			// runtime), so the scene file stays clean.
 			if (isEngineGenerated(registry, entity))
 				continue;
 
@@ -1386,8 +1400,8 @@ namespace
 	// The APPEND-ONLY rule in Types/Enums.h protects the BACKWARDS direction (an
 	// old scene keeps meaning what it meant); it says nothing about the forwards
 	// one, which is the direction that bites here. An old build reading a scene
-	// that uses Mesh/Convex Hull/Height Field (3..5, added with the runtime-shapes
-	// work) cast the value straight through, so every one of them landed as
+	// that uses a shape added later (3..5, the runtime-shapes work) cast the value
+	// straight through, so every one of them landed as
 	// Box == 0: the imported house collided as a crate again, with nothing in the
 	// log to point at. Box is still the only answer — there is no other shape to
 	// fall back to — but it is now said out loud, and it matches what physics does
@@ -1395,7 +1409,8 @@ namespace
 	// builds a box). Reported once per unknown value, not once per entity.
 	ColliderShape jsonToColliderShape(uint8_t raw, ColliderShape fallback)
 	{
-		if (raw <= static_cast<uint8_t>(ColliderShape::HeightField))
+		// The retired value counts as known: rewriting it would change the file on save.
+		if (raw <= static_cast<uint8_t>(ColliderShape::RetiredHeightField))
 			return static_cast<ColliderShape>(raw);
 
 		static std::mutex                s_mutex;
@@ -2575,6 +2590,19 @@ namespace
 			btn.onClickFunction  = c.value("onClickFunction", btn.onClickFunction);
 			registry.emplace_or_replace<UIButtonComponent>(entity, std::move(btn));
 		}
+		if (comps.contains("worldwidget"))
+		{
+			const json& c = comps["worldwidget"];
+			WorldWidgetComponent ww;
+			ww.widgetAsset = c.value("widget", ww.widgetAsset);
+			ww.offset      = jsonToVec3(c.value("offset", json()), ww.offset);
+			ww.pixelsPerMetre = c.value("pixelsPerMetre", ww.pixelsPerMetre);
+			ww.faceCamera  = c.value("faceCamera", ww.faceCamera);
+			ww.lit         = c.value("lit", ww.lit);
+			ww.maxDistance = c.value("maxDistance", ww.maxDistance);
+			ww.visible     = c.value("visible", ww.visible);
+			registry.emplace_or_replace<WorldWidgetComponent>(entity, ww);
+		}
 		if (comps.contains("inactive"))
 			registry.emplace_or_replace<InactiveComponent>(entity);
 		if (comps.contains("tags") && comps["tags"].is_array())
@@ -2823,8 +2851,7 @@ namespace
 		// dedicated Sky/Weather entities so the whole engine sees one uniform model.
 		world.migrateLegacyRootEnvironment();
 		// Scenes written before collectSubtree skipped engine-generated entities can
-		// carry frozen terrain chunks that nothing owns any more — drop them so the
-		// TerrainSystem rebuilds the landscape from scratch.
+		// carry frozen terrain chunks that nothing owns any more — drop them.
 		world.purgeOrphanedGeneratedEntities();
 		// Built-in sun/moon lights aren't serialised — recreate / re-attach them under
 		// the Sky entity (or tear down strays when the scene has no sky). Also adopts
@@ -2964,8 +2991,8 @@ namespace
 
 	// ── Prefab helpers (placed after applyComponents so they can call it) ────
 	// Engine-generated children are skipped for the same reason buildSceneJson
-	// skips them: they are recreated from their owner (ensureEnvironmentLights /
-	// TerrainSystem) on every machine and every load. Writing them into a blob is
+	// skips them: they are recreated from their owner (ensureEnvironmentLights, the
+	// landscape runtime) on every machine and every load. Writing them into a blob is
 	// actively destructive — neither marker component is serialised, so the copy
 	// comes back as an ORDINARY entity that its owner no longer manages: a full-
 	// intensity "Sun" the day-night pass never dims (which then outshines the real
@@ -3262,6 +3289,7 @@ namespace
 	X("uitext",              UITextComponent) \
 	X("uiimage",             UIImageComponent) \
 	X("uibutton",            UIButtonComponent) \
+	X("worldwidget",         WorldWidgetComponent) \
 	X("inactive",            InactiveComponent) \
 	X("tags",                TagComponent) \
 	X("mobility",            MobilityComponent)
@@ -3519,7 +3547,7 @@ bool SceneSerializer::isKnownComponentKey(const std::string& key)
 		// Foam where the water runs past the entity (WaterObstacleComponent).
 		"waterObstacle",
 		"transform", "transform2d", "uibutton", "uicanvas", "uielement",
-		"uiimage", "uitext", "weather",
+		"uiimage", "uitext", "weather", "worldwidget",
 		// The "Active" switch, off (InactiveComponent) — an empty object.
 		"inactive",
 		// Static/Movable (MobilityComponent) — "static" or "movable".
@@ -4033,12 +4061,17 @@ bool SceneSerializer::replaceEntityComponents(HorizonWorld& world, Entity entity
     const json comps = json::from_cbor(data, /*strict=*/true, /*allow_exceptions=*/false);
     if (comps.is_discarded() || !comps.is_object()) return false;
 
+    // Which foliage layer the editor works on is not in the blob: a peer's update or an undo must not move that selection.
+    const auto* foliage = registry.try_get<FoliageComponent>(entity);
+    const int activeLayer = foliage ? foliage->activeLayer : 0;
+
     // Removal first, so a key that is both gone and re-added cannot be undone
     // by the order of the two halves.
     removeComponentsAbsentFrom(registry, entity, comps);
     applyComponents(registry, entity, comps);
     if (auto it = comps.find("__name"); it != comps.end() && it->is_string())
         registry.emplace_or_replace<NameComponent>(entity, NameComponent{ *it });
+    if (auto* f = registry.try_get<FoliageComponent>(entity)) f->activeLayer = activeLayer;
     return true;
 }
 

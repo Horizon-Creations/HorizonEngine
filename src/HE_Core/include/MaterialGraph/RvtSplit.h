@@ -14,6 +14,7 @@
 // Function Call (the called graph is not loaded here): a changed function asset needs the caller to fold the asset's own
 // revision in.
 #include "MaterialGraph/MaterialGraph.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>

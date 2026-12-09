@@ -3374,9 +3374,17 @@ TEST_CASE("UI image quads have a texture path on D3D11 and D3D12 (Thema 157)")
 	CHECK(d3d11.find("uiTexCache.erase(key)") != std::string::npos);
 	// D3D12: the UI pass binds only m_uiAtlasHeap, so the images need their own
 	// region there (not the 16 font slots); uploads are recorded before the draws.
-	CHECK(d3d12.find("hd.NumDescriptors = k_maxUIFontAtlases + k_maxUIImages;") != std::string::npos);
+	// The backdrop's mips (Thema 342) follow that region in the same heap.
+	CHECK(d3d12.find("= k_maxUIFontAtlases + k_maxUIImages;") != std::string::npos);
+	CHECK(d3d12.find("hd.NumDescriptors = k_uiBackdropSlot + k_maxUIBackdropMips;") != std::string::npos);
 	CHECK(d3d12.find("uiImageSlotFor(cmd, obj.textureAssetId, cm)") != std::string::npos);
 	CHECK(d3d12.find("m_uiImageCache.find(graphTexKey(id, {}))") != std::string::npos);
+	// heBackdrop (Thema 342) fails the same silent way: without the snapshot a frosted UI material is white.
+	for (const auto& [file, text] : files)
+		CHECK_MESSAGE(text->find("m_uiMatFrag.find(\"heBackdrop\")") != std::string::npos,
+		              std::string(file), ": no UI material asks for the backdrop any more");
+	CHECK(d3d11.find("ctx->GenerateMips(m_uiBackdropSRV.Get())") != std::string::npos);
+	CHECK(d3d12.find("snapshotUIBackdrop(cmd, target)") != std::string::npos);
 }
 
 TEST_CASE("specular AA widening: the numbers the shader copies implement")
@@ -4919,6 +4927,68 @@ TEST_CASE("GI auto landscape: the three kernel copies carry the reference's mask
 	CHECK(count(mtl, "rvtFb[((key ^ (uint(rvtP.y) * 40503u)) * 2654435761u) >> 20] = key;") == 2);
 	CHECK(count(mtl, "if (L.cfg.w < -0.5) { albedoOut = giAutoLandAlbedo(L, hitPos, hitN); return true; }") == 2);
 	CHECK(count(gl, "albedo = giAutoLandAlbedo(li, hitPos, hitN);") == 1);
+}
+
+TEST_CASE("GI reflections: D3D12/Vulkan read a landscape's RVT pages too (Thema \"GI-Reflexionen auf Windows nachziehen\")")
+{
+	// Windows port of MetalRenderer.mm's giRvtAlbedo (the Metal doc: docs/gi-rvt-metal-2026-11-20.md): a GI-
+	// reflection hit on a landscape drawn from the Runtime Virtual Texture reads the pages instead of the folded
+	// per-layer means. The shared HLSL kernel (kGiReflCSHLSL) feeds BOTH D3D11 and D3D12's SW path, and the DXR
+	// HW kernel (gi_refl_hw.hlsl) is a generated copy of it (scripts/gen_gi_refl_hw_hlsl.py) — so the two HLSL
+	// copies and the two hand-kept GLSL ones (gi_refl.comp / gi_refl_hw.comp) must all carry the same text.
+	using namespace shaderdrift;
+	const fs::path root = findRepoRoot();
+	if (root.empty())
+	{
+		MESSAGE("renderer sources not found - D3D12/Vulkan RVT drift pin skipped");
+		return;
+	}
+	const fs::path shared = root / "src" / "HE_Rendering" / "src" / "Backends" / "D3D_Shared" / "HlslSources.h";
+	const fs::path hwHlsl = root / "src" / "HE_Rendering" / "shaders" / "gi_refl_hw.hlsl";
+	const fs::path glRefl   = root / "src" / "HE_Rendering" / "shaders" / "gi_refl.comp";
+	const fs::path glReflHw = root / "src" / "HE_Rendering" / "shaders" / "gi_refl_hw.comp";
+	const std::string hlsl   = stripLineComments(readFile(shared));
+	const std::string hlslHw = stripLineComments(readFile(hwHlsl));
+	const std::string gl1    = stripLineComments(readFile(glRefl));
+	const std::string gl2    = stripLineComments(readFile(glReflHw));
+	REQUIRE(!hlsl.empty());
+	REQUIRE(!hlslHw.empty());
+	REQUIRE(!gl1.empty());
+	REQUIRE(!gl2.empty());
+	auto count = [](const std::string& s, const std::string& needle) {
+		size_t n = 0;
+		for (size_t at = s.find(needle); at != std::string::npos; at = s.find(needle, at + 1)) ++n;
+		return n;
+	};
+	// giRvtAlbedo itself: HLSL takes the landscape index (fxc does not take resource objects through a ternary or
+	// a local variable), GLSL the same for its sampler array (device-feature guard, same convention as the
+	// weightmap lookup already in every one of these kernels).
+	CHECK(count(hlsl,   "bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)") == 1);
+	CHECK(count(hlslHw, "bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)") == 1);
+	CHECK(count(gl1, "bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)") == 1);
+	CHECK(count(gl2, "bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)") == 1);
+	// The call site's footprint: uRays.w (radians per screen pixel, the real output height/FOV) replaces Metal's
+	// P.rvt.x; giRvtStretch and the roughness^2 lobe widening are ported verbatim.
+	CHECK(count(hlsl,   "* uRays.w * giRvtStretch(Rs, hitN)\n                                + dist * rough * rough;") == 1);
+	CHECK(count(hlslHw, "* uRays.w * giRvtStretch(Rs, hitN)\n                                + dist * rough * rough;") == 1);
+	CHECK(count(gl1, "* uRays.w * giRvtStretch(Rs, hitN)\n                            + dist * rough * rough;") == 1);
+	CHECK(count(gl2, "* uRays.w * giRvtStretch(Rs, hitN)\n                            + dist * rough * rough;") == 1);
+	// rvtB.y = border + 256 * volume id (fmod/mod), the same page-border/volume-id packing as Metal and RvtLookup.h.
+	for (const std::string& s : { hlsl, hlslHw })
+		CHECK(count(s, "bd = fmod(L.rvtB.y, 256.0);") == 1);
+	for (const std::string& s : { gl1, gl2 })
+		CHECK(count(s, "bd = mod(rvtB.y, 256.0);") == 1);
+	// GILand/GiLand grew by rvtA/rvtB (192 -> 224 bytes) in every copy (the host mirrors assert the same).
+	CHECK(count(hlsl,   "float4 rvtA; float4 rvtB; };") == 1);
+	CHECK(count(hlslHw, "float4 rvtA; float4 rvtB; };") == 1);
+	CHECK(count(gl1, "vec4 rvtA; vec4 rvtB; };") == 1);
+	CHECK(count(gl2, "vec4 rvtA; vec4 rvtB; };") == 1);
+	// The call site itself, in all four kernel copies (shared SW HLSL feeds D3D11 and D3D12, hw HLSL is D3D12's
+	// DXR path, the two GLSL files are Vulkan's SW/HW pair): a hit takes the RVT colour before the paint/auto means.
+	for (const std::string& s : { hlsl, hlslHw })
+		CHECK(count(s, "if (giRvtAlbedo(L, li, hitPos, footprint, rvtAlbedo))\n                    albedo = rvtAlbedo;") == 1);
+	for (const std::string& s : { gl1, gl2 })
+		CHECK(count(s, "if (giRvtAlbedo(li, hitPos, footprint, rvtAlbedo))\n                albedo = rvtAlbedo;") == 1);
 }
 
 TEST_CASE("Underwater fog: the Vulkan shader carries the shared surface text")

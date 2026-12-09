@@ -106,6 +106,7 @@ add_library(HorizonScene SHARED
     src/CameraShake.cpp
     src/FoliageSystem.cpp
     src/UISystem.cpp
+    src/WorldWidgetSystem.cpp
     src/UIInputSystem.cpp
     src/ScriptContext.cpp
     src/ScriptApi.cpp

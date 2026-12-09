@@ -110,6 +110,7 @@ endif()
 add_executable(HorizonEditor WIN32
 	main.cpp
 	EditorApplication.cpp
+	DumpGroundWitnesses.cpp
 	EditorUndo.cpp
 	EditorSelection.cpp
 	EditorRewards.cpp
@@ -165,6 +166,8 @@ add_executable(HorizonEditor WIN32
 	# element ids, parents, sibling order, anchor presets and properties BY NAME
 	# out of the same table the Designer's details panel draws.
 	McpToolsWidget.cpp
+	# Which asset an MCP client is working on (McpAssetClaims.h) and asset_finish.
+	McpToolsClaim.cpp
 	# The two input asset types, which are one JSON string each — so the asset
 	# tools can make the files and cannot put a key in them. Every name goes
 	# through the tables the RUNTIME parses with, because the runtime skips one it
@@ -389,7 +392,6 @@ add_executable(HorizonEditor WIN32
 	CollabPanel.cpp
 	CollabPresenceBar.cpp
 	CollabUndo.cpp
-	TerrainSync.cpp
 	TeamController.cpp
 	TeamSyncController.cpp
 	TeamSyncView.cpp

@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,6 +41,7 @@ struct ExportProfile;   // ProjectManager.h (HE_Tools)
 struct EditorConfig;    // EditorConfig.h
 class CollabController; // CollabController.h (global namespace, like the editor's)
 class TeamController;   // TeamController.h (same)
+class WidgetManager;    // UIWidget/WidgetManager.h (global namespace)
 
 namespace HE::Ed
 {
@@ -141,11 +143,20 @@ struct McpHcDoc
 
 struct McpHcHooks
 {
-	// Every document a client may address right now. A class asset the editor
-	// has never opened is deliberately absent rather than loaded on demand:
-	// the panel owns that state, and a second copy loaded behind its back would
-	// be the one edit the human's Save then throws away.
+	// Every document a client may address right now: the level script, the
+	// Game Instance graph and every class the class panel holds.
 	std::function<std::vector<McpHcDoc>()> documents;
+
+	// Asked first for every key: a class asset the panel does not hold yet is
+	// loaded INTO the panel (HorizonCodeClassPanel::ensureLoaded), so there is
+	// still one copy and the human's Save writes what the client did. No-op for
+	// anything else.
+	std::function<void(const std::string& key)> open;
+
+	// For a write, after every other refusal: the claim on a class asset
+	// (McpAssetClaims.h — opens its tab, marked, and holds the collab lock until
+	// asset_finish). A refusal (`claimed_by_other`) or nothing.
+	std::function<std::optional<ToolResult>(const std::string& key)> claim;
 
 	// The live graph behind `key`, or null for an unknown one. The pointer is
 	// used within the one call and never stored.
@@ -440,9 +451,10 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 // (see McpAssetHooks) — and every mutating result says which path it took in
 // `target`, so a client never has to guess whether its change is on disk.
 //
-// What the disk path does NOT do is publish to a collaboration session: an
-// item-level widget edit is CollabDocSync's business and that adapter is bound
-// to an open tab's mirror. Inside a session, work on an open tab.
+// In a collaboration session the disk path reaches the peers as a whole file
+// (ContentManager::saveAsset → publishAsset), not as item-level deltas — those
+// are CollabDocSync's and bound to an open tab's mirror. The write gate's claim
+// (McpClaimHooks) holds the asset's lock meanwhile.
 struct McpWidgetHooks
 {
 	// Play-in-editor. Like the asset, scene and HorizonCode tools and unlike the
@@ -1342,6 +1354,42 @@ constexpr std::size_t   kInlineMaxPngBytes       = 2560u * 1024u;
 
 void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks);
 
+// ─── A picture of a UI widget: widget_screenshot ─────────────────────────────
+// What Play would draw for one widget at a viewport size the client names, so
+// a layout bug (anchor, pivot, scale mode, a glyph the font lacks) shows up
+// without Play and without a screenshot from the user. The widget is built the
+// way the Designer's Try mode builds it — createWidget on a throwaway
+// WidgetManager whose HorizonCode runs on the design-time Services (no world,
+// no files, no network) — and its quads are WidgetManager::extract's, the
+// game's own. Only the rasterising is a hook. Nothing is written: no asset, no
+// Designer tab, no world.
+struct McpWidgetShotHooks
+{
+	std::function<std::string()> backendName;
+
+	// Give the throwaway manager what the editor's widget runtime resolves
+	// against (theme, theme mode, text catalog, language). Absent = defaults.
+	std::function<void(WidgetManager& wm)> configure;
+
+	// IRenderer::RenderUIImage, with a fallback when the backend has none.
+	// `rgba` in/out as there. `via` names what drew it ("Metal", "Software").
+	std::function<bool(const std::vector<UIRenderObject>& quads, std::uint32_t width,
+	                   std::uint32_t height, const glm::vec4& clear,
+	                   std::vector<std::uint8_t>& rgba, std::string& via)> renderUI;
+
+	// The scene behind the widget, from the viewport's camera (RenderSceneImage).
+	// Absent or false = background 'scene' is refused.
+	std::function<bool(std::uint32_t width, std::uint32_t height,
+	                   std::vector<std::uint8_t>& rgba)> renderScene;
+
+	// As McpScreenshotHooks::screenshotDir.
+	std::function<std::string()> screenshotDir;
+};
+
+// The reference is captured, so `content` has to outlive the registry.
+void registerWidgetScreenshotTool(McpToolRegistry& registry, ContentManager& content,
+                                  McpWidgetShotHooks hooks);
+
 // ─── The collaboration session ───────────────────────────────────────────────
 // `collab_status` reads what the Collaboration panel shows: idle, hosting,
 // connecting, joined or failed, who is in the session, the host's address. It is
@@ -1379,6 +1427,37 @@ struct McpCollabHooks
 
 void registerCollabTools(McpToolRegistry& registry, ::CollabController& collab,
                          McpCollabHooks hooks);
+
+// ─── Claims: which asset an MCP client is working on ─────────────────────────
+// Every asset family that writes through refuseAssetWrite claims the asset for
+// the calling client (McpAssetClaims.h): its editor tab opens in the background,
+// marked as the client's, a second client is refused with `claimed_by_other`,
+// and in a collaboration session the claim holds the asset's lock. `asset_finish`
+// saves the tab, drops the claim, closes the tab the claim opened and gives the
+// lock back. A client that hangs up has its claims dropped the same way, minus
+// the save. The hooks are the tab bar's and the session's, in tab-path terms
+// (the tab bar's spelling of an asset).
+struct McpClaimHooks
+{
+	// Find the asset's tab, or open one without selecting it. The tab's path, or
+	// "" for a type with no editor tab. `opened` = a tab was opened just now.
+	std::function<std::string(const std::string& contentRel, const std::string& absPath,
+	                          bool& opened)> openTab;
+	std::function<bool(const std::string& tabPath)> isDirty;
+	// The tab's Save. False = the editor could not write it.
+	std::function<bool(const std::string& tabPath)> save;
+	// Close a clean tab. False = it stayed open (it is the one the human looks at).
+	std::function<bool(const std::string& tabPath)> closeTab;
+	// Give a collaboration lock back (no-op outside a session).
+	std::function<void(const std::string& contentRel)> releaseLock;
+};
+
+class McpAssetClaims;
+// Registers asset_finish, sets the write gate's claim hook (setAssetClaimGate)
+// and a client-gone hook. `claims` must outlive the registry's use; the caller
+// clears the gate (setAssetClaimGate({})) before it goes.
+void registerClaimTools(McpToolRegistry& registry, ContentManager& content,
+                        McpAssetClaims& claims, McpClaimHooks hooks);
 
 // ─── The task board ──────────────────────────────────────────────────────────
 // `task_list` reads the project's to-do list (TaskBoard.h) as the Task Board
