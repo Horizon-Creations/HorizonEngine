@@ -147,6 +147,31 @@ Angesehen (`r4-*-sheet-*.jpg`):
 Der Mac lag wieder im ~20-ms-Bereich wie Runde 2 (Runde 3: ~6 ms); Connors Editor lief parallel. Herbst kostet
 nichts gegenüber Sommer; der Aufschlag des Jahreszeit-Materials ist größer als in Runde 2 (+0.95) und 3 (+0.65).
 
+## Runde 5, 9.12.2026
+
+Build von `claude/project-thread-nec2fg` @ b40e0650 (Auswahl nach Fotos echter Wiesen und Almen, `season_sets.py`).
+9 Sets geladen, `stage` 90 Dateien, Grassland (22 Slices) und Mountains (8 Slices, V = 1, Sommerquelle wie Runde 3/4)
+mit `--pack-seasons` gepackt, alle drei `--material --seasons` neu, nur im Deploy des Worktrees. `--match-variants 0.85`
+wurde wie zuvor mitgegeben, `packSeasons` liest es aber nicht (wirkt nur in `--pack-group`). Bilder mit Präfix `r5-`,
+gleiche Aufnahme wie oben; `r5-vergleich-r4.jpg`: oben Runde 4 (Grassland) bzw. Runde 3 (Mountains), unten Runde 5.
+
+| Prüfung (Mittel \|Δ\| 0..255, Boden = untere 320 Zeilen) | Ergebnis |
+|---|---|
+| Sommer neu gegen altes Material, Grassland / Mountains | bitgleich (max 0) |
+| Sommer Runde 5 gegen Runde 4 (Grassland) / Runde 3 (Mountains), auch das alte Material | bitgleich (max 0) |
+| Grassland Frühling / Herbst / Winter gegen Runde 4 | 4.58 / 19.74 / 0.00 |
+| Mountains Frühling / Herbst / Winter gegen Runde 3 | 26.29 / 56.83 / 0.00 |
+
+Im Bild:
+1. **Grassland Frühling** ändert sich kaum (4.6): weiter blass gelbgrün mit kräftig grünen Flecken am Rand. Die neuen
+   Sets (Halme durch Altgras) kommen auf 128 m Abstand nicht durch.
+2. **Grassland Herbst** ist jetzt khaki-beige statt satt gelb-orange, nah am Sommer; nur an den Rändern ocker.
+   Liest sich als trockene Wiese, aber der Unterschied zum Sommer ist klein.
+3. **Mountains Frühling** satter, dunkleres Grün statt Hellgrün (Grass002), leicht blaustichig in den Schatten.
+4. **Mountains Herbst** dunkel oliv bis ocker-braun statt hellem Beige; deutlich herbstlich, eher dunkel.
+5. **Winter** unverändert (bitgleich): Grassland-Winter stand schon so im Plan; bei Mountains wirkt der neue
+   `winter_leaves` als v3 nicht, weil die Mountains-Arrays nur eine Variante haben (V = 1).
+
 ## Handoff
 
 - **Topic / step:** Thema 330, Schritt 5, Bilder und Messung, Runde 4 (b7262d93)
@@ -160,3 +185,6 @@ nichts gegenüber Sommer; der Aufschlag des Jahreszeit-Materials ist größer al
 - **Next steps:** 1. Herbst-Laubanteil kleiner (bei 2.0 sieht es nach > 50 % aus) oder eigene Laub-Tönung, damit es
   nicht als Gras liest. 2. Warum +2.1 ms statt +0.65..0.95 ms: Shader-Kosten der Fleckenmaske prüfen (Profil).
   3. Mountains-Quelle (V=1 Server vs. V=3 lokal) mit Connor klären.
+- **Runde 5 (9.12., b40e0650):** Grassland + Mountains neu gepackt und gerendert, Sommer bitgleich (Abschnitt oben).
+  Offen: Grassland-Frühling/-Herbst setzen sich kaum vom Sommer ab; Mountains-Winter-v3 wirkt erst mit V = 3.
+  Gerendert mit privatem HOME und `HE_CONFIG_DIR` je Lauf (Env-Kopf oben); nichts hochgeladen.
