@@ -519,6 +519,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		// a hit on it is coloured by the auto landscape's rule: grass, dirt, rock and snow by slope and height,
 		// from the means of the material's own albedo array. Another material: no entry, the backend's flat ground colour.
 		glm::vec3 groundTint(1.0f);   // SetLandscapeSeasonGroundTint, white unless a season tile landscape says otherwise
+		glm::vec2 rockRule(0.0f);     // and its Rock Slope / Blend
 		out.tileLandscapeIndex = -1;
 		out.tileLandscapeMaterial = HE::UUID{};
 		if (contentManager)
@@ -557,12 +558,13 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					HE::GiLandscape summer;
 					if (HE::giAutoLandscapeSliceMeans(*arr, summer, tileSeasons, 1.0f))
 						groundTint = glm::vec3(ls.layerColor[0]) / glm::max(glm::vec3(summer.layerColor[0]), glm::vec3(1e-4f));
+					rockRule = glm::vec2(ls.autoSlope.x, ls.autoSlope.y);
 				}
 				out.tileLandscapeIndex = static_cast<int32_t>(out.landscapes.size());
 				out.landscapes.push_back(ls);
 				break;
 			}
-		HE::SetLandscapeSeasonGroundTint(groundTint);
+		HE::SetLandscapeSeasonGroundTint(groundTint, rockRule.x, rockRule.y);
 
 		auto meshView = reg.view<TransformComponent, MeshComponent>();
 		// The entities in the order the view hands them out, which is the order of out.objects.
