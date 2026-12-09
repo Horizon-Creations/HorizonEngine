@@ -133,6 +133,12 @@ HE_RENDERING_API int giAutoLandscapeParams(
 // so a reimported array is never stale) and sRGB-decoded when the asset is
 // sRGB. Fills layerColor[0..3] and autoWet.rgb (darkened for standing water).
 // False = not a usable array of at least 5 slices.
-HE_RENDERING_API bool giAutoLandscapeSliceMeans(const TextureAsset& albedoArray, GiLandscape& out);
+// `seasons` (Thema 330): the group's season layout when the material follows the season (it
+// calls MF_Season), else null. The array then holds layout->blocks blocks, and each role's mean
+// is its season blocks' means by MF_Season's weights at `season` (0 spring .. 3 winter), tinted
+// and covered with leaves the way the material does it, so the bounce light follows the ground.
+struct AutoLandscapeSeasonLayout;
+HE_RENDERING_API bool giAutoLandscapeSliceMeans(const TextureAsset& albedoArray, GiLandscape& out,
+                                                const AutoLandscapeSeasonLayout* seasons = nullptr, float season = 1.0f);
 
 } // namespace HE

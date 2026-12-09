@@ -35,6 +35,7 @@
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>   // kSeasonFunctionPath
 #include <HorizonScene/Components/TerrainChunkComponent.h>  // chunk → parent landscape
 #include <HorizonScene/Components/WaterSurfaceComponent.h>
 #include <HorizonScene/LandscapeRuntime.h>                  // GI height clipmap of a tile landscape
@@ -532,7 +533,15 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		// The scene's Puddles slider, for the auto landscapes' GI entries (the default is the
 		// component's own, so a scene with no Sky entity keeps the old puddle share).
 		float puddleScale = EnvironmentComponent{}.puddleAmount;
-		for (auto [ee, ec] : reg.view<EnvironmentComponent>().each()) { puddleScale = ec.puddleAmount; break; }
+		float season = 1.0f;   // Thema 330: an auto landscape that follows the season bounces its season's colours
+		for (auto [ee, ec] : reg.view<EnvironmentComponent>().each()) { puddleScale = ec.puddleAmount; season = wrapSeason(ec.season); break; }
+		// The group's season layout when the material is the one that reads it (it calls MF_Season), else null.
+		auto seasonLayoutOf = [](const HE::UUID& mid, const MaterialAsset& ma, HE::AutoLandscapeSeasonLayout& lay) -> const HE::AutoLandscapeSeasonLayout* {
+			const int g = HE::autoLandscapeGroupOfMaterial(mid);
+			if (g < 0 || ma.nodeGraphJson.find(HE::kSeasonFunctionPath) == std::string::npos) return nullptr;
+			lay = HE::autoLandscapeSeasonLayout(static_cast<HE::AutoLandscapeGroupId>(g));
+			return HE::autoLandscapeHasSeasons(lay) ? &lay : nullptr;
+		};
 		// The wind the engine water's wave knobs follow (windWaterParams).
 		float windDir = 0.0f, windSpd = 1.0f;
 		const bool windOn = sceneWind(reg, windDir, windSpd);
@@ -557,6 +566,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			ls.terrainEntity = static_cast<uint32_t>(te);
 			HE::UUID    autoTexId{};   // auto material's albedo array, resolved below
 			std::string autoTexPath;
+			HE::AutoLandscapeSeasonLayout        autoSeasonLayout{};
+			const HE::AutoLandscapeSeasonLayout* autoSeasons = nullptr;
 			if (contentManager)
 				if (const auto* lmat = reg.try_get<MaterialComponent>(te))
 					if (const MaterialAsset* ma = contentManager->getMaterial(lmat->materialAssetId))
@@ -581,6 +592,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 								return false;
 							};
 							const int slot = HE::giAutoLandscapeParams(*ma, ov, ls, puddleScale);
+							autoSeasons = seasonLayoutOf(lmat->materialAssetId, *ma, autoSeasonLayout);
 							if (slot >= 0)
 							{
 								// Copied out: resolving may loadAsset, which moves `ma`.
@@ -596,7 +608,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				// The array is the material's own (already loaded for the raster
 				// path); not resident or not an array → no entry, the flat colour.
 				const TextureAsset* arr = contentManager->resolveTextureRef(autoTexId, autoTexPath);
-				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls)) continue;
+				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls, autoSeasons, season)) continue;
 				landscapeOf.emplace(static_cast<uint32_t>(te),
 				                    static_cast<int32_t>(out.landscapes.size()));
 				out.landscapes.push_back(ls);
@@ -641,11 +653,13 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				};
 				const int slot = HE::giAutoLandscapeParams(*ma, ov, ls, puddleScale);
 				if (slot < 0 || ls.layerCount != HE::kGiLandAuto) break;
+				HE::AutoLandscapeSeasonLayout tileSeasonLayout{};
+				const HE::AutoLandscapeSeasonLayout* tileSeasons = seasonLayoutOf(mid, *ma, tileSeasonLayout);
 				// Copied out: resolving may loadAsset, which moves `ma`.
 				const HE::UUID texId = static_cast<size_t>(slot) < ma->graphTextureIds.size() ? ma->graphTextureIds[slot] : HE::UUID{};
 				const std::string texPath = static_cast<size_t>(slot) < ma->graphTexturePaths.size() ? ma->graphTexturePaths[slot] : std::string{};
 				const TextureAsset* arr = contentManager->resolveTextureRef(texId, texPath);
-				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls)) break;
+				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls, tileSeasons, season)) break;
 				out.tileLandscapeIndex = static_cast<int32_t>(out.landscapes.size());
 				out.landscapes.push_back(ls);
 				break;
