@@ -63,7 +63,8 @@ namespace
 		HE::LandscapeFarBakeStats                  stats;
 		uint64_t                                   revision = 0;   // the runtime's coarseRevision when it started
 		uint64_t                                   painterHash = 0;
-		fs::path                                   cacheFile;
+		uint64_t                                   groundHash = 0;   // groundPainterHash() when it started (the failure marker's key)
+		fs::path                                  cacheFile;
 		double                                     started = 0.0;
 		// From the material (a GroundRequest per region), else from the weights on the worker alone.
 		bool                                       material = false, walk = false;
@@ -230,7 +231,7 @@ namespace
 		else if (!edits || edits != j.edits || j.table->empty())
 		{
 			s_tileFailedRev = j.revision;
-			s_tileFailedGround = groundPainterHash();
+			s_tileFailedGround = j.groundHash;
 			s_tileFailedAt = now();
 			std::snprintf(line, sizeof(line), "Far image: nothing came out (%d of %d region(s) failed).", j.stats.failed, j.stats.regions);
 		}
@@ -360,6 +361,7 @@ bool bakeTileWorld(AppContext& ctx, bool walk)
 	HE::LandscapeFarBakeOptions bo;
 	TileJob* jp = job.get();
 	const uint64_t groundHash = groundPainterHash();
+	job->groundHash = groundHash;
 	job->layout = HE::planLandscapeFar(edits->geometry(), edits->tilesX(), edits->tilesZ(), bo.budgetBytes, bo.maxSide, bo.regionTiles);
 	if (groundHash != 0)
 	{
