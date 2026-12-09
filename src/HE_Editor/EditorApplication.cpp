@@ -2,6 +2,7 @@
 #include "EditorGraphics.h"   // the project's copy of the graphics fields
 #include "ImporterCommon.h"   // Importer::setAutoLodOnImport
 #include "LandscapeFarBake.h"  // the baked far landscape in the editor
+#include "CellProxyBake.h"     // the distant proxies of the streaming cells, baked in the editor
 #include <Window/Window.h>           // hiddenWindowRequested — no OS windows of ImGui's own
 #include <ContentManager/HAsset.h>   // asset type of a just-saved file
 #include <ContentManager/GpuArrayCook.h>   // texture arrays cooked for the GPU on load
@@ -94,6 +95,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/TransformHierarchy.h>  // world pose composed from the parent chain
 #include <HorizonScene/Components/LightComponent.h>
+#include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <ContentManager/DefaultAssets.h>
@@ -101,35 +103,18 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
 #include <Hpak/ProjectExporter.h>  // sceneUuidForPath + levelScriptKeyForUuid: the level script's key in PIE
 #include <CppTypesHeaderGen.h>     // Source/Generated/GameTypes.h (C++ projects)
-#include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/UIEffectMaterials.h>   // HE_DUMP_UITEST=effects
-#include <HorizonRendering/GiLandscape.h>   // HE_DUMP_AUTOLANDMIRROR: the GI auto entry
 #include <material/MaterialShaderLibrary.h> // HE_DUMP_MATPRECOMPILE witness
 #include <material/MaterialShaderBake.h>
 #include <glm/gtc/quaternion.hpp>
-#include <HorizonScene/TerrainSystem.h>
-#include <HorizonScene/TrailSystem.h>
-#include <HorizonScene/TerrainPaint.h>
-#include <HorizonScene/TerrainSculpt.h>
-#include <HorizonScene/TerrainGenerate.h>
-#include <HorizonScene/WaterBrush.h>
-#include <HorizonScene/WaterLake.h>
-#include <HorizonScene/WaterMesh.h>
-#include <HorizonScene/WaterSpray.h>
-#include <HorizonScene/WaterQuery.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>   // HE_DUMP_TILEWORLD
+#include <HorizonScene/LandscapePackBuild.h>                   // HE_DUMP_TILEWORLDGEN
 #include <HorizonScene/Components/LandscapeStampComponent.h>   // HE_DUMP_STAMP
-#include <HorizonScene/Components/FoliageComponent.h>   // HE_DUMP_FOLIAGETEST witness
-#include <HorizonScene/FoliageSystem.h>
-#include <HorizonScene/LayerMeshPresets.h>   // HE_DUMP_AUTOLANDMESHES witness
+#include <HorizonScene/Components/FoliageComponent.h>
 #include "AutoLodDialog.h"                    // HE_AUTOLOD_BAKE witness
-#include <HorizonScene/LandscapeHlod.h>        // HE_DUMP_HLODBAKE / HE_DUMP_HLODFAR witnesses
-#include <HorizonScene/LandscapeHlodBaker.h>
-#include <HorizonScene/RvtProducer.h>
 #include <HorizonScene/RvtLandscape.h>
-#include <HorizonScene/RvtBaseBake.h>           // HE_DUMP_RVTBASE witness
 #include <MaterialGraph/RvtSplit.h>   // matSetRvtEnabled
 #include <HorizonScene/AnimationSystem.h>
 #include <HorizonScene/AnimationBlendSystem.h>
@@ -616,6 +601,7 @@ static std::string pickLaunchProject(const std::vector<std::string>& args,
 
 void EditorApplication::OnInit()
 {
+	m_flythrough.startFromEnvironment();   // HE_FLYTHROUGH: a camera flight from the command line (EditorFlythrough.h)
 	// An audio-bus pin's dropdown (Settings.Audio.setVolume): the open project's buses.
 	HcEditorUtil::setAudioBusSource([this]
 	{
@@ -735,30 +721,12 @@ void EditorApplication::OnInit()
 		if (!m_editorWorld->registry().valid(e)) return;
 		// Replace, not update: every blob on this wire is a whole entity's state
 		// (serializeEntityComponents at the sender, from every build that ever
-		// sent one), so a component it lacks was removed over there. A
-		// landscape's grids are the exception: they travel as patches
-		// (TerrainSync), so the blob has none and ours stay.
-		HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, blob);
+		// sent one), so a component it lacks was removed over there.
+		SceneSerializer().replaceEntityComponents(*m_editorWorld, e, blob);
 		// Mark the transform dirty so the renderer rebuilds its matrix; other
 		// components are read fresh each frame.
 		if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
 			tc->dirty = true;
-	});
-
-	// A peer shaped, painted or planted a landscape, or our own patch came back
-	// from the host (TerrainSync.h: the echo is what orders ours against theirs).
-	m_collab.onRemoteTerrainPatch([this](std::uint32_t handle,
-	                                     const HE::Net::CollabSession::TerrainPatch& p,
-	                                     bool own) {
-		if (own) { m_terrainSync.acknowledge(p.seq); return; }
-		if (!m_editorWorld || handle == 0) return;
-		const auto e = static_cast<Entity>(static_cast<entt::id_type>(handle));
-		if (!m_terrainSync.applyRemote(*m_editorWorld, e, p)) return;
-		// Settings change the component blob of an entity we may be holding;
-		// it is theirs, so it must not go back out as our edit.
-		if ((p.field & ~HE::Ed::TerrainSync::kWholeGrid) == HE::Ed::TerrainSync::Settings)
-			m_collab.rememberComponents(handle,
-			                            HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
 	});
 
 	m_collab.onRemoteDestroy([this](std::uint32_t handle) {
@@ -869,12 +837,11 @@ void EditorApplication::OnInit()
 			if (e == entt::null) return;
 			// Both sides of a Components entry are whole states (EditorCommands
 			// records them so), so the undo can take a component away again.
-			// A landscape's grids in it come back here too; TerrainSync sends them.
-			HE::Ed::TerrainSync::replaceKeepingGrids(*m_editorWorld, e, bytes);
+			SceneSerializer().replaceEntityComponents(*m_editorWorld, e, bytes);
 			if (auto* tc = m_editorWorld->registry().try_get<TransformComponent>(e))
 				tc->dirty = true;
 			m_collab.publishComponents(static_cast<std::uint32_t>(entt::to_integral(e)),
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
+			                           SceneSerializer().serializeEntityComponents(*m_editorWorld, e));
 		});
 
 	// ── Authored-asset sync ──────────────────────────────────────────────────
@@ -1241,7 +1208,6 @@ void EditorApplication::OnInit()
 		m_levelScriptMirror = {};
 		// Same for the landscapes: the next collect takes them as the snapshot
 		// left them, and nothing we sent into the old world is waited for.
-		m_terrainSync.reset();
 		if (m_editorWorld)
 		{
 			m_collab.setWorld(m_editorWorld.get());
@@ -2293,6 +2259,8 @@ void EditorApplication::OnInit()
 	// Same reason as openScene/m_collab.onWorldReplacing: restore()'s clear()
 	// recycles entt ids, so an RVT segment would alias the loaded snapshot's entities.
 	m_undo.onWorldReplacing([this] { if (m_rvtLandscape) m_rvtLandscape->detach(); });
+	// The tile landscape's strokes are steps of this history (they live in the edit overlay, not in the world's snapshot).
+	m_undo.setExternalState([] { return LandscapeWorldTools::editPosition(); }, [](uint64_t p) { LandscapeWorldTools::moveEditTo(p); });
 
 	if (!m_audioEngine.init())
 		HE_LOG_WARN(Editor, "%s", "EditorApplication: audio engine init failed (no audio playback)");
@@ -3343,6 +3311,24 @@ void EditorApplication::OnRender(float dt)
 #ifdef HE_IMGUI_ENABLED
 	if (m_imguiReady) healStuckImGuiKeys(dt);
 #endif
+	// A camera flight from the command line: writes the frame drawn last, places the camera for this one (before the
+	// viewport hands it to the renderer), leaves after the last frame.
+	if (m_flythrough.active())
+	{
+		// The flight is what the tile landscape's streaming is measured on (LandscapeMeter.h): from its first recorded frame.
+		if (m_flythrough.recordingStartsNow() && m_projectLoaded && m_editorWorld)
+		{
+			m_landscape.resetMeter();
+			if (m_rvtLandscape) m_rvtLandscape->resetMeter();
+		}
+		m_flythrough.tick(m_projectLoaded && m_editorWorld != nullptr, m_editorCamera, renderer(),
+		                  m_editorWorld ? m_editorWorld->origin() : glm::dvec3(0.0), [this] {
+			if (m_landscape.active()) HE_LOG_INFO(Editor, "Flythrough: landscape: %s", m_landscape.meter().report().c_str());
+			if (m_landscape.active()) HE_LOG_INFO(Editor, "Flythrough: landscape memory: %s", m_landscape.memoryReport().c_str());
+			if (m_rvtLandscape) HE_LOG_INFO(Editor, "Flythrough: virtual texture: %s", m_rvtLandscape->meterReport().c_str());
+			Quit();
+		});
+	}
 	// Where the window is, for the next start (hidden runs never record one).
 	if (!HE::hiddenWindowRequested())
 	{
@@ -4254,25 +4240,10 @@ void EditorApplication::OnRender(float dt)
 			}
 		}
 
-		// Sculpting or re-parametrising a landscape during play moves its COLLIDER
-		// too, or the ground would stay the shape it had when play began and the
-		// player would walk on a memory of the old hill. That rebuild lives inside
-		// TerrainSystem::updateTerrains' physics-aware overload, which the
-		// SceneSystems::tickWorld call below now reaches (it forwards the physics
-		// world it is already given for precipitation).
-		//
-		// There used to be a stroke-end latch here that compared this frame's dirty
-		// terrains against the previous frame's and rebuilt when a terrain stopped
-		// being dirty. It is gone: the overload rebuilds from inside the same
-		// dirty gate, under the same `m_isPlaying && m_physicsWorld` condition, so
-		// the latch only added a second full height-field build per stroke.
-
-		// Regenerate terrain meshes for any entity whose TerrainComponent is dirty
-		// (newly created, parameter-edited in the inspector, or just loaded/restored).
 		if (m_editorWorld)
 		{
 			// Shared with the standalone game runtime (GameApplication) so weather,
-			// particles, terrain, foliage, nav & LOD behave identically.
+			// particles, foliage, nav & LOD behave identically.
 			// Pass the physics world in play mode so precipitation collides with the scene.
 			// ANIMATION IS NOT HERE — it runs at the end of the frame, after the
 			// gameplay block below, because a state machine reads what gameplay
@@ -4285,7 +4256,10 @@ void EditorApplication::OnRender(float dt)
 			if (m_projectLoaded && !m_isPlaying)
 			{
 				AppContext fbCtx = makeContext();
-				LandscapeFarBake::tick(fbCtx, ImGui::GetCurrentContext() && ImGui::IsAnyMouseDown());
+				const bool mouseDown = ImGui::GetCurrentContext() && ImGui::IsAnyMouseDown();
+				LandscapeFarBake::tick(fbCtx, mouseDown);
+				CellProxyBake::tick(fbCtx, mouseDown);   // the streaming cells' proxies: the same setting, the same quiet rules
+				LandscapeWorldTools::pumpConvert(fbCtx);   // a scene still on the single landscape: its conversion to tiles
 			}
 			HE_PROFILE_SCOPE_N("SceneSystemsTick");
 			// The VFX quality: the editor's graphics, which hold the project's (or the
@@ -4295,7 +4269,7 @@ void EditorApplication::OnRender(float dt)
 			                        m_editorCamera.position(), gameDt,
 			                        (m_isPlaying && m_physicsWorld) ? m_physicsWorld.get() : nullptr,
 			                        gpuParticles);
-			// The virtual texture of the landscape, after the terrain update of the tick: the global switch (Preferences ▸
+			// The virtual texture of the tile landscape's ground, after the tick: the global switch (Preferences ▸
 			// Rendering ▸ Runtime Virtual Texture) on a backend that can hold one, or HE_RVT=1 / 0 over it. Switched off, the
 			// landscapes go back to their own material and the RVT nodes of every material are inlined (matSetRvtEnabled).
 			{
@@ -4368,7 +4342,21 @@ void EditorApplication::OnRender(float dt)
 			// Every call, not just the first bind below: RenderExtractor reads this to build the GI
 			// shadow kernel's height clipmap (step 4).
 			m_editorWorld->setLandscapeRuntime(&m_landscape);
-			if (!m_landscapeToolsBound) { LandscapeWorldTools::setRuntime(&m_landscape); m_landscapeToolsBound = true; }   // the tile brush edits this runtime
+			if (!m_landscapeToolsBound)
+			{
+				LandscapeWorldTools::setRuntime(&m_landscape);   // the tile brush edits this runtime
+				LandscapeFarBake::setTileRuntime(&m_landscape);  // and its far image is baked in the editor
+				// ... from the landscape material, drawn from above by the RVT driver (which builds its layer views), where it can be.
+				LandscapeFarBake::setGroundImage(
+					[this](const glm::dvec2& mn, const glm::dvec2& mx, uint32_t px, std::vector<uint8_t>& rgba) {
+						return m_rvtLandscape && m_editorWorld && m_rvtLandscape->renderTileGroundImage(*m_editorWorld, mn, mx, px, rgba);
+					},
+					[this]() -> uint64_t {
+						return m_rvtLandscape && renderer() && renderer()->GetCapabilities().landscapeGroundImage ? m_rvtLandscape->tileGroundMaterialKey() : 0;
+					});
+				m_landscapeToolsBound = true;
+			}
+			LandscapeWorldTools::setPlaying(m_isPlaying);
 			LandscapeWorldTools::pump(*m_editorWorld);   // before the update: a rebuilt pack is opened again this frame
 			if (contentManager().contentRoot() != m_landscapeContentRoot)
 			{
@@ -4381,6 +4369,7 @@ void EditorApplication::OnRender(float dt)
 				renderer()->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
 					if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
 				});
+				m_landscape.setReliefLod(renderer()->GetCapabilities().landscapeSkirts);   // flat ground coarse, where the skirts are drawn
 				// A backend that can swap the far data alone lets a render window move without emptying the tile atlas.
 				m_landscape.setWindowKeepsAtlas(renderer()->GetCapabilities().landscapeCoarseRevision);
 				m_landscapeBound = true;
@@ -4401,11 +4390,13 @@ void EditorApplication::OnRender(float dt)
 			if (m_isPlaying) m_landscape.update(*m_editorWorld, gameDt);
 			else
 			{
-				const glm::dvec3 eye = glm::dvec3(m_editorCamera.makeOverride().position) + m_editorWorld->origin();
+				// The camera, or the region a manual far-image bake from the material waits for.
+				const glm::dvec3 eye = LandscapeFarBake::tileAnchor(glm::dvec3(m_editorCamera.makeOverride().position) + m_editorWorld->origin());
 				m_landscape.update(*m_editorWorld, gameDt, 1.0, &eye);
 			}
 			m_landscapeStamps.sync(*m_editorWorld, m_landscape, contentManager());   // stamp entities that moved: their tiles are read again
 			m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), renderer());
+			syncCellProxies();
 		}
 
 		// Keep spatial audio sources and listener in sync each play-mode frame
@@ -5001,7 +4992,7 @@ void EditorApplication::OnRender(float dt)
 			// Emitting it as debug lines means it's depth-tested by the backend —
 			// closer objects occlude it per-pixel, like any 3D mesh.
 			if (m_editorConfig.mode == EditorMode::Landscape && !m_isPlaying &&
-			    m_editorWorld->registry().view<TerrainComponent>().empty())
+			    m_editorWorld->registry().view<TerrainComponent>().empty() && !LandscapeWorldTools::hasTileWorld(*m_editorWorld))
 			{
 				TerrainComponent preview;
 				preview.sizeX       = m_editorConfig.newTerrain.sizeX;
@@ -5030,9 +5021,9 @@ void EditorApplication::OnRender(float dt)
 
 				const glm::vec3 colMid (0.30f, 0.85f, 0.45f);
 				const glm::vec3 colEdge(0.50f, 1.00f, 0.65f); // boundary, brighter
+				// Where the landscape will lie: a tile world starts at (0, 0), it is not centred on the origin.
 				auto vert = [&](int xi, int zi) {
-					return glm::vec3(-halfX + xi * stepX, hpre[zi * gridN + xi],
-					                 -halfZ + zi * stepZ);
+					return glm::vec3(xi * stepX, hpre[zi * gridN + xi], zi * stepZ) - glm::vec3(m_editorWorld->origin());
 				};
 				for (int zi = 0; zi < gridN; ++zi)
 					for (int xi = 0; xi < gridN; ++xi)
@@ -5474,25 +5465,12 @@ void EditorApplication::OnRender(float dt)
 		}
 		if (m_collab.inSession()) updateAssetCollabSync(nowMs);
 
-		// Landscapes, after the structural diff so a landscape created this frame
-		// went out whole first. Entering or leaving a session starts the mirrors
-		// over: what was edited before it is in the snapshot the peers got.
-		if (m_collab.inSession() != m_terrainSyncLive)
+		// Entering or leaving a session: a closed-tab HC edit still waiting to go out is dropped; the next session's
+		// peers get it with the snapshot, not as a claim of ours.
+		if (m_collab.inSession() != m_collabWasInSession)
 		{
-			m_terrainSync.reset();
-			m_terrainSyncLive = m_collab.inSession();
-			// Same for a closed-tab HC edit still waiting to go out: the next
-			// session's peers get it with the snapshot, not as a claim of ours.
+			m_collabWasInSession = m_collab.inSession();
 			m_collabUntabbedEdits.clear();
-		}
-		if (m_terrainSyncLive && m_editorWorld)
-		{
-			m_terrainSync.setExpectEcho(!m_collab.isHost());
-			m_terrainSync.collect(*m_editorWorld, nowMs,
-				[this](Entity e, const HE::Ed::TerrainSync::Patch& p) {
-					return m_collab.publishTerrainPatch(
-						static_cast<std::uint32_t>(entt::to_integral(e)), p);
-				});
 		}
 
 		// Claim the selected entity, so everyone else sees it is being worked on
@@ -5554,11 +5532,9 @@ void EditorApplication::OnRender(float dt)
 				// light, collider, script, name… Serializing one entity is cheap,
 				// and publishComponents hashes the result so an entity that is
 				// merely selected rather than edited sends nothing.
-				// A landscape's grids stay out (megabytes of base64 per frame);
-				// TerrainSync sends them as patches, whoever holds the entity.
 				{
 					const std::vector<std::uint8_t> comps =
-						HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, selected);
+						SceneSerializer().serializeEntityComponents(*m_editorWorld, selected);
 					if (!comps.empty())
 					{
 						m_collab.publishComponents(
@@ -5888,12 +5864,10 @@ static HE::UUID s_dumpSkinMesh;
 // Every HE_DUMP_* block that builds a scene for one capture (sky, material,
 // water, landscape, lights, …), in the order dumpFrameHeadless ran them inline;
 // pulled out of that function unchanged (audit M9). Each is a no-op unless its
-// variable is set. Two ids leave it: the material-test material, which the
-// preview-path witness reuses, and the landscape layer material, which
-// HE_DUMP_LAYEREDIT and the GI refit witness edit after the warmup.
+// variable is set. One id leaves it: the material-test material, which the
+// preview-path witness reuses.
 
-void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTestId,
-                                               HE::UUID& s_layerMatId)
+void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTestId)
 {
 	// ── Sky-test capture (HE_DUMP_SKYTEST): aim the camera up at the sky and override
 	// the scene environment so a headless dump exercises the sky features (stars /
@@ -7041,100 +7015,6 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERRIPPLE %d ring(s) from '%s'", field.count(), spec.c_str());
 	}
 
-	// ── Water drop witness (HE_DUMP_WATERDROP, Thema 179 Schritt 3): the whole chain on one
-	// image, no shortcut. A 128 m landscape at y = 300 with a lake 3 m deep, a one-metre crate
-	// of half the water's density that falls on it from 3 m up, a REAL PhysicsWorld stepped until
-	// the crate has landed and then HE_DUMP_WATERDROP seconds more (the age of the splash the
-	// frame shows; 0.8 is a good one), and the rings that world raised handed to the renderer the
-	// way the game hands them (RippleField::pack → IRenderer::SetWaterRipples). The crate lands at
-	// about (0, 303, -2): frame it with SKYTEST CAMY=305 CAMZ=6 PITCH=-18. HE_DUMP_WATERDROPRINGS=0
-	// leaves the rings out of the frame and keeps everything else (the A of the A/B: the same
-	// crate in the same water, no rings). The log line carries the numbers as a twin to the image.
-	// HE_DUMP_WATERDROPDENSITIES="300,600,900,1200,2500" (Thema 179 Schritt 6) drops one crate of each
-	// density, 2.5 m apart along x and centred on x = 0, instead of the one half-density crate: three
-	// float at different depths, the two heavier ones sink to the bed. The log then names each crate.
-	if (const char* wd = std::getenv("HE_DUMP_WATERDROP"); wd && *wd && m_editorWorld)
-	{
-		namespace water = HE::water;
-		auto& reg = m_editorWorld->registry();
-		const float after = std::clamp(static_cast<float>(std::atof(wd)), 0.0f, 6.0f);
-		auto land = m_editorWorld->createEntity("WaterDropLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f);   // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 128.0f;
-		ltc.resolution  = 65;
-		ltc.heightScale = 0.0f;
-		ltc.seed        = 0;
-		ltc.dirty       = true;
-		ltc.water.res   = 128;
-		const uint16_t lake = ltc.water.createBody(3.0f);
-		const bool lakeOk = water::addPolygon(ltc, lake, { { -60, -60 }, { 60, -60 }, { 60, 60 }, { -60, 60 } }).ok;
-		reg.emplace<TerrainComponent>(land, ltc);
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // the sheet the crate floats on
-
-		std::vector<float> densities{ 500.0f };   // half the water's: it floats half out
-		if (const char* dl = std::getenv("HE_DUMP_WATERDROPDENSITIES"); dl && *dl)
-		{
-			densities.clear();
-			std::stringstream list(dl);
-			for (std::string item; std::getline(list, item, ',') && densities.size() < 8;)
-				if (const float d = static_cast<float>(std::atof(item.c_str())); d > 0.0f)
-					densities.push_back(d);
-			if (densities.empty()) densities.push_back(500.0f);
-		}
-		std::vector<Entity> crates;
-		for (size_t i = 0; i < densities.size(); ++i)
-		{
-			auto crate = m_editorWorld->createEntity("WaterDropCrate");
-			TransformComponent ctf;
-			ctf.position = glm::vec3(2.5f * (static_cast<float>(i) - 0.5f * static_cast<float>(densities.size() - 1)), 306.0f, -2.0f);
-			reg.emplace<TransformComponent>(crate, ctf);
-			reg.emplace<MeshComponent>(crate, MeshComponent{ HE::kDefaultCubeMeshId });
-			RigidBodyComponent crb;
-			crb.type    = RigidBodyType::Dynamic;
-			crb.mass    = densities[i];   // a metre cube: kg = kg/m3
-			crb.density = densities[i];
-			reg.emplace<RigidBodyComponent>(crate, crb);
-			ColliderComponent ccol;
-			ccol.shape       = ColliderShape::Box;
-			ccol.halfExtents = glm::vec3(0.5f);
-			reg.emplace<ColliderComponent>(crate, ccol);
-			crates.push_back(crate);
-		}
-
-		PhysicsWorld pw;
-		pw.initialize(*m_editorWorld);
-		pw.setThreadCount(1);
-		constexpr float dt = 1.0f / 60.0f;
-		int landedAt = -1, steps = 0;
-		for (int i = 1; i <= 900 && (landedAt < 0 || static_cast<float>(i - landedAt) * dt <= after + 0.5f * dt); ++i)
-		{
-			pw.step(*m_editorWorld, dt);
-			steps = i;
-			if (landedAt < 0 && pw.waterRipples().count() > 0)
-				landedAt = i;
-		}
-		const bool ringsOn = [] { const char* v = std::getenv("HE_DUMP_WATERDROPRINGS"); return !(v && std::atoi(v) == 0); }();
-		if (ringsOn)
-			pw.waterRipples().pack(m_dumpRipples);
-		m_dumpRipplesOn = true;   // the block as it is: nothing in the dump ages it further
-		const glm::vec3 at = reg.get<TransformComponent>(crates.front()).position;
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERDROP lake %s, landed at step %d of %d, crate at (%.2f, %.2f, %.2f), "
-			"%d ring(s) on the water, rings %s, share under water %.2f",
-			lakeOk ? "ok" : "FAILED", landedAt, steps, at.x, at.y, at.z, pw.waterRipples().count(),
-			ringsOn ? "on" : "left out", pw.submergedFraction(static_cast<uint32_t>(crates.front())));
-		if (crates.size() > 1)
-			for (size_t i = 0; i < crates.size(); ++i)
-			{
-				const glm::vec3 p = reg.get<TransformComponent>(crates[i]).position;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERDROP crate %zu density %.0f at (%.2f, %.2f, %.2f), height over the bed %.2f m, "
-					"share under water %.2f", i, densities[i], p.x, p.y, p.z, p.y - 300.0f,
-					pw.submergedFraction(static_cast<uint32_t>(crates[i])));
-			}
-	}
-
 	// ── sRGB-texture witness (HE_DUMP_SRGBTEST=1): two cubes side by side, both
 	// textured with the same solid mid-grey (128/255) on a white material. The
 	// LEFT texture is flagged linear, the RIGHT one sRGB. A backend that honours
@@ -7353,13 +7233,18 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 	if (const char* gw = std::getenv("HE_DUMP_GIREFLTEST"); gw && *gw && m_editorWorld)
 	{
 		auto& reg = m_editorWorld->registry();
+		// HE_DUMP_GIREFLTESTAT=x,y,z,size: the whole witness moved there and made `size` times as large (a mirror over a tile
+		// landscape, to see far ground in it).
+		glm::vec3 at(0.0f);
+		float size = 1.0f;
+		if (const char* ga = std::getenv("HE_DUMP_GIREFLTESTAT"); ga && *ga) std::sscanf(ga, "%f,%f,%f,%f", &at.x, &at.y, &at.z, &size);
 		auto addCube = [&](const char* name, HE::UUID matId,
 		                   glm::vec3 pos, glm::vec3 scale)
 		{
 			auto e = m_editorWorld->createEntity(name);
 			TransformComponent tc;
-			tc.position = pos;
-			tc.scale    = scale;
+			tc.position = at + pos * size;
+			tc.scale    = scale * size;
 			reg.emplace<TransformComponent>(e, tc);
 			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
 			reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
@@ -7425,119 +7310,6 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		        glm::vec3(0.0f, 2.5f, -11.5f), glm::vec3(7.0f, 5.0f, 0.4f));
 		HE_LOG_INFO(Editor, "%s",
 			"EditorApplication: HE_DUMP_GIREFLTEST witness scene added");
-	}
-
-	// ── Landscape-in-a-mirror witness (HE_DUMP_GIREFLLANDSCAPE=1) ────────────
-	// A painted landscape with a Landscape Layer Blend material, and an upright
-	// mirror standing on it. A GI hit shades per instance with no texel to
-	// sample, so a landscape first reflected plain white (the layer-blend pin
-	// folded to nothing, and the FBM a real terrain material multiplies in
-	// whitened even the layers), and then — once the layers folded — ONE colour
-	// for the whole terrain, which flattens paint that varies across it.
-	//
-	// So the paint here deliberately varies: layer 0 is green × FBM everywhere,
-	// layer 1 is red in a BAND across the middle. The mirror must show green
-	// with a red band through it, at the same place the terrain has it. A
-	// uniformly green (or uniformly orange) mirror is the regression.
-	// HE_DUMP_GIREFLLANDSCAPE=2 floods the red layer over everything instead —
-	// the whole mirror must follow.
-	if (const char* lw = std::getenv("HE_DUMP_GIREFLLANDSCAPE"); lw && *lw && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		const bool paintRed = std::atoi(lw) >= 2;
-
-		MaterialAsset lm;
-		lm.type = HE::AssetType::Material;
-		lm.name = "GIReflLandscape";
-		{
-			HE::MaterialGraph g;
-			const int out = g.addNode(HE::MatNodeType::Output);
-			const int lb  = g.addNode(HE::MatNodeType::LandscapeLayerBlend);
-			g.findNode(lb)->s = "Grass\nClay";
-			// Layer 0: green × FBM — the mottling chain a real landscape uses,
-			// and the one that used to whiten the whole pin.
-			const int green = g.addNode(HE::MatNodeType::ConstColor);
-			g.findNode(green)->p[0] = 0.07f; g.findNode(green)->p[1] = 0.92f;
-			g.findNode(green)->p[2] = 0.33f;
-			const int fbm = g.addNode(HE::MatNodeType::Fbm);
-			const int mul = g.addNode(HE::MatNodeType::Multiply);
-			g.connect(green, 0, mul, 0);
-			g.connect(fbm,   0, mul, 1);
-			g.connect(mul,   0, lb,  0);
-			const int red = g.addNode(HE::MatNodeType::ConstColor);
-			g.findNode(red)->p[0] = 0.95f; g.findNode(red)->p[1] = 0.10f;
-			g.findNode(red)->p[2] = 0.05f;
-			g.connect(red, 0, lb, 1);
-			g.connect(lb,  0, out, HE::kMatOutputBaseColorPin);
-			lm.nodeGraphJson = HE::materialGraphToJson(g);
-		}
-		const HE::UUID lmId = contentManager().registerMaterial(std::move(lm));
-		contentManager().regenerateMaterialFromGraph(lmId); // codegen + approx fold
-
-		auto land = m_editorWorld->createEntity("GIReflLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f); // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 120.0f;
-		ltc.resolution  = 33;    // already 2ⁿ+1 → no resample
-		ltc.heightScale = 0.0f;  // flat: the colour is the whole point
-		ltc.seed        = 0;
-		ltc.weightRes   = 128;
-		ltc.dirty       = true;
-		TerrainPaint::ensureWeightmap(ltc);       // every texel on layer 0 (grass)
-		if (paintRed)
-			TerrainPaint::paint(ltc, 0.0f, 0.0f, /*Clay*/1, 200.0f, 1.0f, 1.0f);
-		else
-			// A band, not a disc: a straight edge in the mirror is unmistakable,
-			// and its POSITION is what proves the sample follows the hit point.
-			for (float z = -60.0f; z <= 60.0f; z += 3.0f)
-				TerrainPaint::paint(ltc, 0.0f, z, /*Clay*/1, 9.0f, 2.0f, 1.0f);
-		reg.emplace<TerrainComponent>(land, ltc);
-		reg.emplace<MaterialComponent>(land, MaterialComponent{ lmId });
-
-		MaterialAsset mirror;
-		mirror.type = HE::AssetType::Material;
-		mirror.name = "GIReflLandscapeMirror";
-		mirror.baseColor[0] = mirror.baseColor[1] = mirror.baseColor[2] = 0.9f;
-		mirror.metallic  = 1.0f;
-		// HE_DUMP_GIREFLROUGH overrides the mirror roughness: a near-mirror (the
-		// default) never opens the glossy cone, so it cannot show the sampling
-		// noise the GLOSSY tier is judged on. 0.3–0.5 is the band that does.
-		mirror.roughness = 0.05f;
-		if (const char* rr = std::getenv("HE_DUMP_GIREFLROUGH"); rr && *rr)
-			mirror.roughness = static_cast<float>(std::atof(rr));
-		const HE::UUID mirrorId = contentManager().registerMaterial(std::move(mirror));
-		auto addMirror = [&](const char* name, glm::vec3 pos, float yawDeg, glm::vec3 scale)
-		{
-			auto e = m_editorWorld->createEntity(name);
-			TransformComponent tf;
-			tf.position = pos;
-			tf.rotation = glm::vec3(0.0f, yawDeg, 0.0f);
-			tf.scale    = scale;
-			reg.emplace<TransformComponent>(e, tf);
-			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
-			reg.emplace<MaterialComponent>(e, MaterialComponent{ mirrorId });
-		};
-		// Camera-facing mirror: its reflected rays run straight back at the eye,
-		// which SCREEN-space tracing cannot resolve by construction (SSR's own
-		// facing gate rejects them and falls back to the sky cubemap). Only the
-		// ray-traced GI reflection answers here — so this is the one that shows
-		// whether a GI hit on the landscape carries the landscape's colour.
-		addMirror("GIReflLandscapeMirror", glm::vec3(0.0f, 306.0f, -22.0f), 0.0f,
-		          glm::vec3(24.0f, 12.0f, 0.4f));
-		// Yawed mirror: its rays run ACROSS the frame and land on terrain that is
-		// itself on screen — the case SSR can trace. Both techniques must show the
-		// same painted colour here.
-		addMirror("GIReflLandscapeMirrorAngled", glm::vec3(-24.0f, 305.0f, -12.0f), 55.0f,
-		          glm::vec3(18.0f, 10.0f, 0.4f));
-
-		// The headless dump renders from OnInit, BEFORE the main loop's
-		// SceneSystems::tickWorld — without this the terrain has no chunk
-		// entities yet and there is nothing for the rays to hit.
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		HE_LOG_INFO(Editor, "%s",
-			"EditorApplication: HE_DUMP_GIREFLLANDSCAPE witness scene added");
 	}
 
 	// ── Decal witness (HE_DUMP_DECALTEST=1): a grey floor slab with a red decal
@@ -7853,633 +7625,6 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			("EditorApplication: HE_DUMP_LIGHTONMESH witness scene added (" + mode + ")").c_str());
 	}
 
-	// ── Landscape layer-blend witness (HE_DUMP_LANDSCAPELAYERS=1) ────────────
-	// A flat landscape with a THREE-LAYER material (red / green / blue) and a
-	// painted weightmap: a green disc in the middle of a red field, with a blue
-	// stripe. Proves the whole chain — layer-blend codegen → per-draw weightmap
-	// binding → painted weights — lands on pixels, and the three colours make a
-	// wrong channel obvious at a glance.
-	//
-	// HE_DUMP_LAYEREDIT (below, AFTER WarmupMaterials) then re-authors that
-	// material's layers the way the Material Editor does — the "the blend works
-	// exactly once" case.
-	//
-	// HE_DUMP_LANDSCAPELAYERS=8 is the eight-layer variant (Thema 158): the same
-	// three discs plus yellow (layer 3, page 0), magenta (4), white (6) and
-	// orange (7) — the last three on the weightmap's SECOND page, which the
-	// renderer uploads as the right half of the one heLandscapeWeights texture.
-	// =12 adds lime (8), pink (9), brown (10) and navy (11) on the THIRD page,
-	// the right third of a 3:1 texture.
-	if (const char* ll = std::getenv("HE_DUMP_LANDSCAPELAYERS"); ll && *ll && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-
-		MaterialAsset lm;
-		lm.type = HE::AssetType::Material;
-		lm.name = "LayerBlendWitness";
-		HE::MaterialGraph g;
-		const int out = g.addNode(HE::MatNodeType::Output);
-		const int lb  = g.addNode(HE::MatNodeType::LandscapeLayerBlend);
-		const bool twelve = std::string_view(ll) == "12";
-		const bool eight  = twelve || std::string_view(ll) == "8";
-		g.findNode(lb)->s = twelve ? "Red\nGreen\nBlue\nYellow\nMagenta\nCyan\nWhite\nOrange\nLime\nPink\nBrown\nNavy"
-		                  : eight  ? "Red\nGreen\nBlue\nYellow\nMagenta\nCyan\nWhite\nOrange"
-		                           : "Red\nGreen\nBlue";
-		const float rgb[12][3] = { { 0.90f, 0.10f, 0.10f },
-		                           { 0.10f, 0.85f, 0.15f },
-		                           { 0.15f, 0.25f, 0.95f },
-		                           { 0.95f, 0.90f, 0.10f },
-		                           { 0.90f, 0.10f, 0.90f },
-		                           { 0.10f, 0.90f, 0.90f },
-		                           { 0.95f, 0.95f, 0.95f },
-		                           { 0.95f, 0.50f, 0.05f },
-		                           { 0.60f, 0.95f, 0.10f },
-		                           { 1.00f, 0.60f, 0.75f },
-		                           { 0.45f, 0.25f, 0.10f },
-		                           { 0.05f, 0.05f, 0.40f } };
-		for (int i = 0; i < (twelve ? 12 : eight ? 8 : 3); ++i)
-		{
-			const int c = g.addNode(HE::MatNodeType::ConstColor);
-			g.findNode(c)->p[0] = rgb[i][0];
-			g.findNode(c)->p[1] = rgb[i][1];
-			g.findNode(c)->p[2] = rgb[i][2];
-			g.connect(c, 0, lb, i);
-		}
-		g.connect(lb, 0, out, HE::kMatOutputBaseColorPin);
-		lm.nodeGraphJson = HE::materialGraphToJson(g);
-		const HE::MatShaderGen gen = HE::generateFragment(g);
-		lm.customShaderFragGlsl = gen.glsl;
-		lm.customShaderGBufGlsl = gen.glslGBuffer;
-		lm.customShaderVertGlsl = gen.vertexBody;
-		lm.customShaderDispGlsl = gen.displacementBody;
-		lm.blendMode            = gen.blendMode;
-		lm.domain               = gen.domain;
-		lm.graphLayerNames      = gen.layerNames;
-		const HE::UUID lmId = contentManager().registerMaterial(std::move(lm));
-		s_layerMatId = lmId;
-
-		auto land = m_editorWorld->createEntity("LayerLandscape");
-		TransformComponent ltf;
-		// HE_DUMP_LANDY moves the witness landscape off y=300 (Thema 159: the GI
-		// G-buffer stores world positions as half floats, quantised by height).
-		const char* landY = std::getenv("HE_DUMP_LANDY");
-		ltf.position = glm::vec3(0.0f, landY && *landY ? static_cast<float>(std::atof(landY)) : 300.0f, 0.0f); // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 100.0f;
-		ltc.resolution = 33;      // already 2ⁿ+1 → no resample
-		ltc.heightScale = 0.0f;   // flat: the colours are the whole point
-		ltc.seed = 0;
-		ltc.weightRes = 128;
-		ltc.dirty = true;
-		TerrainPaint::ensureWeightmap(ltc);
-		TerrainPaint::paint(ltc,   0.0f,  0.0f, /*Green*/1, 22.0f, 6.0f, 1.0f);
-		TerrainPaint::paint(ltc, -34.0f, 20.0f, /*Blue*/ 2, 12.0f, 4.0f, 1.0f);
-		if (eight)
-		{
-			TerrainPaint::paint(ltc,  34.0f, -30.0f, /*Yellow*/  3, 9.0f, 3.0f, 1.0f);
-			TerrainPaint::paint(ltc,  34.0f,  30.0f, /*Magenta*/ 4, 9.0f, 3.0f, 1.0f);
-			TerrainPaint::paint(ltc, -34.0f, -30.0f, /*White*/   6, 9.0f, 3.0f, 1.0f);
-			TerrainPaint::paint(ltc,   0.0f,  40.0f, /*Orange*/  7, 7.0f, 2.0f, 1.0f);
-		}
-		if (twelve)   // the third weight page: the right third of the 3:1 map
-		{
-			TerrainPaint::paint(ltc,   0.0f, -36.0f, /*Lime*/    8, 7.0f, 2.0f, 1.0f);
-			TerrainPaint::paint(ltc, -36.0f,  -5.0f, /*Pink*/    9, 7.0f, 3.0f, 1.0f);
-			TerrainPaint::paint(ltc,  34.0f,   0.0f, /*Brown*/  10, 8.0f, 2.0f, 1.0f);
-			TerrainPaint::paint(ltc,  20.0f,  46.0f, /*Navy*/   11, 4.0f, 2.0f, 1.0f);
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		reg.emplace<MaterialComponent>(land, MaterialComponent{ lmId });
-		// The headless dump renders from OnInit, BEFORE the main loop's
-		// SceneSystems::tickWorld — without this the terrain has no chunk
-		// entities yet and there is simply nothing to draw.
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_LANDSCAPELAYERS witness landscape added "
-			"(%d layers, weightmap %ux%u)", twelve ? 12 : eight ? 8 : 3,
-			static_cast<unsigned>(TerrainPaint::weightPageCount(ltc)) * ltc.weightRes,
-			ltc.weightRes);
-	}
-
-	// ── GI height-field shadow witness (HE_DUMP_GIHFTEST=1) ─────────────────────
-	// A 300 m landscape with hills (a ridge, two rounded hills) and three crates standing on it, default
-	// material. With GI on, the sun shadows of the hills on the ground and on each other come from the RT
-	// mask; scripts/he_gi_hf_check.py dumps it with the landscape traced as meshes and as a height field
-	// (HE_GI_HEIGHTFIELD=0/1) and diffs the pictures. Use HE_DUMP_SKYTEST with a low TOD for long shadows.
-	if (const char* hw = std::getenv("HE_DUMP_GIHFTEST"); hw && *hw && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		auto land = m_editorWorld->createEntity("GiHfLandscape");
-		reg.emplace<TransformComponent>(land, TransformComponent{});
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 300.0f;
-		ltc.resolution  = 257;
-		ltc.heightScale = 0.0f;
-		ltc.seed        = 0;
-		ltc.dirty       = true;
-		ltc.sculptHeights.resize(static_cast<size_t>(ltc.resolution) * ltc.resolution);
-		auto hillAt = [&](float x, float z) {
-			auto bump = [](float x, float z, float cx, float cz, float r, float h) {
-				const float d = std::sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / r;
-				return d >= 1.0f ? 0.0f : h * 0.5f * (1.0f + std::cos(d * 3.14159265f));
-			};
-			float h = 1.5f * std::sin(x * 0.05f) * std::cos(z * 0.04f);
-			h += bump(x, z, -40.0f, -30.0f, 70.0f, 28.0f);
-			h += bump(x, z,  50.0f,  40.0f, 45.0f, 16.0f);
-			// a ridge along X at z = 60
-			h += 22.0f * std::exp(-((z - 60.0f) * (z - 60.0f)) / (2.0f * 8.0f * 8.0f)) * (0.5f + 0.5f * std::cos(x * 0.03f));
-			return h;
-		};
-		for (uint32_t zi = 0; zi < ltc.resolution; ++zi)
-			for (uint32_t xi = 0; xi < ltc.resolution; ++xi)
-			{
-				const float x = -150.0f + 300.0f * float(xi) / float(ltc.resolution - 1);
-				const float z = -150.0f + 300.0f * float(zi) / float(ltc.resolution - 1);
-				ltc.sculptHeights[static_cast<size_t>(zi) * ltc.resolution + xi] = hillAt(x, z);
-			}
-		reg.emplace<TerrainComponent>(land, ltc);
-		const glm::vec2 crates[3] = { { -100.0f, 20.0f }, { 20.0f, -60.0f }, { 90.0f, 80.0f } };
-		for (const glm::vec2& c : crates)
-		{
-			auto e = m_editorWorld->createEntity("GiHfCrate");
-			TransformComponent tc;
-			tc.position = glm::vec3(c.x, hillAt(c.x, c.y) + 2.0f, c.y);
-			tc.scale    = glm::vec3(4.0f);
-			reg.emplace<TransformComponent>(e, tc);
-			reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
-		}
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // the dump renders before the first tick
-		HE_LOG_INFO(Editor, "%s", "EditorApplication: HE_DUMP_GIHFTEST landscape with hills and three crates added");
-	}
-
-	// ── Texture-array witness (HE_DUMP_TEXARRAY=1, Thema 158 Schritt 3) ──────
-	// A flat 100 m landscape at y=300 with an UNLIT graph material that reads the
-	// three engine texture arrays (T_Landscape_{Albedo,Normal,Mask}_Array, five
-	// slices each) plus one plain 2D texture — all four heTexP slots live, three
-	// of them sampler2DArray. Five stripes across U = slices 0..4 (Grass, Dirt,
-	// Rock, Snow, WetGround); four bands across V = Albedo array / Normal array /
-	// Mask array / the 2D Rock albedo. Unlit, so the frame IS the sampled texels
-	// and no lighting difference between backends can fake or hide a slice.
-	// HE_DUMP_TEXARRAY=slice2 is the negative control: every stripe reads slice 2
-	// (Rock), so only the stripes that were NOT Rock may change. =fallback swaps
-	// the bands for the mismatch paths (missing array, 2D asset in an array slot,
-	// array asset in a 2D slot) — see below.
-	if (const char* ta = std::getenv("HE_DUMP_TEXARRAY"); ta && *ta && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		const bool fixedSlice = std::string_view(ta) == "slice2";
-
-		HE::MaterialGraph g;
-		const int out = g.addNode(HE::MatNodeType::Output);
-		g.findNode(out)->p[0] = 0.0f; // unlit
-		const int raw = g.addNode(HE::MatNodeType::UV);           // 0..1 over the terrain
-		const int uvT = g.addNode(HE::MatNodeType::UV);           // the texture's tiling
-		g.findNode(uvT)->p[0] = g.findNode(uvT)->p[1] = 10.0f;
-		const int split = g.addNode(HE::MatNodeType::SplitRGBA);
-		g.connect(raw, 0, split, 0);
-		// slice = u * 5 - 0.5: rounded to the nearest layer by the node, that is
-		// floor(u * 5) — five equal stripes, one per slice.
-		int slice = -1;
-		if (fixedSlice)
-		{
-			slice = g.addNode(HE::MatNodeType::ConstFloat);
-			g.findNode(slice)->p[0] = 2.0f;
-		}
-		else
-		{
-			const int five = g.addNode(HE::MatNodeType::ConstFloat);
-			g.findNode(five)->p[0] = 5.0f;
-			const int half = g.addNode(HE::MatNodeType::ConstFloat);
-			g.findNode(half)->p[0] = 0.5f;
-			const int mul = g.addNode(HE::MatNodeType::Multiply);
-			g.connect(split, 0, mul, 0);
-			g.connect(five, 0, mul, 1);
-			slice = g.addNode(HE::MatNodeType::Subtract);
-			g.connect(mul, 0, slice, 0);
-			g.connect(half, 0, slice, 1);
-		}
-		// HE_DUMP_TEXARRAY=fallback drives every MISMATCH path instead: band 1 reads a
-		// missing array (→ the backend's white array), band 2 a plain 2D asset through
-		// an array slot (→ a one-slice array, every slice clamped to 0 = Rock), band 3
-		// the real albedo array, band 4 that ARRAY asset through a 2D slot (→ slice 0,
-		// Grass, in every stripe).
-		const bool fallback = std::string_view(ta) == "fallback";
-		const char* kArrays[3] = { "Engine/Textures/Landscape/T_Landscape_Albedo_Array.hasset",
-		                           "Engine/Textures/Landscape/T_Landscape_Normal_Array.hasset",
-		                           "Engine/Textures/Landscape/T_Landscape_Mask_Array.hasset" };
-		if (fallback)
-		{
-			kArrays[0] = "Engine/Textures/Landscape/T_Landscape_Missing_Array.hasset";
-			kArrays[1] = "Engine/Textures/Landscape/T_Landscape_Rock_Albedo.hasset";
-			kArrays[2] = "Engine/Textures/Landscape/T_Landscape_Albedo_Array.hasset";
-		}
-		int band[4];
-		for (int i = 0; i < 3; ++i)
-		{
-			band[i] = g.addNode(HE::MatNodeType::TextureArraySample);
-			g.findNode(band[i])->s = kArrays[i];
-			g.connect(uvT, 0, band[i], 0);
-			g.connect(slice, 0, band[i], 1);
-		}
-		band[3] = g.addNode(HE::MatNodeType::TextureSample);
-		g.findNode(band[3])->s = fallback ? "Engine/Textures/Landscape/T_Landscape_Albedo_Array.hasset"
-		                                  : "Engine/Textures/Landscape/T_Landscape_Rock_Albedo.hasset";
-		g.connect(uvT, 0, band[3], 0);
-		// Normal Map Array on the Normal pin: compiled and bound on every backend
-		// even though an unlit frame does not show it.
-		const int nrm = g.addNode(HE::MatNodeType::NormalMapArraySample);
-		g.findNode(nrm)->s = kArrays[1];
-		g.connect(uvT, 0, nrm, 0);
-		g.connect(slice, 0, nrm, 1);
-		g.connect(nrm, 0, out, HE::kMatOutputNormalPin);
-		// Bands across V: v < 0.25 → Albedo, < 0.5 → Normal, < 0.75 → Mask, else 2D.
-		int pick = band[3];
-		for (int i = 2; i >= 0; --i)
-		{
-			const int edge = g.addNode(HE::MatNodeType::ConstFloat);
-			g.findNode(edge)->p[0] = 0.25f * static_cast<float>(i + 1);
-			const int less = g.addNode(HE::MatNodeType::Less);
-			g.connect(split, 1, less, 0);
-			g.connect(edge, 0, less, 1);
-			const int sel = g.addNode(HE::MatNodeType::If);
-			g.connect(less, 0, sel, 0);
-			g.connect(band[i], 0, sel, 1);
-			g.connect(pick, 0, sel, 2);
-			pick = sel;
-		}
-		g.connect(pick, 0, out, HE::kMatOutputBaseColorPin);
-
-		MaterialAsset am;
-		am.type = HE::AssetType::Material;
-		am.name = "TextureArrayWitness";
-		am.nodeGraphJson = HE::materialGraphToJson(g);
-		const HE::MatShaderGen gen = HE::generateFragment(g);
-		am.customShaderFragGlsl = gen.glsl;
-		am.customShaderGBufGlsl = gen.glslGBuffer;
-		am.customShaderVertGlsl = gen.vertexBody;
-		am.customShaderDispGlsl = gen.displacementBody;
-		am.blendMode            = gen.blendMode;
-		am.domain               = gen.domain;
-		am.graphTexturePaths    = gen.textures;
-		const HE::UUID amId = contentManager().registerMaterial(std::move(am));
-
-		auto land = m_editorWorld->createEntity("TextureArrayLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f); // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 100.0f;
-		ltc.resolution = 33;
-		ltc.heightScale = 0.0f;
-		ltc.seed = 0;
-		ltc.dirty = true;
-		reg.emplace<TerrainComponent>(land, ltc);
-		reg.emplace<MaterialComponent>(land, MaterialComponent{ amId });
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TEXARRAY witness landscape added "
-			"(%s, %zu graph textures, array mask %u)",
-			fallback ? "fallback paths" : fixedSlice ? "slice 2 everywhere" : "slices 0..4",
-			gen.textures.size(), gen.textureArrayMask);
-	}
-
-	// ── Texture-bombing witness (HE_DUMP_TEXBOMB=1, Thema 158 Schritt 4) ─────
-	// The same flat, UNLIT 100 m landscape as HE_DUMP_TEXARRAY: five stripes across
-	// U = slices 0..4 of the engine arrays, texture tiling 10. Four bands across V:
-	//   1  the PLAIN Albedo array read — the reference, it repeats every tile;
-	//   2  the Albedo array through Texture Array Bombing;
-	//   3  (N.x, height, N.z) — the Normal Map Array Bombing output's world X/Z
-	//      packed around the bombed Mask's height (B). The placeholder normal IS the
-	//      height's slope, so the image gradient of G must follow R and B in every
-	//      hex: a hex whose normal were turned the wrong way, or read on another
-	//      grid, breaks that correlation;
-	//   4  the Mask array through Texture Array Bombing.
-	// =off is the negative control for the repetition measure (bands 2..4 read
-	// plainly), =seed7 moves every bombed hex (band 1 must stay put), =mismatch
-	// reads the normal on another seed than the height (the correlation must drop).
-	if (const char* tb = std::getenv("HE_DUMP_TEXBOMB"); tb && *tb && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		const std::string_view mode(tb);
-		const bool off      = mode == "off";
-		const float seed    = mode == "seed7" ? 7.0f : 0.0f;
-		const float nrmSeed = mode == "mismatch" ? seed + 1.0f : seed;
-
-		HE::MaterialGraph g;
-		const int out = g.addNode(HE::MatNodeType::Output);
-		g.findNode(out)->p[0] = 0.0f; // unlit
-		const int raw = g.addNode(HE::MatNodeType::UV);
-		const int uvT = g.addNode(HE::MatNodeType::UV);
-		g.findNode(uvT)->p[0] = g.findNode(uvT)->p[1] = 10.0f;
-		const int split = g.addNode(HE::MatNodeType::SplitRGBA);
-		g.connect(raw, 0, split, 0);
-		auto constF = [&](float v) {
-			const int c = g.addNode(HE::MatNodeType::ConstFloat);
-			g.findNode(c)->p[0] = v;
-			return c;
-		};
-		// slice = u * 5 - 0.5 → floor(u * 5) after the node's rounding.
-		const int mul5 = g.addNode(HE::MatNodeType::Multiply);
-		g.connect(split, 0, mul5, 0);
-		g.connect(constF(5.0f), 0, mul5, 1);
-		const int slice = g.addNode(HE::MatNodeType::Subtract);
-		g.connect(mul5, 0, slice, 0);
-		g.connect(constF(0.5f), 0, slice, 1);
-		auto read = [&](HE::MatNodeType bombed, HE::MatNodeType plain, const char* path, float s) {
-			const int n = g.addNode(off ? plain : bombed);
-			g.findNode(n)->s = path;
-			if (!off) g.findNode(n)->p[2] = s;
-			g.connect(uvT, 0, n, 0);
-			g.connect(slice, 0, n, 1);
-			return n;
-		};
-		const char* kAlb = "Engine/Textures/Landscape/T_Landscape_Albedo_Array.hasset";
-		const char* kNrm = "Engine/Textures/Landscape/T_Landscape_Normal_Array.hasset";
-		const char* kMsk = "Engine/Textures/Landscape/T_Landscape_Mask_Array.hasset";
-		int band[4];
-		band[0] = g.addNode(HE::MatNodeType::TextureArraySample);
-		g.findNode(band[0])->s = kAlb;
-		g.connect(uvT, 0, band[0], 0);
-		g.connect(slice, 0, band[0], 1);
-		band[1] = read(HE::MatNodeType::TextureArrayBombSample, HE::MatNodeType::TextureArraySample, kAlb, seed);
-		band[3] = read(HE::MatNodeType::TextureArrayBombSample, HE::MatNodeType::TextureArraySample, kMsk, seed);
-		const int nrm = read(HE::MatNodeType::NormalMapArrayBombSample, HE::MatNodeType::NormalMapArraySample,
-		                     kNrm, nrmSeed);
-		// Band 3: (N.x * 0.5 + 0.5, height, N.z * 0.5 + 0.5).
-		const int nSplit = g.addNode(HE::MatNodeType::SplitRGBA);
-		g.connect(nrm, 0, nSplit, 0);
-		const int mSplit = g.addNode(HE::MatNodeType::SplitRGBA);
-		g.connect(band[3], 0, mSplit, 0);
-		auto toUnit = [&](int pin) {
-			const int m = g.addNode(HE::MatNodeType::Multiply);
-			g.connect(nSplit, pin, m, 0);
-			g.connect(constF(0.5f), 0, m, 1);
-			const int a = g.addNode(HE::MatNodeType::Add);
-			g.connect(m, 0, a, 0);
-			g.connect(constF(0.5f), 0, a, 1);
-			return a;
-		};
-		band[2] = g.addNode(HE::MatNodeType::Combine3);
-		g.connect(toUnit(0), 0, band[2], 0);
-		g.connect(mSplit, 2, band[2], 1);
-		g.connect(toUnit(2), 0, band[2], 2);
-		int pick = band[3];
-		for (int i = 2; i >= 0; --i)
-		{
-			const int less = g.addNode(HE::MatNodeType::Less);
-			g.connect(split, 1, less, 0);
-			g.connect(constF(0.25f * static_cast<float>(i + 1)), 0, less, 1);
-			const int sel = g.addNode(HE::MatNodeType::If);
-			g.connect(less, 0, sel, 0);
-			g.connect(band[i], 0, sel, 1);
-			g.connect(pick, 0, sel, 2);
-			pick = sel;
-		}
-		g.connect(pick, 0, out, HE::kMatOutputBaseColorPin);
-
-		MaterialAsset am;
-		am.type = HE::AssetType::Material;
-		am.name = "TextureBombWitness";
-		am.nodeGraphJson = HE::materialGraphToJson(g);
-		const HE::MatShaderGen gen = HE::generateFragment(g);
-		am.customShaderFragGlsl = gen.glsl;
-		am.customShaderGBufGlsl = gen.glslGBuffer;
-		am.customShaderVertGlsl = gen.vertexBody;
-		am.customShaderDispGlsl = gen.displacementBody;
-		am.blendMode            = gen.blendMode;
-		am.domain               = gen.domain;
-		am.graphTexturePaths    = gen.textures;
-		const HE::UUID amId = contentManager().registerMaterial(std::move(am));
-
-		auto land = m_editorWorld->createEntity("TextureBombLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f);
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 100.0f;
-		ltc.resolution = 33;
-		ltc.heightScale = 0.0f;
-		ltc.seed = 0;
-		ltc.dirty = true;
-		reg.emplace<TerrainComponent>(land, ltc);
-		reg.emplace<MaterialComponent>(land, MaterialComponent{ amId });
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		size_t grids = 0;
-		for (size_t at = gen.glsl.find("heBombGrid(n"); at != std::string::npos;
-		     at = gen.glsl.find("heBombGrid(n", at + 1)) ++grids;
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TEXBOMB witness landscape added "
-			"(mode %s, %zu graph textures, array mask %u, %zu hex grid(s))",
-			tb, gen.textures.size(), gen.textureArrayMask, grids);
-	}
-
-	// ── Foliage witness (HE_DUMP_FOLIAGETEST=<N>, Thema 163 Schritt 2c) ─────────
-	// A flat landscape with ONE foliage layer of N instances of a built-in mesh,
-	// so the cost of scattered vegetation (extract, cull, sort, batch, draw) has
-	// a repeatable subject and the picture before/after a rendering change can
-	// be compared. The instances are scattered here, synchronously, and the time
-	// FoliageSystem took goes into the log together with the count it really
-	// placed (the density is derived from N and the area, so it is N).
-	//   HE_DUMP_FOLIAGESIZE=<m>        terrain side, default 400 m, centred on 0,0,0
-	//   HE_DUMP_FOLIAGEDIST=<m>        drawDistance, default 1e6 (every instance
-	//                                  is in range; a small value is the "only a
-	//                                  part is in range" case)
-	//   HE_DUMP_FOLIAGEMESH=cube|sphere  default cube
-	//   HE_DUMP_FOLIAGESCALE=<min>,<max> instance scale, default 0.5,1.0
-	//   HE_DUMP_FOLIAGESEED=<n>        scatter seed, default 42
-	//   HE_DUMP_FOLIAGELOD=<from>[:mesh[:density]],...  detail levels, see below
-	// The camera is the dump's own (HE_DUMP_CAMX/CAMY/CAMZ/PITCH/YAW); a view
-	// over the middle of the field is CAMX=0 CAMY=40 CAMZ=-120 PITCH=-20.
-	if (const char* ft = std::getenv("HE_DUMP_FOLIAGETEST"); ft && *ft && m_editorWorld)
-	{
-		auto envF = [](const char* k, float d)
-		{ const char* v = std::getenv(k); return v && *v ? static_cast<float>(std::atof(v)) : d; };
-		const long  want = std::max(1L, std::atol(ft));
-		const float side = std::max(10.0f, envF("HE_DUMP_FOLIAGESIZE", 400.0f));
-		const bool  sphere = [] { const char* m = std::getenv("HE_DUMP_FOLIAGEMESH");
-		                          return m && std::string_view(m) == "sphere"; }();
-		float scaleMin = 0.5f, scaleMax = 1.0f;
-		if (const char* sc = std::getenv("HE_DUMP_FOLIAGESCALE"); sc && *sc)
-		{
-			const char* comma = std::strchr(sc, ',');
-			scaleMin = static_cast<float>(std::atof(sc));
-			scaleMax = comma ? static_cast<float>(std::atof(comma + 1)) : scaleMin;
-		}
-
-		auto& reg  = m_editorWorld->registry();
-		auto  land = m_editorWorld->createEntity("FoliageTestField");
-		reg.emplace<TransformComponent>(land, TransformComponent{});
-		TerrainComponent ftc;
-		ftc.sizeX = ftc.sizeZ = side;
-		ftc.resolution  = 129;
-		ftc.heightScale = 0.0f;    // flat: terrainHeightAt is 0 everywhere
-		ftc.seed        = 0;
-		ftc.dirty       = true;
-		reg.emplace<TerrainComponent>(land, ftc);
-		FoliageComponent fol;
-		FoliageLayer&    fl = fol.layers[0];
-		fl.meshAssetId  = sphere ? HE::UUID{ 257ULL, 1ULL } : HE::kDefaultCubeMeshId;
-		// +0.5: the scatter takes int(area * density), and float rounding must
-		// not cost the last instance.
-		fl.density      = (static_cast<float>(want) + 0.5f) / (side * side);
-		fl.seed         = static_cast<int>(envF("HE_DUMP_FOLIAGESEED", 42.0f));
-		fl.minScale     = scaleMin;
-		fl.maxScale     = scaleMax;
-		fl.drawDistance = envF("HE_DUMP_FOLIAGEDIST", 1.0e6f);
-		fl.dirty        = true;
-		// HE_DUMP_FOLIAGEMAT=graph: the layer carries a node-graph material (one flat
-		// magenta ConstColor, no animation) instead of the built-in PBR. A backend that
-		// instances the batch with its built-in program draws it grey; one that keeps
-		// the material draws it magenta, once per instance (Thema 163 Teil 2b, GL gate).
-		// =wind adds a Wind Sway node on the WPO pin (the Foliage template's vertex), so
-		// the batch exercises the instanced WPO vertex (Thema 182, 2e). The offset is
-		// windSpeed * 0.1 m at the top of a 1 m bend: pin it with HE_DUMP_WINDSPEED and
-		// HE_SKY_TIME (the graph's clock), and A/B against HE_GRAPH_INSTANCING=0.
-		const char* fm = std::getenv("HE_DUMP_FOLIAGEMAT");
-		const bool  windMat = fm && std::string_view(fm) == "wind";
-		// =displace puts a constant height (HE_DUMP_DISPCONST metres, default 0.1) on the
-		// Displacement pin: on a tessellating GL the batch must draw per instance as
-		// patches, not as one GL_TRIANGLES instanced call a tessellation program rejects
-		// (Thema 207, step 9). A/B against HE_TESSELLATION=0 (untessellated, instanced).
-		const bool  dispMat = fm && std::string_view(fm) == "displace";
-		// =masked cuts every other cell of an 8x8 checker out of each face (Masked blend mode, cutoff 0.5): the alpha-cut
-		// foliage witness for the TAA / upscaler velocity behind the holes (Hive 356 step 6, HE_TAA_STATICVEL).
-		const bool  maskMat = fm && std::string_view(fm) == "masked";
-		if (fm && (std::string_view(fm) == "graph" || windMat || dispMat || maskMat))
-		{
-			MaterialAsset mat;
-			mat.type = HE::AssetType::Material;
-			mat.name = windMat ? "FoliageWindTest" : dispMat ? "FoliageDisplaceTest" : maskMat ? "FoliageMaskedTest" : "FoliageGraphTest";
-			HE::MaterialGraph g;
-			const int out = g.addNode(HE::MatNodeType::Output);
-			const int col = g.addNode(HE::MatNodeType::ConstColor);
-			g.findNode(col)->p[0] = 0.9f; g.findNode(col)->p[1] = 0.1f; g.findNode(col)->p[2] = 0.8f;
-			g.connect(col, 0, out, 0);
-			if (windMat)
-				g.connect(g.addNode(HE::MatNodeType::WindSway), 0, out, HE::kMatOutputWPOPin);
-			if (maskMat)
-			{
-				g.findNode(out)->p[1] = static_cast<float>(HE::MatBlendMode::Masked);
-				g.findNode(out)->p[2] = 0.5f;
-				const int uv = g.addNode(HE::MatNodeType::UV);   // explicit: an unwired UV pin may read zero
-				const int ck = g.addNode(HE::MatNodeType::Checker);
-				g.connect(uv, 0, ck, 0);
-				g.connect(ck, 0, out, HE::kMatOutputOpacityPin);
-			}
-			if (dispMat)
-			{
-				const char* dc = std::getenv("HE_DUMP_DISPCONST");
-				const int height = g.addNode(HE::MatNodeType::ConstFloat);
-				g.findNode(height)->p[0] = (dc && *dc) ? static_cast<float>(std::atof(dc)) : 0.1f;
-				g.connect(height, 0, out, HE::kMatOutputDisplacementPin);
-				HE::MatTessSettings& t = g.findNode(out)->tess;
-				t.maxFactor = 8.0f; t.fadeNear = 20.0f; t.fadeFar = 60.0f; t.maxDisplacement = 1.0f;
-			}
-			mat.nodeGraphJson = HE::materialGraphToJson(g);
-			const HE::MatShaderGen gen = HE::generateFragment(g);
-			mat.customShaderFragGlsl = gen.glsl;
-			mat.customShaderGBufGlsl = gen.glslGBuffer;
-			mat.customShaderVertGlsl = gen.vertexBody;
-			mat.customShaderDispGlsl = gen.displacementBody;
-			mat.blendMode            = gen.blendMode;
-			mat.domain               = gen.domain;
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGEMAT=%s (vertex body %zu chars)",
-			            fm, gen.vertexBody.size());
-			fl.materialAssetId = contentManager().registerMaterial(std::move(mat));
-		}
-		// HE_DUMP_FOLIAGELOD=<from>[:cube|sphere|card[:density]],... adds detail levels
-		// (Thema 182, 3a): e.g. "30:sphere,60:card:0.5". A level without a mesh only thins
-		// the layer's. "card" is the engine's cross-card FILE, loaded here so the witness
-		// also shows that it ships; the log line says whether it resolved.
-		if (const char* fd = std::getenv("HE_DUMP_FOLIAGELOD"); fd && *fd)
-		{
-			std::string spec(fd);
-			for (size_t at = 0; at < spec.size() && fl.lods.size() < FoliageLayer::kMaxLods;)
-			{
-				const size_t end = std::min(spec.find(',', at), spec.size());
-				const std::string item = spec.substr(at, end - at);
-				at = end + 1;
-				FoliageLod d;
-				d.distance = static_cast<float>(std::atof(item.c_str()));
-				const size_t c1 = item.find(':');
-				if (c1 != std::string::npos)
-				{
-					const size_t c2 = item.find(':', c1 + 1);
-					const std::string mesh = item.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
-					if (mesh == "cube")   d.meshAssetId = HE::kDefaultCubeMeshId;
-					if (mesh == "sphere")   // an engine FILE too: not resident until loaded
-						d.meshAssetId = contentManager().loadAsset("Engine/Meshes/Sphere.hasset");
-					if (mesh == "card")
-					{
-						const HE::UUID card = contentManager().loadAsset("Engine/Meshes/CrossCard.hasset");
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGELOD cross card %s",
-						            card == HE::kEngineCrossCardMeshId ? "loaded with its engine UUID" : "NOT loaded");
-						d.meshAssetId = HE::kEngineCrossCardMeshId;
-					}
-					if (c2 != std::string::npos) d.density = std::clamp(static_cast<float>(std::atof(item.c_str() + c2 + 1)), 0.0f, 1.0f);
-				}
-				fl.lods.push_back(d);
-			}
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGELOD %zu level(s) from '%s'", fl.lods.size(), fd);
-		}
-		// HE_DUMP_FOLIAGEIMPOSTOR=<from>:<card path>:<material path> adds a baked impostor level
-		// (Thema 331 S4): the card and its cut-out material are project files, loaded by
-		// path, so the dump needs the project in the config (LastProjectPath). The log line
-		// says whether the three assets (card, material, its atlas) resolved; this is how
-		// the far level is seen on a backend the editor loop cannot drive headless (GL).
-		if (const char* ip = std::getenv("HE_DUMP_FOLIAGEIMPOSTOR"); ip && *ip && fl.lods.size() < FoliageLayer::kMaxLods)
-		{
-			const std::string spec(ip);
-			const size_t c1 = spec.find(':'), c2 = c1 == std::string::npos ? c1 : spec.find(':', c1 + 1);
-			if (c2 != std::string::npos)
-			{
-				FoliageLod d;
-				d.distance = static_cast<float>(std::atof(spec.c_str()));
-				d.meshAssetId     = contentManager().loadAsset(spec.substr(c1 + 1, c2 - c1 - 1));
-				d.materialAssetId = contentManager().loadAsset(spec.substr(c2 + 1));
-				const MaterialAsset* im = contentManager().getMaterial(d.materialAssetId);
-				const std::string atlas = im && !im->texturePaths.empty() ? im->texturePaths[0] : std::string{};
-				const HE::UUID atlasId = atlas.empty() ? HE::UUID{} : contentManager().loadAsset(atlas);
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGEIMPOSTOR card %s, material %s, atlas '%s' %s",
-				            d.meshAssetId == HE::UUID{} ? "NOT loaded" : "loaded",
-				            d.materialAssetId == HE::UUID{} ? "NOT loaded" : "loaded", atlas.c_str(),
-				            atlasId == HE::UUID{} ? "NOT loaded" : "loaded");
-				fl.lods.push_back(d);
-			}
-		}
-		reg.emplace<FoliageComponent>(land, fol);
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		const auto t0 = std::chrono::steady_clock::now();
-		FoliageSystem::update(*m_editorWorld);
-		const double scatterMs = std::chrono::duration<double, std::milli>(
-			std::chrono::steady_clock::now() - t0).count();
-		const FoliageLayer& placedFol = reg.get<FoliageComponent>(land).layers[0];
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGETEST witness field added "
-			"(%zu instances placed of %ld asked, %s, %.0f m square, scale %.2f-%.2f, "
-			"drawDistance %.0f, scatter %.1f ms)",
-			placedFol.cachedInstances.size(), want, sphere ? "sphere" : "cube", side,
-			placedFol.minScale, placedFol.maxScale, placedFol.drawDistance, scatterMs);
-	}
-
-	// ── Auto landscape material witness (HE_DUMP_AUTOLAND, Thema 158 Schritt 5) ─
-	// A 128 m landscape at y=300 whose relief is ANALYTIC, so every column's
-	// expected layer is known: a flat plain (x < -24), a smoothstep ramp up to a
-	// 40 m plateau (-24..8, slope 0 → ~62° → 0), the plateau (x > 8). Constant
-	// along Z. Snow Height is moved to y=320 (the shipped default, 60 m, assumes a
-	// terrain at y=0), so snow covers the plateau and the upper ramp, rock the
-	// steep middle, grass/dirt and puddles the plain.
-	//   =1 / lit   the SHIPPED asset, loaded by path (Engine/Materials/
-	//              M_AutoLandscape.hasset — fixed UUID, Engine/ prefix, regenerate
-	//              on load), through a Material Instance overriding Snow Height
-	//   =nobomb    the same instance with the "Texture Bombing" switch off (its own
-	//              permutation): the negative control for the repetition measure
-	//   =masks     unlit, R = rock, G = snow, B = standing water (builder graph)
-	//   =ground    unlit, R = dirt, G = wet ground, B = flat (builder graph)
-	//   =normal    unlit, the final world normal * 0.5 + 0.5 (builder graph)
-	//   =surface   unlit, R = AO, G = roughness (builder graph)
-	//   =builtin   the same relief with the engine's default terrain material:
-	//              the control that separates lighting/shadow differences
-	//              between backends from the material's
-	//   =plaingraph a lit graph material that is only a constant grey: the
-	//              graph lighting path without textures or normal map
 	// HE_DUMP_TILEWORLD=<pack file>[,<texture group 0..3>]: a TILE landscape in the dump scene (LandscapeWorldComponent, Thema 326),
 	// through the editor's own runtime, provider and renderer. The pack is any landscape pack (landscape_gpu_check --write-pack
 	// writes a small painted one). The tiles are streamed in before the capture, further down.
@@ -8492,1549 +7637,24 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			group = std::atoi(packFile.c_str() + comma + 1);
 			packFile.resize(comma);
 		}
+		// HE_DUMP_TILEWORLDGEN=<tiles a side>,<height range m>[,<sea level m>]: the pack is written first when there is none, as
+		// the procedural world Create makes (hills and a sea, for a witness that needs relief far from the camera).
+		if (const char* gen = std::getenv("HE_DUMP_TILEWORLDGEN"); gen && *gen && !std::filesystem::exists(packFile))
+		{
+			HE::ProceduralLandscapeParams pp;
+			std::sscanf(gen, "%d,%f,%f", &pp.tilesX, &pp.heightScale, &pp.seaLevelM);
+			pp.tilesZ = pp.tilesX;
+			const HE::LandscapeBuildResult br = HE::buildProceduralPack(packFile, pp);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWORLDGEN %s a %d x %d tile world as %s", br.ok ? "wrote" : "COULD NOT WRITE", pp.tilesX, pp.tilesZ, packFile.c_str());
+		}
 		const Entity e = m_editorWorld->createEntity("TileLandscape");
 		LandscapeWorldComponent lw;
 		lw.pack = packFile;
 		lw.textureGroup = group;
 		m_editorWorld->registry().emplace<LandscapeWorldComponent>(e, lw);
 	}
-	if (const char* al = std::getenv("HE_DUMP_AUTOLAND"); al && *al && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		const std::string_view mode(al);
-		const bool masks   = mode == "masks";
-		const bool ground  = mode == "ground";
-		const bool noBomb  = mode == "nobomb";
-		const bool builtin = mode == "builtin";
-		const bool normalV = mode == "normal";
-		const bool surface = mode == "surface";
-		const bool baseCol = mode == "basecolor";   // unlit albedo: what the far-landscape bake photographs
-		// HE_DUMP_AUTOLANDGROUP=Forest|Grassland|Desert (Thema 233): the texture group the witness shows
-		// (default Mountains = the shipped material). Its arrays are its own, so a group without them
-		// in the cache or EngineContent draws the white fallback, like Mountains does without its own.
-		const HE::AutoLandscapeGroup* group = &HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains);
-		if (const char* gn = std::getenv("HE_DUMP_AUTOLANDGROUP"); gn && *gn)
-			for (const HE::AutoLandscapeGroup& g : HE::kAutoLandscapeGroups)
-				if (std::string_view(gn) == g.name) group = &g;
-		constexpr float kBaseY = 300.0f;
-		// HE_DUMP_AUTOLANDHEIGHT / HE_DUMP_AUTOLANDRAMP (metres): the plateau height and the
-		// width of the smoothstep ramp. The defaults (40 / 32) are the steep ramp every
-		// earlier witness used; a gentle hillside (e.g. 12 / 48) shows how a puddle meets
-		// a slope that bends slowly (Thema 180 Schritt 8).
-		auto envMetres = [](const char* name, float def)
-		{
-			const char* v = std::getenv(name);
-			const float f = (v && *v) ? static_cast<float>(std::atof(v)) : def;
-			return f > 0.0f ? f : def;
-		};
-		const float kPlateau = envMetres("HE_DUMP_AUTOLANDHEIGHT", 40.0f);
-		const float kRamp    = envMetres("HE_DUMP_AUTOLANDRAMP", 32.0f);
-		const bool mixWitnessSnow = [] { const char* v = std::getenv("HE_DUMP_AUTOLANDMIX"); return v && *v && *v != '0'; }();
-		const float snowHeight = kBaseY + (mixWitnessSnow ? 400.0f : 20.0f);   // the mix witness shows ground, not snow
 
-		// HE_DUMP_AUTOLANDMIX=1 (Thema 233): the mix material on a terrain with groupMix on, Mountains in the
-		// middle, Forest painted on the left and Desert on the right (placeholder fat arrays unless real ones
-		// are in EngineContent). Needs the fat arrays: landscape_tex_gen <dir> --mix --from <group arrays>.
-		const bool mixWitness = [] { const char* v = std::getenv("HE_DUMP_AUTOLANDMIX"); return v && *v && *v != '0'; }();
-		HE::UUID amId{};
-		std::string what;
-		if (builtin)
-			what = "default terrain material";
-		else if (mode == "plaingraph" || mode == "rawconst")
-		{
-			// A lit graph material with nothing but a constant grey: the graph
-			// lighting path (heLitP) without textures or a perturbed normal.
-			// "rawconst": the same UNLIT with the colour (0.2, 0.4, 0.6), the oracle of HE_DUMP_RAWTEST.
-			HE::MaterialGraph g;
-			const int out = g.addNode(HE::MatNodeType::Output);
-			const int col = g.addNode(HE::MatNodeType::ConstColor);
-			if (mode == "rawconst")
-			{
-				g.findNode(out)->p[0] = 0.0f;
-				g.findNode(col)->p[0] = 0.2f; g.findNode(col)->p[1] = 0.4f; g.findNode(col)->p[2] = 0.6f;
-			}
-			g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
-			MaterialAsset am;
-			am.type = HE::AssetType::Material;
-			am.name = "AutoLandscapePlainGraph";
-			am.nodeGraphJson = HE::materialGraphToJson(g);
-			amId = contentManager().registerMaterial(std::move(am));
-			contentManager().regenerateMaterialFromGraph(amId);
-			what = "plain lit graph material";
-		}
-		else if (masks || ground || normalV || surface || baseCol)
-		{
-			HE::AutoLandscapeGraph built = HE::buildAutoLandscapeGraph(
-				masks   ? HE::AutoLandscapeView::MasksRockSnowWater :
-				ground  ? HE::AutoLandscapeView::MasksDirtWet :
-				baseCol ? HE::AutoLandscapeView::BaseColor :
-				normalV ? HE::AutoLandscapeView::Normal : HE::AutoLandscapeView::Surface, group->id);
-			for (HE::MatGraphNode& n : built.graph.nodes)
-				if (n.type == HE::MatNodeType::ParamFloat && n.s == HE::kAutoLandscapeParamSnowHeight)
-					n.p[0] = snowHeight;
-			MaterialAsset am;
-			am.type = HE::AssetType::Material;
-			am.name = "AutoLandscapeMaskWitness";
-			am.nodeGraphJson = HE::materialGraphToJson(built.graph);
-			amId = contentManager().registerMaterial(std::move(am));
-			contentManager().regenerateMaterialFromGraph(amId);
-			what = masks ? "masks rock/snow/water" : ground ? "masks dirt/wet/flat"
-			     : baseCol ? "unlit albedo" : normalV ? "final normal" : "AO/roughness";
-		}
-		else
-		{
-			// The mix witness is an instance of the mix material (Snow Height moved like the group ones).
-			const char* parentPath = mixWitness ? HE::kAutoLandscapeMixMaterialPath : group->materialPath;
-			const HE::UUID parentId = mixWitness ? HE::kAutoLandscapeMixMaterialId : group->materialId;
-			const HE::UUID parent = contentManager().loadAsset(parentPath);
-			MaterialAsset inst;
-			inst.type = HE::AssetType::Material;
-			inst.name = "AutoLandscapeWitness";
-			inst.parentMaterialPath       = parentPath;
-			inst.graphParamNames          = { HE::kAutoLandscapeParamSnowHeight };
-			inst.shaderParamData          = { snowHeight, 0.0f, 0.0f, 0.0f };
-			inst.instanceOverriddenParams = { HE::kAutoLandscapeParamSnowHeight };
-			if (noBomb)
-			{
-				inst.instanceSwitchNames  = { HE::kAutoLandscapeSwitchBombing };
-				inst.instanceSwitchValues = { 0 };
-			}
-			amId = contentManager().registerMaterial(std::move(inst));
-			contentManager().syncMaterialInstance(amId);
-			what = std::string(parent == parentId ? "shipped asset" : "ASSET NOT FOUND")
-			     + (mixWitness ? " (mix)" : std::string(" (") + group->name + ")")
-			     + (noBomb ? ", bombing off" : ", bombing on");
-		}
-
-		auto land = m_editorWorld->createEntity("AutoLandscape");
-		TransformComponent ltf;
-		// HE_DUMP_AUTOLANDX=<m> (Thema 357): the witness landscape that far from the world origin along X, for the
-		// world-position precision pictures (0 / 8700 / 45000). The camera follows with HE_DUMP_CAMX.
-		const char* landX = std::getenv("HE_DUMP_AUTOLANDX");
-		ltf.position = glm::vec3((landX && *landX) ? static_cast<float>(std::atof(landX)) : 0.0f, kBaseY, 0.0f);
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		// HE_DUMP_AUTOLANDSIZE=<m>: a power of two, 128 (default) up to 2048: 4 .. 1024 chunks, for the cost of a page against
-		// the size of the landscape the scratch world holds (Thema 333).
-		float landSize = 128.0f;
-		if (const char* ls = std::getenv("HE_DUMP_AUTOLANDSIZE"); ls && *ls)
-			landSize = std::clamp(static_cast<float>(std::atof(ls)), 128.0f, 2048.0f);
-		ltc.sizeX = ltc.sizeZ = landSize;
-		ltc.resolution = static_cast<uint32_t>(landSize) + 1;   // 2^n + 1: no resample, one vertex per metre
-		ltc.heightScale = 0.0f;
-		ltc.seed = 0;
-		ltc.sculptHeights.resize(static_cast<size_t>(ltc.resolution) * ltc.resolution);
-		for (uint32_t zi = 0; zi < ltc.resolution; ++zi)
-			for (uint32_t xi = 0; xi < ltc.resolution; ++xi)
-			{
-				const float x = -0.5f * landSize + static_cast<float>(xi);
-				const float t = std::clamp((x + 24.0f) / kRamp, 0.0f, 1.0f);
-				ltc.sculptHeights[static_cast<size_t>(zi) * ltc.resolution + xi] =
-					kPlateau * t * t * (3.0f - 2.0f * t);
-			}
-		ltc.dirty = true;
-		// HE_DUMP_TRAILTEST (Thema 328): the refined ground carries the trails as real geometry; one vertex per metre
-		// refined four times is the field's 0.25 m.
-		// HE_DUMP_TRAILDRAG=<frames> (the cost witness, below) uses the same refined ground; HE_DUMP_TRAILTESS=1|2|4
-		// overrides the factor (1 = no refinement, the baseline).
-		const char* tdw = std::getenv("HE_DUMP_TRAILDRAG");
-		const char* ttw = std::getenv("HE_DUMP_TRAILTEST");
-		if ((tdw && *tdw && *tdw != '0') || (ttw && *ttw && *ttw != '0'))
-		{
-			const char* tf = std::getenv("HE_DUMP_TRAILTESS");
-			ltc.tessellationFactor   = (tf && *tf) ? std::atoi(tf) : 4;
-			ltc.tessellationDistance = 80.0f;
-		}
-		if (mixWitness)
-		{
-			ltc.weightRes = 256;
-			TerrainPaint::ensureWeightmap(ltc);
-			TerrainPaint::enableGroupMix(ltc, static_cast<int>(HE::AutoLandscapeGroupId::Mountains));
-			TerrainPaint::paintGroup(ltc, -34.0f, 0.0f, static_cast<int>(HE::AutoLandscapeGroupId::Forest),    26.0f, 8.0f, 1.0f);
-			TerrainPaint::paintGroup(ltc,  34.0f, 0.0f, static_cast<int>(HE::AutoLandscapeGroupId::Desert),    26.0f, 8.0f, 1.0f);
-			TerrainPaint::paintGroup(ltc,   0.0f, 44.0f, static_cast<int>(HE::AutoLandscapeGroupId::Grassland), 16.0f, 8.0f, 1.0f);
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		if (!builtin) // without one, TerrainSystem attaches kDefaultTerrainMaterialId
-			reg.emplace<MaterialComponent>(land, MaterialComponent{ amId });
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		// HE_DUMP_SEASON=<0..4> with the landscape witness (Thema 330 step 5): the Sky's season, a Sky added if the scene has
-		// none (HE_DUMP_SKYTEST sets it the same way). With a --seasons material the ground follows it.
-		if (const char* sv = std::getenv("HE_DUMP_SEASON"); sv && *sv)
-		{
-			if (m_editorWorld->environmentEntity() == entt::null) m_editorWorld->addSky();
-			if (auto* e = reg.try_get<EnvironmentComponent>(m_editorWorld->environmentEntity()))
-				e->season = wrapSeason(static_cast<float>(std::atof(sv)));
-		}
-		// HE_DUMP_TRAILTEST=1 (Thema 328 step 5b): over the snow plateau (x 12..60) and the plain (x -100..-30, sand)
-		// boot-sized footprints along parallel lines (a press: a pit and nothing else), two tracks DRAGGED through
-		// (z = -8 and z = -16: a groove with a heap on both sides) and a set-down tyre line (z = -22, a pit only). The
-		// pose looks toward -Z. Stamped
-		// once here; the scene tick heals them with the (calm) weather.
-		if (const char* tt = std::getenv("HE_DUMP_TRAILTEST"); tt && *tt && *tt != '0')
-		{
-			HE::TrailField& tf = TrailSystem::runtime(*m_editorWorld).field;
-			auto walk = [&](float x0, float x1, float z, HE::TrailSurface kind) {
-				int i = 0;
-				for (float x = x0; x < x1; x += 0.8f, ++i)
-					tf.stampEllipse(x, z + ((i & 1) ? 0.25f : -0.25f), 0.4f, 0.17f, 0.0f, 0.9f, kind);
-			};
-			auto drag = [&](float x0, float x1, float z, HE::TrailSurface kind) {
-				// One short segment per "frame", as gameplay will call it.
-				for (float x = x0; x < x1; x += 0.35f)
-					tf.plowCapsule(x, z, x + 0.35f, z, 0.35f, 0.7f, 0.55f, 0.55f, kind);
-			};
-			for (float z = -16.0f; z <= 16.0f; z += 4.0f)
-			{
-				if (z == -8.0f || z == -16.0f)
-				{
-					drag(12.0f, 60.0f, z, HE::TrailSurface::Snow);
-					drag(-100.0f, -30.0f, z, HE::TrailSurface::Sand);
-					continue;
-				}
-				walk(12.0f, 60.0f, z, HE::TrailSurface::Snow);
-				walk(-100.0f, -30.0f, z, HE::TrailSurface::Sand);
-			}
-			tf.stampCapsule(12.0f, -22.0f, 60.0f, -22.0f, 0.3f, 0.8f, HE::TrailSurface::Snow);
-			tf.stampCapsule(-100.0f, -22.0f, -30.0f, -22.0f, 0.3f, 0.8f, HE::TrailSurface::Sand);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TRAILTEST stamped %zu texels on %zu pages",
-			            tf.activeTexels(), tf.pageCount());
-		}
-		const MaterialAsset* ma = contentManager().getMaterial(amId);
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLAND witness landscape added "
-			"(mode %s, %s, %zu graph textures, array mask %u, %zu params, snow at y=%.0f)",
-			al, what.c_str(), ma ? ma->graphTexturePaths.size() : size_t(0),
-			ma ? HE::matGlslTextureArrayMask(ma->customShaderFragGlsl) : 0u,
-			ma ? ma->graphParamNames.size() : size_t(0), snowHeight);
-
-		// HE_DUMP_AUTOLANDMESHES=tuft,pebble,rocka,rockb,rockc,snowdrift,fern,.. (Thema 180 Schritt 5, any kind's stem): a
-		// Foliage component on this landscape with one layer per named kind, each filled by its
-		// preset (LayerMeshPresets.h) and so drawn through the foliage cluster path. Every level
-		// file is loaded here (engine files are not resident by themselves, and a mesh the
-		// extractor cannot read gets no box, so its clusters would never cull); the log line says
-		// how many levels came with their engine UUID. The presets assume a terrain at y=0:
-		// Snow Drift's heightMin is moved up with the snow line of this witness.
-		//   HE_DUMP_AUTOLANDMESHDENS=<f>   multiplies every layer's density (default 1): the two
-		//                                  instance counts of the draw-count measurement
-		//   HE_DUMP_AUTOLANDMESHSHADOW=0   no layer casts a shadow or counts for AO: the control for
-		//                                  "the shadow and AO passes draw the instances" (an A/B on
-		//                                  the same binary; the SHADOW knob does not switch every
-		//                                  backend's pass off). =1 makes every layer cast and count.
-		//   HE_DUMP_AUTOLANDMESHRULES=0    drops every layer's placement rules, so a rock stands on
-		//                                  the plain too and its shadow falls on flat ground
-		// Camera that shows plain, slope and plateau: CAMX=-30 CAMY=312 CAMZ=-50 PITCH=-18 YAW=30.
-		if (const char* lm = std::getenv("HE_DUMP_AUTOLANDMESHES"); lm && *lm)
-		{
-			const char* ds = std::getenv("HE_DUMP_AUTOLANDMESHDENS");
-			const float densMul = ds && *ds ? std::max(0.0f, static_cast<float>(std::atof(ds))) : 1.0f;
-			FoliageComponent fol;
-			const std::string spec(lm);
-			int made = 0, levelsAsked = 0, levelsLoaded = 0;
-			for (size_t at = 0; at < spec.size();)
-			{
-				const size_t end = std::min(spec.find(',', at), spec.size());
-				std::string item = spec.substr(at, end - at);
-				at = end + 1;
-				for (char& ch : item) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-				// A kind's file stem, any case (tuft, pebble, rocka .. snowdrift, fern, foreststump,
-				// fallenlog, mossrock, tallgrass, flowertuft, screechip).
-				const HE::LayerMeshKind kindOfItem = HE::layerMeshKindOfStem(item);
-				const HE::LayerMeshKind* kind = kindOfItem == HE::LayerMeshKind::Count ? nullptr : &kindOfItem;
-				if (!kind) continue;
-				FoliageLayer* layer = made == 0 ? &fol.layers[0] : fol.addLayer();
-				if (!layer) break;
-				++made;
-				HE::applyLayerMeshPreset(*layer, *kind, group->id);   // the witness's HE_DUMP_AUTOLANDGROUP
-				layer->density *= densMul;
-				if (const char* ru = std::getenv("HE_DUMP_AUTOLANDMESHRULES"); ru && *ru && std::atoi(ru) == 0)
-				{
-					layer->slopeMin = 0.0f; layer->slopeMax = 1.0f;
-					layer->heightMin = -FoliageLayer::kNoHeightLimit; layer->heightMax = FoliageLayer::kNoHeightLimit;
-				}
-				if (const char* sh = std::getenv("HE_DUMP_AUTOLANDMESHSHADOW"); sh && *sh)
-				{
-					const bool on = std::atoi(sh) != 0;
-					layer->castsShadow = on; layer->contributesAO = on;
-					if (on && layer->shadowDistance <= 0.0f) layer->shadowDistance = 60.0f;
-				}
-				if (*kind == HE::LayerMeshKind::SnowDrift)
-					layer->heightMin = snowHeight + 6.0f;
-				for (int n = 0; n < HE::layerMeshLevelCount(*kind); ++n)
-				{
-					++levelsAsked;
-					const HE::UUID got = contentManager().loadAsset(HE::layerMeshLevelPath(*kind, n));
-					if (got == HE::layerMeshLevelId(*kind, n)) ++levelsLoaded;
-				}
-			}
-			reg.emplace<FoliageComponent>(land, fol);
-			FoliageSystem::update(*m_editorWorld);
-			const FoliageComponent& placed = reg.get<FoliageComponent>(land);
-			size_t total = 0;
-			std::string per;
-			for (const FoliageLayer& pl : placed.layers)
-			{
-				total += pl.cachedInstances.size();
-				per += (per.empty() ? "" : ", ") + pl.name + " " + std::to_string(pl.cachedInstances.size());
-			}
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDMESHES %d layer(s), %d of %d level mesh(es) "
-				"loaded with their engine UUID, density x%.2f, %zu instances (%s)",
-				made, levelsLoaded, levelsAsked, densMul, total, per.c_str());
-		}
-
-		// HE_DUMP_AUTOLANDMIRROR=1 (Thema 173): two mirrors on the plain, for the
-		// GI-reflection question "does a mirror show the sky and the auto
-		// material?". The camera-facing one (x -40, z -14) reflects the plain
-		// behind the camera in its lower half and the sky in its upper half; the
-		// one yawed 45° (x -54, z -10) throws its rays toward +x, onto the rock
-		// slope and the snow plateau. Camera: CAMX=-40 CAMY=304 CAMZ=14 PITCH=-4.
-		if (const char* mm = std::getenv("HE_DUMP_AUTOLANDMIRROR"); mm && *mm)
-		{
-			MaterialAsset mirror;
-			mirror.type = HE::AssetType::Material;
-			mirror.name = "AutoLandscapeMirror";
-			mirror.baseColor[0] = mirror.baseColor[1] = mirror.baseColor[2] = 0.9f;
-			mirror.metallic  = 1.0f;
-			mirror.roughness = 0.05f;
-			const HE::UUID mirrorId = contentManager().registerMaterial(std::move(mirror));
-			auto addMirror = [&](const char* name, glm::vec3 pos, float yawDeg, glm::vec3 scale)
-			{
-				auto e = m_editorWorld->createEntity(name);
-				TransformComponent tf;
-				tf.position = pos;
-				tf.rotation = glm::vec3(0.0f, yawDeg, 0.0f);
-				tf.scale    = scale;
-				reg.emplace<TransformComponent>(e, tf);
-				reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
-				reg.emplace<MaterialComponent>(e, MaterialComponent{ mirrorId });
-			};
-			addMirror("AutoLandscapeMirror", glm::vec3(-40.0f, kBaseY + 5.0f, -14.0f), 0.0f,
-			          glm::vec3(14.0f, 10.0f, 0.4f));
-			addMirror("AutoLandscapeMirrorAngled", glm::vec3(-54.0f, kBaseY + 4.0f, -10.0f), 45.0f,
-			          glm::vec3(10.0f, 8.0f, 0.4f));
-			// What a GI hit on this landscape is shaded with: the CPU fold of the
-			// material (re-fetched — registerMaterial may move the asset table).
-			const MaterialAsset* lma = contentManager().getMaterial(amId);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDMIRROR mirrors added "
-				"(landscape GI fold: approxBaseColor %.3f %.3f %.3f, approxLayerCount %d)",
-				lma ? lma->approxBaseColor[0] : -1.0f, lma ? lma->approxBaseColor[1] : -1.0f,
-				lma ? lma->approxBaseColor[2] : -1.0f, lma ? lma->approxLayerCount : -1);
-			// Since Schritt 3 an auto material gets its own GI landscape entry
-			// (GiLandscape.h): the slice means and the mask parameters the
-			// kernels see — the numeric oracle for the mirror's colours.
-			HE::GiLandscape gl;
-			HE::UUID    texId{};
-			std::string texPath;
-			const int slot = lma ? HE::giAutoLandscapeParams(*lma, {}, gl) : -1;
-			if (slot >= 0)
-			{
-				if (static_cast<size_t>(slot) < lma->graphTextureIds.size())   texId   = lma->graphTextureIds[slot];
-				if (static_cast<size_t>(slot) < lma->graphTexturePaths.size()) texPath = lma->graphTexturePaths[slot];
-			}
-			const TextureAsset* arr = slot >= 0 ? contentManager().resolveTextureRef(texId, texPath) : nullptr;
-			const bool means = arr && HE::giAutoLandscapeSliceMeans(*arr, gl);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDMIRROR GI auto entry: slot %d, means %s "
-				"(grass %.3f %.3f %.3f, dirt %.3f %.3f %.3f, rock %.3f %.3f %.3f, snow %.3f %.3f %.3f, "
-				"puddle %.3f %.3f %.3f share %.2f), rock %.2f+%.2f, dirt %.2f, snow y %.0f+%.1f max slope %.2f, "
-				"puddle max slope %.3f", slot, means ? "yes" : "NO",
-				gl.layerColor[0].x, gl.layerColor[0].y, gl.layerColor[0].z,
-				gl.layerColor[1].x, gl.layerColor[1].y, gl.layerColor[1].z,
-				gl.layerColor[2].x, gl.layerColor[2].y, gl.layerColor[2].z,
-				gl.layerColor[3].x, gl.layerColor[3].y, gl.layerColor[3].z,
-				gl.autoWet.x, gl.autoWet.y, gl.autoWet.z, gl.autoWet.w,
-				gl.autoSlope.x, gl.autoSlope.y, gl.autoSlope.z,
-				gl.autoSnow.x, gl.autoSnow.y, gl.autoSnow.z, gl.autoSlope.w);
-		}
-	}
-
-	// ── Water surface witness (HE_DUMP_WATERLAKE, Thema 174 Schritte 4 und 5): a
-	// 128 m landscape at y=300 and water drawn into its water field the way the lake
-	// tool will — polygons through HE::water::addPolygon — then updateTerrains, which
-	// builds the surface meshes and their entities. The shapes are the ones the mesh
-	// has to get right (all on flat ground at the water's level unless noted):
-	//   =l     an L (concave corner)
-	//   =star  a five-pointed star (five concave notches, off the grid)
-	//   =ring  a square lake with a square island and a pond on the island
-	//   =two   two lakes side by side, two bodies 0.8 m apart in level
-	//   =slope a lake over a BANK (Schritt 5): the ground rises to the east (0.12 m
-	//          per metre, a wobble across z) and the lake polygon runs on over the hill
-	//   =bowl  a lake drawn bigger than the hollow it lies in (round bank, Schritt 5)
-	//   =brush the same bank, with the water painted by brush dabs instead of a polygon
-	//   =none  the landscape and no water: the control for every other frame
-	// HE_DUMP_WATERLEVEL moves the surface above the ground (default 0.4 m, 2 m for
-	// the bank shapes). HE_DUMP_WATERCLIP=0 switches the shore clipping off (the A of
-	// the A/B; default on), HE_DUMP_WATEROVERSHOOT sets the margin in metres,
-	// HE_DUMP_WATERHIDEGROUND=1 hides the landscape's own chunks so the frame shows
-	// the sheets alone (from above the terrain hides every part of a sheet that is
-	// under it, which is exactly why the clipped and the unclipped picture look the
-	// same there). The log line carries the numbers as a twin to the image.
-	// Camera: CAMY=375 CAMZ=48 PITCH=-60.
-	if (const char* wl = std::getenv("HE_DUMP_WATERLAKE"); wl && *wl && m_editorWorld)
-	{
-		namespace water = HE::water;
-		auto& reg = m_editorWorld->registry();
-		// The dump runs before the editor's own content scan: index the content now, so every asset the water
-		// names by UUID (its material, the foam's, the spray's particle assets) resolves the way it does in a session.
-		contentManager().scanContentDirectory();
-		const std::string_view mode(wl);
-		const bool bank = mode == "slope" || mode == "bowl" || mode == "brush" || mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall"
-		               || mode == "crest" || mode == "river";
-		const float level = [bank] { const char* v = std::getenv("HE_DUMP_WATERLEVEL"); return v && *v ? static_cast<float>(std::atof(v)) : (bank ? 2.0f : 0.4f); }();
-		auto land = m_editorWorld->createEntity("WaterLakeLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f);   // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 128.0f;
-		ltc.resolution  = 65;
-		ltc.heightScale = 0.0f;
-		ltc.seed        = 0;
-		ltc.dirty       = true;
-		ltc.water.res   = 256;
-		// HE_DUMP_WATERRES=<cells per side>: the water grid of the witness. 33 on this
-		// 128 m landscape is the 3.9 m cell of a real 1000 m landscape at res 256, which
-		// is what the shore contour is as coarse as (Thema 206 baseline).
-		if (const char* r = std::getenv("HE_DUMP_WATERRES"); r && *r)
-			ltc.water.res = static_cast<uint32_t>(std::clamp(std::atoi(r), 8, 1024));
-		if (bank)
-		{
-			// The ground, as a sculpted height field (terrain-local metres). 129 is
-			// 2^7+1, so TerrainSystem does not resample it.
-			const uint32_t hr = 129;
-			// HE_DUMP_WATERSLOPE=<m per m> (default 0.12) and HE_DUMP_WATERROUGH=<m> (default 0, a
-			// per-vertex jitter of the 1 m height field): a gentle beach with facet noise is what
-			// makes the shoreline of a flat sheet jagged, a steep smooth bank does not (Thema 206).
-			const float bankSlope = [] { const char* v = std::getenv("HE_DUMP_WATERSLOPE"); return v && *v ? static_cast<float>(std::atof(v)) : 0.12f; }();
-			const float bankRough = [] { const char* v = std::getenv("HE_DUMP_WATERROUGH"); return v && *v ? static_cast<float>(std::atof(v)) : 0.0f; }();
-			// "crest": a rounded crest (the brush on a steep valley wall, not a cut cliff): 14 m over a tanh profile, at
-			// most 2 m/m, its edge bending back at the sides, a pool at the foot. HE_DUMP_CRESTLEDGE=1 cuts a shelf into
-			// the face over part of its width (z < 1): flat from x = -0.5 to 2.5, then a hard step of ~3 m back down.
-			const bool crestLedge = [] { const char* v = std::getenv("HE_DUMP_CRESTLEDGE"); return v && std::atoi(v) != 0; }();
-			auto crestHeight = [crestLedge](float x, float z) {
-				auto profile = [z](float px) { return 14.0f * (0.5f - 0.5f * std::tanh((px - (-2.0f + 0.025f * z * z)) / 3.5f)); };
-				float h = profile(x);
-				if (crestLedge && x > -0.5f && x < 2.5f)
-					h += (profile(-0.5f) - h) * (0.5f - 0.5f * std::tanh((z - 1.0f) / 0.5f));
-				return h - 1.6f * std::exp(-((x - 14.0f) * (x - 14.0f) + z * z) / 40.0f) + 0.15f * std::sin(0.7f * z);
-			};
-			auto hashNoise = [](uint32_t a, uint32_t b) {
-				uint32_t h = a * 374761393u + b * 668265263u;
-				h = (h ^ (h >> 13)) * 1274126177u;
-				h ^= h >> 16;
-				return static_cast<float>(h & 0xffffu) / 32767.5f - 1.0f;   // -1..1
-			};
-			ltc.resolution = hr;
-			ltc.sculptHeights.assign(static_cast<size_t>(hr) * hr, 0.0f);
-			for (uint32_t zi = 0; zi < hr; ++zi)
-				for (uint32_t xi = 0; xi < hr; ++xi)
-				{
-					const float x = -64.0f + 128.0f * static_cast<float>(xi) / static_cast<float>(hr - 1);
-					const float z = -64.0f + 128.0f * static_cast<float>(zi) / static_cast<float>(hr - 1);
-					ltc.sculptHeights[static_cast<size_t>(zi) * hr + xi] =
-						mode == "bowl" ? 0.004f * (x * x + z * z) - 6.0f
-						// a modelled hill (Thema 232 step 10): a gaussian mound, 24 m high, with a ridged undulation so it is not a plane
-						// a waterfall (Thema 232): a plateau 14 m up, a cliff (2.5 m/m) down to the plain, a pool below it
-						: mode == "fall" ? (x < 4.0f ? 14.0f : x < 9.6f ? 14.0f - (x - 4.0f) * 2.5f : 0.0f)
-						                   - 1.6f * std::exp(-((x - 15.0f) * (x - 15.0f) + z * z) / 30.0f)
-						                   + 0.15f * std::sin(0.7f * z)
-						: mode == "crest" ? crestHeight(x, z)
-						: (mode == "hill" || mode == "join") ? 24.0f * std::exp(-(x * x + z * z) / (2.0f * 18.0f * 18.0f))
-						                     + 0.6f * std::sin(0.35f * x + 0.5f * z) + 0.4f * std::sin(0.23f * z - 0.2f * x)
-						: mode == "cascade" ? bankSlope * x     // a plain ramp, rising toward +X (HE_DUMP_WATERSLOPE, steep: 0.8)
-						               : bankSlope * x + 10.0f * bankSlope * std::sin(0.15f * z) + bankRough * hashNoise(xi, zi);
-				}
-		}
-		if (const char* c = std::getenv("HE_DUMP_WATERCLIP"); c && *c)
-			ltc.water.clipToGround = std::atoi(c) != 0;
-		if (const char* t = std::getenv("HE_DUMP_WATERTESS"); t && *t)
-			ltc.water.tessellation = std::atoi(t) != 0;   // the water's swell as GPU-tessellated geometry
-		if (const char* o = std::getenv("HE_DUMP_WATEROVERSHOOT"); o && *o)
-			ltc.water.shoreOvershoot = std::clamp(static_cast<float>(std::atof(o)), 0.0f, water::kMaxShoreOvershoot);
-
-		auto rect = [](float x0, float z0, float x1, float z1) {
-			return std::vector<glm::vec2>{ { x0, z0 }, { x1, z0 }, { x1, z1 }, { x0, z1 } };
-		};
-		bool ok = true;
-		if (mode == "l")
-		{
-			const uint16_t b = ltc.water.createBody(level);
-			ok = water::addPolygon(ltc, b, { { -44, -30 }, { 30, -30 }, { 30, -8 }, { -12, -8 }, { -12, 40 }, { -44, 40 } }).ok;
-		}
-		else if (mode == "star")
-		{
-			std::vector<glm::vec2> star;
-			for (int i = 0; i < 10; ++i)
-			{
-				const float a = 3.14159265f * static_cast<float>(i) / 5.0f - 1.5707963f;
-				const float rad = (i & 1) ? 19.0f : 46.0f;
-				star.emplace_back(2.3f + rad * std::cos(a), 3.1f + rad * std::sin(a));
-			}
-			const uint16_t b = ltc.water.createBody(level);
-			ok = water::addPolygon(ltc, b, star).ok;
-		}
-		else if (mode == "ring")
-		{
-			const uint16_t b = ltc.water.createBody(level);
-			ok = water::addPolygon(ltc, b, rect(-48, -40, 48, 40)).ok
-			  && water::removePolygon(ltc, { { -22, -16 }, { 20, -22 }, { 26, 14 }, { -14, 20 } }).ok   // a slanted island
-			  && water::addPolygon(ltc, b, { { -6, -4 }, { 6, -4 }, { 8, 4 }, { -4, 6 } }).ok;           // a pond on it
-		}
-		else if (mode == "slope")
-		{
-			const uint16_t b = ltc.water.createBody(level);
-			ok = water::addPolygon(ltc, b, { { -60, -46 }, { 20, -52 }, { 58, -30 }, { 60, 44 }, { 6, 52 }, { -58, 40 } }).ok;
-		}
-		else if (mode == "bowl")
-		{
-			// The hollow's rim stands at r² = (level + 6) / 0.004, 45 m at level 2: inside the polygon.
-			const uint16_t b = ltc.water.createBody(level);
-			ok = water::addPolygon(ltc, b, { { -54, -50 }, { 50, -56 }, { 58, 40 }, { -48, 52 } }).ok;
-		}
-		else if (mode == "brush")
-		{
-			const uint16_t b = ltc.water.createBody(level);
-			ok = true;
-			for (int i = 0; i < 9; ++i)       // a trail of dabs across the bank, like a stroke
-			{
-				const float t = static_cast<float>(i) / 8.0f;
-				ok = ok && water::addCircle(ltc, b, -34.0f + 62.0f * t, -26.0f + 50.0f * std::sin(t * 3.0f), 17.0f, 6.0f).ok;
-			}
-		}
-		else if (mode == "cascade" || mode == "hill" || mode == "join" || mode == "fall" || mode == "crest" || mode == "river")
-		{
-			// Thema 232: a stroke dragged DOWN the ramp (or the mound) with Follow Slope on, through the brush's
-			// own begin/dab/end, so the witness shows what the tool makes: a stream that lies on the ground
-			// and runs down it, and a pond where it flattens out. HE_DUMP_WATERLEVEL is not used (levels come
-			// from the ground).
-			namespace brush = HE::water::brush;
-			brush::Params p;
-			p.radius = 2.5f; p.falloff = 1.0f; p.amount = 1.0f;
-			p.levelFromGround = true; p.levelOffset = 0.3f;
-			p.followSlope = true; p.autoFlow = true;
-			// The stream's depth is the panel's Above Ground (levelOffset); HE_DUMP_WATERDEPTH=<m> sets it.
-			if (const char* v = std::getenv("HE_DUMP_WATERDEPTH"); v && *v) p.levelOffset = static_cast<float>(std::atof(v));
-			// Dig Bed along the stroke (Thema 232 Schritt 12, the stream's channel): HE_DUMP_WATERDIG=<Max Depth m>
-			// switches it on, HE_DUMP_WATERDIGSLOPE=<m per m> is the panel's Slope (default kDefaultBedSlope).
-			if (const char* v = std::getenv("HE_DUMP_WATERDIG"); v && *v && std::atof(v) > 0.0)
-			{
-				p.dig = true;
-				p.digDepth = static_cast<float>(std::atof(v));
-				if (const char* sl = std::getenv("HE_DUMP_WATERDIGSLOPE"); sl && *sl) p.bedSlope = static_cast<float>(std::atof(sl));
-			}
-			// "hill": from near the crest down the +X flank of the mound, with a gentle sideways meander.
-			// "river": Thema 232 Schritt 17 — the OTHER shape of curve, on the gentle default terrain (bankSlope
-			// 0.12 m/m, the fallback height formula below), not a mound or a ramp: three full bends over a long
-			// run, the point of the witness being that the current must still run downhill round every one of
-			// them on a slope this slight, not just on the steep hill/fall/crest witnesses' flanks.
-			const bool hill  = mode == "hill" || mode == "join";
-			const bool fall  = mode == "fall";
-			const bool crest = mode == "crest";
-			const bool river = mode == "river";
-			const float x0 = crest ? -16.0f : fall ? -14.0f : hill ? 3.0f : river ? 48.0f : 22.0f;
-			const float x1 = crest ? 26.0f : fall ? 28.0f : hill ? 46.0f : river ? -48.0f : -12.0f;
-			if (fall) { p.radius = 3.0f; p.falloff = 1.0f; }
-			if (crest) { p.radius = 5.0f; p.falloff = 1.0f; }   // a broad stroke, as on a valley wall
-			auto zAt = [hill, river](float t) { return hill ? 5.0f * std::sin(t * 4.0f) : river ? 18.0f * std::sin(t * 9.42478f) : 0.0f; };
-			const std::vector<float> groundBefore = ltc.sculptHeights;
-			brush::Stroke st;
-			brush::begin(st, ltc, x0, zAt(0.0f), p);
-			const int steps = (hill || river) ? 200 : 120;
-			uint32_t dugVertices = 0;
-			for (int i = 0; i <= steps; ++i)
-			{
-				const float t = static_cast<float>(i) / static_cast<float>(steps);
-				dugVertices += brush::dab(st, ltc, x0 + (x1 - x0) * t, zAt(t), p).ground;
-			}
-			// The channel as a number next to the picture: the deepest cut and how many vertices moved.
-			float deepestCut = 0.0f;
-			uint32_t movedVertices = 0;
-			for (size_t i = 0; i < ltc.sculptHeights.size() && i < groundBefore.size(); ++i)
-				if (ltc.sculptHeights[i] != groundBefore[i]) { ++movedVertices; deepestCut = std::max(deepestCut, groundBefore[i] - ltc.sculptHeights[i]); }
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE=cascade: %zu bodies, dig %s: %u vertices moved, "
-			            "deepest cut %.2f m (%u vertex updates)",
-			            st.bodies.size(), p.dig ? "on" : "off", movedVertices, deepestCut, dugVertices);
-			brush::end(st, ltc);
-			// "join": the same hill, and at its foot two lakes painted separately (Follow Slope off) at ONE level, side by
-			// side, next to the stream's end: the seams the joining of neighbouring water closes (WaterMesh.h joinReaches).
-			if (mode == "join")
-			{
-				brush::Params lp = p;
-				lp.followSlope = false; lp.dig = false;
-				lp.radius = 3.0f; lp.falloff = 0.5f;
-				lp.levelFromGround = false;
-				lp.level = terrainHeightAt(ltc, 47.0f, 0.0f) + 0.4f;
-				for (const float zc : { -3.2f, 3.2f })
-				{
-					brush::Stroke ls;
-					brush::begin(ls, ltc, 47.0f, zc, lp);
-					for (int i = 0; i <= 12; ++i) brush::dab(ls, ltc, 47.0f + 4.0f * static_cast<float>(i) / 12.0f, zc, lp);
-					brush::end(ls, ltc);
-				}
-				// A second stream beside the main one, close enough to touch it: a stream joining a stream (Thema 232
-				// Schritt 19), the same one-cell reach as into a lake above, but deeper so an unclamped overlap shows.
-				brush::Params sp = p;
-				sp.levelOffset = p.levelOffset + 0.3f;
-				brush::Stroke s2;
-				brush::begin(s2, ltc, x0, zAt(0.0f) + 1.3f, sp);
-				for (int i = 0; i <= steps; ++i)
-				{
-					const float t = static_cast<float>(i) / static_cast<float>(steps);
-					brush::dab(s2, ltc, x0 + (x1 - x0) * t, zAt(t) + 1.3f, sp);
-				}
-				brush::end(s2, ltc);
-			}
-		}
-		else if (mode == "two")
-		{
-			const uint16_t a = ltc.water.createBody(level);
-			const uint16_t c = ltc.water.createBody(level + 0.8f);
-			ok = water::addPolygon(ltc, a, { { -50, -36 }, { -8, -42 }, { -2, 10 }, { -44, 18 } }).ok
-			  && water::addPolygon(ltc, c, { { 8, -6 }, { 52, -14 }, { 56, 38 }, { 20, 44 }, { 12, 20 } }).ok;
-		}
-		// The underwater post pass's per-body knobs (Thema 185 Schritt 4), for the A/B and the
-		// depth series: HE_DUMP_UWFOG="density[,falloff]" and
-		// HE_DUMP_UWCAUSTICS="intensity[,scale[,speed[,depth]]]" are set on EVERY body of the
-		// witness through the same setters the Water tab uses (so the clamp applies). Unset =
-		// the bodies keep their defaults. Density 0 / intensity 0 switch that stage off.
-		// Camera under water: CAMY = surface (302 for bank shapes at the default level) - depth.
-		auto uwFloats = [](const char* name, float* out, int n) {
-			const char* v = std::getenv(name);
-			if (!v || !*v) return false;
-			char* end = nullptr;
-			for (int i = 0; i < n; ++i)
-			{
-				const float val = std::strtof(v, &end);
-				if (end == v) break;   // fewer numbers than knobs: the rest keep their defaults
-				out[i] = val;
-				v = end;
-				if (*v == ',') ++v;
-			}
-			return true;
-		};
-		{
-			water::UnderwaterFogParams fogOv{};
-			float f[2] = { fogOv.density, fogOv.falloff };
-			const bool haveFog = uwFloats("HE_DUMP_UWFOG", f, 2);
-			water::UnderwaterCausticsParams cauOv{};
-			float c[4] = { cauOv.intensity, cauOv.scale, cauOv.speed, cauOv.depth };
-			const bool haveCau = uwFloats("HE_DUMP_UWCAUSTICS", c, 4);
-			if (haveFog) { fogOv.density = f[0]; fogOv.falloff = f[1]; }
-			if (haveCau) { cauOv.intensity = c[0]; cauOv.scale = c[1]; cauOv.speed = c[2]; cauOv.depth = c[3]; }
-			if (haveFog || haveCau)
-			{
-				for (const water::Body& body : std::vector<water::Body>(ltc.water.bodies))
-				{
-					if (haveFog) water::setUnderwaterFog(ltc, body.id, fogOv);
-					if (haveCau) water::setUnderwaterCaustics(ltc, body.id, cauOv);
-				}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_UWFOG/UWCAUSTICS applied to %zu body(ies): "
-					"fog %s density %.3f falloff %.2f, caustics %s intensity %.2f scale %.2f speed %.2f depth %.1f",
-					ltc.water.bodies.size(), haveFog ? "set" : "default", fogOv.density, fogOv.falloff,
-					haveCau ? "set" : "default", cauOv.intensity, cauOv.scale, cauOv.speed, cauOv.depth);
-			}
-		}
-		// HE_DUMP_WATERFLOW="x,z": a current (terrain-local, m/s) on EVERY body of the witness, through
-		// the same setter the Water tab uses (Thema 232 step 3): the flowing bodies draw with the
-		// WaterFlow material variant, the ripples carried along it. Pair with HE_SKY_TIME (the
-		// material clock) at two values to see the pattern move, and HE_DUMP_SETTLEMS=1500 HE_DUMP_FRAMES=6
-		// so the new material's pipeline has landed (a pending one is not drawn). A project that overrides
-		// Engine/Materials/Water.hasset keeps ITS graph, which has no Flow switch: the variant then draws as
-		// the plain water. Unset = still water, as before.
-		{
-			float fl[2] = { 0.0f, 0.0f };
-			if (uwFloats("HE_DUMP_WATERFLOW", fl, 2))
-			{
-				for (const water::Body& body : std::vector<water::Body>(ltc.water.bodies))
-				{
-					water::BodyPhysics ph = body.physics;
-					ph.flow = glm::vec2(fl[0], fl[1]);
-					water::setPhysics(ltc, body.id, ph);
-				}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERFLOW %.2f,%.2f set on %zu body(ies)",
-					fl[0], fl[1], ltc.water.bodies.size());
-			}
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		// HE_DUMP_WATERLANDMAT=<content path> | rock: the landscape's material (default: the engine's plain terrain).
-		// White spray is hard to see on the white default; "rock" is a lit constant dark grey-brown graph material that
-		// needs no texture.
-		if (const char* lm = std::getenv("HE_DUMP_WATERLANDMAT"); lm && *lm)
-		{
-			HE::UUID landMat;
-			if (std::string_view(lm) == "rock")
-			{
-				HE::MaterialGraph g;
-				const int out = g.addNode(HE::MatNodeType::Output);
-				const int col = g.addNode(HE::MatNodeType::ConstColor);
-				g.findNode(col)->p[0] = 0.30f; g.findNode(col)->p[1] = 0.27f; g.findNode(col)->p[2] = 0.24f;
-				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
-				MaterialAsset am;
-				am.type = HE::AssetType::Material;
-				am.name = "WaterWitnessRock";
-				am.nodeGraphJson = HE::materialGraphToJson(g);
-				landMat = contentManager().registerMaterial(std::move(am));
-				contentManager().regenerateMaterialFromGraph(landMat);
-			}
-			else
-				landMat = contentManager().loadAsset(lm);
-			if (landMat != HE::UUID{}) reg.emplace_or_replace<MaterialComponent>(land, MaterialComponent{ landMat });
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLANDMAT %s %s", lm, landMat != HE::UUID{} ? "set" : "NOT FOUND");
-		}
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		// HE_DUMP_WATEROBSTACLE=x,z,size[;x,z,size...] (world X/Z, metres): a grey block with a WaterObstacleComponent
-		// standing in the water there — its centre at the water's level, size wide, twice as tall — so the foam the
-		// running water gathers around it shows (WaterObstacle.h). A block in still water must show none.
-		if (const char* wo = std::getenv("HE_DUMP_WATEROBSTACLE"); wo && *wo)
-		{
-			HE::propagateTransforms(*m_editorWorld);
-			const HE::water::WaterIndex idx = HE::water::WaterIndex::build(*m_editorWorld);
-			// The blocks are dark grey rock (a lit constant graph material), so the white foam reads against them.
-			HE::UUID rockMat;
-			{
-				HE::MaterialGraph g;
-				const int out = g.addNode(HE::MatNodeType::Output);
-				const int col = g.addNode(HE::MatNodeType::ConstColor);
-				g.findNode(col)->p[0] = 0.22f; g.findNode(col)->p[1] = 0.21f; g.findNode(col)->p[2] = 0.20f;
-				g.connect(col, 0, out, HE::kMatOutputBaseColorPin);
-				MaterialAsset am;
-				am.type = HE::AssetType::Material;
-				am.name = "WaterObstacleWitnessRock";
-				am.nodeGraphJson = HE::materialGraphToJson(g);
-				rockMat = contentManager().registerMaterial(std::move(am));
-				contentManager().regenerateMaterialFromGraph(rockMat);
-			}
-			std::string spec(wo);
-			size_t at = 0;
-			while (at < spec.size())
-			{
-				const size_t end = std::min(spec.find(';', at), spec.size());
-				float ox = 0.0f, oz = 0.0f, osz = 1.0f;
-				if (std::sscanf(spec.substr(at, end - at).c_str(), "%f,%f,%f", &ox, &oz, &osz) >= 2)
-				{
-					HE::water::Surface ws;
-					const bool wet = idx.surfaceAt(ox, oz, 0.0, ws) && ws.wet;
-					float y = wet ? ws.level : 300.0f;
-					if (!wet)
-						for (int k = 0; k < 8 && !wet; ++k)
-						{
-							const float th = 0.785398f * static_cast<float>(k);
-							HE::water::Surface s2;
-							if (idx.surfaceAt(ox + std::cos(th) * osz, oz + std::sin(th) * osz, 0.0, s2) && s2.wet) y = s2.level;
-						}
-					auto rock = m_editorWorld->createEntity("WaterObstacleWitness");
-					TransformComponent rt;
-					rt.position = glm::vec3(ox, y, oz);
-					rt.scale    = glm::vec3(osz, osz * 2.0f, osz);
-					rt.dirty    = true;
-					reg.emplace_or_replace<TransformComponent>(rock, rt);
-					reg.emplace_or_replace<MeshComponent>(rock, MeshComponent{ HE::kDefaultCubeMeshId });
-					reg.emplace_or_replace<WaterObstacleComponent>(rock, WaterObstacleComponent{});
-					reg.emplace_or_replace<MaterialComponent>(rock, MaterialComponent{ rockMat });
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATEROBSTACLE block at (%.1f, %.2f, %.1f) size %.1f, water %s, flow (%.2f, %.2f)",
-					            ox, y, oz, osz, wet ? "here" : "beside it", ws.flow.x, ws.flow.z);
-				}
-				at = end + 1;
-			}
-			HE::propagateTransforms(*m_editorWorld);
-		}
-		// The spray and the falls are particle emitters (WaterSpray.h). The settle frames below only render, so they
-		// would show none: run the particles here, in real 60 Hz steps, for HE_DUMP_PARTICLESECS seconds (default 3).
-		{
-			float secs = 3.0f;
-			if (const char* ps = std::getenv("HE_DUMP_PARTICLESECS"); ps && *ps) secs = static_cast<float>(std::atof(ps));
-			const int steps = std::clamp(static_cast<int>(secs * 60.0f), 0, 6000);
-			HE::propagateTransforms(*m_editorWorld);
-			for (int i = 0; i < steps; ++i) ParticleSystem::update(*m_editorWorld, contentManager(), 1.0f / 60.0f, nullptr);
-			size_t emitters = 0, particles = 0;
-			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
-				if (pws.spray) { ++emitters; particles += pps.particles.size(); }
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray: %zu emitter(s), %zu particle(s) after %.1f s",
-			            emitters, particles, secs);
-			// Where each emitter stands and where its particles are (world metres): the twin of the image for "does the
-			// spray sit where the water falls". The landscape is at ltf.position, so subtract it for terrain-local.
-			for (auto [pe, pws, pps] : reg.view<WaterSurfaceComponent, ParticleSystemComponent>().each())
-			{
-				if (!pws.spray || pps.particles.empty()) continue;
-				glm::vec3 lo(1e30f), hi(-1e30f);
-				for (const auto& pt : pps.particles) { lo = glm::min(lo, pt.position); hi = glm::max(hi, pt.position); }
-				const glm::vec3 at = glm::vec3(HE::worldMatrixOf(*m_editorWorld, pe)[3]) - ltf.position;
-				const glm::vec3 l2 = lo - ltf.position, h2 = hi - ltf.position;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE emitter %016llx at local (%.2f, %.2f, %.2f), %zu particle(s) in "
-				            "(%.2f..%.2f, %.2f..%.2f, %.2f..%.2f)", static_cast<unsigned long long>(pps.particleAssetId.hi),
-				            at.x, at.y, at.z, pps.particles.size(), l2.x, h2.x, l2.y, h2.y, l2.z, h2.z);
-			}
-			// The falls' edges as the spray sees them: every lip, and the lines they were merged into.
-			if (const auto* ltcNow = reg.try_get<TerrainComponent>(land))
-			{
-				for (const HE::water::FallLip& l : HE::water::findFallLips(*ltcNow))
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall lip at (%.2f, %.2f) dir (%.2f, %.2f) surface %.2f height %.1f",
-					            l.pos.x, l.pos.y, l.dir.x, l.dir.y, l.surfaceY, l.height);
-				for (const HE::water::FallLine& f : HE::water::findFallLines(*ltcNow))
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE fall line at (%.2f, %.2f) dir (%.2f, %.2f) half width %.2f "
-					            "surface %.2f height %.1f, %u lip(s), lands %.1f m on at (%.2f, %.2f) y %.2f",
-					            f.center.x, f.center.y, f.dir.x, f.dir.y, f.halfWidth, f.surfaceY, f.height, f.lips, f.run,
-					            f.landing.x, f.landing.y, f.landingY);
-				for (const HE::water::SprayFoot& ft : HE::water::findSprayFeet(*ltcNow))
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE spray foot at (%.2f, %.2f) dir (%.2f, %.2f) drop %.1f strength %.2f",
-					            ft.pos.x, ft.pos.y, ft.dir.x, ft.dir.y, ft.drop, ft.strength);
-			}
-		}
-		const WaterSurface::Stats& ws = WaterSurface::lastStats();
-		// Which material each sheet draws with (the Flow witness: a flowing body must say 0x600,3).
-		for (auto [we, wsc, wmat] : reg.view<WaterSurfaceComponent, MaterialComponent>().each())
-		{
-			const MaterialAsset* wm = contentManager().getMaterial(wmat.materialAssetId);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE body %u draws with material %llx,%llx (%s, shader %s), %zu override(s)",
-				static_cast<unsigned>(wsc.body), static_cast<unsigned long long>(wmat.materialAssetId.hi),
-				static_cast<unsigned long long>(wmat.materialAssetId.lo), wm ? wm->name.c_str() : "not loaded",
-				wm && !wm->customShaderFragGlsl.empty() ? "ready" : "missing", wmat.paramOverrides.size());
-		}
-		// The sheet alone: the landscape's chunks stay in the world (collision, the
-		// field) but are not drawn.
-		if (const char* hg = std::getenv("HE_DUMP_WATERHIDEGROUND"); hg && std::atoi(hg) != 0)
-			for (auto [ce, cc, mc] : reg.view<TerrainChunkComponent, MeshComponent>().each())
-				mc.visible = false;
-		// The ground alone (Thema 232 Schritt 12): the sheets and bands stay in the world but are not
-		// drawn, so a dig witness shows the channel the stroke cut without the water over it.
-		if (const char* hw = std::getenv("HE_DUMP_WATERHIDEWATER"); hw && std::atoi(hw) != 0)
-			for (auto [we, wc, mc] : reg.view<WaterSurfaceComponent, MeshComponent>().each())
-				mc.visible = false;
-		// The number that says what the picture cannot: how far the ground stands
-		// above the sheet's level at the sheet's own vertices (a clipped sheet has
-		// the overshoot at most), and the vertex span in x.
-		float worstOver = -1.0e30f, lo = 1.0e30f, hi = -1.0e30f;
-		uint32_t verts = 0;
-		for (auto [we, wsc, wtf] : reg.view<WaterSurfaceComponent, TransformComponent>().each())
-			if (const StaticMeshAsset* m = contentManager().getStaticMesh(wsc.meshId))
-				for (size_t i = 0; i + 2 < m->vertices.size(); i += 3, ++verts)
-				{
-					const float x = m->vertices[i] + wtf.position.x, z = m->vertices[i + 2] + wtf.position.z;
-					worstOver = std::max(worstOver, terrainHeightAt(reg.get<TerrainComponent>(land), x, z) - wsc.level);
-					lo = std::min(lo, x); hi = std::max(hi, x);
-				}
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERLAKE witness landscape added "
-			"(mode %s, polygons %s, surfaces created %u, triangles %u, level %.2f, clip %d, overshoot %.2f, "
-			"vertices %u, x span %.2f..%.2f, ground over sheet at the vertices at most %.3f m)",
-			wl, ok ? "ok" : "FAILED", ws.created, ws.triangles, level,
-			ltc.water.clipToGround ? 1 : 0, ltc.water.shoreOvershoot, verts, lo, hi, worstOver);
-		// HE_DUMP_SAVESCENE=<file.hescene> writes the witness world out as it stands (landscape,
-		// water body with the HE_DUMP_UWFOG / HE_DUMP_UWCAUSTICS knobs, the sky the SKYTEST block
-		// configured) so the REAL editor loop can open it: a perf capture (scripts/he_perf_capture.py
-		// --scene) of the underwater stage needs a scene file, and the lake only ever existed as
-		// an env-var witness. Same call the editor's File > Save makes.
-		if (const char* sv = std::getenv("HE_DUMP_SAVESCENE"); sv && *sv)
-		{
-			SceneSerializer saver;
-			const bool saved = saver.save(*m_editorWorld, sv, SerializeFormat::JSON);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SAVESCENE %s -> %s", saved ? "wrote" : "FAILED to write", sv);
-		}
-	}
-
-	// ── Water brush witness (HE_DUMP_WATERBRUSH, Thema 174 Schritt 7): a flat
-	// 100 m landscape at y=300, painted the way the Landscape tool's Water mode
-	// paints it — a drag of several dabs through HE::water::brush (begin/dab/end),
-	// the same calls TerrainTools::sculptInViewport makes, not a shortcut through
-	// addCircle. Modes:
-	//   =paint  a straight drag, water at the ground's height plus the default
-	//           offset (no dig): the sheet floats a little above flat ground.
-	//   =dig    the same drag with Dig Bed on: a pit under the water, so the
-	//           sheet has a visible depth instead of a film on the surface.
-	//   =undo   paints, then takes the stroke back through EditorUndo (one
-	//           snapshot before, one undo after) — the A/B for "undo removes a
-	//           whole stroke": compare against =paint at the same settings.
-	//   =pit    (Thema 188 Schritt 3) the case the dry crater showed in: ground
-	//           rising 8 % to the east, the editor's pacing (amount = strength 5 ·
-	//           1/60 s, a dab every half metre) and its default brush (radius 10,
-	//           falloff 5), Dig Bed on, a 128 m landscape at a vertex per metre
-	//           and a water cell four vertices wide (the editor's own proportions).
-	//           The log line counts the vertices the stroke lowered that no
-	//           triangle of the sheet covers — the mesh buildSurface makes, the one
-	//           WaterSurface draws, not the point test the dig itself asks. Those
-	//           still at or above the water's reach are the bank (Schritt 4), a line
-	//           of their own with the wall left at the shore and the steepest step.
-	// HE_DUMP_WATERLEVEL (default: ground + 0.3, i.e. unset) can pin a fixed
-	// level instead. Camera: CAMY=375 CAMZ=48 PITCH=-60, the WATERLAKE framing.
-	if (const char* wb = std::getenv("HE_DUMP_WATERBRUSH"); wb && *wb && m_editorWorld)
-	{
-		namespace WB = HE::water::brush;
-		auto& reg = m_editorWorld->registry();
-		const std::string_view mode(wb);
-		const bool pit = mode == "pit";
-		auto land = m_editorWorld->createEntity("WaterBrushLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f);
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = pit ? 128.0f : 100.0f;
-		ltc.resolution  = 129;
-		ltc.heightScale = 0.0f;
-		ltc.seed        = 0;
-		ltc.dirty       = true;
-		ltc.water.res   = pit ? 32 : 128;
-		if (pit)
-		{
-			ltc.sculptHeights.resize(static_cast<size_t>(ltc.resolution) * ltc.resolution);
-			for (uint32_t zi = 0; zi < ltc.resolution; ++zi)
-				for (uint32_t xi = 0; xi < ltc.resolution; ++xi)
-					ltc.sculptHeights[static_cast<size_t>(zi) * ltc.resolution + xi] =
-						0.08f * (-64.0f + static_cast<float>(xi));
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // bake the flat chunks first
-
-		m_undo.setWorld(m_editorWorld.get());
-		m_undo.clearHistory();
-		if (mode == "undo") m_undo.snapshotNow("Paint Water");   // the editor's protocol: snapshot, then the stroke
-
-		WB::Params p;
-		p.radius = 14.0f; p.falloff = 6.0f; p.amount = 1.0f;
-		p.levelFromGround = true; p.levelOffset = 0.3f;
-		if (const char* lv = std::getenv("HE_DUMP_WATERLEVEL"); lv && *lv)
-		{ p.levelFromGround = false; p.level = static_cast<float>(std::atof(lv)); }
-		p.dig = mode == "dig"; p.digDepth = 1.5f;
-		if (pit)
-		{
-			p.radius = 10.0f; p.falloff = 5.0f; p.amount = 5.0f / 60.0f;
-			p.dig = true; p.digDepth = 1.0f;
-		}
-
-		auto& ltc2 = reg.get<TerrainComponent>(land);
-		const std::vector<float> groundBefore = ltc2.sculptHeights;
-		const float x0 = pit ? -30.0f : -24.0f, x1 = pit ? 18.0f : 24.0f;
-		const int steps = pit ? 96 : 12;
-		WB::Stroke s;
-		WB::begin(s, ltc2, x0, 0.0f, p);
-		for (int i = 0; i <= steps; ++i)
-			WB::dab(s, ltc2, x0 + (x1 - x0) * static_cast<float>(i) / static_cast<float>(steps), 0.0f, p);
-		const bool created = s.created;
-		const float strokeLevel = s.level;
-		const uint32_t dabs = s.dabs;
-		const uint16_t strokeBody = s.body;
-		WB::end(s, ltc2);
-		const uint32_t wetAfterPaint = ltc2.water.wetCells();
-
-		std::string pitNote;
-		if (pit && strokeBody != HE::water::kNoBody && groundBefore.size() == ltc2.sculptHeights.size())
-		{
-			// The sheet as WaterSurface builds it (the field's own shore clipping).
-			HE::water::SurfaceOptions so;
-			so.clipToGround   = ltc2.water.clipToGround;
-			so.shoreOvershoot = ltc2.water.shoreOvershoot;
-			HE::water::SurfaceMesh sheet;
-			const bool built = HE::water::buildSurface(ltc2, strokeBody, so, sheet);
-			const std::vector<float>&    sv = sheet.mesh.vertices;
-			const std::vector<uint32_t>& si = sheet.mesh.indices;
-			// A point on a triangle or within `tol` of its edges counts as covered.
-			auto covered = [&](float x, float z, float tol)
-			{
-				const float px = x - sheet.center.x, pz = z - sheet.center.y;
-				auto side = [&](float ax, float az, float bx, float bz)
-				{
-					const float len = std::sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
-					return len > 0.0f ? ((bx - ax) * (pz - az) - (bz - az) * (px - ax)) / len : 0.0f;
-				};
-				for (size_t t = 0; t + 2 < si.size(); t += 3)
-				{
-					const float ax = sv[si[t] * 3], az = sv[si[t] * 3 + 2];
-					const float bx = sv[si[t + 1] * 3], bz = sv[si[t + 1] * 3 + 2];
-					const float cx = sv[si[t + 2] * 3], cz = sv[si[t + 2] * 3 + 2];
-					const float d1 = side(ax, az, bx, bz), d2 = side(bx, bz, cx, cz), d3 = side(cx, cz, ax, az);
-					if ((d1 >= -tol && d2 >= -tol && d3 >= -tol) || (d1 <= tol && d2 <= tol && d3 <= tol)) return true;
-				}
-				return false;
-			};
-			const uint32_t res = ltc2.resolution;
-			const float step = ltc2.sizeX / static_cast<float>(res - 1);
-			// Schritt 4: a lowered vertex off the sheet that still stands at or above
-			// the water's reach (level + the shore clipping's overshoot) is the bank,
-			// dry land, not a pit; counted apart.
-			const float reachY = strokeLevel + (ltc2.water.clipToGround ? ltc2.water.shoreOvershoot : 0.0f);
-			uint32_t dug = 0, dugDry = 0, wetUndug = 0, bank = 0;
-			float dryDepth = 0.0f, deepest = 0.0f, bankLowest = 1e9f;
-			float dryMinX = 1e9f, dryMaxX = -1e9f;
-			glm::vec2 dugMin(1e9f), dugMax(-1e9f), sheetMin(1e9f), sheetMax(-1e9f);
-			for (size_t k = 0; k + 2 < sv.size(); k += 3)
-			{
-				const glm::vec2 q(sv[k] + sheet.center.x, sv[k + 2] + sheet.center.y);
-				sheetMin = glm::min(sheetMin, q); sheetMax = glm::max(sheetMax, q);
-			}
-			for (uint32_t zi = 0; zi < res; ++zi)
-				for (uint32_t xi = 0; xi < res; ++xi)
-				{
-					const size_t i = static_cast<size_t>(zi) * res + xi;
-					const float x = -ltc2.sizeX * 0.5f + static_cast<float>(xi) * step;
-					const float z = -ltc2.sizeZ * 0.5f + static_cast<float>(zi) * step;
-					const float lowered = groundBefore[i] - ltc2.sculptHeights[i];
-					if (!(lowered > 0.0f)) { if (covered(x, z, 0.0f)) ++wetUndug; continue; }
-					++dug;
-					deepest = std::max(deepest, lowered);
-					dugMin = glm::min(dugMin, glm::vec2(x, z)); dugMax = glm::max(dugMax, glm::vec2(x, z));
-					if (covered(x, z, 0.005f)) continue;
-					if (ltc2.sculptHeights[i] >= reachY)
-					{
-						++bank;
-						bankLowest = std::min(bankLowest, ltc2.sculptHeights[i] - strokeLevel);
-						continue;
-					}
-					++dugDry;
-					dryDepth = std::max(dryDepth, lowered);
-					dryMinX = std::min(dryMinX, x); dryMaxX = std::max(dryMaxX, x);
-				}
-			// The wall where the pit ends: how far the first vertex off the sheet
-			// (a 4-neighbour of one under it) stands above the level, at most, and
-			// the steepest step between two neighbours off the sheet, one lowered.
-			std::vector<uint8_t> under(static_cast<size_t>(res) * res, 0);
-			for (uint32_t zi = 0; zi < res; ++zi)
-				for (uint32_t xi = 0; xi < res; ++xi)
-					under[static_cast<size_t>(zi) * res + xi] =
-						covered(-ltc2.sizeX * 0.5f + static_cast<float>(xi) * step,
-						        -ltc2.sizeZ * 0.5f + static_cast<float>(zi) * step, 0.005f) ? 1 : 0;
-			float shoreRise = 0.0f, bankSteep = 0.0f;
-			for (uint32_t zi = 0; zi < res; ++zi)
-				for (uint32_t xi = 0; xi < res; ++xi)
-				{
-					const size_t i = static_cast<size_t>(zi) * res + xi;
-					if (under[i]) continue;
-					const size_t nb[4] = { xi > 0 ? i - 1 : i, xi + 1 < res ? i + 1 : i,
-					                       zi > 0 ? i - res : i, zi + 1 < res ? i + res : i };
-					for (const size_t n : nb)
-					{
-						if (n == i) continue;
-						if (under[n]) shoreRise = std::max(shoreRise, ltc2.sculptHeights[i] - strokeLevel);
-						else if (ltc2.sculptHeights[i] < groundBefore[i] || ltc2.sculptHeights[n] < groundBefore[n])
-							bankSteep = std::max(bankSteep, std::abs(ltc2.sculptHeights[i] - ltc2.sculptHeights[n]));
-					}
-				}
-			char pb[640];
-			std::snprintf(pb, sizeof pb, "; pit vs sheet: sheet built %d (%u triangles), %u vertices dug (deepest %.2f m), "
-			              "%u of them dry (deepest dry %.2f m, x %.1f..%.1f), %u under water but not dug; "
-			              "dug vertices span x %.2f..%.2f z %.2f..%.2f, the sheet x %.2f..%.2f z %.2f..%.2f",
-			              built ? 1 : 0, sheet.triangles, dug, deepest, dugDry, dryDepth,
-			              dugDry ? dryMinX : 0.0f, dugDry ? dryMaxX : 0.0f, wetUndug,
-			              dugMin.x, dugMax.x, dugMin.y, dugMax.y, sheetMin.x, sheetMax.x, sheetMin.y, sheetMax.y);
-			pitNote = pb;
-			// A line of its own: HE_LOG cuts at ~512 characters, and the pit note is long already.
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERBRUSH pit: bank %u vertices off the sheet above "
-			            "the water's reach (lowest %.2f m above the level), shore wall at most %.2f m above the level, "
-			            "steepest step off the water %.2f m per %.2f m",
-			            bank, bank ? bankLowest : 0.0f, shoreRise, bankSteep, step);
-			// Where the sheet reaches past the pit (downhill, the west end): ground
-			// the water covers without a dig, below the stroke's level by nature.
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERBRUSH pit: ground at the sheet's west end (%.2f,0) "
-			            "%.2f m, at the pit's west end (%.2f,0) %.2f m, level %.2f m",
-			            sheetMin.x, terrainHeightAt(ltc2, sheetMin.x, 0.0f),
-			            dugMin.x, terrainHeightAt(ltc2, dugMin.x, 0.0f), strokeLevel);
-		}
-
-		bool undone = false;
-		if (mode == "undo")
-		{
-			undone = m_undo.undo();
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		}
-		else
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-
-		const TerrainComponent& afterTc = [&]() -> const TerrainComponent& {
-			// undo() replaces every entity; find the one landscape again.
-			auto view = reg.view<TerrainComponent>();
-			return reg.get<TerrainComponent>(*view.begin());
-		}();
-		const uint32_t wetNow = afterTc.water.wetCells();
-		const WaterSurface::Stats& ws = WaterSurface::lastStats();
-		if (const char* hg = std::getenv("HE_DUMP_WATERHIDEGROUND"); hg && std::atoi(hg) != 0)
-			for (auto [ce, cc, mc] : reg.view<TerrainChunkComponent, MeshComponent>().each())
-				mc.visible = false;
-		// The other half of a pit-against-sheet picture: the ground alone, the
-		// pit with no water in it.
-		if (const char* hs = std::getenv("HE_DUMP_WATERHIDESHEET"); hs && std::atoi(hs) != 0)
-			for (auto [we, wsc, mc] : reg.view<WaterSurfaceComponent, MeshComponent>().each())
-				mc.visible = false;
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_WATERBRUSH witness landscape added "
-			"(mode %s, created %d, level %.2f, dabs %u, wet cells after paint %u, surfaces created %u, "
-			"triangles %u, undone %d, wet cells now %u)%s",
-			wb, created ? 1 : 0, strokeLevel, dabs, wetAfterPaint, ws.created, ws.triangles,
-			mode == "undo" ? (undone ? 1 : 0) : -1, wetNow, pitNote.c_str());
-	}
-
-	// ── Lake witness (HE_DUMP_LAKEEDIT, Thema 174 Schritt 8): a lake drawn from a
-	// closed spline, widened with the water brush, reshaped by moving its points,
-	// or converted from a painted pond — every step through the code the editor
-	// runs (HE::water::lake::create, HE::water::brush begin/dab/end, the spline
-	// sync inside updateTerrains, lake::convertBody), not a shortcut through the
-	// model. A flat 100 m landscape at y=300, the spline's own lines and handles
-	// drawn on top by ViewportOverlays. Modes:
-	//   =drawn      the bean-shaped spline made a lake (bed 2.5 m, bank 6 m).
-	//   =extended   drawn, then a brush stroke dug out of the east shore (Dig Bed
-	//               on) and the eraser cut an island out of the middle.
-	//   =reshaped   extended, then two points pulled out and one pushed in: the
-	//               outline moved, the channel and the island did not, and the
-	//               lake's own bed followed the outline (Thema 188 Schritt 2; the
-	//               log line reads the ground under the lobe and in the bay).
-	//   =converted  a pond painted with the brush (dug), then "To Lake": the same
-	//               pond, now with a spline of its own to edit.
-	//   =undo       drawn, then Ctrl+Z through EditorUndo — the editor's own
-	//               protocol (snapshotNow("Create Lake") right before L::create,
-	//               the same order SplineTool's button uses): the lake must
-	//               disappear, the spline must stay.
-	//   =redo       undo, then Ctrl+Shift+Z: the lake must come back, same body.
-	//   =slope      drawn, but over a bank instead of flat ground (the WATERLAKE
-	//               witness's own bank heightfield, Thema 174 Schritt 13: both
-	//               sides of the outline meet at the water's own level, a gentle
-	//               shore, not the cliff a `falloff = 0` first attempt left here).
-	//   =drag       (Thema 188 Schritt 3) drawn, then the east tip (30,0) pulled
-	//               out to (42,0) a metre per frame, one updateTerrains per step —
-	//               the editor's frame during a point drag (the sync and the chunk
-	//               rebuild). One log line per step: the ground at (36,0) and
-	//               (41,0) and what the step cost.
-	//   =dragback   drag, then back to (30,0) the same way: the ground must end
-	//               where it started (the line says by how much it does not).
-	//   =play       drawn, then Play (setPlayMode), the tip pulled out to (40,0)
-	//               while playing and the world ticked as the play loop ticks it
-	//               (SceneSystems::tickWorld with the physics world): the ground
-	//               AND the collider under (36,0); then Stop (the snapshot restore)
-	//               and the same pull in edit mode — the bed restored with the
-	//               world must still follow.
-	// HE_DUMP_LAKERES (default 129) sets the landscape's resolution, for timing
-	// the drag on a denser grid.
-	// Camera as WATERBRUSH: CAMY=375 CAMZ=48 PITCH=-60. The log line carries the
-	// numbers as a twin to the picture.
-	if (const char* le = std::getenv("HE_DUMP_LAKEEDIT"); le && *le && m_editorWorld)
-	{
-		namespace L  = HE::water::lake;
-		namespace WB = HE::water::brush;
-		auto& reg = m_editorWorld->registry();
-		const std::string_view mode(le);
-		const bool extend  = mode == "extended" || mode == "reshaped";
-		const bool reshape = mode == "reshaped";
-		const bool undoIt  = mode == "undo" || mode == "redo";
-		const bool redoIt  = mode == "redo";
-		const bool dragIt  = mode == "drag" || mode == "dragback";
-		const bool playIt  = mode == "play";
-
-		const Entity land = m_editorWorld->createEntity("LakeLandscape");
-		TransformComponent ltf;
-		ltf.position = glm::vec3(0.0f, 300.0f, 0.0f);
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 100.0f;
-		ltc.resolution  = 129;
-		if (const char* lr = std::getenv("HE_DUMP_LAKERES"); lr && std::atoi(lr) > 1)
-			ltc.resolution = static_cast<uint32_t>(std::atoi(lr));
-		// The editor's default rig is 1 km at 1025 with 256 water cells:
-		// HE_DUMP_LAKESIZE=1000 HE_DUMP_LAKERES=1025 HE_DUMP_LAKEWATERRES=256.
-		if (const char* ls = std::getenv("HE_DUMP_LAKESIZE"); ls && std::atof(ls) > 0.0)
-			ltc.sizeX = ltc.sizeZ = static_cast<float>(std::atof(ls));
-		if (const char* lw = std::getenv("HE_DUMP_LAKEWATERRES"); lw && std::atoi(lw) > 1)
-			ltc.water.res = static_cast<uint32_t>(std::atoi(lw));
-		ltc.heightScale = 0.0f;
-		ltc.seed        = 0;
-		ltc.dirty       = true;
-		ltc.water.res   = 128;
-		if (mode == "slope")
-		{
-			// The WATERLAKE witness's own bank heightfield (EditorApplication.cpp,
-			// HE_DUMP_WATERLAKE=slope), same shape, so the two witnesses agree.
-			ltc.sculptHeights.assign(static_cast<size_t>(ltc.resolution) * ltc.resolution, 0.0f);
-			for (uint32_t zi = 0; zi < ltc.resolution; ++zi)
-				for (uint32_t xi = 0; xi < ltc.resolution; ++xi)
-				{
-					const float x = -50.0f + 100.0f * static_cast<float>(xi) / static_cast<float>(ltc.resolution - 1);
-					const float z = -50.0f + 100.0f * static_cast<float>(zi) / static_cast<float>(ltc.resolution - 1);
-					ltc.sculptHeights[static_cast<size_t>(zi) * ltc.resolution + xi] = 0.12f * x + 1.2f * std::sin(0.15f * z);
-				}
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // bake the flat (or banked) chunks first
-		auto& tc = reg.get<TerrainComponent>(land);
-
-		// Terrain-local XZ outline of a bean, a spline of nine points at the
-		// landscape's world position (so local == world in x and z).
-		const glm::vec2 bean[] = { { -30, 0 }, { -22, -14 }, { -8, -18 }, { 8, -10 }, { 20, -12 },
-		                           { 30, 0 }, { 22, 14 }, { 4, 18 }, { -14, 14 } };
-		const Entity spline = m_editorWorld->createEntity("Shore");
-		reg.emplace<TransformComponent>(spline);
-		SplineComponent sc;
-		sc.closed = true;
-		for (const glm::vec2& p : bean) sc.controlPoints.emplace_back(p.x, 300.0f, p.y);
-
-		std::string note;
-		uint16_t body = HE::water::kNoBody;
-		Entity shown = spline;
-		if (mode == "converted")
-		{
-			// A pond painted with the brush, dug, then turned into a lake.
-			WB::Params p;
-			p.radius = 8.0f; p.falloff = 3.0f; p.amount = 1.0f;
-			p.levelFromGround = true; p.levelOffset = 0.0f;
-			p.dig = true; p.digDepth = 2.0f;
-			WB::Stroke s;
-			WB::begin(s, tc, -26.0f, -2.0f, p);
-			for (int i = 0; i <= 12; ++i)
-				WB::dab(s, tc, -26.0f + 52.0f * static_cast<float>(i) / 12.0f,
-				        -2.0f + 6.0f * std::sin(static_cast<float>(i) * 0.5f), p);
-			body = s.body;
-			WB::end(s, tc);
-			m_editorWorld->destroyEntity(spline);
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			const uint32_t pondCells = tc.water.wetCells(body);
-			const L::Converted cv = L::convertBody(*m_editorWorld, land, body);
-			shown = cv.spline;
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			char buf[200];
-			std::snprintf(buf, sizeof buf, "pond %u cells -> lake %u cells, %u spline points, error '%s'",
-			              pondCells, tc.water.wetCells(body), cv.points, cv.error.c_str());
-			note = buf;
-		}
-		else
-		{
-			reg.emplace<SplineComponent>(spline, sc);
-			L::Params lp;
-			lp.levelFromGround = true; lp.levelOffset = 0.0f;
-			lp.dig = true; lp.depth = 2.5f; lp.bank = 6.0f;
-			if (undoIt)
-			{
-				m_undo.setWorld(m_editorWorld.get());
-				m_undo.clearHistory();
-				m_undo.snapshotNow("Create Lake");   // SplineTool's button: snapshot, then L::create
-			}
-			const L::Created made = L::create(*m_editorWorld, land, spline, lp);
-			body = made.body;
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			// The largest height step between adjacent terrain vertices, anywhere:
-			// the number a cliff at the outline would show up as, against the
-			// smooth background slope's own per-step change (a few tenths of a
-			// metre here). The twin to the picture for `=slope` (Thema 174 Schritt
-			// 13): a cliff at the bank reads as a clear outlier, a gentle one does
-			// not.
-			float worstStep = 0.0f;
-			{
-				const uint32_t res = tc.resolution;
-				for (uint32_t zi = 0; zi < res; ++zi)
-					for (uint32_t xi = 0; xi < res; ++xi)
-					{
-						const float here = tc.sculptHeights[static_cast<size_t>(zi) * res + xi];
-						if (xi + 1 < res)
-							worstStep = std::max(worstStep, std::fabs(tc.sculptHeights[static_cast<size_t>(zi) * res + xi + 1] - here));
-						if (zi + 1 < res)
-							worstStep = std::max(worstStep, std::fabs(tc.sculptHeights[static_cast<size_t>(zi + 1) * res + xi] - here));
-					}
-			}
-			char buf[200];
-			std::snprintf(buf, sizeof buf, "lake %s, level %.2f, %u cells, %u ground vertices dug%s%s, worst step %.3f m",
-			              made.ok ? "made" : "FAILED", made.level, made.cells, made.ground,
-			              made.error.empty() ? "" : ", error ", made.error.c_str(), worstStep);
-			note = buf;
-
-			if (extend)
-			{
-				// A channel out of the east shore, dug, and an island cut out of the middle.
-				WB::Params p;
-				p.radius = 3.5f; p.falloff = 1.5f; p.amount = 1.0f;
-				p.levelFromGround = true; p.levelOffset = 0.0f;
-				p.dig = true; p.digDepth = 2.0f;
-				WB::Stroke s;
-				WB::begin(s, tc, 26.0f, 0.0f, p);
-				const bool continued = !s.created;
-				for (int i = 0; i <= 10; ++i)
-					WB::dab(s, tc, 26.0f + 20.0f * static_cast<float>(i) / 10.0f,
-					        8.0f * static_cast<float>(i) / 10.0f, p);
-				WB::end(s, tc);
-				WB::Params e = p;
-				e.erase = true; e.dig = false; e.radius = 4.0f; e.falloff = 0.5f;
-				WB::begin(s, tc, -8.0f, 3.0f, e);
-				for (int i = 0; i < 3; ++i) WB::dab(s, tc, -8.0f, 3.0f, e);
-				WB::end(s, tc);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				char b2[160];
-				std::snprintf(b2, sizeof b2, "; brush continued the lake: %d, wet cells now %u",
-				              continued ? 1 : 0, tc.water.wetCells(body));
-				note += b2;
-			}
-			if (reshape)
-			{
-				// Pull the east lobe out and the south bay in: the spline moves, the
-				// brush share (channel, island) stays, and the lake's own bed moves
-				// with the outline (Thema 188 Schritt 2) — dug under the pulled-out
-				// lobe, filled back in where the bay was pushed in.
-				auto& pts = reg.get<SplineComponent>(spline).controlPoints;
-				pts[4].x += 8.0f; pts[4].z -= 6.0f;
-				pts[5].x += 8.0f;
-				pts[7].z -= 8.0f;
-				const uint32_t before = tc.water.wetCells(body);
-				const float lobeBefore = terrainHeightAt(tc, 27.0f, -12.0f), bayBefore = terrainHeightAt(tc, 4.0f, 16.0f);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // the sync inside it reshapes
-				const float chx = 40.0f, chz = 6.4f;   // far down the channel the brush dug
-				char b3[320];
-				std::snprintf(b3, sizeof b3, "; reshaped: %u -> %u cells, channel still wet: %d, island still dry: %d"
-				              ", ground under the pulled lobe (27,-12) %.2f -> %.2f m, in the pushed-in bay (4,16) %.2f -> %.2f m",
-				              before, tc.water.wetCells(body),
-				              HE::water::bodyAt(tc, chx, chz) == body ? 1 : 0,
-				              HE::water::bodyAt(tc, -8.0f, 3.0f) == HE::water::kNoBody ? 1 : 0,
-				              lobeBefore, terrainHeightAt(tc, 27.0f, -12.0f), bayBefore, terrainHeightAt(tc, 4.0f, 16.0f));
-				note += b3;
-			}
-			if (dragIt)
-			{
-				// The east tip (point 5, at (30,0)) dragged a metre per frame; each
-				// frame is what the editor's own frame does with a moved point — the
-				// spline sync and the chunk rebuild, both inside updateTerrains.
-				const std::vector<float> start = tc.sculptHeights;
-				double worstMs = 0.0, sumMs = 0.0;
-				int frames = 0;
-				auto frameAt = [&](float tipX)
-				{
-					reg.get<SplineComponent>(spline).controlPoints[5].x = tipX;
-					const auto t0 = std::chrono::steady_clock::now();
-					TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-					const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-					worstMs = std::max(worstMs, ms); sumMs += ms; ++frames;
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_LAKEEDIT drag: tip x %.0f -> ground (36,0) %.2f m, "
-					            "(41,0) %.2f m, %u wet cells, chunks rebuilt %s, frame %.2f ms",
-					            tipX, terrainHeightAt(tc, 36.0f, 0.0f), terrainHeightAt(tc, 41.0f, 0.0f),
-					            tc.water.wetCells(body), (tc.dirty || tc.regionDirty) ? "NO (still dirty)" : "yes", ms);
-				};
-				for (int i = 1; i <= 12; ++i) frameAt(30.0f + static_cast<float>(i));
-				if (mode == "dragback")
-					for (int i = 11; i >= 0; --i) frameAt(30.0f + static_cast<float>(i));
-				float worstDiff = 0.0f;
-				uint32_t differ = 0;
-				for (size_t i = 0; i < start.size() && i < tc.sculptHeights.size(); ++i)
-				{
-					const float d = std::fabs(tc.sculptHeights[i] - start[i]);
-					if (d > 0.0f) ++differ;
-					worstDiff = std::max(worstDiff, d);
-				}
-				char db[240];
-				std::snprintf(db, sizeof db, "; dragged %d frames (%u x %u vertices), frame %.2f ms mean, %.2f ms worst; "
-				              "against the ground before the drag: %u vertices differ, by %.4f m at most",
-				              frames, tc.resolution, tc.resolution, frames ? sumMs / frames : 0.0, worstMs, differ, worstDiff);
-				note += db;
-			}
-			if (playIt)
-			{
-				const float groundBefore = terrainHeightAt(tc, 36.0f, 0.0f);
-				setPlayMode(true);
-				const bool played = m_isPlaying && m_physicsWorld;
-				char pb[600];
-				int n = std::snprintf(pb, sizeof pb, "; play %s", played ? "started" : "did NOT start");
-				if (played)
-				{
-					// Down onto (36,0) from well above it: what the player would stand on.
-					auto colliderAt = [&](float x, float z)
-					{
-						const auto hit = m_physicsWorld->raycast(glm::vec3(x, 400.0f, z), glm::vec3(0.0f, -1.0f, 0.0f), 200.0f);
-						return hit.hit ? hit.point.y - 300.0f : 9999.0f;
-					};
-					auto tick = [&]
-					{
-						SceneSystems::tickWorld(*m_editorWorld, contentManager(), r, m_editorCamera.position(),
-						                        1.0f / 60.0f, m_physicsWorld.get(), false);
-					};
-					tick();   // a plain play frame first: nothing moved yet
-					const float colliderStart = colliderAt(36.0f, 0.0f);
-					reg.get<SplineComponent>(spline).controlPoints[5].x = 40.0f;
-					tick();   // the frame of the drag: water, bed and chunks follow; the collider is queued
-					const float groundPlay = terrainHeightAt(tc, 36.0f, 0.0f);
-					const float colliderDrag = colliderAt(36.0f, 0.0f);
-					tick();   // the next frame with the point at rest: the collider catches up
-					const float colliderRest = colliderAt(36.0f, 0.0f);
-					n += std::snprintf(pb + n, sizeof pb - n,
-					                   ", ground (36,0) %.2f -> %.2f m while playing, collider %.2f -> %.2f on the drag frame "
-					                   "-> %.2f the frame after",
-					                   groundBefore, groundPlay, colliderStart, colliderDrag, colliderRest);
-					setPlayMode(false);
-					// The restore replaced every entity: find the landscape and the spline again.
-					auto tv = reg.view<TerrainComponent>();
-					auto sv = reg.view<SplineComponent>();
-					if (tv.begin() != tv.end() && sv.begin() != sv.end())
-					{
-						const Entity land2 = *tv.begin();
-						const Entity spline2 = *sv.begin();
-						TerrainComponent& tc2 = reg.get<TerrainComponent>(land2);
-						TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);   // the first edit-mode frame
-						const HE::water::Body* b2 = tc2.water.findBody(body);
-						const float groundStop = terrainHeightAt(tc2, 36.0f, 0.0f);
-						reg.get<SplineComponent>(spline2).controlPoints[5].x = 40.0f;
-						TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-						n += std::snprintf(pb + n, sizeof pb - n,
-						                   "; stopped %s: ground (36,0) %.2f m, lake digs %d, bed patch %s; "
-						                   "the same pull in edit mode -> %.2f m",
-						                   m_isPlaying ? "NOT" : "ok", groundStop, b2 && b2->digsBed ? 1 : 0,
-						                   b2 && !b2->groundPatch.empty() ? "kept" : "EMPTY",
-						                   terrainHeightAt(tc2, 36.0f, 0.0f));
-						shown = spline2;
-					}
-					else
-					{
-						n += std::snprintf(pb + n, sizeof pb - n, "; the restore lost the landscape or the spline");
-						shown = entt::null;
-					}
-				}
-				note += pb;
-			}
-			if (undoIt)
-			{
-				// m_undo.undo()/redo() restore a full snapshot, replacing every
-				// entity (same as the WATERBRUSH witness above) — land/spline/tc
-				// no longer name anything afterwards, find them again by component.
-				auto findTerrain = [&]() -> TerrainComponent& {
-					auto view = reg.view<TerrainComponent>();
-					return reg.get<TerrainComponent>(*view.begin());
-				};
-				auto findSpline = [&]() -> Entity {
-					auto view = reg.view<SplineComponent>();
-					return view.begin() != view.end() ? *view.begin() : entt::null;
-				};
-				const uint32_t beforeUndo = tc.water.wetCells(body);
-				const bool undone = m_undo.undo();
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				const uint32_t afterUndo = findTerrain().water.wetCells(body);
-				bool redone = false;
-				uint32_t afterRedo = afterUndo;
-				if (redoIt)
-				{
-					redone = m_undo.redo();
-					TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-					afterRedo = findTerrain().water.wetCells(body);
-				}
-				shown = findSpline();
-				char ub[200];
-				std::snprintf(ub, sizeof ub, "; undo %s: %u -> %u cells",
-				              undone ? "ok" : "FAILED", beforeUndo, afterUndo);
-				note += ub;
-				if (redoIt)
-				{
-					char rb[120];
-					std::snprintf(rb, sizeof rb, "; redo %s: -> %u cells",
-					              redone ? "ok" : "FAILED", afterRedo);
-					note += rb;
-				}
-			}
-		}
-		m_selection.clear();
-		if (shown != entt::null) m_selection.add(shown);
-		DebugDrawBuffer guides;
-		HE::Ed::ViewportOverlays::appendSplineGuides(*m_editorWorld, m_selection, SplineEdit::GuideState{},
-		                                             m_editorCamera.position(), guides);
-		r->SetDebugLines(guides.lines());
-		if (const char* hg = std::getenv("HE_DUMP_WATERHIDEGROUND"); hg && std::atoi(hg) != 0)
-			for (auto [ce, cc, mc] : reg.view<TerrainChunkComponent, MeshComponent>().each())
-				mc.visible = false;
-		// The bed alone (Thema 188 Schritt 3): with the water drawn, a bed left
-		// behind under a moved outline looks exactly like one that followed.
-		if (const char* hs = std::getenv("HE_DUMP_WATERHIDESHEET"); hs && std::atoi(hs) != 0)
-			for (auto [we, wsc, mc] : reg.view<WaterSurfaceComponent, MeshComponent>().each())
-				mc.visible = false;
-		const WaterSurface::Stats& ws = WaterSurface::lastStats();
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_LAKEEDIT witness (mode %s): %s | surfaces %u, triangles %u, guide lines %zu",
-		            le, note.c_str(), ws.terrains, ws.triangles, guides.lines().size());
-	}
-
-	// ── Mountain witness (HE_DUMP_MOUNTAINTEST=before|after): a gently rolling
-	// 240 m landscape at y=300; "after" grows one TerrainGenerate::mountain in a
-	// circle around its centre. The before/after pair is the oracle: the frames
-	// may differ only over the footprint (and its shadow), the base relief must
-	// show through the formation (additive), and the flank must run out into the
-	// untouched ground without a step. Area/params via HE_DUMP_MTRADIUS,
-	// MTHEIGHT, MTFALLOFF, MTROUGH, MTSEED. The log line carries the Result and
-	// the height the op ADDED along +X — centre, half radius, mid-falloff, one
-	// metre inside the rim, two metres outside — as a numeric twin to the image.
-	if (const char* mt = std::getenv("HE_DUMP_MOUNTAINTEST"); mt && *mt && m_editorWorld)
-	{
-		auto envF = [](const char* k, float d){ const char* v = std::getenv(k); return v && *v ? static_cast<float>(std::atof(v)) : d; };
-		auto& reg = m_editorWorld->registry();
-		auto land = m_editorWorld->createEntity("MountainLandscape");
-		TransformComponent ltf;
-		// HE_DUMP_LANDY moves the witness landscape off y=300 (Thema 159: the GI
-		// G-buffer stores world positions as half floats, quantised by height).
-		const char* landY = std::getenv("HE_DUMP_LANDY");
-		ltf.position = glm::vec3(0.0f, landY && *landY ? static_cast<float>(std::atof(landY)) : 300.0f, 0.0f); // clear of any loaded scene
-		reg.emplace<TransformComponent>(land, ltf);
-		TerrainComponent ltc;
-		ltc.sizeX = ltc.sizeZ = 240.0f;
-		ltc.resolution  = 257;   // already 2ⁿ+1 → no resample
-		ltc.heightScale = 4.0f;  // low rolling base the formation must sit ON
-		ltc.seed        = 7;
-		ltc.dirty       = true;
-		if (std::string_view(mt) == "after")
-		{
-			TerrainSculpt::ensureHeights(ltc);
-			const std::vector<float> base = ltc.sculptHeights;
-			TerrainGenerate::Area area;
-			area.radiusX = area.radiusZ = envF("HE_DUMP_MTRADIUS", 60.0f);
-			TerrainGenerate::Params p;
-			p.maxHeight = envF("HE_DUMP_MTHEIGHT", 40.0f);
-			p.falloff   = envF("HE_DUMP_MTFALLOFF", 30.0f);
-			p.roughness = envF("HE_DUMP_MTROUGH", 0.5f);
-			p.seed      = static_cast<int>(envF("HE_DUMP_MTSEED", 1.0f));
-			const TerrainGenerate::Result res = TerrainGenerate::mountain(ltc, area, p);
-			const uint32_t n    = ltc.resolution;
-			const float    step = ltc.sizeX / static_cast<float>(n - 1);
-			auto addedAt = [&](float x) {
-				const uint32_t xi = static_cast<uint32_t>(std::lround((x + ltc.sizeX * 0.5f) / step));
-				const size_t   i  = static_cast<size_t>(n / 2) * n + std::min(xi, n - 1);
-				return ltc.sculptHeights[i] - base[i];
-			};
-			const float rad = area.radiusX;
-			char line[320];
-			std::snprintf(line, sizeof line,
-				"EditorApplication: HE_DUMP_MOUNTAINTEST ok=%d changed=%u peakAdded=%.2f "
-				"min=%.2f max=%.2f | added along +X: centre=%.2f r/2=%.2f "
-				"mid-falloff=%.2f rim-1m=%.3f rim+2m=%.3f",
-				res.ok ? 1 : 0, res.changed, res.peakAdded, res.minHeight, res.maxHeight,
-				addedAt(0.0f), addedAt(rad * 0.5f), addedAt(rad - p.falloff * 0.5f),
-				addedAt(rad - 1.0f), addedAt(rad + 2.0f));
-			HE_LOG_INFO(Editor, "%s", line);
-		}
-		reg.emplace<TerrainComponent>(land, ltc);
-		// The headless dump renders from OnInit, BEFORE the main loop's
-		// SceneSystems::tickWorld — without this there are no chunks to draw.
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		HE_LOG_INFO(Editor, "%s",
-			(std::string("EditorApplication: HE_DUMP_MOUNTAINTEST landscape added (") + mt + ")").c_str());
-	}
-
-	// ── Terrain LOD tick (HE_DUMP_TERRAINTICK=1, Thema 190) ──────────────────
-	// The dump renders straight from OnInit and never ticks the world, so every
-	// chunk stays at LOD0 and no tessellated level is built: a seam between two
-	// chunks at DIFFERENT detail never exists here. This runs the two systems
-	// that pick a chunk's level, from the dump camera, a few times (the refined
-	// level is built a few chunks per tick). HE_DUMP_LODSCALE sets every
-	// landscape's lodDistanceScale (0.1 = LOD steps every ~0.6 chunk widths),
-	// HE_DUMP_TESS its tessellationFactor (2 | 4). The log line counts the
-	// chunks per level — the witness that the seam under test is a mixed one.
-	if (const char* tt = std::getenv("HE_DUMP_TERRAINTICK"); tt && *tt && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		const char* ls = std::getenv("HE_DUMP_LODSCALE");
-		const char* ts = std::getenv("HE_DUMP_TESS");
-		for (auto [e, tc] : reg.view<TerrainComponent>().each())
-		{
-			if (ls && *ls) tc.lodDistanceScale   = static_cast<float>(std::atof(ls));
-			if (ts && *ts) tc.tessellationFactor = std::atoi(ts);
-			tc.dirty = true;
-		}
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-		const glm::vec3 camPos = m_editorCamera.position();
-		for (int i = 0; i < std::max(1, std::atoi(tt)) * 8; ++i)
-		{
-			TerrainSystem::updateTessellation(*m_editorWorld, contentManager(), r, camPos);
-			LODSystem::update(*m_editorWorld, camPos);
-			// HE_DUMP_NOSTITCH=1: the unstitched seams, for the A/B against the fix.
-			if (const char* ns = std::getenv("HE_DUMP_NOSTITCH"); !(ns && *ns == '1'))
-				TerrainSystem::stitchSeams(*m_editorWorld, contentManager(), r);
-		}
-		int perLevel[5] = {};   // LOD0..3, refined
-		int stitched = 0;
-		for (auto [e, lod, cc] : reg.view<LODComponent, TerrainChunkComponent>().each())
-		{
-			++perLevel[lod.current == LODComponent::kRefined ? 4 : std::min<int>(lod.current, 3)];
-			if (lod.stitchedMeshId != HE::UUID{}) ++stitched;
-		}
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TERRAINTICK chunks LOD0=%d LOD1=%d LOD2=%d "
-			"LOD3=%d refined=%d stitched=%d (camera %.1f %.1f %.1f)", perLevel[0], perLevel[1],
-			perLevel[2], perLevel[3], perLevel[4], stitched, camPos.x, camPos.y, camPos.z);
-	}
+	buildDumpGroundWitnesses(r);   // the witnesses that stand on a landscape (DumpGroundWitnesses.cpp)
 }
 
 void EditorApplication::dumpFrameHeadless()
@@ -10253,59 +7873,12 @@ void EditorApplication::dumpFrameHeadless()
 		r->SetViewMode(HE::Ed::viewModeOverrideFromEnv(HE::ViewMode::Lit));
 	}
 
-	// The witness scenes (HE_DUMP_SKYTEST … HE_DUMP_TERRAINTICK): what this
+	// The witness scenes (HE_DUMP_SKYTEST … HE_DUMP_TILEWORLD): what this
 	// capture shows, built before the environment push and the warmup below.
 	HE::UUID s_matTestId{}; // material-test id, reused by the preview-path witness below
-	HE::UUID s_layerMatId{}; // landscape layer material, re-authored after the warmup
 
-	// HE_DUMP_AUTOLANDARRIVE=<dir> (Thema 210): the auto material's three texture
-	// arrays arrive LATE, the way an EngineContent download lands them in the
-	// per-user cache while the editor runs. The three T_Landscape_*_Array.hasset
-	// are copied from <dir> into GlobalState::engineContentCacheDir() and loaded,
-	// either before the scene is built (HE_DUMP_AUTOLANDARRIVEAT=early) or halfway
-	// through the settle frames (=mid, the default), after the backend has
-	// already resolved the material's array slots once. Same files, same binary,
-	// only the moment differs: early is the first-load picture, mid is the
-	// "after the arrays were (re)loaded" one. Needs a private HOME whose cache
-	// lacks them and a deploy without them in EngineContent; it never overwrites
-	// a file that is already there.
-	const char* arriveDir = std::getenv("HE_DUMP_AUTOLANDARRIVE");
-	const char* arriveAt  = std::getenv("HE_DUMP_AUTOLANDARRIVEAT");
-	const bool  arriveWitness = arriveDir && *arriveDir;
-	const bool  arriveEarly   = arriveWitness && arriveAt && std::string_view(arriveAt) == "early";
-	auto arriveArrays = [&](const char* when)
-	{
-		namespace fs = std::filesystem;
-		// The arrays of the texture group HE_DUMP_AUTOLANDGROUP names (default Mountains), Thema 233.
-		const HE::AutoLandscapeGroup* arriveGroup = &HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains);
-		if (const char* gn = std::getenv("HE_DUMP_AUTOLANDGROUP"); gn && *gn)
-			for (const HE::AutoLandscapeGroup& g : HE::kAutoLandscapeGroups)
-				if (std::string_view(gn) == g.name) arriveGroup = &g;
-		for (const char* rel : arriveGroup->arrayPaths)
-		{
-			const std::string relPath(rel);
-			const std::string leaf = fs::path(relPath).filename().string();
-			const fs::path dst = GlobalState::engineContentCacheDir()
-			                   / fs::path(relPath.substr(std::strlen("Engine/")));
-			std::error_code ec;
-			const bool before = fs::exists(contentManager().resolveAbsolutePath(relPath), ec);
-			if (!before)
-			{
-				fs::create_directories(dst.parent_path(), ec);
-				fs::copy_file(fs::path(arriveDir) / leaf, dst, fs::copy_options::skip_existing, ec);
-			}
-			const TextureAsset* t = contentManager().getTexture(contentManager().loadAsset(relPath));
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDARRIVE (%s) %s: %s, loaded %s "
-				"(%ux%u, %u layers, %u mips)", when, leaf.c_str(),
-				before ? "WAS ALREADY THERE" : (ec ? "copy FAILED" : "copied"),
-				t ? "yes" : "NO", t ? t->width : 0u, t ? t->height : 0u,
-				t ? t->layers : 0u, t ? t->mipLevels : 0u);
-		}
-		contentManager().noteContentChanged();
-	};
-	if (arriveEarly) arriveArrays("early, before the scene");
-
-	buildDumpWitnessScenes(r, s_matTestId, s_layerMatId);
+	dumpGroundMidRun(true); // HE_DUMP_AUTOLANDARRIVEAT=early: the arrays land before the scene
+	buildDumpWitnessScenes(r, s_matTestId);
 
 	pushEnvironment(0.0f); // scene environment from the World entity (no auto-advance)
 	r->SetViewportSize(1280, 720);
@@ -10313,95 +7886,6 @@ void EditorApplication::dumpFrameHeadless()
 	// exercises the warmed path — the draw loop then hits the cache instead of
 	// cross-compiling mid-encoder.
 	if (m_editorWorld) r->WarmupMaterials(SceneSystems::collectAssetRefs(*m_editorWorld));
-
-	// ── Re-author the landscape layers AFTER the warmup (HE_DUMP_LAYEREDIT) ──
-	// The reported bug is "the layer blend works exactly once — edit the layers
-	// afterwards and the landscape is white". In the editor that edit lands on an
-	// ALREADY-WARMED scene, so the mutation has to happen after WarmupMaterials
-	// or the witness would exercise the warm path instead of the lazy one.
-	// Mirrors MaterialEditorPanel::applyGraph: reload the graph from the asset's
-	// own JSON, change it, regenerate, write the results back in place.
-	//   recolor — repaint layer 0 (smallest possible edit)
-	//   add     — append a fourth layer with its own colour
-	//   remove  — drop the middle layer, dropping its link like the node UI does
-	if (const char* le = std::getenv("HE_DUMP_LAYEREDIT");
-	    le && *le && s_layerMatId != HE::UUID{})
-	{
-		MaterialAsset* mat = contentManager().getMaterialMutable(s_layerMatId);
-		HE::MaterialGraph g;
-		if (mat && HE::materialGraphFromJson(mat->nodeGraphJson, g))
-		{
-			HE::MatGraphNode* lb = nullptr;
-			for (auto& n : g.nodes)
-				if (n.type == HE::MatNodeType::LandscapeLayerBlend) { lb = &n; break; }
-			const std::string mode(le);
-			if (lb && mode == "recolor")
-			{
-				// The colour feeding pin 0 goes red → yellow.
-				for (const auto& l : g.links)
-					if (l.dstNode == lb->id && l.dstPin == 0)
-						if (HE::MatGraphNode* c = g.findNode(l.srcNode))
-						{ c->p[0] = 0.95f; c->p[1] = 0.85f; c->p[2] = 0.10f; }
-			}
-			else if (lb && mode == "add")
-			{
-				lb->s += "\nYellow";
-				const int c = g.addNode(HE::MatNodeType::ConstColor);
-				g.findNode(c)->p[0] = 0.95f; g.findNode(c)->p[1] = 0.85f; g.findNode(c)->p[2] = 0.10f;
-				g.connect(c, 0, lb->id, 3);
-			}
-			else if (lb && mode == "remove")
-			{
-				lb->s = "Red\nGreen";                 // drop the third layer…
-				g.disconnectInput(lb->id, 2);         // …and the link on its pin
-			}
-			if (mode == "noshader")
-			{
-				// Control: what a landscape looks like when the material's custom
-				// shader is GONE and the renderer falls back to built-in PBR. That
-				// fallback shades MaterialAsset::baseColor, which defaults to white
-				// — the signature to compare any "the landscape went white" report
-				// against.
-				mat->customShaderFragGlsl.clear();
-				mat->customShaderGBufGlsl.clear();
-			}
-			else
-			{
-				const HE::MatShaderGen gen = HE::generateFragment(g);
-				mat->nodeGraphJson        = HE::materialGraphToJson(g);
-				mat->customShaderFragGlsl = gen.glsl;
-				mat->customShaderGBufGlsl = gen.glslGBuffer;
-				mat->customShaderVertGlsl = gen.vertexBody;
-				mat->customShaderDispGlsl = gen.displacementBody;
-				mat->blendMode            = gen.blendMode;
-				mat->domain               = gen.domain;
-				mat->graphLayerNames      = gen.layerNames;
-				mat->foliageSetId         = gen.foliageSetId;
-			}
-			HE_LOG_INFO(Editor, "%s",
-				("EditorApplication: HE_DUMP_LAYEREDIT re-authored the layers (" + mode + ")").c_str());
-		}
-	}
-
-	// ── Paint again after the edit (HE_DUMP_LAYERREPAINT) ────────────────────
-	// The FIRST paint always goes through registerTexture — the witness paints
-	// before the terrain's first updateTerrains. Every later paint takes the
-	// other branch: replaceTexture + a DEFERRED InvalidateTexture. This exercises
-	// that second branch, which is the only "runs once" asymmetry in the
-	// weightmap path. Works with or without HE_DUMP_LAYEREDIT.
-	// HE_DUMP_LAYERREPAINT=mid paints halfway through the settle frames instead
-	// (below), once the backend has already resolved and cached the weightmap.
-	if (const char* rp = std::getenv("HE_DUMP_LAYERREPAINT"); rp && *rp && std::string(rp) != "mid" && m_editorWorld)
-	{
-		auto& reg = m_editorWorld->registry();
-		for (auto [te, tc] : reg.view<TerrainComponent>().each())
-		{
-			TerrainPaint::paint(tc, 30.0f, -25.0f, /*layer*/1, 14.0f, 5.0f, 1.0f);
-			HE_LOG_INFO(Editor, "%s",
-				"EditorApplication: HE_DUMP_LAYERREPAINT painted again after the edit");
-		}
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-	}
 
 	// Witness the material-preview offscreen path (HE_DUMP_PREVIEW + HE_PREVIEW_DUMP):
 	// render the test material's preview sphere and let the backend dump it.
@@ -11986,16 +9470,17 @@ void EditorApplication::dumpFrameHeadless()
 	int settleFrames = 3;
 	if (const char* sf = std::getenv("HE_DUMP_FRAMES"); sf && *sf)
 		settleFrames = std::clamp(std::atoi(sf), 1, 240);
-	// HE_DUMP_TILEWORLD: the dump renders without scene ticks, so the tile landscape is started and streamed in here, with the same
-	// calls the frame loop makes (the runtime on the world, the provider on the renderer, update around the editor camera).
-	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); tw && *tw && m_editorWorld && r)
+	// HE_DUMP_TILEWORLD (and the ground of a landscape witness): the dump renders without scene ticks, so the tile landscape is started
+	// and streamed in here, with the same calls the frame loop makes (the runtime on the world, the provider on the renderer, update
+	// around the editor camera).
+	if (const char* tw = std::getenv("HE_DUMP_TILEWORLD"); ((tw && *tw) || m_dumpTileGround) && m_editorWorld && r)
 	{
 		m_editorWorld->setLandscapeRuntime(&m_landscape);
 		if (!m_landscapeBound)
 		{
 			r->SetLandscapeProvider([this](const glm::dmat4& vp, bool zeroToOne, HE::LandscapeRenderFrame& out) {
-				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);
-			});
+				if (m_editorWorld) m_landscape.buildRenderFrame(vp, m_editorWorld->origin(), zeroToOne, out);			});
+			m_landscape.setReliefLod(r->GetCapabilities().landscapeSkirts);
 			m_landscape.setWindowKeepsAtlas(r->GetCapabilities().landscapeCoarseRevision);
 			m_landscapeBound = true;
 		}
@@ -12076,6 +9561,25 @@ void EditorApplication::dumpFrameHeadless()
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWORLD %s: %zu tile(s) resident, renderer draws the ground with %s, %zu tile(s) read again for stamps",
 		            settled ? "streamed in" : "DID NOT SETTLE", m_landscape.active() ? m_landscape.store()->residentKeys().size() : size_t(0),
 		            r->GetCapabilities().landscapeMaterial ? "its material" : "the fixed blend", stampTiles);
+		// Foliage and water are built on jobs after the tiles are in and drawn through hidden entities: the frame loop's calls until
+		// both rest.
+		const auto pumpProxies = [&]() {
+			for (int i = 0; i < 3000; ++i)
+			{
+				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
+				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
+				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()
+				    && m_landscape.foliage().stats().pending == 0 && !m_landscape.water().stats().building) break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		};
+		if (m_dumpTileGround && settled)
+		{
+			pumpProxies();
+			HE_LOG_INFO(Editor, "EditorApplication: witness ground: %zu foliage and %zu water proxy entit(ies), %zu foliage instances",
+			            m_landscapeProxies.stats().foliageEntities, m_landscapeProxies.stats().waterEntities, m_landscape.foliage().stats().instances);
+			finishDumpGround(r);
+		}
 		// HE_DUMP_TILEWATER=x,z,radius: one stroke of the tile brush's Water tool there, then the frame loop's calls until the water
 		// sheet of the new lake is an entity (LandscapeWorldProxies).
 		if (const char* twa = std::getenv("HE_DUMP_TILEWATER"); twa && *twa && settled)
@@ -12084,13 +9588,7 @@ void EditorApplication::dumpFrameHeadless()
 			std::sscanf(twa, "%f,%f,%f", &wx, &wz, &wr);
 			LandscapeWorldTools::setRuntime(&m_landscape);
 			const bool painted = LandscapeWorldTools::paintLake(wx, wz, wr);
-			for (int i = 0; i < 3000; ++i)
-			{
-				m_landscape.update(*m_editorWorld, 0.016f, 5.0, &eye);
-				m_landscapeProxies.sync(*m_editorWorld, m_landscape, contentManager(), r);
-				if (i > 200 && m_landscape.store()->settled() && m_landscape.atlas()->stats().used == m_landscape.store()->residentKeys().size()) break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
-			}
+			pumpProxies();
 			const HE::LandscapeWaterTable* table = m_landscape.edits() ? m_landscape.edits()->water() : nullptr;
 			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TILEWATER %s: %zu edited tile(s), %zu water bod(ies) in the overlay's table",
 			            painted ? "painted" : "NOT PAINTED", m_landscape.edits() ? m_landscape.edits()->editedKeys().size() : size_t(0),
@@ -12123,113 +9621,6 @@ void EditorApplication::dumpFrameHeadless()
 					break;
 				}
 		}
-	}
-	// The dump renders without scene ticks, so the trail clipmap (HE_DUMP_TRAILTEST's footprints) is brought in
-	// line with the camera's final pose here, once.
-	if (const char* tt = std::getenv("HE_DUMP_TRAILTEST"); tt && *tt && *tt != '0' && m_editorWorld)
-	{
-		TrailSystem::update(*m_editorWorld, contentManager(), r, m_editorCamera.position(), 0.0f, nullptr);
-		// The refined chunks near the camera pick the trails up as geometry (two builds per tick), then LOD and seams.
-		const glm::vec3 camPos = m_editorCamera.position();
-		for (int i = 0; i < 40; ++i)
-		{
-			TerrainSystem::updateTessellation(*m_editorWorld, contentManager(), r, camPos);
-			LODSystem::update(*m_editorWorld, camPos);
-			TerrainSystem::stitchSeams(*m_editorWorld, contentManager(), r);
-		}
-	}
-
-	// HE_DUMP_TRAILDRAG=<frames> (Thema 328, the cost witness): a snow plough is dragged along the plateau, one
-	// segment per frame at HE_DUMP_TRAILDRAGSPEED metres per frame (default 0.25, about 15 m/s at 60 fps), and every
-	// frame runs what the scene tick runs for trails (TrailSystem::update, the terrain refinement, LOD, seams) and
-	// then renders. HE_DUMP_TRAILDRAGOFF=1 runs the same frames without dragging (the idle baseline). The log line
-	// is the per-frame time of each phase in ms (mean / p95 / max) and how many refined chunks were rebuilt.
-	if (const char* td = std::getenv("HE_DUMP_TRAILDRAG"); td && *td && *td != '0' && m_editorWorld)
-	{
-		using Clock = std::chrono::steady_clock;
-		const int frames = std::max(1, std::atoi(td));
-		const char* sp = std::getenv("HE_DUMP_TRAILDRAGSPEED");
-		const float speed = (sp && *sp) ? static_cast<float>(std::atof(sp)) : 0.25f;
-		const bool idle = [] { const char* o = std::getenv("HE_DUMP_TRAILDRAGOFF"); return o && *o && *o != '0'; }();
-		const glm::vec3 camPos = m_editorCamera.position();
-		TrailSystem::Runtime& rt = TrailSystem::runtime(*m_editorWorld);
-		const float x0 = 12.0f, z = camPos.z - 6.0f;
-		// HE_DUMP_TRAILDRAGPRE=1: the whole track is stamped BEFORE the first frame (so the refined chunks are built once,
-		// from the finished field) and the frames run idle: the picture to compare the dragged, updated-in-place one with.
-		const bool pre = [] { const char* o = std::getenv("HE_DUMP_TRAILDRAGPRE"); return o && *o && *o != '0'; }();
-		if (pre)
-			for (int i = 0; i < frames; ++i)
-			{
-				const float xa = x0 + static_cast<float>(i) * speed;
-				rt.field.plowCapsule(xa, z, xa + speed, z, 0.35f, 0.7f, 0.55f, 0.55f, HE::TrailSurface::Snow);
-			}
-		std::vector<double> tTrail, tTess, tLod, tStitch, tRender;
-		const uint32_t builds0 = meshStreamCounters().tessBuilds.load();
-		auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
-		for (int i = 0; i < frames; ++i)
-		{
-			if (!idle && !pre)
-			{
-				const float xa = x0 + static_cast<float>(i) * speed, xb = xa + speed;
-				rt.field.plowCapsule(xa, z, xb, z, 0.35f, 0.7f, 0.55f, 0.55f, HE::TrailSurface::Snow);
-			}
-			const auto a = Clock::now();
-			TrailSystem::update(*m_editorWorld, contentManager(), r, camPos, 1.0f / 60.0f, nullptr);
-			const auto b = Clock::now();
-			TerrainSystem::updateTessellation(*m_editorWorld, contentManager(), r, camPos);
-			const auto b2 = Clock::now();
-			LODSystem::update(*m_editorWorld, camPos);
-			const auto b3 = Clock::now();
-			TerrainSystem::stitchSeams(*m_editorWorld, contentManager(), r);
-			const auto c = Clock::now();
-			r->Render();
-			const auto d = Clock::now();
-			if (i >= 8)   // first frames: warm-up
-			{
-				tTrail.push_back(ms(a, b)); tTess.push_back(ms(b, b2)); tLod.push_back(ms(b2, b3));
-				tStitch.push_back(ms(b3, c)); tRender.push_back(ms(c, d));
-			}
-		}
-		// A fingerprint of what the frames ended with (the clipmap's pixels, every refined chunk's mesh and its seam copy):
-		// a dragged track updated in place and the same track built at once must give the same numbers.
-		{
-			auto fnv = [](uint64_t h, const void* d, size_t n) {
-				const uint8_t* p = static_cast<const uint8_t*>(d);
-				for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
-				return h;
-			};
-			uint64_t hc = 1469598103934665603ull;
-			if (const TextureAsset* ct = contentManager().getTexture(rt.clipmap.textureId()))
-				hc = fnv(hc, ct->data.data(), ct->data.size());
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TRAILDRAG fingerprint clipmap %016llx", static_cast<unsigned long long>(hc));
-			for (auto [ce, cc] : m_editorWorld->registry().view<TerrainChunkComponent>().each())
-			{
-				for (const HE::UUID& id : { cc.tessMeshId, cc.stitchMeshId })
-				{
-					const StaticMeshAsset* m = id != HE::UUID{} ? contentManager().getStaticMesh(id) : nullptr;
-					if (!m || m->vertices.empty()) continue;
-					uint64_t h = 1469598103934665603ull;
-					h = fnv(h, m->vertices.data(), m->vertices.size() * 4);
-					h = fnv(h, m->normals.data(), m->normals.size() * 4);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TRAILDRAG fingerprint chunk %u,%u %s %016llx (%zu verts)",
-						cc.cx, cc.cz, id == cc.tessMeshId ? "refined" : "seams  ", static_cast<unsigned long long>(h), m->vertices.size() / 3);
-				}
-			}
-		}
-		auto stat = [](std::vector<double> v) {
-			std::sort(v.begin(), v.end());
-			double sum = 0.0; for (double x : v) sum += x;
-			const double mean = v.empty() ? 0.0 : sum / static_cast<double>(v.size());
-			return std::array<double, 3>{ mean, v.empty() ? 0.0 : v[static_cast<size_t>(static_cast<double>(v.size() - 1) * 0.95)], v.empty() ? 0.0 : v.back() };
-		};
-		const auto st = stat(tTrail), se = stat(tTess), sl = stat(tLod), ss = stat(tStitch), sr = stat(tRender);
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_TRAILDRAG %d frames, %s, %.2f m/frame, factor %d: "
-			"trails %.3f/%.3f/%.3f ms, refine %.3f/%.3f/%.3f, lod %.3f/%.3f/%.3f, seams %.3f/%.3f/%.3f ms, render %.3f/%.3f/%.3f ms (mean/p95/max), "
-			"%u refined chunk builds, %zu pages",
-			frames, idle ? "idle (no drag)" : "dragging", speed,
-			[&] { int f = 0; for (auto [e, tc] : m_editorWorld->registry().view<TerrainComponent>().each()) { f = tc.tessellationFactor; break; } return f; }(),
-			st[0], st[1], st[2], se[0], se[1], se[2], sl[0], sl[1], sl[2], ss[0], ss[1], ss[2], sr[0], sr[1], sr[2],
-			meshStreamCounters().tessBuilds.load() - builds0, rt.field.pageCount());
 	}
 
 	// HE_DUMP_MBYAWSTEP / HE_DUMP_MBPITCHSTEP (degrees): the motion-blur
@@ -12436,7 +9827,7 @@ void EditorApplication::dumpFrameHeadless()
 				reg.emplace<TransformComponent>(e, tc);
 				reg.emplace<MeshComponent>(e, MeshComponent{ HE::kDefaultCubeMeshId });
 			}
-		auto countCubes = [&] { size_t n = 0; for (auto e : reg.view<MeshComponent>()) { (void)e; ++n; } return n; };
+		auto countCubes = [&] { size_t n = 0; for (auto e : reg.view<MeshComponent>(entt::exclude<LandscapeProxyComponent>)) { (void)e; ++n; } return n; };   // a cell's proxy is no cube
 		const size_t authored = countCubes();
 		const std::filesystem::path cellRoot = std::filesystem::temp_directory_path() / "he_dump_playcells";
 		std::error_code ec;
@@ -12463,12 +9854,108 @@ void EditorApplication::dumpFrameHeadless()
 		const bool editOk = r->CaptureViewport(editRgba, ew, eh) && ew > 0 && eh > 0 &&
 		                    writeBMP(editPath, editRgba, ew, eh);
 
+		// HE_DUMP_PLAYCELLS_HLOD=1 (Thema 355 step 6): the editor's own bake of the cells' distant proxies (CellProxyBake, the module the
+		// Streaming tab's button and the Automatic setting drive) over those cell files, before Play starts. Play then draws every cell it
+		// does not build as its proxy (syncCellProxies), and the log counts the proxy entities against the cells built.
+		// HE_DUMP_PLAYCELLS_CAM=x,y,z[,pitch,yaw] puts the play camera elsewhere: a far shot past the load radius shows nothing but proxies.
+		// =2 also runs the three settings over those cells (below): Off, Manual, Automatic, with one cell file touched in each.
+		const bool hlodWitness = [] { const char* h = std::getenv("HE_DUMP_PLAYCELLS_HLOD"); return h && (*h == '1' || *h == '2'); }();
+		size_t hlodCells = 0;
+		double hlodMs = 0.0;
+		if (hlodWitness)
+		{
+			AppContext wctx = makeContext();
+			CellProxyBake::setWitnessRoot(cellRoot);
+			const auto h0 = std::chrono::steady_clock::now();
+			bool started = false;
+			while (std::chrono::steady_clock::now() - h0 < std::chrono::seconds(20))
+			{
+				CellProxyBake::tick(wctx, false);   // reads the (absent) cache, then the pass below bakes
+				if (!started) started = CellProxyBake::bakeNow(wctx);
+				else if (!CellProxyBake::baking()) break;
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			hlodMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count();
+			if (const HE::LandscapeHlodTable* t = CellProxyBake::table(m_editorConfig.LandscapeFarBake)) hlodCells = t->cellCount();
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_PLAYCELLS_HLOD %s", CellProxyBake::summary().c_str());
+
+			if (const char* h = std::getenv("HE_DUMP_PLAYCELLS_HLOD"); h && *h == '2')
+			{
+				// Each setting on this split scene, one cell file touched (a newline more: the stamp is size and time, the cell is the same).
+				// The module's own log lines carry the time of every bake it ran by itself.
+				const int modeBefore = m_editorConfig.LandscapeFarBake;
+				HE::CellManifest wm;
+				HE::CellManifest::parse(m_editorWorld->cellManifestJson(), wm);
+				const auto say = [](const std::string& s) { HE_LOG_INFO(Editor, "%s", ("EditorApplication: HE_DUMP_PLAYCELLS_HLOD modes: " + s).c_str()); };
+				const auto touch = [&](size_t i) {
+					std::ofstream(cellRoot / wm.cellPath(wm.cells[i].x, wm.cells[i].z), std::ios::binary | std::ios::app) << '\n';
+					say("touched cell (" + std::to_string(wm.cells[i].x) + ", " + std::to_string(wm.cells[i].z) + ")");
+				};
+				const auto run = [&](double seconds, bool untilIdle)
+				{
+					const auto t = std::chrono::steady_clock::now();
+					while (std::chrono::steady_clock::now() - t < std::chrono::duration<double>(seconds))
+					{
+						CellProxyBake::tick(wctx, false);
+						if (untilIdle && !CellProxyBake::baking()) break;
+						std::this_thread::sleep_for(std::chrono::milliseconds(5));
+					}
+				};
+				if (wm.cells.size() >= 3)
+				{
+					m_editorConfig.LandscapeFarBake = 0;
+					touch(0);
+					const bool started = CellProxyBake::bakeNow(wctx);
+					run(1.5, false);
+					say(std::string("Off: the button ") + (started ? "STARTED a bake (wrong)" : "is refused"));
+					say(std::string("Off: the table is ") + (CellProxyBake::table(0) ? "drawn (wrong)" : "not drawn"));
+					m_editorConfig.LandscapeFarBake = 1;
+					const bool again = CellProxyBake::bakeNow(wctx);
+					run(10.0, true);
+					say(std::string("Manual, the touched cell, the button ") + (again ? "pressed" : "REFUSED (wrong)") + ": " + CellProxyBake::summary());
+					run(0.5, false);   // the cache write of that bake is over (a press during it is ignored)
+					const bool unchanged = CellProxyBake::bakeNow(wctx);
+					run(10.0, true);
+					say(std::string("Manual, nothing touched, the button ") + (unchanged ? "pressed" : "REFUSED (wrong)") + ": " + CellProxyBake::summary());
+					m_editorConfig.LandscapeFarBake = 2;
+					touch(1);
+					run(3.0, false);
+					touch(2);
+					run(14.0, false);
+					say("Automatic: left to itself for 17 s with two cells touched 3 s apart, last summary: " + CellProxyBake::summary());
+				}
+				m_editorConfig.LandscapeFarBake = modeBefore;
+			}
+		}
+
 		setPlayMode(true);
 		const bool played = m_isPlaying && m_playCells;
 		size_t built = 0, wanted = 0;
 		double ms = 0.0;
 		if (played)
 		{
+			if (const char* cam = std::getenv("HE_DUMP_PLAYCELLS_CAM"); cam && *cam)
+			{
+				glm::vec3 p(0.0f);
+				float pitch = -89.0f, yaw = 0.0f;
+				if (std::sscanf(cam, "%f,%f,%f,%f,%f", &p.x, &p.y, &p.z, &pitch, &yaw) >= 3)
+				{
+					auto& reg2 = m_editorWorld->registry();
+					entt::entity camEnt = entt::null;
+					for (const auto e : reg2.view<CameraComponent, TransformComponent>()) { camEnt = e; break; }
+					if (camEnt == entt::null)
+					{
+						camEnt = m_editorWorld->createEntity("PlayCellsCamera");
+						CameraComponent cc; cc.isMain = true; cc.farPlane = 5000.0f;
+						reg2.emplace<CameraComponent>(camEnt, cc);
+						reg2.emplace_or_replace<TransformComponent>(camEnt);
+					}
+					auto& tf = reg2.get<TransformComponent>(camEnt);
+					tf.position = p;
+					tf.rotation = glm::vec3(pitch, yaw, 0.0f);
+					tf.dirty = true;
+				}
+			}
 			// The same session, its cells read from the witness folder instead of a project.
 			m_playCells->begin([this] { return m_physicsWorld.get(); }, cellRoot);
 			glm::dvec3 eye(0.0);
@@ -12478,6 +9965,7 @@ void EditorApplication::dumpFrameHeadless()
 			while (std::chrono::steady_clock::now() < until)
 			{
 				m_playCells->update(*m_editorWorld, 1.0f / 60.0f);
+				syncCellProxies();
 				contentManager().pollAsyncResults(16, 2.0);
 				const HE::CellStreamer& cs = m_playCells->runtime().streamer();
 				wanted = 0;
@@ -12489,6 +9977,23 @@ void EditorApplication::dumpFrameHeadless()
 			}
 			ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 			built = m_playCells->runtime().streamer().stats().loaded;
+			// The proxies' table pass runs every few frames: a few more, so what is not built stands as its proxy before the capture.
+			for (int i = 0; hlodWitness && i < 12; ++i)
+			{
+				m_playCells->update(*m_editorWorld, 1.0f / 60.0f);
+				syncCellProxies();
+				contentManager().pollAsyncResults(16, 2.0);
+				std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			}
+			if (hlodWitness)
+			{
+				const HE::CellStreamer& cs = m_playCells->runtime().streamer();
+				HE_LOG_INFO(Editor, "%s",
+					("EditorApplication: HE_DUMP_PLAYCELLS_HLOD " + std::to_string(hlodCells) + " proxies baked in " + std::to_string(int(hlodMs))
+					 + " ms; play holds " + std::to_string(cs.stats().loaded) + " of " + std::to_string(cs.manifest().cells.size())
+					 + " cells (their real cubes) and draws " + std::to_string(m_hlodProxies.stats().entities) + " proxy entities for the rest ("
+					 + std::to_string(m_hlodProxies.stats().created) + " made, " + std::to_string(m_hlodProxies.stats().destroyed) + " dropped)").c_str());
+			}
 		}
 		playCellsWitness = played;
 		char line[512];
@@ -12501,1756 +10006,12 @@ void EditorApplication::dumpFrameHeadless()
 			built, wanted, ms, countCubes());
 		HE_LOG_INFO(Editor, "%s", line);
 	}
-	// HE_DUMP_GIREFIT (with HE_DUMP_LANDSCAPELAYERS + HE_DUMP_GI): the DDGI
-	// probe-grid refit witness. Halfway through the settle frames a second
-	// landscape appears beside the first, so the scene box leaves the fitted
-	// grid and the backend must refit and recreate its probe atlases mid-run
-	// (GIProbeGrid.h) — the log shows "GI probe grid" twice, the capture still
-	// shows the first landscape lit, and Vulkan validation / the D3D12 debug
-	// layer stay quiet.
-	const char* giRefit = std::getenv("HE_DUMP_GIREFIT");
-	const bool  giRefitWitness = giRefit && *giRefit && s_layerMatId != HE::UUID{};
-	// HE_DUMP_LAYERREPAINT=mid: the brush-stroke path on a weightmap the backend
-	// has ALREADY drawn with — replaceTexture + InvalidateTexture must make it
-	// drop its cached view and resolve the new texels. A green disc appears at
-	// (30, -25) in the capture; a stale cache keeps the red field there.
-	const char* repaintMid = std::getenv("HE_DUMP_LAYERREPAINT");
-	const bool  repaintMidWitness = repaintMid && std::string(repaintMid) == "mid" && m_editorWorld;
-	// HE_DUMP_RAWTEST=1 (with HE_DUMP_AUTOLAND=rawconst): the oracle of EditorCameraOverride::rawOutput. The
-	// landscape is an unlit constant (0.2, 0.4, 0.6); a raw orthographic capture from above has to give 51 102 153
-	// in every pixel, and the ordinary capture of the same view does not (tonemap).
-	if (const char* rt = std::getenv("HE_DUMP_RAWTEST"); rt && *rt && *rt != '0' && r)
-	{
-		for (int pass = 0; pass < 3; ++pass)
-		{
-			EditorCameraOverride cam;
-			cam.active = true; cam.orthographic = true; cam.rawOutput = (pass >= 1); cam.rawSrgb = (pass == 2);
-			cam.editorIcons = false;
-			cam.orthoHalfHeight = 20.0f;
-			cam.position = glm::vec3(-40.0f, 450.0f, 0.0f);
-			cam.view = glm::lookAt(cam.position, cam.position + glm::vec3(0, -1, 0), glm::vec3(0, 0, -1));
-			cam.farPlane = 300.0f;
-			std::vector<uint8_t> img;
-			const bool ok = r->RenderSceneImage(cam, 64, 64, img) && img.size() == 64u * 64u * 4u;
-			unsigned lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
-			for (size_t i = 0; ok && i < 64u * 64u; ++i)
-				for (int c = 0; c < 3; ++c)
-				{
-					lo[c] = std::min<unsigned>(lo[c], img[i * 4 + size_t(c)]);
-					hi[c] = std::max<unsigned>(hi[c], img[i * 4 + size_t(c)]);
-				}
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RAWTEST %s: %s r %u..%u g %u..%u b %u..%u (expected %s)",
-			            pass == 0 ? "ordinary" : pass == 1 ? "raw" : "raw sRGB", ok ? "ok" : "FAILED",
-			            lo[0], hi[0], lo[1], hi[1], lo[2], hi[2],
-			            pass == 2 ? "124 169 203 (the sRGB curve of 0.2 0.4 0.6)" : "51 102 153 when raw");
-		}
-	}
-	// HE_DUMP_HLODBAKE=<side>[,<cx>,<cz>] (Thema 228): the far-landscape bake on the first landscape of the
-	// scene (the HE_DUMP_AUTOLAND witness), one chunk, written as <dump>.hlod_<view>.bmp (albedo, normal,
-	// surface). The log has the timing and the mean colour of each picture.
-	// HE_DUMP_RVTTEST_LIT (Thema 333 step 3d): what the HLODBAKE block leaves for the live-world comparison after it.
-	struct { bool ready = false; HE::UUID consumer; } rvtLive;
-	if (const char* hb = std::getenv("HE_DUMP_HLODBAKE"); hb && *hb && m_editorWorld && r)
-	{
-		unsigned side = 64, bcx = 0, bcz = 0;
-		(void)std::sscanf(hb, "%u,%u,%u", &side, &bcx, &bcz);
-		entt::entity land = entt::null;
-		for (auto [e, tc] : m_editorWorld->registry().view<TerrainComponent>().each())
-			if (!m_editorWorld->registry().all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		std::string why;
-		HE::landscape::HlodBaker baker(*m_editorWorld, contentManager(), *r);
-		const auto t0 = std::chrono::steady_clock::now();
-		if (land == entt::null || !baker.begin(land, &why))
-			HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_HLODBAKE: begin failed (%s)", why.c_str());
-		else
-		{
-			const auto t1 = std::chrono::steady_clock::now();
-			HE::landscape::HlodChunkImages img;
-			const bool ok = baker.bake(bcx, bcz, side, 2, img);
-			const auto t2 = std::chrono::steady_clock::now();
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODBAKE %s: %ux%u chunks, chunk %u,%u at %u px, begin %.0f ms, bake %.0f ms",
-			            ok ? "ok" : "FAILED", baker.chunksPerSide(), baker.chunksPerSide(), bcx, bcz, side,
-			            std::chrono::duration<double, std::milli>(t1 - t0).count(),
-			            std::chrono::duration<double, std::milli>(t2 - t1).count());
-			if (ok)
-			{
-				const std::vector<uint8_t>* views[3] = { &img.albedo, &img.normal, &img.surface };
-				const char* names[3] = { "albedo", "normal", "surface" };
-				for (int v = 0; v < 3; ++v)
-				{
-					double mean[3] = { 0, 0, 0 };
-					const size_t n = static_cast<size_t>(img.side) * img.side;
-					for (size_t i = 0; i < n; ++i)
-						for (int c = 0; c < 3; ++c) mean[c] += (*views[v])[i * 4 + static_cast<size_t>(c)];
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODBAKE %s mean rgb %.1f %.1f %.1f", names[v],
-					            mean[0] / double(n), mean[1] / double(n), mean[2] / double(n));
-					writeBMP(m_dumpPath + ".hlod_" + names[v] + ".bmp", *views[v], img.side, img.side);
-				}
-			}
-			// HE_DUMP_HLODMOSAIC=1: every chunk at `side`, stitched, against the whole landscape in one picture of the
-			// same size. The two come from the same renderer and camera maths, so what differs is exactly the
-			// placement and orientation of the chunk rectangles and the seams between them.
-			if (const char* hm = std::getenv("HE_DUMP_HLODMOSAIC"); hm && *hm && *hm != '0' && ok)
-			{
-				const uint32_t cps = baker.chunksPerSide();
-				const uint32_t full = cps * side;
-				HE::landscape::HlodChunkRect first, last, whole;
-				baker.chunkRect(0, 0, first);
-				baker.chunkRect(cps - 1, cps - 1, last);
-				whole.min  = first.min;
-				whole.size = glm::vec2(last.min.x + last.size.x - first.min.x, last.min.y + last.size.y - first.min.y);
-				HE::landscape::HlodChunkImages ref;
-				const bool refOk = baker.bakeRect(whole, full, 2, ref);
-				std::vector<uint8_t> mosaic[3];
-				for (auto& m : mosaic) m.assign(static_cast<size_t>(full) * full * 4, 0);
-				bool allOk = refOk;
-				for (uint32_t cz = 0; cz < cps && allOk; ++cz)
-					for (uint32_t cx = 0; cx < cps && allOk; ++cx)
-					{
-						HE::landscape::HlodChunkImages t;
-						allOk = baker.bake(cx, cz, side, 2, t);
-						if (!allOk) break;
-						const std::vector<uint8_t>* src[3] = { &t.albedo, &t.normal, &t.surface };
-						for (int v = 0; v < 3; ++v)
-							for (uint32_t y = 0; y < side; ++y)
-								std::copy_n(&(*src[v])[static_cast<size_t>(y) * side * 4], static_cast<size_t>(side) * 4,
-								            &mosaic[v][(static_cast<size_t>(cz * side + y) * full + cx * side) * 4]);
-					}
-				if (!allOk)
-					HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_HLODMOSAIC: a bake failed");
-				else
-				{
-					const std::vector<uint8_t>* refv[3] = { &ref.albedo, &ref.normal, &ref.surface };
-					const char* names[3] = { "albedo", "normal", "surface" };
-					for (int v = 0; v < 3; ++v)
-					{
-						double sum = 0; unsigned mx = 0;
-						for (size_t i = 0; i < mosaic[v].size(); ++i)
-						{
-							if (i % 4 == 3) continue;
-							const unsigned d = static_cast<unsigned>(std::abs(int(mosaic[v][i]) - int((*refv[v])[i])));
-							sum += d; mx = std::max(mx, d);
-						}
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODMOSAIC %s %ux%u: mean |mosaic - whole| %.3f /255, max %u",
-						            names[v], full, full, sum / double(mosaic[v].size() / 4 * 3), mx);
-						writeBMP(m_dumpPath + ".hlod_mosaic_" + names[v] + ".bmp", mosaic[v], full, full);
-						writeBMP(m_dumpPath + ".hlod_whole_" + names[v] + ".bmp", *refv[v], full, full);
-					}
-				}
-			}
-
-			// HE_DUMP_RVTTEST=1 (Thema 333, step 2): the page producer against the readback path. Pages around the camera are
-			// painted into the renderer's RVT pool; each slice must equal bakeRect() of the same rectangle and size byte for
-			// byte (same renderer, same camera maths: what differs is only the GPU copy), a page's border texels must equal the
-			// neighbour's payload texels (same world positions, so the texel grid and the Y flip agree), and a second update
-			// with the camera where it was must ask for nothing.
-			if (const char* rv = std::getenv("HE_DUMP_RVTTEST"); rv && *rv && *rv != '0' && ok)
-			{
-				using namespace HE::rvt;
-				const uint32_t cps = baker.chunksPerSide();
-				HE::landscape::HlodChunkRect first, last;
-				baker.chunkRect(0, 0, first);
-				baker.chunkRect(cps - 1, cps - 1, last);
-				VolumeDesc vd;
-				vd.origin = first.min;
-				vd.sizeM  = last.min.x + last.size.x - first.min.x;
-				vd.finestMetersPerTexel = vd.sizeM / (4.0f * float(vd.pageSize));   // 4 x 4 pages at mip 0
-				if (const char* tx = std::getenv("HE_DUMP_RVTTEST_TEXEL"); tx && *tx)   // metres per texel at mip 0, e.g. 0.25 (32 m pages)
-					vd.finestMetersPerTexel = std::max(0.01f, static_cast<float>(std::atof(tx)));
-				RvtManager mgr(64, 64, 2);
-				const uint16_t vol = mgr.addVolume(vd);
-				const uint32_t px = static_cast<uint32_t>(mgr.layout(vol).physicalPageSize());
-				if (!r->CreateRvtPool(512, px))
-					HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTTEST: CreateRvtPool failed on this backend");
-				else
-				{
-					ViewDesc view;
-					view.cameraXZ    = vd.origin + glm::vec2(vd.sizeM * 0.5f);
-					view.nearRadiusM = mgr.layout(vol).pageMeters(0) * 0.6f;
-					mgr.beginFrame();
-					const auto pages = mgr.update(vol, view);
-					const auto t0r = std::chrono::steady_clock::now();
-					const uint32_t painted = paintPages(baker, pages, px);
-					const auto t1r = std::chrono::steady_clock::now();
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST: %zu pages asked, %u painted, %.1f ms (%.1f ms/page), %u px pages",
-					            pages.size(), painted, std::chrono::duration<double, std::milli>(t1r - t0r).count(),
-					            pages.empty() ? 0.0 : std::chrono::duration<double, std::milli>(t1r - t0r).count() / double(pages.size()), px);
-
-					// 1) slice == readback path
-					unsigned checked = 0, exact = 0, worst = 0;
-					for (const PageRender& pr : pages)
-					{
-						HE::landscape::HlodChunkRect rect; rect.min = pr.rectMin; rect.size = pr.rectMax - pr.rectMin;
-						HE::landscape::HlodChunkImages ref;
-						if (!baker.bakeRect(rect, px, 1, ref)) continue;
-						const std::vector<uint8_t>* want[3] = { &ref.albedo, &ref.normal, &ref.surface };
-						for (int layer = 0; layer < 3; ++layer)
-						{
-							std::vector<uint8_t> got;
-							if (!r->ReadbackRvtSlot(layer, pr.slot, got) || got.size() != want[layer]->size()) continue;
-							unsigned d = 0;
-							const uint32_t keep = r->RvtLayerChannels(layer);   // a packed layer holds fewer channels: compare those
-							for (size_t i = 0; i < got.size(); ++i)
-								if ((keep >> (i % 4)) & 1u)
-									d = std::max(d, static_cast<unsigned>(std::abs(int(got[i]) - int((*want[layer])[i]))));
-							++checked; exact += d == 0 ? 1u : 0u; worst = std::max(worst, d);
-						}
-					}
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST slice vs readback: %u of %u slices byte-identical, worst difference %u /255",
-					            exact, checked, worst);
-
-					// 1b) the same pages inside an RVT bracket (one page set kept across the calls, the live viewport given back
-					// once): byte-identical to the per-call path above. They are painted into slots +100 (empty until now), so a
-					// bracket that painted nothing cannot pass by leaving the old pages in place.
-					{
-						std::vector<std::vector<uint8_t>> before;
-						for (const PageRender& pr : pages)
-							for (int layer = 0; layer < 3; ++layer)
-							{
-								std::vector<uint8_t> g;
-								r->ReadbackRvtSlot(layer, pr.slot, g);
-								before.push_back(std::move(g));
-							}
-						std::vector<PageRender> moved = pages;
-						for (PageRender& pr : moved) pr.slot += 100;
-						const auto b0 = std::chrono::steady_clock::now();
-						r->BeginRvtPages(px);
-						const uint32_t again = paintPages(baker, moved, px);
-						r->EndRvtPages();
-						const auto b1 = std::chrono::steady_clock::now();
-						unsigned n = 0, same = 0, differ = 0, blank = 0;
-						for (size_t k = 0; k < pages.size(); ++k)
-							for (int layer = 0; layer < 3; ++layer)
-							{
-								std::vector<uint8_t> g;
-								if (!r->ReadbackRvtSlot(layer, moved[k].slot, g)) continue;
-								const std::vector<uint8_t>& w = before[k * 3 + size_t(layer)];
-								++n;
-								if (g == w) ++same; else ++differ;
-								if (std::all_of(g.begin(), g.end(), [](uint8_t v) { return v == 0; })) ++blank;
-							}
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST bracket: %u pages in %.1f ms (%.1f ms/page; per call above %.1f), %u of %u slices byte-identical to the per-call path, %u differ, %u blank",
-						            again, std::chrono::duration<double, std::milli>(b1 - b0).count(),
-						            moved.empty() ? 0.0 : std::chrono::duration<double, std::milli>(b1 - b0).count() / double(moved.size()),
-						            pages.empty() ? 0.0 : std::chrono::duration<double, std::milli>(t1r - t0r).count() / double(pages.size()),
-						            same, n, differ, blank);
-					}
-
-					// 2) border == neighbour's payload: page (x,y) texel columns 128..135 are page (x+1,y) columns 0..7
-					for (const PageRender& a : pages)
-					{
-						if (a.key.mip != 0) continue;
-						for (const PageRender& b : pages)
-						{
-							if (b.key.mip != 0 || b.key.y != a.key.y || b.key.x != a.key.x + 1) continue;
-							const uint32_t ps = static_cast<uint32_t>(vd.pageSize);
-							for (int layer = 0; layer < 2; ++layer)
-							{
-								std::vector<uint8_t> ga, gb;
-								if (!r->ReadbackRvtSlot(layer, a.slot, ga) || !r->ReadbackRvtSlot(layer, b.slot, gb)) continue;
-								double sum = 0; unsigned mx = 0, n = 0;
-								for (uint32_t y = 0; y < px; ++y)
-									for (uint32_t i = ps; i < px; ++i)
-										for (int c = 0; c < 3; ++c)
-										{
-											const unsigned d = static_cast<unsigned>(std::abs(
-												int(ga[(size_t(y) * px + i) * 4 + size_t(c)]) - int(gb[(size_t(y) * px + (i - ps)) * 4 + size_t(c)])));
-											sum += d; mx = std::max(mx, d); ++n;
-										}
-								HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST border seam page(%u,%u)|(%u,%u) layer %d: mean %.3f /255, max %u",
-								            a.key.x, a.key.y, b.key.x, b.key.y, layer, n ? sum / double(n) : 0.0, mx);
-							}
-							break;
-						}
-					}
-
-					// 3) nothing changed: nothing to paint
-					mgr.beginFrame();
-					const size_t again = mgr.update(vol, view).size();
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST second update: %zu pages (expected 0)", again);
-
-					// 3b) the page table the landscape shader reads: upload every mip, read it back, compare entry for entry
-					{
-						std::vector<std::vector<uint32_t>> up, back;
-						for (int m = 0; m < mgr.layout(vol).mipCount(); ++m) up.push_back(mgr.pageTable(vol, m));
-						const HE::UUID tableKey{ 1, 1 };                 // any key: one table, read back under the same name
-						const bool upOk = r->SetRvtPageTable(tableKey, up);
-						const bool rbOk = upOk && r->ReadbackRvtPageTable(tableKey, back);
-						size_t entries = 0, wrong = 0, valid = 0;
-						if (rbOk && back.size() == up.size())
-							for (size_t m = 0; m < up.size(); ++m)
-								for (size_t i = 0; i < up[m].size() && i < back[m].size(); ++i)
-								{
-									++entries; wrong += up[m][i] != back[m][i] ? 1u : 0u; valid += up[m][i] != HE::rvt::kPageTableInvalid ? 1u : 0u;
-								}
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST page table: upload %s, readback %s, %zu mips, %zu entries (%zu valid), %zu differ",
-						            upOk ? "ok" : "FAILED", rbOk ? "ok" : "FAILED", up.size(), entries, valid, wrong);
-					}
-					{
-						std::vector<uint8_t> dbg;
-						if (!pages.empty() && r->ReadbackRvtSlot(0, pages.front().slot, dbg))
-							writeBMP(m_dumpPath + ".rvt_page0.bmp", dbg, px, px);
-					}
-
-					// 4) position test (analytic): the three views are replaced by an unlit material whose colour is
-					// fract(worldPos * 1/period) and every texel of a page is compared with that value computed on the CPU at
-					// the texel's centre, rectMin + (i + 0.5) * texelM, row 0 = the min-Z edge. A flipped axis, the D3D Y flip,
-					// a half-texel offset or a misplaced border all show up as errors of many /255 (period 8 m, texel 0.5 m:
-					// one texel is 16/255, half a texel 8/255). R holds x, B holds z (G would be the terrain height).
-					{
-						constexpr float kPeriod = 8.0f;
-						HE::MaterialGraph g;
-						const int out = g.addNode(HE::MatNodeType::Output);
-						const int wp  = g.addNode(HE::MatNodeType::WorldPos);
-						const int sc  = g.addNode(HE::MatNodeType::ConstFloat);
-						const int mul = g.addNode(HE::MatNodeType::Multiply);
-						const int fr  = g.addNode(HE::MatNodeType::Fract);
-						g.findNode(out)->p[0] = 0.0f;                    // unlit
-						g.findNode(sc)->p[0]  = 1.0f / kPeriod;
-						g.connect(wp, 0, mul, 0);
-						g.connect(sc, 0, mul, 1);
-						g.connect(mul, 0, fr, 0);
-						g.connect(fr, 0, out, HE::kMatOutputBaseColorPin);
-						MaterialAsset am;
-						am.type = HE::AssetType::Material;
-						am.name = "RvtPositionWitness";
-						am.nodeGraphJson = HE::materialGraphToJson(g);
-						const HE::UUID mid = contentManager().registerMaterial(std::move(am));
-						contentManager().regenerateMaterialFromGraph(mid);
-						HE::UUID saved[3], mats[3] = { mid, mid, mid };
-						baker.viewMaterials(saved);
-						baker.setViewMaterials(mats);
-
-						RvtManager pm(64, 64, 0);   // every mip of the volume fits one update, mip 0 included
-						VolumeDesc pd = vd;
-						pd.finestMetersPerTexel = 0.5f;                   // an exact binary fraction: the texel centres are exact in float
-						const uint16_t pv = pm.addVolume(pd);
-						const uint32_t ppx = static_cast<uint32_t>(pm.layout(pv).physicalPageSize());
-						if (ppx != px) r->CreateRvtPool(8, ppx);
-						ViewDesc pview;
-						pview.cameraXZ = vd.origin + glm::vec2(vd.sizeM * 0.5f);
-						pview.nearRadiusM = 1.0f;
-						pm.beginFrame();
-						std::vector<PageRender> ppages = pm.update(pv, pview);
-						ppages.erase(std::remove_if(ppages.begin(), ppages.end(), [](const PageRender& pr) { return pr.key.mip != 0; }), ppages.end());
-						paintPages(baker, ppages, ppx);
-						const float tm = pm.layout(pv).texelMeters(0);
-						const auto srgbEnc = [](float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f; };
-						const std::string fault = [] { const char* f = std::getenv("HE_DUMP_RVTTEST_FAULT"); return f ? std::string(f) : std::string(); }();
-						const auto circ = [](float a, float b) { float d = std::fabs(a - b); return std::min(d, 1.0f - d); };
-						for (int layer = 0; layer < 3; ++layer)
-						{
-							unsigned n = 0, bad = 0, worst = 0, skipped = 0;
-							for (const PageRender& pr : ppages)
-							{
-								std::vector<uint8_t> got;
-								if (!r->ReadbackRvtSlot(layer, pr.slot, got)) continue;
-								// HE_DUMP_RVTTEST_SLICES=<dir>: every position page as a PPM (a look at what a backend drew, when the numbers are wrong).
-								if (const char* sd = std::getenv("HE_DUMP_RVTTEST_SLICES"); sd && *sd)
-								{
-									char name[512];
-									std::snprintf(name, sizeof(name), "%s/pos_l%d_slot%u.ppm", sd, layer, pr.slot);
-									if (FILE* f = std::fopen(name, "wb"))
-									{
-										std::fprintf(f, "P6\n%u %u\n255\n", ppx, ppx);
-										for (size_t k = 0; k < size_t(ppx) * ppx; ++k) std::fwrite(&got[k * 4], 1, 3, f);
-										std::fclose(f);
-									}
-								}
-								for (uint32_t j = 0; j < ppx; ++j)
-									for (uint32_t i = 0; i < ppx; ++i)
-									{
-										// HE_DUMP_RVTTEST_FAULT=half|flipz|swapxz: the negative control, the expectation itself made wrong on purpose
-										// (the test must then report errors, or it would not see a real half-texel / flip / swap).
-										float wx = pr.rectMin.x + (float(i) + 0.5f) * tm, wz = pr.rectMin.y + (float(j) + 0.5f) * tm;
-										if (fault == "half") wx += 0.5f * tm;
-										else if (fault == "flipz") wz = pr.rectMin.y + (float(ppx - 1 - j) + 0.5f) * tm;
-										else if (fault == "swapxz") std::swap(wx, wz);
-										if (wx < vd.origin.x + 0.5f || wz < vd.origin.y + 0.5f ||
-										    wx > vd.origin.x + vd.sizeM - 0.5f || wz > vd.origin.y + vd.sizeM - 0.5f) { ++skipped; continue; }   // outside the landscape
-										float ex = wx / kPeriod, ez = wz / kPeriod;
-										ex -= std::floor(ex); ez -= std::floor(ez);
-										if (layer == 0) { ex = srgbEnc(ex); ez = srgbEnc(ez); }
-										const uint8_t* px4 = &got[(size_t(j) * ppx + i) * 4];
-										// 8 bit of the value; right at the wrap (0 / 1) the neighbouring texel decides, so compare circularly
-										const float gx = float(px4[0]) / 255.0f, gz = float(px4[2]) / 255.0f;
-										// A layer that keeps no blue (the packed surface: R and G) cannot show z; x still checks the columns.
-										const bool hasZ = (r->RvtLayerChannels(layer) & 4u) != 0;
-										const unsigned d = static_cast<unsigned>(std::lround((hasZ ? std::max(circ(gx, ex), circ(gz, ez)) : circ(gx, ex)) * 255.0f));
-										++n; worst = std::max(worst, d); bad += d > 3 ? 1u : 0u;
-									}
-							}
-							HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST position layer %d: %u texels on %zu pages, %u wrong by > 3/255, worst %u /255 (%u outside the landscape skipped)",
-							            layer, n, ppages.size(), bad, worst, skipped);
-						}
-						baker.setViewMaterials(saved);
-					}
-
-					// 6) the consumer (Thema 333 step 3c): the landscape drawn from the page pool through the RvtSample node.
-					// Every page of a volume is painted with an analytic ramp, (u, v, 0) = ((x - ox) / ext, (z - oz) / ext, 0), in all
-					// three layers. A ramp is linear, so bilinear filtering of it is EXACT at any mip: the consumer must reproduce
-					// it at every pixel (within 8-bit rounding), through the page table, the effective-mip page cell, the border
-					// and the page seams. Two cases: every page resident (mip 0 is read), and only the top page resident (the
-					// table sends every lookup to a coarser page: the effective-mip math is the likeliest bug). Layers: 2 =
-					// (AO, roughness) carries u and v; 0 = the sRGB Load path; 1 = the normal, normalize(2 * (u, v, 0) - 1).
-					{
-						using HE::MatNodeType;
-						const std::string cfault = [] { const char* f = std::getenv("HE_DUMP_RVTTEST_FAULT"); return f ? std::string(f) : std::string(); }();
-						RvtManager cm(512, 512, 1);
-						VolumeDesc cd = vd;
-						cd.finestMetersPerTexel = 0.5f;
-						const uint16_t cvol = cm.addVolume(cd);
-						const VolumeLayout& cl = cm.layout(cvol);
-						const uint32_t cpx = static_cast<uint32_t>(cl.physicalPageSize());
-						const float ext = cl.extentM();
-						if (cpx != px) r->CreateRvtPool(512, cpx);
-
-						// the ramp view material: (u, 0, v) = WorldPos * K + C, then (u, v, 0)
-						HE::MaterialGraph rg;
-						{
-							const int out = rg.addNode(MatNodeType::Output);
-							const int wp  = rg.addNode(MatNodeType::WorldPos);
-							const int kk  = rg.addNode(MatNodeType::ConstColor);
-							const int cc  = rg.addNode(MatNodeType::ConstColor);
-							const int mul = rg.addNode(MatNodeType::Multiply);
-							const int add = rg.addNode(MatNodeType::Add);
-							const int spl = rg.addNode(MatNodeType::SplitRGBA);
-							const int zer = rg.addNode(MatNodeType::ConstFloat);
-							const int c3  = rg.addNode(MatNodeType::Combine3);
-							rg.findNode(out)->p[0] = 0.0f;
-							rg.findNode(kk)->p[0] = 1.0f / ext; rg.findNode(kk)->p[1] = 0.0f; rg.findNode(kk)->p[2] = 1.0f / ext;
-							rg.findNode(cc)->p[0] = -cd.origin.x / ext; rg.findNode(cc)->p[1] = 0.0f; rg.findNode(cc)->p[2] = -cd.origin.y / ext;
-							rg.findNode(zer)->p[0] = 0.0f;
-							rg.connect(wp, 0, mul, 0); rg.connect(kk, 0, mul, 1);
-							rg.connect(mul, 0, add, 0); rg.connect(cc, 0, add, 1);
-							rg.connect(add, 0, spl, 0);
-							rg.connect(spl, 0, c3, 0); rg.connect(spl, 2, c3, 1); rg.connect(zer, 0, c3, 2);
-							rg.connect(c3, 0, out, HE::kMatOutputBaseColorPin);
-						}
-						MaterialAsset ram;
-						ram.type = HE::AssetType::Material;
-						ram.name = "RvtRampWitness";
-						ram.nodeGraphJson = HE::materialGraphToJson(rg);
-						const HE::UUID rampId = contentManager().registerMaterial(std::move(ram));
-						contentManager().regenerateMaterialFromGraph(rampId);
-
-						// the consumers: kind 0 -> (AO, roughness, valid), 1 -> base colour, 2 -> normal * 0.5 + 0.5
-						HE::UUID consumer[3];
-						for (int kind = 0; kind < 3; ++kind)
-						{
-							HE::MaterialGraph g;
-							const int out = g.addNode(MatNodeType::Output);
-							const int pa  = g.addNode(MatNodeType::ParamVec4); g.findNode(pa)->s = "RvtVolumeA";
-							const int pb  = g.addNode(MatNodeType::ParamVec4); g.findNode(pb)->s = "RvtVolumeB";
-							const int rv  = g.addNode(MatNodeType::RvtSample);
-							g.findNode(out)->p[0] = 0.0f;
-							g.findNode(pa)->p[0] = cd.origin.x; g.findNode(pa)->p[1] = cd.origin.y;
-							g.findNode(pa)->p[2] = ext;         g.findNode(pa)->p[3] = cl.texelMeters(0);
-							g.findNode(pb)->p[0] = float(cd.pageSize); g.findNode(pb)->p[1] = float(cd.border);
-							g.findNode(pb)->p[2] = float(cl.pagesPerSide(0)); g.findNode(pb)->p[3] = float(cl.mipCount());
-							g.connect(pa, 0, rv, 0); g.connect(pb, 0, rv, 1);
-							if (kind == 0)
-							{
-								const int c3 = g.addNode(MatNodeType::Combine3);
-								g.connect(rv, 2, c3, 0); g.connect(rv, 3, c3, 1); g.connect(rv, 4, c3, 2);
-								g.connect(c3, 0, out, HE::kMatOutputBaseColorPin);
-							}
-							else if (kind == 1)
-								g.connect(rv, 0, out, HE::kMatOutputBaseColorPin);
-							else
-							{
-								const int h = g.addNode(MatNodeType::ConstFloat); g.findNode(h)->p[0] = 0.5f;
-								const int m = g.addNode(MatNodeType::Multiply);
-								const int a = g.addNode(MatNodeType::Add);
-								g.connect(rv, 1, m, 0); g.connect(h, 0, m, 1); g.connect(m, 0, a, 0); g.connect(h, 0, a, 1);
-								g.connect(a, 0, out, HE::kMatOutputBaseColorPin);
-							}
-							MaterialAsset ca;
-							ca.type = HE::AssetType::Material;
-							ca.name = "RvtConsumerWitness" + std::to_string(kind);
-							ca.nodeGraphJson = HE::materialGraphToJson(g);
-							consumer[kind] = contentManager().registerMaterial(std::move(ca));
-							contentManager().regenerateMaterialFromGraph(consumer[kind]);
-						}
-
-						// the fine pattern for the third case: fract(worldPos / 8 m), 16 texels per period at 0.5 m. A ramp is blind to
-						// a sub-texel shift (half a texel moves it by < 1/255); this one moves 8/255 for it.
-						HE::MaterialGraph fg;
-						{
-							const int out = fg.addNode(MatNodeType::Output);
-							const int wp  = fg.addNode(MatNodeType::WorldPos);
-							const int sc  = fg.addNode(MatNodeType::ConstFloat);
-							const int mul = fg.addNode(MatNodeType::Multiply);
-							const int fr  = fg.addNode(MatNodeType::Fract);
-							fg.findNode(out)->p[0] = 0.0f;
-							fg.findNode(sc)->p[0] = 1.0f / 8.0f;
-							fg.connect(wp, 0, mul, 0); fg.connect(sc, 0, mul, 1); fg.connect(mul, 0, fr, 0);
-							fg.connect(fr, 0, out, HE::kMatOutputBaseColorPin);
-						}
-						MaterialAsset fma;
-						fma.type = HE::AssetType::Material;
-						fma.name = "RvtFineWitness";
-						fma.nodeGraphJson = HE::materialGraphToJson(fg);
-						const HE::UUID fineId = contentManager().registerMaterial(std::move(fma));
-						contentManager().regenerateMaterialFromGraph(fineId);
-
-						HE::UUID savedC[3], rampMats[3] = { rampId, rampId, rampId }, fineMats[3] = { fineId, fineId, fineId };
-						baker.viewMaterials(savedC);
-
-						// the picture: the central part of the landscape, 0.5 m per pixel, at most 1024 px
-						const float shotM = std::min(cd.sizeM, 512.0f);
-						const uint32_t shotPx = static_cast<uint32_t>(shotM / 0.5f);
-						HE::landscape::HlodChunkRect shot;
-						shot.size = glm::vec2(shotM);
-						shot.min  = cd.origin + glm::vec2((cd.sizeM - shotM) * 0.5f);
-
-						// The consumers' pipelines build in the background on Metal and a draw whose pipeline is not ready is skipped:
-						// warm them and wait, or the first scenario would photograph an empty frame.
-						r->WarmupMaterials({ consumer[0], consumer[1], consumer[2], rampId, fineId });
-						for (int i = 0; i < 4000 && r->PumpShaderBuilds().pending != 0; ++i)
-							std::this_thread::sleep_for(std::chrono::milliseconds(5));
-
-						// scenarios: 0 = every page resident, ramp; 1 = only the top page, ramp; 2 = every page, the fine pattern
-						for (int scenario = 0; scenario < 3; ++scenario)
-						{
-							baker.setViewMaterials(scenario == 2 ? fineMats : rampMats);
-							RvtManager sm(512, 512, scenario == 1 ? 1 : 0);
-							const uint16_t sv = sm.addVolume(cd);
-							ViewDesc vw;
-							if (scenario != 1) { vw.cameraXZ = cd.origin + glm::vec2(cd.sizeM * 0.5f); vw.nearRadiusM = cd.sizeM; }   // every mip-0 page
-							else               { vw.cameraXZ = cd.origin - glm::vec2(1.0e6f); vw.nearRadiusM = 1.0f; }                  // only the pinned top page
-							sm.beginFrame();
-							const auto pg = sm.update(sv, vw);
-							paintPages(baker, pg, cpx);
-							std::vector<std::vector<uint32_t>> tbl;
-							for (int m = 0; m < sm.layout(sv).mipCount(); ++m) tbl.push_back(sm.pageTable(sv, m));
-							bool tblOk = true;
-							for (int k = 0; k < 3; ++k) tblOk = r->SetRvtPageTable(consumer[k], tbl) && tblOk;   // one table, read by three materials
-							const int topMip = sm.layout(sv).mipCount() - 1;
-							const float edge = (scenario != 1 ? 1.5f : 1.5f * sm.layout(sv).texelMeters(topMip));   // the first coarse texel at the volume edge mixes in the unpainted border
-
-							for (int kind = 0; kind < 3; ++kind)
-							{
-								if (scenario == 2 && kind != 1) continue;   // the fine pattern is read through the sRGB layer only
-								std::vector<uint8_t> img;
-								const bool imgOk = tblOk && baker.renderMaterialImage(consumer[kind], shot, shotPx, img) && img.size() == size_t(shotPx) * shotPx * 4;
-								unsigned n = 0, bad = 0, worst = 0;
-								if (imgOk)
-									for (uint32_t j = 0; j < shotPx; ++j)
-										for (uint32_t i = 0; i < shotPx; ++i)
-										{
-											float wx = shot.min.x + (float(i) + 0.5f) * (shotM / float(shotPx));
-											float wz = shot.min.y + (float(j) + 0.5f) * (shotM / float(shotPx));
-											if (cfault == "half") wx += 0.25f;
-											else if (cfault == "flipz") wz = shot.min.y + (float(shotPx - 1 - j) + 0.5f) * (shotM / float(shotPx));
-											else if (cfault == "swapxz") std::swap(wx, wz);
-											if (wx < cd.origin.x + edge || wz < cd.origin.y + edge ||
-											    wx > cd.origin.x + cd.sizeM - edge || wz > cd.origin.y + cd.sizeM - edge) continue;
-											const float u = (wx - cd.origin.x) / ext, v = (wz - cd.origin.y) / ext;
-											float ex[3];
-											if (scenario == 2)
-											{
-												// fract(x / 8), fract(z / 8) in R and B (G is the terrain height); the pixels next to a wrap of the
-												// sawtooth are skipped, where a texel pair straddles the jump and bilinear is not the analytic value
-												ex[0] = wx / 8.0f - std::floor(wx / 8.0f); ex[1] = 0.0f; ex[2] = wz / 8.0f - std::floor(wz / 8.0f);
-												if (ex[0] < 0.1f || ex[0] > 0.9f || ex[2] < 0.1f || ex[2] > 0.9f) continue;
-											}
-											else if (kind == 0) { ex[0] = u; ex[1] = v; ex[2] = 1.0f; }
-											else if (kind == 1) { ex[0] = u; ex[1] = v; ex[2] = 0.0f; }
-											else
-											{
-												const float nx = 2.0f * u - 1.0f, nz = -1.0f;
-												// A backend that packs the normal as x and z rebuilds y from the unit length (RvtLookup.h).
-												const float ny = r->RvtLayerChannels(1) != 0xFu ? std::sqrt(std::max(0.0f, 1.0f - nx * nx - nz * nz)) : 2.0f * v - 1.0f;
-												const float il = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz);
-												ex[0] = nx * il * 0.5f + 0.5f; ex[1] = ny * il * 0.5f + 0.5f; ex[2] = nz * il * 0.5f + 0.5f;
-											}
-											const uint8_t* px4 = &img[(size_t(j) * shotPx + i) * 4];
-											unsigned d = 0;
-											for (int c = 0; c < 3; ++c)
-											{
-												if (scenario == 2 && c == 1) continue;
-												d = std::max(d, static_cast<unsigned>(std::lround(std::fabs(float(px4[c]) / 255.0f - ex[c]) * 255.0f)));
-											}
-											++n; worst = std::max(worst, d); bad += d > 3 ? 1u : 0u;
-										}
-								HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST consumer %s, view %s: %u pixels, %u wrong by > 3/255, worst %u /255 (%zu pages, table %s, image %s)",
-								            scenario == 0 ? "all pages" : scenario == 1 ? "top page only" : "all pages, fine pattern", kind == 0 ? "AO/rough/valid" : kind == 1 ? "base colour" : "normal",
-								            n, bad, worst, pg.size(), tblOk ? "ok" : "FAILED", imgOk ? "ok" : "FAILED");
-								if (imgOk && scenario == 1 && kind == 1) writeBMP(m_dumpPath + ".rvt_consumer_top.bmp", img, shotPx, shotPx);
-								if (imgOk && scenario == 0 && kind == 1) writeBMP(m_dumpPath + ".rvt_consumer_all.bmp", img, shotPx, shotPx);
-							}
-						}
-						baker.setViewMaterials(savedC);
-					}
-
-					// 5) HE_DUMP_RVTTEST_PERF=<reps>: the cost of painting a page. The pages of step 1 are painted again `reps`
-					// times (a stroke's repaint looks the same: the same slots, new content); CPU = until paintPages returns,
-					// total = until the GPU has finished (a readback of the last slice).
-					if (const char* pf = std::getenv("HE_DUMP_RVTTEST_PERF"); pf && *pf && !pages.empty())
-					{
-						const int reps = std::max(1, std::atoi(pf));
-						std::vector<uint8_t> sink;
-						paintPages(baker, pages, px);
-						r->ReadbackRvtSlot(0, pages.back().slot, sink);   // warm-up: pipelines built, GPU idle
-						const auto a = std::chrono::steady_clock::now();
-						for (int k = 0; k < reps; ++k) paintPages(baker, pages, px);
-						const auto b = std::chrono::steady_clock::now();
-						r->ReadbackRvtSlot(0, pages.back().slot, sink);
-						const auto c = std::chrono::steady_clock::now();
-						const double n = double(reps) * double(pages.size());
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST perf: %d x %zu pages of %u px: CPU %.3f ms/page, total %.3f ms/page (GPU wait after the CPU: %.2f ms)",
-						            reps, pages.size(), px, std::chrono::duration<double, std::milli>(b - a).count() / n,
-						            std::chrono::duration<double, std::milli>(c - a).count() / n, std::chrono::duration<double, std::milli>(c - b).count());
-					}
-					// 7a) HE_DUMP_RVTTEST_LIT=1: the REAL landscape's three views painted into every page of its volume (0.25 m per
-					// texel), the table uploaded, and a LIT consumer material (RvtSample -> base colour, normal, AO, roughness) made.
-					// The comparison with the direct material happens after baker.end(), in the live world (sun, sky, camera).
-					if (const char* lit = std::getenv("HE_DUMP_RVTTEST_LIT"); lit && *lit && *lit != '0')
-					{
-						RvtManager lm(512, 512, 0);
-						VolumeDesc ld = vd;
-						ld.finestMetersPerTexel = 0.25f;
-						const uint16_t lv = lm.addVolume(ld);
-						const VolumeLayout& ll = lm.layout(lv);
-						const uint32_t lpx = static_cast<uint32_t>(ll.physicalPageSize());
-						if (lpx != px) r->CreateRvtPool(512, lpx);
-						ViewDesc lw;
-						lw.cameraXZ = ld.origin + glm::vec2(ld.sizeM * 0.5f);
-						lw.nearRadiusM = ld.sizeM;
-						lm.beginFrame();
-						const auto lpg = lm.update(lv, lw);
-						const auto l0 = std::chrono::steady_clock::now();
-						const uint32_t lpainted = paintPages(baker, lpg, lpx);
-						std::vector<uint8_t> lsink;
-						r->ReadbackRvtSlot(0, lpg.back().slot, lsink);   // wait for the GPU
-						const auto l1 = std::chrono::steady_clock::now();
-						std::vector<std::vector<uint32_t>> ltbl;
-						for (int m = 0; m < ll.mipCount(); ++m) ltbl.push_back(lm.pageTable(lv, m));
-						const bool lpainted_ok = lpainted == lpg.size();
-
-						using HE::MatNodeType;
-						HE::MaterialGraph g;
-						const int out = g.addNode(MatNodeType::Output);              // lit
-						const int pa  = g.addNode(MatNodeType::ParamVec4); g.findNode(pa)->s = "RvtVolumeA";
-						const int pb  = g.addNode(MatNodeType::ParamVec4); g.findNode(pb)->s = "RvtVolumeB";
-						const int rv  = g.addNode(MatNodeType::RvtSample);
-						g.findNode(pa)->p[0] = ld.origin.x; g.findNode(pa)->p[1] = ld.origin.y;
-						g.findNode(pa)->p[2] = ll.extentM(); g.findNode(pa)->p[3] = ll.texelMeters(0);
-						g.findNode(pb)->p[0] = float(ld.pageSize); g.findNode(pb)->p[1] = float(ld.border);
-						g.findNode(pb)->p[2] = float(ll.pagesPerSide(0)); g.findNode(pb)->p[3] = float(ll.mipCount());
-						g.connect(pa, 0, rv, 0); g.connect(pb, 0, rv, 1);
-						g.connect(rv, 0, out, HE::kMatOutputBaseColorPin);
-						g.connect(rv, 1, out, HE::kMatOutputNormalPin);
-						g.connect(rv, 2, out, HE::kMatOutputAOPin);
-						g.connect(rv, 3, out, HE::kMatOutputRoughnessPin);
-						MaterialAsset ca;
-						ca.type = HE::AssetType::Material;
-						ca.name = "RvtLitConsumer";
-						ca.nodeGraphJson = HE::materialGraphToJson(g);
-						rvtLive.consumer = contentManager().registerMaterial(std::move(ca));
-						contentManager().regenerateMaterialFromGraph(rvtLive.consumer);
-						rvtLive.ready = lpainted_ok && r->SetRvtPageTable(rvtLive.consumer, ltbl);
-						const bool lok = rvtLive.ready;
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST lit: %zu pages of the real landscape painted in %.1f ms (%u painted), table %s",
-						            lpg.size(), std::chrono::duration<double, std::milli>(l1 - l0).count(), lpainted, lok ? "ok" : "FAILED");
-					}
-					if (!rvtLive.ready) r->DestroyRvtPool();
-				}
-			}
-		}
-		baker.end();
-	}
-	// 7b) the live world, back after baker.end(): the landscape drawn lit with its direct material and with the RVT consumer,
-	// from one camera above it. Differences are expected (the pages hold the view graphs at 0.25 m, the direct material
-	// computes per pixel): the numbers say how big, the pictures where. Then the cost: alternating full-frame captures
-	// (each waits for the GPU through its readback, the same in both), median of N.
-	if (rvtLive.ready && m_editorWorld && r)
-	{
-		auto& wreg = m_editorWorld->registry();
-		entt::entity land = entt::null;
-		for (auto [e, tc] : wreg.view<TerrainComponent>().each())
-			if (!wreg.all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		if (land != entt::null && wreg.all_of<MaterialComponent>(land))
-		{
-			const HE::UUID directMat = wreg.get<MaterialComponent>(land).materialAssetId;
-			const auto setMaterial = [&](const HE::UUID& id) {
-				wreg.get<MaterialComponent>(land).materialAssetId = id;
-				for (auto [ce, cc, mc] : wreg.view<TerrainChunkComponent, MaterialComponent>().each()) mc.materialAssetId = id;
-				r->InvalidateMaterial(id);
-			};
-			const glm::vec3 centre = HE::worldPositionOf(*m_editorWorld, land);
-			EditorCameraOverride cam;
-			cam.active = true;
-			cam.editorIcons = false;
-			cam.fovDegrees = 60.0f;
-			cam.nearPlane = 0.1f;
-			cam.farPlane = 2000.0f;
-			const glm::vec3 eye = centre + glm::vec3(0.0f, 110.0f, 0.0f);
-			cam.position = eye;
-			cam.view = glm::lookAt(eye, eye + glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
-			constexpr uint32_t W = 1280, H = 720;
-			std::vector<uint8_t> direct, rvt;
-			const auto capture = [&](std::vector<uint8_t>& img) { return r->RenderSceneImage(cam, W, H, img) && img.size() == size_t(W) * H * 4; };
-			// A backend that builds material pipelines in the background (Metal) skips a draw whose pipeline is not ready: warm
-			// both materials and wait, or both pictures would be the empty frame and the comparison a perfect 0.
-			r->WarmupMaterials({ directMat, rvtLive.consumer });
-			for (int i = 0; i < 4000 && r->PumpShaderBuilds().pending != 0; ++i)
-				std::this_thread::sleep_for(std::chrono::milliseconds(5));
-			// A material's instanced twin and its textures arrive a few frames after the first draw (Metal): capture until two
-			// pictures in a row are identical (at most 60), and keep pumping the builds in between.
-			const auto settle = [&](std::vector<uint8_t>& img)
-			{
-				std::vector<uint8_t> prev;
-				for (int k = 0; k < 60; ++k)
-				{
-					if (!capture(img)) return false;
-					if (k > 0 && img == prev) return true;
-					prev = img;
-					r->PumpShaderBuilds();
-					std::this_thread::sleep_for(std::chrono::milliseconds(20));
-				}
-				return true;
-			};
-			bool ok = settle(direct);                       // first: builds the pipelines, uploads the textures
-			setMaterial(rvtLive.consumer);
-			ok = ok && settle(rvt);
-			setMaterial(directMat);
-			ok = ok && settle(direct);
-			if (!ok) HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTTEST lit: a capture failed");
-			else
-			{
-				std::vector<uint8_t> diff(direct.size(), 255);
-				double sum = 0; size_t big = 0, n = 0; unsigned mx = 0;
-				for (size_t i = 0; i < direct.size(); i += 4)
-				{
-					unsigned d = 0;
-					for (size_t c = 0; c < 3; ++c) d = std::max(d, static_cast<unsigned>(std::abs(int(direct[i + c]) - int(rvt[i + c]))));
-					sum += d; mx = std::max(mx, d); big += d > 16 ? 1u : 0u; ++n;
-					for (size_t c = 0; c < 3; ++c) diff[i + c] = static_cast<uint8_t>(std::min(255u, d * 4u));
-				}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST lit compare %ux%u: mean |direct - rvt| %.2f /255, max %u, %.2f %% of the pixels differ by more than 16",
-				            W, H, sum / double(n), mx, 100.0 * double(big) / double(n));
-				writeBMP(m_dumpPath + ".rvt_lit_direct.bmp", direct, W, H);
-				writeBMP(m_dumpPath + ".rvt_lit_rvt.bmp", rvt, W, H);
-				writeBMP(m_dumpPath + ".rvt_lit_diffx4.bmp", diff, W, H);
-
-				// the cost: alternate, median
-				const int N = std::max(5, std::atoi(std::getenv("HE_DUMP_RVTTEST_LIT_REPS") ? std::getenv("HE_DUMP_RVTTEST_LIT_REPS") : "15"));
-				std::vector<double> td, tr, gd, gr;   // wall ms per capture, and the GPU's own frame ms where the backend measures it
-				std::vector<uint8_t> sink;
-				for (int k = 0; k < N; ++k)
-				{
-					setMaterial(directMat);
-					const auto a = std::chrono::steady_clock::now(); capture(sink); const auto b = std::chrono::steady_clock::now();
-					gd.push_back(r->GetFrameGpuStats().gpuFrameMs);
-					setMaterial(rvtLive.consumer);
-					capture(sink); const auto c = std::chrono::steady_clock::now();
-					gr.push_back(r->GetFrameGpuStats().gpuFrameMs);
-					td.push_back(std::chrono::duration<double, std::milli>(b - a).count());
-					tr.push_back(std::chrono::duration<double, std::milli>(c - b).count());
-				}
-				std::sort(td.begin(), td.end()); std::sort(tr.begin(), tr.end());
-				std::sort(gd.begin(), gd.end()); std::sort(gr.begin(), gr.end());
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST lit cost (%d alternating full-frame captures, readback included in both): direct median %.2f ms (min %.2f), rvt median %.2f ms (min %.2f)",
-				            N, td[td.size() / 2], td.front(), tr[tr.size() / 2], tr.front());
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTEST lit GPU frame ms (the backend's own timestamps, -1 = not measured): direct median %.2f (min %.2f), rvt median %.2f (min %.2f)",
-				            gd[gd.size() / 2], gd.front(), gr[gr.size() / 2], gr.front());
-			}
-			setMaterial(directMat);
-		}
-		r->DestroyRvtPool();
-	}
-	// HE_DUMP_RVTBASE=1 (RVT 2.0 step 6, HorizonScene/RvtBaseBake.h): the export's baked base, end to end on the live AUTOLAND
-	// landscape. Drives the landscape from its page graphs (the reference), bakes the base the way the export does
-	// (bakeRvtBaseWorld), loads the three textures as the pak mount would, and drives a second driver that must find them: it paints
-	// its pages from the pictures (counted: the page graphs are not built) and is compared with the reference and with the whole
-	// material. Then a ground edit and a change before the Write node must each end the baked base for good (the same landscape
-	// is drawn from the page graphs again and still matches the material).
-	if (const char* bv = std::getenv("HE_DUMP_RVTBASE"); bv && *bv && *bv != '0' && m_editorWorld && r && r->GetCapabilities().supportsRvt)
-	{
-		auto& wreg = m_editorWorld->registry();
-		entt::entity land = entt::null;
-		for (auto [e, tc] : wreg.view<TerrainComponent>().each())
-			if (!wreg.all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		if (land == entt::null || !wreg.all_of<MaterialComponent>(land))
-			HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTBASE: no landscape with a material");
-		else
-		{
-			if (m_editorWorld->entityId(land) == HE::UUID{})
-				m_editorWorld->setEntityId(land, HE::UUID{ 0x5256544241534500ull, 0x1ull });
-			const glm::vec3 centre = HE::worldPositionOf(*m_editorWorld, land);
-			const glm::vec3 camPos = centre + glm::vec3(0.0f, 110.0f, 0.0f);
-			constexpr uint32_t W = 1280, H = 720;
-			HE::landscape::RvtLandscape::Settings cfg;
-			cfg.nearRadiusM = wreg.get<TerrainComponent>(land).sizeX > 200.0f ? 48.0f : 160.0f;
-			const auto lookDown = [&]() {
-				EditorCameraOverride cam;
-				cam.active = true; cam.editorIcons = false; cam.fovDegrees = 60.0f; cam.nearPlane = 0.1f; cam.farPlane = 2000.0f;
-				cam.position = camPos;
-				cam.view = glm::lookAt(cam.position, cam.position + glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
-				return cam;
-			};
-			const auto diff = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, double& mean, unsigned& mx) {
-				double sum = 0; mx = 0; size_t n = 0;
-				for (size_t i = 0; i < a.size() && i < b.size(); i += 4)
-				{
-					unsigned d = 0;
-					for (size_t c = 0; c < 3; ++c) d = std::max(d, static_cast<unsigned>(std::abs(int(a[i + c]) - int(b[i + c]))));
-					sum += d; mx = std::max(mx, d); ++n;
-				}
-				mean = n ? sum / double(n) : 0.0;
-			};
-			// One driver run: ticks until the landscape is drawn from pages, then captures the pages and the whole material.
-			struct Run { bool filled = false; uint32_t painted = 0, bakedAttaches = 0; bool baked = false; uint32_t materials = 0; std::vector<uint8_t> pages, direct; };
-			const auto drive = [&](HE::landscape::RvtLandscape& d, Run& out, int maxFrames) {
-				for (int i = 0; i < maxFrames && !d.active(); ++i)
-				{
-					TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-					const auto st = d.tick(*m_editorWorld, camPos);
-					out.painted += st.pagesPainted; out.bakedAttaches += st.bakedAttaches;
-				}
-				out.filled = d.active();
-				out.baked = d.bakedBase(land);
-				out.materials = d.materialsRegistered();
-				const auto cap = [&](std::vector<uint8_t>& img) { return r->RenderSceneImage(lookDown(), W, H, img) && img.size() == size_t(W) * H * 4; };
-				cap(out.pages);
-				d.pauseSwap(true); cap(out.direct); d.pauseSwap(false);
-			};
-			Run live;
-			{
-				HE::landscape::RvtLandscape drv(contentManager(), *r);
-				drv.setSettings(cfg);
-				drive(drv, live, 300);
-				double m = 0; unsigned x = 0; diff(live.direct, live.pages, m, x);
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE reference (page graphs): filled %d, baked %d, %u pages painted, %u view materials; pages vs whole material mean %.2f /255, max %u",
-				            live.filled, live.baked, live.painted, live.materials, m, x);
-				writeBMP(m_dumpPath + ".rvt_base_live.bmp", live.pages, W, H);
-			}   // ~RvtLandscape gives the landscape back
-			std::vector<HE::landscape::HlodAssetBlob> blobs;
-			std::vector<HE::UUID> seen;
-			HE::landscape::RvtBaseOptions bo;
-			bo.budgetBytes = 0;
-			if (const char* mt = std::getenv("HE_DUMP_RVTBASE_MAXTEXELS"); mt && *mt) bo.maxTexels = std::clamp(std::atoi(mt), 128, 8192);
-			const HE::landscape::RvtBaseStats bs = HE::landscape::bakeRvtBaseWorld(
-				*m_editorWorld, m_editorWorld.get(), contentManager(), *r, bo, blobs, seen,
-				[&](const std::string& s) { HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE export: %s", s.c_str()); });
-			size_t blobBytes = 0; for (const auto& b : blobs) blobBytes += b.bytes.size();
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE bake: %u landscape(s), %zu blob(s), %.1f MB raw, %.0f ms", bs.landscapes, blobs.size(), double(blobBytes) / (1024.0 * 1024.0), bs.ms);
-			const size_t loaded = HE::landscape::loadHlodAssets(contentManager(), blobs);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE pak mount: %zu texture(s) resident", loaded);
-			if (loaded == 3)
-			{
-				Run baked;
-				HE::landscape::RvtLandscape drv(contentManager(), *r);
-				drv.setSettings(cfg);
-				drive(drv, baked, 300);
-				double mLive = 0, mDirect = 0; unsigned xLive = 0, xDirect = 0;
-				diff(live.pages, baked.pages, mLive, xLive); diff(baked.direct, baked.pages, mDirect, xDirect);
-				// (the material counters are equal on purpose: three baked texture-sampling views stand where the three page graphs were; the
-				// proof that the page graphs are not built is the driver's "baked base" attach line and bakedBase())
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE baked: filled %d, from the baked base %d (%u attach(es)), %u pages painted, %u view materials (reference %u); vs reference pages mean %.2f /255 max %u; vs whole material mean %.2f max %u",
-				            baked.filled, baked.baked, baked.bakedAttaches, baked.painted, baked.materials, live.materials,
-				            mLive, xLive, mDirect, xDirect);
-				writeBMP(m_dumpPath + ".rvt_base_baked.bmp", baked.pages, W, H);
-
-				// A ground edit ends it for good: the journal says the pages' ground changed, the landscape starts over from the graphs.
-				TerrainComponent& tc = wreg.get<TerrainComponent>(land);
-				tc.rvtJournal.noteRect(0.0f, 0.0f, 10.0f, 10.0f, TerrainComponent::RvtJournal::kHeight);
-				HE::landscape::RvtLandscape::FrameStats st;
-				bool dropped = false;
-				for (int i = 0; i < 300 && !dropped; ++i)
-				{
-					TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-					st = drv.tick(*m_editorWorld, camPos);
-					dropped = st.bakedDropped > 0;
-				}
-				Run after;
-				drive(drv, after, 300);
-				double mA = 0; unsigned xA = 0; diff(after.direct, after.pages, mA, xA);
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE ground edit: baked base dropped %d, baked now %d, filled again %d; pages vs whole material mean %.2f max %u (the page graphs are drawn again)",
-				            dropped, drv.bakedBase(land), after.filled, mA, xA);
-				// A driver that was not running when the ground changed has no memory of an edit; the key is what keeps it honest: with
-				// the ground really different (one vertex raised) the pictures are not found, with the ground as exported they are.
-				drv.detach();
-				{
-					Run same;
-					HE::landscape::RvtLandscape drv2(contentManager(), *r);
-					drv2.setSettings(cfg);
-					drive(drv2, same, 300);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE fresh driver, ground as exported: baked %d (expected 1)", same.baked);
-				}
-				TerrainSculpt::ensureHeights(tc);
-				tc.sculptHeights[size_t(tc.resolution) * (tc.resolution / 2) + tc.resolution / 2] += 3.0f;
-				TerrainSculpt::markRegionDirty(tc, -2.0f, -2.0f, 2.0f, 2.0f);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				{
-					Run edited;
-					HE::landscape::RvtLandscape drv3(contentManager(), *r);
-					drv3.setSettings(cfg);
-					drive(drv3, edited, 300);
-					double mE = 0; unsigned xE = 0; diff(edited.direct, edited.pages, mE, xE);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTBASE fresh driver, one vertex raised: baked %d (expected 0); pages vs whole material mean %.2f max %u", edited.baked, mE, xE);
-				}
-			}
-		}
-	}
-	// HE_DUMP_RVTDRIVER=1 (Thema 333 step 4): the per-frame driver on the live AUTOLAND landscape, the way the application
-	// runs it (terrain update, then RvtLandscape::tick). Checks, in order: the first fill; an idle frame paints nothing and
-	// uploads nothing; a sculpt stroke marks exactly the resident pages its bordered rect touches and repaints exactly those;
-	// a paint stroke the same; a camera move paints only new pages; a change of the landscape material's parameters re-attaches.
-	// After each edit the landscape is drawn lit from the pages and from its own material, and the picture of the pages BEFORE
-	// the driver caught up is the control: a stale scratch copy or stale pages passes every counter and fails only there.
-	// A backend without Runtime Virtual Textures (Software, Metal until it is ported, a GL context with too few texture units,
-	// a Vulkan device at the sampler minimum) has nothing to witness: say so instead of driving a pool that cannot exist.
-	if (r && !r->GetCapabilities().supportsRvt)
-		for (const char* name : { "HE_DUMP_RVTDRIVER", "HE_DUMP_RVTTILES" })
-			if (const char* v = std::getenv(name); v && *v && *v != '0')
-				HE_LOG_WARN(Editor, "EditorApplication: %s: this backend has no Runtime Virtual Textures (Capabilities::supportsRvt), witness skipped", name);
-	if (const char* dv = std::getenv("HE_DUMP_RVTDRIVER"); dv && *dv && *dv != '0' && m_editorWorld && r && r->GetCapabilities().supportsRvt)
-	{
-		auto& wreg = m_editorWorld->registry();
-		entt::entity land = entt::null;
-		for (auto [e, tc] : wreg.view<TerrainComponent>().each())
-			if (!wreg.all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		if (land == entt::null || !wreg.all_of<MaterialComponent>(land))
-			HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTDRIVER: no landscape with a material");
-		else
-		{
-			HE::landscape::RvtLandscape drv(contentManager(), *r);
-			HE::landscape::RvtLandscape::Settings cfg;
-			// every mip-0 page of the 128 m landscape is wanted; on a bigger one the ring is a part of it (the camera test needs that)
-			cfg.nearRadiusM = wreg.get<TerrainComponent>(land).sizeX > 200.0f ? 48.0f : 160.0f;
-			// HE_DUMP_RVTDRIVER_TEXEL=<m>: the finest texel size (default 0.25), e.g. 0.0625 to see a fine volume fill the pool.
-			if (const char* tx = std::getenv("HE_DUMP_RVTDRIVER_TEXEL"); tx && *tx) cfg.metersPerTexel = std::clamp(float(std::atof(tx)), 0.01f, 4.0f);
-			drv.setSettings(cfg);
-			const glm::vec3 centre = HE::worldPositionOf(*m_editorWorld, land);
-			glm::vec3 camPos = centre + glm::vec3(0.0f, 110.0f, 0.0f);
-			const HE::UUID directMat = wreg.get<MaterialComponent>(land).materialAssetId;
-			const auto sceneTick = [&]() {
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);       // the world tick's terrain update
-				return drv.tick(*m_editorWorld, camPos);
-			};
-			const auto lookDown = [&]() {
-				EditorCameraOverride cam;
-				cam.active = true; cam.editorIcons = false; cam.fovDegrees = 60.0f; cam.nearPlane = 0.1f; cam.farPlane = 2000.0f;
-				cam.position = centre + glm::vec3(0.0f, 110.0f, 0.0f);
-				cam.view = glm::lookAt(cam.position, cam.position + glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
-				return cam;
-			};
-			constexpr uint32_t W = 1280, H = 720;
-			const auto capture = [&](std::vector<uint8_t>& img) { return r->RenderSceneImage(lookDown(), W, H, img) && img.size() == size_t(W) * H * 4; };
-			// the landscape drawn from its own material: the swap off for one capture, then on again
-			const auto captureDirect = [&](std::vector<uint8_t>& img) {
-				drv.pauseSwap(true);
-				const bool ok = capture(img);
-				drv.pauseSwap(false);
-				return ok;
-			};
-			// mean |a - b| over the whole picture and over the pixels where the control differs from the reference (the stroke)
-			const auto diffStats = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, double& mean, unsigned& mx) {
-				double sum = 0; mx = 0; size_t n = 0;
-				for (size_t i = 0; i < a.size(); i += 4)
-				{
-					unsigned d = 0;
-					for (size_t c = 0; c < 3; ++c) d = std::max(d, static_cast<unsigned>(std::abs(int(a[i + c]) - int(b[i + c]))));
-					sum += d; mx = std::max(mx, d); ++n;
-				}
-				mean = sum / double(n);
-			};
-			// the same, only over the box of a stroke (terrain-local centre and radius), where a stale page shows
-			const auto regionMean = [&](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, float lx, float lz, float rad) {
-				const float mpp = 2.0f * 110.0f * std::tan(glm::radians(30.0f)) / float(H);   // metres per pixel of lookDown()
-				const int x0 = std::clamp(int(float(W) * 0.5f + (lx - rad) / mpp), 0, int(W) - 1), x1 = std::clamp(int(float(W) * 0.5f + (lx + rad) / mpp), 0, int(W) - 1);
-				const int y0 = std::clamp(int(float(H) * 0.5f + (lz - rad) / mpp), 0, int(H) - 1), y1 = std::clamp(int(float(H) * 0.5f + (lz + rad) / mpp), 0, int(H) - 1);
-				double sum = 0; size_t n = 0;
-				for (int y = y0; y <= y1; ++y)
-					for (int x = x0; x <= x1; ++x)
-					{
-						const size_t i = (size_t(y) * W + size_t(x)) * 4;
-						unsigned d = 0;
-						for (size_t c = 0; c < 3; ++c) d = std::max(d, static_cast<unsigned>(std::abs(int(a[i + c]) - int(b[i + c]))));
-						sum += d; ++n;
-					}
-				return n ? sum / double(n) : 0.0;
-			};
-			// how many resident pages' bordered rect touches a world rect: the independent count the journal path must match
-			const auto residentTouching = [&](glm::vec2 mn, glm::vec2 mx) {
-				uint32_t n = 0;
-				const HE::rvt::RvtManager& m = *drv.manager();
-				const HE::rvt::VolumeLayout& L = m.layout(drv.volumeOf(land));
-				for (int mip = 0; mip < L.mipCount(); ++mip)
-					for (int y = 0; y < L.pagesPerSide(mip); ++y)
-						for (int x = 0; x < L.pagesPerSide(mip); ++x)
-						{
-							glm::vec2 a, b;
-							L.pageRect(mip, x, y, a, b, true);
-							if (m.isResident(HE::rvt::PageKey{ drv.volumeOf(land), uint8_t(mip), uint16_t(x), uint16_t(y) }) &&
-							    !(b.x <= mn.x || a.x >= mx.x || b.y <= mn.y || a.y >= mx.y)) ++n;
-						}
-				return n;
-			};
-
-			// HE_DUMP_RVTDRIVER_FRAMES=<n>: n NORMAL frames (driver tick + Render, 50 ms apart), the live loop the other steps skip:
-			// what only real frames do (the idle release of big texture arrays on Metal, the ageing of retired textures) happens here.
-			// Run before the sculpt stroke (so the strokes after it repaint pages whose arrays had to be reloaded) and again at the end.
-			const auto normalFrames = [&](const char* when) {
-				const char* nf = std::getenv("HE_DUMP_RVTDRIVER_FRAMES");
-				if (!nf || !*nf) return;
-				const int n = std::clamp(std::atoi(nf), 1, 5000);
-					// HE_DUMP_RVTDRIVER_DIRECT=1: the frames draw the landscape from its whole material (the RVT-off shader) instead of the
-					// pages, so one run per setting gives the cost of the live part against the whole material (RVT 2.0 step 4).
-					const char* dd = std::getenv("HE_DUMP_RVTDRIVER_DIRECT");
-					const bool direct = dd && *dd && *dd != '0';
-					if (direct) drv.pauseSwap(true);
-					struct Resume { HE::landscape::RvtLandscape& d; bool on; ~Resume() { if (on) d.pauseSwap(false); } } resume{ drv, direct };
-				double worst = 0.0, sum = 0.0, gpuSum = 0.0; int gpuN = 0;
-				for (int i = 0; i < n; ++i)
-				{
-					const auto f0 = std::chrono::steady_clock::now();
-					sceneTick();
-					r->Render();
-					const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f0).count();
-					worst = std::max(worst, ms); sum += ms;
-						// the GPU time of the previous frame (published when its command buffer completed, long before this one: 50 ms sleep)
-						if (const double g = r->GetFrameGpuStats().gpuFrameMs; g > 0.0) { gpuSum += g; ++gpuN; }
-					std::this_thread::sleep_for(std::chrono::milliseconds(50));
-				}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER normal frames (%s): %d frames, mean %.2f ms, worst %.2f ms (driver tick + Render), GPU frame mean %.3f ms over %d frames", when, n, sum / n, worst, gpuN ? gpuSum / gpuN : -1.0, gpuN);
-			};
-			// A) the first fill
-			HE::landscape::RvtLandscape::FrameStats st;
-			int frames = 0; uint32_t filled = 0;
-			for (; frames < 300 && !drv.active(); ++frames) { st = sceneTick(); filled += st.pagesPainted; }
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER fill: active after %d frames, %u pages painted (%u at most per frame)", frames, filled, cfg.maxPagesPerFrame);
-
-			// B) idle
-			uint32_t idlePainted = 0; int idleUploads = 0;
-			for (int i = 0; i < 10; ++i) { st = sceneTick(); idlePainted += st.pagesPainted; idleUploads += st.tablesUploaded; }
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER idle: 10 frames, %u pages painted, %d table uploads (expected 0, 0)", idlePainted, idleUploads);
-
-			std::vector<uint8_t> direct, pages, stale, ref;
-			bool ok = capture(ref);
-			double meanBase = 0; unsigned maxBase = 0;
-			ok = ok && captureDirect(direct) && capture(pages);
-			if (ok) diffStats(direct, pages, meanBase, maxBase);
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER baseline pages vs own material: mean %.2f /255, max %u", meanBase, maxBase);
-
-			// The same comparison on the OTHER render path (the game defaults to deferred): the consumer's G-buffer tail binds the
-			// same table and pool, and a draw in the G-buffer pass skips the shader-key fast path.
-			{
-				const HE::RenderPath livePath = r->GetRenderPath();
-				for (const HE::RenderPath rp : { HE::RenderPath::Forward, HE::RenderPath::Deferred })
-				{
-					r->SetRenderPath(rp);
-					std::vector<uint8_t> d2, p2;
-					double m2 = 0; unsigned x2 = 0;
-					const bool ok2 = captureDirect(d2) && capture(p2) && capture(p2);
-					if (ok2) diffStats(d2, p2, m2, x2);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER render path %s: pages vs own material mean %.2f /255, max %u (%s)",
-					            rp == HE::RenderPath::Forward ? "forward" : "deferred", m2, x2, ok2 ? "ok" : "capture FAILED");
-					if (ok2 && rp == HE::RenderPath::Deferred) writeBMP(m_dumpPath + ".rvt_drv_deferred_pages.bmp", p2, W, H);
-				}
-				r->SetRenderPath(livePath);
-			}
-
-			normalFrames("after the idle step");
-			// C) a sculpt stroke: a bump of 8 m, 14 m wide, the way a brush edits (heights, then the dirty rect, then the tick)
-			{
-				TerrainComponent& tc = wreg.get<TerrainComponent>(land);
-				TerrainSculpt::ensureHeights(tc);
-				const float cx = 20.0f, cz = -15.0f, rad = 14.0f;
-				const float step = tc.sizeX / float(tc.resolution - 1);
-				for (uint32_t zi = 0; zi < tc.resolution; ++zi)
-					for (uint32_t xi = 0; xi < tc.resolution; ++xi)
-					{
-						const float x = -tc.sizeX * 0.5f + float(xi) * step, z = -tc.sizeZ * 0.5f + float(zi) * step;
-						const float d = std::sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / rad;
-						if (d < 1.0f) tc.sculptHeights[size_t(zi) * tc.resolution + xi] += 8.0f * 0.5f * (1.0f + std::cos(d * 3.14159265f));
-					}
-				TerrainSculpt::markRegionDirty(tc, cx - rad - step, cz - rad - step, cx + rad + step, cz + rad + step);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);       // the tool's own immediate update
-				const uint32_t expect = residentTouching(glm::vec2(centre.x + cx - rad - step, centre.z + cz - rad - step),
-				                                         glm::vec2(centre.x + cx + rad + step, centre.z + cz + rad + step));
-				ok = capture(stale);                                                         // the pages BEFORE the driver ran: the control
-				st = drv.tick(*m_editorWorld, camPos);                                       // (the tick after the terrain update)
-				uint32_t painted = st.pagesPainted;
-				for (int i = 0; i < 40 && drv.manager()->stats().dirty > 0; ++i) painted += sceneTick().pagesPainted;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER sculpt stroke: %u pages marked stale (independent count %u), %u repainted, %u still dirty, journal %s",
-				            st.pagesStale, expect, painted, drv.manager()->stats().dirty, wreg.get<TerrainComponent>(land).rvtJournal.any ? "NOT drained" : "drained");
-				std::vector<uint8_t> after, afterDirect;
-				ok = ok && capture(after) && captureDirect(afterDirect);
-				double mStale = 0, mFresh = 0; unsigned xs = 0, xf = 0;
-				if (ok) { diffStats(afterDirect, stale, mStale, xs); diffStats(afterDirect, after, mFresh, xf); }
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER sculpt stroke picture: own material vs stale pages mean %.2f (max %u), vs repainted pages mean %.2f (max %u); inside the stroke: stale %.2f, repainted %.2f  [the control must be clearly worse]",
-				            mStale, xs, mFresh, xf, ok ? regionMean(afterDirect, stale, 20.0f, -15.0f, 14.0f) : 0.0, ok ? regionMean(afterDirect, after, 20.0f, -15.0f, 14.0f) : 0.0);
-				writeBMP(m_dumpPath + ".rvt_drv_sculpt_stale.bmp", stale, W, H);
-				writeBMP(m_dumpPath + ".rvt_drv_sculpt_after.bmp", after, W, H);
-			}
-
-			// C2) the viewport's Virtual Texture view mode (RVT 2.0 step 5): the page map of the landscape, then the same after a
-			// sculpt stroke with a one-page budget, so the stale pages stay stale for a few frames and show their mark.
-			{
-				for (int i = 0; i < 40 && drv.manager()->stats().dirty > 0; ++i) sceneTick();
-				drv.setDebugView(true);
-				r->SetViewMode(HE::ViewMode::RvtDebug);
-				sceneTick();                                                                 // the table again, with the marks column
-				std::vector<uint8_t> dbgClean, dbgStale, lit;
-				bool ok2 = capture(dbgClean);
-				auto di = drv.debugInfo();
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER debug view: clean state: %u resident, %u stale (grid %d x %d)", di.resident, di.stale, di.gridSide, di.gridSide);
-				HE::landscape::RvtLandscape::Settings slow = cfg; slow.maxPagesPerFrame = 1; drv.setSettings(slow);
-				TerrainComponent& tc = wreg.get<TerrainComponent>(land);
-				TerrainSculpt::ensureHeights(tc);
-				const float cx = -30.0f, cz = 25.0f, rad = 14.0f;
-				const float step = tc.sizeX / float(tc.resolution - 1);
-				for (uint32_t zi = 0; zi < tc.resolution; ++zi)
-					for (uint32_t xi = 0; xi < tc.resolution; ++xi)
-					{
-						const float x = -tc.sizeX * 0.5f + float(xi) * step, z = -tc.sizeZ * 0.5f + float(zi) * step;
-						const float d = std::sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz)) / rad;
-						if (d < 1.0f) tc.sculptHeights[size_t(zi) * tc.resolution + xi] += 4.0f * 0.5f * (1.0f + std::cos(d * 3.14159265f));
-					}
-				TerrainSculpt::markRegionDirty(tc, cx - rad - step, cz - rad - step, cx + rad + step, cz + rad + step);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				drv.tick(*m_editorWorld, camPos);                                            // marks the pages, paints one
-				ok2 = ok2 && capture(dbgStale);
-				di = drv.debugInfo();
-				unsigned grid2 = 0; for (uint8_t c : di.grid) grid2 += c == 2 ? 1u : 0u;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER debug view: after a stroke (1 page per frame): %u stale pages in the manager, %u stale cells in the mip-0 grid", di.stale, grid2);
-				double mDbg = 0; unsigned xDbg = 0;
-				if (ok2) diffStats(dbgClean, dbgStale, mDbg, xDbg);
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER debug view: clean vs stale picture mean %.2f /255 (max %u), inside the stroke %.2f  [stale marks change the picture]",
-				            mDbg, xDbg, ok2 ? regionMean(dbgClean, dbgStale, cx, cz, rad) : 0.0);
-				if (ok2) { writeBMP(m_dumpPath + ".rvt_drv_debug_clean.bmp", dbgClean, W, H); writeBMP(m_dumpPath + ".rvt_drv_debug_stale.bmp", dbgStale, W, H); }
-				// the debug view off again: the same pages, no marks, the picture is the normal one
-				for (int i = 0; i < 60 && drv.manager()->stats().dirty > 0; ++i) sceneTick();
-				drv.setSettings(cfg);
-				drv.setDebugView(false);
-				r->SetViewMode(HE::ViewMode::Lit);
-				sceneTick();
-			}
-
-			// D) a paint stroke on layer 2, 10 m radius
-			{
-				TerrainComponent& tc = wreg.get<TerrainComponent>(land);
-				TerrainPaint::ensureWeightmap(tc);
-				for (int i = 0; i < 3; ++i) sceneTick();      // the allocation of a weightmap is itself a change (all): let it settle
-				for (int i = 0; i < 60 && drv.manager()->stats().dirty > 0; ++i) sceneTick();
-				const float px_ = -25.0f, pz_ = 20.0f, prad = 10.0f, pfall = 4.0f;
-				TerrainPaint::paint(tc, px_, pz_, 2, prad, pfall, 1.0f);
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				const float reach = prad + pfall + tc.sizeX / float(tc.weightRes) * 2.0f;
-				const uint32_t expect = residentTouching(glm::vec2(centre.x + px_ - reach, centre.z + pz_ - reach), glm::vec2(centre.x + px_ + reach, centre.z + pz_ + reach));
-				std::vector<uint8_t> staleP, afterP, afterDirectP;
-				bool okP = capture(staleP);
-				st = drv.tick(*m_editorWorld, camPos);
-				uint32_t painted = st.pagesPainted;
-				for (int i = 0; i < 40 && drv.manager()->stats().dirty > 0; ++i) painted += sceneTick().pagesPainted;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER paint stroke: %u pages marked stale (independent count about %u), %u repainted, %u still dirty",
-				            st.pagesStale, expect, painted, drv.manager()->stats().dirty);
-				okP = okP && capture(afterP) && captureDirect(afterDirectP);
-				double mStale = 0, mFresh = 0; unsigned xs = 0, xf = 0;
-				if (okP) { diffStats(afterDirectP, staleP, mStale, xs); diffStats(afterDirectP, afterP, mFresh, xf); }
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER paint stroke picture: own material vs stale pages mean %.2f (max %u), vs repainted pages mean %.2f (max %u); inside the stroke: stale %.2f, repainted %.2f",
-				            mStale, xs, mFresh, xf, okP ? regionMean(afterDirectP, staleP, -25.0f, 20.0f, 14.0f) : 0.0, okP ? regionMean(afterDirectP, afterP, -25.0f, 20.0f, 14.0f) : 0.0);
-			}
-
-			// E) the camera moves 30 m with a 40 m near radius: only pages that came into view are painted, none are stale, never more
-			// than the budget in one frame
-			{
-				cfg.nearRadiusM = wreg.get<TerrainComponent>(land).sizeX > 200.0f ? 48.0f : 40.0f;
-				drv.setSettings(cfg);
-				uint32_t settle = 0;
-				for (int i = 0; i < 30; ++i) settle += sceneTick().pagesPainted;      // the ring around the start position
-				const uint32_t resident0 = drv.manager()->stats().resident;
-				camPos.x += 30.0f;
-				uint32_t painted = 0, stale0 = 0, perFrame = 0;
-				for (int i = 0; i < 30; ++i) { st = sceneTick(); painted += st.pagesPainted; stale0 += st.pagesStale; perFrame = std::max(perFrame, st.pagesPainted); }
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER camera +30 m (near radius 40 m): %u pages to settle the start, then %u painted for the move (at most %u in one frame, budget %u), %u marked stale (expected 0), resident %u -> %u",
-				            settle, painted, perFrame, cfg.maxPagesPerFrame, stale0, resident0, drv.manager()->stats().resident);
-			}
-
-			// F) a change of the landscape material's parameters: the view graphs cannot be patched, the driver starts over
-			{
-				// the snow line: the slot of the parameter by NAME (a sync lays the block out like the parent's, slot 0 is not it)
-				MaterialAsset* ma = contentManager().getMaterialMutable(directMat);
-				size_t snowSlot = ~size_t(0);
-				if (ma)
-					for (size_t i = 0; i < ma->graphParamNames.size(); ++i)
-						if (ma->graphParamNames[i] == HE::kAutoLandscapeParamSnowHeight) snowSlot = i * 4;
-				if (ma && snowSlot < ma->shaderParamData.size())
-				{
-					const float before = ma->shaderParamData[snowSlot];
-					ma->shaderParamData[snowSlot] += 15.0f;
-					contentManager().syncMaterialInstance(directMat);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER material: snow line %.1f -> %.1f, after sync %.1f (slot %zu of %zu floats, parent '%s')", before, before + 15.0f, ma->shaderParamData[snowSlot], snowSlot, ma->shaderParamData.size(), ma->parentMaterialPath.c_str());
-					r->InvalidateMaterial(directMat);
-					bool rescanned = false; uint32_t painted = 0, liveOnly = 0, rebuilds = 0, staleF = 0, staleL[3] = { 0, 0, 0 }; int refill = 0;
-					for (; refill < 300; ++refill)
-					{
-						st = sceneTick(); rescanned = rescanned || st.rescanned; painted += st.pagesPainted;
-							liveOnly += st.liveOnlyChanges; rebuilds += st.pageRebuilds; staleF += st.pagesStale;
-							for (int k = 0; k < 3; ++k) staleL[k] += st.layersStale[k];
-						if (refill > 2 && drv.active() && drv.manager() && drv.manager()->stats().wantedMissing == 0 && drv.manager()->stats().dirty == 0) break;
-					}
-					std::vector<uint8_t> a, b;
-					bool okF = captureDirect(a) && capture(b);
-					double mF = 0; unsigned xF = 0;
-					if (okF) diffStats(a, b, mF, xF);
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER material parameter change (snow line, after the Read; expected: no re-attach, 0 rebuilds, 0 stale, 0 painted, 1+ live-only): re-attached %s, %u page rebuild(s), %u stale (layers colour/normal/AO+rough: %u/%u/%u), %u painted over %d frames, %u live-only change(s), pages vs own material mean %.2f (max %u)",
-					            rescanned ? "yes" : "NO", rebuilds, staleF, staleL[0], staleL[1], staleL[2], painted, refill, liveOnly, mF, xF);
-				}
-				// ... and the rock slope is BEFORE the Write node: the page materials are rebuilt in place (no re-attach) and the
-				// resident pages repainted.
-				{
-					MaterialAsset* ma2 = contentManager().getMaterialMutable(directMat);
-					size_t rockSlot = ~size_t(0);
-					if (ma2)
-						for (size_t i = 0; i < ma2->graphParamNames.size(); ++i)
-							if (ma2->graphParamNames[i] == HE::kAutoLandscapeParamRockSlope) rockSlot = i * 4;
-					if (ma2 && rockSlot < ma2->shaderParamData.size())
-					{
-						if (std::find(ma2->instanceOverriddenParams.begin(), ma2->instanceOverriddenParams.end(), HE::kAutoLandscapeParamRockSlope) == ma2->instanceOverriddenParams.end())
-							ma2->instanceOverriddenParams.push_back(HE::kAutoLandscapeParamRockSlope);
-						ma2->shaderParamData[rockSlot] += 0.08f;
-						contentManager().syncMaterialInstance(directMat);
-						r->InvalidateMaterial(directMat);
-						bool rescanned = false; uint32_t painted = 0, liveOnly = 0, rebuilds = 0, staleF = 0, staleL[3] = { 0, 0, 0 }; int refill = 0;
-						for (; refill < 300; ++refill)
-						{
-							st = sceneTick(); rescanned = rescanned || st.rescanned; painted += st.pagesPainted;
-							liveOnly += st.liveOnlyChanges; rebuilds += st.pageRebuilds; staleF += st.pagesStale;
-							for (int k = 0; k < 3; ++k) staleL[k] += st.layersStale[k];
-							if (refill > 2 && drv.active() && drv.manager() && drv.manager()->stats().wantedMissing == 0 && drv.manager()->stats().dirty == 0) break;
-						}
-						std::vector<uint8_t> a, b;
-						const bool okF = captureDirect(a) && capture(b);
-						double mF = 0; unsigned xF = 0;
-						if (okF) diffStats(a, b, mF, xF);
-						HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER material parameter change (rock slope, before the Write; expected: no re-attach, 1 rebuild, only the layers whose Write pins read it stale and painted): re-attached %s, %u page rebuild(s), %u stale (layers colour/normal/AO+rough: %u/%u/%u), %u painted over %d frames, %u live-only change(s), pages vs own material mean %.2f (max %u)",
-						            rescanned ? "yes" : "NO", rebuilds, staleF, staleL[0], staleL[1], staleL[2], painted, refill, liveOnly, mF, xF);
-					}
-				}
-				// G) per-layer stale flags (RVT 2.0 step 8): every shipped Auto Landscape parameter feeds the layer blend, which all three
-				// layers read, so none of them can show a single layer. A witness parameter can: a "Witness Rough" float is multiplied into
-				// the graph in front of the Write node's Roughness pin only. Editing the graph starts the segment over (a graph edit);
-				// moving the parameter afterwards must mark the AO/roughness layer of the resident pages and no other layer.
-				{
-					const MaterialAsset* inst = contentManager().getMaterial(directMat);
-					const HE::UUID parentId = inst ? contentManager().loadAsset(inst->parentMaterialPath) : HE::UUID{};
-					MaterialAsset* parent = parentId != HE::UUID{} ? contentManager().getMaterialMutable(parentId) : nullptr;
-					HE::MaterialGraph g;
-					bool edited = false;
-					if (parent && materialGraphFromJson(parent->nodeGraphJson, g))
-					{
-						int writeId = 0, srcNode = 0, srcPin = 0;
-						for (const HE::MatGraphNode& n : g.nodes) if (n.type == HE::MatNodeType::RvtWrite) writeId = n.id;
-						for (const HE::MatGraphLink& l : g.links)
-							if (l.dstNode == writeId && l.dstPin == HE::kRvtWriteRoughnessPin) { srcNode = l.srcNode; srcPin = l.srcPin; }
-						if (writeId != 0 && srcNode != 0)
-						{
-							const int pf = g.addNode(HE::MatNodeType::ParamFloat);
-							g.findNode(pf)->s = "Witness Rough";
-							g.findNode(pf)->p[0] = 1.0f;
-							const int mul = g.addNode(HE::MatNodeType::Multiply);
-							g.connect(srcNode, srcPin, mul, 0);
-							g.connect(pf, 0, mul, 1);
-							g.connect(mul, 0, writeId, HE::kRvtWriteRoughnessPin);
-							parent->nodeGraphJson = materialGraphToJson(g);
-							contentManager().regenerateMaterialFromGraph(parentId);
-							contentManager().syncMaterialInstance(directMat);
-							r->InvalidateMaterial(parentId);
-							r->InvalidateMaterial(directMat);
-							edited = true;
-						}
-					}
-					if (!edited) HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTDRIVER layers: could not add the witness parameter");
-					else
-					{
-						bool rescanned = false; int refill = 0;
-						for (; refill < 300; ++refill)
-						{
-							st = sceneTick(); rescanned = rescanned || st.rescanned;
-							if (refill > 2 && drv.active() && drv.manager() && drv.manager()->stats().wantedMissing == 0 && drv.manager()->stats().dirty == 0) break;
-						}
-						MaterialAsset* ma3 = contentManager().getMaterialMutable(directMat);
-						size_t slot = ~size_t(0);
-						if (ma3)
-							for (size_t i = 0; i < ma3->graphParamNames.size(); ++i)
-								if (ma3->graphParamNames[i] == "Witness Rough") slot = i * 4;
-						if (ma3 && slot < ma3->shaderParamData.size())
-						{
-							if (std::find(ma3->instanceOverriddenParams.begin(), ma3->instanceOverriddenParams.end(), "Witness Rough") == ma3->instanceOverriddenParams.end())
-								ma3->instanceOverriddenParams.push_back("Witness Rough");
-							ma3->shaderParamData[slot] = 0.35f;
-							contentManager().syncMaterialInstance(directMat);
-							r->InvalidateMaterial(directMat);
-							const HE::rvt::Stats before = drv.manager()->stats();
-							bool reattached = false; uint32_t painted = 0, rebuilds = 0, staleF = 0, staleL[3] = { 0, 0, 0 }, maxDirty[3] = { 0, 0, 0 };
-							int frames = 0;
-							for (; frames < 300; ++frames)
-							{
-								st = sceneTick(); reattached = reattached || st.rescanned; painted += st.pagesPainted;
-								rebuilds += st.pageRebuilds; staleF += st.pagesStale;
-								for (int k = 0; k < 3; ++k) { staleL[k] += st.layersStale[k]; maxDirty[k] = std::max(maxDirty[k], drv.manager()->stats().dirtyLayer[k]); }
-								if (frames > 2 && drv.active() && drv.manager() && drv.manager()->stats().wantedMissing == 0 && drv.manager()->stats().dirty == 0) break;
-							}
-							HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER layers (Witness Rough, only in front of the Roughness pin; expected: no re-attach, 1 rebuild, stale in the AO+rough layer only, colour/normal 0): re-attached %s, %u page rebuild(s), %u page(s) marked stale, per layer colour/normal/AO+rough marked %u/%u/%u, stale at the start %u/%u/%u and at most at once %u/%u/%u (of %u resident), %u painted over %d frames, 0 still dirty %s",
-							            reattached ? "yes" : "NO", rebuilds, staleF, staleL[0], staleL[1], staleL[2], before.dirtyLayer[0], before.dirtyLayer[1], before.dirtyLayer[2], maxDirty[0], maxDirty[1], maxDirty[2],
-							            before.resident, painted, frames, drv.manager()->stats().dirty == 0 ? "yes" : "NO");
-						}
-						else HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTDRIVER layers: the witness parameter has no slot (re-attached %s)", rescanned ? "yes" : "no");
-					}
-				}
-			}
-			// HE_DUMP_RVTDRIVER_MIRRORSHOT=<prefix> (with HE_DUMP_AUTOLANDMIRROR=1 and GI reflections on): the mirrors of the
-			// auto-landscape witness from its camera, once with the landscape's own colour in the GI (the swap paused: the
-			// per-layer means) and once drawn from the pages (the GI reads the RVT at the hit): <prefix>.own.bmp / .rvt.bmp.
-			if (const char* ms = std::getenv("HE_DUMP_RVTDRIVER_MIRRORSHOT"); ms && *ms)
-			{
-				EditorCameraOverride mc;
-				mc.active = true; mc.editorIcons = false; mc.fovDegrees = 60.0f; mc.nearPlane = 0.1f; mc.farPlane = 4000.0f;
-				mc.position = glm::vec3(-40.0f, 304.0f, 14.0f);
-				const float pitch = glm::radians(-4.0f);
-				mc.view = glm::lookAt(mc.position, mc.position + glm::vec3(0.0f, std::sin(pitch), -std::cos(pitch)), glm::vec3(0.0f, 1.0f, 0.0f));
-				camPos = mc.position;
-				// The pages this view reads: rendered frames from this camera report them (the feedback), ticks paint them.
-				std::vector<uint8_t> warm;
-				for (int i = 0; i < 120; ++i) { r->RenderSceneImage(mc, W, H, warm); sceneTick(); }
-				std::vector<uint8_t> own, pages;
-				drv.pauseSwap(true);
-				const bool okOwn = r->RenderSceneImage(mc, W, H, own);
-				drv.pauseSwap(false);
-				const bool okPages = r->RenderSceneImage(mc, W, H, pages);
-				if (okOwn)   writeBMP(std::string(ms) + ".own.bmp", own, W, H);
-				if (okPages) writeBMP(std::string(ms) + ".rvt.bmp", pages, W, H);
-				// (With HE_GI_RVT_MAP=1 the mirrors of .rvt.bmp show the page map instead: the mip each reflection reads.)
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER mirror shot: own %s, pages %s (%s.*.bmp)", okOwn ? "ok" : "FAILED",
-				            okPages ? "ok" : "FAILED", ms);
-			}
-			drv.detach();
-			normalFrames("end");
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTDRIVER done: %llu pages painted in total, detached", static_cast<unsigned long long>(drv.pagesPaintedTotal()));
-		}
-	}
-	// HE_DUMP_RVTTILES=1 (Thema 333 step 5, with HE_DUMP_AUTOLAND=1 and HE_DUMP_AUTOLANDSIZE=128): four 128 m landscapes side by side
-	// (2 x 2, one smooth ground across them) as a STAND-IN for the tiles of a tiled landscape, each its own volume in one pool.
-	// (The real tiles of Thema 326, LandscapeStore and kLandscapeFS, are not on this branch.) Checks: all four fill from the
-	// one pool, one attach per frame; the lit picture against the landscapes' own material, seam strips against the interior;
-	// a stroke inside one tile repaints only that tile's pages, a stroke across a border both tiles'; destroying one tile frees
-	// exactly its volume; walking away and back registers no material; a pool that is too small settles instead of thrashing.
-	if (const char* tv = std::getenv("HE_DUMP_RVTTILES"); tv && *tv && *tv != '0' && m_editorWorld && r && r->GetCapabilities().supportsRvt)
-	{
-		auto& wreg = m_editorWorld->registry();
-		entt::entity land = entt::null;
-		for (auto [e, tc] : wreg.view<TerrainComponent>().each())
-			if (!wreg.all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		if (land == entt::null || !wreg.all_of<MaterialComponent>(land))
-			HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_RVTTILES: no landscape with a material");
-		else
-		{
-			constexpr float kTile = 128.0f;
-			const auto groundAt = [](float x, float z) { return 5.0f * std::sin(x * 0.045f) * std::cos(z * 0.038f) + 3.0f * std::sin(0.11f * x + 0.09f * z); };
-			std::vector<entt::entity> tiles{ land };
-			for (int k = 1; k < 4; ++k)
-			{
-				const entt::entity e = m_editorWorld->createEntity("Tile");
-				wreg.emplace<TransformComponent>(e, wreg.get<TransformComponent>(land));
-				TerrainComponent copy = wreg.get<TerrainComponent>(land);
-				copy.builtRes = 0; copy.builtChunksPerSide = 0; copy.weightmapTextureId = HE::UUID{}; copy.rvtJournal.clear();
-				wreg.emplace<TerrainComponent>(e, std::move(copy));
-				wreg.emplace<MaterialComponent>(e, wreg.get<MaterialComponent>(land));
-				tiles.push_back(e);
-			}
-			const HE::UUID directMat = wreg.get<MaterialComponent>(land).materialAssetId;
-			const float baseY = wreg.get<TransformComponent>(land).position.y;
-			const auto centreOf = [&](int k) { return glm::vec2((float(k % 2) - 0.5f) * kTile, (float(k / 2) - 0.5f) * kTile); };
-			for (int k = 0; k < 4; ++k)
-			{
-				TransformComponent& tf = wreg.get<TransformComponent>(tiles[size_t(k)]);
-				tf.position = glm::vec3(centreOf(k).x, baseY, centreOf(k).y);
-				tf.dirty = true;
-				TerrainComponent& tc = wreg.get<TerrainComponent>(tiles[size_t(k)]);
-				tc.sizeX = tc.sizeZ = kTile;
-				tc.resolution = 129;
-				tc.heightScale = 0.0f;
-				tc.sculptHeights.assign(size_t(129) * 129, 0.0f);
-				for (uint32_t zi = 0; zi < 129; ++zi)
-					for (uint32_t xi = 0; xi < 129; ++xi)
-						tc.sculptHeights[size_t(zi) * 129 + xi] = groundAt(centreOf(k).x - kTile * 0.5f + float(xi), centreOf(k).y - kTile * 0.5f + float(zi));
-				tc.dirty = true;
-			}
-			HE::propagateTransformsFull(*m_editorWorld);
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-
-			HE::landscape::RvtLandscape drv(contentManager(), *r);
-			HE::landscape::RvtLandscape::Settings cfg;
-			cfg.nearRadiusM = 160.0f;
-			cfg.activationRadiusM = 400.0f;
-			drv.setSettings(cfg);
-			glm::vec3 camPos(0.0f, baseY + 225.0f, 0.0f);
-			const auto sceneTick = [&]() {
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-				return drv.tick(*m_editorWorld, camPos);
-			};
-			constexpr uint32_t W = 1024, H = 1024;
-			const auto lookDown = [&]() {
-				EditorCameraOverride cam;
-				cam.active = true; cam.editorIcons = false; cam.fovDegrees = 60.0f; cam.nearPlane = 0.1f; cam.farPlane = 3000.0f;
-				cam.position = glm::vec3(0.0f, baseY + 225.0f, 0.0f);
-				cam.view = glm::lookAt(cam.position, cam.position + glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
-				return cam;
-			};
-			const float mpp = 2.0f * 225.0f * std::tan(glm::radians(30.0f)) / float(H);   // metres per pixel of lookDown()
-			const auto capture = [&](std::vector<uint8_t>& img) { return r->RenderSceneImage(lookDown(), W, H, img) && img.size() == size_t(W) * H * 4; };
-			const auto residentOf = [&](uint16_t vol, glm::vec2 mn, glm::vec2 mx) {
-				uint32_t n = 0;
-				const HE::rvt::RvtManager& m = *drv.manager();
-				if (!m.hasVolume(vol)) return n;
-				const HE::rvt::VolumeLayout& L = m.layout(vol);
-				for (int mip = 0; mip < L.mipCount(); ++mip)
-					for (int y = 0; y < L.pagesPerSide(mip); ++y)
-						for (int x = 0; x < L.pagesPerSide(mip); ++x)
-						{
-							glm::vec2 a, b;
-							L.pageRect(mip, x, y, a, b, true);
-							if (m.isResident(HE::rvt::PageKey{ vol, uint8_t(mip), uint16_t(x), uint16_t(y) }) &&
-							    !(b.x <= mn.x || a.x >= mx.x || b.y <= mn.y || a.y >= mx.y)) ++n;
-						}
-				return n;
-			};
-			const glm::vec2 everything(-1.0e6f), everywhere(1.0e6f);
-
-			// A) the fill: one attach per frame, nearest first, one pool
-			HE::landscape::RvtLandscape::FrameStats st;
-			int frames = 0; uint32_t maxAttach = 0, totalAttach = 0, painted = 0;
-			const auto activeCount = [&]() { uint32_t a = 0; for (auto t : tiles) a += drv.active(t) ? 1u : 0u; return a; };
-			for (; frames < 600; ++frames)
-			{
-				if (frames > 0 && activeCount() == 4u) break;
-				st = sceneTick();
-				maxAttach = std::max(maxAttach, st.attaches); totalAttach += st.attaches; painted += st.pagesPainted;
-			}
-			uint32_t activeTiles = 0; for (auto t : tiles) activeTiles += drv.active(t) ? 1u : 0u;
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES fill: %u of 4 tiles drawn from pages after %d frames, %u attaches (at most %u in a frame), %u pages painted, %u resident in one pool of %u, %u materials registered",
-			            activeTiles, frames, totalAttach, maxAttach, painted, drv.manager()->stats().resident, drv.settings().poolSlots, drv.materialsRegistered());
-			for (int k = 0; k < 4; ++k)
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES   tile %d: volume %u, %u pages resident", k, unsigned(drv.volumeOf(tiles[size_t(k)])), residentOf(drv.volumeOf(tiles[size_t(k)]), everything, everywhere));
-
-			// B) the picture, with seam strips: |world x| < 1 or |world z| < 1 is where tiles meet (the ground is continuous there)
-			std::vector<uint8_t> direct, pages;
-			drv.pauseSwap(true);
-			bool ok = capture(direct);
-			drv.pauseSwap(false);
-			ok = ok && capture(pages) && capture(pages);
-			if (ok)
-			{
-				double sumAll = 0, sumSeam = 0, sumInner = 0; size_t nAll = 0, nSeam = 0, nInner = 0; unsigned mx = 0;
-				for (uint32_t py = 0; py < H; ++py)
-					for (uint32_t pxl = 0; pxl < W; ++pxl)
-					{
-						const float wx = (float(pxl) + 0.5f - float(W) * 0.5f) * mpp, wz = (float(py) + 0.5f - float(H) * 0.5f) * mpp;
-						if (std::fabs(wx) > kTile - 2.0f || std::fabs(wz) > kTile - 2.0f) continue;     // the outer edge of the 2 x 2 area
-						const size_t i = (size_t(py) * W + pxl) * 4;
-						unsigned d = 0;
-						for (size_t c = 0; c < 3; ++c) d = std::max(d, static_cast<unsigned>(std::abs(int(direct[i + c]) - int(pages[i + c]))));
-						sumAll += d; ++nAll; mx = std::max(mx, d);
-						if (std::fabs(wx) < 1.0f || std::fabs(wz) < 1.0f) { sumSeam += d; ++nSeam; }
-						else if (std::fabs(wx) > 8.0f && std::fabs(wz) > 8.0f) { sumInner += d; ++nInner; }
-					}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES picture %ux%u of the 2 x 2 area (%.2f m per pixel): own material vs pages mean %.2f /255 (max %u); inside the tiles %.2f, in the seam strips (+-1 m at the borders) %.2f",
-				            W, H, mpp, sumAll / double(nAll), mx, nInner ? sumInner / double(nInner) : 0.0, nSeam ? sumSeam / double(nSeam) : 0.0);
-				writeBMP(m_dumpPath + ".rvt_tiles_pages.bmp", pages, W, H);
-				writeBMP(m_dumpPath + ".rvt_tiles_direct.bmp", direct, W, H);
-			}
-
-			// C) a stroke: a bump of 8 m, radius 12 m, at a WORLD position; every tile it reaches edits its own heights
-			const auto stroke = [&](glm::vec2 c, float rad, std::vector<int>& touched) {
-				touched.clear();
-				for (int k = 0; k < 4; ++k)
-				{
-					TerrainComponent& tc = wreg.get<TerrainComponent>(tiles[size_t(k)]);
-					const glm::vec2 o = centreOf(k);
-					if (c.x + rad < o.x - kTile * 0.5f || c.x - rad > o.x + kTile * 0.5f || c.y + rad < o.y - kTile * 0.5f || c.y - rad > o.y + kTile * 0.5f) continue;
-					TerrainSculpt::ensureHeights(tc);
-					for (uint32_t zi = 0; zi < tc.resolution; ++zi)
-						for (uint32_t xi = 0; xi < tc.resolution; ++xi)
-						{
-							const float wx = o.x - kTile * 0.5f + float(xi), wz = o.y - kTile * 0.5f + float(zi);
-							const float d = std::sqrt((wx - c.x) * (wx - c.x) + (wz - c.y) * (wz - c.y)) / rad;
-							if (d < 1.0f) tc.sculptHeights[size_t(zi) * tc.resolution + xi] += 8.0f * 0.5f * (1.0f + std::cos(d * 3.14159265f));
-						}
-					TerrainSculpt::markRegionDirty(tc, c.x - o.x - rad - 1.0f, c.y - o.y - rad - 1.0f, c.x - o.x + rad + 1.0f, c.y - o.y + rad + 1.0f);
-					touched.push_back(k);
-				}
-				TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			};
-			for (int pass = 0; pass < 2; ++pass)
-			{
-				const glm::vec2 c = pass == 0 ? glm::vec2(-90.0f, -90.0f) : glm::vec2(0.0f, -60.0f);      // inside tile 0 / across the border of tiles 0 and 1
-				std::vector<int> touched;
-				for (int i = 0; i < 40 && drv.manager()->stats().dirty > 0; ++i) sceneTick();
-				stroke(c, 12.0f, touched);
-				uint32_t expect = 0;
-				for (int k : touched)
-				{
-					const glm::vec2 o = centreOf(k);
-					(void)o;
-					expect += residentOf(drv.volumeOf(tiles[size_t(k)]), c - glm::vec2(12.0f + 1.0f), c + glm::vec2(12.0f + 1.0f));
-				}
-				st = drv.tick(*m_editorWorld, camPos);
-				uint32_t repainted = st.pagesPainted;
-				for (int i = 0; i < 40 && drv.manager()->stats().dirty > 0; ++i) repainted += sceneTick().pagesPainted;
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES stroke %s: reached %zu tile(s), %u pages marked stale (independent count over those tiles %u), %u repainted, %u still stale",
-				            pass == 0 ? "inside tile 0" : "across the border of tiles 0 and 1", touched.size(), st.pagesStale, expect, repainted, drv.manager()->stats().dirty);
-			}
-
-			// D) one tile is destroyed: exactly its volume goes
-			{
-				const uint16_t vol3 = drv.volumeOf(tiles[3]);
-				const uint32_t own = residentOf(vol3, everything, everywhere);
-				const uint32_t before = drv.manager()->stats().resident;
-				m_editorWorld->destroyEntity(tiles[3]);
-				st = sceneTick();
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES tile 3 destroyed: %u pages resident before (tile 3 held %u), %u after (expected %u), %zu segment(s), %u drawn from pages, free slots %u",
-				            before, own, drv.manager()->stats().resident, before - own, drv.segmentCount(), st.activeSegments, drv.manager()->freeSlots());
-			}
-
-			// E) walking away and back: pages and tables come and go, materials do not
-			{
-				const uint32_t mats0 = drv.materialsRegistered();
-				const glm::vec3 camHome = camPos;
-				camPos.x = 5000.0f;                                                       // beyond every activation radius
-				for (int i = 0; i < 5; ++i) st = sceneTick();
-				const uint32_t resAway = drv.manager()->stats().resident;
-				const uint32_t activeAway = st.activeSegments;
-				camPos = camHome;
-				int back = 0;
-				for (; back < 600; ++back)
-				{
-					st = sceneTick();
-					uint32_t a = 0; for (int k = 0; k < 3; ++k) a += drv.active(tiles[size_t(k)]) ? 1u : 0u;
-					if (a == 3) break;
-				}
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES away and back: %u pages resident and %u tile(s) drawn from pages while away, 3 tiles drawn again after %d frames, materials registered %u -> %u (expected equal)",
-				            resAway, activeAway, back, mats0, drv.materialsRegistered());
-			}
-			drv.detach();
-
-			// F) a pool that is too tinyDrv: it fills, says so, and a static view then paints nothing
-			{
-				HE::landscape::RvtLandscape tinyDrv(contentManager(), *r);
-				HE::landscape::RvtLandscape::Settings sc = cfg;
-				sc.poolSlots = 40;
-				tinyDrv.setSettings(sc);
-				const auto tick2 = [&]() { TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r); return tinyDrv.tick(*m_editorWorld, camPos); };
-				for (int i = 0; i < 40; ++i) tick2();
-				const HE::rvt::Stats before = tinyDrv.manager() ? tinyDrv.manager()->stats() : HE::rvt::Stats{};
-				uint32_t paintedLater = 0;
-				for (int i = 0; i < 30; ++i) paintedLater += tick2().pagesPainted;
-				const HE::rvt::Stats after = tinyDrv.manager() ? tinyDrv.manager()->stats() : HE::rvt::Stats{};
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_RVTTILES pool of 40 pages for 3 tiles: %u resident, %u evictions after the fill, then %u pages painted in 30 static frames and %u more evictions (expected 0 and 0), starved %u",
-				            before.resident, before.evictions, paintedLater, after.evictions - before.evictions, after.starved);
-				tinyDrv.detach();
-			}
-		}
-	}
-	// HE_DUMP_AUTOLANDSAVE=<file.hescene> (Thema 228): the HE_DUMP_AUTOLAND witness world written out as a scene, so a
-	// scratch project can hold an Auto Landscape for HE_DUMP_HLODEXPORT and a real export (the water witness has its own
-	// HE_DUMP_SAVESCENE).
-	if (const char* sv = std::getenv("HE_DUMP_AUTOLANDSAVE"); sv && *sv && m_editorWorld)
-	{
-		// The witness's material only exists in memory: it goes into the project's Content (same id) or the saved scene
-		// would name a material the project does not have.
-		for (const auto e : m_editorWorld->registry().view<TerrainComponent, MaterialComponent>())
-		{
-			const HE::UUID mid = m_editorWorld->registry().get<MaterialComponent>(e).materialAssetId;
-			if (const MaterialAsset* ma = contentManager().getMaterial(mid))
-			{
-				MaterialAsset copy = *ma;
-				copy.path = "Materials/AutoLandscapeWitness.hasset";
-				const bool wrote = contentManager().saveAsset(copy);
-				HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDSAVE material %s", wrote ? "saved" : "FAILED to save");
-			}
-		}
-		// A game needs a main camera: one at the witness camera's place (HE_DUMP_CAMX/Y/Z, looking along HE_DUMP_PITCH).
-		{
-			auto& reg = m_editorWorld->registry();
-			const auto envF = [](const char* k, float d) { const char* v = std::getenv(k); return v && *v ? static_cast<float>(std::atof(v)) : d; };
-			const auto cam = m_editorWorld->createEntity("AutoLandscapeCamera");
-			auto& t = reg.emplace_or_replace<TransformComponent>(cam);
-			t.position = glm::vec3(static_cast<float>(envF("HE_DUMP_CAMX", 0.0f)), static_cast<float>(envF("HE_DUMP_CAMY", 2.0f)),
-			                       static_cast<float>(envF("HE_DUMP_CAMZ", 0.0f)));
-			t.rotation = glm::vec3(static_cast<float>(envF("HE_DUMP_PITCH", 22.0f)), static_cast<float>(envF("HE_DUMP_YAW", 0.0f)), 0.0f);
-			CameraComponent cc; cc.isMain = true; cc.farPlane = 5000.0f;
-			reg.emplace<CameraComponent>(cam, cc);
-		}
-		SceneSerializer saver;
-		const bool saved = saver.save(*m_editorWorld, sv, SerializeFormat::JSON);
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_AUTOLANDSAVE %s -> %s", saved ? "wrote" : "FAILED to write", sv);
-	}
-	// HE_DUMP_HLODEXPORT=<dir> (Thema 228): what the export dialog does for the far landscape, on the open project: every
-	// scene under Content/ is loaded into a scratch world and its Auto Landscapes are baked (HE_DUMP_HLODBUDGET = MB,
-	// default 512). The assets go to <dir>/<their addressed path> and <dir>/index.txt lists them ("<hi> <lo> <type> <path>",
-	// ids in hex) for HE_REACH_EXTRA of the export bench; the log has the same lines the export log would have.
-	if (const char* hx = std::getenv("HE_DUMP_HLODEXPORT"); hx && *hx && m_editorWorld && r && m_projectLoaded)
-	{
-		namespace fs = std::filesystem;
-		const fs::path outDir(hx);
-		std::error_code ec;
-		fs::create_directories(outDir, ec);
-		const fs::path root = fs::path(m_projectManager.currentProject().path).parent_path();
-		HE::landscape::HlodExportOptions o;
-		if (const char* hb = std::getenv("HE_DUMP_HLODBUDGET"); hb && *hb)
-			o.budgetBytes = static_cast<uint64_t>(std::max(1, std::atoi(hb))) << 20;
-		std::vector<HE::landscape::HlodAssetBlob> blobs;
-		std::vector<HE::UUID> seen;
-		HE::landscape::HlodExportStats total;
-		fs::recursive_directory_iterator it(root / "Content", fs::directory_options::skip_permission_denied, ec), end;
-		for (; !ec && it != end; it.increment(ec))
-		{
-			if (!it->is_regular_file(ec) || it->path().extension() != ".hescene") continue;
-			HorizonWorld w;
-			SceneSerializer ser;
-			if (!ser.load(w, it->path(), SerializeFormat::JSON)) continue;
-			const std::string label = it->path().filename().string();
-			const HE::landscape::HlodExportStats st = HE::landscape::bakeWorldLandscapes(
-				w, m_editorWorld.get(), contentManager(), *r, o, blobs, seen,
-				[&](const std::string& s) { HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODEXPORT %s: %s", label.c_str(), s.c_str()); });
-			total.terrains += st.terrains; total.chunks += st.chunks; total.skipped += st.skipped; total.ms += st.ms;
-			total.downscaled += st.downscaled; total.plannedBytes += st.plannedBytes;
-		}
-		std::ofstream index(outDir / "index.txt");
-		uint64_t bytes = 0;
-		for (const HE::landscape::HlodAssetBlob& b : blobs)
-		{
-			const fs::path file = outDir / b.relPath;
-			fs::create_directories(file.parent_path(), ec);
-			std::ofstream f(file, std::ios::binary);
-			f.write(reinterpret_cast<const char*>(b.bytes.data()), static_cast<std::streamsize>(b.bytes.size()));
-			bytes += b.bytes.size();
-			char line[256];
-			std::snprintf(line, sizeof(line), "%016llx %016llx %u ", static_cast<unsigned long long>(b.id.hi),
-			              static_cast<unsigned long long>(b.id.lo), static_cast<unsigned>(b.type));
-			index << line << b.relPath << "\n";
-		}
-		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODEXPORT %u landscape(s), %u chunk(s) baked, %u skipped, %u below what the screen wants, "
-		            "%zu asset file(s), %.1f MiB raw loose, planned cooked %.1f MiB, %.0f ms",
-		            total.terrains, total.chunks, total.skipped, total.downscaled, blobs.size(),
-		            double(bytes) / (1024.0 * 1024.0), double(total.plannedBytes) / (1024.0 * 1024.0), total.ms);
-	}
-	// HE_DUMP_HLODFAR=<side> (Thema 228): the baked far landscape against the real one. The landscape's LOD distances are
-	// pulled in (HE_DUMP_HLODFARSCALE, default 0.1) so the chunks draw their far levels at the witness camera; the
-	// frame with the real material goes to <dump>.far_real.bmp, then every chunk is baked at <side>, the assets are
-	// loaded the way a pak mount would give them, the chunks rebuild (they find the baked material by id) and the
-	// frame with it goes to <dump>.far_baked.bmp. The log has the difference between the two and how many far levels
-	// carried the baked material.
-	if (const char* hf = std::getenv("HE_DUMP_HLODFAR"); hf && *hf && m_editorWorld && r)
-	{
-		const unsigned side = static_cast<unsigned>(std::max(8, std::atoi(hf)));
-		const char* hs = std::getenv("HE_DUMP_HLODFARSCALE");
-		const float lodScale = (hs && *hs) ? static_cast<float>(std::atof(hs)) : 0.1f;
-		auto& wreg = m_editorWorld->registry();
-		entt::entity land = entt::null;
-		for (auto [e, tc] : wreg.view<TerrainComponent>().each())
-			if (!wreg.all_of<TerrainChunkComponent>(e)) { land = e; break; }
-		const glm::vec3 camPos = m_editorCamera.position();
-		auto settleCapture = [&](std::vector<uint8_t>& px, uint32_t& pw, uint32_t& ph) {
-			for (int i = 0; i < 6; ++i)
-			{
-				r->Render();
-				std::this_thread::sleep_for(std::chrono::milliseconds(150));
-			}
-			return r->CaptureViewport(px, pw, ph);
-		};
-		if (land == entt::null)
-			HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_HLODFAR: no landscape in the scene");
-		else
-		{
-			wreg.get<TerrainComponent>(land).lodDistanceScale = lodScale;
-			wreg.get<TerrainComponent>(land).dirty = true;
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			LODSystem::update(*m_editorWorld, camPos);
-			std::vector<uint8_t> realPx, bakedPx;
-			uint32_t rw = 0, rh = 0, bw = 0, bh = 0;
-			const bool realOk = settleCapture(realPx, rw, rh) && writeBMP(m_dumpPath + ".far_real.bmp", realPx, rw, rh);
-			size_t farLevels = 0, baked = 0;
-			for (auto [ce, cc, lod] : wreg.view<TerrainChunkComponent, LODComponent>().each())
-				if (lod.current > 0) ++farLevels;
-			// The bake: every chunk, the assets loaded into the content manager.
-			{
-				HE::landscape::HlodBaker baker(*m_editorWorld, contentManager(), *r);
-				std::string why;
-				if (!baker.begin(land, &why))
-					HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_HLODFAR: bake failed (%s)", why.c_str());
-				else
-				{
-					// The witness landscape is made on the fly and has no saved id; a scene's landscape has one.
-					if (m_editorWorld->entityId(land) == HE::UUID{})
-						m_editorWorld->setEntityId(land, HE::UUID{ 0x48454C4F44ull, 0x1ull });
-					const HE::UUID terrainId = m_editorWorld->entityId(land);
-					const auto t0 = std::chrono::steady_clock::now();
-					for (uint32_t cz = 0; cz < baker.chunksPerSide(); ++cz)
-						for (uint32_t cx = 0; cx < baker.chunksPerSide(); ++cx)
-						{
-							HE::landscape::HlodChunkImages img;
-							HE::landscape::HlodChunkRect rect;
-							std::vector<HE::landscape::HlodAssetBlob> blobs;
-							std::string err;
-							if (baker.bake(cx, cz, side, 2, img) && baker.chunkRect(cx, cz, rect)
-							    && HE::landscape::buildHlodAssets(img, rect, terrainId, cx, cz, blobs, &err))
-							{
-								HE::landscape::loadHlodAssets(contentManager(), blobs);
-								++baked;
-							}
-							else
-								HE_LOG_WARN(Editor, "EditorApplication: HE_DUMP_HLODFAR: chunk %u,%u failed (%s)", cx, cz, err.c_str());
-						}
-					HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODFAR baked %zu chunk(s) at %u px in %.0f ms",
-					            baked, side, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-				}
-			}
-			// The chunks rebuild and find the baked material by id.
-			wreg.get<TerrainComponent>(land).dirty = true;
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			LODSystem::update(*m_editorWorld, camPos);
-			size_t withMat = 0;
-			std::vector<HE::UUID> mats;
-			for (auto [ce, cc, lod] : wreg.view<TerrainChunkComponent, LODComponent>().each())
-				for (const LODLevel& lv : lod.levels)
-					if (lv.materialId != HE::UUID{}) { ++withMat; mats.push_back(lv.materialId); }
-			r->WarmupMaterials(mats);
-			for (int i = 0; i < 4000; ++i)
-			{
-				if (r->PumpShaderBuilds().pending == 0) break;
-				std::this_thread::sleep_for(std::chrono::milliseconds(5));
-			}
-			const bool bakedOk = settleCapture(bakedPx, bw, bh) && writeBMP(m_dumpPath + ".far_baked.bmp", bakedPx, bw, bh);
-			double sum = 0.0; unsigned mx = 0; size_t n = 0;
-			if (realOk && bakedOk && realPx.size() == bakedPx.size())
-				for (size_t i = 0; i < realPx.size(); ++i)
-				{
-					if (i % 4 == 3) continue;
-					const unsigned d = static_cast<unsigned>(std::abs(int(realPx[i]) - int(bakedPx[i])));
-					sum += d; mx = std::max(mx, d); ++n;
-				}
-			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_HLODFAR chunks on a far level %zu, far levels with the baked material %zu, "
-			            "frame difference real vs baked: mean %.3f /255, max %u (%zu samples)",
-			            farLevels, withMat, n ? sum / double(n) : -1.0, mx, n);
-		}
-	}
-	// The Runtime Virtual Texture in a dump: the settle frames render without scene ticks, so the landscape's pages were never
-	// painted and its ground read an empty table (a white ground, which measures as "no noise"). The driver runs here as in the
+	// The Runtime Virtual Texture in a dump: the settle frames render without scene ticks, so the tile ground's pages were never
+	// painted and it read an empty table (a white ground, which measures as "no noise"). The driver runs here as in the
 	// frame loop: filled before the settle frames, then one tick ahead of each (the feedback of a frame asks for the next pages).
-	// Not beside the RVT witnesses above, which drive a pool of their own.
-	bool dumpRvt = m_editorWorld && r && HE::matRvtEnabled() && r->GetCapabilities().supportsRvt;
-	for (const char* name : { "HE_DUMP_RVTDRIVER", "HE_DUMP_RVTTILES", "HE_DUMP_RVTTEST" })
-		if (const char* v = std::getenv(name); v && *v && *v != '0') dumpRvt = false;
+	const bool dumpRvt = m_editorWorld && r && HE::matRvtEnabled() && r->GetCapabilities().supportsRvt;
 	uint32_t dumpRvtPages = 0;
 	const auto dumpRvtTick = [&]() {
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
 		dumpRvtPages += m_rvtLandscape->tick(*m_editorWorld, m_editorCamera.position()).pagesPainted;
 	};
 	if (dumpRvt)
@@ -14263,47 +10024,19 @@ void EditorApplication::dumpFrameHeadless()
 		int fill = 0;
 		for (; fill < 300 && !m_rvtLandscape->active(); ++fill) dumpRvtTick();
 		HE_LOG_INFO(Editor, "EditorApplication: frame dump with the Runtime Virtual Texture: %s after %d tick(s), %u page(s) painted",
-		            m_rvtLandscape->active() ? "active" : "NOT active (no landscape near enough)", fill, dumpRvtPages);
+		            m_rvtLandscape->active() ? "active" : "NOT active (no tile ground near enough)", fill, dumpRvtPages);
 	}
 	for (int i = 0; i < settleFrames; ++i)
 	{
+		if (i == settleFrames / 2) dumpGroundMidRun(false);
 		if (dumpRvt) dumpRvtTick();
-		if (arriveWitness && !arriveEarly && i == settleFrames / 2)
-			arriveArrays(("mid, before settle frame " + std::to_string(i)).c_str());
-		if (repaintMidWitness && i == settleFrames / 2)
-		{
-			for (auto [te, tc] : m_editorWorld->registry().view<TerrainComponent>().each())
-				TerrainPaint::paint(tc, 30.0f, -25.0f, /*layer*/1, 14.0f, 5.0f, 1.0f);
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			HE_LOG_INFO(Editor, "%s",
-				("EditorApplication: HE_DUMP_LAYERREPAINT=mid painted before settle frame "
-				 + std::to_string(i)).c_str());
-		}
-		if (giRefitWitness && i == settleFrames / 2)
-		{
-			auto& reg  = m_editorWorld->registry();
-			auto  land = m_editorWorld->createEntity("RefitLandscape");
-			TransformComponent tf;
-			tf.position = glm::vec3(170.0f, 300.0f, 0.0f); // beside the first, out of the top-down frame
-			reg.emplace<TransformComponent>(land, tf);
-			TerrainComponent tc;
-			tc.sizeX = tc.sizeZ = 100.0f;
-			tc.resolution  = 33;
-			tc.heightScale = 0.0f;
-			tc.seed  = 0;
-			tc.dirty = true;
-			reg.emplace<TerrainComponent>(land, tc);
-			TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), r);
-			HE_LOG_INFO(Editor, "%s",
-				("EditorApplication: HE_DUMP_GIREFIT second landscape added before settle frame "
-				 + std::to_string(i)).c_str());
-		}
 		r->Render();
 		// HE_DUMP_SETTLEMS: a pause after each settle frame, so material pipelines that build in the
 		// background (a freshly registered graph material) are ready for the captured frame.
 		if (const char* sm = std::getenv("HE_DUMP_SETTLEMS"); sm && *sm)
 			std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(std::atoi(sm), 0, 5000)));
 	}
+	dumpGroundRawTest(r);
 
 	// HE_DUMP_COOKTEST row witness: after the settle frames, log what the cooked
 	// block actually did with CookTest* — `reg.ctx().find` only LOOKS, it never
@@ -15446,15 +11179,10 @@ void EditorApplication::setupMcpTools()
 	HE::Ed::registerSceneTools(m_mcp->registry(), contentManager(), std::move(scene));
 
 	// ── Shaping the ground ──────────────────────────────────────────────────
-	// Everything else about a terrain edit — undo, the publish to a session, the
-	// play-mode refusal — comes from the gateway, so the only thing the tools
-	// need from this class is the rebuild the Landscape brush also makes at the
-	// end of a stroke.
+	// A tile landscape never passes the gateway: its edits go through the
+	// Landscape mode's edit session (McpTileGround), undo included.
 	HE::Ed::McpTerrainHooks terrain;
-	terrain.regenerate = [this] {
-		if (!m_editorWorld) return;
-		TerrainSystem::updateTerrains(*m_editorWorld, contentManager(), renderer());
-	};
+	terrain.tiles = LandscapeWorldTools::mcpTileGround(&m_undo, [this] { return m_isPlaying; });
 	HE::Ed::registerTerrainTools(m_mcp->registry(), m_commands, std::move(terrain));
 
 	// ── The widget tree of a UI Widget asset ────────────────────────────────
@@ -16022,15 +11750,7 @@ void EditorApplication::setupEditorCommands()
 	};
 	h.publishComponents = [this](std::uint32_t handle,
 	                             const std::vector<std::uint8_t>& blob) {
-		// The whole state, but a landscape without its grids: TerrainSync sends
-		// what the command changed in them, as patches.
-		const auto e = static_cast<Entity>(static_cast<entt::id_type>(handle));
-		if (m_editorWorld && m_editorWorld->registry().valid(e) &&
-		    m_editorWorld->registry().any_of<TerrainComponent, FoliageComponent>(e))
-			m_collab.publishComponents(handle,
-			                           HE::Ed::TerrainSync::serializeWithoutGrids(*m_editorWorld, e));
-		else
-			m_collab.publishComponents(handle, blob);
+		m_collab.publishComponents(handle, blob);
 	};
 	h.preloadAssetRefs = [this] {
 		SceneSystems::preloadAssetRefs(*m_editorWorld, contentManager());
@@ -16174,8 +11894,8 @@ void EditorApplication::syncStructuralChanges(std::uint64_t nowMs)
 	for (auto it = m_structureUnsendable.begin(); it != m_structureUnsendable.end(); )
 		it = reg.valid(it->first) ? std::next(it) : m_structureUnsendable.erase(it);
 
-	// Entities the engine generates per machine — terrain chunks regenerate from
-	// the TerrainComponent, environment lights belong to the Sky entity — must
+	// Entities the engine generates per machine — a landscape's water surfaces and
+	// proxies are made again from it, environment lights belong to the Sky entity — must
 	// NOT replicate: every peer makes its own, and sending them would duplicate
 	// them on arrival. This is also precisely why network ids exist instead of
 	// raw handles: these local entities consume handles independently on each
@@ -18096,20 +13816,6 @@ void EditorApplication::loadProjectCameraView(const std::string& projectPath)
 	{
 		m_editorCamera.resetToDefault();
 		m_editorCamera.setOrthographic(false);
-		// A landscape in the scene: framed whole (the largest one), since the
-		// origin view stands inside any landscape with hills.
-		const TerrainComponent* best = nullptr;
-		glm::vec3 at(0.0f);
-		for (auto [e, tc] : m_editorWorld->registry().view<TerrainComponent>().each())
-			if (!best || tc.sizeX * tc.sizeZ > best->sizeX * best->sizeZ)
-			{
-				best = &tc;
-				const auto* xf = m_editorWorld->registry().try_get<TransformComponent>(e);
-				at = xf ? xf->position : glm::vec3(0.0f);
-			}
-		if (best)
-			m_editorCamera.frameArea(at + glm::vec3(0.0f, best->heightScale * 0.25f, 0.0f),
-			                         best->sizeX * 0.5f, best->sizeZ * 0.5f);
 	}
 	m_cameraViewProject = projectPath;
 }
@@ -19104,11 +14810,28 @@ bool EditorApplication::reloadGameLogic()
 	return true;
 }
 
+void EditorApplication::syncCellProxies()
+{
+	// A streaming cell the play session has not built stands in as its baked proxy (the editor's bake, else the pack's table): only while
+	// Play streams; the edit world holds every cell's content itself.
+	glm::dvec3 eye(0.0);
+	const HE::LandscapeHlodTable* hlod = nullptr;
+	if (m_isPlaying && m_playCells && m_playCells->runtime().active() && HE::CellRuntime::cameraAnchor(*m_editorWorld, eye))
+	{
+		hlod = CellProxyBake::table(m_editorConfig.LandscapeFarBake);
+		if (!hlod && m_landscape.active()) hlod = m_landscape.hlod();
+	}
+	if (hlod) m_hlodProxies.sync(*m_editorWorld, *hlod, m_playCells->runtime().streamer(), eye, contentManager(), renderer());
+	else m_hlodProxies.clear(*m_editorWorld, contentManager(), renderer());
+}
+
 void EditorApplication::OnShutdown()
 {
 	// First, while the viewport still holds the last frame the user saw.
 	captureProjectThumbnail();
 	saveProjectCameraView();
+	LandscapeFarBake::reset();   // cancels and joins a far-image bake still running on its worker
+	CellProxyBake::reset();      // the same for the cell proxies' (its writes are over when it returns)
 	// The virtual texture driver gives its pool back to the renderer, so it must go while the renderer still exists: left to
 	// the destructor it would call into a renderer that has been shut down and crash on the way out.
 	m_rvtLandscape.reset();

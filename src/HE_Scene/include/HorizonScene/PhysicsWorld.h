@@ -201,8 +201,8 @@ public:
 
     // Where triangle meshes come from. ColliderShape::Mesh and ::ConvexHull are
     // built from the entity's own mesh asset, which only the ContentManager can
-    // hand out — everything else (box, sphere, capsule, terrain height field)
-    // needs nothing but the ECS.
+    // hand out — everything else (box, sphere, capsule) needs nothing but the
+    // ECS.
     //
     // Nullable, and null is not fatal: those two shapes then log and fall back to
     // a box, because a body that is the wrong shape is still a body, while an
@@ -213,7 +213,7 @@ public:
     // The project's collision matrix: which of the sixteen named channels may
     // touch which. A body's channel comes from RigidBodyComponent::
     // collisionLayer, a character's from CharacterControllerComponent::
-    // collisionLayer, and the implicit landscape height field is fixed to the
+    // collisionLayer, and the landscape's tile height fields are fixed to the
     // Terrain channel.
     //
     // The editor calls this when a project is opened and whenever the matrix is
@@ -232,11 +232,9 @@ public:
     void setCollisionLayers(const HE::CollisionLayerConfig& config);
 
     // Build one body per entity that has RigidBodyComponent + TransformComponent,
-    // plus one character controller per CharacterControllerComponent, plus a
-    // static height field for every TerrainComponent that has no rigid body of
-    // its own (nothing authors one, and a landscape you fall through is not a
-    // landscape). Uses ColliderComponent shape when present; falls back to a box
-    // from scale.
+    // plus one character controller per CharacterControllerComponent. Uses
+    // ColliderComponent shape when present; falls back to a box from scale. (The
+    // landscape's ground is not built here: LandscapePhysics adds it per tile.)
     //
     // This is the BULK build for a scene that is being started. It is not the
     // only way in: addEntity()/addEntityTree() below build the same
@@ -899,9 +897,6 @@ private:
     // to Jolt; addEntities puts the whole charge in with one call.
     bool buildBodyFor(HorizonWorld& world, uint32_t entityId, BodyBatch* batch = nullptr);
     bool buildCharacterFor(HorizonWorld& world, uint32_t entityId);
-    // The implicit landscape collider: a static height field for a terrain
-    // entity that carries no RigidBodyComponent of its own.
-    bool buildTerrainBodyFor(HorizonWorld& world, uint32_t entityId);
     // The joint half of the same pair: one builder both the bulk path and the
     // runtime path go through, reading the entity's JointComponent and nothing
     // else. Returns whether a constraint now exists.

@@ -952,9 +952,7 @@ TEST_CASE("ProjectSettings: operator== and isDefault see every field")
 	HE_FIELD(rvt.poolPages);
 	HE_FIELD(rvt.metersPerTexel);
 	HE_FIELD(rvt.nearRadiusM);
-	HE_FIELD(rvt.activationRadiusM);
 	HE_FIELD(rvt.maxPagesPerFrame);
-	HE_FIELD(rvt.nativeNear);
 
 	HE_FIELD(antiCheat.enabled);
 	HE_FIELD(antiCheat.integrityCheck);
@@ -1319,9 +1317,7 @@ TEST_CASE("ProjectSettings: the \"rvt\" section is the project's RVT tuning; an 
 	CHECK(d.rvt.poolPages == 512);
 	CHECK(d.rvt.metersPerTexel == doctest::Approx(0.25f));
 	CHECK(d.rvt.nearRadiusM == doctest::Approx(64.0f));
-	CHECK(d.rvt.activationRadiusM == doctest::Approx(600.0f));
 	CHECK(d.rvt.maxPagesPerFrame == 8);
-	CHECK(d.rvt.nativeNear);
 	CHECK(d.isDefault());
 
 	// Tuning it is a change the saver must see: a project whose ONLY edit is the pool would otherwise count as default,
@@ -1331,15 +1327,12 @@ TEST_CASE("ProjectSettings: the \"rvt\" section is the project's RVT tuning; an 
 	CHECK_FALSE(a.isDefault());
 	a.rvt.metersPerTexel    = 0.5f;
 	a.rvt.nearRadiusM       = 96.0f;
-	a.rvt.activationRadiusM = 1200.0f;
 	a.rvt.maxPagesPerFrame  = 16;
-	a.rvt.nativeNear        = false;
 	a.shadows.resolution    = 4096;
 
 	json j;
 	a.toJson(j);
 	CHECK_FALSE(j["rvt"].contains("enabled"));
-	CHECK(j["rvt"]["nativeNear"] == false);
 	CHECK(j["rvt"]["poolPages"] == 1024);
 	CHECK(j["rvt"]["maxPagesPerFrame"] == 16);
 	HE::ProjectSettings b;
@@ -1354,13 +1347,6 @@ TEST_CASE("ProjectSettings: the \"rvt\" section is the project's RVT tuning; an 
 	e.fromJson(old);
 	CHECK(e == a);
 
-	// A file from before the native near view (no "nativeNear") reads as on, the default.
-	json noNear = j;
-	noNear["rvt"].erase("nativeNear");
-	HE::ProjectSettings n;
-	n.fromJson(noNear);
-	CHECK(n.rvt.nativeNear);
-
 	// Garbage in the section is as harmless as a valid one.
 	HE::ProjectSettings c;
 	c.fromJson(json{ { "rvt", { { "enabled", "yes" }, { "poolPages", "many" } } } });
@@ -1371,11 +1357,10 @@ TEST_CASE("ProjectRvtSettings: out-of-range and wrong-type values are corrected,
 {
 	HE::ProjectSettings s;
 	s.fromJson(json{ { "rvt", { { "poolPages", 1 }, { "metersPerTexel", 1000.0 },
-	                            { "nearRadiusM", -5.0 }, { "activationRadiusM", 1.0e9 }, { "maxPagesPerFrame", 9999 } } } });
+	                            { "nearRadiusM", -5.0 }, { "maxPagesPerFrame", 9999 } } } });
 	CHECK(s.rvt.poolPages == HE::ProjectRvtSettings::kMinPoolPages);
 	CHECK(s.rvt.metersPerTexel == doctest::Approx(HE::ProjectRvtSettings::kMaxTexel));
 	CHECK(s.rvt.nearRadiusM == doctest::Approx(HE::ProjectRvtSettings::kMinRadius));
-	CHECK(s.rvt.activationRadiusM == doctest::Approx(HE::ProjectRvtSettings::kMaxRadius));
 	CHECK(s.rvt.maxPagesPerFrame == HE::ProjectRvtSettings::kMaxPagesPerFrame);
 
 	HE::ProjectSettings t;

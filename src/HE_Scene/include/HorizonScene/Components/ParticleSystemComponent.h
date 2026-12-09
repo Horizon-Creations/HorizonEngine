@@ -14,7 +14,7 @@ struct Particle {
 
 // Per-instance changes on top of the particle asset's own values, applied every time the
 // config is resolved (ParticleSystem::resolveConfig): how a system that PLACES emitters
-// (the landscape water's spray at a fall, WaterSurface.cpp) tunes each one — how strong,
+// (the landscape water's spray at a fall) tunes each one — how strong,
 // how long, which way, how wide — while the look stays the asset's. The graph's own frame
 // is "forward = +X, up = +Y, across = +Z"; `heading` turns it to a world direction.
 // Identity (the default) leaves the asset's config exactly as it is. Runtime, never saved:

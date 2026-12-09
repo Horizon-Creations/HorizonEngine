@@ -1,8 +1,6 @@
 #include "ViewportPick.h"
 #include "PreviewPick.h"                    // screenRay: the one unproject every pane shares
 #include <HorizonRendering/RenderWorld.h>
-#include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
 #include <HorizonScene/Components/EditorLockComponent.h>   // a locked entity is not under the cursor
 #include <limits>
 
@@ -20,8 +18,7 @@ const HE::AABB& fallbackBox()
 Entity pick(const RenderWorld& snapshot, entt::registry& reg, const BoxLookup& boxes,
             const glm::vec3& rayOrigin, const glm::vec3& rayDir)
 {
-	Entity meshHit    = entt::null; float meshDist    = std::numeric_limits<float>::max();
-	Entity terrainHit = entt::null; float terrainDist = std::numeric_limits<float>::max();
+	Entity meshHit = entt::null; float meshDist = std::numeric_limits<float>::max();
 	for (const RenderObject& obj : snapshot.objects)
 	{
 		const HE::AABB* local = (obj.meshAssetId != HE::UUID{} && boxes)
@@ -39,32 +36,15 @@ Entity pick(const RenderWorld& snapshot, entt::registry& reg, const BoxLookup& b
 		if (!box.intersectRay(o, d, t)) continue;
 
 		const Entity e = static_cast<Entity>(obj.entityId);
-		Entity terrainOwner = entt::null;
-		if (reg.valid(e))
-		{
-			// A chunk or a water surface answers for its landscape: clicking the
-			// water selects the landscape, never the hidden surface entity.
-			terrainOwner = HE::terrainOwnerOf(reg, e);
-			if (terrainOwner == entt::null && reg.all_of<TerrainComponent>(e)) terrainOwner = e;
-		}
-		// Locked in the Outliner: the click passes through to whatever is
-		// behind. Decided after the terrain lookup so a locked landscape's
-		// chunks answer for the landscape's lock, not their own.
-		{
-			const Entity owner = (terrainOwner != entt::null) ? terrainOwner : e;
-			if (reg.valid(owner) && reg.all_of<EditorLockComponent>(owner)) continue;
-		}
+		// Locked in the Outliner: the click passes through to whatever is behind.
+		if (reg.valid(e) && reg.all_of<EditorLockComponent>(e)) continue;
 
-		if (terrainOwner != entt::null)
-		{
-			if (t < terrainDist) { terrainDist = t; terrainHit = terrainOwner; }
-		}
-		else if (t < meshDist)
+		if (t < meshDist)
 		{
 			meshDist = t; meshHit = e;
 		}
 	}
-	return (meshHit != entt::null) ? meshHit : terrainHit;
+	return meshHit;
 }
 
 Entity pickAtScreen(const RenderWorld& snapshot, entt::registry& reg, const BoxLookup& boxes,

@@ -1061,7 +1061,7 @@ TEST_CASE("Io jobs never exceed the Io limit, and Cpu jobs queued behind them st
     release.store(true);
     REQUIRE(eventually([&] { return ioDone.load() == 6; }));
     CHECK(ioPeak.load() == 2);
-    CHECK(pool.stats().ioRunning == 0);
+    CHECK(eventually([&] { return pool.stats().ioRunning == 0; }));   // counted down after the job's body, which is what ioDone saw
 }
 
 TEST_CASE("Io limit: raised while jobs wait, they start at once; 0 counts as 1")

@@ -2,7 +2,6 @@
 #include "Backends/Streamline/StreamlineDlss.h"   // NVIDIA DLSS through Streamline (AAMethod::DLSS)
 #include "HorizonRendering/Fsr1.h"                // FSR 1's constant blocks (render scale without a temporal upscaler)
 #include <MaterialGraph/RvtLookup.h>   // kRvtTableBinding (40..43), kRvtAlbedoColdBinding (44..46)
-#include <MaterialGraph/RvtSplit.h>    // matFindRvtVolumeParams (a GI-reflection landscape hit's RvtVolumeA/B)
 #include <ContentManager/BlockEncode.h> // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
 #include <chrono>
 #include <condition_variable>
@@ -36,6 +35,7 @@
 #include <Backends/Vulkan/VulkanLandscape.h> // the world-scale landscape (Thema 326)
 #include <Diagnostics/Profiler.h>   // HE_PROFILE_SCOPE_N — GI accel split of Render()
 #include <HorizonRendering/ClipSpace.h>
+#include <HorizonRendering/FarOriginPrecision.h> // HE::setResolveCameraRelative, landscapeCasterDepthBias
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>   // the tile ground's patches a virtual texture's consumer serves
@@ -1930,6 +1930,11 @@ IRenderer::Capabilities VulkanRenderer::GetCapabilities() const
     c.supportsRawCapture        = m_postFxReady;   // RenderSceneImage's rawOutput rides the tonemap pass
     c.supportsRvt               = m_postFxReady && m_matReady && m_matRvt;   // a page is that raw capture copied into the pool
     c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;      // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // VulkanLandscape's draw loop (forEachLandscapeSkirt)
+    // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial). Shown on an RTX 4070: its bake is
+    // D3D11's to one level. (MoltenVK's sixteen samplers leave no room for RVT, so a Mac has no landscapeRvt on Vulkan.)
+    c.landscapeGroundImage      = c.landscapeRvt;
     return c;
 }
 
@@ -4331,7 +4336,7 @@ void VulkanRenderer::createMaterialResources()
         // shaders declares them as textures), so they count against the device's sampled IMAGES per stage, of which there are
         // plenty, and not against its samplers, where a material is at the limit on a device with Metal's sixteen.
         const uint32_t maxSamplers = props.limits.maxPerStageDescriptorSampledImages;
-        uint32_t fragSamplers = 7;
+        uint32_t fragSamplers = 8;
         for (uint32_t i = 0; i < nb; ++i)
             if (b[i].descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && (b[i].stageFlags & VK_SHADER_STAGE_FRAGMENT_BIT)) ++fragSamplers;
         if (fragSamplers <= maxSamplers)
@@ -4348,6 +4353,7 @@ void VulkanRenderer::createMaterialResources()
             for (uint32_t k = 52; k <= 57; ++k) add(k, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, F);
             add(59, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, V);
             add(60, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, V);
+            add(62, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, F);   // the baked far image (HE_LS_FAR): no sampler either, filtered by hand (heLsFarRead)
             VkDescriptorSetLayoutCreateInfo lci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
             lci.bindingCount = static_cast<uint32_t>(lb.size());
             lci.pBindings    = lb.data();
@@ -4404,7 +4410,7 @@ void VulkanRenderer::createMaterialResources()
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          countOf(DescKind::SampledImage)         * k_matMaxDraws }, // b10-b13,b15-b18,b31-b33
             { VK_DESCRIPTOR_TYPE_SAMPLER,                countOf(DescKind::Sampler)              * k_matMaxDraws }, // b48,b49 (the shared samplers)
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         countOf(DescKind::StorageBuffer)        * k_matMaxDraws }, // b24-b26 (cluster lists)
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          9 * 8 },   // the tile landscape's nine images (m_lsMatSetLayout), a few sets a frame
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,          10 * 8 },   // the tile landscape's nine images and its far image (m_lsMatSetLayout), a few sets a frame
         };
         VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpci.maxSets       = k_matMaxDraws;
@@ -8920,61 +8926,70 @@ uint32_t VulkanRenderer::rvtHotFor(uint32_t slot)
     const uint32_t hot = m_rvtHotFree.back();
     m_rvtHotFree.pop_back();
     m_rvtSlotHot[slot] = int32_t(hot);
-    ++m_rvtStateVer;
+    m_rvtSlotPages.noteSlot(slot, m_rvtTables);
     return hot;
 }
 
-// The table the shader reads: the manager's entries with each slot rewritten to hot slice or bit 23 + slot (the same
-// contract as D3D11/D3D12/Metal). Always uploads (SetRvtPageTable's caller already knows it has new data); UpdateRvtCold
-// calls it again, unconditionally, only for tables whose stateVer fell behind.
-void VulkanRenderer::rvtUploadTable(RvtTable& t, bool freshImage)
+// The table the shader reads is the manager's entries with each slot rewritten to hot slice or bit 23 + slot (the same
+// contract as D3D11/D3D12/Metal). Only what the table notes as lacking is rewritten: the pending subtrees, or every mip when
+// it lacks all or most of it. The copy goes into the upload batch and nothing waits: the batch is submitted before the next
+// graphics submit, and its barriers order it behind the earlier frames' reads. A failed staging leaves it noted.
+void VulkanRenderer::rvtFlushTable(RvtTable& t)
 {
-    if (t.src.empty() || !t.img.image) return;
-    VkDeviceSize total = 0;
-    for (size_t m = 0; m < t.src.size(); ++m) total += VkDeviceSize(t.src[m].size()) * sizeof(uint32_t);
-    VkBuffer stage = VK_NULL_HANDLE; VkDeviceMemory stageMem = VK_NULL_HANDLE;
-    if (!rvtMakeBuffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, stage, stageMem)) return;
-    void* mapped = nullptr;
-    vkMapMemory(m_device, stageMem, 0, total, 0, &mapped);
-    std::vector<VkBufferImageCopy> regions(t.src.size());
-    std::vector<uint32_t> row;
-    VkDeviceSize off = 0;
-    for (size_t m = 0; m < t.src.size(); ++m)
+    if (!t.changed || !t.img.image) return;
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableUpload");
+    size_t total = 0, entries = 0;
+    for (const auto& m : t.src) total += m.size();
+    m_rvtTableCopies.clear();
+    const auto add = [&](int mip, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+        VkBufferImageCopy c{};
+        c.bufferOffset = entries * sizeof(uint32_t);
+        c.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>(mip), 0, 1 };
+        c.imageOffset = { static_cast<int32_t>(x), static_cast<int32_t>(y), 0 };
+        c.imageExtent = { w, h, 1 };
+        m_rvtTableCopies.push_back(c);
+        entries += size_t(w) * h;
+    };
+    if (!t.whole)
+        for (const auto& r : t.pending) HE::forEachRvtRootRect(t.side, r.mip, r.x, r.y, add);
+    if (t.whole || entries * 4 >= total)
     {
-        const std::vector<uint32_t>& in = t.src[m];
-        const uint32_t ms = t.side >> m;
-        row.resize(in.size());
-        for (size_t i = 0; i < in.size(); ++i)
-        {
-            const uint32_t e = in[i];
-            if (e == 0xFFFFFFFFu) { row[i] = e; continue; }
-            const uint32_t slot = e & 0xFFFFFFu, eff = e >> 24;
-            if (slot >= m_rvtSlots)             row[i] = 0xFFFFFFFFu;
-            else if (m_rvtSlotCold[slot])       row[i] = (eff << 24) | 0x800000u | slot;
-            else if (m_rvtSlotHot[slot] >= 0)   row[i] = (eff << 24) | uint32_t(m_rvtSlotHot[slot]);
-            else                                 row[i] = 0xFFFFFFFFu;
-        }
-        std::memcpy(static_cast<uint8_t*>(mapped) + off, row.data(), row.size() * sizeof(uint32_t));
-        regions[m] = {};
-        regions[m].bufferOffset = off;
-        regions[m].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<uint32_t>(m), 0, 1 };
-        regions[m].imageExtent = { ms, ms, 1 };
-        off += VkDeviceSize(in.size()) * sizeof(uint32_t);
+        m_rvtTableCopies.clear();
+        entries = 0;
+        for (uint32_t m = 0; m < t.mips; ++m) add(static_cast<int>(m), 0, 0, t.side >> m, t.side >> m);
     }
-    vkUnmapMemory(m_device, stageMem);
-    const VkImage img = t.img.image;
-    const uint32_t nMips = t.mips;
-    rvtOneShot([&](VkCommandBuffer c) {
-        rvtLayout(c, img, 1, nMips, freshImage ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, freshImage ? 0 : VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-        vkCmdCopyBufferToImage(c, stage, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, nMips, regions.data());
-        rvtLayout(c, img, 1, nMips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    });
-    vkDestroyBuffer(m_device, stage, nullptr);
-    vkFreeMemory(m_device, stageMem, nullptr);
-    t.stateVer = m_rvtStateVer;
+    const auto remap = [this](uint32_t e) {
+        if (e == 0xFFFFFFFFu) return e;
+        const uint32_t slot = e & 0xFFFFFFu, high = e & 0xFF000000u;
+        if (slot >= m_rvtSlots)   return 0xFFFFFFFFu;
+        if (m_rvtSlotCold[slot])  return high | 0x800000u | slot;
+        return m_rvtSlotHot[slot] >= 0 ? high | uint32_t(m_rvtSlotHot[slot]) : 0xFFFFFFFFu;
+    };
+    m_rvtTableScratch.resize(entries);
+    for (const VkBufferImageCopy& c : m_rvtTableCopies)
+    {
+        const uint32_t ms = t.side >> c.imageSubresource.mipLevel, w = c.imageExtent.width;
+        const uint32_t* in = t.src[c.imageSubresource.mipLevel].data() + size_t(c.imageOffset.y) * ms + c.imageOffset.x;
+        uint32_t* out = m_rvtTableScratch.data() + c.bufferOffset / sizeof(uint32_t);
+        // 4 M entries in the top level of a 100 km volume: a rectangle of many rows goes over the workers.
+        parallel_for(c.imageExtent.height, [&](size_t y) {
+            for (uint32_t x = 0; x < w; ++x) out[y * w + x] = remap(in[y * ms + x]);
+        }, "RvtTableRemap", 64);
+    }
+    VkBuffer src = VK_NULL_HANDLE; VkDeviceSize off = 0;
+    if (!stageUpload(m_rvtTableScratch.data(), entries * sizeof(uint32_t), src, off)) return;
+    for (VkBufferImageCopy& c : m_rvtTableCopies) c.bufferOffset += off;
+    const VkCommandBuffer cb = uploadCmd();
+    rvtLayout(cb, t.img.image, 1, t.mips, t.uploaded ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, t.uploaded ? VK_ACCESS_SHADER_READ_BIT : 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vkCmdCopyBufferToImage(cb, src, t.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           static_cast<uint32_t>(m_rvtTableCopies.size()), m_rvtTableCopies.data());
+    rvtLayout(cb, t.img.image, 1, t.mips, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    t.uploaded = true;
+    t.pending.clear();
+    t.whole = t.changed = false;
 }
 
 // The encoder thread (CPU only). Readback here is already a full device-idle (rvtOneShot), so like D3D12 there is no
@@ -9378,13 +9393,12 @@ bool VulkanRenderer::rvtGrowPool(uint32_t slot)
 void VulkanRenderer::DestroyRvtPool()
 {
     if (!m_device) return;
-    const bool any = m_rvtPool[0].image || m_rvtPool[1].image || m_rvtPool[2].image || !m_rvtTables.empty() || !m_rvtSwaps.empty()
+    const bool any = m_rvtPool[0].image || m_rvtPool[1].image || m_rvtPool[2].image || !m_rvtTables.empty()
                    || m_rvtPackLastView || m_rvtPackLastFb;
     if (any) deviceWaitIdle();         // frames in flight read the pool and the tables
     rvtDrainPending();                 // a bracket's command buffers are done too: free them before the pool goes
     rvtPackReleaseTransient();         // the pack pipeline itself (PSO/RenderPass/layouts/pool) is renderer-lifetime, kept
     if (m_rvtWork) { m_rvtWork->stop(); delete m_rvtWork; m_rvtWork = nullptr; }
-    m_rvtSwaps.clear();                // the pool the consumers read is gone: draw the landscapes themselves again
     for (auto& kv : m_rvtTables) rvtDestroyImage(kv.second.img);
     m_rvtTables.clear();
     for (RvtImage& im : m_rvtPool) rvtDestroyImage(im);
@@ -9392,21 +9406,13 @@ void VulkanRenderer::DestroyRvtPool()
     m_rvtSlots = m_rvtAlloc = m_rvtPagePx = m_rvtColdAlloc = 0;
     m_rvtColdOn = false;
     m_rvtPack = false;
-    m_rvtStateVer = 1;
+    m_rvtSlotPages = {};
     m_rvtRealFrames = 0;
     m_rvtSlotHot.clear(); m_rvtSlotCold.clear(); m_rvtSlotBusy.clear(); m_rvtSlotVer.clear(); m_rvtSlotPainted.clear(); m_rvtHotFree.clear();
 }
 
-void VulkanRenderer::SetRvtLandscape(uint32_t terrainEntity, const HE::UUID& landscapeMaterial, const HE::UUID& consumerMaterial)
-{
-    if (consumerMaterial == HE::UUID{}) m_rvtSwaps.erase(terrainEntity);
-    else                               m_rvtSwaps[terrainEntity] = { landscapeMaterial, consumerMaterial };
-}
-
 void VulkanRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 {
-    for (auto it = m_rvtSwaps.begin(); it != m_rvtSwaps.end();)
-        it = it->second.consumerMat == consumerMaterial ? m_rvtSwaps.erase(it) : std::next(it);
     const auto t = m_rvtTables.find(consumerMaterial);
     if (t == m_rvtTables.end()) return;
     deviceWaitIdle();                  // a recorded frame may still read this table
@@ -9416,6 +9422,7 @@ void VulkanRenderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
 
 bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
 {
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableSet");
     if (!m_device || !m_rvtSlots || mips.empty() || mips.size() > 12) return false;
     uint32_t side = 1;
     while (uint64_t(side) * side < mips[0].size()) ++side;
@@ -9426,12 +9433,12 @@ bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
         if (ms == 0 || mips[m].size() != size_t(ms) * ms) return false;
     }
     const uint32_t nMips = static_cast<uint32_t>(mips.size());
-    deviceWaitIdle();                  // a recorded frame may still read the old table
     RvtTable& t = m_rvtTables[consumerMaterial];
-    const bool fresh = !t.img.image || t.side != side || t.mips != nMips;
-    if (fresh)
+    if (!t.img.image || t.side != side || t.mips != nMips)
     {
+        if (t.img.image) deviceWaitIdle();   // a recorded frame may still read the old image
         rvtDestroyImage(t.img);
+        t.uploaded = false;
         if (!rvtMakeImage(VK_FORMAT_R32_UINT, side, side, 1, nMips,
                           VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, 0, t.img)
             || !rvtMakeView(t.img, VK_FORMAT_R32_UINT, VK_IMAGE_VIEW_TYPE_2D, 1, nMips))
@@ -9444,7 +9451,20 @@ bool VulkanRenderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std
         t.mips = nMips;
     }
     t.src = mips;
-    rvtUploadTable(t, fresh);
+    t.noteWhole();                           // every entry may be another one
+    m_rvtSlotPages.indexTable(consumerMaterial, t, m_rvtSlots);
+    rvtFlushTable(t);
+    return true;
+}
+
+bool VulkanRenderer::UpdateRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<const std::vector<uint32_t>*>& mips,
+                                        const std::vector<RvtTableRoot>& roots)
+{
+    HE_PROFILE_SCOPE_N("Vulkan::RvtTableUpdate");
+    const auto found = m_rvtTables.find(consumerMaterial);
+    if (found == m_rvtTables.end() || !found->second.img.image || !found->second.copyRoots(mips, roots)) return false;
+    m_rvtSlotPages.indexRoots(consumerMaterial, found->second, roots, m_rvtSlots);
+    rvtFlushTable(found->second);
     return true;
 }
 
@@ -9588,7 +9608,7 @@ void VulkanRenderer::UpdateRvtCold()
             m_rvtHotFree.push_back(uint32_t(m_rvtSlotHot[d.slot]));
             m_rvtSlotHot[d.slot] = -1;
             m_rvtSlotCold[d.slot] = 1;
-            ++m_rvtStateVer;
+            m_rvtSlotPages.noteSlot(d.slot, m_rvtTables);
         }
 
         // 2. One page that has stood still long enough: read it back now (synchronous) and queue it for encoding.
@@ -9660,9 +9680,8 @@ void VulkanRenderer::UpdateRvtCold()
         }
     }
 
-    // 3. Tables whose entries are out of date (a page changed temperature or got a hot slice since the last upload).
-    for (auto& kv : m_rvtTables)
-        if (kv.second.stateVer != m_rvtStateVer) rvtUploadTable(kv.second);
+    // 3. Tables with entries that read differently since their last upload (a page changed temperature or got a hot slice).
+    for (auto& kv : m_rvtTables) rvtFlushTable(kv.second);
 }
 
 // ─── One still from somebody else's camera ────────────────────────────────────
@@ -9903,7 +9922,7 @@ bool VulkanRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32
             if (camera.rvtLayer == 0 && hotSlice != 0xFFFFFFFFu && m_rvtSlotCold[slot])
             {
                 m_rvtSlotCold[slot] = 0;
-                ++m_rvtStateVer;
+                m_rvtSlotPages.noteSlot(slot, m_rvtTables);
             }
         }
         // A kept page layer is not waited for: it rotates to the next frame slot (see m_rvtPending).
@@ -10988,7 +11007,18 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
         if (vi < m_landscapeShadowFrames.size())
-            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], clip);
+        {
+            // The ground's own caster bias in the sun's cascades (FarOriginPrecision.h), as a shift of the cascade's clip depth
+            // (an orthographic cascade's depth is linear: the same shift everywhere, whatever the map's format). Four times
+            // the measured one: on an RTX 4070 the ground beyond 32 km from the origin drew a black lattice of its own
+            // shadow with it (dark ground pixels at 25 / 50 / 90 km: 0 / 6 969 / 15 124; twice the bias 1 411 at 50 km;
+            // four times 0 at 50 and at 90 km).
+            constexpr float kGroundCasterBias = 4.0f;
+            glm::mat4 groundClip = clip;
+            if (vi < static_cast<size_t>(nCascades))
+                groundClip = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, kGroundCasterBias * HE::landscapeCasterClipBias(m_shadowSettings.slopeBias, static_cast<int>(vi)))) * clip;
+            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], groundClip);
+        }
     };
 
     // One depth render per cascade into its own array layer. Each cascade
@@ -12449,6 +12479,7 @@ void VulkanRenderer::landscapeDraw(VkCommandBuffer cmd, uint32_t width, uint32_t
 {
     if (!m_landscapeFrameLive || !m_landscape || !m_landscape->ready() || !m_landscapeFrame.world) return;
     HE::VulkanLandscape::Shading sh;
+    sh.noFarImage = m_editorCamera.rvtTileGround;
     // The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
     sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
     sh.ambient = m_renderWorld.ambient;
@@ -12502,19 +12533,6 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
-    // The landscape drawn from the virtual texture (SetRvtLandscape): its terrain chunks take the consumer material, and not
-    // the object's own parameter block (laid out for the old material; it would overwrite RvtVolumeA/B).
-    else if (!m_rvtSwaps.empty() && m_rvtPool[0].view)
-        for (RenderObject& o : m_renderWorld.objects)
-            if (o.terrainChunk)
-                if (const auto sw = m_rvtSwaps.find(o.terrainEntity); sw != m_rvtSwaps.end() && o.materialAssetId == sw->second.landscapeMat)
-                // the native near view keeps the chunk's own material, or the whole one where its own reads the pages (SetRvtNearMaterial)
-                if (const HE::UUID to = m_rvtNear.drawn(o, sw->second.consumerMat); to != HE::UUID{})
-                {
-                    o.materialAssetId = to;
-                    o.paramOverride.clear();
-                    o.sections.clear();
-                }
 
     // Sky is independent of scene geometry — draw it before any early returns so it
     // always renders even when the scene is empty or fully culled (otherwise the
@@ -13230,7 +13248,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
                             for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
                                 texPII[k] = { worldSampler(), heTexP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                            VkWriteDescriptorSet w[HE::vkmat::kBindingCount + 10]{};   // + the landscape's rows (lsDraw)
+                            VkWriteDescriptorSet w[HE::vkmat::kBindingCount + 11]{};   // + the landscape's rows (lsDraw): block, nine images, far image
                             auto wr = [&](int idx, uint32_t binding, VkDescriptorType type,
                                           const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii) {
                                 w[idx].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -13430,7 +13448,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             // The landscape's rows (m_lsMatSetLayout): its numbers, the slot table, the tile and coarse
                             // weight pages for the fragment, the tile and coarse heights for the vertex stage. Nearest,
                             // every one: they are read with texelFetch.
-                            VkDescriptorImageInfo lsII[9]{};
+                            VkDescriptorImageInfo lsII[9]{}, lsFarII{};
                             if (lsDraw)
                             {
                                 const VkImageView lsViews[9] = { lsImages.table, lsImages.weights[0], lsImages.weights[1], lsImages.weights[2],
@@ -13443,6 +13461,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     lsII[k] = { VK_NULL_HANDLE, lsViews[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                                     wr(static_cast<int>(nWrites++), lsBind[k], VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsII[k]);
                                 }
+                                lsFarII = { VK_NULL_HANDLE, lsImages.farAlbedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                                wr(static_cast<int>(nWrites++), 62, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nullptr, &lsFarII);
                             }
                             // Key = everything the writes name (FNV-1a over binding, type and the
                             // handles/ranges), so a changed texture, AO/GI view or cluster buffer gets
@@ -13666,7 +13686,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 if (!m_contentManager->resolveMaterialRef(m_landscapeFrame.materialId, m_landscapeFrame.materialPath))
                     m_contentManager->loadAsset(m_landscapeFrame.materialPath);
             }
-            if (!m_landscape->materialImages(m_currentFrame, m_landscapeFrame, m_landscapeViewProj, lsImages)) return false;
+            // The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the view
+            // drawn on the whole ground, never from the pages; and no far image in it or in a page of the ground.
+            const bool groundImage = !page && m_editorCamera.rvtTileGround;
+            if (!m_landscape->materialImages(m_currentFrame, m_landscapeFrame, m_landscapeViewProj, lsImages, /*farImage=*/!m_editorCamera.rvtTileGround))
+                return false;
             const bool gb = gbufferPass;
             gbufferPass = gbuffer;
             const auto drawWith = [&](const HE::UUID& material, const HE::LandscapeRenderFrame& frame) -> bool
@@ -13682,18 +13706,27 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             };
             // What is drawn: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived material
             // where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
-            const HE::UUID own = page ? m_editorCamera.rvtMaterial
+            const HE::UUID own = (page || groundImage) ? m_editorCamera.rvtMaterial
                                : m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? m_renderWorld.tileLandscapeMaterial : m_landscapeFrame.materialId;
             // Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which
             // reads the pages; when the consumer's variant does not build they go back to the ground's own material.
             HE::LandscapeRenderFrame rest = m_landscapeFrame, paged = m_landscapeFrame;
             paged.patches.clear();
             bool any = false;
-            if (!page && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtConsumer))
+            if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtConsumer))
             {
                 HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
                 if (drawWith(m_tileRvtConsumer, paged)) any = true;
                 else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && m_rvtPool[0].view && m_rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = m_landscapeFrame;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
             }
             if (drawWith(own, rest)) any = true;
             gbufferPass = gb;
@@ -13814,8 +13847,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 // so its inverse maps Vulkan NDC straight back. The decal pass's
                 // convention: gl_FragCoord.y counts down and so does Vulkan's NDC
                 // y (+1), depth already 0..1 (scale 1, bias 0).
-                const glm::mat4 invViewProj = glm::inverse(viewProj);
-                std::memcpy(ru.invViewProj, &invViewProj[0][0], 16 * sizeof(float));
+                HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // see FarOriginPrecision.h
                 ru.depthParams[0] = 1.0f;
                 ru.depthParams[1] = 1.0f;
                 ru.depthParams[2] = 0.0f;
@@ -15805,7 +15837,6 @@ void VulkanRenderer::updateGiAccel()
     if (m_giReflEnabled)
     {
         for (VkImageView& v : m_giLandWeightView) v = VK_NULL_HANDLE;
-        for (VkImageView& v : m_giLandRvtTableView) v = VK_NULL_HANDLE;
         for (size_t i = 0; i < m_renderWorld.landscapes.size(); ++i)
         {
             if (static_cast<int>(lands.size()) >= HE::kGiMaxLandscapes) break;
@@ -15824,28 +15855,8 @@ void VulkanRenderer::updateGiAccel()
             g.autoWet   = ls.autoWet;
             g.autoSlope = ls.autoSlope;
             g.autoSnow  = ls.autoSnow;
-            // Drawn from the RVT right now: the hit reads the pages (RvtLookup.h's math, giRvtAlbedo in
-            // gi_refl.comp/gi_refl_hw.comp) instead of the folded means above. The volume's two vectors are the
-            // consumer material's own parameters (RvtVolumeA/B, or an RVT 2.0 Read node's —
-            // matFindRvtVolumeParams); the table is the one SetRvtPageTable keeps for it. Mirrors
-            // MetalRenderer::BuildGILandscapeTable.
-            VkImageView rvtTableView = VK_NULL_HANDLE;
-            if (!m_rvtSwaps.empty() && m_rvtPool[0].view && m_contentManager)
-                if (const auto sw = m_rvtSwaps.find(ls.terrainEntity); sw != m_rvtSwaps.end())
-                    if (const auto t = m_rvtTables.find(sw->second.consumerMat); t != m_rvtTables.end() && t->second.img.view)
-                        if (const MaterialAsset* consumer = m_contentManager->getMaterial(sw->second.consumerMat))
-                        {
-                            std::array<float, 4> a{}, b{};
-                            if (HE::matFindRvtVolumeParams(consumer->graphParamNames, consumer->shaderParamData, a, b))
-                            {
-                                g.rvtA = glm::vec4(a[0], a[1], a[2], a[3]);
-                                g.rvtB = glm::vec4(b[0], b[1], b[2], b[3]);
-                                rvtTableView = t->second.img.view;
-                            }
-                        }
             landRemap[i] = static_cast<int>(lands.size());
             m_giLandWeightView[lands.size()] = wm;
-            m_giLandRvtTableView[lands.size()] = rvtTableView;
             lands.push_back(g);
         }
     }
@@ -15882,7 +15893,7 @@ void VulkanRenderer::updateGiAccel()
     static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
     const GiHeightfield* gHf = (s_hfOn && m_renderWorld.heightfields.size() == 1) ? &m_renderWorld.heightfields[0] : nullptr;
     m_giHfActive = gHf && ensureGiHeightfield(*gHf);
-    std::vector<GIInstanceGpu> shadowInstances;   // without the terrain chunks while m_giHfActive (software shadow kernel)
+    std::vector<GIInstanceGpu> shadowInstances;   // the software shadow kernel's list (shadowFilter)
     for (const RenderObject& obj : m_renderWorld.objects)
     {
         // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
@@ -15899,7 +15910,7 @@ void VulkanRenderer::updateGiAccel()
         inst.baseColor    = glm::vec4(obj.baseColor, 1.0f);
         inst.nodeOffset   = range.nodeOffset;
         inst.triOffset    = range.triOffset;
-        if (shadowFilter.keeps(obj) && !(m_giHfActive && obj.terrainChunk)) shadowInstances.push_back(inst);
+        if (shadowFilter.keeps(obj)) shadowInstances.push_back(inst);
         if (!casterFilter.keeps(obj)) continue;
         instances.push_back(inst);
         if (m_giReflEnabled)
@@ -17309,11 +17320,10 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     m_giFrameSeed = HE::NextGIJitterSeed(m_giFrameSeed); // wraps: GIJitter.h
     GiShadowUBOData shadowUbo{};
     shadowUbo.sunDirRadius = glm::vec4(towardLight, glm::radians(m_giLightRadius));
-    // The software kernel's own instance list (without the terrain chunks) while the height field stands in for them.
+    // The software kernel's own instance list, thinned by distance.
     const bool sepOn = !useHw && m_giShadowSep;
-    // The height field answers for a TerrainComponent's chunks where they were left out of the list (sepOn), and for the
-    // tile landscape's clipmap on EITHER kernel: its ground is no mesh, it is in no list and in no TLAS. (With `sepOn`
-    // alone in this condition the clipmap never occluded anything: its two lists are the same one.)
+    // The height field answers for the tile landscape's clipmap on EITHER kernel: its ground is no mesh, it is in no
+    // list and in no TLAS. (With `sepOn` alone in this condition the clipmap never occluded anything.)
     const bool hfTile = !m_renderWorld.heightfields.empty() && m_renderWorld.heightfields[0].key == kLandscapeGiHeightfieldKey;
     const bool hfOn  = (sepOn || hfTile) && m_giHfActive && m_giHfView && !m_renderWorld.heightfields.empty();
     shadowUbo.frame        = glm::vec4(m_giFrameSeed, float(gw), float(gh),
@@ -18245,18 +18255,15 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
         for (int k = 0; k < 4; ++k)
             landII[k] = { landSampler, m_giLandWeightView[k] ? m_giLandWeightView[k] : m_whiteAlbedoView,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-        // A landscape drawn from the RVT (giRvtAlbedo): its page table (one per landscape, in giLands order — the
-        // 1x1 dummy where a slot does not read one this frame) and the pool's hot/cold albedo (the white fallback
-        // while no RVT pool exists at all — RvtVolumeB.w stays 0 for every landscape then, so neither is ever
-        // actually read; a valid descriptor is still required). Already in SHADER_READ_ONLY_OPTIMAL between RVT
-        // admin ops (CreateRvtPool/page uploads), same as the material draws that also read them.
+        // The kernels' page lookup (giRvtAlbedo): one table slot per landscape, in giLands order, and the pool's hot/cold
+        // albedo. No landscape has a table today (RvtVolumeB.w stays 0, so none is read); the descriptors must still be
+        // valid. The tables bind the 1x1 dummy.
         // m_rvtSampler itself is only created by CreateRvtPool — a session that never enabled RVT at all falls
-        // back to m_giPointSampler (nearest, required for a uint texture anyway), same as the dummy view below.
+        // back to m_giPointSampler (nearest, required for a uint texture anyway).
         const VkSampler rvtTableSampler = m_rvtSampler ? m_rvtSampler : m_giPointSampler;
         VkDescriptorImageInfo rvtTableII[4];
         for (int k = 0; k < 4; ++k)
-            rvtTableII[k] = { rvtTableSampler, m_giLandRvtTableView[k] ? m_giLandRvtTableView[k] : m_rvtDummyTable.view,
-                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            rvtTableII[k] = { rvtTableSampler, m_rvtDummyTable.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         // m_whiteArrayView (not m_whiteAlbedoView): uRvtHot/uRvtCold are sampler2DArray, and a plain 2D view bound
         // to an array-typed descriptor is a dimension mismatch.
         VkDescriptorImageInfo rvtHotII  { m_rvtLinearSampler, m_rvtPool[0].view ? m_rvtPool[0].view : m_whiteArrayView,

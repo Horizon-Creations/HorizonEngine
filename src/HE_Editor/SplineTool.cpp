@@ -5,6 +5,7 @@
 #include "EditorSelection.h"
 #include "EditorUndo.h"
 #include "EditorWidgets.h"
+#include "LandscapeWorldTools.h"         // a tile world's water table behind the lake rows
 #include <HorizonScene/Components/EditorLockComponent.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/Components/NameComponent.h>
@@ -257,8 +258,13 @@ namespace
 	// because it decides how a lake meets its bank.
 	void clippingRows(AppContext& ctx, Entity terrain)
 	{
+		// A tile world has no terrain of its own: its water table stands in (LandscapeWorldTools::waterStandIn).
+		TerrainComponent standIn;
 		auto* tc = ctx.world->registry().try_get<TerrainComponent>(terrain);
+		const bool tiles = !tc && LandscapeWorldTools::waterStandIn(standIn);
+		if (tiles) tc = &standIn;
 		if (!tc) return;
+		const struct Done { const TerrainComponent* tc; ~Done() { if (tc) LandscapeWorldTools::waterStandInDone(*tc); } } done{ tiles ? tc : nullptr };
 		bool clip = tc->water.clipToGround;
 		if (EditorWidgets::checkbox("Clip To Ground##lake", &clip))
 		{
@@ -361,15 +367,19 @@ namespace
 		}
 		else
 		{
+			TerrainComponent standIn;   // a tile world's water table (see clippingRows)
 			auto* tc = reg.try_get<TerrainComponent>(terrain);
+			const bool tiles = !tc && LandscapeWorldTools::waterStandIn(standIn);
+			if (tiles) tc = &standIn;
 			HE::water::Body* body = tc ? tc->water.findBody(link.body) : nullptr;
 			if (!body) return;
-			ImGui::TextDisabled("%u cells of water", tc->water.wetCells(body->id));
+			if (!tiles) ImGui::TextDisabled("%u cells of water", tc->water.wetCells(body->id));
 
 			float level = body->level;
 			if (dragOneStep(ctx, "Level##lake", &level, 0.05f, -10000.0f, 10000.0f, "%.2f m", "Lake Level", s_levelLive))
 			{
 				HE::water::setLevel(*tc, body->id, level);
+				if (tiles) LandscapeWorldTools::waterStandInDone(standIn);
 				noteEdited(ctx, terrain);
 			}
 			EditorWidgets::helpForLabel("Level##lake");

@@ -66,8 +66,8 @@ struct TerrainChunkLODCache
 };
 
 // Same contract and result as generateTerrainChunkMesh, but reuses `cache` across one chunk's
-// LOD levels: LOD(k+1)'s grid is an exact stride-2 subset of LOD k's (see
-// TerrainSystem::buildChunk, "verts = lod0Cells>>k + 1"), so once the finest level this chunk
+// LOD levels: LOD(k+1)'s grid is an exact stride-2 subset of LOD k's
+// ("verts = lod0Cells>>k + 1"), so once the finest level this chunk
 // has built is in `cache`, a coarser `vertsPerSide` is filled by downsampling it instead of
 // re-sampling the height field — bit-identical to the fully-resampled result, but ONLY when the
 // stride is a power of two. The grid coordinate evaluates as `((u1-u0) * i) / (N-1)`: the

@@ -148,7 +148,7 @@ namespace HE
     }
 
     // Fills `l` with the kind's settings. The layer's seed stays (it keeps the layer's
-    // own random stream), its mask too; the scatter is marked dirty. `group` is the texture
+    // own random stream), its mask too. `group` is the texture
     // group of the terrain: the slope past which its material shows rock and the height of its
     // snow come from its table row (the Mountains row gives the numbers Thema 180 hard-coded).
     inline void applyLayerMeshPreset(FoliageLayer& l, LayerMeshKind k,
@@ -261,6 +261,5 @@ namespace HE
             d.density     = levels[n - 1].density;
             l.lods.push_back(d);
         }
-        l.dirty = true;
     }
 }

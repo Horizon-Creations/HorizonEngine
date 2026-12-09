@@ -48,7 +48,6 @@ struct FoliageLayer {
     float    minScale     = 0.8f;
     float    maxScale     = 1.2f;
     float    drawDistance = 80.f;    // instances beyond this distance are not submitted
-    bool     dirty        = true;    // set true to regenerate this layer's cachedInstances
 
     // ── Painted density mask ────────────────────────────────────────────────
     // One byte per texel, row-major over the terrain's 0..1 UV range like the
@@ -61,6 +60,10 @@ struct FoliageLayer {
     // when it scatters. Serialised inline (base64) with the component.
     uint32_t             maskRes = 128;   // mask side length in texels
     std::vector<uint8_t> densityMask;     // maskRes² bytes, or empty
+    // On a tile landscape the mask is not here but in the tiles (LandscapeTile::foliageMasks), under this id: 1..255, given
+    // out once by FoliageComponent::takeMaskId and never to another layer, because a removed layer's masks stay in the
+    // pack's tiles. 0 = the layer has no mask of its own in the tiles. Saved once it is set.
+    uint8_t              maskId = 0;
 
     // What the extraction reads besides the scatter. Every default is "as before
     // the layer list existed"; the serializer writes a field only when it differs.
@@ -130,10 +133,9 @@ struct FoliageLayer {
     std::shared_ptr<const FoliageStore> store;
 };
 
-// Scatters foliage mesh instances across the terrain of the same entity, one
-// scatter per layer. FoliageSystem::update() computes each layer's
-// cachedInstances (and the bucketed `store` the renderer reads) when the layer,
-// or the whole component, is dirty.
+// The foliage layers of a landscape. The tile runtime scatters them tile by tile
+// (LandscapeFoliage, FoliageSystem::scatterLayer) and hangs the bucketed `store`
+// of each on a proxy entity of its own.
 // RenderExtractor does NOT walk the instances: it classifies each layer's
 // buckets against the camera and emits one cluster RenderObject per visible
 // bucket (FoliageExtract.cpp). GeometryPass / RenderSorter::batchDepthRuns
@@ -141,30 +143,28 @@ struct FoliageLayer {
 // instancing the same-mesh batching always gave is unchanged.
 struct FoliageComponent {
     // More than this many layers on one landscape is a scene nobody authored by
-    // hand; the editor stops adding there, the loader drops the rest, and the
-    // collab mask sync (TerrainSync, one grid id per layer) relies on the bound.
+    // hand; the editor stops adding there and the loader drops the rest.
     static constexpr size_t kMaxLayers = 32;
 
     bool visible = true;    // extractor skips invisible (zone hiding)
-    // Re-scatter EVERY layer: the ground under them moved (sculpt, Mountain,
-    // heightmap import). A change to one layer sets that layer's own `dirty`.
-    bool dirty   = true;
 
     // Never empty in a component the loader or the editor made: a fresh
     // component is one default layer, as the component was before layers existed.
     std::vector<FoliageLayer> layers = std::vector<FoliageLayer>(1);
 
+    // The next FoliageLayer::maskId (tile landscapes). It only counts up, also past removed layers; saved once above 1.
+    uint16_t nextMaskId = 1;
+    // The layer's mask id, given out now if it has none; 0 when the 255 are used up (the layer then has no mask of its own).
+    uint8_t takeMaskId(FoliageLayer& layer)
+    {
+        if (layer.maskId != 0) return layer.maskId;
+        for (const FoliageLayer& l : layers) nextMaskId = std::max<uint16_t>(nextMaskId, static_cast<uint16_t>(l.maskId + 1));
+        if (nextMaskId > 255) return 0;
+        layer.maskId = static_cast<uint8_t>(nextMaskId++);
+        return layer.maskId;
+    }
+
     // ── Runtime (not serialised) ────────────────────────────────────────────
-    // Bumped by FoliageSystem::update on every re-scatter of any layer and on every
-    // change of a setting the extraction depends on (mesh, material, distances,
-    // scale range, visibility, the flags, the layer count). A retained / persistent
-    // RenderWorld can key on it to know whether the foliage it holds is stale
-    // (same pattern as HorizonWorld::structureEpoch).
-    uint32_t revision = 0;
-
-    // FoliageSystem's memory of the settings the last `revision` bump saw.
-    uint64_t settingsKey = 0;
-
     // The layer the editor works on: the inspector shows its fields and the
     // Landscape panel's Foliage brush paints its mask. Editor state, so it is
     // not saved; clamp it before use (an undo or a peer can remove layers).

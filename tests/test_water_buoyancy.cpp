@@ -65,6 +65,17 @@ namespace
             tc.resolution = 9;             // flat ground: no seed, no sculpted heights
             tc.water.res  = 64;            // a cell is a metre
             world.addComponent(terrain, tc);
+            // The bed under the lake: a static slab whose top is the terrain's flat y = 0.
+            const Entity bed = world.createEntity("Bed");
+            TransformComponent bedAt;
+            bedAt.position = { 0.0f, -0.5f, 0.0f };
+            world.addComponent(bed, bedAt);
+            RigidBodyComponent bedBody;
+            bedBody.type = RigidBodyType::Static;
+            world.addComponent(bed, bedBody);
+            ColliderComponent bedShape;
+            bedShape.halfExtents = { 32.0f, 0.5f, 32.0f };
+            world.addComponent(bed, bedShape);
             if (withLake)
             {
                 lake = tcRef().water.createBody(level);

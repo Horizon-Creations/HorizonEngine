@@ -2,17 +2,27 @@
 #include "ImGuiSoftwareRaster.h"
 #include "TestFsUtil.h"
 #include "LandscapeWorldTools.h"
+#include "TerrainTools.h"
 #include "StreamingDebugView.h"
 #include "EditorApplication.h"   // AppContext
 #include "EditorCamera.h"
 #include "EditorSelection.h"
 #include "EditorTheme.h"
 #include "EditorUndo.h"
+#include "EditorCommands.h"
+#include "McpToolHooks.h"
+#include <HorizonScene/Components/SplineComponent.h>
+#include <HorizonScene/WaterLake.h>
 #include <HorizonScene/Components/CameraComponent.h>
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
+#include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonRendering/RenderWorld.h>
+#include <HorizonScene/LandscapeEdit.h>
+#include <glm/gtc/matrix_transform.hpp>
+#include <HorizonScene/LandscapePackBuild.h>
 #include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/LandscapeSource.h>
 #include <imgui.h>
@@ -267,6 +277,34 @@ TEST_CASE("landscape world tools: generate builds a pack on a thread, the compon
 	he_test::removeAllQuiet(dir);
 }
 
+TEST_CASE("landscape world tools: generate writes the tile size and vertex spacing the dialog chose; a geometry that is no tile is refused")
+{
+	Harness h;
+	const fs::path dir = tempDir("geo");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 3;
+	const std::string pack = (dir / "geo.hlp").string();
+	HE::LandscapeGeometry bad;
+	bad.hCells = 100;   // not a power of two
+	CHECK_FALSE(LWT::startGenerate(world, land, pack, gs, bad).empty());
+	CHECK_FALSE(LWT::buildRunning());
+
+	const HE::LandscapeGeometry chosen = HE::landscapeGeometryFor(128.0f, 1.0f);   // the combos' "128 m" and "1 m"
+	REQUIRE(LWT::startGenerate(world, land, pack, gs, chosen).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	std::string err;
+	const auto src = HE::LandscapePackSource::open(pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry() == chosen);
+	CHECK(src->geometry().hCells == 128);
+	CHECK(src->tilesX() == 3);
+	he_test::removeAllQuiet(dir);
+}
+
 TEST_CASE("landscape world tools: migrate takes the scene's Terrain; no Terrain, no migration")
 {
 	Harness h;
@@ -296,13 +334,35 @@ TEST_CASE("landscape world tools: migrate takes the scene's Terrain; no Terrain,
 	std::string err;
 	const auto src = HE::LandscapePackSource::open(lw.pack, &err);
 	REQUIRE_MESSAGE(src, err);
-	CHECK(src->tilesX() == 2);
-	CHECK(src->tilesZ() == 2);
+	// 1024 m of 16 m between samples: the 2 m vertices and the 256 m tiles a terrain of that size gets (landscapeGeometryForTerrain).
+	CHECK(src->tilesX() == 4);
+	CHECK(src->tilesZ() == 4);
+	CHECK(src->geometry().tileM == 256.0f);
 	// The terrain entity's height (10 m) is part of the ground: tile (0,0), sample (0,0) is 40 + 10.
 	HE::LandscapeTile t;
 	REQUIRE(src->load({ 0, 0 }, 1, t));
 	CHECK(lw.heightMinM + t.heights[0][0] * lw.heightScaleM / 65535.0f == doctest::Approx(50.0f).epsilon(0.01));
+
+	// A 300 m island: nine 128 m tiles, not one 512 m tile with most of it empty.
+	world.registry().remove<TerrainComponent>(ground);
+	const Entity island = world.createEntity("Island");
+	TerrainComponent small;
+	small.sizeX = small.sizeZ = 300.0f;
+	small.resolution = 65;
+	small.sculptHeights.assign(65u * 65u, 25.0f);
+	world.registry().emplace<TerrainComponent>(island, small);
+	const fs::path dir2 = tempDir("mig_island");
+	const std::string pack2 = (dir2 / "island.hlp").string();
+	REQUIRE(LWT::startMigrate(world, land, pack2).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	const auto islandSrc = HE::LandscapePackSource::open(world.registry().get<LandscapeWorldComponent>(land).pack, &err);
+	REQUIRE_MESSAGE(islandSrc, err);
+	CHECK(islandSrc->geometry().tileM == 128.0f);
+	CHECK(islandSrc->tilesX() == 3);
+	CHECK(islandSrc->tilesZ() == 3);
 	he_test::removeAllQuiet(dir);
+	he_test::removeAllQuiet(dir2);
 }
 
 TEST_CASE("landscape world tools: import reads a folder of tiles or a picture; a bad one is an error in words and changes nothing")
@@ -430,4 +490,869 @@ TEST_CASE("streaming view: a running tile landscape shows its tiles and memory; 
 	CHECK(pixelsOf(shown, 70, 170, 90) >= 15 * 8 * 8);
 	world.setLandscapeRuntime(nullptr);
 	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape mode: Create Landscape makes a tile world from the form's shape, small tiles for a small landscape")
+{
+	Harness h;
+	HorizonWorld world;
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	ctx.world = &world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	TerrainComponent shape;                       // what the form builds: 300 m, 0.5 m apart, a slope
+	shape.sizeX = shape.sizeZ = 300.0f;
+	shape.resolution = 513;
+	shape.sculptHeights.assign(513u * 513u, 0.0f);
+	for (uint32_t z = 0; z < 513; ++z)
+		for (uint32_t x = 0; x < 513; ++x) shape.sculptHeights[static_cast<size_t>(z) * 513 + x] = static_cast<float>(x) * 0.1f;
+	REQUIRE(LWT::startCreate(ctx, land, shape).empty());
+	waitForBuild(world);
+	REQUIRE_FALSE(LWT::lastStatusIsError());
+	const auto& lw = world.registry().get<LandscapeWorldComponent>(land);
+	REQUIRE_FALSE(lw.pack.empty());
+	std::string err;
+	const auto src = HE::LandscapePackSource::open(lw.pack, &err);
+	REQUIRE_MESSAGE(src, err);
+	CHECK(src->geometry().tileM == 128.0f);
+	CHECK(src->geometry().hCells == 256);      // 0.59 m between the form's samples: the 0.5 m tile
+	CHECK(src->tilesX() == 3);
+	CHECK(src->tilesZ() == 3);
+	// From (0, 0): the form's west edge (height 0) is tile (0, 0)'s first column, its east edge (51.2 m) is in tile (2, 0).
+	HE::LandscapeTile t;
+	REQUIRE(src->load({ 0, 0 }, 1, t));
+	CHECK(lw.heightMinM + t.heights[0][0] * lw.heightScaleM / 65535.0f == doctest::Approx(0.0f).epsilon(0.01).scale(1.0));
+	REQUIRE(src->load({ 2, 0 }, 1, t));
+	const int col = static_cast<int>((300.0f - 256.0f) / 0.5f);   // x = 300 m
+	CHECK(lw.heightMinM + t.heights[0][static_cast<size_t>(col)] * lw.heightScaleM / 65535.0f == doctest::Approx(51.2f).epsilon(0.02));
+	// A second landscape of the same scene does not write over the first one's pack.
+	const std::string first = lw.pack;
+	const Entity other = world.createEntity("Landscape 2");
+	world.registry().emplace<LandscapeWorldComponent>(other);
+	REQUIRE(LWT::startCreate(ctx, other, shape).empty());
+	waitForBuild(world);
+	CHECK(world.registry().get<LandscapeWorldComponent>(other).pack != first);
+	std::error_code ec;
+	fs::remove(world.registry().get<LandscapeWorldComponent>(other).pack, ec);
+	fs::remove(first, ec);
+}
+
+// ── The Landscape mode on a tile world (topic 355, step 8) ──────────────────────────────────────────────
+// A stroke lives in the edit overlay, megabytes of tiles, not in the world's snapshot: the editor's history keeps the session's
+// place with every entry (EditorUndo::setExternalState), so Ctrl+Z takes a stroke back between any other edits.
+TEST_CASE("landscape mode on tiles: a brush stroke is one step of the editor's undo history, in order with scene edits")
+{
+	HE::ProceduralLandscapeParams p;   // the real tile: the default runtime settings are made for it
+	p.tilesX = p.tilesZ = 12;
+	const auto edits = std::make_shared<HE::LandscapeEditSource>(std::make_shared<HE::ProceduralLandscapeSource>(p));
+	HE::LandscapeRuntime rt;
+	REQUIRE(rt.begin(edits, HE::LandscapeRuntimeConfig{}));
+	const glm::dvec3 cam(3000.0, 900.0, 3000.0);
+	for (int i = 0; i < 30000 && !rt.store()->settled(); ++i)
+	{
+		rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.store()->settled());
+	HE::LandscapeEditSession session(rt, *edits);
+
+	HorizonWorld world;
+	const Entity box = world.createEntity("Box");
+	world.registry().get_or_emplace<TransformComponent>(box).position = { 1.0f, 0.0f, 0.0f };
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([&] { return session.position(); }, [&](uint64_t at) { session.moveTo(at); });
+
+	const double bx = 5.5 * 512.0, bz = 5.5 * 512.0;
+	const auto ground = [&] {
+		float h = 0.0f;
+		REQUIRE(session.focus(bx, bz, 30.0));
+		REQUIRE(session.heightAt(bx, bz, h));
+		return h;
+	};
+	const auto boxX = [&] {
+		for (auto e : world.registry().view<TransformComponent>()) return world.registry().get<TransformComponent>(e).position.x;
+		return -1.0f;
+	};
+	const auto stroke = [&](float by) {
+		undo.snapshotNow("Sculpt Landscape");     // what the brush does when the button goes down
+		REQUIRE(session.focus(bx, bz, 30.0));
+		session.beginStroke();
+		TerrainComponent& tc = session.terrain();
+		const uint32_t mid = tc.resolution / 2;
+		tc.sculptHeights[static_cast<size_t>(mid) * tc.resolution + mid] += by;
+		session.endStroke();
+	};
+	const float h0 = ground();
+	stroke(60.0f);                                 // 1: a stroke
+	const float h1 = ground();
+	REQUIRE(h1 > h0 + 30.0f);
+	undo.snapshotNow("Move");                      // 2: a scene edit
+	for (auto e : world.registry().view<TransformComponent>()) world.registry().get<TransformComponent>(e).position.x = 7.0f;
+	stroke(60.0f);                                 // 3: another stroke
+	const float h2 = ground();
+	REQUIRE(h2 > h1 + 30.0f);
+	CHECK(undo.undoDepth() == 3);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+
+	REQUIRE(undo.undo());                          // takes stroke 3 back, nothing else
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(7.0f));
+	REQUIRE(undo.undo());                          // the move
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(1.0f));
+	REQUIRE(undo.undo());                          // stroke 1
+	CHECK(ground() == doctest::Approx(h0).epsilon(0.001));
+	CHECK_FALSE(undo.canUndo());
+
+	REQUIRE(undo.redoSteps(3));                    // all three at once: the session goes straight to its last place
+	CHECK(ground() == doctest::Approx(h2).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(7.0f));
+	REQUIRE(undo.undoSteps(2));                    // back over a stroke and the move in one jump
+	CHECK(ground() == doctest::Approx(h1).epsilon(0.001));
+	CHECK(boxX() == doctest::Approx(1.0f));
+}
+
+TEST_CASE("landscape mode on tiles: the mode's panel shows its five tabs and the brush for a tile world; the Details section sends there")
+{
+	Harness h;
+	const fs::path dir = tempDir("mode");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+	const auto modeShot = [&] {
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+		ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+		TerrainTools::renderPanel(ctx);
+		ImGui::End();
+		ImGui::Render();
+		return he_ui::rasterize(ImGui::GetDrawData(), W, H);
+	};
+	CHECK(LWT::hasTileWorld(world));
+
+	// No pack open yet: the tabs and one sentence, not the form that creates a single landscape.
+	LWT::setRuntime(nullptr);
+	const he_ui::Image empty = modeShot();
+	dump(empty, "landscape_mode_tiles_no_pack.bmp");
+	const int emptyInk = ink(empty);
+	CHECK(emptyInk > 500);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mode.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);   // before the pack opens, as the editor does: an editable runtime opens it with the edit overlay
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+	const he_ui::Image sculpt = modeShot();
+	dump(sculpt, "landscape_mode_tiles_sculpt.bmp");
+	// The other four tabs, each clicked on the strip and shot, then back to Sculpt for the stroke below.
+	{
+		ImGuiIO& io = ImGui::GetIO();
+		const auto clickTab = [&](int tab) {
+			io.AddMousePosEvent((float(tab) + 0.5f) * float(W) / 5.0f, 47.0f);
+			io.AddMouseButtonEvent(0, true);
+			modeShot();
+			io.AddMouseButtonEvent(0, false);
+			modeShot();
+			io.AddMousePosEvent(-100.0f, -100.0f);
+			return modeShot();
+		};
+		const char* names[] = { "landscape_mode_tiles_paint.bmp", "landscape_mode_tiles_foliage.bmp", "landscape_mode_tiles_water.bmp",
+		                        "landscape_mode_tiles_setup.bmp" };
+		for (int t = 1; t <= 4; ++t)
+		{
+			const he_ui::Image tab = clickTab(t);
+			dump(tab, names[t - 1]);
+			CHECK(tab.rgba != sculpt.rgba);
+		}
+		CHECK(clickTab(0).rgba == sculpt.rgba);
+	}
+	// the brush rows are there: the picture below the tab strip is another one
+	int changed = 0;
+	for (int y = 60; y < 400; ++y)
+		for (int x = 0; x < sculpt.width; ++x)
+		{
+			uint8_t r0, g0, b0, a0, r1, g1, b1, a1;
+			empty.pixel(x, y, r0, g0, b0, a0);
+			sculpt.pixel(x, y, r1, g1, b1, a1);
+			changed += (r0 != r1 || g0 != g1 || b0 != b1) ? 1 : 0;
+		}
+	CHECK(changed > 4000);
+	CHECK((LWT::editPosition() >> 32) != 0);              // a session exists (its epoch rides in the upper half) ...
+	CHECK((LWT::editPosition() & 0xFFFFFFFFull) == 0);    // ... and stands at its start
+
+	// The Details section has no brush of its own any more: its picture does not change with the mode's tab.
+	const he_ui::Image section = drawSectionShot(ctx, land);
+	dump(section, "landscape_section_no_brush.bmp");
+	CHECK(ink(section) > 1000);
+
+	// ── A stroke through the real brush (brushInViewport), in the Landscape mode, with the editor's own history ──
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(W * 0.5f, H * 0.5f);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const auto place = [] { return LWT::editPosition() & 0xFFFFFFFFull; };
+	REQUIRE(place() == 0);
+	frame(false);
+	for (int i = 0; i < 6; ++i) frame(true);      // the button held: one stroke of Raise
+	frame(false);
+	CHECK(place() == 1);
+	CHECK(rt.edits()->editedKeys().size() >= 1);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+	REQUIRE(undo.undo());                         // Ctrl+Z: the world is loaded again AND the stroke is taken back
+	CHECK(place() == 0);
+	CHECK(LWT::hasTileWorld(world));              // the landscape's entity came back with the snapshot
+	REQUIRE(undo.redo());
+	CHECK(place() == 1);
+
+	// A scene that still has its single landscape: the click is that brush's, this one stays out.
+	const Entity old = world.createEntity("Terrain");
+	world.registry().emplace<TerrainComponent>(old);
+	for (int i = 0; i < 4; ++i) frame(true);
+	frame(false);
+	CHECK(place() == 1);
+	CHECK(undo.undoDepth() == 1);
+
+	// An entry of a session that is gone (the pack reopened) is not a place in the present one.
+	const uint64_t stale = LWT::editPosition();
+	LWT::setRuntime(&rt);                          // makes a new session, as a rebuilt pack does
+	CHECK(place() == 0);
+	LWT::moveEditTo(stale);
+	CHECK(place() == 0);
+
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape mode on tiles: the Mountain tool grows a formation in the dragged area on release, not on the click")
+{
+	Harness h;
+	const fs::path dir = tempDir("mountain");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mountain.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	LWT::setTool(7);   // Mountain, drawModeTab's own numbering (kToolNames)
+
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](float mx, float my, bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(mx, my);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const float cx = float(W) * 0.5f, cy = float(H) * 0.5f;
+
+	// A fresh probe session of the same runtime for each read (independent of the brush's own, and never reused: a session
+	// that already fits a query keeps its own cached region, which would hide what another session just undid).
+	const auto groundNear1000 = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		float out = 0.0f;
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		REQUIRE(probe.heightAt(1000.0, 1000.0, out));
+		return out;
+	};
+	const auto edited = [&] { return rt.edits()->editedKeys().size(); };
+
+	// A click (press and release at the same pixel): one undo entry (every stroke takes one, win or not), but nothing on
+	// the ground moves — the drag was zero, under growMountain's one-metre floor.
+	frame(cx, cy, false);
+	frame(cx, cy, true);
+	frame(cx, cy, false);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Generate Mountain");
+	CHECK(edited() == 0);
+	REQUIRE(undo.undo());
+	CHECK(undo.undoDepth() == 0);
+
+	// A real drag (press, move about 60 m at this camera's distance, release): grows a formation at the press point and
+	// writes it back, one undo entry.
+	frame(cx, cy, false);
+	frame(cx, cy, true);
+	frame(cx + 20.0f, cy, true);
+	frame(cx + 20.0f, cy, false);
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Generate Mountain");
+	CHECK(edited() >= 1);
+	const float after = groundNear1000();
+	REQUIRE(undo.undo());                      // takes the mountain back
+	CHECK(edited() == 0);
+	const float before = groundNear1000();
+	CHECK(after > before + 10.0f);              // a real rise near the press point, out of mountainHeight's 120 m default
+
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape mode on tiles: Mountain's seed and Rectangle shape, the Foliage target density, the Water brush's level and Erase switch")
+{
+	Harness h;
+	const fs::path dir = tempDir("brushrows");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "rows.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	const LWT::Brush defaults;
+	LWT::Brush& b = LWT::brush();
+	b = defaults;
+
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const auto frame = [&](float mx, float my, bool down) {
+		ImGuiIO& io = ImGui::GetIO();
+		io.AddMousePosEvent(mx, my);
+		io.AddMouseButtonEvent(ImGuiMouseButton_Left, down);
+		ImGui::NewFrame();
+		LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+		ImGui::EndFrame();
+	};
+	const float cx = float(W) * 0.5f, cy = float(H) * 0.5f;
+	const auto drag = [&](float dx, float dy) {
+		frame(cx, cy, false);
+		frame(cx, cy, true);
+		frame(cx + dx, cy + dy, true);
+		frame(cx + dx, cy + dy, false);
+	};
+	const auto hold = [&](int frames) {
+		frame(cx, cy, false);
+		for (int i = 0; i < frames; ++i) frame(cx, cy, true);
+		frame(cx, cy, false);
+	};
+	const auto groundNear1000 = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		float out = 0.0f;
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		REQUIRE(probe.heightAt(1000.0, 1000.0, out));
+		return out;
+	};
+	const auto edited = [&] { return rt.edits()->editedKeys().size(); };
+
+	// ── Mountain: the shown seed makes the mountain, and counts on by one ──
+	LWT::setTool(7);
+	b.mountainSeed = 7;
+	drag(20.0f, 0.0f);
+	const float first = groundNear1000();
+	CHECK(b.mountainSeed == 8);
+	REQUIRE(undo.undo());
+	const float flat = groundNear1000();
+	CHECK(first > flat + 10.0f);
+	b.mountainSeed = 7;
+	drag(20.0f, 0.0f);
+	CHECK(groundNear1000() == first);            // the same seed, the same drag: the same mountain
+	REQUIRE(undo.undo());
+	b.mountainSeed = 12345;
+	drag(20.0f, 0.0f);
+	CHECK(groundNear1000() != first);            // another seed is another mountain
+	REQUIRE(undo.undo());
+
+	// Rectangle: corner to corner. A drag along one axis has no area and grows nothing (as a Circle it is a radius, above).
+	b.mountainShape = 1;
+	drag(20.0f, 0.0f);
+	CHECK(edited() == 0);
+	REQUIRE(undo.undo());
+	drag(20.0f, 20.0f);
+	CHECK(edited() >= 1);
+	REQUIRE(undo.undo());
+	CHECK(edited() == 0);
+	b.mountainShape = 0;
+
+	// ── Foliage: the brush pulls the mask toward the target density, not always to nothing ──
+	const auto foliageMin = [&] {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		int low = 255;
+		for (uint8_t v : probe.foliageDensity()) low = std::min(low, static_cast<int>(v));
+		return low;
+	};
+	LWT::setTool(9);
+	b.strength = 5.0f;
+	b.foliageTarget = 0.5f;
+	hold(40);
+	const int half = foliageMin();
+	CHECK(half > 100);
+	CHECK(half < 150);
+	REQUIRE(undo.undo());
+	b.foliageTarget = 0.0f;
+	hold(40);
+	CHECK(foliageMin() < 20);
+	REQUIRE(undo.undo());
+
+	// ── Water: a typed level, and the Erase switch ──
+	const auto wetCells = [&](float* level) {
+		size_t wet = 0;
+		for (const HE::LandscapeTileKey& key : rt.edits()->editedKeys())
+		{
+			const HE::LandscapeTilePtr tile = rt.edits()->edited(key);
+			if (!tile || !tile->hasWater()) continue;
+			for (size_t i = 0; i < tile->waterCoverage.size(); ++i)
+			{
+				if (tile->waterCoverage[i] == 0) continue;
+				++wet;
+				if (level)
+					if (const HE::LandscapeWaterBody* body = rt.edits()->water()->find(tile->waterOwner[i])) *level = body->level;
+			}
+		}
+		return wet;
+	};
+	LWT::setTool(10);
+	b.waterLevelFromGround = false;
+	b.waterLevel = flat + 3.0f;
+	hold(20);
+	CHECK(undo.undoLabel() == "Paint Water");
+	float level = -1.0e9f;
+	const size_t painted = wetCells(&level);
+	CHECK(painted > 0);
+	CHECK(level == doctest::Approx(flat + 3.0f).epsilon(0.001));
+	b.waterErase = true;                         // the switch, without Ctrl
+	hold(40);
+	CHECK(undo.undoLabel() == "Erase Water");
+	CHECK(wetCells(nullptr) < painted);
+
+	// The stream switches reach the brush, and what they make of the body is in the water table (version 2 carries it).
+	REQUIRE(undo.undo());
+	REQUIRE(undo.undo());
+	b.waterErase = false;
+	b.waterLevelFromGround = true;
+	b.waterFollowSlope = true;
+	b.waterFlowFromSlope = true;
+	hold(20);
+	bool stream = false, flowAuto = false;
+	for (const HE::LandscapeWaterBody& body : rt.edits()->water()->bodies) { stream = stream || body.stream; flowAuto = flowAuto || body.flowAuto; }
+	CHECK(stream);
+	CHECK(flowAuto);
+
+	b = defaults;
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape mode on tiles: the water table stands in as a terrain for the bodies panel; what the panel changed is one step, nothing changed is none")
+{
+	Harness h;
+	const fs::path dir = tempDir("waterstandin");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "standin.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+
+	HE::LandscapeWaterTable table;
+	HE::LandscapeWaterBody lake;
+	lake.id = 3;
+	lake.level = 12.5f;
+	lake.polygon = { { 9000.25, 100.0 }, { 9100.25, 100.0 }, { 9050.25, 200.0 } };   // far out: a float would round it
+	table.bodies.push_back(lake);
+	rt.edits()->setWaterTable(table);
+
+	// Nothing touched: no step, the same table.
+	TerrainComponent tc;
+	REQUIRE(LWT::waterStandIn(tc));
+	REQUIRE(tc.water.bodies.size() == 1);
+	CHECK(tc.water.bodies[0].level == doctest::Approx(12.5f));
+	const uint64_t start = LWT::editPosition();
+	const HE::LandscapeWaterTable* was = rt.edits()->water();
+	LWT::waterStandInDone(tc);
+	CHECK(LWT::editPosition() == start);
+	CHECK(rt.edits()->water() == was);
+
+	// A body's switch and the field's setting: one step, the outline keeps its doubles, and undo takes it back.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies[0].physics.enabled = false;
+	tc.water.clipToGround = false;
+	LWT::waterStandInDone(tc);
+	CHECK(LWT::editPosition() == start + 1);
+	REQUIRE(rt.edits()->water()->find(3));
+	CHECK(!rt.edits()->water()->find(3)->physics.enabled);
+	CHECK(!rt.edits()->water()->clipToGround);
+	CHECK(rt.edits()->water()->find(3)->polygon[0].x == 9000.25);
+	LWT::moveEditTo(start);
+	CHECK(rt.edits()->water()->find(3)->physics.enabled);
+	CHECK(rt.edits()->water()->clipToGround);
+
+	// The Water tab draws the lake's row through the single landscape's panel, and drawing alone is no edit (a stand-in that did
+	// not round-trip exactly would add a step a frame).
+	{
+		ContextBits bits;
+		AppContext ctx = bits.make();
+		ctx.world = &world;
+		const auto tabShot = [&] {
+			ImGui::NewFrame();
+			ImGui::SetNextWindowPos(ImVec2(0, 0));
+			ImGui::SetNextWindowSize(ImVec2(float(W), float(H)));
+			ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+			LWT::drawModeTab(ctx, 3);
+			ImGui::End();
+			ImGui::Render();
+			return he_ui::rasterize(ImGui::GetDrawData(), W, H);
+		};
+		// The Setup tab's rows (Apply Group Meshes, Mix Texture Groups) draw for a tile world too.
+		ImGui::NewFrame();
+		ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+		LWT::drawModeTab(ctx, 4);
+		ImGui::End();
+		ImGui::Render();
+		// The Foliage tab: without a Foliage component the single landscape's "Add Foliage Layer" row, with one its layer rows.
+		for (int pass = 0; pass < 2; ++pass)
+		{
+			ImGui::NewFrame();
+			ImGui::Begin("Landscape", nullptr, ImGuiWindowFlags_NoSavedSettings);
+			LWT::drawModeTab(ctx, 2);
+			ImGui::End();
+			ImGui::Render();
+			if (pass == 0) world.registry().emplace<FoliageComponent>(land, FoliageComponent{});
+		}
+		tabShot();
+		const he_ui::Image with = tabShot();
+		dump(with, "landscape_tiles_water_bodies.bmp");
+		CHECK(LWT::editPosition() == start);
+		rt.edits()->setWaterTable(HE::LandscapeWaterTable{});
+		tabShot();
+		const he_ui::Image without = tabShot();
+		int changed = 0;                          // the body's row and its switches
+		for (int y = 0; y < with.height; ++y)
+			for (int x = 0; x < with.width; ++x)
+			{
+				uint8_t r0, g0, b0, a0, r1, g1, b1, a1;
+				with.pixel(x, y, r0, g0, b0, a0);
+				without.pixel(x, y, r1, g1, b1, a1);
+				changed += (r0 != r1 || g0 != g1 || b0 != b1) ? 1 : 0;
+			}
+		CHECK(changed > 1500);
+		rt.edits()->setWaterTable(table);
+	}
+
+	// A stand-in made before someone else wrote the table is stale and writes nothing.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies.clear();
+	rt.edits()->setWaterTable(table);
+	LWT::waterStandInDone(tc);
+	CHECK(rt.edits()->water()->find(3));
+
+	// Clear All Water: the row leaves the table.
+	REQUIRE(LWT::waterStandIn(tc));
+	tc.water.bodies.clear();
+	LWT::waterStandInDone(tc);
+	CHECK(rt.edits()->water()->bodies.empty());
+
+	LWT::setRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+TEST_CASE("landscape mode on tiles: a job over every tile (Fill World With Layer) bakes the edits into the pack, removes their file, and the runtime opens the pack again")
+{
+	Harness h;
+	const fs::path dir = tempDir("packjob");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	const std::string packPath = (dir / "job.hlp").string();
+	REQUIRE(LWT::startGenerate(world, land, packPath, gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	const auto settle = [&] {
+		for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+		{
+			rt.update(world, 0.016f);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	};
+	settle();
+	REQUIRE(rt.active());
+
+	// An edit that is only in memory: a water table with one body. The job saves it first and bakes it in.
+	HE::LandscapeWaterTable table;
+	HE::LandscapeWaterBody lake;
+	lake.id = 2;
+	lake.level = 40.0f;
+	table.bodies.push_back(lake);
+	rt.edits()->setWaterTable(table);
+	REQUIRE(LWT::editsUnsaved());
+
+	REQUIRE(LWT::startPackJob(world, "Filling the world with the layer", HE::landscapeFillLayerChange(3, false), nullptr).empty());
+	CHECK(LWT::buildRunning());
+	CHECK(!LWT::startPackJob(world, "again", HE::landscapeFillLayerChange(1, false), nullptr).empty());   // one at a time
+	waitForBuild(world);
+	CHECK(!LWT::buildRunning());
+	CHECK(!fs::exists(HE::landscapeEditsFile(packPath)));
+	{
+		std::string err;
+		const auto pack = HE::LandscapePackSource::open(packPath, &err);
+		REQUIRE_MESSAGE(pack, err);
+		REQUIRE(pack->water());
+		CHECK(pack->water()->find(2));
+		HE::LandscapeTile t;
+		REQUIRE(pack->load({ 1, 1 }, -1, t));
+		const size_t ch = static_cast<size_t>(t.geometry.channels);
+		bool filled = true;
+		for (size_t i = 0; i + ch <= t.weights[0].size(); i += ch)
+			for (size_t k = 0; k < ch; ++k) filled = filled && t.weights[0][i + k] == (k == 3 ? 255 : 0);
+		CHECK(filled);
+	}
+	// The component was switched off and on (pump): the runtime lets go of the old file and opens the new one.
+	for (int i = 0; i < 10; ++i) { LWT::pump(world); rt.update(world, 0.016f); }
+	settle();
+	REQUIRE(rt.active());
+	CHECK(!LWT::editsUnsaved());
+	REQUIRE(rt.edits()->water());
+	CHECK(rt.edits()->water()->find(2));
+
+	// A job's scene side (the group mix sets the component's base group) happens when the pack is written, not before.
+	bool sceneSide = false;
+	REQUIRE(LWT::startPackJob(world, "Mixing the texture groups", HE::landscapeGroupMixChange(2), nullptr, [&](HorizonWorld&) { sceneSide = true; }).empty());
+	CHECK(!sceneSide);
+	waitForBuild(world);
+	CHECK(sceneSide);
+	{
+		std::string err;
+		const auto pack = HE::LandscapePackSource::open(packPath, &err);
+		REQUIRE_MESSAGE(pack, err);
+		HE::LandscapeTile t;
+		REQUIRE(pack->load({ 0, 0 }, -1, t));
+		if (t.geometry.channels == 12) CHECK(t.weights[0][10] == 255);
+	}
+	for (int i = 0; i < 10; ++i) { LWT::pump(world); rt.update(world, 0.016f); }
+	settle();
+
+	LWT::setRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+// ── The MCP terrain tools on a tile world (topic 355, step 10) ───────────────────────────────────────────────────────────
+// Wired the way EditorApplication wires them: LandscapeWorldTools::mcpTileGround is the hook, so this is the app's path and not a rig's.
+TEST_CASE("mcp terrain tools on tiles: read, sculpt, paint and a lake go through the edit session, each one step of the undo history")
+{
+	using nlohmann::json;
+	using HE::Ed::ToolResult;
+	Harness h;
+	const fs::path dir = tempDir("mcptiles");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 2;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "mcp.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t at) { LWT::moveEditTo(at); });
+	HE::Ed::EditorCommands cmds;
+	cmds.setWorld(&world);
+	bool playing = false;
+	HE::Ed::McpToolRegistry registry;
+	HE::Ed::McpTerrainHooks hooks;
+	hooks.tiles = LWT::mcpTileGround(&undo, [&] { return playing; });
+	HE::Ed::registerTerrainTools(registry, cmds, std::move(hooks));
+	const auto call = [&](const char* name, json args) {
+		const HE::Ed::McpTool* t = registry.find(name);
+		REQUIRE(t != nullptr);
+		return t->handler(args);
+	};
+	const std::string id = HE::Ed::uuidOf(world, land);
+	const auto groundAt = [&](double x, double z) {
+		const ToolResult r = call("terrain_heightmap", json{ { "uuid", id }, { "minX", x - 8 }, { "maxX", x + 8 }, { "minZ", z - 8 }, { "maxZ", z + 8 }, { "samples", 3 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["source"] == "tiles");
+		return r.content["heights"][4].get<float>();
+	};
+
+	// Listed as editable, with the world's bounds.
+	{
+		const ToolResult r = call("terrain_info", json{ { "uuid", id } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		REQUIRE(r.content["tileLandscapes"].size() == 1);
+		CHECK(r.content["tileLandscapes"][0]["editable"] == true);
+		CHECK(r.content["tileLandscapes"][0]["bounds"]["maxX"].get<double>() == doctest::Approx(1024.0));
+	}
+
+	// A raise: the ground follows, one undo step, and undo takes it back.
+	const float h0 = groundAt(300.0, 300.0);
+	{
+		const ToolResult r = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "op", "raise" }, { "amount", 10.0 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"].get<int>() > 0);
+		CHECK(r.content["heightAtCenter"].get<float>() == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+	}
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+	CHECK(undo.undoDepth() == 1);
+	CHECK(undo.undoLabel() == "Sculpt Landscape");
+	REQUIRE(undo.undo());
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0).epsilon(0.001));
+	REQUIRE(undo.redo());
+	CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));
+
+	// Nothing moved: no step. A height no tile can store, an area off the world and play mode are refused in words.
+	{
+		const ToolResult none = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "amount", 0.0 } });
+		REQUIRE_MESSAGE(!none.isError, none.content.dump());
+		CHECK(none.content["changed"] == 0);
+		CHECK(undo.undoDepth() == 1);
+		CHECK(call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "op", "set" }, { "height", 1.0e6 } }).isError);
+		CHECK(call("terrain_sculpt", json{ { "uuid", id }, { "x", -5000.0 }, { "z", 300.0 } }).isError);
+		playing = true;
+		const ToolResult play = call("terrain_sculpt", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 } });
+		CHECK(play.isError);
+		CHECK(play.errorCode == "play_mode");
+		CHECK(groundAt(300.0, 300.0) == doctest::Approx(h0 + 10.0f).epsilon(0.01));   // reading is not refused while the game plays
+		playing = false;
+		CHECK(undo.undoDepth() == 1);
+	}
+
+	// Paint: the layer is at the brush centre afterwards.
+	{
+		const ToolResult r = call("terrain_paint", json{ { "uuid", id }, { "x", 300.0 }, { "z", 300.0 }, { "layer", 2 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"] == true);
+		CHECK(r.content["mixAtCenter"][2].get<float>() > 0.9f);
+		CHECK(undo.undoLabel() == "Paint Landscape");
+	}
+
+	// A world with mixed texture groups: the region is made with the world's mix, as the mode's own brush makes it.
+	{
+		for (auto e : world.registry().view<LandscapeWorldComponent>()) world.registry().get<LandscapeWorldComponent>(e).mixBaseGroup = 0;
+		const ToolResult r = call("terrain_paint", json{ { "uuid", id }, { "x", 420.0 }, { "z", 300.0 }, { "layer", 1 }, { "radius", 12.0 } });
+		REQUIRE_MESSAGE(!r.isError, r.content.dump());
+		CHECK(r.content["changed"] == true);
+		CHECK(r.content["mixAtCenter"][1].get<float>() > 0.5f);   // the rest is the groups' share layers, which the paint leaves alone
+		for (auto e : world.registry().view<LandscapeWorldComponent>()) world.registry().get<LandscapeWorldComponent>(e).mixBaseGroup = -1;
+	}
+
+	// A lake from a closed spline: the world's table gets the body, linked to the spline; removing it takes the link away.
+	{
+		const Entity shore = world.createEntity("Shore");
+		world.registry().emplace<TransformComponent>(shore);
+		SplineComponent sc;
+		sc.closed = true;
+		for (int i = 0; i < 16; ++i)
+			sc.controlPoints.emplace_back(700.0f + 30.0f * std::cos(0.3927f * i), 0.0f, 700.0f + 30.0f * std::sin(0.3927f * i));
+		world.registry().emplace<SplineComponent>(shore, std::move(sc));
+		const std::string sp = HE::Ed::uuidOf(world, shore);
+
+		const ToolResult made = call("terrain_lake", json{ { "uuid", id }, { "spline", sp }, { "above", 1.0 }, { "depth", 3.0 } });
+		REQUIRE_MESSAGE(!made.isError, made.content.dump());
+		CHECK(made.content["changed"] == true);
+		CHECK(made.content["body"].get<int>() > 0);
+		CHECK(undo.undoLabel() == "Create Lake");
+		REQUIRE(rt.edits()->water());
+		CHECK(rt.edits()->water()->bodies.size() == 1);
+		CHECK(HE::Ed::uuidOf(world, HE::water::lake::linkOf(world, shore).terrain) == id);   // by uuid: undo made the entity again
+
+		CHECK(call("terrain_lake", json{ { "uuid", id }, { "spline", sp } }).isError);   // already a lake
+		const ToolResult gone = call("terrain_lake", json{ { "uuid", id }, { "spline", sp }, { "action", "remove" } });
+		REQUIRE_MESSAGE(!gone.isError, gone.content.dump());
+		CHECK(gone.content["body"] == made.content["body"]);
+		CHECK((HE::water::lake::linkOf(world, shore).body == HE::water::kNoBody));
+	}
+	LWT::setRuntime(nullptr);
 }

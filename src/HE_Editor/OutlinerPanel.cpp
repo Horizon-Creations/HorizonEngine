@@ -6,6 +6,7 @@
 #include "EditorHelp.h"                  // scopes for the context and create menus
 #include "EditorTheme.h"                 // the accent the prefab badge is drawn in
 #include <HorizonScene/HorizonScene.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>   // a lake spline is grouped under the tile landscape
 #include <HorizonScene/EntityVisibility.h> // what the eye on a row flips, and reads
 #include <HorizonScene/EntityActive.h>     // the Details panel's Active switch dims a row
 #include <ContentManager/ContentManager.h> // the prefab badge names the asset
@@ -156,11 +157,10 @@ namespace
                 // Thema 174 Schritt 14's "not a flat list" ask. Parenting alone
                 // has nothing to misalign; a second reparent just moves the
                 // still-bare spline again, same as any other preset.
-                for (auto te : world.registry().view<TerrainComponent>())
-                {
-                    world.reparentEntity(e, te);
-                    break;
-                }
+                entt::entity land = entt::null;
+                for (auto te : world.registry().view<LandscapeWorldComponent>()) { land = te; break; }
+                for (auto te : world.registry().view<TerrainComponent>()) { land = te; break; }   // a scene with both: the single one's tools have it
+                if (land != entt::null) world.reparentEntity(e, land);
                 break;
             }
             default: break;

@@ -111,7 +111,6 @@ inline size_t fillFoliageLayer(FoliageLayer& layer, const std::vector<Level>& ch
         tightest = std::min(tightest, layer.lods[i].distance - layer.lods[i - 1].distance);
     layer.lodHysteresis = std::clamp(tightest * 0.1f, 1.0f, 10.0f);
 
-    layer.dirty = true;
     return layer.lods.size();
 }
 
@@ -136,7 +135,6 @@ inline bool applyImpostorLevel(FoliageLayer& layer, HE::UUID card, HE::UUID mate
         {
             last.meshAssetId     = card;
             last.materialAssetId = material;
-            layer.dirty = true;
             return true;
         }
     }
@@ -151,7 +149,6 @@ inline bool applyImpostorLevel(FoliageLayer& layer, HE::UUID card, HE::UUID mate
     if (d.distance >= layer.drawDistance) return false;
     d.density = lodDensityFor(layer.lods.size());
     layer.lods.push_back(d);
-    layer.dirty = true;
     return true;
 }
 

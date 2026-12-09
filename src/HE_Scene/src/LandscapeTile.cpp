@@ -167,6 +167,7 @@ struct Header
 	int               hLevels = 0, wLevels = 0;
 	bool              water = false;   // flag bit 1: two streams after the weights
 	bool              foliage = false; // flag bit 2: one stream after those (a reader from before it stops before it and loses nothing else)
+	bool              foliageMasks = false; // flag bit 3: the layers' own masks after that, the same way
 };
 
 bool readHeader(const uint8_t* d, size_t size, Header& h, std::string* error)
@@ -179,6 +180,7 @@ bool readHeader(const uint8_t* d, size_t size, Header& h, std::string* error)
 	h.codec.predictor = (d[6] & 1) != 0;
 	h.water           = (d[6] & 2) != 0;
 	h.foliage         = (d[6] & 4) != 0;
+	h.foliageMasks    = (d[6] & 8) != 0;
 	h.hLevels         = d[7];
 	h.wLevels         = d[8];
 	h.geometry.channels = d[9];
@@ -229,6 +231,7 @@ size_t LandscapeTile::bytes() const
 	for (const auto& h : heights) s += h.size() * 2;
 	for (const auto& w : weights) s += w.size();
 	s += waterCoverage.size() + waterOwner.size() * 2 + foliageDensity.size();
+	for (const LandscapeFoliageMask& m : foliageMasks) s += m.density.size();
 	return s;
 }
 
@@ -299,7 +302,14 @@ std::vector<uint8_t> encodeLandscapeTile(const LandscapeTile& tile, LandscapeCod
 	out.push_back(static_cast<uint8_t>(codec.backend));
 	const bool water = tile.hasWater() && tile.waterCoverage.size() == static_cast<size_t>(g.weightDim(0)) * g.weightDim(0);
 	const bool foliage = tile.foliageDensity.size() == static_cast<size_t>(g.weightDim(0)) * g.weightDim(0);
-	out.push_back(static_cast<uint8_t>((codec.predictor ? 1 : 0) | (water ? 2 : 0) | (foliage ? 4 : 0)));
+	// The layers' own masks: the valid ones, at most 255, each id once (the first wins).
+	std::vector<const LandscapeFoliageMask*> masks;
+	for (const LandscapeFoliageMask& m : tile.foliageMasks)
+	{
+		if (!m.valid() || masks.size() >= 255) continue;
+		if (std::none_of(masks.begin(), masks.end(), [&](const LandscapeFoliageMask* o) { return o->id == m.id; })) masks.push_back(&m);
+	}
+	out.push_back(static_cast<uint8_t>((codec.predictor ? 1 : 0) | (water ? 2 : 0) | (foliage ? 4 : 0) | (masks.empty() ? 0 : 8)));
 	out.push_back(static_cast<uint8_t>(g.heightLevels()));
 	out.push_back(static_cast<uint8_t>(g.weightLevels()));
 	out.push_back(g.channels);
@@ -341,6 +351,17 @@ std::vector<uint8_t> encodeLandscapeTile(const LandscapeTile& tile, LandscapeCod
 		const int w = g.weightDim(0);
 		if (codec.predictor) { weightForward(tile.foliageDensity, w, w, 1, tmp); stream(tmp.data(), tmp.size()); }
 		else stream(tile.foliageDensity.data(), tile.foliageDensity.size());
+	}
+	if (!masks.empty())
+	{
+		out.push_back(static_cast<uint8_t>(masks.size()));
+		for (const LandscapeFoliageMask* m : masks)
+		{
+			out.push_back(m->id);
+			put16(out, m->side);
+			if (codec.predictor) { weightForward(m->density, m->side, m->side, 1, tmp); stream(tmp.data(), tmp.size()); }
+			else stream(m->density.data(), m->density.size());
+		}
 	}
 	return out;
 }
@@ -429,6 +450,29 @@ bool decodeLandscapeTile(const uint8_t* data, size_t size, LandscapeTile& out, i
 		if (!decompress(h.codec.backend, p, stored, raw.data(), texels)) return fail(error, "tile foliage stream is corrupt");
 		if (h.codec.predictor) weightInverse(raw.data(), w, w, 1, out.foliageDensity);
 		else out.foliageDensity = raw;
+	}
+	if (h.foliageMasks && wl > 0)
+	{
+		if (size - pos < 1) return fail(error, "tile foliage masks run past the blob");
+		const int count = data[pos++];
+		for (int i = 0; i < count; ++i)
+		{
+			if (size - pos < 3) return fail(error, "tile foliage mask header runs past the blob");
+			LandscapeFoliageMask m;
+			m.id = data[pos];
+			m.side = get16(data + pos + 1);
+			pos += 3;
+			if (m.id == 0 || m.side == 0 || m.side > 4096) return fail(error, "tile foliage mask is not valid");
+			const size_t texels = static_cast<size_t>(m.side) * m.side;
+			const uint8_t* p = nullptr; uint32_t stored = 0;
+			if (!next(texels, p, stored)) return false;
+			raw.resize(texels);
+			if (!decompress(h.codec.backend, p, stored, raw.data(), texels)) return fail(error, "tile foliage mask stream is corrupt");
+			if (h.codec.predictor) weightInverse(raw.data(), m.side, m.side, 1, m.density);
+			else m.density = raw;
+			if (out.foliageMask(m.id) == nullptr) out.foliageMasks.push_back(std::move(m));
+		}
+		std::sort(out.foliageMasks.begin(), out.foliageMasks.end(), [](const LandscapeFoliageMask& a, const LandscapeFoliageMask& b) { return a.id < b.id; });
 	}
 	return true;
 }

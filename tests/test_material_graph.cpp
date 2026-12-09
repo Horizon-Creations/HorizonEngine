@@ -2051,6 +2051,11 @@ TEST_CASE("tile landscape variant on D3D: the HLSL of the patch vertex and of th
 		// the landscape's images are read without a filter: no live sampler of theirs, the dead ones on s0
 		CHECK(fr.at("_heLsSlotTable_sampler") == "s0");
 		CHECK(fr.at("_heLsTileWeights0_sampler") == "s0");
+		// the baked far image (HE_LS_FAR) behind them, filtered: the one live sampler on s0 (heLandscapeWeights, s0's live user
+		// elsewhere, is gone in this variant); D3D12's landscape table covers t47..t56 (kLandscapeSrvCount)
+		CHECK(fr.at("heLsFarImage") == t(L::kHlslLandscapeFirstSrv + 9));
+		CHECK(fr.at("_heLsFarImage_sampler") == "s0");
+		CHECK(f.source.find("_heLandscapeWeights_sampler") == std::string::npos);
 		// nothing of the landscape's lands on a register a material binds (its own rows end at t46)
 		for (const auto& [name, reg] : fr)
 			if (name.rfind("heLs", 0) == 0) CHECK_MESSAGE(std::atoi(reg.c_str() + 1) >= static_cast<int>(L::kHlslLandscapeFirstSrv), name, " ", reg);
@@ -2125,6 +2130,12 @@ TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragm
 	}
 	const auto& spv = lib.landscapeFragment(0x326, gen.glsl, B::SpirV, false);
 	CHECK_MESSAGE(spv.ok, "landscapeFragment (SPIR-V) failed: ", spv.log);
+	// Vulkan's far image (HE_LS_FAR) has no sampler, like the nine before it: the fragment stage is at sixteen samplers on
+	// MoltenVK already. The variant filters it by hand and never asks for a sampler read of it.
+	const std::string spvFar = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, /*separateImages=*/true, false, /*farImage=*/true);
+	CHECK(spvFar.find("#define HE_LS_FAR_FETCH 1") != std::string::npos);
+	CHECK(spvFar.find("binding = 62) uniform texture2D heLsFarImage;") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, false, /*filtered=*/true, /*farImage=*/true).find("HE_LS_FAR_FETCH 1") == std::string::npos);
 }
 
 TEST_CASE("UI quad vertex cross-compiles for Metal and GL")
@@ -9894,4 +9905,38 @@ TEST_CASE("FillMaterialWind: the quality lane is the material quality + 1, and 0
 	CHECK(IRenderer::MaterialQualityLevel() == 2);
 
 	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 2 });   // leave the process at full quality
+}
+
+TEST_CASE("Far image follows the season: summer bake, live ground colour from weather2.z (Thema 330 step 6)")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	HE_TEST::RvtOffScope rvtOff;
+	// A season material gets the recolouring in its far early-out; the summer-only material does not.
+	const HE::MatShaderGen seasons = HE::generateFragment(
+		HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, HE::AutoLandscapeGroupId::Mountains, false, false, true).graph,
+		HE::weatherFunctionLoader());
+	REQUIRE(seasons.glsl.find("heLight.weather2.y") != std::string::npos);
+	const std::string far = HE::MaterialShaderLibrary::landscapeFragmentSource(seasons.glsl, false, true, /*farImage=*/true);
+	CHECK(far.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	const HE::MatShaderGen plain = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("weather2.z") == std::string::npos);
+	// It compiles where the far image is drawn.
+	HE::MaterialShaderLibrary lib;
+	for (const B b : { B::Metal, B::SpirV })
+	{
+		const auto& f = lib.landscapeFragment(0x330, seasons.glsl, b, false);
+		CHECK_MESSAGE(f.ok, "landscapeFragment failed: ", f.log);
+	}
+
+	// The packing, decoded the way the shader does: within one step of 6/127 in log2 (about 3 %).
+	CHECK(HE::PackLandscapeSeasonGroundTint(glm::vec3(1.0f)) == 0.0f);
+	const glm::vec3 tint(0.45f, 0.34f, 2.4f);
+	const float packed = HE::PackLandscapeSeasonGroundTint(tint);
+	CHECK(std::isfinite(packed));
+	CHECK(packed >= 1.0f);
+	CHECK(packed < 2.0f);
+	uint32_t q;
+	std::memcpy(&q, &packed, sizeof(q));
+	const glm::vec3 back = glm::exp2(glm::vec3(float((q >> 14) & 127u), float((q >> 7) & 127u), float(q & 127u)) * (6.0f / 127.0f) - 3.0f);
+	for (int i = 0; i < 3; ++i) CHECK(std::fabs(std::log2(back[i] / tint[i])) <= 3.0f / 127.0f + 1e-4f);
 }

@@ -993,9 +993,8 @@ TEST_CASE("Built-in sun/moon lights mirror the Sky's authored colour and brightn
 	}
 }
 
-// Terrain chunks are regenerated from the TerrainComponent and are invisible to
-// the TerrainSystem without their marker component — a serialised one is a frozen
-// second landscape nothing will ever update or delete.
+// Terrain chunks an old scene wrote out: without their marker component a
+// serialised one is a frozen second landscape nothing will ever update or delete.
 TEST_CASE("Loading a scene with serialised terrain chunks drops them")
 {
 	const fs::path file = fs::temp_directory_path() / "he_test_ghost_chunks.hescene";

@@ -22,6 +22,7 @@
 #include <HorizonScene/Components/ParticleSystemComponent.h>
 #include <HorizonScene/Components/ScriptComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
+#include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/NavMeshComponent.h>
 #include <HorizonScene/Components/CameraComponent.h>
@@ -214,7 +215,8 @@ namespace
 			count(tut::Comp::Collider,       reg.view<ColliderComponent>().size());
 			count(tut::Comp::ParticleSystem, reg.view<ParticleSystemComponent>().size());
 			count(tut::Comp::Script,         reg.view<ScriptComponent>().size());
-			count(tut::Comp::Terrain,        reg.view<TerrainComponent>().size());
+			// A landscape is a tile world since Create Landscape makes one (topic 355); a scene from before may hold the single one.
+			count(tut::Comp::Terrain,        reg.view<TerrainComponent>().size() + reg.view<LandscapeWorldComponent>().size());
 			count(tut::Comp::Foliage,        reg.view<FoliageComponent>().size());
 			count(tut::Comp::NavMesh,        reg.view<NavMeshComponent>().size());
 			count(tut::Comp::Camera,         reg.view<CameraComponent>().size());

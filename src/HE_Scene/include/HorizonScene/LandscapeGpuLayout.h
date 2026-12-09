@@ -46,6 +46,15 @@ struct LandscapeTileImageLayout
 void landscapePackTile(const LandscapeTile& tile, const LandscapeTileImageLayout& layout, std::vector<uint16_t>& heights,
                        std::vector<std::vector<uint8_t>>& pages);
 
+// A tile's image bytes, made beside its load (LandscapeStoreConfig::packForGpu) and handed to the renderer once: the frame that
+// uploads the tile moves them out (LandscapeTile::packed), so the main thread no longer packs up to eight tiles a frame (2 ms at
+// the 95th percentile of a 300 m/s flight, topic 355).
+struct LandscapePackedTile
+{
+	std::vector<uint16_t>             heights;
+	std::vector<std::vector<uint8_t>> pages;
+};
+
 struct LandscapeCoarseImageLayout
 {
 	struct Grid { int w = 0, h = 0, rowOffset = 0; };

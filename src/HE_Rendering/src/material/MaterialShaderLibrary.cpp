@@ -7,6 +7,7 @@
 #include "FogVolumeShaderSource.h"
 #include <HorizonRendering/LandscapeShaderSource.h>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
+#include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
 
 #include <cstdio>
 #include <cstdlib>
@@ -1761,7 +1762,12 @@ vec3 heLsNormal(ivec2 g, int s, float cell)
 
 void main()
 {
-    ivec2 ij = ivec2(gl_VertexIndex % 65, gl_VertexIndex / 65);
+    // A skirt vertex (LandscapePatchMesh::skirtIndices): the grid vertex t along one of six lines, a quarter cell lower. Its
+    // normal, uv and morph are the grid vertex's, so the wall is shaded like the ground's edge it hangs from.
+    bool skirt = gl_VertexIndex >= 4225;
+    int sk = skirt ? gl_VertexIndex - 4225 : 0;
+    int skLine = sk / 65, skT = sk % 65;
+    ivec2 ij = !skirt ? ivec2(gl_VertexIndex % 65, gl_VertexIndex / 65) : (skLine < 3 ? ivec2(skT, 32 * skLine) : ivec2(32 * (skLine - 3), skT));
     float cell = uPatchPos.z / 64.0;
     vec2 xz = uPatchPos.xy + vec2(ij) * cell;
     ivec2 g = uPatch.yz + ij;
@@ -1782,6 +1788,7 @@ void main()
     }
     vec3 n = heLsNormal(g, 1, cell);
     if (m > 0.0) n = normalize(mix(n, heLsNormal(g, 2, cell), m));
+    if (skirt) h -= 0.25 * cell;
 
     // The top node of the quadtree is bigger than the world. The landscape's own shader discards the fragments beyond the edge; here
     // the vertices beyond it are pulled ONTO it instead (those triangles collapse), because a material fragment that can discard
@@ -1795,7 +1802,16 @@ void main()
     vWorldPos = rel;
     vWorldLo  = rel;   // already relative to the landscape's origin: nothing to split off
     vWorldHi  = vec3(0.0);
+    // HE_LS_CLIP_CAMERA_RELATIVE: uViewProj takes the position relative to the camera (the backend folded uCameraRel.xyz into
+    // it, in double). The product of the origin-relative position cancels numbers of the size of the camera's distance from
+    // the origin; the picture survives that, the depth does not: it lives in the small difference of z and w (2 * near), and
+    // a rounding of millimetres there is metres of depth. 50 km out, the deferred resolve read the ground's position metres
+    // off and the ground shadowed itself in bands along its triangles (Catania, 30.11.).
+#ifdef HE_LS_CLIP_CAMERA_RELATIVE
+    gl_Position = uViewProj * vec4(rel - uCameraRel.xyz, 1.0);
+#else
     gl_Position = uViewProj * vec4(rel, 1.0);
+#endif
 }
 )";
 
@@ -1830,6 +1846,9 @@ void heLsFind()
     heLsTile = clamp(ivec2(vUV * float(heLsSide())), ivec2(0), tiles - ivec2(1));
     int mask = int(uHeightInfo.w) - 1;
     heLsSlot = texelFetch(heLsSlotTable, ivec2(heLsTile.x & mask, heLsTile.y & mask), 0).r;
+    // The table is toroidal: in a world wider than it, a tile half a window or more from the camera is not in the atlas (see kLandscapeFS).
+    ivec2 away = abs(heLsTile - ivec2(floor((uCameraRel.xz + uOrigin.xz) / uWorld.z)));
+    if (max(uHeightInfo.y, uHeightInfo.z) > uHeightInfo.w && max(away.x, away.y) >= int(uHeightInfo.w) / 2) heLsSlot = 65535u;
     heLsFound = true;
 }
 vec4 heLsTexel(int page, ivec2 p)
@@ -1894,6 +1913,48 @@ vec4 heLsWeightLod(vec2 uv, float lod) { return heLsWeight(uv); }
 // that only where the image has one page. Here it always has three, so the value is never used: nothing is read for it. (Read
 // like the others it was the most expensive read of the fragment: its uv, taken as one over three pages, lands in another tile.)
 vec4 heLsWeightOnePage(vec2 uv) { return vec4(0.0); }
+#ifdef HE_LS_FAR
+// The baked far image (HorizonScene/LandscapeFarMap.h), over the render window: rgb = what the layer blend comes to, a = AO. A tile
+// that is not in the atlas (beyond it, or still streaming) is drawn from it alone, as the fixed blend does: without it such a fragment
+// evaluated the whole material over the coarse weights, the cost of the far ground from high up (topic 355, step 4). uTile.w = 1: the
+// world has one (the backend's landscape class sets it with the image). Metal and D3D11/D3D12 (the slot: the MSL / HLSL pins).
+layout(set = 0, binding = 62) uniform sampler2D heLsFarImage;
+#ifdef HE_LS_FAR_FETCH
+// Vulkan: the image has no sampler, like the nine before it (the fragment stage is at the device's sampler limit where that is
+// sixteen), so the linear read through its mips is done by hand: four fetches on each of two levels, clamped at the edge.
+vec4 heLsFarTap(vec2 uv, int lod)
+{
+    ivec2 sz = textureSize(heLsFarImage, lod), hi = sz - 1;
+    vec2 p = uv * vec2(sz) - 0.5;
+    ivec2 i = ivec2(floor(p));
+    vec2 f = p - vec2(i);
+    return mix(mix(texelFetch(heLsFarImage, clamp(i, ivec2(0), hi), lod), texelFetch(heLsFarImage, clamp(i + ivec2(1, 0), ivec2(0), hi), lod), f.x),
+               mix(texelFetch(heLsFarImage, clamp(i + ivec2(0, 1), ivec2(0), hi), lod), texelFetch(heLsFarImage, clamp(i + ivec2(1, 1), ivec2(0), hi), lod), f.x), f.y);
+}
+vec4 heLsFarRead(vec2 uv, vec2 dx, vec2 dy)
+{
+    vec2 sz = vec2(textureSize(heLsFarImage, 0));
+    int last = textureQueryLevels(heLsFarImage) - 1;
+    float lod = clamp(0.5 * log2(max(max(dot(dx * sz, dx * sz), dot(dy * sz, dy * sz)), 1e-12)), 0.0, float(last));
+    int l0 = int(lod);
+    return mix(heLsFarTap(uv, l0), heLsFarTap(uv, min(l0 + 1, last)), lod - float(l0));
+}
+#else
+#define heLsFarRead(uv, dx, dy) textureGrad(heLsFarImage, uv, dx, dy)
+#endif
+bool heLsFar(out vec4 c)
+{
+    c = vec4(0.0);
+    // The gradients before the branch on the slot: the quads along the atlas's edge diverge there, and an implicit one inside it is
+    // undefined (it showed as a bright line on the tile steps of that edge).
+    vec2 fuv = vUV * float(heLsSide()) / vec2(uHeightInfo.y, uHeightInfo.z);
+    vec2 fdx = dFdx(fuv), fdy = dFdy(fuv);
+    heLsFind();
+    if (heLsSlot != 65535u || uTile.w == 0) return false;
+    c = heLsFarRead(fuv, fdx, fdy);
+    return true;
+}
+#endif
 )";
 
 void replaceAll(std::string& s, std::string_view from, std::string_view to)
@@ -1917,7 +1978,7 @@ std::string landscapeSeparateImages(std::string head)
 }
 } // namespace
 
-std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant)
+std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant, bool clipCameraRelative)
 {
     const std::string_view vs = HE::glsl::kLandscapeVS, marker = "//#LANDSCAPE_BODY#";
     const size_t at = vs.find(marker), mainAt = vs.find("void main()");
@@ -1925,12 +1986,13 @@ std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstan
     // the height functions of the landscape's own vertex stage, as they are
     // The push-constant form is Vulkan's, and so are the sampler-less images.
     return std::string("#version 450\n") + (patchAsPushConstant ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
+         + (clipCameraRelative ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
          + kLandscapeGlobalsBlock + (patchAsPushConstant ? kLandscapePatchPush : kLandscapePatchBlock)
          + (patchAsPushConstant ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
          + std::string(vs.substr(at + marker.size(), mainAt - at - marker.size())) + kLandscapeMaterialVertexMain;
 }
 
-std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& glsl, bool separateImages, bool filtered)
+std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& glsl, bool separateImages, bool filtered, bool farImage)
 {
     std::string s = glsl;
     // The block goes behind the varyings (the first use of the weights is in main); a material that reads no weights gets the block
@@ -1955,6 +2017,57 @@ std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& gl
         // a texture without a sampler cannot be filtered)
         s.insert(eol + 1, separateImages ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "#define HE_LS_FILTERED 1\n");
     }
+    // The far image (HE_LS_FAR, heLsFar): a fragment whose tile is not in the atlas writes the image's colour, lit like the ground
+    // (the geometric normal, rough, not metallic), and returns before the graph. Only into the two variants the ground is drawn with:
+    // the lit forward one and the G-buffer one; anything else (a page of the virtual texture) keeps the material whole.
+    if (farImage)
+    {
+        const bool gbuffer = s.find("oGB0 =") != std::string::npos && s.find("heOctEncode(") != std::string::npos;
+        const bool forward = !gbuffer && s.find("oColor =") != std::string::npos && s.find("heLitP(") != std::string::npos
+                          && s.find("heApplyFog(") != std::string::npos;
+        const std::string_view mainOpen = "void main() {\n";
+        const size_t mainAt = s.find(mainOpen);
+        const size_t vpos = s.find("#version");
+        const size_t eol  = vpos == std::string::npos ? std::string::npos : s.find('\n', vpos);
+        if ((gbuffer || forward) && mainAt != std::string::npos && eol != std::string::npos && eol < mainAt)
+        {
+            // The weather's snow, colour only: the image holds the painted layers and the height snow as baked, the Snow Cover of the
+            // weather is live. MF_WeatherSnow without the relief's height bias (32 m texels have none to speak of), laid over the image
+            // like the material lays it over the ground (a + b - ab), in the material's own Snow Color and Snow Max Slope, and like
+            // there only on the automatic share of the ground (layer 0, "Auto": the R of weight page 0; a painted layer stays as
+            // painted). Only for a material that has both and reads the weather (the auto landscape); any other draws the image alone.
+            const auto paramExpr = [&s](const char* name) -> std::string {
+                const size_t at = s.find(std::string("; // param: ") + name + "\n");
+                if (at == std::string::npos) return {};
+                const size_t line = s.rfind('\n', at);
+                const size_t eq = s.find(" = ", line == std::string::npos ? 0 : line);
+                return eq == std::string::npos || eq > at ? std::string() : s.substr(eq + 3, at - eq - 3);
+            };
+            const std::string col = paramExpr(kAutoLandscapeParamSnowColor), maxSlope = paramExpr(kAutoLandscapeParamSnowMaxSlope);
+            const std::string snow = (col.empty() || maxSlope.empty() || s.find("heLight.weather") == std::string::npos) ? std::string()
+                : "heFar.rgb = mix(heFar.rgb, " + col + ", smoothstep(0.0, 0.3, clamp(heLight.weather.w, 0.0, 1.0)) * (1.0 - smoothstep("
+                  + maxSlope + ", " + maxSlope + " + 0.1, 1.0 - normalize(vNormal).y)) * heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r); ";
+            // The season (Thema 330 step 6), like the weather: the image is baked in summer (RvtLandscape::renderTileGroundImage)
+            // and the ground share of it (the automatic share, not rock) takes the season's ground colour against summer's, a
+            // factor the extractor works out from the material's season blocks (SetLandscapeSeasonGroundTint) and packs into
+            // heLight.weather2.z: three log2 ratios, 7 bits each, in the mantissa; 0 = as baked. Before the snow, which lies on
+            // top. Only for a material that reads the season (the Season node reads weather2.y) and has the rock rule.
+            const std::string rockSlope = paramExpr(kAutoLandscapeParamRockSlope), rockBlend = paramExpr(kAutoLandscapeParamRockBlend);
+            const std::string season = (rockSlope.empty() || rockBlend.empty() || s.find("heLight.weather2.y") == std::string::npos) ? std::string()
+                : "if (heLight.weather2.z > 0.0) { uint heQ = floatBitsToUint(heLight.weather2.z); "
+                  "vec3 heT = exp2(vec3(float((heQ >> 14u) & 127u), float((heQ >> 7u) & 127u), float(heQ & 127u)) * (6.0 / 127.0) - 3.0); "
+                  "float heG = (1.0 - smoothstep(" + rockSlope + ", " + rockSlope + " + max(" + rockBlend + ", 1e-3), 1.0 - normalize(vNormal).y)) "
+                  "* heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r; heFar.rgb *= mix(vec3(1.0), heT, heG); } ";
+            const std::string body = gbuffer
+                ? "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oGB0 = vec4(heFar.rgb, 0.0); "
+                  "oGB1 = vec4(heOctEncode(normalize(vNormal)) * 0.5 + 0.5, 0.9, 0.5); oGB2 = vec4(0.0, 0.0, 0.0, heFar.a); "
+                  "oGB3 = vec4(gl_FragCoord.z, 0.0, 0.0, 0.0); return; } }\n"
+                : "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oColor = vec4(heApplyFog(heLitP(heFar.rgb, normalize(vNormal), 0.0, 0.9, "
+                  "vWorldPos, 0.5, heFar.a), vWorldPos), 1.0); return; } }\n";
+            s.insert(mainAt + mainOpen.size(), body);
+            s.insert(eol + 1, separateImages ? "#define HE_LS_FAR 1\n#define HE_LS_FAR_FETCH 1\n" : "#define HE_LS_FAR 1\n");
+        }
+    }
     return s;
 }
 
@@ -1965,7 +2078,8 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::landscapeVertex(Ba
 
     using namespace he::shaderc;
     Compiled out;
-    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV);
+    // Metal's landscape hands a camera-relative matrix (MetalLandscape::encode); the other backends the origin-relative one.
+    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV, /*clipCameraRelative=*/backend == Backend::Metal);
     if (src.empty()) out.log = "landscapeVertex: kLandscapeVS has no body marker";
     else if (backend == Backend::Metal)
     {
@@ -2040,6 +2154,7 @@ std::string buildDeferredResolveSource(bool tile, bool clustered)
     vec4 depthParams;   // x = uv→NDC y sign, y/z = NDC-z scale/bias, w = debug view
     vec4 clusterParams; // x/y/z = cluster grid dims, w = gridZ / log(far/near)
     vec4 clusterCamFwd; // xyz = camera forward (view-z), w = cluster near plane
+    vec4 camOrigin;     // xyz = added to the reconstructed position (0, or the camera when invViewProj is camera-relative)
 } heResolve;
 // Inverse of the preamble's heOctEncode (signed octahedral, Meyer et al. 2010).
 // Lives here rather than in the preamble so the drift-guarded preamble blocks
@@ -2188,7 +2303,7 @@ vec3 heClusterLighting(vec3 P, vec3 Nin, vec3 baseColor, float metallic,
                      (uv.y * 2.0 - 1.0) * heResolve.depthParams.x,
                      d * heResolve.depthParams.y + heResolve.depthParams.z, 1.0);
     vec4 wp = heResolve.invViewProj * clip;
-    vec3 P  = wp.xyz / max(wp.w, 1e-8);
+    vec3 P  = wp.xyz / max(wp.w, 1e-8) + heResolve.camOrigin.xyz;
     vec3 N  = heOctDecode(g1.rg * 2.0 - 1.0);
     int dbg = int(heResolve.depthParams.w);
     if (dbg == 1) { oColor = vec4(g0.rgb, 1.0); return; }               // BaseColor
@@ -2712,6 +2827,7 @@ layout(std140, set = 0, binding = 23) uniform HeResolve {
     vec4 depthParams;
     vec4 clusterParams;
     vec4 clusterCamFwd;
+    vec4 camOrigin;
 } heResolve;
 vec3 heOctDecode(vec2 f) {
     vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
@@ -2734,7 +2850,7 @@ void main() {
                      (uv.y * 2.0 - 1.0) * heResolve.depthParams.x,
                      d * heResolve.depthParams.y + heResolve.depthParams.z, 1.0);
     vec4 wp = heResolve.invViewProj * clip;
-    vec3 P  = wp.xyz / max(wp.w, 1e-8);
+    vec3 P  = wp.xyz / max(wp.w, 1e-8) + heResolve.camOrigin.xyz;
     vec3 n  = heOctDecode(g1.rg * 2.0 - 1.0);
     vec3 V  = normalize(heLight.camPos.xyz - P);
     // ── SYNC: heLitP's weather/material split + ambSpec term, line-for-line —
@@ -3493,8 +3609,12 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
     // The landscape variant: the same text with its weights read from the tile atlas (landscapeFragmentSource).
     // Metal reads the weight pages FILTERED: its inline samplers are linear and cost no sampler slot. Vulkan's images have no
     // sampler at all (see landscapeSeparateImages), and an OpenGL landscape's weight textures are made nearest.
+    // The far image (HE_LS_FAR) on Metal, D3D11/D3D12 (HLSL), Vulkan (binding 62 as written) and OpenGL (by its name,
+    // OpenGLLandscape::draw); HE_LS_FAR=0 leaves it out (the A/B of landscape_gpu_check and the witnesses).
+    static const bool lsFar = [] { const char* e = std::getenv("HE_LS_FAR"); return !(e && *e == '0'); }();
     const std::string landscapeText = landscape ? landscapeFragmentSource(glslIn, /*separateImages=*/backend == Backend::SpirV,
-                                                                          /*filtered=*/backend == Backend::Metal) : std::string();
+                                                                          /*filtered=*/backend == Backend::Metal,
+                                                                          /*farImage=*/lsFar) : std::string();
     const std::string& glsl = landscape ? landscapeText : glslIn;
     if (landscape && landscapeText.empty())
     {
@@ -3678,6 +3798,10 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             pins.push_back({ Stage::Fragment, 0, 51, 13 });
             for (uint32_t i = 0; i < 6; ++i) pins.push_back({ Stage::Fragment, 0, 52 + i, 25 + i });
             for (uint32_t b = 51; b <= 57; ++b) mslOpts.constexprLinearSamplers.push_back({ 0u, b });
+            // The far image (HE_LS_FAR) on texture 31, read filtered through its mips by an inline sampler. Apple GPUs and the Mac
+            // family take 128 textures a stage (31 was the old argument table's end, which "25-30, the last free ones" above meant).
+            pins.push_back({ Stage::Fragment, 0, 62, 31 });
+            mslOpts.constexprMipLinearSamplers.push_back({ 0u, 62u });
         }
         // The RVT lookup may read cold (block-compressed) pages on Metal: HE_RVT_COLD declares the three cold arrays and the branch
         // (RvtLookup.h). HE_RVT_COLD=0 leaves it out of the shader (the hot-only A/B, and a Mac without ASTC sampling).
@@ -3695,6 +3819,16 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             if (rvtCold) defs += "#define HE_RVT_COLD 1\n";
             if (rvtPack) defs += "#define HE_RVT_RGNORMAL 1\n";
             if (rvtFeedback) defs += "#define HE_RVT_FEEDBACK 1\n";
+            // HE_RVT_FEEDBACK_VERTICAL=1: vertical faces report pages again (RvtLookup.h), the A/B of leaving them out.
+            static const bool rvtVertical = [] { const char* e = std::getenv("HE_RVT_FEEDBACK_VERTICAL"); return e && *e == '1'; }();
+            if (rvtVertical) defs += "#define HE_RVT_FEEDBACK_VERTICAL 1\n";
+            // A fragment that writes the feedback buffer has a side effect, so its depth test would come AFTER it: every hidden
+            // fragment ran the whole material and reported pages nobody sees (the ground's skirts under the ground among them).
+            // Tested first, only what is seen runs (the tile ground's G-buffer pass: 5.2 -> 4.0 ms, topic 355). Not for a fragment
+            // that discards or writes its own depth: the test would have stored the depth already. HE_RVT_FEEDBACK_EARLY=0: the A/B.
+            static const bool earlyTests = [] { const char* e = std::getenv("HE_RVT_FEEDBACK_EARLY"); return !(e && *e == '0'); }();
+            if (rvtFeedback && earlyTests && withCold.find("discard") == std::string::npos && withCold.find("gl_FragDepth") == std::string::npos)
+                defs += "layout(early_fragment_tests) in;\n";
             if (eol != std::string::npos) withCold.insert(eol + 1, defs);
             out = toCompiled(compileMslPinned(withCold, Stage::Fragment, pins, mslOpts));
         }
@@ -3831,6 +3965,10 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
                 pins.push_back({ Stage::Fragment, 0, static_cast<uint32_t>(52 + p), static_cast<uint32_t>(kHlslLandscapeFirstSrv + 3 + p), 0 });   // heLsTileWeights
                 pins.push_back({ Stage::Fragment, 0, static_cast<uint32_t>(55 + p), static_cast<uint32_t>(kHlslLandscapeFirstSrv + 6 + p), 0 });   // heLsCoarseWeights
             }
+            // The far image (HE_LS_FAR) behind them on t56, read FILTERED through its mips: the one live sampler on s0. This variant
+            // replaces heLandscapeWeights, s0's live user in every other material, so only dead SamplerStates share it here. D3D12's
+            // static s0 is linear + mips, clamped; D3D11Landscape::drawPatches binds the far image's own sampler there.
+            pins.push_back({ Stage::Fragment, 0, 62, kHlslLandscapeFirstSrv + 9, 0 });   // heLsFarImage
         }
         out = toCompiled(compileHlslPinned(withRvtWin(injected, /*allowCold=*/true), Stage::Fragment, pins));
     }

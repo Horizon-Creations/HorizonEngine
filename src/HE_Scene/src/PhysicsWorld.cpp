@@ -53,7 +53,6 @@ JPH_SUPPRESS_WARNINGS
 #include "HorizonScene/PhysicsWorld.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/EntityActive.h"   // the "Active" switch: no body for what is off
-#include "HorizonScene/TerrainMeshGenerator.h"
 #include "HorizonScene/TransformHierarchy.h"
 #include "HorizonScene/WaterQuery.h"
 #include "HorizonScene/WaterRipples.h"
@@ -65,7 +64,6 @@ JPH_SUPPRESS_WARNINGS
 #include "HorizonScene/Components/EntityIdComponent.h"
 #include "HorizonScene/Components/MeshComponent.h"
 #include "HorizonScene/Components/LODComponent.h"
-#include "HorizonScene/Components/TerrainComponent.h"
 
 #include <glm/gtc/quaternion.hpp>
 #include <atomic>
@@ -1077,11 +1075,11 @@ void writeBackWorldPose(HorizonWorld& world, Entity entity, TransformComponent& 
 // ─── Collision shapes ─────────────────────────────────────────────────────────
 namespace {
 
-// A built collider plus the one thing the caller cannot see from the shape: two
-// of the six shapes are surfaces, not solids, and Jolt cannot simulate them as
-// anything but static (MeshShape::MustBeStatic and HeightFieldShape::
-// MustBeStatic both return true). Jolt does not ENFORCE that — it simply
-// integrates a body with meaningless inertia — so the engine has to.
+// A built collider plus the one thing the caller cannot see from the shape: a
+// triangle mesh is a surface, not a solid, and Jolt cannot simulate it as
+// anything but static (MeshShape::MustBeStatic returns true). Jolt does not
+// ENFORCE that — it simply integrates a body with meaningless inertia — so the
+// engine has to.
 struct ColliderBuild
 {
     JPH::ShapeSettings::ShapeResult result;
@@ -1260,87 +1258,6 @@ JPH::ShapeSettings::ShapeResult buildConvexHullShape(const StaticMeshAsset& mesh
     return failed;
 }
 
-// Static collider for a landscape, straight from the height field the chunk
-// meshes are generated from.
-//
-// ONE field for the whole terrain, not one per chunk. Three reasons, all of them
-// in the surrounding code: the chunk meshes carry downward SKIRTS to hide LOD
-// cracks (as colliders those are invisible walls at every chunk seam), the chunk
-// entities are destroyed and rebuilt whenever the grid changes while a terrain
-// body outlives that, and the body budget (Impl::kMaxBodies) is shared by the
-// entire world.
-//
-// `worldScale` is the landscape entity's scale from its world matrix, and it has
-// to be applied HERE rather than left to the body: the chunk meshes are child
-// entities, so they inherit that scale through the hierarchy and are drawn at it.
-// A field built from tc.sizeX/sizeZ alone gave a scaled landscape visible ground
-// in one place and collision in another.
-JPH::ShapeSettings::ShapeResult buildHeightFieldShape(const TerrainComponent& tc,
-                                                      const glm::vec3&        worldScale,
-                                                      uint32_t                entityId)
-{
-    // TerrainSystem snaps the authored resolution to 2ⁿ+1 so chunk LOD0 vertices
-    // land exactly on field samples. Reproduce that here on a LOCAL COPY: the
-    // physics build can run before the terrain has ever ticked (initialize() at
-    // scene start), and a component this class mutated behind TerrainSystem's
-    // back would be a second author of the same data.
-    uint32_t res   = std::clamp(tc.resolution, 2u, kTerrainMaxResolution);
-    uint32_t cells = res - 1, p = 1;
-    while (p < cells) p <<= 1;
-    const uint32_t snapped = p + 1;
-
-    std::vector<float> field = computeTerrainHeightField(tc);
-    if (snapped != res && field.size() == static_cast<std::size_t>(res) * res)
-    {
-        field = resampleHeightField(field, res, snapped);
-        res   = snapped;
-    }
-
-    // Jolt needs sampleCount / blockSize >= 2 and the smallest block size is 2,
-    // so a 2×2 field (a single quad) is below its floor. Resample rather than
-    // refuse: the terrain is a legal one, it is just tiny.
-    if (res < 3 && field.size() == static_cast<std::size_t>(res) * res)
-    {
-        field = resampleHeightField(field, res, 3);
-        res   = 3;
-    }
-
-    JPH::ShapeSettings::ShapeResult failed;
-    if (field.size() != static_cast<std::size_t>(res) * res)
-    {
-        failed.SetError("terrain height field size does not match its resolution");
-        return failed;
-    }
-
-    // A MIRRORED landscape is not representable here: the field is a grid of
-    // heights, so a negative X or Z scale would flip the surface's normals and
-    // drop the player through a floor that is visibly there. Magnitudes, and say
-    // so — a silent mirror is the failure this whole build path was audited for.
-    if (worldScale.x < 0.0f || worldScale.y < 0.0f || worldScale.z < 0.0f)
-        HE_LOG_WARN(Physics, "Entity %u: a landscape with a negative scale cannot be mirrored "
-                             "into a height field — the collider uses the magnitudes "
-                             "(%.3f, %.3f, %.3f) and will not match a mirrored terrain",
-                    entityId, static_cast<double>(worldScale.x),
-                    static_cast<double>(worldScale.y), static_cast<double>(worldScale.z));
-    // Clamped rather than trusted: a zero-scaled axis collapses the field into a
-    // line, and Jolt builds that without complaint.
-    const glm::vec3 s = glm::max(glm::abs(worldScale), glm::vec3(1.0e-4f));
-
-    // Jolt's surface is offset + scale * (x, samples[y * n + x], y), and
-    // computeTerrainHeightField is row-major z*res+x in world-Y metres — so x maps
-    // to the field's x, y to its z, and the Y scale is the entity's alone.
-    const float stepX = tc.sizeX * s.x / static_cast<float>(res - 1);
-    const float stepZ = tc.sizeZ * s.z / static_cast<float>(res - 1);
-    JPH::HeightFieldShapeSettings settings(
-        field.data(),
-        JPH::Vec3(-tc.sizeX * 0.5f * s.x, 0.0f, -tc.sizeZ * 0.5f * s.z),
-        JPH::Vec3(stepX, s.y, stepZ),
-        res);
-    settings.mBlockSize = 2;   // finest culling granularity Jolt allows
-
-    return settings.Create();
-}
-
 // The one place that turns a ColliderComponent into a Jolt shape. initialize()
 // and addEntity() both come through here, because two copies of this switch
 // would be two engines' worth of collision behaviour within a release of each
@@ -1350,11 +1267,11 @@ JPH::ShapeSettings::ShapeResult buildHeightFieldShape(const TerrainComponent& tc
 // scale — a prop inside a scaled zone is drawn at the composed scale, so that is
 // the size its collider has to be.
 //
-// KNOWN LIMITATION, and it predates this: only the three shapes below that are
-// built from geometry (Mesh, Convex Hull, Height Field) and the no-collider
+// KNOWN LIMITATION, and it predates this: only the two shapes below that are
+// built from geometry (Mesh, Convex Hull) and the no-collider
 // fallback take scale into account at all. Box, Sphere and Capsule use their
 // AUTHORED dimensions and ignore scale entirely. Making those scale means
-// wrapping every shape in a JPH::ScaledShape — one decision for all six, plus a
+// wrapping every shape in a JPH::ScaledShape — one decision for all five, plus a
 // migration for every scene whose colliders were authored around the current
 // behaviour — so it is a deliberate hold, not an oversight.
 ColliderBuild buildColliderShape(const entt::registry& reg,
@@ -1456,29 +1373,6 @@ ColliderBuild buildColliderShape(const entt::registry& reg,
         break;
     }
 
-    case ColliderShape::HeightField: {
-        const auto* tc = reg.try_get<TerrainComponent>(entity);
-        if (!tc)
-        {
-            HE_LOG_ERROR(Physics, "Entity %u: Height Field collider on an entity with no "
-                                  "TerrainComponent — falling back to a box collider",
-                         entityId);
-            out.result = authoredBox();
-            break;
-        }
-        out.mustBeStatic = true;
-        out.result       = buildHeightFieldShape(*tc, worldScale, entityId);
-        if (out.result.HasError())
-        {
-            HE_LOG_ERROR(Physics, "Entity %u: terrain height field could not be built (%s) "
-                                  "— falling back to a box collider",
-                         entityId, out.result.GetError().c_str());
-            out.result       = authoredBox();
-            out.mustBeStatic = false;
-        }
-        break;
-    }
-
     case ColliderShape::Box:
         out.result = authoredBox();
         break;
@@ -1487,8 +1381,9 @@ ColliderBuild buildColliderShape(const entt::registry& reg,
         // Was `default: // Box` for all three of the original shapes, which meant
         // every value added to the enum afterwards became a silent cube. That
         // reads as "physics ignores my setting" and has no log line to find.
-        HE_LOG_ERROR(Physics, "Entity %u: unknown collider shape %u — falling back to a box "
-                              "collider; PhysicsWorld needs a case for it",
+        // The retired height-field value (5) lands here too: a scene may still hold it.
+        HE_LOG_ERROR(Physics, "Entity %u: collider shape %u is retired or unknown to this build "
+                              "— falling back to a box collider",
                      entityId, static_cast<unsigned>(col->shape));
         out.result = authoredBox();
         break;
@@ -1803,9 +1698,9 @@ bool PhysicsWorld::buildBodyFor(HorizonWorld& world, uint32_t entityId, BodyBatc
         break;
     }
 
-    // A triangle mesh and a height field are surfaces with no inside, so Jolt
-    // cannot give them mass or inertia — but it does not refuse the body either,
-    // it simulates it with nonsense. Downgrade loudly: an object that stopped
+    // A triangle mesh is a surface with no inside, so Jolt cannot give it mass or
+    // inertia — but it does not refuse the body either, it simulates it with
+    // nonsense. Downgrade loudly: an object that stopped
     // moving is a bug the author can see and fix, a body integrating garbage is
     // one they cannot.
     if (build.mustBeStatic && motionType != JPH::EMotionType::Static)
@@ -1949,67 +1844,6 @@ bool PhysicsWorld::buildCharacterFor(HorizonWorld& world, uint32_t entityId)
     // stand on.
     m_impl->characterLayer[entityId] = HELayers::encode(
         sanitizeChannel(cc->collisionLayer, entityId, "its character controller"), true);
-    return true;
-}
-
-bool PhysicsWorld::buildTerrainBodyFor(HorizonWorld& world, uint32_t entityId)
-{
-    auto&        reg    = world.registry();
-    const Entity entity = static_cast<Entity>(entityId);
-    if (!reg.valid(entity))
-        return false;
-
-    const auto* tc        = reg.try_get<TerrainComponent>(entity);
-    const auto* transform = reg.try_get<TransformComponent>(entity);
-    if (!tc || !transform)
-        return false;
-    // An authored rigid body wins: this is the fallback for the landscape
-    // NOTHING authors physics for, and buildBodyFor already covers the other
-    // case (including an explicit Height Field collider).
-    if (reg.all_of<RigidBodyComponent>(entity))
-        return false;
-
-    // World pose again: the chunk meshes are CHILDREN of this entity, so they are
-    // drawn through its world matrix. A field placed from the local transform
-    // would sit under a landscape that is anywhere but the top level.
-    const WorldPose pose = worldPoseOf(world, entity);
-
-    JPH::ShapeSettings::ShapeResult shapeResult =
-        buildHeightFieldShape(*tc, pose.scale, entityId);
-    if (shapeResult.HasError())
-    {
-        HE_LOG_ERROR(Physics, "Entity %u: landscape collider could not be built (%s) "
-                              "— things will fall through this terrain",
-                     entityId, shapeResult.GetError().c_str());
-        return false;
-    }
-
-    JPH::BodyCreationSettings bcs(
-        shapeResult.Get(),
-        JPH::RVec3(pose.position.x, pose.position.y, pose.position.z),
-        JPH::Quat(pose.rotation.x, pose.rotation.y, pose.rotation.z, pose.rotation.w),
-        JPH::EMotionType::Static,
-        // The implicit landscape gets the TERRAIN channel, not Default. Nobody
-        // has a component to write a choice into here, so the choice is made
-        // once and it is the useful one: a query that wants only the ground, or
-        // wants everything but the ground, is a common shape and needs a channel
-        // of its own to be expressible at all. With the default all-true matrix
-        // this changes no simulation.
-        HELayers::encode(HE::CollisionLayerConfig::kTerrain, false));
-    bcs.mFriction = 0.5f;   // RigidBodyComponent's default, so an authored body matches
-    bcs.mUserData = static_cast<uint64_t>(entityId);
-
-    const JPH::BodyID bodyId = m_impl->physicsSystem.GetBodyInterface().CreateAndAddBody(
-        bcs, JPH::EActivation::DontActivate);
-    if (bodyId.IsInvalid())
-    {
-        HE_LOG_ERROR(Physics, "Entity %u: landscape body creation failed — the %u-body limit "
-                              "is most likely exhausted (%zu created so far)",
-                     entityId, Impl::kMaxBodies, m_impl->entityToBody.size());
-        return false;
-    }
-
-    m_impl->entityToBody[entityId] = bodyId;
     return true;
 }
 
@@ -2498,25 +2332,12 @@ void PhysicsWorld::initialize(HorizonWorld& world)
         collect(reg.view<TransformComponent, RigidBodyComponent>());
     const std::vector<uint32_t> characters =
         collect(reg.view<TransformComponent, CharacterControllerComponent>());
-    // ── Landscapes ────────────────────────────────────────────────────────────
-    // Nothing gives a terrain entity a RigidBodyComponent — not the Create
-    // Landscape tool, not the scene loader, not the chunk generator. So every
-    // outdoor level had a floor the AI could walk on (NavigationSystem bakes the
-    // chunks into the navmesh) and the player fell straight through. The
-    // landscape gets its collider here instead of waiting for someone to author
-    // one, because a landscape you fall through is never what was meant.
-    const std::vector<uint32_t> landscapes =
-        collect(reg.view<TerrainComponent, TransformComponent>());
     const std::vector<uint32_t> jointed = collect(reg.view<JointComponent>());
 
     for (uint32_t entityId : bodies)
         buildBodyFor(world, entityId);
     for (uint32_t entityId : characters)
         buildCharacterFor(world, entityId);
-    std::size_t terrains = 0;
-    for (uint32_t entityId : landscapes)
-        if (buildTerrainBodyFor(world, entityId))
-            ++terrains;
 
     // PHASE TWO, and it has to be a second pass: a joint needs both bodies to
     // exist, and the order entt hands entities out guarantees nothing about
@@ -2550,10 +2371,9 @@ void PhysicsWorld::initialize(HorizonWorld& world)
     m_impl->physicsSystem.OptimizeBroadPhase();
     m_impl->initialized = true;
 
-    HE_LOG_INFO(Physics, "Physics world initialised: %zu rigid body/-ies (%zu landscape), "
+    HE_LOG_INFO(Physics, "Physics world initialised: %zu rigid body/-ies, "
                          "%zu character controller(s), %zu joint(s)",
-                m_impl->entityToBody.size(), terrains, m_impl->entityToCharacter.size(),
-                builtJoints);
+                m_impl->entityToBody.size(), m_impl->entityToCharacter.size(), builtJoints);
     if (m_impl->entityToBody.size() > Impl::kMaxBodies * 9 / 10)
         HE_LOG_WARN(Physics, "Body count %zu is close to the hard limit of %u",
                     m_impl->entityToBody.size(), Impl::kMaxBodies);
@@ -2586,8 +2406,6 @@ bool PhysicsWorld::addEntity(HorizonWorld& world, uint32_t entityId)
 
     bool built = buildBodyFor(world, entityId);
     built      = buildCharacterFor(world, entityId) || built;
-    if (!built)
-        built = buildTerrainBodyFor(world, entityId);
 
     // A new body may be the missing half of somebody else's joint — the second
     // link of a chain, the wall a grapple was already fired at. It may equally
@@ -2646,8 +2464,6 @@ int PhysicsWorld::addEntities(HorizonWorld& world, const std::vector<uint32_t>& 
 
         bool one = buildBodyFor(world, entityId, &batch);
         one      = buildCharacterFor(world, entityId) || one;
-        if (!one)
-            one = buildTerrainBodyFor(world, entityId);
         if (!one)
             continue;
         ++built;

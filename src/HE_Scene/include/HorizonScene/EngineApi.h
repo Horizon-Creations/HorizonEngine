@@ -886,7 +886,7 @@ namespace nav {
 // world matrix composed on the spot (HE::worldMatrixOf — never the stored one).
 //
 // WHAT RUNS WHEN. The rows change the model; the water SURFACE is built by the world
-// tick (TerrainSystem::updateTerrains), so a lake made in this frame has its sheet at
+// tick, so a lake made in this frame has its sheet at
 // the next one. Moving a lake's spline reshapes its water by itself in that same
 // tick; `reshapeLake` is for a caller that wants it now and wants the number. Nothing
 // here digs except `createLake` with dig, `createLakeAtGround` with dig and `digLake`:
@@ -896,6 +896,11 @@ namespace nav {
 // are for play-in-editor (the world is restored when play stops); an external MCP
 // client reaches the undoable form through the `terrain_lake` tool, and the pure rows
 // (bodyAt, levelAt, lakeBody, lakeSpline, wetCells) are callable from MCP as they are.
+//
+// TILE WORLD. On a tile landscape (LandscapeWorldComponent) the reading rows answer from
+// the water loaded around the camera; a place outside it reads as dry. The rows that
+// write are refused there with a log line (0 / -1 / false): that water is part of the
+// pack, and the editor changes it (the Landscape mode, the `terrain_lake` tool).
 namespace water {
     // A lake from a closed spline over a landscape: the water at `level` (world Y),
     // and with `dig` a bed `depth` metres below it with a `bank` slope back to the

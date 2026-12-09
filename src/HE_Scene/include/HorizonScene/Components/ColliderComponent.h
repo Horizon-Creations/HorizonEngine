@@ -16,9 +16,8 @@ using ColliderShape = HE::ColliderShape;
 //   Capsule      radius + height
 //   Mesh         none — the geometry IS the entity's mesh (LOD0)
 //   ConvexHull   none — the hull of that same mesh
-//   HeightField  none — the entity's TerrainComponent height field
 //
-// The last three deliberately carry NO source field of their own. Pointing a
+// The last two deliberately carry NO source field of their own. Pointing a
 // collider at some other asset (the low-poly collision mesh an artist ships
 // beside the render mesh) needs a UUID here, a serializer field, a picker row
 // and a manual entry to go with it; until all four exist a field would be data

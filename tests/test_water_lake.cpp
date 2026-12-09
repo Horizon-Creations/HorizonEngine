@@ -4,18 +4,14 @@
 #include <HorizonScene/WaterBrush.h>
 #include <HorizonScene/WaterField.h>
 #include <HorizonScene/WaterMesh.h>
-#include <HorizonScene/WaterSurface.h>
 #include <HorizonScene/TerrainSculpt.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SplineCurve.h>
 #include <HorizonScene/Components/TerrainComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/Components/SplineComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
-#include <ContentManager/ContentManager.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -259,7 +255,7 @@ TEST_CASE("Water lake dig: the ground goes down to level minus depth, never up, 
     CHECK(h(0, 0) == doctest::Approx(5.0f));                  // the pit that was deeper stays deeper
     CHECK(h(13, 0) == 10.0f);                                  // OUTSIDE the outline: bit-equal, never touched
     CHECK(h(25, 0) == 10.0f);                                  // far outside: likewise
-    CHECK(tc.regionDirty);                                     // chunks under it are rebuilt, not all of them
+    CHECK(tc.regionDirty);                                     // the ground is marked changed under it, not all of it
     CHECK_FALSE(tc.dirty);
     CHECK(tc.dirtyMaxX <= 11.0f);                               // one grid step past the outline, never past the old 4 m bank
 
@@ -470,7 +466,7 @@ TEST_CASE("Water lake reshape: moving the outline never touches the ground")
 
     REQUIRE(lake::reshape(tc, id, rect(-6, -6, 14, 8)).ok);
     CHECK(sameBits(tc.sculptHeights, dug));
-    CHECK_FALSE(tc.regionDirty);                                 // no chunk is rebuilt for the water
+    CHECK_FALSE(tc.regionDirty);                                 // the ground is not marked changed for the water
     CHECK_FALSE(tc.dirty);
     CHECK(tc.water.dirty);
 
@@ -807,8 +803,8 @@ TEST_CASE("Water lake sync: dragging a point of a dug lake moves the bed with it
         rig.points(sp).controlPoints[0].x = 10.0f + static_cast<float>(f);
         rig.tc().regionDirty = false;
         CHECK(lake::syncSplines(rig.world) == 1u);
-        CHECK(rig.tc().regionDirty);                              // the chunks under the moved bank rebuild
-        CHECK_FALSE(rig.tc().dirty);                              // and only those
+        CHECK(rig.tc().regionDirty);                              // the ground under the moved bank is marked changed
+        CHECK_FALSE(rig.tc().dirty);                              // and only there
         // The dirty rect is where the ground changed, on the dragged side: the
         // west half of the lake did not move.
         CHECK(rig.tc().dirtyMinX > -1.0f);
@@ -1053,73 +1049,6 @@ TEST_CASE("Water lake entity: remove takes the water and the link, and leaves th
     CHECK_FALSE(lake::remove(rig.world, sp));
 }
 
-// ── The world tick: the sheet follows in the same call ──────────────────────
-
-TEST_CASE("Water lake in the world: a moved spline point has its new sheet by the end of the same updateTerrains")
-{
-    Rig rig;
-    ContentManager cm{ "." };
-    const Entity sp = rig.addSpline(rect(-10, -10, 10, 10), 10.0f);
-    rig.tc().dirty = true;
-    REQUIRE(lake::create(rig.world, rig.terrain, sp, flat(10.5f)).ok);
-    TerrainSystem::updateTerrains(rig.world, cm);
-    REQUIRE_FALSE(rig.tc().dirty);
-
-    auto sheetSpan = [&](float& lo, float& hi)
-    {
-        int sheets = 0;
-        lo = 1e9f; hi = -1e9f;
-        for (auto [we, ws, wt] : rig.world.registry().view<WaterSurfaceComponent, TransformComponent>().each())
-        {
-            ++sheets;
-            const StaticMeshAsset* mesh = cm.getStaticMesh(ws.meshId);
-            REQUIRE(mesh);
-            for (size_t i = 0; i + 2 < mesh->vertices.size(); i += 3)
-            {
-                const float x = mesh->vertices[i] + wt.position.x;
-                lo = std::min(lo, x); hi = std::max(hi, x);
-            }
-        }
-        return sheets;
-    };
-    float lo = 0.0f, hi = 0.0f;
-    REQUIRE(sheetSpan(lo, hi) == 1);
-    const float hiBefore = hi;
-    CHECK(hiBefore > 9.0f);                                       // the loop through the corners bulges a little past them
-    CHECK(hiBefore < 14.0f);
-
-    rig.points(sp).controlPoints[1].x = 18.0f;
-    rig.points(sp).controlPoints[2].x = 18.0f;
-    TerrainSystem::updateTerrains(rig.world, cm);                // the sync and the surface pass, one call
-    CHECK_FALSE(rig.tc().dirty);                                  // no chunk was rebuilt for it
-    REQUIRE(sheetSpan(lo, hi) == 1);
-    CHECK(hi > hiBefore + 5.0f);                                  // the sheet reaches the dragged edge
-}
-
-// The sync runs BEFORE the chunk loop (Thema 188 Schritt 2): the bed a dragged
-// point moved is rebuilt into the chunks, and handed to the shore clipping, by the
-// end of the same call — not one frame later with the sheet clipped against the
-// old ground for that frame.
-TEST_CASE("Water lake in the world: a dragged point of a dug lake has its new ground rebuilt in the same updateTerrains")
-{
-    Rig rig;
-    ContentManager cm{ "." };
-    const Entity sp = rig.addSpline(ring(0.0f, 0.0f, 10.0f), 10.0f);
-    rig.tc().dirty = true;
-    REQUIRE(lake::create(rig.world, rig.terrain, sp, dugRound()).ok);
-    TerrainSystem::updateTerrains(rig.world, cm);
-    REQUIRE_FALSE(rig.tc().dirty);
-    REQUIRE_FALSE(rig.tc().regionDirty);
-    const std::vector<float> dug = rig.tc().sculptHeights;
-
-    rig.points(sp).controlPoints[0].x = 17.0f;
-    TerrainSystem::updateTerrains(rig.world, cm);
-    CHECK_FALSE(sameBits(rig.tc().sculptHeights, dug));           // the bed moved
-    CHECK_FALSE(rig.tc().regionDirty);                            // and its chunks were rebuilt in this call
-    CHECK_FALSE(rig.tc().dirty);                                  // as a region, not a whole regeneration
-    CHECK(terrainHeightAt(rig.tc(), 14.0f, 0.0f) < 9.0f);
-}
-
 // liftPatch checks the patch itself: even one that never went through sanitize
 // (a caller that wrote it by hand) is not applied outside the grid.
 TEST_CASE("Water lake sync: a bed patch that does not fit the grid is never applied")
@@ -1141,9 +1070,9 @@ TEST_CASE("Water lake sync: a bed patch that does not fit the grid is never appl
 
 // The cost of the drag: one point of a 100 m lake on the largest landscape
 // (1025² vertices) moved a quarter metre a frame. Each sync reads only the rect
-// the old bed and the new dig reach — not the 1025² grid — and marks for the
-// chunk rebuild only the vertices whose height ended up different, around the
-// dragged point; the far side of the lake is not rebuilt. The time is printed
+// the old bed and the new dig reach — not the 1025² grid — and marks as
+// changed only the vertices whose height ended up different, around the
+// dragged point; the far side of the lake is not marked. The time is printed
 // (Debug and Release differ by an order of magnitude), the locality is asserted.
 TEST_CASE("Water lake sync: dragging one point of a big dug lake re-digs only around that point")
 {

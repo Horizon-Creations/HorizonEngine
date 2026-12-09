@@ -35,6 +35,8 @@ public:
 		unsigned int materialProgram = 0;
 		// With materialProgram: test LEQUAL against the depth that is there and write none (the TAA velocity pass).
 		bool depthReadOnly = false;
+		// With materialProgram: the ground image the far image is baked from, never drawn from the far image itself.
+		bool noFarImage = false;
 	};
 	struct Stats
 	{

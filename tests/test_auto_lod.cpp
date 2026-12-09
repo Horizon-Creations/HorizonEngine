@@ -529,7 +529,6 @@ TEST_CASE("Auto-LOD: a chain fills a foliage layer with sorted levels, thinner f
 	CHECK(layer.lods.back().density >= 0.3f);
 	CHECK(layer.lodHysteresis >= 1.0f);
 	CHECK(layer.lodHysteresis <= 10.0f);
-	CHECK(layer.dirty);
 
 	// The cross card is opt-in and comes last; the layer's cut-off is not moved.
 	opt.crossCard = true;

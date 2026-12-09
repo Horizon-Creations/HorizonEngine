@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -50,9 +51,31 @@ struct LandscapeGeometry
 	bool operator!=(const LandscapeGeometry& o) const { return !(*this == o); }
 };
 
+// One foliage layer's own painted density over a tile (topic 355, step 8): what FoliageLayer::densityMask is on a single landscape.
+// `id` is the layer's FoliageLayer::maskId (1..255, never used twice in a scene: a deleted layer's masks stay in the pack's tiles
+// and must not become another layer's). `side` is its own raster (side x side bytes over the tile): a layer keeps the mask
+// resolution it had, whatever the paint raster is. 255 = the layer's full density, 0 = it does not grow here.
+struct LandscapeFoliageMask
+{
+	uint8_t              id = 0;
+	uint16_t             side = 0;
+	std::vector<uint8_t> density;
+	bool valid() const { return id != 0 && side != 0 && density.size() == static_cast<size_t>(side) * side; }
+	bool operator==(const LandscapeFoliageMask& o) const { return id == o.id && side == o.side && density == o.density; }
+};
+
+struct LandscapeTileRelief;
+struct LandscapePackedTile;
+
 struct LandscapeTile
 {
 	LandscapeGeometry                  geometry;
+	// What the tile would lose at a coarser level (LandscapeRelief.h), made beside the load by a store that is asked to
+	// (LandscapeStoreConfig::reliefLevels). Derived from the heights: not written, not compared. Null: nobody made it.
+	std::shared_ptr<const LandscapeTileRelief> relief;
+	// The tile in the layout of a GPU atlas layer (LandscapeGpuLayout.h), made beside the load likewise and TAKEN by the frame
+	// that uploads it (main thread only after the load; null afterwards, and for a tile nobody packed).
+	mutable std::shared_ptr<LandscapePackedTile> packed;
 	std::vector<std::vector<uint16_t>> heights;   // [level]
 	std::vector<std::vector<uint8_t>>  weights;   // [level]
 	// Water (Thema 326, step 3c), at the raster of the weights' level 0 (wTexels x wTexels, 4 m for the default tile): how much of a
@@ -64,6 +87,15 @@ struct LandscapeTile
 	// The painted foliage density, at the same raster: 255 = every foliage layer scatters as its rules say, 0 = nothing grows here.
 	// Empty = 255 everywhere (a tile nobody painted, and every tile written before this existed). One mask for all layers.
 	std::vector<uint8_t>               foliageDensity;
+	// The layers' own masks, ascending by id, at most one per id; a layer without one is 255 everywhere. A layer scatters with
+	// its own mask times foliageDensity.
+	std::vector<LandscapeFoliageMask>  foliageMasks;
+	const LandscapeFoliageMask* foliageMask(uint8_t id) const
+	{
+		for (const LandscapeFoliageMask& m : foliageMasks)
+			if (m.id == id) return &m;
+		return nullptr;
+	}
 
 	// Memory the tile holds (what the store's budget counts).
 	size_t bytes() const;
@@ -73,7 +105,7 @@ struct LandscapeTile
 	bool   operator==(const LandscapeTile& o) const
 	{
 		return geometry == o.geometry && heights == o.heights && weights == o.weights && waterCoverage == o.waterCoverage && waterOwner == o.waterOwner
-		    && foliageDensity == o.foliageDensity;
+		    && foliageDensity == o.foliageDensity && foliageMasks == o.foliageMasks;
 	}
 };
 
@@ -94,7 +126,8 @@ struct LandscapeCodec
 };
 
 // Container, little endian, format version 1:
-//   u32 magic 'HLT1' (0x31544c48)   u8 version (1)   u8 backend   u8 flags (bit 0: predictor, bit 1: water)
+//   u32 magic 'HLT1' (0x31544c48)   u8 version (1)   u8 backend
+//   u8 flags (bit 0: predictor, bit 1: water, bit 2: foliage density, bit 3: foliage layer masks)
 //   u8 heightLevels  u8 weightLevels  u8 channels  u16 hCells  u16 wTexels  f32 tileM   -> 18 bytes
 //   then heightLevels + weightLevels streams, heights first, level 0 first:
 //   u32 rawSize  u32 storedSize  storedSize bytes (compressed with `backend`)
@@ -102,6 +135,9 @@ struct LandscapeCodec
 //   the water coverage (u8 each; with the predictor the weights' row delta) and the water owner (u16 each, little endian; with the
 //   predictor the heights' plane predictor, so a constant owner is all zeros). Appended, no version bump (HAsset.h's rule for a
 //   new tail): a reader from before them stops after the weights and never looks at the flag; a blob without the flag decodes as before.
+//   With flag bit 2 one more stream follows: the foliage density (u8 each, wTexels squared; with the predictor the weights' row delta).
+//   With flag bit 3 the foliage layer masks follow that: u8 count, then per mask  u8 id  u16 side  and one stream of side x side
+//   bytes (the same transform). Appended the same way: an older reader stops before them.
 // A reader rejects an unknown version, a geometry that is not valid, a stream whose rawSize is
 // not what the geometry says, and a stored size that runs past the buffer. Never reads past `size`.
 constexpr uint32_t kLandscapeTileMagic   = 0x31544c48u;

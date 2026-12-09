@@ -31,8 +31,8 @@ class LandscapeRuntime;
 // them match the runtime and moves them with the floating origin; call it once a frame after LandscapeRuntime::update and before the
 // transforms are propagated. A world that is replaced (a scene swap) is noticed: its entities are gone with it.
 //
-// NOT here: the tessellated water (plain water is drawn), the waves' influence on buoyancy or the underwater camera (those read a water::Field
-// of a TerrainComponent, which a tile landscape does not have; LandscapeRuntime::waterSurfaceAt answers for it), shadows of the sheets.
+// NOT here: the tessellated water (plain water is drawn), shadows of the sheets. Buoyancy, the script queries and the underwater camera
+// read the region through the water index (WaterQuery.cpp, refresh), not through these entities.
 struct LandscapeProxyStats
 {
 	size_t foliageEntities = 0;

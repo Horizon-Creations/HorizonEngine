@@ -1,6 +1,5 @@
 #include "HorizonScene/SceneSystems.h"
 #include <algorithm>
-#include "HorizonScene/TerrainSystem.h"
 #include "HorizonScene/TrailSystem.h"
 #include "HorizonScene/AnimationSystem.h"
 #include "HorizonScene/AnimationBlendSystem.h"
@@ -13,7 +12,6 @@
 #include "HorizonScene/EnvironmentPush.h"
 #include "HorizonScene/ParticleSystem.h"
 #include "HorizonScene/RopeTrailSystem.h"
-#include "HorizonScene/FoliageSystem.h"
 #include "HorizonScene/LODSystem.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/Components/WeatherComponent.h"
@@ -116,13 +114,18 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // nobody was profiling.
     HE_LOG_SLOW_SCOPE(Scene, 16.0, "SceneSystems::tickWorld");
 
-    // Terrain runs first, so a landscape whose heights just changed has its
-    // collider rebuilt before Movement and before physics steps this same frame.
-    // const_cast for the same reason MovementSystem needs one four lines below:
-    // the parameter is const because most of the tick only reads physics, and
-    // the two systems that write it are the exception.
-    { HE_PROFILE_SCOPE_N("Terrain");               TerrainSystem::updateTerrains(world, cm, renderer,
-        const_cast<PhysicsWorld*>(physics)); }
+    // A landscape of the old single kind (a TerrainComponent entity) has no runtime
+    // any more: the editor converts the scene to a tile landscape when it is opened.
+    // A world that still holds one gets no ground, and has to say so once.
+    {
+        static const HorizonWorld* s_warned = nullptr;
+        if (s_warned != &world && !world.registry().view<TerrainComponent>().empty())
+        {
+            s_warned = &world;
+            HE_LOG_ERROR(Scene, "%s", "This scene holds a landscape of the old single kind, which is no longer "
+                                      "drawn. Open the scene in the editor (it is converted to a tile landscape) and save it.");
+        }
+    }
     // Movement turns this frame's intent into character motion. Gameplay side,
     // like navigation — it must land before physics steps and long before the
     // animation phase reads the result.
@@ -160,19 +163,12 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
         pushGpuParticleParams(world, renderer, cameraPos, dt, gpuParticles, clock, weather);
     }
     { HE_PROFILE_SCOPE_N("ParticleSystem"); ParticleSystem::update(world, cm, dt, physics); } // entity-bound emitters only — precipitation is WeatherSystem's own pool
-    { HE_PROFILE_SCOPE_N("Foliage");        FoliageSystem::update(world); }
     // Effect geometry like the particles above it, and ahead of LOD for the same
     // reason everything else is: LOD swaps meshes, and nothing that produces one
     // should run after it.
     { HE_PROFILE_SCOPE_N("RopeTrail");      RopeTrailSystem::update(world, cm, renderer, cameraPos, dt); }
-    // The refined terrain level near the camera: it becomes levels[0] of the
-    // chunk's LOD chain, so it too has to land before LOD picks.
-    { HE_PROFILE_SCOPE_N("TerrainTess");    TerrainSystem::updateTessellation(world, cm, renderer, cameraPos); }
     { HE_PROFILE_SCOPE_N("LODBind");        LODSystem::bindAssetLevels(world, cm); }
     { HE_PROFILE_SCOPE_N("LOD");            LODSystem::update(world, cameraPos); }
-    // Needs the levels LOD just chose (a seam is only mixed once both sides
-    // have picked theirs), so it is the one thing that runs after it.
-    { HE_PROFILE_SCOPE_N("TerrainSeams");   TerrainSystem::stitchSeams(world, cm, renderer); }
 
     pushProfilerSceneCounters(world, cm, gpuParticles, weather);
 }

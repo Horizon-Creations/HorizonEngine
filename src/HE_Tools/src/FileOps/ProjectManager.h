@@ -244,20 +244,13 @@ struct ExportProfile
 	// per-mesh switches in the Mesh Viewer decide how). On by default; needs onlyReferenced.
 	// See Hpak::PackSettings::bakeMeshTextures.
 	bool bakeMeshTextures = true;
-	// Bake the look of every Auto Landscape for its far LOD levels (HorizonScene/LandscapeHlod.h): the export
-	// photographs each chunk in three small textures, so far terrain draws a plain texture lookup instead of the
-	// landscape's material graph. On by default; farLandscapeBudgetMB caps what the textures may cost cooked
-	// (the pictures get coarser, down to 16 px a chunk, until they fit). Needs the Metal renderer for now.
+	// Bake the far image of a tile landscape into the shipped copy of its pack (HorizonScene/LandscapeExport.h): the ground
+	// beyond the streamed tiles reads it with one texture access. On by default; farLandscapeBudgetMB caps what it may cost.
 	bool bakeFarLandscape = true;
 	int  farLandscapeBudgetMB = 512;
 	// A tile landscape's pack ships beside the pak; with this on, the static meshes of the scene's streaming cells are baked into
 	// distant proxies and appended to the shipped copy (HorizonScene/LandscapeExport.h). The project's own pack is never changed.
 	bool bakeCellHlod = true;
-	// Bake the base of every landscape whose material has an RVT Write / Read pair (HorizonScene/RvtBaseBake.h): the pages the
-	// game would paint from the material's layers at run time come out of the pak as three textures instead. A game that edits
-	// the ground (sculpt, paint) leaves them for the material's own graphs. rvtBaseBudgetMB caps what they cost cooked.
-	bool bakeRvtBase = true;
-	int  rvtBaseBudgetMB = 256;
 	// Pack only the assets the game reaches (the startup scene, the scenes something loads,
 	// scripts, the manifest, the engine's own needs) and leave out the rest. On by default.
 	// `alwaysIncludePatterns` are globs on the addressed path (like excludePatterns) that

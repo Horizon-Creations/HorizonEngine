@@ -49,22 +49,23 @@ TerrainComponent landscapeTileTerrain(const LandscapeTile& tile, const Landscape
 }
 
 bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeTile>(LandscapeTileKey)>& tileAt, LandscapeTileKey origin, int n,
-                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out)
+                            const LandscapeTileTerrainParams& params, const LandscapeWaterTable* waterTable, LandscapeRegionTerrain& out,
+                            int heightLevel, uint32_t maxResolution)
 {
 	out = LandscapeRegionTerrain{};
-	if (n < 1 || !tileAt) return false;
+	if (n < 1 || !tileAt || heightLevel < 0) return false;
 	std::vector<std::shared_ptr<const LandscapeTile>> tiles(static_cast<size_t>(n) * n);
 	for (int j = 0; j < n; ++j)
 		for (int i = 0; i < n; ++i)
 		{
 			tiles[static_cast<size_t>(j) * n + i] = tileAt({ origin.x + i, origin.z + j });
-			if (!tiles[static_cast<size_t>(j) * n + i] || tiles[static_cast<size_t>(j) * n + i]->heights.empty()) return false;
+			if (!tiles[static_cast<size_t>(j) * n + i] || tiles[static_cast<size_t>(j) * n + i]->heights.size() <= static_cast<size_t>(heightLevel)) return false;
 		}
 	const LandscapeGeometry g = tiles[0]->geometry;
 	for (const auto& t : tiles)
 		if (!(t->geometry == g)) return false;
-	const uint32_t cells = g.hCells, res = static_cast<uint32_t>(n) * cells + 1;
-	if (res > kTerrainMaxResolution) return false;
+	const uint32_t cells = static_cast<uint32_t>(g.hCells >> heightLevel), res = static_cast<uint32_t>(n) * cells + 1;
+	if (cells < 1 || res > maxResolution) return false;
 
 	TerrainComponent& tc = out.terrain;
 	tc.sizeX = tc.sizeZ = g.tileM * static_cast<float>(n);
@@ -77,7 +78,8 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 	for (int tj = 0; tj < n; ++tj)
 		for (int ti = 0; ti < n; ++ti)
 		{
-			const std::vector<uint16_t>& h = tiles[static_cast<size_t>(tj) * n + ti]->heights[0];
+			const std::vector<uint16_t>& h = tiles[static_cast<size_t>(tj) * n + ti]->heights[static_cast<size_t>(heightLevel)];
+			if (h.size() != static_cast<size_t>(dim) * dim) return false;
 			for (uint32_t z = 0; z < dim; ++z)
 				for (uint32_t x = 0; x < dim; ++x)
 					tc.sculptHeights[(static_cast<size_t>(tj) * cells + z) * res + static_cast<size_t>(ti) * cells + x] =
@@ -120,6 +122,35 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 				std::copy_n(&f[static_cast<size_t>(z) * wt], wt, &out.foliageDensity[(static_cast<size_t>(tj) * wt + z) * wr + static_cast<size_t>(ti) * wt]);
 		}
 
+	if (weightsOk && params.mixBaseGroup >= 0 && C >= 12)
+	{
+		tc.groupMix = true;
+		tc.baseGroup = std::min(params.mixBaseGroup, 3);
+	}
+
+	// The layers' own masks: every id a tile of the region carries, at that layer's raster (the first tile's that has it; a tile
+	// with another raster for the same id, which no writer makes, reads as unpainted).
+	for (const auto& t : tiles)
+		for (const LandscapeFoliageMask& tm : t->foliageMasks)
+		{
+			if (!tm.valid() || static_cast<uint32_t>(tm.side) * static_cast<uint32_t>(n) > 65535u) continue;
+			if (std::any_of(out.foliageMasks.begin(), out.foliageMasks.end(), [&](const LandscapeFoliageMask& o) { return o.id == tm.id; })) continue;
+			LandscapeFoliageMask rm;
+			rm.id = tm.id;
+			rm.side = static_cast<uint16_t>(tm.side * n);
+			rm.density.assign(static_cast<size_t>(rm.side) * rm.side, 255);
+			for (int tj = 0; tj < n; ++tj)
+				for (int ti = 0; ti < n; ++ti)
+				{
+					const LandscapeFoliageMask* src = tiles[static_cast<size_t>(tj) * n + ti]->foliageMask(tm.id);
+					if (!src || src->side != tm.side || !src->valid()) continue;
+					for (uint32_t z = 0; z < tm.side; ++z)
+						std::copy_n(&src->density[static_cast<size_t>(z) * tm.side], tm.side,
+						            &rm.density[(static_cast<size_t>(tj) * tm.side + z) * rm.side + static_cast<size_t>(ti) * tm.side]);
+				}
+			out.foliageMasks.push_back(std::move(rm));
+		}
+
 	out.origin = origin;
 	out.n = n;
 	out.centre = { (origin.x + n * 0.5) * static_cast<double>(g.tileM), 0.0, (origin.z + n * 0.5) * static_cast<double>(g.tileM) };
@@ -136,7 +167,7 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 		tc.water.res = wr;
 		uint16_t worldMaxId = 0;
 		for (const LandscapeWaterBody& b : waterTable->bodies) worldMaxId = std::max(worldMaxId, b.id);
-		tc.water.nextBodyId = static_cast<uint16_t>(worldMaxId + 1);
+		tc.water.nextBodyId = std::max(static_cast<uint16_t>(worldMaxId + 1), waterTable->nextId);   // never an id a dropped row had
 		tc.water.clipToGround = waterTable->clipToGround;
 		tc.water.shoreOvershoot = waterTable->shoreOvershoot;
 		tc.water.tessellation = waterTable->tessellation;
@@ -166,14 +197,7 @@ bool landscapeRegionTerrain(const std::function<std::shared_ptr<const LandscapeT
 			{
 				const LandscapeWaterBody* wb = waterTable->find(id);
 				if (!wb) continue;   // a cell names a body the pack does not know: its water stays in the raster, unowned in effect (no level)
-				water::Body b;
-				b.id = wb->id;
-				b.level = wb->level;
-				b.physics = wb->physics;
-				b.underwaterFog = wb->underwaterFog;
-				b.underwaterCaustics = wb->underwaterCaustics;
-				b.tessellation = wb->tessellation;
-				f.bodies.push_back(b);
+				f.bodies.push_back(landscapeBodyFromTable(*wb, out.centre.x, out.centre.z));
 				maxId = std::max(maxId, id);
 			}
 			(void)maxId;   // nextBodyId is the world's (above)
