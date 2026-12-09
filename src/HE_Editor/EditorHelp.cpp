@@ -2414,10 +2414,6 @@ namespace
 	  "computed from this terrain's size — the usual starting point, instead of "
 	  "one texture stretched over the whole landscape.",
 	  "", "scenes#terrain" },
-	{ "Foliage/Regenerate", "",
-	  "Scatters the instances again from the current seed and density. Needed "
-	  "after the terrain under them was sculpted.",
-	  "", "scenes#foliage" },
 	{ "LOD/+ Level", "",
 	  "Adds a detail level: a cheaper mesh and the distance from which it takes "
 	  "over.",

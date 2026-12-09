@@ -48,7 +48,6 @@ struct FoliageLayer {
     float    minScale     = 0.8f;
     float    maxScale     = 1.2f;
     float    drawDistance = 80.f;    // instances beyond this distance are not submitted
-    bool     dirty        = true;    // "this layer changed", set by the editing code
 
     // ── Painted density mask ────────────────────────────────────────────────
     // One byte per texel, row-major over the terrain's 0..1 UV range like the
@@ -148,9 +147,6 @@ struct FoliageComponent {
     static constexpr size_t kMaxLayers = 32;
 
     bool visible = true;    // extractor skips invisible (zone hiding)
-    // "The ground under every layer moved" (sculpt, Mountain, heightmap import).
-    // A change to one layer sets that layer's own `dirty`.
-    bool dirty   = true;
 
     // Never empty in a component the loader or the editor made: a fresh
     // component is one default layer, as the component was before layers existed.
@@ -169,11 +165,6 @@ struct FoliageComponent {
     }
 
     // ── Runtime (not serialised) ────────────────────────────────────────────
-    // Bumped by whoever swaps a layer's `store` under a live entity. A retained /
-    // persistent RenderWorld keys on it to know whether the foliage it holds is
-    // stale (same pattern as HorizonWorld::structureEpoch).
-    uint32_t revision = 0;
-
     // The layer the editor works on: the inspector shows its fields and the
     // Landscape panel's Foliage brush paints its mask. Editor state, so it is
     // not saved; clamp it before use (an undo or a peer can remove layers).

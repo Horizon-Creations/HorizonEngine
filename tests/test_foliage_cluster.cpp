@@ -350,7 +350,6 @@ TEST_CASE("FoliageSystem: the store follows the layer's bucket size, and a layer
 	auto& fol = f.fol();
 
 	fol.layers[0].bucketSize = 16.0f;
-	fol.dirty = true;
 	scatterEntityFoliage(f.world);
 	REQUIRE(fol.layers[0].store);
 	CHECK(fol.layers[0].store->bucketSize == doctest::Approx(16.0f));
@@ -358,7 +357,6 @@ TEST_CASE("FoliageSystem: the store follows the layer's bucket size, and a layer
 
 	// A layer with no mesh has nothing to extract.
 	fol.layers[0].meshAssetId = HE::UUID{};
-	fol.dirty = true;
 	scatterEntityFoliage(f.world);
 	CHECK_FALSE(fol.layers[0].store);
 	CHECK(fol.layers[0].cachedInstances.empty());
@@ -979,7 +977,6 @@ TEST_CASE("A RenderWorld copy keeps the instances it was extracted from across a
 	REQUIRE(!first.empty());
 
 	f.fol().layers[0].seed  = 99;               // a different scatter replaces the store
-	f.fol().dirty = true;
 	scatterEntityFoliage(f.world);
 	const RenderWorld fresh = extractField(f, cam, true);
 	CHECK(drawnInstances(fresh) != first);

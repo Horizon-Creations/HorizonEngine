@@ -396,7 +396,6 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 		fl.minScale     = scaleMin;
 		fl.maxScale     = scaleMax;
 		fl.drawDistance = envFloat("HE_DUMP_FOLIAGEDIST", 1.0e6f);
-		fl.dirty        = true;
 		// HE_DUMP_FOLIAGEMAT=graph: a node-graph material (flat magenta) instead of the built-in PBR; =wind adds a Wind Sway
 		// node on the WPO pin (pin it with HE_DUMP_WINDSPEED and HE_SKY_TIME, A/B against HE_GRAPH_INSTANCING=0); =displace
 		// puts a constant height (HE_DUMP_DISPCONST metres, default 0.1) on the Displacement pin (A/B against HE_TESSELLATION=0);

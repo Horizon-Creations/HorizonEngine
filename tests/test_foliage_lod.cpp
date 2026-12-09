@@ -473,7 +473,6 @@ TEST_CASE("Foliage levels: a layer of one scale keeps the plain distance rule")
 	// exactly where it was before the screen-size rule.
 	Field f({ lod(30.0f, HE::kDefaultQuadMeshId) }, 0.0f);
 	f.layer().minScale = f.layer().maxScale = 1.0f;
-	f.layer().dirty = true;
 	scatterEntityFoliage(f.world);
 	const glm::vec3 cam(0.0f, 2.0f, 0.0f);
 	RenderExtractor ex;
@@ -533,7 +532,6 @@ TEST_CASE("Foliage levels: the level memory follows the stores, so a re-scatter 
 
 	for (int i = 0; i < 5; ++i)   // what a held sculpt brush does: a new store every frame
 	{
-		f.layer().dirty = true;
 		scatterEntityFoliage(f.world);
 		extractOnce();
 		REQUIRE(mem.layers.size() == 1u);

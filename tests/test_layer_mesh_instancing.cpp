@@ -369,7 +369,7 @@ TEST_CASE("Layer meshes: one walk per frame, and the next frame sees a changed r
 	REQUIRE(instances > 500u);
 
 	// Outside the frame, an edit and a re-scatter: the next frame is a new walk with fewer plants.
-	for (FoliageLayer& l : land.fol().layers) { l.slopeMax = 0.0f; l.dirty = true; }
+	for (FoliageLayer& l : land.fol().layers) { l.slopeMax = 0.0f; }
 	scatterEntityFoliage(land.world);
 	{
 		RenderExtractor::FrameScope frame(ex);

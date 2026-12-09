@@ -3896,27 +3896,25 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			// a Foliage component added from "Add Component" kept a null mesh
 			// and scattered nothing, with only a log line to say why. Same
 			// drop-target shape as the Mesh component's slot above.
-			if (EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
+			EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
 					HE::AssetType::StaticMesh, "folmeshslot",
 					"(none — drop a mesh here; nothing is scattered)", "static mesh",
-					/*showClear=*/true) != EditorWidgets::SlotAction::None)
-				fol->dirty = true;
+					/*showClear=*/true);
 			EditorWidgets::helpForKey("Foliage/Mesh");
 			if (EditorWidgets::assetDropSlot(ctx, "Material", fol->materialAssetId,
 					HE::AssetType::Material, "folmatslot",
 					"(none — the mesh's own)", "material",
 					/*showClear=*/true) != EditorWidgets::SlotAction::None)
 			{
-				fol->dirty = true;
 				if (ctx.renderer && fol->materialAssetId != HE::UUID{})
 					ctx.renderer->InvalidateMaterial(fol->materialAssetId);
 			}
 			EditorWidgets::helpForKey("Foliage/Material");
-			Row::dragFloat("Density##fol",       &fol->density,      0.01f, 0.001f, 10.f); if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			Row::dragFloat("Density##fol",       &fol->density,      0.01f, 0.001f, 10.f); if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			Row::dragFloat("Draw Distance##fol", &fol->drawDistance, 1.0f,  1.0f,  500.f); trackEdit();
-			Row::dragFloat("Min Scale##fol",     &fol->minScale,     0.01f, 0.01f, 10.f);  if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
-			Row::dragFloat("Max Scale##fol",     &fol->maxScale,     0.01f, 0.01f, 10.f);  if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
-			Row::dragInt("Seed##fol", &fol->seed, 1);                    if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			Row::dragFloat("Min Scale##fol",     &fol->minScale,     0.01f, 0.01f, 10.f);  if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
+			Row::dragFloat("Max Scale##fol",     &fol->maxScale,     0.01f, 0.01f, 10.f);  if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
+			Row::dragInt("Seed##fol", &fol->seed, 1);                    if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			// What the renderer does with the layer, not where it grows: no re-scatter.
 			EditorWidgets::checkbox("Casts Shadow##fol", &fol->castsShadow); trackEdit();
 			EditorWidgets::checkbox("Ambient Occlusion##fol", &fol->contributesAO); trackEdit();
@@ -3924,19 +3922,19 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			               fol->shadowDistance > 0.0f ? "%.0f m" : "= Draw Distance"); trackEdit();
 
 			// Where the layer may grow (FoliageLayer::slopeMin ..): all of it decides
-			// the scatter, so every edit re-scatters this layer when it is let go.
+			// the scatter.
 			EditorWidgets::subHeading("Placement");
 			EditorWidgets::helpForKey("Foliage/Placement");
 			Row::dragFloat("Slope Min##fol", &fol->slopeMin, 0.005f, 0.0f, 1.0f, "%.2f");
-			if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			Row::dragFloat("Slope Max##fol", &fol->slopeMax, 0.005f, 0.0f, 1.0f, "%.2f");
-			if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			Row::dragFloat("Height Min##fol", &fol->heightMin, 0.5f, -FoliageLayer::kNoHeightLimit, FoliageLayer::kNoHeightLimit,
 			               fol->heightMin > -FoliageLayer::kNoHeightLimit ? "%.1f m" : "no limit");
-			if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			Row::dragFloat("Height Max##fol", &fol->heightMax, 0.5f, -FoliageLayer::kNoHeightLimit, FoliageLayer::kNoHeightLimit,
 			               fol->heightMax < FoliageLayer::kNoHeightLimit ? "%.1f m" : "no limit");
-			if (ImGui::IsItemDeactivatedAfterEdit()) { fol->dirty = true; trackEdit(); }
+			if (ImGui::IsItemDeactivatedAfterEdit()) trackEdit();
 			{
 				static const char* const kWeightItems[] = { "Off", "Layer 0", "Layer 1", "Layer 2", "Layer 3",
 				                                            "Layer 4", "Layer 5", "Layer 6", "Layer 7",
@@ -3948,7 +3946,6 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				{
 					if (undo) undo->snapshotNow("Foliage Paint Layer");
 					fol->weightLayer = wl - 1;
-					fol->dirty = true;
 				}
 			}
 
@@ -4058,7 +4055,6 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 			}
 			ImGui::Separator();
 			ImGui::Text("Instances: %zu", fol->cachedInstances.size());
-			if (ImGui::Button("Regenerate")) { folc->dirty = true; trackEdit(); }
 			// The painted density mask is authored in Landscape mode's Foliage
 			// brush; here it is only reported and, if need be, dropped.
 			if (fol->densityMask.empty())

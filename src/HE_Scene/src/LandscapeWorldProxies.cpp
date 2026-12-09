@@ -147,10 +147,7 @@ void LandscapeWorldProxies::sync(HorizonWorld& world, const LandscapeRuntime& la
 		{
 			FoliageComponent& fc = reg.get<FoliageComponent>(e);
 			if (!fc.layers.empty() && fc.layers[0].store != d.store)
-			{
 				fc.layers[0].store = d.store;
-				++fc.revision;
-			}
 			reg.get<LandscapeProxyComponent>(e).centre = d.centre;
 		}
 		place(reg, e, d.centre, origin);

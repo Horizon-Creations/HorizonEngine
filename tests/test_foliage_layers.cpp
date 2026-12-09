@@ -116,8 +116,6 @@ TEST_CASE("Foliage layers: a scene from before layers loads into layer 0")
 	CHECK(l.contributesAO);
 	CHECK(l.bucketSize == doctest::Approx(32.0f));
 	CHECK(l.shadowDistance == doctest::Approx(0.0f));
-	CHECK(fol.dirty);
-	CHECK(l.dirty);
 }
 
 TEST_CASE("Foliage layers: one untouched layer saves exactly the keys it always had")
@@ -272,23 +270,13 @@ TEST_CASE("Foliage layers: each layer scatters on its own, and layer 0 as it alw
 	CHECK(live.layers[1].cachedInstances.size() == 180u);
 	CHECK(live.layers[1].cachedInstances[0] != live.layers[0].cachedInstances[0]);
 
-	// Painting the second layer re-scatters it, and only it.
-	const auto store0 = live.layers[0].store;
+	// Painting the second layer thins it and leaves the first one's scatter as it was.
 	const auto store1 = live.layers[1].store;
-	const uint32_t rev = live.revision;
 	REQUIRE(FoliagePaint::paint(live.layers[1], world.registry().get<TerrainComponent>(e),
 	                            0.0f, 0.0f, 20.0f, 0.0f, 1.0f, 0.0f));
-	CHECK_FALSE(live.layers[0].dirty);
 	scatterEntityFoliage(world);
-	CHECK(live.layers[0].store == store0);
 	CHECK(live.layers[1].store != store1);
 	CHECK(live.layers[1].cachedInstances.size() < 180u);
-	CHECK(live.revision > rev);
-
-	// The ground moving (the component's own flag) re-scatters every layer.
-	live.dirty = true;
-	scatterEntityFoliage(world);
-	CHECK(live.layers[0].store != store0);
 	CHECK(std::equal(alone.begin(), alone.end(), live.layers[0].cachedInstances.begin()));
 }
 

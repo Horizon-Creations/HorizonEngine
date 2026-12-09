@@ -420,7 +420,6 @@ TEST_CASE("landscape ui: Apply Foliage materializes a set's entries, tags them, 
 		CHECK(f.layers[1].density == doctest::Approx(0.4f));   // 0.2 * densityScale 2.0
 		CHECK(f.layers[1].slopeMax == 0.5f);
 		CHECK(f.layers[1].weightLayer == 1);
-		CHECK(f.layers[1].dirty);
 		CHECK(f.layers[2].name == "Rock");
 		CHECK(f.layers[2].sourceAssetId == setId);
 		CHECK(f.layers[2].sourceEntry == 1);

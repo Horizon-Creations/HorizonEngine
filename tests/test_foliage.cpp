@@ -26,7 +26,6 @@ TEST_CASE("FoliageSystem generates expected number of instances")
     fol.layers[0].meshAssetId = HE::UUID{1, 0};
     fol.layers[0].density     = 0.1f;  // 0.1 per unit area → 50*50*0.1 = 250 instances
     fol.layers[0].seed        = 42;
-    fol.dirty       = true;
     reg.emplace<FoliageComponent>(e, fol);
 
     scatterEntityFoliage(world);
@@ -70,12 +69,10 @@ TEST_CASE("FoliageSystem skips FoliageComponent with null mesh")
     FoliageComponent fol;
     // meshAssetId left as null UUID
     fol.layers[0].density = 1.f;
-    fol.dirty = true;
     reg.emplace<FoliageComponent>(e, fol);
 
     scatterEntityFoliage(world);
-    // dirty=false but cachedInstances should be empty (skipped due to null mesh)
-    CHECK(!reg.get<FoliageComponent>(e).dirty);
+    // cachedInstances should be empty (skipped due to null mesh)
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.empty());
 }
 
@@ -93,7 +90,6 @@ TEST_CASE("FoliageSystem places instances at terrain height")
     FoliageComponent fol;
     fol.layers[0].meshAssetId = HE::UUID{1,0};
     fol.layers[0].density = 1.f;
-    fol.dirty = true;
     reg.emplace<FoliageComponent>(e, fol);
 
     scatterEntityFoliage(world);
@@ -145,7 +141,6 @@ TEST_CASE("FoliageComponent serializes and deserializes correctly")
         CHECK(f.layers[0].minScale        == doctest::Approx(0.5f));
         CHECK(f.layers[0].maxScale        == doctest::Approx(2.0f));
         CHECK(f.layers[0].drawDistance    == doctest::Approx(120.f));
-        CHECK(f.dirty           == true); // always dirty after load
     });
     CHECK(found);
 
@@ -190,7 +185,6 @@ TEST_CASE("FoliagePaint allocates a full mask that changes nothing")
     auto& fol = reg.get<FoliageComponent>(e);
     FoliagePaint::ensureMask(fol.layers[0]);
     CHECK(fol.layers[0].densityMask.size() == static_cast<size_t>(fol.layers[0].maskRes) * fol.layers[0].maskRes);
-    CHECK(fol.layers[0].dirty);
     for (uint8_t b : fol.layers[0].densityMask) { if (b != 255) { CHECK(b == 255); break; } }
     CHECK(FoliagePaint::coverage(fol.layers[0]) == doctest::Approx(1.0f));
 
@@ -219,7 +213,6 @@ TEST_CASE("FoliagePaint erase leaves the circle empty and the rest untouched")
     // A hard-edged full-strength erase at (20, -10), radius 15.
     REQUIRE(FoliagePaint::paint(fol.layers[0], tc, 20.f, -10.f, /*radius=*/15.f, /*falloff=*/0.f,
                                 /*strength=*/1.f, /*target=*/0.f));
-    CHECK(fol.layers[0].dirty);
     CHECK(FoliagePaint::sample(fol.layers[0], tc, 20.f, -10.f) == doctest::Approx(0.0f));
     CHECK(FoliagePaint::sample(fol.layers[0], tc, -40.f, 40.f) == doctest::Approx(1.0f));
     CHECK(FoliagePaint::coverage(fol.layers[0]) < 1.0f);
@@ -269,16 +262,14 @@ TEST_CASE("FoliagePaint half-density target thins the scatter in proportion")
     CHECK(n > 2200u);
     CHECK(n < 2800u);
 
-    // Fill at 0 → nothing at all, dirty again.
+    // Fill at 0 → nothing at all.
     FoliagePaint::fillMask(fol.layers[0], 0.0f);
-    CHECK(fol.layers[0].dirty);
     scatterEntityFoliage(world);
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.empty());
 
     // Clearing the mask is back to the uniform layer.
     FoliagePaint::clearMask(fol.layers[0]);
     CHECK(fol.layers[0].densityMask.empty());
-    CHECK(fol.layers[0].dirty);
     scatterEntityFoliage(world);
     CHECK(reg.get<FoliageComponent>(e).layers[0].cachedInstances.size() == 5000u);
 }
@@ -310,11 +301,11 @@ TEST_CASE("FoliagePaint falloff fades and repeated strokes converge to the targe
 
     // Out of range or degenerate → false, nothing touched.
     FoliagePaint::fillMask(fol.layers[0], 1.0f);
-    fol.layers[0].dirty = false;
+    const std::vector<uint8_t> before = fol.layers[0].densityMask;
     CHECK_FALSE(FoliagePaint::paint(fol.layers[0], tc, 500.f, 500.f, 5.f, 0.f, 1.f, 0.f));
     CHECK_FALSE(FoliagePaint::paint(fol.layers[0], tc, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f));
     CHECK_FALSE(FoliagePaint::paint(fol.layers[0], tc, 0.f, 0.f, 5.f, 0.f, 0.f, 0.f));
-    CHECK_FALSE(fol.layers[0].dirty);
+    CHECK(fol.layers[0].densityMask == before);
 }
 
 TEST_CASE("FoliageComponent density mask survives a save and drops a bad blob")
@@ -339,7 +330,6 @@ TEST_CASE("FoliageComponent density mask survives a save and drops a bad blob")
         found = true;
         CHECK(f.layers[0].maskRes == 64u);
         CHECK(f.layers[0].densityMask == painted);
-        CHECK(f.dirty);
     });
     CHECK(found);
 

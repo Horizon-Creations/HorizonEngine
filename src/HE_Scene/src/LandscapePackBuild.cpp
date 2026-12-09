@@ -718,7 +718,6 @@ size_t applySceneLandscapeMigration(HorizonWorld& world, const LandscapeSceneMig
 		{
 			fol->layers[i].maskId = plan.foliageMaskIds[i];
 			fol->layers[i].densityMask.clear();
-			fol->layers[i].dirty = true;
 		}
 		fol->nextMaskId = std::max(fol->nextMaskId, plan.nextMaskId);
 	}

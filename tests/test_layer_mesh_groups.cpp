@@ -61,7 +61,6 @@ namespace
 		CHECK(l.contributesAO == p.shadow);
 		CHECK(l.shadowDistance == p.shadowDistance);
 		CHECK(l.bucketSize == 32.0f);
-		CHECK(l.dirty);
 		REQUIRE(l.lods.size() == p.lods.size());
 		for (size_t i = 0; i < p.lods.size(); ++i)
 		{

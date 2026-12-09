@@ -267,9 +267,7 @@ TEST_CASE("Foliage extract bench: moving camera, one thread against the pool" * 
 		FoliageLayer& l = fol.layers[i];
 		l.meshAssetId = HE::kDefaultCubeMeshId;
 		l.density = 0.4f; l.seed = 5 + static_cast<int>(i) * 13; l.drawDistance = 100.0f;
-		l.dirty = true;
 	}
-	fol.dirty = true;
 	scatterEntityFoliage(f.world);
 	size_t total = 0;
 	for (const FoliageLayer& l : fol.layers) total += l.store ? l.store->local.size() : 0;

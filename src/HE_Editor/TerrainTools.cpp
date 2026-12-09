@@ -345,7 +345,6 @@ namespace
 			// entry's list is not guaranteed to arrive in that order.
 			std::sort(layer->lods.begin(), layer->lods.end(),
 			          [](const FoliageLod& a, const FoliageLod& b) { return a.distance < b.distance; });
-			layer->dirty = true;   // mesh/density/rules changed → re-scatter
 
 			// The entry's meshes and materials are project or EngineContent FILES like the
 			// group presets' (§7: only fetched on Apply, not a streamed material dependency).
@@ -947,18 +946,16 @@ FoliageLayer* foliageLayerRows(AppContext& ctx, Entity terrainEnt)
     sectionLabel("Layer");
     // In the label column, like the Density row under them.
     EditorWidgets::Row::InlineLabels slotColumn;
-    if (EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
+    EditorWidgets::assetDropSlot(ctx, "Mesh", fol->meshAssetId,
             HE::AssetType::StaticMesh, "folmesh",
             "(none \xe2\x80\x94 drop a mesh here)", "static mesh",
-            /*showClear=*/true) != EditorWidgets::SlotAction::None)
-        fol->dirty = true;
+            /*showClear=*/true);
     EditorWidgets::helpForKey("Foliage/Mesh");
     if (EditorWidgets::assetDropSlot(ctx, "Material", fol->materialAssetId,
             HE::AssetType::Material, "folmat",
             "(none \xe2\x80\x94 the mesh's own)", "material",
             /*showClear=*/true) != EditorWidgets::SlotAction::None)
     {
-        fol->dirty = true;
         if (ctx.renderer && fol->materialAssetId != HE::UUID{})
             ctx.renderer->InvalidateMaterial(fol->materialAssetId);
     }
@@ -966,7 +963,6 @@ FoliageLayer* foliageLayerRows(AppContext& ctx, Entity terrainEnt)
     rowLabel("Density");
     ImGui::DragFloat("##foliage_density", &fol->density, 0.01f, 0.001f, 10.0f, "%.3f /m\xc2\xb2");
     EditorWidgets::helpForLabel("Density##foliage");
-    if (ImGui::IsItemDeactivatedAfterEdit()) fol->dirty = true;
     return fol;
 }
 

@@ -288,7 +288,6 @@ namespace
 			if (l.densityMask.size() != static_cast<size_t>(l.maskRes) * l.maskRes)
 				l.densityMask.clear();
 		}
-		l.dirty = true; // regenerate instances after load
 		return l;
 	}
 
@@ -2444,7 +2443,6 @@ namespace
 				// The flat form: a scene from before layers, or one layer now.
 				fol.layers.assign(1, foliageLayerFromJson(c, "layerVisible"));
 			}
-			fol.dirty = true; // regenerate instances after load
 			registry.emplace_or_replace<FoliageComponent>(entity, std::move(fol));
 		}
 		if (comps.contains("animstatemachine"))

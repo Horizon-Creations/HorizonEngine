@@ -59,7 +59,6 @@ namespace
 	// Re-scatter layer 0 with whatever the test set on it.
 	const std::vector<glm::mat4>& scatter(HorizonWorld& world, Entity e)
 	{
-		layerOf(world, e).dirty = true;
 		scatterEntityFoliage(world);
 		return layerOf(world, e).cachedInstances;
 	}
@@ -383,8 +382,7 @@ TEST_CASE("Layer meshes: a preset fills the layer and its rules put it on the gr
 		HE::applyLayerMeshPreset(l, kind);
 		CHECK(l.meshAssetId == HE::layerMeshLevel0(kind));
 		CHECK(l.name == HE::layerMeshKindName(kind));
-		CHECK(l.dirty);
-		CHECK(l.seed == 777);                        // its own random stream stays
+		CHECK(l.seed == 777);                       // its own random stream stays
 		CHECK(!l.densityMask.empty());               // so does a painted mask
 		REQUIRE(l.lods.size() + 1u == static_cast<size_t>(HE::layerMeshLevelCount(kind)));
 		float prev = 0.0f;
