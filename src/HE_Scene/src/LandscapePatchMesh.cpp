@@ -6,7 +6,8 @@ namespace HE
 LandscapePatchMesh LandscapePatchMesh::build(int cells)
 {
 	LandscapePatchMesh m;
-	if (cells < 2 || (cells & 1) || cells > 255) return m;
+	// The grid plus six skirt rows is (cells + 1) * (cells + 7) vertices, all of which a uint16 index must reach: 252 is the largest even count.
+	if (cells < 2 || (cells & 1) || cells > 252) return m;
 	m.cells = cells;
 	const int half = cells / 2, stride = cells + 1;
 	m.indices.reserve(static_cast<size_t>(cells) * cells * 6);
