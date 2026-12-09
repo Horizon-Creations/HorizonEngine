@@ -1036,6 +1036,7 @@ namespace
                 {
                     // No region now (the game plays in the editor): the move stays pending and is tried on the next call. A spline
                     // that left the world can never be followed: let it go, or the failing focus drops the session's region every frame.
+                    // shortcut: a lake on the world but wider than a session region still asks every frame; let it go by size too if one shows up.
                     if (!centreInside(world, se, size)) seen = key;
                     continue;
                 }
