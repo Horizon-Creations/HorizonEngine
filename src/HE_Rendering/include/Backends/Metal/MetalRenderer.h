@@ -17,6 +17,7 @@
 #include <HorizonRendering/FrameUploadRing.h>
 #include <HorizonRendering/FogVolume.h>
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
+#include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -724,28 +725,16 @@ private:
 	// staging: shared buffers the entries are copied from, used in turn; one is reused once the GPU has done its last copy
 	// (stagingDone), else replaced (UploadRvtTable).
 	static constexpr int kRvtTableStaging = 4;
-	struct RvtTable
+	// (side, mips, src, pending/whole/changed and noteRoot/noteWhole: HE::RvtTableMirror, shared with OpenGL and Vulkan.)
+	struct RvtTable : HE::RvtTableMirror
 	{
-		void* tex = nullptr; uint32_t side = 0, mips = 0; std::vector<std::vector<uint32_t>> src;
+		void* tex = nullptr;
 		void* staging[kRvtTableStaging] = {}; std::shared_ptr<std::atomic<bool>> stagingDone[kRvtTableStaging]; int stagingNext = 0;
-		// A root is an entry and the entries under it at the finer mips: a changed page's subtree (UpdateRvtPageTable), or a
-		// page whose slot went hot or cold (NoteRvtSlotState). Kept without repeats: a root under a pending one is not added,
-		// the pending ones under a new one go.
-		struct Root { uint8_t mip; uint16_t x, y; };
-		std::vector<Root> pending;
-		bool whole = true, changed = false;
 		std::vector<uint32_t> shadow;   // HE_RVT_TABLE_VERIFY=1 only: what the texture holds
-		void noteWhole() { whole = changed = true; pending.clear(); }
-		void noteRoot(int mip, int x, int y);
 	};
-	// Which entry of which table is each pool slot's own page (set as the tables are updated): a slot that changes between hot
-	// and cold changes that entry and the ones falling back to it. Unknown: every table is written whole.
-	struct RvtSlotAt { HE::UUID table{}; uint8_t mip = 0; uint16_t x = 0, y = 0; bool known = false; };
-	std::vector<RvtSlotAt> m_rvtSlotAt;
-	void NoteRvtSlotState(uint32_t slot);
-	void IndexRvtTableSlots(const HE::UUID& consumer, const RvtTable& t);   // after a table was set as a whole
 	void RetireRvtTable(RvtTable& t);   // its textures and buffers, released once no frame in flight can use them
 	std::unordered_map<HE::UUID, RvtTable> m_rvtTables;
+	HE::RvtSlotPages                       m_rvtSlotPages;   // a slot that goes hot or cold notes its page's subtree in its table
 	bool     m_rvtColdOn = false;                  // ASTC cold pool in use (Apple GPU, encoder present, HE_RVT_COLD != 0)
 	void*    m_rvtCold[3] = { nullptr, nullptr, nullptr };   // id<MTLTexture> ASTC_4x4 arrays (albedo sRGB), Shared storage, slice = slot
 	uint32_t m_rvtColdAlloc = 0;

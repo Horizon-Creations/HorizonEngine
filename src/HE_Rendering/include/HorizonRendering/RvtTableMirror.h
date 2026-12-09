@@ -2,8 +2,7 @@
 
 // A partial update of an RVT page table (IRenderer::UpdateRvtPageTable): which texels a changed subtree covers, and, for a
 // backend whose texture holds the entries rewritten (slot -> hot slice or cold), its own copy of the table with what the
-// texture still lacks. OpenGL rewrites nothing and takes the rectangles alone; Vulkan holds both. Metal keeps its own,
-// older copy of the same rules (MetalRenderer::RvtTable).
+// texture still lacks. OpenGL rewrites nothing and takes the rectangles alone; Vulkan and Metal hold both.
 
 #include <Renderer/IRenderer.h>
 
@@ -101,7 +100,8 @@ public:
 	{
 		if (slot >= m_at.size() || !m_at[slot].known) return;
 		const At& at = m_at[slot];
-		// A released table reads nothing; a slot that moved on to another one is indexed again from that one's named roots.
+		// A released table reads nothing, so it is noted nowhere (not "every table whole", as Metal did before it shared this): a
+		// slot that moved on to another table is indexed again from that table's own SetRvtPageTable / UpdateRvtPageTable.
 		if (const auto it = tables.find(at.table); it != tables.end()) it->second.noteRoot(at.mip, at.x, at.y);
 	}
 
