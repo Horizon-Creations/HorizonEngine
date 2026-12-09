@@ -996,18 +996,6 @@ Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const 
 
 namespace
 {
-    // Whether the mean of the spline's control points lies on the tile world (absolute metres from its corner, as groundFor asks).
-    bool centreInside(HorizonWorld& world, Entity spline, const glm::dvec2& sizeM)
-    {
-        const auto* sc = world.registry().try_get<SplineComponent>(spline);
-        if (!sc || sc->controlPoints.empty()) return false;
-        const glm::mat4 sw = HE::worldMatrixOf(world, spline);
-        glm::dvec2 sum(0.0);
-        for (const glm::vec3& p : sc->controlPoints) { const glm::vec3 w(sw * glm::vec4(p, 1.0f)); sum += glm::dvec2(w.x, w.z); }
-        const glm::dvec2 c = sum / static_cast<double>(sc->controlPoints.size());
-        return c.x >= 0.0 && c.y >= 0.0 && c.x <= sizeM.x && c.y <= sizeM.y;
-    }
-
     // The tile worlds' lakes: the table names them, the region around a moved one is asked for only then.
     uint32_t syncTileSplines(HorizonWorld& world, const std::vector<std::pair<HE::UUID, Entity>>& splines)
     {
@@ -1031,18 +1019,14 @@ namespace
                 uint64_t& seen = g_tileSyncKeys[keyOf(source)];
                 const bool first = seen == 0;
                 if (first || seen == key) { seen = key; continue; }
-                const Ground g = groundFor(world, te, se, digMargin(16.0f));
-                if (!g.tc)
-                {
-                    // No region now (the game plays in the editor): the move stays pending and is tried on the next call. A spline
-                    // that left the world can never be followed: let it go, or the failing focus drops the session's region every frame.
-                    // shortcut: a lake on the world but wider than a session region still asks every frame; let it go by size too if one shows up.
-                    if (!centreInside(world, se, size)) seen = key;
-                    continue;
-                }
+                // Taken whether or not the reshape lands. The table above needs the edits the session is made from, and the editor
+                // does not sync while playing, so a region is refused only when focus fails for good (the spline left the world, the
+                // lake is wider than a region, a tile does not read): asking again every frame would only commit and drop the region
+                // the user is painting in. The spline's next move tries again.
                 seen = key;
+                const Ground g = groundFor(world, te, se, digMargin(16.0f));
                 std::vector<glm::vec2> poly;
-                if (!polygonIn(world, se, g, poly)) continue;
+                if (!g.tc || !polygonIn(world, se, g, poly)) continue;
                 const Body* b = g.tc->water.findBody(id);
                 if (!b || poly == b->polygon) continue;
                 if (follow(*g.tc, id, poly).ok) ++reshaped;
