@@ -90,6 +90,10 @@ namespace
 	std::shared_ptr<const HE::LandscapeFarTable> s_tileLast;          // the last table: what the next bake reuses region by region
 	const HE::LandscapeEditSource*              s_tileOverlay = nullptr;   // the overlay s_tileLast and the revisions belong to
 	uint64_t                                    s_tileBaked = ~0ull;  // coarseRevision the far image is up to date with
+	// The (revision, material hash) an Automatic bake made nothing at: it is not tried again until an edit or another material.
+	// Kept apart from s_tileBaked so the state stays Stale/Idle (the far image is not up to date).
+	uint64_t                                    s_tileFailedRev = ~0ull;
+	uint64_t                                    s_tileFailedGround = 0;
 	uint64_t                                    s_tileSeen = 0;
 	double                                      s_tileChangeAt = 0.0;
 	std::string                                 s_tileSummary;
@@ -223,7 +227,11 @@ namespace
 		if (j.stats.cancelled)
 			std::snprintf(line, sizeof(line), "Far image: cancelled.");
 		else if (!edits || edits != j.edits || j.table->empty())
+		{
+			s_tileFailedRev = j.revision;
+			s_tileFailedGround = groundPainterHash();
 			std::snprintf(line, sizeof(line), "Far image: nothing came out (%d of %d region(s) failed).", j.stats.failed, j.stats.regions);
+		}
 		else
 		{
 			const uint64_t before = s_tileRuntime->coarseRevision();
@@ -252,6 +260,7 @@ namespace
 		s_tileOverlay = &edits;
 		s_tileLast.reset();
 		s_tileBaked = ~0ull;
+		s_tileFailedRev = ~0ull;
 		if (ctx.editorConfig.LandscapeFarBake == 0) return;
 		std::ifstream in(tileCacheFile(ctx), std::ios::binary);
 		if (!in) return;
@@ -293,7 +302,8 @@ namespace
 		if (ctx.editorConfig.LandscapeFarBake != 2 || userBusy || ctx.isPlaying || s_tileJob) return;
 		// A new edit, or another material (or the material became readable): the regions loaded now, after a few quiet seconds.
 		const bool painterChanged = s_tileBaked != ~0ull && groundPainterHash() != 0 && groundPainterHash() != s_tileBakedPainter;
-		if ((rev != s_tileBaked || painterChanged) && t - s_tileChangeAt >= 4.0) bakeTileWorld(ctx, /*walk=*/false);
+		const bool failedHere = rev == s_tileFailedRev && groundPainterHash() == s_tileFailedGround;
+		if ((rev != s_tileBaked || painterChanged) && !failedHere && t - s_tileChangeAt >= 4.0) bakeTileWorld(ctx, /*walk=*/false);
 	}
 }
 
@@ -399,6 +409,7 @@ void reset()
 	s_tileSummary.clear();
 	s_tileDeferred = 0;
 	s_tileBakedPainter = 0;
+	s_tileFailedRev = ~0ull;
 }
 
 void tick(AppContext& ctx, bool userBusy)
