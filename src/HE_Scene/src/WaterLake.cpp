@@ -624,7 +624,7 @@ Result adopt(TerrainComponent& tc, uint16_t id, const HE::UUID& spline, const st
     return r;
 }
 
-// ── Entity layer ───────────────────────────────────────────────────────�
+// -- Entity layer ----------------------------------------
 
 namespace
 {
@@ -1019,10 +1019,12 @@ namespace
                 uint64_t& seen = g_tileSyncKeys[keyOf(source)];
                 const bool first = seen == 0;
                 if (first || seen == key) { seen = key; continue; }
-                seen = key;
                 const Ground g = groundFor(world, te, se, digMargin(16.0f));
+                // No region (no pack open for editing): the move stays pending and is tried again.
+                if (!g.tc) continue;
+                seen = key;
                 std::vector<glm::vec2> poly;
-                if (!g.tc || !polygonIn(world, se, g, poly)) continue;
+                if (!polygonIn(world, se, g, poly)) continue;
                 const Body* b = g.tc->water.findBody(id);
                 if (!b || poly == b->polygon) continue;
                 if (follow(*g.tc, id, poly).ok) ++reshaped;
