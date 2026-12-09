@@ -9916,8 +9916,8 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 		HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, HE::AutoLandscapeGroupId::Mountains, false, false, true).graph,
 		HE::weatherFunctionLoader());
 	REQUIRE(seasons.glsl.find("heLight.weather2.y") != std::string::npos);
-	const std::string far = HE::MaterialShaderLibrary::landscapeFragmentSource(seasons.glsl, false, true, /*farImage=*/true);
-	CHECK(far.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	const std::string farSrc = HE::MaterialShaderLibrary::landscapeFragmentSource(seasons.glsl, false, true, /*farImage=*/true);
+	CHECK(farSrc.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
 	const HE::MatShaderGen plain = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
 	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("weather2.z") == std::string::npos);
 	// It compiles where the far image is drawn.
