@@ -861,7 +861,7 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 
 	// What the editor's tile tools install (LandscapeWorldTools.cpp, installLakeGround), on this test's session.
 	double pondX = 0.0, pondZ = 0.0;
-	bool refuseRegion = false;   // as while the game plays in the editor
+	bool refuseRegion = false;   // as when focus fails (a tile that does not read)
 	int acquires = 0;
 	L::TileGround hooks;
 	hooks.acquire = [&](HorizonWorld&, Entity, double x, double z, double radius, glm::dvec3& centre) -> TerrainComponent* {
@@ -927,10 +927,17 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 	CHECK(L::syncSplines(scene) == 0);                                // first sight only records
 	const uint64_t beforeMove = session.position();
 	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 40.0f;
-	refuseRegion = true;                                              // no region now: the move is not consumed...
+	// A refused region is asked for once per move, not on every call (each focus that fails drops the session's region).
+	refuseRegion = true;
+	int asked = acquires;
 	CHECK(L::syncSplines(scene) == 0);
+	CHECK(L::syncSplines(scene) == 0);
+	CHECK(acquires == asked + 1);
 	refuseRegion = false;
-	CHECK(L::syncSplines(scene) == 1);                                // ...and lands once a region can be had
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 1.0f;   // the next move tries again
+	CHECK(L::syncSplines(scene) == 1);
+	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x -= 1.0f;
+	CHECK(L::syncSplines(scene) == 1);
 	// Undo (the editor puts the spline back and moves the session): the sync finds the lake where its spline is and adds no step,
 	// which would cut the redo off. Redo likewise.
 	const uint64_t afterMove = session.position();
@@ -950,7 +957,7 @@ TEST_CASE("lake actions on a tile world: Create Lake from a closed spline digs a
 	CHECK(L::syncSplines(scene) == 0);
 	// Dragged off the world the lake cannot follow: the sync lets that move go instead of asking for a region on every call.
 	for (glm::vec3& p : scene.registry().get<SplineComponent>(outline).controlPoints) p.x += 100000.0f;
-	const int asked = acquires;
+	asked = acquires;
 	CHECK(L::syncSplines(scene) == 0);
 	CHECK(L::syncSplines(scene) == 0);
 	CHECK(acquires == asked + 1);
