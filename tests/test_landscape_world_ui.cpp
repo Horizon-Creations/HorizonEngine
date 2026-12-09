@@ -11,6 +11,7 @@
 #include "EditorUndo.h"
 #include "EditorCommands.h"
 #include "McpToolHooks.h"
+#include "ProjectManager.h"
 #include <HorizonScene/Components/SplineComponent.h>
 #include <HorizonScene/WaterLake.h>
 #include <HorizonScene/Components/CameraComponent.h>
@@ -1355,4 +1356,54 @@ TEST_CASE("mcp terrain tools on tiles: read, sculpt, paint and a lake go through
 		CHECK((HE::water::lake::linkOf(world, shore).body == HE::water::kNoBody));
 	}
 	LWT::setRuntime(nullptr);
+}
+
+// The conversion of an old single-landscape scene runs on a thread; its plan holds that scene's entities and its save goes to that
+// scene's file. Another scene opened meanwhile must get neither (topic 355 step 25).
+TEST_CASE("landscape world tools: a conversion is dropped when another scene was opened during the job")
+{
+	const fs::path root = tempDir("convert_switch");
+	ProjectManager pm;
+	REQUIRE(pm.createNewProject(root.string(), "Switch"));
+	const fs::path sceneA = root / "Content" / "A.hescene";
+	fs::create_directories(sceneA.parent_path());
+	{ std::ofstream(sceneA) << "{}"; }
+
+	const auto run = [&](const std::string& openAfterStart) {
+		HorizonWorld world;
+		TerrainComponent tc;
+		tc.sizeX = tc.sizeZ = 256.0f;
+		tc.resolution = 33;
+		tc.sculptHeights.assign(33u * 33u, 1.0f);
+		const entt::entity land = world.createEntity("Landscape");
+		world.registry().emplace<TerrainComponent>(land, tc);
+		world.registry().get_or_emplace<TransformComponent>(land);
+
+		ContextBits bits;
+		bits.scenePath = sceneA.string();
+		AppContext ctx = bits.make();
+		ctx.world = &world;
+		ctx.projectManager = &pm;
+		REQUIRE_MESSAGE(LWT::startConvertScene(ctx).empty(), "the conversion starts");
+		if (!openAfterStart.empty()) ctx.currentScenePath = openAfterStart;
+		LWT::pumpConvert(ctx);   // the result is handed out by a pump even when the job has already ended
+		for (int i = 0; i < 6000 && LWT::convertRunning(); ++i)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+			LWT::pumpConvert(ctx);
+		}
+		REQUIRE_FALSE(LWT::convertRunning());
+		return std::make_pair(world.registry().all_of<TerrainComponent>(land), fs::exists(root / "Content" / "Landscape" / "A.hlp"));
+	};
+
+	// Control: the scene that started it is still open, so the plan is applied.
+	const auto kept = run("");
+	CHECK_FALSE(kept.first);
+	CHECK(kept.second);
+	fs::remove(root / "Content" / "Landscape" / "A.hlp");
+
+	// Another scene is open when the job ends: the terrain stays, the pack is gone.
+	const auto dropped = run((root / "Content" / "B.hescene").string());
+	CHECK(dropped.first);
+	CHECK_FALSE(dropped.second);
 }
