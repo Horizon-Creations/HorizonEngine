@@ -104,3 +104,11 @@ Alle Kürzel des Designers stehen gesammelt in [ui-designer-shortcuts.md](ui-des
   wird pro geändertem Text neu gelöst).
 * Linux-Wandzeit: processPointer/Layout-Abfragen im Bench ~10-15 % langsamer gegenüber aa8bd755, obwohl
   callgrind nur +2 % Instruktionen und gleiche Cache-Misses zeigt (Code-Layout?). Auf Windows/Mac prüfen.
+
+## Nachtrag 4: Hit-Test / Abfragen pro Element
+
+* Clip-Rect: `childClipOf` merkt pro Element, worauf es seine Kinder clippt (als Kanten, daher
+  reihenfolgeunabhängig und wiederverwendbar); Rotation: `chainRotates` merkt, ob irgendwas in der
+  Kette dreht (exakt != 0, damit kleine Winkel nicht wegfallen).
+* `t_layoutScopes` mit `tls_model("initial-exec")` (nur Linux/GCC/Clang), `scopedIndexOf` forceinline.
+* Bench Linux: processPointer 0,31 → 0,175 ms, layout-questions 0,39 → 0,21, extract 0,60 → 0,47.

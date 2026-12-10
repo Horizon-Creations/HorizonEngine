@@ -24,10 +24,15 @@ namespace
     struct LayoutMemo
     {
         enum : uint8_t { kRect = 1, kUnbounded = 2, kScale = 4,
-                         kVisible = 8, kEnabled = 16, kOpacity = 32 };
+                         kVisible = 8, kEnabled = 16, kOpacity = 32,
+                         kChildClip = 64, kChainRot = 128 };
         uint32_t     gen = 0;     // the scope generation `have` belongs to
         uint8_t      have = 0;
         bool         visible = false, enabled = false;
+        // What this element and everything above it clip its CHILDREN to, as
+        // edges; and whether it or anything above it rotates.
+        bool         childClip = false, chainRot = false;
+        float        clipX0 = 0.0f, clipY0 = 0.0f, clipX1 = 0.0f, clipY1 = 0.0f;
         float        opacity = 1.0f, scaleX = 1.0f, scaleY = 1.0f;
         UIWidgetRect rect{}, unbounded{};
     };
@@ -1241,6 +1246,14 @@ namespace
     // Per thread, so a tree laid out on one thread never sees another thread's
     // tables; a stack, so a scope opened inside another one (a different tree)
     // hands the outer one back when it closes.
+    // Every layout question looks this up, several times per element per
+    // frame. In a shared library on Linux the default TLS model is a call into
+    // the dynamic loader each time (__tls_get_addr, ~10% of a hit test);
+    // initial-exec is a plain register-relative load. One pointer fits the
+    // static TLS reserve even when the library is dlopen'ed (Python host).
+#if defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((tls_model("initial-exec")))
+#endif
     thread_local UILayoutScope::Impl* t_layoutScopes = nullptr;
 
     UILayoutScope::Impl* activeScope(const UIWidgetTree& tree)
@@ -1253,6 +1266,11 @@ namespace
     // The element index of `id`, or -1. Checked against the element itself, so
     // an entry that went stale (an id rewritten under an open scope) is a miss
     // and the caller walks, rather than an answer about the wrong element.
+#if defined(_MSC_VER)
+    __forceinline
+#else
+    inline __attribute__((always_inline))
+#endif
     int scopedIndexOf(const UILayoutScope::Impl& s, int id)
     {
         int i = -1;
@@ -2100,54 +2118,111 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
     }
 }
 
+namespace
+{
+    struct ClipEdges { float x0, y0, x1, y1; };
+
+    // The clip `p` hands its children: its own rect when it clips (less a
+    // header band it keeps), cut by what everything above it hands down.
+    // Kept as edges, so the order the clips are met in cannot change the
+    // result — which is what lets each element's answer be remembered and
+    // reused by all of its children.
+    bool childClipOf(const UIWidgetTree& tree, const UIElement& p,
+                     const UIWidgetCanvas* canvas, ClipEdges& out, int depth)
+    {
+        LayoutMemo* m = memoFor(tree, p, canvas, true);
+        if (m && (m->have & LayoutMemo::kChildClip))
+        {
+            out = { m->clipX0, m->clipY0, m->clipX1, m->clipY1 };
+            return m->childClip;
+        }
+        bool any = false;
+        ClipEdges acc{};
+        if (p.clipChildren)
+        {
+            UIWidgetRect r = uiElementRect(tree, p, canvas);
+            // A parent may keep a band of its own rect for itself — a table's
+            // header is the one that does. Its children are cut off BELOW that
+            // band, or a row scrolled half out of view paints over the titles.
+            if (const float ti = p.childClipTopInset(); ti > 0.0f)
+            {
+                float pus = 1.0f, pvs = 1.0f;
+                uiElementUnitScale(tree, p, pus, pvs, canvas);
+                const float d = std::min(ti * pvs, r.h);
+                r.y += d;
+                r.h  = std::max(0.0f, r.h - d);
+            }
+            acc = { r.x, r.y, r.x + r.w, r.y + r.h };
+            any = true;
+        }
+        // Bounded by the element count, so a cycle in a hand-edited file
+        // cannot recurse forever.
+        if (p.parentId != 0 && depth < static_cast<int>(tree.elements.size()))
+            if (const UIElement* up = tree.find(p.parentId))
+            {
+                ClipEdges a{};
+                if (childClipOf(tree, *up, canvas, a, depth + 1))
+                {
+                    if (!any) acc = a;
+                    else acc = { std::max(acc.x0, a.x0), std::max(acc.y0, a.y0),
+                                 std::min(acc.x1, a.x1), std::min(acc.y1, a.y1) };
+                    any = true;
+                }
+            }
+        if (m)
+        {
+            m->childClip = any;
+            m->clipX0 = acc.x0; m->clipY0 = acc.y0; m->clipX1 = acc.x1; m->clipY1 = acc.y1;
+            m->have |= LayoutMemo::kChildClip;
+        }
+        out = acc;
+        return any;
+    }
+
+    // Whether `p` or anything above it is turned.
+    bool chainRotates(const UIWidgetTree& tree, const UIElement& p, int depth)
+    {
+        LayoutMemo* m = memoFor(tree, p, nullptr, false);
+        if (m && (m->have & LayoutMemo::kChainRot)) return m->chainRot;
+        // Exactly zero, not "small": a chain of tiny angles still adds up to
+        // one the full walk below has to see.
+        bool rot = p.rotation != 0.0f;
+        if (!rot && p.parentId != 0 && depth < static_cast<int>(tree.elements.size()))
+            if (const UIElement* up = tree.find(p.parentId))
+                rot = chainRotates(tree, *up, depth + 1);
+        if (m) { m->chainRot = rot; m->have |= LayoutMemo::kChainRot; }
+        return rot;
+    }
+}
+
 bool uiElementClipRect(const UIWidgetTree& tree, const UIElement& e,
                        UIWidgetRect& out, const UIWidgetCanvas* canvas)
 {
     bool any = false;
-    UIWidgetRect acc{};
+    ClipEdges acc{};
     // A text field clips its OWN content, without anyone having to tick a box:
     // text longer than the field scrolls sideways under the caret, and glyphs
     // that scrolled out have to stop at the edge instead of spilling across
     // whatever sits next to the field.
     if (e.type() == UIWidgetType::TextInput)
     {
-        acc = uiElementRect(tree, e, canvas);
+        const UIWidgetRect r = uiElementRect(tree, e, canvas);
+        acc = { r.x, r.y, r.x + r.w, r.y + r.h };
         any = true;
     }
-    // Walk up. The chain is short (a UI tree is shallow) and bounded by the
-    // element count, so a cycle in a hand-edited file cannot hang this.
-    int guard = 0;
-    const UIElement* cur = &e;
-    while (cur->parentId != 0 && guard++ < static_cast<int>(tree.elements.size()) + 1)
-    {
-        const UIElement* p = tree.find(cur->parentId);
-        if (!p) break;
-        if (p->clipChildren)
+    if (e.parentId != 0)
+        if (const UIElement* p = tree.find(e.parentId))
         {
-            UIWidgetRect r = uiElementRect(tree, *p, canvas);
-            // A parent may keep a band of its own rect for itself — a table's
-            // header is the one that does. Its children are cut off BELOW that
-            // band, or a row scrolled half out of view paints over the titles.
-            if (const float ti = p->childClipTopInset(); ti > 0.0f)
+            ClipEdges a{};
+            if (childClipOf(tree, *p, canvas, a, 0))
             {
-                float pus = 1.0f, pvs = 1.0f;
-                uiElementUnitScale(tree, *p, pus, pvs, canvas);
-                const float d = std::min(ti * pvs, r.h);
-                r.y += d;
-                r.h  = std::max(0.0f, r.h - d);
-            }
-            if (!any) { acc = r; any = true; }
-            else
-            {
-                const float x0 = std::max(acc.x, r.x), y0 = std::max(acc.y, r.y);
-                const float x1 = std::min(acc.x + acc.w, r.x + r.w);
-                const float y1 = std::min(acc.y + acc.h, r.y + r.h);
-                acc.x = x0; acc.y = y0; acc.w = x1 - x0; acc.h = y1 - y0;
+                if (!any) acc = a;
+                else acc = { std::max(acc.x0, a.x0), std::max(acc.y0, a.y0),
+                             std::min(acc.x1, a.x1), std::min(acc.y1, a.y1) };
+                any = true;
             }
         }
-        cur = p;
-    }
-    if (any) out = acc;
+    if (any) out = { acc.x0, acc.y0, acc.x1 - acc.x0, acc.y1 - acc.y0 };
     return any;
 }
 
@@ -2413,8 +2488,12 @@ constexpr float kPi = 3.14159265358979323846f;
 bool uiElementRotation(const UIWidgetTree& tree, const UIElement& e,
                        UIRotation& out, const UIWidgetCanvas* canvas)
 {
-    // Anything to do at all? Walk the chain once looking for a non-zero angle;
-    // almost every element in almost every widget leaves here.
+    // Anything to do at all? Almost every element in almost every widget
+    // leaves here, from a remembered answer per element.
+    if (e.rotation == 0.0f &&
+        (e.parentId == 0 || [&]{ const UIElement* p = tree.find(e.parentId);
+                                 return !p || !chainRotates(tree, *p, 0); }()))
+        return false;
     float total = e.rotation;
     {
         int guard = 0;
