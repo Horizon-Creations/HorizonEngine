@@ -290,7 +290,7 @@ layout(std140, set = 0, binding = 0) uniform HeLighting {
     vec4 viewMode;       // x = 1 → Unlit/Wireframe view: heLitP hands the base colour back, heApplyFog is a no-op (scene-pass fill sites only); y = 1 → RVT debug view (heRvtSample shows its page map)
     vec4 clusterParams;  // HE_CLUSTERED variant only: x/y/z = cluster grid dims (x = 0 → off, window lights only), w = gridZ / log(far/near)
     vec4 clusterCamFwd;  // xyz = camera forward (cluster depth axis), w = cluster near plane
-    vec4 weather2;       // x = puddle size in metres (the Weather node's 5th output)
+    vec4 weather2;       // x = puddle size in metres (the Weather node's 5th output), y = season + 1 (0 = not filled → summer; the Season node)
     vec4 waterRipples;   // water rings: x = live count (0 = none), y = ring speed (m/s), z = decay time (s)
     vec4 waterRippleA[16]; // xy = ring centre (world XZ), z = start radius (m), w = strength 0..1
     vec4 waterRippleB[16]; // x = age (s), y = kind (0 impact, 1 trail, 2 script, 3 exit)
@@ -2047,11 +2047,26 @@ std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& gl
             const std::string snow = (col.empty() || maxSlope.empty() || s.find("heLight.weather") == std::string::npos) ? std::string()
                 : "heFar.rgb = mix(heFar.rgb, " + col + ", smoothstep(0.0, 0.3, clamp(heLight.weather.w, 0.0, 1.0)) * (1.0 - smoothstep("
                   + maxSlope + ", " + maxSlope + " + 0.1, 1.0 - normalize(vNormal).y)) * heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r); ";
+            // The season (Thema 330 step 6), like the weather: the image is baked in summer (RvtLandscape::renderTileGroundImage)
+            // and the ground share of it (the automatic share, not rock) takes the season's ground colour against summer's, a
+            // factor the extractor works out from the material's season blocks (SetLandscapeSeasonGroundTint) and packs into
+            // heLight.weather2.z: three log2 ratios, 7 bits each, in the mantissa; 0 = as baked. Before the snow, which lies on
+            // top. For the auto landscape (the one with the snow above); whether it follows the season is the extractor's call
+            // (weather2.z stays 0 otherwise). The rock rule (Rock Slope / Blend) comes from weather2.w, not from the shader's
+            // parameters: with RVT the ground drawn here only samples the pages and has neither the rule nor the Season node.
+            const std::string season = snow.empty() ? std::string()
+                : "if (heLight.weather2.z > 0.0) { uint heQ = floatBitsToUint(heLight.weather2.z); "
+                  "vec3 heT = exp2(vec3(float((heQ >> 14u) & 127u), float((heQ >> 7u) & 127u), float(heQ & 127u)) * (6.0 / 127.0) - 3.0); "
+                  "uint heR = floatBitsToUint(heLight.weather2.w); float heRs = float((heR >> 10u) & 1023u) / 1023.0; "
+                  "float heG = (1.0 - smoothstep(heRs, heRs + max(float(heR & 1023u) / 1023.0, 1e-3), 1.0 - normalize(vNormal).y)) "
+                  "* heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r "
+                  // the height snow baked into the image is the material's Snow Color and stays as it is
+                  "* smoothstep(0.03, 0.15, distance(heFar.rgb, " + col + ")); heFar.rgb *= mix(vec3(1.0), heT, heG); } ";
             const std::string body = gbuffer
-                ? "    { vec4 heFar; if (heLsFar(heFar)) { " + snow + "oGB0 = vec4(heFar.rgb, 0.0); "
+                ? "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oGB0 = vec4(heFar.rgb, 0.0); "
                   "oGB1 = vec4(heOctEncode(normalize(vNormal)) * 0.5 + 0.5, 0.9, 0.5); oGB2 = vec4(0.0, 0.0, 0.0, heFar.a); "
                   "oGB3 = vec4(gl_FragCoord.z, 0.0, 0.0, 0.0); return; } }\n"
-                : "    { vec4 heFar; if (heLsFar(heFar)) { " + snow + "oColor = vec4(heApplyFog(heLitP(heFar.rgb, normalize(vNormal), 0.0, 0.9, "
+                : "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oColor = vec4(heApplyFog(heLitP(heFar.rgb, normalize(vNormal), 0.0, 0.9, "
                   "vWorldPos, 0.5, heFar.a), vWorldPos), 1.0); return; } }\n";
             s.insert(mainAt + mainOpen.size(), body);
             s.insert(eol + 1, separateImages ? "#define HE_LS_FAR 1\n#define HE_LS_FAR_FETCH 1\n" : "#define HE_LS_FAR 1\n");

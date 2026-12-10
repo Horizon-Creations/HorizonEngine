@@ -833,6 +833,7 @@ private:
 	int          m_uSkyCloudQuality = -1; // cloud raymarch quality: 0 Low, 1 Med, 2 High
 	int          m_uSkyCloudStyle       = -1; // 3D clouds: 0 Classic, 1 Realistic
 	int          m_uSkyCloudType        = -1; // Realistic clouds: 0..4 cell size / height profile
+	int          m_uSkySeasonTint       = -1; // the season's sky tint minus one
 	int          m_uSkyCloudInterShadows = -1; // 1 = towers darken clouds behind them
 	int          m_uSkyCloudEvolution   = -1; // shape-evolution speed (0 frozen … 2 time-lapse)
 	int          m_uSkyCameraPos   = -1;  // camera world position (3D-cloud parallax)

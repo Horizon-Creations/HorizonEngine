@@ -1474,6 +1474,7 @@ HE_ENV_FIELDS_COLOR(HE_ENV_DECL_COLOR)
 #undef HE_ENV_DECL_BOOL
 #undef HE_ENV_DECL_INT
 #undef HE_ENV_DECL_COLOR
+void fadeSeason(Ctx&, float season, float seconds);   // the season over time, the short way round the year
 }
 
 // ── Content (Ctx.content — the app's ContentManager; null → neutral) ─────────

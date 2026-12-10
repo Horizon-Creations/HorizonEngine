@@ -146,7 +146,8 @@ struct SkyFrameParams
 	// velocity, which the cloud-top shear needs.
 	glm::vec4 drift          = glm::vec4(0.0f);
 	// x = cloudType (0..4: the Realistic 3D layer's cell size and height profile, see EnvironmentSettings),
-	// yzw reserved. Read only by the Realistic cloud functions; 0 is the picture before cloud types existed.
+	// read only by the Realistic cloud functions; 0 is the picture before cloud types existed.
+	// yzw = the season's sky tint minus one (EnvironmentSettings::skyTint; 0 = no tint).
 	glm::vec4 shape          = glm::vec4(0.0f);
 };
 // Byte layout must stay identical to the MSL SkyParams (mat4 + 19 x float4): the

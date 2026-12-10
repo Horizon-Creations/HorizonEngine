@@ -4009,12 +4009,9 @@ TEST_CASE("Vulkan extracts with this frame's sun: one setDayNight at the frame's
 		REQUIRE(fnEnd != std::string::npos);
 		return src.substr(fn, fnEnd - fn);
 	};
-	// Same environment fields at both, so every pass agrees on the sun.
-	const std::regex dayNight(
-		R"(m_extractor\.setDayNight\(\s*m_environment\.dayNightCycle\s*,\s*m_environment\.timeOfDay\s*,)"
-		R"(\s*m_environment\.sunColor\s*,\s*m_environment\.sunIntensity\s*,)"
-		R"(\s*m_environment\.moonColor\s*,\s*m_environment\.moonIntensity\s*,)"
-		R"(\s*m_environment\.cloudCoverage\s*\))");
+	// The same environment at both (the whole settings struct since the seasons, Thema 330: it
+	// carries the sun arc's tilt too), so every pass agrees on the sun.
+	const std::regex dayNight(R"(m_extractor\.setDayNight\(\s*m_environment\s*\))");
 
 	// Render(): before the viewport frame and before the swapchain branch's
 	// own cascades, decal depth and scene.
@@ -5010,4 +5007,48 @@ TEST_CASE("Underwater fog: the Vulkan shader carries the shared surface text")
 	// The 128 B push-constant block: the fog sends the surface, not the depth parameters.
 	CHECK(frag.find("vec4 surfWave;") != std::string::npos);
 	CHECK(frag.find("vec4 surfParams;") != std::string::npos);
+}
+
+TEST_CASE("GI auto landscape: a season material's arrays bounce the season's colours (Thema 330 step 6)")
+{
+	// Baked means only (CHUNK_TXSM): every slice gets its own colour, so the test sees which slice was read.
+	auto arrayOf = [](uint32_t depth) {
+		TextureAsset t;
+		t.width = t.height = 4; t.channels = 4; t.mipLevels = 1; t.layers = depth;
+		t.sliceMeans.resize(size_t(depth) * 3);
+		for (uint32_t s = 0; s < depth; ++s)
+			for (int i = 0; i < 3; ++i) t.sliceMeans[size_t(s) * 3 + i] = (static_cast<float>(s) + 1.0f) / 100.0f + 0.001f * i;
+		return t;
+	};
+	auto meanOf = [](const TextureAsset& t, uint32_t s) { return glm::vec3(t.sliceMeans[s * 3], t.sliceMeans[s * 3 + 1], t.sliceMeans[s * 3 + 2]); };
+	auto tintOf = [](int k) { return glm::vec3(HE::kAutoLandscapeSeasonTint[k][0], HE::kAutoLandscapeSeasonTint[k][1], HE::kAutoLandscapeSeasonTint[k][2]); };
+
+	// Mountains with seasons, V = 1: 7 blocks + WetGround = 8 slices. Grass reads blocks 4 / 0 / 5 / 6, Dirt is tinted.
+	const HE::AutoLandscapeSeasonLayout mtn = HE::autoLandscapeSeasonLayout(HE::AutoLandscapeGroupId::Mountains);
+	const TextureAsset m = arrayOf(8);
+	HE::GiLandscape L;
+	REQUIRE(HE::giAutoLandscapeSliceMeans(m, L, &mtn, 1.0f));                    // summer: the four summer blocks, untinted
+	CHECK(near3(glm::vec3(L.layerColor[0]), meanOf(m, 0)));
+	CHECK(near3(glm::vec3(L.layerColor[1]), meanOf(m, 1)));
+	CHECK(near3(glm::vec3(L.layerColor[2]), meanOf(m, 2)));
+	CHECK(near3(glm::vec3(L.autoWet), meanOf(m, 7) * 0.675f));                // WetGround stays the last slice
+	REQUIRE(HE::giAutoLandscapeSliceMeans(m, L, &mtn, 3.0f));                    // winter: grass from block 6, dirt in winter's tint
+	CHECK(near3(glm::vec3(L.layerColor[0]), meanOf(m, 6)));
+	CHECK(near3(glm::vec3(L.layerColor[1]), meanOf(m, 1) * tintOf(3)));
+	CHECK(near3(glm::vec3(L.layerColor[2]), meanOf(m, 2)));                   // rock does not change
+	REQUIRE(HE::giAutoLandscapeSliceMeans(m, L, &mtn, 2.5f));                    // half way autumn -> winter
+	CHECK(near3(glm::vec3(L.layerColor[0]), 0.5f * (meanOf(m, 5) + meanOf(m, 6))));
+	REQUIRE(HE::giAutoLandscapeSliceMeans(m, L, &mtn, 3.5f));                    // winter -> spring wraps round
+	CHECK(near3(glm::vec3(L.layerColor[0]), 0.5f * (meanOf(m, 6) + meanOf(m, 4))));
+
+	// Forest, V = 3, no season blocks: floor and roots tinted, autumn leaves (Roots v3 = slice 5) on part of the floor.
+	const HE::AutoLandscapeSeasonLayout fst = HE::autoLandscapeSeasonLayout(HE::AutoLandscapeGroupId::Forest);
+	const TextureAsset f = arrayOf(13);
+	REQUIRE(HE::giAutoLandscapeSliceMeans(f, L, &fst, 1.0f));
+	CHECK(near3(glm::vec3(L.layerColor[0]), meanOf(f, 0)));                   // summer: no leaves, white tint
+	REQUIRE(HE::giAutoLandscapeSliceMeans(f, L, &fst, 2.0f));
+	const float cover = (0.65f - 0.15f) / 0.8f;
+	CHECK(near3(glm::vec3(L.layerColor[0]), glm::mix(meanOf(f, 0) * tintOf(2), meanOf(f, 5) * tintOf(2), cover)));
+	CHECK(near3(glm::vec3(L.layerColor[1]), meanOf(f, 3) * tintOf(2)));
+	CHECK(near3(glm::vec3(L.layerColor[2]), meanOf(f, 6)));
 }

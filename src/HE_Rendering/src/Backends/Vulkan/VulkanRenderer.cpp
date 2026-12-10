@@ -545,10 +545,7 @@ void VulkanRenderer::Render()
     // DrawScene(); with the day-night state fed only there they fit and traced
     // against the previous frame's sun (Thema 131 for GI, 146 for the rest).
     // RenderSceneImage() does the same at its top.
-    m_extractor.setDayNight(m_environment.dayNightCycle, m_environment.timeOfDay,
-                            m_environment.sunColor, m_environment.sunIntensity,
-                            m_environment.moonColor, m_environment.moonIntensity,
-                            m_environment.cloudCoverage);
+    m_extractor.setDayNight(m_environment);
 
     // Drop caches for materials/meshes edited since last frame, before any recording — the
     // frame's DrawScene then re-resolves them fresh from the ContentManager.
@@ -9948,10 +9945,7 @@ bool VulkanRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32
         m_ssrResultView    = VK_NULL_HANDLE;
         m_statDraws = m_statTris = m_statVisible = m_statTotal = 0;
         // This frame's sun before DrawViewportFrame's first extraction, as in Render().
-        m_extractor.setDayNight(m_environment.dayNightCycle, m_environment.timeOfDay,
-                                m_environment.sunColor, m_environment.sunIntensity,
-                                m_environment.moonColor, m_environment.moonIntensity,
-                                m_environment.cloudCoverage);
+        m_extractor.setDayNight(m_environment);
         // The same one-walk scope as Render(): DrawViewportFrame's passes extract on their own.
         RenderExtractor::FrameScope extractOncePerFrame(m_extractor);
 

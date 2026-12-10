@@ -357,6 +357,7 @@ HE_ENV_FIELDS_COLOR(HE_ENV_IMPL_COLOR)
 #undef HE_ENV_IMPL_BOOL
 #undef HE_ENV_IMPL_INT
 #undef HE_ENV_IMPL_COLOR
+void fadeSeason(float season, float seconds) { ev::fadeSeason(detail::ctx(), season, seconds); }
 } // namespace World::Environment
 
 namespace World::Weather {

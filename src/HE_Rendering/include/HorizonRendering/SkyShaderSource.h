@@ -64,6 +64,7 @@ uniform vec3      uWind;        // cloud drift vector (world units / s, horizont
 uniform vec3      uWindDrift;   // where that wind has carried the clouds so far (world units; CloudDrift)
 uniform float     uCloudDomeHeight; // how high the SKY-DOME clouds look (1 = classic): scales the dome's noise projection
 uniform int       uCloudType;       // Realistic 3D clouds: 0 mixed cumulus, 1 flat, 2 towering, 3 stratocumulus, 4 cumulonimbus
+uniform vec3      uSeasonTint;      // the season's sky tint MINUS ONE (0 = none, also when nobody set it)
 uniform sampler3D uNoise;       // tiling 3D value-noise (replaces the hash fbm)
 uniform sampler2D uCloudTex;    // quarter-res cloud buffer (rgb = L, a = T) for low-res clouds
 uniform float     uLowResClouds; // 1 = composite uCloudTex instead of the inline raymarch
@@ -2466,7 +2467,11 @@ void main()
 		FragColor = vec4(L, T);
 		return;
 	}
-	vec3 col  = skyColor(dir, uSunDir);
+	// The season tints the atmosphere only (and through atmoBase the clouds it lights): the sun
+	// disk, stars and moon added below keep their own colour.
+	// shortcut: the scene's fog and image-based ambient call skyColor() themselves and stay untinted;
+	// move the factor into skyColor() (all five ports + every shader that calls it) if the horizon shows it.
+	vec3 col  = skyColor(dir, uSunDir) * (vec3(1.0) + uSeasonTint);
 	// Star-free atmosphere base for the REALISTIC cloud path's ambient/twilight
 	// fill: feeding the full `col` (stars/nebula/moon already added) into the
 	// cloud march paints the star field ONTO the cloud bodies via the twilight
@@ -2789,6 +2794,7 @@ vec4 heSkyTexture(sampler3D s, vec3 p)  { return textureLod(s, p, 0.0); }
 #define uWindDrift          heSky.drift.xyz
 #define uCloudDomeHeight    heSky.drift.w
 #define uCloudType          int(heSky.shape.x + 0.5)
+#define uSeasonTint         heSky.shape.yzw
 #define uFlash              heSky.wind.w
 #define uCameraPos          heSky.cameraPos.xyz
 #define uCloudMode          int(heSky.cameraPos.w + 0.5)

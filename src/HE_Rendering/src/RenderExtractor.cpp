@@ -35,6 +35,8 @@
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/RvtSplit.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
+#include "HorizonRendering/LightPacking.h"   // SetLandscapeSeasonGroundTint
 #include <HorizonScene/LandscapeRuntime.h>                  // GI height clipmap of a tile landscape
 #include <HorizonScene/WaterQuery.h>                         // queryUnderwaterCamera's WaterIndex
 #include <HorizonScene/WaterObstacle.h>                      // foam bands around water obstacles
@@ -500,7 +502,15 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		// The scene's Puddles slider, for the auto landscapes' GI entries (the default is the
 		// component's own, so a scene with no Sky entity keeps the old puddle share).
 		float puddleScale = EnvironmentComponent{}.puddleAmount;
-		for (auto [ee, ec] : reg.view<EnvironmentComponent>().each()) { puddleScale = ec.puddleAmount; break; }
+		float season = 1.0f;   // Thema 330: an auto landscape that follows the season bounces its season's colours
+		for (auto [ee, ec] : reg.view<EnvironmentComponent>().each()) { puddleScale = ec.puddleAmount; season = wrapSeason(ec.season); break; }
+		// The group's season layout when the material is the one that reads it (it calls MF_Season), else null.
+		auto seasonLayoutOf = [](const HE::UUID& mid, const MaterialAsset& ma, HE::AutoLandscapeSeasonLayout& lay) -> const HE::AutoLandscapeSeasonLayout* {
+			const int g = HE::autoLandscapeGroupOfMaterial(mid);
+			if (g < 0 || ma.nodeGraphJson.find(HE::kSeasonFunctionPath) == std::string::npos) return nullptr;
+			lay = HE::autoLandscapeSeasonLayout(static_cast<HE::AutoLandscapeGroupId>(g));
+			return HE::autoLandscapeHasSeasons(lay) ? &lay : nullptr;
+		};
 		// The wind the engine water's wave knobs follow (windWaterParams).
 		float windDir = 0.0f, windSpd = 1.0f;
 		const bool windOn = sceneWind(reg, windDir, windSpd);
@@ -508,6 +518,8 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		// height clipmap a backend puts into its ray structure. With an Auto Landscape material (its own, else its texture group's)
 		// a hit on it is coloured by the auto landscape's rule: grass, dirt, rock and snow by slope and height,
 		// from the means of the material's own albedo array. Another material: no entry, the backend's flat ground colour.
+		glm::vec3 groundTint(1.0f);   // SetLandscapeSeasonGroundTint, white unless a season tile landscape says otherwise
+		glm::vec2 rockRule(0.0f);     // and its Rock Slope / Blend
 		out.tileLandscapeIndex = -1;
 		out.tileLandscapeMaterial = HE::UUID{};
 		if (contentManager)
@@ -533,15 +545,26 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				};
 				const int slot = HE::giAutoLandscapeParams(*ma, ov, ls, puddleScale);
 				if (slot < 0 || ls.layerCount != HE::kGiLandAuto) break;
+				HE::AutoLandscapeSeasonLayout tileSeasonLayout{};
+				const HE::AutoLandscapeSeasonLayout* tileSeasons = seasonLayoutOf(mid, *ma, tileSeasonLayout);
 				// Copied out: resolving may loadAsset, which moves `ma`.
 				const HE::UUID texId = static_cast<size_t>(slot) < ma->graphTextureIds.size() ? ma->graphTextureIds[slot] : HE::UUID{};
 				const std::string texPath = static_cast<size_t>(slot) < ma->graphTexturePaths.size() ? ma->graphTexturePaths[slot] : std::string{};
 				const TextureAsset* arr = contentManager->resolveTextureRef(texId, texPath);
-				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls)) break;
+				if (!arr || !HE::giAutoLandscapeSliceMeans(*arr, ls, tileSeasons, season)) break;
+				// The far image is baked in summer; its shader recolours the ground by this season's ground against summer's.
+				if (tileSeasons)
+				{
+					HE::GiLandscape summer;
+					if (HE::giAutoLandscapeSliceMeans(*arr, summer, tileSeasons, 1.0f))
+						groundTint = glm::vec3(ls.layerColor[0]) / glm::max(glm::vec3(summer.layerColor[0]), glm::vec3(1e-4f));
+					rockRule = glm::vec2(ls.autoSlope.x, ls.autoSlope.y);
+				}
 				out.tileLandscapeIndex = static_cast<int32_t>(out.landscapes.size());
 				out.landscapes.push_back(ls);
 				break;
 			}
+		HE::SetLandscapeSeasonGroundTint(groundTint, rockRule.x, rockRule.y);
 
 		auto meshView = reg.view<TransformComponent, MeshComponent>();
 		// The entities in the order the view hands them out, which is the order of out.objects.
@@ -2310,7 +2333,9 @@ RenderExtractor::FrameKey RenderExtractor::makeFrameKey(const HorizonWorld& worl
 	k.moonColor      = m_moonColor;
 	k.moonIntensity  = m_moonIntensity;
 	k.cloudCoverage  = m_cloudCoverage;
-	k.windOn         = sceneWind(const_cast<HorizonWorld&>(world).registry(), k.windDirection, k.windSpeed);
+	k.sunTilt        = m_sunTilt;
+	k.seasonLight    = m_seasonLight;
+	k.windOn        = sceneWind(const_cast<HorizonWorld&>(world).registry(), k.windDirection, k.windSpeed);
 	return k;
 }
 
@@ -2336,6 +2361,7 @@ bool RenderExtractor::sameFrameKey(const FrameKey& a, const FrameKey& b)
 	    && a.sunColor == b.sunColor && a.sunIntensity == b.sunIntensity
 	    && a.moonColor == b.moonColor && a.moonIntensity == b.moonIntensity
 	    && a.cloudCoverage == b.cloudCoverage
+	    && a.sunTilt == b.sunTilt && a.seasonLight == b.seasonLight
 	    && a.windOn == b.windOn && a.windDirection == b.windDirection && a.windSpeed == b.windSpeed;
 }
 
@@ -2502,12 +2528,19 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 	// Weak ambient floor — always added so the scene is never fully black. Under
 	// heavy cloud cover it grows to replace the (switched-off) sun/moon light.
 	glm::vec3 ambient(0.08f, 0.09f, 0.13f);
+	// The season's light colour as a pure hue: m_sunColor already carries its brightness (and
+	// the sky and clouds its colour), the geometry light below is that brightness times this.
+	// Summer is exactly white, so nothing changes without seasons.
+	glm::vec3 sunHue(1.0f);
+	if (m_seasonLight != glm::vec3(1.0f))
+		sunHue = m_seasonLight / std::max(0.299f * m_seasonLight.r + 0.587f * m_seasonLight.g + 0.114f * m_seasonLight.b, 1e-3f);
 
 	if (m_dayNight)
 	{
 		// 0.25 sunrise (+X horizon) → 0.5 noon (up) → 0.75 sunset (-X) → 0/1 night.
+		// The arc leans by the season's tilt (0.45 = summer): noon stands atan(1 / tilt) high.
 		const float a = (m_timeOfDay - 0.25f) * 6.28318530718f;
-		sunToward = glm::normalize(glm::vec3(std::cos(a), std::sin(a), 0.45f));
+		sunToward = glm::normalize(glm::vec3(std::cos(a), std::sin(a), m_sunTilt));
 		// The moon rides the opposite arc (same hemisphere z). The sun lights the
 		// scene by day, the moon by night; each fades out as its own luminary dips
 		// below the horizon, both keeping their own colour (no blend to one hue).
@@ -2530,7 +2563,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 		const float lum = 0.299f * m_sunColor.r + 0.587f * m_sunColor.g + 0.114f * m_sunColor.b;
 		if (sunLight)
 		{
-			sunLight->color     = glm::vec3(lum);
+			sunLight->color     = glm::vec3(lum) * sunHue;
 			sunLight->direction = -sunToward; // light travels away from the sun
 			sunLight->intensity = m_sunIntensity * sunUp * direct;
 		}
@@ -2546,7 +2579,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 			LightData sun{};
 			sun.type         = 0; // directional
 			sun.direction    = -sunToward;
-			sun.color        = glm::vec3(lum);
+			sun.color        = glm::vec3(lum) * sunHue;
 			sun.intensity    = m_sunIntensity * sunUp * direct;
 			sun.envRole      = 1;
 			sun.spotAngleCos = 1.0f;
@@ -2582,7 +2615,7 @@ void RenderExtractor::applyDayNight(RenderWorld& out) const
 		if (sunLight)
 		{
 			const float lum = 0.299f * m_sunColor.r + 0.587f * m_sunColor.g + 0.114f * m_sunColor.b;
-			sunLight->color     = glm::vec3(lum);
+			sunLight->color     = glm::vec3(lum) * sunHue;
 			sunLight->direction = -sunToward;
 			sunLight->intensity = m_sunIntensity;
 		}

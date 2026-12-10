@@ -21,6 +21,7 @@
 #include <MaterialGraph/MaterialGraph.h>
 #include <HorizonRendering/GiLandscape.h>
 #include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/Components/EnvironmentComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
@@ -598,6 +599,14 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 			TerrainPaint::paintGroup(ltc,   0.0f, 44.0f, static_cast<int>(HE::AutoLandscapeGroupId::Grassland), 16.0f, 8.0f, 1.0f);
 		}
 		const Entity land = placeGround("AutoLandscape", glm::vec3(envFloat("HE_DUMP_AUTOLANDX", 0.0f), kBaseY, 0.0f), ltc, amId);
+		// HE_DUMP_SEASON=<0..4> with the landscape witness (Thema 330 step 5): the Sky's season, a Sky added if the scene has
+		// none (HE_DUMP_SKYTEST sets it the same way). With a --seasons material the ground follows it.
+		if (const char* sv = std::getenv("HE_DUMP_SEASON"); sv && *sv)
+		{
+			if (m_editorWorld->environmentEntity() == entt::null) m_editorWorld->addSky();
+			if (auto* e = reg.try_get<EnvironmentComponent>(m_editorWorld->environmentEntity()))
+				e->season = wrapSeason(static_cast<float>(std::atof(sv)));
+		}
 		// HE_DUMP_TRAILTEST=1 (Thema 328): over the snow plateau (x 12..60) and the plain (x -100..-30, sand) footprints along
 		// parallel lines (a press), two tracks DRAGGED through (z = -8 and z = -16: a groove with a heap on both sides) and a
 		// set-down tyre line (z = -22). The pose looks toward -Z.

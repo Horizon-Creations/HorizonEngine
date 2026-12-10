@@ -14116,10 +14116,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // Feed time-of-day to the extractor so it recomputes the sun/moon direction from the
     // day-night clock (otherwise m_timeOfDay stays at its 0.5 default and the sky never
     // responds to the time slider). Mirrors the OpenGL/Metal backends.
-    p.m_extractor.setDayNight(m_environment.dayNightCycle, m_environment.timeOfDay,
-                              m_environment.sunColor, m_environment.sunIntensity,
-                              m_environment.moonColor, m_environment.moonIntensity,
-                              m_environment.cloudCoverage);
+    p.m_extractor.setDayNight(m_environment);
     // Project shadow settings (SetShadowSettings): a changed resolution
     // re-creates the cascade array here, before any pass of this frame touches
     // it — after a full GPU flush, because the frames still in flight read the

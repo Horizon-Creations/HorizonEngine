@@ -62,7 +62,7 @@ inline constexpr char kProceduralSandFunctionPath[] = "Engine/MaterialFunctions/
 // Fixed UUIDs in landscape_tex_gen's 0x400 block: 0x412 is the auto landscape material, 0x413 /
 // 0x414 the weather functions, 0x415..0x41C Forest and Grassland (material + three arrays each).
 // 0x41D / 0x41E were the first two of the three ids left below the loose maps (0x420..); 0x41F
-// stays free.
+// went to the trail clipmap's runtime texture (TrailClipmap.h).
 inline constexpr UUID kProceduralSnowFunctionId = { 0x000000000000041DULL, 0x0000000000000001ULL };
 inline constexpr UUID kProceduralSandFunctionId = { 0x000000000000041EULL, 0x0000000000000001ULL };
 

@@ -77,7 +77,8 @@ namespace
 	// Supersampling of the ground image: the far image's texel is the mean of 4 x 4 pixels of it (a texel of 32 m from 8 m pixels).
 	constexpr uint32_t kGroundSupersample = 4;
 	// 3: the final base colour under a dry, snowless sky (painted layers and height snow; the weather's snow, wetness, puddles live)
-	constexpr uint64_t kGroundPainterVersion = 3;
+	// 4: and in summer (Thema 330: the season is live, like the weather)
+	constexpr uint64_t kGroundPainterVersion = 4;
 	constexpr double   kGroundWaitSeconds = 30.0;   // a region whose tiles never all arrive (an atlas that refused one) keeps its old image
 	LandscapeFarBake::GroundImage               s_groundImage;
 	std::function<uint64_t()>                   s_groundKey;

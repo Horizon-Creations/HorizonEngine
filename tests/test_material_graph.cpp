@@ -17,6 +17,7 @@
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <MaterialGraph/UIEffectMaterials.h>
 #include <UIWidget/UIElement.h>               // UIStateEffect, for the state effect material
 #include <MaterialGraph/MaterialGraph.h>
@@ -4079,7 +4080,8 @@ TEST_CASE("The shipped weather and surface functions are exactly what the builde
 		{ "Weather", "MF_WeatherPuddles.hasset", HE::kWeatherPuddlesFunctionId, HE::buildWeatherPuddlesFunction() },
 		{ "Weather", "MF_WeatherSnow.hasset",    HE::kWeatherSnowFunctionId,    HE::buildWeatherSnowFunction() },
 		{ "Surface", "MF_ProceduralSnow.hasset", HE::kProceduralSnowFunctionId, HE::buildProceduralSnowFunction() },
-		{ "Surface", "MF_ProceduralSand.hasset", HE::kProceduralSandFunctionId, HE::buildProceduralSandFunction() } };
+		{ "Surface", "MF_ProceduralSand.hasset", HE::kProceduralSandFunctionId, HE::buildProceduralSandFunction() },
+		{ "Season",  "MF_Season.hasset",         HE::kSeasonFunctionId,         HE::buildSeasonFunction() } };
 	for (const Want& w : want)
 	{
 		CAPTURE(w.file);
@@ -4141,6 +4143,60 @@ TEST_CASE("Weather node: four floats from heLight.weather, one per pin")
 	MaterialGraph back;
 	REQUIRE(HE::materialGraphFromJson(HE::materialGraphToJson(g), back));
 	CHECK(HE::generateFragment(back).glsl == glsl);
+}
+
+TEST_CASE("Season node: the cyclic season from heLight.weather2.y, summer when nobody filled it")
+{
+	MaterialGraph g = MaterialGraph::makeDefault();
+	int out = 0;
+	for (auto& n : g.nodes) if (n.type == MatNodeType::Output) out = n.id;
+	const int s = g.addNode(MatNodeType::Season);
+	REQUIRE(HE::matNodeDesc(MatNodeType::Season).outputs.size() == 8u);
+	REQUIRE(g.connect(s, 2, out, HE::kMatOutputRoughnessPin));   // B
+	REQUIRE(g.connect(s, 7, out, HE::kMatOutputMetallicPin));    // Winter
+	const std::string glsl = HE::generateFragment(g).glsl;
+	// Stored + 1 so a zero-filled block is summer; folded in the shader so 4.2 and -0.5 are valid.
+	CHECK(glsl.find("heLight.weather2.y > 0.0 ? mod(heLight.weather2.y - 1.0, 4.0) : 1.0") != std::string::npos);
+	// B wraps: winter's neighbour is spring.
+	CHECK(glsl.find("+ 1.0, 4.0)") != std::string::npos);
+	CHECK(glsl.find("w.w") != std::string::npos);
+
+	MaterialGraph back;
+	REQUIRE(HE::materialGraphFromJson(HE::materialGraphToJson(g), back));
+	CHECK(HE::generateFragment(back).glsl == glsl);
+}
+
+TEST_CASE("Season function: named pins, flat, defaults authored, summer is the identity colour")
+{
+	const MaterialGraph fn = HE::buildSeasonFunction();
+	std::vector<HE::MatPinDesc> ins, outs;
+	HE::matFunctionPins(fn, ins, outs);
+	const auto names = [](const std::vector<HE::MatPinDesc>& v)
+	{
+		std::vector<std::string> r;
+		for (const HE::MatPinDesc& p : v) r.emplace_back(p.name);
+		return r;
+	};
+	CHECK(names(ins) == std::vector<std::string>{ "Tint Strength", "Winter Leaves" });
+	// The names other topics wire by (Thema 363: Season Tint, Leaf Density); appended ones go last.
+	CHECK(names(outs) == std::vector<std::string>{ "Season", "Season A", "Season B", "Blend", "Spring", "Summer",
+		"Autumn", "Winter", "Season Tint", "Leaf Density" });
+	int colours = 0;
+	bool summerWhite = false;
+	for (const HE::MatGraphNode& n : fn.nodes)
+	{
+		if (n.type == MatNodeType::FnInput) CHECK(n.p[2] >= 0.5f);
+		CHECK(n.type != MatNodeType::FunctionCall);
+		CHECK(n.type != MatNodeType::ParamFloat);
+		CHECK(n.type != MatNodeType::ParamColor);
+		CHECK_FALSE(HE::matNodeSamplesTexture(n.type));
+		if (n.type != MatNodeType::ConstColor) continue;
+		++colours;
+		summerWhite = summerWhite || (n.p[0] == 1.0f && n.p[1] == 1.0f && n.p[2] == 1.0f);
+	}
+	CHECK(colours == 4);
+	CHECK(summerWhite);
+	CHECK(HE::weatherFunctionLoader()(HE::kSeasonFunctionPath) != nullptr);
 }
 
 TEST_CASE("Weather functions: a usable interface, flat, defaults authored, no Param nodes")
@@ -4856,6 +4912,28 @@ std::vector<NodeShaderCase> allNodeShaderCases()
 		const HE::MatShaderGen gen = HE::generateFragment(g, HE::weatherFunctionLoader());
 		REQUIRE(gen.glsl.find("missing function") == std::string::npos);
 		cases.push_back({ "Procedural snow and sand (hand-built graph)", gen.glsl, {} });
+	}
+	// Thema 330: a material calls MF_Season the way a leaf would — its colour times Season Tint,
+	// Leaf Density and a weight on the scalar pins — and reads the Season node directly as well.
+	{
+		MaterialGraph g = MaterialGraph::makeDefault();
+		int out = 0;
+		for (auto& n : g.nodes) if (n.type == MatNodeType::Output) out = n.id;
+		const int col    = g.addNode(MatNodeType::ConstColor);
+		const int season = g.addNode(MatNodeType::FunctionCall);
+		const int node   = g.addNode(MatNodeType::Season);
+		const int mul    = g.addNode(MatNodeType::Multiply);
+		g.findNode(season)->s = HE::kSeasonFunctionPath;
+		REQUIRE(g.connect(col, 0, mul, 0));
+		REQUIRE(g.connect(season, 8, mul, 1));                               // Season Tint
+		REQUIRE(g.connect(mul, 0, out, HE::kMatOutputBaseColorPin));
+		REQUIRE(g.connect(season, 9, out, HE::kMatOutputRoughnessPin));      // Leaf Density
+		REQUIRE(g.connect(season, 2, out, HE::kMatOutputMetallicPin));       // Season B
+		REQUIRE(g.connect(node, 3, out, HE::kMatOutputAOPin));               // Blend
+		const HE::MatShaderGen gen = HE::generateFragment(g, HE::weatherFunctionLoader());
+		REQUIRE(gen.glsl.find("missing function") == std::string::npos);
+		REQUIRE(gen.glsl.find("heLight.weather2.y") != std::string::npos);
+		cases.push_back({ "Season function and node (hand-built graph)", gen.glsl, {} });
 	}
 	return cases;
 }
@@ -9779,6 +9857,18 @@ TEST_CASE("Noise helpers: octaves follow the quality lane, and the full-quality 
 	}
 }
 
+TEST_CASE("FillMaterialWeather: the season lane is the season + 1, and a default environment is summer")
+{
+	HE::MaterialShaderLibrary::Lighting lit;
+	EnvironmentSettings env;
+	HE::FillMaterialWeather(env, lit);
+	CHECK(lit.weather2[0] == doctest::Approx(env.puddleSize));
+	CHECK(lit.weather2[1] == doctest::Approx(2.0f));   // summer (1) + 1
+	env.season = 0.0f;                                 // spring must not read as "nobody filled it"
+	HE::FillMaterialWeather(env, lit);
+	CHECK(lit.weather2[1] == doctest::Approx(1.0f));
+}
+
 TEST_CASE("FillMaterialWind: the quality lane is the material quality + 1, and 0 stays 'not filled'")
 {
 	HE::MaterialShaderLibrary::Lighting lit;
@@ -9815,4 +9905,52 @@ TEST_CASE("FillMaterialWind: the quality lane is the material quality + 1, and 0
 	CHECK(IRenderer::MaterialQualityLevel() == 2);
 
 	r.SetQualitySettings(IRenderer::QualitySettings{ 2, 2 });   // leave the process at full quality
+}
+
+TEST_CASE("Far image follows the season: summer bake, live ground colour from weather2.z (Thema 330 step 6)")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	HE_TEST::RvtOffScope rvtOff;
+	// Every material with the rock rule gets the recolouring in its far early-out, the summer-only one too: with RVT the
+	// ground drawn there only samples the pages (the Season node is in the page painter), so whether it applies is the
+	// extractor's call through weather2.z (0 unless the material follows the season). A material without the rule: none.
+	const HE::MatShaderGen seasons = HE::generateFragment(
+		HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, HE::AutoLandscapeGroupId::Mountains, false, false, true).graph,
+		HE::weatherFunctionLoader());
+	REQUIRE(seasons.glsl.find("heLight.weather2.y") != std::string::npos);
+	const std::string farSrc = HE::MaterialShaderLibrary::landscapeFragmentSource(seasons.glsl, false, true, /*farImage=*/true);
+	CHECK(farSrc.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	// The rock rule from the block, not from the shader's parameters (the RVT ground's shader has none of them).
+	CHECK(farSrc.find("floatBitsToUint(heLight.weather2.w)") != std::string::npos);
+	const HE::MatShaderGen plain = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("if (heLight.weather2.z > 0.0)") != std::string::npos);
+	HE::MaterialGraph flat;
+	flat.connect(flat.addNode(HE::MatNodeType::ConstColor), 0, flat.addNode(HE::MatNodeType::Output), HE::kMatOutputBaseColorPin);
+	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(HE::generateFragment(flat).glsl, false, true, true).find("weather2.z") == std::string::npos);
+	// It compiles where the far image is drawn.
+	HE::MaterialShaderLibrary lib;
+	for (const B b : { B::Metal, B::SpirV })
+	{
+		const auto& f = lib.landscapeFragment(0x330, seasons.glsl, b, false);
+		CHECK_MESSAGE(f.ok, "landscapeFragment failed: ", f.log);
+	}
+
+	// The packing, decoded the way the shader does: within one step of 6/127 in log2 (about 3 %).
+	CHECK(HE::PackLandscapeSeasonGroundTint(glm::vec3(1.0f)) == 0.0f);
+	const glm::vec3 tint(0.45f, 0.34f, 2.4f);
+	const float packed = HE::PackLandscapeSeasonGroundTint(tint);
+	CHECK(std::isfinite(packed));
+	CHECK(packed >= 1.0f);
+	CHECK(packed < 2.0f);
+	uint32_t q;
+	std::memcpy(&q, &packed, sizeof(q));
+	const glm::vec3 back = glm::exp2(glm::vec3(float((q >> 14) & 127u), float((q >> 7) & 127u), float(q & 127u)) * (6.0f / 127.0f) - 3.0f);
+	for (int i = 0; i < 3; ++i) CHECK(std::fabs(std::log2(back[i] / tint[i])) <= 3.0f / 127.0f + 1e-4f);
+	// The rock rule: slope and blend at 10 bits, decoded like the shader.
+	const float rock = HE::PackLandscapeRockRule(0.42f, 0.07f);
+	CHECK(rock >= 1.0f);
+	CHECK(rock < 2.0f);
+	std::memcpy(&q, &rock, sizeof(q));
+	CHECK(float((q >> 10) & 1023u) / 1023.0f == doctest::Approx(0.42f).epsilon(0.002));
+	CHECK(float(q & 1023u) / 1023.0f == doctest::Approx(0.07f).epsilon(0.01));
 }

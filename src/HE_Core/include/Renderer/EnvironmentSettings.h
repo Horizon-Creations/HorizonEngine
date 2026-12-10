@@ -106,6 +106,15 @@ struct EnvironmentSettings
     float     puddleAmount = 0.64f;
     float     snowCover    = 0.0f;
     float     puddleSize   = 10.0f;   // metres across one puddle hollow (the noise field's scale)
+    // The season, cyclic: 0 spring, 1 summer, 2 autumn, 3 winter, fractions blend toward the next
+    // (heLight.weather2.y → the material graph's Season node). Summer is the picture without seasons.
+    float     season       = 1.0f;
+    // What the season does to the sky (the Sky's Seasons table, blended at `season`; already folded
+    // into timeOfDay, sunColor and cloudCoverage above by makeEnvironmentSettings). The defaults are
+    // summer, which is the sky without seasons.
+    float     sunTilt      = 0.45f;            // the sun arc's lean: noon elevation = atan(1 / sunTilt)
+    glm::vec3 seasonLight  = glm::vec3(1.0f);  // hue the sun light keeps on geometry (sunColor only gives its brightness)
+    glm::vec3 skyTint      = glm::vec3(1.0f);  // factor on the atmosphere's colour in the sky pass
     // Cloud render mode (OpenGL): 0 = sky-dome (default), 1 = 3D volumetric clouds
     // anchored in the world so they parallax as the camera moves. cloudHeight = the
     // 3D layer's height above the camera in world units. Other backends ignore these.

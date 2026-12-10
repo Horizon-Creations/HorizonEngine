@@ -81,6 +81,8 @@ void FillMaterialWind(const ::EnvironmentSettings& env, MaterialShaderLibrary::L
 	out.counts[1]   = static_cast<float>(IRenderer::MaterialQualityLevel()) + 1.0f;
 }
 
+namespace { float s_landscapeSeasonTint = 0.0f, s_landscapeRockRule = 0.0f; }   // SetLandscapeSeasonGroundTint, packed
+
 void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary::Lighting& out)
 {
     out.weather[0] = env.wetness;
@@ -88,6 +90,41 @@ void FillMaterialWeather(const ::EnvironmentSettings& env, MaterialShaderLibrary
     out.weather[2] = env.puddleAmount;
     out.weather[3] = env.snowCover;
     out.weather2[0] = env.puddleSize;
+    // Stored + 1, like the quality lane above: 0 means "nobody filled this" (previews, UI) and the
+    // Season node reads that as summer, the picture a material has without seasons.
+    out.weather2[1] = env.season + 1.0f;
+    out.weather2[2] = s_landscapeSeasonTint;
+    out.weather2[3] = s_landscapeRockRule;
+}
+
+float PackLandscapeRockRule(float rockSlope, float rockBlend)
+{
+    const auto q = [](float v) { return static_cast<uint32_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 1023.0f)); };
+    const uint32_t bits = 0x3F800000u | (q(rockSlope) << 10) | q(rockBlend);
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+float PackLandscapeSeasonGroundTint(const glm::vec3& tint)
+{
+    if (glm::all(glm::lessThan(glm::abs(tint - glm::vec3(1.0f)), glm::vec3(1e-3f)))) return 0.0f;
+    uint32_t bits = 0x3F800000u;   // 1.0: exponent 127, the channels in the mantissa
+    for (int i = 0; i < 3; ++i)
+    {
+        const float l = std::clamp(std::log2(std::max(tint[i], 1e-6f)), -3.0f, 3.0f);
+        const uint32_t q = static_cast<uint32_t>(std::lround((l + 3.0f) / 6.0f * 127.0f));
+        bits |= q << (14 - 7 * i);
+    }
+    float f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+void SetLandscapeSeasonGroundTint(const glm::vec3& tint, float rockSlope, float rockBlend)
+{
+    s_landscapeSeasonTint = PackLandscapeSeasonGroundTint(tint);
+    s_landscapeRockRule = PackLandscapeRockRule(rockSlope, rockBlend);
 }
 
 // The Lighting tail and the block the scene packs are the same three arrays: a size that

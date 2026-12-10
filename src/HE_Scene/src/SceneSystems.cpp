@@ -9,6 +9,7 @@
 #include "HorizonScene/NavigationSystem.h"
 #include "HorizonScene/MovementSystem.h"
 #include "HorizonScene/WeatherSystem.h"
+#include "HorizonScene/EnvironmentPush.h"
 #include "HorizonScene/ParticleSystem.h"
 #include "HorizonScene/RopeTrailSystem.h"
 #include "HorizonScene/LODSystem.h"
@@ -142,6 +143,9 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     { HE_PROFILE_SCOPE_N("Navigation");            NavigationSystem::update(world, dt,
         const_cast<PhysicsWorld*>(physics)); }
     { HE_PROFILE_SCOPE_N("Weather");               WeatherSystem::update(world, dt, cameraPos, physics, gpuParticles); } // env clouds/fog/wind + precip
+    // The season's fade, next to the weather: both run in the editor and in the game.
+    if (const Entity sky = world.environmentEntity(); sky != entt::null)
+        if (auto* env = world.registry().try_get<EnvironmentComponent>(sky)) HE::tickSeason(*env, dt);
     // Searched once for the whole tick: pushGpuParticleParams below and
     // pushProfilerSceneCounters at the end both need the scene's WeatherComponent
     // (if any) and used to each run this same view().each() search themselves.

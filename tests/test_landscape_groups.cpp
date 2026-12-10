@@ -19,6 +19,7 @@
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <Renderer/IRenderer.h>
 #include <material/MaterialShaderBake.h>
 #include <material/MaterialShaderLibrary.h>
@@ -103,6 +104,7 @@ TEST_CASE("Texture groups: the table is consistent and Mountains is the legacy m
 	// landscape_tex_gen's loose maps (0x420..0x42E) and variants (0x430..0x498: 8 variants of 5 layers),
 	// which the groups after Grassland must not land on. Forest and Grassland sit below them, Desert above.
 	for (uint64_t hi = 0x420; hi <= 0x498; ++hi) used.insert(hi);
+	CHECK(used.insert(HE::kSeasonFunctionId.hi).second);   // MF_Season (Thema 330): the id after the variants
 	for (int i = 1; i < HE::kAutoLandscapeGroupCount; ++i)
 	{
 		const HE::AutoLandscapeGroup& g = HE::kAutoLandscapeGroups[i];
@@ -428,3 +430,76 @@ TEST_CASE("The shipped mix material is exactly what the builder makes")
 	REQUIRE(!m->customShaderFragGlsl.empty());
 }
 #endif // HE_EDITOR_DEPS_DIR
+
+TEST_CASE("Seasons (Thema 330 step 5): the layout puts every season block once after the summer blocks")
+{
+	for (int i = 0; i < HE::kAutoLandscapeGroupCount; ++i)
+	{
+		const HE::AutoLandscapeSeasonLayout l = HE::autoLandscapeSeasonLayout(static_cast<AutoLandscapeGroupId>(i));
+		CAPTURE(HE::kAutoLandscapeGroups[i].name);
+		std::vector<int> uses(static_cast<size_t>(l.blocks), 0);
+		for (int r = 0; r < HE::kAutoLandscapeRoleCount; ++r)
+		{
+			CHECK(l.block[r][1] == r);   // summer reads what the material always read
+			for (int s = 0; s < HE::kAutoLandscapeSeasonCount; ++s)
+			{
+				const int b = l.block[r][s];
+				REQUIRE(b >= 0);
+				REQUIRE(b < l.blocks);
+				if (b >= HE::kAutoLandscapeRoleCount) ++uses[static_cast<size_t>(b)];
+				else CHECK(b == r);      // a season without its own block is the role's summer
+			}
+		}
+		for (int b = HE::kAutoLandscapeRoleCount; b < l.blocks; ++b) CHECK(uses[static_cast<size_t>(b)] == 1);
+		CHECK_FALSE(HE::autoLandscapeRoleHasSeasons(l, 3));   // snow is procedural
+	}
+	CHECK(HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Desert).blocks == HE::kAutoLandscapeRoleCount);
+	CHECK_FALSE(HE::autoLandscapeHasSeasons(HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Desert)));
+	// Memory: rock never changes, earth is tinted, forest leaves come from a slice the arrays already hold.
+	const HE::AutoLandscapeSeasonLayout forest = HE::autoLandscapeSeasonLayout(AutoLandscapeGroupId::Forest);
+	CHECK(forest.blocks == HE::kAutoLandscapeRoleCount);
+	CHECK(forest.leafRole >= 0);
+	CHECK(HE::autoLandscapeHasSeasons(forest));
+	int extra = 0;
+	for (int i = 0; i < HE::kAutoLandscapeGroupCount; ++i)
+		extra += HE::autoLandscapeSeasonLayout(static_cast<AutoLandscapeGroupId>(i)).blocks - HE::kAutoLandscapeRoleCount;
+	CHECK(extra == 6);
+}
+
+TEST_CASE("Seasons (Thema 330 step 5): a group's season material reads blocks A and B through MF_Season")
+{
+	HE_TEST::RvtOffScope rvtOff;   // the whole material in one shader
+	for (int i = 0; i < HE::kAutoLandscapeGroupCount; ++i)
+	{
+		const auto id = static_cast<AutoLandscapeGroupId>(i);
+		const HE::AutoLandscapeGroup& g = HE::kAutoLandscapeGroups[i];
+		const HE::AutoLandscapeSeasonLayout l = HE::autoLandscapeSeasonLayout(id);
+		CAPTURE(g.name);
+		const HE::AutoLandscapeGraph plain = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id);
+		const HE::AutoLandscapeGraph seas  = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id, false, false, true);
+		if (!HE::autoLandscapeHasSeasons(l))
+		{
+			CHECK(HE::materialGraphToJson(seas.graph) == HE::materialGraphToJson(plain.graph));   // no season: nothing changes
+			continue;
+		}
+		int calls = 0;
+		for (const HE::MatGraphNode& n : seas.graph.nodes)
+			if (n.type == HE::MatNodeType::FunctionCall && n.s == HE::kSeasonFunctionPath) ++calls;
+		CHECK(calls == 1);
+		// Every array read divides its depth by the block count.
+		for (const HE::MatGraphNode& n : seas.graph.nodes)
+			if (n.type == HE::MatNodeType::TextureArraySample || n.type == HE::MatNodeType::TextureArrayBombSample)
+				for (const HE::MatGraphLink& k : seas.graph.links)
+					if (k.dstNode == n.id && k.dstPin == (n.type == HE::MatNodeType::TextureArraySample ? 2 : 3))
+						CHECK(static_cast<int>(seas.graph.findNode(k.srcNode)->p[0]) == l.blocks);
+		const HE::MatShaderGen gen = HE::generateFragment(seas.graph, HE::weatherFunctionLoader());
+		REQUIRE_FALSE(gen.glsl.empty());
+		CHECK(gen.glsl.find("heLight.weather2.y") != std::string::npos);
+		const HE::MatShaderGen genPlain = HE::generateFragment(plain.graph, HE::weatherFunctionLoader());
+		CHECK(gen.textures == genPlain.textures);   // the same three arrays, no new texture slot
+		CHECK(gen.params.size() == genPlain.params.size());
+		// The mix material has no seasons: its fat arrays hold one block per group role.
+		CHECK(HE::materialGraphToJson(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id, true, false, true).graph)
+		      == HE::materialGraphToJson(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, id, true).graph));
+	}
+}

@@ -91,6 +91,7 @@
 #include <MaterialGraph/MaterialGraph.h>
 #include <MaterialGraph/ProceduralSurfaceFunctions.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
+#include <MaterialGraph/SeasonMaterialFunctions.h>
 #include <Types/UUID.h>
 
 #include <algorithm>
@@ -120,7 +121,7 @@ constexpr uint64_t kTexBaseHi = 0x0000000000000400ULL;
 // M_AutoLandscape (kAutoLandscapeMaterialId), 0x413 / 0x414 are the weather functions
 // (WeatherMaterialFunctions.h), 0x415..0x41C are the Forest and Grassland groups
 // (kAutoLandscapeGroups: material + its three arrays each), 0x41D / 0x41E are the procedural snow
-// and sand functions (ProceduralSurfaceFunctions.h), 0x41F stays free, and the Desert group sits at
+// and sand functions (ProceduralSurfaceFunctions.h), 0x41F is the trail clipmap's runtime texture, and the Desert group sits at
 // 0x4A0..0x4A3 (clear of the variants below). Index = kLooseIndexBase + layer * 3 + map, per kLayers order
 // (WetGround would get 0x42C..0x42E), so a layer added later never shifts one.
 constexpr int kLooseIndexBase = 0x20;
@@ -371,6 +372,10 @@ float gMatchVariants = 0.0f;
 
 // --displacement: --material writes the material with its Displacement pin wired (buildAutoLandscapeGraph).
 bool gDisplacement = false;
+
+// --seasons: --material writes the material that reads the group's season blocks (Thema 330 step 5,
+// HE::autoLandscapeSeasonLayout); only for arrays --pack-seasons made.
+bool gSeasons = false;
 
 // Id of a group's array `map`: the group's block (material id + 1 + map), except Mountains whose
 // arrays are the original 0x40F.. ones (writeArrays), not behind its material id.
@@ -964,6 +969,115 @@ int packGroupReal(const std::string& outDir, const std::string& pngDir, int requ
     return ok == MapCount ? 0 : 1;
 }
 
+// --pack-seasons (Thema 330 step 5): a group's arrays WITH season blocks (HE::autoLandscapeSeasonLayout). The four summer
+// blocks and WetGround are copied from the group's current arrays in `fromDir` (mip 0 of each slice, the mips are baked
+// again), so summer stays what is on the server; each season block reads <RoleLabel>_<Season>_<Map>[_v2|_v3].<ext> from
+// `pngDir` (scripts/landscape-textures/season_sets.py stage writes them). A missing variant repeats the season's first,
+// a season block with no files at all repeats the summer block. The arrays keep their file names and ids: the material
+// must be the --seasons one (V = depth / blocks), so arrays and material go out together.
+int packSeasons(const std::string& outDir, const std::string& pngDir, const std::string& fromDir,
+                const HE::AutoLandscapeGroup& group)
+{
+    namespace fs = std::filesystem;
+    const HE::AutoLandscapeSeasonLayout layout = HE::autoLandscapeSeasonLayout(group.id);
+    if (layout.blocks <= HE::kAutoLandscapeRoleCount)
+    {
+        std::fprintf(stderr, "landscape_tex_gen: %s has no season blocks\n", group.name);
+        return 1;
+    }
+    std::error_code ec;
+    std::map<std::string, fs::path> files;
+    for (const auto& e : fs::directory_iterator(pngDir, ec))
+        if (e.is_regular_file()) files[lowered(e.path().filename().string())] = e.path();
+    if (ec) { std::fprintf(stderr, "landscape_tex_gen: %s is not a folder\n", pngDir.c_str()); return 1; }
+
+    // The current arrays: RGBA8 masters with 4 * V + 1 slices.
+    ContentManager src(fromDir);
+    const TextureAsset* cur[MapCount] = {};
+    for (int map = 0; map < MapCount; ++map)
+    {
+        const std::string file = fs::path(group.arrayPaths[map]).filename().string();
+        cur[map] = src.getTexture(src.loadAsset(file));
+        if (!cur[map] || cur[map]->format != TextureFormat::RGBA8 || !HE::textureArrayPayloadValid(*cur[map]))
+        {
+            std::fprintf(stderr, "landscape_tex_gen: %s in %s is missing or not an RGBA8 array\n", file.c_str(), fromDir.c_str());
+            return 1;
+        }
+    }
+    const int size = static_cast<int>(cur[0]->width);
+    const int oldDepth = static_cast<int>(cur[0]->layers);
+    const int V = (oldDepth - 1) / HE::kAutoLandscapeRoleCount;
+    if (V < 1 || oldDepth != HE::autoLandscapeArrayDepth(V))
+    {
+        std::fprintf(stderr, "landscape_tex_gen: %s has %d slices, not 4 * V + 1 (already packed with seasons?)\n",
+                     group.arrayPaths[0], oldDepth);
+        return 1;
+    }
+    const int depth = layout.blocks * V + 1;
+    std::printf("landscape_tex_gen: %s with seasons: %d blocks x %d variants + WetGround = %d slices (was %d), %dx%d\n",
+                group.name, layout.blocks, V, depth, oldDepth, size, size);
+
+    std::vector<std::array<std::vector<uint8_t>, MapCount>> slotMaps(static_cast<size_t>(depth));
+    const size_t mip0 = static_cast<size_t>(size) * size * 4;
+    auto copySlice = [&](int from, int to) {
+        for (int map = 0; map < MapCount; ++map)
+        {
+            const TextureAsset& t = *cur[map];
+            const size_t at = HE::textureArrayOffset(t.width, t.height, t.mipLevels, static_cast<uint32_t>(from), 0, t.format);
+            slotMaps[static_cast<size_t>(to)][static_cast<size_t>(map)].assign(t.data.begin() + at, t.data.begin() + at + mip0);
+        }
+    };
+    for (int slice = 0; slice < HE::kAutoLandscapeRoleCount * V; ++slice) copySlice(slice, slice);   // summer blocks
+    copySlice(oldDepth - 1, depth - 1);                                                             // WetGround
+
+    for (int b = HE::kAutoLandscapeRoleCount; b < layout.blocks; ++b)
+    {
+        int role = -1, season = -1;
+        for (int r = 0; r < HE::kAutoLandscapeRoleCount && role < 0; ++r)
+            for (int sn = 0; sn < HE::kAutoLandscapeSeasonCount; ++sn)
+                if (layout.block[r][sn] == b) { role = r; season = sn; break; }
+        const std::string name = sanitizedRoleName(group.roleLabels[role]) + "_" + HE::kAutoLandscapeSeasonNames[season];
+        int sz = size;
+        const Found first = findLayerFiles(files, name.c_str(), "", true, sz);
+        if (!first.any)
+        {
+            std::printf("  %-22s no files: repeats summer\n", name.c_str());
+            for (int v = 0; v < V; ++v) copySlice(role * V + v, b * V + v);
+            continue;
+        }
+        Layer L = kLayers[role];
+        L.name = name.c_str();
+        for (int v = 0; v < V; ++v)
+        {
+            Found f = v == 0 ? first : findLayerFiles(files, name.c_str(), "_v" + std::to_string(v + 1), true, sz);
+            if (!f.any) { std::printf("  %s variant %d: repeats variant 1\n", name.c_str(), v + 1); f = first; }
+            auto& [albedo, normal, mask] = slotMaps[static_cast<size_t>(b * V + v)];
+            buildLayerMaps(L, f, v, size, albedo, normal, mask);
+        }
+    }
+
+    int ok = 0;
+    for (int map = 0; map < MapCount; ++map)
+    {
+        std::vector<TextureAsset> store(static_cast<size_t>(depth));
+        std::vector<const TextureAsset*> slices;
+        for (int slice = 0; slice < depth; ++slice)
+        {
+            TextureAsset& t = store[static_cast<size_t>(slice)];
+            t.type = HE::AssetType::Texture;
+            t.width = static_cast<size_t>(size); t.height = static_cast<size_t>(size);
+            t.channels = 4; t.mipLevels = 1;
+            t.format = TextureFormat::RGBA8;
+            t.srgb = (map == Albedo);
+            t.data = std::move(slotMaps[static_cast<size_t>(slice)][static_cast<size_t>(map)]);
+            slices.push_back(&t);
+        }
+        if (saveGroupArray(outDir, group, map, slices, depth)) ++ok;
+    }
+    std::printf("landscape_tex_gen: wrote %d/%d %s season arrays to %s\n", ok, MapCount, group.name, outDir.c_str());
+    return ok == MapCount ? 0 : 1;
+}
+
 // A group's own Roughness / AO / Height, split the same way --loose splits Mountains' (see
 // writeLoose above): <RoleLabel sanitized>_<Map>.png -> T_Landscape_<Group>_<Role>_<Map>.hasset, on
 // the group's own UUID block (kLooseGroupIndexBase) so "Snow" (every non-Mountains group's role 3)
@@ -1036,7 +1150,8 @@ static void registerWeatherFunctions(ContentManager& cm)
         F{ HE::kWeatherPuddlesFunctionPath, HE::kWeatherPuddlesFunctionId, HE::buildWeatherPuddlesFunction() },
         F{ HE::kWeatherSnowFunctionPath,    HE::kWeatherSnowFunctionId,    HE::buildWeatherSnowFunction() },
         F{ HE::kProceduralSnowFunctionPath, HE::kProceduralSnowFunctionId, HE::buildProceduralSnowFunction() },
-        F{ HE::kProceduralSandFunctionPath, HE::kProceduralSandFunctionId, HE::buildProceduralSandFunction() } };
+        F{ HE::kProceduralSandFunctionPath, HE::kProceduralSandFunctionId, HE::buildProceduralSandFunction() },
+        F{ HE::kSeasonFunctionPath,         HE::kSeasonFunctionId,         HE::buildSeasonFunction() } };
     for (const F& f : fns)
     {
         MaterialFunctionAsset a;
@@ -1049,7 +1164,8 @@ static void registerWeatherFunctions(ContentManager& cm)
     }
 }
 
-bool writeMaterial(const std::string& outDir, const HE::AutoLandscapeGroup& group, bool mixed = false, bool displacement = false)
+bool writeMaterial(const std::string& outDir, const HE::AutoLandscapeGroup& group, bool mixed = false, bool displacement = false,
+                   bool seasons = false)
 {
     // Mountains: "M_AutoLandscape.hasset", {0x412,1} — the shipped bytes. Forest / Grassland: the
     // group row's own path and id.
@@ -1058,7 +1174,7 @@ bool writeMaterial(const std::string& outDir, const HE::AutoLandscapeGroup& grou
     const HE::UUID matId = mixed ? HE::kAutoLandscapeMixMaterialId : group.materialId;
     const std::string fileName = std::filesystem::path(matPath).filename().string();
     const char* kFile = fileName.c_str();
-    const HE::AutoLandscapeGraph built = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, group.id, mixed, displacement);
+    const HE::AutoLandscapeGraph built = HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit, group.id, mixed, displacement, seasons);
     MaterialAsset am;
     am.type          = HE::AssetType::Material;
     am.name          = std::filesystem::path(matPath).stem().string();
@@ -1204,6 +1320,7 @@ int main(int argc, char** argv)
                              "                 and writes no loose per-layer files; a mode flag, goes with --group\n"
                              "  --compress bc7|astc write the group arrays block-compressed (BC7 desktop / ASTC 4x4 Apple, slice means baked), not RGBA8; platform-specific, NOT for shared EngineContent\n"
                              "  --min-roughness F  floor (0..1) for the roughness of real texture files; wet-mud maps average 0.5 and look like mirrors\n"
+                             "                     (--pack-seasons: 0.75 unless given, the floor the summer arrays were packed with)\n"
                              "  --match-variants F pull the colour of the per-hex variants (Grass, Dirt roles) toward variant 1 (0..1): the texture bombing otherwise shows every hex as a patch\n"
                              "  the mode flag (--arrays-only/--material/--pack/--loose) must come right after <output-dir>; given\n"
                              "  later (e.g. after --group) it is not recognised and the tool refuses rather than silently falling\n"
@@ -1212,7 +1329,10 @@ int main(int argc, char** argv)
     }
     const std::string outDir = argv[1];
     for (int i = 2; i < argc; ++i)
+    {
         if (std::string(argv[i]) == "--displacement") gDisplacement = true;
+        if (std::string(argv[i]) == "--seasons") gSeasons = true;
+    }
     // The mode flag is positional (argv[2]): given anywhere else it would be silently ignored and
     // the tool would fall through to regenerating placeholders — a correctness trap once real
     // textures exist (e.g. `<dir> --group Forest --pack x` without this check overwrites Forest's
@@ -1220,7 +1340,8 @@ int main(int argc, char** argv)
     for (int i = 3; i < argc; ++i)
     {
         const std::string a = argv[i];
-        if (a == "--arrays-only" || a == "--material" || a == "--pack" || a == "--loose" || a == "--mix" || a == "--pack-group")
+        if (a == "--arrays-only" || a == "--material" || a == "--pack" || a == "--loose" || a == "--mix" || a == "--pack-group"
+            || a == "--pack-seasons")
         {
             std::fprintf(stderr, "landscape_tex_gen: %s must be the first flag after <output-dir> (argv[2]), not later\n", a.c_str());
             return 2;
@@ -1293,6 +1414,22 @@ int main(int argc, char** argv)
             if (std::string(argv[i]) == "--size") size = std::atoi(argv[i + 1]);
         return packGroupReal(outDir, argv[3], size, group);
     }
+    // --pack-seasons <png-dir> --group G --from <dir>: the group's arrays from <dir> plus its season blocks (packSeasons).
+    if (argc > 2 && std::string(argv[2]) == "--pack-seasons")
+    {
+        if (argc <= 3) { std::fprintf(stderr, "landscape_tex_gen: --pack-seasons needs a <png-dir>\n"); return 2; }
+        std::string from = outDir;
+        bool floorGiven = false;
+        for (int i = 4; i + 1 < argc; ++i)
+        {
+            if (std::string(argv[i]) == "--from") from = argv[i + 1];
+            if (std::string(argv[i]) == "--min-roughness") floorGiven = true;
+        }
+        // The summer slices come from arrays packed with a floor of 0.75; a season block without it was a mirror
+        // (Mountains spring grass at 0.36: blue-green with distance, the sky in it at grazing angles).
+        if (!floorGiven) gMinRoughnessByte = toByte(0.75f);
+        return packSeasons(outDir, argv[3], from, group);
+    }
     if (groupIndex != 0)
     {
         const std::string mode = argc > 2 ? argv[2] : "";
@@ -1322,7 +1459,7 @@ int main(int argc, char** argv)
         }
         if (mode == "--material")
         {
-            const bool ok = writeMaterial(outDir, group, false, gDisplacement);
+            const bool ok = writeMaterial(outDir, group, false, gDisplacement, gSeasons);
             std::printf("landscape_tex_gen: %s the %s landscape material to %s\n",
                         ok ? "wrote" : "FAILED to write", group.name, outDir.c_str());
             return ok ? 0 : 1;
@@ -1369,7 +1506,7 @@ int main(int argc, char** argv)
 
     if (argc > 2 && std::string(argv[2]) == "--material")
     {
-        const bool ok = writeMaterial(outDir, group, false, gDisplacement);
+        const bool ok = writeMaterial(outDir, group, false, gDisplacement, gSeasons);
         std::printf("landscape_tex_gen: %s the auto landscape material to %s\n",
                     ok ? "wrote" : "FAILED to write", outDir.c_str());
         return ok ? 0 : 1;

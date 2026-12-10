@@ -174,7 +174,8 @@ struct AutoLandscapeGroup
 // it for its arrays (0x415..0x418 Forest, 0x419..0x41C Grassland). Desert takes 0x4A0..0x4A3: the
 // three ids left under 0x420 are one short of a group, 0x420..0x42E are the loose maps and
 // 0x430..0x498 the variants (kMaxVariants 8 of 5 layers), so the first block clear of both is 0x4A0.
-// 0x41D / 0x41E are the procedural snow and sand functions (ProceduralSurfaceFunctions.h), 0x41F stays free.
+// 0x41D / 0x41E are the procedural snow and sand functions (ProceduralSurfaceFunctions.h), 0x41F is the trail
+// clipmap's runtime texture (TrailClipmap.h) and 0x499 the season function (SeasonMaterialFunctions.h).
 inline constexpr AutoLandscapeGroup kAutoLandscapeGroups[kAutoLandscapeGroupCount] = {
     { AutoLandscapeGroupId::Mountains, "Mountains",
       kAutoLandscapeMaterialId, kAutoLandscapeMaterialPath,
@@ -219,6 +220,60 @@ inline constexpr int autoLandscapeGroupOfMaterial(const UUID& id)
     for (int i = 0; i < kAutoLandscapeGroupCount; ++i)
         if (kAutoLandscapeGroups[i].materialId == id) return i;
     return -1;
+}
+
+// ── Seasons (Thema 330 step 5, docs/seasons-plan-2026-12-04.md 3d) ─────────────────────────────
+// Three ways a role follows the season, cheapest first (Connor, 7.12.: stone does not change, earth is coloured, leaves
+// lie on the forest floor instead of a texture per season):
+//   * nothing: rock (and the procedural snow / sand) look the same all year;
+//   * a colour: `tint` roles multiply their albedo by kAutoLandscapeSeasonTint, blended by MF_Season's four weights
+//     (summer is white, so summer is the material as it was);
+//   * own textures: only the grass roles. The arrays then hold more BLOCKS than the four roles: block b is V slices
+//     (b * V + variant), the four summer blocks first (role r = block r), then one block per (role, season) with a
+//     texture, in role then season order. A season without one reads the summer block. The Groups pin is the block
+//     count, so V = depth / blocks in the shader like before; the last slice stays WetGround (unread).
+// And `leafRole`: in autumn (and fading through winter) role 0 is covered in patches by a leaf texture that is already
+// in the group's arrays (leafRole's variant leafVariant), so the forest floor needs no season set at all.
+// Season order is MF_Season's: 0 spring, 1 summer, 2 autumn, 3 winter.
+inline constexpr int kAutoLandscapeSeasonCount = 4;
+inline constexpr const char* kAutoLandscapeSeasonNames[kAutoLandscapeSeasonCount] = { "Spring", "Summer", "Autumn", "Winter" };
+// Linear albedo factors of a tinted role: spring damp and a touch green, autumn warm, winter dull and dark.
+inline constexpr float kAutoLandscapeSeasonTint[kAutoLandscapeSeasonCount][3] = {
+    { 0.84f, 0.86f, 0.80f }, { 1.0f, 1.0f, 1.0f }, { 1.0f, 0.88f, 0.74f }, { 0.76f, 0.76f, 0.78f } };
+struct AutoLandscapeSeasonLayout
+{
+    int  blocks;                                                     // summer blocks (4) + season blocks
+    int  block[kAutoLandscapeRoleCount][kAutoLandscapeSeasonCount];  // [role][season] -> block
+    bool tint[kAutoLandscapeRoleCount];                              // the role's albedo takes the season colour
+    int  leafRole = -1, leafVariant = 0;                             // the leaf cover on role 0 (-1: none)
+};
+inline constexpr AutoLandscapeSeasonLayout autoLandscapeSeasonLayout(AutoLandscapeGroupId id)
+{
+    switch (id)
+    {
+        case AutoLandscapeGroupId::Mountains:   // Grass has its own seasons, Dirt is coloured, Rock stays
+            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, true, false, false } };
+        case AutoLandscapeGroupId::Grassland:   // Meadow has its own seasons, Bare Soil is coloured, Stones stay
+            return { 7, { { 4, 0, 5, 6 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, true, false, false } };
+        case AutoLandscapeGroupId::Forest:      // floor and roots coloured, leaves from Roots' third variant (forest_leaves_02)
+            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { true, true, false, false }, 1, 2 };
+        default:                                // Desert: sand, hardpan and sandstone do not change
+            return { 4, { { 0, 0, 0, 0 }, { 1, 1, 1, 1 }, { 2, 2, 2, 2 }, { 3, 3, 3, 3 } }, { false, false, false, false } };
+    }
+}
+// Does `role` read anything but its summer block?
+inline constexpr bool autoLandscapeRoleHasSeasons(const AutoLandscapeSeasonLayout& l, int role)
+{
+    for (int s = 0; s < kAutoLandscapeSeasonCount; ++s)
+        if (l.block[role][s] != role) return true;
+    return false;
+}
+// Does the group follow the season at all (blocks, a tint or leaves)?
+inline constexpr bool autoLandscapeHasSeasons(const AutoLandscapeSeasonLayout& l)
+{
+    if (l.blocks > kAutoLandscapeRoleCount || l.leafRole >= 0) return true;
+    for (bool t : l.tint) if (t) return true;
+    return false;
 }
 
 // ── The mix material (Thema 233): all four groups on one terrain ──────────────────────────────
@@ -336,9 +391,13 @@ inline constexpr char kAutoLandscapeRvtName[] = "Landscape";
 // mask B, painted weights and puddles included) minus 0.5, times kAutoLandscapeDisplacementMetres, so the
 // terrain's chunk meshes are tessellated near the camera and pushed along their normal by the texture's
 // own relief (Thema 207's GPU tessellation; the shipped materials are built without it, byte for byte as before).
+// `seasons` (Thema 330 step 5, not for the mix material) reads the group's season blocks (autoLandscapeSeasonLayout): each
+// role with seasons reads the block of MF_Season's Season A and Season B and blends them by its Blend. Only for arrays
+// packed with those blocks (landscape_tex_gen --pack-group --seasons); off builds the graph byte for byte as before.
 HE_API AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view = AutoLandscapeView::Lit,
                                                   AutoLandscapeGroupId group = AutoLandscapeGroupId::Mountains,
-                                                  bool mixed = false, bool displacement = false);
+                                                  bool mixed = false, bool displacement = false,
+                                                  bool seasons = false);
 // Metres a full height range (0..1) of the texture moves the surface; the tessellation clamps to half of it.
 inline constexpr float kAutoLandscapeDisplacementMetres = 0.5f;
 } // namespace HE
