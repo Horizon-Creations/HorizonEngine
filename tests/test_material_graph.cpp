@@ -4027,8 +4027,10 @@ TEST_CASE("The shipped M_AutoLandscape.hasset is exactly what the builder makes"
 	CHECK(id == HE::kAutoLandscapeMaterialId);
 	const MaterialAsset* m = cm.getMaterial(id);
 	REQUIRE(m);
-	CHECK_MESSAGE(m->nodeGraphJson == HE::materialGraphToJson(HE::buildAutoLandscapeGraph().graph),
-	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --material");
+	// Shipped with seasons (Thema 330): the Mountains arrays hold the season blocks, so the material reads V = depth / blocks.
+	CHECK_MESSAGE(m->nodeGraphJson == HE::materialGraphToJson(HE::buildAutoLandscapeGraph(HE::AutoLandscapeView::Lit,
+	                                     HE::AutoLandscapeGroupId::Mountains, false, false, /*seasons=*/true).graph),
+	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --material --seasons");
 	CHECK(m->graphTexturePaths.size() == 4u);   // three arrays + the trail clipmap
 	// + the RVT Read node's two volume vectors (RVT on: the shipped asset keeps every page-side parameter too)
 	CHECK(m->graphParamNames.size() == static_cast<size_t>(HE::autoLandscapeParamCount(HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Mountains))) + 2);
@@ -4058,7 +4060,7 @@ TEST_CASE("The baked GLSL in the shipped M_AutoLandscape.hasset is what the code
 	REQUIRE(f);
 	REQUIRE(!f->customShaderFragGlsl.empty());
 	CHECK_MESSAGE(bytes.find(f->customShaderFragGlsl) != std::string::npos,
-	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --material");
+	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --material --seasons");
 
 	// What the exporter does with that text (ExportDialogPanel): one variant per backend.
 	// No GPU involved; D3D11/D3D12/Vulkan only get this cross-compile on a Mac.
@@ -9926,6 +9928,16 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 	CHECK(farSrc.find("if (heLight.weather2.z > 0.0)") != std::string::npos);
 	// The rock rule from the block, not from the shader's parameters (the RVT ground's shader has none of them).
 	CHECK(farSrc.find("floatBitsToUint(heLight.weather2.w)") != std::string::npos);
+	// The painted Grass (page 0 G) takes the ground's factor, the painted Dirt (B) the season tint from weather2.y: Dirt is
+	// tinted in every group that follows the season, which is what lets the shader assume it.
+	CHECK(farSrc.find("* heW.r + heW.g) * heK") != std::string::npos);
+	CHECK(farSrc.find("float heD = heW.b * heK") != std::string::npos);
+	CHECK(farSrc.find("heSw[2] * vec3(1.000, 0.880, 0.740)") != std::string::npos);
+	for (int i = 0; i < HE::kAutoLandscapeGroupCount; ++i)
+	{
+		const HE::AutoLandscapeSeasonLayout l = HE::autoLandscapeSeasonLayout(static_cast<HE::AutoLandscapeGroupId>(i));
+		if (HE::autoLandscapeHasSeasons(l)) CHECK(l.tint[static_cast<int>(HE::AutoLandscapeLayer::Dirt)]);
+	}
 	const HE::MatShaderGen plain = HE::generateFragment(HE::buildAutoLandscapeGraph().graph, HE::weatherFunctionLoader());
 	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(plain.glsl, false, true, true).find("if (heLight.weather2.z > 0.0)") != std::string::npos);
 	HE::MaterialGraph flat;

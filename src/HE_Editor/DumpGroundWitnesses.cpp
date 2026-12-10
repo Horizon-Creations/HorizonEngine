@@ -547,7 +547,8 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 				masks   ? HE::AutoLandscapeView::MasksRockSnowWater :
 				ground  ? HE::AutoLandscapeView::MasksDirtWet :
 				baseCol ? HE::AutoLandscapeView::BaseColor :
-				normalV ? HE::AutoLandscapeView::Normal : HE::AutoLandscapeView::Surface, group.id);
+				normalV ? HE::AutoLandscapeView::Normal : HE::AutoLandscapeView::Surface, group.id,
+				false, false, /*seasons=*/true);   // the shipped arrays hold the season blocks (Thema 330)
 			for (HE::MatGraphNode& n : built.graph.nodes)
 				if (n.type == HE::MatNodeType::ParamFloat && n.s == HE::kAutoLandscapeParamSnowHeight)
 					n.p[0] = snowHeight;

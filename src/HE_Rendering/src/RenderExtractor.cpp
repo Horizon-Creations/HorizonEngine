@@ -506,10 +506,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		float puddleScale = EnvironmentComponent{}.puddleAmount;
 		float season = 1.0f;   // Thema 330: an auto landscape that follows the season bounces its season's colours
 		for (auto [ee, ec] : reg.view<EnvironmentComponent>().each()) { puddleScale = ec.puddleAmount; season = wrapSeason(ec.season); break; }
-		// The group's season layout when the material is the one that reads it (it calls MF_Season), else null.
-		auto seasonLayoutOf = [](const HE::UUID& mid, const MaterialAsset& ma, HE::AutoLandscapeSeasonLayout& lay) -> const HE::AutoLandscapeSeasonLayout* {
-			const int g = HE::autoLandscapeGroupOfMaterial(mid);
-			if (g < 0 || ma.nodeGraphJson.find(HE::kSeasonFunctionPath) == std::string::npos) return nullptr;
+		// The group's season layout when the material is the one that reads it (it calls MF_Season), else null. A material
+		// instance has no graph: its parent's (groundGraphSource), which also names the group. May load the parent.
+		auto seasonLayoutOf = [](ContentManager& cm, const HE::UUID& mid, HE::AutoLandscapeSeasonLayout& lay) -> const HE::AutoLandscapeSeasonLayout* {
+			const MaterialAsset* gs = HE::landscape::groundGraphSource(cm, mid);
+			const int g = gs ? HE::autoLandscapeGroupOfMaterial(gs->id) : -1;
+			if (g < 0 || gs->nodeGraphJson.find(HE::kSeasonFunctionPath) == std::string::npos) return nullptr;
 			lay = HE::autoLandscapeSeasonLayout(static_cast<HE::AutoLandscapeGroupId>(g));
 			return HE::autoLandscapeHasSeasons(lay) ? &lay : nullptr;
 		};
@@ -545,10 +547,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 							if (o.name == name) { v = o.value[0]; return true; }
 					return false;
 				};
+				HE::AutoLandscapeSeasonLayout tileSeasonLayout{};
+				const HE::AutoLandscapeSeasonLayout* tileSeasons = seasonLayoutOf(*contentManager, mid, tileSeasonLayout);
+				ma = contentManager->getMaterial(mid);   // the parent's load moved it
+				if (!ma) break;
 				const int slot = HE::giAutoLandscapeParams(*ma, ov, ls, puddleScale);
 				if (slot < 0 || ls.layerCount != HE::kGiLandAuto) break;
-				HE::AutoLandscapeSeasonLayout tileSeasonLayout{};
-				const HE::AutoLandscapeSeasonLayout* tileSeasons = seasonLayoutOf(mid, *ma, tileSeasonLayout);
 				// Copied out: resolving may loadAsset, which moves `ma`.
 				const HE::UUID texId = static_cast<size_t>(slot) < ma->graphTextureIds.size() ? ma->graphTextureIds[slot] : HE::UUID{};
 				const std::string texPath = static_cast<size_t>(slot) < ma->graphTexturePaths.size() ? ma->graphTexturePaths[slot] : std::string{};
