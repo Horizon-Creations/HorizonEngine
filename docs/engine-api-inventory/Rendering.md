@@ -86,7 +86,7 @@ Rendering is grouped by vendor technology: `Engine::Rendering::<DLSS|FSR|XeSS|Me
 |---|---|---|---|
 | DLSS | `DLSSUpscalingMode`: Off, DLAA, Quality, Balanced, Performance, UltraPerformance | `DLSSFrameGenMode`: Off, X2..X6; plus `isDynamicAvailable()`, `setDynamic(bool)`, `isDynamic()` | `DLSSLowLatencyMode`: Off, On, OnBoost (NVIDIA Reflex) |
 | FSR | `FSRUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `FSRFrameGenMode`: Off, X2 | `FSRLowLatencyMode`: Off, On (AMD Anti-Lag 2) |
-| XeSS | `XeSSUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `XeSSFrameGenMode`: Off, X2 | none |
+| XeSS | `XeSSUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `XeSSFrameGenMode`: Off, X2 | `XeSSLowLatencyMode`: Off, On (Intel XeLL alone: D3D12, Intel GPU) |
 | MetalFX | `MetalFXUpscalingMode`: Off, NativeAA, Quality, Balanced, Performance, UltraPerformance | `MetalFXFrameGenMode`: Off, X2 | none |
 
 Rules (owner decision 6):
@@ -128,7 +128,7 @@ Old frame generation took the active upscaler's limit (kFrameGenMax = 6 for DLSS
 
 ### LowLatency (old rows)
 
-Old low latency was one setting that picked Reflex or Anti-Lag 2 by GPU. Now NVIDIA Reflex is `DLSS::LowLatency`, AMD Anti-Lag 2 is `FSR::LowLatency`; XeSS and MetalFX have none.
+Old low latency was one setting that picked Reflex or Anti-Lag 2 by GPU. Now NVIDIA Reflex is `DLSS::LowLatency`, AMD Anti-Lag 2 is `FSR::LowLatency`, Intel XeLL (without frame generation; D3D12 on an Intel GPU) is `XeSS::LowLatency`; MetalFX has none.
 
 | Old id | Current signature | New path | New signature | HC name | Action | Notes |
 |---|---|---|---|---|---|---|
@@ -179,6 +179,7 @@ Public enums live in `Engine::Rendering` (header of the owning submodule), Pasca
 - FSRFrameGenMode, XeSSFrameGenMode, MetalFXFrameGenMode: Off, X2
 - DLSSLowLatencyMode: Off, On, OnBoost (NVIDIA Reflex)
 - FSRLowLatencyMode: Off, On (AMD Anti-Lag 2)
+- XeSSLowLatencyMode: Off, On (Intel XeLL)
 - CameraRigMode: FirstPerson, ThirdPerson
 - CameraTargetYawMode: Free, Follow, FollowSmoothed (values 0, 1, 2; serialized uint8_t, append-only)
 - CameraBlendCurve: Linear, SmoothStep, EaseOut (mirrors HE::BlendCurve)

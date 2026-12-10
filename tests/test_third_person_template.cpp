@@ -929,6 +929,7 @@ TEST_CASE("third person: the settings menu's graphics rows follow what the machi
 		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSUpscalingMode{}).entries ==
 		      V{ "Off", "DLAA", "Quality", "Balanced", "Performance", "UltraPerformance" });
 		CHECK(enumDesc(Engine::Rendering::DLSS::DLSSLowLatencyMode{}).entries == V{ "Off", "On", "OnBoost" });
+		CHECK(enumDesc(Engine::Rendering::XeSS::XeSSLowLatencyMode{}).entries == V{ "Off", "On" });
 	}
 
 	WidgetManager& wm = world.widgets();

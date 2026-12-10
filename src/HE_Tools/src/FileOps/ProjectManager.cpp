@@ -1296,7 +1296,7 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 		return acc;
 	};
 	const std::vector<std::string> allTechs(std::begin(kTechs), std::end(kTechs));
-	const std::vector<std::string> lowLatencyTechs = { "DLSS", "FSR" };
+	const std::vector<std::string> lowLatencyTechs = { "DLSS", "FSR", "XeSS" };
 
 	// ── Refresh: every control shows what the settings say NOW ───────────────
 	// Setting a property fires no event, so this cannot write the values back
@@ -1531,28 +1531,36 @@ std::string settingsMenuGraphJson(const SettingsMenuIds& ids, bool& ok)
 	perTechnology(ids.upscalerMode,    "OnSelectionChanged", HcPin::Int,  "Upscaling", 1.0f);   // no Off entry
 	perTechnology(ids.frameGeneration, "OnCheckChanged",     HcPin::Bool, "FrameGen",  0.0f);   // true = X2
 	// Low latency is the GPU's, not the upscaler's: NVIDIA Reflex where it runs,
-	// else AMD Anti-Lag 2.
+	// else Intel XeLL where it runs, else AMD Anti-Lag 2.
 	{
 		const int ev = b.event("OnSelectionChanged", ids.lowLatency, 0.0f, y, HcPin::Int);
-		HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
-		const int branch = b.add(std::move(br), 260.0f, y);
-		const int reflex = b.call("Rendering.DLSS.LowLatency.isAvailable", false, {},
-		                          { { "available", HcPin::Bool } }, 260.0f, y + 140.0f);
-		b.data(reflex, 0, branch, 0);
-		b.exec(ev, branch);
-		float by = y;
-		for (int k = 0; k < 2; ++k, by += 140.0f)
+		auto branchOn = [&](const char* isAvailable, float x, float by)
 		{
-			const std::string tech = k == 0 ? "DLSS" : "FSR";
-			const std::string row = "Rendering." + tech + ".LowLatency.setMode";
+			HorizonCode::Node br; br.type = HorizonCode::NodeType::Branch;
+			const int branch = b.add(std::move(br), x, by);
+			const int avail = b.call(isAvailable, false, {}, { { "available", HcPin::Bool } }, x, by + 140.0f);
+			b.data(avail, 0, branch, 0);
+			return branch;
+		};
+		const int reflex = branchOn("Rendering.DLSS.LowLatency.isAvailable", 260.0f, y);
+		const int xell   = branchOn("Rendering.XeSS.LowLatency.isAvailable", 520.0f, y + 280.0f);
+		b.exec(ev, reflex);
+		b.exec(reflex, xell, /*False*/ 1);
+		float by = y;
+		// DLSS on Reflex's True; XeSS on XeLL's True, FSR on its False.
+		const std::tuple<const char*, int, int> calls[] = { { "DLSS", reflex, 0 }, { "XeSS", xell, 0 }, { "FSR", xell, 1 } };
+		for (const auto& [tech, branch, pin] : calls)
+		{
+			const std::string row = std::string("Rendering.") + tech + ".LowLatency.setMode";
 			const int c = b.call(row.c_str(), true, { { "mode", HcPin::Enum, false, modeEnum(tech, "LowLatency") } },
-			                     {}, 520.0f, by);
+			                     {}, 780.0f, by);
 			b.data(ev, 0, c, 0);
-			const int r = b.callFn("Refresh", 780.0f, by);
-			b.exec(branch, c, /*True, False*/ k);
+			const int r = b.callFn("Refresh", 1040.0f, by);
+			b.exec(branch, c, pin);
 			b.exec(c, r);
+			by += 140.0f;
 		}
-		y += 320.0f;
+		y += 560.0f;
 	}
 
 	// A rebind button: start listening on its device, and say so on the button.

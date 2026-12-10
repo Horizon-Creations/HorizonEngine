@@ -4063,6 +4063,7 @@ void GameApplication::installPlayerSettings()
 		g.dynamicFrameGenerationDLSS = c.dynamicFrameGenerationDLSS;
 		g.reflex = c.supportsReflex;
 		g.antiLag = c.supportsAntiLag;
+		g.xell = c.supportsXeLL;
 		return g;
 	};
 	HE::impl::settings::install(std::move(host));

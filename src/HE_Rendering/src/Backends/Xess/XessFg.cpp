@@ -1,6 +1,6 @@
 #include "Backends/Xess/XessFg.h"
-// Intel XeSS Frame Generation + XeLL through libxess_fg.dll / libxell.dll, loaded at run time (XessFg.h). The SDK's
-// headers give the types; every call goes through a pointer from GetProcAddress.
+// Intel XeSS Frame Generation + XeLL (XeLL also alone on Intel GPUs) through libxess_fg.dll / libxell.dll, loaded at run
+// time (XessFg.h). The SDK's headers give the types; every call goes through a pointer from GetProcAddress.
 #include <Diagnostics/Logger.h>
 #include <algorithm>
 #include <cstdlib>
@@ -83,52 +83,77 @@ void rowMajor(const glm::mat4& m, float out[16]) { std::memcpy(out, &m[0][0], si
 } // namespace
 #endif
 
-bool XessFg::init(ID3D12Device* device)
+bool XessFg::init(ID3D12Device* device, bool intelGpu)
 {
 #ifdef HE_HAVE_XESS
     if (m_tried) return m_fg != nullptr;
     m_tried = true;
-    if (const char* e = std::getenv("HE_XESS_FG"); e && *e == '0')
-    {
-        HE_LOG_INFO(RHI, "%s", "XeSS-FG: HE_XESS_FG=0, frame generation off");
-        return false;
-    }
     if (!device) return false;
-    HMODULE fg = loadBeside(L"libxess_fg.dll");
-    HMODULE xell = fg ? loadBeside(L"libxell.dll") : nullptr;
-    if (!fg || !xell)
+    // XeLL first: XeSS-FG needs it, and on an Intel GPU it also runs alone (the low-latency switch).
+    HMODULE xell = loadBeside(L"libxell.dll");
+    if (!xell)
     {
-        HE_LOG_INFO(RHI, "%s", "XeSS-FG: unavailable (libxess_fg.dll / libxell.dll not beside the engine)");
+        HE_LOG_INFO(RHI, "%s", "XeLL / XeSS-FG: unavailable (libxell.dll not beside the engine)");
         return false;
     }
     auto* f = new Fns{};
     auto get = [](HMODULE h, auto& slot, const char* name) { slot = reinterpret_cast<std::remove_reference_t<decltype(slot)>>(GetProcAddress(h, name)); };
-    get(fg, f->createContext, "xefgSwapChainD3D12CreateContext"); get(fg, f->getProperties, "xefgSwapChainGetProperties");
-    get(fg, f->setLatencyReduction, "xefgSwapChainSetLatencyReduction"); get(fg, f->setLoggingCallback, "xefgSwapChainSetLoggingCallback");
-    get(fg, f->initFromDesc, "xefgSwapChainD3D12InitFromSwapChainDesc"); get(fg, f->getSwapChainPtr, "xefgSwapChainD3D12GetSwapChainPtr");
-    get(fg, f->tagResource, "xefgSwapChainD3D12TagFrameResource"); get(fg, f->tagConstants, "xefgSwapChainTagFrameConstants");
-    get(fg, f->setEnabled, "xefgSwapChainSetEnabled"); get(fg, f->setPresentId, "xefgSwapChainSetPresentId");
-    get(fg, f->lastPresentStatus, "xefgSwapChainGetLastPresentStatus");
-    get(fg, f->setNumInterpolated, "xefgSwapChainSetNumInterpolatedFrames");
-    get(fg, f->setUiComposition, "xefgSwapChainSetUiCompositionState"); get(fg, f->destroy, "xefgSwapChainDestroy");
     get(xell, f->xellCreate, "xellD3D12CreateContext"); get(xell, f->xellDestroy, "xellDestroyContext");
     get(xell, f->xellSetSleepMode, "xellSetSleepMode"); get(xell, f->xellSleep, "xellSleep"); get(xell, f->xellMarker, "xellAddMarkerData");
-    const bool all = f->createContext && f->getProperties && f->setLatencyReduction && f->initFromDesc && f->getSwapChainPtr
-                  && f->tagResource && f->tagConstants && f->setEnabled && f->setPresentId && f->destroy && f->xellCreate
-                  && f->xellDestroy && f->xellSetSleepMode && f->xellSleep && f->xellMarker;
     xell_context_handle_t xc = nullptr;
-    xefg_swapchain_handle_t fc = nullptr;
-    const xell_result_t xr = all ? f->xellCreate(device, &xc) : XELL_RESULT_ERROR_UNKNOWN;
-    const xefg_swapchain_result_t fr = (all && xr == XELL_RESULT_SUCCESS) ? f->createContext(device, &fc) : XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
-    if (!all || xr != XELL_RESULT_SUCCESS || fr < XEFG_SWAPCHAIN_RESULT_SUCCESS || !fc
-        || f->setLatencyReduction(fc, xc) < XEFG_SWAPCHAIN_RESULT_SUCCESS)
+    const bool xellFns = f->xellCreate && f->xellDestroy && f->xellSetSleepMode && f->xellSleep && f->xellMarker;
+    const xell_result_t xr = xellFns ? f->xellCreate(device, &xc) : XELL_RESULT_ERROR_UNKNOWN;
+    if (xr != XELL_RESULT_SUCCESS || !xc)
     {
-        HE_LOG_INFO(RHI, "XeSS-FG: unavailable on this GPU (entry points %d, XeLL %d, XeSS-FG %d)", all ? 1 : 0, int(xr), int(fr));
-        if (fc) f->destroy(fc);
-        if (xc) f->xellDestroy(xc);
+        HE_LOG_INFO(RHI, "XeLL / XeSS-FG: unavailable on this GPU (entry points %d, XeLL %d)", xellFns ? 1 : 0, int(xr));
         delete f;
         FreeLibrary(xell);
-        FreeLibrary(fg);
+        return false;
+    }
+    m_xellModule = xell; m_fns = f; m_xell = xc; m_intel = intelGpu;
+
+    HMODULE fg = nullptr;
+    if (const char* e = std::getenv("HE_XESS_FG"); e && *e == '0')
+        HE_LOG_INFO(RHI, "%s", "XeSS-FG: HE_XESS_FG=0, frame generation off");
+    else if (!(fg = loadBeside(L"libxess_fg.dll")))
+        HE_LOG_INFO(RHI, "%s", "XeSS-FG: unavailable (libxess_fg.dll not beside the engine)");
+    xefg_swapchain_handle_t fc = nullptr;
+    xefg_swapchain_result_t fr = XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+    bool all = false;
+    if (fg)
+    {
+        get(fg, f->createContext, "xefgSwapChainD3D12CreateContext"); get(fg, f->getProperties, "xefgSwapChainGetProperties");
+        get(fg, f->setLatencyReduction, "xefgSwapChainSetLatencyReduction"); get(fg, f->setLoggingCallback, "xefgSwapChainSetLoggingCallback");
+        get(fg, f->initFromDesc, "xefgSwapChainD3D12InitFromSwapChainDesc"); get(fg, f->getSwapChainPtr, "xefgSwapChainD3D12GetSwapChainPtr");
+        get(fg, f->tagResource, "xefgSwapChainD3D12TagFrameResource"); get(fg, f->tagConstants, "xefgSwapChainTagFrameConstants");
+        get(fg, f->setEnabled, "xefgSwapChainSetEnabled"); get(fg, f->setPresentId, "xefgSwapChainSetPresentId");
+        get(fg, f->lastPresentStatus, "xefgSwapChainGetLastPresentStatus");
+        get(fg, f->setNumInterpolated, "xefgSwapChainSetNumInterpolatedFrames");
+        get(fg, f->setUiComposition, "xefgSwapChainSetUiCompositionState"); get(fg, f->destroy, "xefgSwapChainDestroy");
+        all = f->createContext && f->getProperties && f->setLatencyReduction && f->initFromDesc && f->getSwapChainPtr
+           && f->tagResource && f->tagConstants && f->setEnabled && f->setPresentId && f->destroy;
+        fr = all ? f->createContext(device, &fc) : XEFG_SWAPCHAIN_RESULT_ERROR_UNKNOWN;
+        if (!all || fr < XEFG_SWAPCHAIN_RESULT_SUCCESS || !fc || f->setLatencyReduction(fc, xc) < XEFG_SWAPCHAIN_RESULT_SUCCESS)
+        {
+            HE_LOG_INFO(RHI, "XeSS-FG: unavailable on this GPU (entry points %d, XeSS-FG %d)", all ? 1 : 0, int(fr));
+            if (fc && f->destroy) f->destroy(fc);
+            fc = nullptr;
+            FreeLibrary(fg);
+            fg = nullptr;
+        }
+    }
+    if (!fc)
+    {
+        // No frame generation: XeLL alone is Intel's only (non-Intel GPUs get it with XeSS-FG only).
+        if (intelGpu)
+        {
+            HE_LOG_INFO(RHI, "%s", "XeLL available (low latency, without XeSS-FG)");
+            return false;
+        }
+        f->xellDestroy(xc);
+        delete f;
+        FreeLibrary(xell);
+        m_xellModule = m_fns = m_xell = nullptr;
         return false;
     }
     if (f->setLoggingCallback) f->setLoggingCallback(fc, XEFG_SWAPCHAIN_LOGGING_LEVEL_WARNING, &onLog, nullptr);
@@ -136,11 +161,11 @@ bool XessFg::init(ID3D12Device* device)
     m_max = 2;
     if (f->getProperties(fc, &props) >= XEFG_SWAPCHAIN_RESULT_SUCCESS && props.maxSupportedInterpolations > 0)
         m_max = 1 + int(std::min<uint32_t>(props.maxSupportedInterpolations, 3u));
-    m_fgModule = fg; m_xellModule = xell; m_fns = f; m_fg = fc; m_xell = xc;
-    HE_LOG_INFO(RHI, "XeSS-FG + XeLL available (up to %dx)", m_max);
+    m_fgModule = fg; m_fg = fc;
+    HE_LOG_INFO(RHI, "XeSS-FG + XeLL available (up to %dx%s)", m_max, intelGpu ? ", XeLL also alone" : "");
     return true;
 #else
-    (void)device;
+    (void)device; (void)intelGpu;
     return false;
 #endif
 }
@@ -188,19 +213,51 @@ bool XessFg::replaceSwapchain(IDXGISwapChain3** swapchain, ID3D12CommandQueue* q
 #endif
 }
 
-void XessFg::beginFrame(uint32_t frameId)
+void XessFg::startFrame(uint32_t frameId)
 {
 #ifdef HE_HAVE_XESS
-    if (m_replaced && m_lowLatency) fns(m_fns).xellSleep(static_cast<xell_context_handle_t>(m_xell), frameId);
+    const auto xc = static_cast<xell_context_handle_t>(m_xell);
+    if (m_lowLatency) fns(m_fns).xellSleep(xc, frameId);
+    fns(m_fns).xellMarker(xc, frameId, XELL_SIMULATION_START);
 #else
     (void)frameId;
+#endif
+}
+
+void XessFg::inputPoint(uint32_t frameId)
+{
+    // A frame started here and not rendered yet (an event-driven loop that skipped its Render) keeps its start: one sleep
+    // and one simulation start per rendered frame (Streamline's rule, StreamlineDlss::inputPoint).
+    if (m_inputFrame || !latencyOn()) return;
+    startFrame(frameId);
+    m_inputFrame = true;
+}
+
+void XessFg::beginFrame(uint32_t frameId)
+{
+    if (m_inputFrame) { m_inputFrame = false; return; }   // sleep and simulation start came before the input
+    if (latencyOn()) startFrame(frameId);
+}
+
+void XessFg::setLowLatency(bool on)
+{
+#ifdef HE_HAVE_XESS
+    // Frame generation on keeps XeLL on (Intel: XeLL must run beside XeSS-FG); otherwise the switch, Intel GPUs only.
+    if (!lowLatencyAvailable() || m_enabled || on == m_lowLatency) return;
+    xell_sleep_params_t sp{};
+    sp.bLowLatencyMode = on ? 1 : 0;
+    if (fns(m_fns).xellSetSleepMode(static_cast<xell_context_handle_t>(m_xell), &sp) != XELL_RESULT_SUCCESS) return;
+    m_lowLatency = on;
+    HE_LOG_INFO(RHI, "XeLL: low latency %s", on ? "on" : "off");
+#else
+    (void)on;
 #endif
 }
 
 void XessFg::marker(uint32_t frameId, Marker m)
 {
 #ifdef HE_HAVE_XESS
-    if (!m_replaced) return;
+    if (!latencyOn()) return;
     static const xell_latency_marker_type_t map[] = { XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START,
                                                       XELL_RENDERSUBMIT_END, XELL_PRESENT_START, XELL_PRESENT_END };
     fns(m_fns).xellMarker(static_cast<xell_context_handle_t>(m_xell), frameId, map[int(m)]);
@@ -324,6 +381,6 @@ void XessFg::shutdown()
     // The DLLs stay loaded: the process ends with them (a proxy reference released late would otherwise call into nothing).
 #endif
     m_fg = m_xell = nullptr;
-    m_replaced = m_enabled = m_lowLatency = false;
+    m_replaced = m_enabled = m_lowLatency = m_inputFrame = false;
 }
 } // namespace HE

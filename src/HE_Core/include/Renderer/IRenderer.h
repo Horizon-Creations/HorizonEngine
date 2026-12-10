@@ -373,6 +373,8 @@ public:
         bool supportsReflex = false;
         // AMD Anti-Lag 2 (D3D11 / D3D12 / Vulkan on an AMD GPU whose driver offers it; SetLowLatencyMode >= 1 = on).
         bool supportsAntiLag = false;
+        // Intel XeLL on its own, without XeSS frame generation (D3D12 on an Intel GPU; SetLowLatencyMode >= 1 = on).
+        bool supportsXeLL = false;
         // A second window with its own widget tree (docs/he-apps-plan.md §13.3).
         // Reported by the backends that actually DRAW into one: Software (its own
         // SDL surface per window) and Metal (a layer per window). OpenGL, Vulkan

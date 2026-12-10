@@ -120,19 +120,13 @@ struct FrameGenOf
     }
 };
 
-// ── Low latency: the GPU's (NVIDIA Reflex with OnBoost, AMD Anti-Lag 2 without) ─
+// ── Low latency: the GPU's (NVIDIA Reflex with OnBoost, AMD Anti-Lag 2 and Intel XeLL without) ─
 template <typename Mode>
 struct LowLatencyOf
 {
-    bool reflex;   // DLSS's is Reflex, FSR's is Anti-Lag 2
+    const char* tech;   // DLSS's is Reflex, FSR's is Anti-Lag 2, XeSS's is XeLL (settings::lowLatencyTech)
 
-    bool isAvailable() const
-    {
-        if (!settings::isLowLatencyAvailable()) return false;
-        const auto modes = settings::lowLatencyModes();
-        const bool hasBoost = std::find(modes.begin(), modes.end(), "OnBoost") != modes.end();
-        return hasBoost == reflex;   // Reflex offers OnBoost, Anti-Lag 2 does not
-    }
+    bool isAvailable() const { return settings::lowLatencyTech() == tech; }
 
     std::vector<Mode> availableModes() const
     {
@@ -201,9 +195,9 @@ void setActiveUpscaler(Upscaler upscaler)
     TECH##FrameGenMode mode() { return kF.mode(); }                                            \
     }
 
-#define HE_RENDERING_LOW_LATENCY(TECH, REFLEX)                                                 \
+#define HE_RENDERING_LOW_LATENCY(TECH, LATENCY_TECH)                                                 \
     namespace TECH::LowLatency {                                                               \
-    static const LowLatencyOf<TECH##LowLatencyMode> kL{ REFLEX };                              \
+    static const LowLatencyOf<TECH##LowLatencyMode> kL{ LATENCY_TECH };                         \
     bool isAvailable() { return kL.isAvailable(); }                                            \
     std::vector<TECH##LowLatencyMode> availableModes() { return kL.availableModes(); }         \
     void setMode(TECH##LowLatencyMode m) { kL.setMode(m, "Rendering." #TECH ".LowLatency.setMode"); } \
@@ -214,8 +208,9 @@ HE_RENDERING_UPSCALING(DLSS)
 HE_RENDERING_UPSCALING(FSR)
 HE_RENDERING_UPSCALING(XeSS)
 HE_RENDERING_UPSCALING(MetalFX)
-HE_RENDERING_LOW_LATENCY(DLSS, true)
-HE_RENDERING_LOW_LATENCY(FSR, false)
+HE_RENDERING_LOW_LATENCY(DLSS, "Reflex")
+HE_RENDERING_LOW_LATENCY(FSR, "AntiLag2")
+HE_RENDERING_LOW_LATENCY(XeSS, "XeLL")
 
 #undef HE_RENDERING_UPSCALING
 #undef HE_RENDERING_LOW_LATENCY

@@ -1379,6 +1379,16 @@ namespace
 	{ "Rendering.XeSS.FrameGen.mode",
 	  "XeSS frame generation in effect: Off while XeSS is not the active "
 	  "upscaler or generates none." },
+	{ "Rendering.XeSS.LowLatency.isAvailable",
+	  "Whether Intel XeLL runs on its own on this GPU (D3D12 on an Intel GPU; "
+	  "it does not depend on the active upscaler)." },
+	{ "Rendering.XeSS.LowLatency.availableModes",
+	  "The Intel XeLL modes this GPU offers, Off first." },
+	{ "Rendering.XeSS.LowLatency.setMode",
+	  "Choose the Intel XeLL mode: less delay between input and picture. "
+	  "XeSS frame generation keeps it on while it runs. Save Settings keeps it." },
+	{ "Rendering.XeSS.LowLatency.mode",
+	  "The Intel XeLL mode in effect." },
 	{ "Rendering.MetalFX.Upscaling.isAvailable",
 	  "Whether Apple MetalFX can upscale on this machine." },
 	{ "Rendering.MetalFX.Upscaling.availableModes",

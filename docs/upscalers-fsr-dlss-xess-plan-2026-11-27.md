@@ -771,3 +771,23 @@ later). Branch `claude/upscalers-fsr`, on top of `claude/motion-blur-d3d-vulkan`
   render-scale presets, FG is its own axis already covered in steps 14-23).
 - **Next:** Mac per-mode table (owner/Mac bee); a DLSS/XeSS renderer-side log line confirming the render size they
   actually chose, for the same reason FSR already has one.
+
+## Handoff — XeLL on its own, without XeSS-FG (10.12.2026, cloud, release/0.8.0)
+
+- **What:** Intel XeLL is the player's low-latency switch next to Reflex (NVIDIA) and Anti-Lag 2 (AMD), also without
+  frame generation. `XessFg::init(device, intelGpu)` (`Backends/Xess/XessFg.cpp`) now makes the XeLL context first and
+  XeSS-FG on top; if XeSS-FG is missing (no DLL, `HE_XESS_FG=0`, GPU refuses) XeLL stays on an Intel adapter only.
+  `setLowLatency(bool)` from `D3D12Renderer::SetLowLatencyMode` (mode >= 1); ignored while XeSS-FG is on (keeps XeLL on).
+  Capability `IRenderer::Capabilities::supportsXeLL` → `settings::GraphicsSupport::xell` → `settings::lowLatencyTech()`
+  ("Reflex" / "AntiLag2" / "XeLL") → script API `Engine::Rendering::XeSS::LowLatency` (`XeSSLowLatencyMode` Off, On),
+  third-person settings menu branches Reflex → XeLL → Anti-Lag 2.
+- **Sleep moved to the input point** (closes the open item above): `XessFg::inputPoint(frameId)` in D3D12's
+  `LatencyInputPoint` hook sleeps and marks SimulationStart before input, Streamline's one-start-per-rendered-frame rule;
+  `beginFrame` in Render does it only if the hook did not run. Applies to XeLL under XeSS-FG too.
+- **Reflex** is suspended while XeLL sleeps (`suspendLatency(swapchainReplaced() || lowLatencyActive())`).
+- **Why not Vulkan / D3D11 / non-Intel:** the XeSS 3 SDK ships XeLL for D3D12 only (no `xell_vk.h`); Intel: "XeLL on its
+  own (without XeSS-FG) is not supported on non-Intel hardware" (intel.com XeSS developer page, checked 10.12.).
+- **Verified:** Linux build + `he_tests` (test_player_settings XeLL case, XeSSLowLatencyMode order in
+  test_third_person_template). **Not verified:** the Windows `HE_HAVE_XESS` code was not compiled (no Windows toolchain
+  in the container) and nothing ran on an Intel GPU. **Next:** Windows build; on an Arc / Intel iGPU check the log lines
+  `XeLL available (low latency, without XeSS-FG)` and `XeLL: low latency on`, and PresentMon latency with the switch on/off.

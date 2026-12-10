@@ -6843,7 +6843,7 @@ const std::vector<ApiFn>& registry()
                 &R::TECH::FEATURE::setMode, &R::TECH::FEATURE::mode);
             HE_MODE_ROWS(DLSS, Upscaling)    HE_MODE_ROWS(DLSS, FrameGen)    HE_MODE_ROWS(DLSS, LowLatency)
             HE_MODE_ROWS(FSR, Upscaling)     HE_MODE_ROWS(FSR, FrameGen)     HE_MODE_ROWS(FSR, LowLatency)
-            HE_MODE_ROWS(XeSS, Upscaling)    HE_MODE_ROWS(XeSS, FrameGen)
+            HE_MODE_ROWS(XeSS, Upscaling)    HE_MODE_ROWS(XeSS, FrameGen)    HE_MODE_ROWS(XeSS, LowLatency)
             HE_MODE_ROWS(MetalFX, Upscaling) HE_MODE_ROWS(MetalFX, FrameGen)
 #undef HE_MODE_ROWS
             namespace FG = R::DLSS::FrameGen;
@@ -9123,6 +9123,10 @@ const std::vector<ApiFn>& registry()
             { "Rendering.XeSS.FrameGen.availableModes", "Available XeSS Frame Gen Modes" },
             { "Rendering.XeSS.FrameGen.setMode", "Set XeSS Frame Gen Mode" },
             { "Rendering.XeSS.FrameGen.mode", "Get XeSS Frame Gen Mode" },
+            { "Rendering.XeSS.LowLatency.isAvailable", "Is XeSS Low Latency Available" },
+            { "Rendering.XeSS.LowLatency.availableModes", "Available XeSS Low Latency Modes" },
+            { "Rendering.XeSS.LowLatency.setMode", "Set XeSS Low Latency Mode" },
+            { "Rendering.XeSS.LowLatency.mode", "Get XeSS Low Latency Mode" },
             { "Rendering.MetalFX.Upscaling.isAvailable", "Is MetalFX Available" },
             { "Rendering.MetalFX.Upscaling.availableModes", "Available MetalFX Modes" },
             { "Rendering.MetalFX.Upscaling.setMode", "Set MetalFX Mode" },

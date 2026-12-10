@@ -710,6 +710,21 @@ TEST_CASE("Player settings: upscaler and frame generation answer what the machin
     CHECK(settings::lowLatencyModeFor() == 0);
     settings::setLowLatency("On");
     g.antiLag = false;
+    // Intel XeLL on its own: on / off like Anti-Lag 2, and its own tech for Rendering.XeSS.LowLatency.
+    CHECK(settings::lowLatencyTech().empty());
+    g.xell = true;
+    CHECK(settings::lowLatencyTech() == "XeLL");
+    CHECK(settings::lowLatencyModes() == std::vector<std::string>{ "Off", "On" });
+    CHECK(settings::lowLatencyModeFor() == 1);
+    settings::setLowLatency("OnBoost");   // Reflex's: refused
+    CHECK(settings::lowLatency() == "On");
+    settings::setLowLatency("Off");
+    CHECK(settings::lowLatencyModeFor() == 0);
+    settings::setLowLatency("On");
+    g.reflex = true;                      // a GPU has one; Reflex would win
+    CHECK(settings::lowLatencyTech() == "Reflex");
+    g.reflex = false;
+    g.xell = false;
 
     // A saved choice this machine cannot run reads back as the fallback.
     settings::setUpscaler("FSR");

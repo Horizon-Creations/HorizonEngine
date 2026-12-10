@@ -2172,6 +2172,7 @@ struct D3D12RendererImpl
     // markers, the tags and the present id.
     bool     xfgTried = false, xfgFrame = false, xfgWasOn = false;
     uint32_t xfgFrameId = 1;                            // XeSS-FG warns about a frame id of 0
+    bool     intelAdapter = false;                      // standalone XeLL runs on Intel GPUs only
     uint64_t xfgRendered = 0, xfgShown = 0;             // HE_XESS_FG_STATS
     uint32_t xfgPerFrame[4] = {};
     // DLSS Frame Generation on / off: Streamline's feature loaded or not, and the swapchain made again through its factory
@@ -13658,9 +13659,15 @@ void D3D12Renderer::Initialize(HE::Window* window)
         }
         // AMD Anti-Lag 2 on an AMD adapter: the driver's interface, asked once; the sleep before each frame's input.
         if (adapter && ad.VendorId == 0x1002) m_impl->antiLag.initD3D12(m_impl->device.Get());
-        // Right before the frame's input: Anti-Lag 2's sleep (AMD) or Reflex's frame start and sleep (NVIDIA, Streamline);
-        // each is a no-op on the other's GPU.
-        SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); HE::StreamlineDlss::instance().inputPoint(); });
+        m_impl->intelAdapter = adapter && ad.VendorId == 0x8086;   // XeLL without XeSS-FG (XessFg::init)
+        // Right before the frame's input: Anti-Lag 2's sleep (AMD), Reflex's frame start and sleep (NVIDIA, Streamline) or
+        // XeLL's (Intel, or with XeSS-FG); each is a no-op where it does not run.
+        SetLatencyInputPointHook([impl = m_impl]
+        {
+            impl->antiLag.inputPoint();
+            HE::StreamlineDlss::instance().inputPoint();
+            HE::XessFg::instance().inputPoint(impl->xfgFrameId);
+        });
     }
     {   // Hull/domain shaders come with feature level 11_0, the floor above.
         const char* tessEnv = std::getenv("HE_TESSELLATION");
@@ -13820,8 +13827,8 @@ void D3D12Renderer::Initialize(HE::Window* window)
     laps.mark("createPostFXPipelines");
     m_impl->fsr.load();   // AMD FSR's loader DLL beside the exe, if it is there (supportsFSR)
     HE::XessSr::instance().initD3D12(m_impl->device.Get());   // Intel XeSS, any vendor with SM 6.4 (supportsXeSS)
-    if (HE::XessSr::instance().available())
-        HE::XessFg::instance().init(m_impl->device.Get());   // ... and its frame generation + XeLL (maxFrameGenerationXeSS)
+    // ... and its frame generation + XeLL (maxFrameGenerationXeSS); on an Intel GPU XeLL also alone (supportsXeLL).
+    HE::XessFg::instance().init(m_impl->device.Get(), m_impl->intelAdapter);
     // The deferred path (Thema 150) after both: it needs the scene root
     // signature and the material resources from createPipeline, and the flag
     // it feeds is read together with postFxReady (GetCapabilities).
@@ -16538,16 +16545,16 @@ void D3D12Renderer::Render()
     // Streamline's frame: one token for the constants, DLSS-G's tags and the Reflex / PC Latency markers (DLSS-G pairs
     // them with the present). The engine's simulation ran before Render(): its markers are this frame's start.
     HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
-    // Intel XeSS-FG's swapchain in place: XeLL owns the latency (Intel allows no other beside it), Reflex is suspended.
+    // Intel XeSS-FG's swapchain in place or XeLL on alone: XeLL owns the latency (Intel allows no other beside it), Reflex
+    // is suspended.
     HE::XessFg& xfg = HE::XessFg::instance();
-    sl.suspendLatency(xfg.swapchainReplaced());
+    sl.suspendLatency(xfg.swapchainReplaced() || xfg.lowLatencyActive());
     if (sl.initialized())
     {
         sl.beginFrame(++p.slFrameIndex);   // the token / sleep / SimulationStart came at LatencyInputPoint where it ran
         sl.marker(HE::StreamlineDlss::Marker::SimulationEnd);
     }
-    xfg.beginFrame(p.xfgFrameId);
-    xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationStart);
+    xfg.beginFrame(p.xfgFrameId);   // XeLL's sleep / SimulationStart, unless LatencyInputPoint gave them
     xfg.marker(p.xfgFrameId, HE::XessFg::Marker::SimulationEnd);
     p.logReactiveStats();   // HE_FSR_REACTIVE_STATS: last frame's mask (a flush, witness runs only)
     p.logVelocityStats();   // HE_TAA_VELOCITY_STATS: last frame's motion (likewise)
@@ -17126,6 +17133,7 @@ IRenderer::Capabilities D3D12Renderer::GetCapabilities() const
     c.maxFrameGenerationXeSS = (c.supportsXeSS && HE::XessFg::instance().available()) ? HE::XessFg::instance().maxMultiplier() : 1;
     c.supportsReflex = HE::StreamlineDlss::instance().reflexAvailable();
     c.supportsAntiLag = m_impl->antiLag.available();
+    c.supportsXeLL = HE::XessFg::instance().lowLatencyAvailable();
     // Deferred (Thema 150): G-buffer PSOs + resolve built at Initialize. Like
     // SSR/TAA it lives on the viewport frame's HDR target (Render()'s
     // usingHDR branch); the LDR viewport branch, the direct-swapchain branch
@@ -18982,6 +18990,7 @@ void D3D12Renderer::SetLowLatencyMode(int mode)
 {
     HE::StreamlineDlss::instance().setReflexMode(mode);   // a no-op until the mode changes, and without Reflex
     m_impl->antiLag.setEnabled(mode >= 1);                // AMD Anti-Lag 2: on / off (no boost); a no-op without it
+    HE::XessFg::instance().setLowLatency(mode >= 1);      // Intel XeLL alone: on / off; a no-op without it
 }
 
 void D3D12Renderer::InvalidateMaterial(const HE::UUID& materialId)
