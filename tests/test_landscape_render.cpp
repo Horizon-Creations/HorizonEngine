@@ -88,6 +88,15 @@ TEST_CASE("landscape patch mesh: a watertight 64 x 64 grid, four quadrant ranges
 
 	CHECK(LandscapePatchMesh::build(63).indices.empty());      // odd: no grid
 	CHECK(LandscapePatchMesh::build(256).indices.empty());     // too big for the byte positions
+	CHECK(LandscapePatchMesh::build(254).indices.empty());     // grid + six skirt rows would pass 65536 vertices
+
+	// the largest accepted grid: no index (grid or skirt) wrapped, every one addresses a vertex of the mesh
+	const LandscapePatchMesh big = LandscapePatchMesh::build(252);
+	REQUIRE(!big.skirtIndices.empty());
+	const uint32_t vertices = static_cast<uint32_t>(big.vertexCount()) + 6u * static_cast<uint32_t>(big.cells + 1);
+	CHECK(vertices <= 65536u);
+	CHECK(*std::max_element(big.indices.begin(), big.indices.end()) < vertices);
+	CHECK(*std::max_element(big.skirtIndices.begin(), big.skirtIndices.end()) == vertices - 1);
 }
 
 TEST_CASE("landscape patch mesh: fully morphed, every fine triangle lies in the plane of one coarse triangle")

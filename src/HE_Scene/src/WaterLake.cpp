@@ -624,7 +624,7 @@ Result adopt(TerrainComponent& tc, uint16_t id, const HE::UUID& spline, const st
     return r;
 }
 
-// ── Entity layer ───────────────────────────────────────────────────────�
+// -- Entity layer ----------------------------------------
 
 namespace
 {
@@ -1019,6 +1019,10 @@ namespace
                 uint64_t& seen = g_tileSyncKeys[keyOf(source)];
                 const bool first = seen == 0;
                 if (first || seen == key) { seen = key; continue; }
+                // Taken whether or not the reshape lands. The table above needs the edits the session is made from, and the editor
+                // does not sync while playing, so a region is refused only when focus fails for good (the spline left the world, the
+                // lake is wider than a region, a tile does not read): asking again every frame would only commit and drop the region
+                // the user is painting in. The spline's next move tries again.
                 seen = key;
                 const Ground g = groundFor(world, te, se, digMargin(16.0f));
                 std::vector<glm::vec2> poly;

@@ -8932,28 +8932,11 @@ namespace
 	  "fresh shape with the same settings. Mountains already made stay as "
 	  "they are.",
 	  "", "editor#landscape-mode" },
-	{ "Landscape/Bake Far Landscape", "",
-	  "Bakes the pictures the landscape's distant chunks draw with, the same ones "
-	  "the export makes, so you see the far landscape here as the game will. They "
-	  "are kept in the project's Saved folder (not in git or team sync) and come "
-	  "back when the scene is opened again. A change to the landscape puts them "
-	  "away until the next bake. Only Auto Landscape materials are baked. "
-	  "Preferences decides whether this runs by itself.",
-	  "", "editor#landscape-mode" },
-	{ "Landscape/Convert to Tile World", "",
-	  "Moves this scene's landscape onto the tile world: its heights, painted layers "
-	  "and water are written into a tile pack (Content/Landscape/<scene>.hlp), and the "
-	  "landscape's entity draws from it with the same material. The tile world starts "
-	  "at (0, 0), so the whole scene moves with the ground and the camera follows; "
-	  "nothing changes place relative to the landscape. The scene is saved when the "
-	  "pack is done, and the scene as it was is kept beside it as "
-	  "<scene>.before-tiles.hescene. Needs a saved scene with one unrotated landscape.",
-	  "", "editor#landscape-mode" },
 	{ "Preferences/Content Browser/Far Landscape Bake", "",
 	  "When the editor bakes a landscape's far tiles, and the distant proxies of "
 	  "the streaming cells (Streaming tab). Off: only the export does. "
-	  "Manual: with Bake Far Landscape in Landscape Setup, Bake Far Image in Tile "
-	  "Landscape and Bake Cell Proxies in the Streaming tab. Automatic: by itself, a "
+	  "Manual: with Bake Far Image in Tile Landscape and Bake Cell Proxies in the "
+	  "Streaming tab. Automatic: by itself, a "
 	  "few seconds after a landscape was last changed, and for the cell proxies "
 	  "every few seconds a cell's file changed; the editor pauses for the "
 	  "length of a far landscape bake.",

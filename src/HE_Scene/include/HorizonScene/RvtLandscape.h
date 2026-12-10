@@ -237,7 +237,7 @@ namespace HE::landscape
         }
         uint32_t paintTileGround(HorizonWorld& live, uint16_t volume, const std::vector<rvt::PageRender>& pages);
         void tileGroundTables(HorizonWorld& live, FrameStats& st);
-        bool giveTileTable(uint16_t volume, const HE::UUID& consumer, bool known);
+        bool giveTileTable(uint16_t volume, const HE::UUID& consumer, uint64_t& uploadedVersion, uint64_t version);
         void removeTileGround();
     };
 

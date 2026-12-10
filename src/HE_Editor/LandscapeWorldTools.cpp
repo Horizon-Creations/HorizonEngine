@@ -380,8 +380,22 @@ void pumpConvert(AppContext& ctx)
 	Convert& c = conv();
 	if (!ctx.world || !ctx.projectLoaded) return;
 	HE::LandscapeBuildResult r;
+	// The plan holds this scene's entities and the save goes to this scene's file: another scene opened meanwhile gets neither.
+	// A running job is cancelled (it removes its half-written pack); a finished one is dropped below.
+	const bool sceneChanged = c.scenePath != ctx.currentScenePath;
+	if (sceneChanged && c.job.running()) c.job.cancel();
 	if (c.job.poll(r))
 	{
+		if (sceneChanged)
+		{
+			std::error_code ec;
+			fs::remove(c.packAbs, ec);
+			c.notedScene.clear();   // opening that scene again tries once more
+			HE_LOG_WARN(Editor, "Landscape conversion of %s dropped: the open scene is now %s", c.scenePath.c_str(), ctx.currentScenePath.c_str());
+			HE::Ed::notify(HE::Ed::NoteLevel::Important, "The landscape conversion was dropped",
+			               "Another scene was opened while " + fs::path(c.scenePath).filename().string() + " was converted. Open it again to convert it.");
+			return;
+		}
 		if (!r.ok)
 		{
 			HE_LOG_WARN(Editor, "Landscape conversion failed: %s", r.cancelled ? "cancelled" : r.error.c_str());

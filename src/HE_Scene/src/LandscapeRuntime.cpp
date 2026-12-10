@@ -20,6 +20,7 @@
 #include "HorizonScene/TransformHierarchy.h"
 
 #include <Diagnostics/Log.h>
+#include <JobSystem/JobSystem.h>
 #include <MaterialGraph/AutoLandscapeMaterial.h>
 
 #include <algorithm>
@@ -123,19 +124,25 @@ void LandscapeRuntime::updateCoarseRelief()
 	{
 		m_coarseRelief.reset();
 		if (!m_coarseReliefJob.valid() && m_winCoarse && !m_winCoarse->heights.empty())
-			m_coarseReliefJob = std::async(std::launch::async, [coarse = m_winCoarse, revision = m_coarseRevision, cells = m_quadtree.patchCells, top = m_quadtree.topLevel(), K] {
-				auto r = std::make_shared<CoarseRelief>();
-				r->of = coarse.get();
-				r->revision = revision;
-				const LandscapeGrid16& g = coarse->heights[0];
-				for (int i = 1; K + i <= top; ++i)
-				{
-					CoarseRelief::Level lv;
-					lv.error = landscapeLatticeRelief(g.v.data(), g.w, g.h, 1 << i, cells << i, lv.nx, lv.nz);
-					r->levels.push_back(std::move(lv));
-				}
-				return std::shared_ptr<const CoarseRelief>(std::move(r));
-			});
+		{
+			// On the engine's pool, not a thread of its own; the packaged task keeps the result in a future reset() can wait for.
+			auto job = std::make_shared<std::packaged_task<std::shared_ptr<const CoarseRelief>()>>(
+				[coarse = m_winCoarse, revision = m_coarseRevision, cells = m_quadtree.patchCells, top = m_quadtree.topLevel(), K] {
+					auto r = std::make_shared<CoarseRelief>();
+					r->of = coarse.get();
+					r->revision = revision;
+					const LandscapeGrid16& g = coarse->heights[0];
+					for (int i = 1; K + i <= top; ++i)
+					{
+						CoarseRelief::Level lv;
+						lv.error = landscapeLatticeRelief(g.v.data(), g.w, g.h, 1 << i, cells << i, lv.nx, lv.nz);
+						r->levels.push_back(std::move(lv));
+					}
+					return std::shared_ptr<const CoarseRelief>(std::move(r));
+				});
+			m_coarseReliefJob = job->get_future();
+			globalPool().post([job] { (*job)(); }, "LandscapeCoarseRelief");
+		}
 	}
 	if (!m_roughDirty && m_roughWin == m_winTile && !m_roughCount.empty()) return;
 	// Tiles in memory that are rough below the finest coarse grid, counted per node of every level from that grid's up.

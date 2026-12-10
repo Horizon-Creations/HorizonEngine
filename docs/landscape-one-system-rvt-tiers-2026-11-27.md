@@ -24,7 +24,7 @@ Camera: `x = z = 50000` (the middle of the world), yaw 0, pitch -0.35 (2 m: -0.2
 
 ## Results
 
-Numbers come from the probe (`raw/probe-lines.txt`; one line per run at tick 900) and the engine log (`raw/p10-engine.log`).
+Numbers come from the probe (`raw/probe-lines.txt`; one line per run at tick 900) (the full engine log of that run was not committed: `*.log` is gitignored, and the probe lines are the part the numbers come from).
 
 | camera height | finest resident texel under the camera (nadir) | texel the GPU asked for, by page-centre distance (`FBPROBE`) | pages resident of 1024 | missing / starved |
 |---|---|---|---|---|

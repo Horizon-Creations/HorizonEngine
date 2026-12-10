@@ -327,6 +327,7 @@ add_executable(he_tests
     test_landscape_region_streaming.cpp
     test_landscape_store.cpp
     test_landscape_quadtree.cpp
+    test_rvt_tile_patches.cpp
     test_landscape_relief.cpp
     test_landscape_render.cpp
     test_landscape_runtime.cpp

@@ -35,7 +35,8 @@ struct LandscapePatchMesh
 	uint32_t              skirtCount[4] = { 0, 0, 0, 0 };
 
 	int vertexCount() const { return (cells + 1) * (cells + 1); }
-	// `cells` must be even and at most 255 (uint16 indices and the vertex position in bytes).
+	// `cells` must be even and at most 252: the grid and its six skirt rows, (cells + 1) * (cells + 7) vertices, must all be
+	// reachable by uint16 indices (and the vertex position fits in bytes).
 	static LandscapePatchMesh build(int cells = 64);
 };
 
