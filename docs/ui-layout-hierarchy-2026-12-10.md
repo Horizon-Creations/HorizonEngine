@@ -51,7 +51,11 @@ unter Geschwistern, Drei-Zonen-Drag im Hierarchiebaum, Wrap In, Change Type, Meh
   neue Tests `test_ui_layout_hierarchy.cpp`, `widget_move keeps the rect…`
   (`test_mcp_tools_widget.cpp`), UI-Shot `ui shot: widget designer — layout controls and
   moving subtrees` (`test_widget_designer_ui.cpp`, Bilder angesehen), Help-Audit.
-- **Not verified:** Mac/Metal und Windows nicht gebaut; Editor nicht interaktiv gestartet
+- **Verified Windows (NN-WS03, RTX 4070, @82f915d1):** Release he_tests + HorizonEditor,
+  volle Suite 6883/6883, Help-Audit 1349/1349, UI-Shots angesehen (pixelgleich zu Linux),
+  Editor versteckt auf D3D11 und D3D12 je 300 Frames ohne Fehler; 400-Kinder-Box 5.6 ms/10
+  Frames, Thema-213-Bench (1873 Elemente) extract 1.2–1.7 ms ohne Vergleichslauf.
+- **Not verified:** Mac/Metal nicht gebaut; Editor nicht interaktiv bedient
   (nur headless UI-Test); Kollaborations-Sync der neuen Moves nicht gesondert geprüft (läuft
   über denselben commitEdit wie jeder Drag).
 - **Decisions taken:** Padding je Seite additiv statt Override; Justify ohne Wirkung bei
