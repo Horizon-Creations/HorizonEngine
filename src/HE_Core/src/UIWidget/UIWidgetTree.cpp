@@ -29,13 +29,17 @@ namespace
         uint32_t     gen = 0;     // the scope generation `have` belongs to
         uint8_t      have = 0;
         bool         visible = false, enabled = false;
-        // What this element and everything above it clip its CHILDREN to, as
-        // edges; and whether it or anything above it rotates.
-        bool         childClip = false, chainRot = false;
-        float        clipX0 = 0.0f, clipY0 = 0.0f, clipX1 = 0.0f, clipY1 = 0.0f;
+        // Whether this element and everything above clip its CHILDREN (the
+        // edges are in the scope's clipEdges, which only a clip question
+        // allocates), and whether it or anything above it rotates. Bits in
+        // the padding byte: the memo is reset per element per frame, and a
+        // bigger entry measurably slowed auto-size down.
+        enum : uint8_t { kBitClip = 1, kBitRot = 2 };
+        uint8_t      bits = 0;
         float        opacity = 1.0f, scaleX = 1.0f, scaleY = 1.0f;
         UIWidgetRect rect{}, unbounded{};
     };
+    static_assert(sizeof(LayoutMemo) <= 52, "kept small: reset per element per frame");
 
     // The element with this id from the active scope's table, or null when no
     // scope is active for `tree` or the table does not know the id — the caller
@@ -1231,6 +1235,7 @@ struct UILayoutScope::Impl
     // an element is stale when its `dirtyAt` is newer than an entry's `at`.
     // Checked lazily up the parent chain, and only once anything is dirty, so
     // marking is O(1) however big the subtree is.
+    std::vector<std::array<float, 4>>   clipEdges; // by element index, see LayoutMemo::bits
     std::vector<uint32_t>               dirtyAt;   // by element index
     std::vector<uint32_t>               memoAt;    // stamp each memo entry was started at
     std::vector<int>                    parentIdx; // by element index, -1 = none
@@ -1266,9 +1271,9 @@ namespace
     // The element index of `id`, or -1. Checked against the element itself, so
     // an entry that went stale (an id rewritten under an open scope) is a miss
     // and the caller walks, rather than an answer about the wrong element.
-#if defined(_MSC_VER)
-    __forceinline
-#else
+    // Inlined into every memo lookup: measurably faster with GCC/Clang. Left
+    // to MSVC's own judgement (not measured separately on Windows).
+#if defined(__GNUC__) || defined(__clang__)
     inline __attribute__((always_inline))
 #endif
     int scopedIndexOf(const UILayoutScope::Impl& s, int id)
@@ -2131,10 +2136,17 @@ namespace
                      const UIWidgetCanvas* canvas, ClipEdges& out, int depth)
     {
         LayoutMemo* m = memoFor(tree, p, canvas, true);
-        if (m && (m->have & LayoutMemo::kChildClip))
+        std::array<float, 4>* slot = nullptr;
+        if (m)
         {
-            out = { m->clipX0, m->clipY0, m->clipX1, m->clipY1 };
-            return m->childClip;
+            UILayoutScope::Impl& sc = *activeScope(tree);
+            if (sc.clipEdges.size() != sc.memo.size()) sc.clipEdges.assign(sc.memo.size(), {});
+            slot = &sc.clipEdges[static_cast<std::size_t>(m - sc.memo.data())];
+            if (m->have & LayoutMemo::kChildClip)
+            {
+                out = { (*slot)[0], (*slot)[1], (*slot)[2], (*slot)[3] };
+                return (m->bits & LayoutMemo::kBitClip) != 0;
+            }
         }
         bool any = false;
         ClipEdges acc{};
@@ -2171,8 +2183,11 @@ namespace
             }
         if (m)
         {
-            m->childClip = any;
-            m->clipX0 = acc.x0; m->clipY0 = acc.y0; m->clipX1 = acc.x1; m->clipY1 = acc.y1;
+            // The recursion above may have grown the table; find the slot again.
+            UILayoutScope::Impl& sc = *activeScope(tree);
+            slot = &sc.clipEdges[static_cast<std::size_t>(m - sc.memo.data())];
+            *slot = { acc.x0, acc.y0, acc.x1, acc.y1 };
+            if (any) m->bits |= LayoutMemo::kBitClip; else m->bits = static_cast<uint8_t>(m->bits & ~LayoutMemo::kBitClip);
             m->have |= LayoutMemo::kChildClip;
         }
         out = acc;
@@ -2183,14 +2198,18 @@ namespace
     bool chainRotates(const UIWidgetTree& tree, const UIElement& p, int depth)
     {
         LayoutMemo* m = memoFor(tree, p, nullptr, false);
-        if (m && (m->have & LayoutMemo::kChainRot)) return m->chainRot;
+        if (m && (m->have & LayoutMemo::kChainRot)) return (m->bits & LayoutMemo::kBitRot) != 0;
         // Exactly zero, not "small": a chain of tiny angles still adds up to
         // one the full walk below has to see.
         bool rot = p.rotation != 0.0f;
         if (!rot && p.parentId != 0 && depth < static_cast<int>(tree.elements.size()))
             if (const UIElement* up = tree.find(p.parentId))
                 rot = chainRotates(tree, *up, depth + 1);
-        if (m) { m->chainRot = rot; m->have |= LayoutMemo::kChainRot; }
+        if (m)
+        {
+            if (rot) m->bits |= LayoutMemo::kBitRot; else m->bits = static_cast<uint8_t>(m->bits & ~LayoutMemo::kBitRot);
+            m->have |= LayoutMemo::kChainRot;
+        }
         return rot;
     }
 }
