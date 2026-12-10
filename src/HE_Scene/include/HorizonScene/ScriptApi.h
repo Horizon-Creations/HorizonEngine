@@ -14,7 +14,7 @@ class ContentManager;
 // the exposed API surface identical across languages by construction.
 //
 // Entity ids are the raw entt handle as uint32 (what scripts see as
-// self.entityId / self.entity_id). Invalid ids are tolerated: getters return
+// the id of self.entity, an Engine.Entity). Invalid ids are tolerated: getters return
 // neutral defaults, setters are no-ops.
 namespace ScriptApi
 {
@@ -32,17 +32,6 @@ namespace ScriptApi
 	uint32_t spawn(HorizonWorld& world, uint32_t parentId, const std::string& name);
 	void     destroy(HorizonWorld& world, uint32_t entityId);
 
-	struct RaycastResult {
-		bool      hit = false;
-		uint32_t  entityId = 0;
-		glm::vec3 point{0.0f};
-		glm::vec3 normal{0.0f};
-		float     distance = 0.0f;
-	};
-	// physics may be null (raycasting disabled) → miss.
-	RaycastResult raycast(PhysicsWorld* physics, const glm::vec3& origin,
-	                      const glm::vec3& dir, float maxDist);
-
 	// Movement helpers; physics may be null (no-op / false). setVelocity drives
 	// the entity's character controller when it has one and its rigid body
 	// otherwise (PhysicsWorld::setVelocity decides) — so the call a script
@@ -50,16 +39,6 @@ namespace ScriptApi
 	// on a character than it always did.
 	void setVelocity(PhysicsWorld* physics, uint32_t entityId, const glm::vec3& v);
 	bool isGrounded(PhysicsWorld* physics, uint32_t entityId);
-
-	// Set/get a node-graph material parameter BY NAME on the entity's material at
-	// runtime (the MaterialComponent's asset). All 4 vec4 components are written;
-	// the shader reads only those its Param node uses, so passing a scalar as
-	// (x,0,0,0) is safe. content may be null (no-op / false). Returns false if the
-	// entity has no material or the parameter name is unknown.
-	bool setMaterialParam(HorizonWorld& world, ContentManager* content,
-	                      uint32_t entityId, const std::string& name, const glm::vec4& value);
-	glm::vec4 getMaterialParam(HorizonWorld& world, ContentManager* content,
-	                           uint32_t entityId, const std::string& name); // default (0,0,0,0)
 
 	// ── In-game UI (entities carrying UI components) ───────────────────────
 	// Text of a UITextComponent. Getter returns "" without one.
@@ -78,7 +57,7 @@ namespace ScriptApi
 	void      setUISize(HorizonWorld& world, uint32_t entityId, const glm::vec2& s);
 	glm::vec2 getUISize(HorizonWorld& world, uint32_t entityId);
 	// Set a node-graph material parameter on the entity's UI IMAGE material
-	// (UIImageComponent.materialAssetId) — the UI counterpart of setMaterialParam.
+	// (UIImageComponent.materialAssetId) — the UI counterpart of Rendering.Material.setParam.
 	bool setUIMaterialParam(HorizonWorld& world, ContentManager* content,
 	                        uint32_t entityId, const std::string& name, const glm::vec4& value);
 
@@ -114,6 +93,8 @@ namespace ScriptApi
 	// Ask every realized row again — what a sort, a filter or an edit is written
 	// with, since the list never saw the data in the first place.
 	bool refreshList(HorizonWorld& world, int widgetId, const std::string& listName);
+	bool openMenu(HorizonWorld& world, int widgetId, const std::string& menuName);
+	bool showToast(HorizonWorld& world, int widgetId, const std::string& toastName, const std::string& text);
 	bool setListSelected(HorizonWorld& world, int widgetId, const std::string& listName,
 	                     int index, bool selected);
 	int  listSelected(HorizonWorld& world, int widgetId, const std::string& listName);
@@ -190,9 +171,10 @@ namespace ScriptApi
 	// asked for.
 	void  setFontScale(HorizonWorld& world, float scale);
 	float fontScale(HorizonWorld& world);
-	// Is the pointer currently over an interactive widget element? The verdict
-	// of the last WidgetManager::processPointer — what gameplay needs to skip a
-	// click that belongs to the menu it just landed in.
+	// Is the pointer currently over an interactive widget element or entity-UI
+	// element? The verdicts of the last WidgetManager::processPointer and
+	// UIInputSystem::update — what gameplay needs to skip a click that belongs
+	// to the menu it just landed in.
 	bool pointerOverUI(HorizonWorld& world);
 
 	// ── Cursor (host-app hook) ──────────────────────────────────────────────
@@ -201,4 +183,6 @@ namespace ScriptApi
 	// registers the hook; without one the calls are no-ops.
 	void setCursorHook(std::function<void(bool)> hook);
 	void setCursorVisible(bool show);
+	// The last setCursorVisible (true before any), hook or not.
+	bool cursorVisible();
 }

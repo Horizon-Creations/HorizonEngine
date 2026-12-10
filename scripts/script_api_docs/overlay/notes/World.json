@@ -1,0 +1,51 @@
+{
+  "_comment": "Hand-written additions per row id of World, merged by gen_reference.py. Keys: note (HTML appended to the description), perm, script_sig / script_returns (when the Lua/Python call differs from the pins), examples {file, lua, python[, cpp]}.",
+  "World.Entity.spawn": {
+    "note": "An empty name becomes <code>\"Entity\"</code>; an invalid parent puts it at the top level. The new entity has a transform, so <code>e:transform():setPosition(p)</code> places it."
+  },
+  "World.Entity.self": {
+    "note": "An invalid Entity in Lua and Python: a script is not a class. Use <code>self.entity</code>."
+  },
+  "World.Entity.selfObject": {
+    "note": "Invalid in Lua and Python."
+  },
+  "World.Entity.isValid": {
+    "note": "<code>false</code> for the invalid Entity <code>findByName</code> answers when it finds nothing.",
+    "examples": {
+      "file": "boss_gate",
+      "lua": "local M = {}\n\n-- Opens the gate once the boss is gone. Look the entities up once, not every\n-- tick: findByName walks every named entity.\nfunction M.onBeginPlay(self)\n    self.boss = Engine.World.Entity.findByName(\"Boss\")\n    self.gate = Engine.World.Entity.findByName(\"Gate\")\nend\n\nfunction M.onTick(self, dt)\n    if self.gate:isValid() and not self.boss:isValid() then\n        self.gate:destroy()   -- takes its children along\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass BossGate(Engine.Scripting.Behavior):\n    # Opens the gate once the boss is gone. Look the entities up once, not every\n    # tick: findByName walks every named entity.\n    def onBeginPlay(self):\n        self.boss = Engine.World.Entity.findByName(\"Boss\")\n        self.gate = Engine.World.Entity.findByName(\"Gate\")\n\n    def onTick(self, dt):\n        if self.gate.isValid() and not self.boss.isValid():\n            self.gate.destroy()   # takes its children along\n"
+    }
+  },
+  "World.Level.load": {
+    "note": "In the editor's play mode this only logs a warning and keeps the current level."
+  },
+  "World.Level.activatePending": {
+    "note": "In the editor's play mode this only logs a warning."
+  },
+  "World.Level.loadAdditive": {
+    "note": "A position of <code>(0, 0, 0)</code> leaves the zone where its level put it.",
+    "examples": {
+      "file": "cave_stream",
+      "lua": "local M = {}\n\n-- This entity is a trigger volume at the start of the corridor. The cave\n-- loads hidden, 200 m along X, while the player walks; the door shows it.\nfunction M.onBeginOverlap(self, other)\n    if self.zone then return end\n    self.zone = Engine.World.Level.loadAdditive(\"Levels/Cave.hescene\", true, Engine.Vec3(200, 0, 0))\nend\n\n-- \"Interact\" is an input action.\nfunction M.onInputPressed(self, player, action)\n    if action == \"Interact\" and self.zone then\n        self.zone:setVisible(true)   -- queued behind the load\n    end\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass CaveStream(Engine.Scripting.Behavior):\n    # This entity is a trigger volume at the start of the corridor. The cave\n    # loads hidden, 200 m along X, while the player walks; the door shows it.\n    def onBeginPlay(self):\n        self.zone = None\n\n    def onBeginOverlap(self, other):\n        if self.zone is not None:\n            return\n        self.zone = Engine.World.Level.loadAdditive(\"Levels/Cave.hescene\", True, Engine.Vec3(200, 0, 0))\n\n    # \"Interact\" is an input action.\n    def onInputPressed(self, player, action):\n        if action == \"Interact\" and self.zone is not None:\n            self.zone.setVisible(True)   # queued behind the load\n"
+    }
+  },
+  "World.Level.Zone.position": {
+    "note": "<code>(0, 0, 0)</code> until the zone has arrived."
+  },
+  "World.Level.Zone.level": {
+    "note": "Empty until the zone has arrived."
+  },
+  "World.Level.Zone.setPosition": {
+    "note": "Rebuilds the zone's collision at the new place, which stops moving bodies in it."
+  },
+  "World.Environment.setTimeOfDay": {
+    "note": "Not wrapped by the setter: 1.7 reads back as 1.7 until Auto Advance moves the clock on.",
+    "examples": {
+      "file": "sleep",
+      "lua": "local M = {}\n\n-- \"Sleep\" is a button action: skip to the next morning.\nfunction M.onInputPressed(self, player, action)\n    if action ~= \"Sleep\" then return end\n    local Env = Engine.World.Environment\n    Env.setDayNightCycleEnabled(true)   -- without it the sun ignores the clock\n    Env.setTimeOfDay(0.3)               -- a little after sunrise\n    Env.setSunColor(1.0, 0.85, 0.7, 1.0)\n    -- Weather lets go of a field a script changed, until the next preset.\n    Env.setFogDensity(0.02)\nend\n\nreturn M\n",
+      "python": "import Engine\n\nclass Sleep(Engine.Scripting.Behavior):\n    # \"Sleep\" is a button action: skip to the next morning.\n    def onInputPressed(self, player, action):\n        if action != \"Sleep\":\n            return\n        Env = Engine.World.Environment\n        Env.setDayNightCycleEnabled(True)   # without it the sun ignores the clock\n        Env.setTimeOfDay(0.3)               # a little after sunrise\n        Env.setSunColor(1.0, 0.85, 0.7, 1.0)\n        # Weather lets go of a field a script changed, until the next preset.\n        Env.setFogDensity(0.02)\n"
+    }
+  }
+}

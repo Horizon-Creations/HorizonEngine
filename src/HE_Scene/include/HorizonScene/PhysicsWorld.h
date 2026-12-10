@@ -1,4 +1,5 @@
 #pragma once
+#include <span>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <functional>
@@ -38,6 +39,16 @@ public:
     {
         uint32_t entityA = 0;
         uint32_t entityB = 0;
+        // Where the pair first touched (world space), the normal pointing from A
+        // towards B, and B's velocity relative to A at that moment. From the
+        // first sub-shape contact of the pair; zero on an exit (the bodies may be
+        // gone by then) and on joint events.
+        glm::vec3 point            = glm::vec3(0.0f);
+        glm::vec3 normal           = glm::vec3(0.0f);
+        glm::vec3 relativeVelocity = glm::vec3(0.0f);
+        // The normal impulse (N·s) the pair exchanges at that first contact, summed
+        // over the manifold's points: how hard the hit was. Same for both sides.
+        float     impulse          = 0.0f;
     };
 
     // Result of a single raycast. `hit` is false when no body was intersected.
@@ -190,8 +201,8 @@ public:
 
     // Where triangle meshes come from. ColliderShape::Mesh and ::ConvexHull are
     // built from the entity's own mesh asset, which only the ContentManager can
-    // hand out — everything else (box, sphere, capsule, terrain height field)
-    // needs nothing but the ECS.
+    // hand out — everything else (box, sphere, capsule) needs nothing but the
+    // ECS.
     //
     // Nullable, and null is not fatal: those two shapes then log and fall back to
     // a box, because a body that is the wrong shape is still a body, while an
@@ -202,7 +213,7 @@ public:
     // The project's collision matrix: which of the sixteen named channels may
     // touch which. A body's channel comes from RigidBodyComponent::
     // collisionLayer, a character's from CharacterControllerComponent::
-    // collisionLayer, and the implicit landscape height field is fixed to the
+    // collisionLayer, and the landscape's tile height fields are fixed to the
     // Terrain channel.
     //
     // The editor calls this when a project is opened and whenever the matrix is
@@ -221,11 +232,9 @@ public:
     void setCollisionLayers(const HE::CollisionLayerConfig& config);
 
     // Build one body per entity that has RigidBodyComponent + TransformComponent,
-    // plus one character controller per CharacterControllerComponent, plus a
-    // static height field for every TerrainComponent that has no rigid body of
-    // its own (nothing authors one, and a landscape you fall through is not a
-    // landscape). Uses ColliderComponent shape when present; falls back to a box
-    // from scale.
+    // plus one character controller per CharacterControllerComponent. Uses
+    // ColliderComponent shape when present; falls back to a box from scale. (The
+    // landscape's ground is not built here: LandscapePhysics adds it per tile.)
     //
     // This is the BULK build for a scene that is being started. It is not the
     // only way in: addEntity()/addEntityTree() below build the same
@@ -291,8 +300,8 @@ public:
     static constexpr uint32_t kMaxBodies = 65536;
 
     // How many Jolt bodies the world owns right now: rigid bodies, the proxies of
-    // characters, landscapes, and the ones a region hold has taken out of the
-    // simulation (they still count against kMaxBodies).
+    // characters, landscapes, the ground fields of addGroundField, and the ones a
+    // region hold has taken out of the simulation (they still count against kMaxBodies).
     std::size_t bodyCount() const;
 
     // Destroy the entity's body and/or character. Silent no-op when it has
@@ -392,6 +401,23 @@ public:
     bool setTransform(uint32_t entityId, const glm::vec3& position, const glm::quat& rotation,
                       bool resetVelocity = false);
 
+    // ── Ground that belongs to no entity (Thema 326) ─────────────────────────
+    // A static height field in the Terrain channel that the CALLER keys and owns: the world-scale landscape gives each
+    // loaded tile one (LandscapePhysics) and takes it away when the tile is far. `heights` is samples * samples metres,
+    // row-major z * samples + x (it is copied), `corner` the position of sample (0, 0) in this world's space (origin-relative
+    // like every body), `stepX` / `stepZ` the metres between samples. `samples` is 2^n + 1 (Jolt's rule, and the tiles'),
+    // at least 3. A hit on it reports `reportAs` as its entity: the landscape's, or kGroundOwner for ground nobody owns. NOT
+    // kNoEntity: that value is what a query passes for "ignore nothing", and a body that carries it is skipped by every default
+    // raycast. kGroundOwner is no entity either (a caller must not look it up in the registry), but it is not that value.
+    // Each key once; a key that is there is refused, remove it first. Moved by shiftOrigin like every body.
+    // Returns whether the ground now exists.
+    static constexpr uint32_t kGroundOwner = 0xFFFFFFFEu;
+    bool   addGroundField(uint64_t key, const float* heights, uint32_t samples, const glm::vec3& corner,
+                          float stepX, float stepZ, uint32_t reportAs = kGroundOwner);
+    bool   removeGroundField(uint64_t key);
+    bool   hasGroundField(uint64_t key) const;
+    size_t groundFieldCount() const;
+
     // Floating origin (HE::shiftWorldOrigin): every body, terrain included, and
     // every character moves by -shift. Velocities stay, sleeping bodies keep
     // sleeping, joints come along (Jolt keeps their anchors body-relative).
@@ -436,6 +462,9 @@ public:
     // caller meant. Triggers ARE reported, as they always were; callers that
     // care check the hit entity.
     //
+    // `excluded` skips every listed entity as `ignoreEntityId` skips one (the
+    // public API's Physics::Query takes a list); the same on every query below.
+    //
     // `layerMask` narrows what the ray may see to the channels whose bit is set
     // (kAllLayers = every one, and the parameter is last so no existing caller
     // changes). The filter sits in Jolt's OBJECT-LAYER slot, ahead of the narrow
@@ -445,7 +474,8 @@ public:
                        const glm::vec3& direction,
                        float            maxDistance = 1000.0f,
                        uint32_t         ignoreEntityId = kNoEntity,
-                       uint32_t         layerMask = kAllLayers) const;
+                       uint32_t         layerMask = kAllLayers,
+                       std::span<const uint32_t> excluded = {}) const;
 
     // Sweep a sphere of `radius` from `origin` along `direction` up to
     // `maxDistance` metres, and report the first thing it touches.
@@ -465,7 +495,8 @@ public:
                           float            radius,
                           float            maxDistance,
                           uint32_t         ignoreEntityId = kNoEntity,
-                          uint32_t         layerMask = kAllLayers) const;
+                          uint32_t         layerMask = kAllLayers,
+                          std::span<const uint32_t> excluded = {}) const;
 
     // Every entity whose body overlaps a sphere at `center`. This is the query
     // an explosion and a melee swing are built from: everything in range in one
@@ -484,7 +515,8 @@ public:
     std::vector<uint32_t> overlapSphere(const glm::vec3& center,
                                         float            radius,
                                         uint32_t         ignoreEntityId = kNoEntity,
-                                        uint32_t         layerMask = kAllLayers) const;
+                                        uint32_t         layerMask = kAllLayers,
+                                        std::span<const uint32_t> excluded = {}) const;
 
     // ── The same two questions, asked with a shape that has an orientation ───
     // A sphere is the only shape that needs no rotation, which is why it came
@@ -513,7 +545,8 @@ public:
                        const glm::vec3& direction,
                        float            maxDistance,
                        uint32_t         ignoreEntityId = kNoEntity,
-                       uint32_t         layerMask = kAllLayers) const;
+                       uint32_t         layerMask = kAllLayers,
+                       std::span<const uint32_t> excluded = {}) const;
 
     // `height` is the FULL height including both caps, the same number
     // ColliderComponent::height carries — so a character's capsule can be swept
@@ -527,20 +560,23 @@ public:
                            const glm::vec3& direction,
                            float            maxDistance,
                            uint32_t         ignoreEntityId = kNoEntity,
-                           uint32_t         layerMask = kAllLayers) const;
+                           uint32_t         layerMask = kAllLayers,
+                           std::span<const uint32_t> excluded = {}) const;
 
     std::vector<uint32_t> overlapBox(const glm::vec3& center,
                                      const glm::vec3& halfExtents,
                                      const glm::vec3& rotationEuler,
                                      uint32_t         ignoreEntityId = kNoEntity,
-                                     uint32_t         layerMask = kAllLayers) const;
+                                     uint32_t         layerMask = kAllLayers,
+                                     std::span<const uint32_t> excluded = {}) const;
 
     std::vector<uint32_t> overlapCapsule(const glm::vec3& center,
                                          float            radius,
                                          float            height,
                                          const glm::vec3& rotationEuler,
                                          uint32_t         ignoreEntityId = kNoEntity,
-                                         uint32_t         layerMask = kAllLayers) const;
+                                         uint32_t         layerMask = kAllLayers,
+                                         std::span<const uint32_t> excluded = {}) const;
 
     // Every body along the ray, not just the first — a bullet that passes
     // through two enemies, a line of sight that has to know it crossed glass
@@ -561,7 +597,8 @@ public:
                                        const glm::vec3& direction,
                                        float            maxDistance = 1000.0f,
                                        uint32_t         ignoreEntityId = kNoEntity,
-                                       uint32_t         layerMask = kAllLayers) const;
+                                       uint32_t         layerMask = kAllLayers,
+                                       std::span<const uint32_t> excluded = {}) const;
 
     // ── Rigid bodies: the write half ─────────────────────────────────────────
     // What makes a crate pushable from a script. Each addresses the body the
@@ -594,7 +631,7 @@ public:
     // an explosion's centre, a contact — is already a world point. Converting it
     // through the entity's parent chain would turn "push the door at its handle"
     // into a push at some point that depends on what the door happens to be
-    // parented to. Same rule at the HE::api::physics level, said again there.
+    // parented to. Same rule at the HE::impl::physics level, said again there.
     //
     // A point far from the body pushes it just as hard: Jolt does not care
     // whether the point is inside the shape. Passing the body's own centre makes
@@ -860,9 +897,6 @@ private:
     // to Jolt; addEntities puts the whole charge in with one call.
     bool buildBodyFor(HorizonWorld& world, uint32_t entityId, BodyBatch* batch = nullptr);
     bool buildCharacterFor(HorizonWorld& world, uint32_t entityId);
-    // The implicit landscape collider: a static height field for a terrain
-    // entity that carries no RigidBodyComponent of its own.
-    bool buildTerrainBodyFor(HorizonWorld& world, uint32_t entityId);
     // The joint half of the same pair: one builder both the bulk path and the
     // runtime path go through, reading the entity's JointComponent and nothing
     // else. Returns whether a constraint now exists.

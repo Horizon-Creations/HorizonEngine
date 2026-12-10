@@ -2,6 +2,7 @@
 #include "ImGuiSoftwareRaster.h"
 #include "TestFsUtil.h"
 #include "StreamingDebugView.h"
+#include "ShaderBuildHint.h"
 #include "EditorApplication.h"   // AppContext
 #include "EditorCamera.h"
 #include "EditorSelection.h"
@@ -12,14 +13,17 @@
 #include <HorizonScene/CellSplit.h>
 #include <HorizonScene/CellStreamer.h>
 #include <HorizonScene/HorizonWorld.h>
+#include <HorizonScene/LandscapeRuntime.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <imgui.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ── The profiler's Streaming tab and the editor's cell split (Thema 153, S. 6) ─
@@ -283,4 +287,120 @@ TEST_CASE("ui shot: the profiler's Streaming tab, a split scene seen from the ed
 	CHECK(after.width == W);
 
 	he_test::removeAllQuiet(proj);
+}
+
+// ── The tile landscape (Thema 348) ───────────────────────────────────────────
+// The overlay's squares lie on the tiles' corner heights and are coloured by what
+// the store does with each tile; a tile the store dropped since the last look is
+// red for a moment, in the overlay and on the tab's map.
+namespace
+{
+bool settleAt(HE::LandscapeRuntime& rt, const glm::dvec3& cam)
+{
+	for (int i = 0; i < 60000; ++i)
+	{
+		rt.updateAt(cam, glm::vec3(0.0f), 5.0);
+		if (rt.store()->settled()) return true;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return false;
+}
+
+size_t linesOf(const DebugDrawBuffer& b, const glm::vec3& col)
+{
+	size_t n = 0;
+	for (const DebugLine& l : b.lines()) n += l.color == col;
+	return n;
+}
+} // namespace
+
+TEST_CASE("streaming view: the tile landscape's tiles in the Scene window, with the ones just dropped")
+{
+	HorizonWorld world;
+	DebugDrawBuffer none;
+	StreamingDebugView::appendLandscapeTileLines(world, glm::vec3(0.0f), none);
+	CHECK(none.lines().empty());   // no landscape, nothing
+
+	HE::ProceduralLandscapeParams p;
+	p.tilesX = p.tilesZ = 32;      // 16.4 km: two corners lie well beyond each other's keep radius
+	p.octaves = 4;                 // cheap to generate; the shape does not matter here
+	auto src = std::make_shared<HE::ProceduralLandscapeSource>(p);
+	HE::LandscapeRuntimeConfig cfg;
+	cfg.rangeFactor = 3.0f;        // so a short load radius fits (fitsStore): fewer tiles to load at each corner
+	cfg.store.loadRadius = 4600.0f;
+	HE::LandscapeRuntime rt;
+	std::string err;
+	REQUIRE_MESSAGE(rt.begin(src, cfg, &err), err);
+	world.setLandscapeRuntime(&rt);
+
+	const glm::vec3 kResident(0.25f, 0.85f, 0.35f), kDropped(0.95f, 0.25f, 0.20f);
+	const glm::dvec3 a(1000.0, 900.0, 1000.0), b(15000.0, 900.0, 15000.0);
+	REQUIRE(settleAt(rt, a));
+	DebugDrawBuffer atA;
+	StreamingDebugView::appendLandscapeTileLines(world, glm::vec3(a), atA);
+	CHECK(linesOf(atA, kResident) >= 4 * rt.store()->residentKeys().size() / 2);   // half the resident tiles at least lie in reach
+	CHECK(linesOf(atA, kDropped) == 0);
+	// On the ground: the procedural heights stay within the source's range, plus the lift.
+	float hMin = 0.0f, hScale = 0.0f;
+	REQUIRE(src->heightRange(hMin, hScale));
+	for (const DebugLine& l : atA.lines())
+	{
+		CHECK(l.start.y >= hMin);
+		CHECK(l.start.y <= hMin + hScale + 2.5f);
+	}
+
+	REQUIRE(settleAt(rt, b));
+	DebugDrawBuffer atB, backAtA;
+	StreamingDebugView::appendLandscapeTileLines(world, glm::vec3(b), atB);
+	CHECK(linesOf(atB, kResident) > 0);
+	// The tiles around A left memory: seen from A, they are red now.
+	StreamingDebugView::appendLandscapeTileLines(world, glm::vec3(a), backAtA);
+	CHECK(linesOf(backAtA, kDropped) >= 4 * 30);
+	CHECK(linesOf(backAtA, kResident) == 0);
+
+	// The tab with the camera back over A: the map shows the dropped tiles red, the HLOD line says none are baked.
+	{
+		Harness h;
+		EditorCamera cam;
+		cam.setOrientation(glm::vec3(a), glm::vec3(1.0f, -0.3f, 1.0f));
+		ContextBits bits;
+		AppContext ctx = bits.make();
+		ctx.world = &world;
+		ctx.editorCamera = &cam;
+		he_ui::Image shot;
+		frame(ctx);
+		frame(ctx, &shot);
+		dump(shot, "streaming_tab_landscape.bmp");
+		CHECK(shot.valid());
+	}
+	world.setLandscapeRuntime(nullptr);
+}
+
+// ── Shaders compiling in the background (Metal) ─────────────────────────────
+// Objects whose material pipeline is still building are not drawn; this card over
+// the Scene window is why. Shot for scripts/he_uishot.py, and the contract that it
+// says nothing once the last build is in.
+TEST_CASE("ui shot: the Compiling shaders hint over the viewport")
+{
+	Harness h;
+	const auto draw = [&](int pending, int total) {
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(0, 0));
+		ImGui::SetNextWindowSize(ImVec2(float(W), 300.0f));
+		ImGui::Begin("Scene", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+		const ImVec2 p0 = ImGui::GetCursorScreenPos();
+		const ImVec2 p1(p0.x + ImGui::GetContentRegionAvail().x, p0.y + ImGui::GetContentRegionAvail().y);
+		ImGui::GetWindowDrawList()->AddRectFilled(p0, p1, IM_COL32(54, 74, 98, 255));   // a sky-ish stand-in for the render
+		const size_t before = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+		HE::Ed::drawShaderBuildHint(pending, total, p0, p1);
+		const bool drew = ImGui::GetWindowDrawList()->VtxBuffer.Size != before;
+		ImGui::End();
+		ImGui::Render();
+		return std::pair{ drew, he_ui::rasterize(ImGui::GetDrawData(), W, 300) };
+	};
+	const auto building = draw(5, 8);
+	CHECK(building.first);
+	dump(building.second, "shader_build_hint.bmp");
+	CHECK_FALSE(draw(0, 0).first);
+	CHECK_FALSE(draw(0, 8).first);
 }

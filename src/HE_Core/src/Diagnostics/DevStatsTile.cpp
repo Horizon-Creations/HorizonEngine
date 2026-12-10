@@ -50,6 +50,11 @@ std::vector<std::string> formatDevStats(const DevStatsInput& in, bool extended, 
 	const std::string fpsLabel = buf;
 	std::snprintf(buf, sizeof(buf), "%.2f ms", in.frameMs);
 	row(fpsLabel, buf);
+	if (in.gpu.framesShown > 1)   // frame generation: the display gets more images than the engine renders
+	{
+		std::snprintf(buf, sizeof(buf), "%.0f FPS (%ux)", in.fps * in.gpu.framesShown, in.gpu.framesShown);
+		row("Shown", buf);
+	}
 	if (in.gpu.gpuFrameMs >= 0.0)
 	{
 		std::snprintf(buf, sizeof(buf), "%.2f ms", in.gpu.gpuFrameMs);

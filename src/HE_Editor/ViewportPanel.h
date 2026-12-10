@@ -136,6 +136,9 @@ namespace ViewportPanel
 		bool collaborators = true;  // peers' rings, selections and name tags
 		bool scriptDebug   = true;  // debug.* lines from scripts and HorizonCode
 		bool streamingCells = true; // a split scene's cell squares + load/unload radius (StreamingDebugView)
+		// The tile landscape's tiles by streaming state + load/keep radius (StreamingDebugView). OFF by
+		// default like stats: a diagnostic, and on a world of kilometre tiles a lot of lines.
+		bool landscapeTiles = false;
 		// The frame counters in the viewport's corner: FPS and frame time,
 		// draw calls, triangles, visible/total objects, GPU time where the
 		// backend measures it. OFF by default — it is a diagnostic, not part

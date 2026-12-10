@@ -17,11 +17,17 @@
 #include <Types/Enums.h>
 #include <Types/UUID.h>
 
+#include <glm/glm.hpp>
+
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+struct TerrainComponent;
+class HorizonWorld;
 
 class ContentManager;
 namespace HorizonCode { struct Graph; }
@@ -35,6 +41,7 @@ struct ExportProfile;   // ProjectManager.h (HE_Tools)
 struct EditorConfig;    // EditorConfig.h
 class CollabController; // CollabController.h (global namespace, like the editor's)
 class TeamController;   // TeamController.h (same)
+class WidgetManager;    // UIWidget/WidgetManager.h (global namespace)
 
 namespace HE::Ed
 {
@@ -130,17 +137,26 @@ struct McpHcDoc
 	// route (Event through its own section, Get/Set Variable through the
 	// sidebar), and mirroring those would refuse a client the very thing it
 	// came for. See kLevelScriptExcluded in EditorApplication::setupMcpTools.
-	std::vector<std::string> apiGroups;           // HE::api groups, e.g. "math"
+	std::vector<std::string> apiGroups;           // HE::impl groups, e.g. "math"
 	std::vector<std::string> excludedNodeTypes;   // stored node-type names
 };
 
 struct McpHcHooks
 {
-	// Every document a client may address right now. A class asset the editor
-	// has never opened is deliberately absent rather than loaded on demand:
-	// the panel owns that state, and a second copy loaded behind its back would
-	// be the one edit the human's Save then throws away.
+	// Every document a client may address right now: the level script, the
+	// Game Instance graph and every class the class panel holds.
 	std::function<std::vector<McpHcDoc>()> documents;
+
+	// Asked first for every key: a class asset the panel does not hold yet is
+	// loaded INTO the panel (HorizonCodeClassPanel::ensureLoaded), so there is
+	// still one copy and the human's Save writes what the client did. No-op for
+	// anything else.
+	std::function<void(const std::string& key)> open;
+
+	// For a write, after every other refusal: the claim on a class asset
+	// (McpAssetClaims.h — opens its tab, marked, and holds the collab lock until
+	// asset_finish). A refusal (`claimed_by_other`) or nothing.
+	std::function<std::optional<ToolResult>(const std::string& key)> claim;
 
 	// The live graph behind `key`, or null for an unknown one. The pointer is
 	// used within the one call and never stored.
@@ -349,48 +365,45 @@ void registerSceneTools(McpToolRegistry& registry, ContentManager& content,
 // `entity_get` and `entity_set_components` cannot usefully address.
 //
 // ── Why terrain needs tools of its own ───────────────────────────────────────
-// A TerrainComponent's payload is two blobs: `sculptHeightsB64` (res² floats,
-// 263k of them at the resolution the chunk builder snaps to) and
-// `layerWeightsB64` (weightRes² RGBA texels, layers 0..3; layers 4..7 ride in
-// `layerWeights2B64` once painted). The generic component tools hand
-// those to a client as base64 and take them back the same way, which is not an
-// interface — it is the absence of one. A client cannot read a height out of it,
-// cannot change one without re-encoding the whole field, and has no way at all
-// to express "raise the ground here", which is what a landscape is edited by.
-//
+// A landscape's ground is the tiles of a pack, which no component tool can reach,
+// and a landscape is edited by "raise the ground here", not by rewriting a field.
 // So these five speak the vocabulary the Landscape mode speaks: a WORLD position,
 // a brush radius and falloff, an operation, an area. The maths is TerrainSculpt
-// and TerrainGenerate (heights) and TerrainPaint (layer weights) — the same
-// functions the editor's own brushes
-// are built from, so a client cannot produce a landscape the editor could not
-// have produced by hand.
+// and TerrainGenerate (heights) and TerrainPaint (layer weights), the same
+// functions the editor's own brushes are built from, so a client cannot produce
+// a landscape the editor could not have produced by hand.
 //
-// ── Everything still goes through the gateway ────────────────────────────────
-// Unlike the asset and scene tools, this file DOES go through EditorCommands: a
-// terrain edit is a component change on an entity, which is exactly what
-// `Command::setComponents` is, and routing it there is what buys undo, the
-// publish to a collaboration session, the play-mode refusal and the lock gate
-// without a second copy of any of them. The brush runs on a COPY of the
-// component and the result is handed to the gateway as the component patch.
-//
-// ── The one thing done outside the gateway, and why ──────────────────────────
-// TerrainComponent carries fields that are explicitly never serialised: the
-// weightmap texture's uuid, the chunk grid the chunks were last built for, and
-// the region-dirty rect. The gateway rebuilds the component from the scene JSON,
-// which cannot carry them, so it lands with a fresh default: no weightmap texture
-// (the next tick REGISTERS A SECOND ONE and the first leaks), no known chunk grid
-// and `dirty`, i.e. a rebuild of all 64+ chunks for a brush dab of ten metres.
-// So after the command lands those runtime fields are carried over onto the new
-// component, and the dirty rect is set to the brush extent. That is a write to
-// the world outside the gateway and it is deliberately the smallest one possible:
-// it touches nothing a scene file, an undo entry or a peer would ever see.
+// ── A tile landscape (LandscapeWorldComponent) ────────────────────────────────
+// Its ground is not a component the gateway could rewrite: it is the pack's tiles,
+// edited through the editor's edit session (HE::LandscapeEditSession) like the
+// Landscape mode's own brush. So on tiles the tools ask the editor for the region
+// under the edit, run the same brush on a copy of it, and hand the copy back as one
+// step of the editor's undo history. What the gateway refuses is refused here by
+// hand: play mode, and a pack being rewritten. Filled by
+// LandscapeWorldTools::mcpTileGround; without it a tile landscape is refused.
+// Positions are ABSOLUTE metres (the scene's floating origin added), heights too.
+struct McpTileGround
+{
+	std::function<bool()> playing;
+	// Why the tile world cannot be read or edited right now, as a sentence; "" when it can.
+	std::function<std::string()> whyNot;
+	// The world: its size in metres and the lowest and highest height a tile can store.
+	std::function<bool(glm::dvec2& sizeM, float& minM, float& maxM)> extent;
+	// The editing region holding `radius` metres around (x, z), as a terrain around
+	// `centre`. Null: the area is larger than a region (about 1.9 tiles) or off the world.
+	// `world` is the scene: its landscape entity says how the region is made (mixed texture groups).
+	std::function<TerrainComponent*(HorizonWorld& world, double x, double z, double radius, glm::dvec3& centre)> region;
+	// One undoable step named `label`. `edit` runs inside it: it writes the region's
+	// terrain, or calls the lake layer (HE::water::lake), and the tiles take the result.
+	std::function<void(const char* label, const std::function<void()>& edit)> step;
+	// The ground at (x, z): from the tiles of the editing region when it lies there
+	// (`exact`), else from the coarse world around the camera. False where neither reaches.
+	std::function<bool(double x, double z, float& outM, bool& exact)> heightAt;
+};
+
 struct McpTerrainHooks
 {
-	// Rebuild what the edit invalidated — in the editor,
-	// TerrainSystem::updateTerrains with the content manager and the renderer,
-	// the same call the Landscape brush makes at the end of a stroke. Absent in
-	// a test, where there is neither and the component itself is the answer.
-	std::function<void()> regenerate;
+	McpTileGround tiles;
 };
 
 // The reference is captured, so `cmds` has to outlive the registry.
@@ -438,9 +451,10 @@ void registerTerrainTools(McpToolRegistry& registry, EditorCommands& cmds,
 // (see McpAssetHooks) — and every mutating result says which path it took in
 // `target`, so a client never has to guess whether its change is on disk.
 //
-// What the disk path does NOT do is publish to a collaboration session: an
-// item-level widget edit is CollabDocSync's business and that adapter is bound
-// to an open tab's mirror. Inside a session, work on an open tab.
+// In a collaboration session the disk path reaches the peers as a whole file
+// (ContentManager::saveAsset → publishAsset), not as item-level deltas — those
+// are CollabDocSync's and bound to an open tab's mirror. The write gate's claim
+// (McpClaimHooks) holds the asset's lock meanwhile.
 struct McpWidgetHooks
 {
 	// Play-in-editor. Like the asset, scene and HorizonCode tools and unlike the
@@ -649,12 +663,12 @@ struct McpMaterialHooks
 	// second "is it open" question. Absent = no tabs.
 	std::function<bool(const std::string& contentRel)> reloadFromDisk;
 
-	// Does THIS project author materials at all? The Content Browser's create menu
-	// and its "Create Material Instance" row are both gated on the project's
-	// Advanced Shader Effects setting, and the same rule as everywhere else
-	// applies: MCP must not create what the menu will not offer. Absent = yes,
-	// which is what a test wants.
-	std::function<bool()> materialsAllowed;
+	// Does THIS project's material editor offer only the nodes the CPU can run
+	// (HE::matCpuSupports)? True with Advanced Shader Effects off: such a project
+	// ships on the software renderer, which runs a material's graph itself. The
+	// same rule as everywhere else applies: MCP must not insert what the add
+	// menu will not offer. Absent = no restriction, which is what a test wants.
+	std::function<bool()> cpuNodesOnly;
 
 	// A file that was not there before — the same pair the asset and scene tools
 	// carry, for the same two reasons: a create IS published (nothing refers to a
@@ -778,7 +792,7 @@ void registerPrefabTools(McpToolRegistry& registry, ContentManager& content,
 //     contains itself never finishes seeding a default value. Refused here for
 //     the same reason and with the same question.
 //   • A NAME COLLISION IS REPORTED, NOT REFUSED. Two definitions with the same
-//     display name would generate colliding `horizon.enums.<Name>` and C++
+//     display name would generate colliding `Engine.Scripting.HorizonCode.enums.<Name>` and C++
 //     symbols. The panel WARNS and still saves (the file has to be nameable
 //     before it can be renamed), so the result carries `nameCollision` rather
 //     than refusing a write the human could have made.
@@ -1340,6 +1354,42 @@ constexpr std::size_t   kInlineMaxPngBytes       = 2560u * 1024u;
 
 void registerScreenshotTools(McpToolRegistry& registry, McpScreenshotHooks hooks);
 
+// ─── A picture of a UI widget: widget_screenshot ─────────────────────────────
+// What Play would draw for one widget at a viewport size the client names, so
+// a layout bug (anchor, pivot, scale mode, a glyph the font lacks) shows up
+// without Play and without a screenshot from the user. The widget is built the
+// way the Designer's Try mode builds it — createWidget on a throwaway
+// WidgetManager whose HorizonCode runs on the design-time Services (no world,
+// no files, no network) — and its quads are WidgetManager::extract's, the
+// game's own. Only the rasterising is a hook. Nothing is written: no asset, no
+// Designer tab, no world.
+struct McpWidgetShotHooks
+{
+	std::function<std::string()> backendName;
+
+	// Give the throwaway manager what the editor's widget runtime resolves
+	// against (theme, theme mode, text catalog, language). Absent = defaults.
+	std::function<void(WidgetManager& wm)> configure;
+
+	// IRenderer::RenderUIImage, with a fallback when the backend has none.
+	// `rgba` in/out as there. `via` names what drew it ("Metal", "Software").
+	std::function<bool(const std::vector<UIRenderObject>& quads, std::uint32_t width,
+	                   std::uint32_t height, const glm::vec4& clear,
+	                   std::vector<std::uint8_t>& rgba, std::string& via)> renderUI;
+
+	// The scene behind the widget, from the viewport's camera (RenderSceneImage).
+	// Absent or false = background 'scene' is refused.
+	std::function<bool(std::uint32_t width, std::uint32_t height,
+	                   std::vector<std::uint8_t>& rgba)> renderScene;
+
+	// As McpScreenshotHooks::screenshotDir.
+	std::function<std::string()> screenshotDir;
+};
+
+// The reference is captured, so `content` has to outlive the registry.
+void registerWidgetScreenshotTool(McpToolRegistry& registry, ContentManager& content,
+                                  McpWidgetShotHooks hooks);
+
 // ─── The collaboration session ───────────────────────────────────────────────
 // `collab_status` reads what the Collaboration panel shows: idle, hosting,
 // connecting, joined or failed, who is in the session, the host's address. It is
@@ -1377,6 +1427,37 @@ struct McpCollabHooks
 
 void registerCollabTools(McpToolRegistry& registry, ::CollabController& collab,
                          McpCollabHooks hooks);
+
+// ─── Claims: which asset an MCP client is working on ─────────────────────────
+// Every asset family that writes through refuseAssetWrite claims the asset for
+// the calling client (McpAssetClaims.h): its editor tab opens in the background,
+// marked as the client's, a second client is refused with `claimed_by_other`,
+// and in a collaboration session the claim holds the asset's lock. `asset_finish`
+// saves the tab, drops the claim, closes the tab the claim opened and gives the
+// lock back. A client that hangs up has its claims dropped the same way, minus
+// the save. The hooks are the tab bar's and the session's, in tab-path terms
+// (the tab bar's spelling of an asset).
+struct McpClaimHooks
+{
+	// Find the asset's tab, or open one without selecting it. The tab's path, or
+	// "" for a type with no editor tab. `opened` = a tab was opened just now.
+	std::function<std::string(const std::string& contentRel, const std::string& absPath,
+	                          bool& opened)> openTab;
+	std::function<bool(const std::string& tabPath)> isDirty;
+	// The tab's Save. False = the editor could not write it.
+	std::function<bool(const std::string& tabPath)> save;
+	// Close a clean tab. False = it stayed open (it is the one the human looks at).
+	std::function<bool(const std::string& tabPath)> closeTab;
+	// Give a collaboration lock back (no-op outside a session).
+	std::function<void(const std::string& contentRel)> releaseLock;
+};
+
+class McpAssetClaims;
+// Registers asset_finish, sets the write gate's claim hook (setAssetClaimGate)
+// and a client-gone hook. `claims` must outlive the registry's use; the caller
+// clears the gate (setAssetClaimGate({})) before it goes.
+void registerClaimTools(McpToolRegistry& registry, ContentManager& content,
+                        McpAssetClaims& claims, McpClaimHooks hooks);
 
 // ─── The task board ──────────────────────────────────────────────────────────
 // `task_list` reads the project's to-do list (TaskBoard.h) as the Task Board

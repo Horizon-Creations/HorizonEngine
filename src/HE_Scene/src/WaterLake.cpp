@@ -6,11 +6,16 @@
 #include "HorizonScene/Components/TerrainComponent.h"
 #include "HorizonScene/Components/SplineComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include "HorizonScene/LandscapeWaterData.h"
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 
 namespace HE::water::lake
 {
@@ -619,20 +624,121 @@ Result adopt(TerrainComponent& tc, uint16_t id, const HE::UUID& spline, const st
     return r;
 }
 
-// ── Entity layer ─────────────────────────────────────────────────────────────
+// -- Entity layer ----------------------------------------
+
+namespace
+{
+    TileGround g_tiles;
+    // A tile lake's fingerprint (Body::syncKey is per region terrain and gone with it), by its spline's id.
+    std::map<std::pair<uint64_t, uint64_t>, uint64_t> g_tileSyncKeys;
+
+    // The ground an action works on: a TerrainComponent entity's own terrain, or the region of a tile world around
+    // the place the action names. `toWorld` takes the terrain's space to the world.
+    struct Ground
+    {
+        TerrainComponent* tc = nullptr;
+        glm::mat4 toWorld{ 1.0f };
+        glm::dvec3 centre{ 0.0 };   // tiles: the region's origin, absolute
+        bool tiles = false;
+    };
+
+    bool isTileWorld(HorizonWorld& world, Entity e)
+    {
+        auto& reg = world.registry();
+        return reg.valid(e) && reg.all_of<LandscapeWorldComponent>(e);
+    }
+
+    Ground groundAt(HorizonWorld& world, Entity terrain, double x, double z, double radius)
+    {
+        Ground g;
+        auto& reg = world.registry();
+        if (!reg.valid(terrain)) return g;
+        if (TerrainComponent* tc = reg.try_get<TerrainComponent>(terrain))
+        {
+            g.tc = tc;
+            g.toWorld = HE::worldMatrixOf(world, terrain);
+            return g;
+        }
+        if (!isTileWorld(world, terrain) || !g_tiles.acquire) return g;
+        g.tc = g_tiles.acquire(world, terrain, x, z, radius, g.centre);
+        g.tiles = g.tc != nullptr;
+        g.toWorld = glm::translate(glm::mat4(1.0f), glm::vec3(g.centre));
+        return g;
+    }
+
+    // Around the spline: the circle through its control points, a quarter wider (a curve bulges past them), plus `margin`.
+    Ground groundFor(HorizonWorld& world, Entity terrain, Entity spline, float margin)
+    {
+        auto& reg = world.registry();
+        const auto* sc = reg.valid(spline) ? reg.try_get<SplineComponent>(spline) : nullptr;
+        if (!sc || sc->controlPoints.empty() || !isTileWorld(world, terrain)) return groundAt(world, terrain, 0.0, 0.0, 0.0);
+        const glm::mat4 sw = HE::worldMatrixOf(world, spline);
+        glm::dvec3 sum(0.0);
+        std::vector<glm::dvec3> pts;
+        for (const glm::vec3& p : sc->controlPoints) { pts.emplace_back(glm::vec3(sw * glm::vec4(p, 1.0f))); sum += pts.back(); }
+        const glm::dvec3 c = sum / static_cast<double>(pts.size());
+        double r = 0.0;
+        for (const glm::dvec3& p : pts) r = std::max(r, glm::length(glm::dvec2(p.x - c.x, p.z - c.z)));
+        return groundAt(world, terrain, c.x, c.z, r * 1.25 + margin);
+    }
+
+    // Around a lake that is already laid: its outline in the table (tiles), else where its water is.
+    Ground groundOfBody(HorizonWorld& world, Entity terrain, uint16_t body, float margin)
+    {
+        if (!isTileWorld(world, terrain)) return groundAt(world, terrain, 0.0, 0.0, 0.0);
+        const LandscapeWaterTable* table = nullptr;
+        glm::dvec2 size(0.0);
+        double x = 0.0, z = 0.0, r = 0.0;
+        const LandscapeWaterBody* row = g_tiles.table && g_tiles.table(world, terrain, table, size) && table ? table->find(body) : nullptr;
+        if (row && !row->polygon.empty())
+        {
+            glm::dvec2 sum(0.0);
+            for (const glm::dvec2& p : row->polygon) sum += p;
+            const glm::dvec2 c = sum / static_cast<double>(row->polygon.size());
+            for (const glm::dvec2& p : row->polygon) r = std::max(r, glm::length(p - c));
+            x = c.x; z = c.y;
+        }
+        else if (!g_tiles.locate || !g_tiles.locate(world, terrain, body, x, z, r)) return {};
+        return groundAt(world, terrain, x, z, r + margin);
+    }
+
+    void done(HorizonWorld& world, Entity terrain, const Ground& g)
+    {
+        if (g.tiles && g_tiles.commit) g_tiles.commit(world, terrain);
+    }
+
+    std::pair<uint64_t, uint64_t> keyOf(const HE::UUID& id) { return { id.hi, id.lo }; }
+
+    bool polygonIn(HorizonWorld& world, Entity spline, const Ground& g, std::vector<glm::vec2>& out)
+    {
+        auto& reg = world.registry();
+        const auto* sc = reg.valid(spline) ? reg.try_get<SplineComponent>(spline) : nullptr;
+        if (!sc || !g.tc) return false;
+        const HE::spline::Curve curve(*sc);
+        if (!curve.closed()) return false;
+        const glm::mat4 toLocal = glm::inverse(g.toWorld) * HE::worldMatrixOf(world, spline);
+        out = polygonFromPolyline(curve.polyline(polylineTolerance(*g.tc)), toLocal);
+        return validPolygon(out);
+    }
+
+    // After an action laid the lake from its spline: the sync has nothing to do until the spline moves again.
+    void recordKey(HorizonWorld& world, Entity spline, Entity terrain, const Ground& g, uint16_t body)
+    {
+        const uint64_t key = fingerprint(world, spline, terrain, world.registry().get<SplineComponent>(spline));
+        if (g.tiles) g_tileSyncKeys[keyOf(world.entityId(spline))] = key;
+        else if (Body* b = g.tc->water.findBody(body)) b->syncKey = key;
+    }
+}
+
+void setTileGround(TileGround ground)
+{
+    g_tiles = std::move(ground);
+    g_tileSyncKeys.clear();   // another runtime, another scene: its splines are seen for the first time
+}
 
 bool polygonOf(HorizonWorld& world, Entity spline, Entity terrain, std::vector<glm::vec2>& out)
 {
-    auto& reg = world.registry();
-    if (!reg.valid(spline) || !reg.valid(terrain)) return false;
-    const auto* sc = reg.try_get<SplineComponent>(spline);
-    const auto* tc = reg.try_get<TerrainComponent>(terrain);
-    if (!sc || !tc) return false;
-    const HE::spline::Curve curve(*sc);
-    if (!curve.closed()) return false;
-    const glm::mat4 toLocal = glm::inverse(HE::worldMatrixOf(world, terrain)) * HE::worldMatrixOf(world, spline);
-    out = polygonFromPolyline(curve.polyline(polylineTolerance(*tc)), toLocal);
-    return validPolygon(out);
+    return polygonIn(world, spline, groundFor(world, terrain, spline, 0.0f), out);
 }
 
 Link linkOf(HorizonWorld& world, Entity spline)
@@ -648,6 +754,20 @@ Link linkOf(HorizonWorld& world, Entity spline)
             l.terrain = te;
             l.body = b->id;
             return l;
+        }
+    if (g_tiles.table)
+        for (const Entity te : reg.view<LandscapeWorldComponent>())
+        {
+            const LandscapeWaterTable* table = nullptr;
+            glm::dvec2 size(0.0);
+            if (!g_tiles.table(world, te, table, size) || !table) continue;
+            for (const LandscapeWaterBody& b : table->bodies)
+                if (b.sourceSpline == id)
+                {
+                    l.terrain = te;
+                    l.body = b.id;
+                    return l;
+                }
         }
     return l;
 }
@@ -667,41 +787,70 @@ Entity landscapeUnder(HorizonWorld& world, Entity spline)
         const glm::vec3 local = glm::vec3(glm::inverse(HE::worldMatrixOf(world, te)) * glm::vec4(atWorld, 1.0f));
         if (std::abs(local.x) <= tc.sizeX * 0.5f && std::abs(local.z) <= tc.sizeZ * 0.5f) return te;
     }
+    // A tile world lies from (0, 0) to its size.
+    if (g_tiles.table)
+        for (const Entity te : reg.view<LandscapeWorldComponent>())
+        {
+            const LandscapeWaterTable* table = nullptr;
+            glm::dvec2 size(0.0);
+            if (g_tiles.table(world, te, table, size) && atWorld.x >= 0.0f && atWorld.z >= 0.0f && atWorld.x <= size.x && atWorld.z <= size.y)
+                return te;
+        }
     return entt::null;
+}
+
+namespace
+{
+    std::string whyNotOn(HorizonWorld& world, Entity terrain, Entity spline, const Ground& g)
+    {
+        auto& reg = world.registry();
+        const auto* sc = reg.valid(spline) ? reg.try_get<SplineComponent>(spline) : nullptr;
+        if (!g.tc)
+        {
+            if (!isTileWorld(world, terrain)) return "That is not a landscape.";
+            if (!sc) return "That is not a spline.";
+            return "The tile landscape cannot take this lake: no pack is open for editing, or the outline is wider than one "
+                   "editing region (about two tiles).";
+        }
+        if (!sc) return "That is not a spline.";
+        if (!hasArea(*g.tc)) return "The landscape has no area.";
+        if (!HE::spline::Curve(*sc).closed())
+            return "A lake needs a closed spline of at least three points. Close the shape first.";
+        if (linkOf(world, spline).body != kNoBody)
+            return "This spline already is a lake. Move its points to reshape it, or use Dig Again.";
+        std::vector<glm::vec2> poly;
+        if (!polygonIn(world, spline, g, poly)) return "The outline has no area.";
+        if (rasterizePolygon(poly, g.tc->sizeX, g.tc->sizeZ, std::max<uint32_t>(1, g.tc->water.res)).empty())
+            return "The outline lies outside the landscape.";
+        return {};
+    }
+
+    Plan planOn(HorizonWorld& world, Entity terrain, Entity spline, const Params& p, const Ground& g)
+    {
+        Plan out;
+        out.error = whyNotOn(world, terrain, spline, g);
+        if (!out.error.empty()) return out;
+        polygonIn(world, spline, g, out.polygon);       // whyNot has just proved it is there
+        out.spline = world.entityId(spline);
+
+        // The level is read from the ground as it is NOW, before any excavation.
+        out.level = p.levelFromGround ? lowestGround(*g.tc, out.polygon) + p.levelOffset : p.level;
+        if (!finite(out.level)) out.error = "The water level is not a number.";
+        return out;
+    }
+
+    // The dig's bank reaches outward of the outline: the region has to hold it.
+    float digMargin(float bank) { return std::max(bank, 0.0f) * 2.0f + 8.0f; }
 }
 
 std::string whyNot(HorizonWorld& world, Entity terrain, Entity spline)
 {
-    auto& reg = world.registry();
-    const auto* tc = reg.valid(terrain) ? reg.try_get<TerrainComponent>(terrain) : nullptr;
-    if (!tc) return "That is not a landscape.";
-    const auto* sc = reg.valid(spline) ? reg.try_get<SplineComponent>(spline) : nullptr;
-    if (!sc) return "That is not a spline.";
-    if (!hasArea(*tc)) return "The landscape has no area.";
-    if (!HE::spline::Curve(*sc).closed())
-        return "A lake needs a closed spline of at least three points. Close the shape first.";
-    if (linkOf(world, spline).body != kNoBody)
-        return "This spline already is a lake. Move its points to reshape it, or use Dig Again.";
-    std::vector<glm::vec2> poly;
-    if (!polygonOf(world, spline, terrain, poly)) return "The outline has no area.";
-    if (rasterizePolygon(poly, tc->sizeX, tc->sizeZ, std::max<uint32_t>(1, tc->water.res)).empty())
-        return "The outline lies outside the landscape.";
-    return {};
+    return whyNotOn(world, terrain, spline, groundFor(world, terrain, spline, 0.0f));
 }
 
 Plan plan(HorizonWorld& world, Entity terrain, Entity spline, const Params& p)
 {
-    Plan out;
-    out.error = whyNot(world, terrain, spline);
-    if (!out.error.empty()) return out;
-    const auto& tc = world.registry().get<TerrainComponent>(terrain);
-    polygonOf(world, spline, terrain, out.polygon);       // whyNot has just proved it is there
-    out.spline = world.entityId(spline);
-
-    // The level is read from the ground as it is NOW, before any excavation.
-    out.level = p.levelFromGround ? lowestGround(tc, out.polygon) + p.levelOffset : p.level;
-    if (!finite(out.level)) out.error = "The water level is not a number.";
-    return out;
+    return planOn(world, terrain, spline, p, groundFor(world, terrain, spline, p.dig ? digMargin(p.bank) : 0.0f));
 }
 
 Created apply(TerrainComponent& tc, const Plan& plan, const Params& p)
@@ -738,19 +887,17 @@ Created apply(TerrainComponent& tc, const Plan& plan, const Params& p)
 
 Created create(HorizonWorld& world, Entity terrain, Entity spline, const Params& p)
 {
-    const Plan pl = plan(world, terrain, spline, p);
+    const Ground g = groundFor(world, terrain, spline, p.dig ? digMargin(p.bank) : 0.0f);
+    const Plan pl = planOn(world, terrain, spline, p, g);
     if (!pl.error.empty())
     {
         Created out;
         out.error = pl.error;
         return out;
     }
-    auto& reg = world.registry();
-    auto& tc = reg.get<TerrainComponent>(terrain);
-    const Created out = apply(tc, pl, p);
-    if (out.ok)
-        if (Body* b = tc.water.findBody(out.body))
-            b->syncKey = fingerprint(world, spline, terrain, reg.get<SplineComponent>(spline));
+    const Created out = apply(*g.tc, pl, p);
+    if (out.ok) recordKey(world, spline, terrain, g, out.body);
+    done(world, terrain, g);
     return out;
 }
 
@@ -758,14 +905,12 @@ Result reshape(HorizonWorld& world, Entity spline)
 {
     const Link l = linkOf(world, spline);
     if (l.body == kNoBody) return {};
-    auto& reg = world.registry();
-    auto& tc = reg.get<TerrainComponent>(l.terrain);
+    const Ground g = groundFor(world, l.terrain, spline, digMargin(16.0f));
     std::vector<glm::vec2> poly;
-    if (!polygonOf(world, spline, l.terrain, poly)) return {};
-    const Result r = follow(tc, l.body, poly);
-    if (r.ok)
-        if (Body* b = tc.water.findBody(l.body))
-            b->syncKey = fingerprint(world, spline, l.terrain, reg.get<SplineComponent>(spline));
+    if (!g.tc || !polygonIn(world, spline, g, poly)) return {};
+    const Result r = follow(*g.tc, l.body, poly);
+    if (r.ok) recordKey(world, spline, l.terrain, g, l.body);
+    done(world, l.terrain, g);
     return r;
 }
 
@@ -773,29 +918,43 @@ TerrainSculpt::Result dig(HorizonWorld& world, Entity spline, float depth, float
 {
     const Link l = linkOf(world, spline);
     if (l.body == kNoBody) return {};
-    return dig(world.registry().get<TerrainComponent>(l.terrain), l.body, depth, bank);
+    const Ground g = groundOfBody(world, l.terrain, l.body, digMargin(bank));
+    if (!g.tc) return {};
+    const TerrainSculpt::Result r = dig(*g.tc, l.body, depth, bank);
+    done(world, l.terrain, g);
+    return r;
 }
 
 bool setLevel(HorizonWorld& world, Entity spline, float level)
 {
     const Link l = linkOf(world, spline);
     if (l.body == kNoBody) return false;
-    return HE::water::setLevel(world.registry().get<TerrainComponent>(l.terrain), l.body, level);
+    const Ground g = groundOfBody(world, l.terrain, l.body, 8.0f);
+    if (!g.tc) return false;
+    const bool ok = HE::water::setLevel(*g.tc, l.body, level);
+    done(world, l.terrain, g);
+    return ok;
 }
 
 bool remove(HorizonWorld& world, Entity spline)
 {
     const Link l = linkOf(world, spline);
     if (l.body == kNoBody) return false;
-    return removeBody(world.registry().get<TerrainComponent>(l.terrain), l.body).ok;
+    const Ground g = groundOfBody(world, l.terrain, l.body, 8.0f);
+    if (!g.tc) return false;
+    const bool ok = removeBody(*g.tc, l.body).ok;
+    if (g.tiles) g_tileSyncKeys.erase(keyOf(world.entityId(spline)));
+    done(world, l.terrain, g);
+    return ok;
 }
 
 Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const std::string& name)
 {
     Converted out;
     auto& reg = world.registry();
-    auto* tc = reg.valid(terrain) ? reg.try_get<TerrainComponent>(terrain) : nullptr;
-    if (!tc) { out.error = "That is not a landscape."; return out; }
+    const Ground g = groundOfBody(world, terrain, body, 8.0f);
+    TerrainComponent* tc = g.tc;
+    if (!tc) { out.error = isTileWorld(world, terrain) ? "This water is not loaded around the camera." : "That is not a landscape."; return out; }
     const Body* b = tc->water.findBody(body);
     if (!b) { out.error = "There is no such body of water."; return out; }
     if (b->fromSpline()) { out.error = "This water already is a lake."; return out; }
@@ -814,22 +973,68 @@ Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const 
     SplineComponent sc;
     sc.closed = true;
     sc.controlPoints.reserve(o.points.size());
-    for (const glm::vec2& p : o.points) sc.controlPoints.emplace_back(p.x, level, p.y);
+    // The outline is in the terrain's space; the spline is a child of the landscape entity (a tile region's space
+    // is not that entity's).
+    const glm::mat4 toEntity = glm::inverse(HE::worldMatrixOf(world, terrain)) * g.toWorld;
+    for (const glm::vec2& p : o.points) sc.controlPoints.emplace_back(glm::vec3(toEntity * glm::vec4(p.x, level, p.y, 1.0f)));
     reg.emplace<SplineComponent>(e, std::move(sc));
     world.reparentEntity(e, terrain);
 
     std::vector<glm::vec2> poly;
-    if (!polygonOf(world, e, terrain, poly) ||
+    if (!polygonIn(world, e, g, poly) ||
         !adopt(*tc, body, world.entityId(e), poly).ok)
     {
         world.destroyEntity(e);
         out.error = "The outline could not be turned into a spline.";
         return out;
     }
-    if (Body* nb = tc->water.findBody(body))
-        nb->syncKey = fingerprint(world, e, terrain, reg.get<SplineComponent>(e));
+    recordKey(world, e, terrain, g, body);
+    done(world, terrain, g);
     out.spline = e;
     return out;
+}
+
+namespace
+{
+    // The tile worlds' lakes: the table names them, the region around a moved one is asked for only then.
+    uint32_t syncTileSplines(HorizonWorld& world, const std::vector<std::pair<HE::UUID, Entity>>& splines)
+    {
+        auto& reg = world.registry();
+        uint32_t reshaped = 0;
+        for (const Entity te : reg.view<LandscapeWorldComponent>())
+        {
+            const LandscapeWaterTable* table = nullptr;
+            glm::dvec2 size(0.0);
+            if (!g_tiles.table(world, te, table, size) || !table) continue;
+            // By value: a reshape replaces the table.
+            std::vector<std::pair<uint16_t, HE::UUID>> lakes;
+            for (const LandscapeWaterBody& b : table->bodies)
+                if (b.sourceSpline != HE::UUID{}) lakes.emplace_back(b.id, b.sourceSpline);
+            for (const auto& [id, source] : lakes)
+            {
+                Entity se = entt::null;
+                for (const auto& s : splines) if (s.first == source) { se = s.second; break; }
+                if (se == entt::null) continue;
+                const uint64_t key = fingerprint(world, se, te, reg.get<SplineComponent>(se));
+                uint64_t& seen = g_tileSyncKeys[keyOf(source)];
+                const bool first = seen == 0;
+                if (first || seen == key) { seen = key; continue; }
+                // Taken whether or not the reshape lands. The table above needs the edits the session is made from, and the editor
+                // does not sync while playing, so a region is refused only when focus fails for good (the spline left the world, the
+                // lake is wider than a region, a tile does not read): asking again every frame would only commit and drop the region
+                // the user is painting in. The spline's next move tries again.
+                seen = key;
+                const Ground g = groundFor(world, te, se, digMargin(16.0f));
+                std::vector<glm::vec2> poly;
+                if (!g.tc || !polygonIn(world, se, g, poly)) continue;
+                const Body* b = g.tc->water.findBody(id);
+                if (!b || poly == b->polygon) continue;
+                if (follow(*g.tc, id, poly).ok) ++reshaped;
+                done(world, te, g);
+            }
+        }
+        return reshaped;
+    }
 }
 
 uint32_t syncSplines(HorizonWorld& world)
@@ -841,7 +1046,8 @@ uint32_t syncSplines(HorizonWorld& world)
         for (const Body& b : tc.water.bodies) any = any || b.fromSpline();
         if (any) break;
     }
-    if (!any) return 0;
+    const bool tiles = g_tiles.table && g_tiles.acquire && !reg.view<LandscapeWorldComponent>().empty();
+    if (!any && !tiles) return 0;
 
     // A handful of splines against a handful of lakes: look each spline's id up
     // once per call instead of searching every entity for every lake.
@@ -849,7 +1055,7 @@ uint32_t syncSplines(HorizonWorld& world)
     for (auto [se, sc] : reg.view<SplineComponent>().each())
         splines.emplace_back(world.entityId(se), se);
 
-    uint32_t reshaped = 0;
+    uint32_t reshaped = tiles ? syncTileSplines(world, splines) : 0;
     for (auto [te, tc] : reg.view<TerrainComponent>().each())
         for (Body& b : tc.water.bodies)
         {

@@ -45,19 +45,23 @@ void EditorUndo::snapshotNow(const char* label)
 
 void EditorUndo::pushUndo(Snapshot&& snapshot, std::string label)
 {
-	m_undoStack.push_back({ std::move(snapshot), std::move(label) });
+	m_undoStack.push_back({ std::move(snapshot), std::move(label), externalNow() });
 	if (m_undoStack.size() > kMaxEntries)
 		m_undoStack.erase(m_undoStack.begin());
 	m_redoStack.clear();
 	++m_revision;
 }
 
-void EditorUndo::restore(const Snapshot& snapshot)
+void EditorUndo::restore(const Entry& entry)
 {
+	const Snapshot& snapshot = entry.data;
+	// Before the ids are recycled: see onWorldReplacing.
+	if (m_onWorldReplacing) m_onWorldReplacing();
 	m_world->clear();
 	SceneSerializer ser;
 	ser.loadFromMemory(*m_world, snapshot);
 	m_world->markHierarchyDirty();
+	if (m_extRestore) m_extRestore(entry.external);
 }
 
 bool EditorUndo::undo() { return undoSteps(1); }
@@ -86,7 +90,7 @@ bool EditorUndo::undoSteps(size_t n)
 	// Newest first: the current world under the top label, then each snapshot
 	// under the label of the entry that followed it.
 	std::string carried = m_undoStack.back().label;
-	m_redoStack.push_back({ std::move(current), carried });
+	m_redoStack.push_back({ std::move(current), carried, externalNow() });
 	for (size_t k = 1; k < n; ++k)
 	{
 		// The snapshot of the entry above is the state AFTER `moving`'s own
@@ -94,7 +98,7 @@ bool EditorUndo::undoSteps(size_t n)
 		// brings back, and travels under that label.
 		const Entry& moving = m_undoStack[m_undoStack.size() - k - 1];
 		m_redoStack.push_back({ std::move(m_undoStack[m_undoStack.size() - k].data),
-		                        moving.label });
+		                        moving.label, m_undoStack[m_undoStack.size() - k].external });
 	}
 	// The oldest of the N is what the world becomes; its label goes nowhere
 	// (it is the operation being taken back, and the row for redoing it was
@@ -102,7 +106,7 @@ bool EditorUndo::undoSteps(size_t n)
 	const Entry target = std::move(m_undoStack[m_undoStack.size() - n]);
 	m_undoStack.resize(m_undoStack.size() - n);
 
-	restore(target.data);
+	restore(target);
 	++m_revision;
 	++m_undoCount;
 	return true;
@@ -118,17 +122,17 @@ bool EditorUndo::redoSteps(size_t n)
 	ser.saveToMemory(*m_world, current);
 
 	// Mirror image: the current world is the pre-state of the top redo entry.
-	m_undoStack.push_back({ std::move(current), m_redoStack.back().label });
+	m_undoStack.push_back({ std::move(current), m_redoStack.back().label, externalNow() });
 	for (size_t k = 1; k < n; ++k)
 	{
 		Entry& moving = m_redoStack[m_redoStack.size() - k - 1];
 		m_undoStack.push_back({ std::move(m_redoStack[m_redoStack.size() - k].data),
-		                        moving.label });
+		                        moving.label, m_redoStack[m_redoStack.size() - k].external });
 	}
 	const Entry target = std::move(m_redoStack[m_redoStack.size() - n]);
 	m_redoStack.resize(m_redoStack.size() - n);
 
-	restore(target.data);
+	restore(target);
 	++m_revision;
 	return true;
 }

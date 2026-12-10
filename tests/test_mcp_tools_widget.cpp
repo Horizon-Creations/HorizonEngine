@@ -2,6 +2,8 @@
 
 #include "AssetStubWriter.h"
 #include "EditorAssetTypeCache.h"
+#include "McpAssetClaims.h"
+#include "McpToolCommon.h"
 #include "McpToolHooks.h"
 #include "TestFsUtil.h"
 
@@ -171,7 +173,7 @@ TEST_CASE("widget tools register under legal names with object schemas")
 	Fixture f("reg");
 	for (const char* n : { "widget_tree", "widget_types", "widget_add", "widget_remove",
 	                       "widget_move", "widget_set_properties", "widget_set_anchor",
-	                       "widget_save" })
+	                       "widget_set_canvas", "widget_save" })
 	{
 		const McpTool* t = f.registry.find(n);
 		REQUIRE_MESSAGE(t != nullptr, n);
@@ -189,6 +191,7 @@ TEST_CASE("widget tools register under legal names with object schemas")
 	CHECK(f.registry.find("widget_move")->mutates);
 	CHECK(f.registry.find("widget_set_properties")->mutates);
 	CHECK(f.registry.find("widget_set_anchor")->mutates);
+	CHECK(f.registry.find("widget_set_canvas")->mutates);
 	CHECK(f.registry.find("widget_save")->mutates);
 }
 
@@ -413,8 +416,9 @@ TEST_CASE("widget_add refuses a parent that takes no children, and one that is n
 {
 	Fixture f("add5");
 	f.writeWidget("UI/Menu.hasset");
+	// Only a List View refuses children (its rows come from its template).
 	const ToolResult text = f.call("widget_add", json{ { "path", "UI/Menu.hasset" },
-	                                                   { "type", "Text" } });
+	                                                   { "type", "ListView" } });
 	REQUIRE_FALSE(text.isError);
 	const int textId = text.content["id"].get<int>();
 
@@ -706,7 +710,7 @@ TEST_CASE("widget_move refuses a cycle and a parent that takes no children, unto
 	                                             { "type", "Panel" },
 	                                             { "parent", box } }).content["id"];
 	const int text = f.call("widget_add", json{ { "path", "UI/Menu.hasset" },
-	                                            { "type", "Text" } }).content["id"];
+	                                            { "type", "ListView" } }).content["id"];
 
 	const ToolResult cycle = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
 	                                                     { "element", box },
@@ -735,6 +739,43 @@ TEST_CASE("widget_move refuses a cycle and a parent that takes no children, unto
 	const UIWidgetTree disk = f.fromDisk("UI/Menu.hasset");
 	CHECK(elem(disk, box)->parentId == 0);
 	CHECK(elem(disk, inner)->parentId == box);
+}
+
+TEST_CASE("widget_move keeps the rect by default, nests into any element, and steps")
+{
+	Fixture f("move3");
+	f.writeWidget("UI/Menu.hasset");
+	const int img = f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Image" },
+	                                           { "position", json::array({ 100, 100 }) },
+	                                           { "size", json::array({ 200, 200 }) } }).content["id"];
+	const int badge = f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Panel" },
+	                                             { "position", json::array({ 250, 110 }) },
+	                                             { "size", json::array({ 40, 20 }) } }).content["id"];
+	// Into an Image: any element takes children now. Kept where it was.
+	const UIWidgetTree was = f.fromDisk("UI/Menu.hasset");
+	const HE::UIWidgetRect r0 = HE::uiElementRect(was, *elem(was, badge));
+	const ToolResult r = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                 { "element", badge }, { "parent", img } });
+	REQUIRE_FALSE(r.isError);
+	const UIWidgetTree disk = f.fromDisk("UI/Menu.hasset");
+	CHECK(elem(disk, badge)->parentId == img);
+	const HE::UIWidgetRect rb = HE::uiElementRect(disk, *elem(disk, badge));
+	CHECK(rb.x == doctest::Approx(r0.x));
+	CHECK(rb.y == doctest::Approx(r0.y));
+	CHECK(rb.w == doctest::Approx(r0.w));
+
+	// Out again with a step, and a step that cannot be.
+	const ToolResult out = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                   { "element", badge }, { "step", "out" } });
+	REQUIRE_FALSE(out.isError);
+	CHECK(elem(f.fromDisk("UI/Menu.hasset"), badge)->parentId == 0);
+	const ToolResult up = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                  { "element", img }, { "step", "up" } });
+	CHECK(up.isError);
+	const ToolResult bad = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                   { "element", img }, { "step", "sideways" } });
+	CHECK(bad.isError);
+	CHECK(bad.errorCode == "invalid_payload");
 }
 
 // ─── Removing ────────────────────────────────────────────────────────────────
@@ -859,7 +900,7 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 
 	const json base = json{ { "path", "UI/Menu.hasset" }, { "element", id } };
 	for (const char* name : { "widget_add", "widget_remove", "widget_move",
-	                          "widget_set_properties", "widget_set_anchor", "widget_save" })
+	                          "widget_set_properties", "widget_set_anchor", "widget_set_canvas" })
 	{
 		json args = base;
 		args["type"] = "Text";
@@ -876,6 +917,19 @@ TEST_CASE("every mutating tool is refused while play-in-editor runs")
 	CHECK_FALSE(f.call("widget_types", json::object()).isError);
 	// And nothing landed.
 	CHECK(f.fromDisk("UI/Menu.hasset").elements.size() == 1);
+}
+
+TEST_CASE("widget_save writes an open tab while play-in-editor runs, as the Designer's Save does")
+{
+	Fixture f("playsave");
+	f.writeWidget("UI/Menu.hasset");
+	f.openTab("UI/Menu.hasset");
+	REQUIRE_FALSE(f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Panel" } }).isError);
+	f.playing = true;
+	const ToolResult r = f.call("widget_save", json{ { "path", "UI/Menu.hasset" } });
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["saved"] == true);
+	CHECK(f.saveCalls == 1);
 }
 
 TEST_CASE("a widget a peer holds is refused under the gateway's own code")
@@ -910,4 +964,242 @@ TEST_CASE("the reserved Engine namespace is read-only")
 	// Reading a shipped default is fine — it is the writing that is refused.
 	CHECK_FALSE(f.call("widget_tree", json{ { "path", "Engine/UI/Default.hasset" } }).isError);
 	CHECK(f.fromDisk("Engine/UI/Default.hasset").elements.empty());
+}
+
+// ─── Pivot and where an element lands on a real window ──────────────────────
+// The slide widget that prompted this looked fine in every number widget_tree
+// reported and was wrong on screen: its pivot (0.5, 0.5) put each box's CENTRE
+// at its position, and its Stretch canvas distorted on a wide window. Now the
+// pivot is reported and widget_tree can say where each element lands.
+
+TEST_CASE("widget_tree reports the pivot and, for a viewport, each element's pixels")
+{
+	Fixture f("rect");
+	f.writeWidget("UI/Slide.hasset");
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" },
+	                                          { "position", json::array({ 100, 50 }) },
+	                                          { "size", json::array({ 400, 80 }) } }).content["id"];
+	const json base{ { "path", "UI/Slide.hasset" }, { "element", id } };
+
+	ToolResult r = f.call("widget_tree", base);
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["element"]["pivot"] == json::array({ 0.5, 0.5 }));
+	CHECK_FALSE(r.content["element"].contains("rect"));   // no viewport, no pixels
+
+	// A 1920x1080 Stretch canvas, pivot top-left, on a 1672x724 window.
+	f.openTab("UI/Slide.hasset");
+	f.live = f.fromDisk("UI/Slide.hasset");
+	f.live.canvasWidth = 1920.0f; f.live.canvasHeight = 1080.0f;
+	f.live.scaleMode = HE::UICanvasScaleMode::Stretch;
+	f.live.find(id)->pivotX = f.live.find(id)->pivotY = 0.0f;
+	json vp = base; vp["width"] = 1672; vp["height"] = 724;
+	r = f.call("widget_tree", vp);
+	REQUIRE_FALSE(r.isError);
+	CHECK(r.content["element"]["pivot"] == json::array({ 0.0, 0.0 }));
+	const double sx = 1672.0 / 1920.0, sy = 724.0 / 1080.0;
+	json rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * sx).epsilon(0.01));
+	CHECK(rect[1].get<double>() == doctest::Approx(50 * sy).epsilon(0.01));
+	CHECK(rect[2].get<double>() == doctest::Approx(400 * sx).epsilon(0.01));
+	CHECK(rect[3].get<double>() == doctest::Approx(80 * sy).epsilon(0.01));
+	CHECK(r.content["canvas"]["scaleModeName"] == "Stretch");
+
+	// Match Height: one scale for both axes.
+	f.live.scaleMode = HE::UICanvasScaleMode::MatchHeight;
+	r = f.call("widget_tree", vp);
+	rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * sy).epsilon(0.01));
+	CHECK(rect[2].get<double>() == doctest::Approx(400 * sy).epsilon(0.01));
+	CHECK(r.content["viewport"]["scale"][0].get<double>() == doctest::Approx(sy));
+
+	// Half a viewport is refused.
+	json half = base; half["width"] = 1672;
+	CHECK(f.call("widget_tree", half).errorCode == "invalid_payload");
+}
+
+TEST_CASE("Pivot and the scale mode are settable, and show in widget_tree")
+{
+	Fixture f("pivotset");
+	f.writeWidget("UI/Slide.hasset");
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" },
+	                                          { "position", json::array({ 100, 50 }) },
+	                                          { "size", json::array({ 400, 80 }) } }).content["id"];
+	ToolResult r = f.call("widget_set_properties", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                                                     { "properties", { { "Pivot", { 0, 0 } } } } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["set"]["Pivot"] == json::array({ 0.0, 0.0 }));
+	const HE::UIElement* e = elem(f.fromDisk("UI/Slide.hasset"), id);
+	REQUIRE(e != nullptr);
+	CHECK(e->pivotX == 0.0f);
+	CHECK(e->pivotY == 0.0f);
+
+	r = f.call("widget_set_canvas", json{ { "path", "UI/Slide.hasset" }, { "width", 1920 },
+	                                      { "height", 1080 }, { "scaleMode", "match_height" } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["canvas"]["scaleModeName"] == "Match Height");
+	const UIWidgetTree disk = f.fromDisk("UI/Slide.hasset");
+	CHECK(disk.scaleMode == HE::UICanvasScaleMode::MatchHeight);
+	CHECK(disk.canvasWidth == 1920.0f);
+
+	const double s = 724.0 / 1080.0;
+	r = f.call("widget_tree", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                               { "width", 1672 }, { "height", 724 } });
+	const json rect = r.content["element"]["rect"];
+	CHECK(rect[0].get<double>() == doctest::Approx(100 * s).epsilon(0.01));
+	CHECK(rect[1].get<double>() == doctest::Approx(50 * s).epsilon(0.01));
+
+	// With a Designer tab open, the canvas change lands in the tab, like every edit.
+	f.openTab("UI/Slide.hasset");
+	r = f.call("widget_set_canvas", json{ { "path", "UI/Slide.hasset" }, { "scaleMode", 0 } });
+	REQUIRE_MESSAGE(!r.isError, r.errorMessage);
+	CHECK(r.content["target"] == "editor");
+	CHECK(f.live.scaleMode == HE::UICanvasScaleMode::Stretch);
+	CHECK(f.fromDisk("UI/Slide.hasset").scaleMode == HE::UICanvasScaleMode::MatchHeight);
+}
+
+TEST_CASE("widget_set_canvas refuses what it cannot read, and changes nothing then")
+{
+	Fixture f("canvas");
+	f.writeWidget("UI/Slide.hasset");
+	const UIWidgetTree before = f.fromDisk("UI/Slide.hasset");
+	for (const json& bad : { json{ { "scaleMode", "Squash" } }, json{ { "scaleMode", 9 } },
+	                         json{ { "width", 0 } }, json::object() })
+	{
+		json args = bad;
+		args["path"] = "UI/Slide.hasset";
+		const ToolResult r = f.call("widget_set_canvas", args);
+		CHECK_MESSAGE(r.errorCode == "invalid_payload", bad.dump());
+	}
+	CHECK(f.fromDisk("UI/Slide.hasset").scaleMode == before.scaleMode);
+	CHECK(f.fromDisk("UI/Slide.hasset").canvasWidth == before.canvasWidth);
+	// A pivot that is not two numbers is refused like any other vec2.
+	const int id = f.call("widget_add", json{ { "path", "UI/Slide.hasset" }, { "type", "Panel" } }).content["id"];
+	const ToolResult r = f.call("widget_set_properties", json{ { "path", "UI/Slide.hasset" }, { "element", id },
+	                                                           { "properties", { { "Pivot", 0.5 } } } });
+	CHECK(r.errorCode == "invalid_payload");
+}
+
+// ─── Claims: the asset an MCP client is working on ───────────────────────────
+// The widget tools stand in for every family that writes through
+// refuseAssetWrite; the claim is taken there, not in any one family.
+
+namespace {
+
+// The editor half of the claim hooks: one tab, as flags.
+struct ClaimRig
+{
+	HE::Ed::McpAssetClaims claims;
+	bool        tabOpenedByClaim = true;  // what openTab reports
+	bool        tabDirty = false;
+	bool        saveOk = true;
+	bool        closeOk = true;
+	int         openCalls = 0, saveCalls = 0, closeCalls = 0;
+	std::vector<std::string> released;
+
+	explicit ClaimRig(Fixture& f)
+	{
+		HE::Ed::McpClaimHooks h;
+		h.openTab = [this](const std::string&, const std::string& abs, bool& opened) {
+			++openCalls;
+			opened = tabOpenedByClaim;
+			return abs;
+		};
+		h.isDirty  = [this](const std::string&) { return tabDirty; };
+		h.save     = [this](const std::string&) { ++saveCalls; if (saveOk) tabDirty = false; return saveOk; };
+		h.closeTab = [this](const std::string&) { ++closeCalls; return closeOk; };
+		h.releaseLock = [this](const std::string& rel) { released.push_back(rel); };
+		HE::Ed::registerClaimTools(f.registry, f.content, claims, std::move(h));
+	}
+	~ClaimRig() { HE::Ed::setAssetClaimGate({}); }
+};
+
+ToolResult callAs(Fixture& f, HE::Ed::McpClientId client, const char* name, json args)
+{
+	McpToolRegistry::CallerScope scope(f.registry, client);
+	return f.call(name, std::move(args));
+}
+
+} // namespace
+
+TEST_CASE("a write claims the asset for its client; another client is refused until asset_finish")
+{
+	Fixture f("claim");
+	f.writeWidget("UI/Hud.hasset");
+	ClaimRig rig(f);
+	const json add{ { "path", "UI/Hud.hasset" }, { "type", "Panel" } };
+
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", add).isError);
+	const HE::Ed::McpAssetClaim* c = rig.claims.find("UI/Hud.hasset");
+	REQUIRE(c != nullptr);
+	CHECK(c->client == 1);
+	CHECK(c->openedTab);
+	CHECK(rig.openCalls == 1);
+	// A second write by the same client asks for the tab again (find-or-push:
+	// the human may have closed it) and keeps the claim its own.
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", add).isError);
+	CHECK(rig.openCalls == 2);
+	CHECK(rig.claims.find("UI/Hud.hasset")->client == 1);
+	CHECK(rig.claims.find("UI/Hud.hasset")->openedTab);
+
+	// Client 2 is refused, and nothing it asked for lands in the file.
+	CHECK(callAs(f, 2, "widget_add", add).errorCode == "claimed_by_other");
+	CHECK(f.fromDisk("UI/Hud.hasset").elements.size() == 2);
+	CHECK(callAs(f, 2, "asset_finish", json{ { "path", "UI/Hud.hasset" } }).errorCode == "claimed_by_other");
+	// Reading is not writing: no claim needed.
+	CHECK_FALSE(callAs(f, 2, "widget_tree", json{ { "path", "UI/Hud.hasset" } }).isError);
+
+	const ToolResult fin = callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } });
+	REQUIRE_FALSE(fin.isError);
+	CHECK(fin.content["claimed"] == true);
+	CHECK(fin.content["closed"] == true);
+	CHECK(rig.claims.find("UI/Hud.hasset") == nullptr);
+	CHECK(rig.released == std::vector<std::string>{ "UI/Hud.hasset" });
+
+	// Free again: client 2 gets it now.
+	REQUIRE_FALSE(callAs(f, 2, "widget_add", add).isError);
+	CHECK(rig.claims.find("UI/Hud.hasset")->client == 2);
+	// Finishing what nobody claimed is not an error.
+	CHECK(callAs(f, 1, "asset_finish", json{ { "path", "UI/Other.hasset" } }).content["claimed"] == false);
+}
+
+TEST_CASE("asset_finish saves a dirty tab first, keeps the claim when it cannot, and leaves a human's tab open")
+{
+	Fixture f("finish");
+	f.writeWidget("UI/Hud.hasset");
+	ClaimRig rig(f);
+	rig.tabOpenedByClaim = false;   // the human had it open already
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", json{ { "path", "UI/Hud.hasset" }, { "type", "Panel" } }).isError);
+	rig.tabDirty = true;
+
+	rig.saveOk = false;
+	CHECK(callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } }).errorCode == "failed");
+	CHECK(rig.claims.find("UI/Hud.hasset") != nullptr);
+	CHECK(rig.released.empty());
+
+	rig.saveOk = true;
+	const ToolResult fin = callAs(f, 1, "asset_finish", json{ { "path", "UI/Hud.hasset" } });
+	REQUIRE_FALSE(fin.isError);
+	CHECK(fin.content["saved"] == true);
+	CHECK(fin.content["dirty"] == false);
+	CHECK(fin.content["closed"] == false);
+	CHECK(rig.closeCalls == 0);
+	CHECK(rig.claims.find("UI/Hud.hasset") == nullptr);
+}
+
+TEST_CASE("a client that hangs up loses its claims without a save, and a dirty tab stays open")
+{
+	Fixture f("gone");
+	f.writeWidget("UI/A.hasset");
+	f.writeWidget("UI/B.hasset");
+	ClaimRig rig(f);
+	REQUIRE_FALSE(callAs(f, 1, "widget_add", json{ { "path", "UI/A.hasset" }, { "type", "Panel" } }).isError);
+	REQUIRE_FALSE(callAs(f, 2, "widget_add", json{ { "path", "UI/B.hasset" }, { "type", "Panel" } }).isError);
+	rig.tabDirty = true;
+
+	f.registry.notifyClientGone(1);
+	CHECK(rig.claims.find("UI/A.hasset") == nullptr);
+	CHECK(rig.claims.find("UI/B.hasset") != nullptr);   // client 2's stays
+	CHECK(rig.saveCalls == 0);
+	CHECK(rig.closeCalls == 0);                         // unsaved: not closed
+	CHECK(rig.released == std::vector<std::string>{ "UI/A.hasset" });
 }

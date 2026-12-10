@@ -159,7 +159,7 @@ namespace
 		ImGuiID       replicatesBox = 0;   // and the one switch inside it
 		ImGuiID       activeBox     = 0;   // the Active checkbox's id, likewise
 		ImGuiID       splineClosed  = 0;   // the Spline section's Closed switch, likewise
-		ImGuiID       splinePlus    = 0;   // its "+ Point" button
+		ImGuiID       splinePlus    = 0;   // its "Add Point" button
 		ImGuiID       splineRemove0 = 0;   // the Remove button on its first point row
 	};
 
@@ -180,7 +180,7 @@ namespace
 		p.replicatesBox = ImGui::GetID("Replicates");
 		p.activeBox     = ImGui::GetID("##entity_active");
 		p.splineClosed  = ImGui::GetID("Closed##spline");
-		p.splinePlus    = ImGui::GetID("+ Point");
+		p.splinePlus    = ImGui::GetID("Add Point");
 		ImGui::PushID(0);
 		p.splineRemove0 = ImGui::GetID("Remove##splinept");
 		ImGui::PopID();
@@ -343,9 +343,9 @@ TEST_CASE("inspector ui: a spline's Details section closes the line, adds and re
 	CHECK(undo.canUndo());
 	CHECK(reg.get<SplineComponent>(line).controlPoints.size() == 2);   // nothing else moved
 
-	// "+ Point" carries on along the last segment (0 -> 4 on X, so the next is 8).
+	// "Add Point" carries on along the last segment (0 -> 4 on X, so the next is 8).
 	const float plusY = yOf(p, p.splinePlus, leftX);
-	REQUIRE_MESSAGE(plusY > 0.0f, "the + Point button is not on the panel");
+	REQUIRE_MESSAGE(plusY > 0.0f, "the Add Point button is not on the panel");
 	const size_t depth = undo.undoDepth();
 	clickAt(p, leftX, plusY);
 	REQUIRE(reg.get<SplineComponent>(line).controlPoints.size() == 3);
@@ -354,8 +354,10 @@ TEST_CASE("inspector ui: a spline's Details section closes the line, adds and re
 
 	// Remove on the first row takes the first point.
 	for (int i = 0; i < 3; ++i) frame(p, false);
-	const float removeX = leftX + 20.0f;   // a small button under the point's three fields
-	const float removeY = yOf(p, p.splineRemove0, removeX);
+	// Remove sits at the right end of the "Point 1" heading row.
+	float removeX = -1.0f, removeY = -1.0f;
+	for (float x = float(W) - 20.0f; x > leftX && removeY < 0.0f; x -= 8.0f)
+		if ((removeY = yOf(p, p.splineRemove0, x)) > 0.0f) removeX = x;
 	REQUIRE_MESSAGE(removeY > 0.0f, "the first point row has no Remove button");
 	clickAt(p, removeX, removeY);
 	REQUIRE(reg.get<SplineComponent>(line).controlPoints.size() == 2);
@@ -906,7 +908,7 @@ TEST_CASE("inspector ui: Add Component is grouped, and a typed search ends on En
 // Material section, edited bottom-up because an edit adds a "Reset to material
 // default" button under its row and moves everything below.
 #ifdef HE_EDITOR_DEPS_DIR
-TEST_CASE("inspector ui: the engine water material shows all fourteen parameters, and each one edits this entity")
+TEST_CASE("inspector ui: the engine water material shows all its parameters, and each one edits this entity")
 {
 	Harness harness;
 	constexpr int TW = 420, TH = 2400;
@@ -930,7 +932,7 @@ TEST_CASE("inspector ui: the engine water material shows all fourteen parameters
 		sharedBefore = m->shaderParamData;
 		names.insert(m->graphParamNames.begin(), m->graphParamNames.end());
 	}
-	REQUIRE(names.size() == 14);
+	REQUIRE(names.size() == 15);        // the 14 knobs and the Flow knob (the engine sets its z/w per frame)
 
 	// Selectable without any setup: the material slot's picker lists it
 	// (EditorWidgets → HcEditorUtil::listAssets, the same scan the panel runs).
@@ -1144,91 +1146,6 @@ TEST_CASE("inspector ui: each weather sound slot says what it plays and explains
 		io.AddKeyEvent(ImGuiKey_F1, false);
 		frame();
 	}
-}
-
-TEST_CASE("inspector ui: the Terrain section's Water rows switch shore clipping, undoably, without regenerating the landscape")
-{
-    // Thema 174 Schritt 5. The one editor part of the shore clipping: a switch and a
-    // margin on the landscape. They have to be on the panel, a click has to reach the
-    // water field (and mark the water, not the landscape, for a rebuild: a flag only
-    // the water reads must not regenerate every chunk) and land as ONE undo step.
-    Harness harness;
-    constexpr int TW = 420, TH = 1700;
-    ImGui::GetIO().DisplaySize = ImVec2(float(TW), float(TH));
-
-    HorizonWorld world;
-    EditorUndo   undo;
-    undo.setWorld(&world);
-    auto& reg = world.registry();
-    const Entity land = world.createEntity("Landscape");
-    reg.emplace<TransformComponent>(land);
-    TerrainComponent tc;
-    tc.sizeX = tc.sizeZ = 64.0f;
-    tc.resolution = 9;
-    tc.dirty = false;
-    tc.water.res = 64;
-    tc.water.createBody(1.0f);
-    reg.emplace<TerrainComponent>(land, tc);
-
-    ContextBits bits;
-    AppContext ctx = bits.make(world, undo);
-    ImGuiID clipBox = 0;
-    auto tallFrame = [&](bool left) -> ImGuiID {
-        ImGuiIO& io = ImGui::GetIO();
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, left);
-        ImGui::NewFrame();
-        ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
-        ImGui::SetNextWindowSize(ImVec2(float(TW) - 20.0f, float(TH) - 20.0f));
-        ImGui::Begin("Details");
-        clipBox = ImGui::GetID("Clip To Ground##tcw");
-        InspectorPanel::renderFor(ctx, world, land, &undo);
-        ImGui::End();
-        EditorWidgets::drawQueuedHelp();
-        const ImGuiID hovered = ImGui::GetHoveredID();
-        ImGui::Render();
-        return hovered;
-    };
-    auto idAtT = [&](float x, float y) {
-        ImGui::GetIO().AddMousePosEvent(x, y);
-        tallFrame(false);
-        return tallFrame(false);
-    };
-    auto clickT = [&](float x, float y) {
-        ImGui::GetIO().AddMousePosEvent(x, y);
-        tallFrame(false);
-        tallFrame(false);
-        tallFrame(true);
-        tallFrame(false);
-        tallFrame(false);
-    };
-    auto field = [&]() -> const HE::water::Field& { return reg.get<TerrainComponent>(reg.view<TerrainComponent>().front()).water; };
-
-    ImGui::GetIO().AddMousePosEvent(float(TW) - 2.0f, float(TH) - 2.0f);
-    for (int i = 0; i < 4; ++i) tallFrame(false);
-    REQUIRE(clipBox != 0);
-    const float x = 10.0f + ImGui::GetStyle().WindowPadding.x + 180.0f;
-    float y = -1.0f;
-    for (float yy = 12.0f; yy < float(TH) - 12.0f && y < 0.0f; yy += 2.0f)
-        if (idAtT(x, yy) == clipBox) y = yy + 3.0f;
-    REQUIRE_MESSAGE(y > 0.0f, "the Terrain section has no Clip To Ground switch on the panel");
-
-    REQUIRE(field().clipToGround);
-    REQUIRE_FALSE(field().dirty);
-    REQUIRE_FALSE(undo.canUndo());
-    clickT(x, y);
-    CHECK_FALSE(field().clipToGround);
-    CHECK(field().dirty);                                  // the water is to be rebuilt ...
-    CHECK_FALSE(reg.get<TerrainComponent>(land).dirty);    // ... the landscape's chunks are not
-    CHECK_FALSE(reg.get<TerrainComponent>(land).regionDirty);
-    CHECK(undo.canUndo());
-    CHECK(field().shoreOvershoot == HE::water::kDefaultShoreOvershoot);
-
-    // One step back is the switch on again, with the body and the margin as they were.
-    const size_t depth = undo.undoDepth();
-    REQUIRE(undo.undo());
-    CHECK(undo.undoDepth() == depth - 1);
-    CHECK(field().clipToGround);
-    CHECK(field().bodies.size() == 1);
 }
 
 TEST_CASE("inspector ui: the Rigid Body section's water rows opt a body out and set its density, each one undo step")
@@ -1474,4 +1391,55 @@ TEST_CASE("inspector ui: the Sky's groups are framed bars, not rows, and fold op
 	REQUIRE(img.valid());
 	if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
 		he_ui::writeBmp(img, std::string(dir) + "/inspector-sky.bmp");
+}
+
+TEST_CASE("inspector ui: the Sky's Seasons group draws the season and its four entries")
+{
+	// Seasons is folded by default; a click on its bar opens it so its rows are drawn (and
+	// can be looked at with HE_UI_DUMP_DIR). Drawing must not change a value: Sun Height is
+	// shown in degrees but stored as the arc's lean, and an entry nobody touched has to keep
+	// its exact number, or the summer sky would drift by a rounding step.
+	Harness harness;
+	constexpr int TW = 420, TH = 1000;
+	ImGui::GetIO().DisplaySize = ImVec2(float(TW), float(TH));
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	undo.setWorld(&world);
+	auto& reg = world.registry();
+	const Entity sky = world.createEntity("Sky");
+	reg.emplace<TransformComponent>(sky);
+	auto& env = reg.emplace<EnvironmentComponent>(sky);
+	env.season = 2.5f;
+	const EnvironmentComponent before = env;
+
+	ContextBits bits;
+	AppContext ctx = bits.make(world, undo);
+	he_ui::Image img;
+	ImGuiIO& io = ImGui::GetIO();
+	for (int i = 0; i < 8; ++i)
+	{
+		// The Seasons bar sits under Day Length and its hint (y 259 in a 420 x 1000 frame).
+		if (i == 2) io.AddMousePosEvent(120.0f, 259.0f);
+		if (i == 3) io.AddMouseButtonEvent(0, true);
+		if (i == 4) io.AddMouseButtonEvent(0, false);
+		if (i == 5) io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(10.0f, 10.0f));
+		ImGui::SetNextWindowSize(ImVec2(float(TW) - 20.0f, float(TH) - 20.0f));
+		ImGui::Begin("Details");
+		InspectorPanel::renderFor(ctx, world, sky, &undo);
+		ImGui::End();
+		ImGui::Render();
+		if (i == 7) img = he_ui::rasterize(ImGui::GetDrawData(), TW, TH);
+	}
+	REQUIRE(img.valid());
+	CHECK(env.season == before.season);
+	for (int i = 0; i < kSeasonCount; ++i)
+	{
+		CHECK(env.seasonSky[i].sunTilt == before.seasonSky[i].sunTilt);
+		CHECK(env.seasonSky[i].daylight == before.seasonSky[i].daylight);
+	}
+	if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+		he_ui::writeBmp(img, std::string(dir) + "/inspector-sky-seasons.bmp");
 }

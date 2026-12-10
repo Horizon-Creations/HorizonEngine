@@ -14,8 +14,8 @@ struct lua_State;
 //
 // Script format (one module table returned from the chunk):
 //   local M = {}
-//   function M.onStart(self)  ... end
-//   function M.onUpdate(self, dt) ... end
+//   function M.onBeginPlay(self)  ... end
+//   function M.onTick(self, dt) ... end
 //   return M
 //
 // Usage:
@@ -52,7 +52,7 @@ public:
     InstanceId createInstance(const std::string& scriptName);
 
     // IScriptBackend variant: create an instance bound to an entity —
-    // sets self.entityId in the instance table.
+    // sets self.entity (an Engine.Entity) in the instance table.
     InstanceId createInstance(const std::string& scriptName, uint32_t entityId) override;
 
     // Destroy an instance and remove it from the Lua registry.
@@ -60,22 +60,11 @@ public:
 
     size_t instanceCount() const override { return m_instances.size(); }
 
-    // Call script.onStart(self). No-op (returns true) if not defined.
+    // Call script.onBeginPlay(self). No-op (returns true) if not defined.
     bool callOnStart(InstanceId id) override;
 
-    // Call script.onUpdate(self, dt). No-op (returns true) if not defined.
+    // Call script.onTick(self, dt). No-op (returns true) if not defined.
     bool callOnUpdate(InstanceId id, float dt) override;
-
-    // Call script.onCollisionEnter(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionEnter(InstanceId id, uint32_t otherEntityId) override;
-
-    // Call script.onCollisionExit(self, otherEntityId). No-op if not defined.
-    bool callOnCollisionExit(InstanceId id, uint32_t otherEntityId) override;
-
-    // Call script.onBeginOverlap/onEndOverlap(self, otherEntityId) — the trigger
-    // pair. No-op if not defined.
-    bool callOnBeginOverlap(InstanceId id, uint32_t otherEntityId) override;
-    bool callOnEndOverlap(InstanceId id, uint32_t otherEntityId) override;
 
     // Call script.onAnimationNotify/…Begin/…End(self, name) — the events an
     // artist put on a clip's timeline. No-op if not defined.
@@ -86,21 +75,6 @@ public:
     // Call script.onClick/onHoverEnter/onHoverExit(self). No-op if not defined.
     bool callOnUIEvent(InstanceId id, UIScriptEvent ev) override;
 
-    // Call script.onInputPressed/onInputReleased(self, action),
-    // script.onInputAxis(self, action, value) and
-    // script.onInputAxis2D(self, action, x, y) — the input actions the
-    // project's mapping contexts bind. No-op if not defined.
-    bool callOnInputPressed(InstanceId id, const std::string& action) override;
-    bool callOnInputReleased(InstanceId id, const std::string& action) override;
-    bool callOnInputAxis(InstanceId id, const std::string& action, float value) override;
-    bool callOnInputAxis2D(InstanceId id, const std::string& action, float x, float y) override;
-
-    // Call script.onTimer(self, handle) — a horizon.timer.after/every came due.
-    // No-op if not defined.
-    bool callOnTimer(InstanceId id, int handle) override;
-    // Call script.onCheatDetected(self, reportId) — the anti-cheat made a report
-    // (or the host sent this client a notice). No-op if not defined.
-    bool callOnCheatDetected(InstanceId id, int reportId) override;
     // Call script.onPlayerJoined(self, player) and its five siblings — the
     // multiplayer session's lifecycle. No-op if not defined.
     bool callOnNetEvent(InstanceId id, NetScriptEvent ev, int arg) override;
@@ -175,10 +149,6 @@ private:
     // Shared body of the three notify handlers above: they differ only in the
     // Lua method name they look for.
     bool callNotifyMethod(InstanceId id, const char* method, const std::string& name);
-    // Shared body of the handlers whose only argument is one integer (the four
-    // collision / overlap callbacks, onTimer, onCheatDetected); pushed as a
-    // lua_Integer, which is a long long.
-    bool callIntegerMethod(InstanceId id, const char* method, long long arg);
 
     struct ScriptRef  { int luaRef = -1; };   // LUA_NOREF sentinel
     struct InstanceRef { int luaRef = -1; std::string scriptName; };

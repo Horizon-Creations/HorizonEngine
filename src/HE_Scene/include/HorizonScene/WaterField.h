@@ -1,5 +1,6 @@
 #pragma once
 #include <Types/UUID.h>
+#include <ContentManager/DefaultAssets.h>   // the default water material
 #include <Math/Math.h>
 #include <Physics/WaterWaves.h>   // the tessellated surface's defaults (TessellationParams)
 #include <cstdint>
@@ -109,12 +110,16 @@ namespace HE::water
     inline constexpr float kDefaultAngularDrag = 0.05f;
     inline constexpr float kMaxDrag            = 10.0f;
     inline constexpr float kMaxFlow            = 50.0f;     // m/s
+    // A stream's depth over the ground (Body::streamDepth), and the bounds a stored one is held to.
+    inline constexpr float kDefaultStreamDepth = 0.3f;
+    inline constexpr float kMinStreamDepth     = 0.05f;
+    inline constexpr float kMaxStreamDepth     = 5.0f;
     inline constexpr float kMaxSplash          = 4.0f;
 
     // The physics of ONE body of water, the settings a designer gives a lake or a
     // river. They live with the body (and are saved with it, only when they differ
     // from these defaults), not on a component of their own: the water has no entity
-    // that is saved (WaterSurface keeps generated children), and "which water is this"
+    // that is saved (its sheets are generated), and "which water is this"
     // is exactly what a Body is. The waves a floating body rides are NOT here: they
     // are the material's (Physics/WaterWaves.h), one definition for what you see and
     // what carries the crate.
@@ -296,6 +301,20 @@ namespace HE::water
         // What the water does to a body in it. Saved with the body when it differs
         // from the defaults, part of sameContent and of Delta.
         BodyPhysics physics{};
+        // Policy for physics.flow (Thema 232): true = the water brush derives the
+        // current from the ground's slope under this body's wet cells when a stroke
+        // ends and writes it into physics.flow; false (default) = physics.flow is the
+        // user's own number and the brush never touches it. Saved only when true, part
+        // of sameContent and of Delta; an older file has no key and loads as false.
+        bool flowAuto = false;
+        // A STREAM (Thema 232, redone): the water of a stroke painted down a slope. Its surface is not
+        // the flat plane at `level` but the ground itself lifted by `streamDepth`: a smooth skin that
+        // runs down the hill with the terrain, so a slope needs no steps. `level` is then only the
+        // reference the sheet's entity stands at (the stroke's first level). The height anywhere is
+        // streamSurfaceAt (WaterMesh.h); its current is the ground's downhill direction at that point
+        // (streamFlowAt). Saved only when true; it moves the sheet, so it is part of bodyEq.
+        bool  stream = false;
+        float streamDepth = 0.3f;   // m of water over the ground (kMinStreamDepth..kMaxStreamDepth)
         // What this body looks like from below its surface (Thema 185 Schritt 2).
         // Same save/compare rule as physics: only when it differs from the defaults.
         UnderwaterFogParams underwaterFog{};
@@ -339,6 +358,18 @@ namespace HE::water
         bool     fromSpline() const { return sourceSpline != HE::UUID{}; }
     };
 
+    // A number no other Field of the process has: new with every Field that is made, copied or assigned to. What a cache
+    // of things derived from a field keys it by (streamPoolOf). An address does not do: a landscape built where another
+    // one stood gets its address, its height buffer's and the same `revision`.
+    uint64_t nextFieldIdentity();
+    struct FieldIdentity
+    {
+        uint64_t value = nextFieldIdentity();
+        FieldIdentity() = default;
+        FieldIdentity(const FieldIdentity&) {}
+        FieldIdentity& operator=(const FieldIdentity&) { value = nextFieldIdentity(); return *this; }
+    };
+
     struct Field
     {
         uint32_t res = kDefaultRes;
@@ -376,6 +407,19 @@ namespace HE::water
         // normal by the swell). A landscape-wide setting like the shore clipping; off by
         // default (it costs GPU time, and Metal draws the surface flat either way).
         bool  tessellation   = false;
+        // The material every water sheet of this landscape is drawn with: an ordinary material
+        // asset, the engine's Water by default. Its Static Switches (Tessellation, Flow,
+        // Stream) are what a sheet variant turns on; a material without
+        // those switches draws as it is everywhere. It reads the sheet through the Water
+        // Surface material node.
+        HE::UUID material = HE::kEngineWaterMaterialId;
+        // The particle graphs of a fall's spray (WaterSpray.h: the lip's curtain, the drops at
+        // the foot, the mist over it): ordinary particle assets, the engine's by default. The
+        // surface pass places one emitter of each and tunes it per fall (ParticleEmitterModifiers);
+        // null = none of that kind.
+        HE::UUID fallCurtain = HE::kEngineWaterCurtainParticlesId;
+        HE::UUID fallDrops   = HE::kEngineWaterDropsParticlesId;
+        HE::UUID fallMist    = HE::kEngineWaterMistParticlesId;
 
         // ── Runtime, never serialised ────────────────────────────────────────
         // An edit that changed cells sets `dirty`, widens the terrain-local XZ
@@ -384,10 +428,12 @@ namespace HE::water
         // rather compare numbers than watch a flag. A loaded field starts dirty
         // over the whole terrain (the surface is rebuilt, never saved).
         bool     dirty = false;
-        // Ticks until WaterSurface tries to load a missing water material again.
+        // Ticks until a missing water material is tried again.
         uint32_t materialWait = 0;
         float    dirtyMinX = 0.0f, dirtyMinZ = 0.0f, dirtyMaxX = 0.0f, dirtyMaxZ = 0.0f;
         uint64_t revision = 0;
+        // Which field this is, for caches: `revision` alone counts the same in two fields edited the same way.
+        FieldIdentity identity;
 
         bool allocated() const
         {
@@ -398,7 +444,9 @@ namespace HE::water
         bool pristine() const
         {
             return bodies.empty() && coverage.empty() && owner.empty() && res == kDefaultRes &&
-                   clipToGround && shoreOvershoot == kDefaultShoreOvershoot && !tessellation;
+                   clipToGround && shoreOvershoot == kDefaultShoreOvershoot && !tessellation &&
+                   material == HE::kEngineWaterMaterialId && fallCurtain == HE::kEngineWaterCurtainParticlesId &&
+                   fallDrops == HE::kEngineWaterDropsParticlesId && fallMist == HE::kEngineWaterMistParticlesId;
         }
 
         const Body* findBody(uint16_t id) const;
@@ -458,6 +506,12 @@ namespace HE::water
     // `dirty` nor the rectangle, and never touches TerrainComponent::dirty. False
     // for an unknown body.
     bool setPhysics(TerrainComponent& tc, uint16_t id, const BodyPhysics& physics);
+    // Body::flowAuto: whether the brush may derive physics.flow from the ground
+    // (see the field). False when there is no such body.
+    bool setFlowAuto(TerrainComponent& tc, uint16_t id, bool on);
+    // Make body `id` a stream of `depth` metres over the ground, or an ordinary flat body again.
+    // The sheet changes shape, so the body's cells are marked dirty. False for an unknown body.
+    bool setStream(TerrainComponent& tc, uint16_t id, bool on, float depth = kDefaultStreamDepth);
 
     // What this body looks like from below its surface (UnderwaterFogParams), held to
     // its bounds (clampUnderwaterFog). Same non-effect on the sheet as setPhysics:
@@ -489,9 +543,8 @@ namespace HE::water
     // rebuilt. A clipped sheet follows the ground, so the rectangle (terrain-
     // local, `whole` = everything) is marked dirty for the water surface, grown
     // by one terrain cell because the ground is bilinear between its vertices.
-    // Does nothing when there is no water or no clipping. Called by TerrainSystem
-    // where it regenerates chunks; never sets TerrainComponent::dirty or
-    // regionDirty (that direction would loop).
+    // Does nothing when there is no water or no clipping. Never sets
+    // TerrainComponent::dirty or regionDirty (that direction would loop).
     void noteGroundChanged(TerrainComponent& tc, bool whole,
                            float minX = 0.0f, float minZ = 0.0f, float maxX = 0.0f, float maxZ = 0.0f);
 

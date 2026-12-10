@@ -33,15 +33,18 @@ struct FixedStepResult
 // What is left over above one whole step after the cap is DISCARDED rather than
 // carried: keeping it is how a stall becomes permanent slow motion, because every
 // following frame then starts already in debt.
+//
+// `maxStepsPerFrame` is the cap at time scale 1: physics keeps 5, the fixed tick
+// takes the project's (ProjectGameSettings::maxFixedSteps).
 template <class StepFn>
 FixedStepResult advanceFixedSteps(float& accumulator, float frameDt, float fixedDt,
-                                  float timeScale, StepFn&& step)
+                                  float timeScale, StepFn&& step, int maxStepsPerFrame = 5)
 {
     FixedStepResult r{};
     if (!(fixedDt > 0.0f)) return r;          // a zero or NaN rate would loop forever
     if (frameDt > 0.0f) accumulator += frameDt;
 
-    const int maxSteps = 5 * std::max(1, (int)std::ceil(timeScale));
+    const int maxSteps = std::max(1, maxStepsPerFrame) * std::max(1, (int)std::ceil(timeScale));
     while (accumulator >= fixedDt && r.steps < maxSteps)
     {
         step(fixedDt);

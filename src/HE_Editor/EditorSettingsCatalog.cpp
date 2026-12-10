@@ -105,6 +105,17 @@ std::vector<SettingDesc> buildCatalog()
 	                    "Content Browser", "cpucache", &EditorConfig::KeepCPUAssets,
 	                    "Keep mesh/texture data in RAM after upload. Costs memory, "
 	                    "saves a re-read."));
+	t.push_back(boolRow("contentBrowser.autoLodOnImport", "Generate LODs on Import",
+	                    "Content Browser", "autolodimport", &EditorConfig::AutoLodOnImport,
+	                    "Importing a static mesh also makes simplified versions of it, "
+	                    "kept inside the mesh's asset."));
+	t.push_back(enumRow("landscape.farBake", "Far Landscape Bake", "Content Browser", "farbake",
+	                    &EditorConfig::LandscapeFarBake,
+	                    { "Off", "Manual", "Automatic" },
+	                    "When the editor bakes a landscape's far tiles and the distant "
+	                    "proxies of streaming cells: never (only the export does), with "
+	                    "the Bake buttons in Landscape Setup and the Streaming tab, or on "
+	                    "its own a few seconds after something was last changed."));
 	t.push_back(intRow("contentBrowser.refreshRate", "Refresh Rate",
 	                   "Content Browser", "cbrefresh",
 	                   &EditorConfig::ContentBrowserRefreshRate, 1, 600,
@@ -343,10 +354,17 @@ std::vector<SettingDesc> buildCatalog()
 	                    "behind nearer opaque geometry are not drawn. OpenGL and "
 	                    "Metal; the image does not change, only the draw count."));
 
+	t.push_back(boolRow("display.runtimeVirtualTextures", "Runtime Virtual Texture", "Display",
+	                    "rvt", &EditorConfig::RuntimeVirtualTextures,
+	                    "RVT Write / RVT Read material nodes: on = the Write node paints pages "
+	                    "and the Read node reads them; off = the Write node is skipped and the "
+	                    "graph computes directly. Stays off on a backend that cannot hold a "
+	                    "virtual texture. The export follows it; HE_RVT=1/0 overrides."));
+
 	// ── Rendering ▸ Post-Processing ─────────────────────────────────────────
 	t.push_back(enumRow("postProcess.antiAliasing", "Anti-Aliasing",
 	                    "Post-Processing", "aa", &EditorConfig::AntiAliasing,
-	                    { "Off", "FXAA", "SMAA", "TAA", "MetalFX" },
+	                    { "Off", "FXAA", "SMAA", "TAA", "MetalFX", "FSR", "DLSS", "XeSS" },
 	                    "Methods the backend cannot do fall back at push time."));
 	t.push_back(floatRow("postProcess.aaSharpness", "AA Sharpness", "Post-Processing",
 	                     "aa", &EditorConfig::AASharpness, 0.0, 1.0,
@@ -354,6 +372,12 @@ std::vector<SettingDesc> buildCatalog()
 	t.push_back(floatRow("postProcess.renderScale", "Render Scale", "Post-Processing",
 	                     "aa", &EditorConfig::RenderScale, 0.25, 2.0,
 	                     "< 1 upscales, > 1 supersamples."));
+	t.push_back(intRow("postProcess.frameGeneration", "Frame Generation", "Post-Processing",
+	                   "aa", &EditorConfig::FrameGeneration, 1, 6,
+	                   "Packaged game: frames shown per rendered one (1 = off), with FSR, DLSS, XeSS or MetalFX."));
+	t.push_back(boolRow("postProcess.frameGenerationDynamic", "Dynamic Frame Generation", "Post-Processing",
+	                    "aa", &EditorConfig::FrameGenerationDynamic,
+	                    "Packaged game with DLSS: generate as many frames as the display's rate needs, Frame Generation at most."));
 	t.push_back(boolRow("postProcess.specularAA", "Specular AA", "Post-Processing",
 	                    "aa", &EditorConfig::SpecularAA,
 	                    "Roughness regularization against shading aliasing."));
@@ -393,7 +417,7 @@ std::vector<SettingDesc> buildCatalog()
 	                     1.0, 22.0, "f-number: f/1.4 blurs most, f/22 next to nothing."));
 	t.push_back(boolRow("postProcess.motionBlurEnabled", "Motion Blur", "Post-Processing",
 	                    "motionblur", &EditorConfig::MotionBlurEnabled,
-	                    "Camera motion blur (OpenGL, Metal)."));
+	                    "Camera motion blur (every GPU backend)."));
 	t.push_back(floatRow("postProcess.motionBlurIntensity", "Shutter",
 	                     "Post-Processing", "motionblur", &EditorConfig::MotionBlurIntensity,
 	                     0.0, 2.0, "Fraction of a frame's motion in the streak; 0.5 = 180° shutter."));
@@ -454,6 +478,10 @@ std::vector<SettingDesc> buildCatalog()
 	                    "gpuparticles", &EditorConfig::GpuParticles,
 	                    "Simulate rain/snow on the GPU instead of the CPU pool. The "
 	                    "backend gates it."));
+	t.push_back(floatRow("effects.particleDensity", "Particle Density", "Effects",
+	                     "particledensity", &EditorConfig::ParticleDensity, 0.1, 1.0,
+	                     "Share of every emitter's and the weather's particles that is drawn "
+	                     "(the VFX quality level)."));
 	t.push_back(boolRow("effects.weatherSoundInEditor", "Weather Sounds in Edit Mode", "Effects",
 	                    "weathersound", &EditorConfig::WeatherSoundInEditor,
 	                    "Hear the scene's weather (rain, wind, snow, storm, thunder) in the "

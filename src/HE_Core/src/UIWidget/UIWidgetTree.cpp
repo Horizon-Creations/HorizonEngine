@@ -24,13 +24,22 @@ namespace
     struct LayoutMemo
     {
         enum : uint8_t { kRect = 1, kUnbounded = 2, kScale = 4,
-                         kVisible = 8, kEnabled = 16, kOpacity = 32 };
+                         kVisible = 8, kEnabled = 16, kOpacity = 32,
+                         kChildClip = 64, kChainRot = 128 };
         uint32_t     gen = 0;     // the scope generation `have` belongs to
         uint8_t      have = 0;
         bool         visible = false, enabled = false;
+        // Whether this element and everything above clip its CHILDREN (the
+        // edges are in the scope's clipEdges, which only a clip question
+        // allocates), and whether it or anything above it rotates. Bits in
+        // the padding byte: the memo is reset per element per frame, and a
+        // bigger entry measurably slowed auto-size down.
+        enum : uint8_t { kBitClip = 1, kBitRot = 2 };
+        uint8_t      bits = 0;
         float        opacity = 1.0f, scaleX = 1.0f, scaleY = 1.0f;
         UIWidgetRect rect{}, unbounded{};
     };
+    static_assert(sizeof(LayoutMemo) <= 52, "kept small: reset per element per frame");
 
     // The element with this id from the active scope's table, or null when no
     // scope is active for `tree` or the table does not know the id — the caller
@@ -49,6 +58,10 @@ namespace
     // are in canvas units; visibility, enabled state and opacity are not).
     LayoutMemo* memoFor(const UIWidgetTree& tree, const UIElement& e,
                         const UIWidgetCanvas* canvas, bool canvasMatters);
+    // The same split in two, for a loop over many siblings: the scope (null =
+    // no memo on this canvas) once, then each element's slot from it.
+    UILayoutScope::Impl* memoScope(const UIWidgetTree& tree, const UIWidgetCanvas* canvas);
+    LayoutMemo* memoIn(UILayoutScope::Impl& s, const UIElement& e);
 
     // The walks behind the memoized public answers, unchanged.
     float uiElementEffectiveOpacityWalk(const UIWidgetTree& tree, const UIElement& e);
@@ -160,7 +173,7 @@ namespace
         if (!p) return s;
         const std::vector<int> kids = tree.childrenOf(parentId);
         const int count = static_cast<int>(kids.size());
-        if (const auto* tb = dynamic_cast<const UITabBox*>(p))
+        if (const auto* tb = uiCast<UITabBox>(p))
         {
             // The same clamp hidesChild uses, so "which page is showing" here
             // means what the user is actually looking at.
@@ -168,7 +181,7 @@ namespace
             s.activeTabIdx = active;
             if (active < count) s.activeTabId = kids[static_cast<std::size_t>(active)];
         }
-        else if (const auto* ac = dynamic_cast<const UIAccordion*>(p))
+        else if (const auto* ac = uiCast<UIAccordion>(p))
         {
             const uint32_t m = ac->effectiveMask(count);
             for (int i = 0; i < count && i < UIAccordion::kMaxSections; ++i)
@@ -182,7 +195,7 @@ namespace
     {
         UIElement* p = parentId == 0 ? nullptr : tree.find(parentId);
         if (!p) return;
-        if (auto* tb = dynamic_cast<UITabBox*>(p))
+        if (auto* tb = uiCast<UITabBox>(p))
         {
             const int idx = s.activeTabId ? uiChildIndexOf(tree, parentId, s.activeTabId) : -1;
             if (idx >= 0) { tb->activeTab = idx; return; }
@@ -192,7 +205,7 @@ namespace
             const int count = uiChildCountOf(tree, parentId);
             tb->activeTab = count > 0 ? std::min(s.activeTabIdx, count - 1) : 0;
         }
-        else if (auto* ac = dynamic_cast<UIAccordion*>(p))
+        else if (auto* ac = uiCast<UIAccordion>(p))
         {
             uint32_t m = 0u;
             for (int openId : s.openSectionIds)
@@ -213,7 +226,9 @@ bool UIWidgetTree::canMoveElement(int id, int newParentId) const
     if (id == 0 || !find(id)) return false;
     if (newParentId == 0) return true;          // the canvas always takes children
     const UIElement* p = find(newParentId);
-    if (!p || !p->acceptsChildren()) return false;
+    // Any element may hold children (UIElement::refusesChildren): which ones a
+    // drop nests into BY DEFAULT is the designer's acceptsChildren question.
+    if (!p || p->refusesChildren()) return false;
     // No element inside itself or inside its own subtree. isDescendantOf counts
     // an element as its own ancestor, so this covers "dropped onto itself" too.
     return !isDescendantOf(newParentId, id);
@@ -295,12 +310,17 @@ namespace
         outMin = ref + pos - pivot * outSize;
     }
 
+    // The canvas as a rect.
+    UIWidgetRect canvasRectOf(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
+    {
+        if (canvas) return { 0.0f, 0.0f, canvas->width, canvas->height };
+        return { 0.0f, 0.0f, tree.canvasWidth, tree.canvasHeight };
+    }
+
     UIWidgetRect parentRectOf(const UIWidgetTree& tree, const UIElement& e,
                               const UIWidgetCanvas* canvas)
     {
-        UIWidgetRect parent{ 0.0f, 0.0f,
-                             canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        UIWidgetRect parent = canvasRectOf(tree, canvas);
         if (e.parentId != 0)
             if (const UIElement* p = tree.find(e.parentId))
             {
@@ -312,7 +332,7 @@ namespace
                 // screen, so the same scale-mode arithmetic the graft uses
                 // turns one into the other. At runtime designSlots is empty
                 // and the child's parent IS the slot, so this never runs.
-                if (const auto* ref = dynamic_cast<const UIWidgetRef*>(p))
+                if (const auto* ref = uiCast<UIWidgetRef>(p))
                     if (const UIWidgetRef::DesignSlot* s = ref->designSlotFor(e.name);
                         s && ref->contentW > 0.0f && ref->contentH > 0.0f)
                     {
@@ -341,9 +361,71 @@ const char* uiCanvasScaleModeName(UICanvasScaleMode m)
     return "Stretch";
 }
 
+int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int fromElem, int dir,
+                const std::function<bool(const UIElement&)>& focusable)
+{
+    auto centre = [&](const UIElement& e, float& cx, float& cy)
+    {
+        const UIWidgetRect r = uiElementRect(tree, e, canvas);
+        cx = r.x + r.w * 0.5f; cy = r.y + r.h * 0.5f;
+    };
+    const UIElement* from = fromElem != 0 ? tree.find(fromElem) : nullptr;
+    float fx = 0.0f, fy = 0.0f;
+    if (from) centre(*from, fx, fy);
+
+    int   best = 0;
+    float bestCost = 0.0f;
+    for (const auto& ep : tree.elements)
+    {
+        const UIElement& e = *ep;
+        if (e.id == fromElem || !focusable(e)) continue;
+        float cx = 0.0f, cy = 0.0f;
+        centre(e, cx, cy);
+        float cost = 0.0f;
+        if (!from)
+        {
+            // Nothing focused yet: take the top-most, then left-most candidate,
+            // which is where a menu expects to start.
+            cost = cy * 10000.0f + cx;
+        }
+        else
+        {
+            const float dx = cx - fx, dy = cy - fy;
+            // Along the direction, and how far off to the side. The lateral
+            // term is weighted so a candidate straight ahead beats a nearer one
+            // that is well off to the side — that is what makes a grid feel
+            // like a grid.
+            // The direction as a unit vector (y runs down): the four of the
+            // keys and the D-pad, then the four diagonals a stick can point at.
+            static const float kDir[8][2] = {
+                { 0.0f, -1.0f }, { 0.0f, 1.0f }, { -1.0f, 0.0f }, { 1.0f, 0.0f },
+                { -0.70710678f, -0.70710678f }, { 0.70710678f, -0.70710678f },
+                { -0.70710678f,  0.70710678f }, { 0.70710678f,  0.70710678f } };
+            const float* u = kDir[dir >= 0 && dir < 8 ? dir : 3];
+            const float along   = dx * u[0] + dy * u[1];
+            const float lateral = std::fabs(dx * u[1] - dy * u[0]);
+            if (along <= 0.5f) continue;   // not in this direction at all
+            cost = along + lateral * 2.0f;
+        }
+        if (best == 0 || cost < bestCost) { best = e.id; bestCost = cost; }
+    }
+    return best;
+}
+
 UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                float displayScale)
 {
+    if (tree.inWorld)
+    {
+        // A plate in the world: the authored canvas fills the plate's picture,
+        // whatever scale mode the asset was authored with for the day it covers a screen.
+        UIWidgetCanvas c;
+        c.width  = std::max(1.0f, tree.canvasWidth);
+        c.height = std::max(1.0f, tree.canvasHeight);
+        c.scaleX = vpWidth  / c.width;
+        c.scaleY = vpHeight / c.height;
+        return c;
+    }
     return uiResolveCanvasFor(tree.canvasWidth, tree.canvasHeight, tree.scaleMode,
                               vpWidth, vpHeight, displayScale);
 }
@@ -542,13 +624,24 @@ namespace
         uiElementUnitScale(tree, box, bus, bvs, canvas);
         const bool  vert = box.stacksVertically();
         const float axisScale = vert ? bvs : bus;
-        const float pad  = std::max(0.0f, box.getProp("Padding").f);
-        const float gap  = std::max(0.0f, box.getProp("Spacing").f) * axisScale;
+        // Every type that reaches this walk is a UIBoxBase (vertical,
+        // horizontal, scroll); the property read is the fallback for one that
+        // is not, which then has one Padding and nothing else.
+        const auto* bb = uiCast<UIBoxBase>(&box);
+        // Read straight off the box: a property lookup by name is a string
+        // compare per row, and this runs for every box child every frame.
+        const float pad  = std::max(0.0f, bb ? bb->padding : box.getProp("Padding").f);
+        const float gap  = std::max(0.0f, bb ? bb->spacing : box.getProp("Spacing").f) * axisScale;
+        const float padL = (bb ? bb->insetLeft()   : pad) * bus;
+        const float padT = (bb ? bb->insetTop()    : pad) * bvs;
+        const float padR = (bb ? bb->insetRight()  : pad) * bus;
+        const float padB = (bb ? bb->insetBottom() : pad) * bvs;
+        const int   justify = bb ? bb->justify : 0;
+        const bool  reverse = bb && bb->reverse;
 
-        const float padX = pad * bus, padY = pad * bvs;
-        UIWidgetRect inner{ b.x + padX, b.y + padY,
-                            std::max(0.0f, b.w - 2.0f * padX),
-                            std::max(0.0f, b.h - 2.0f * padY) };
+        UIWidgetRect inner{ b.x + padL, b.y + padT,
+                            std::max(0.0f, b.w - padL - padR),
+                            std::max(0.0f, b.h - padT - padB) };
         const float axisSpace = vert ? inner.h : inner.w;
 
         // One pass over the siblings for the totals, a second to walk to this
@@ -572,14 +665,27 @@ namespace
         const float gaps = count > 1 ? gap * static_cast<float>(count - 1) : 0.0f;
         const float leftover = std::max(0.0f, axisSpace - fixed - gaps);
 
+        // What nobody fills is distributed by Justify; a filling child has
+        // already taken it all.
+        float lead = 0.0f, extraGap = 0.0f;
+        if (fillSum <= 0.0f) uiBoxJustifyOffsets(justify, leftover, count, lead, extraGap);
+        const float step = gap + extraGap;
+
         // A scroll box shifts its whole stack along the axis. It is the only
         // thing that distinguishes it from a plain vertical box — the clipping
         // that makes the shift readable is the ordinary clipChildren.
-        float cursor = vert ? inner.y : inner.x;
-        if (const auto* sb = dynamic_cast<const UIScrollBox*>(&box))
+        //
+        // Reversed, the walk is the same in the same tree order and runs from
+        // the FAR end backwards: the first child lands last on the axis.
+        const float axisLo = vert ? inner.y : inner.x;
+        float cursor = reverse ? axisLo + axisSpace - lead : axisLo + lead;
+        if (reverse && axisSpace < fixed + gaps)
+            cursor = axisLo + fixed + gaps;   // overflowing: still starts at the top/left
+        if (const auto* sb = uiCast<UIScrollBox>(&box))
             cursor -= sb->scrollOffset * axisScale;
         const UIWidgetRect out{ inner.x, inner.y, inner.w, inner.h };
-        const bool  memoAll = memoFor(tree, child, canvas, true) != nullptr;
+        UILayoutScope::Impl* scope = memoScope(tree, canvas);
+        const bool  memoAll = scope && memoIn(*scope, child) != nullptr;
         bool         found = false;
         UIWidgetRect result = out;
         forEachChild(tree, box.id, [&](const UIElement& sp)
@@ -589,20 +695,21 @@ namespace
                 ? leftover * (sp.slotFill / fillSum)
                 : (vert ? sp.sizeY + slotPadY(sp)
                         : sp.sizeX + slotPadX(sp)) * axisScale;
-            const UIWidgetRect slot = vert ? UIWidgetRect{ inner.x, cursor, inner.w, extent }
-                                           : UIWidgetRect{ cursor, inner.y, extent, inner.h };
+            const float at = reverse ? cursor - extent : cursor;
+            const UIWidgetRect slot = vert ? UIWidgetRect{ inner.x, at, inner.w, extent }
+                                           : UIWidgetRect{ at, inner.y, extent, inner.h };
             if (!found && sp.id == child.id)
             {
                 result = alignInSlot(child, slot, bus, bvs);
                 found = true;
             }
             if (memoAll)
-                if (LayoutMemo* m = memoFor(tree, sp, canvas, true))
+                if (LayoutMemo* m = memoIn(*scope, sp))
                 {
                     m->unbounded = alignInSlot(sp, slot, bus, bvs);
                     m->have |= LayoutMemo::kUnbounded;
                 }
-            cursor += extent + gap;
+            cursor += reverse ? -(extent + step) : extent + step;
         });
         return result;
     }
@@ -760,12 +867,10 @@ namespace
 
         // ── Track sizes ──────────────────────────────────────────────────────
         const UIWidgetRect b = uiElementRect(tree, grid, canvas);
-        const float pad  = std::max(0.0f, grid.padding);
-        const float padX = pad * us, padY = pad * vs;
         const float gapX = std::max(0.0f, grid.spacing)    * us;
         const float gapY = std::max(0.0f, grid.rowSpacing) * vs;
-        const float innerW = std::max(0.0f, b.w - 2.0f * padX);
-        const float innerH = std::max(0.0f, b.h - 2.0f * padY);
+        const float innerW = std::max(0.0f, b.w - (grid.insetLeft() + grid.insetRight()) * us);
+        const float innerH = std::max(0.0f, b.h - (grid.insetTop() + grid.insetBottom()) * vs);
 
         auto solveAxisTracks = [&](const std::vector<UIGridTrack>& tracks, int count,
                                    float avail, float gap, float unit, bool horizontal,
@@ -839,6 +944,11 @@ namespace
         const UIWidgetRect b = uiElementRect(tree, tabs, canvas);
         float bus = 1.0f, bvs = 1.0f;
         uiElementUnitScale(tree, tabs, bus, bvs, canvas);
+        // A carousel has no strip; its page is what its arrows and dots leave.
+        if (const auto* car = uiCast<UICarousel>(&tabs))
+            return car->parts(b, bvs, uiChildCountOf(tree, tabs.id),
+                              canvas && canvas->scaleX > 0.0f
+                                  ? bvs * canvas->scaleY / canvas->scaleX : bvs).page;
         const float strip = std::min(b.h, tabs.tabHeight * bvs);
         return { b.x, b.y + strip, b.w, std::max(0.0f, b.h - strip) };
     }
@@ -913,8 +1023,7 @@ namespace
         const UIWidgetRect b = uiElementRect(tree, grid, canvas);
         float us = 1.0f, vs = 1.0f;
         uiElementUnitScale(tree, grid, us, vs, canvas);
-        const float pad = std::max(0.0f, grid.padding);
-        const UIWidgetRect inner{ b.x + pad * us, b.y + pad * vs, 0.0f, 0.0f };
+        const UIWidgetRect inner{ b.x + grid.insetLeft() * us, b.y + grid.insetTop() * vs, 0.0f, 0.0f };
 
         GridSolved solvedHere;
         const GridSolved* cached = scopedGrid(tree, grid, canvas);
@@ -956,13 +1065,12 @@ namespace
         float us = 1.0f, vs = 1.0f;
         uiElementUnitScale(tree, box, us, vs, canvas);
 
-        const float pad  = std::max(0.0f, box.padding);
         const float gapX = std::max(0.0f, box.spacing)     * us;
         const float gapY = std::max(0.0f, box.lineSpacing) * vs;
-        const float padX = pad * us, padY = pad * vs;
-        const UIWidgetRect inner{ b.x + padX, b.y + padY,
-                                  std::max(0.0f, b.w - 2.0f * padX),
-                                  std::max(0.0f, b.h - 2.0f * padY) };
+        const float padL = box.insetLeft() * us, padT = box.insetTop() * vs;
+        const UIWidgetRect inner{ b.x + padL, b.y + padT,
+                                  std::max(0.0f, b.w - padL - box.insetRight() * us),
+                                  std::max(0.0f, b.h - padT - box.insetBottom() * vs) };
 
         // Two passes over the children rather than one: a child's place on a
         // line is known the moment it is reached, but the line's HEIGHT is not
@@ -999,6 +1107,28 @@ namespace
 
         UIWidgetRect found{ inner.x, inner.y, 0.0f, 0.0f };
         if (!child) return found;
+
+        // Justify, per line: what a line leaves free on its right is spread by
+        // the same rule a straight box uses. Shifts x only, so where the lines
+        // broke (and the content height) is untouched by it.
+        if (box.justify != 0 && !placed.empty())
+        {
+            std::size_t i = 0;
+            while (i < placed.size())
+            {
+                std::size_t j = i;
+                float used = 0.0f;
+                while (j < placed.size() && placed[j].line == placed[i].line)
+                    used += placed[j++].w;
+                const int n = static_cast<int>(j - i);
+                used += gapX * static_cast<float>(n - 1);
+                float lead = 0.0f, extra = 0.0f;
+                uiBoxJustifyOffsets(box.justify, inner.w - used, n, lead, extra);
+                for (std::size_t k = i; k < j; ++k)
+                    placed[k].x += lead + extra * static_cast<float>(k - i);
+                i = j;
+            }
+        }
         // Fill on the line's axis means what it always did here — the child's
         // own height, at the top of the line — and not "as tall as the tallest
         // thing on this line": a row of chips with one tall entry must not grow
@@ -1048,7 +1178,7 @@ namespace
                           std::max(0.0f, b.w - 2.0f * padX),
                           std::max(0.0f, b.h - 2.0f * padY) };
 
-        const auto* ref = dynamic_cast<const UIWidgetRef*>(&child);
+        const auto* ref = uiCast<UIWidgetRef>(&child);
         const int   idx = ref ? ref->rowIndex : -1;
         // Anything that is not a realized row gets a zero-height slot at the top
         // rather than the whole inner rect: an element that ended up in here by
@@ -1080,11 +1210,17 @@ struct UILayoutScope::Impl
     // FIRST element carrying it, which is what the linear find returns.
     std::vector<const UIElement*> elems;
     std::unordered_map<int, int>  index;
+    // The same map as a flat table when the ids are dense enough (they are
+    // handed out by a counter, so they nearly always are): an id → index
+    // lookup is asked several times per element per frame, and a hash probe
+    // was a measurable share of it. Empty = use `index`.
+    std::vector<int>              denseIndex;
     // Children grouped by their parentId VALUE — a parent that is not in the
     // tree still has its children counted, exactly like the walk counts them —
     // and in tree order inside each group.
     struct Range { int begin = 0, count = 0; };
     std::unordered_map<int, Range> kids;
+    std::vector<Range>             denseKids;    // by parent id, when denseIndex is used
     std::vector<const UIElement*>  order;
     std::vector<int>               childPos;     // element index → place among its siblings
 
@@ -1093,9 +1229,21 @@ struct UILayoutScope::Impl
     // which is how auto-size borrows the memo between two of its own writes.
     std::vector<LayoutMemo>             memo;
     std::unordered_map<int, GridSolved> grids;   // by the grid's element index
+    std::unordered_map<int, uint32_t>   gridAt;  // stamp each grid was solved at
     uint32_t                            gen = 0;
+    // Forgetting PART of the memo (auto-size wrote one size): the subtree under
+    // an element is stale when its `dirtyAt` is newer than an entry's `at`.
+    // Checked lazily up the parent chain, and only once anything is dirty, so
+    // marking is O(1) however big the subtree is.
+    std::vector<std::array<float, 4>>   clipEdges; // by element index, see LayoutMemo::bits
+    std::vector<uint32_t>               dirtyAt;   // by element index
+    std::vector<uint32_t>               memoAt;    // stamp each memo entry was started at
+    std::vector<int>                    parentIdx; // by element index, -1 = none
+    uint32_t                            stamp = 0, lastDirty = 0;
+    // Auto-size's borrowed values, still true of the tree (see memoizeValues).
+    bool                                kept = false;
 
-    void forgetValues() { ++gen; grids.clear(); }
+    void forgetValues() { ++gen; grids.clear(); gridAt.clear(); }
 };
 
 namespace
@@ -1103,6 +1251,14 @@ namespace
     // Per thread, so a tree laid out on one thread never sees another thread's
     // tables; a stack, so a scope opened inside another one (a different tree)
     // hands the outer one back when it closes.
+    // Every layout question looks this up, several times per element per
+    // frame. In a shared library on Linux the default TLS model is a call into
+    // the dynamic loader each time (__tls_get_addr, ~10% of a hit test);
+    // initial-exec is a plain register-relative load. One pointer fits the
+    // static TLS reserve even when the library is dlopen'ed (Python host).
+#if defined(__linux__) && (defined(__GNUC__) || defined(__clang__))
+    __attribute__((tls_model("initial-exec")))
+#endif
     thread_local UILayoutScope::Impl* t_layoutScopes = nullptr;
 
     UILayoutScope::Impl* activeScope(const UIWidgetTree& tree)
@@ -1115,12 +1271,37 @@ namespace
     // The element index of `id`, or -1. Checked against the element itself, so
     // an entry that went stale (an id rewritten under an open scope) is a miss
     // and the caller walks, rather than an answer about the wrong element.
+    // Inlined into every memo lookup: measurably faster with GCC/Clang. Left
+    // to MSVC's own judgement (not measured separately on Windows).
+#if defined(__GNUC__) || defined(__clang__)
+    inline __attribute__((always_inline))
+#endif
     int scopedIndexOf(const UILayoutScope::Impl& s, int id)
     {
-        const auto it = s.index.find(id);
-        if (it == s.index.end()) return -1;
-        const UIElement* e = s.elems[static_cast<std::size_t>(it->second)];
-        return e && e->id == id ? it->second : -1;
+        int i = -1;
+        if (!s.denseIndex.empty())
+        {
+            if (id < 0 || static_cast<std::size_t>(id) >= s.denseIndex.size()) return -1;
+            i = s.denseIndex[static_cast<std::size_t>(id)];
+            if (i < 0) return -1;
+        }
+        else
+        {
+            const auto it = s.index.find(id);
+            if (it == s.index.end()) return -1;
+            i = it->second;
+        }
+        const UIElement* e = s.elems[static_cast<std::size_t>(i)];
+        return e && e->id == id ? i : -1;
+    }
+
+    const UILayoutScope::Impl::Range* kidsOf(const UILayoutScope::Impl& s, int parentId)
+    {
+        if (!s.denseKids.empty())
+            return parentId >= 0 && static_cast<std::size_t>(parentId) < s.denseKids.size()
+                ? &s.denseKids[static_cast<std::size_t>(parentId)] : nullptr;
+        const auto it = s.kids.find(parentId);
+        return it == s.kids.end() ? nullptr : &it->second;
     }
 
     const UIElement* scopedFind(const UIWidgetTree& tree, int id)
@@ -1136,9 +1317,9 @@ namespace
     {
         const UILayoutScope::Impl* s = activeScope(tree);
         if (!s) return false;
-        const auto it = s->kids.find(parentId);
-        outKids  = it == s->kids.end() ? nullptr : s->order.data() + it->second.begin;
-        outCount = it == s->kids.end() ? 0 : it->second.count;
+        const UILayoutScope::Impl::Range* r = kidsOf(*s, parentId);
+        outKids  = r ? s->order.data() + r->begin : nullptr;
+        outCount = r ? r->count : 0;
         return true;
     }
 
@@ -1157,8 +1338,8 @@ namespace
     {
         const UILayoutScope::Impl* s = activeScope(tree);
         if (!s) return false;
-        const auto it = s->kids.find(parentId);
-        out = it == s->kids.end() ? 0 : it->second.count;
+        const UILayoutScope::Impl::Range* r = kidsOf(*s, parentId);
+        out = r ? r->count : 0;
         return true;
     }
 
@@ -1167,7 +1348,9 @@ namespace
         if (!canvas) return !s.hasCanvas;
         return s.hasCanvas &&
                canvas->scaleX == s.canvas.scaleX && canvas->scaleY == s.canvas.scaleY &&
-               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height;
+               canvas->width  == s.canvas.width  && canvas->height == s.canvas.height &&
+               canvas->safeLeft  == s.canvas.safeLeft  && canvas->safeTop    == s.canvas.safeTop &&
+               canvas->safeRight == s.canvas.safeRight && canvas->safeBottom == s.canvas.safeBottom;
     }
 
     LayoutMemo* memoFor(const UIWidgetTree& tree, const UIElement& e,
@@ -1176,13 +1359,49 @@ namespace
         UILayoutScope::Impl* s = activeScope(tree);
         if (!s || !s->values) return nullptr;
         if (canvasMatters && !sameCanvas(*s, canvas)) return nullptr;
-        const int i = scopedIndexOf(*s, e.id);
+        return memoIn(*s, e);
+    }
+
+    // True when element `i` or one above it was marked dirty after `at`.
+    bool staleSince(const UILayoutScope::Impl& s, int i, uint32_t at)
+    {
+        if (at > s.lastDirty || s.dirtyAt.empty()) return false;
+        for (std::size_t guard = 0; i >= 0 && guard <= s.elems.size(); ++guard)
+        {
+            if (s.dirtyAt[static_cast<std::size_t>(i)] > at) return true;
+            i = s.parentIdx[static_cast<std::size_t>(i)];
+        }
+        return false;
+    }
+
+    // Only reached while auto-size has marked something dirty.
+    void restartIfStale(UILayoutScope::Impl& s, int i, LayoutMemo& m)
+    {
+        uint32_t& at = s.memoAt[static_cast<std::size_t>(i)];
+        if (!m.have) at = s.stamp;   // nothing in it yet: it starts now
+        else if (staleSince(s, i, at)) { m = LayoutMemo{}; m.gen = s.gen; at = s.stamp; }
+    }
+
+    LayoutMemo* memoIn(UILayoutScope::Impl& s, const UIElement& e)
+    {
+        const int i = scopedIndexOf(s, e.id);
         // An element that is not THIS tree's (a copy, a probe the caller made
         // up) shares nothing with the table.
-        if (i < 0 || s->elems[static_cast<std::size_t>(i)] != &e) return nullptr;
-        LayoutMemo& m = s->memo[static_cast<std::size_t>(i)];
-        if (m.gen != s->gen) { m = LayoutMemo{}; m.gen = s->gen; }
+        if (i < 0 || s.elems[static_cast<std::size_t>(i)] != &e) return nullptr;
+        LayoutMemo& m = s.memo[static_cast<std::size_t>(i)];
+        if (m.gen != s.gen)
+        {
+            m = LayoutMemo{}; m.gen = s.gen;
+            if (!s.memoAt.empty()) s.memoAt[static_cast<std::size_t>(i)] = s.stamp;
+        }
+        else if (s.lastDirty != 0) restartIfStale(s, i, m);
         return &m;
+    }
+
+    UILayoutScope::Impl* memoScope(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
+    {
+        UILayoutScope::Impl* s = activeScope(tree);
+        return s && s->values && sameCanvas(*s, canvas) ? s : nullptr;
     }
 
     const GridSolved* scopedGrid(const UIWidgetTree& tree, const UIGrid& grid,
@@ -1192,9 +1411,17 @@ namespace
         UILayoutScope::Impl& s = *activeScope(tree);
         const int i = scopedIndexOf(s, grid.id);
         auto it = s.grids.find(i);
+        if (it != s.grids.end() && s.lastDirty != 0 && staleSince(s, i, s.gridAt[i]))
+        { s.grids.erase(it); it = s.grids.end(); }
         // Solved BEFORE it goes into the map: the solve asks for the grid's own
         // rect, which may solve an enclosing grid and insert that one first.
-        if (it == s.grids.end()) it = s.grids.emplace(i, solveGrid(tree, grid, canvas)).first;
+        if (it == s.grids.end())
+        {
+            const uint32_t at = s.stamp;
+            GridSolved g = solveGrid(tree, grid, canvas);
+            it = s.grids.insert_or_assign(i, std::move(g)).first;
+            s.gridAt[i] = at;
+        }
         return &it->second;
     }
 }
@@ -1209,25 +1436,65 @@ UILayoutScope::UILayoutScope(const UIWidgetTree& tree, const UIWidgetCanvas* can
     const std::size_t n = tree.elements.size();
     s.elems.resize(n);
     s.childPos.assign(n, -1);
-    s.index.reserve(n);
+    int maxId = -1, maxParent = -1;
+    bool negative = false;
     for (std::size_t i = 0; i < n; ++i)
     {
         const UIElement* e = tree.elements[i].get();
         s.elems[i] = e;
         if (!e) continue;
-        s.index.emplace(e->id, static_cast<int>(i));
-        ++s.kids[e->parentId].count;
+        maxId = std::max(maxId, e->id);
+        maxParent = std::max(maxParent, e->parentId);
+        negative |= e->id < 0 || e->parentId < 0;
     }
-    int at = 0;
-    for (auto& [parentId, r] : s.kids) { r.begin = at; at += r.count; r.count = 0; }
-    s.order.resize(static_cast<std::size_t>(at));
-    for (std::size_t i = 0; i < n; ++i)
+    // Dense when the largest id is within a few times the element count (ids
+    // come from a counter, so they nearly always are): plain arrays indexed by
+    // id instead of hash maps, which are a heap node per entry, rebuilt every
+    // frame, and a probe per question. First element with an id wins, exactly
+    // as `index` (emplace) decides. A parent id past the largest element id
+    // (a parent that is not in the tree) is still a valid key.
+    const int top = std::max(maxId, maxParent);
+    if (!negative && top >= 0 && static_cast<std::size_t>(top) <= 8 * n + 4096)
     {
-        const UIElement* e = s.elems[i];
-        if (!e) continue;
-        Impl::Range& r = s.kids[e->parentId];
-        s.childPos[i] = r.count;
-        s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+        s.denseIndex.assign(static_cast<std::size_t>(top) + 1, -1);
+        s.denseKids.assign(static_cast<std::size_t>(top) + 1, Impl::Range{});
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                if (s.denseIndex[static_cast<std::size_t>(e->id)] < 0)
+                    s.denseIndex[static_cast<std::size_t>(e->id)] = static_cast<int>(i);
+                ++s.denseKids[static_cast<std::size_t>(e->parentId)].count;
+            }
+        int at = 0;
+        for (Impl::Range& r : s.denseKids) { r.begin = at; at += r.count; r.count = 0; }
+        s.order.resize(static_cast<std::size_t>(at));
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                Impl::Range& r = s.denseKids[static_cast<std::size_t>(e->parentId)];
+                s.childPos[i] = r.count;
+                s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+            }
+    }
+    else
+    {
+        s.index.reserve(n);
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                s.index.emplace(e->id, static_cast<int>(i));
+                ++s.kids[e->parentId].count;
+            }
+        int at = 0;
+        for (auto& [parentId, r] : s.kids) { r.begin = at; at += r.count; r.count = 0; }
+        s.order.resize(static_cast<std::size_t>(at));
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                Impl::Range& r = s.kids[e->parentId];
+                s.childPos[i] = r.count;
+                s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+            }
     }
 
     s.prev = t_layoutScopes;
@@ -1242,9 +1509,14 @@ UILayoutScope::~UILayoutScope()
         if (*link == m_impl.get()) { *link = m_impl->prev; break; }
 }
 
-void UILayoutScope::memoizeValues()
+void UILayoutScope::memoizeValues(bool reuseAutoSize)
 {
+    const bool reuse = reuseAutoSize && m_impl->kept &&
+                       m_impl->memo.size() == m_impl->elems.size();
+    m_impl->kept = false;
     m_impl->values = true;
+    if (reuse) return;
+    m_impl->lastDirty = 0;   // every entry starts over below; nothing is stale
     m_impl->memo.assign(m_impl->elems.size(), LayoutMemo{});
     m_impl->forgetValues();
 }
@@ -1274,17 +1546,44 @@ namespace
             s->values = true;
             s->memo.assign(s->elems.size(), LayoutMemo{});
             s->forgetValues();
+            // Only auto-size marks parts dirty, so only it needs the parents.
+            const std::size_t n = s->elems.size();
+            s->dirtyAt.assign(n, 0u);
+            s->memoAt.assign(n, 0u);
+            s->stamp = s->lastDirty = 0;
+            s->parentIdx.assign(n, -1);
+            for (std::size_t i = 0; i < n; ++i)
+                if (const UIElement* e = s->elems[i]; e && e->parentId != 0)
+                    s->parentIdx[i] = scopedIndexOf(*s, e->parentId);
         }
         ~BorrowedMemo()
         {
             if (!s) return;
+            // Off for everyone else, but kept: every write auto-size made went
+            // through wrote(), so what is left is true of the tree as it now
+            // is, and memoizeValues(true) can take it over.
             s->values = false;
-            s->memo.clear();
-            s->grids.clear();
+            s->kept = true;
         }
-        // A size was written: if it changed, nothing remembered can be trusted.
-        void wrote(float before, float after) const
-        { if (s && before != after) s->forgetValues(); }
+        // `e`'s size was written. If it changed, what depends on it is forgotten:
+        // its own subtree (anchored to its rect), and when its parent lays its
+        // children out, the parent's whole subtree (the siblings move). Nothing
+        // above or beside that reads a child's size — a container that sizes
+        // itself to its content writes that size later, through here as well.
+        // Forgetting everything instead made the first frame of a new widget,
+        // where nearly every text measures itself, quadratic.
+        void wrote(const UIElement& e, float before, float after) const
+        {
+            if (!s || before == after) return;
+            int root = scopedIndexOf(*s, e.id);
+            if (root < 0 || s->elems[static_cast<std::size_t>(root)] != &e)
+            { s->forgetValues(); return; }   // not this tree's element: play safe
+            if (const int pi = s->parentIdx[static_cast<std::size_t>(root)];
+                pi >= 0 && s->elems[static_cast<std::size_t>(pi)]->laysOutChildren())
+                root = pi;
+            s->dirtyAt[static_cast<std::size_t>(root)] = ++s->stamp;
+            s->lastDirty = s->stamp;
+        }
     };
 }
 
@@ -1301,7 +1600,7 @@ void uiElementUnitScaleWalk(const UIWidgetTree& tree, const UIElement& e,
     {
         const UIElement* p = tree.find(cur->parentId);
         if (!p) return;
-        if (const auto* ref = dynamic_cast<const UIWidgetRef*>(p))
+        if (const auto* ref = uiCast<UIWidgetRef>(p))
         {
             if (ref->contentW <= 0.0f || ref->contentH <= 0.0f) return;
             // The ref's rect is that widget's screen, and its own scale mode
@@ -1404,11 +1703,23 @@ UIWidgetRect uiElementRect(const UIWidgetTree& tree, const UIElement& e,
     // Deeper than there are elements means the chain loops: the canvas, which
     // is what an element with no parent gets.
     if (t_rectNesting > tree.elements.size() + 1)
-        return { 0.0f, 0.0f, canvas ? canvas->width  : tree.canvasWidth,
-                             canvas ? canvas->height : tree.canvasHeight };
+        return canvasRectOf(tree, canvas);
     const RectNesting nesting;
     UIWidgetRect r = uiElementRectUnbounded(tree, e, canvas);
     applySizeBounds(tree, e, canvas, r);
+    if (e.type() == UIWidgetType::SafeArea)
+    {
+        // Clipped, not moved: whatever of it lies in the cut-off margin goes,
+        // and a safe area somebody made smaller than the screen stays that.
+        const UIWidgetRect cr = canvasRectOf(tree, canvas);
+        const float cw = cr.w, ch = cr.h;
+        const float os = static_cast<const UISafeArea&>(e).overscan * 0.01f;
+        const float x0 = std::max(r.x, cr.x + std::max(canvas ? canvas->safeLeft : 0.0f, cw * os));
+        const float y0 = std::max(r.y, cr.y + std::max(canvas ? canvas->safeTop  : 0.0f, ch * os));
+        const float x1 = std::min(r.x + r.w, cr.x + cw - std::max(canvas ? canvas->safeRight  : 0.0f, cw * os));
+        const float y1 = std::min(r.y + r.h, cr.y + ch - std::max(canvas ? canvas->safeBottom : 0.0f, ch * os));
+        r = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
+    }
     if (m) { m->rect = r; m->have |= LayoutMemo::kRect; }
     return r;
 }
@@ -1446,17 +1757,17 @@ UIWidgetRect rectUnboundedWalk(const UIWidgetTree& tree, const UIElement& e,
             // Three walks, because they are three different questions. A box
             // stacks along one axis; a list places by ITEM INDEX (the rows
             // before this one do not exist); a wrap box runs and breaks.
-            if (const auto* lv = dynamic_cast<const UIListView*>(p))
+            if (const auto* lv = uiCast<UIListView>(p))
                 return listSlotRect(tree, *lv, e, canvas);
-            if (const auto* wb = dynamic_cast<const UIWrapBox*>(p))
+            if (const auto* wb = uiCast<UIWrapBox>(p))
                 return wrapSlotRect(tree, *wb, &e, canvas);
-            if (const auto* gr = dynamic_cast<const UIGrid*>(p))
+            if (const auto* gr = uiCast<UIGrid>(p))
                 return gridSlotRect(tree, *gr, e, canvas);
-            if (const auto* tb = dynamic_cast<const UITabBox*>(p))
+            if (const auto* tb = uiCast<UITabBox>(p))
                 return tabSlotRect(tree, *tb, canvas);
-            if (const auto* sp = dynamic_cast<const UISplitter*>(p))
+            if (const auto* sp = uiCast<UISplitter>(p))
                 return splitSlotRect(tree, *sp, e, canvas);
-            if (const auto* ac = dynamic_cast<const UIAccordion*>(p))
+            if (const auto* ac = uiCast<UIAccordion>(p))
                 return accordionSlotRect(tree, *ac, e, canvas);
             return boxSlotRect(tree, *p, e, canvas);
         }
@@ -1679,7 +1990,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
     // the worst a stale entry can cost is a label one frame old.
     for (auto& e : tree.elements)
     {
-        auto* tabs = dynamic_cast<UITabBox*>(e.get());
+        auto* tabs = uiCast<UITabBox>(e.get());
         if (!tabs) continue;
         std::size_t pages = 0;
         forEachChild(tree, tabs->id, [&](const UIElement& c)
@@ -1727,8 +2038,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         const int axes = e->autoSizedAxes();
         if (axes & UIElement::kAxisX) e->sizeX = held(*e, e->sizeX, true);
         if (axes & UIElement::kAxisY) e->sizeY = held(*e, e->sizeY, false);
-        memo.wrote(wasX, e->sizeX);
-        memo.wrote(wasY, e->sizeY);
+        memo.wrote(*e, wasX, e->sizeX);
+        memo.wrote(*e, wasY, e->sizeY);
     }
 
     // Then the containers that size themselves to what is in them, INNERMOST
@@ -1737,7 +2048,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
     std::vector<std::pair<int, UIBoxBase*>> boxes;   // (depth, box)
     for (auto& ep : tree.elements)
     {
-        auto* box = dynamic_cast<UIBoxBase*>(ep.get());
+        auto* box = uiCast<UIBoxBase>(ep.get());
         if (!box || !box->sizeToContent) continue;
         int depth = 0, guard = 0;
         for (const UIElement* c = box;
@@ -1757,37 +2068,34 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         // A wrap box is measured by WRAPPING, not by stacking — and only on the
         // height. Its width is what the children are wrapped against, so
         // measuring that from them would be the question answering itself.
-        if (auto* wb = dynamic_cast<UIWrapBox*>(box))
+        if (auto* wb = uiCast<UIWrapBox>(box))
         {
             float content = 0.0f;
             wrapSlotRect(tree, *wb, nullptr, canvas, &content);
             float wus = 1.0f, wvs = 1.0f;
             uiElementUnitScale(tree, *wb, wus, wvs, canvas);
-            const float pad = std::max(0.0f, wb->padding);
             const float wasY = wb->sizeY;
-            wb->sizeY = held(*wb, content / std::max(1e-4f, wvs) + 2.0f * pad, false);
-            memo.wrote(wasY, wb->sizeY);
+            wb->sizeY = held(*wb, content / std::max(1e-4f, wvs) + wb->insetTop() + wb->insetBottom(), false);
+            memo.wrote(*wb, wasY, wb->sizeY);
             continue;
         }
         // A grid is measured by its TRACKS. Fixed and `auto` ones add up;
         // weighted ones count as nothing, exactly as a filling child counts as
         // nothing when a box measures itself — a share of the leftover is what
         // this is trying to compute.
-        if (auto* gr = dynamic_cast<UIGrid*>(box))
+        if (auto* gr = uiCast<UIGrid>(box))
         {
             const GridSolved sg = solveGrid(tree, *gr, canvas);
             float gus = 1.0f, gvs = 1.0f;
             uiElementUnitScale(tree, *gr, gus, gvs, canvas);
-            const float pad = std::max(0.0f, gr->padding);
             const float wasX = gr->sizeX, wasY = gr->sizeY;
-            gr->sizeX = held(*gr, sg.contentW / std::max(1e-4f, gus) + 2.0f * pad, true);
-            gr->sizeY = held(*gr, sg.contentH / std::max(1e-4f, gvs) + 2.0f * pad, false);
-            memo.wrote(wasX, gr->sizeX);
-            memo.wrote(wasY, gr->sizeY);
+            gr->sizeX = held(*gr, sg.contentW / std::max(1e-4f, gus) + gr->insetLeft() + gr->insetRight(), true);
+            gr->sizeY = held(*gr, sg.contentH / std::max(1e-4f, gvs) + gr->insetTop() + gr->insetBottom(), false);
+            memo.wrote(*gr, wasX, gr->sizeX);
+            memo.wrote(*gr, wasY, gr->sizeY);
             continue;
         }
         const bool  vert = box->stacksVertically();
-        const float pad  = std::max(0.0f, box->padding);
         const float gap  = std::max(0.0f, box->spacing);
         float along = 0.0f, across = 0.0f;
         int   count = 0;
@@ -1805,13 +2113,104 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
                                            : cp.sizeY + slotPadY(cp));
         });
         if (count > 1) along += gap * static_cast<float>(count - 1);
-        const float w = (vert ? across : along) + 2.0f * pad;
-        const float h = (vert ? along : across) + 2.0f * pad;
+        const float w = (vert ? across : along) + box->insetLeft() + box->insetRight();
+        const float h = (vert ? along : across) + box->insetTop() + box->insetBottom();
         const float wasX = box->sizeX, wasY = box->sizeY;
         box->sizeX = held(*box, w, true);
         box->sizeY = held(*box, h, false);
-        memo.wrote(wasX, box->sizeX);
-        memo.wrote(wasY, box->sizeY);
+        memo.wrote(*box, wasX, box->sizeX);
+        memo.wrote(*box, wasY, box->sizeY);
+    }
+}
+
+namespace
+{
+    struct ClipEdges { float x0, y0, x1, y1; };
+
+    // The clip `p` hands its children: its own rect when it clips (less a
+    // header band it keeps), cut by what everything above it hands down.
+    // Kept as edges, so the order the clips are met in cannot change the
+    // result — which is what lets each element's answer be remembered and
+    // reused by all of its children.
+    bool childClipOf(const UIWidgetTree& tree, const UIElement& p,
+                     const UIWidgetCanvas* canvas, ClipEdges& out, int depth)
+    {
+        LayoutMemo* m = memoFor(tree, p, canvas, true);
+        std::array<float, 4>* slot = nullptr;
+        if (m)
+        {
+            UILayoutScope::Impl& sc = *activeScope(tree);
+            if (sc.clipEdges.size() != sc.memo.size()) sc.clipEdges.assign(sc.memo.size(), {});
+            slot = &sc.clipEdges[static_cast<std::size_t>(m - sc.memo.data())];
+            if (m->have & LayoutMemo::kChildClip)
+            {
+                out = { (*slot)[0], (*slot)[1], (*slot)[2], (*slot)[3] };
+                return (m->bits & LayoutMemo::kBitClip) != 0;
+            }
+        }
+        bool any = false;
+        ClipEdges acc{};
+        if (p.clipChildren)
+        {
+            UIWidgetRect r = uiElementRect(tree, p, canvas);
+            // A parent may keep a band of its own rect for itself — a table's
+            // header is the one that does. Its children are cut off BELOW that
+            // band, or a row scrolled half out of view paints over the titles.
+            if (const float ti = p.childClipTopInset(); ti > 0.0f)
+            {
+                float pus = 1.0f, pvs = 1.0f;
+                uiElementUnitScale(tree, p, pus, pvs, canvas);
+                const float d = std::min(ti * pvs, r.h);
+                r.y += d;
+                r.h  = std::max(0.0f, r.h - d);
+            }
+            acc = { r.x, r.y, r.x + r.w, r.y + r.h };
+            any = true;
+        }
+        // Bounded by the element count, so a cycle in a hand-edited file
+        // cannot recurse forever.
+        if (p.parentId != 0 && depth < static_cast<int>(tree.elements.size()))
+            if (const UIElement* up = tree.find(p.parentId))
+            {
+                ClipEdges a{};
+                if (childClipOf(tree, *up, canvas, a, depth + 1))
+                {
+                    if (!any) acc = a;
+                    else acc = { std::max(acc.x0, a.x0), std::max(acc.y0, a.y0),
+                                 std::min(acc.x1, a.x1), std::min(acc.y1, a.y1) };
+                    any = true;
+                }
+            }
+        if (m)
+        {
+            // The recursion above may have grown the table; find the slot again.
+            UILayoutScope::Impl& sc = *activeScope(tree);
+            slot = &sc.clipEdges[static_cast<std::size_t>(m - sc.memo.data())];
+            *slot = { acc.x0, acc.y0, acc.x1, acc.y1 };
+            if (any) m->bits |= LayoutMemo::kBitClip; else m->bits = static_cast<uint8_t>(m->bits & ~LayoutMemo::kBitClip);
+            m->have |= LayoutMemo::kChildClip;
+        }
+        out = acc;
+        return any;
+    }
+
+    // Whether `p` or anything above it is turned.
+    bool chainRotates(const UIWidgetTree& tree, const UIElement& p, int depth)
+    {
+        LayoutMemo* m = memoFor(tree, p, nullptr, false);
+        if (m && (m->have & LayoutMemo::kChainRot)) return (m->bits & LayoutMemo::kBitRot) != 0;
+        // Exactly zero, not "small": a chain of tiny angles still adds up to
+        // one the full walk below has to see.
+        bool rot = p.rotation != 0.0f;
+        if (!rot && p.parentId != 0 && depth < static_cast<int>(tree.elements.size()))
+            if (const UIElement* up = tree.find(p.parentId))
+                rot = chainRotates(tree, *up, depth + 1);
+        if (m)
+        {
+            if (rot) m->bits |= LayoutMemo::kBitRot; else m->bits = static_cast<uint8_t>(m->bits & ~LayoutMemo::kBitRot);
+            m->have |= LayoutMemo::kChainRot;
+        }
+        return rot;
     }
 }
 
@@ -1819,50 +2218,30 @@ bool uiElementClipRect(const UIWidgetTree& tree, const UIElement& e,
                        UIWidgetRect& out, const UIWidgetCanvas* canvas)
 {
     bool any = false;
-    UIWidgetRect acc{};
+    ClipEdges acc{};
     // A text field clips its OWN content, without anyone having to tick a box:
     // text longer than the field scrolls sideways under the caret, and glyphs
     // that scrolled out have to stop at the edge instead of spilling across
     // whatever sits next to the field.
     if (e.type() == UIWidgetType::TextInput)
     {
-        acc = uiElementRect(tree, e, canvas);
+        const UIWidgetRect r = uiElementRect(tree, e, canvas);
+        acc = { r.x, r.y, r.x + r.w, r.y + r.h };
         any = true;
     }
-    // Walk up. The chain is short (a UI tree is shallow) and bounded by the
-    // element count, so a cycle in a hand-edited file cannot hang this.
-    int guard = 0;
-    const UIElement* cur = &e;
-    while (cur->parentId != 0 && guard++ < static_cast<int>(tree.elements.size()) + 1)
-    {
-        const UIElement* p = tree.find(cur->parentId);
-        if (!p) break;
-        if (p->clipChildren)
+    if (e.parentId != 0)
+        if (const UIElement* p = tree.find(e.parentId))
         {
-            UIWidgetRect r = uiElementRect(tree, *p, canvas);
-            // A parent may keep a band of its own rect for itself — a table's
-            // header is the one that does. Its children are cut off BELOW that
-            // band, or a row scrolled half out of view paints over the titles.
-            if (const float ti = p->childClipTopInset(); ti > 0.0f)
+            ClipEdges a{};
+            if (childClipOf(tree, *p, canvas, a, 0))
             {
-                float pus = 1.0f, pvs = 1.0f;
-                uiElementUnitScale(tree, *p, pus, pvs, canvas);
-                const float d = std::min(ti * pvs, r.h);
-                r.y += d;
-                r.h  = std::max(0.0f, r.h - d);
-            }
-            if (!any) { acc = r; any = true; }
-            else
-            {
-                const float x0 = std::max(acc.x, r.x), y0 = std::max(acc.y, r.y);
-                const float x1 = std::min(acc.x + acc.w, r.x + r.w);
-                const float y1 = std::min(acc.y + acc.h, r.y + r.h);
-                acc.x = x0; acc.y = y0; acc.w = x1 - x0; acc.h = y1 - y0;
+                if (!any) acc = a;
+                else acc = { std::max(acc.x0, a.x0), std::max(acc.y0, a.y0),
+                             std::min(acc.x1, a.x1), std::min(acc.y1, a.y1) };
+                any = true;
             }
         }
-        cur = p;
-    }
-    if (any) out = acc;
+    if (any) out = { acc.x0, acc.y0, acc.x1 - acc.x0, acc.y1 - acc.y0 };
     return any;
 }
 
@@ -1894,10 +2273,7 @@ std::vector<UISnapLine> uiSnapCandidates(const UIWidgetTree& tree, const UIEleme
     }
     else
     {
-        UIWidgetRect c{};
-        c.w = canvas ? canvas->width  : tree.canvasWidth;
-        c.h = canvas ? canvas->height : tree.canvasHeight;
-        push(c, 0);
+        push(canvasRectOf(tree, canvas), 0);
     }
 
     for (const auto& sp : tree.elements)
@@ -2000,23 +2376,27 @@ bool uiElementEffectiveVisible(const UIWidgetTree& tree, const UIElement& e)
 
 void uiUpdateScrollExtents(UIWidgetTree& tree)
 {
+    // Whether anything a rect depends on moved; if so, the values auto-size
+    // left in an open scope are not true any more (memoizeValues(true)).
+    bool moved = false;
+    const auto setF = [&moved](float& field, float v) { moved |= field != v; field = v; };
     for (auto& bp : tree.elements)
     {
         // A list measures itself from its item COUNT, not from its children —
         // the whole point is that most of them are not there. Its clamp is the
         // scroll box's, though, so both end up at the same last line.
-        if (auto* lv = dynamic_cast<UIListView*>(bp.get()))
+        if (auto* lv = uiCast<UIListView>(bp.get()))
         {
-            lv->contentExtent = lv->measuredExtent();
-            lv->scrollOffset  = std::clamp(lv->scrollOffset, 0.0f, lv->maxScroll());
+            setF(lv->contentExtent, lv->measuredExtent());
+            setF(lv->scrollOffset, std::clamp(lv->scrollOffset, 0.0f, lv->maxScroll()));
             continue;
         }
         // A tree measures itself from the rows its folds leave visible — the
         // same idea as the list's count, with the fold state in the sum.
-        if (auto* tv = dynamic_cast<UITreeView*>(bp.get()))
+        if (auto* tv = uiCast<UITreeView>(bp.get()))
         {
-            tv->contentExtent = tv->measuredExtent();
-            tv->scrollOffset  = std::clamp(tv->scrollOffset, 0.0f, tv->maxScroll());
+            setF(tv->contentExtent, tv->measuredExtent());
+            setF(tv->scrollOffset, std::clamp(tv->scrollOffset, 0.0f, tv->maxScroll()));
             continue;
         }
         // An accordion measures the same walk twice over: what its headings say
@@ -2024,8 +2404,9 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         // made of, so the caches render() draws from are filled HERE — after
         // auto-size, so a body that measured itself this frame is already the
         // right height, and before any rect is asked for.
-        if (auto* acc = dynamic_cast<UIAccordion*>(bp.get()))
+        if (auto* acc = uiCast<UIAccordion>(bp.get()))
         {
+            const std::vector<float> bodiesBefore = std::move(acc->sectionBodies);
             acc->sectionBodies.clear();
             std::size_t sections = 0;
             forEachChild(tree, acc->id, [&](const UIElement& cp)
@@ -2036,6 +2417,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
                 acc->sectionBodies.push_back(cp.sizeY);
             });
             acc->sectionLabels.resize(sections);
+            moved |= acc->sectionBodies != bodiesBefore;
             const int n = static_cast<int>(acc->sectionBodies.size());
             if (n > UIAccordion::kMaxSections && !acc->warnedOverflow)
             {
@@ -2044,13 +2426,13 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
                                     "32-bit mask: everything past the 32nd stays folded.",
                             acc->name.c_str(), n);
             }
-            acc->contentExtent = UIAccordion::contentHeight(
+            setF(acc->contentExtent, UIAccordion::contentHeight(
                 acc->headerHeight, acc->spacing, acc->sectionBodies,
-                acc->effectiveMask(n));
-            acc->scrollOffset = std::clamp(acc->scrollOffset, 0.0f, acc->maxScroll());
+                acc->effectiveMask(n)));
+            setF(acc->scrollOffset, std::clamp(acc->scrollOffset, 0.0f, acc->maxScroll()));
             continue;
         }
-        auto* sb = dynamic_cast<UIScrollBox*>(bp.get());
+        auto* sb = uiCast<UIScrollBox>(bp.get());
         if (!sb) continue;
         // The stacked height of the visible children, in the same terms the
         // slot algorithm uses: own size unless the slot fills, plus the gaps.
@@ -2065,9 +2447,11 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
             if (cp.slotFill <= 0.0f) total += cp.sizeY + slotPadY(cp);
         });
         if (count > 1) total += std::max(0.0f, sb->spacing) * static_cast<float>(count - 1);
-        sb->contentExtent = total;
-        sb->scrollOffset = std::clamp(sb->scrollOffset, 0.0f, sb->maxScroll());
+        setF(sb->contentExtent, total);
+        setF(sb->scrollOffset, std::clamp(sb->scrollOffset, 0.0f, sb->maxScroll()));
     }
+    if (moved)
+        if (UILayoutScope::Impl* s = activeScope(tree)) s->kept = false;
 }
 
 // Any element that says it scrolls — the scroll box and the list view today.
@@ -2123,8 +2507,12 @@ constexpr float kPi = 3.14159265358979323846f;
 bool uiElementRotation(const UIWidgetTree& tree, const UIElement& e,
                        UIRotation& out, const UIWidgetCanvas* canvas)
 {
-    // Anything to do at all? Walk the chain once looking for a non-zero angle;
-    // almost every element in almost every widget leaves here.
+    // Anything to do at all? Almost every element in almost every widget
+    // leaves here, from a remembered answer per element.
+    if (e.rotation == 0.0f &&
+        (e.parentId == 0 || [&]{ const UIElement* p = tree.find(e.parentId);
+                                 return !p || !chainRotates(tree, *p, 0); }()))
+        return false;
     float total = e.rotation;
     {
         int guard = 0;
@@ -2274,23 +2662,52 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         o["anchorMax"] = { e.anchorMaxX, e.anchorMaxY };
     }
     if (!e.material.empty()) o["material"] = e.material;
+    for (const UIElement::PartMaterial& p : e.partMaterials)
+        if (!p.material.empty()) o["partMaterials"][p.part] = p.material;
+    // Only once there are any, so a widget saved before this existed is the
+    // same bytes after a load and a save.
+    if (!e.materialParams.empty())
+    {
+        nlohmann::json ps = nlohmann::json::object();
+        for (const UIElement::MaterialParam& p : e.materialParams)
+            ps[p.name] = { p.value[0], p.value[1], p.value[2], p.value[3] };
+        o["materialParams"] = std::move(ps);
+    }
     if (!e.texture.empty())  o["texture"]  = e.texture;
     if (!e.font.empty())     o["font"]     = e.font;
     if (!e.hitTestable)      o["hitTestable"] = false;
+    if (e.takesPointer)      o["takesPointer"] = true;
     if (e.windowDrag)        o["windowDrag"] = true;
     // Written only when it says something, so every widget authored before
     // tooltips existed saves byte-identical.
     if (!e.tooltip.empty())  o["tooltip"] = e.tooltip;
+    if (!e.hoverSound.empty()) o["hoverSound"] = e.hoverSound;
+    if (!e.clickSound.empty()) o["clickSound"] = e.clickSound;
+    if (!e.focusSound.empty()) o["focusSound"] = e.focusSound;
     if (e.clipChildren)      o["clipChildren"] = true;
     if (e.focusFrame)        o["focusFrame"] = true;
     if (e.acceptsDrop)       o["acceptsDrop"] = true;
     if (e.draggable)         o["draggable"] = true;
     if (!e.dragPayload.empty()) o["dragPayload"] = e.dragPayload;
     if (e.renderOpacity < 1.0f) o["renderOpacity"] = e.renderOpacity;
+    if (e.textAlign >= 0)    o["textAlign"] = e.textAlign;
     // Written only when there IS one, like every other addition to this list:
     // 0 is the old behaviour, so a widget that never asked for a transition
     // saves byte-identical.
     if (e.transition > 0.0f) o["transition"] = e.transition;
+    // Same rule again, per state and per value: only what was set is written.
+    for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+    {
+        const UIStateEffect& fx = e.stateEffects[s];
+        if (!fx.active()) continue;
+        nlohmann::json& j = o["stateEffects"][kUIEffectStateKeys[s]];
+        if (fx.scale != 1.0f) j["scale"] = fx.scale;
+        if (fx.tint.a > 0.0f) j["tint"] = { fx.tint.r, fx.tint.g, fx.tint.b, fx.tint.a };
+        if (fx.offsetX != 0.0f || fx.offsetY != 0.0f) j["offset"] = { fx.offsetX, fx.offsetY };
+        if (fx.glow.a > 0.0f) j["glow"] = { fx.glow.r, fx.glow.g, fx.glow.b, fx.glow.a };
+        if (fx.sheen > 0.0f)      j["sheen"] = fx.sheen;
+        if (fx.desaturate > 0.0f) j["desaturate"] = fx.desaturate;
+    }
     // Same rule, and here it matters twice over: 0 means "take my place from the
     // tree", which is what every element authored before Tab Index existed does.
     if (e.tabIndex != 0)     o["tabIndex"] = e.tabIndex;
@@ -2379,6 +2796,12 @@ nlohmann::json uiElementToJsonObj(const UIElement& e)
         for (const auto& [prop, key] : e.textKeys) keys[prop] = key;
         o["textKeys"] = std::move(keys);
     }
+    if (!e.varBindings.empty())
+    {
+        nlohmann::json vars = nlohmann::json::object();
+        for (const auto& [prop, var] : e.varBindings) vars[prop] = var;
+        o["varBindings"] = std::move(vars);
+    }
     // Only when switched ON, like everything else optional here — so a widget
     // authored before styles existed still saves byte-identically. That the key
     // then cannot tell "predates styles" from "switched off" is fine: both mean
@@ -2426,18 +2849,53 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
     e->layer    = o.value("layer", 0);
     e->visible  = o.value("visible", true);
     e->material = o.value("material", std::string());
+    if (const auto pm = o.find("partMaterials"); pm != o.end() && pm->is_object())
+        for (const auto& [part, path] : pm->items())
+            if (path.is_string()) e->partMaterials.push_back({ part, path.get<std::string>(), {} });
+    if (const auto ps = o.find("materialParams"); ps != o.end() && ps->is_object())
+        for (auto it = ps->begin(); it != ps->end(); ++it)
+        {
+            UIElement::MaterialParam p; p.name = it.key();
+            if (it.value().is_array())
+                for (size_t k = 0; k < 4 && k < it.value().size(); ++k)
+                    if (it.value()[k].is_number()) p.value[k] = it.value()[k].get<float>();
+            e->materialParams.push_back(std::move(p));
+        }
     e->texture  = o.value("texture", std::string());
     e->font     = o.value("font", std::string());
     e->hitTestable   = o.value("hitTestable", true);
+    e->takesPointer  = o.value("takesPointer", false);
     e->windowDrag    = o.value("windowDrag", false);
     e->tooltip       = o.value("tooltip", std::string());
+    e->hoverSound    = o.value("hoverSound", std::string());
+    e->clickSound    = o.value("clickSound", std::string());
+    e->focusSound    = o.value("focusSound", std::string());
     e->clipChildren  = o.value("clipChildren", false);
     e->focusFrame    = o.value("focusFrame", false);
     e->acceptsDrop   = o.value("acceptsDrop", false);
     e->draggable     = o.value("draggable", false);
     e->dragPayload   = o.value("dragPayload", std::string{});
     e->renderOpacity = o.value("renderOpacity", 1.0f);
+    e->textAlign     = std::clamp(o.value("textAlign", -1), -1, 2);
     e->transition    = std::max(0.0f, o.value("transition", 0.0f));
+    if (const auto fxs = o.find("stateEffects"); fxs != o.end() && fxs->is_object())
+        for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+        {
+            const auto j = fxs->find(kUIEffectStateKeys[s]);
+            if (j == fxs->end() || !j->is_object()) continue;
+            UIStateEffect& fx = e->stateEffects[s];
+            fx.scale = std::max(0.0f, j->value("scale", 1.0f));
+            if (const auto t = j->find("tint"); t != j->end() && t->is_array() && t->size() == 4)
+                fx.tint = { (*t)[0].get<float>(), (*t)[1].get<float>(),
+                            (*t)[2].get<float>(), (*t)[3].get<float>() };
+            if (const auto off = j->find("offset"); off != j->end() && off->is_array() && off->size() == 2)
+            { fx.offsetX = (*off)[0].get<float>(); fx.offsetY = (*off)[1].get<float>(); }
+            if (const auto g = j->find("glow"); g != j->end() && g->is_array() && g->size() == 4)
+                fx.glow = { (*g)[0].get<float>(), (*g)[1].get<float>(),
+                            (*g)[2].get<float>(), (*g)[3].get<float>() };
+            fx.sheen      = std::clamp(j->value("sheen", 0.0f), 0.0f, 1.0f);
+            fx.desaturate = std::clamp(j->value("desaturate", 0.0f), 0.0f, 1.0f);
+        }
     e->tabIndex      = o.value("tabIndex", 0);
     e->enabled       = o.value("enabled", true);
     e->slotFill      = o.value("slotFill", 0.0f);
@@ -2501,6 +2959,10 @@ std::unique_ptr<UIElement> uiElementFromJsonObj(const nlohmann::json& o)
         for (auto it = keys->begin(); it != keys->end(); ++it)
             if (it.value().is_string())
                 e->setTextKey(it.key(), it.value().get<std::string>());
+    if (const auto vars = o.find("varBindings"); vars != o.end() && vars->is_object())
+        for (auto it = vars->begin(); it != vars->end(); ++it)
+            if (it.value().is_string())
+                e->setVarBinding(it.key(), it.value().get<std::string>());
     // Missing means FALSE here, against the field's own default of true: an
     // element that predates styles kept the colours somebody typed into it, and
     // opening that widget must not repaint it. New elements are constructed, not
@@ -2537,6 +2999,7 @@ std::string uiWidgetTreeToJson(const UIWidgetTree& tree)
     // byte-identical to before descriptions existed.
     if (!tree.description.empty()) j["description"] = tree.description;
     if (!tree.themeAsset.empty())  j["themeAsset"]  = tree.themeAsset;
+    if (tree.startFocus != 0)      j["startFocus"]  = tree.startFocus;
 
     // The knobs this widget offers its hosts. Only once it declares one, so a
     // page (which is every widget authored before components existed) saves
@@ -2663,6 +3126,7 @@ bool widgetTreeFromText(const std::string& json, UIWidgetTree& out,
     t.nextId       = j.value("nextId", 1);
     t.description  = j.value("description", std::string());
     t.themeAsset   = j.value("themeAsset", std::string());
+    t.startFocus   = j.value("startFocus", 0);
 
     if (const auto jp = j.find("params"); jp != j.end() && jp->is_array())
         for (const auto& o : *jp)
@@ -2780,7 +3244,7 @@ bool widgetTreeFromText(const std::string& json, UIWidgetTree& out,
         label->sizeX = label->sizeY = 0.0f;
         // A caption must never swallow the click meant for the button under it.
         label->hitTestable = false;
-        if (auto* txt = dynamic_cast<UIText*>(label.get()))
+        if (auto* txt = uiCast<UIText>(label.get()))
         {
             txt->text     = lc.text;
             txt->fontSize = lc.fontSize;
@@ -2975,6 +3439,7 @@ const char* surfacePropOf(const UIElement& e)
     case UIWidgetType::ComboBox:    return "Back Color";
     case UIWidgetType::ListView:    return "Back Color";
     case UIWidgetType::ProgressBar: return "Back Color";
+    case UIWidgetType::Toast:       return "Back Color";
     case UIWidgetType::TabBox:      return "Tab Color";
     // The heading band, not the body: the body is whatever the author put in
     // the section and has its own surface, and the only text an accordion draws
@@ -3005,6 +3470,7 @@ const char* textPropOf(const UIElement& e)
     case UIWidgetType::DatePicker: return "Text Color";
     case UIWidgetType::RadioButton: return "Text Color";
     case UIWidgetType::TreeView:   return "Text Color";
+    case UIWidgetType::Toast:      return "Text Color";
     default:                      return nullptr;
     }
 }
@@ -3060,8 +3526,14 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
         const char* againstProp = nullptr;
         std::vector<const UIElement*> chain;
         int guard = 0;
+        // A PICTURE under the text: a textured Image drawn before it in the
+        // same parent, at any level on the way up (the parchment under a card's
+        // text). Its colours are in the texture, which this check cannot read,
+        // and measuring against whatever lies behind the picture would report
+        // a number about a place the text does not stand on. Not judged.
+        bool onPicture = false;
         for (const UIElement* c = &e;
-             c && guard++ <= static_cast<int>(tree.elements.size());)
+             c && !onPicture && guard++ <= static_cast<int>(tree.elements.size());)
         {
             if (const char* sp = surfacePropOf(*c))
             {
@@ -3072,8 +3544,16 @@ std::vector<UIContrastFinding> uiCheckContrast(const UIWidgetTree& tree,
                 // Opaque: nothing behind it can show through, so stop.
                 if (colorProp(*c, sp).a >= 0.999f) break;
             }
+            for (const auto& sp : tree.elements)
+            {
+                if (!sp || sp.get() == c) break;
+                if (sp->parentId == c->parentId && sp->type() == UIWidgetType::Image &&
+                    sp->visible && !sp->texture.empty())
+                { onPicture = true; break; }
+            }
             c = c->parentId != 0 ? tree.find(c->parentId) : nullptr;
         }
+        if (onPicture) continue;
         glm::vec4 back = backdrop;
         back.a = 1.0f;
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
@@ -3187,7 +3667,7 @@ std::vector<int> uiElementsFromClipboard(UIWidgetTree& tree, const std::string& 
     if (parentId != 0)
     {
         const UIElement* p = tree.find(parentId);
-        if (!p || !p->acceptsChildren()) return out;
+        if (!p || p->refusesChildren()) return out;
     }
     const nlohmann::json& arr = j.value("elements", nlohmann::json::array());
     if (!arr.is_array() || arr.empty()) return out;
@@ -3271,8 +3751,7 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
         }
         else
         {
-            frame.w = canvas ? canvas->width  : tree.canvasWidth;
-            frame.h = canvas ? canvas->height : tree.canvasHeight;
+            frame = canvasRectOf(tree, canvas);
         }
     }
 
@@ -3341,6 +3820,588 @@ int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp o
     }
     }
     return moved;
+}
+
+
+// How far each state is in, indexed by UIEffectState: the blended amounts where
+// a manager drives them (an element with a Transition), else 0 or 1.
+static void stateEffectWeights(const UIWidgetTree& tree, const UIElement& e,
+                               const UIElementRenderState& st, float* w)
+{
+	w[static_cast<int>(UIEffectState::Hovered)]  = st.hoverAmount();
+	w[static_cast<int>(UIEffectState::Pressed)]  = st.pressAmount();
+	w[static_cast<int>(UIEffectState::Focused)]  =
+		st.focusT >= 0.0f ? st.focusT : (st.focused ? 1.0f : 0.0f);
+	w[static_cast<int>(UIEffectState::Disabled)] =
+		st.disabledT >= 0.0f ? st.disabledT : (uiElementEffectiveEnabled(tree, e) ? 0.0f : 1.0f);
+}
+
+UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
+                                const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                                const UIElementRenderState& st)
+{
+	bool any = false;
+	for (const UIStateEffect& fx : e.stateEffects) any = any || fx.active();
+	if (!any) return {};                        // nearly every element, every frame
+
+	float w[static_cast<int>(UIEffectState::COUNT)];
+	stateEffectWeights(tree, e, st, w);
+	float scale = 1.0f, ox = 0.0f, oy = 0.0f;
+	for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+	{
+		const UIStateEffect& fx = e.stateEffects[s];
+		scale *= 1.0f + (fx.scale - 1.0f) * w[s];
+		ox += fx.offsetX * w[s];
+		oy += fx.offsetY * w[s];
+	}
+	if (scale == 1.0f && ox == 0.0f && oy == 0.0f) return {};
+
+	float eus = 1.0f, evs = 1.0f;
+	uiElementUnitScale(tree, e, eus, evs, &canvas);
+	const glm::vec2 centre((rect.x + rect.w * 0.5f) * canvas.scaleX,
+	                       (rect.y + rect.h * 0.5f) * canvas.scaleY);
+	return { scale, centre * (1.0f - scale)
+	                + glm::vec2(ox * canvas.scaleX * eus, oy * canvas.scaleY * evs) };
+}
+
+bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e, const UIWidgetRect& rect,
+                   const UIWidgetCanvas& canvas, const UIElementRenderState& st,
+                   const HE::UUID& matId, std::vector<UIRenderObject>& out, UIEmitted* info)
+{
+	const float sx = canvas.scaleX;
+	const float sy = canvas.scaleY;
+	// Rect in pixels.
+	HE::UIWidgetRect px;
+	px.x = rect.x * sx; px.y = rect.y * sy;
+	px.w = rect.w * sx; px.h = rect.h * sy;
+
+	// Cut off by a clipping ancestor? An element with nothing left of it
+	// is dropped here rather than handed to the backend to scissor
+	// away — that covers both an empty clip rect (clippers that do not
+	// overlap each other) and a rect that simply misses this element,
+	// which is every row of a list that is scrolled out of view.
+	HE::UIWidgetRect clip{};
+	const bool clipped = HE::uiElementClipRect(tree, e, clip, &canvas);
+	if (clipped)
+	{
+		if (clip.w <= 0.0f || clip.h <= 0.0f) return false;
+		if (rect.x + rect.w <= clip.x || rect.x >= clip.x + clip.w ||
+		    rect.y + rect.h <= clip.y || rect.y >= clip.y + clip.h) return false;
+	}
+
+	// The element draws itself (quads + glyphs) into `out`. The scale
+	// handed over turns one of THIS element's units into a pixel, so an
+	// embedded widget's factor belongs in it: its rect is already
+	// scaled, and a font size that is not would come out 1/factor too
+	// big — the one part of an element that is not a rectangle.
+	float eus = 1.0f, evs = 1.0f;
+	HE::uiElementUnitScale(tree, e, eus, evs, &canvas);
+	// ── The drop shadow, emitted BEFORE the element ──────────────────
+	// It is the element's own shape once more, in one colour, offset and
+	// softened — a quad like any other, which is why "Schicht 0" needs
+	// no blur pass and works in every backend.
+	//
+	// Before render() so it lands UNDER this element's own quads and
+	// over everything drawn earlier, which is where a shadow belongs;
+	// the vector is appended to, never inserted into.
+	//
+	// Grown by the blur on every side: the falloff reaches that far past
+	// the shape, and a quad cut off at the shape's edge would show the
+	// shadow as a hard line. The shader measures the shape against a box
+	// inset by exactly that much (see UIRenderObject::blur).
+	const size_t emitStart = out.size();
+	if (e.shadow && e.hasSurfaceStyle() && e.shadowColor.a > 0.001f)
+	{
+		const float blurPx = std::max(0.0f, e.shadowBlur * sy * evs);
+		UIRenderObject sh;
+		// The offset is a length on each axis and takes that axis's
+		// factor; the blur is one number and follows the radius.
+		sh.position = { px.x + e.shadowOffsetX * sx * eus - blurPx,
+		                px.y + e.shadowOffsetY * sy * evs - blurPx };
+		sh.size     = { px.w + 2.0f * blurPx, px.h + 2.0f * blurPx };
+		sh.color    = e.shadowColor;
+		sh.type     = 0;
+		sh.cornerRadius = e.cornerRadius * (sy * evs);
+		sh.blur     = blurPx;
+		out.push_back(std::move(sh));
+	}
+	const size_t firstQuad = out.size();
+	// A material with no path on the element is the one its state effects
+	// generated (WidgetManager::resolveElementAssets): light, drawn on a quad
+	// of its own OVER the element's — the surface keeps its texture, border,
+	// gradient and corners, which a material in its place would all replace.
+	const bool fxOverlay = matId != HE::UUID{} && e.material.empty();
+	e.render(px, st, fxOverlay ? HE::UUID{} : matId, sy * evs, out);
+	if (fxOverlay && out.size() > firstQuad)
+	{
+		UIRenderObject light;
+		light.position        = { px.x, px.y };
+		light.size            = { px.w, px.h };
+		light.materialAssetId = matId;
+		light.cornerRadius    = e.cornerRadius * (sy * evs);   // the outline the light is cut to
+		out.push_back(std::move(light));
+	}
+
+	// ── The element's state, handed to its material (D5 Schicht 1) ───
+	// Stamped onto the quads that actually carry the material, not onto
+	// the first quad like the border: the border asks "which quad is the
+	// surface", this asks "which quad will a shader read it in", and a
+	// widget that draws its material on a second quad still means it.
+	//
+	// Through hoverAmount()/pressAmount(), never the raw hoverT/pressT:
+	// those carry the -1 "nobody is driving this" sentinel, and a
+	// negative hover in a shader is a black button.
+	if (matId != HE::UUID{} || !e.partMaterials.empty())
+	{
+		// The same four amounts the state effects blend by, so a focus or a
+		// disable that eases on the quad eases in the shader too. Disabled
+		// through the ancestors: a button in a disabled form IS disabled.
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		glm::vec4 state(w[0], w[1], w[2], w[3]);
+		// A material never sees its quad's alpha (it gets the colour's rgb), so
+		// the light of a fading element is faded here: all of it is
+		// proportional to the state.
+		if (fxOverlay) state *= HE::uiElementEffectiveOpacity(tree, e);
+		// …the element's own material, or one of its parts' (a knob's).
+		const auto ofThisElement = [&](const HE::UUID& id)
+		{
+			if (id == HE::UUID{}) return false;
+			if (id == matId) return true;
+			for (const UIElement::PartMaterial& p : e.partMaterials) if (p.id == id) return true;
+			return false;
+		};
+		for (size_t qi = firstQuad; qi < out.size(); ++qi)
+			if (ofThisElement(out[qi].materialAssetId)) out[qi].uiState = state;
+	}
+
+	// ── The border, stamped onto the element's SURFACE ────────────────
+	// Only the FIRST quad an element emits, and only when it covers the
+	// element's whole rect. That is the background — the surface the
+	// border belongs to. Stamping every quad would outline a progress
+	// bar's fill as well as its track, and a slider's handle as well as
+	// its groove; testing the rect is what tells a background apart from
+	// a part drawn on top of one, without any widget type knowing that
+	// borders exist.
+	if ((e.maxCornerRadius() > 0.0f || e.borderWidth > 0.0f || e.gradient ||
+	     e.innerShadow) && out.size() > firstQuad)
+	{
+		UIRenderObject& first = out[firstQuad];
+		const bool coversRect =
+			first.type == 0 &&
+			std::abs(first.position.x - px.x) < 0.5f &&
+			std::abs(first.position.y - px.y) < 0.5f &&
+			std::abs(first.size.x - px.w)     < 0.5f &&
+			std::abs(first.size.y - px.h)     < 0.5f;
+		if (coversRect)
+		{
+			// A length, so it scales with the canvas — and clamped the
+			// way the shaders clamp it, so a radius larger than the box
+			// is a capsule rather than a mistake.
+			// All four take the SAME factor: a radius is a length along
+			// the shorter way round its corner, and giving x and y their
+			// own scale would turn a circle into an ellipse the shaders
+			// cannot draw.
+			if (e.maxCornerRadius() > 0.0f)
+				first.cornerRadius = e.cornerRadius * (sy * evs);
+			if (e.borderWidth > 0.0f)
+			{
+				// In pixels like every other length here, so a scaled
+				// canvas scales the line with the box it outlines.
+				first.borderWidth = e.borderWidth * sy * evs;
+				first.borderColor = e.borderColor;
+			}
+			if (e.gradient)
+			{
+				// The angle is not a length, so it does NOT scale.
+				first.gradient         = true;
+				first.gradientColor    = e.gradientColor;
+				first.gradientAngleDeg = e.gradientAngle;
+				first.gradientShape    = e.gradientShape;
+			}
+			// The inner shadow rides on the surface itself, because it
+			// has to be cut off by the surface's own shape — a second
+			// quad could not be.
+			if (e.innerShadow && e.innerShadowColor.a > 0.001f)
+			{
+				first.innerShadowBlur  = std::max(0.0f, e.innerShadowBlur)
+				                       * sy * evs;
+				first.innerShadowColor = e.innerShadowColor;
+			}
+		}
+	}
+
+	// ── State effects without a material ──────────────────────────────
+	// The tint leans the element's OWN quads towards a colour (not the
+	// shadow: a shadow that turns white on hover is a glow nobody asked
+	// for). The scale and shift take everything, shadow included, and the
+	// ancestors' with them, so a label moves with its button.
+	{
+		float w[static_cast<int>(UIEffectState::COUNT)];
+		stateEffectWeights(tree, e, st, w);
+		// Towards grey first, so the tint keeps its colour. Every colour the
+		// quads carry; what a TEXTURE holds is beyond a quad's reach.
+		float grey = 0.0f;
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+			grey += e.stateEffects[s].desaturate * w[s];
+		if (grey = std::min(grey, 1.0f); grey > 0.0f)
+			for (size_t i = firstQuad; i < out.size(); ++i)
+				for (glm::vec4* c : { &out[i].color, &out[i].borderColor, &out[i].gradientColor })
+				{
+					const float lum = 0.299f * c->r + 0.587f * c->g + 0.114f * c->b;
+					c->r += (lum - c->r) * grey;
+					c->g += (lum - c->g) * grey;
+					c->b += (lum - c->b) * grey;
+				}
+		for (int s = 0; s < static_cast<int>(UIEffectState::COUNT); ++s)
+		{
+			const glm::vec4& tint = e.stateEffects[s].tint;
+			const float k = std::clamp(tint.a * w[s], 0.0f, 1.0f);
+			if (k <= 0.0f) continue;
+			for (size_t i = firstQuad; i < out.size(); ++i)
+			{
+				out[i].color.r += (tint.r - out[i].color.r) * k;
+				out[i].color.g += (tint.g - out[i].color.g) * k;
+				out[i].color.b += (tint.b - out[i].color.b) * k;
+			}
+		}
+		const UIStateXform fx =
+			uiStateEffectXform(tree, e, rect, canvas, st).then(st.inherited);
+		if (!fx.identity())
+			for (size_t i = emitStart; i < out.size(); ++i)
+			{
+				UIRenderObject& o = out[i];
+				o.position = o.position * fx.scale + fx.shift;
+				o.size    *= fx.scale;
+				// Every length on the quad, or a grown box keeps a thin
+				// border and a tight corner.
+				o.cornerRadius    *= fx.scale;
+				o.borderWidth     *= fx.scale;
+				o.blur            *= fx.scale;
+				o.innerShadowBlur *= fx.scale;
+			}
+	}
+
+	// Inherited opacity and the disabled dim, applied to whatever the
+	// element emitted — same reason as the clip below: a widget type
+	// with five quads gets both right without knowing they exist.
+	// Multiplied, never assigned: an element's own colours keep their
+	// alpha, they are only faded further.
+	// …and the thing under the hand is half there. A drag whose source
+	// stays solid in its old place reads as a copy, which is the wrong
+	// promise for a gesture that is about to move something.
+	const float alpha = HE::uiElementEffectiveOpacity(tree, e)
+	                  * (st.dragging ? HE::kUIDraggedAlpha : 1.0f);
+	const bool  usable = HE::uiElementEffectiveEnabled(tree, e);
+	if (alpha < 1.0f || !usable)
+	{
+		const float dim = usable ? 1.0f : HE::kUIDisabledDim;
+		for (size_t i = emitStart; i < out.size(); ++i)
+		{
+			out[i].color.r *= dim;
+			out[i].color.g *= dim;
+			out[i].color.b *= dim;
+			out[i].color.a *= alpha;
+		}
+	}
+	// A part drawn with a material of the TYPE's making (the radial fill of a
+	// ProgressBar) gets its final alpha as state.z: a material is handed the
+	// quad colour's rgb and nothing else.
+	for (size_t i = emitStart; i < out.size(); ++i)
+		if (out[i].materialAssetId != HE::UUID{} && out[i].materialAssetId != matId)
+			out[i].uiState.z = out[i].color.a;
+
+	// Every quad the element just emitted inherits the clip. Stamped
+	// here rather than passed into render(), so no widget type has to
+	// know clipping exists — a type that emits five quads gets it right
+	// by construction.
+	if (clipped)
+	{
+		const glm::vec4 r(clip.x * sx, clip.y * sy,
+		                  std::max(clip.w * sx, 0.0f), std::max(clip.h * sy, 0.0f));
+		for (size_t i = emitStart; i < out.size(); ++i) out[i].clipRect = r;
+	}
+
+	// Rotation, folded down the chain: the quads are shifted so the
+	// element's own pivot lands where its ancestors' rotations carried
+	// it, and then everything turns about that point. Stamped like the
+	// clip above, so no widget type has to know rotation exists.
+	{
+		HE::UIRotation rot;
+		if (HE::uiElementRotation(tree, e, rot, &canvas))
+		{
+			const float shiftX = (rot.dstX - rot.srcX) * sx;
+			const float shiftY = (rot.dstY - rot.srcY) * sy;
+			const float rad = rot.degrees * 3.14159265358979323846f / 180.0f;
+			const glm::vec2 pivot(rot.dstX * sx, rot.dstY * sy);
+			for (size_t i = emitStart; i < out.size(); ++i)
+			{
+				out[i].position.x += shiftX;
+				out[i].position.y += shiftY;
+				out[i].rotation      = rad;
+				out[i].rotationPivot = pivot;
+			}
+		}
+	}
+
+	if (info) { info->px = px; info->eus = eus; info->evs = evs; }
+	return true;
+}
+
+
+const UIElement& uiFocusRingTarget(const UIWidgetTree& tree, const UIElement& e)
+{
+	// A search field is a rounded panel with an icon and an inset text field
+	// inside it: the field takes the keyboard, but the thing a person sees is the
+	// panel, and a ring around the field is a small rectangle floating inside a
+	// pill. The first ancestor marked focusFrame wears the ring instead.
+	for (int p = e.parentId; p != 0; )
+	{
+		const UIElement* anc = tree.find(p);
+		if (!anc) break;
+		if (anc->focusFrame) return *anc;
+		p = anc->parentId;
+	}
+	return e;
+}
+
+void uiEmitRing(const UIWidgetTree& tree, const UIElement& ringOn, const UIWidgetCanvas& canvas,
+                const glm::vec4& colour, std::vector<UIRenderObject>& out)
+{
+	constexpr float kRing = 2.0f;   // pixels
+	const float sx = canvas.scaleX, sy = canvas.scaleY;
+	const std::size_t ringFirst = out.size();
+	const UIWidgetRect rr = uiElementRect(tree, ringOn, &canvas);
+	float rus = 1.0f, rvs = 1.0f;
+	uiElementUnitScale(tree, ringOn, rus, rvs, &canvas);
+	// It follows the element's OWN corners: four hairlines can only draw a
+	// square, and around a rounded field that reads as a drawing mistake rather
+	// than as focus. No fill and a border — the shaders blend the border over
+	// the fill, so a transparent fill leaves the outline.
+	//
+	// ON the element's edge, not around it. Outside would be the prettier ring
+	// and it is the one that disappears: a text field clips its own glyphs to
+	// its rect, a list row is clipped by its box, and a ring drawn two pixels
+	// beyond the edge is two pixels of clipped-away band.
+	UIRenderObject ro;
+	ro.position = { rr.x * sx, rr.y * sy };
+	ro.size     = { rr.w * sx, rr.h * sy };
+	ro.color    = glm::vec4(0.0f);
+	ro.cornerRadius = ringOn.maxCornerRadius() > 0.0f
+		? ringOn.cornerRadius * (sy * rvs) : glm::vec4(0.0f);
+	ro.borderWidth  = kRing;
+	ro.borderColor  = colour;
+	out.push_back(std::move(ro));
+	// Clipped by whatever clips the element the ring is drawn ON — which for a
+	// focus frame is NOT the focused element.
+	UIWidgetRect rclip{};
+	if (uiElementClipRect(tree, ringOn, rclip, &canvas))
+	{
+		const glm::vec4 r(rclip.x * sx, rclip.y * sy,
+		                  std::max(rclip.w * sx, 0.0f), std::max(rclip.h * sy, 0.0f));
+		for (std::size_t k = ringFirst; k < out.size(); ++k) out[k].clipRect = r;
+	}
+}
+
+// ── Wrap in a container / change the type ────────────────────────────────────
+
+// Make `e` sit exactly on `target` (canvas units) as a top-left anchored box.
+// The anchor is given up on purpose: inside a container that was just sized to
+// fit, "where it was" is the only thing worth keeping.
+static void placeElementAt(const UIWidgetTree& tree, UIElement& e, const UIWidgetRect& target,
+                           const UIWidgetCanvas* canvas)
+{
+    uiSetAnchorPreset(e, 0);
+    e.pivotX = e.pivotY = 0.0f;
+    float us = 1.0f, vs = 1.0f;
+    uiElementUnitScale(tree, e, us, vs, canvas);
+    if (us <= 0.0f) us = 1.0f;
+    if (vs <= 0.0f) vs = 1.0f;
+    e.sizeX = target.w / us;
+    e.sizeY = target.h / vs;
+    const UIWidgetRect now = uiElementRect(tree, e, canvas);
+    e.posX += (target.x - now.x) / us;
+    e.posY += (target.y - now.y) / vs;
+}
+
+int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWidgetType container,
+                   const UIWidgetCanvas* canvas)
+{
+    const std::vector<int> roots = uiSelectionRoots(tree, ids);
+    if (roots.empty()) return 0;
+    const UIElement* first = tree.find(roots.front());
+    if (!first) return 0;
+    const int parentId = first->parentId;
+    for (int id : roots)
+        if (const UIElement* e = tree.find(id); !e || e->parentId != parentId) return 0;
+    if (!makeUIElement(container)->acceptsChildren()) return 0;
+
+    // Where everything is now, and in which order it stands among its siblings.
+    struct Item { int id; UIWidgetRect r; };
+    std::vector<Item> items;
+    for (int sib : tree.childrenOf(parentId))
+        if (std::find(roots.begin(), roots.end(), sib) != roots.end())
+            items.push_back({ sib, uiElementRect(tree, *tree.find(sib), canvas) });
+    float x0 = items[0].r.x, y0 = items[0].r.y, x1 = x0 + items[0].r.w, y1 = y0 + items[0].r.h;
+    for (const Item& it : items)
+    {
+        x0 = std::min(x0, it.r.x);          y0 = std::min(y0, it.r.y);
+        x1 = std::max(x1, it.r.x + it.r.w); y1 = std::max(y1, it.r.y + it.r.h);
+    }
+    const UIWidgetRect bounds{ x0, y0, x1 - x0, y1 - y0 };
+
+    const int wrapId = tree.add(container);
+    // In the place of the first of them, so a row in a box stays where it was.
+    if (!tree.moveElement(wrapId, parentId, items.front().id))
+    {
+        tree.removeSubtree(wrapId);
+        return 0;
+    }
+    UIElement* wrap = tree.find(wrapId);
+    const UIElement* parent = parentId != 0 ? tree.find(parentId) : nullptr;
+    if (parent && parent->laysOutChildren())
+    {
+        // The box places it; all it can say is how much room it wants.
+        wrap->sizeX = bounds.w;
+        wrap->sizeY = bounds.h;
+    }
+    else
+        placeElementAt(tree, *wrap, bounds, canvas);
+
+    for (const Item& it : items) tree.moveElement(it.id, wrapId, 0);
+    // A container that does not place its children leaves each where it was.
+    if (!wrap->laysOutChildren())
+        for (const Item& it : items)
+            placeElementAt(tree, *tree.find(it.id), it.r, canvas);
+    return wrapId;
+}
+
+bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    const UIElement* e = tree.find(id);
+    if (!e || e->type() == type || type == UIWidgetType::WidgetRef
+        || e->type() == UIWidgetType::WidgetRef) return false;
+    return tree.childrenOf(id).empty() || !makeUIElement(type)->refusesChildren();
+}
+
+// ── Move a whole subtree and keep it where it is ─────────────────────────────
+
+bool uiMoveElementKeepingRect(UIWidgetTree& tree, int id, int newParentId, int beforeSiblingId,
+                              const UIWidgetCanvas* canvas, const UIWidgetRect* landAt)
+{
+    if (!tree.canMoveElement(id, newParentId)) return false;
+    const UIElement* before = tree.find(id);
+    const UIWidgetRect keep = landAt ? *landAt : uiElementRect(tree, *before, canvas);
+    if (!tree.moveElement(id, newParentId, beforeSiblingId)) return false;
+
+    UIElement& e = *tree.find(id);
+    float us = 1.0f, vs = 1.0f;
+    uiElementUnitScale(tree, e, us, vs, canvas);
+    if (us <= 0.0f) us = 1.0f;
+    if (vs <= 0.0f) vs = 1.0f;
+    const UIElement* parent = newParentId != 0 ? tree.find(newParentId) : nullptr;
+    const int stretched = e.stretchedAxes();
+    if (parent && parent->laysOutChildren())
+    {
+        if (stretched & UIElement::kAxisX) { e.anchorMaxX = e.anchorMinX; e.sizeX = keep.w / us; }
+        if (stretched & UIElement::kAxisY) { e.anchorMaxY = e.anchorMinY; e.sizeY = keep.h / vs; }
+        return true;
+    }
+    // The rect is linear in size and position whatever the anchor: one pass
+    // for the size (a stretching anchor's inset moves the width one for one,
+    // a point anchor's size IS the width), then one for the position, which
+    // the pivot couples to the size.
+    UIWidgetRect now = uiElementRect(tree, e, canvas);
+    e.sizeX += (keep.w - now.w) / us;
+    e.sizeY += (keep.h - now.h) / vs;
+    now = uiElementRect(tree, e, canvas);
+    e.posX += (keep.x - now.x) / us;
+    e.posY += (keep.y - now.y) / vs;
+    return true;
+}
+
+namespace
+{
+    // Where a step would land: the new parent and the sibling to stand before.
+    bool stepTarget(const UIWidgetTree& tree, int id, UIHierarchyStep step,
+                    int& parentOut, int& beforeOut)
+    {
+        const UIElement* e = tree.find(id);
+        if (!e) return false;
+        const std::vector<int> sibs = tree.childrenOf(e->parentId);
+        const auto it = std::find(sibs.begin(), sibs.end(), id);
+        if (it == sibs.end()) return false;
+        const std::size_t i = static_cast<std::size_t>(it - sibs.begin());
+        switch (step)
+        {
+        case UIHierarchyStep::Up:
+            if (i == 0) return false;
+            parentOut = e->parentId; beforeOut = sibs[i - 1];
+            return true;
+        case UIHierarchyStep::Down:
+            if (i + 1 >= sibs.size()) return false;
+            parentOut = e->parentId; beforeOut = i + 2 < sibs.size() ? sibs[i + 2] : 0;
+            return true;
+        case UIHierarchyStep::Out:
+        {
+            if (e->parentId == 0) return false;
+            const UIElement* p = tree.find(e->parentId);
+            if (!p) return false;
+            const std::vector<int> up = tree.childrenOf(p->parentId);
+            const auto pit = std::find(up.begin(), up.end(), p->id);
+            parentOut = p->parentId;
+            beforeOut = (pit != up.end() && pit + 1 != up.end()) ? *(pit + 1) : 0;
+            return true;
+        }
+        case UIHierarchyStep::In:
+            if (i == 0) return false;
+            parentOut = sibs[i - 1]; beforeOut = 0;
+            return tree.canMoveElement(id, parentOut);
+        }
+        return false;
+    }
+}
+
+bool uiCanStepElement(const UIWidgetTree& tree, int id, UIHierarchyStep step)
+{
+    int parent = 0, before = 0;
+    return stepTarget(tree, id, step, parent, before);
+}
+
+bool uiStepElement(UIWidgetTree& tree, int id, UIHierarchyStep step, const UIWidgetCanvas* canvas)
+{
+    int parent = 0, before = 0;
+    if (!stepTarget(tree, id, step, parent, before)) return false;
+    return uiMoveElementKeepingRect(tree, id, parent, before, canvas);
+}
+
+bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type)
+{
+    if (!uiCanChangeElementType(tree, id, type)) return false;
+    for (auto& slot : tree.elements)
+    {
+        if (!slot || slot->id != id) continue;
+        // Through the file form: everything every element has (place, anchors,
+        // material, bindings, effects) comes across with it. What the new type
+        // does not know is dropped, which is what changing the type means.
+        nlohmann::json o = uiElementToJsonObj(*slot);
+        o["type"] = uiWidgetTypeName(type);
+        std::unique_ptr<UIElement> fresh;
+        try { fresh = uiElementFromJsonObj(o); }
+        catch (const nlohmann::json::exception&) { return false; }
+        if (!fresh || fresh->type() != type) return false;
+        // The type's own properties by NAME and kind: a Text's "Text" is the
+        // Button's "Text", whatever each of them calls it in its file form.
+        for (const UIPropDesc& was : slot->properties())
+            for (const UIPropDesc& now : fresh->properties())
+                if (now.name == was.name && now.type == was.type)
+                    fresh->setProp(now.name, slot->getProp(was.name));
+        // The default name is the type's; one somebody typed stays.
+        if (fresh->name == slot->typeName()) fresh->name = fresh->typeName();
+        slot = std::move(fresh);
+        return true;
+    }
+    return false;
 }
 
 } // namespace HE

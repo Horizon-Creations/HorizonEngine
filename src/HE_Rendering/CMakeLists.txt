@@ -34,12 +34,48 @@ if(HE_HAVE_SHADERC)
     target_compile_definitions(he_materialshader PUBLIC HE_HAVE_SHADERC=1)
 endif()
 
+# ─── AMD FSR 1 (EASU + RCAS), shared by every spatially upscaling backend ─────
+# vendor/fidelityfx-fsr1 holds AMD's headers (MIT, pinned, README.he.md). he_fsr1 computes the constant blocks on the
+# CPU with AMD's own setup functions and carries the header text for the backends that compile shader strings at
+# runtime (HE::Fsr1::headerText). The text is embedded here, at configure time, as byte arrays; file(CONFIGURE) only
+# rewrites the generated file when its content changed.
+set(HE_FSR1_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/fidelityfx-fsr1 CACHE INTERNAL "AMD FSR 1 headers")
+set(_fsr1_gen ${CMAKE_CURRENT_BINARY_DIR}/generated/Fsr1Text.cpp)
+set(_fsr1_text "// Generated from vendor/fidelityfx-fsr1 by src/HE_Rendering/CMakeLists.txt. Do not edit.\nnamespace HE::Fsr1::detail {\n")
+foreach(_fsr1_pair "kFfxA|ffx_a.h" "kFfxFsr1|ffx_fsr1.h")
+    string(REPLACE "|" ";" _fsr1_pair "${_fsr1_pair}")
+    list(GET _fsr1_pair 0 _fsr1_sym)
+    list(GET _fsr1_pair 1 _fsr1_file)
+    file(READ ${HE_FSR1_DIR}/${_fsr1_file} _fsr1_hex HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _fsr1_hex "${_fsr1_hex}")
+    string(APPEND _fsr1_text "extern const char ${_fsr1_sym}[] = {${_fsr1_hex}0x00};\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HE_FSR1_DIR}/${_fsr1_file})
+endforeach()
+string(APPEND _fsr1_text "}\n")
+file(CONFIGURE OUTPUT ${_fsr1_gen} CONTENT "${_fsr1_text}" @ONLY)
+add_library(he_fsr1 STATIC
+    src/Fsr1.cpp
+    include/HorizonRendering/Fsr1.h
+    ${_fsr1_gen})
+target_include_directories(he_fsr1 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${HE_FSR1_DIR})
+target_compile_features(he_fsr1 PUBLIC cxx_std_20)
+set_target_properties(he_fsr1 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Their MIT notices (FSR 1 here, Anti-Lag 2's vendor/amd-antilag2 for the D3D backends) travel with every engine copy:
+# one file beside the editor and in the game's engine folder (HorizonRendering and HorizonGame POST_BUILD).
+file(READ ${HE_FSR1_DIR}/license.txt _amd_fsr1_lic)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/vendor/amd-antilag2/LICENSE.txt _amd_al2_lic)
+set(HE_AMD_MIT_NOTICE ${CMAKE_BINARY_DIR}/AMD_FSR1_ANTILAG2_LICENSE.txt CACHE INTERNAL "AMD FSR 1 + Anti-Lag 2 notices")
+file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
+    "AMD FidelityFX Super Resolution 1 (ffx_a.h, ffx_fsr1.h)\n\n${_amd_fsr1_lic}\n\nAMD Anti-Lag 2 SDK (ffx_antilag2_dx11.h, ffx_antilag2_dx12.h)\n\n${_amd_al2_lic}\n" @ONLY)
+
 # ─── OpenGL Backend ────────────────────────────────────────────────────────────
 find_package(OpenGL REQUIRED)
 
 add_library(RendererOpenGL STATIC
     src/Backends/OpenGL/OpenGLRenderer.cpp
     src/Backends/OpenGL/OpenGLShaderManager.cpp
+    src/Backends/OpenGL/OpenGLLandscape.cpp
+    include/Backends/OpenGL/OpenGLLandscape.h
     include/Backends/OpenGL/OpenGLShaderManager.h)
 target_include_directories(RendererOpenGL PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -47,6 +83,8 @@ target_include_directories(RendererOpenGL PUBLIC
     ${HE_CORE_INCLUDE}
 )
 target_link_libraries(RendererOpenGL PRIVATE glad OpenGL::GL glm::glm HorizonCore)
+# FSR 1 (render scale < 1): the constant blocks, and AMD's header text prepended to the EASU / RCAS strings.
+target_link_libraries(RendererOpenGL PRIVATE he_fsr1)
 # Shared cross-backend material shader layer (per-material GL programs). Propagates
 # HE_HAVE_SHADERC=1 so the material path compiles in when the cross-compiler was fetched.
 if(TARGET he_materialshader)
@@ -83,7 +121,16 @@ target_compile_definitions(RendererSoftware PRIVATE HE_RENDERING_BUILD_DLL)
 # leaving HE_Editor with an empty HE_VULKAN_ENABLED → unresolved VulkanRenderer
 # symbols at link time.
 set(HE_VULKAN_ENABLED FALSE CACHE INTERNAL "Vulkan backend available")
-if(DEFINED ENV{VULKAN_SDK})
+if(APPLE)
+    # macOS: only through MoltenVK, and when MoltenVK was found. cmake/HEMoltenVK.cmake has
+    # already preset the two cache variables FindVulkan reads.
+    if(HE_MOLTENVK_LIBRARY)
+        find_package(Vulkan QUIET)
+        if(Vulkan_FOUND)
+            set(HE_VULKAN_ENABLED TRUE CACHE INTERNAL "Vulkan backend available")
+        endif()
+    endif()
+elseif(DEFINED ENV{VULKAN_SDK})
     set(Vulkan_INCLUDE_DIR "$ENV{VULKAN_SDK}/Include")
     if(WIN32)
         set(Vulkan_LIBRARY "$ENV{VULKAN_SDK}/Lib/vulkan-1.lib")
@@ -105,6 +152,11 @@ if(HE_VULKAN_ENABLED)
     add_library(RendererVulkan STATIC
         src/Backends/Vulkan/VulkanRenderer.cpp
         src/Backends/Vulkan/VulkanShaderManager.cpp
+        src/Backends/Vulkan/VulkanLandscape.cpp
+        src/Backends/Vulkan/VulkanFsr.cpp
+        include/Backends/Vulkan/VulkanFsr.h
+        include/Backends/Vulkan/VulkanLandscape.h
+        include/Backends/Vulkan/VulkanLandscapeLayout.h
         include/Backends/Vulkan/VulkanShaderManager.h)
     target_include_directories(RendererVulkan PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -112,6 +164,11 @@ if(HE_VULKAN_ENABLED)
         ${Vulkan_INCLUDE_DIRS}
     )
     target_link_libraries(RendererVulkan PUBLIC Vulkan::Vulkan PRIVATE glm::glm HorizonCore)
+    # NVIDIA DLSS (Streamline), Intel XeSS: defined below; stubs that answer "unavailable" outside Windows, since the
+    # renderer's header asks them inline (dlssFrame / xessFrame).
+    target_link_libraries(RendererVulkan PRIVATE he_streamline he_xess)
+    # FSR 1 (render scale < 1 without a temporal upscaler): the constant blocks; the shaders are fsr1_*.frag below.
+    target_link_libraries(RendererVulkan PRIVATE he_fsr1 he_antilag2)   # + AMD Anti-Lag 2 (VK_AMD_anti_lag)
     # A4: shared material-graph shader layer (GLSL→SPIR-V via glslang/SPIRV-Cross) so the
     # Vulkan backend can build per-material pipelines from node-graph materials.
     if(TARGET he_materialshader)
@@ -138,19 +195,34 @@ if(HE_VULKAN_ENABLED)
                       postfx_smaa.frag postfx_aa_blit.frag
                       postfx_bloom_bright.frag postfx_bloom_blur.frag
                       postfx_underwaterfog.frag postfx_underwatercaustics.frag
-                      taa_velocity.vert taa_velocity.frag taa_resolve.frag taa_sharpen.frag
+                      motionblur_velocity.frag motionblur_blur.frag
+                      taa_velocity.vert taa_velocity_skinned.vert taa_velocity.frag taa_resolve.frag taa_sharpen.frag
+                      taa_static_velocity.frag
                       sky.vert sky.frag
                       debug_line.vert debug_line.frag
                       ssao_pos.vert ssao_pos_instanced.vert ssao_pos.frag ssao.frag ssao_blur.frag
                       gi_gbuf.vert gi_gbuf_instanced.vert gi_gbuf.frag gi_temporal.frag gi_atrous.frag
-                      gi_shadow.comp gi_probe.comp
+                      gi_shadow.comp gi_probe.comp fsr_reactive.comp
                       gi_shadow_hw.comp gi_probe_hw.comp
                       gi_refl.comp gi_refl_hw.comp gi_refl_blur.frag gi_refl_mix.frag
                       skinned.vert
                       ui.vert ui.frag
-                      world_preview.vert world_preview_skinned.vert world_preview.frag)
+                      world_preview.vert world_preview_skinned.vert world_preview.frag
+                      fsr1_easu.frag fsr1_rcas.frag)
             set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
             set(dst "${HE_SHADER_OUT_DIR}/${stage}.spv")
+            # FSR 1's two passes #include AMD's headers from vendor/fidelityfx-fsr1 (the same files he_fsr1 embeds).
+            if(stage MATCHES "^fsr1_")
+                set(_fsr1_v "")
+                if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
+                    set(_fsr1_v "-V")
+                endif()
+                add_custom_command(OUTPUT "${dst}"
+                    COMMAND ${GLSLC_EXECUTABLE} ${_fsr1_v} -I${HE_FSR1_DIR} "${src}" -o "${dst}"
+                    DEPENDS "${src}" "${HE_FSR1_DIR}/ffx_a.h" "${HE_FSR1_DIR}/ffx_fsr1.h" VERBATIM)
+                list(APPEND HE_VULKAN_SPV "${dst}")
+                continue()
+            endif()
             # The *_hw.comp kernels use GL_EXT_ray_query (SPIR-V 1.4+) and need an
             # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them.
             if(stage MATCHES "_hw\\.comp$")
@@ -183,12 +255,29 @@ else()
     message(STATUS "HorizonRendering: Vulkan backend disabled (SDK not found)")
 endif()
 
+# ─── AMD Anti-Lag 2 (D3D11 / D3D12 SDK headers in vendor/amd-antilag2, Vulkan's VK_AMD_anti_lag) ─────────────
+# One small library the three Windows-capable backends link; elsewhere it compiles to "unavailable".
+add_library(he_antilag2 STATIC
+    src/Backends/AntiLag/AntiLag2.cpp
+    include/Backends/AntiLag/AntiLag2.h)
+target_include_directories(he_antilag2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE}
+                                       PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/vendor/amd-antilag2)
+target_link_libraries(he_antilag2 PRIVATE HorizonCore)
+target_compile_features(he_antilag2 PUBLIC cxx_std_20)
+target_compile_definitions(he_antilag2 PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_VULKAN_ENABLED)
+    target_link_libraries(he_antilag2 PRIVATE Vulkan::Vulkan)
+    target_compile_definitions(he_antilag2 PRIVATE HE_ANTILAG2_VK)
+endif()
+
 # ─── Metal Backend (macOS) ─────────────────────────────────────────────────────
 if(APPLE)
     add_library(RendererMetal STATIC
         src/Backends/Metal/MetalRenderer.mm
         src/Backends/Metal/MetalShaderManager.mm
+        src/Backends/Metal/MetalLandscape.mm
         include/Backends/Metal/MetalRenderer.h
+        include/Backends/Metal/MetalLandscape.h
         include/Backends/Metal/MetalShaderManager.h)
     target_include_directories(RendererMetal PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -197,6 +286,7 @@ if(APPLE)
     set_source_files_properties(
         src/Backends/Metal/MetalRenderer.mm
         src/Backends/Metal/MetalShaderManager.mm
+        src/Backends/Metal/MetalLandscape.mm
         PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # MetalFX (docs/anti-aliasing-plan.md A5): the OS temporal scaler. Weak-linked
     # so a build still runs on a system whose SDK predates it — the backend asks
@@ -204,7 +294,7 @@ if(APPLE)
     target_link_libraries(RendererMetal
         PUBLIC  "-framework Metal" "-framework QuartzCore" "-framework Foundation"
                 "-weak_framework MetalFX"
-        PRIVATE glm::glm HorizonCore SDL3::SDL3)
+        PRIVATE glm::glm HorizonCore SDL3::SDL3 he_fsr1)   # FSR 1 for render scale < 1 without MetalFX
     target_compile_definitions(RendererMetal PRIVATE HE_RENDERING_BUILD_DLL)
     # Cross-backend shader codegen (material system M1). The shared material shader
     # layer (he_materialshader) turns MaterialAsset GLSL into MSL; RendererMetal builds
@@ -220,6 +310,8 @@ if(WIN32)
     add_library(RendererD3D11 STATIC
         src/Backends/D3D11/D3D11Renderer.cpp
         src/Backends/D3D11/D3D11ShaderManager.cpp
+        src/Backends/D3D11/D3D11Landscape.cpp
+        include/Backends/D3D11/D3D11Landscape.h
         include/Backends/D3D11/D3D11ShaderManager.h
         include/Backends/D3D11/D3D11MaterialBindings.h)
     target_include_directories(RendererD3D11 PUBLIC
@@ -229,7 +321,7 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore)
+    target_link_libraries(RendererD3D11 PRIVATE d3d11 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_fsr1 he_antilag2)   # DLSS: defined below
     # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
     # D3D11 backend can build per-material VS/PS from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors RendererVulkan/D3D12).
@@ -239,11 +331,48 @@ if(WIN32)
     target_compile_definitions(RendererD3D11 PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE HE_RENDERING_BUILD_DLL)
 endif()
 
+# ─── NVIDIA DLSS through Streamline (D3D12, Vulkan and D3D11 share it: Streamline is process-wide) ─────
+# Built everywhere: without HE_HAVE_STREAMLINE (every platform but Windows x64) it is a stub that answers "unavailable".
+add_library(he_streamline STATIC
+    src/Backends/Streamline/StreamlineDlss.cpp
+    include/Backends/Streamline/StreamlineDlss.h)
+target_include_directories(he_streamline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
+target_link_libraries(he_streamline PRIVATE glm::glm HorizonCore)
+target_compile_definitions(he_streamline PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_HAVE_STREAMLINE)
+    target_include_directories(he_streamline PRIVATE ${HE_SL_INCLUDE_DIRS})
+    target_compile_definitions(he_streamline PRIVATE HE_HAVE_STREAMLINE)
+    if(TARGET Vulkan::Vulkan)
+        target_link_libraries(he_streamline PRIVATE Vulkan::Vulkan)   # its headers (VkDevice etc. in sl_helpers_vk.h)
+    endif()
+    target_link_libraries(he_streamline PRIVATE wintrust crypt32)   # sl_security.h's signature check
+endif()
+
+# ─── Intel XeSS (D3D12 and Vulkan share it: one context per process) ───────────────────────
+# Built everywhere, like he_streamline: a stub without HE_HAVE_XESS.
+add_library(he_xess STATIC
+    src/Backends/Xess/XessSr.cpp
+    src/Backends/Xess/XessFg.cpp
+    include/Backends/Xess/XessSr.h
+    include/Backends/Xess/XessFg.h)
+target_include_directories(he_xess PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${HE_CORE_INCLUDE})
+target_link_libraries(he_xess PRIVATE glm::glm HorizonCore)
+target_compile_definitions(he_xess PRIVATE HE_RENDERING_BUILD_DLL)
+if(HE_HAVE_XESS AND TARGET Vulkan::Vulkan)   # xess_vk.h needs the Vulkan headers
+    target_include_directories(he_xess PRIVATE ${HE_XESS_INCLUDE_DIRS})
+    target_compile_definitions(he_xess PRIVATE HE_HAVE_XESS)
+    target_link_libraries(he_xess PRIVATE Vulkan::Vulkan dxgi)   # dxgi: XeSS-FG's swapchain from a native factory
+endif()
+
 # ─── D3D12 Backend ─────────────────────────────────────────────────────────────
 if(WIN32)
     add_library(RendererD3D12 STATIC
         src/Backends/D3D12/D3D12Renderer.cpp
         src/Backends/D3D12/D3D12ShaderManager.cpp
+        src/Backends/D3D12/D3D12Landscape.cpp
+        src/Backends/D3D12/D3D12Fsr.cpp
+        include/Backends/D3D12/D3D12Fsr.h
+        include/Backends/D3D12/D3D12Landscape.h
         include/Backends/D3D12/D3D12ShaderManager.h)
     target_include_directories(RendererD3D12 PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -252,7 +381,7 @@ if(WIN32)
         # the HLSL they share verbatim. PRIVATE: nothing outside the backend needs it.
         PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
-    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore)
+    target_link_libraries(RendererD3D12 PRIVATE d3d12 dxgi d3dcompiler glm::glm HorizonCore he_streamline he_xess he_fsr1 he_antilag2)
     # A4: shared material-graph shader layer (GLSL→HLSL via glslang/SPIRV-Cross) so the
     # D3D12 backend can build per-material PSOs from node-graph materials. Propagates
     # HE_HAVE_SHADERC=1 (mirrors what RendererVulkan added).
@@ -300,6 +429,7 @@ endif()
 # ─── HorizonRendering DLL ──────────────────────────────────────────────────────
 add_library(HorizonRendering SHARED
     src/RenderExtractor.cpp
+    src/WorldWidgetPlates.cpp
     src/FoliageExtract.cpp
     src/RenderWorld.cpp
     src/FrustumCuller.cpp
@@ -376,7 +506,7 @@ else()
 endif()
 message(STATUS "HorizonRendering: backends linked (${HE_RUNTIME_FLAVOR}): ${HR_BACKENDS}")
 
-# HorizonScene is PRIVATE: only RenderExtractor.cpp touches the ECS —
+# HorizonScene is PRIVATE: only RenderExtractor.cpp and WorldWidgetPlates.cpp touch the ECS —
 # the dependency must never leak to consumers of HorizonRendering.
 target_link_libraries(HorizonRendering
     PUBLIC  HorizonCore
@@ -393,13 +523,59 @@ endif()
 
 he_deploy_dll(HorizonRendering)
 
+# AMD FSR (cmake/HeFidelityFX.cmake): headers for the D3D12 / Vulkan backends; the signed DLLs and the SDK's license
+# beside HorizonRendering and in the editor deploy, where FsrUpscaler loads them at run time (no link dependency).
+if(HE_HAVE_FSR)
+    foreach(_t RendererD3D12 RendererVulkan)
+        if(TARGET ${_t})
+            target_include_directories(${_t} PRIVATE ${HE_FSR_INCLUDE_DIRS})
+            target_compile_definitions(${_t} PRIVATE HE_HAVE_FSR)
+        endif()
+    endforeach()
+    if(HE_HAVE_FSR_FG AND TARGET RendererD3D12)
+        target_compile_definitions(RendererD3D12 PRIVATE HE_HAVE_FSR_FG)   # frame generation, D3D12
+    endif()
+    if(HE_HAVE_FSR_FG_VK AND TARGET RendererVulkan)
+        target_compile_definitions(RendererVulkan PRIVATE HE_HAVE_FSR_FG_VK)   # ... and Vulkan
+    endif()
+    add_custom_command(TARGET HorizonRendering POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_FSR_RUNTIME_FILES} "$<TARGET_FILE_DIR:HorizonRendering>"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_FSR_RUNTIME_FILES} "${DEPLOY_EDITOR}"
+        VERBATIM)
+endif()
+# AMD's MIT notices for FSR 1 and Anti-Lag 2 (compiled in on every platform: he_fsr1 above).
+add_custom_command(TARGET HorizonRendering POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HE_AMD_MIT_NOTICE}" "$<TARGET_FILE_DIR:HorizonRendering>"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${HE_AMD_MIT_NOTICE}" "${DEPLOY_EDITOR}"
+    VERBATIM)
+# NVIDIA DLSS through Streamline (cmake/HeStreamline.cmake; he_streamline above holds the headers): the signed DLLs and
+# NVIDIA's licences beside HorizonRendering and in the editor deploy (StreamlineDlss.cpp loads them at run time).
+if(HE_HAVE_STREAMLINE)
+    add_custom_command(TARGET HorizonRendering POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_SL_RUNTIME_FILES} "$<TARGET_FILE_DIR:HorizonRendering>"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_SL_RUNTIME_FILES} "${DEPLOY_EDITOR}"
+        VERBATIM)
+endif()
+# Intel XeSS (cmake/HeXess.cmake): the Intel-signed DLLs and Intel's licence beside HorizonRendering and in the editor
+# deploy (XessSr.cpp loads them at run time).
+if(HE_HAVE_XESS)
+    add_custom_command(TARGET HorizonRendering POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_XESS_RUNTIME_FILES} "$<TARGET_FILE_DIR:HorizonRendering>"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${HE_XESS_RUNTIME_FILES} "${DEPLOY_EDITOR}"
+        VERBATIM)
+endif()
+
 # ─── Embedded-shader validation ────────────────────────────────────────────────
 # The D3D and GL backends hold most of their shaders as string literals compiled at
 # RUNTIME (D3DCompile / glCompileShader), so the C++ build never type-checks them.
 # Worse, both backends answer a compile failure by logging once and disabling the
 # feature for the session — a broken shader reads as "the toggle does nothing".
 # That is how a non-compiling GI kernel silently killed the whole GI stack on both
-# D3D backends, DXR included (docs/backend-parity-plan.md §1.1).
+# D3D backends, DXR included (docs/backend-parity-plan.md Â§1.1).
 #
 # This target extracts those strings, reassembles them exactly as the call sites do
 # and runs fxc / glslangValidator over them (~3 s for 75 shaders). The script skips

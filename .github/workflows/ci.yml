@@ -66,8 +66,11 @@ jobs:
               || github.event.pull_request.head.repo.full_name == github.repository))
               && '["self-hosted","nn-ws03"]' || '"windows-latest"' }}
             cache: sccache
+          # Pinned: ubuntu-latest moved to 26.04 (image 20261207), whose apt sources
+          # carry only packages.microsoft.com, so none of the dev packages below resolve.
+          # 24.04 is what this job ran on until then, and what the lavapipe job uses.
           - name: Linux
-            runner: '"ubuntu-latest"'
+            runner: '"ubuntu-24.04"'
             cache: ccache
 
     name: ${{ matrix.name }}
@@ -86,6 +89,13 @@ jobs:
         run: git clean -ffdx -e build/ -e build-sdk-release/ -e package/
 
       - name: Install Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+        id: ninja1
+        # A truncated release zip from GitHub fails the action with no retry of its own.
+        continue-on-error: true
+
+      - name: Install Ninja (second try)
+        if: steps.ninja1.outcome == 'failure'
         uses: seanmiddleditch/gha-setup-ninja@v5
 
       - name: Set up MSVC environment (Windows)
@@ -124,7 +134,7 @@ jobs:
           $exe     = "$env:RUNNER_TEMP\vulkansdk-$version.exe"
           $root    = "C:\VulkanSDK\$version"
 
-          curl.exe --fail --location --retry 5 --retry-delay 10 --silent --show-error --output $exe $url
+          curl.exe --fail --location --retry 5 --retry-delay 10 --retry-all-errors --silent --show-error --output $exe $url
           if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK download failed (curl exit $LASTEXITCODE)" }
           $actual = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
           if ($actual -ne $sha256) { throw "Vulkan SDK installer SHA256 mismatch: expected $sha256, got $actual" }
@@ -187,8 +197,14 @@ jobs:
       #
       # Not on NN-WS03: its build tree stays, Ninja recompiles only what
       # changed — and the action needs `sh`, which a Windows PC needn't have.
+      # Optional: the action downloads sccache from a GitHub release, and that
+      # download fails now and then (an error page instead of the archive). A
+      # build without the cache is slower, not wrong — so a failure here only
+      # skips the launcher below instead of failing the job.
       - name: Compiler cache
+        id: compiler-cache
         if: runner.environment != 'self-hosted'
+        continue-on-error: true
         uses: hendrikmuhs/ccache-action@v1.2.24
         with:
           key: ${{ matrix.name }}
@@ -202,7 +218,7 @@ jobs:
       # for CMAKE_<LANG>_COMPILER_LAUNCHER (checked: OBJCXX too, so
       # MetalRenderer.mm and the other .mm files are cached as well).
       - name: Compile through the cache
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' && steps.compiler-cache.outcome == 'success'
         shell: bash
         run: |
           for lang in C CXX OBJC OBJCXX; do
@@ -225,6 +241,18 @@ jobs:
           path: build/_deps
           key: deps2-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
           restore-keys: deps2-${{ runner.os }}-
+
+      # mbedTLS's release asset fails now and then with HTTP 618 (CMakeLists.txt);
+      # fetched here with spaced retries, configure takes it from HE_MBEDTLS_TARBALL.
+      # A failure leaves configure on its own URLs, as before.
+      - name: Prefetch mbedTLS
+        continue-on-error: true
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/mbedtls-3.6.7.tar.bz2"
+          curl --fail --location --retry 6 --retry-delay 15 --retry-all-errors --silent --show-error \
+            --output "$f" https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+          echo "HE_MBEDTLS_TARBALL=$f" >> "$GITHUB_ENV"
 
       # HE_PORTABLE_BUILD=ON on every job: these builds are uploaded as artifacts and
       # published as website releases, so nothing may be compiled for the runner's CPU
@@ -251,6 +279,14 @@ jobs:
       # HorizonCore 0,3 MB and removes the dylib entirely — net −4,5 MB in every
       # packaged game (docs/he-apps-plan.md A3a). It also removes a bundled
       # third-party dylib from the deployment-target stamping problem.
+      # MoltenVK (Vulkan on top of Metal) is part of the macOS editor/game: the Vulkan
+      # backend is selectable there and scripts/bundle_native_deps.sh ships the dylib.
+      # shaderc supplies glslc for the SPIR-V scene shaders. A runner without them
+      # still configures (Vulkan off), so a failed brew call must not fail the job.
+      - name: Install MoltenVK + shaderc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install molten-vk shaderc || echo "::warning::MoltenVK/shaderc not installed - the macOS build has no Vulkan backend"
+
       - name: Configure (macOS)
         if: runner.os == 'macOS'
         env:
@@ -385,10 +421,27 @@ jobs:
       # loopback, which spares a developer's desktop the Windows Firewall dialog
       # but skips the dual-stack and LAN-reachability tests. A hosted runner
       # asks nobody — NN-WS03 is a desktop, there it stays loopback.
+      # A whole run takes ~3 min; a he_tests process still alive after 10 is hung.
+      # Its stacks go into the log (test_scene_serializer hung on macOS only, after
+      # all its cases passed, and never on a desk machine).
+      - name: Sample a hanging test (macOS)
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          nohup bash -c 'sleep 600; for p in $(pgrep -x he_tests); do
+            echo "=== he_tests $p: $(ps -o command= -p $p)"; sample $p 3 -mayDie 2>&1 | head -250; done' \
+            > "$RUNNER_TEMP/he_hang_sample.txt" 2>&1 &
+
+      # --timeout: a test file that hangs (a modal dialog, a deadlock) fails after
+      # 15 min with its name in the log, instead of holding the runner for hours.
       - name: Run tests
+        timeout-minutes: 60
         env:
           HE_NET_LOOPBACK_ONLY: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
-        run: ctest --test-dir build --output-on-failure -j4
+        run: ctest --test-dir build --output-on-failure -j4 --timeout 900
+
+      - name: Stacks of a hanging test (macOS)
+        if: ${{ runner.os == 'macOS' && always() }}
+        run: cat "$RUNNER_TEMP/he_hang_sample.txt" 2>/dev/null || true
 
       # Layer meshes through the foliage instancing path on the two D3D backends
       # (Thema 180 Schritt 5): scripts/he_vk_imagetests.py's layer_meshes case with
@@ -811,6 +864,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+        id: ninja2
+        # A truncated release zip from GitHub fails the action with no retry of its own.
+        continue-on-error: true
+
+      - name: Install Ninja (second try)
+        if: steps.ninja2.outcome == 'failure'
         uses: seanmiddleditch/gha-setup-ninja@v5
 
       # The Linux job's packages, plus: the lavapipe ICD (mesa-vulkan-drivers),

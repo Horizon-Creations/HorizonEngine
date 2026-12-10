@@ -124,6 +124,18 @@ enum class UIWidgetType : uint8_t
     // children of the WidgetRef are moved into the slot of the same name. A
     // dialog frame with a "Content" slot is the reason it exists.
     NamedSlot,
+    // A dividing line, along its rect or (Vertical) down it.
+    Separator,
+    // A menu that opens at the pointer; see UIContextMenu.
+    ContextMenu,
+    // The key or pad button an Input Action is bound to; see UIInputGlyph.
+    InputGlyph,
+    // A container that stays out of the notch and the overscan; see UISafeArea.
+    SafeArea,
+    // Short messages that come, stay a moment and go; see UIToast.
+    Toast,
+    // Pages turned by arrows, dots, a swipe or the pad; see UICarousel.
+    Carousel,
     COUNT
 };
 
@@ -204,6 +216,10 @@ struct UIPropDesc
 // two are an if-chain, and a name added to them and not here would simply never
 // be offered.
 HE_API const std::vector<UIPropDesc>& uiBaseProperties();
+// Does setting this property change which material or font the element draws
+// with? "Material", "Font", and the state effects that need a shader. The
+// caller re-resolves the element's assets when it does.
+HE_API bool uiPropChangesAssets(const std::string& name);
 
 class UIElement;
 
@@ -281,9 +297,69 @@ struct UIEventDesc
     bool        hasArg  = false;
 };
 
+// ── State effects without a material ─────────────────────────────────────────
+// What an element does when it is hovered, pressed, focused or disabled, beyond
+// the colours its type already has: grow a little, lean towards a colour, move
+// by a few units. Applied to the finished quads (uiEmitElement), so every widget
+// type has them and no shader is involved; blended by the same amounts the
+// "Transition" time drives.
+enum class UIEffectState : uint8_t { Hovered = 0, Pressed, Focused, Disabled, COUNT };
+// The key each state is saved under ("stateEffects" in a widget's JSON).
+inline constexpr const char* kUIEffectStateKeys[] = { "hovered", "pressed", "focused", "disabled" };
+struct UIStateEffect
+{
+    // rgb = the colour the element leans towards, a = how far (0 = not at all).
+    glm::vec4 tint{ 1.0f, 1.0f, 1.0f, 0.0f };
+    // About the element's centre; 1 = as authored.
+    float     scale = 1.0f;
+    // Canvas units.
+    float     offsetX = 0.0f, offsetY = 0.0f;
+
+    // Towards grey; 1 = no colour left. On the quads' own colours (fill, border,
+    // gradient, text) like the tint — a TEXTURE keeps its colours.
+    float     desaturate = 0.0f;
+
+    // ── The ones a quad cannot do ────────────────────────────────────────────
+    // These need a shader, and nobody has to write one: for an element with a
+    // material slot and no material of its own the engine builds a material
+    // that is only the LIGHT (buildUIStateEffectMaterial) and draws it on a
+    // quad of its own OVER the element. Over, not instead: the element keeps
+    // its texture, border, gradient, corners and alpha (replacing the surface
+    // lost all five). An element's own Material wins; a type without a slot
+    // ignores them.
+    //
+    // Light along the inside of the element's outline: rgb, a = how strong.
+    glm::vec4 glow{ 1.0f, 1.0f, 1.0f, 0.0f };
+    // A highlight sweeping across while the state lasts; 0..1 = how bright.
+    float     sheen = 0.0f;
+
+    bool needsShader() const { return glow.a > 0.0f || sheen > 0.0f; }
+    bool active() const
+    {
+        return tint.a > 0.0f || scale != 1.0f || offsetX != 0.0f || offsetY != 0.0f ||
+               desaturate > 0.0f || needsShader();
+    }
+};
+// A scale and a shift in screen pixels: p' = p * scale + shift. What the state
+// effects of an element come to, and what its children inherit so a button's
+// label grows with the button.
+struct UIStateXform
+{
+    float     scale = 1.0f;
+    glm::vec2 shift{ 0.0f, 0.0f };
+    bool identity() const { return scale == 1.0f && shift.x == 0.0f && shift.y == 0.0f; }
+    // `this` first, then `outer`.
+    UIStateXform then(const UIStateXform& outer) const
+    { return { scale * outer.scale, shift * outer.scale + outer.shift }; }
+};
+
 // Transient per-instance interaction state passed to render() (not serialized).
 struct UIElementRenderState
 {
+    // What the ancestors' state effects come to (identity = none). Filled by the
+    // caller, because only it knows which ancestor is hovered.
+    UIStateXform inherited;
+
     bool hovered = false;
     bool pressed = false;
     bool focused = false;
@@ -317,6 +393,12 @@ struct UIElementRenderState
     // back to the bools, and an untouched caller keeps drawing what it drew.
     float hoverT = -1.0f;
     float pressT = -1.0f;
+
+    // The same for focus and disabled, read by the state effects only. Disabled
+    // has no bool here (it is the element's, and its ancestors'), so -1 means
+    // "ask the tree".
+    float focusT    = -1.0f;
+    float disabledT = -1.0f;
 
     float hoverAmount() const { return hoverT >= 0.0f ? hoverT : (hovered ? 1.0f : 0.0f); }
     float pressAmount() const { return pressT >= 0.0f ? pressT : (pressed ? 1.0f : 0.0f); }
@@ -449,6 +531,10 @@ public:
     // elements; the single number is the one that gets set on a style and holds
     // for a whole application.
     float   transition = 0.0f;
+
+    // Indexed by UIEffectState. All inactive by default, and saved only when one
+    // is set, so a widget authored before these draws and saves as it did.
+    UIStateEffect stateEffects[static_cast<int>(UIEffectState::COUNT)];
 
     // Where this element sits in the TAB order, when the tree order is not what
     // the author means. Tab already walks the hierarchy depth-first (the order
@@ -612,6 +698,32 @@ public:
         if (!key.empty()) textKeys.emplace_back(prop, key);
     }
 
+    // ── Bound to a variable of the widget's graph ────────────────────────────
+    // The third of the same kind: property name → variable name, and while the
+    // widget runs the WidgetManager writes the variable's value into the
+    // ordinary property every tick. "This bar shows Health" is then a line in
+    // the designer and not a Tick node with a Set Property behind it. What the
+    // property holds in the file is what the designer shows and what the widget
+    // starts with. Same consequence as the other two: a script that writes the
+    // property itself is overwritten by the next tick.
+    std::vector<std::pair<std::string, std::string>> varBindings;
+    const std::string& varBindingFor(const std::string& prop) const
+    {
+        static const std::string none;
+        for (const auto& [p, v] : varBindings) if (p == prop) return v;
+        return none;
+    }
+    void setVarBinding(const std::string& prop, const std::string& var)
+    {
+        for (auto it = varBindings.begin(); it != varBindings.end(); ++it)
+            if (it->first == prop)
+            {
+                if (var.empty()) varBindings.erase(it); else it->second = var;
+                return;
+            }
+        if (!var.empty()) varBindings.emplace_back(prop, var);
+    }
+
     // ── Bound to the theme, the other way round ─────────────────────────────
     // A role binding decides ONE value. This decides the element's whole look:
     // it says "I am a Button, dress me like the theme's buttons", which is the
@@ -682,6 +794,30 @@ public:
     // Optional node-graph material on the quad (empty = solid color). Shared
     // storage; only types with hasMaterialSlot() expose it in the editor.
     std::string material;
+    // Values for the material's parameters that belong to THIS element, by the
+    // parameter's name. Authored in the designer and applied once, when the
+    // material is resolved: the element then draws with an in-memory instance
+    // of the material (same shader) that holds them, so a fixed value needs no
+    // Set Material Param in a graph, and two elements can share one material
+    // and differ. A name the material does not have is carried and ignored.
+    struct MaterialParam { std::string name; float value[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; };
+    std::vector<MaterialParam> materialParams;
+
+    // A material for a PART beside the one `material` goes on: a slider's
+    // groove and knob beside its fill. Which parts a type has is its own answer
+    // (materialParts()); the path is kept by the part's name, so one a type no
+    // longer names is carried through a save rather than lost. `id` is the
+    // resolved asset (WidgetManager::resolveElementAssets), runtime only.
+    // shortcut: a part's material takes no per-element parameter values (the
+    // main slot's `materialParams`), add them when a part needs its own numbers.
+    struct PartMaterial { std::string part, material; HE::UUID id{}; };
+    std::vector<PartMaterial> partMaterials;
+    virtual std::vector<const char*> materialParts() const { return {}; }
+    HE::UUID partMaterial(const char* part) const
+    {
+        for (const PartMaterial& p : partMaterials) if (p.part == part) return p.id;
+        return {};
+    }
 
     // Optional Texture asset (content-relative path) drawn on the quad, tinted
     // by the element's own colour. Shared storage like `material`; only types
@@ -725,7 +861,17 @@ public:
     // that gets in the way — and it belongs to the manager, which is the only
     // thing that knows how long the pointer has been still.
     std::string tooltip;
+    // Where the text a control draws ITSELF sits in the room it has — a field's
+    // content, a check box's label, a tab's caption: 0/1/2 = left/centre/right,
+    // -1 = what the type has always done (left; a Toast centres). Text and the
+    // Combo Box have their own Align H / Align V and ignore this one.
+    int         textAlign = -1;
     UICursor    hoverCursor = UICursor::Default;
+    // Audio assets played when the pointer comes onto the element, when it is
+    // activated (clicked, or Enter on it) and when it takes the focus. Empty =
+    // silent. Paths, like `material`; the manager hands them to whoever plays
+    // sound (WidgetManager::setSoundSink) and holds no audio itself.
+    std::string hoverSound, clickSound, focusSound;
 
     // Cut this element's descendants off at its own rect — pixels outside are
     // neither drawn nor hit-tested. Off by default: a widget whose children
@@ -734,6 +880,13 @@ public:
     // or a text that overflows its field, look like one instead of spilling
     // across the screen.
     bool        clipChildren = false;
+
+    // Makes an element that is not a control (a Panel, an Image) take hover and
+    // press like one, so its Hovered/Pressed state effects have something to
+    // answer to. A flag and not "has a hover effect": whether a decorated panel
+    // swallows the click that used to reach what lies under it is the author's
+    // call. Off by default; a Button needs none.
+    bool        takesPointer = false;
 
     // ── Where the focus ring goes ────────────────────────────────────────────
     // Set on an ANCESTOR: while anything inside it has the focus, the ring is
@@ -840,6 +993,10 @@ public:
     virtual bool hasMaterialSlot() const { return false; }
     // Types that draw a quad the user may want a picture on.
     virtual bool hasTextureSlot() const { return false; }
+    // Does this element's picture change with the manager's clock alone (an
+    // indeterminate progress bar, an Image playing a sprite sheet)? While one
+    // is visible an event-driven application keeps asking for frames.
+    virtual bool movesWithTime() const { return false; }
 
     // ── Does this type have a SURFACE to style? ──────────────────────────────
     // True for the types whose FIRST quad covers their whole rect — a
@@ -847,11 +1004,10 @@ public:
     // anything else in "Schicht 0" (docs/he-apps-plan.md D5) are applied to.
     //
     // Its own question, deliberately not `hasMaterialSlot()`: that one answers
-    // "may a custom shader be put here", and the two sets are NOT the same.
-    // A ProgressBar, a TextInput and a ComboBox all draw a proper background and
-    // take no material; gating the style properties on the material slot offered
-    // them to three types and quietly withheld them from three others that would
-    // have worked. Two filters that can disagree is one filter too many.
+    // "may a custom shader be put here", and the two sets are NOT the same: a
+    // CheckBox, a Slider and a Separator take a material on a PART and have no
+    // surface, and a TabBox has a surface and no material. Two filters that can
+    // disagree is one filter too many.
     //
     // False for Text (glyphs, no surface), CheckBox and Slider (their first quad
     // is a PART — the box, the groove — not the element's rect), and for the
@@ -870,6 +1026,18 @@ public:
     // and its caption, its icon and everything else on it are children. Saying
     // no here was what made it impossible to put a second thing on a button.
     virtual bool acceptsChildren() const { return false; }
+
+    // ── May this element hold children at all? ──────────────────────────────
+    // acceptsChildren() above is the designer's DEFAULT (what a drop or a new
+    // element nests into without being asked). This is the hard rule that a
+    // deliberate move obeys: the hierarchy's "into" zone, Alt+Right, Move To,
+    // a Ctrl drag in the canvas and widget_move all let ANY element take
+    // children — an icon on a slider, a badge on an image, a label over a
+    // progress bar — and such children place themselves by their anchors in
+    // the parent's rect like under a Panel. Only a type whose children would
+    // not survive says no here: the List View builds its rows from its
+    // template and throws everything else away.
+    virtual bool refusesChildren() const { return false; }
 
     // A layout container PLACES its direct children: they ignore their own
     // anchors and position, and take the slot the box hands them. Returning
@@ -987,9 +1155,12 @@ protected:
         dst.anchorMinX = anchorMinX; dst.anchorMinY = anchorMinY;
         dst.anchorMaxX = anchorMaxX; dst.anchorMaxY = anchorMaxY;
         dst.layer = layer; dst.visible = visible; dst.material = material;
+        dst.materialParams = materialParams;
+        dst.partMaterials = partMaterials;
         dst.minSizeX = minSizeX; dst.minSizeY = minSizeY;
         dst.maxSizeX = maxSizeX; dst.maxSizeY = maxSizeY;
         dst.renderOpacity = renderOpacity; dst.transition = transition;
+        for (int i = 0; i < static_cast<int>(UIEffectState::COUNT); ++i) dst.stateEffects[i] = stateEffects[i];
         dst.tabIndex = tabIndex;
         dst.enabled = enabled;
         dst.slotFill = slotFill; dst.rotation = rotation;
@@ -1002,8 +1173,10 @@ protected:
         dst.textureW = textureW; dst.textureH = textureH;
         dst.font = font; dst.fontAtlasKey = fontAtlasKey;
         dst.hitTestable = hitTestable; dst.hoverCursor = hoverCursor;
+        dst.takesPointer = takesPointer;
         dst.windowDrag = windowDrag;
         dst.tooltip = tooltip;
+        dst.textAlign = textAlign;
         dst.clipChildren = clipChildren;
         dst.focusFrame = focusFrame;
         dst.acceptsDrop = acceptsDrop;
@@ -1015,6 +1188,7 @@ protected:
         dst.gradientShape = gradientShape;
         dst.themeRoles = themeRoles;
         dst.textKeys = textKeys;
+        dst.varBindings = varBindings;
         dst.themeStyled = themeStyled; dst.themeStyle = themeStyle;
         dst.themeTag = themeTag;
         dst.shadow = shadow; dst.shadowColor = shadowColor;
@@ -1049,6 +1223,16 @@ HE_API std::unique_ptr<UIElement> makeUIElement(UIWidgetType type);
 HE_API const std::vector<UIWidgetType>& uiWidgetTypeRegistry();
 HE_API const char* uiWidgetTypeName(UIWidgetType t);
 HE_API UIWidgetType uiWidgetTypeFromName(const std::string& s);
+
+// Control classes: an element type as the class of a HorizonCode reference
+// ("ui:Text"), so a Ref from Get Element — or a variable of that class — lists
+// the type's properties as Get/Set (Ref) members. The prefix keeps these keys
+// apart from asset paths, which is what every other class key is.
+HE_API std::string uiClassKey(UIWidgetType t);
+HE_API bool uiClassFromKey(const std::string& key, UIWidgetType& out);
+// Every property an element of the type has (its own first, then the shared
+// ones) — read off a default-constructed element, so it needs no instance.
+HE_API std::vector<UIPropDesc> uiClassProperties(UIWidgetType t);
 
 // Slot alignment ⇄ its on-disk name ("Fill", "Left", "Center", "Right" /
 // "Fill", "Top", "Center", "Bottom"). Unknown reads as Fill.

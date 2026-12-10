@@ -112,7 +112,8 @@ inline glm::vec3 giAutoLandscapeAlbedo(const GiLandscape& L, const glm::vec3& po
 // copies of M_AutoLandscape count too — and if so, fill the auto parameters of
 // `out` (layerCount = kGiLandAuto) from the live slot values, `overrideValue`
 // first (a per-entity override; may be empty). Returns the graph-texture slot
-// holding the albedo array (the one whose path is kAutoLandscapeAlbedoArray,
+// holding the albedo array (the one whose path is a texture group's albedo array,
+// AutoLandscapeGroup::arrayPaths[0] — Mountains' kAutoLandscapeAlbedoArray or Forest's, ...;
 // slot 0 when the asset carries baked ids only), or -1 = not an auto material.
 HE_RENDERING_API int giAutoLandscapeParams(
 	const MaterialAsset& ma,
@@ -129,6 +130,12 @@ HE_RENDERING_API int giAutoLandscapeParams(
 // so a reimported array is never stale) and sRGB-decoded when the asset is
 // sRGB. Fills layerColor[0..3] and autoWet.rgb (darkened for standing water).
 // False = not a usable array of at least 5 slices.
-HE_RENDERING_API bool giAutoLandscapeSliceMeans(const TextureAsset& albedoArray, GiLandscape& out);
+// `seasons` (Thema 330): the group's season layout when the material follows the season (it
+// calls MF_Season), else null. The array then holds layout->blocks blocks, and each role's mean
+// is its season blocks' means by MF_Season's weights at `season` (0 spring .. 3 winter), tinted
+// and covered with leaves the way the material does it, so the bounce light follows the ground.
+struct AutoLandscapeSeasonLayout;
+HE_RENDERING_API bool giAutoLandscapeSliceMeans(const TextureAsset& albedoArray, GiLandscape& out,
+                                                const AutoLandscapeSeasonLayout* seasons = nullptr, float season = 1.0f);
 
 } // namespace HE

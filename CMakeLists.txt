@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(HorizonEngine VERSION 0.7.0 LANGUAGES CXX)
+project(HorizonEngine VERSION 0.8.0 LANGUAGES CXX)
 
 # CMP0135 (CMake >= 3.24): archives fetched via FetchContent URL get the
 # extraction time as file timestamp instead of the archive's own, so a changed
@@ -68,6 +68,20 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # Clang's default (on) fuses only within one expression.
 add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-ffp-contract=off>)
 
+# ─── MoltenVK (macOS, on by default when installed) ────────────────────────────
+# Runs the Vulkan backend on a Mac through MoltenVK (Vulkan -> Metal): the same backend
+# code as Windows/Linux, selectable next to Metal, and buildable/testable on a Mac.
+# Metal stays the default backend. The dylib is linked directly and ships with the
+# package (scripts/bundle_native_deps.sh relocates it like every other bundled dylib).
+# A Mac without MoltenVK (brew install molten-vk) configures as before, Vulkan off.
+if(APPLE)
+    set(_he_mvk_default ON)
+else()
+    set(_he_mvk_default OFF)
+endif()
+option(HE_ENABLE_MOLTENVK "macOS: build the Vulkan backend on top of MoltenVK (brew install molten-vk)" ${_he_mvk_default})
+include("${CMAKE_SOURCE_DIR}/cmake/HEMoltenVK.cmake")
+
 # ─── SDL3 ──────────────────────────────────────────────────────────────────────
 include(FetchContent)
 FetchContent_Declare(
@@ -133,6 +147,16 @@ set(ENABLE_INSTALL          OFF CACHE BOOL "" FORCE)
 # Match the engine's /MD runtime — Jolt defaults to /MT which causes LNK2038
 # "RuntimeLibrary conflict MTd_StaticDebug vs MDd_DynamicDebug" at link time.
 set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+# Jolt builds itself with /fp:fast on MSVC, and MSVC 14.52 under /fp:fast folds -0.0f
+# to 0.0f: FlipSign and Quat::Conjugated become no-ops, every inverse rotation in the
+# solver is wrong (joint limits flip, rays hit a mirrored slope). The deterministic
+# build is Jolt's own switch to /fp:precise; a /fp:precise added on top would warn
+# (D9025) inside Jolt's /WX build. MSVC only: clang keeps FMA and its own flags.
+# Fixed upstream in Jolt v5.7.0 (jrouwe/JoltPhysics#2222); drop this once the tag
+# above is >= v5.7.0.
+if(MSVC)
+    set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
+endif()
 FetchContent_MakeAvailable(JoltPhysics)
 
 # ─── Recast Navigation ────────────────────────────────────────────────────────
@@ -146,6 +170,22 @@ set(RECASTNAVIGATION_DEMO     OFF CACHE BOOL "" FORCE)
 set(RECASTNAVIGATION_TESTS    OFF CACHE BOOL "" FORCE)
 set(RECASTNAVIGATION_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(recastnavigation)
+
+# ─── meshoptimizer (mesh LOD simplification, tool-only) ───────────────────────
+# Static lib, MIT. Only ever linked into HorizonImporters (editor/asset_compiler
+# build-time tool); never into HorizonGame. Approved as a new dependency by the
+# human (Thema 331, step 2).
+FetchContent_Declare(
+    meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG        v1.3
+    GIT_SHALLOW    TRUE
+)
+set(MESHOPT_BUILD_DEMO     OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
+set(MESHOPT_INSTALL        OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(meshoptimizer)
+set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ─── Kein -g in den Release-Builds der Physik/Navigation ──────────────────────
 # Jolt (option GENERATE_DEBUG_SYMBOLS, default ON) und Recast (add_compile_options(-g),
@@ -381,9 +421,22 @@ else()
     else()
         message(STATUS "HorizonEngine: OpenSSL not found — fetching mbedTLS for AES-256-GCM")
     endif()
+    # The release asset is served through a signed redirect that CI runners see
+    # fail now and then (HTTP 618, the whole configure stops). ExternalProject
+    # tries a URL list in turn, so the same asset listed three times is three
+    # attempts; the hash still pins the one tarball.
+    # The three come back within the same second, though, so CI also fetches the
+    # tarball beforehand with spaced retries and names it in HE_MBEDTLS_TARBALL.
+    set(_he_mbedtls_url https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2)
+    set(_he_mbedtls_urls ${_he_mbedtls_url} ${_he_mbedtls_url} ${_he_mbedtls_url})
+    if(DEFINED ENV{HE_MBEDTLS_TARBALL} AND EXISTS "$ENV{HE_MBEDTLS_TARBALL}")
+        # Alone: ExternalProject refuses a local file inside a URL list (it strips
+        # file:// itself), and the hash below still checks what CI fetched.
+        file(TO_CMAKE_PATH "$ENV{HE_MBEDTLS_TARBALL}" _he_mbedtls_urls)
+    endif()
     FetchContent_Declare(
         mbedtls
-        URL      https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.7/mbedtls-3.6.7.tar.bz2
+        URL      ${_he_mbedtls_urls}
         URL_HASH SHA256=a7e8bcbec0e6f761b4af24f25677626b35f762f68eef79c08677a363212d11f6
     )
     set(ENABLE_PROGRAMS        OFF CACHE BOOL "" FORCE) # no sample apps
@@ -784,6 +837,10 @@ else()
     message(STATUS "HorizonEngine: Steam Audio disabled (pass -DHE_ENABLE_STEAM_AUDIO=ON to compile the HRTF backend)")
 endif()
 
+include("${CMAKE_SOURCE_DIR}/cmake/HeFidelityFX.cmake")   # AMD FSR upscaler: HE_HAVE_FSR, HE_FSR_INCLUDE_DIRS, HE_FSR_RUNTIME_FILES
+include("${CMAKE_SOURCE_DIR}/cmake/HeStreamline.cmake")   # NVIDIA DLSS via Streamline: HE_HAVE_STREAMLINE, HE_SL_INCLUDE_DIRS, HE_SL_RUNTIME_FILES
+include("${CMAKE_SOURCE_DIR}/cmake/HeXess.cmake")        # Intel XeSS: HE_HAVE_XESS, HE_XESS_INCLUDE_DIRS, HE_XESS_RUNTIME_FILES
+
 # ─── Shader cross-compiler: glslang + SPIRV-Cross (Material-System M0) ──────────
 # Canonical GLSL → glslang → SPIR-V → SPIRV-Cross → MSL / HLSL / GLSL(-ES).
 # The backbone for the cross-backend material system (docs/material-system-design.md).
@@ -1013,7 +1070,21 @@ endfunction()
 # FORCE so editing this line always wins over a value already stored in the CMake
 # cache — without it, a reconfigure keeps the old cached codename (the version from
 # project() updates, but the codename would silently stay stale).
-set(HE_VERSION_CODENAME "Nimbus" CACHE STRING "Sky-themed codename for this release" FORCE)
+set(HE_VERSION_CODENAME "Equinox" CACHE STRING "Sky-themed codename for this release" FORCE)
+# The commit this build comes from, for the log's Build line: a bug report with only a build
+# time cannot say which side of a fix the package is on. Read at configure time, so a local
+# build shows the commit it was last configured at; CI configures fresh. "unknown" without git.
+set(HE_GIT_COMMIT "unknown")
+find_package(Git QUIET)
+if(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=10 HEAD
+                    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                    OUTPUT_VARIABLE HE_GIT_COMMIT_OUT OUTPUT_STRIP_TRAILING_WHITESPACE
+                    RESULT_VARIABLE HE_GIT_COMMIT_RC ERROR_QUIET)
+    if(HE_GIT_COMMIT_RC EQUAL 0 AND HE_GIT_COMMIT_OUT)
+        set(HE_GIT_COMMIT "${HE_GIT_COMMIT_OUT}")
+    endif()
+endif()
 configure_file(
     "${CMAKE_SOURCE_DIR}/cmake/HorizonVersion.h.in"
     "${CMAKE_BINARY_DIR}/generated/HorizonVersion.h"

@@ -3,7 +3,7 @@
 #include "HorizonScene/Components/EnvironmentComponent.h"
 #include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/Components/TerrainComponent.h"
-#include "HorizonScene/Components/TerrainChunkComponent.h"
+#include "HorizonScene/Components/LandscapeGenerated.h"
 #include "HorizonScene/Components/EnvironmentLightComponent.h"
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
@@ -55,7 +55,7 @@ void HorizonWorld::reserveComponentStorage()
     // Force-create the core component pools up front so each pool's type-erased
     // operations belong to THIS module (the editor/game executable), never to a
     // hot-loaded native game-logic dylib. entt bakes a pool's destroy/move thunks into
-    // whichever module first touches the type; if a dlopen'd IGameLogic is the first to
+    // whichever module first touches the type; if a dlopen'd game library is the first to
     // add e.g. a TransformComponent to an otherwise-empty world, that pool dangles the
     // moment the dylib is unloaded and the registry crashes at teardown. These five were
     // previously created implicitly by the constructor's default sky + sun/moon lights;
@@ -97,7 +97,7 @@ void HorizonWorld::reserveComponentStorage()
     // reads this pool through a const registry, which only ever finds a pool
     // that already exists — so it exists from the first frame.
     (void)m_registry.storage<InactiveComponent>();
-    // Replicated variables (plan §6.1). The C++ frontend's net.declareVar writes
+    // Replicated variables (plan §6.1). The C++ frontend's Net.Replication.declareVariable writes
     // this pool, and that call comes FROM the hot-loaded game-logic dylib — so
     // this is not merely a plausible first toucher, it is the expected one.
     (void)m_registry.storage<ReplicatedVarsComponent>();
@@ -288,13 +288,11 @@ void HorizonWorld::syncEnvironmentLights()
 
 void HorizonWorld::purgeOrphanedGeneratedEntities()
 {
-    // Terrain chunks are runtime output: the TerrainSystem finds them through
-    // TerrainChunkComponent, which is never serialised. A chunk that came back from
-    // a scene file has lost that component, so the system neither updates nor
-    // deletes it — it just sits there as a frozen second copy of the landscape
-    // (stale mesh, stale heights) on top of the real, regenerated one. They only
-    // ever got into a file via subtree serialisation walking a terrain's children;
-    // delete them so the terrain rebuilds clean.
+    // The single landscape's chunks and water sheets were runtime output, never
+    // serialised on purpose. Some got into a scene file anyway (subtree
+    // serialisation walking a terrain's children) and come back as plain mesh
+    // entities: a frozen copy of the ground under the tile landscape the scene is
+    // converted to. Delete them.
     std::vector<Entity> ghosts;
     for (auto [te, tc] : m_registry.view<TerrainComponent>().each())
     {
@@ -304,15 +302,15 @@ void HorizonWorld::purgeOrphanedGeneratedEntities()
         for (Entity child : hier->children)
         {
             if (!m_registry.valid(child)) continue;
-            if (HE::isTerrainGenerated(m_registry, child)) continue; // live chunk or water surface
+            if (HE::isTerrainGenerated(m_registry, child)) continue; // a live water surface
             const auto* n = m_registry.try_get<NameComponent>(child);
             if (n && (n->name == "TerrainChunk" || n->name == "WaterSurface"))
                 ghosts.push_back(child);
         }
     }
     if (ghosts.empty()) return;
-    HE_LOG_WARN(Scene, "Scene repair: removed %zu orphaned terrain chunk(s) from the "
-                       "scene file (they are regenerated from the TerrainComponent).",
+    HE_LOG_WARN(Scene, "Scene repair: removed %zu orphaned terrain chunk(s) or water sheet(s) "
+                       "that a scene file should never have held.",
                 ghosts.size());
     for (Entity e : ghosts)
         if (m_registry.valid(e)) destroyRecursive(e);
@@ -340,7 +338,15 @@ Entity HorizonWorld::addSky()
     if (Entity e = environmentEntity(); e != entt::null)
         return e; // already have a sky
     Entity sky = createEntity("Sky");
-    m_registry.emplace<EnvironmentComponent>(sky);
+    // A Sky somebody adds today starts on the volumetric fog (Thema 225 step 7). This is the
+    // only place the default differs from the struct's 0: EnvironmentComponent{}.fogMode stays
+    // 0 because the loader keeps the struct value for a key a scene never saved, and every
+    // scene older than the field must read 0 (pixel-identical). Fog stays off until the
+    // density or the bank is raised, and a backend without the volume falls back to the
+    // analytic formula (MakeFogVolumeData), so this changes no picture by itself.
+    EnvironmentComponent env;
+    env.fogMode = 1;
+    m_registry.emplace<EnvironmentComponent>(sky, env);
     ensureEnvironmentLights(); // sun/moon become children of the Sky entity
     return sky;
 }

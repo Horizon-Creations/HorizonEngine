@@ -30,21 +30,18 @@ void ensureMask(FoliageLayer& fol)
     // Everything at full density — identical to the uniform scatter of a layer
     // without a mask, so allocating the map never changes the layout.
     fol.densityMask.assign(want, 255);
-    fol.dirty = true;
 }
 
 void clearMask(FoliageLayer& fol)
 {
     if (fol.densityMask.empty()) return;
     fol.densityMask.clear();
-    fol.dirty = true;
 }
 
 void fillMask(FoliageLayer& fol, float value)
 {
     ensureMask(fol);
     std::fill(fol.densityMask.begin(), fol.densityMask.end(), toByte(value));
-    fol.dirty = true;
 }
 
 bool paint(FoliageLayer& fol, const TerrainComponent& tc,
@@ -113,7 +110,6 @@ bool paint(FoliageLayer& fol, const TerrainComponent& tc,
         }
     }
 
-    if (any) fol.dirty = true;
     return any;
 }
 

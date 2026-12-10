@@ -427,6 +427,22 @@ TEST_CASE("UI layout scope: frame cost of an application shell" * doctest::skip(
     // tables only, as extract runs it), then every question the draw asks of
     // every element, memoized. The rest of extract is the elements drawing.
     const HE::UIWidgetCanvas canvas = HE::uiResolveCanvas(tree, 1920.0f, 1080.0f);
+    // The FIRST frame of a freshly loaded widget: every auto-sized element
+    // measures itself for the first time, so nearly every size changes.
+    double firstMs = 0.0;
+    const int firsts = 5;
+    for (int f = 0; f < firsts; ++f)
+    {
+        HE::UIWidgetTree fresh = tree;
+        const auto t1 = std::chrono::steady_clock::now();
+        {
+            HE::UILayoutScope scope(fresh, &canvas);
+            HE::uiApplyAutoSize(fresh, &canvas, 1.0f);
+            HE::uiUpdateScrollExtents(fresh);
+        }
+        firstMs += msSince(t1, firsts);
+    }
+    std::printf("[ui-layout-bench] first-frame autosize=%.3f ms\n", firstMs);
     t0 = std::chrono::steady_clock::now();
     for (int f = 0; f < frames; ++f)
     {
@@ -563,6 +579,57 @@ TEST_CASE("UI layout scope: auto-size and scroll extents write the same sizes in
             CHECK(sa->scrollOffset  == static_cast<const HE::UIScrollBox&>(b).scrollOffset);
         }
     }
+}
+
+// extract solves the rects during auto-size and takes them over for the draw
+// (memoizeValues(true)) instead of solving everything twice. Every answer
+// after that has to be the walk's, also on a frame where a size changed and
+// one where a scroll offset had to be clamped after auto-size.
+TEST_CASE("UI layout scope: values kept from auto-size match the walk")
+{
+    HE::UIWidgetTree base;
+    buildEverything(base);
+    for (auto& ep : base.elements)
+        if (auto* box = HE::uiCast<HE::UIBoxBase>(ep.get()))
+            if (ep->type() != HE::UIWidgetType::ScrollBox && ep->name != "Line")
+                box->sizeToContent = true;
+    HE::UIWidgetTree walked = base, scoped = base;
+    const HE::UIWidgetCanvas c = HE::uiResolveCanvas(base, 1600.0f, 900.0f, 1.0f);
+
+    bool sawScroll = false;
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        CAPTURE(frame);
+        for (HE::UIWidgetTree* t : { &walked, &scoped })
+            for (auto& ep : t->elements)
+            {
+                if (auto* tx = HE::uiCast<HE::UIText>(ep.get()); frame == 2 && tx && tx->text == "Caption:")
+                    tx->text = "A caption that grew:";
+                if (auto* sb = HE::uiCast<HE::UIScrollBox>(ep.get()); frame == 3 && sb)
+                {
+                    sb->scrollOffset = 1.0e6f;   // clamped by the extents pass
+                    sawScroll = true;
+                }
+            }
+        HE::uiApplyAutoSize(walked, &c, 1.5f);
+        HE::uiUpdateScrollExtents(walked);
+        std::vector<Answers> want;
+        for (const auto& ep : walked.elements) want.push_back(ask(walked, *ep, &c));
+
+        HE::UILayoutScope scope(scoped, &c);
+        HE::uiApplyAutoSize(scoped, &c, 1.5f);
+        HE::uiUpdateScrollExtents(scoped);
+        scope.memoizeValues(/*reuseAutoSize=*/true);
+        for (std::size_t i = 0; i < scoped.elements.size(); ++i)
+        {
+            Answers got = ask(scoped, *scoped.elements[i], &c);
+            // Two trees: the same element is a different object in each.
+            if (got.found && want[i].found && got.found->id == want[i].found->id)
+                got.found = want[i].found;
+            checkSame(want[i], got, *scoped.elements[i]);
+        }
+    }
+    CHECK(sawScroll);
 }
 
 // The scope belongs to one tree on one thread. Another tree asked while it is

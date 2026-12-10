@@ -3,6 +3,7 @@
 #include <UIWidget/UITheme.h>
 #include <UIWidget/UIWidgetAnim.h>   // UIAnimClip — a widget owns its animations
 #include <Types/Defines.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -61,6 +62,9 @@ struct UIWidgetCanvas
 {
     float scaleX = 1.0f, scaleY = 1.0f;
     float width  = 1920.0f, height = 1080.0f;
+    // What the screen cuts off at each edge (a notch, a rounded corner, the
+    // system's bars), in canvas units. Only a SafeArea element reads these.
+    float safeLeft = 0.0f, safeTop = 0.0f, safeRight = 0.0f, safeBottom = 0.0f;
 };
 
 // ── A declared parameter ─────────────────────────────────────────────────────
@@ -95,6 +99,15 @@ struct HE_API UIWidgetTree
     float canvasHeight = 1080.0f;
     UICanvasScaleMode scaleMode = UICanvasScaleMode::Stretch;
     int   nextId = 1;
+    // The element the keyboard or the pad starts on (0 = none): focused when
+    // the widget is shown with nothing in it focused, and where the first
+    // arrow press lands. A menu opened with a gamepad needs one, or the first
+    // press only decides where the player IS.
+    int   startFocus = 0;
+    // RUNTIME, never saved: this instance is drawn on a plate in the world
+    // (WorldWidgetComponent) and on no window. Its canvas is its authored size,
+    // stretched over whatever picture it is asked to fill, whatever its scale mode.
+    bool  inWorld = false;
     std::vector<std::unique_ptr<UIElement>> elements; // sibling draw/hierarchy order
     // The knobs this widget offers its hosts. Empty for every widget authored
     // before components existed, and empty is what "this is a page, not a
@@ -136,6 +149,8 @@ struct HE_API UIWidgetTree
         if (this == &o) return *this;
         canvasWidth = o.canvasWidth; canvasHeight = o.canvasHeight;
         scaleMode = o.scaleMode; nextId = o.nextId;
+        startFocus = o.startFocus;
+        inWorld = o.inWorld;
         params = o.params;
         description = o.description; themeAsset = o.themeAsset;
         animations = o.animations;
@@ -291,6 +306,16 @@ HE_API int  uiAnchorLegacyPointOf(const UIElement& e); // -1 = not a 9-point anc
 // the enum above); only ConstantPixel reads it, and 1.0 is an unscaled display.
 HE_API UIWidgetCanvas uiResolveCanvas(const UIWidgetTree& tree, float vpWidth, float vpHeight,
                                       float displayScale = 1.0f);
+
+// Where an arrow key or the pad's stick goes from `fromElem`: the element
+// `focusable` accepts whose centre lies in that direction (0 up, 1 down,
+// 2 left, 3 right, then the diagonals: 4 up-left, 5 up-right, 6 down-left,
+// 7 down-right; WidgetManager::NavDir's order), nearest first with sideways distance counting double —
+// which is what makes a grid feel like a grid. From 0 (nothing focused) it is
+// the top-most, then left-most. 0 = nothing that way. One function for the
+// runtime's navigation and the designer's picture of it.
+HE_API int uiNavTarget(const UIWidgetTree& tree, const UIWidgetCanvas* canvas, int fromElem, int dir,
+                       const std::function<bool(const UIElement&)>& focusable);
 // The same rule without a tree: an authored canvas, a mode, and the pixel size
 // it has to meet. Used for the tree above and for a WidgetRef's slot, which is
 // the embedded widget's screen and follows exactly the same rule.
@@ -395,6 +420,13 @@ inline constexpr float kUIDisabledDim = 0.55f;
 // like it has left, not like it has been switched off.
 inline constexpr float kUIDraggedAlpha = 0.45f;
 
+// What this element's OWN state effects (UIElement::stateEffects) come to for
+// the state in `st`, in pixels of `canvas`; `rect` is uiElementRect. Ancestors
+// are not in it: the caller folds the chain into `st.inherited`.
+HE_API UIStateXform uiStateEffectXform(const UIWidgetTree& tree, const UIElement& e,
+                                       const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                                       const UIElementRenderState& st);
+
 // The rect this element is cut off at, in canvas units: the intersection of the
 // rects of every ancestor whose clipChildren is on (an element's own flag clips
 // its CHILDREN, never itself). False = no clipping ancestor, `out` untouched.
@@ -402,6 +434,38 @@ inline constexpr float kUIDraggedAlpha = 0.45f;
 // element is entirely hidden — the caller skips drawing and hit-testing it.
 HE_API bool uiElementClipRect(const UIWidgetTree& tree, const UIElement& e,
                               UIWidgetRect& out, const UIWidgetCanvas* canvas = nullptr);
+
+// Everything ONE element puts on screen, in pixels of `canvas`: its drop
+// shadow, its own quads (UIElement::render), the surface style stamped onto
+// the first of them, the material state, inherited opacity and the disabled
+// dim, the clip and the folded rotation. `rect` is uiElementRect for the same
+// canvas. Returns false when a clipping ancestor hides the element entirely
+// (nothing is emitted).
+//
+// The one producer of UI quads: WidgetManager::extract draws the running game
+// through it and the widget designer draws its canvas through it, so the two
+// cannot disagree about what a property looks like. What belongs to a RUNNING
+// manager — the focus ring, the scrim, dropdowns, tooltips — stays there.
+// `px`/`eus`/`evs` hand back what the caller needs to put such things around it.
+struct UIEmitted
+{
+    UIWidgetRect px{};
+    float eus = 1.0f, evs = 1.0f;
+};
+// The outline a running manager puts on an element — focus or a drop zone —
+// in the colours below. `uiFocusRingTarget` is the element that WEARS the focus
+// ring for `e`: its nearest ancestor marked focusFrame, else `e` itself.
+inline const glm::vec4 kUIFocusRingColour{ 1.0f, 0.78f, 0.25f, 0.95f };
+inline const glm::vec4 kUIDropRingColour { 0.35f, 0.80f, 1.0f, 0.95f };
+HE_API const UIElement& uiFocusRingTarget(const UIWidgetTree& tree, const UIElement& e);
+HE_API void uiEmitRing(const UIWidgetTree& tree, const UIElement& ringOn,
+                       const UIWidgetCanvas& canvas, const glm::vec4& colour,
+                       std::vector<UIRenderObject>& out);
+
+HE_API bool uiEmitElement(const UIWidgetTree& tree, const UIElement& e,
+                          const UIWidgetRect& rect, const UIWidgetCanvas& canvas,
+                          const UIElementRenderState& st, const HE::UUID& material,
+                          std::vector<UIRenderObject>& out, UIEmitted* info = nullptr);
 // Let every element that auto-sizes fit itself to its content. Call BEFORE
 // uiElementRect so the rects already reflect the new sizes; cheap enough to run
 // each frame (only text elements with AutoSize on do any work).
@@ -525,6 +589,53 @@ enum class UIAlignOp : int
 // Returns how many elements moved.
 HE_API int uiAlignElements(UIWidgetTree& tree, const std::vector<int>& ids, UIAlignOp op,
                            const UIWidgetCanvas* canvas = nullptr);
+
+// ── Wrap in a container ──────────────────────────────────────────────────────
+// Put the roots of `ids` into a NEW element of type `container`, which takes
+// their place among their siblings and is as large as all of them together.
+// Nothing moves on screen: under a container that does not place its children
+// (a Panel) each one keeps its rectangle, re-expressed as a top-left anchored
+// box inside the new parent. Returns the new container's id, or 0 — the tree
+// untouched — when the roots do not share one parent or `container` takes no
+// children.
+HE_API int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWidgetType container,
+                          const UIWidgetCanvas* canvas = nullptr);
+
+// ── Change an element's type ─────────────────────────────────────────────────
+// The element keeps its id, its place in the tree, its children and everything
+// every element has; properties are carried over by NAME where the new type has
+// one of the same name, and the rest is dropped. Not possible: to or from a
+// Widget Ref, to its own type, and to a type that takes no children while the
+// element has some.
+HE_API bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type);
+HE_API bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type);
+
+// ── Move a whole subtree and keep it where it is ─────────────────────────────
+// moveElement plus the one thing it cannot know: where the element stood on
+// screen. Under a parent that does not place its children (a Panel, a Button,
+// any element at all) the element keeps its ANCHOR and its pivot, and its
+// position and size are re-expressed against the new parent so the rect is
+// the one it had — or `landAt` (canvas units) when given, which is where a
+// drag in the canvas let go of it. Under a layout box the box places it; only
+// an axis the anchor stretches gets a plain size there, because a stretching
+// anchor's "size" is an inset and a box would read it as a width. The children
+// come along untouched: they hang off the moved element, not off the canvas.
+// False, the tree untouched, wherever moveElement says no.
+HE_API bool uiMoveElementKeepingRect(UIWidgetTree& tree, int id, int newParentId,
+                                     int beforeSiblingId = 0,
+                                     const UIWidgetCanvas* canvas = nullptr,
+                                     const UIWidgetRect* landAt = nullptr);
+
+// One step through the hierarchy, the designer's Alt+arrow keys and the
+// "Move" menu: Up/Down swap with the sibling before/after, Out hangs the
+// element behind its parent (one level up), In makes it the last child of
+// the sibling before it. Each keeps the rect (uiMoveElementKeepingRect).
+// False when there is no such place (the first child cannot go up, a root
+// cannot go out, nothing before it to go into, or that one refuses children).
+enum class UIHierarchyStep : int { Up = 0, Down, Out, In };
+HE_API bool uiCanStepElement(const UIWidgetTree& tree, int id, UIHierarchyStep step);
+HE_API bool uiStepElement(UIWidgetTree& tree, int id, UIHierarchyStep step,
+                          const UIWidgetCanvas* canvas = nullptr);
 
 // ── Resolve theme roles into ordinary colours ────────────────────────────────
 // Every property an element bound to a role (see UIElement::themeRoles) is

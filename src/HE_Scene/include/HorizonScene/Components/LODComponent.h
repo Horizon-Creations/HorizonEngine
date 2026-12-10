@@ -7,6 +7,10 @@
 struct LODLevel {
     HE::UUID meshId;
     float    maxDistance = std::numeric_limits<float>::max();
+    // Optional: drawn INSTEAD of the entity's material while this level is the chosen one. A terrain chunk's far
+    // levels carry the baked far-landscape material here when the export packed one (HorizonScene/LandscapeHlod.h);
+    // a null id means the entity's own material, which is every level of every other entity. Runtime only.
+    HE::UUID materialId{};
 };
 
 // Attaches LOD levels to a mesh entity. Levels must be sorted by maxDistance
@@ -28,10 +32,15 @@ struct LODComponent {
 
     // Optional stand-in for ONE level: drawn instead of that level's mesh
     // while it is the chosen one (current == stitchedLevel, kRefined
-    // included). Terrain chunks put a copy here whose edges follow a coarser
-    // neighbour (TerrainSystem::stitchSeams); LODSystem only honours it, so
-    // it does not swap the copy back to the plain level every tick. Runtime
-    // only, never serialised; a null id means none.
+    // included): a copy whose edges follow a coarser neighbour. LODSystem only
+    // honours it, so it does not swap the copy back to the plain level every
+    // tick. Runtime only, never serialised; a null id means none.
     HE::UUID              stitchedMeshId{};
     uint8_t               stitchedLevel = 0;
+
+    // The levels are the mesh asset's own (StaticMeshAsset::lods), put here by
+    // LODSystem::bindAssetLevels for an entity nobody gave levels by hand. Runtime
+    // only, never serialised: they follow the asset — regenerated levels, or none —
+    // and the component goes away with them.
+    bool                  fromAsset = false;
 };

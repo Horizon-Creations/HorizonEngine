@@ -299,7 +299,7 @@ bool mouseButtonComboCell(const char* id, std::string& value, const char* noneLa
 		{
 			if (!value.empty()) { value.clear(); changed = true; }
 		}
-		for (int b = 0; b < kMouseButtonCount; ++b)
+		for (int b = 0; b < kMouseBindableCount; ++b)   // the buttons, then the wheel notches
 		{
 			const std::string stored = HE::mouseButtonName(b);
 			const std::string label  = HE::mouseButtonDisplayName(b);
@@ -766,7 +766,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 			ImGui::EndCombo();
 		}
 		ImGui::SameLine();
-		if (EditorWidgets::dangerButton("Remove", ImVec2(100.0f, 0.0f))) removeEntry = i;
+		if (EditorWidgets::removeButton("Remove", ImVec2(100.0f, 0.0f))) removeEntry = i;
 
 		// Resolve the action's declared type once (retried only on retarget).
 		// It steers the whole card: which bindings the add menu offers, and
@@ -804,7 +804,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					keyBindCells("key", "Key name", e.keys[k], st.dirty, assetPath, i, k,
 					             BindSlot::Key);
 					ImGui::TableNextColumn();
-					if (EditorWidgets::dangerButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeKey = k;
+					if (EditorWidgets::removeButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeKey = k;
 					if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this key");
 					ImGui::PopID();
 				}
@@ -839,7 +839,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					               "Press a button\xE2\x80\xA6",
 					               "Press the gamepad button you want in this row.");
 					ImGui::TableNextColumn();
-					if (EditorWidgets::dangerButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removePadButton = k;
+					if (EditorWidgets::removeButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removePadButton = k;
 					if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this button");
 					ImGui::PopID();
 				}
@@ -877,7 +877,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					               "Click a button\xE2\x80\xA6",
 					               "Click the mouse button you want in this row.");
 					ImGui::TableNextColumn();
-					if (EditorWidgets::dangerButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeMouseButton = k;
+					if (EditorWidgets::removeButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) removeMouseButton = k;
 					if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this button");
 					ImGui::PopID();
 				}
@@ -1016,7 +1016,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					if (ImGui::IsItemHovered())
 						ImGui::SetTooltip("Scale — -1 inverts, a mouse row uses it as sensitivity");
 					ImGui::TableNextColumn();
-					if (EditorWidgets::dangerButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) remove = k;
+					if (EditorWidgets::removeButton("\xc3\x97", ImVec2(-FLT_MIN, 0.0f))) remove = k;
 					if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this axis");
 					ImGui::PopID();
 				}
@@ -1134,6 +1134,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 				axisItem("Mouse X",         AxisSource::MouseX,              false, into, idSuffix);
 				axisItem("Mouse Y",         AxisSource::MouseY,              false, into, idSuffix);
 				axisItem("Mouse Wheel",     AxisSource::MouseWheel,          false, into, idSuffix);
+				axisItem("Mouse Wheel X",   AxisSource::MouseWheelX,         false, into, idSuffix);
 				axisItem("Key Pair",        AxisSource::Key,                 false, into, idSuffix);
 			};
 			// A composite drops a ready-made X+Y pair in one click — for the
@@ -1174,7 +1175,7 @@ void InputAssetPanel::render(AppContext& ctx, const std::string& assetPath,
 					{ e.gamepadButtons.emplace_back(stored); st.dirty = true; chose = true; }
 				}
 				ImGui::SeparatorText("Mouse");
-				for (int b = 0; b < kMouseButtonCount; ++b)
+				for (int b = 0; b < kMouseBindableCount; ++b)
 				{
 					const std::string label = HE::mouseButtonDisplayName(b);
 					if (!matchesFilter(label, loweredFilter)) continue;

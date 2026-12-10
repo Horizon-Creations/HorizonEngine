@@ -1,7 +1,12 @@
 #include "HorizonScene/EngineApi.h"
 #include <cstdint>
+#include <Types/TypeRegistry.h>   // kQualityLevelEnum / kQualitySettingEnum on the settings rows
+#include <Engine/Engine.h>         // the public API rows (Thema 360)
+#include <Diagnostics/HardwareInfo.h>   // hardware.* rows
 #include "HorizonScene/ScriptApi.h"
 #include "HorizonScene/HorizonWorld.h"
+#include "HorizonScene/TrailSystem.h"
+#include "HorizonScene/Components/WeatherComponent.h"
 #include "HorizonScene/CellRuntime.h"   // the streaming group
 #include "HorizonScene/TransformHierarchy.h"   // world position, composed on demand
 #include "HorizonScene/PhysicsWorld.h"
@@ -10,8 +15,10 @@
 #include "HorizonScene/Components/CameraRigComponent.h"
 #include "HorizonScene/CameraRigController.h"   // blendTo/isBlending live on the controller
 #include "HorizonScene/Components/TransformComponent.h"
+#include "HorizonScene/CookedStatic.h"
 #include "HorizonScene/Components/HierarchyComponent.h"   // the parent chain the world/local boundary walks
 #include "HorizonScene/Components/EnvironmentComponent.h"
+#include "HorizonScene/EnvironmentPush.h"                // HE::fadeSeason
 #include "HorizonScene/Components/NameComponent.h"
 #include "HorizonScene/Components/NetworkComponent.h"   // the net group's owner/netId reads
 #include "HorizonScene/Components/MeshComponent.h"
@@ -21,12 +28,16 @@
 #include "HorizonScene/Components/SequencePlayerComponent.h"
 #include "HorizonScene/SequenceSystem.h"
 #include "HorizonScene/Components/MovementComponent.h"
+#include "HorizonScene/Components/TagComponent.h"
 #include "HorizonScene/Components/CharacterControllerComponent.h"
 #include "HorizonScene/Components/NavAgentComponent.h"
 #include "HorizonScene/NavigationSystem.h"   // the pathfinder behind the nav group
 #include "HorizonScene/WaterBrush.h"         // the water group: the brush,
 #include "HorizonScene/WaterLake.h"          //   the lakes and
 #include "HorizonScene/WaterField.h"         //   the model they edit
+#include "HorizonScene/LandscapeRuntime.h"   //   a tile world's water region
+#include "HorizonScene/Components/LandscapeWorldComponent.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "HorizonScene/WaterQuery.h"         // …and the questions the physics asks of it
 #include "HorizonScene/WaterRipples.h"       // the rings water.disturb adds to
 #include "HorizonScene/Components/TerrainComponent.h"
@@ -37,15 +48,16 @@
 #include <glm/gtc/quaternion.hpp>
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/ParticleSystemComponent.h"
+#include "HorizonScene/Components/MaterialComponent.h"
 #include "HorizonScene/ParticleSystem.h"        // the particle group drives the same pool
 #include "HorizonScene/Components/FoliageComponent.h"
 #include "HorizonScene/Components/EntityIdComponent.h"
 #include "HorizonScene/Components/SaveStateComponent.h"
+#include "HorizonScene/Components/WorldWidgetComponent.h"
 #include <Hpak/ProjectExporter.h>   // sceneUuidForPath (packed scene index)
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
 #include <Types/TypeRegistry.h>   // save-template schemas + struct field values
-#include <HorizonGameServices.h>   // the C-ABI table fillSaveServices populates
 #include "HorizonScene/AntiCheat/AntiCheatHost.h"   // the anticheat group's service
 #include "HorizonScene/Net/NetGameSession.h"        // the net group's service
 #include "HorizonScene/Net/ValueWire.h"             // …and what may cross at all
@@ -94,14 +106,11 @@ namespace fs = std::filesystem;
 // thin promotion of the language-neutral ScriptApi — same behavior, now bundled
 // behind an explicit Ctx and grouped by subsystem, so one call reads the same in
 // every frontend. The math group is native (pure C++). A later phase inverts the
-// dependency (ScriptApi becomes a shim over HE::api) and adds the subsystems that
+// dependency (ScriptApi becomes a shim over HE::impl) and adds the subsystems that
 // need new Ctx providers: audio, input, camera, time, scene, fs/save.
 
-namespace HE::api {
+namespace HE::impl {
 
-
-// ── Debug ────────────────────────────────────────────────────────────────────
-void log(Ctx&, const std::string& message) { ScriptApi::log(message.c_str()); }
 
 namespace {
 // Flip every renderable component the entity carries. One definition for all
@@ -310,7 +319,7 @@ Entity spawnClass(Ctx& c, const std::string& classPath, float x, float y, float 
     // the rotation is not: nullptr means "as the class authored it", which a
     // zeroed triple would silently overwrite.
     const float pos[3] = { x, y, z };
-    return spawnClassImpl("entity.spawnClass", c, classPath, pos, nullptr);
+    return spawnClassImpl("World.Entity.spawnClass", c, classPath, pos, nullptr);
 }
 
 Entity spawnClassRotated(Ctx& c, const std::string& classPath,
@@ -318,7 +327,7 @@ Entity spawnClassRotated(Ctx& c, const std::string& classPath,
 {
     const float pos[3] = { x, y, z };
     const float rot[3] = { rx, ry, rz };   // Euler degrees
-    return spawnClassImpl("entity.spawnClassRotated", c, classPath, pos, rot);
+    return spawnClassImpl("World.Entity.spawnClassRotated", c, classPath, pos, rot);
 }
 
 void destroyObject(Ctx& c, uint32_t objectRef)
@@ -361,6 +370,35 @@ bool exists(Ctx& c, Entity e)
     // answered YES for a boss that is not in the level.
     if (e == 0u) return false;
     return c.world && c.world->registry().valid((entt::entity)e);
+}
+bool hasTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e)) return false;
+    const auto* tg = c.world->registry().try_get<TagComponent>((entt::entity)e);
+    return tg && std::binary_search(tg->tags.begin(), tg->tags.end(), tag);
+}
+void addTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e) || tag.empty()) return;
+    auto& tags = c.world->registry().get_or_emplace<TagComponent>((entt::entity)e).tags;
+    const auto at = std::lower_bound(tags.begin(), tags.end(), tag);
+    if (at == tags.end() || *at != tag) tags.insert(at, tag);
+}
+void removeTag(Ctx& c, Entity e, const std::string& tag)
+{
+    if (!exists(c, e)) return;
+    auto& reg = c.world->registry();
+    auto* tg = reg.try_get<TagComponent>((entt::entity)e);
+    if (!tg) return;
+    const auto at = std::lower_bound(tg->tags.begin(), tg->tags.end(), tag);
+    if (at != tg->tags.end() && *at == tag) tg->tags.erase(at);
+    if (tg->tags.empty()) reg.remove<TagComponent>((entt::entity)e);
+}
+std::vector<std::string> tags(Ctx& c, Entity e)
+{
+    if (!exists(c, e)) return {};
+    const auto* tg = c.world->registry().try_get<TagComponent>((entt::entity)e);
+    return tg ? tg->tags : std::vector<std::string>{};
 }
 Entity self(Ctx& c)
 {
@@ -423,7 +461,7 @@ const SaveStateComponent* saveStateGuard(const char* op, Ctx& c, Entity e, std::
     }
     if (save::activeId().empty())
     {
-        HE_LOG_WARN(Script, "entity.%s: no active save — call save.create/load first", op);
+        HE_LOG_WARN(Script, "entity.%s: no active save — call SaveGame.create/load first", op);
         return nullptr;
     }
     uuid = entityUuidKey(c, e);
@@ -578,6 +616,8 @@ void applyStateJson(Ctx& c, Entity e, const SaveStateComponent& ss, const nlohma
         {
             if (auto* tc = c.world->registry().try_get<TransformComponent>((entt::entity)e))
             {
+                // Written raw below: a cooked entity leaves the block (its transform is scanned again) first.
+                HE::uncookEntity(c.world->registry(), (entt::entity)e);
                 auto vec3 = [&](const char* key, glm::vec3& out) {
                     auto it = t->find(key);
                     if (it != t->end() && it->is_array() && it->size() >= 3)
@@ -755,12 +795,7 @@ void setWorldPosition(Ctx& c, Entity e, const glm::vec3& p)
 
 // ── Physics ──────────────────────────────────────────────────────────────────
 namespace physics {
-// One conversion for all four cast entries. ScriptApi::RaycastResult does not
-// carry the channel and cannot grow one — it is the shape the flat Lua/Python
-// bindings return, and those are frozen (adding a field there changes a
-// script-visible arity, see the note in ScriptContext.cpp). So raycast reaches
-// PhysicsWorld directly like the others, and this is the single place that knows
-// how a PhysicsWorld hit becomes an api hit.
+// The single place that knows how a PhysicsWorld hit becomes an api hit.
 static RaycastHit toApiHit(const PhysicsWorld::RaycastHit& r)
 {
     return { r.hit, r.entityId, r.point, r.normal, r.distance, static_cast<int>(r.layer) };
@@ -784,23 +819,26 @@ std::vector<Entity> overlapSphere(Ctx& c, const glm::vec3& center, float radius)
 // rather than trusted to be sixteen bits: a negative value is every bit set,
 // which reads as "every channel" — the same thing the unmasked call does, and
 // the harmless answer for a number nobody meant.
-RaycastHit raycastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d, float maxDist, int layerMask)
+RaycastHit raycastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->raycast(o, d, maxDist, PhysicsWorld::kNoEntity,
-                                       static_cast<uint32_t>(layerMask)));
+                                       static_cast<uint32_t>(layerMask), excluded));
 }
 RaycastHit sphereCastLayers(Ctx& c, const glm::vec3& o, const glm::vec3& d,
-                            float radius, float maxDist, int layerMask)
+                            float radius, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->sphereCast(o, d, radius, maxDist, PhysicsWorld::kNoEntity,
-                                          static_cast<uint32_t>(layerMask)));
+                                          static_cast<uint32_t>(layerMask), excluded));
 }
-std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float radius, int layerMask)
+std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float radius, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapSphere(center, radius, PhysicsWorld::kNoEntity,
-                                                static_cast<uint32_t>(layerMask))
+                                                static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 
@@ -809,43 +847,48 @@ std::vector<Entity> overlapSphereLayers(Ctx& c, const glm::vec3& center, float r
 // seven inputs, and the invariant test in test_engine_api holds every cppCall to
 // the arity its row declares.
 RaycastHit boxCast(Ctx& c, const glm::vec3& origin, const glm::vec3& halfExtents,
-                   const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask)
+                   const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->boxCast(origin, halfExtents, rotation, d, maxDist,
-                                       PhysicsWorld::kNoEntity, static_cast<uint32_t>(layerMask)));
+                                       PhysicsWorld::kNoEntity, static_cast<uint32_t>(layerMask), excluded));
 }
 RaycastHit capsuleCast(Ctx& c, const glm::vec3& origin, float radius, float height,
-                       const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask)
+                       const glm::vec3& rotation, const glm::vec3& d, float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     if (!c.physics) return {};
     return toApiHit(c.physics->capsuleCast(origin, radius, height, rotation, d, maxDist,
                                            PhysicsWorld::kNoEntity,
-                                           static_cast<uint32_t>(layerMask)));
+                                           static_cast<uint32_t>(layerMask), excluded));
 }
 std::vector<Entity> overlapBox(Ctx& c, const glm::vec3& center, const glm::vec3& halfExtents,
-                               const glm::vec3& rotation, int layerMask)
+                               const glm::vec3& rotation, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapBox(center, halfExtents, rotation,
                                              PhysicsWorld::kNoEntity,
-                                             static_cast<uint32_t>(layerMask))
+                                             static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 std::vector<Entity> overlapCapsule(Ctx& c, const glm::vec3& center, float radius, float height,
-                                   const glm::vec3& rotation, int layerMask)
+                                   const glm::vec3& rotation, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     return c.physics ? c.physics->overlapCapsule(center, radius, height, rotation,
                                                  PhysicsWorld::kNoEntity,
-                                                 static_cast<uint32_t>(layerMask))
+                                                 static_cast<uint32_t>(layerMask), excluded)
                      : std::vector<Entity>{};
 }
 std::vector<RaycastHit> raycastAll(Ctx& c, const glm::vec3& o, const glm::vec3& d,
-                                   float maxDist, int layerMask)
+                                   float maxDist, int layerMask,
+                   const std::vector<Entity>& excluded)
 {
     std::vector<RaycastHit> out;
     if (!c.physics) return out;
     const auto hits = c.physics->raycastAll(o, d, maxDist, PhysicsWorld::kNoEntity,
-                                            static_cast<uint32_t>(layerMask));
+                                            static_cast<uint32_t>(layerMask), excluded);
     out.reserve(hits.size());
     for (const auto& h : hits) out.push_back(toApiHit(h));
     return out;
@@ -946,20 +989,38 @@ bool setJointCollideConnected(Ctx& c, Entity a, bool collide)
     return c.physics && c.world &&
            c.physics->setJointCollideConnected(*c.world, static_cast<uint32_t>(a), collide);
 }
-std::vector<BrokenJoint> pollJointBroken(Ctx& c)
-{
-    std::vector<BrokenJoint> out;
-    if (!c.physics) return out;
-    for (const auto& ev : c.physics->pollJointBroken())
-        out.push_back({ static_cast<Entity>(ev.entityA), static_cast<Entity>(ev.entityB) });
-    return out;
-}
 } // namespace physics
 
 // ── Materials ────────────────────────────────────────────────────────────────
 namespace material {
-glm::vec4 getParam(Ctx& c, Entity e, const std::string& n)                     { return c.world ? ScriptApi::getMaterialParam(*c.world, c.content, e, n) : glm::vec4(0.0f); }
-bool      setParam(Ctx& c, Entity e, const std::string& n, const glm::vec4& v) { return c.world ? ScriptApi::setMaterialParam(*c.world, c.content, e, n, v) : false; }
+namespace {
+// The entity's MaterialComponent asset, or a zero UUID (no world, content,
+// entity or material).
+HE::UUID materialAssetOf(Ctx& c, Entity e)
+{
+    if (!c.world || !c.content) return {};
+    auto& reg = c.world->registry();
+    const auto id = static_cast<entt::entity>(e);
+    const auto* mc = reg.valid(id) ? reg.try_get<MaterialComponent>(id) : nullptr;
+    return mc ? mc->materialAssetId : HE::UUID{};
+}
+} // namespace
+// All four components travel; the shader reads only those its Param node uses,
+// so a scalar as (x, 0, 0, 0) is safe.
+glm::vec4 getParam(Ctx& c, Entity e, const std::string& n)
+{
+    const HE::UUID mat = materialAssetOf(c, e);
+    float out[4] = { 0, 0, 0, 0 };
+    if (mat == HE::UUID{}) return glm::vec4(0.0f);
+    c.content->getMaterialParam(mat, n, out);
+    return glm::vec4(out[0], out[1], out[2], out[3]);
+}
+bool setParam(Ctx& c, Entity e, const std::string& n, const glm::vec4& v)
+{
+    const HE::UUID mat = materialAssetOf(c, e);
+    const float f[4] = { v.x, v.y, v.z, v.w };
+    return mat != HE::UUID{} && c.content->setMaterialParam(mat, n, f, 4);
+}
 } // namespace material
 
 // ── Animator ─────────────────────────────────────────────────────────────────
@@ -1121,7 +1182,7 @@ void bindSlot(Ctx& c, Entity e, const std::string& binding, Entity target)
         {
             // Not read as 0: clearing would put the asset's own actor back,
             // which is not what a script binding a despawned character meant.
-            HE_LOG_WARN(Script, "sequence.bindSlot: entity %u does not exist — binding \"%s\" left as it was",
+            HE_LOG_WARN(Script, "Animation.Sequence.bindSlot: entity %u does not exist — binding \"%s\" left as it was",
                         static_cast<unsigned>(target), binding.c_str());
             return;
         }
@@ -1162,7 +1223,7 @@ ParticleSystemComponent* psOf(Ctx& c, Entity e, const char* who)
 namespace particle {
 void play(Ctx& c, Entity e)
 {
-    ParticleSystemComponent* ps = psOf(c, e, "particle.play");
+    ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.play");
     if (!ps) return;
     // A restart, not a resume: the counter and the accumulator are this run's,
     // and leaving them would make the second firing of a one-shot emit nothing
@@ -1180,7 +1241,7 @@ void stop(Ctx& c, Entity e)
     // lifetime. Clearing `playing` here instead would freeze a smoke cloud
     // mid-frame, and setting `visible` would only hide it while it kept
     // simulating and allocating.
-    if (ParticleSystemComponent* ps = psOf(c, e, "particle.stop")) ps->stopping = true;
+    if (ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.stop")) ps->stopping = true;
 }
 bool isPlaying(Ctx& c, Entity e)
 {
@@ -1196,7 +1257,7 @@ bool isPlaying(Ctx& c, Entity e)
 }
 int burst(Ctx& c, Entity e, int count)
 {
-    ParticleSystemComponent* ps = psOf(c, e, "particle.burst");
+    ParticleSystemComponent* ps = psOf(c, e, "Rendering.Effects.ParticleEmitter.burst");
     if (!ps || count <= 0) return 0;
     const size_t before = ps->particles.size();
     // The emitter's own place in the world, composed rather than read out of the
@@ -1258,16 +1319,21 @@ glm::vec2 localTravel(Ctx& c, Entity e)
     auto& reg = c.world->registry();
     const auto id = (entt::entity)e;
     if (!reg.valid(id)) return glm::vec2(0.0f);
-    const auto* t = reg.try_get<TransformComponent>(id);
-    if (!t) return glm::vec2(0.0f);
+    if (!reg.all_of<TransformComponent>(id)) return glm::vec2(0.0f);
     const glm::vec3 v = velocity(c, e);
     const glm::vec2 planar(v.x, v.z);
     if (glm::length(planar) < 1e-4f) return glm::vec2(0.0f);
-    const glm::quat q = glm::quat(glm::radians(t->rotation));
-    const glm::vec3 fwd = q * glm::vec3(0.0f, 0.0f, -1.0f);
-    const glm::vec3 rgt = q * glm::vec3(1.0f, 0.0f,  0.0f);
-    return { glm::dot(planar, glm::vec2(fwd.x, fwd.z)),
-             glm::dot(planar, glm::vec2(rgt.x, rgt.z)) };
+    // The WORLD facing (HE::worldMatrixOf, composed on the spot): the local
+    // rotation alone is wrong under a rotated parent. Flattened and normalised,
+    // so scale and pitch do not shrink the amounts.
+    const glm::mat3 w(HE::worldMatrixOf(*c.world, id));
+    const auto flat = [](const glm::vec3& d) {
+        const glm::vec2 p(d.x, d.z);
+        const float len = glm::length(p);
+        return len > 1e-6f ? p / len : glm::vec2(0.0f);
+    };
+    return { glm::dot(planar, flat(w * glm::vec3(0.0f, 0.0f, -1.0f))),
+             glm::dot(planar, flat(w * glm::vec3(1.0f, 0.0f,  0.0f))) };
 }
 }
 float forwardAmount(Ctx& c, Entity e) { return localTravel(c, e).x; }
@@ -1286,7 +1352,19 @@ void look(Ctx& c, Entity e, float yawDegrees, float pitchDegrees)
     if (auto* mv = mvOf(c, e)) { mv->lookYaw += yawDegrees; mv->lookPitch += pitchDegrees; }
 }
 void setMaxSpeed(Ctx& c, Entity e, float v)          { if (auto* mv = mvOf(c, e)) mv->maxSpeed = v; }
+float maxSpeed(Ctx& c, Entity e)                     { const auto* mv = mvOf(c, e); return mv ? mv->maxSpeed : 0.0f; }
 void setOrientToMovement(Ctx& c, Entity e, bool on)  { if (auto* mv = mvOf(c, e)) mv->orientToMovement = on; }
+void setMoveSpace(Ctx& c, Entity e, int space)
+{
+    if (space != static_cast<int>(MovementComponent::Space::World) &&
+        space != static_cast<int>(MovementComponent::Space::Camera)) return;
+    if (auto* mv = mvOf(c, e)) mv->moveSpace = static_cast<MovementComponent::Space>(space);
+}
+int moveSpace(Ctx& c, Entity e)
+{
+    const auto* mv = mvOf(c, e);
+    return mv ? static_cast<int>(mv->moveSpace) : static_cast<int>(MovementComponent::Space::World);
+}
 // Both jumps are PhysicsWorld::jumpCharacter — the grounded/coyote test, the
 // velocity write and the write-back into the component that stops MovementSystem
 // eating the jump all live there, at the one place that owns the character. What
@@ -1297,7 +1375,7 @@ bool jump(Ctx& c, Entity e)
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Script, Warning, 5.0,
-                        "locomotion.jump: no physics world — entity %u cannot jump",
+                        "Gameplay.Locomotion.jump: no physics world — entity %u cannot jump",
                         static_cast<uint32_t>(e));
         return false;
     }
@@ -1308,7 +1386,7 @@ bool jumpWith(Ctx& c, Entity e, float v)
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Script, Warning, 5.0,
-                        "locomotion.jumpWith: no physics world — entity %u cannot jump",
+                        "Gameplay.Locomotion.jump: no physics world — entity %u cannot jump",
                         static_cast<uint32_t>(e));
         return false;
     }
@@ -1352,14 +1430,14 @@ bool moveTo(Ctx& c, Entity e, float x, float y, float z)
 {
     // Asked first only for the log line: the row that failed should name itself,
     // and NavigationSystem can only say which ENTITY had no agent.
-    if (!agentOf(c, e, "nav.moveTo")) return false;
+    if (!agentOf(c, e, "Gameplay.Navigation.moveTo")) return false;
     return NavigationSystem::moveTo(*c.world, static_cast<entt::entity>(e),
                                     glm::vec3(x, y, z));
 }
 
 void stop(Ctx& c, Entity e)
 {
-    auto* agent = agentOf(c, e, "nav.stop");
+    auto* agent = agentOf(c, e, "Gameplay.Navigation.stop");
     if (!agent) return;
     agent->moving  = false;
     agent->hasPath = false;
@@ -1373,13 +1451,13 @@ void stop(Ctx& c, Entity e)
 
 bool isMoving(Ctx& c, Entity e)
 {
-    const auto* agent = agentOf(c, e, "nav.isMoving");
+    const auto* agent = agentOf(c, e, "Gameplay.Navigation.isMoving");
     return agent && agent->moving;
 }
 
 bool hasPath(Ctx& c, Entity e)
 {
-    const auto* agent = agentOf(c, e, "nav.hasPath");
+    const auto* agent = agentOf(c, e, "Gameplay.Navigation.hasPath");
     return agent && agent->hasPath;
 }
 
@@ -1387,13 +1465,13 @@ float remainingDistance(Ctx& c, Entity e)
 {
     // NavigationSystem measures it — along the path's corners, not through the
     // walls between them. Asked here only for the log line, as in moveTo.
-    if (!agentOf(c, e, "nav.remainingDistance")) return -1.0f;
+    if (!agentOf(c, e, "Gameplay.Navigation.remainingDistance")) return -1.0f;
     return NavigationSystem::remainingDistance(*c.world, static_cast<entt::entity>(e));
 }
 
 void setSpeed(Ctx& c, Entity e, float v)
 {
-    auto* agent = agentOf(c, e, "nav.setSpeed");
+    auto* agent = agentOf(c, e, "Gameplay.Navigation.setSpeed");
     if (!agent) return;
     // A negative speed would walk the agent backwards along its own path, past
     // the waypoint it came from, with no waypoint left to arrive at.
@@ -1430,6 +1508,14 @@ bool landOf(Ctx& c, Entity e, const char* who, Land& out)
     auto& reg = c.world->registry();
     const auto id = static_cast<entt::entity>(e);
     TerrainComponent* tc = reg.valid(id) ? reg.try_get<TerrainComponent>(id) : nullptr;
+    if (!tc && reg.valid(id) && reg.all_of<LandscapeWorldComponent>(id))
+    {
+        // A tile world's water is part of its pack. Changing it while the game runs would need the edits kept beside the
+        // pack and in the save; the editor changes it (the Landscape mode, the MCP terrain tools).
+        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: entity %u is a tile landscape; its water is read-only for scripts "
+                        "(it is edited in the editor's Landscape mode)", who, static_cast<uint32_t>(e));
+        return false;
+    }
     if (!tc)
     {
         HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: entity %u is not a landscape (it has no TerrainComponent)",
@@ -1440,6 +1526,34 @@ bool landOf(Ctx& c, Entity e, const char* who, Land& out)
     out.entity = id;
     out.toWorld = HE::worldMatrixOf(*c.world, id);
     out.toLocal = glm::inverse(out.toWorld);
+    return true;
+}
+
+// The field a read asks: the landscape's own, or on a tile world the water loaded around the camera
+// (LandscapeRuntime::waterRegion, a terrain around its own centre with heights in absolute metres; a place outside it
+// reads as dry). Null when there is none; `out.tc` stays null for a tile world, which nothing may write.
+const TerrainComponent* waterOf(Ctx& c, Entity e, const char* who, Land& out, std::shared_ptr<const HE::LandscapeWaterRegion>& keep)
+{
+    if (!c.world) return nullptr;
+    auto& reg = c.world->registry();
+    const auto id = static_cast<entt::entity>(e);
+    if (!reg.valid(id) || !reg.all_of<LandscapeWorldComponent>(id)) return landOf(c, e, who, out) ? out.tc : nullptr;
+    const HE::LandscapeRuntime* rt = c.world->landscapeRuntime();
+    keep = rt && rt->active() ? rt->waterRegion() : nullptr;
+    if (!keep || !keep->terrain) return nullptr;
+    out.entity = id;
+    out.toWorld = glm::translate(glm::mat4(1.0f), glm::vec3(keep->centre - c.world->origin()));
+    out.toLocal = glm::inverse(out.toWorld);
+    return keep->terrain.get();
+}
+
+// A lake's spline on a tile world: the actions below would write the pack's water (see landOf).
+bool tileLake(Ctx& c, entt::entity spline, const char* who)
+{
+    const HE::water::lake::Link l = HE::water::lake::linkOf(*c.world, spline);
+    if (l.terrain == entt::null || !c.world->registry().all_of<LandscapeWorldComponent>(l.terrain)) return false;
+    Land unused;
+    landOf(c, static_cast<Entity>(l.terrain), who, unused);   // says why
     return true;
 }
 
@@ -1481,18 +1595,18 @@ int makeLake(Ctx& c, Entity terrain, Entity spline, bool fromGround, float level
 
 int createLake(Ctx& c, Entity terrain, Entity spline, float level, bool dig, float depth, float bank)
 {
-    return makeLake(c, terrain, spline, false, level, dig, depth, bank, "water.createLake");
+    return makeLake(c, terrain, spline, false, level, dig, depth, bank, "World.Water.createLake");
 }
 
 int createLakeAtGround(Ctx& c, Entity terrain, Entity spline, float above, bool dig, float depth, float bank)
 {
-    return makeLake(c, terrain, spline, true, above, dig, depth, bank, "water.createLakeAtGround");
+    return makeLake(c, terrain, spline, true, above, dig, depth, bank, "World.Water.createLakeAtGround");
 }
 
 int reshapeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.reshapeLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.reshapeLake", sp) || tileLake(c, sp, "World.Water.reshapeLake")) return -1;
     const HE::water::Result r = HE::water::lake::reshape(*c.world, sp);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1500,7 +1614,7 @@ int reshapeLake(Ctx& c, Entity spline)
 int digLake(Ctx& c, Entity spline, float depth, float bank)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.digLake", sp)) return -1;
+    if (!splineOf(c, spline, "World.Water.digLake", sp) || tileLake(c, sp, "World.Water.digLake")) return -1;
     const TerrainSculpt::Result r = HE::water::lake::dig(*c.world, sp, depth, bank);
     return r.ok ? static_cast<int>(r.changed) : -1;
 }
@@ -1508,30 +1622,31 @@ int digLake(Ctx& c, Entity spline, float depth, float bank)
 bool setLakeLevel(Ctx& c, Entity spline, float level)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.setLakeLevel", sp)) return false;
+    if (!splineOf(c, spline, "World.Water.setLakeLevel", sp)) return false;
     const HE::water::lake::Link l = HE::water::lake::linkOf(*c.world, sp);
     if (l.body == HE::water::kNoBody) return false;
     Land land;
-    if (!landOf(c, static_cast<Entity>(l.terrain), "water.setLakeLevel", land)) return false;
+    if (!landOf(c, static_cast<Entity>(l.terrain), "World.Water.setLakeLevel", land)) return false;
     return HE::water::setLevel(*land.tc, l.body, land.localY(level));
 }
 
 bool removeLake(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    return splineOf(c, spline, "water.removeLake", sp) && HE::water::lake::remove(*c.world, sp);
+    return splineOf(c, spline, "World.Water.removeLake", sp) && !tileLake(c, sp, "World.Water.removeLake") &&
+           HE::water::lake::remove(*c.world, sp);
 }
 
 Entity convertToLake(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.convertToLake", land)) return 0;
+    if (!landOf(c, terrain, "World.Water.convertToLake", land)) return 0;
     if (body <= 0 || body > 65535) return 0;
     const HE::water::lake::Converted cv =
         HE::water::lake::convertBody(*c.world, land.entity, static_cast<uint16_t>(body));
     if (cv.spline == entt::null)
     {
-        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "water.convertToLake: %s", cv.error.c_str());
+        HE_LOG_THROTTLE(Terrain, Warning, 5.0, "World.Water.convertToLake: %s", cv.error.c_str());
         return 0;
     }
     return static_cast<Entity>(cv.spline);
@@ -1558,29 +1673,33 @@ int dab(Ctx& c, Entity terrain, float x, float z, float radius, float falloff, b
 
 int paint(Ctx& c, Entity terrain, float x, float z, float radius, float falloff)
 {
-    return dab(c, terrain, x, z, radius, falloff, false, "water.paint");
+    return dab(c, terrain, x, z, radius, falloff, false, "World.Water.paint");
 }
 
 int erase(Ctx& c, Entity terrain, float x, float z, float radius, float falloff)
 {
-    return dab(c, terrain, x, z, radius, falloff, true, "water.erase");
+    return dab(c, terrain, x, z, radius, falloff, true, "World.Water.erase");
 }
 
 int bodyAt(Ctx& c, Entity terrain, float x, float z)
 {
     Land land;
-    if (!landOf(c, terrain, "water.bodyAt", land)) return 0;
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.bodyAt", land, keep);
+    if (!tc) return 0;
     const glm::vec2 at = land.xz(x, z);
-    return static_cast<int>(HE::water::bodyAt(*land.tc, at.x, at.y));
+    return static_cast<int>(HE::water::bodyAt(*tc, at.x, at.y));
 }
 
 bool levelAt(Ctx& c, Entity terrain, float x, float z, float& worldLevel)
 {
     Land land;
-    if (!landOf(c, terrain, "water.levelAt", land)) return false;
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.levelAt", land, keep);
+    if (!tc) return false;
     const glm::vec2 at = land.xz(x, z);
     float local = 0.0f;
-    if (!HE::water::levelAt(*land.tc, at.x, at.y, local)) return false;
+    if (!HE::water::levelAt(*tc, at.x, at.y, local)) return false;
     worldLevel = land.worldY(local);
     return true;
 }
@@ -1588,15 +1707,17 @@ bool levelAt(Ctx& c, Entity terrain, float x, float z, float& worldLevel)
 int lakeBody(Ctx& c, Entity spline)
 {
     entt::entity sp;
-    if (!splineOf(c, spline, "water.lakeBody", sp)) return 0;
+    if (!splineOf(c, spline, "World.Water.lakeBody", sp)) return 0;
     return static_cast<int>(HE::water::lake::linkOf(*c.world, sp).body);
 }
 
 Entity lakeSpline(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.lakeSpline", land) || body <= 0 || body > 65535) return 0;
-    const HE::water::Body* b = land.tc->water.findBody(static_cast<uint16_t>(body));
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.lakeSpline", land, keep);
+    if (!tc || body <= 0 || body > 65535) return 0;
+    const HE::water::Body* b = tc->water.findBody(static_cast<uint16_t>(body));
     if (!b || !b->fromSpline()) return 0;
     const entt::entity e = c.world->findByEntityId(b->sourceSpline);
     return e == entt::null ? 0 : static_cast<Entity>(e);
@@ -1605,8 +1726,10 @@ Entity lakeSpline(Ctx& c, Entity terrain, int body)
 int wetCells(Ctx& c, Entity terrain, int body)
 {
     Land land;
-    if (!landOf(c, terrain, "water.wetCells", land)) return 0;
-    return static_cast<int>(land.tc->water.wetCells(body <= 0 ? HE::water::kNoBody : static_cast<uint16_t>(body)));
+    std::shared_ptr<const HE::LandscapeWaterRegion> keep;
+    const TerrainComponent* tc = waterOf(c, terrain, "World.Water.wetCellCount", land, keep);
+    if (!tc) return 0;
+    return static_cast<int>(tc->water.wetCells(body <= 0 ? HE::water::kNoBody : static_cast<uint16_t>(body)));
 }
 
 // ── What the water does to the things in it (Thema 179 step 5) ──────────────
@@ -1654,21 +1777,12 @@ float buoyancy(Ctx& c, Entity e)
     return c.physics ? c.physics->waterLift(static_cast<uint32_t>(e)) : 0.0f;
 }
 
-std::vector<ImmersionEvent> pollImmersion(Ctx& c)
-{
-    std::vector<ImmersionEvent> out;
-    if (!c.physics) return out;
-    for (const PhysicsWorld::WaterEvent& ev : c.physics->pollWaterEvents())
-        out.push_back({ static_cast<Entity>(ev.entity), ev.entered, ev.speed, ev.position });
-    return out;
-}
-
 void disturb(Ctx& c, float x, float z, float radius, float strength)
 {
     if (!c.physics)
     {
         HE_LOG_THROTTLE(Terrain, Warning, 5.0, "%s: there is no physics world to hold the ring "
-                        "(rings are made while the game plays)", "water.disturb");
+                        "(rings are made while the game plays)", "World.Water.disturb");
         return;
     }
     if (!std::isfinite(x) || !std::isfinite(z)) return;
@@ -1686,7 +1800,7 @@ void disturb(Ctx& c, float x, float z, float radius, float strength)
 bool setFlow(Ctx& c, Entity terrain, int body, float x, float z)
 {
     Land land;
-    if (!landOf(c, terrain, "water.setFlow", land)) return false;
+    if (!landOf(c, terrain, "World.Water.setFlow", land)) return false;
     if (body <= 0 || body > 65535 || !std::isfinite(x) || !std::isfinite(z)) return false;
     const HE::water::Body* b = land.tc->water.findBody(static_cast<uint16_t>(body));
     if (!b) return false;
@@ -1744,6 +1858,20 @@ int  listCount(Ctx& c, int id, const std::string& list)
 { return c.world ? ScriptApi::listCount(*c.world, id, list) : 0; }
 int  listRow(Ctx& c, int id, const std::string& list, int index)
 { return c.world ? ScriptApi::listRow(*c.world, id, list, index) : 0; }
+bool openMenu(Ctx& c, int id, const std::string& menu)
+{ return c.world ? ScriptApi::openMenu(*c.world, id, menu) : false; }
+bool showToast(Ctx& c, int id, const std::string& toast, const std::string& text)
+{ return c.world ? ScriptApi::showToast(*c.world, id, toast, text) : false; }
+int ofEntity(Ctx& c, Entity e)
+{
+    if (!c.world || !c.world->registry().valid((entt::entity)e)) return 0;
+    const auto* ww = c.world->registry().try_get<WorldWidgetComponent>((entt::entity)e);
+    if (!ww || ww->widgetId == 0) return 0;
+    // Only an instance the component really made: an id left over from a run
+    // that ended must not name somebody else's widget.
+    const std::vector<int> placed = c.world->widgets().worldWidgets();
+    return std::find(placed.begin(), placed.end(), ww->widgetId) != placed.end() ? ww->widgetId : 0;
+}
 bool refreshList(Ctx& c, int id, const std::string& list)
 { return c.world ? ScriptApi::refreshList(*c.world, id, list) : false; }
 bool setListSelected(Ctx& c, int id, const std::string& list, int index, bool sel)
@@ -1816,6 +1944,7 @@ float fontScale(Ctx& c)
 // ── Cursor ───────────────────────────────────────────────────────────────────
 namespace cursor {
 void setVisible(Ctx&, bool show) { ScriptApi::setCursorVisible(show); }
+bool isVisible(Ctx&) { return ScriptApi::cursorVisible(); }
 } // namespace cursor
 
 // ── Application ──────────────────────────────────────────────────────────────
@@ -1827,7 +1956,7 @@ void quit(Ctx& c)
     // means here (an editor tool window, a test rig).
     if (!c.requestQuit)
     {
-        HE_LOG_WARN(Script, "%s", "app.quit: no quit handler bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.App.quit: no quit handler bound by the host — ignored");
         return;
     }
     c.requestQuit();
@@ -1837,7 +1966,7 @@ void setTitle(Ctx& c, const std::string& title)
 {
     if (!c.setWindowTitle)
     {
-        HE_LOG_WARN(Script, "%s", "app.setTitle: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Window.setTitle: no window bound by the host — ignored");
         return;
     }
     c.setWindowTitle(title);
@@ -1847,7 +1976,7 @@ void showTray(Ctx& c, const std::string& tooltip)
 {
     if (!c.showTray)
     {
-        HE_LOG_WARN(Script, "%s", "app.showTray: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.show: no tray bound by the host — ignored");
         return;
     }
     c.showTray(tooltip);
@@ -1857,7 +1986,7 @@ void hideTray(Ctx& c)
 {
     if (!c.hideTray)
     {
-        HE_LOG_WARN(Script, "%s", "app.hideTray: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.hide: no tray bound by the host — ignored");
         return;
     }
     c.hideTray();
@@ -1867,14 +1996,14 @@ void addTrayItem(Ctx& c, const std::string& id, const std::string& label)
 {
     if (!c.addTrayItem)
     {
-        HE_LOG_WARN(Script, "%s", "app.addTrayItem: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.addItem: no tray bound by the host — ignored");
         return;
     }
     // An entry with no id could never be told apart in OnTrayItem, so it is
     // refused here rather than becoming a menu row that does nothing.
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addTrayItem: an entry needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.addItem: an entry needs an id — ignored");
         return;
     }
     c.addTrayItem(id, label.empty() ? id : label);
@@ -1884,7 +2013,7 @@ void clearTrayMenu(Ctx& c)
 {
     if (!c.clearTrayMenu)
     {
-        HE_LOG_WARN(Script, "%s", "app.clearTrayMenu: no tray bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Tray.clearMenu: no tray bound by the host — ignored");
         return;
     }
     c.clearTrayMenu();
@@ -1894,13 +2023,13 @@ void addMenu(Ctx& c, const std::string& id, const std::string& label)
 {
     if (!c.addMenu)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenu: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.add: no menu bar bound by the host — ignored");
         return;
     }
     // A menu with no id could never be filled, since addMenuItem names it.
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenu: a menu needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.add: a menu needs an id — ignored");
         return;
     }
     c.addMenu(id, label.empty() ? id : label);
@@ -1911,12 +2040,12 @@ void addMenuItem(Ctx& c, const std::string& menuId, const std::string& id,
 {
     if (!c.addMenuItem)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuItem: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addItem: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuItem: an entry needs an id — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addItem: an entry needs an id — ignored");
         return;
     }
     // A chord that does not parse is dropped and SAID, not carried along: it
@@ -1929,7 +2058,7 @@ void addMenuItem(Ctx& c, const std::string& menuId, const std::string& id,
         HE::UIShortcut parsed;
         if (!HE::uiParseShortcut(chord, parsed))
         {
-            HE_LOG_WARN(Script, "app.addMenuItem: '%s' is not a shortcut this engine can "
+            HE_LOG_WARN(Script, "Platform.Menu.addItem: '%s' is not a shortcut this engine can "
                                 "express — entry '%s' gets none",
                         chord.c_str(), id.c_str());
             chord.clear();
@@ -1942,7 +2071,7 @@ void addMenuSeparator(Ctx& c, const std::string& menuId)
 {
     if (!c.addMenuSeparator)
     {
-        HE_LOG_WARN(Script, "%s", "app.addMenuSeparator: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.addSeparator: no menu bar bound by the host — ignored");
         return;
     }
     c.addMenuSeparator(menuId);
@@ -1953,12 +2082,12 @@ void setMenuItemEnabled(Ctx& c, const std::string& id, bool enabled)
     if (!c.setMenuItemEnabled)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.setMenuItemEnabled: no menu bar bound by the host — ignored");
+                    "Platform.Menu.setItemEnabled: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.setMenuItemEnabled: which entry? — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.setItemEnabled: which entry? — ignored");
         return;
     }
     c.setMenuItemEnabled(id, enabled);
@@ -1969,12 +2098,12 @@ void setMenuItemChecked(Ctx& c, const std::string& id, bool checked)
     if (!c.setMenuItemChecked)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.setMenuItemChecked: no menu bar bound by the host — ignored");
+                    "Platform.Menu.setItemChecked: no menu bar bound by the host — ignored");
         return;
     }
     if (id.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.setMenuItemChecked: which entry? — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.setItemChecked: which entry? — ignored");
         return;
     }
     c.setMenuItemChecked(id, checked);
@@ -1994,7 +2123,7 @@ void clearMenuBar(Ctx& c)
 {
     if (!c.clearMenuBar)
     {
-        HE_LOG_WARN(Script, "%s", "app.clearMenuBar: no menu bar bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Menu.clear: no menu bar bound by the host — ignored");
         return;
     }
     c.clearMenuBar();
@@ -2005,14 +2134,14 @@ bool notify(Ctx& c, const std::string& title, const std::string& body)
     if (!c.notify)
     {
         HE_LOG_WARN(Script, "%s",
-                    "app.notify: no notification centre bound by the host — ignored");
+                    "Platform.Notification.show: no notification centre bound by the host — ignored");
         return false;
     }
     // A banner with nothing on it is a banner nobody can act on, and every
     // platform draws the title differently when it is missing.
     if (title.empty() && body.empty())
     {
-        HE_LOG_WARN(Script, "%s", "app.notify: neither title nor text — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Notification.show: neither title nor text — ignored");
         return false;
     }
     return c.notify(title, body);
@@ -2025,14 +2154,14 @@ void setAutostart(Ctx& c, bool enabled)
 {
     // The permission first: this asks the system to run a program at every
     // login, which is a bigger thing than running one now, not a smaller one.
-    if (!perm::allowed(perm::get().processes, "app.setAutostart")) return;
+    if (!perm::allowed(perm::get().processes, "Platform.App.setAutostart")) return;
     if (!c.setAutostart)
     {
-        HE_LOG_WARN(Script, "%s", "app.setAutostart: no host support — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.App.setAutostart: no host support — ignored");
         return;
     }
     if (!c.setAutostart(enabled))
-        HE_LOG_WARN(Script, "app.setAutostart: the system refused to %s the entry",
+        HE_LOG_WARN(Script, "Platform.App.setAutostart: the system refused to %s the entry",
                     enabled ? "write" : "remove");
 }
 
@@ -2048,7 +2177,7 @@ void setSize(Ctx& c, int width, int height)
 {
     if (!c.setWindowSize)
     {
-        HE_LOG_WARN(Script, "%s", "app.setSize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Window.setSize: no window bound by the host — ignored");
         return;
     }
     // A window of zero or negative size is not a window. Rejected here rather
@@ -2074,7 +2203,7 @@ void minimize(Ctx& c)
 {
     if (!c.minimizeWindow)
     {
-        HE_LOG_WARN(Script, "%s", "app.minimize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Window.minimize: no window bound by the host — ignored");
         return;
     }
     c.minimizeWindow();
@@ -2084,7 +2213,7 @@ void maximize(Ctx& c, bool maximized)
 {
     if (!c.setWindowMaximized)
     {
-        HE_LOG_WARN(Script, "%s", "app.maximize: no window bound by the host — ignored");
+        HE_LOG_WARN(Script, "%s", "Platform.Window.setMaximized: no window bound by the host — ignored");
         return;
     }
     c.setWindowMaximized(maximized);
@@ -2119,7 +2248,7 @@ int open(Ctx& c, const std::string& title, int width, int height)
         // path to draw into one, which is where the host's own warning names
         // the backend.
         HE_LOG_WARN(Script, "%s",
-            "window.open: no window service bound by the host — nothing opened");
+            "Platform.Window.open: no window service bound by the host — nothing opened");
         return 0;
     }
     // A window of no size is a window nobody can find again. Clamped rather
@@ -2137,13 +2266,13 @@ void close(Ctx& c, int id)
         // 0 is the main window, and closing THAT is app.quit — a different
         // thing with a different name, and not something to reach by accident.
         HE_LOG_WARN(Script, "%s",
-            "window.close: 0 is the main window — use app.quit to end the application");
+            "Window.close: this is the main window — use Platform.App.quit to end the application");
         return;
     }
     if (!c.closeWindow)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.close: no window service bound by the host — ignored");
+            "Window.close: no window service bound by the host — ignored");
         return;
     }
     c.closeWindow(static_cast<uint32_t>(id));
@@ -2157,7 +2286,7 @@ void setTitle(Ctx& c, int id, const std::string& title)
     if (!c.setWindowTitleOf)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.setTitle: no window service bound by the host — ignored");
+            "Window.setTitle: no window service bound by the host — ignored");
         return;
     }
     c.setWindowTitleOf(static_cast<uint32_t>(id), title);
@@ -2169,16 +2298,22 @@ void setSize(Ctx& c, int id, int width, int height)
     if (!c.setWindowSizeOf)
     {
         HE_LOG_WARN(Script, "%s",
-            "window.setSize: no window service bound by the host — ignored");
+            "Window.setSize: no window service bound by the host — ignored");
         return;
     }
     if (width <= 0 || height <= 0)
     {
-        HE_LOG_WARN(Script, "window.setSize: %dx%d is not a size — ignored", width, height);
+        HE_LOG_WARN(Script, "Window.setSize: %dx%d is not a size — ignored", width, height);
         return;
     }
     c.setWindowSizeOf(static_cast<uint32_t>(id),
                       static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+}
+
+glm::vec2 size(Ctx& c, int id)
+{
+    if (id <= 0) return app::size(c);
+    return c.windowSizeOf ? c.windowSizeOf(static_cast<uint32_t>(id)) : glm::vec2(0.0f);
 }
 
 void show(Ctx& c, int id, int widgetId)
@@ -2223,7 +2358,7 @@ void message(Ctx&, const std::string& title, const std::string& text, int kind)
     // deadline. Logged instead, so the text is still on record.
     if (HE::hiddenWindowRequested())
     {
-        HE_LOG_INFO(Script, "dialog.message (hidden mode, not shown): %s — %s",
+        HE_LOG_INFO(Script, "UI.Dialog.showMessage (hidden mode, not shown): %s — %s",
                     title.c_str(), text.c_str());
         return;
     }
@@ -2231,7 +2366,7 @@ void message(Ctx&, const std::string& title, const std::string& text, int kind)
     // better than none. The call blocks until the user dismisses it, which is
     // the whole point of reaching for a native dialog.
     if (!SDL_ShowSimpleMessageBox(flag, title.c_str(), text.c_str(), nullptr))
-        HE_LOG_WARN(Script, "dialog.message failed: %s", SDL_GetError());
+        HE_LOG_WARN(Script, "UI.Dialog.showMessage failed: %s", SDL_GetError());
 }
 
 bool confirm(Ctx&, const std::string& title, const std::string& text,
@@ -2241,7 +2376,7 @@ bool confirm(Ctx&, const std::string& title, const std::string& text,
     // below — no. An unanswered question is not a yes.
     if (HE::hiddenWindowRequested())
     {
-        HE_LOG_INFO(Script, "dialog.confirm (hidden mode, not shown): %s — answering no",
+        HE_LOG_INFO(Script, "UI.Dialog.confirm (hidden mode, not shown): %s — answering no",
                     title.c_str());
         return false;
     }
@@ -2267,7 +2402,7 @@ bool confirm(Ctx&, const std::string& title, const std::string& text,
         // Answering "no" on failure is the safe direction: the caller asked
         // whether to go ahead with something, and an unanswered question is not
         // a yes.
-        HE_LOG_WARN(Script, "dialog.confirm failed: %s — answering no", SDL_GetError());
+        HE_LOG_WARN(Script, "UI.Dialog.confirm failed: %s — answering no", SDL_GetError());
         return false;
     }
     return chosen == 1;
@@ -2388,7 +2523,7 @@ std::string runPicker(const char* who, const std::string& filter,
 
 std::string openFile(Ctx&, const std::string& filter)
 {
-    return runPicker("dialog.openFile", filter,
+    return runPicker("UI.Dialog.openFile", filter,
         [](PickState& st, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowOpenFileDialog(cb, ud, nullptr,
                                    st.filters.empty() ? nullptr : st.filters.data(),
@@ -2399,7 +2534,7 @@ std::string openFile(Ctx&, const std::string& filter)
 
 std::string saveFile(Ctx&, const std::string& filter)
 {
-    return runPicker("dialog.saveFile", filter,
+    return runPicker("UI.Dialog.saveFile", filter,
         [](PickState& st, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowSaveFileDialog(cb, ud, nullptr,
                                    st.filters.empty() ? nullptr : st.filters.data(),
@@ -2409,7 +2544,7 @@ std::string saveFile(Ctx&, const std::string& filter)
 
 std::string pickFolder(Ctx&)
 {
-    return runPicker("dialog.pickFolder", {},
+    return runPicker("UI.Dialog.pickFolder", {},
         [](PickState&, SDL_DialogFileCallback cb, void* ud) {
             SDL_ShowOpenFolderDialog(cb, ud, nullptr, nullptr, /*allow_many=*/false);
         });
@@ -2504,6 +2639,14 @@ void setRigTarget(Ctx& c, int entityId)
     r->target = (entityId > 0 && c.world->registry().valid(e)) ? c.world->entityId(e)
                                                                : HE::UUID{};
 }
+Entity getRigTarget(Ctx& c)
+{
+    auto* r = rigOf(c);
+    if (!r || r->target == HE::UUID{}) return 0;
+    const entt::entity e = c.world->findByEntityId(r->target);
+    return e == entt::null ? 0u : static_cast<Entity>(e);
+}
+bool hasRig(Ctx& c) { return rigOf(c) != nullptr; }
 void setArmLength(Ctx& c, float length)
 {
     if (auto* r = rigOf(c)) r->armLength = length;
@@ -2589,10 +2732,33 @@ int playShake(Ctx& c, float posAmplitude, float rotAmplitude, float frequency,
     s.duration     = duration;   // <= 0 stays endless on purpose
     return static_cast<int>(r->playShake(s));
 }
+int playShakeAsset(Ctx& c, const std::string& path)
+{
+    auto* r = rigOf(c);
+    if (!r || !c.content || path.empty()) return 0;
+    const CameraShakeAsset* a = c.content->getCameraShake(c.content->loadAsset(path));
+    HE::ShakeInstance s;
+    // No chunk (a fresh stub) is the default shake; text that does not parse is
+    // no shake at all, not a silent default.
+    if (!a || (!a->json.empty() && !HE::shakeFromJson(a->json, s)))
+    {
+        HE_LOG_WARN(Script, "camera shake '%s' is not a readable CameraShake asset", path.c_str());
+        return 0;
+    }
+    return static_cast<int>(r->playShake(s));
+}
 void stopShake(Ctx& c, int handle)
 {
     if (handle <= 0) return;
     if (auto* r = rigOf(c)) r->stopShake(static_cast<uint32_t>(handle));
+}
+bool isShakePlaying(Ctx& c, int handle)
+{
+    auto* r = rigOf(c);
+    if (!r || handle <= 0) return false;
+    for (const auto& s : r->shakes)
+        if (s.id == static_cast<uint32_t>(handle)) return true;
+    return false;
 }
 void stopAllShakes(Ctx& c)
 {
@@ -2639,13 +2805,13 @@ EnvironmentComponent* envOf(HorizonWorld* w)
 // Implementations generated from the HE_ENV_FIELDS_* X-lists (EngineApi.h) —
 // one get/set pair per component field, all with the null-tolerant contract.
 namespace env {
-#define HE_ENV_IMPL_FLOAT(m, Name, disp) \
+#define HE_ENV_IMPL_FLOAT(m, Name, disp, ...) \
 	float get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e ? e->m : 0.0f; } \
 	void  set##Name(Ctx& c, float v) { if (auto* e = envOf(c.world)) e->m = v; }
-#define HE_ENV_IMPL_BOOL(m, Name, disp) \
+#define HE_ENV_IMPL_BOOL(m, Name, disp, ...) \
 	bool  get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e && e->m; } \
 	void  set##Name(Ctx& c, bool v)  { if (auto* e = envOf(c.world)) e->m = v; }
-#define HE_ENV_IMPL_INT(m, Name, disp) \
+#define HE_ENV_IMPL_INT(m, Name, disp, ...) \
 	int   get##Name(Ctx& c)          { const auto* e = envOf(c.world); return e ? e->m : 0; } \
 	void  set##Name(Ctx& c, int v)   { if (auto* e = envOf(c.world)) e->m = v; }
 #define HE_ENV_IMPL_COLOR(m, Name, disp) \
@@ -2659,6 +2825,10 @@ HE_ENV_FIELDS_COLOR(HE_ENV_IMPL_COLOR)
 #undef HE_ENV_IMPL_BOOL
 #undef HE_ENV_IMPL_INT
 #undef HE_ENV_IMPL_COLOR
+// The one sky call that is not a field: the season moved over time (the value itself is
+// the `season` field above).
+void fadeSeason(Ctx& c, float season, float seconds)
+{ if (auto* e = envOf(c.world)) HE::fadeSeason(*e, season, seconds); }
 } // namespace env
 
 // ── Content ──────────────────────────────────────────────────────────────────
@@ -2766,9 +2936,12 @@ const AudioAsset* audioAsset(Ctx& c, const std::string& path)
     const AudioAsset* a = c.content->getAudio(id);
     return (a && !a->audioData.empty()) ? a : nullptr;
 }
+bool g_playbackHeld = false;   // main thread only, like every script call
 } // namespace
+void setPlaybackHeld(bool held) { g_playbackHeld = held; }
 int play(Ctx& c, const std::string& path, float volume, float pitch, bool loop)
 {
+    if (g_playbackHeld) return 0;
     const AudioAsset* a = audioAsset(c, path);
     if (!c.audio || !c.audio->isInitialized() || !a) return 0;
     return (int)c.audio->play(*a, volume, pitch, loop);
@@ -2776,6 +2949,7 @@ int play(Ctx& c, const std::string& path, float volume, float pitch, bool loop)
 int playAt(Ctx& c, const std::string& path, const glm::vec3& pos,
            float volume, float pitch, bool loop, float minDist, float maxDist)
 {
+    if (g_playbackHeld) return 0;
     const AudioAsset* a = audioAsset(c, path);
     if (!c.audio || !c.audio->isInitialized() || !a) return 0;
     return (int)c.audio->playSpatial(*a, volume, pitch, loop,
@@ -2784,15 +2958,39 @@ int playAt(Ctx& c, const std::string& path, const glm::vec3& pos,
 void stop(Ctx& c, int handle)      { if (c.audio) c.audio->stop((uint64_t)(uint32_t)handle); }
 void stopAll(Ctx& c)               { if (c.audio) c.audio->stopAll(); }
 bool isPlaying(Ctx& c, int handle) { return c.audio && c.audio->isPlaying((uint64_t)(uint32_t)handle); }
-void setBusVolume(Ctx& c, const std::string& bus, float volume)
+void setRuntimeBusVolume(Ctx& c, const std::string& bus, float volume)
 {
     if (!c.audio || !c.audio->isInitialized()) return;
-    if (!c.audio->hasBus(bus)) c.audio->createBus(bus, volume);
-    c.audio->setBusVolume(bus, volume);
+    if (!std::isfinite(volume))
+    {
+        HE_LOG_WARN(Script, "Audio.Mixer.setVolume: volume for \"%s\" is not a number — ignored", bus.c_str());
+        return;
+    }
+    volume = std::clamp(volume, 0.0f, 2.0f);
+    if (bus.empty() || bus == "Master") { c.audio->setMasterRuntimeGain(volume); return; }
+    // No bus on demand any more: a typo would have made a silent new bus.
+    if (!c.audio->hasBus(bus))
+    {
+        HE_LOG_WARN(Script, "Audio.Mixer.setVolume: \"%s\" is not one of the project's audio buses — ignored",
+                    bus.c_str());
+        return;
+    }
+    c.audio->setBusRuntimeGain(bus, volume);
+}
+float runtimeBusVolume(Ctx& c, const std::string& bus)
+{
+    if (!c.audio) return 1.0f;
+    return bus.empty() || bus == "Master" ? c.audio->getMasterRuntimeGain() : c.audio->getBusRuntimeGain(bus);
 }
 void setSoundPosition(Ctx& c, int handle, const glm::vec3& pos)
 {
     if (c.audio) c.audio->setSoundPosition((uint64_t)(uint32_t)handle, pos.x, pos.y, pos.z);
+}
+glm::vec3 soundPosition(Ctx& c, int handle)
+{
+    glm::vec3 p(0.0f);
+    if (c.audio) c.audio->getSoundPosition((uint64_t)(uint32_t)handle, p.x, p.y, p.z);
+    return p;
 }
 
 // Per-instance transport. The engine already treats an unknown handle as a
@@ -2808,6 +3006,7 @@ float getVolume(Ctx& c, int handle) { return c.audio ? c.audio->getSoundVolume(h
 void  setPitch(Ctx& c, int handle, float pitch)   { if (c.audio) c.audio->setSoundPitch(hnd(handle), pitch); }
 float getPitch(Ctx& c, int handle)  { return c.audio ? c.audio->getSoundPitch(hnd(handle)) : 1.0f; }
 void  setLooping(Ctx& c, int handle, bool loop)   { if (c.audio) c.audio->setSoundLooping(hnd(handle), loop); }
+bool  isLooping(Ctx& c, int handle)  { return c.audio && c.audio->isSoundLooping(hnd(handle)); }
 void seek(Ctx& c, int handle, float seconds)
 {
     if (!c.audio) return;
@@ -2893,6 +3092,7 @@ bool allowed(bool granted, const char* row)
 } // namespace perm
 
 // ── Sandboxed fs + save store ────────────────────────────────────────────────
+namespace prefs { void rootChanging(); }
 namespace fs {
 namespace {
 std::string& root() { static std::string r; return r; }
@@ -2962,7 +3162,13 @@ std::filesystem::path resolved(const std::string& rel)
     return std::filesystem::path(root()) / rel;
 }
 } // namespace
-void setSandboxRoot(const std::string& absDir) { root() = absDir; }
+void setSandboxRoot(const std::string& absDir)
+{
+    if (absDir == root()) return;
+    // Pending preferences are the OLD root's: write them there, not into the next.
+    prefs::rootChanging();
+    root() = absDir;
+}
 std::string sandboxRoot() { return root(); }
 void grantPath(const std::string& absPath)
 {
@@ -3319,7 +3525,7 @@ RunResult run(Ctx&, const std::string& exe, const std::vector<std::string>& args
               double timeoutSeconds)
 {
     RunResult r;
-    if (!perm::allowed(perm::get().processes, "process.run")) return r;
+    if (!perm::allowed(perm::get().processes, "Platform.Process.run")) return r;
     if (exe.empty()) return r;
 
     HE::Proc::Options o;
@@ -3338,23 +3544,23 @@ RunResult run(Ctx&, const std::string& exe, const std::vector<std::string>& args
     r.out      = res.out;
     r.err      = res.err;
     if (res.launchFailed)
-        HE_LOG_WARN(Config, "process.run: could not start '%s' — is it installed and on PATH?",
+        HE_LOG_WARN(Config, "Platform.Process.run: could not start '%s' — is it installed and on PATH?",
                     exe.c_str());
     else if (res.timedOut)
-        HE_LOG_WARN(Config, "process.run: '%s' was killed after %.0f s", exe.c_str(),
+        HE_LOG_WARN(Config, "Platform.Process.run: '%s' was killed after %.0f s", exe.c_str(),
                     timeoutSeconds > 0.0 ? timeoutSeconds : 30.0);
     return r;
 }
 
 bool openUrl(Ctx&, const std::string& url)
 {
-    if (!perm::allowed(perm::get().processes, "process.openUrl")) return false;
+    if (!perm::allowed(perm::get().processes, "Platform.Process.openUrl")) return false;
     if (url.empty()) return false;
     // SDL's own opener rather than a shelled-out "open"/"xdg-open"/"start": it is
     // the one that already knows what this platform does, and it is not a shell,
     // so a URL with a quote in it is a URL and not an injection.
     if (SDL_OpenURL(url.c_str())) return true;
-    HE_LOG_WARN(Config, "process.openUrl: %s", SDL_GetError());
+    HE_LOG_WARN(Config, "Platform.Process.openUrl: %s", SDL_GetError());
     return false;
 }
 
@@ -3492,12 +3698,12 @@ const Finished* look(int ticket)
 } // namespace
 
 int get(Ctx&, const std::string& url)
-{ return start("http.get", url, "GET", {}, {}); }
+{ return start("Net.Http.get", url, "GET", {}, {}); }
 
 int post(Ctx&, const std::string& url, const std::string& contentType,
          const std::string& body)
 {
-    return start("http.post", url, "POST",
+    return start("Net.Http.post", url, "POST",
                  contentType.empty() ? std::string("application/json") : contentType, body);
 }
 
@@ -3779,11 +3985,11 @@ std::string playerName(Ctx& c, int player)
 float ping(Ctx& c, int player)
 { NetGameSession* s = live(c); return s ? s->pingMs(pid(player)) : 0.0f; }
 
-void kick(Ctx& c, int player)
+void kick(Ctx& c, int player, int reasonCode)
 {
     NetGameSession* s = live(c);
     if (!s || !s->isAuthority()) return;
-    s->kick(pid(player));
+    s->kick(pid(player), reasonCode);
 }
 
 int ownerOf(Ctx& c, int entity)
@@ -3860,7 +4066,8 @@ bool setVar(Ctx& c, int entity, const std::string& name, const HorizonCode::Valu
     auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
     if (!rvc) return false;
     HorizonCode::Value* slot = rvc->find(name);
-    if (!slot) return false;
+    // The declared type is the variable's, offline as in a session.
+    if (!slot || slot->type != v.type) return false;
     *slot = v;
     return true;
 }
@@ -4014,60 +4221,123 @@ bool hasVar(Ctx& c, int entity, const std::string& name)
     const auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
     return rvc && rvc->find(name) != nullptr;
 }
+
+bool declareVarValue(Ctx& c, int entity, const std::string& name,
+                     const HorizonCode::Value& initial, bool notify)
+{
+    if (initial.kind() != HorizonCode::ContainerKind::None) return false;
+    return declareVar(c, entity, name, initial, notify);
+}
+
+HorizonCode::Value varValue(Ctx& c, int entity, const std::string& name)
+{
+    // "Not declared" is an Exec value: no type a variable can have.
+    HorizonCode::Value none;
+    none.type = HorizonCode::PinType::Exec;
+    const entt::entity e = varEntity(c, entity);
+    HorizonCode::Value out;
+    if (e == entt::null || name.empty()) return none;
+    if (PropertyReplicator* p = props(c)) return p->getVar(e, name, out) ? out : none;
+    const auto* rvc = c.world->registry().try_get<ReplicatedVarsComponent>(e);
+    const HorizonCode::Value* v = rvc ? rvc->find(name) : nullptr;
+    return v ? *v : none;
+}
+
+bool setVarValue(Ctx& c, int entity, const std::string& name, HorizonCode::Value v)
+{
+    using P = HorizonCode::PinType;
+    // A script's number has no declared type: it takes the variable's.
+    const HorizonCode::Value cur = varValue(c, entity, name);
+    if (cur.type == P::Float && v.type == P::Int)      v = HorizonCode::Value::ofFloat(static_cast<float>(v.i));
+    else if (cur.type == P::Int && v.type == P::Float) v = HorizonCode::Value::ofInt(static_cast<int>(v.f));
+    return setVar(c, entity, name, v);
+}
+
+std::uint32_t playerHandle(Ctx& c, int roster)
+{
+    if (roster <= 0) return 0u;
+    if (roster == localPlayer(c))
+        if (const std::uint32_t local = player::controllerAt(0)) return local;
+    return remotePlayerHandle(static_cast<std::uint32_t>(roster));
+}
+
+int rosterOf(Ctx& c, std::uint32_t p)
+{
+    if (p == 0u) return 0;
+    if (p & kRemotePlayerTag) return static_cast<int>(p & ~kRemotePlayerTag);
+    // Every local Player is this machine; the session knows it by one roster id.
+    for (int i = 0, n = player::localPlayerCount(); i < n; ++i)
+        if (player::controllerAt(i) == p) return localPlayer(c);
+    return 0;
+}
+
+int connectionOf(Ctx& c, int roster)
+{
+    NetGameSession* s = live(c);
+    const auto* info = s ? s->roster().find(pid(roster)) : nullptr;
+    return info ? static_cast<int>(info->conn) : 0;
+}
+
+int rosterOfConnection(Ctx& c, int connection)
+{
+    NetGameSession* s = live(c);
+    if (!s || connection <= 0) return 0;
+    const auto* info = s->roster().findByConnection(static_cast<HE::Net::ConnectionId>(connection));
+    return info ? static_cast<int>(info->id) : 0;
+}
+
+int netIdOf(Ctx& c, int entity)
+{
+    if (!c.world || entity <= 0) return 0;
+    const auto e = static_cast<entt::entity>(entity);
+    if (!c.world->registry().valid(e)) return 0;
+    const auto* nc = c.world->registry().try_get<NetworkComponent>(e);
+    return nc ? static_cast<int>(nc->netId) : 0;
+}
+
+int entityOfNetId(Ctx& c, int netId)
+{
+    if (!c.world || netId <= 0) return 0;
+    for (auto [e, nc] : c.world->registry().view<NetworkComponent>().each())
+        if (nc.netId == static_cast<std::uint32_t>(netId)) return static_cast<int>(e);
+    return 0;
+}
 } // namespace net
 
 // ── HorizonCode variables from outside a graph (plan §4.5) ───────────────────
 namespace hc {
-uint32_t targetInstance(Ctx& c, int target)
-{
-    if (!c.runtime) return 0;
-    if (target == 0) return c.runtime->gameInstance();
-    // The CLASS on the entity, asked of EntityHost for the reason
-    // entity::instance gives: several instances may own one entity.
-    return c.entities ? static_cast<uint32_t>(c.entities->instanceOf((entt::entity)target)) : 0u;
-}
-
 uint32_t sourceEntity(const HorizonCode::Runtime& rt, uint32_t owner)
 {
     if (owner == 0 || owner == rt.gameInstance()) return 0;
     return rt.ownedEntity(owner);
 }
 
-namespace {
-bool watchWith(Ctx& c, int target, const std::string& variable, uint64_t token)
+uint64_t subscriberToken(Ctx& c, uint32_t objectRef, uint32_t entity)
 {
-    const uint32_t inst = targetInstance(c, target);
-    return inst != 0 && !variable.empty() && c.runtime->watch(inst, variable, token);
+    // An entity names its script, class or not. No subscriber, no token: the
+    // root is never a script's entity, and a token for it would be one nobody
+    // can ever hear.
+    if (entity != 0) return scriptToken(entity);
+    if (objectRef == 0 || !c.runtime) return 0;
+    if (const HorizonCode::CompiledInstance* ci = c.runtime->compiledOf(objectRef); ci && ci->nativeObject())
+        return instanceToken(objectRef);
+    const uint32_t owner = c.runtime->ownedEntity(objectRef);
+    return owner != 0 ? scriptToken(owner) : 0;
 }
-void unwatchWith(Ctx& c, int target, const std::string& variable, uint64_t token)
-{
-    if (const uint32_t inst = targetInstance(c, target))
-        c.runtime->unwatch(inst, variable, token);
-}
-} // namespace
 
-bool watch(Ctx& c, int entity, int target, const std::string& variable)
+bool watchToken(Ctx& c, uint32_t instance, const std::string& variable, uint64_t token)
 {
-    // No subscriber, no subscription: the root is never a script's entity, and
-    // a token for it would be one nobody can ever hear.
-    if (entity <= 0) return false;
-    return watchWith(c, target, variable, scriptToken(static_cast<uint32_t>(entity)));
+    return c.runtime && instance != 0 && token != 0 && !variable.empty() &&
+           c.runtime->watch(instance, variable, token);
 }
-void unwatch(Ctx& c, int entity, int target, const std::string& variable)
+void unwatchToken(Ctx& c, uint32_t instance, const std::string& variable, uint64_t token)
 {
-    if (entity <= 0) return;
-    unwatchWith(c, target, variable, scriptToken(static_cast<uint32_t>(entity)));
+    if (c.runtime && instance != 0 && token != 0) c.runtime->unwatch(instance, variable, token);
 }
-bool watchNative(Ctx& c, int target, const std::string& variable)
-{ return watchWith(c, target, variable, nativeToken()); }
-void unwatchNative(Ctx& c, int target, const std::string& variable)
-{ unwatchWith(c, target, variable, nativeToken()); }
-
-std::string getJson(Ctx& c, int target, const std::string& variable)
+std::string valueJson(Ctx& c, uint32_t instance, const std::string& variable)
 {
-    const uint32_t inst = targetInstance(c, target);
     Value v;
-    if (!inst || !c.runtime->getPublicVariable(inst, variable, v)) return {};
+    if (!c.runtime || !instance || !c.runtime->getPublicVariable(instance, variable, v)) return {};
     return save::valueToJson(v).dump();
 }
 } // namespace hc
@@ -4171,7 +4441,7 @@ std::vector<std::string> layoutRows(const std::string& text)
 
 bool toPdf(Ctx&, const std::string& path, const std::string& text, const std::string& title)
 {
-    if (!perm::allowed(perm::get().files, "print.toPdf")) return false;
+    if (!perm::allowed(perm::get().files, "Platform.Printing.toPdf")) return false;
     const std::filesystem::path p = fs::resolved(path);
     if (p.empty()) return false;
 
@@ -4286,10 +4556,10 @@ bool available(Ctx&)
 
 bool file(Ctx& c, const std::string& path)
 {
-    if (!perm::allowed(perm::get().processes, "print.file")) return false;
+    if (!perm::allowed(perm::get().processes, "Platform.Printing.printFile")) return false;
     if (!available(c))
     {
-        HE_LOG_WARN(Config, "%s", "print.file: this build has no spooler to hand a file to.");
+        HE_LOG_WARN(Config, "%s", "Platform.Printing.printFile: this build has no spooler to hand a file to.");
         return false;
     }
     // Its own resolved() as well: printing a file is reading it, and the path
@@ -4309,7 +4579,7 @@ bool file(Ctx& c, const std::string& path)
     o.timeoutMs = 15000;
     const HE::Proc::Result res = HE::Proc::run(o);
     if (!res.ok())
-        HE_LOG_WARN(Config, "print.file: lp returned %d: %s", res.exitCode, res.err.c_str());
+        HE_LOG_WARN(Config, "Platform.Printing.printFile: lp returned %d: %s", res.exitCode, res.err.c_str());
     return res.ok();
 #endif
 }
@@ -4407,7 +4677,7 @@ void bindParams(sqlite3_stmt* st, const std::string& params)
 
 int open(Ctx&, const std::string& path)
 {
-    if (!perm::allowed(perm::get().files, "db.open")) return 0;
+    if (!perm::allowed(perm::get().files, "Storage.Database.open")) return 0;
     if (static_cast<int>(conns().size()) >= kMaxConnections)
     {
         HE_LOG_WARN(Config, "db.open: %d connections are already open, refusing '%s'.",
@@ -4824,33 +5094,68 @@ namespace prefs {
 namespace {
 constexpr const char* kFile = "Prefs.json";
 
+struct State
+{
+    nlohmann::json doc = nlohmann::json::object();
+    bool   loaded = false;
+    bool   dirty  = false;
+    double sinceWrite = 0.0;
+};
+State& state() { static State s; return s; }
+
 nlohmann::json& doc()
 {
-    static nlohmann::json d = nlohmann::json::object();
-    static bool loaded = false;
-    if (!loaded)
+    State& s = state();
+    if (!s.loaded)
     {
-        loaded = true;   // set FIRST: a failed read must not retry on every call
+        s.loaded = true;   // set FIRST: a failed read must not retry on every call
         const std::string text = fs::readText(kFile);
         if (!text.empty())
         {
             nlohmann::json parsed = nlohmann::json::parse(text, nullptr, false);
-            if (parsed.is_object()) d = std::move(parsed);
+            if (parsed.is_object()) s.doc = std::move(parsed);
             else
                 HE_LOG_WARN(Script, "%s", "prefs: Prefs.json is not a JSON object — starting empty");
         }
     }
-    return d;
+    return s.doc;
 }
 
-void store()
+// Memory only; poll/flush/save write it.
+void store() { state().dirty = true; }
+
+bool write()
 {
-    // Every set writes. These are a handful of keys, and the alternative is
-    // losing the user's settings to a crash for the sake of an fwrite.
-    if (!fs::writeText(kFile, doc().dump(2)))
+    State& s = state();
+    if (!s.dirty) return true;
+    if (fs::sandboxRoot().empty()) return false;
+    s.sinceWrite = 0.0;
+    if (!fs::writeText(kFile, s.doc.dump(2)))
+    {
         HE_LOG_WARN(Script, "%s", "prefs: could not write Prefs.json — settings will not persist");
+        return false;
+    }
+    s.dirty = false;
+    return true;
 }
 } // namespace
+
+bool save(Ctx&) { return write(); }
+void flush() { write(); }
+void poll(double dtSeconds)
+{
+    State& s = state();
+    if (!s.dirty) return;
+    s.sinceWrite += dtSeconds;
+    if (s.sinceWrite >= kFlushIntervalSeconds) write();
+}
+// The sandbox root moved (fs::setSandboxRoot): what is pending belongs to the old
+// one, and the next read loads the new one's file.
+void rootChanging()
+{
+    write();
+    state() = State{};
+}
 
 std::string getString(Ctx&, const std::string& key, const std::string& fallback)
 {
@@ -4882,20 +5187,91 @@ bool remove   (Ctx&, const std::string& key)
 void clear(Ctx&) { doc() = nlohmann::json::object(); store(); }
 } // namespace prefs
 
+// ── Hardware (Thema 337) ─────────────────────────────────────────────────────
+namespace hardware {
+std::string cpuName()       { return HE::hardwareInfo().cpuName; }
+int         cpuCores()      { return HE::hardwareInfo().cpuCores; }
+int         cpuThreads()    { return HE::hardwareInfo().cpuThreads; }
+std::string cpuArch()       { return HE::hardwareInfo().cpuArch; }
+int         ramTotalMB()    { return static_cast<int>(HE::hardwareInfo().ramTotalMB); }
+int         ramFreeMB()     { return static_cast<int>(HE::freeMemoryMB()); }
+std::string gpuName()       { return HE::hardwareInfo().gpu.name; }
+std::string gpuVendor()     { return HE::hardwareInfo().gpu.vendor; }
+std::string gpuDriver()     { return HE::hardwareInfo().gpu.driver; }
+int         gpuVramMB()     { return static_cast<int>(HE::hardwareInfo().gpu.vramMB); }
+std::string graphicsApi()   { return HE::hardwareInfo().gpu.api; }
+std::string osName()        { return HE::hardwareInfo().osName; }
+std::string osVersion()     { return HE::hardwareInfo().osVersion; }
+int         displayWidth()  { return HE::hardwareInfo().display.width; }
+int         displayHeight() { return HE::hardwareInfo().display.height; }
+float       displayRefreshHz() { return HE::hardwareInfo().display.refreshHz; }
+float       displayScale()  { const HE::HardwareInfo h = HE::hardwareInfo(); return h.display.valid() ? h.display.scale : 0.0f; }
+std::string displayName()   { return HE::hardwareInfo().display.name; }
+bool        hasBattery()    { return HE::hardwareInfo().hasBattery; }
+bool        onBattery()     { return HE::onBattery(); }
+std::string summary()       { return HE::hardwareSummary(); }
+namespace {
+std::string gpuLine(const HE::GpuInfo& g) { return HE::describeGpu(g); }
+}
+int displayCount()   { return static_cast<int>(HE::hardwareInfo().displays.size()); }
+std::vector<std::string> displayNames()
+{
+    std::vector<std::string> o;
+    for (auto& d : HE::hardwareInfo().displays) o.push_back(d.name.empty() ? "Display " + std::to_string(d.id) : d.name);
+    return o;
+}
+std::string displayAt(int index)
+{
+    const auto h = HE::hardwareInfo();
+    return index >= 0 && index < static_cast<int>(h.displays.size()) ? HE::describeDisplay(h.displays[static_cast<size_t>(index)]) : std::string{};
+}
+int currentDisplayIndex()
+{
+    const auto h = HE::hardwareInfo();
+    for (size_t i = 0; i < h.displays.size(); ++i)
+        if (h.displays[i].current) return static_cast<int>(i);
+    return -1;
+}
+int                      gpuCount()   { return static_cast<int>(HE::hardwareInfo().gpus.size()); }
+std::vector<std::string> gpuNames()   { std::vector<std::string> o; for (auto& g : HE::hardwareInfo().gpus) o.push_back(g.name); return o; }
+std::vector<std::string> gpuIds()     { std::vector<std::string> o; for (auto& g : HE::hardwareInfo().gpus) o.push_back(g.id); return o; }
+std::string gpuAt(int index)
+{
+    const auto h = HE::hardwareInfo();
+    return index >= 0 && index < static_cast<int>(h.gpus.size()) ? gpuLine(h.gpus[static_cast<size_t>(index)]) : std::string{};
+}
+std::string activeGpuId()  { return HE::hardwareInfo().gpu.id; }
+std::string preferredGpu() { return HE::loadPreferredGpu(); }
+bool setPreferredGpu(const std::string& id)
+{
+    if (!id.empty() && HE::findGpuIndex(HE::hardwareInfo().gpus, id) < 0) return false;
+    return HE::savePreferredGpu(id);
+}
+std::string gpuChoiceNote()
+{
+    const HE::GpuSelection s = HE::gpuSelection();
+    return s.note;
+}
+std::string recommendedPreset()       { return HE::qualityPresetName(HE::recommendQualityPreset(HE::hardwareInfo())); }
+std::string recommendedPresetReason() { return HE::recommendQualityReason(HE::hardwareInfo()); }
+std::string info(int property) { return HE::hardwarePropertyText(property); }
+} // namespace hardware
+
 // ── Date and time ────────────────────────────────────────────────────────────
 namespace datetime {
 namespace {
 // localtime_r/localtime_s rather than localtime: this is called from script
 // threads and the shared static buffer is exactly the kind of race that shows up
 // once a month as a wrong timestamp.
-std::tm localParts(double epochSeconds)
+std::tm localParts(double epochSeconds, bool utc)
 {
-    const std::time_t t = static_cast<std::time_t>(epochSeconds);
+    // floor, not a cast: a cast rounds -0.5 (half a second before 1970) up into 1970.
+    const std::time_t t = static_cast<std::time_t>(std::floor(epochSeconds));
     std::tm out{};
 #ifdef _WIN32
-    localtime_s(&out, &t);
+    if (utc) gmtime_s(&out, &t); else localtime_s(&out, &t);
 #else
-    localtime_r(&t, &out);
+    if (utc) gmtime_r(&t, &out); else localtime_r(&t, &out);
 #endif
     return out;
 }
@@ -4903,14 +5279,13 @@ std::tm localParts(double epochSeconds)
 
 double now(Ctx&)
 {
-    return static_cast<double>(std::chrono::duration_cast<std::chrono::seconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::string format(Ctx&, double epochSeconds, const std::string& fmt)
+std::string format(Ctx&, double epochSeconds, const std::string& fmt, bool utc)
 {
     if (fmt.empty()) return {};
-    const std::tm parts = localParts(epochSeconds);
+    const std::tm parts = localParts(epochSeconds, utc);
     // 512 is generous for a timestamp; a format that still overruns it gets an
     // empty string rather than a truncated half-date pretending to be one.
     char buf[512];
@@ -4918,13 +5293,13 @@ std::string format(Ctx&, double epochSeconds, const std::string& fmt)
     return n > 0 ? std::string(buf, n) : std::string();
 }
 
-int year   (Ctx&, double s) { return localParts(s).tm_year + 1900; }
-int month  (Ctx&, double s) { return localParts(s).tm_mon + 1; }
-int day    (Ctx&, double s) { return localParts(s).tm_mday; }
-int hour   (Ctx&, double s) { return localParts(s).tm_hour; }
-int minute (Ctx&, double s) { return localParts(s).tm_min; }
-int second (Ctx&, double s) { return localParts(s).tm_sec; }
-int weekday(Ctx&, double s) { return localParts(s).tm_wday; }
+int year   (Ctx&, double s, bool utc) { return localParts(s, utc).tm_year + 1900; }
+int month  (Ctx&, double s, bool utc) { return localParts(s, utc).tm_mon + 1; }
+int day    (Ctx&, double s, bool utc) { return localParts(s, utc).tm_mday; }
+int hour   (Ctx&, double s, bool utc) { return localParts(s, utc).tm_hour; }
+int minute (Ctx&, double s, bool utc) { return localParts(s, utc).tm_min; }
+int second (Ctx&, double s, bool utc) { return localParts(s, utc).tm_sec; }
+int weekday(Ctx&, double s, bool utc) { return localParts(s, utc).tm_wday; }
 } // namespace datetime
 
 namespace save {
@@ -4942,6 +5317,7 @@ struct ActiveSave
     nlohmann::json     entities = nlohmann::json::object(); // uuid → state blob
 };
 std::unique_ptr<ActiveSave>& active() { static std::unique_ptr<ActiveSave> a; return a; }
+int& gen() { static int g = 0; return g; }
 std::string& defaultTpl() { static std::string t; return t; }
 bool& playMode() { static bool p = false; return p; }
 
@@ -4959,21 +5335,21 @@ std::string savePath(const std::string& id) { return "Saves/" + id + ".json"; }
 bool resolveTemplate(::ContentManager* cm, const std::string& path, HE::StructDef& out)
 {
     if (!cm)
-    { HE_LOG_WARN(Script, "%s", "save: no content manager — cannot resolve the template"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: no content manager — cannot resolve the template"); return false; }
     if (path.empty())
-    { HE_LOG_WARN(Script, "%s", "save: no SaveGameTemplate configured (project default is empty)"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: no SaveGameTemplate configured (project default is empty)"); return false; }
     const HE::UUID id = cm->loadAsset(path);
     const SaveGameTemplateAsset* a = cm->getSaveGameTemplate(id);
     if (!a)
     {
         HE_LOG_WARN(Script, "%s",
-            ("save: SaveGameTemplate '" + path + "' not found").c_str());
+            ("SaveGame: SaveGameTemplate '" + path + "' not found").c_str());
         return false;
     }
     if (!HE::TypeRegistry::structFromJson(a->json, out))
     {
         HE_LOG_WARN(Script, "%s",
-            ("save: SaveGameTemplate '" + path + "' has invalid JSON").c_str());
+            ("SaveGame: SaveGameTemplate '" + path + "' has invalid JSON").c_str());
         return false;
     }
     out.name = a->name;
@@ -5167,19 +5543,19 @@ int fieldIndex(const char* op, const std::string& name)
 {
     if (!active())
     {
-        HE_LOG_WARN(Script, "save.%s: no active save — call save.create/load first", op);
+        HE_LOG_WARN(Script, "SaveGame.%s: no active save — call SaveGame.create/load first", op);
         return -1;
     }
     for (size_t i = 0; i < active()->schema.fields.size(); ++i)
         if (active()->schema.fields[i].name == name) return (int)i;
-    HE_LOG_WARN(Script, "save.%s: template '%s' has no field '%s'",
+    HE_LOG_WARN(Script, "SaveGame.%s: template '%s' has no field '%s'",
         op, active()->templatePath.c_str(), name.c_str());
     return -1;
 }
 bool typeMismatch(const char* op, const HE::StructField& f, std::initializer_list<P> accepted)
 {
     for (P t : accepted) if (f.type == t && !f.isArray) return false;
-    HE_LOG_WARN(Script, "save.%s: field '%s' has a different type", op, f.name.c_str());
+    HE_LOG_WARN(Script, "SaveGame.%s: field '%s' has a different type", op, f.name.c_str());
     return true;
 }
 
@@ -5193,7 +5569,7 @@ bool inPlayMode() { return playMode(); }
 bool create(const std::string& id, ::ContentManager* cm, const std::string& templatePath)
 {
     if (!validId(id))
-    { HE_LOG_WARN(Script, "save.create: invalid id '%s' (use A-Z a-z 0-9 _ -)", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.create: invalid id '%s' (use A-Z a-z 0-9 _ -)", id.c_str()); return false; }
     const std::string tpl = templatePath.empty() ? defaultTpl() : templatePath;
     HE::StructDef schema;
     if (!resolveTemplate(cm, tpl, schema)) return false;
@@ -5203,19 +5579,20 @@ bool create(const std::string& id, ::ContentManager* cm, const std::string& temp
     doc->fields = seedFields(schema);
     doc->schema = std::move(schema);
     active() = std::move(doc);
+    ++gen();
     return true;
 }
 
 bool load(const std::string& id, ::ContentManager* cm)
 {
     if (!validId(id))
-    { HE_LOG_WARN(Script, "save.load: invalid id '%s'", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: invalid id '%s'", id.c_str()); return false; }
     const std::string text = fs::readText(savePath(id));
     if (text.empty())
-    { HE_LOG_WARN(Script, "save.load: no save '%s'", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: no save '%s'", id.c_str()); return false; }
     nlohmann::json j = nlohmann::json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded() || !j.is_object())
-    { HE_LOG_WARN(Script, "save.load: save '%s' is corrupt", id.c_str()); return false; }
+    { HE_LOG_WARN(Script, "SaveGame.load: save '%s' is corrupt", id.c_str()); return false; }
 
     HE::StructDef schema;
     if (!resolveTemplate(cm, j.value("template", std::string{}), schema)) return false;
@@ -5237,13 +5614,14 @@ bool load(const std::string& id, ::ContentManager* cm)
         doc->entities = *e;
     doc->schema = std::move(schema);
     active() = std::move(doc);
+    ++gen();
     return true;
 }
 
 bool write()
 {
     if (!active())
-    { HE_LOG_WARN(Script, "%s", "save.write: no active save"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame.write: no active save"); return false; }
     nlohmann::json j;
     j["template"] = active()->templatePath;
     nlohmann::json f = nlohmann::json::object();
@@ -5257,14 +5635,14 @@ bool write()
     const std::string rel = savePath(active()->id);
     const std::string tmpRel = rel + ".tmp";
     if (!fs::writeText(tmpRel, j.dump(2)))
-    { HE_LOG_WARN(Script, "%s", "save.write: sandbox write failed (no sandbox root?)"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame.write: sandbox write failed (no sandbox root?)"); return false; }
     std::error_code ec;
     const std::filesystem::path root(fs::sandboxRoot());
     std::filesystem::rename(root / tmpRel, root / rel, ec);
     if (ec)
     {
         std::filesystem::remove(root / tmpRel, ec);
-        HE_LOG_WARN(Script, "%s", "save.write: atomic replace failed");
+        HE_LOG_WARN(Script, "%s", "SaveGame.write: atomic replace failed");
         return false;
     }
     return true;
@@ -5272,6 +5650,7 @@ bool write()
 
 void close() { active().reset(); }
 std::string activeId() { return active() ? active()->id : std::string{}; }
+int generation() { return gen(); }
 
 std::vector<std::string> list()
 {
@@ -5353,6 +5732,38 @@ bool getBool(const std::string& field, bool def)
     if (typeMismatch("getBool", active()->schema.fields[i], { P::Bool })) return def;
     return active()->fields[i].b;
 }
+bool setVec3(const std::string& field, const glm::vec3& v)
+{
+    const int i = fieldIndex("setVec3", field);
+    if (i < 0) return false;
+    if (typeMismatch("setVec3", active()->schema.fields[i], { P::Vec3 })) return false;
+    active()->fields[i] = Value::ofVec3(v);
+    return true;
+}
+glm::vec3 getVec3(const std::string& field, const glm::vec3& def)
+{
+    const int i = fieldIndex("vec3", field);
+    if (i < 0) return def;
+    if (typeMismatch("vec3", active()->schema.fields[i], { P::Vec3 })) return def;
+    return active()->fields[i].v3;
+}
+bool setEnum(const std::string& field, int v)
+{
+    const int i = fieldIndex("setEnum", field);
+    if (i < 0) return false;
+    const HE::StructField& f = active()->schema.fields[i];
+    if (typeMismatch("setEnum", f, { P::Enum })) return false;
+    Value& dst = active()->fields[i];
+    dst.type = P::Enum; dst.typeName = f.typeName; dst.i = v;
+    return true;
+}
+int getEnum(const std::string& field, int def)
+{
+    const int i = fieldIndex("enumValue", field);
+    if (i < 0) return def;
+    if (typeMismatch("enumValue", active()->schema.fields[i], { P::Enum })) return def;
+    return active()->fields[i].i;
+}
 bool setStructV(const std::string& field, const Value& v)
 {
     const int i = fieldIndex("setStruct", field);
@@ -5362,7 +5773,7 @@ bool setStructV(const std::string& field, const Value& v)
     if (v.type != P::Struct || v.typeName != f.typeName)
     {
         HE_LOG_WARN(Script, "%s",
-            ("save.setStruct: field '" + field + "' holds '" + f.typeName +
+            ("SaveGame.setStruct: field '" + field + "' holds '" + f.typeName +
              "', got '" + v.typeName + "'").c_str());
         return false;
     }
@@ -5388,7 +5799,7 @@ bool setStructJson(const std::string& field, const std::string& json)
     if (j.is_discarded() || !j.is_object())
     {
         HE_LOG_WARN(Script, "%s",
-            ("save.setStructJson: field '" + field + "' — invalid JSON").c_str());
+            ("SaveGame.setStructJson: field '" + field + "' — invalid JSON").c_str());
         return false;
     }
     active()->fields[i] = valueFromJson(j, f);
@@ -5406,7 +5817,7 @@ std::string getStructJson(const std::string& field)
 bool setEntityState(const std::string& uuid, const std::string& json)
 {
     if (!active())
-    { HE_LOG_WARN(Script, "%s", "save: entity state needs an active save"); return false; }
+    { HE_LOG_WARN(Script, "%s", "SaveGame: entity state needs an active save"); return false; }
     nlohmann::json j = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded()) return false;
     active()->entities[uuid] = std::move(j);
@@ -5425,6 +5836,70 @@ bool hasEntityState(const std::string& uuid)
 
 } // namespace save
 
+// ── Trails in snow and sand ──────────────────────────────────────────────────
+namespace trail {
+namespace {
+TrailSystem::Runtime* rtOf(Ctx& c) { return c.world ? &TrailSystem::runtime(*c.world) : nullptr; }
+HE::TrailSurface surfaceOf(int s) { return s == 1 ? HE::TrailSurface::Sand : HE::TrailSurface::Snow; }
+const WeatherComponent* weatherIn(Ctx& c)
+{
+    if (!c.world) return nullptr;
+    for (auto [e, wc] : c.world->registry().view<WeatherComponent>().each()) return &wc;
+    return nullptr;
+}
+constexpr const char* kSaveSlot = "__trails__";
+} // namespace
+
+void footprint(Ctx& c, float x, float z, float length, float width, float yawDegrees, float depth, int surface)
+{
+    if (TrailSystem::Runtime* rt = rtOf(c))
+        rt->field.stampEllipse(x, z, length * 0.5f, width * 0.5f, glm::radians(yawDegrees), depth, surfaceOf(surface));
+}
+void press(Ctx& c, float x0, float z0, float x1, float z1, float radius, float depth, int surface)
+{
+    if (TrailSystem::Runtime* rt = rtOf(c)) rt->field.stampCapsule(x0, z0, x1, z1, radius, depth, surfaceOf(surface));
+}
+void drag(Ctx& c, float x0, float z0, float x1, float z1, float radius, float depth,
+          float bermWidth, float bermHeight, int surface)
+{
+    if (TrailSystem::Runtime* rt = rtOf(c))
+        rt->field.plowCapsule(x0, z0, x1, z1, radius, depth, bermWidth, bermHeight, surfaceOf(surface));
+}
+float depthAt(Ctx& c, float x, float z)
+{
+    TrailSystem::Runtime* rt = rtOf(c);
+    return rt ? std::max(rt->field.sample(x, z), 0.0f) : 0.0f;
+}
+float heightAt(Ctx& c, float x, float z)
+{
+    TrailSystem::Runtime* rt = rtOf(c);
+    return rt ? -rt->field.sample(x, z) * rt->settings.displacementMeters : 0.0f;
+}
+void clear(Ctx& c)
+{
+    if (TrailSystem::Runtime* rt = rtOf(c)) rt->field.clear();
+}
+bool save(Ctx& c)
+{
+    if (!c.world) return false;
+    return ::HE::impl::save::setEntityState(kSaveSlot, TrailSystem::toJson(*c.world));
+}
+bool load(Ctx& c, float elapsedSeconds)
+{
+    if (!c.world || save::activeId().empty()) return false;
+    const std::string json = save::entityState(kSaveSlot);
+    if (json.empty()) { clear(c); return true; }   // a save written before trails existed, or never saved: clean ground
+    const bool ok = TrailSystem::fromJson(*c.world, json, static_cast<double>(elapsedSeconds), weatherIn(c));
+    if (!ok) HE_LOG_WARN(Script, "%s", "World.Trails.loadFromSaveGame: the save's trail slot is damaged, the trails were left as they are");
+    return ok;
+}
+int pageCount(Ctx& c)
+{
+    TrailSystem::Runtime* rt = rtOf(c);
+    return rt ? static_cast<int>(rt->field.pageCount()) : 0;
+}
+} // namespace trail
+
 // ── Scene transitions ────────────────────────────────────────────────────────
 namespace scene {
 namespace {
@@ -5432,6 +5907,10 @@ std::vector<Request>& requests() { static std::vector<Request> q; return q; }
 int& nextZone() { static int z = 1; return z; }
 std::unordered_map<int, ZoneInfo>& zones() { static std::unordered_map<int, ZoneInfo> z; return z; }
 bool& pendingLevel() { static bool p = false; return p; }
+// Additive zones the app took (takeRequests) and has not noted yet. Cleared at
+// the next take: a load that failed never notes its zone, and by then the app
+// has run the batch it took.
+std::unordered_set<int>& inFlight() { static std::unordered_set<int> z; return z; }
 } // namespace
 void load(const std::string& scenePath, bool hidden)
 { Request r; r.kind = (int)RequestKind::Switch; r.path = scenePath; r.hidden = hidden; requests().push_back(std::move(r)); }
@@ -5456,17 +5935,33 @@ std::vector<Request> takeRequests()
 {
     std::vector<Request> out = std::move(requests());
     requests().clear();
+    inFlight().clear();
+    for (const Request& r : out)
+        if (r.kindOf() == RequestKind::Additive) inFlight().insert(r.zone);
     return out;
 }
 
 // ── Zone table (maintained by the app after executing requests) ──────────────
-void noteZoneLoaded(int zone, ZoneInfo info) { zones()[zone] = std::move(info); }
-void noteZoneUnloaded(int zone)              { zones().erase(zone); }
-void clearZones()                            { zones().clear(); }
+void noteZoneLoaded(int zone, ZoneInfo info) { inFlight().erase(zone); zones()[zone] = std::move(info); }
+void noteZoneUnloaded(int zone)              { inFlight().erase(zone); zones().erase(zone); }
+void clearZones()                            { zones().clear(); inFlight().clear(); }
 const ZoneInfo* zoneInfo(int zone)
 {
     auto it = zones().find(zone);
     return it == zones().end() ? nullptr : &it->second;
+}
+bool isZonePending(int zone)
+{
+    // Still queued: an Additive for it, no UnloadZone after it.
+    bool pending = false;
+    for (const Request& r : requests())
+        if (r.zone == zone)
+        {
+            if (r.kindOf() == RequestKind::Additive)   pending = true;
+            if (r.kindOf() == RequestKind::UnloadZone) pending = false;
+        }
+    // Or taken by the app and being loaded (noteZoneLoaded ends that).
+    return pending || inFlight().count(zone) > 0;
 }
 void notePendingLevel(bool pending) { pendingLevel() = pending; }
 bool hasPendingLevel()              { return pendingLevel(); }
@@ -5569,12 +6064,117 @@ std::vector<std::string> availableScenes(Ctx& c)
 
 // ── String library ───────────────────────────────────────────────────────────
 namespace str {
-int length(const std::string& s) { return (int)s.size(); }
+namespace {
+// Bytes of the UTF-8 character at s[i]: 1..4, and 1 for a byte that does not
+// start a well-formed sequence (a stray continuation, a truncated tail, an
+// overlong lead), so invalid input still moves forward one character per byte.
+size_t charLen(const std::string& s, size_t i, uint32_t* cp = nullptr)
+{
+    const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
+    const unsigned char c = b(i);
+    size_t n = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3
+             : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+    if (n == 0 || i + n > s.size()) { if (cp) *cp = 0xFFFFFFFFu; return 1; }
+    uint32_t v = n == 1 ? c : c & (0x7F >> n);
+    for (size_t k = 1; k < n; ++k)
+    {
+        if ((b(i + k) & 0xC0) != 0x80) { if (cp) *cp = 0xFFFFFFFFu; return 1; }
+        v = (v << 6) | (b(i + k) & 0x3F);
+    }
+    if (cp) *cp = v;
+    return n;
+}
+// Byte offset of code point `index` (clamped to the end).
+size_t byteOffset(const std::string& s, int index)
+{
+    size_t i = 0;
+    for (int k = 0; k < index && i < s.size(); ++k) i += charLen(s, i);
+    return i;
+}
+void append(std::string& out, uint32_t v)
+{
+    if (v < 0x80) out += static_cast<char>(v);
+    else if (v < 0x800) { out += static_cast<char>(0xC0 | (v >> 6)); out += static_cast<char>(0x80 | (v & 0x3F)); }
+    else if (v < 0x10000) { out += static_cast<char>(0xE0 | (v >> 12)); out += static_cast<char>(0x80 | ((v >> 6) & 0x3F));
+                            out += static_cast<char>(0x80 | (v & 0x3F)); }
+    else { out += static_cast<char>(0xF0 | (v >> 18)); out += static_cast<char>(0x80 | ((v >> 12) & 0x3F));
+           out += static_cast<char>(0x80 | ((v >> 6) & 0x3F)); out += static_cast<char>(0x80 | (v & 0x3F)); }
+}
+// Simple (one-to-one) case mapping, locale-independent on purpose: std::toupper
+// follows the process locale and would change bytes inside a UTF-8 sequence.
+// shortcut: ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic only; the
+// rest of Unicode passes through unchanged. Upgrade to a generated table from
+// UnicodeData.txt when a game needs another script's case.
+uint32_t toUpperCp(uint32_t c)
+{
+    if (c >= 'a' && c <= 'z') return c - 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7)) return c - 32;
+    if (c == 0xFF) return 0x178;
+    if (c >= 0x100 && c <= 0x17F)
+    {
+        if (c == 0x131) return 'I';
+        if (c == 0x17F) return 'S';
+        const bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        if (c == 0x138 || c == 0x149) return c;                 // no capital
+        return oddUpper ? ((c & 1) ? c : c - 1) : ((c & 1) ? c - 1 : c);
+    }
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) return c - 32;  // Greek; final sigma stays
+    if (c == 0x3C2) return 0x3A3;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;               // Cyrillic
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    return c;
+}
+uint32_t toLowerCp(uint32_t c)
+{
+    if (c >= 'A' && c <= 'Z') return c + 32;
+    if (c < 0x80) return c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7)) return c + 32;
+    if (c == 0x178) return 0xFF;
+    if (c >= 0x100 && c <= 0x17F)
+    {
+        if (c == 0x130) return 'i';
+        if (c == 0x138 || c == 0x149 || c == 0x17F || c == 0x131) return c;
+        const bool oddUpper = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+        return oddUpper ? ((c & 1) ? c + 1 : c) : ((c & 1) ? c : c + 1);
+    }
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    return c;
+}
+std::string mapCase(const std::string& s, uint32_t (*fn)(uint32_t))
+{
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();)
+    {
+        uint32_t cp = 0;
+        const size_t n = charLen(s, i, &cp);
+        if (cp == 0xFFFFFFFFu) out.append(s, i, n);   // an invalid byte stays as it was
+        else append(out, fn(cp));
+        i += n;
+    }
+    return out;
+}
+} // namespace
+
+int length(const std::string& s)
+{
+    int n = 0;
+    for (size_t i = 0; i < s.size(); i += charLen(s, i)) ++n;
+    return n;
+}
+int byteLength(const std::string& s) { return (int)s.size(); }
 std::string substring(const std::string& s, int start, int count)
 {
     if (start < 0) { count += start; start = 0; }
-    if (start >= (int)s.size() || count <= 0) return {};
-    return s.substr((size_t)start, (size_t)count);
+    if (count <= 0) return {};
+    const size_t b = byteOffset(s, start);
+    if (b >= s.size()) return {};
+    size_t e = b;
+    for (int k = 0; k < count && e < s.size(); ++k) e += charLen(s, e);
+    return s.substr(b, e - b);
 }
 bool equals(const std::string& a, const std::string& b)
 { return a == b; }
@@ -5583,7 +6183,12 @@ bool contains(const std::string& s, const std::string& needle)
 int find(const std::string& s, const std::string& needle)
 {
     const size_t p = s.find(needle);
-    return p == std::string::npos ? -1 : (int)p;
+    if (p == std::string::npos) return -1;
+    // A byte match that starts inside a character is still a match of the same
+    // bytes; count the characters before it.
+    int n = 0;
+    for (size_t i = 0; i < p; i += charLen(s, i)) ++n;
+    return n;
 }
 std::string replace(const std::string& s, const std::string& from, const std::string& to)
 {
@@ -5599,10 +6204,8 @@ std::string replace(const std::string& s, const std::string& from, const std::st
         pos = hit + from.size();
     }
 }
-std::string toUpper(std::string const& s)
-{ std::string r = s; for (char& ch : r) ch = (char)std::toupper((unsigned char)ch); return r; }
-std::string toLower(std::string const& s)
-{ std::string r = s; for (char& ch : r) ch = (char)std::tolower((unsigned char)ch); return r; }
+std::string toUpper(std::string const& s) { return mapCase(s, &toUpperCp); }
+std::string toLower(std::string const& s) { return mapCase(s, &toLowerCp); }
 std::string trim(const std::string& s)
 {
     size_t b = 0, e = s.size();
@@ -5639,12 +6242,12 @@ float mod(float a, float b)
     if (b != 0.0f) return std::fmod(a, b);
     // The result stays 0 (not the NaN fmod would give), but a zero divisor is
     // said: the same row backs the HorizonCode Modulo node (both backends)
-    // and horizon.math.mod in Lua and Python, so one line here covers every
+    // and Engine.Core.Math.mod in Lua and Python, so one line here covers every
     // frontend (Lua's own `%` is language semantics and stays as it is).
     // Under Script like the rest of the API — a
     // HorizonCode caller is attributed to its node by the exec site, not by
     // the category; a Lua caller must not read as HorizonCode.
-    HE_LOG_ERROR(Script, "%s", "math.mod: modulo by zero — the result is 0");
+    HE_LOG_ERROR(Script, "%s", "Core.Math.mod: modulo by zero — the result is 0");
     return 0.0f;
 }
 float atan2(float y, float x) { return std::atan2(y, x); }
@@ -5762,8 +6365,8 @@ void  resetControls()
 }
 float deltaTime()                { return clk().delta; }
 float unscaledDeltaTime()        { return clk().unscaledDelta; }
-float elapsed()                  { return (float)clk().elapsed; }
-float unscaledElapsed()          { return (float)clk().unscaledElapsed; }
+double elapsed()                 { return clk().elapsed; }
+double unscaledElapsed()         { return clk().unscaledElapsed; }
 int   frameCount()               { return (int)clk().frame; }
 void  setTimeScale(float scale)  { clk().scale = std::clamp(scale, 0.0f, kMaxTimeScale); }
 float timeScale()                { return clk().scale; }
@@ -5837,15 +6440,14 @@ struct Snapshot
 {
     std::unordered_set<std::string> keys;
     uint32_t buttons = 0;
-    glm::vec2 pos{0.0f}, delta{0.0f};
-    float scroll = 0.0f;
+    glm::vec2 pos{0.0f}, delta{0.0f}, scroll{0.0f};
     bool  padConnected = false;
     float padAxes[SDL_GAMEPAD_AXIS_COUNT] = {};
     bool  padButtons[SDL_GAMEPAD_BUTTON_COUNT] = {};
 };
 Snapshot& snap() { static Snapshot s; return s; }
 }
-void setMouse(const glm::vec2& p, const glm::vec2& d, uint32_t mask, float sc)
+void setMouse(const glm::vec2& p, const glm::vec2& d, uint32_t mask, const glm::vec2& sc)
 { Snapshot& s = snap(); s.pos = p; s.delta = d; s.buttons = mask; s.scroll = sc; }
 void setKeysDown(const std::vector<std::string>& names)
 { Snapshot& s = snap(); s.keys.clear(); for (const auto& n : names) s.keys.insert(n); }
@@ -5854,8 +6456,8 @@ bool      keyDown(const std::string& n) { return snap().keys.count(n) != 0; }
 bool      mouseButton(int i)            { return i >= 0 && i < 32 && (snap().buttons & (1u << i)) != 0; }
 glm::vec2 mousePosition()               { return snap().pos; }
 glm::vec2 mouseDelta()                  { return snap().delta; }
-float     scrollDelta()                 { return snap().scroll; }
-void pushSdlSnapshot(float dx, float dy)
+glm::vec2 scrollDelta()                 { return snap().scroll; }
+void pushSdlSnapshot(float dx, float dy, const glm::vec2& wheel)
 {
     int n = 0;
     const bool* ks = SDL_GetKeyboardState(&n);
@@ -5869,7 +6471,9 @@ void pushSdlSnapshot(float dx, float dy)
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_LEFT))   buttons |= 1u << 0;
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_RIGHT))  buttons |= 1u << 1;
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_MIDDLE)) buttons |= 1u << 2;
-    setMouse({ mx, my }, { dx, dy }, buttons, 0.0f);
+    if (mb & SDL_BUTTON_MASK(SDL_BUTTON_X1))     buttons |= 1u << 3;
+    if (mb & SDL_BUTTON_MASK(SDL_BUTTON_X2))     buttons |= 1u << 4;
+    setMouse({ mx, my }, { dx, dy }, buttons, wheel);
     setKeysDown(down);
 }
 void setGamepad(bool connected,
@@ -5962,38 +6566,38 @@ BindingService& bindingService() { static BindingService s; return s; }
 
 void setBindingService(BindingService service) { bindingService() = std::move(service); }
 
-bool rebindBegin(const std::string& action, const std::string& device)
+bool rebindBegin(const std::string& action, const std::string& device, size_t player)
 {
     const BindingService& s = bindingService();
-    return s.rebindBegin && s.rebindBegin(action, device);
+    return s.rebindBegin && s.rebindBegin(action, device, player);
 }
-void rebindCancel()
+void rebindCancel(size_t player)
 {
-    if (const BindingService& s = bindingService(); s.rebindCancel) s.rebindCancel();
+    if (const BindingService& s = bindingService(); s.rebindCancel) s.rebindCancel(player);
 }
-bool isRebinding()
-{
-    const BindingService& s = bindingService();
-    return s.isRebinding && s.isRebinding();
-}
-std::string rebindConflict()
+bool isRebinding(size_t player)
 {
     const BindingService& s = bindingService();
-    return s.rebindConflict ? s.rebindConflict() : std::string();
+    return s.isRebinding && s.isRebinding(player);
 }
-std::string bindingName(const std::string& action, const std::string& device)
+std::string rebindConflict(size_t player)
 {
     const BindingService& s = bindingService();
-    return s.bindingName ? s.bindingName(action, device) : std::string();
+    return s.rebindConflict ? s.rebindConflict(player) : std::string();
 }
-void resetBindings()
-{
-    if (const BindingService& s = bindingService(); s.resetBindings) s.resetBindings();
-}
-bool saveBindings()
+std::string bindingName(const std::string& action, const std::string& device, size_t player)
 {
     const BindingService& s = bindingService();
-    return s.saveBindings && s.saveBindings();
+    return s.bindingName ? s.bindingName(action, device, player) : std::string();
+}
+void resetBindings(size_t player)
+{
+    if (const BindingService& s = bindingService(); s.resetBindings) s.resetBindings(player);
+}
+bool saveBindings(size_t player)
+{
+    const BindingService& s = bindingService();
+    return s.saveBindings && s.saveBindings(player);
 }
 
 // The action states live beside the Snapshot rather than in it for the same
@@ -6002,22 +6606,27 @@ bool saveBindings()
 // than the one that knows the actions (PlayerHost::tick). Two writers into one
 // struct would have each wiping the other's half.
 namespace {
-std::vector<ActionState>& actions() { static std::vector<ActionState> a; return a; }
-const ActionState* findAction(const std::string& name)
+std::vector<std::vector<ActionState>>& actions() { static std::vector<std::vector<ActionState>> a; return a; }
+const ActionState* findAction(const std::string& name, size_t player)
 {
-    for (const ActionState& a : actions())
+    if (player >= actions().size()) return nullptr;
+    for (const ActionState& a : actions()[player])
         if (a.name == name) return &a;
     return nullptr;
 }
 }
-void setActions(std::vector<ActionState> states) { actions() = std::move(states); }
-void clearActions()                              { actions().clear(); }
-bool actionDown(const std::string& n)     { const ActionState* a = findAction(n); return a && a->down; }
-bool actionPressed(const std::string& n)  { const ActionState* a = findAction(n); return a && a->pressed; }
-bool actionReleased(const std::string& n) { const ActionState* a = findAction(n); return a && a->released; }
-float actionAxis(const std::string& n)    { const ActionState* a = findAction(n); return a ? a->x : 0.0f; }
-glm::vec2 actionAxis2D(const std::string& n)
-{ const ActionState* a = findAction(n); return a ? glm::vec2(a->x, a->y) : glm::vec2(0.0f); }
+void setActions(std::vector<ActionState> states, size_t player)
+{
+    if (actions().size() <= player) actions().resize(player + 1);
+    actions()[player] = std::move(states);
+}
+void clearActions() { actions().clear(); }
+bool actionDown(const std::string& n, size_t p)     { const ActionState* a = findAction(n, p); return a && a->down; }
+bool actionPressed(const std::string& n, size_t p)  { const ActionState* a = findAction(n, p); return a && a->pressed; }
+bool actionReleased(const std::string& n, size_t p) { const ActionState* a = findAction(n, p); return a && a->released; }
+float actionAxis(const std::string& n, size_t p)    { const ActionState* a = findAction(n, p); return a ? a->x : 0.0f; }
+glm::vec2 actionAxis2D(const std::string& n, size_t p)
+{ const ActionState* a = findAction(n, p); return a ? glm::vec2(a->x, a->y) : glm::vec2(0.0f); }
 
 // Deliberately NOT part of Snapshot: the snapshot is this frame's readings and
 // is overwritten wholesale every frame, while the mode is a decision that has to
@@ -6027,21 +6636,6 @@ Mode& modeState() { static Mode m = Mode::GameAndUI; return m; }
 
 void setMode(Mode m) { modeState() = m; }
 Mode mode()          { return modeState(); }
-
-void setModeGameOnly()  { setMode(Mode::GameOnly); }
-void setModeGameAndUI() { setMode(Mode::GameAndUI); }
-void setModeUIOnly()    { setMode(Mode::UIOnly); }
-
-std::string modeName()
-{
-    switch (mode())
-    {
-    case Mode::GameOnly:  return "GameOnly";
-    case Mode::UIOnly:    return "UIOnly";
-    case Mode::GameAndUI: break;
-    }
-    return "GameAndUI";
-}
 } // namespace input
 
 // ── Registry ─────────────────────────────────────────────────────────────────
@@ -6076,6 +6670,114 @@ int         aI (const VV& a, size_t k) { return k < a.size() ? a[k].i   : 0; }
 // int would silently hand every object reference through as 0.
 uint32_t    aR (const VV& a, size_t k) { return k < a.size() ? a[k].ref : 0u; }
 std::string aS (const VV& a, size_t k) { return k < a.size() ? a[k].s   : std::string(); }
+// An Enum pin of an engine-defined enum (the registry key travels with the pin, so
+// the editor draws it in the enum's name and a Switch on Enum can follow it).
+ApiParam    enumP(const char* name, const char* typeName)
+{
+    ApiParam p{ name, P::Enum };
+    p.typeName = typeName;
+    return p;
+}
+// The matching result Value: the entry's number, typed as the enum.
+Value       ofEnum(int entryValue, const char* typeName)
+{
+    Value v = Value::ofInt(entryValue);
+    v.type     = P::Enum;
+    v.typeName = typeName;
+    return v;
+}
+// Engine:: enums (HE_ENGINE_ENUM, Engine/EngineTypes.h). The first use registers
+// the enum with the TypeRegistry under its own key, so the editor, the Switch on
+// Enum and the Lua/Python tables see exactly the C++ declaration.
+template <typename E>
+const char* engineEnumKey()
+{
+    static const char* key = []
+    {
+        const auto& d = enumDesc(E{});
+        HE::EnumDef def;
+        def.name      = d.name;
+        def.assetPath = d.key;
+        def.flags     = d.flags;
+        for (size_t i = 0; i < d.entries.size(); ++i)
+            def.entries.push_back({ d.entries[i], d.valueOf(i), {} });
+        HE::TypeRegistry::instance().registerEngineEnum(std::move(def));
+        return d.key.c_str();
+    }();
+    return key;
+}
+template <typename E> ApiParam engineEnumP(const char* name) { return enumP(name, engineEnumKey<E>()); }
+// An asset pin (Thema 360): a String pin carrying the content-relative path, its
+// typeName "asset:<AssetType name>" saying which kind — what the graph editor
+// offers in its dropdown (HcEditorUtil::paramSourceOf) and what a script passes.
+// Typed only for the editor: a wire from any String still connects.
+ApiParam assetP(const char* name, HE::AssetType type)
+{
+    static std::deque<std::string> s_keys;
+    std::string key = std::string("asset:") + HE::assetTypeName(type);
+    const char* stable = nullptr;
+    for (const std::string& k : s_keys) if (k == key) stable = k.c_str();
+    if (!stable) { s_keys.push_back(std::move(key)); stable = s_keys.back().c_str(); }
+    ApiParam p{ name, P::String };
+    p.typeName = stable;
+    return p;
+}
+// An Object pin (Scripting.md, answer 100): a Ref pin typed handle:Object, so a
+// Player, a Widget or Get Self wires in. A script may hand it an Engine.Entity,
+// which arrives as an Int: then it is that entity's Object (C++'s implicit
+// Entity → Object), the entity kept so a script-only entity can subscribe.
+ApiParam objectP(const char* name)
+{
+    ApiParam p{ name, P::Ref };
+    p.handle = "Object";
+    return p;
+}
+::Engine::Object aObj(const VV& a, size_t k)
+{
+    if (k >= a.size()) return {};
+    if (a[k].type == P::Int) return ::Engine::Object(::Engine::Entity(static_cast<uint32_t>(a[k].i)));
+    return ::Engine::Object(a[k].ref);
+}
+Value ofObject(const ::Engine::Object& o) { return Value::ofRef(o.id()); }
+template <typename E> E        aE(const VV& a, size_t k) { return static_cast<E>(aI(a, k)); }
+template <typename E> Value    ofEngineEnum(E v) { return ofEnum(static_cast<int>(v), engineEnumKey<E>()); }
+template <typename E> Value    ofEngineEnums(const std::vector<E>& v)
+{
+    Value arr = Value::ofArray(P::Enum, engineEnumKey<E>());
+    for (E e : v) arr.items.push_back(ofEngineEnum(e));
+    return arr;
+}
+// The four rows of one mode feature of the public API (Rendering.<Tech>.<Feature>:
+// isAvailable, availableModes, setMode, mode). Ids and C++ paths are built from the
+// feature's path, so they need storage that outlives the table.
+const char* internStr(std::string s)
+{
+    static std::deque<std::string> s_strings;
+    s_strings.push_back(std::move(s));
+    return s_strings.back().c_str();
+}
+template <typename Mode>
+void addModeRows(std::vector<ApiFn>& t, const std::string& path, bool (*isAvailable)(),
+                 std::vector<Mode> (*availableModes)(), void (*setMode)(Mode), Mode (*mode)())
+{
+    std::string cpp = "Engine::" + path;
+    for (size_t at = cpp.find('.'); at != std::string::npos; at = cpp.find('.', at)) cpp.replace(at, 1, "::");
+    ApiParam modesOut = engineEnumP<Mode>("modes");
+    modesOut.isArray = true;
+    t.push_back({ internStr(path + ".isAvailable"), "Rendering", false, {}, {{"available", P::Bool}},
+        internStr(cpp + "::isAvailable"),
+        [isAvailable](Ctx&, const VV&){ return VV{ Value::ofBool(isAvailable()) }; } });
+    t.push_back({ internStr(path + ".availableModes"), "Rendering", false, {}, { modesOut },
+        internStr(cpp + "::availableModes"),
+        [availableModes](Ctx&, const VV&){ return VV{ ofEngineEnums(availableModes()) }; } });
+    t.push_back({ internStr(path + ".setMode"), "Rendering", true, { engineEnumP<Mode>("mode") }, {},
+        internStr(cpp + "::setMode"),
+        [setMode](Ctx&, const VV& a){ setMode(aE<Mode>(a, 0)); return VV{}; } });
+    t.push_back({ internStr(path + ".mode"), "Rendering", false, {}, { engineEnumP<Mode>("mode") },
+        internStr(cpp + "::mode"),
+        [mode](Ctx&, const VV&){ return VV{ ofEngineEnum(mode()) }; } });
+}
+
 glm::vec2   aV2(const VV& a, size_t k) { return k < a.size() ? a[k].v2  : glm::vec2(0.0f); }
 // Vector reads go by the value's OWN type, not by one hard-coded field. These
 // rows used to be Color-typed (Color doubled as the vec3 type), so a caller may
@@ -6120,2452 +6822,2925 @@ const std::vector<ApiFn>& registry()
     {
         std::vector<ApiFn> t;
 
-        // Debug
-        t.push_back({ "log", "Debug", true, {{"message", P::String}}, {}, "HE::api::log",
-            [](Ctx& c, const VV& a){ log(c, aS(a, 0)); return VV{}; } });
-
-        // Entities
-        t.push_back({ "entity.getName", "Entity", false, {{"entity", P::Int}}, {{"name", P::String}}, "HE::api::entity::getName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(entity::getName(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.spawn", "Entity", true, {{"parent", P::Int}, {"name", P::String}}, {{"entity", P::Int}}, "HE::api::entity::spawn",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)entity::spawn(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "entity.destroy", "Entity", true, {{"entity", P::Int}}, {}, "HE::api::entity::destroy",
-            [](Ctx& c, const VV& a){ entity::destroy(c, (Entity)aI(a, 0)); return VV{}; } });
-        // Spawning a CLASS — components, placement, physics and logic, through
-        // the host's Create Object service. Until these rows existed, the only
-        // door to it was the built-in Create Object node, so Lua, Python and
-        // generated C++ could create nothing but a bare entity. Three loose
-        // floats rather than one Vec3 pin: the same call has to read naturally
-        // as spawn(path, x, y, z) in a text script, where a packed value would
-        // arrive spread over several arguments anyway.
-        t.push_back({ "entity.spawnClass", "Entity", true,
-            {{"class", P::String}, {"x", P::Float}, {"y", P::Float}, {"z", P::Float}},
-            {{"entity", P::Int}}, "HE::api::entity::spawnClass",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)entity::spawnClass(
-                c, aS(a, 0), aF(a, 1), aF(a, 2), aF(a, 3))) }; } });
-        t.push_back({ "entity.spawnClassRotated", "Entity", true,
-            {{"class", P::String}, {"x", P::Float}, {"y", P::Float}, {"z", P::Float},
-             {"rx", P::Float}, {"ry", P::Float}, {"rz", P::Float}},
-            {{"entity", P::Int}}, "HE::api::entity::spawnClassRotated",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)entity::spawnClassRotated(
-                c, aS(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4), aF(a, 5), aF(a, 6))) }; } });
-        // The counterpart, by object reference. A Ref pin, like entity.owned's —
-        // an object reference read as an Int comes through as 0.
-        t.push_back({ "entity.destroyObject", "Entity", true, {{"object", P::Ref}}, {},
-            "HE::api::entity::destroyObject",
-            [](Ctx& c, const VV& a){ entity::destroyObject(c, aR(a, 0)); return VV{}; } });
-        // Pure: which entity an Entity-class object sits on. `self` takes no
-        // argument because the caller's identity travels in the Ctx.
-        t.push_back({ "entity.self", "Entity", false, {}, {{"entity", P::Int}}, "HE::api::entity::self",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt((int)entity::self(c)) }; } });
-        t.push_back({ "entity.selfObject", "Entity", false, {}, {{"object", P::Ref}}, "HE::api::entity::selfObject",
-            [](Ctx& c, const VV&){ return VV{ Value::ofRef(entity::selfObject(c)) }; } });
-        t.push_back({ "entity.instance", "Entity", false, {{"entity", P::Int}}, {{"object", P::Ref}}, "HE::api::entity::instance",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(entity::instance(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.owned", "Entity", false, {{"object", P::Ref}}, {{"entity", P::Int}}, "HE::api::entity::owned",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)entity::owned(c, aR(a, 0))) }; } });
-        t.push_back({ "entity.distance", "Entity", false, {{"a", P::Int}, {"b", P::Int}}, {{"distance", P::Float}}, "HE::api::entity::distance",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(entity::distance(c, (Entity)aI(a, 0), (Entity)aI(a, 1))) }; } });
-
-        // Transform
-        t.push_back({ "transform.getPosition", "Transform", false, {{"entity", P::Int}}, {{"position", P::Vec3}}, "HE::api::transform::getPosition",
-            [](Ctx& c, const VV& a){ return VV{ v3(transform::getPosition(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "transform.setPosition", "Transform", true, {{"entity", P::Int}, {"position", P::Vec3}}, {}, "HE::api::transform::setPosition",
-            [](Ctx& c, const VV& a){ transform::setPosition(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "transform.getRotation", "Transform", false, {{"entity", P::Int}}, {{"rotation", P::Vec3}}, "HE::api::transform::getRotation",
-            [](Ctx& c, const VV& a){ return VV{ v3(transform::getRotation(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "transform.setRotation", "Transform", true, {{"entity", P::Int}, {"rotation", P::Vec3}}, {}, "HE::api::transform::setRotation",
-            [](Ctx& c, const VV& a){ transform::setRotation(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "transform.getScale", "Transform", false, {{"entity", P::Int}}, {{"scale", P::Vec3}}, "HE::api::transform::getScale",
-            [](Ctx& c, const VV& a){ return VV{ v3(transform::getScale(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "transform.setScale", "Transform", true, {{"entity", P::Int}, {"scale", P::Vec3}}, {}, "HE::api::transform::setScale",
-            [](Ctx& c, const VV& a){ transform::setScale(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        // World space. The six above are local — for a parented entity that is
-        // its offset inside the parent, not where it stands.
-        t.push_back({ "transform.getWorldPosition", "Transform", false, {{"entity", P::Int}}, {{"position", P::Vec3}}, "HE::api::transform::getWorldPosition",
-            [](Ctx& c, const VV& a){ return VV{ v3(transform::getWorldPosition(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "transform.setWorldPosition", "Transform", true, {{"entity", P::Int}, {"position", P::Vec3}}, {}, "HE::api::transform::setWorldPosition",
-            [](Ctx& c, const VV& a){ transform::setWorldPosition(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-
-        // Physics
-        // `layer` is the SIXTH output and was appended, not inserted. A saved
-        // graph draws the outputs its own copy of the descriptor names, and both
-        // the interpreter and the codegen read a result BY INDEX with a bounds
-        // check — so an appended output is invisible to a node that predates it,
-        // while an inserted one would have shifted every wire after it. (Inputs
-        // are the dangerous direction; see physics.raycastLayers below.)
-        t.push_back({ "physics.raycast", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::raycast",
-            [](Ctx& c, const VV& a){ auto r = physics::raycast(c, aV3(a, 0), aV3(a, 1), aF(a, 2));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.setVelocity", "Physics", true, {{"entity", P::Int}, {"velocity", P::Vec3}}, {}, "HE::api::physics::setVelocity",
-            [](Ctx& c, const VV& a){ physics::setVelocity(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "physics.isGrounded", "Physics", false, {{"entity", P::Int}}, {{"grounded", P::Bool}}, "HE::api::physics::isGrounded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::isGrounded(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.sphereCast", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::sphereCast",
-            [](Ctx& c, const VV& a){ auto r = physics::sphereCast(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapSphere", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}}, {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapSphere",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapSphere(c, aV3(a, 0), aF(a, 1)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // The same three queries restricted to a set of collision channels, as
-        // THREE MORE NAMES rather than one more parameter on the three above.
-        // The reason is the saved graph: a node keeps its own copy of the
-        // parameter list, and a node that predates a new parameter simply passes
-        // one argument fewer — the codegen pads with a zero literal and the
-        // interpreter's readers answer zero for an argument that is not there.
-        // Zero for a channel MASK means "see nothing", so every existing
-        // Raycast node in every existing project would have kept its shape and
-        // silently stopped hitting anything. The C++ side takes a defaulted
-        // parameter instead, because no stored caller exists there.
-        t.push_back({ "physics.raycastLayers", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::raycastLayers",
-            [](Ctx& c, const VV& a){ auto r = physics::raycastLayers(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aI(a, 3));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.sphereCastLayers", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::sphereCastLayers",
-            [](Ctx& c, const VV& a){ auto r = physics::sphereCastLayers(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3), aI(a, 4));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapSphereLayers", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}, {"layerMask", P::Int}}, {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapSphereLayers",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapSphereLayers(c, aV3(a, 0), aF(a, 1), aI(a, 2)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // ── The oriented shapes ──────────────────────────────────────────────
-        // These carry `layerMask` from their first day, so they will never need
-        // a "(Layers)" twin the way the three sphere rows above did. `rotation`
-        // is an Euler triple in degrees, the same thing the Details panel shows
-        // for an entity — a Vec3 rather than a quaternion because the graph has
-        // no quaternion and because nobody types one by hand.
-        t.push_back({ "physics.boxCast", "Physics", false,
-            {{"origin", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3},
-             {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::boxCast",
-            [](Ctx& c, const VV& a){ auto r = physics::boxCast(c, aV3(a, 0), aV3(a, 1), aV3(a, 2), aV3(a, 3), aF(a, 4), aI(a, 5));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.capsuleCast", "Physics", false,
-            {{"origin", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3},
-             {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"hit", P::Bool}, {"entity", P::Int}, {"point", P::Vec3}, {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int}},
-            "HE::api::physics::capsuleCast",
-            [](Ctx& c, const VV& a){ auto r = physics::capsuleCast(c, aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aV3(a, 4), aF(a, 5), aI(a, 6));
-                return VV{ Value::ofBool(r.hit), Value::ofInt((int)r.entity), v3(r.point), v3(r.normal), Value::ofFloat(r.distance), Value::ofInt(r.layer) }; } });
-        t.push_back({ "physics.overlapBox", "Physics", false,
-            {{"center", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapBox",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapBox(c, aV3(a, 0), aV3(a, 1), aV3(a, 2), aI(a, 3)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "physics.overlapCapsule", "Physics", false,
-            {{"center", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}},
-            "HE::api::physics::overlapCapsule",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (Entity e : physics::overlapCapsule(c, aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aI(a, 4)))
-                    arr.items.push_back(Value::ofInt((int)e));
-                return VV{ std::move(arr) }; } });
-        // Five PARALLEL arrays, not one array of hits: a graph value carries a
-        // list of ONE type and there is no list of structs, so the hit has to be
-        // taken apart. Index i of each names the same hit and all five are the
-        // same length, which is what makes a For Each over Entities able to read
-        // the other four by the loop's index.
-        t.push_back({ "physics.raycastAll", "Physics", false,
-            {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, {"layerMask", P::Int}},
-            {{"entities", P::Int, /*isArray=*/true}, {"points", P::Vec3, /*isArray=*/true},
-             {"normals", P::Vec3, /*isArray=*/true}, {"distances", P::Float, /*isArray=*/true},
-             {"layers", P::Int, /*isArray=*/true}},
-            "HE::api::physics::raycastAll",
-            [](Ctx& c, const VV& a){
-                Value entities; entities.isArray = true; entities.type = P::Int;
-                Value points;   points.isArray   = true; points.type   = P::Vec3;
-                Value normals;  normals.isArray  = true; normals.type  = P::Vec3;
-                Value dists;    dists.isArray    = true; dists.type    = P::Float;
-                Value layers;   layers.isArray   = true; layers.type   = P::Int;
-                for (const auto& h : physics::raycastAll(c, aV3(a, 0), aV3(a, 1), aF(a, 2), aI(a, 3)))
-                {
-                    entities.items.push_back(Value::ofInt((int)h.entity));
-                    points.items.push_back(v3(h.point));
-                    normals.items.push_back(v3(h.normal));
-                    dists.items.push_back(Value::ofFloat(h.distance));
-                    layers.items.push_back(Value::ofInt(h.layer));
-                }
-                return VV{ std::move(entities), std::move(points), std::move(normals),
-                           std::move(dists), std::move(layers) }; } });
-        t.push_back({ "physics.addForce", "Physics", true, {{"entity", P::Int}, {"force", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addForce",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addForce(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.addImpulse", "Physics", true, {{"entity", P::Int}, {"impulse", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addImpulse",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addImpulse(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.addTorque", "Physics", true, {{"entity", P::Int}, {"torque", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::addTorque",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addTorque(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        // The point is a WORLD position, unlike setPosition's below — argued in
-        // the header, and the reason these two do not convert anything.
-        t.push_back({ "physics.addForceAtPosition", "Physics", true,
-            {{"entity", P::Int}, {"force", P::Vec3}, {"position", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::addForceAtPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addForceAtPosition(c, (Entity)aI(a, 0), aV3(a, 1), aV3(a, 2))) }; } });
-        t.push_back({ "physics.addImpulseAtPosition", "Physics", true,
-            {{"entity", P::Int}, {"impulse", P::Vec3}, {"position", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::addImpulseAtPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addImpulseAtPosition(c, (Entity)aI(a, 0), aV3(a, 1), aV3(a, 2))) }; } });
-        t.push_back({ "physics.getVelocity", "Physics", false, {{"entity", P::Int}}, {{"velocity", P::Vec3}}, "HE::api::physics::getVelocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(physics::getVelocity(c, (Entity)aI(a, 0))) }; } });
-        // Radians per second, not degrees — the one rate on this surface, said
-        // again in the node description because nobody expects it.
-        t.push_back({ "physics.setAngularVelocity", "Physics", true,
-            {{"entity", P::Int}, {"angularVelocity", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::physics::setAngularVelocity",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setAngularVelocity(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.getAngularVelocity", "Physics", false,
-            {{"entity", P::Int}}, {{"angularVelocity", P::Vec3}},
-            "HE::api::physics::getAngularVelocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(physics::getAngularVelocity(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.setGravity", "Physics", true, {{"gravity", P::Vec3}}, {}, "HE::api::physics::setGravity",
-            [](Ctx& c, const VV& a){ physics::setGravity(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "physics.getGravity", "Physics", false, {}, {{"gravity", P::Vec3}}, "HE::api::physics::getGravity",
-            [](Ctx& c, const VV&){ return VV{ v3(physics::getGravity(c)) }; } });
-        // The teleport. A Vec3 parameter spreads as three numbers on the text
-        // bindings, so from Lua and Python these read setPosition(entity, x, y, z)
-        // — the shape the rest of the flat surface already has.
-        t.push_back({ "physics.setPosition", "Physics", true, {{"entity", P::Int}, {"position", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::setPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setPosition(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.setPositionAndReset", "Physics", true, {{"entity", P::Int}, {"position", P::Vec3}}, {{"ok", P::Bool}}, "HE::api::physics::setPositionAndReset",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setPositionAndReset(c, (Entity)aI(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "physics.hasPhysics", "Physics", false, {{"entity", P::Int}}, {{"has", P::Bool}}, "HE::api::physics::hasPhysics",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::hasPhysics(c, (Entity)aI(a, 0))) }; } });
-        // Joints. Every field the five types read is a parameter from the first
-        // day — a stored node cannot grow an input later, and this row would
-        // otherwise need a second name to gain the one field it forgot. Which of
-        // them a given type reads is on JointComponent; the description below
-        // says the short version.
-        t.push_back({ "physics.addJoint", "Physics", true,
-            {{"entityA", P::Int}, {"entityB", P::Int}, {"type", P::Int},
-             {"anchorA", P::Vec3}, {"anchorB", P::Vec3}, {"axis", P::Vec3},
-             {"minLimit", P::Float}, {"maxLimit", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::physics::addJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::addJoint(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aI(a, 2), aV3(a, 3), aV3(a, 4),
-                aV3(a, 5), aF(a, 6), aF(a, 7))) }; } });
-        t.push_back({ "physics.removeJoint", "Physics", true,
-            {{"entity", P::Int}}, {{"ok", P::Bool}}, "HE::api::physics::removeJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::removeJoint(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "physics.hasJoint", "Physics", false,
-            {{"entity", P::Int}}, {{"has", P::Bool}}, "HE::api::physics::hasJoint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::hasJoint(c, (Entity)aI(a, 0))) }; } });
-        // The three settings addJoint does not take, each its own row rather
-        // than four more of its parameters: a stored node cannot grow an input,
-        // and all three are things a game changes while it runs anyway.
-        t.push_back({ "physics.setJointMotor", "Physics", true,
-            {{"entity", P::Int}, {"targetSpeed", P::Float}, {"maxForce", P::Float}},
-            {{"ok", P::Bool}}, "HE::api::physics::setJointMotor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointMotor(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "physics.setJointBreakForce", "Physics", true,
-            {{"entity", P::Int}, {"breakForce", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::physics::setJointBreakForce",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointBreakForce(
-                c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "physics.setJointCollideConnected", "Physics", true,
-            {{"entity", P::Int}, {"collide", P::Bool}}, {{"ok", P::Bool}},
-            "HE::api::physics::setJointCollideConnected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(physics::setJointCollideConnected(
-                c, (Entity)aI(a, 0), aB(a, 1))) }; } });
-        // Two PARALLEL arrays for the same reason raycastAll has five: a graph
-        // value is a list of ONE type. Index i of each names the same broken
-        // joint. Drained once, here — a second row that drained the same queue
-        // would hand whichever ran second an empty list.
-        t.push_back({ "physics.pollJointBroken", "Physics", true,
-            {}, {{"entitiesA", P::Int, /*isArray=*/true}, {"entitiesB", P::Int, /*isArray=*/true}},
-            "HE::api::physics::pollJointBroken",
-            [](Ctx& c, const VV&){
-                Value as; as.isArray = true; as.type = P::Int;
-                Value bs; bs.isArray = true; bs.type = P::Int;
-                for (const auto& j : physics::pollJointBroken(c))
-                {
-                    as.items.push_back(Value::ofInt((int)j.a));
-                    bs.items.push_back(Value::ofInt((int)j.b));
-                }
-                return VV{ std::move(as), std::move(bs) }; } });
-
-        // Materials
-        t.push_back({ "material.getParam", "Material", false, {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Color}}, "HE::api::material::getParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofColor(material::getParam(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "material.setParam", "Material", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Color}}, {{"ok", P::Bool}}, "HE::api::material::setParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(material::setParam(c, (Entity)aI(a, 0), aS(a, 1), aV4(a, 2))) }; } });
-
-        // Particles — the four rows that make an emitter an effect rather than
-        // scenery. Burst is the one the others exist around: a hit, a muzzle
-        // flash and a footstep are all N particles at a moment, and a rate could
-        // never say "at a moment".
-        t.push_back({ "particle.play", "Particles", true, {{"entity", P::Int}}, {}, "HE::api::particle::play",
-            [](Ctx& c, const VV& a){ particle::play(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "particle.stop", "Particles", true, {{"entity", P::Int}}, {}, "HE::api::particle::stop",
-            [](Ctx& c, const VV& a){ particle::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "particle.burst", "Particles", true, {{"entity", P::Int}, {"count", P::Int}}, {{"emitted", P::Int}}, "HE::api::particle::burst",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(particle::burst(c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "particle.isPlaying", "Particles", false, {{"entity", P::Int}}, {{"playing", P::Bool}}, "HE::api::particle::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(particle::isPlaying(c, (Entity)aI(a, 0))) }; } });
-
-        // Animator — the state machine's parameters, and the only way to steer it
-        t.push_back({ "animator.setParam", "Animator", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Float}}, {}, "HE::api::animator::setParam",
-            [](Ctx& c, const VV& a){ animator::setParam(c, (Entity)aI(a, 0), aS(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "animator.getParam", "Animator", false, {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Float}}, "HE::api::animator::getParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(animator::getParam(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "animator.getState", "Animator", false, {{"entity", P::Int}}, {{"state", P::String}}, "HE::api::animator::getState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(animator::getState(c, (Entity)aI(a, 0))) }; } });
-        // Which notifies a clip carries. A read, and the only row in this group
-        // that takes a path instead of an entity: the question is about the ASSET.
-        t.push_back({ "animator.notifiesOf", "Animator", false, {{"clipPath", P::String}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::animator::notifiesOf",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (const std::string& n : animator::notifiesOf(c, aS(a, 0)))
-                    arr.items.push_back(Value::ofString(n));
-                return VV{ arr }; } });
-        // Animation layers — the weight is the one thing about a layer that
-        // gameplay decides. By NAME, not by index: an index is what changes when
-        // somebody reorders the stack in the inspector.
-        t.push_back({ "animator.setLayerWeight", "Animator", true, {{"entity", P::Int}, {"layer", P::String}, {"weight", P::Float}}, {}, "HE::api::animator::setLayerWeight",
-            [](Ctx& c, const VV& a){ animator::setLayerWeight(c, (Entity)aI(a, 0), aS(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "animator.getLayerWeight", "Animator", false, {{"entity", P::Int}, {"layer", P::String}}, {{"weight", P::Float}}, "HE::api::animator::getLayerWeight",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(animator::getLayerWeight(c, (Entity)aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "animator.playLayer", "Animator", true, {{"entity", P::Int}, {"layer", P::String}}, {}, "HE::api::animator::playLayer",
-            [](Ctx& c, const VV& a){ animator::playLayer(c, (Entity)aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "animator.layerNames", "Animator", false, {{"entity", P::Int}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::animator::layerNames",
-            [](Ctx& c, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (const std::string& n : animator::layerNames(c, (Entity)aI(a, 0)))
-                    arr.items.push_back(Value::ofString(n));
-                return VV{ arr }; } });
-
-        // Sequence — the transport of a Sequence Player. The entity is the
-        // cutscene's owner; the end comes back as the notify "SequenceFinished".
-        t.push_back({ "sequence.play", "Sequence", true, {{"entity", P::Int}}, {{"started", P::Bool}}, "HE::api::sequence::play",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(sequence::play(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.pause", "Sequence", true, {{"entity", P::Int}}, {}, "HE::api::sequence::pause",
-            [](Ctx& c, const VV& a){ sequence::pause(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "sequence.stop", "Sequence", true, {{"entity", P::Int}}, {}, "HE::api::sequence::stop",
-            [](Ctx& c, const VV& a){ sequence::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "sequence.setTime", "Sequence", true, {{"entity", P::Int}, {"seconds", P::Float}}, {}, "HE::api::sequence::setTime",
-            [](Ctx& c, const VV& a){ sequence::setTime(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "sequence.getTime", "Sequence", false, {{"entity", P::Int}}, {{"seconds", P::Float}}, "HE::api::sequence::getTime",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(sequence::getTime(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.duration", "Sequence", false, {{"entity", P::Int}}, {{"seconds", P::Float}}, "HE::api::sequence::duration",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(sequence::duration(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "sequence.isPlaying", "Sequence", false, {{"entity", P::Int}}, {{"playing", P::Bool}}, "HE::api::sequence::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(sequence::isPlaying(c, (Entity)aI(a, 0))) }; } });
-        // By binding NAME: the label the editor shows, the way layers are
-        // addressed — nobody authoring a cutscene ever sees a slot number.
-        t.push_back({ "sequence.bindSlot", "Sequence", true, {{"entity", P::Int}, {"binding", P::String}, {"target", P::Int}}, {}, "HE::api::sequence::bindSlot",
-            [](Ctx& c, const VV& a){ sequence::bindSlot(c, (Entity)aI(a, 0), aS(a, 1), (Entity)aI(a, 2)); return VV{}; } });
-
-        // Movement — the reads an animator asks for. Derived from the character
-        // controller on the spot, so there is no second copy to go stale.
-        t.push_back({ "movement.speed", "Movement", false, {{"entity", P::Int}}, {{"speed", P::Float}}, "HE::api::movement::speed",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::speed(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.verticalSpeed", "Movement", false, {{"entity", P::Int}}, {{"speed", P::Float}}, "HE::api::movement::verticalSpeed",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::verticalSpeed(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.isGrounded", "Movement", false, {{"entity", P::Int}}, {{"grounded", P::Bool}}, "HE::api::movement::isGrounded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(movement::isGrounded(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.velocity", "Movement", false, {{"entity", P::Int}}, {{"velocity", P::Vec3}}, "HE::api::movement::velocity",
-            [](Ctx& c, const VV& a){ return VV{ v3(movement::velocity(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.forwardAmount", "Movement", false, {{"entity", P::Int}}, {{"amount", P::Float}}, "HE::api::movement::forwardAmount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::forwardAmount(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "movement.rightAmount", "Movement", false, {{"entity", P::Int}}, {{"amount", P::Float}}, "HE::api::movement::rightAmount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(movement::rightAmount(c, (Entity)aI(a, 0))) }; } });
-
-        // Locomotion — the writes. Not offered to a sync graph (see its palette).
-        t.push_back({ "locomotion.move", "Locomotion", true, {{"entity", P::Int}, {"direction", P::Vec3}}, {}, "HE::api::locomotion::move",
-            [](Ctx& c, const VV& a){ locomotion::move(c, (Entity)aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "locomotion.look", "Locomotion", true, {{"entity", P::Int}, {"yaw", P::Float}, {"pitch", P::Float}}, {}, "HE::api::locomotion::look",
-            [](Ctx& c, const VV& a){ locomotion::look(c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "locomotion.setMaxSpeed", "Locomotion", true, {{"entity", P::Int}, {"speed", P::Float}}, {}, "HE::api::locomotion::setMaxSpeed",
-            [](Ctx& c, const VV& a){ locomotion::setMaxSpeed(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "locomotion.setOrientToMovement", "Locomotion", true, {{"entity", P::Int}, {"on", P::Bool}}, {}, "HE::api::locomotion::setOrientToMovement",
-            [](Ctx& c, const VV& a){ locomotion::setOrientToMovement(c, (Entity)aI(a, 0), aB(a, 1)); return VV{}; } });
-        // Jumping. Two rows rather than one with an optional speed: "the jump this
-        // character was tuned for" and "this speed, now" are different requests,
-        // and a defaulted 0 could not tell them apart (it would also be a jump of
-        // zero, which is a real value). Both return whether the character left the
-        // ground — the exec node still has an output pin worth wiring.
-        t.push_back({ "locomotion.jump", "Locomotion", true, {{"entity", P::Int}}, {{"jumped", P::Bool}}, "HE::api::locomotion::jump",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(locomotion::jump(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "locomotion.jumpWith", "Locomotion", true, {{"entity", P::Int}, {"speed", P::Float}}, {{"jumped", P::Bool}}, "HE::api::locomotion::jumpWith",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(locomotion::jumpWith(c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-
-        // Navigation — the pathfinder's whole script surface. Three loose floats
-        // for the destination rather than one Vec3 pin, for entity.spawnClass's
-        // reason: the call has to read as moveTo(agent, x, y, z) in a text script,
-        // where a packed value arrives spread over arguments anyway. The point is
-        // in WORLD space — the nav block in EngineApi.h says why.
-        t.push_back({ "nav.moveTo", "Navigation", true,
-            {{"entity", P::Int}, {"x", P::Float}, {"y", P::Float}, {"z", P::Float}},
-            {{"started", P::Bool}}, "HE::api::nav::moveTo",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::moveTo(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3))) }; } });
-        t.push_back({ "nav.stop", "Navigation", true, {{"entity", P::Int}}, {}, "HE::api::nav::stop",
-            [](Ctx& c, const VV& a){ nav::stop(c, (Entity)aI(a, 0)); return VV{}; } });
-        t.push_back({ "nav.isMoving", "Navigation", false, {{"entity", P::Int}}, {{"moving", P::Bool}}, "HE::api::nav::isMoving",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::isMoving(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.hasPath", "Navigation", false, {{"entity", P::Int}}, {{"hasPath", P::Bool}}, "HE::api::nav::hasPath",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(nav::hasPath(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.remainingDistance", "Navigation", false, {{"entity", P::Int}}, {{"distance", P::Float}}, "HE::api::nav::remainingDistance",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(nav::remainingDistance(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "nav.setSpeed", "Navigation", true, {{"entity", P::Int}, {"speed", P::Float}}, {}, "HE::api::nav::setSpeed",
-            [](Ctx& c, const VV& a){ nav::setSpeed(c, (Entity)aI(a, 0), aF(a, 1)); return VV{}; } });
-
-        // Water — lakes, ponds and the brush on a landscape. x/z/level are WORLD
-        // (the water block in EngineApi.h says why); the landscape and the spline
-        // are entities, a body is the Int id the landscape's water gives it.
-        t.push_back({ "water.createLake", "Water", true,
-            {{"terrain", P::Int}, {"spline", P::Int}, {"level", P::Float}, {"dig", P::Bool},
-             {"depth", P::Float}, {"bank", P::Float}},
-            {{"body", P::Int}}, "HE::api::water::createLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::createLake(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; } });
-        t.push_back({ "water.createLakeAtGround", "Water", true,
-            {{"terrain", P::Int}, {"spline", P::Int}, {"above", P::Float}, {"dig", P::Bool},
-             {"depth", P::Float}, {"bank", P::Float}},
-            {{"body", P::Int}}, "HE::api::water::createLakeAtGround",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::createLakeAtGround(
-                c, (Entity)aI(a, 0), (Entity)aI(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; } });
-        t.push_back({ "water.reshapeLake", "Water", true, {{"spline", P::Int}}, {{"changed", P::Int}},
-            "HE::api::water::reshapeLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::reshapeLake(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.digLake", "Water", true,
-            {{"spline", P::Int}, {"depth", P::Float}, {"bank", P::Float}}, {{"lowered", P::Int}},
-            "HE::api::water::digLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::digLake(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "water.setLakeLevel", "Water", true, {{"spline", P::Int}, {"level", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::water::setLakeLevel",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::setLakeLevel(
-                c, (Entity)aI(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.removeLake", "Water", true, {{"spline", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::water::removeLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::removeLake(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.convertToLake", "Water", true, {{"terrain", P::Int}, {"body", P::Int}}, {{"spline", P::Int}},
-            "HE::api::water::convertToLake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)water::convertToLake(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "water.paint", "Water", true,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"falloff", P::Float}},
-            {{"cells", P::Int}}, "HE::api::water::paint",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::paint(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4))) }; } });
-        t.push_back({ "water.erase", "Water", true,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"falloff", P::Float}},
-            {{"cells", P::Int}}, "HE::api::water::erase",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::erase(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4))) }; } });
-        t.push_back({ "water.bodyAt", "Water", false,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"body", P::Int}},
-            "HE::api::water::bodyAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::bodyAt(
-                c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "water.levelAt", "Water", false,
-            {{"terrain", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"wet", P::Bool}, {"level", P::Float}},
-            "HE::api::water::levelAt",
-            [](Ctx& c, const VV& a){ float lvl = 0.0f;
-                const bool wet = water::levelAt(c, (Entity)aI(a, 0), aF(a, 1), aF(a, 2), lvl);
-                return VV{ Value::ofBool(wet), Value::ofFloat(lvl) }; } });
-        t.push_back({ "water.lakeBody", "Water", false, {{"spline", P::Int}}, {{"body", P::Int}},
-            "HE::api::water::lakeBody",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::lakeBody(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.lakeSpline", "Water", false, {{"terrain", P::Int}, {"body", P::Int}}, {{"spline", P::Int}},
-            "HE::api::water::lakeSpline",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)water::lakeSpline(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "water.wetCells", "Water", false, {{"terrain", P::Int}, {"body", P::Int}}, {{"cells", P::Int}},
-            "HE::api::water::wetCells",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(water::wetCells(
-                c, (Entity)aI(a, 0), aI(a, 1))) }; } });
-
-        // Water physics (Thema 179 step 5): what the water does to the things in it. WORLD
-        // space and no landscape handle — the caller has a position or a body. The first
-        // five only read.
-        t.push_back({ "water.surfaceAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"wet", P::Bool}, {"height", P::Float}},
-            "HE::api::water::surfaceAt",
-            [](Ctx& c, const VV& a){ float h = 0.0f;
-                const bool wet = water::surfaceAt(c, aF(a, 0), aF(a, 1), h);
-                return VV{ Value::ofBool(wet), Value::ofFloat(h) }; } });
-        t.push_back({ "water.depthAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"depth", P::Float}},
-            "HE::api::water::depthAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::depthAt(
-                c, aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.flowAt", "Water", false,
-            {{"x", P::Float}, {"z", P::Float}}, {{"flow", P::Vec3}},
-            "HE::api::water::flowAt",
-            [](Ctx& c, const VV& a){ return VV{ v3(water::flowAt(c, aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "water.submerged", "Water", false, {{"entity", P::Int}}, {{"share", P::Float}},
-            "HE::api::water::submerged",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::submerged(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "water.buoyancy", "Water", false, {{"entity", P::Int}}, {{"lift", P::Float}},
-            "HE::api::water::buoyancy",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(water::buoyancy(c, (Entity)aI(a, 0))) }; } });
-        // Four PARALLEL arrays, index i of each is one event (a graph value is a list of ONE
-        // type, the reason raycastAll and pollJointBroken split theirs the same way). Drained
-        // once, here: a second row on the same queue would hand whoever ran second nothing.
-        t.push_back({ "water.pollImmersion", "Water", true,
-            {}, {{"entities", P::Int, /*isArray=*/true}, {"entered", P::Bool, /*isArray=*/true},
-                 {"speeds", P::Float, /*isArray=*/true}, {"positions", P::Vec3, /*isArray=*/true}},
-            "HE::api::water::pollImmersion",
-            [](Ctx& c, const VV&){
-                Value entities; entities.isArray = true; entities.type = P::Int;
-                Value entered;  entered.isArray  = true; entered.type  = P::Bool;
-                Value speeds;   speeds.isArray   = true; speeds.type   = P::Float;
-                Value points;   points.isArray   = true; points.type   = P::Vec3;
-                for (const auto& ev : water::pollImmersion(c))
-                {
-                    entities.items.push_back(Value::ofInt((int)ev.entity));
-                    entered.items.push_back(Value::ofBool(ev.entered));
-                    speeds.items.push_back(Value::ofFloat(ev.speed));
-                    points.items.push_back(v3(ev.position));
-                }
-                return VV{ std::move(entities), std::move(entered), std::move(speeds), std::move(points) }; } });
-        t.push_back({ "water.disturb", "Water", true,
-            {{"x", P::Float}, {"z", P::Float}, {"radius", P::Float}, {"strength", P::Float}}, {},
-            "HE::api::water::disturb",
-            [](Ctx& c, const VV& a){ water::disturb(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
-        t.push_back({ "water.setFlow", "Water", true,
-            {{"terrain", P::Int}, {"body", P::Int}, {"x", P::Float}, {"z", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::water::setFlow",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(water::setFlow(
-                c, (Entity)aI(a, 0), aI(a, 1), aF(a, 2), aF(a, 3))) }; } });
-
-        // Entity UI
-        t.push_back({ "ui.getText", "UI", false, {{"entity", P::Int}}, {{"text", P::String}}, "HE::api::ui::getText",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(ui::getText(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setText", "UI", true, {{"entity", P::Int}, {"text", P::String}}, {}, "HE::api::ui::setText",
-            [](Ctx& c, const VV& a){ ui::setText(c, (Entity)aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getColor", "UI", false, {{"entity", P::Int}}, {{"color", P::Color}}, "HE::api::ui::getColor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofColor(ui::getColor(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setColor", "UI", true, {{"entity", P::Int}, {"color", P::Color}}, {}, "HE::api::ui::setColor",
-            [](Ctx& c, const VV& a){ ui::setColor(c, (Entity)aI(a, 0), aV4(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getVisible", "UI", false, {{"entity", P::Int}}, {{"visible", P::Bool}}, "HE::api::ui::getVisible",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(ui::getVisible(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setVisible", "UI", true, {{"entity", P::Int}, {"visible", P::Bool}}, {}, "HE::api::ui::setVisible",
-            [](Ctx& c, const VV& a){ ui::setVisible(c, (Entity)aI(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getPosition", "UI", false, {{"entity", P::Int}}, {{"position", P::Vec2}}, "HE::api::ui::getPosition",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec2(ui::getPosition(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setPosition", "UI", true, {{"entity", P::Int}, {"position", P::Vec2}}, {}, "HE::api::ui::setPosition",
-            [](Ctx& c, const VV& a){ ui::setPosition(c, (Entity)aI(a, 0), aV2(a, 1)); return VV{}; } });
-        t.push_back({ "ui.getSize", "UI", false, {{"entity", P::Int}}, {{"size", P::Vec2}}, "HE::api::ui::getSize",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec2(ui::getSize(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "ui.setSize", "UI", true, {{"entity", P::Int}, {"size", P::Vec2}}, {}, "HE::api::ui::setSize",
-            [](Ctx& c, const VV& a){ ui::setSize(c, (Entity)aI(a, 0), aV2(a, 1)); return VV{}; } });
-        t.push_back({ "ui.setMaterialParam", "UI", true, {{"entity", P::Int}, {"name", P::String}, {"value", P::Color}}, {{"ok", P::Bool}}, "HE::api::ui::setMaterialParam",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(ui::setMaterialParam(c, (Entity)aI(a, 0), aS(a, 1), aV4(a, 2))) }; } });
-        // Pure: a snapshot the app refreshes once per frame, like the input rows.
-        t.push_back({ "ui.pointerOverUI", "UI", false, {}, {{"over", P::Bool}}, "HE::api::ui::pointerOverUI",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(ui::pointerOverUI(c)) }; } });
-
-        // Live widgets — the EXTRAS only. A widget's lifecycle belongs to the four
-        // built-in nodes (Create/Show/Hide/Destroy Widget), which are the better
-        // half: Create Widget picks its asset from a list instead of a typed path.
-        // Registry twins of those four existed and were a trap, because the node
-        // hands its id out as a Ref and these rows took an Int — and Ref/Int do not
-        // convert (canConvertPinType), so the two halves could not be wired
-        // together at all. Hence Ref here too: the id IS the widget reference
-        // (widget id == scriptId), so these three plug straight into the node.
-        t.push_back({ "widget.setZOrder", "Widget", true, {{"widget", P::Ref}, {"z", P::Int}}, {}, "HE::api::widget::setZOrder",
-            [](Ctx& c, const VV& a){ widget::setZOrder(c, (int)aR(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "widget.isVisible", "Widget", false, {{"widget", P::Ref}}, {{"visible", P::Bool}}, "HE::api::widget::isVisible",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(widget::isVisible(c, (int)aR(a, 0))) }; } });
-        t.push_back({ "widget.callFunction", "Widget", true, {{"widget", P::Ref}, {"function", P::String}}, {{"ok", P::Bool}}, "HE::api::widget::callFunction",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(widget::callFunction(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // Building the interface while it runs. The child comes back as a Ref
-        // for the same reason the widget goes in as one: it IS a live object,
-        // and Set External / Call External / Bind Event are how one talks to it.
-        t.push_back({ "widget.addChild", "Widget", true,
-            {{"widget", P::Ref}, {"parent", P::String}, {"widgetAsset", P::String}},
-            {{"child", P::Ref}}, "HE::api::widget::addChild",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                (uint64_t)widget::addChild(c, (int)aR(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "widget.removeChild", "Widget", true,
-            {{"widget", P::Ref}, {"child", P::Ref}}, {{"ok", P::Bool}},
-            "HE::api::widget::removeChild",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::removeChild(c, (int)aR(a, 0), (int)aR(a, 1))) }; } });
-        t.push_back({ "widget.clearChildren", "Widget", true,
-            {{"widget", P::Ref}, {"parent", P::String}}, {{"removed", P::Int}},
-            "HE::api::widget::clearChildren",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::clearChildren(c, (int)aR(a, 0), aS(a, 1))) }; } });
-
-        // Lists. The list is addressed by the NAME of its element, the way
-        // addChild addresses a parent — an id is a number nobody can look up.
-        // No row travels through these except as a Ref: the list holds a count
-        // and a template, and the items stay where they already are.
-        t.push_back({ "widget.setListCount", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"count", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::widget::setListCount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::setListCount(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "widget.listCount", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"count", P::Int}},
-            "HE::api::widget::listCount",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::listCount(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.listRow", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}}, {{"row", P::Ref}},
-            "HE::api::widget::listRow",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                (uint64_t)widget::listRow(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "widget.refreshList", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"ok", P::Bool}},
-            "HE::api::widget::refreshList",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::refreshList(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.setListSelected", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool}},
-            {{"ok", P::Bool}}, "HE::api::widget::setListSelected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::setListSelected(c, (int)aR(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "widget.listSelected", "Widget", false,
-            {{"widget", P::Ref}, {"list", P::String}}, {{"index", P::Int}},
-            "HE::api::widget::listSelected",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::listSelected(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.scrollListToItem", "Widget", true,
-            {{"widget", P::Ref}, {"list", P::String}, {"index", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::widget::scrollListToItem",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::scrollListToItem(c, (int)aR(a, 0), aS(a, 1), aI(a, 2))) }; } });
-
-        // Animation. Three rows for three pin types, not one row that takes
-        // "some value": a graph author wires a pin, and a pin has a type.
-        // `easing` is a NAME so the row survives a curve being added
-        // (HE::uiEaseName); an unknown one plays Linear rather than nothing.
-        t.push_back({ "widget.animate", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Float}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animate",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animate(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                aF(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.animateColor", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Color}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animateColor",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animateColor(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                     aV4(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.animateVec2", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String},
-             {"to", P::Vec2}, {"seconds", P::Float}, {"easing", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::animateVec2",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::animateVec2(c, (int)aR(a, 0), aS(a, 1), aS(a, 2),
-                                    aV2(a, 3), aF(a, 4), aS(a, 5))) }; } });
-        t.push_back({ "widget.stopAnimation", "Widget", true,
-            {{"widget", P::Ref}, {"element", P::String}, {"property", P::String}},
-            {{"stopped", P::Int}}, "HE::api::widget::stopAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAnimation(c, (int)aR(a, 0), aS(a, 1), aS(a, 2))) }; } });
-
-        // The widget's own authored clips, by name. `widget` left unwired means
-        // the widget whose graph is calling (widget::selfWidget), so playing
-        // one's own animation is "pick it from the dropdown" and nothing else.
-        //
-        // `restore` is the shortcut for the commonest pair of calls there is:
-        // play something, put it back. `direction` is a UIAnimDirection name
-        // ("Forward", "Backward", "Ping Pong"), a NAME for the same reason the
-        // easing is one — a row that survives the vocabulary growing.
-        t.push_back({ "widget.playAnimation", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String},
-             {"restoreAfterCompleted", P::Bool}, {"direction", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::playAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::playAnimation(c, (int)aR(a, 0), aS(a, 1), aB(a, 2), aS(a, 3))) }; } });
-        t.push_back({ "widget.playAnimationLooped", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String}, {"loop", P::Bool},
-             {"direction", P::String}},
-            {{"ok", P::Bool}}, "HE::api::widget::playAnimationLooped",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::playAnimationLooped(c, (int)aR(a, 0), aS(a, 1), aB(a, 2),
-                                            aS(a, 3))) }; } });
-        t.push_back({ "widget.stopAnimationClip", "Widget", true,
-            {{"widget", P::Ref}, {"animation", P::String}}, {{"stopped", P::Int}},
-            "HE::api::widget::stopAnimationClip",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAnimationClip(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "widget.isPlayingAnimation", "Widget", false,
-            {{"widget", P::Ref}, {"animation", P::String}}, {{"playing", P::Bool}},
-            "HE::api::widget::isPlayingAnimation",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                widget::isPlayingAnimation(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // A reference to the component sitting in one of this widget's slots.
-        // Pure: it is a lookup, not an action. What makes a component reachable
-        // the way any other class is — its functions, its events, its public
-        // variables — instead of only through the elements it grafted in.
-        t.push_back({ "widget.childRef", "Widget", false,
-            {{"widget", P::Ref}, {"element", P::String}}, {{"child", P::Ref}},
-            "HE::api::widget::childRef",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofRef(
-                widget::childRef(c, (int)aR(a, 0), aS(a, 1))) }; } });
-        // True only while the designer runs PreConstruct to draw it (§5 of
-        // docs/widget-pre-construct-design.md). Pure: a Branch reads it.
-        t.push_back({ "widget.isDesignTime", "Widget", false,
-            {}, {{"designTime", P::Bool}},
-            "HE::api::widget::isDesignTime",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(widget::isDesignTime(c)) }; } });
-        t.push_back({ "widget.stopAllAnimations", "Widget", true,
-            {{"widget", P::Ref}}, {{"stopped", P::Int}},
-            "HE::api::widget::stopAllAnimations",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::stopAllAnimations(c, (int)aR(a, 0))) }; } });
-        t.push_back({ "widget.restoreOriginalState", "Widget", true,
-            {{"widget", P::Ref}}, {{"restored", P::Int}},
-            "HE::api::widget::restoreOriginalState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                widget::restoreOriginalState(c, (int)aR(a, 0))) }; } });
-
-        // Layers. A dialog and a menu are the same thing to the engine: input
-        // belongs to them until they let go. Only the leaving differs.
-        t.push_back({ "widget.showModal", "Widget", true,
-            {{"widget", P::Ref}}, {}, "HE::api::widget::showModal",
-            [](Ctx& c, const VV& a){ widget::showModal(c, (int)aR(a, 0)); return VV{}; } });
-        t.push_back({ "widget.openPopup", "Widget", true,
-            {{"widget", P::Ref}, {"x", P::Float}, {"y", P::Float}}, {},
-            "HE::api::widget::openPopup",
-            [](Ctx& c, const VV& a){ widget::openPopup(c, (int)aR(a, 0), aF(a, 1), aF(a, 2)); return VV{}; } });
-        t.push_back({ "widget.openPopupAtPointer", "Widget", true,
-            {{"widget", P::Ref}}, {}, "HE::api::widget::openPopupAtPointer",
-            [](Ctx& c, const VV& a){ widget::openPopupAtPointer(c, (int)aR(a, 0)); return VV{}; } });
-        t.push_back({ "widget.closeTopLayer", "Widget", true,
-            {}, {{"closed", P::Bool}}, "HE::api::widget::closeTopLayer",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(widget::closeTopLayer(c)) }; } });
-
-        // Theme — one place decides what the whole application looks like.
-        t.push_back({ "theme.set", "Theme", true, {{"themeAsset", P::String}}, {{"ok", P::Bool}},
-            "HE::api::theme::set",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(theme::set(c, aS(a, 0))) }; } });
-        t.push_back({ "theme.setMode", "Theme", true, {{"mode", P::String}}, {},
-            "HE::api::theme::setMode",
-            [](Ctx& c, const VV& a){ theme::setMode(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "theme.getMode", "Theme", false, {}, {{"mode", P::String}},
-            "HE::api::theme::mode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(theme::mode(c)) }; } });
-        t.push_back({ "theme.getPreference", "Theme", false, {}, {{"preference", P::String}},
-            "HE::api::theme::preference",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(theme::preference(c)) }; } });
-        // The reader's text size, beside the theme because it is the same kind
-        // of setting: one switch for the whole application (B10).
-        t.push_back({ "theme.setFontScale", "Theme", true, {{"scale", P::Float}}, {},
-            "HE::api::theme::setFontScale",
-            [](Ctx& c, const VV& a){ theme::setFontScale(c, aF(a, 0)); return VV{}; } });
-        t.push_back({ "theme.getFontScale", "Theme", false, {}, {{"scale", P::Float}},
-            "HE::api::theme::fontScale",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(theme::fontScale(c)) }; } });
-
-        // Cursor
-        t.push_back({ "cursor.setVisible", "Cursor", true, {{"show", P::Bool}}, {}, "HE::api::cursor::setVisible",
-            [](Ctx& c, const VV& a){ cursor::setVisible(c, aB(a, 0)); return VV{}; } });
-
-        // Application — what a main menu's last button does, plus the window an
-        // application owns (docs/he-apps-plan.md A4). A game leaves the window
-        // rows unbound, so they warn once and do nothing there.
-        t.push_back({ "app.quit", "App", true, {}, {}, "HE::api::app::quit",
-            [](Ctx& c, const VV&){ app::quit(c); return VV{}; } });
-        t.push_back({ "app.setTitle", "App", true, {{"title", P::String}}, {}, "HE::api::app::setTitle",
-            [](Ctx& c, const VV& a){ app::setTitle(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.setSize", "App", true, {{"width", P::Int}, {"height", P::Int}}, {},
-            "HE::api::app::setSize",
-            [](Ctx& c, const VV& a){ app::setSize(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "app.size", "App", false, {}, {{"size", P::Vec2}}, "HE::api::app::size",
-            [](Ctx& c, const VV&){ return VV{ Value::ofVec2(app::size(c)) }; } });
-        t.push_back({ "app.requestRedraw", "App", true, {}, {}, "HE::api::app::requestRedraw",
-            [](Ctx& c, const VV&){ app::requestRedraw(c); return VV{}; } });
-        // The other two title-bar buttons (plan F3). One bool covers maximise
-        // and restore, because one button does both.
-        t.push_back({ "app.minimize", "App", true, {}, {}, "HE::api::app::minimize",
-            [](Ctx& c, const VV&){ app::minimize(c); return VV{}; } });
-        t.push_back({ "app.maximize", "App", true, {{"maximized", P::Bool}}, {},
-            "HE::api::app::maximize",
-            [](Ctx& c, const VV& a){ app::maximize(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.isMaximized", "App", false, {}, {{"maximized", P::Bool}},
-            "HE::api::app::isMaximized",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::isMaximized(c)) }; } });
-        // The tray. Bound by the packaged application and by nothing else, so a
-        // graph previewed in the editor logs once and leaves the menu bar alone.
-        t.push_back({ "app.showTray", "App", true, {{"tooltip", P::String}}, {},
-            "HE::api::app::showTray",
-            [](Ctx& c, const VV& a){ app::showTray(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.hideTray", "App", true, {}, {}, "HE::api::app::hideTray",
-            [](Ctx& c, const VV&){ app::hideTray(c); return VV{}; } });
-        t.push_back({ "app.addTrayItem", "App", true,
-            {{"id", P::String}, {"label", P::String}}, {}, "HE::api::app::addTrayItem",
-            [](Ctx& c, const VV& a){ app::addTrayItem(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "app.clearTrayMenu", "App", true, {}, {}, "HE::api::app::clearTrayMenu",
-            [](Ctx& c, const VV&){ app::clearTrayMenu(c); return VV{}; } });
-        // A SECOND window (A5). Its own group and not more pins on app.*: pin
-        // indices are what a saved graph holds on to. Unbound in the editor and
-        // on a renderer that cannot draw into one — open answers 0 there.
-        t.push_back({ "window.open", "Window", true,
-            {{"title", P::String}, {"width", P::Int}, {"height", P::Int}},
-            {{"window", P::Int}}, "HE::api::window::open",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofInt(window::open(c, aS(a, 0), aI(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "window.close", "Window", true, {{"window", P::Int}}, {},
-            "HE::api::window::close",
-            [](Ctx& c, const VV& a){ window::close(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "window.setTitle", "Window", true,
-            {{"window", P::Int}, {"title", P::String}}, {}, "HE::api::window::setTitle",
-            [](Ctx& c, const VV& a){ window::setTitle(c, aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "window.setSize", "Window", true,
-            {{"window", P::Int}, {"width", P::Int}, {"height", P::Int}}, {},
-            "HE::api::window::setSize",
-            [](Ctx& c, const VV& a){ window::setSize(c, aI(a, 0), aI(a, 1), aI(a, 2));
-                                     return VV{}; } });
-        t.push_back({ "window.show", "Window", true,
-            {{"window", P::Int}, {"widget", P::Ref}}, {}, "HE::api::window::show",
-            [](Ctx& c, const VV& a){ window::show(c, aI(a, 0), (int)aR(a, 1)); return VV{}; } });
-        // The menu bar, built row by row from a graph.
-        t.push_back({ "app.addMenu", "App", true,
-            {{"id", P::String}, {"label", P::String}}, {}, "HE::api::app::addMenu",
-            [](Ctx& c, const VV& a){ app::addMenu(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "app.addMenuItem", "App", true,
-            // The chord goes LAST, so every graph that was drawn before it
-            // existed keeps its three pins where they were and the fourth simply
-            // arrives empty, which is exactly what "no shortcut" is.
-            {{"menu", P::String}, {"id", P::String}, {"label", P::String},
-             {"shortcut", P::String}}, {},
-            "HE::api::app::addMenuItem",
-            [](Ctx& c, const VV& a){ app::addMenuItem(c, aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3)); return VV{}; } });
-        t.push_back({ "app.addMenuSeparator", "App", true, {{"menu", P::String}}, {},
-            "HE::api::app::addMenuSeparator",
-            [](Ctx& c, const VV& a){ app::addMenuSeparator(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "app.clearMenuBar", "App", true, {}, {}, "HE::api::app::clearMenuBar",
-            [](Ctx& c, const VV&){ app::clearMenuBar(c); return VV{}; } });
-        // The two things about a row that change while the program runs. By the
-        // ENTRY's id — the id OnMenuItem carries — not by menu and position.
-        t.push_back({ "app.setMenuItemEnabled", "App", true,
-            {{"id", P::String}, {"enabled", P::Bool}}, {},
-            "HE::api::app::setMenuItemEnabled",
-            [](Ctx& c, const VV& a){ app::setMenuItemEnabled(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "app.setMenuItemChecked", "App", true,
-            {{"id", P::String}, {"checked", P::Bool}}, {},
-            "HE::api::app::setMenuItemChecked",
-            [](Ctx& c, const VV& a){ app::setMenuItemChecked(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "app.menuItemEnabled", "App", false, {{"id", P::String}},
-            {{"enabled", P::Bool}}, "HE::api::app::menuItemEnabled",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::menuItemEnabled(c, aS(a, 0))) }; } });
-        t.push_back({ "app.menuItemChecked", "App", false, {{"id", P::String}},
-            {{"checked", P::Bool}}, "HE::api::app::menuItemChecked",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::menuItemChecked(c, aS(a, 0))) }; } });
-        // A notification is exec (it does something out there) and answers
-        // whether the system took it, not whether anybody read it.
-        t.push_back({ "app.notify", "App", true,
-            {{"title", P::String}, {"text", P::String}}, {{"shown", P::Bool}},
-            "HE::api::app::notify",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(app::notify(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "app.notifyAvailable", "App", false, {}, {{"available", P::Bool}},
-            "HE::api::app::notifyAvailable",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::notifyAvailable(c)) }; } });
-        // The player's display settings (settings, PlayerSettings.cpp).
-        t.push_back({ "app.setVSync", "App", true, {{"enabled", P::Bool}}, {}, "HE::api::app::setVSync",
-            [](Ctx&, const VV& a){ app::setVSync(aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.vsync", "App", false, {}, {{"enabled", P::Bool}}, "HE::api::app::vsync",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(app::vsync()) }; } });
-        t.push_back({ "app.setFullscreen", "App", true, {{"fullscreen", P::Bool}}, {}, "HE::api::app::setFullscreen",
-            [](Ctx&, const VV& a){ app::setFullscreen(aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.isFullscreen", "App", false, {}, {{"fullscreen", P::Bool}}, "HE::api::app::isFullscreen",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(app::isFullscreen()) }; } });
-        t.push_back({ "app.setAutostart", "App", true, {{"enabled", P::Bool}}, {},
-            "HE::api::app::setAutostart",
-            [](Ctx& c, const VV& a){ app::setAutostart(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "app.autostart", "App", false, {}, {{"enabled", P::Bool}},
-            "HE::api::app::autostart",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(app::autostart(c)) }; } });
-
-        // Clipboard — the same system clipboard Ctrl+C/V already use in a focused
-        // text field, reachable from a graph.
-        t.push_back({ "clipboard.getText", "Clipboard", false, {}, {{"text", P::String}},
-            "HE::api::clipboard::getText",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(clipboard::getText(c)) }; } });
-        t.push_back({ "clipboard.setText", "Clipboard", true, {{"text", P::String}}, {},
-            "HE::api::clipboard::setText",
-            [](Ctx& c, const VV& a){ clipboard::setText(c, aS(a, 0)); return VV{}; } });
-        t.push_back({ "clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
-            "HE::api::clipboard::hasText",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(clipboard::hasText(c)) }; } });
-
-        // Native dialogs — the blocking, OS-drawn kind.
-        t.push_back({ "dialog.message", "Dialog", true,
-            {{"title", P::String}, {"text", P::String}, {"kind", P::Int}}, {},
-            "HE::api::dialog::message",
-            [](Ctx& c, const VV& a){ dialog::message(c, aS(a, 0), aS(a, 1), aI(a, 2)); return VV{}; } });
-        t.push_back({ "dialog.confirm", "Dialog", true,
-            {{"title", P::String}, {"text", P::String},
-             {"affirmative", P::String}, {"negative", P::String}},
-            {{"confirmed", P::Bool}}, "HE::api::dialog::confirm",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(dialog::confirm(c, aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3))) }; } });
-        // The three pickers. What they return is GRANTED to the file rows for
-        // the rest of the session, which is why they belong to the same wave as
-        // unlocking `fs`: without them there is no way to hand a script a path
-        // that nobody had to type a permission for.
-        t.push_back({ "dialog.openFile", "Dialog", true,
-            {{"filter", P::String}}, {{"path", P::String}},
-            "HE::api::dialog::openFile",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(dialog::openFile(c, aS(a, 0))) }; } });
-        t.push_back({ "dialog.saveFile", "Dialog", true,
-            {{"filter", P::String}}, {{"path", P::String}},
-            "HE::api::dialog::saveFile",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(dialog::saveFile(c, aS(a, 0))) }; } });
-        t.push_back({ "dialog.pickFolder", "Dialog", true,
-            {}, {{"path", P::String}},
-            "HE::api::dialog::pickFolder",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(dialog::pickFolder(c)) }; } });
-
-        // JSON — text in, text out, addressed by a dotted path. Numbers cross as
-        // Float, which is what every numeric pin in a graph already is.
-        t.push_back({ "json.getString", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::String}},
-            {{"value", P::String}}, "HE::api::json::getString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::getString(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "json.getNumber", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::Float}},
-            {{"value", P::Float}}, "HE::api::json::getNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat((float)json::getNumber(c, aS(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "json.getBool", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"fallback", P::Bool}},
-            {{"value", P::Bool}}, "HE::api::json::getBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(json::getBool(c, aS(a, 0), aS(a, 1), aB(a, 2))) }; } });
-        t.push_back({ "json.has", "JSON", false,
-            {{"text", P::String}, {"path", P::String}}, {{"present", P::Bool}}, "HE::api::json::has",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(json::has(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "json.count", "JSON", false,
-            {{"text", P::String}, {"path", P::String}}, {{"count", P::Int}}, "HE::api::json::count",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(json::count(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "json.setString", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::String}},
-            {{"result", P::String}}, "HE::api::json::setString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setString(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "json.setNumber", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::Float}},
-            {{"result", P::String}}, "HE::api::json::setNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setNumber(c, aS(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "json.setBool", "JSON", false,
-            {{"text", P::String}, {"path", P::String}, {"value", P::Bool}},
-            {{"result", P::String}}, "HE::api::json::setBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(json::setBool(c, aS(a, 0), aS(a, 1), aB(a, 2))) }; } });
-
-        // Preferences — small persistent settings, separate from the save system.
-        t.push_back({ "prefs.getString", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::String}}, {{"value", P::String}},
-            "HE::api::prefs::getString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(prefs::getString(c, aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "prefs.getNumber", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::Float}}, {{"value", P::Float}},
-            "HE::api::prefs::getNumber",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat((float)prefs::getNumber(c, aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "prefs.getBool", "Prefs", false,
-            {{"key", P::String}, {"fallback", P::Bool}}, {{"value", P::Bool}},
-            "HE::api::prefs::getBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::getBool(c, aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "prefs.setString", "Prefs", true,
-            {{"key", P::String}, {"value", P::String}}, {}, "HE::api::prefs::setString",
-            [](Ctx& c, const VV& a){ prefs::setString(c, aS(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.setNumber", "Prefs", true,
-            {{"key", P::String}, {"value", P::Float}}, {}, "HE::api::prefs::setNumber",
-            [](Ctx& c, const VV& a){ prefs::setNumber(c, aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.setBool", "Prefs", true,
-            {{"key", P::String}, {"value", P::Bool}}, {}, "HE::api::prefs::setBool",
-            [](Ctx& c, const VV& a){ prefs::setBool(c, aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "prefs.has", "Prefs", false,
-            {{"key", P::String}}, {{"present", P::Bool}}, "HE::api::prefs::has",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::has(c, aS(a, 0))) }; } });
-        t.push_back({ "prefs.remove", "Prefs", true,
-            {{"key", P::String}}, {{"removed", P::Bool}}, "HE::api::prefs::remove",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(prefs::remove(c, aS(a, 0))) }; } });
-        t.push_back({ "prefs.clear", "Prefs", true, {}, {}, "HE::api::prefs::clear",
-            [](Ctx& c, const VV&){ prefs::clear(c); return VV{}; } });
-
-        // Player settings: the store behind input.setStickDeadzone,
-        // camera.setStickSensitivityScale, app.setVSync … and the volume rows.
-        t.push_back({ "settings.setVolume", "Settings", true, {{"bus", P::String}, {"volume", P::Float}}, {}, "HE::api::settings::setVolume",
-            [](Ctx&, const VV& a){ settings::setVolume(aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "settings.volume", "Settings", false, {{"bus", P::String}}, {{"volume", P::Float}}, "HE::api::settings::volume",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(settings::volume(aS(a, 0))) }; } });
-        t.push_back({ "settings.save", "Settings", true, {}, {{"ok", P::Bool}}, "HE::api::settings::save",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(settings::save()) }; } });
-        t.push_back({ "settings.resetToDefaults", "Settings", true, {}, {}, "HE::api::settings::resetToDefaults",
-            [](Ctx&, const VV&){ settings::resetToDefaults(); return VV{}; } });
-
-        // Date and time — the WALL clock, unlike the time group. Double pins:
-        // at today's epoch a float steps in 128 s, so on a Float pin `now` read
-        // up to a minute wrong and `second(now())` was noise.
-        t.push_back({ "datetime.now", "DateTime", false, {}, {{"epochSeconds", P::Double}},
-            "HE::api::datetime::now",
-            [](Ctx& c, const VV&){ return VV{ Value::ofDouble(datetime::now(c)) }; } });
-        t.push_back({ "datetime.format", "DateTime", false,
-            {{"epochSeconds", P::Double}, {"format", P::String}}, {{"text", P::String}},
-            "HE::api::datetime::format",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(datetime::format(c, aD(a, 0), aS(a, 1))) }; } });
+        // ── Public engine API (Thema 360): Engine::<Module>::<Submodule>. The id is
+        // the C++ path with '.' (scripts spell it the same, under the root Engine).
         {
-            // One row per field, all the same shape.
-            struct Part { const char* id; const char* cpp; int (*fn)(Ctx&, double); };
+            namespace R = ::Engine::Rendering;
+            t.push_back({ "Rendering.activeUpscaler", "Rendering", false, {}, { engineEnumP<R::Upscaler>("upscaler") },
+                "Engine::Rendering::activeUpscaler",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(R::activeUpscaler()) }; } });
+            ApiParam upscalersOut = engineEnumP<R::Upscaler>("upscalers");
+            upscalersOut.isArray = true;
+            t.push_back({ "Rendering.availableUpscalers", "Rendering", false, {}, { upscalersOut },
+                "Engine::Rendering::availableUpscalers",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnums(R::availableUpscalers()) }; } });
+            t.push_back({ "Rendering.setActiveUpscaler", "Rendering", true, { engineEnumP<R::Upscaler>("upscaler") }, {},
+                "Engine::Rendering::setActiveUpscaler",
+                [](Ctx&, const VV& a){ R::setActiveUpscaler(aE<R::Upscaler>(a, 0)); return VV{}; } });
+#define HE_MODE_ROWS(TECH, FEATURE)                                                                 \
+            addModeRows<R::TECH::TECH##FEATURE##Mode>(t, "Rendering." #TECH "." #FEATURE,         \
+                &R::TECH::FEATURE::isAvailable, &R::TECH::FEATURE::availableModes,                 \
+                &R::TECH::FEATURE::setMode, &R::TECH::FEATURE::mode);
+            HE_MODE_ROWS(DLSS, Upscaling)    HE_MODE_ROWS(DLSS, FrameGen)    HE_MODE_ROWS(DLSS, LowLatency)
+            HE_MODE_ROWS(FSR, Upscaling)     HE_MODE_ROWS(FSR, FrameGen)     HE_MODE_ROWS(FSR, LowLatency)
+            HE_MODE_ROWS(XeSS, Upscaling)    HE_MODE_ROWS(XeSS, FrameGen)    HE_MODE_ROWS(XeSS, LowLatency)
+            HE_MODE_ROWS(MetalFX, Upscaling) HE_MODE_ROWS(MetalFX, FrameGen)
+#undef HE_MODE_ROWS
+            namespace FG = R::DLSS::FrameGen;
+            t.push_back({ "Rendering.DLSS.FrameGen.isDynamicAvailable", "Rendering", false, {}, {{"available", P::Bool}},
+                "Engine::Rendering::DLSS::FrameGen::isDynamicAvailable",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamicAvailable()) }; } });
+            t.push_back({ "Rendering.DLSS.FrameGen.setDynamic", "Rendering", true, {{"on", P::Bool}}, {},
+                "Engine::Rendering::DLSS::FrameGen::setDynamic",
+                [](Ctx&, const VV& a){ FG::setDynamic(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.DLSS.FrameGen.isDynamic", "Rendering", false, {}, {{"on", P::Bool}},
+                "Engine::Rendering::DLSS::FrameGen::isDynamic",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(FG::isDynamic()) }; } });
+        }
+        // Engine::Settings: the player's settings, an options menu's rows (Settings.md).
+        {
+            namespace S  = ::Engine::Settings;
+            namespace G  = ::Engine::Settings::Graphics;
+            namespace Au = ::Engine::Settings::Audio;
+            namespace D  = ::Engine::Settings::Display;
+            namespace Co = ::Engine::Settings::Controls;
+            t.push_back({ "Settings.save", "Settings", true, {}, {{"ok", P::Bool}}, "Engine::Settings::save",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(S::save()) }; } });
+            t.push_back({ "Settings.reset", "Settings", true, {}, {}, "Engine::Settings::reset",
+                [](Ctx&, const VV&){ S::reset(); return VV{}; } });
+
+            t.push_back({ "Settings.Graphics.level", "Graphics", false, { engineEnumP<G::QualitySetting>("area") },
+                { engineEnumP<G::QualityLevel>("level") }, "Engine::Settings::Graphics::level",
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(G::level(aE<G::QualitySetting>(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.setLevel", "Graphics", true,
+                { engineEnumP<G::QualitySetting>("area"), engineEnumP<G::QualityLevel>("level") }, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setLevel",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setLevel(aE<G::QualitySetting>(a, 0), aE<G::QualityLevel>(a, 1))) }; } });
+            t.push_back({ "Settings.Graphics.value", "Graphics", false, { engineEnumP<G::QualityField>("field") },
+                {{"value", P::Float}}, "Engine::Settings::Graphics::value",
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(G::value(aE<G::QualityField>(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.setValue", "Graphics", true,
+                { engineEnumP<G::QualityField>("field"), {"value", P::Float} }, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setValue",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setValue(aE<G::QualityField>(a, 0), aF(a, 1))) }; } });
+            t.push_back({ "Settings.Graphics.renderScale", "Graphics", false, {}, {{"scale", P::Float}},
+                "Engine::Settings::Graphics::renderScale",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(G::renderScale()) }; } });
+            t.push_back({ "Settings.Graphics.setRenderScale", "Graphics", true, {{"scale", P::Float}}, {},
+                "Engine::Settings::Graphics::setRenderScale",
+                [](Ctx&, const VV& a){ G::setRenderScale(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Graphics.isAutoQuality", "Graphics", false, {}, {{"enabled", P::Bool}},
+                "Engine::Settings::Graphics::isAutoQuality",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(G::isAutoQuality()) }; } });
+            t.push_back({ "Settings.Graphics.setAutoQuality", "Graphics", true, {{"enabled", P::Bool}}, {{"ok", P::Bool}},
+                "Engine::Settings::Graphics::setAutoQuality",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(G::setAutoQuality(aB(a, 0))) }; } });
+            t.push_back({ "Settings.Graphics.autoQualityLevel", "Graphics", false, {}, { engineEnumP<G::QualityLevel>("level") },
+                "Engine::Settings::Graphics::autoQualityLevel",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(G::autoQualityLevel()) }; } });
+            t.push_back({ "Settings.Graphics.recommendedLevel", "Graphics", false, {}, { engineEnumP<G::QualityLevel>("level") },
+                "Engine::Settings::Graphics::recommendedLevel",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(G::recommendedLevel()) }; } });
+            t.push_back({ "Settings.Graphics.recommendedLevelReason", "Graphics", false, {}, {{"text", P::String}},
+                "Engine::Settings::Graphics::recommendedLevelReason",
+                [](Ctx&, const VV&){ return VV{ Value::ofString(G::recommendedLevelReason()) }; } });
+
+            // A bus is its name: a String pin typed for the editor's project-bus dropdown.
+            ApiParam busIn{ "bus", P::String };
+            busIn.typeName = kAudioBusTypeName;
+            ApiParam busesOut{ "buses", P::String, /*isArray=*/true };
+            busesOut.typeName = kAudioBusTypeName;
+            t.push_back({ "Settings.Audio.setVolume", "Audio", true, { busIn, {"volume", P::Float} }, {},
+                "Engine::Settings::Audio::setVolume",
+                [](Ctx&, const VV& a){ Au::setVolume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Settings.Audio.volume", "Audio", false, { busIn }, {{"volume", P::Float}},
+                "Engine::Settings::Audio::volume",
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Au::volume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}))) }; } });
+            t.push_back({ "Settings.Audio.buses", "Audio", false, {}, { busesOut }, "Engine::Settings::Audio::buses",
+                [](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::String, kAudioBusTypeName);
+                    for (const auto& b : Au::buses()) arr.items.push_back(Value::ofString(b.name()));
+                    return VV{ std::move(arr) }; } });
+
+            t.push_back({ "Settings.Display.setWindowMode", "Display", true, { engineEnumP<D::WindowMode>("mode") }, {},
+                "Engine::Settings::Display::setWindowMode",
+                [](Ctx&, const VV& a){ D::setWindowMode(aE<D::WindowMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Display.windowMode", "Display", false, {}, { engineEnumP<D::WindowMode>("mode") },
+                "Engine::Settings::Display::windowMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(D::windowMode()) }; } });
+            // DisplayResolution is the built-in struct (items in definition order:
+            // width, height, refreshRate).
+            auto resValue = [](const D::DisplayResolution& r)
+            {
+                Value v = HE::TypeRegistry::instance().makeDefaultValue(HE::kDisplayResolutionStruct);
+                if (v.items.size() == 3)
+                {
+                    v.items[0] = Value::ofInt(r.width);
+                    v.items[1] = Value::ofInt(r.height);
+                    v.items[2] = Value::ofFloat(r.refreshRate);
+                }
+                return v;
+            };
+            ApiParam resIn{ "resolution", P::Struct };
+            resIn.typeName = HE::kDisplayResolutionStruct;
+            ApiParam resOut = resIn;
+            ApiParam resList{ "resolutions", P::Struct, /*isArray=*/true };
+            resList.typeName = HE::kDisplayResolutionStruct;
+            t.push_back({ "Settings.Display.setResolution", "Display", true, { resIn }, {},
+                "Engine::Settings::Display::setResolution",
+                [](Ctx&, const VV& a){
+                    D::DisplayResolution r;
+                    if (!a.empty() && a[0].items.size() == 3)
+                        r = { a[0].items[0].i, a[0].items[1].i, a[0].items[2].f };
+                    D::setResolution(r);
+                    return VV{}; } });
+            t.push_back({ "Settings.Display.resolution", "Display", false, {}, { resOut },
+                "Engine::Settings::Display::resolution",
+                [resValue](Ctx&, const VV&){ return VV{ resValue(D::resolution()) }; } });
+            t.push_back({ "Settings.Display.availableResolutions", "Display", false, {}, { resList },
+                "Engine::Settings::Display::availableResolutions",
+                [resValue](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::Struct, HE::kDisplayResolutionStruct);
+                    for (const auto& r : D::availableResolutions()) arr.items.push_back(resValue(r));
+                    return VV{ std::move(arr) }; } });
+            t.push_back({ "Settings.Display.setVSync", "Display", true, {{"enabled", P::Bool}}, {},
+                "Engine::Settings::Display::setVSync",
+                [](Ctx&, const VV& a){ D::setVSync(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Settings.Display.isVSyncEnabled", "Display", false, {}, {{"enabled", P::Bool}},
+                "Engine::Settings::Display::isVSyncEnabled",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(D::isVSyncEnabled()) }; } });
+
+            auto floatPair = [&](const char* set, const char* get, const char* name, void(*setFn)(float), float(*getFn)())
+            {
+                t.push_back({ internStr(std::string("Settings.Controls.") + set), "Controls", true, {{name, P::Float}}, {},
+                    internStr(std::string("Engine::Settings::Controls::") + set),
+                    [setFn](Ctx&, const VV& a){ setFn(aF(a, 0)); return VV{}; } });
+                t.push_back({ internStr(std::string("Settings.Controls.") + get), "Controls", false, {}, {{name, P::Float}},
+                    internStr(std::string("Engine::Settings::Controls::") + get),
+                    [getFn](Ctx&, const VV&){ return VV{ Value::ofFloat(getFn()) }; } });
+            };
+            auto boolPair = [&](const char* set, const char* get, void(*setFn)(bool), bool(*getFn)())
+            {
+                t.push_back({ internStr(std::string("Settings.Controls.") + set), "Controls", true, {{"invert", P::Bool}}, {},
+                    internStr(std::string("Engine::Settings::Controls::") + set),
+                    [setFn](Ctx&, const VV& a){ setFn(aB(a, 0)); return VV{}; } });
+                t.push_back({ internStr(std::string("Settings.Controls.") + get), "Controls", false, {}, {{"invert", P::Bool}},
+                    internStr(std::string("Engine::Settings::Controls::") + get),
+                    [getFn](Ctx&, const VV&){ return VV{ Value::ofBool(getFn()) }; } });
+            };
+            floatPair("setStickDeadzone", "stickDeadzone", "deadzone", &Co::setStickDeadzone, &Co::stickDeadzone);
+            floatPair("setStickLookSensitivity", "stickLookSensitivity", "scale",
+                      &Co::setStickLookSensitivity, &Co::stickLookSensitivity);
+            boolPair("setStickLookInvertY", "isStickLookInvertY", &Co::setStickLookInvertY, &Co::isStickLookInvertY);
+            floatPair("setMouseLookSensitivity", "mouseLookSensitivity", "scale",
+                      &Co::setMouseLookSensitivity, &Co::mouseLookSensitivity);
+            boolPair("setMouseLookInvertY", "isMouseLookInvertY", &Co::setMouseLookInvertY, &Co::isMouseLookInvertY);
+        }
+        // Engine::Core: the language-level utilities (Core.md). Rows built from
+        // one function each share a helper per shape; the id and the C++ path are
+        // spelled once, "Core.<Sub>.<fn>" ↔ "Engine::Core::<Sub>::<fn>".
+        {
+            auto cpp = [](const char* id) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t p; (p = s.find('.')) != std::string::npos;) s.replace(p, 1, "::");
+                return internStr(s);
+            };
+            auto row = [&](const char* id, bool exec, std::vector<ApiParam> in, std::vector<ApiParam> out,
+                           std::function<VV(Ctx&, const VV&)> fn) {
+                const char* sub = internStr(std::string(id).substr(5, std::string(id).find('.', 5) - 5));
+                t.push_back({ id, sub, exec, std::move(in), std::move(out), cpp(id), std::move(fn) });
+            };
+
+            namespace Lg = ::Engine::Core::Log;
+            row("Core.Log.info", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::info(aS(a, 0)); return VV{}; });
+            row("Core.Log.warning", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::warning(aS(a, 0)); return VV{}; });
+            row("Core.Log.error", true, {{"message", P::String}}, {},
+                [](Ctx&, const VV& a){ Lg::error(aS(a, 0)); return VV{}; });
+
+            // Time: the getters are pure (constant within a frame); whatever changes
+            // the clock is exec. Pause/resume take no reason: a script's pause must
+            // not be able to lift the one the window set when it lost focus.
+            namespace Tm = ::Engine::Core::Time;
+            auto timeF = [&](const char* id, const char* out, float (*fn)()) {
+                row(id, false, {}, {{out, P::Float}}, [fn](Ctx&, const VV&){ return VV{ Value::ofFloat(fn()) }; }); };
+            auto timeB = [&](const char* id, const char* out, bool (*fn)()) {
+                row(id, false, {}, {{out, P::Bool}}, [fn](Ctx&, const VV&){ return VV{ Value::ofBool(fn()) }; }); };
+            timeF("Core.Time.deltaTime", "dt", &Tm::deltaTime);
+            timeF("Core.Time.unscaledDeltaTime", "dt", &Tm::unscaledDeltaTime);
+            row("Core.Time.elapsed", false, {}, {{"seconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Tm::elapsed()) }; });
+            row("Core.Time.unscaledElapsed", false, {}, {{"seconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Tm::unscaledElapsed()) }; });
+            row("Core.Time.frameCount", false, {}, {{"frame", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Tm::frameCount()) }; });
+            row("Core.Time.setTimeScale", true, {{"scale", P::Float}}, {},
+                [](Ctx&, const VV& a){ Tm::setTimeScale(aF(a, 0)); return VV{}; });
+            timeF("Core.Time.timeScale", "scale", &Tm::timeScale);
+            timeF("Core.Time.effectiveScale", "scale", &Tm::effectiveScale);
+            row("Core.Time.pause", true, {}, {}, [](Ctx&, const VV&){ Tm::pause(); return VV{}; });
+            row("Core.Time.resume", true, {}, {}, [](Ctx&, const VV&){ Tm::resume(); return VV{}; });
+            timeB("Core.Time.isPaused", "paused", &Tm::isPaused);
+            row("Core.Time.hitStop", true, {{"seconds", P::Float}}, {},
+                [](Ctx&, const VV& a){ Tm::hitStop(aF(a, 0)); return VV{}; });
+            timeB("Core.Time.isFrozen", "frozen", &Tm::isFrozen);
+
+            // Timers: unpermissioned on purpose (a timer reaches nothing; what it
+            // fires is this application's own graph). On Timer carries the id back.
+            namespace Ti = ::Engine::Core::Timer;
+            ApiParam timerIn{ "timer", P::Int };
+            timerIn.handle = "Timer";
+            const ApiParam timerOut = timerIn;
+            row("Core.Timer.after", true, {{"seconds", P::Float}}, { timerOut },
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Ti::after(aF(a, 0)).id())) }; });
+            row("Core.Timer.every", true, {{"seconds", P::Float}}, { timerOut },
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Ti::every(aF(a, 0)).id())) }; });
+            row("Core.Timer.cancel", true, { timerIn }, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Ti::cancel(static_cast<uint32_t>(aI(a, 0)))) }; });
+            row("Core.Timer.isActive", false, { timerIn }, {{"active", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Ti::isActive(static_cast<uint32_t>(aI(a, 0)))) }; });
+            row("Core.Timer.cancelAll", true, {}, {}, [](Ctx&, const VV&){ Ti::cancelAll(); return VV{}; });
+
+            // Math (pure). Bitwise rows stay on Int pins: a Float pin would round
+            // every pattern above 2^24.
+            namespace Ma = ::Engine::Core::Math;
+            auto unary = [&](const char* id, float (*fn)(float), const char* p0 = "x") {
+                row(id, false, {{p0, P::Float}}, {{"result", P::Float}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0))) }; }); };
+            auto binary = [&](const char* id, float (*fn)(float, float), const char* p0, const char* p1) {
+                row(id, false, {{p0, P::Float}, {p1, P::Float}}, {{"result", P::Float}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0), aF(a, 1))) }; }); };
+            auto binaryI = [&](const char* id, int (*fn)(int, int), const char* p0, const char* p1) {
+                row(id, false, {{p0, P::Int}, {p1, P::Int}}, {{"result", P::Int}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0), aI(a, 1))) }; }); };
+            unary("Core.Math.sin", &Ma::sin);     unary("Core.Math.cos", &Ma::cos);
+            unary("Core.Math.tan", &Ma::tan);     unary("Core.Math.sqrt", &Ma::sqrt);
+            unary("Core.Math.abs", &Ma::abs);     unary("Core.Math.floor", &Ma::floor);
+            unary("Core.Math.ceil", &Ma::ceil);   unary("Core.Math.round", &Ma::round);
+            unary("Core.Math.sign", &Ma::sign);
+            unary("Core.Math.radians", &Ma::radians, "degrees");
+            unary("Core.Math.degrees", &Ma::degrees, "radians");
+            binary("Core.Math.atan2", &Ma::atan2, "y", "x");
+            binary("Core.Math.pow", &Ma::pow, "base", "exp");
+            binary("Core.Math.mod", &Ma::mod, "a", "b");
+            binary("Core.Math.min", &Ma::min, "a", "b");
+            binary("Core.Math.max", &Ma::max, "a", "b");
+            row("Core.Math.clamp", false, {{"x", P::Float}, {"lo", P::Float}, {"hi", P::Float}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::clamp(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Core.Math.lerp", false, {{"a", P::Float}, {"b", P::Float}, {"t", P::Float}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::lerp(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            binaryI("Core.Math.bitAnd", &Ma::bitAnd, "a", "b");
+            binaryI("Core.Math.bitOr", &Ma::bitOr, "a", "b");
+            binaryI("Core.Math.bitXor", &Ma::bitXor, "a", "b");
+            row("Core.Math.bitNot", false, {{"x", P::Int}}, {{"result", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Ma::bitNot(aI(a, 0))) }; });
+            binaryI("Core.Math.shiftLeft", &Ma::shiftLeft, "x", "count");
+            binaryI("Core.Math.shiftRight", &Ma::shiftRight, "x", "count");
+            // length/distance are Vec2/Vec3 overloads in C++; a row names one
+            // function, so the Vec3 rows are their length3/distance3 twins.
+            row("Core.Math.length", false, {{"v", P::Vec2}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::length(aV2(a, 0))) }; });
+            row("Core.Math.distance", false, {{"a", P::Vec2}, {"b", P::Vec2}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::distance(aV2(a, 0), aV2(a, 1))) }; });
+            row("Core.Math.length3", false, {{"v", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::length3(aV3(a, 0))) }; });
+            row("Core.Math.distance3", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::distance3(aV3(a, 0), aV3(a, 1))) }; });
+            row("Core.Math.normalize", false, {{"v", P::Vec3}}, {{"result", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Ma::normalize(aV3(a, 0))) }; });
+            row("Core.Math.dot", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ma::dot(aV3(a, 0), aV3(a, 1))) }; });
+            row("Core.Math.cross", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Ma::cross(aV3(a, 0), aV3(a, 1))) }; });
+
+            // Random: stateful, so exec, and a HorizonCode node caches one draw per run.
+            namespace Rn = ::Engine::Core::Random;
+            row("Core.Random.setSeed", true, {{"seed", P::Int}}, {},
+                [](Ctx&, const VV& a){ Rn::setSeed(aI(a, 0)); return VV{}; });
+            row("Core.Random.value", true, {}, {{"value", P::Float}},
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Rn::value()) }; });
+            row("Core.Random.range", true, {{"min", P::Float}, {"max", P::Float}}, {{"value", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Rn::range(aF(a, 0), aF(a, 1))) }; });
+            row("Core.Random.rangeInt", true, {{"min", P::Int}, {"max", P::Int}}, {{"value", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Rn::rangeInt(aI(a, 0), aI(a, 1))) }; });
+            row("Core.Random.chance", true, {{"probability", P::Float}}, {{"value", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Rn::chance(aF(a, 0))) }; });
+
+            // String (pure, UTF-8). String Equals is its own row because the
+            // Equals operator node is Float on both sides.
+            namespace St = ::Engine::Core::String;
+            auto strS = [&](const char* id, std::string (*fn)(const std::string&)) {
+                row(id, false, {{"s", P::String}}, {{"result", P::String}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofString(fn(aS(a, 0))) }; }); };
+            auto strB = [&](const char* id, bool (*fn)(const std::string&, const std::string&),
+                            const char* p0, const char* p1, const char* out) {
+                row(id, false, {{p0, P::String}, {p1, P::String}}, {{out, P::Bool}},
+                    [fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(aS(a, 0), aS(a, 1))) }; }); };
+            row("Core.String.length", false, {{"s", P::String}}, {{"length", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::length(aS(a, 0))) }; });
+            row("Core.String.byteLength", false, {{"s", P::String}}, {{"length", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::byteLength(aS(a, 0))) }; });
+            strB("Core.String.equals", &St::equals, "a", "b", "result");
+            row("Core.String.substring", false, {{"s", P::String}, {"start", P::Int}, {"count", P::Int}}, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(St::substring(aS(a, 0), aI(a, 1), aI(a, 2))) }; });
+            strB("Core.String.contains", &St::contains, "s", "needle", "contains");
+            row("Core.String.find", false, {{"s", P::String}, {"needle", P::String}}, {{"index", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(St::find(aS(a, 0), aS(a, 1))) }; });
+            row("Core.String.replace", false, {{"s", P::String}, {"from", P::String}, {"to", P::String}}, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(St::replace(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            strS("Core.String.toUpper", &St::toUpper);
+            strS("Core.String.toLower", &St::toLower);
+            strS("Core.String.trim", &St::trim);
+            strB("Core.String.startsWith", &St::startsWith, "s", "prefix", "result");
+            strB("Core.String.endsWith", &St::endsWith, "s", "suffix", "result");
+            row("Core.String.toNumber", false, {{"s", P::String}}, {{"number", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(St::toNumber(aS(a, 0))) }; });
+
+            // Json: text in, text out, addressed by a dotted path.
+            namespace Js = ::Engine::Core::Json;
+            const ApiParam jText{ "text", P::String }, jPath{ "path", P::String };
+            row("Core.Json.string", false, { jText, jPath, {"fallback", P::String} }, {{"value", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::string(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            row("Core.Json.number", false, { jText, jPath, {"fallback", P::Float} }, {{"value", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Js::number(aS(a, 0), aS(a, 1), aF(a, 2))) }; });
+            row("Core.Json.boolean", false, { jText, jPath, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Js::boolean(aS(a, 0), aS(a, 1), aB(a, 2))) }; });
+            row("Core.Json.has", false, { jText, jPath }, {{"present", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Js::has(aS(a, 0), aS(a, 1))) }; });
+            row("Core.Json.count", false, { jText, jPath }, {{"count", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Js::count(aS(a, 0), aS(a, 1))) }; });
+            row("Core.Json.withString", false, { jText, jPath, {"value", P::String} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withString(aS(a, 0), aS(a, 1), aS(a, 2))) }; });
+            row("Core.Json.withNumber", false, { jText, jPath, {"value", P::Float} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withNumber(aS(a, 0), aS(a, 1), aF(a, 2))) }; });
+            row("Core.Json.withBoolean", false, { jText, jPath, {"value", P::Bool} }, {{"result", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Js::withBoolean(aS(a, 0), aS(a, 1), aB(a, 2))) }; });
+
+            // DateTime: the WALL clock, on Double pins (a Float steps 128 s at
+            // today's epoch). One row per field and zone, all the same shape.
+            namespace Dt = ::Engine::Core::DateTime;
+            row("Core.DateTime.now", false, {}, {{"epochSeconds", P::Double}},
+                [](Ctx&, const VV&){ return VV{ Value::ofDouble(Dt::now()) }; });
+            const ApiParam epochIn{ "epochSeconds", P::Double };
+            row("Core.DateTime.format", false, { epochIn, {"pattern", P::String} }, {{"text", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dt::format(aD(a, 0), aS(a, 1))) }; });
+            row("Core.DateTime.utcFormat", false, { epochIn, {"pattern", P::String} }, {{"text", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dt::utcFormat(aD(a, 0), aS(a, 1))) }; });
+            struct Part { const char* id; int (*fn)(double); };
             static const Part kParts[] = {
-                { "datetime.year",    "HE::api::datetime::year",    &datetime::year    },
-                { "datetime.month",   "HE::api::datetime::month",   &datetime::month   },
-                { "datetime.day",     "HE::api::datetime::day",     &datetime::day     },
-                { "datetime.hour",    "HE::api::datetime::hour",    &datetime::hour    },
-                { "datetime.minute",  "HE::api::datetime::minute",  &datetime::minute  },
-                { "datetime.second",  "HE::api::datetime::second",  &datetime::second  },
-                { "datetime.weekday", "HE::api::datetime::weekday", &datetime::weekday },
+                { "Core.DateTime.year", &Dt::year },      { "Core.DateTime.utcYear", &Dt::utcYear },
+                { "Core.DateTime.month", &Dt::month },    { "Core.DateTime.utcMonth", &Dt::utcMonth },
+                { "Core.DateTime.day", &Dt::day },        { "Core.DateTime.utcDay", &Dt::utcDay },
+                { "Core.DateTime.hour", &Dt::hour },      { "Core.DateTime.utcHour", &Dt::utcHour },
+                { "Core.DateTime.minute", &Dt::minute },  { "Core.DateTime.utcMinute", &Dt::utcMinute },
+                { "Core.DateTime.second", &Dt::second },  { "Core.DateTime.utcSecond", &Dt::utcSecond },
             };
             for (const Part& p : kParts)
-                t.push_back({ p.id, "DateTime", false, {{"epochSeconds", P::Double}},
-                    {{"value", P::Int}}, p.cpp,
-                    [fn = p.fn](Ctx& c, const VV& a){ return VV{ Value::ofInt(fn(c, aD(a, 0))) }; } });
+                row(p.id, false, { epochIn }, {{"value", P::Int}},
+                    [fn = p.fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aD(a, 0))) }; });
+            row("Core.DateTime.weekday", false, { epochIn }, { engineEnumP<Dt::Weekday>("weekday") },
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(Dt::weekday(aD(a, 0))) }; });
+            row("Core.DateTime.utcWeekday", false, { epochIn }, { engineEnumP<Dt::Weekday>("weekday") },
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(Dt::utcWeekday(aD(a, 0))) }; });
+
+            // Debug draw: timed world-space shapes the app drains each frame.
+            // Missing colour/seconds fall back to the C++ defaults (yellow, one frame).
+            namespace Db = ::Engine::Core::Debug;
+            auto colorOr = [](const VV& a, size_t k) { return k < a.size() ? aV4(a, k) : ::Engine::Color(1, 1, 0, 1); };
+            row("Core.Debug.drawLine", true,
+                {{"from", P::Vec3}, {"to", P::Vec3}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){ Db::drawLine(aV3(a, 0), aV3(a, 1), colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.drawSphere", true,
+                {{"center", P::Vec3}, {"radius", P::Float}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){
+                    Db::drawSphere(aV3(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f, colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.drawBox", true,
+                {{"min", P::Vec3}, {"max", P::Vec3}, {"color", P::Color}, {"seconds", P::Float}}, {},
+                [colorOr](Ctx&, const VV& a){ Db::drawBox(aV3(a, 0), aV3(a, 1), colorOr(a, 2), aF(a, 3)); return VV{}; });
+            row("Core.Debug.clearDrawings", true, {}, {}, [](Ctx&, const VV&){ Db::clearDrawings(); return VV{}; });
+            row("Core.Debug.trailPageCount", false, {}, {{"pages", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Db::trailPageCount()) }; });
         }
+        {
+            // World (World.md): levels and zones, entities, transforms, streaming;
+            // then Content (Content.md). "World.<Sub>.<fn>" ↔ "Engine::World::<Sub>::<fn>".
+            namespace Tr = ::Engine::World::Transform;
+            namespace En = ::Engine::World::Entity;
+            namespace Lv = ::Engine::World::Level;
+            namespace Sm = ::Engine::World::Streaming;
+            namespace As = ::Engine::Content::Assets;
+            auto handleP = [](const char* name, const char* handle)
+            {
+                ApiParam p{ name, P::Int };
+                p.handle = handle;
+                return p;
+            };
+            auto cpp = [](const char* id) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                return internStr(s);
+            };
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn,
+                           const char* cppCall = nullptr) {
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), cppCall ? cppCall : cpp(id), std::move(fn) });
+            };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            auto entV = [](::Engine::Entity e) { return Value::ofInt(static_cast<int>(e.id())); };
+            const ApiParam entityIn = handleP("entity", "Entity"), entityOut = handleP("entity", "Entity");
+            const ApiParam zoneIn = handleP("zone", "Zone"), pinIn = handleP("pin", "StreamingPin");
 
-        // Math (pure)
-        auto unary  = [&](const char* id, const char* cpp, float(*fn)(float)) {
-            t.push_back({ id, "Math", false, {{"x", P::Float}}, {{"result", P::Float}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0))) }; } }); };
-        auto binary = [&](const char* id, const char* cpp, float(*fn)(float, float),
-                          const char* p0, const char* p1) {
-            t.push_back({ id, "Math", false, {{p0, P::Float}, {p1, P::Float}}, {{"result", P::Float}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(aF(a, 0), aF(a, 1))) }; } }); };
+            // Level: every load and zone change is a request the app carries out at
+            // the end of the frame. "hidden" unwired = false = present at once.
+            row("World.Level.load", "Level", true, { assetP("level", HE::AssetType::Scene), {"hidden", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Lv::load(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("World.Level.loadAdditive", "Level", true,
+                { assetP("level", HE::AssetType::Scene), {"hidden", P::Bool}, {"position", P::Vec3} }, { handleP("zone", "Zone") },
+                [](Ctx&, const VV& a){
+                    return VV{ Value::ofInt(static_cast<int>(Lv::loadAdditive(aS(a, 0), aB(a, 1), aV3(a, 2)).id())) }; });
+            row("World.Level.activatePending", "Level", true, {}, {},
+                [](Ctx&, const VV&){ Lv::activatePending(); return VV{}; });
+            row("World.Level.hasPendingLevel", "Level", false, {}, {{"pending", P::Bool}},
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Lv::hasPendingLevel()) }; });
+            ApiParam zoneList = handleP("zones", "Zone");
+            zoneList.isArray = true;
+            row("World.Level.loadedZones", "Level", false, {}, { zoneList },
+                [](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::Int);
+                    for (const ::Engine::Zone z : Lv::loadedZones()) arr.items.push_back(Value::ofInt(static_cast<int>(z.id())));
+                    return VV{ std::move(arr) }; });
+            ApiParam levelList = assetP("levels", HE::AssetType::Scene);
+            levelList.isArray = true;
+            row("World.Level.available", "Level", false, {}, { levelList },
+                [](Ctx&, const VV&){
+                    Value arr = Value::ofArray(P::String);
+                    for (const auto& l : Lv::available()) arr.items.push_back(Value::ofString(l.path()));
+                    return VV{ std::move(arr) }; });
+            namespace Zn = ::Engine::World::Level::Zone;
+            auto zone = [](const VV& a) { return ::Engine::Zone(static_cast<uint32_t>(aI(a, 0))); };
+            row("World.Level.Zone.isValid", "Level", false, { zoneIn }, {{"valid", P::Bool}},
+                [zone](Ctx&, const VV& a){ return VV{ Value::ofBool(Zn::isValid(zone(a))) }; });
+            row("World.Level.Zone.unload", "Level", true, { zoneIn }, {},
+                [zone](Ctx&, const VV& a){ Zn::unload(zone(a)); return VV{}; });
+            // Queued like the load, so it orders after a Load Level Additive of the same chain.
+            row("World.Level.Zone.setVisible", "Level", true, { zoneIn, {"visible", P::Bool} }, {},
+                [zone](Ctx&, const VV& a){ Zn::setVisible(zone(a), aB(a, 1)); return VV{}; });
+            row("World.Level.Zone.position", "Level", false, { zoneIn }, {{"position", P::Vec3}},
+                [zone](Ctx&, const VV& a){ return VV{ v3(Zn::position(zone(a))) }; });
+            row("World.Level.Zone.setPosition", "Level", true, { zoneIn, {"position", P::Vec3} }, {},
+                [zone](Ctx&, const VV& a){ Zn::setPosition(zone(a), aV3(a, 1)); return VV{}; });
+            row("World.Level.Zone.level", "Level", false, { zoneIn }, { assetP("level", HE::AssetType::Scene) },
+                [zone](Ctx&, const VV& a){ return VV{ Value::ofString(Zn::level(zone(a)).path()) }; });
 
-        unary("math.sin",   "HE::api::math::sin",   math::sin);
-        unary("math.cos",   "HE::api::math::cos",   math::cos);
-        unary("math.tan",   "HE::api::math::tan",   math::tan);
-        unary("math.sqrt",  "HE::api::math::sqrt",  math::sqrt);
-        unary("math.abs",   "HE::api::math::abs",   math::abs);
-        unary("math.floor", "HE::api::math::floor", math::floor);
-        unary("math.ceil",  "HE::api::math::ceil",  math::ceil);
-        unary("math.round", "HE::api::math::round", math::round);
-        unary("math.sign",  "HE::api::math::sign",  math::sign);
-        unary("math.radians", "HE::api::math::radians", math::radians);
-        unary("math.degrees", "HE::api::math::degrees", math::degrees);
-        binary("math.pow",   "HE::api::math::pow",   math::pow,   "base", "exp");
-        binary("math.mod",   "HE::api::math::mod",   math::mod,   "a", "b");
-        // Bitwise, on Int pins. NOT through the float helpers above: a Float
-        // pin would round every pattern above 2^24 and mislabel the node.
-        auto unaryI  = [&](const char* id, const char* cpp, int(*fn)(int)) {
-            t.push_back({ id, "Math", false, {{"x", P::Int}}, {{"result", P::Int}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0))) }; } }); };
-        auto binaryI = [&](const char* id, const char* cpp, int(*fn)(int, int),
-                           const char* p0, const char* p1) {
-            t.push_back({ id, "Math", false, {{p0, P::Int}, {p1, P::Int}}, {{"result", P::Int}}, cpp,
-                [fn](Ctx&, const VV& a){ return VV{ Value::ofInt(fn(aI(a, 0), aI(a, 1))) }; } }); };
-        binaryI("math.bitAnd",     "HE::api::math::bitAnd",     math::bitAnd,     "a", "b");
-        binaryI("math.bitOr",      "HE::api::math::bitOr",      math::bitOr,      "a", "b");
-        binaryI("math.bitXor",     "HE::api::math::bitXor",     math::bitXor,     "a", "b");
-        unaryI ("math.bitNot",     "HE::api::math::bitNot",     math::bitNot);
-        binaryI("math.shiftLeft",  "HE::api::math::shiftLeft",  math::shiftLeft,  "x", "count");
-        binaryI("math.shiftRight", "HE::api::math::shiftRight", math::shiftRight, "x", "count");
-        binary("math.atan2", "HE::api::math::atan2", math::atan2, "y", "x");
-        binary("math.min",   "HE::api::math::min",   math::min,   "a", "b");
-        binary("math.max",   "HE::api::math::max",   math::max,   "a", "b");
-        t.push_back({ "math.clamp", "Math", false, {{"x", P::Float}, {"lo", P::Float}, {"hi", P::Float}}, {{"result", P::Float}}, "HE::api::math::clamp",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::clamp(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "math.lerp", "Math", false, {{"a", P::Float}, {"b", P::Float}, {"t", P::Float}}, {{"result", P::Float}}, "HE::api::math::lerp",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::lerp(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "math.length", "Math", false, {{"v", P::Vec2}}, {{"result", P::Float}}, "HE::api::math::length",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::length(aV2(a, 0))) }; } });
-        t.push_back({ "math.distance", "Math", false, {{"a", P::Vec2}, {"b", P::Vec2}}, {{"result", P::Float}}, "HE::api::math::distance",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::distance(aV2(a, 0), aV2(a, 1))) }; } });
-        t.push_back({ "math.length3", "Math", false, {{"v", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::length3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::length3(aV3(a, 0))) }; } });
-        t.push_back({ "math.distance3", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::distance3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::distance3(aV3(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "math.normalize3", "Math", false, {{"v", P::Vec3}}, {{"result", P::Vec3}}, "HE::api::math::normalize3",
-            [](Ctx&, const VV& a){ return VV{ v3(math::normalize3(aV3(a, 0))) }; } });
-        t.push_back({ "math.dot3", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Float}}, "HE::api::math::dot3",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(math::dot3(aV3(a, 0), aV3(a, 1))) }; } });
-        t.push_back({ "math.cross", "Math", false, {{"a", P::Vec3}, {"b", P::Vec3}}, {{"result", P::Vec3}}, "HE::api::math::cross",
-            [](Ctx&, const VV& a){ return VV{ v3(math::cross(aV3(a, 0), aV3(a, 1))) }; } });
+            // Entity. `parent` is no handle pin on purpose: a typed first pin would make
+            // spawn a method of the parent (parent:spawn), which is not what it is.
+            row("World.Entity.name", "Entity", false, { entityIn }, {{"name", P::String}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofString(En::name(ent(a, 0))) }; });
+            row("World.Entity.spawn", "Entity", true, {{"parent", P::Int}, {"name", P::String}}, { entityOut },
+                [ent, entV](Ctx&, const VV& a){ return VV{ entV(En::spawn(ent(a, 0), aS(a, 1))) }; });
+            row("World.Entity.destroy", "Entity", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ En::destroy(ent(a, 0)); return VV{}; });
+            // A CLASS — components, placement, physics and logic, through the host's
+            // Create Object service. Without `rotation` it keeps the authored one,
+            // which is not (0,0,0): two rows of one C++ overload set.
+            row("World.Entity.spawnClass", "Entity", true,
+                { assetP("cls", HE::AssetType::HorizonCodeClass), {"position", P::Vec3} }, { entityOut },
+                [entV](Ctx&, const VV& a){ return VV{ entV(En::spawnClass(aS(a, 0), aV3(a, 1))) }; });
+            row("World.Entity.spawnClassRotated", "Entity", true,
+                { assetP("cls", HE::AssetType::HorizonCodeClass), {"position", P::Vec3}, {"rotation", P::Vec3} }, { entityOut },
+                [entV](Ctx&, const VV& a){ return VV{ entV(En::spawnClass(aS(a, 0), aV3(a, 1), aV3(a, 2))) }; },
+                "Engine::World::Entity::spawnClass");
+            // Objects travel on Ref pins typed handle:Object (Scripting.md).
+            row("World.Entity.destroyObject", "Entity", true, { objectP("object") }, {},
+                [](Ctx&, const VV& a){ En::destroyObject(aObj(a, 0)); return VV{}; });
+            row("World.Entity.self", "Entity", false, {}, { entityOut },
+                [entV](Ctx&, const VV&){ return VV{ entV(En::self()) }; });
+            row("World.Entity.selfObject", "Entity", false, {}, { objectP("object") },
+                [](Ctx&, const VV&){ return VV{ ofObject(En::selfObject()) }; });
+            row("World.Entity.object", "Entity", false, { entityIn }, { objectP("object") },
+                [ent](Ctx&, const VV& a){ return VV{ ofObject(En::object(ent(a, 0))) }; });
+            row("World.Entity.owner", "Entity", false, { objectP("object") }, { entityOut },
+                [entV](Ctx&, const VV& a){ return VV{ entV(En::owner(aObj(a, 0))) }; });
+            row("World.Entity.findByName", "Entity", false, {{"name", P::String}}, { entityOut },
+                [entV](Ctx&, const VV& a){ return VV{ entV(En::findByName(aS(a, 0))) }; });
+            row("World.Entity.isValid", "Entity", false, { entityIn }, {{"valid", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::isValid(ent(a, 0))) }; });
+            row("World.Entity.setVisible", "Entity", true, { entityIn, {"visible", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ En::setVisible(ent(a, 0), aB(a, 1)); return VV{}; });
+            row("World.Entity.isVisible", "Entity", false, { entityIn }, {{"visible", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::isVisible(ent(a, 0))) }; });
+            // Tags (TagComponent): exact names, the list sorted.
+            row("World.Entity.hasTag", "Entity", false, { entityIn, {"tag", P::String} }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(En::hasTag(ent(a, 0), aS(a, 1))) }; });
+            row("World.Entity.addTag", "Entity", true, { entityIn, {"tag", P::String} }, {},
+                [ent](Ctx&, const VV& a){ En::addTag(ent(a, 0), aS(a, 1)); return VV{}; });
+            row("World.Entity.removeTag", "Entity", true, { entityIn, {"tag", P::String} }, {},
+                [ent](Ctx&, const VV& a){ En::removeTag(ent(a, 0), aS(a, 1)); return VV{}; });
+            {
+                ApiParam tagsOut{ "tags", P::String };
+                tagsOut.isArray = true;
+                row("World.Entity.tags", "Entity", false, { entityIn }, { tagsOut },
+                    [ent](Ctx&, const VV& a){
+                        Value arr = Value::ofArray(P::String);
+                        for (const std::string& t : En::tags(ent(a, 0))) arr.items.push_back(Value::ofString(t));
+                        return VV{ std::move(arr) }; });
+            }
 
-        // Random (stateful → isExec, so a HorizonCode node caches one draw per run)
-        t.push_back({ "random.seed", "Random", true, {{"seed", P::Int}}, {}, "HE::api::random::seed",
-            [](Ctx&, const VV& a){ random::seed((uint32_t)aI(a, 0)); return VV{}; } });
-        t.push_back({ "random.value", "Random", true, {}, {{"value", P::Float}}, "HE::api::random::value",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(random::value()) }; } });
-        t.push_back({ "random.range", "Random", true, {{"min", P::Float}, {"max", P::Float}}, {{"value", P::Float}}, "HE::api::random::range",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(random::range(aF(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "random.rangeInt", "Random", true, {{"min", P::Int}, {"max", P::Int}}, {{"value", P::Int}}, "HE::api::random::rangeInt",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(random::rangeInt(aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "random.chance", "Random", true, {{"p", P::Float}}, {{"value", P::Bool}}, "HE::api::random::chance",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(random::chance(aF(a, 0))) }; } });
+            // Transform: LOCAL except worldPosition; the directions are world space.
+            auto getV3 = [&](const char* id, const char* out, ::Engine::Vec3 (*fn)(::Engine::Entity)) {
+                row(id, "Transform", false, { entityIn }, {{out, P::Vec3}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ v3(fn(ent(a, 0))) }; });
+            };
+            auto setV3 = [&](const char* id, const char* in, void (*fn)(::Engine::Entity, ::Engine::Vec3)) {
+                row(id, "Transform", true, { entityIn, {in, P::Vec3} }, {},
+                    [ent, fn](Ctx&, const VV& a){ fn(ent(a, 0), aV3(a, 1)); return VV{}; });
+            };
+            getV3("World.Transform.position", "position", &Tr::position);
+            setV3("World.Transform.setPosition", "position", &Tr::setPosition);
+            getV3("World.Transform.rotation", "rotation", &Tr::rotation);
+            setV3("World.Transform.setRotation", "rotation", &Tr::setRotation);
+            getV3("World.Transform.scale", "scale", &Tr::scale);
+            setV3("World.Transform.setScale", "scale", &Tr::setScale);
+            getV3("World.Transform.worldPosition", "position", &Tr::worldPosition);
+            setV3("World.Transform.setWorldPosition", "position", &Tr::setWorldPosition);
+            row("World.Transform.distance", "Transform", false, { handleP("a", "Entity"), handleP("b", "Entity") },
+                {{"distance", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tr::distance(ent(a, 0), ent(a, 1))) }; });
+            getV3("World.Transform.forward", "direction", &Tr::forward);
+            getV3("World.Transform.right", "direction", &Tr::right);
+            getV3("World.Transform.up", "direction", &Tr::up);
 
-        // Time / frame (pure getters; the app advances the clock each frame)
-        t.push_back({ "time.deltaTime", "Time", false, {}, {{"dt", P::Float}}, "HE::api::time::deltaTime",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::deltaTime()) }; } });
-        t.push_back({ "time.elapsed", "Time", false, {}, {{"seconds", P::Float}}, "HE::api::time::elapsed",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::elapsed()) }; } });
-        t.push_back({ "time.frameCount", "Time", false, {}, {{"frame", P::Int}}, "HE::api::time::frameCount",
-            [](Ctx&, const VV&){ return VV{ Value::ofInt(time::frameCount()) }; } });
-        // Time control: three independent channels, one row each way in.
-        // setTimeScale/pause/resume/hitStop change the clock and are therefore
-        // exec nodes; everything that only asks it a question is a pure data
-        // node, constant within a frame like the rest of the group.
-        t.push_back({ "time.setTimeScale", "Time", true, {{"scale", P::Float}}, {}, "HE::api::time::setTimeScale",
-            [](Ctx&, const VV& a){ time::setTimeScale(aF(a, 0)); return VV{}; } });
-        t.push_back({ "time.timeScale", "Time", false, {}, {{"scale", P::Float}}, "HE::api::time::timeScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::timeScale()) }; } });
-        t.push_back({ "time.unscaledDeltaTime", "Time", false, {}, {{"dt", P::Float}}, "HE::api::time::unscaledDeltaTime",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::unscaledDeltaTime()) }; } });
-        t.push_back({ "time.unscaledElapsed", "Time", false, {}, {{"seconds", P::Float}}, "HE::api::time::unscaledElapsed",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::unscaledElapsed()) }; } });
-        // Pause and resume take no reason from a script: PauseReason stays a C++
-        // type, and every frontend shares the one Script channel. That is the
-        // point of the channel — a script's pause must not lift the one the
-        // window put in place when it lost focus, and a script that could name
-        // FocusLost could do exactly that.
-        t.push_back({ "time.pause", "Time", true, {}, {}, "HE::api::time::pause",
-            [](Ctx&, const VV&){ time::pause(); return VV{}; } });
-        t.push_back({ "time.resume", "Time", true, {}, {}, "HE::api::time::resume",
-            [](Ctx&, const VV&){ time::resume(); return VV{}; } });
-        // Not `timeScale() <= 0`: a hit-stop stops the clock without being a
-        // pause, and this is the predicate that decides whether input is heard.
-        t.push_back({ "time.isPaused", "Time", false, {}, {{"paused", P::Bool}}, "HE::api::time::isPaused",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(time::isPaused()) }; } });
-        t.push_back({ "time.hitStop", "Time", true, {{"seconds", P::Float}}, {}, "HE::api::time::hitStop",
-            [](Ctx&, const VV& a){ time::hitStop(aF(a, 0)); return VV{}; } });
-        t.push_back({ "time.isFrozen", "Time", false, {}, {{"frozen", P::Bool}}, "HE::api::time::isFrozen",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(time::isFrozen()) }; } });
-        t.push_back({ "time.effectiveScale", "Time", false, {}, {{"scale", P::Float}}, "HE::api::time::effectiveScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(time::effectiveScale()) }; } });
+            // Streaming: the level's cells. Unpermissioned: a pin loads what the level
+            // would load anyway if the camera went there, and the rest only asks.
+            ApiParam cellP{ "cell", P::Struct };
+            cellP.typeName = HE::kStreamingCellStruct;
+            row("World.Streaming.cellAt", "Streaming", false, {{"position", P::Vec3}}, { cellP },
+                [](Ctx&, const VV& a){
+                    const Sm::StreamingCell c = Sm::cellAt(aV3(a, 0));
+                    Value v = HE::TypeRegistry::instance().makeDefaultValue(HE::kStreamingCellStruct);
+                    if (v.items.size() == 3)
+                    {
+                        v.items[0] = Value::ofInt(c.x);
+                        v.items[1] = Value::ofInt(c.z);
+                        v.items[2] = Value::ofBool(c.exists);
+                    }
+                    return VV{ std::move(v) }; });
+            row("World.Streaming.isLoaded", "Streaming", false, { cellP }, {{"loaded", P::Bool}},
+                [](Ctx&, const VV& a){
+                    Sm::StreamingCell c;
+                    if (!a.empty() && a[0].items.size() == 3)
+                        c = { a[0].items[0].i, a[0].items[1].i, a[0].items[2].b };
+                    return VV{ Value::ofBool(Sm::isLoaded(c)) }; });
+            row("World.Streaming.isSettled", "Streaming", false, {{"position", P::Vec3}, {"radius", P::Float}},
+                {{"settled", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Sm::isSettled(aV3(a, 0), aF(a, 1))) }; });
+            row("World.Streaming.pin", "Streaming", true, {{"position", P::Vec3}, {"radius", P::Float}},
+                { handleP("pin", "StreamingPin") },
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Sm::pin(aV3(a, 0), aF(a, 1)).id())) }; });
+            namespace Sp = ::Engine::World::Streaming::StreamingPin;
+            row("World.Streaming.StreamingPin.isValid", "Streaming", false, { pinIn }, {{"valid", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Sp::isValid(static_cast<uint32_t>(aI(a, 0)))) }; });
+            row("World.Streaming.StreamingPin.unpin", "Streaming", true, { pinIn }, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Sp::unpin(static_cast<uint32_t>(aI(a, 0)))) }; });
 
-        // Player possession. The two that TAKE a controller are also the
-        // PlayerController base class's member surface (HorizonCode.h
-        // engineClasses()), which is why their target parameter comes first.
-        t.push_back({ "player.possess", "Player", true, {{"controller", P::Ref}, {"character", P::Ref}}, {}, "HE::api::player::possess",
-            [](Ctx&, const VV& a){ player::possess(aR(a, 0), aR(a, 1)); return VV{}; } });
-        t.push_back({ "player.unpossess", "Player", true, {{"controller", P::Ref}}, {}, "HE::api::player::unpossess",
-            [](Ctx&, const VV& a){ player::unpossess(aR(a, 0)); return VV{}; } });
-        t.push_back({ "player.possessed", "Player", false, {{"controller", P::Ref}}, {{"character", P::Ref}}, "HE::api::player::possessed",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::possessed(aR(a, 0))) }; } });
-        t.push_back({ "player.controllerOf", "Player", false, {{"character", P::Ref}}, {{"controller", P::Ref}}, "HE::api::player::controllerOf",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::controllerOf(aR(a, 0))) }; } });
-        t.push_back({ "player.controller", "Player", false, {}, {{"controller", P::Ref}}, "HE::api::player::controller",
-            [](Ctx&, const VV&){ return VV{ Value::ofRef(player::controller()) }; } });
-        t.push_back({ "player.character", "Player", false, {}, {{"character", P::Ref}}, "HE::api::player::character",
-            [](Ctx&, const VV&){ return VV{ Value::ofRef(player::character()) }; } });
-        t.push_back({ "player.controllerAt", "Player", false, {{"index", P::Int}}, {{"controller", P::Ref}}, "HE::api::player::controllerAt",
-            [](Ctx&, const VV& a){ return VV{ Value::ofRef(player::controllerAt((int)aI(a, 0))) }; } });
-        t.push_back({ "player.localPlayerCount", "Player", false, {}, {{"count", P::Int}}, "HE::api::player::localPlayerCount",
-            [](Ctx&, const VV&){ return VV{ Value::ofInt(player::localPlayerCount()) }; } });
+            // Water: the landscape's lakes, ponds and brush, then what the water does
+            // to the things in it. The terrain and the spline are Entities but not
+            // "entity": an unwired one is no lake, never Self. Positions are Vec2
+            // (world X, Z). Entering and leaving are the events OnEnterWater/OnLeaveWater.
+            namespace Wa = ::Engine::World::Water;
+            const ApiParam terrainIn = handleP("terrain", "Entity"), splineIn = handleP("spline", "Entity");
+            const ApiParam bodyIn = handleP("body", "WaterBody"), bodyOut = handleP("body", "WaterBody");
+            auto body = [](const VV& a, size_t k) { return ::Engine::WaterBody(static_cast<uint32_t>(std::max(0, aI(a, k)))); };
+            auto bodyV = [](::Engine::WaterBody b) { return Value::ofInt(static_cast<int>(b.id())); };
+            row("World.Water.createLake", "Water", true,
+                { terrainIn, splineIn, {"level", P::Float}, {"dig", P::Bool}, {"depth", P::Float}, {"bank", P::Float} },
+                { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::createLake(
+                    ent(a, 0), ent(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; });
+            row("World.Water.createLakeAtGround", "Water", true,
+                { terrainIn, splineIn, {"above", P::Float}, {"dig", P::Bool}, {"depth", P::Float}, {"bank", P::Float} },
+                { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::createLakeAtGround(
+                    ent(a, 0), ent(a, 1), aF(a, 2), aB(a, 3), aF(a, 4), aF(a, 5))) }; });
+            row("World.Water.reshapeLake", "Water", true, { splineIn }, {{"changed", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::reshapeLake(ent(a, 0))) }; });
+            row("World.Water.digLake", "Water", true, { splineIn, {"depth", P::Float}, {"bank", P::Float} },
+                {{"lowered", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::digLake(ent(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("World.Water.setLakeLevel", "Water", true, { splineIn, {"level", P::Float} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::setLakeLevel(ent(a, 0), aF(a, 1))) }; });
+            row("World.Water.removeLake", "Water", true, { splineIn }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::removeLake(ent(a, 0))) }; });
+            row("World.Water.convertToLake", "Water", true, { terrainIn, bodyIn }, { handleP("spline", "Entity") },
+                [ent, body, entV](Ctx&, const VV& a){ return VV{ entV(Wa::convertToLake(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.paint", "Water", true,
+                { terrainIn, {"position", P::Vec2}, {"radius", P::Float}, {"falloff", P::Float} }, {{"cells", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::paint(ent(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3))) }; });
+            row("World.Water.erase", "Water", true,
+                { terrainIn, {"position", P::Vec2}, {"radius", P::Float}, {"falloff", P::Float} }, {{"cells", P::Int}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::erase(ent(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3))) }; });
+            row("World.Water.bodyAt", "Water", false, { terrainIn, {"position", P::Vec2} }, { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::bodyAt(ent(a, 0), aV2(a, 1))) }; });
+            // Two pins whose names are the struct's members (Wa::WaterLevel), as the
+            // generated C++ reads them.
+            row("World.Water.levelAt", "Water", false, { terrainIn, {"position", P::Vec2} },
+                {{"isWet", P::Bool}, {"level", P::Float}},
+                [ent](Ctx&, const VV& a){ const Wa::WaterLevel l = Wa::levelAt(ent(a, 0), aV2(a, 1));
+                    return VV{ Value::ofBool(l.isWet), Value::ofFloat(l.level) }; });
+            row("World.Water.lakeBody", "Water", false, { splineIn }, { bodyOut },
+                [ent, bodyV](Ctx&, const VV& a){ return VV{ bodyV(Wa::lakeBody(ent(a, 0))) }; });
+            row("World.Water.lakeSpline", "Water", false, { terrainIn, bodyIn }, { handleP("spline", "Entity") },
+                [ent, body, entV](Ctx&, const VV& a){ return VV{ entV(Wa::lakeSpline(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.wetCellCount", "Water", false, { terrainIn, bodyIn }, {{"cells", P::Int}},
+                [ent, body](Ctx&, const VV& a){ return VV{ Value::ofInt(Wa::wetCellCount(ent(a, 0), body(a, 1))) }; });
+            row("World.Water.surfaceAt", "Water", false, {{"position", P::Vec2}},
+                {{"isWet", P::Bool}, {"height", P::Float}},
+                [](Ctx&, const VV& a){ const Wa::WaterSurface s = Wa::surfaceAt(aV2(a, 0));
+                    return VV{ Value::ofBool(s.isWet), Value::ofFloat(s.height) }; });
+            row("World.Water.depthAt", "Water", false, {{"position", P::Vec2}}, {{"depth", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::depthAt(aV2(a, 0))) }; });
+            row("World.Water.flowAt", "Water", false, {{"position", P::Vec2}}, {{"flow", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ v3(Wa::flowAt(aV2(a, 0))) }; });
+            row("World.Water.submergedShare", "Water", false, { entityIn }, {{"share", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::submergedShare(ent(a, 0))) }; });
+            row("World.Water.buoyancy", "Water", false, { entityIn }, {{"lift", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Wa::buoyancy(ent(a, 0))) }; });
+            row("World.Water.disturb", "Water", true,
+                {{"position", P::Vec2}, {"radius", P::Float}, {"strength", P::Float}}, {},
+                [](Ctx&, const VV& a){ Wa::disturb(aV2(a, 0), aF(a, 1), aF(a, 2)); return VV{}; });
+            row("World.Water.setFlow", "Water", true, { terrainIn, bodyIn, {"flow", P::Vec2} }, {{"ok", P::Bool}},
+                [ent, body](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::setFlow(ent(a, 0), body(a, 1), aV2(a, 2))) }; });
+            row("World.Water.WaterBody.isValid", "Water", false, { bodyIn }, {{"valid", P::Bool}},
+                [body](Ctx&, const VV& a){ return VV{ Value::ofBool(Wa::WaterBody::isValid(body(a, 0))) }; });
 
-        // Input (pure getters; the app pushes the snapshot each frame)
-        t.push_back({ "input.keyDown", "Input", false, {{"key", P::String}}, {{"down", P::Bool}}, "HE::api::input::keyDown",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::keyDown(aS(a, 0))) }; } });
-        t.push_back({ "input.mouseButton", "Input", false, {{"button", P::Int}}, {{"down", P::Bool}}, "HE::api::input::mouseButton",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::mouseButton(aI(a, 0))) }; } });
-        t.push_back({ "input.mousePosition", "Input", false, {}, {{"position", P::Vec2}}, "HE::api::input::mousePosition",
-            [](Ctx&, const VV&){ return VV{ Value::ofVec2(input::mousePosition()) }; } });
-        t.push_back({ "input.mouseDelta", "Input", false, {}, {{"delta", P::Vec2}}, "HE::api::input::mouseDelta",
-            [](Ctx&, const VV&){ return VV{ Value::ofVec2(input::mouseDelta()) }; } });
-        t.push_back({ "input.scrollDelta", "Input", false, {}, {{"scroll", P::Float}}, "HE::api::input::scrollDelta",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(input::scrollDelta()) }; } });
-        // Gamepad (names are SDL's mapping strings, Xbox layout: buttons
-        // "a"/"leftshoulder"/"dpup"/…, axes "leftx"/"righty"/"lefttrigger"/…).
-        // Axes come deadzone-filtered from the app; a resting stick reads 0.0.
-        t.push_back({ "input.gamepadConnected", "Input", false, {}, {{"connected", P::Bool}}, "HE::api::input::gamepadConnected",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::gamepadConnected()) }; } });
-        t.push_back({ "input.gamepadButton", "Input", false, {{"button", P::String}}, {{"down", P::Bool}}, "HE::api::input::gamepadButton",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::gamepadButton(aS(a, 0))) }; } });
-        t.push_back({ "input.gamepadAxis", "Input", false, {{"axis", P::String}}, {{"value", P::Float}}, "HE::api::input::gamepadAxis",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(input::gamepadAxis(aS(a, 0))) }; } });
-        t.push_back({ "input.rumble", "Input", true, {{"low", P::Float}, {"high", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}}, "HE::api::input::rumble",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rumble(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "input.rumbleTriggers", "Input", true, {{"left", P::Float}, {"right", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}}, "HE::api::input::rumbleTriggers",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rumbleTriggers(aF(a, 0), aF(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "input.stopRumble", "Input", true, {}, {}, "HE::api::input::stopRumble",
-            [](Ctx&, const VV&){ input::stopRumble(); return VV{}; } });
-
-        // Rebinding: the player's own bindings over the project's, answered by
-        // the session's PlayerHost (see input::BindingService).
-        t.push_back({ "input.rebindBegin", "Input", true, {{"action", P::String}, {"device", P::String}}, {{"ok", P::Bool}}, "HE::api::input::rebindBegin",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::rebindBegin(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "input.rebindCancel", "Input", true, {}, {}, "HE::api::input::rebindCancel",
-            [](Ctx&, const VV&){ input::rebindCancel(); return VV{}; } });
-        t.push_back({ "input.isRebinding", "Input", false, {}, {{"rebinding", P::Bool}}, "HE::api::input::isRebinding",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::isRebinding()) }; } });
-        t.push_back({ "input.rebindConflict", "Input", false, {}, {{"actions", P::String}}, "HE::api::input::rebindConflict",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(input::rebindConflict()) }; } });
-        t.push_back({ "input.bindingName", "Input", false, {{"action", P::String}, {"device", P::String}}, {{"name", P::String}}, "HE::api::input::bindingName",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(input::bindingName(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "input.resetBindings", "Input", true, {}, {}, "HE::api::input::resetBindings",
-            [](Ctx&, const VV&){ input::resetBindings(); return VV{}; } });
-        t.push_back({ "input.saveBindings", "Input", true, {}, {{"ok", P::Bool}}, "HE::api::input::saveBindings",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(input::saveBindings()) }; } });
-        // The player's deadzone (settings, PlayerSettings.cpp).
-        t.push_back({ "input.setStickDeadzone", "Input", true, {{"deadzone", P::Float}}, {}, "HE::api::input::setStickDeadzone",
-            [](Ctx&, const VV& a){ input::setStickDeadzone(aF(a, 0)); return VV{}; } });
-        t.push_back({ "input.stickDeadzone", "Input", false, {}, {{"deadzone", P::Float}}, "HE::api::input::stickDeadzone",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(input::stickDeadzone()) }; } });
-
-        // Input actions by name — the polling twin of the Input.<Action>.*
-        // events, pushed by PlayerHost each frame (see input::ActionState).
-        t.push_back({ "input.actionDown", "Input", false, {{"action", P::String}}, {{"down", P::Bool}}, "HE::api::input::actionDown",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionDown(aS(a, 0))) }; } });
-        t.push_back({ "input.actionPressed", "Input", false, {{"action", P::String}}, {{"pressed", P::Bool}}, "HE::api::input::actionPressed",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionPressed(aS(a, 0))) }; } });
-        t.push_back({ "input.actionReleased", "Input", false, {{"action", P::String}}, {{"released", P::Bool}}, "HE::api::input::actionReleased",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(input::actionReleased(aS(a, 0))) }; } });
-        t.push_back({ "input.actionAxis", "Input", false, {{"action", P::String}}, {{"value", P::Float}}, "HE::api::input::actionAxis",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(input::actionAxis(aS(a, 0))) }; } });
-        t.push_back({ "input.actionAxis2D", "Input", false, {{"action", P::String}}, {{"value", P::Vec2}}, "HE::api::input::actionAxis2D",
-            [](Ctx&, const VV& a){ return VV{ Value::ofVec2(input::actionAxis2D(aS(a, 0))) }; } });
-
-        // Input routing — see input::Mode in the header for what each one gates.
-        // Three rows rather than one taking a number: the palette entry has to
-        // say which mode it sets, and the registry's one-callee-per-row rule
-        // wants three functions anyway.
-        t.push_back({ "input.setModeGameOnly", "Input", true, {}, {}, "HE::api::input::setModeGameOnly",
-            [](Ctx&, const VV&){ input::setModeGameOnly(); return VV{}; } });
-        t.push_back({ "input.setModeGameAndUI", "Input", true, {}, {}, "HE::api::input::setModeGameAndUI",
-            [](Ctx&, const VV&){ input::setModeGameAndUI(); return VV{}; } });
-        t.push_back({ "input.setModeUIOnly", "Input", true, {}, {}, "HE::api::input::setModeUIOnly",
-            [](Ctx&, const VV&){ input::setModeUIOnly(); return VV{}; } });
-        t.push_back({ "input.mode", "Input", false, {}, {{"mode", P::String}}, "HE::api::input::modeName",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(input::modeName()) }; } });
-
-        // Entity queries
-        t.push_back({ "entity.findByName", "Entity", false, {{"name", P::String}}, {{"entity", P::Int}}, "HE::api::entity::findByName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt((int)entity::findByName(c, aS(a, 0))) }; } });
-        t.push_back({ "entity.exists", "Entity", false, {{"entity", P::Int}}, {{"exists", P::Bool}}, "HE::api::entity::exists",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::exists(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.setVisible", "Entity", true, {{"entity", P::Int}, {"visible", P::Bool}}, {}, "HE::api::entity::setVisible",
-            [](Ctx& c, const VV& a){ entity::setVisible(c, (Entity)aI(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "entity.saveState", "Entity", true, {{"entity", P::Int}}, {{"ok", P::Bool}}, "HE::api::entity::saveState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::saveState(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.hasSavedState", "Entity", false, {{"entity", P::Int}}, {{"has", P::Bool}}, "HE::api::entity::hasSavedState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::hasSavedState(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.applySavedState", "Entity", true, {{"entity", P::Int}}, {{"ok", P::Bool}}, "HE::api::entity::applySavedState",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::applySavedState(c, (Entity)aI(a, 0))) }; } });
-        t.push_back({ "entity.getVisible", "Entity", false, {{"entity", P::Int}}, {{"visible", P::Bool}}, "HE::api::entity::getVisible",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(entity::getVisible(c, (Entity)aI(a, 0))) }; } });
-
-        // Camera (the world's main camera)
-        t.push_back({ "camera.getPosition", "Camera", false, {}, {{"position", P::Vec3}}, "HE::api::camera::getPosition",
-            [](Ctx& c, const VV&){ return VV{ v3(camera::getPosition(c)) }; } });
-        t.push_back({ "camera.setPosition", "Camera", true, {{"position", P::Vec3}}, {}, "HE::api::camera::setPosition",
-            [](Ctx& c, const VV& a){ camera::setPosition(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getRotation", "Camera", false, {}, {{"rotation", P::Vec3}}, "HE::api::camera::getRotation",
-            [](Ctx& c, const VV&){ return VV{ v3(camera::getRotation(c)) }; } });
-        t.push_back({ "camera.setRotation", "Camera", true, {{"rotation", P::Vec3}}, {}, "HE::api::camera::setRotation",
-            [](Ctx& c, const VV& a){ camera::setRotation(c, aV3(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getFov", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getFov",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getFov(c)) }; } });
-        t.push_back({ "camera.setFov", "Camera", true, {{"degrees", P::Float}}, {}, "HE::api::camera::setFov",
-            [](Ctx& c, const VV& a){ camera::setFov(c, aF(a, 0)); return VV{}; } });
-
-        // Camera rig (CameraRigComponent on that same main camera)
-        t.push_back({ "camera.setRigMode", "Camera", true, {{"mode", P::Int}}, {}, "HE::api::camera::setRigMode",
-            [](Ctx& c, const VV& a){ camera::setRigMode(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getRigMode", "Camera", false, {}, {{"mode", P::Int}}, "HE::api::camera::getRigMode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(camera::getRigMode(c)) }; } });
-        t.push_back({ "camera.setRigTarget", "Camera", true, {{"entity", P::Int}}, {}, "HE::api::camera::setRigTarget",
-            [](Ctx& c, const VV& a){ camera::setRigTarget(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.setArmLength", "Camera", true, {{"length", P::Float}}, {}, "HE::api::camera::setArmLength",
-            [](Ctx& c, const VV& a){ camera::setArmLength(c, aF(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getArmLength", "Camera", false, {}, {{"length", P::Float}}, "HE::api::camera::getArmLength",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getArmLength(c)) }; } });
-        t.push_back({ "camera.setTargetYawMode", "Camera", true, {{"mode", P::Int}}, {}, "HE::api::camera::setTargetYawMode",
-            [](Ctx& c, const VV& a){ camera::setTargetYawMode(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getTargetYawMode", "Camera", false, {}, {{"mode", P::Int}}, "HE::api::camera::getTargetYawMode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(camera::getTargetYawMode(c)) }; } });
-        t.push_back({ "camera.getRigYaw", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getRigYaw",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getRigYaw(c)) }; } });
-        t.push_back({ "camera.getRigPitch", "Camera", false, {}, {{"degrees", P::Float}}, "HE::api::camera::getRigPitch",
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(camera::getRigPitch(c)) }; } });
-        t.push_back({ "camera.addYawPitch", "Camera", true, {{"deltaYaw", P::Float}, {"deltaPitch", P::Float}}, {}, "HE::api::camera::addYawPitch",
-            [](Ctx& c, const VV& a){ camera::addYawPitch(c, aF(a, 0), aF(a, 1)); return VV{}; } });
-
-        // Rig lag, shake, FOV kick and blending — all runtime, none of it saved.
-        t.push_back({ "camera.setLagEnabled", "Camera", true, {{"enabled", P::Bool}}, {}, "HE::api::camera::setLagEnabled",
-            [](Ctx& c, const VV& a){ camera::setLagEnabled(c, aB(a, 0)); return VV{}; } });
-        t.push_back({ "camera.getLagEnabled", "Camera", false, {}, {{"enabled", P::Bool}}, "HE::api::camera::getLagEnabled",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(camera::getLagEnabled(c)) }; } });
-        t.push_back({ "camera.setLagSpeeds", "Camera", true, {{"position", P::Float}, {"rotation", P::Float}}, {}, "HE::api::camera::setLagSpeeds",
-            [](Ctx& c, const VV& a){ camera::setLagSpeeds(c, aF(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "camera.snapRig", "Camera", true, {}, {}, "HE::api::camera::snapRig",
-            [](Ctx& c, const VV&){ camera::snapRig(c); return VV{}; } });
-        t.push_back({ "camera.playShake", "Camera", true, {{"positionAmplitude", P::Float}, {"rotationAmplitude", P::Float}, {"frequency", P::Float}, {"duration", P::Float}}, {{"handle", P::Int}}, "HE::api::camera::playShake",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(camera::playShake(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3))) }; } });
-        t.push_back({ "camera.stopShake", "Camera", true, {{"handle", P::Int}}, {}, "HE::api::camera::stopShake",
-            [](Ctx& c, const VV& a){ camera::stopShake(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stopAllShakes", "Camera", true, {}, {}, "HE::api::camera::stopAllShakes",
-            [](Ctx& c, const VV&){ camera::stopAllShakes(c); return VV{}; } });
-        t.push_back({ "camera.kickFov", "Camera", true, {{"degrees", P::Float}, {"attack", P::Float}, {"hold", P::Float}, {"decay", P::Float}}, {}, "HE::api::camera::kickFov",
-            [](Ctx& c, const VV& a){ camera::kickFov(c, aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
-        t.push_back({ "camera.blendTo", "Camera", true, {{"camera", P::Int}, {"seconds", P::Float}, {"curve", P::Int}}, {}, "HE::api::camera::blendTo",
-            [](Ctx& c, const VV& a){ camera::blendTo(c, (Entity)aI(a, 0), aF(a, 1), aI(a, 2)); return VV{}; } });
-        t.push_back({ "camera.isBlending", "Camera", false, {}, {{"blending", P::Bool}}, "HE::api::camera::isBlending",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(camera::isBlending(c)) }; } });
-
-        // The player's stick look over every rig (settings, PlayerSettings.cpp).
-        t.push_back({ "camera.setStickSensitivityScale", "Camera", true, {{"scale", P::Float}}, {}, "HE::api::camera::setStickSensitivityScale",
-            [](Ctx&, const VV& a){ camera::setStickSensitivityScale(aF(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stickSensitivityScale", "Camera", false, {}, {{"scale", P::Float}}, "HE::api::camera::stickSensitivityScale",
-            [](Ctx&, const VV&){ return VV{ Value::ofFloat(camera::stickSensitivityScale()) }; } });
-        t.push_back({ "camera.setStickInvertY", "Camera", true, {{"invert", P::Bool}}, {}, "HE::api::camera::setStickInvertY",
-            [](Ctx&, const VV& a){ camera::setStickInvertY(aB(a, 0)); return VV{}; } });
-        t.push_back({ "camera.stickInvertY", "Camera", false, {}, {{"invert", P::Bool}}, "HE::api::camera::stickInvertY",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(camera::stickInvertY()) }; } });
-
-        // Environment — EVERY EnvironmentComponent field, generated from the
-        // HE_ENV_FIELDS_* X-lists in EngineApi.h (get = pure read, set = exec).
-#define HE_ENV_ROW_FLOAT(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Float}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofFloat(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Float}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aF(a, 0)); return VV{}; } });
-#define HE_ENV_ROW_BOOL(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Bool}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Bool}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aB(a, 0)); return VV{}; } });
-#define HE_ENV_ROW_INT(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"value", P::Int}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"value", P::Int}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aI(a, 0)); return VV{}; } });
+            // Environment and Weather: every field of the Sky's EnvironmentComponent,
+            // generated from its field lists (EnvironmentFields.h). get = pure, set = exec.
+            namespace Ev = ::Engine::World::Environment;
+            namespace Wx = ::Engine::World::Weather;
+            auto floatField = [&](const char* get, const char* set, const char* cat, float (*g)(), void (*s)(float)) {
+                row(get, cat, false, {}, {{"value", P::Float}}, [g](Ctx&, const VV&){ return VV{ Value::ofFloat(g()) }; });
+                row(set, cat, true, {{"value", P::Float}}, {}, [s](Ctx&, const VV& a){ s(aF(a, 0)); return VV{}; });
+            };
+#define HE_ENV_ROW_FLOAT_Environment(m, Name) \
+            floatField("World.Environment." #m, "World.Environment.set" #Name, "Environment", &Ev::m, &Ev::set##Name);
+#define HE_ENV_ROW_FLOAT_Weather(m, Name) \
+            floatField("World.Weather." #m, "World.Weather.set" #Name, "Weather", &Wx::m, &Wx::set##Name);
+#define HE_ENV_ROW_FLOAT(m, Name, disp, Module) HE_ENV_ROW_FLOAT_##Module(m, Name)
+#define HE_ENV_ROW_BOOL(m, Name, disp, Pub) \
+            row("World.Environment.is" #Pub, "Environment", false, {}, {{"enabled", P::Bool}}, \
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Ev::is##Pub()) }; }); \
+            row("World.Environment.set" #Pub, "Environment", true, {{"enabled", P::Bool}}, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Pub(aB(a, 0)); return VV{}; });
+#define HE_ENV_ROW_INT(m, Name, disp, Enum) \
+            row("World.Environment." #m, "Environment", false, {}, { engineEnumP<Ev::Enum>("value") }, \
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Ev::m()) }; }); \
+            row("World.Environment.set" #Name, "Environment", true, { engineEnumP<Ev::Enum>("value") }, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Name(static_cast<Ev::Enum>(aI(a, 0))); return VV{}; });
 #define HE_ENV_ROW_COLOR(m, Name, disp) \
-        t.push_back({ "env.get" #Name, "Environment", false, {}, {{"color", P::Color}}, "HE::api::env::get" #Name, \
-            [](Ctx& c, const VV&){ return VV{ rgb(env::get##Name(c)) }; } }); \
-        t.push_back({ "env.set" #Name, "Environment", true, {{"color", P::Color}}, {}, "HE::api::env::set" #Name, \
-            [](Ctx& c, const VV& a){ env::set##Name(c, aV3(a, 0)); return VV{}; } });
-        HE_ENV_FIELDS_FLOAT(HE_ENV_ROW_FLOAT)
-        HE_ENV_FIELDS_BOOL(HE_ENV_ROW_BOOL)
-        HE_ENV_FIELDS_INT(HE_ENV_ROW_INT)
-        HE_ENV_FIELDS_COLOR(HE_ENV_ROW_COLOR)
+            row("World.Environment." #m, "Environment", false, {}, {{"color", P::Color}}, \
+                [](Ctx&, const VV&){ return VV{ Value::ofColor(Ev::m()) }; }); \
+            row("World.Environment.set" #Name, "Environment", true, {{"color", P::Color}}, {}, \
+                [](Ctx&, const VV& a){ Ev::set##Name(aV4(a, 0)); return VV{}; });
+            HE_ENV_FIELDS_FLOAT(HE_ENV_ROW_FLOAT)
+            HE_ENV_FIELDS_BOOL(HE_ENV_ROW_BOOL)
+            HE_ENV_FIELDS_INT(HE_ENV_ROW_INT)
+            HE_ENV_FIELDS_COLOR(HE_ENV_ROW_COLOR)
+            row("World.Environment.fadeSeason", "Environment", true, {{"season", P::Float}, {"seconds", P::Float}}, {},
+                [](Ctx&, const VV& a){ Ev::fadeSeason(aF(a, 0), aF(a, 1)); return VV{}; });
 #undef HE_ENV_ROW_FLOAT
+#undef HE_ENV_ROW_FLOAT_Environment
+#undef HE_ENV_ROW_FLOAT_Weather
 #undef HE_ENV_ROW_BOOL
 #undef HE_ENV_ROW_INT
 #undef HE_ENV_ROW_COLOR
 
-        // Content — residency by path, the only asset handle a graph or a text
-        // script holds. The id-keyed twins are not rows: PinType has no UUID.
-        t.push_back({ "content.load", "Content", true, {{"asset", P::String}},
-            {{"loaded", P::Bool}}, "HE::api::content::load",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(content::load(c, aS(a, 0))) }; } });
-        t.push_back({ "content.unload", "Content", true, {{"asset", P::String}},
-            {{"unloaded", P::Bool}}, "HE::api::content::unload",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(content::unload(c, aS(a, 0))) }; } });
-        t.push_back({ "content.isLoaded", "Content", false, {{"asset", P::String}},
-            {{"loaded", P::Bool}}, "HE::api::content::isLoaded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(content::isLoaded(c, aS(a, 0))) }; } });
-        t.push_back({ "content.typeName", "Content", false, {{"asset", P::String}},
-            {{"type", P::String}}, "HE::api::content::typeName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(content::typeName(c, aS(a, 0))) }; } });
+            // Trails in snow and sand: positions are Vec2 (world X, Z).
+            namespace Tl = ::Engine::World::Trails;
+            const ApiParam surfaceIn = engineEnumP<Tl::TrailSurface>("surface");
+            auto surf = [](const VV& a, size_t k) { return static_cast<Tl::TrailSurface>(aI(a, k) == 1 ? 1 : 0); };
+            row("World.Trails.stampFootprint", "Trails", true,
+                {{"position", P::Vec2}, {"length", P::Float}, {"width", P::Float}, {"yawDegrees", P::Float},
+                 {"depth", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::stampFootprint(aV2(a, 0), aF(a, 1), aF(a, 2), aF(a, 3), aF(a, 4), surf(a, 5));
+                    return VV{}; });
+            row("World.Trails.stampCapsule", "Trails", true,
+                {{"from", P::Vec2}, {"to", P::Vec2}, {"radius", P::Float}, {"depth", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::stampCapsule(aV2(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3), surf(a, 4));
+                    return VV{}; });
+            row("World.Trails.plowCapsule", "Trails", true,
+                {{"from", P::Vec2}, {"to", P::Vec2}, {"radius", P::Float}, {"depth", P::Float},
+                 {"bermWidth", P::Float}, {"bermHeight", P::Float}, surfaceIn}, {},
+                [surf](Ctx&, const VV& a){ Tl::plowCapsule(aV2(a, 0), aV2(a, 1), aF(a, 2), aF(a, 3), aF(a, 4), aF(a, 5),
+                                                           surf(a, 6)); return VV{}; });
+            row("World.Trails.depthAt", "Trails", false, {{"position", P::Vec2}}, {{"depth", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tl::depthAt(aV2(a, 0))) }; });
+            row("World.Trails.heightOffsetAt", "Trails", false, {{"position", P::Vec2}}, {{"meters", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Tl::heightOffsetAt(aV2(a, 0))) }; });
+            row("World.Trails.clear", "Trails", true, {}, {}, [](Ctx&, const VV&){ Tl::clear(); return VV{}; });
+            row("World.Trails.saveToSaveGame", "Trails", true, {}, {{"ok", P::Bool}},
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Tl::saveToSaveGame()) }; });
+            row("World.Trails.loadFromSaveGame", "Trails", true, {{"elapsedSeconds", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Tl::loadFromSaveGame(aF(a, 0))) }; });
 
-        // Streaming — the scene's cells. Unpermissioned: a pin loads what the scene
-        // would load anyway if the camera went there, and the rest only asks.
-        t.push_back({ "streaming.cellAt", "Streaming", false, {{"position", P::Vec3}},
-            {{"x", P::Int}, {"z", P::Int}, {"exists", P::Bool}}, "HE::api::streaming::cellAt",
-            [](Ctx& c, const VV& a){
-                const streaming::Cell cell = streaming::cellAt(c, aV3(a, 0));
-                return VV{ Value::ofInt(cell.x), Value::ofInt(cell.z), Value::ofBool(cell.exists) }; } });
-        t.push_back({ "streaming.isLoaded", "Streaming", false, {{"x", P::Int}, {"z", P::Int}},
-            {{"loaded", P::Bool}}, "HE::api::streaming::isLoaded",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(streaming::isLoaded(c, aI(a, 0), aI(a, 1))) }; } });
-        t.push_back({ "streaming.isSettled", "Streaming", false, {{"position", P::Vec3}, {"radius", P::Float}},
-            {{"settled", P::Bool}}, "HE::api::streaming::isSettled",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(streaming::isSettled(c, aV3(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "streaming.pin", "Streaming", true, {{"position", P::Vec3}, {"radius", P::Float}},
-            {{"handle", P::Int}}, "HE::api::streaming::pin",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(streaming::pin(c, aV3(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "streaming.unpin", "Streaming", true, {{"handle", P::Int}},
-            {{"ok", P::Bool}}, "HE::api::streaming::unpin",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(streaming::unpin(c, aI(a, 0))) }; } });
+            // Content.Assets: residency by path (Content.md). Only load reads from disk.
+            row("Content.Assets.load", "Assets", true, {{"path", P::String}}, {{"asset", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(As::load(aS(a, 0)).path()) }; });
+            row("Content.Assets.unload", "Assets", true, {{"path", P::String}}, {{"unloaded", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(As::unload(aS(a, 0))) }; });
+            row("Content.Assets.isLoaded", "Assets", false, {{"path", P::String}}, {{"loaded", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(As::isLoaded(aS(a, 0))) }; });
+            row("Content.Assets.type", "Assets", false, {{"path", P::String}}, { engineEnumP<As::AssetType>("type") },
+                [](Ctx&, const VV& a){ return VV{ ofEngineEnum(As::type(aS(a, 0))) }; });
+        }
+        {
+            // Physics and Animation (Physics.md, Animation.md).
+            namespace Bo = ::Engine::Physics::Body;
+            namespace Qu = ::Engine::Physics::Query;
+            namespace Jo = ::Engine::Physics::Joint;
+            namespace Si = ::Engine::Physics::Simulation;
+            namespace Ani = ::Engine::Animation::Animator;
+            namespace Seq = ::Engine::Animation::Sequence;
+            using ::Engine::Physics::JointType;
+            auto handleP = [](const char* name, const char* handle)
+            {
+                ApiParam p{ name, P::Int };
+                p.handle = handle;
+                return p;
+            };
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            const ApiParam entityIn = handleP("entity", "Entity");
 
-        // Audio
-        t.push_back({ "audio.play", "Audio", true,
-            {{"asset", P::String}, {"volume", P::Float}, {"pitch", P::Float}, {"loop", P::Bool}},
-            {{"handle", P::Int}}, "HE::api::audio::play",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(audio::play(c, aS(a, 0),
-                a.size() > 1 ? aF(a, 1) : 1.0f, a.size() > 2 ? aF(a, 2) : 1.0f, aB(a, 3))) }; } });
-        t.push_back({ "audio.playAt", "Audio", true,
-            {{"asset", P::String}, {"position", P::Vec3}, {"volume", P::Float}, {"pitch", P::Float},
-             {"loop", P::Bool}, {"minDist", P::Float}, {"maxDist", P::Float}},
-            {{"handle", P::Int}}, "HE::api::audio::playAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(audio::playAt(c, aS(a, 0), aV3(a, 1),
-                a.size() > 2 ? aF(a, 2) : 1.0f, a.size() > 3 ? aF(a, 3) : 1.0f, aB(a, 4),
-                a.size() > 5 ? aF(a, 5) : 1.0f, a.size() > 6 ? aF(a, 6) : 20.0f)) }; } });
-        t.push_back({ "audio.stop", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::stop",
-            [](Ctx& c, const VV& a){ audio::stop(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.stopAll", "Audio", true, {}, {}, "HE::api::audio::stopAll",
-            [](Ctx& c, const VV&){ audio::stopAll(c); return VV{}; } });
-        t.push_back({ "audio.isPlaying", "Audio", false, {{"handle", P::Int}}, {{"playing", P::Bool}}, "HE::api::audio::isPlaying",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(audio::isPlaying(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setBusVolume", "Audio", true, {{"bus", P::String}, {"volume", P::Float}}, {}, "HE::api::audio::setBusVolume",
-            [](Ctx& c, const VV& a){ audio::setBusVolume(c, aS(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "audio.setSoundPosition", "Audio", true, {{"handle", P::Int}, {"position", P::Vec3}}, {}, "HE::api::audio::setSoundPosition",
-            [](Ctx& c, const VV& a){ audio::setSoundPosition(c, aI(a, 0), aV3(a, 1)); return VV{}; } });
-        // Per-instance transport on a play()/playAt() handle.
-        t.push_back({ "audio.pause", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::pause",
-            [](Ctx& c, const VV& a){ audio::pause(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.resume", "Audio", true, {{"handle", P::Int}}, {}, "HE::api::audio::resume",
-            [](Ctx& c, const VV& a){ audio::resume(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "audio.isPaused", "Audio", false, {{"handle", P::Int}}, {{"paused", P::Bool}}, "HE::api::audio::isPaused",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(audio::isPaused(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setVolume", "Audio", true, {{"handle", P::Int}, {"volume", P::Float}}, {}, "HE::api::audio::setVolume",
-            [](Ctx& c, const VV& a){ audio::setVolume(c, aI(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f); return VV{}; } });
-        t.push_back({ "audio.getVolume", "Audio", false, {{"handle", P::Int}}, {{"volume", P::Float}}, "HE::api::audio::getVolume",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getVolume(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setPitch", "Audio", true, {{"handle", P::Int}, {"pitch", P::Float}}, {}, "HE::api::audio::setPitch",
-            [](Ctx& c, const VV& a){ audio::setPitch(c, aI(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f); return VV{}; } });
-        t.push_back({ "audio.getPitch", "Audio", false, {{"handle", P::Int}}, {{"pitch", P::Float}}, "HE::api::audio::getPitch",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getPitch(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.setLooping", "Audio", true, {{"handle", P::Int}, {"loop", P::Bool}}, {}, "HE::api::audio::setLooping",
-            [](Ctx& c, const VV& a){ audio::setLooping(c, aI(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "audio.seek", "Audio", true, {{"handle", P::Int}, {"seconds", P::Float}}, {}, "HE::api::audio::seek",
-            [](Ctx& c, const VV& a){ audio::seek(c, aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "audio.getTime", "Audio", false, {{"handle", P::Int}}, {{"seconds", P::Float}}, "HE::api::audio::getTime",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getTime(c, aI(a, 0))) }; } });
-        t.push_back({ "audio.getLength", "Audio", false, {{"handle", P::Int}}, {{"seconds", P::Float}}, "HE::api::audio::getLength",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(audio::getLength(c, aI(a, 0))) }; } });
+            // Query. Every query ends in layerMask and excluded. A script may leave
+            // them off (and raycast's maxDistance): an omitted mask is every channel,
+            // never 0, which would see nothing. A graph's pin starts at 65535 (kDefs).
+            auto mask = [](const VV& a, size_t k) { return k < a.size() ? static_cast<uint32_t>(aI(a, k)) : ::Engine::Physics::CollisionMask::All; };
+            auto excl = [](const VV& a, size_t k) {
+                ::Engine::EntityList l;
+                if (k < a.size()) for (const Value& v : a[k].items) l.push_back(::Engine::Entity(static_cast<uint32_t>(v.i)));
+                return l;
+            };
+            ApiParam exclIn = handleP("excluded", "Entity");
+            exclIn.isArray = true;
+            const ApiParam maskIn{ "layerMask", P::Int };
+            // The hit's six pins are named like Qu::RaycastHit's members.
+            const std::vector<ApiParam> hitOut = { {"hit", P::Bool}, handleP("entity", "Entity"), {"point", P::Vec3},
+                                                   {"normal", P::Vec3}, {"distance", P::Float}, {"layer", P::Int} };
+            auto hitV = [](const Qu::RaycastHit& h) {
+                return VV{ Value::ofBool(h.hit), Value::ofInt(static_cast<int>(h.entity.id())), v3(h.point), v3(h.normal),
+                           Value::ofFloat(h.distance), Value::ofInt(h.layer) };
+            };
+            ApiParam entitiesOut = handleP("entities", "Entity");
+            entitiesOut.isArray = true;
+            auto entsV = [](const std::vector<::Engine::Entity>& es) {
+                Value arr = Value::ofArray(P::Int);
+                for (const ::Engine::Entity& e : es) arr.items.push_back(Value::ofInt(static_cast<int>(e.id())));
+                return VV{ std::move(arr) };
+            };
+            row("Physics.Query.raycast", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::raycast(aV3(a, 0), aV3(a, 1), a.size() > 2 ? aF(a, 2) : 1000.0f,
+                                                                mask(a, 3), excl(a, 4))); });
+            row("Physics.Query.sphereCast", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"radius", P::Float}, {"maxDistance", P::Float}, maskIn, exclIn},
+                hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::sphereCast(aV3(a, 0), aV3(a, 1), aF(a, 2), aF(a, 3), mask(a, 4),
+                                                                   excl(a, 5))); });
+            row("Physics.Query.overlapSphere", "Query", false,
+                {{"center", P::Vec3}, {"radius", P::Float}, maskIn, exclIn}, { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapSphere(aV3(a, 0), aF(a, 1), mask(a, 2), excl(a, 3))); });
+            row("Physics.Query.boxCast", "Query", false,
+                {{"origin", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, {"direction", P::Vec3},
+                 {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::boxCast(aV3(a, 0), aV3(a, 1), aV3(a, 2), aV3(a, 3), aF(a, 4),
+                                                                mask(a, 5), excl(a, 6))); });
+            row("Physics.Query.capsuleCast", "Query", false,
+                {{"origin", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3},
+                 {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn}, hitOut,
+                [=](Ctx&, const VV& a){ return hitV(Qu::capsuleCast(aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3), aV3(a, 4),
+                                                                    aF(a, 5), mask(a, 6), excl(a, 7))); });
+            row("Physics.Query.overlapBox", "Query", false,
+                {{"center", P::Vec3}, {"halfExtents", P::Vec3}, {"rotation", P::Vec3}, maskIn, exclIn}, { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapBox(aV3(a, 0), aV3(a, 1), aV3(a, 2), mask(a, 3), excl(a, 4))); });
+            row("Physics.Query.overlapCapsule", "Query", false,
+                {{"center", P::Vec3}, {"radius", P::Float}, {"height", P::Float}, {"rotation", P::Vec3}, maskIn, exclIn},
+                { entitiesOut },
+                [=](Ctx&, const VV& a){ return entsV(Qu::overlapCapsule(aV3(a, 0), aF(a, 1), aF(a, 2), aV3(a, 3),
+                                                                         mask(a, 4), excl(a, 5))); });
+            // Five PARALLEL lists (a graph value is a list of ONE type): index i of
+            // each names the same hit. A Thunk row: C++ answers one list of RaycastHit.
+            ApiParam pointsOut{ "points", P::Vec3 }, normalsOut{ "normals", P::Vec3 };
+            ApiParam distancesOut{ "distances", P::Float }, layersOut{ "layers", P::Int };
+            pointsOut.isArray = normalsOut.isArray = distancesOut.isArray = layersOut.isArray = true;
+            row("Physics.Query.raycastAll", "Query", false,
+                {{"origin", P::Vec3}, {"direction", P::Vec3}, {"maxDistance", P::Float}, maskIn, exclIn},
+                { entitiesOut, pointsOut, normalsOut, distancesOut, layersOut },
+                [=](Ctx&, const VV& a){
+                    Value es = Value::ofArray(P::Int), ps = Value::ofArray(P::Vec3), ns = Value::ofArray(P::Vec3);
+                    Value ds = Value::ofArray(P::Float), ls = Value::ofArray(P::Int);
+                    for (const Qu::RaycastHit& h : Qu::raycastAll(aV3(a, 0), aV3(a, 1), aF(a, 2), mask(a, 3), excl(a, 4)))
+                    {
+                        es.items.push_back(Value::ofInt(static_cast<int>(h.entity.id())));
+                        ps.items.push_back(v3(h.point));
+                        ns.items.push_back(v3(h.normal));
+                        ds.items.push_back(Value::ofFloat(h.distance));
+                        ls.items.push_back(Value::ofInt(h.layer));
+                    }
+                    return VV{ std::move(es), std::move(ps), std::move(ns), std::move(ds), std::move(ls) }; });
 
-        // Debug draw (timed world-space primitives; drained by the app per frame)
-        t.push_back({ "debug.line", "Debug", true,
-            {{"from", P::Color}, {"to", P::Color}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::line",
-            [](Ctx&, const VV& a){ debug::line(aV3(a, 0), aV3(a, 1),
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.sphere", "Debug", true,
-            {{"center", P::Color}, {"radius", P::Float}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::sphere",
-            [](Ctx&, const VV& a){ debug::sphere(aV3(a, 0), a.size() > 1 ? aF(a, 1) : 1.0f,
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.box", "Debug", true,
-            {{"min", P::Color}, {"max", P::Color}, {"color", P::Color}, {"seconds", P::Float}}, {}, "HE::api::debug::box",
-            [](Ctx&, const VV& a){ debug::box(aV3(a, 0), aV3(a, 1),
-                a.size() > 2 ? aV3(a, 2) : glm::vec3(1.0f, 1.0f, 0.0f), aF(a, 3)); return VV{}; } });
-        t.push_back({ "debug.clear", "Debug", true, {}, {}, "HE::api::debug::clear",
-            [](Ctx&, const VV&){ debug::clear(); return VV{}; } });
+            // Body: setters answer false without a body. Velocities are world axes,
+            // the angular one radians per second; the AtPosition point is WORLD.
+            auto setV3 = [&](const char* id, const char* in, bool (*fn)(const ::Engine::Entity&, ::Engine::Vec3)) {
+                row(id, "Body", true, { entityIn, {in, P::Vec3} }, {{"ok", P::Bool}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(ent(a, 0), aV3(a, 1))) }; });
+            };
+            auto getV3 = [&](const char* id, const char* out, ::Engine::Vec3 (*fn)(const ::Engine::Entity&)) {
+                row(id, "Body", false, { entityIn }, {{out, P::Vec3}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ v3(fn(ent(a, 0))) }; });
+            };
+            setV3("Physics.Body.setVelocity", "velocity", &Bo::setVelocity);
+            getV3("Physics.Body.velocity", "velocity", &Bo::velocity);
+            setV3("Physics.Body.setAngularVelocity", "angularVelocity", &Bo::setAngularVelocity);
+            getV3("Physics.Body.angularVelocity", "angularVelocity", &Bo::angularVelocity);
+            setV3("Physics.Body.addForce", "force", &Bo::addForce);
+            setV3("Physics.Body.addImpulse", "impulse", &Bo::addImpulse);
+            setV3("Physics.Body.addTorque", "torque", &Bo::addTorque);
+            row("Physics.Body.addForceAtPosition", "Body", true, { entityIn, {"force", P::Vec3}, {"worldPoint", P::Vec3} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::addForceAtPosition(ent(a, 0), aV3(a, 1), aV3(a, 2))) }; });
+            row("Physics.Body.addImpulseAtPosition", "Body", true, { entityIn, {"impulse", P::Vec3}, {"worldPoint", P::Vec3} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::addImpulseAtPosition(ent(a, 0), aV3(a, 1), aV3(a, 2))) }; });
+            // LOCAL, like World.Transform.setPosition; "resetVelocity" unwired = keep it.
+            row("Physics.Body.teleport", "Body", true, { entityIn, {"localPosition", P::Vec3}, {"resetVelocity", P::Bool} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::teleport(ent(a, 0), aV3(a, 1), aB(a, 2))) }; });
+            row("Physics.Body.hasBody", "Body", false, { entityIn }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Bo::hasBody(ent(a, 0))) }; });
 
-        // Sandboxed file I/O
-        t.push_back({ "fs.writeText", "File", true, {{"path", P::String}, {"text", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::writeText",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::writeText(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "fs.readText", "File", true, {{"path", P::String}}, {{"text", P::String}}, "HE::api::fs::readText",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(fs::readText(aS(a, 0))) }; } });
-        t.push_back({ "fs.exists", "File", false, {{"path", P::String}}, {{"exists", P::Bool}}, "HE::api::fs::exists",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::exists(aS(a, 0))) }; } });
-        t.push_back({ "fs.remove", "File", true, {{"path", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::remove",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::remove(aS(a, 0))) }; } });
-        t.push_back({ "fs.makeDir", "File", true, {{"path", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::makeDir",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::makeDir(aS(a, 0))) }; } });
-        t.push_back({ "fs.isDir", "File", false, {{"path", P::String}}, {{"isDir", P::Bool}}, "HE::api::fs::isDir",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::isDir(aS(a, 0))) }; } });
-        // Double for the same reason as datetime: `modified` is on that clock (a
-        // file's age is `now - modified`), and a float counts bytes exactly only
-        // up to 16 MiB.
-        t.push_back({ "fs.size", "File", false, {{"path", P::String}}, {{"bytes", P::Double}}, "HE::api::fs::size",
-            [](Ctx&, const VV& a){ return VV{ Value::ofDouble(fs::size(aS(a, 0))) }; } });
-        t.push_back({ "fs.modified", "File", false, {{"path", P::String}}, {{"time", P::Double}}, "HE::api::fs::modified",
-            [](Ctx&, const VV& a){ return VV{ Value::ofDouble(fs::modified(aS(a, 0))) }; } });
-        t.push_back({ "fs.list", "File", false, {{"dir", P::String}}, {{"names", P::String, /*isArray=*/true}}, "HE::api::fs::list",
-            [](Ctx&, const VV& a){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : fs::list(aS(a, 0))) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "fs.rename", "File", true, {{"from", P::String}, {"to", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::rename",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::rename(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "fs.copy", "File", true, {{"from", P::String}, {"to", P::String}}, {{"ok", P::Bool}}, "HE::api::fs::copy",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(fs::copy(aS(a, 0), aS(a, 1))) }; } });
-        // Watching. The handle is what turns it off again; 0 means it never
-        // started, the same shape http.get's ticket has.
-        t.push_back({ "fs.watch", "File", true, {{"path", P::String}}, {{"handle", P::Int}}, "HE::api::fs::watch",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(fs::watch(aS(a, 0))) }; } });
-        t.push_back({ "fs.unwatch", "File", true, {{"handle", P::Int}}, {}, "HE::api::fs::unwatch",
-            [](Ctx&, const VV& a){ fs::unwatch(aI(a, 0)); return VV{}; } });
+            // Joint: addressed by the entity that owns it (A). Broken joints arrive as
+            // the event OnJointBroken.
+            row("Physics.Joint.add", "Joint", true,
+                { handleP("entityA", "Entity"), handleP("entityB", "Entity"), engineEnumP<JointType>("type"),
+                  {"anchorA", P::Vec3}, {"anchorB", P::Vec3}, {"axis", P::Vec3}, {"minLimit", P::Float}, {"maxLimit", P::Float} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::add(ent(a, 0), ent(a, 1), aE<JointType>(a, 2),
+                    aV3(a, 3), aV3(a, 4), aV3(a, 5), aF(a, 6), aF(a, 7))) }; });
+            row("Physics.Joint.remove", "Joint", true, { entityIn }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::remove(ent(a, 0))) }; });
+            row("Physics.Joint.has", "Joint", false, { entityIn }, {{"has", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::has(ent(a, 0))) }; });
+            row("Physics.Joint.setMotor", "Joint", true, { entityIn, {"targetSpeed", P::Float}, {"maxForce", P::Float} },
+                {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setMotor(ent(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Physics.Joint.setBreakForce", "Joint", true, { entityIn, {"breakForce", P::Float} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setBreakForce(ent(a, 0), aF(a, 1))) }; });
+            row("Physics.Joint.setCollideConnected", "Joint", true, { entityIn, {"collide", P::Bool} }, {{"ok", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Jo::setCollideConnected(ent(a, 0), aB(a, 1))) }; });
 
-        // ── Printing ─────────────────────────────────────────────────────────
-        // Two permissions, because these are two different things: writing a
-        // PDF is writing a file, handing one to the spooler is running another
-        // program. `available` is neither and is therefore ungated, like
-        // process.which — an application must be able to say "no printing here"
-        // without first being allowed to print.
-        t.push_back({ "print.toPdf", "Print", true,
-            {{"path", P::String}, {"text", P::String}, {"title", P::String}},
-            {{"ok", P::Bool}}, "HE::api::print::toPdf",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(print::toPdf(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "print.file", "Print", true, {{"path", P::String}}, {{"ok", P::Bool}},
-            "HE::api::print::file",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(print::file(c, aS(a, 0))) }; } });
-        t.push_back({ "print.available", "Print", false, {}, {{"available", P::Bool}},
-            "HE::api::print::available",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(print::available(c)) }; } });
+            row("Physics.Simulation.setGravity", "Simulation", true, {{"gravity", P::Vec3}}, {},
+                [](Ctx&, const VV& a){ Si::setGravity(aV3(a, 0)); return VV{}; });
+            row("Physics.Simulation.gravity", "Simulation", false, {}, {{"gravity", P::Vec3}},
+                [](Ctx&, const VV&){ return VV{ v3(Si::gravity()) }; });
 
-        // ── SQLite ───────────────────────────────────────────────────────────
-        // `open` is behind the project's file permission and goes through the
-        // same resolved() every other path does. The readers are ungated for
-        // the reason the HTTP readers are: they answer about a connection this
-        // application already opened.
-        t.push_back({ "db.open", "Database", true, {{"path", P::String}}, {{"handle", P::Int}},
-            "HE::api::db::open",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(db::open(c, aS(a, 0))) }; } });
-        t.push_back({ "db.close", "Database", true, {{"handle", P::Int}}, {}, "HE::api::db::close",
-            [](Ctx& c, const VV& a){ db::close(c, aI(a, 0)); return VV{}; } });
-        // `params` is a JSON array bound to the `?`s — the reason a graph never
-        // has to paste a value into its SQL, which is the reason it never has
-        // an injection hole.
-        t.push_back({ "db.exec", "Database", true,
-            {{"handle", P::Int}, {"sql", P::String}, {"params", P::String}},
-            {{"ok", P::Bool}}, "HE::api::db::exec",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofBool(db::exec(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "db.query", "Database", true,
-            {{"handle", P::Int}, {"sql", P::String}, {"params", P::String}},
-            {{"rows", P::String}}, "HE::api::db::query",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofString(db::query(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "db.changes", "Database", false, {{"handle", P::Int}}, {{"rows", P::Int}},
-            "HE::api::db::changes",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(db::changes(c, aI(a, 0))) }; } });
-        // An Int pin, not a Float one: a row id is a whole number, and a 32-bit
-        // float stops counting exactly at 2^24 — a table with more rows than
-        // that would hand back an id that is off by one and looks fine.
-        t.push_back({ "db.lastInsertId", "Database", false, {{"handle", P::Int}}, {{"id", P::Int}},
-            "HE::api::db::lastInsertId",
-            [](Ctx& c, const VV& a){
-                return VV{ Value::ofInt(static_cast<int>(db::lastInsertId(c, aI(a, 0)))) }; } });
-        t.push_back({ "db.lastError", "Database", false, {{"handle", P::Int}}, {{"error", P::String}},
-            "HE::api::db::lastError",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(db::lastError(c, aI(a, 0))) }; } });
+            // Animator: names are authored per controller, so they stay strings.
+            auto strings = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) };
+            };
+            ApiParam namesOut{ "names", P::String };
+            namesOut.isArray = true;
+            row("Animation.Animator.setParam", "Animator", true, { entityIn, {"name", P::String}, {"value", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setParam(ent(a, 0), aS(a, 1), aF(a, 2)); return VV{}; });
+            row("Animation.Animator.param", "Animator", false, { entityIn, {"name", P::String} }, {{"value", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ani::param(ent(a, 0), aS(a, 1))) }; });
+            row("Animation.Animator.state", "Animator", false, { entityIn }, {{"state", P::String}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofString(Ani::state(ent(a, 0))) }; });
+            row("Animation.Animator.notifiesOf", "Animator", false, { assetP("clip", HE::AssetType::AnimationClip) },
+                { namesOut },
+                [strings](Ctx&, const VV& a){ return strings(Ani::notifiesOf(aS(a, 0))); });
+            row("Animation.Animator.setLayerWeight", "Animator", true,
+                { entityIn, {"layer", P::String}, {"weight", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setLayerWeight(ent(a, 0), aS(a, 1), aF(a, 2)); return VV{}; });
+            row("Animation.Animator.layerWeight", "Animator", false, { entityIn, {"layer", P::String} },
+                {{"weight", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ani::layerWeight(ent(a, 0), aS(a, 1))) }; });
+            row("Animation.Animator.playLayer", "Animator", true, { entityIn, {"layer", P::String} }, {},
+                [ent](Ctx&, const VV& a){ Ani::playLayer(ent(a, 0), aS(a, 1)); return VV{}; });
+            row("Animation.Animator.layerNames", "Animator", false, { entityIn }, { namesOut },
+                [ent, strings](Ctx&, const VV& a){ return strings(Ani::layerNames(ent(a, 0))); });
 
-        // ── Timers ───────────────────────────────────────────────────────────
-        // Unpermissioned on purpose: a timer cannot read, start or reach
-        // anything, and what it fires is this application's own graph. The
-        // handle comes back with On Timer, which is what tells two of them
-        // apart — the shape fs.watch and the HTTP ticket already use.
-        t.push_back({ "timer.after", "Timer", true, {{"seconds", P::Float}}, {{"handle", P::Int}},
-            "HE::api::timer::after",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(timer::after(aF(a, 0))) }; } });
-        t.push_back({ "timer.every", "Timer", true, {{"seconds", P::Float}}, {{"handle", P::Int}},
-            "HE::api::timer::every",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(timer::every(aF(a, 0))) }; } });
-        t.push_back({ "timer.cancel", "Timer", true, {{"handle", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::timer::cancel",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(timer::cancel(aI(a, 0))) }; } });
-        t.push_back({ "timer.active", "Timer", false, {{"handle", P::Int}}, {{"active", P::Bool}},
-            "HE::api::timer::active",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(timer::active(aI(a, 0))) }; } });
-        t.push_back({ "timer.cancelAll", "Timer", true, {}, {}, "HE::api::timer::cancelAll",
-            [](Ctx&, const VV&){ timer::cancelAll(); return VV{}; } });
+            // Sequence: the transport of the owner's Sequence Player. The end comes
+            // back as the notify "SequenceFinished" (OnAnimationNotify).
+            row("Animation.Sequence.play", "Sequence", true, { entityIn }, {{"started", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Seq::play(ent(a, 0))) }; });
+            row("Animation.Sequence.pause", "Sequence", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Seq::pause(ent(a, 0)); return VV{}; });
+            row("Animation.Sequence.stop", "Sequence", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Seq::stop(ent(a, 0)); return VV{}; });
+            row("Animation.Sequence.setTime", "Sequence", true, { entityIn, {"seconds", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Seq::setTime(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Animation.Sequence.time", "Sequence", false, { entityIn }, {{"seconds", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Seq::time(ent(a, 0))) }; });
+            row("Animation.Sequence.duration", "Sequence", false, { entityIn }, {{"seconds", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Seq::duration(ent(a, 0))) }; });
+            row("Animation.Sequence.isPlaying", "Sequence", false, { entityIn }, {{"playing", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Seq::isPlaying(ent(a, 0))) }; });
+            // By the slot's NAME; target unwired (invalid) restores the authored actor.
+            row("Animation.Sequence.bindSlot", "Sequence", true,
+                { entityIn, {"binding", P::String}, handleP("target", "Entity") }, {},
+                [ent](Ctx&, const VV& a){ Seq::bindSlot(ent(a, 0), aS(a, 1), ent(a, 2)); return VV{}; });
+        }
+        // Engine::Gameplay: what a character does and who drives it (Gameplay.md).
+        {
+            namespace Mo = ::Engine::Gameplay::Movement;
+            namespace Lo = ::Engine::Gameplay::Locomotion;
+            namespace Na = ::Engine::Gameplay::Navigation;
+            using Pl = ::Engine::Gameplay::Player;
+            auto handleP = [](const char* name, const char* handle, P type = P::Int)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            const ApiParam entityIn = handleP("entity", "Entity");
 
-        // ── Running another program ──────────────────────────────────────────
-        // run() returns FOUR values rather than one: a caller that only wanted
-        // to know whether it worked reads `ok`, and one that has to explain a
-        // failure to a person needs the exit code and stderr. Folding them into
-        // a bool would make the second caller shell out a second time to find
-        // out why the first attempt failed.
-        t.push_back({ "process.run", "Process", true,
-            {{"exe", P::String}, {"args", P::String, /*isArray=*/true}, {"timeoutSeconds", P::Float}},
-            {{"ok", P::Bool}, {"exitCode", P::Int}, {"out", P::String}, {"err", P::String}},
-            "HE::api::process::run",
-            [](Ctx& c, const VV& a){
-                std::vector<std::string> args;
-                if (a.size() > 1) for (const Value& v : a[1].items) args.push_back(v.s);
-                const process::RunResult r =
-                    process::run(c, aS(a, 0), args, a.size() > 2 ? (double)a[2].f : 0.0);
-                return VV{ Value::ofBool(r.ok), Value::ofInt(r.exitCode),
-                           Value::ofString(r.out), Value::ofString(r.err) }; } });
-        t.push_back({ "process.openUrl", "Process", true, {{"url", P::String}}, {{"ok", P::Bool}}, "HE::api::process::openUrl",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(process::openUrl(c, aS(a, 0))) }; } });
-        t.push_back({ "process.which", "Process", false, {{"exe", P::String}}, {{"path", P::String}}, "HE::api::process::which",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(process::which(c, aS(a, 0))) }; } });
+            // Movement: read-only, so a sync graph may call it (its palette allows the group).
+            auto moF = [&](const char* id, const char* out, float (*fn)(const ::Engine::Entity&)) {
+                row(id, "Movement", false, { entityIn }, {{out, P::Float}},
+                    [ent, fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(ent(a, 0))) }; });
+            };
+            moF("Gameplay.Movement.speed", "speed", &Mo::speed);
+            moF("Gameplay.Movement.verticalSpeed", "speed", &Mo::verticalSpeed);
+            row("Gameplay.Movement.isGrounded", "Movement", false, { entityIn }, {{"grounded", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Mo::isGrounded(ent(a, 0))) }; });
+            row("Gameplay.Movement.velocity", "Movement", false, { entityIn }, {{"velocity", P::Vec3}},
+                [ent](Ctx&, const VV& a){ return VV{ v3(Mo::velocity(ent(a, 0))) }; });
+            moF("Gameplay.Movement.forwardAmount", "amount", &Mo::forwardAmount);
+            moF("Gameplay.Movement.rightAmount", "amount", &Mo::rightAmount);
 
-        // HTTP: the two that START something are exec rows, the readers are pure.
-        // Both halves are needed because a request answers later — see the header.
-        t.push_back({ "http.get", "HTTP", true, {{"url", P::String}}, {{"ticket", P::Int}},
-            "HE::api::http::get",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::get(c, aS(a, 0))) }; } });
-        t.push_back({ "http.post", "HTTP", true,
-            {{"url", P::String}, {"contentType", P::String}, {"body", P::String}},
-            {{"ticket", P::Int}}, "HE::api::http::post",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::post(c, aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "http.done", "HTTP", false, {{"ticket", P::Int}}, {{"done", P::Bool}},
-            "HE::api::http::done",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(http::done(c, aI(a, 0))) }; } });
-        t.push_back({ "http.ok", "HTTP", false, {{"ticket", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::http::ok",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(http::ok(c, aI(a, 0))) }; } });
-        t.push_back({ "http.status", "HTTP", false, {{"ticket", P::Int}}, {{"status", P::Int}},
-            "HE::api::http::status",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(http::status(c, aI(a, 0))) }; } });
-        t.push_back({ "http.body", "HTTP", false, {{"ticket", P::Int}}, {{"body", P::String}},
-            "HE::api::http::body",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(http::body(c, aI(a, 0))) }; } });
-        t.push_back({ "http.error", "HTTP", false, {{"ticket", P::Int}}, {{"error", P::String}},
-            "HE::api::http::error",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(http::error(c, aI(a, 0))) }; } });
-        t.push_back({ "http.forget", "HTTP", true, {{"ticket", P::Int}}, {},
-            "HE::api::http::forget",
-            [](Ctx& c, const VV& a){ http::forget(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "http.available", "HTTP", false, {}, {{"available", P::Bool}},
-            "HE::api::http::available",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(http::available(c)) }; } });
+            // Locomotion: the writes, not offered to a sync graph.
+            row("Gameplay.Locomotion.move", "Locomotion", true, { entityIn, {"direction", P::Vec3} }, {},
+                [ent](Ctx&, const VV& a){ Lo::move(ent(a, 0), aV3(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.look", "Locomotion", true,
+                { entityIn, {"yawDegrees", P::Float}, {"pitchDegrees", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Lo::look(ent(a, 0), aF(a, 1), aF(a, 2)); return VV{}; });
+            row("Gameplay.Locomotion.setMaxSpeed", "Locomotion", true, { entityIn, {"speed", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Lo::setMaxSpeed(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.maxSpeed", "Locomotion", false, { entityIn }, {{"speed", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Lo::maxSpeed(ent(a, 0))) }; });
+            row("Gameplay.Locomotion.setOrientToMovement", "Locomotion", true, { entityIn, {"enabled", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ Lo::setOrientToMovement(ent(a, 0), aB(a, 1)); return VV{}; });
+            // One jump (answer 31): an unwired / omitted speed is 0 = the authored Jump Speed.
+            row("Gameplay.Locomotion.jump", "Locomotion", true, { entityIn, {"speed", P::Float} }, {{"jumped", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Lo::jump(ent(a, 0), a.size() > 1 ? aF(a, 1) : 0.0f)) }; });
+            // The Movement component's "Move Direction Is" (Gameplay.md question 2).
+            row("Gameplay.Locomotion.setMoveSpace", "Locomotion", true,
+                { entityIn, engineEnumP<Lo::MoveSpace>("space") }, {},
+                [ent](Ctx&, const VV& a){ Lo::setMoveSpace(ent(a, 0), aE<Lo::MoveSpace>(a, 1)); return VV{}; });
+            row("Gameplay.Locomotion.moveSpace", "Locomotion", false, { entityIn },
+                { engineEnumP<Lo::MoveSpace>("space") },
+                [ent](Ctx&, const VV& a){ return VV{ ofEngineEnum(Lo::moveSpace(ent(a, 0))) }; });
 
-        // Anti-cheat (docs/anti-cheat-plan.md §4.3): the exec rows are what a
-        // game DECLARES or DECIDES, the readers take the ticket OnCheatDetected
-        // carries — the http.* shape, for the same reason. Players and entities
-        // are Ints (a ConnectionId, a network id), like every id in this API.
-        t.push_back({ "anticheat.check", "AntiCheat", true,
-            {{"rule", P::String}, {"value", P::Float}, {"player", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::anticheat::check",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(anticheat::check(c, aS(a, 0), aF(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "anticheat.expectDisplacement", "AntiCheat", true,
-            {{"entity", P::Int}, {"maxDistance", P::Float}}, {},
-            "HE::api::anticheat::expectDisplacement",
-            [](Ctx& c, const VV& a){ anticheat::expectDisplacement(c, aI(a, 0), aF(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.report", "AntiCheat", true,
-            {{"player", P::Int}, {"rule", P::String}, {"weight", P::Float}, {"detail", P::String}}, {},
-            "HE::api::anticheat::report",
-            [](Ctx& c, const VV& a){ anticheat::report(c, aI(a, 0), aS(a, 1), aF(a, 2), aS(a, 3)); return VV{}; } });
-        t.push_back({ "anticheat.setPlayerLabel", "AntiCheat", true,
-            {{"player", P::Int}, {"label", P::String}}, {},
-            "HE::api::anticheat::setPlayerLabel",
-            [](Ctx& c, const VV& a){ anticheat::setPlayerLabel(c, aI(a, 0), aS(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.respond", "AntiCheat", true,
-            {{"reportId", P::Int}, {"response", P::Int}}, {},
-            "HE::api::anticheat::respond",
-            [](Ctx& c, const VV& a){ anticheat::respond(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.kick", "AntiCheat", true,
-            {{"player", P::Int}, {"reasonCode", P::Int}}, {},
-            "HE::api::anticheat::kick",
-            [](Ctx& c, const VV& a){ anticheat::kick(c, aI(a, 0), aI(a, 1)); return VV{}; } });
-        t.push_back({ "anticheat.reportLevel", "AntiCheat", false, {{"reportId", P::Int}}, {{"level", P::Int}},
-            "HE::api::anticheat::reportLevel",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportLevel(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportRule", "AntiCheat", false, {{"reportId", P::Int}}, {{"rule", P::String}},
-            "HE::api::anticheat::reportRule",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(anticheat::reportRule(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportPlayer", "AntiCheat", false, {{"reportId", P::Int}}, {{"player", P::Int}},
-            "HE::api::anticheat::reportPlayer",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportPlayer(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportEntity", "AntiCheat", false, {{"reportId", P::Int}}, {{"entity", P::Int}},
-            "HE::api::anticheat::reportEntity",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportEntity(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportScore", "AntiCheat", false, {{"reportId", P::Int}}, {{"score", P::Float}},
-            "HE::api::anticheat::reportScore",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(anticheat::reportScore(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportDetail", "AntiCheat", false, {{"reportId", P::Int}}, {{"detail", P::String}},
-            "HE::api::anticheat::reportDetail",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(anticheat::reportDetail(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.reportReason", "AntiCheat", false, {{"reportId", P::Int}}, {{"reasonCode", P::Int}},
-            "HE::api::anticheat::reportReason",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(anticheat::reportReason(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.playerScore", "AntiCheat", false, {{"player", P::Int}}, {{"score", P::Float}},
-            "HE::api::anticheat::playerScore",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(anticheat::playerScore(c, aI(a, 0))) }; } });
-        t.push_back({ "anticheat.isEnabled", "AntiCheat", false, {}, {{"enabled", P::Bool}},
-            "HE::api::anticheat::isEnabled",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(anticheat::isEnabled(c)) }; } });
+            // Navigation: the destination is a WORLD point (the NavMesh is baked in world space).
+            row("Gameplay.Navigation.moveTo", "Navigation", true, { entityIn, {"destination", P::Vec3} },
+                {{"started", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::moveTo(ent(a, 0), aV3(a, 1))) }; });
+            row("Gameplay.Navigation.stop", "Navigation", true, { entityIn }, {},
+                [ent](Ctx&, const VV& a){ Na::stop(ent(a, 0)); return VV{}; });
+            row("Gameplay.Navigation.isMoving", "Navigation", false, { entityIn }, {{"moving", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::isMoving(ent(a, 0))) }; });
+            row("Gameplay.Navigation.hasPath", "Navigation", false, { entityIn }, {{"hasPath", P::Bool}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Na::hasPath(ent(a, 0))) }; });
+            row("Gameplay.Navigation.remainingDistance", "Navigation", false, { entityIn }, {{"distance", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Na::remainingDistance(ent(a, 0))) }; });
+            row("Gameplay.Navigation.setSpeed", "Navigation", true, { entityIn, {"speed", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Na::setSpeed(ent(a, 0), aF(a, 1)); return VV{}; });
 
-        // ── Multiplayer (docs/gameplay-replication-plan.md §7.1) ──
-        t.push_back({ "net.host", "Multiplayer", true,
-            {{"port", P::Int}, {"displayName", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::host",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::host(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.joinDirect", "Multiplayer", true,
-            {{"address", P::String}, {"port", P::Int}, {"code", P::String},
-             {"displayName", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::joinDirect",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::joinDirect(c, aS(a, 0), aI(a, 1), aS(a, 2), aS(a, 3))) }; } });
-        t.push_back({ "net.joinLan", "Multiplayer", true,
-            {{"index", P::Int}, {"code", P::String}, {"displayName", P::String}},
-            {{"ok", P::Bool}},
-            "HE::api::net::joinLan",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::joinLan(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "net.leave", "Multiplayer", true, {}, {},
-            "HE::api::net::leave",
-            [](Ctx& c, const VV&){ net::leave(c); return VV{}; } });
-        t.push_back({ "net.status", "Multiplayer", false, {}, {{"status", P::Int}},
-            "HE::api::net::status",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::status(c)) }; } });
-        t.push_back({ "net.lastError", "Multiplayer", false, {}, {{"error", P::String}},
-            "HE::api::net::lastError",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::lastError(c)) }; } });
-        t.push_back({ "net.sessionId", "Multiplayer", false, {}, {{"sessionId", P::String}},
-            "HE::api::net::sessionId",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::sessionId(c)) }; } });
-        t.push_back({ "net.joinCode", "Multiplayer", false, {}, {{"code", P::String}},
-            "HE::api::net::joinCode",
-            [](Ctx& c, const VV&){ return VV{ Value::ofString(net::joinCode(c)) }; } });
-        t.push_back({ "net.refreshLan", "Multiplayer", true, {}, {},
-            "HE::api::net::refreshLan",
-            [](Ctx& c, const VV&){ net::refreshLan(c); return VV{}; } });
-        t.push_back({ "net.lanSessionCount", "Multiplayer", false, {}, {{"count", P::Int}},
-            "HE::api::net::lanSessionCount",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::lanSessionCount(c)) }; } });
-        t.push_back({ "net.lanSessionName", "Multiplayer", false, {{"index", P::Int}},
-            {{"name", P::String}},
-            "HE::api::net::lanSessionName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(net::lanSessionName(c, aI(a, 0))) }; } });
-        t.push_back({ "net.lanSessionPlayers", "Multiplayer", false, {{"index", P::Int}},
-            {{"players", P::Int}},
-            "HE::api::net::lanSessionPlayers",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::lanSessionPlayers(c, aI(a, 0))) }; } });
-        t.push_back({ "net.isAuthority", "Multiplayer", false, {}, {{"isAuthority", P::Bool}},
-            "HE::api::net::isAuthority",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(net::isAuthority(c)) }; } });
-        t.push_back({ "net.isClient", "Multiplayer", false, {}, {{"isClient", P::Bool}},
-            "HE::api::net::isClient",
-            [](Ctx& c, const VV&){ return VV{ Value::ofBool(net::isClient(c)) }; } });
-        t.push_back({ "net.localPlayer", "Multiplayer", false, {}, {{"player", P::Int}},
-            "HE::api::net::localPlayer",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::localPlayer(c)) }; } });
-        t.push_back({ "net.playerCount", "Multiplayer", false, {}, {{"count", P::Int}},
-            "HE::api::net::playerCount",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::playerCount(c)) }; } });
-        t.push_back({ "net.playerAt", "Multiplayer", false, {{"index", P::Int}},
-            {{"player", P::Int}},
-            "HE::api::net::playerAt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::playerAt(c, aI(a, 0))) }; } });
-        t.push_back({ "net.playerName", "Multiplayer", false, {{"player", P::Int}},
-            {{"name", P::String}},
-            "HE::api::net::playerName",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(net::playerName(c, aI(a, 0))) }; } });
-        t.push_back({ "net.ping", "Multiplayer", false, {{"player", P::Int}}, {{"ms", P::Float}},
-            "HE::api::net::ping",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(net::ping(c, aI(a, 0))) }; } });
-        t.push_back({ "net.kick", "Multiplayer", true, {{"player", P::Int}}, {},
-            "HE::api::net::kick",
-            [](Ctx& c, const VV& a){ net::kick(c, aI(a, 0)); return VV{}; } });
-        t.push_back({ "net.ownerOf", "Multiplayer", false, {{"entity", P::Int}},
-            {{"player", P::Int}},
-            "HE::api::net::ownerOf",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(net::ownerOf(c, aI(a, 0))) }; } });
-        t.push_back({ "net.isLocallyControlled", "Multiplayer", false, {{"entity", P::Int}},
-            {{"local", P::Bool}},
-            "HE::api::net::isLocallyControlled",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::isLocallyControlled(c, aI(a, 0))) }; } });
-        t.push_back({ "net.localCharacter", "Multiplayer", false, {}, {{"entity", P::Int}},
-            "HE::api::net::localCharacter",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::localCharacter(c)) }; } });
+            // Player: both handles are object references (Ref pins), so a graph wires
+            // Get Self and Create Object into them as before. The ones taking a Player
+            // first are its member surface too (HorizonCode.h engineClasses()).
+            const ApiParam playerIn = handleP("player", "Player", P::Ref);
+            const ApiParam characterIn = handleP("character", "PlayerCharacter", P::Ref);
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            auto ch = [](const VV& a, size_t k) { return ::Engine::PlayerCharacter(aR(a, k)); };
+            row("Gameplay.Player.possess", "Player", true, { playerIn, characterIn }, {},
+                [pl, ch](Ctx&, const VV& a){ Pl::possess(pl(a, 0), ch(a, 1)); return VV{}; });
+            row("Gameplay.Player.unpossess", "Player", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Pl::unpossess(pl(a, 0)); return VV{}; });
+            row("Gameplay.Player.possessed", "Player", false, { playerIn }, { characterIn },
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::possessed(pl(a, 0)).id()) }; });
+            row("Gameplay.Player.controllerOf", "Player", false, { characterIn }, { playerIn },
+                [ch](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::controllerOf(ch(a, 0)).id()) }; });
+            row("Gameplay.Player.localPlayer", "Player", false, {{"index", P::Int}}, { playerIn },
+                [](Ctx&, const VV& a){ return VV{ Value::ofRef(Pl::localPlayer(aI(a, 0)).id()) }; });
+            row("Gameplay.Player.localCount", "Player", false, {}, {{"count", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(Pl::localCount()) }; });
+            row("Gameplay.Player.localCharacter", "Player", false, {}, { characterIn },
+                [](Ctx&, const VV&){ return VV{ Value::ofRef(Pl::localCharacter().id()) }; });
+            row("Gameplay.Player.isLocal", "Player", false, { playerIn }, {{"local", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Pl::isLocal(pl(a, 0))) }; });
+            row("Gameplay.Player.index", "Player", false, { playerIn }, {{"index", P::Int}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofInt(Pl::index(pl(a, 0))) }; });
+        }
+        {
+            // Rendering: the main camera, materials and particle effects (Rendering.md).
+            namespace Cam = ::Engine::Rendering::Camera;
+            namespace Mat = ::Engine::Rendering::Material;
+            namespace Fx  = ::Engine::Rendering::Effects;
+            auto handleP = [](const char* name, const char* handle)
+            {
+                ApiParam p{ name, P::Int };
+                p.handle = handle;
+                return p;
+            };
+            // The rig's target and a blend's camera are Entities, but not named
+            // "entity": 0 there means "the possessed player" / nothing, never Self.
+            const ApiParam entityIn  = handleP("entity", "Entity");
+            const ApiParam targetIn  = handleP("target", "Entity");
+            const ApiParam cameraIn  = handleP("camera", "Entity");
+            const ApiParam targetOut = handleP("target", "Entity");
+            const ApiParam shakeIn   = handleP("shake", "CameraShake");
+            const ApiParam shakeOut  = handleP("shake", "CameraShake");
+            const ApiParam emitterIn  = handleP("emitter", "ParticleEmitter");
+            const ApiParam emitterOut = handleP("emitter", "ParticleEmitter");
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
 
-        // ── Replicated variables (plan §6.1) ──
-        // Sixteen rows and not one generic pair, for the reason the savegame
-        // group has the same shape: a typed-pin graph has no "any" pin, and the
-        // declared type is also what a client checks an arriving value against.
-        // A HorizonCode class needs none of these — its checkbox IS the
-        // declaration — so these exist for Lua, Python and the native module.
-        t.push_back({ "net.declareVarBool", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Bool}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarBool(c, aI(a, 0), aS(a, 1), aB(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarInt", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Int}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarInt(c, aI(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarFloat", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Float}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarFloat(c, aI(a, 0), aS(a, 1), aF(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarString", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::String}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarString(c, aI(a, 0), aS(a, 1), aS(a, 2), aB(a, 3))) }; } });
-        t.push_back({ "net.declareVarVec3", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"initial", P::Vec3}, {"notify", P::Bool}},
-            {{"ok", P::Bool}},
-            "HE::api::net::declareVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::declareVarVec3(c, aI(a, 0), aS(a, 1), aV3(a, 2), aB(a, 3))) }; } });
+            t.push_back({ "Rendering.Camera.position", "Camera", false, {}, {{"position", P::Vec3}},
+                "Engine::Rendering::Camera::position",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::position()) }; } });
+            t.push_back({ "Rendering.Camera.setPosition", "Camera", true, {{"position", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setPosition",
+                [](Ctx&, const VV& a){ Cam::setPosition(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rotation", "Camera", false, {}, {{"rotation", P::Vec3}},
+                "Engine::Rendering::Camera::rotation",
+                [](Ctx&, const VV&){ return VV{ v3(Cam::rotation()) }; } });
+            t.push_back({ "Rendering.Camera.setRotation", "Camera", true, {{"rotation", P::Vec3}}, {},
+                "Engine::Rendering::Camera::setRotation",
+                [](Ctx&, const VV& a){ Cam::setRotation(aV3(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.fov", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::fov",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::fov()) }; } });
+            t.push_back({ "Rendering.Camera.setFov", "Camera", true, {{"degrees", P::Float}}, {},
+                "Engine::Rendering::Camera::setFov",
+                [](Ctx&, const VV& a){ Cam::setFov(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.hasRig", "Camera", false, {}, {{"has", P::Bool}},
+                "Engine::Rendering::Camera::hasRig",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::hasRig()) }; } });
+            t.push_back({ "Rendering.Camera.setRigMode", "Camera", true, { engineEnumP<Cam::CameraRigMode>("mode") }, {},
+                "Engine::Rendering::Camera::setRigMode",
+                [](Ctx&, const VV& a){ Cam::setRigMode(aE<Cam::CameraRigMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rigMode", "Camera", false, {}, { engineEnumP<Cam::CameraRigMode>("mode") },
+                "Engine::Rendering::Camera::rigMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Cam::rigMode()) }; } });
+            t.push_back({ "Rendering.Camera.setRigTarget", "Camera", true, { targetIn }, {},
+                "Engine::Rendering::Camera::setRigTarget",
+                [ent](Ctx&, const VV& a){ Cam::setRigTarget(ent(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.rigTarget", "Camera", false, {}, { targetOut },
+                "Engine::Rendering::Camera::rigTarget",
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(static_cast<int>(Cam::rigTarget().id())) }; } });
+            t.push_back({ "Rendering.Camera.setArmLength", "Camera", true, {{"length", P::Float}}, {},
+                "Engine::Rendering::Camera::setArmLength",
+                [](Ctx&, const VV& a){ Cam::setArmLength(aF(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.armLength", "Camera", false, {}, {{"length", P::Float}},
+                "Engine::Rendering::Camera::armLength",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::armLength()) }; } });
+            t.push_back({ "Rendering.Camera.setTargetYawMode", "Camera", true, { engineEnumP<Cam::CameraTargetYawMode>("mode") }, {},
+                "Engine::Rendering::Camera::setTargetYawMode",
+                [](Ctx&, const VV& a){ Cam::setTargetYawMode(aE<Cam::CameraTargetYawMode>(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.targetYawMode", "Camera", false, {}, { engineEnumP<Cam::CameraTargetYawMode>("mode") },
+                "Engine::Rendering::Camera::targetYawMode",
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Cam::targetYawMode()) }; } });
+            t.push_back({ "Rendering.Camera.rigYaw", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::rigYaw",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::rigYaw()) }; } });
+            t.push_back({ "Rendering.Camera.rigPitch", "Camera", false, {}, {{"degrees", P::Float}},
+                "Engine::Rendering::Camera::rigPitch",
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Cam::rigPitch()) }; } });
+            t.push_back({ "Rendering.Camera.addYawPitch", "Camera", true, {{"deltaYaw", P::Float}, {"deltaPitch", P::Float}}, {},
+                "Engine::Rendering::Camera::addYawPitch",
+                [](Ctx&, const VV& a){ Cam::addYawPitch(aF(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.setLagEnabled", "Camera", true, {{"enabled", P::Bool}}, {},
+                "Engine::Rendering::Camera::setLagEnabled",
+                [](Ctx&, const VV& a){ Cam::setLagEnabled(aB(a, 0)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.isLagEnabled", "Camera", false, {}, {{"enabled", P::Bool}},
+                "Engine::Rendering::Camera::isLagEnabled",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::isLagEnabled()) }; } });
+            t.push_back({ "Rendering.Camera.setLagSpeeds", "Camera", true, {{"position", P::Float}, {"rotation", P::Float}}, {},
+                "Engine::Rendering::Camera::setLagSpeeds",
+                [](Ctx&, const VV& a){ Cam::setLagSpeeds(aF(a, 0), aF(a, 1)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.snapRig", "Camera", true, {}, {},
+                "Engine::Rendering::Camera::snapRig",
+                [](Ctx&, const VV&){ Cam::snapRig(); return VV{}; } });
+            t.push_back({ "Rendering.Camera.playShake", "Camera", true, { engineEnumP<Cam::ShakePreset>("preset") }, { shakeOut },
+                "Engine::Rendering::Camera::playShake",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Cam::playShake(aE<Cam::ShakePreset>(a, 0)).id())) }; } });
+            // C++ has it as the playShake(asset) overload; a row names one distinct
+            // function, so the row (and the scripts) use its playShakeAsset twin.
+            t.push_back({ "Rendering.Camera.playShakeAsset", "Camera", true, { assetP("shake", HE::AssetType::CameraShake) }, { shakeOut },
+                "Engine::Rendering::Camera::playShakeAsset",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Cam::playShakeAsset(aS(a, 0)).id())) }; } });
+            t.push_back({ "Rendering.Camera.stopAllShakes", "Camera", true, {}, {},
+                "Engine::Rendering::Camera::stopAllShakes",
+                [](Ctx&, const VV&){ Cam::stopAllShakes(); return VV{}; } });
+            t.push_back({ "Rendering.Camera.kickFov", "Camera", true, {{"degrees", P::Float}, {"attack", P::Float}, {"hold", P::Float}, {"decay", P::Float}}, {},
+                "Engine::Rendering::Camera::kickFov",
+                [](Ctx&, const VV& a){ Cam::kickFov(aF(a, 0), aF(a, 1), aF(a, 2), aF(a, 3)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.blendTo", "Camera", true,
+                { cameraIn, {"seconds", P::Float}, engineEnumP<Cam::CameraBlendCurve>("curve") }, {},
+                "Engine::Rendering::Camera::blendTo",
+                [ent](Ctx&, const VV& a){ Cam::blendTo(ent(a, 0), aF(a, 1), aE<Cam::CameraBlendCurve>(a, 2)); return VV{}; } });
+            t.push_back({ "Rendering.Camera.isBlending", "Camera", false, {}, {{"blending", P::Bool}},
+                "Engine::Rendering::Camera::isBlending",
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(Cam::isBlending()) }; } });
+            t.push_back({ "Rendering.Camera.CameraShake.stop", "Camera", true, { shakeIn }, {},
+                "Engine::Rendering::Camera::CameraShake::stop",
+                [](Ctx&, const VV& a){ Cam::CameraShake::stop(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Camera.CameraShake.isPlaying", "Camera", false, { shakeIn }, {{"playing", P::Bool}},
+                "Engine::Rendering::Camera::CameraShake::isPlaying",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Cam::CameraShake::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
 
-        t.push_back({ "net.setVarBool", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Bool}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarBool(c, aI(a, 0), aS(a, 1), aB(a, 2))) }; } });
-        t.push_back({ "net.setVarInt", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Int}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarInt(c, aI(a, 0), aS(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "net.setVarFloat", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Float}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarFloat(c, aI(a, 0), aS(a, 1), aF(a, 2))) }; } });
-        t.push_back({ "net.setVarString", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarString(c, aI(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "net.setVarVec3", "Multiplayer", true,
-            {{"entity", P::Int}, {"name", P::String}, {"value", P::Vec3}}, {{"ok", P::Bool}},
-            "HE::api::net::setVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::setVarVec3(c, aI(a, 0), aS(a, 1), aV3(a, 2))) }; } });
+            t.push_back({ "Rendering.Material.param", "Material", false, { entityIn, {"name", P::String} }, {{"value", P::Color}},
+                "Engine::Rendering::Material::param",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofColor(Mat::param(ent(a, 0), aS(a, 1))) }; } });
+            t.push_back({ "Rendering.Material.setParam", "Material", true,
+                { entityIn, {"name", P::String}, {"value", P::Color} }, {{"ok", P::Bool}},
+                "Engine::Rendering::Material::setParam",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofBool(Mat::setParam(ent(a, 0), aS(a, 1), aV4(a, 2))) }; } });
 
-        t.push_back({ "net.getVarBool", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Bool}},
-            "HE::api::net::getVarBool",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::getVarBool(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarInt", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Int}},
-            "HE::api::net::getVarInt",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofInt(
-                net::getVarInt(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarFloat", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Float}},
-            "HE::api::net::getVarFloat",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofFloat(
-                net::getVarFloat(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarString", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::String}},
-            "HE::api::net::getVarString",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(
-                net::getVarString(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.getVarVec3", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"value", P::Vec3}},
-            "HE::api::net::getVarVec3",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofVec3(
-                net::getVarVec3(c, aI(a, 0), aS(a, 1))) }; } });
-        // ── Remote calls (plan §7.2) ──
-        // The EXPLICIT form. For HorizonCode the implicit one is the mode at the
-        // function header, and these three carry no arguments on purpose: a pin
-        // has a type, and a call's argument list does not have one shape. Lua
-        // and Python reach the same router variadically, through a hand-written
-        // binding that the generic dispatcher cannot express.
-        t.push_back({ "net.callServer", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::callServer",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callServer(c, aI(a, 0), aS(a, 1), {})) }; } });
-        t.push_back({ "net.callClient", "Multiplayer", true,
-            {{"player", P::Int}, {"entity", P::Int}, {"function", P::String}},
-            {{"ok", P::Bool}},
-            "HE::api::net::callClient",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callClient(c, aI(a, 0), aI(a, 1), aS(a, 2), {})) }; } });
-        t.push_back({ "net.callAllClients", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::callAllClients",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::callAllClients(c, aI(a, 0), aS(a, 1), {})) }; } });
-        t.push_back({ "net.allowAnyClient", "Multiplayer", true,
-            {{"entity", P::Int}, {"function", P::String}}, {{"ok", P::Bool}},
-            "HE::api::net::allowAnyClient",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::allowAnyClient(c, aI(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "net.rpcSender", "Multiplayer", false, {}, {{"player", P::Int}},
-            "HE::api::net::rpcSender",
-            [](Ctx& c, const VV&){ return VV{ Value::ofInt(net::rpcSender(c)) }; } });
+            // Effects: the emitter is a handle (its id is the entity's), so a
+            // trail's play next to it can never be the same node.
+            t.push_back({ "Rendering.Effects.particleEmitter", "Effects", false, { entityIn }, { emitterOut },
+                "Engine::Rendering::Effects::particleEmitter",
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofInt(static_cast<int>(Fx::particleEmitter(ent(a, 0)).id())) }; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.play", "Effects", true, { emitterIn }, {},
+                "Engine::Rendering::Effects::ParticleEmitter::play",
+                [](Ctx&, const VV& a){ Fx::ParticleEmitter::play(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.stop", "Effects", true, { emitterIn }, {},
+                "Engine::Rendering::Effects::ParticleEmitter::stop",
+                [](Ctx&, const VV& a){ Fx::ParticleEmitter::stop(static_cast<uint32_t>(aI(a, 0))); return VV{}; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.burst", "Effects", true, { emitterIn, {"count", P::Int} }, {{"emitted", P::Int}},
+                "Engine::Rendering::Effects::ParticleEmitter::burst",
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(Fx::ParticleEmitter::burst(static_cast<uint32_t>(aI(a, 0)), aI(a, 1))) }; } });
+            t.push_back({ "Rendering.Effects.ParticleEmitter.isPlaying", "Effects", false, { emitterIn }, {{"playing", P::Bool}},
+                "Engine::Rendering::Effects::ParticleEmitter::isPlaying",
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Fx::ParticleEmitter::isPlaying(static_cast<uint32_t>(aI(a, 0)))) }; } });
+        }
 
-        t.push_back({ "net.hasVar", "Multiplayer", false,
-            {{"entity", P::Int}, {"name", P::String}}, {{"declared", P::Bool}},
-            "HE::api::net::hasVar",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                net::hasVar(c, aI(a, 0), aS(a, 1))) }; } });
+        // Engine::Input: the devices of this frame, the project's actions per
+        // player, and the routing between game and UI (Input.md). The apps push
+        // the snapshot each frame, so the getters are pure.
+        {
+            namespace In = ::Engine::Input;
+            namespace Ac = ::Engine::Input::Actions;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto en = [](const VV& a, size_t k) { return aI(a, k); };
+            row("Input.Keyboard.isDown", "Keyboard", false, { engineEnumP<In::Key>("key") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){ return VV{ Value::ofBool(In::Keyboard::isDown(static_cast<In::Key>(en(a, 0)))) }; });
 
-        // HorizonCode variables from outside a graph (plan §4.5). `entity` is
-        // the SUBSCRIBER — the entity whose Lua/Python script hears
-        // onChanged_<Var> — so it takes the Self default like every leading
-        // entity; `target` is whose variable (0 = the Game Instance).
-        t.push_back({ "hc.watch", "Variable Watch", true,
-            {{"entity", P::Int}, {"target", P::Int}, {"variable", P::String}}, {{"ok", P::Bool}},
-            "HE::api::hc::watch",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(
-                hc::watch(c, aI(a, 0), aI(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "hc.unwatch", "Variable Watch", true,
-            {{"entity", P::Int}, {"target", P::Int}, {"variable", P::String}}, {},
-            "HE::api::hc::unwatch",
-            [](Ctx& c, const VV& a){ hc::unwatch(c, aI(a, 0), aI(a, 1), aS(a, 2)); return VV{}; } });
-        t.push_back({ "hc.getJson", "Variable Watch", false,
-            {{"target", P::Int}, {"variable", P::String}}, {{"json", P::String}},
-            "HE::api::hc::getJson",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofString(
-                hc::getJson(c, aI(a, 0), aS(a, 1))) }; } });
+            row("Input.Mouse.isDown", "Mouse", false, { engineEnumP<In::MouseButton>("button") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Mouse::isDown(static_cast<In::MouseButton>(en(a, 0)))) }; });
+            row("Input.Mouse.position", "Mouse", false, {}, {{"position", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::position()) }; });
+            row("Input.Mouse.delta", "Mouse", false, {}, {{"delta", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::delta()) }; });
+            row("Input.Mouse.scrollDelta", "Mouse", false, {}, {{"scroll", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::scrollDelta()) }; });
 
-        // Savegames: ONE active template-shaped document (see the header block).
-        // create/load resolve the SaveGameTemplate through the Ctx's content
-        // manager; field access validates against it and fails LOUD.
-        t.push_back({ "save.create", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::create",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(save::create(aS(a, 0), c.content)) }; } });
-        t.push_back({ "save.load", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::load",
-            [](Ctx& c, const VV& a){ return VV{ Value::ofBool(save::load(aS(a, 0), c.content)) }; } });
-        t.push_back({ "save.write", "Save", true, {}, {{"ok", P::Bool}}, "HE::api::save::write",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(save::write()) }; } });
-        t.push_back({ "save.close", "Save", true, {}, {}, "HE::api::save::close",
-            [](Ctx&, const VV&){ save::close(); return VV{}; } });
-        t.push_back({ "save.activeId", "Save", false, {}, {{"id", P::String}}, "HE::api::save::activeId",
-            [](Ctx&, const VV&){ return VV{ Value::ofString(save::activeId()) }; } });
-        t.push_back({ "save.list", "Save", false, {}, {{"ids", P::String, /*isArray=*/true}}, "HE::api::save::list",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& id : save::list()) arr.items.push_back(Value::ofString(std::move(id)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "save.exists", "Save", false, {{"id", P::String}}, {{"exists", P::Bool}}, "HE::api::save::exists",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::exists(aS(a, 0))) }; } });
-        t.push_back({ "save.delete", "Save", true, {{"id", P::String}}, {{"ok", P::Bool}}, "HE::api::save::remove",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::remove(aS(a, 0))) }; } });
-        t.push_back({ "save.fields", "Save", false, {}, {{"names", P::String, /*isArray=*/true}}, "HE::api::save::fields",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& n : save::fields()) arr.items.push_back(Value::ofString(std::move(n)));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "save.setNumber", "Save", true, {{"field", P::String}, {"value", P::Float}}, {{"ok", P::Bool}}, "HE::api::save::setNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setNumber(aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "save.getNumber", "Save", false, {{"field", P::String}, {"default", P::Float}}, {{"value", P::Float}}, "HE::api::save::getNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(save::getNumber(aS(a, 0), aF(a, 1))) }; } });
-        t.push_back({ "save.setString", "Save", true, {{"field", P::String}, {"value", P::String}}, {{"ok", P::Bool}}, "HE::api::save::setString",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setString(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "save.getString", "Save", false, {{"field", P::String}, {"default", P::String}}, {{"value", P::String}}, "HE::api::save::getString",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(save::getString(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "save.setBool", "Save", true, {{"field", P::String}, {"value", P::Bool}}, {{"ok", P::Bool}}, "HE::api::save::setBool",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setBool(aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "save.getBool", "Save", false, {{"field", P::String}, {"default", P::Bool}}, {{"value", P::Bool}}, "HE::api::save::getBool",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::getBool(aS(a, 0), aB(a, 1))) }; } });
-        t.push_back({ "save.setStruct", "Save", true, {{"field", P::String}, {"value", P::Struct}}, {{"ok", P::Bool}}, "HE::api::save::setStructV",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(save::setStructV(aS(a, 0), a.size() > 1 ? a[1] : Value{})) }; } });
-        t.push_back({ "save.getStruct", "Save", false, {{"field", P::String}}, {{"value", P::Struct}}, "HE::api::save::getStructV",
-            [](Ctx&, const VV& a){ return VV{ save::getStructV(aS(a, 0)) }; } });
+            row("Input.Gamepad.isConnected", "Gamepad", false, {}, {{"connected", P::Bool}},
+                [](Ctx&, const VV&){ return VV{ Value::ofBool(In::Gamepad::isConnected()) }; });
+            row("Input.Gamepad.isDown", "Gamepad", false, { engineEnumP<In::GamepadButton>("button") }, {{"down", P::Bool}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Gamepad::isDown(static_cast<In::GamepadButton>(en(a, 0)))) }; });
+            row("Input.Gamepad.axis", "Gamepad", false, { engineEnumP<In::GamepadAxis>("axis") }, {{"value", P::Float}},
+                [en](Ctx&, const VV& a){
+                    return VV{ Value::ofFloat(In::Gamepad::axis(static_cast<In::GamepadAxis>(en(a, 0)))) }; });
+            row("Input.Gamepad.rumble", "Gamepad", true,
+                {{"low", P::Float}, {"high", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(In::Gamepad::rumble(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Input.Gamepad.rumbleTriggers", "Gamepad", true,
+                {{"left", P::Float}, {"right", P::Float}, {"duration", P::Float}}, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(In::Gamepad::rumbleTriggers(aF(a, 0), aF(a, 1), aF(a, 2))) }; });
+            row("Input.Gamepad.stopRumble", "Gamepad", true, {}, {},
+                [](Ctx&, const VV&){ In::Gamepad::stopRumble(); return VV{}; });
 
-        // Scene transitions (deferred; the app runtime executes the requests).
-        // "hidden": unwired = false = present immediately (today's behavior); true
-        // defers presentation — a hidden zone loads invisible until Show Zone, a
-        // hidden level PRELOADS and swaps in on Activate.
-        t.push_back({ "scene.load", "Scene", true, {{"scene", P::String}, {"hidden", P::Bool}}, {}, "HE::api::scene::load",
-            [](Ctx&, const VV& a){ scene::load(aS(a, 0), aB(a, 1)); return VV{}; } });
-        t.push_back({ "scene.loadAdditive", "Scene", true,
-            {{"scene", P::String}, {"hidden", P::Bool}, {"position", P::Color}}, {{"zone", P::Int}}, "HE::api::scene::loadAdditive",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(scene::loadAdditive(aS(a, 0), aB(a, 1), aV3(a, 2))) }; } });
-        t.push_back({ "scene.unloadZone", "Scene", true, {{"zone", P::Int}}, {}, "HE::api::scene::unloadZone",
-            [](Ctx&, const VV& a){ scene::unloadZone(aI(a, 0)); return VV{}; } });
-        t.push_back({ "scene.activate", "Scene", true, {}, {}, "HE::api::scene::activate",
-            [](Ctx&, const VV&){ scene::activate(); return VV{}; } });
-        t.push_back({ "scene.hasPendingLevel", "Scene", false, {}, {{"pending", P::Bool}}, "HE::api::scene::hasPendingLevel",
-            [](Ctx&, const VV&){ return VV{ Value::ofBool(scene::hasPendingLevel()) }; } });
-        // Show/Hide/Move queue as requests so they order correctly with a Load
-        // Additive in the SAME exec chain (the load itself is deferred).
-        t.push_back({ "scene.showZone", "Scene", true, {{"zone", P::Int}}, {}, "HE::api::scene::showZone",
-            [](Ctx&, const VV& a){ scene::showZone(aI(a, 0)); return VV{}; } });
-        t.push_back({ "scene.hideZone", "Scene", true, {{"zone", P::Int}}, {}, "HE::api::scene::hideZone",
-            [](Ctx&, const VV& a){ scene::hideZone(aI(a, 0)); return VV{}; } });
-        t.push_back({ "scene.zonePosition", "Scene", false, {{"zone", P::Int}}, {{"position", P::Vec3}}, "HE::api::scene::zonePosition",
-            [](Ctx& c, const VV& a){ return VV{ v3(scene::zonePosition(c, aI(a, 0))) }; } });
-        t.push_back({ "scene.setZonePosition", "Scene", true, {{"zone", P::Int}, {"position", P::Vec3}}, {}, "HE::api::scene::requestZonePosition",
-            [](Ctx&, const VV& a){ scene::requestZonePosition(aI(a, 0), aV3(a, 1)); return VV{}; } });
-        t.push_back({ "scene.zoneScene", "Scene", false, {{"zone", P::Int}}, {{"scene", P::String}}, "HE::api::scene::zoneScene",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(scene::zoneScene(aI(a, 0))) }; } });
-        t.push_back({ "scene.loadedZones", "Scene", false, {}, {{"zones", P::Int, /*isArray=*/true}}, "HE::api::scene::loadedZones",
-            [](Ctx&, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::Int;
-                for (int z : scene::loadedZones()) arr.items.push_back(Value::ofInt(z));
-                return VV{ std::move(arr) }; } });
-        t.push_back({ "scene.available", "Scene", false, {}, {{"scenes", P::String, /*isArray=*/true}}, "HE::api::scene::availableScenes",
-            [](Ctx& c, const VV&){
-                Value arr; arr.isArray = true; arr.type = P::String;
-                for (auto& s : scene::availableScenes(c)) arr.items.push_back(Value::ofString(std::move(s)));
-                return VV{ std::move(arr) }; } });
+            // Actions: the player comes last, an object reference (Ref pin);
+            // unwired or left off in Lua/Python it is local player 1.
+            ApiParam playerIn{ "player", P::Ref };
+            playerIn.handle = "Player";
+            const ApiParam actionIn{ "action", P::String };
+            const ApiParam deviceIn = engineEnumP<In::InputDevice>("device");
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            row("Input.Actions.isDown", "Actions", false, { actionIn, playerIn }, {{"down", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::isDown(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.wasPressed", "Actions", false, { actionIn, playerIn }, {{"pressed", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::wasPressed(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.wasReleased", "Actions", false, { actionIn, playerIn }, {{"released", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::wasReleased(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.axis", "Actions", false, { actionIn, playerIn }, {{"value", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ac::axis(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.axis2D", "Actions", false, { actionIn, playerIn }, {{"value", P::Vec2}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofVec2(Ac::axis2D(aS(a, 0), pl(a, 1))) }; });
+            row("Input.Actions.beginRebind", "Actions", true, { actionIn, deviceIn, playerIn }, {{"ok", P::Bool}},
+                [pl, en](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(Ac::beginRebind(aS(a, 0), static_cast<In::InputDevice>(en(a, 1)), pl(a, 2))) }; });
+            row("Input.Actions.cancelRebind", "Actions", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Ac::cancelRebind(pl(a, 0)); return VV{}; });
+            row("Input.Actions.isRebinding", "Actions", false, { playerIn }, {{"rebinding", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::isRebinding(pl(a, 0))) }; });
+            row("Input.Actions.rebindConflicts", "Actions", false, { playerIn }, {{"actions", P::String, /*isArray=*/true}},
+                [pl](Ctx&, const VV& a){
+                    Value arr = Value::ofArray(P::String);
+                    for (const std::string& s : Ac::rebindConflicts(pl(a, 0))) arr.items.push_back(Value::ofString(s));
+                    return VV{ std::move(arr) }; });
+            row("Input.Actions.bindingName", "Actions", false, { actionIn, deviceIn, playerIn }, {{"name", P::String}},
+                [pl, en](Ctx&, const VV& a){
+                    return VV{ Value::ofString(Ac::bindingName(aS(a, 0), static_cast<In::InputDevice>(en(a, 1)), pl(a, 2))) }; });
+            row("Input.Actions.resetBindings", "Actions", true, { playerIn }, {},
+                [pl](Ctx&, const VV& a){ Ac::resetBindings(pl(a, 0)); return VV{}; });
+            row("Input.Actions.saveBindings", "Actions", true, { playerIn }, {{"ok", P::Bool}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofBool(Ac::saveBindings(pl(a, 0))) }; });
 
-        // String library (pure)
-        t.push_back({ "string.length", "String", false, {{"s", P::String}}, {{"length", P::Int}}, "HE::api::str::length",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(str::length(aS(a, 0))) }; } });
-        // The one a graph reaches for to route on an id. Its own row rather than
-        // an "Equals accepts strings too": the operator node's pins are Float on
-        // both sides, and widening them would change how every existing Equals
-        // in every project reads.
-        t.push_back({ "string.equals", "String", false,
-            {{"a", P::String}, {"b", P::String}}, {{"result", P::Bool}}, "HE::api::str::equals",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::equals(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.substring", "String", false,
-            {{"s", P::String}, {"start", P::Int}, {"count", P::Int}}, {{"result", P::String}}, "HE::api::str::substring",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::substring(aS(a, 0), aI(a, 1), aI(a, 2))) }; } });
-        t.push_back({ "string.contains", "String", false,
-            {{"s", P::String}, {"needle", P::String}}, {{"contains", P::Bool}}, "HE::api::str::contains",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::contains(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.find", "String", false,
-            {{"s", P::String}, {"needle", P::String}}, {{"index", P::Int}}, "HE::api::str::find",
-            [](Ctx&, const VV& a){ return VV{ Value::ofInt(str::find(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.replace", "String", false,
-            {{"s", P::String}, {"from", P::String}, {"to", P::String}}, {{"result", P::String}}, "HE::api::str::replace",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::replace(aS(a, 0), aS(a, 1), aS(a, 2))) }; } });
-        t.push_back({ "string.toUpper", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::toUpper",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::toUpper(aS(a, 0))) }; } });
-        t.push_back({ "string.toLower", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::toLower",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::toLower(aS(a, 0))) }; } });
-        t.push_back({ "string.trim", "String", false, {{"s", P::String}}, {{"result", P::String}}, "HE::api::str::trim",
-            [](Ctx&, const VV& a){ return VV{ Value::ofString(str::trim(aS(a, 0))) }; } });
-        t.push_back({ "string.startsWith", "String", false,
-            {{"s", P::String}, {"prefix", P::String}}, {{"result", P::Bool}}, "HE::api::str::startsWith",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::startsWith(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.endsWith", "String", false,
-            {{"s", P::String}, {"suffix", P::String}}, {{"result", P::Bool}}, "HE::api::str::endsWith",
-            [](Ctx&, const VV& a){ return VV{ Value::ofBool(str::endsWith(aS(a, 0), aS(a, 1))) }; } });
-        t.push_back({ "string.toNumber", "String", false, {{"s", P::String}}, {{"number", P::Float}}, "HE::api::str::toNumber",
-            [](Ctx&, const VV& a){ return VV{ Value::ofFloat(str::toNumber(aS(a, 0))) }; } });
+            // One node with the mode as an enum pin replaces the three "Set Input Mode: …".
+            row("Input.Routing.setMode", "Routing", true, { engineEnumP<In::InputMode>("mode") }, {},
+                [en](Ctx&, const VV& a){ In::Routing::setMode(static_cast<In::InputMode>(en(a, 0))); return VV{}; });
+            row("Input.Routing.mode", "Routing", false, {}, { engineEnumP<In::InputMode>("mode") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(In::Routing::mode()) }; });
+        }
+
+        // Engine::Audio: sounds by handle and the runtime bus layer (Audio.md).
+        {
+            namespace Pb = ::Engine::Audio::Playback;
+            namespace Sn = ::Engine::Audio::Playback::Sound;
+            namespace Mx = ::Engine::Audio::Mixer;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            ApiParam soundIn{ "sound", P::Int };
+            soundIn.handle = "Sound";
+            auto snd = [](const VV& a) { return ::Engine::Sound(static_cast<uint32_t>(aI(a, 0))); };
+            // Two results (answer 39): the Sound, invalid on failure, and whether it started.
+            auto played = [](const Pb::PlayResult& r) {
+                return VV{ Value::ofInt(static_cast<int>(r.sound.id())), Value::ofBool(r.success) };
+            };
+            // Lua/Python may leave the trailing arguments off; each answers its default.
+            auto fOr = [](const VV& a, size_t k, float d) { return a.size() > k ? aF(a, k) : d; };
+            row("Audio.Playback.play", "Playback", true,
+                { assetP("asset", HE::AssetType::Audio), {"volume", P::Float}, {"pitch", P::Float}, {"loop", P::Bool} },
+                { soundIn, {"success", P::Bool} },
+                [played, fOr](Ctx&, const VV& a){
+                    return played(Pb::play(aS(a, 0), fOr(a, 1, 1.0f), fOr(a, 2, 1.0f), aB(a, 3))); });
+            row("Audio.Playback.playAt", "Playback", true,
+                { assetP("asset", HE::AssetType::Audio), {"position", P::Vec3}, {"volume", P::Float},
+                  {"pitch", P::Float}, {"loop", P::Bool}, {"minDistance", P::Float}, {"maxDistance", P::Float} },
+                { soundIn, {"success", P::Bool} },
+                [played, fOr](Ctx&, const VV& a){
+                    return played(Pb::playAt(aS(a, 0), aV3(a, 1), fOr(a, 2, 1.0f), fOr(a, 3, 1.0f), aB(a, 4),
+                                             fOr(a, 5, 1.0f), fOr(a, 6, 20.0f))); });
+            row("Audio.Playback.stopAll", "Playback", true, {}, {},
+                [](Ctx&, const VV&){ Pb::stopAll(); return VV{}; });
+
+            // The Sound's own functions (sound:pause() in Lua and Python).
+            auto act = [&](const char* id, void (*fn)(::Engine::Sound)) {
+                row(id, "Sound", true, { soundIn }, {}, [snd, fn](Ctx&, const VV& a){ fn(snd(a)); return VV{}; });
+            };
+            auto askB = [&](const char* id, const char* out, bool (*fn)(::Engine::Sound)) {
+                row(id, "Sound", false, { soundIn }, {{out, P::Bool}},
+                    [snd, fn](Ctx&, const VV& a){ return VV{ Value::ofBool(fn(snd(a))) }; });
+            };
+            auto askF = [&](const char* id, const char* out, float (*fn)(::Engine::Sound)) {
+                row(id, "Sound", false, { soundIn }, {{out, P::Float}},
+                    [snd, fn](Ctx&, const VV& a){ return VV{ Value::ofFloat(fn(snd(a))) }; });
+            };
+            auto setF = [&](const char* id, const char* in, void (*fn)(::Engine::Sound, float)) {
+                row(id, "Sound", true, { soundIn, {in, P::Float} }, {},
+                    [snd, fn](Ctx&, const VV& a){ fn(snd(a), aF(a, 1)); return VV{}; });
+            };
+            act("Audio.Playback.Sound.stop", &Sn::stop);
+            act("Audio.Playback.Sound.pause", &Sn::pause);
+            act("Audio.Playback.Sound.resume", &Sn::resume);
+            askB("Audio.Playback.Sound.isPlaying", "playing", &Sn::isPlaying);
+            askB("Audio.Playback.Sound.isPaused", "paused", &Sn::isPaused);
+            setF("Audio.Playback.Sound.setVolume", "volume", &Sn::setVolume);
+            askF("Audio.Playback.Sound.volume", "volume", &Sn::volume);
+            setF("Audio.Playback.Sound.setPitch", "pitch", &Sn::setPitch);
+            askF("Audio.Playback.Sound.pitch", "pitch", &Sn::pitch);
+            row("Audio.Playback.Sound.setLooping", "Sound", true, { soundIn, {"loop", P::Bool} }, {},
+                [snd](Ctx&, const VV& a){ Sn::setLooping(snd(a), aB(a, 1)); return VV{}; });
+            askB("Audio.Playback.Sound.isLooping", "looping", &Sn::isLooping);
+            row("Audio.Playback.Sound.setPosition", "Sound", true, { soundIn, {"position", P::Vec3} }, {},
+                [snd](Ctx&, const VV& a){ Sn::setPosition(snd(a), aV3(a, 1)); return VV{}; });
+            row("Audio.Playback.Sound.position", "Sound", false, { soundIn }, {{"position", P::Vec3}},
+                [snd](Ctx&, const VV& a){ return VV{ v3(Sn::position(snd(a))) }; });
+            setF("Audio.Playback.Sound.seek", "seconds", &Sn::seek);
+            askF("Audio.Playback.Sound.time", "seconds", &Sn::time);
+            askF("Audio.Playback.Sound.length", "seconds", &Sn::length);
+
+            // The runtime layer; the bus is its name, a String pin typed for the
+            // project-bus dropdown (as Settings.Audio's).
+            ApiParam busIn{ "bus", P::String };
+            busIn.typeName = kAudioBusTypeName;
+            row("Audio.Mixer.setVolume", "Mixer", true, { busIn, {"volume", P::Float} }, {},
+                [](Ctx&, const VV& a){ Mx::setVolume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}), aF(a, 1)); return VV{}; });
+            row("Audio.Mixer.volume", "Mixer", false, { busIn }, {{"volume", P::Float}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofFloat(Mx::volume(::Engine::Audio::AudioBus(aS(a, 0), ::Engine::Audio::AudioBus::Unchecked{}))) }; });
+            // The handle itself (Audio.md "Additions"): built from a name (an
+            // unknown one warns and stays invalid), and its name and validity.
+            namespace Au = ::Engine::Audio;
+            ApiParam busOut{ "bus", P::String };
+            busOut.typeName = kAudioBusTypeName;
+            row("Audio.AudioBus.AudioBus", "AudioBus", false, { {"name", P::String} }, { busOut },
+                // The constructor warns about an unknown name (C++ does too).
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Au::AudioBus(aS(a, 0)).name()) }; });
+            row("Audio.AudioBus.name", "AudioBus", false, { busIn }, {{"name", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(aS(a, 0)) }; });
+            row("Audio.AudioBus.isValid", "AudioBus", false, { busIn }, {{"valid", P::Bool}},
+                [](Ctx&, const VV& a){
+                    return VV{ Value::ofBool(Au::AudioBus(aS(a, 0), Au::AudioBus::Unchecked{}).isValid()) }; });
+        }
+
+        // Engine::UI: live widgets and their elements (UI.md). A Widget is the
+        // object reference the Create Widget node hands out (a Ref pin), so the
+        // built-in nodes and these rows wire together; a WidgetElement is an Int.
+        {
+            using W = ::Engine::UI::Widget;
+            namespace El = ::Engine::UI::WidgetElement;
+            namespace U = ::Engine::UI;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam widgetIn = handleP("widget", "Widget", P::Ref);
+            const ApiParam elementIn = handleP("element", "WidgetElement", P::Int);
+            auto wg = [](const VV& a, size_t k) { return ::Engine::Widget(aR(a, k)); };
+            auto el = [](const VV& a, size_t k) { return ::Engine::WidgetElement(static_cast<uint32_t>(aI(a, k))); };
+            auto wOut = [](::Engine::Widget w) { return VV{ Value::ofRef(w.id()) }; };
+            auto eOut = [](::Engine::WidgetElement e) { return VV{ Value::ofInt(static_cast<int>(e.id())) }; };
+            auto en = [](const VV& a, size_t k) { return aI(a, k); };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+
+            // Lifecycle and layers.
+            row("UI.Widget.create", "Widget", true, { assetP("asset", HE::AssetType::Widget) },
+                { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::create(aS(a, 0))); });
+            row("UI.Widget.destroy", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::destroy(wg(a, 0)); return VV{}; });
+            row("UI.Widget.show", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::show(wg(a, 0)); return VV{}; });
+            row("UI.Widget.hide", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::hide(wg(a, 0)); return VV{}; });
+            row("UI.Widget.isVisible", "Widget", false, { widgetIn }, {{"visible", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::isVisible(wg(a, 0))); });
+            row("UI.Widget.setZOrder", "Widget", true, { widgetIn, {"z", P::Int} }, {},
+                [wg](Ctx&, const VV& a){ W::setZOrder(wg(a, 0), aI(a, 1)); return VV{}; });
+            row("UI.Widget.callFunction", "Widget", true, { widgetIn, {"name", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::callFunction(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.isDesignTime", "Widget", false, {}, {{"designTime", P::Bool}},
+                [B](Ctx&, const VV&){ return B(W::isDesignTime()); });
+            row("UI.Widget.showModal", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::showModal(wg(a, 0)); return VV{}; });
+            row("UI.Widget.openPopup", "Widget", true, { widgetIn, {"position", P::Vec2} }, {},
+                [wg](Ctx&, const VV& a){ W::openPopup(wg(a, 0), aV2(a, 1)); return VV{}; });
+            row("UI.Widget.openPopupAtPointer", "Widget", true, { widgetIn }, {},
+                [wg](Ctx&, const VV& a){ W::openPopupAtPointer(wg(a, 0)); return VV{}; });
+            row("UI.Widget.closeTopLayer", "Widget", true, {}, {{"closed", P::Bool}},
+                [B](Ctx&, const VV&){ return B(W::closeTopLayer()); });
+
+            // Children: a child is a live widget, addressed in its parent by element name.
+            row("UI.Widget.removeChild", "Widget", true, { widgetIn, handleP("child", "Widget", P::Ref) }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::removeChild(wg(a, 0), wg(a, 1))); });
+            row("UI.Widget.clearChildren", "Widget", true, { widgetIn, {"parent", P::String} }, {{"removed", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::clearChildren(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.child", "Widget", false, { widgetIn, {"element", P::String} },
+                { handleP("child", "Widget", P::Ref) },
+                [wg, wOut](Ctx&, const VV& a){ return wOut(W::child(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.element", "Widget", false, { widgetIn, {"name", P::String} }, { elementIn },
+                [wg, eOut](Ctx&, const VV& a){ return eOut(W::element(wg(a, 0), aS(a, 1))); });
+            // A HorizonCode object (an embedded component's Get Self) → the widget it is the logic of.
+            row("UI.Widget.ofScript", "Widget", false, { objectP("script") }, { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::ofScript(aObj(a, 0))); });
+
+            // Lists, addressed by the ListView's element name.
+            row("UI.Widget.setListCount", "Widget", true, { widgetIn, {"list", P::String}, {"count", P::Int} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::setListCount(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.listCount", "Widget", false, { widgetIn, {"list", P::String} }, {{"count", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::listCount(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.listRow", "Widget", false, { widgetIn, {"list", P::String}, {"index", P::Int} },
+                { handleP("row", "Widget", P::Ref) },
+                [wg, wOut](Ctx&, const VV& a){ return wOut(W::listRow(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.refreshList", "Widget", true, { widgetIn, {"list", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::refreshList(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.openMenu", "Widget", true, { widgetIn, {"menu", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::openMenu(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.showToast", "Widget", true, { widgetIn, {"toast", P::String}, {"text", P::String} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::showToast(wg(a, 0), aS(a, 1), aS(a, 2))); });
+            // `entity` is no handle pin, like spawn's parent: a typed first pin
+            // would make this a method of Entity, and the function is Widget's.
+            row("UI.Widget.ofEntity", "Widget", false, { {"entity", P::Int} },
+                { handleP("widget", "Widget", P::Ref) },
+                [wOut](Ctx&, const VV& a){ return wOut(W::ofEntity(::Engine::Entity(static_cast<uint32_t>(aI(a, 0))))); });
+            row("UI.Widget.setListSelected", "Widget", true,
+                { widgetIn, {"list", P::String}, {"index", P::Int}, {"selected", P::Bool} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::setListSelected(wg(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
+            row("UI.Widget.selectedIndex", "Widget", false, { widgetIn, {"list", P::String} }, {{"index", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::selectedIndex(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.scrollListToItem", "Widget", true, { widgetIn, {"list", P::String}, {"index", P::Int} }, {{"ok", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::scrollListToItem(wg(a, 0), aS(a, 1), aI(a, 2))); });
+            row("UI.Widget.selectionMode", "Widget", false, { widgetIn, {"list", P::String} },
+                { engineEnumP<U::ListSelectionMode>("mode") },
+                [wg](Ctx&, const VV& a){ return VV{ ofEngineEnum(W::selectionMode(wg(a, 0), aS(a, 1))) }; });
+            row("UI.Widget.setSelectionMode", "Widget", true,
+                { widgetIn, {"list", P::String}, engineEnumP<U::ListSelectionMode>("mode") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::setSelectionMode(wg(a, 0), aS(a, 1), static_cast<U::ListSelectionMode>(en(a, 2)))); });
+
+            // Authored clips, by name.
+            row("UI.Widget.playClip", "Widget", true,
+                { widgetIn, {"clip", P::String}, {"restoreAfterCompleted", P::Bool},
+                  engineEnumP<U::WidgetAnimDirection>("direction") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::playClip(wg(a, 0), aS(a, 1), aB(a, 2), static_cast<U::WidgetAnimDirection>(en(a, 3)))); });
+            row("UI.Widget.playClipLooped", "Widget", true,
+                { widgetIn, {"clip", P::String}, {"loop", P::Bool},
+                  engineEnumP<U::WidgetAnimDirection>("direction") }, {{"ok", P::Bool}},
+                [wg, en, B](Ctx&, const VV& a){
+                    return B(W::playClipLooped(wg(a, 0), aS(a, 1), aB(a, 2), static_cast<U::WidgetAnimDirection>(en(a, 3)))); });
+            row("UI.Widget.stopClip", "Widget", true, { widgetIn, {"clip", P::String} }, {{"stopped", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::stopClip(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.isClipPlaying", "Widget", false, { widgetIn, {"clip", P::String} }, {{"playing", P::Bool}},
+                [wg, B](Ctx&, const VV& a){ return B(W::isClipPlaying(wg(a, 0), aS(a, 1))); });
+            row("UI.Widget.stopAllAnimations", "Widget", true, { widgetIn }, {{"stopped", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::stopAllAnimations(wg(a, 0))); });
+            row("UI.Widget.restoreOriginalState", "Widget", true, { widgetIn }, {{"restored", P::Int}},
+                [wg, I](Ctx&, const VV& a){ return I(W::restoreOriginalState(wg(a, 0))); });
+
+            // One element (element:setText(t) in Lua and Python).
+            row("UI.WidgetElement.name", "WidgetElement", false, { elementIn }, {{"name", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::name(el(a, 0))) }; });
+            row("UI.WidgetElement.parent", "WidgetElement", false, { elementIn }, { handleP("parent", "WidgetElement", P::Int) },
+                [el, eOut](Ctx&, const VV& a){ return eOut(El::parent(el(a, 0))); });
+            row("UI.WidgetElement.text", "WidgetElement", false, { elementIn }, {{"text", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::text(el(a, 0))) }; });
+            row("UI.WidgetElement.setText", "WidgetElement", true, { elementIn, {"text", P::String} }, {},
+                [el](Ctx&, const VV& a){ El::setText(el(a, 0), aS(a, 1)); return VV{}; });
+            row("UI.WidgetElement.setVisible", "WidgetElement", true, { elementIn, {"visible", P::Bool} }, {},
+                [el](Ctx&, const VV& a){ El::setVisible(el(a, 0), aB(a, 1)); return VV{}; });
+            row("UI.WidgetElement.setItems", "WidgetElement", true,
+                { elementIn, {"items", P::String, /*isArray=*/true} }, {},
+                [el](Ctx&, const VV& a){
+                    std::vector<std::string> items;
+                    if (a.size() > 1) for (const Value& v : a[1].items) items.push_back(v.s);
+                    El::setItems(el(a, 0), items);
+                    return VV{}; });
+            row("UI.WidgetElement.selectedIndex", "WidgetElement", false, { elementIn }, {{"index", P::Int}},
+                [el, I](Ctx&, const VV& a){ return I(El::selectedIndex(el(a, 0))); });
+            row("UI.WidgetElement.selectedText", "WidgetElement", false, { elementIn }, {{"text", P::String}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofString(El::selectedText(el(a, 0))) }; });
+            row("UI.WidgetElement.value", "WidgetElement", false, { elementIn }, {{"value", P::Float}},
+                [el](Ctx&, const VV& a){ return VV{ Value::ofFloat(El::value(el(a, 0))) }; });
+            row("UI.WidgetElement.setValue", "WidgetElement", true, { elementIn, {"value", P::Float} }, {},
+                [el](Ctx&, const VV& a){ El::setValue(el(a, 0), aF(a, 1)); return VV{}; });
+            row("UI.WidgetElement.addChild", "WidgetElement", true,
+                { elementIn, assetP("widgetTemplate", HE::AssetType::Widget) }, { handleP("child", "Widget", P::Ref) },
+                [el, wOut](Ctx&, const VV& a){ return wOut(El::addChild(el(a, 0), aS(a, 1))); });
+            // Three rows for three pin types: a graph wires a pin, and a pin has a type.
+            // Lua/Python may leave the ease off (Linear).
+            auto ease = [en](const VV& a, size_t k) { return static_cast<U::UIEase>(a.size() > k ? en(a, k) : 0); };
+            const ApiParam propIn = engineEnumP<U::WidgetProperty>("property");
+            const ApiParam easeIn = engineEnumP<U::UIEase>("ease");
+            auto prop = [en](const VV& a) { return static_cast<U::WidgetProperty>(en(a, 1)); };
+            row("UI.WidgetElement.animate", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Float}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animate(el(a, 0), prop(a), aF(a, 2), aF(a, 3), ease(a, 4))); });
+            row("UI.WidgetElement.animateColor", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Color}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animateColor(el(a, 0), prop(a), aV4(a, 2), aF(a, 3), ease(a, 4))); });
+            row("UI.WidgetElement.animateVec2", "WidgetElement", true,
+                { elementIn, propIn, {"to", P::Vec2}, {"seconds", P::Float}, easeIn }, {{"ok", P::Bool}},
+                [el, prop, ease, B](Ctx&, const VV& a){ return B(El::animateVec2(el(a, 0), prop(a), aV2(a, 2), aF(a, 3), ease(a, 4))); });
+            // Lua/Python may leave the property off: every tween of the element
+            // (as stopAllAnimations), not property 0 (RenderOpacity).
+            row("UI.WidgetElement.stopAnimation", "WidgetElement", true, { elementIn, propIn }, {{"stopped", P::Int}},
+                [el, prop, I](Ctx&, const VV& a){
+                    return I(a.size() < 2 ? El::stopAllAnimations(el(a, 0)) : El::stopAnimation(el(a, 0), prop(a))); });
+            row("UI.WidgetElement.stopAllAnimations", "WidgetElement", true, { elementIn }, {{"stopped", P::Int}},
+                [el, I](Ctx&, const VV& a){ return I(El::stopAllAnimations(el(a, 0))); });
+
+            // Hud: an entity's UI element (entity:hud():setText(t) in Lua and Python).
+            namespace Hd = ::Engine::UI::Hud;
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            auto ent = [](const VV& a) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, 0))); };
+            row("UI.Hud.text", "Hud", false, { entityIn }, {{"text", P::String}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofString(Hd::text(ent(a))) }; });
+            row("UI.Hud.setText", "Hud", true, { entityIn, {"text", P::String} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setText(ent(a), aS(a, 1)); return VV{}; });
+            row("UI.Hud.color", "Hud", false, { entityIn }, {{"color", P::Color}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofColor(Hd::color(ent(a))) }; });
+            row("UI.Hud.setColor", "Hud", true, { entityIn, {"color", P::Color} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setColor(ent(a), aV4(a, 1)); return VV{}; });
+            row("UI.Hud.isVisible", "Hud", false, { entityIn }, {{"visible", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Hd::isVisible(ent(a))); });
+            row("UI.Hud.setVisible", "Hud", true, { entityIn, {"visible", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setVisible(ent(a), aB(a, 1)); return VV{}; });
+            row("UI.Hud.position", "Hud", false, { entityIn }, {{"position", P::Vec2}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec2(Hd::position(ent(a))) }; });
+            row("UI.Hud.setPosition", "Hud", true, { entityIn, {"position", P::Vec2} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setPosition(ent(a), aV2(a, 1)); return VV{}; });
+            row("UI.Hud.size", "Hud", false, { entityIn }, {{"size", P::Vec2}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec2(Hd::size(ent(a))) }; });
+            row("UI.Hud.setSize", "Hud", true, { entityIn, {"size", P::Vec2} }, {},
+                [ent](Ctx&, const VV& a){ Hd::setSize(ent(a), aV2(a, 1)); return VV{}; });
+            row("UI.Hud.setMaterialParam", "Hud", true, { entityIn, {"name", P::String}, {"value", P::Color} },
+                {{"ok", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Hd::setMaterialParam(ent(a), aS(a, 1), aV4(a, 2))); });
+
+            // Theme: one place decides what the whole application looks like, and
+            // the reader's text size beside it (one switch for the whole application).
+            namespace Th = ::Engine::UI::Theme;
+            row("UI.Theme.set", "Theme", true, { assetP("theme", HE::AssetType::Theme) }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Th::set(aS(a, 0))); });
+            row("UI.Theme.setPreference", "Theme", true, { engineEnumP<U::ThemePreference>("preference") }, {},
+                [en](Ctx&, const VV& a){ Th::setPreference(static_cast<U::ThemePreference>(en(a, 0))); return VV{}; });
+            row("UI.Theme.preference", "Theme", false, {}, { engineEnumP<U::ThemePreference>("preference") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Th::preference()) }; });
+            row("UI.Theme.mode", "Theme", false, {}, { engineEnumP<U::ThemeMode>("mode") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Th::mode()) }; });
+            row("UI.Theme.setFontScale", "Theme", true, { {"scale", P::Float} }, {},
+                [](Ctx&, const VV& a){ Th::setFontScale(aF(a, 0)); return VV{}; });
+            row("UI.Theme.fontScale", "Theme", false, {}, {{"scale", P::Float}},
+                [](Ctx&, const VV&){ return VV{ Value::ofFloat(Th::fontScale()) }; });
+
+            // Cursor: process-wide. isPointerOverUI is a per-frame snapshot (pure,
+            // like the input rows), what stops a menu click reaching the game.
+            namespace Cu = ::Engine::UI::Cursor;
+            row("UI.Cursor.setVisible", "Cursor", true, { {"visible", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Cu::setVisible(aB(a, 0)); return VV{}; });
+            row("UI.Cursor.isVisible", "Cursor", false, {}, {{"visible", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cu::isVisible()); });
+            row("UI.Cursor.isPointerOverUI", "Cursor", false, {}, {{"over", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cu::isPointerOverUI()); });
+
+            // Dialog: the blocking, OS-drawn kind. What the pickers return is
+            // GRANTED to the file rows for the rest of the session.
+            namespace Dg = ::Engine::UI::Dialog;
+            row("UI.Dialog.showMessage", "Dialog", true,
+                { {"title", P::String}, {"text", P::String}, engineEnumP<U::MessageKind>("kind") }, {},
+                [en](Ctx&, const VV& a){
+                    Dg::showMessage(aS(a, 0), aS(a, 1), static_cast<U::MessageKind>(a.size() > 2 ? en(a, 2) : 0));
+                    return VV{}; });
+            row("UI.Dialog.confirm", "Dialog", true,
+                { {"title", P::String}, {"text", P::String}, {"affirmative", P::String}, {"negative", P::String} },
+                {{"confirmed", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Dg::confirm(aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3))); });
+            row("UI.Dialog.openFile", "Dialog", true, { {"filter", P::String} }, {{"path", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dg::openFile(aS(a, 0))) }; });
+            row("UI.Dialog.saveFile", "Dialog", true, { {"filter", P::String} }, {{"path", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Dg::saveFile(aS(a, 0))) }; });
+            row("UI.Dialog.pickFolder", "Dialog", true, {}, {{"path", P::String}},
+                [](Ctx&, const VV&){ return VV{ Value::ofString(Dg::pickFolder()) }; });
+        }
+
+        // Engine::Net: sessions, replicated variables, remote calls and HTTP
+        // (Net.md). A player is the Gameplay handle (a Ref pin, like the Player
+        // rows); an HttpRequest and a LanSession are Ints.
+        {
+            namespace Se = ::Engine::Net::Session;
+            namespace Re = ::Engine::Net::Replication;
+            namespace Rp = ::Engine::Net::Rpc;
+            namespace Ht = ::Engine::Net::Http;
+            namespace Hr = ::Engine::Net::Http::HttpRequest;
+            namespace Ls = ::Engine::Net::Session::LanSession;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam playerIn = handleP("player", "Player", P::Ref);
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            const ApiParam requestIn = handleP("request", "HttpRequest", P::Int);
+            const ApiParam lanIn = handleP("session", "LanSession", P::Int);
+            auto pl = [](const VV& a, size_t k) { return ::Engine::Player(aR(a, k)); };
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            auto req = [](const VV& a) { return ::Engine::HttpRequest(static_cast<uint32_t>(aI(a, 0))); };
+            auto pOut = [](::Engine::Player p) { return VV{ Value::ofRef(p.id()) }; };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            // OnDisconnected carries this enum; no row does, so register it here.
+            (void)engineEnumKey<Se::DisconnectReason>();
+
+            // Session: opening, joining, the LAN list and the roster.
+            row("Net.Session.host", "Session", true, { {"port", P::Int}, {"displayName", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::host(aI(a, 0), aS(a, 1))); });
+            row("Net.Session.joinDirect", "Session", true,
+                { {"address", P::String}, {"port", P::Int}, {"code", P::String}, {"displayName", P::String} },
+                {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::joinDirect(aS(a, 0), aI(a, 1), aS(a, 2), aS(a, 3))); });
+            row("Net.Session.joinLan", "Session", true,
+                { {"index", P::Int}, {"code", P::String}, {"displayName", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Se::joinLan(aI(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Net.Session.leave", "Session", true, {}, {}, [](Ctx&, const VV&){ Se::leave(); return VV{}; });
+            row("Net.Session.status", "Session", false, {}, { engineEnumP<Se::SessionStatus>("status") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Se::status()) }; });
+            row("Net.Session.lastError", "Session", false, {}, {{"error", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::lastError()); });
+            row("Net.Session.sessionId", "Session", false, {}, {{"sessionId", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::sessionId()); });
+            row("Net.Session.joinCode", "Session", false, {}, {{"code", P::String}},
+                [S](Ctx&, const VV&){ return S(Se::joinCode()); });
+            row("Net.Session.refreshLan", "Session", true, {}, {}, [](Ctx&, const VV&){ Se::refreshLan(); return VV{}; });
+            ApiParam lanList = handleP("sessions", "LanSession", P::Int);
+            lanList.isArray = true;
+            row("Net.Session.lanSessions", "Session", false, {}, { lanList },
+                [](Ctx&, const VV&){
+                    Value list = Value::ofArray(P::Int);
+                    for (const ::Engine::LanSession& s : Se::lanSessions())
+                        list.items.push_back(Value::ofInt(static_cast<int>(s.id())));
+                    return VV{ list }; });
+            row("Net.Session.lanSessionCount", "Session", false, {}, {{"count", P::Int}},
+                [I](Ctx&, const VV&){ return I(Se::lanSessionCount()); });
+            row("Net.Session.lanSessionName", "Session", false, { {"index", P::Int} }, {{"name", P::String}},
+                [S](Ctx&, const VV& a){ return S(Se::lanSessionName(aI(a, 0))); });
+            row("Net.Session.lanSessionPlayers", "Session", false, { {"index", P::Int} }, {{"players", P::Int}},
+                [I](Ctx&, const VV& a){ return I(Se::lanSessionPlayers(aI(a, 0))); });
+            row("Net.Session.LanSession.name", "LanSession", false, { lanIn }, {{"name", P::String}},
+                [S](Ctx&, const VV& a){ return S(Ls::name(static_cast<uint32_t>(aI(a, 0)))); });
+            row("Net.Session.LanSession.players", "LanSession", false, { lanIn }, {{"players", P::Int}},
+                [I](Ctx&, const VV& a){ return I(Ls::players(static_cast<uint32_t>(aI(a, 0)))); });
+            // TRUE offline: a single-player game is its own authority (EngineApi.h).
+            row("Net.Session.isAuthority", "Session", false, {}, {{"isAuthority", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Se::isAuthority()); });
+            row("Net.Session.isClient", "Session", false, {}, {{"isClient", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Se::isClient()); });
+            row("Net.Session.localPlayer", "Session", false, {}, { playerIn },
+                [pOut](Ctx&, const VV&){ return pOut(Se::localPlayer()); });
+            row("Net.Session.playerCount", "Session", false, {}, {{"count", P::Int}},
+                [I](Ctx&, const VV&){ return I(Se::playerCount()); });
+            row("Net.Session.playerAt", "Session", false, { {"index", P::Int} }, { playerIn },
+                [pOut](Ctx&, const VV& a){ return pOut(Se::playerAt(aI(a, 0))); });
+            row("Net.Session.playerName", "Session", false, { playerIn }, {{"name", P::String}},
+                [S, pl](Ctx&, const VV& a){ return S(Se::playerName(pl(a, 0))); });
+            row("Net.Session.ping", "Session", false, { playerIn }, {{"ms", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Se::ping(pl(a, 0))) }; });
+            // One kick (answer 62); an omitted reason is 0.
+            row("Net.Session.kick", "Session", true, { playerIn, {"reasonCode", P::Int} }, {},
+                [pl](Ctx&, const VV& a){ Se::kick(pl(a, 0), a.size() > 1 ? aI(a, 1) : 0); return VV{}; });
+
+            // Replication: ownership and the replicated variables of Lua, Python and
+            // C++ classes (a HorizonCode class ticks Replicated instead). One typed
+            // row per type: a typed-pin graph has no "any" pin. C++ has the
+            // overloads besides; Lua and Python have one dynamic declareVariable,
+            // setVariable and variable besides (ScriptContext, PyScriptBackend).
+            row("Net.Replication.owner", "Replication", false, { entityIn }, { playerIn },
+                [ent, pOut](Ctx&, const VV& a){ return pOut(Re::owner(ent(a, 0))); });
+            row("Net.Replication.isLocallyControlled", "Replication", false, { entityIn }, {{"local", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::isLocallyControlled(ent(a, 0))); });
+            const ApiParam nameIn{ "name", P::String };
+            row("Net.Replication.declareVariableBool", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Bool}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aB(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableInt", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Int}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aI(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableFloat", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Float}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aF(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableString", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::String}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aS(a, 2), aB(a, 3))); });
+            row("Net.Replication.declareVariableVec3", "Replication", true,
+                  { entityIn, nameIn, {"initial", P::Vec3}, {"notify", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::declareVariable(ent(a, 0), aS(a, 1), aV3(a, 2), aB(a, 3))); });
+            row("Net.Replication.setVariableBool", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Bool} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aB(a, 2))); });
+            row("Net.Replication.setVariableInt", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Int} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aI(a, 2))); });
+            row("Net.Replication.setVariableFloat", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Net.Replication.setVariableString", "Replication", true,
+                  { entityIn, nameIn, {"value", P::String} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Net.Replication.setVariableVec3", "Replication", true,
+                  { entityIn, nameIn, {"value", P::Vec3} }, {{"ok", P::Bool}},
+                  [ent, B](Ctx&, const VV& a){ return B(Re::setVariable(ent(a, 0), aS(a, 1), aV3(a, 2))); });
+            row("Net.Replication.variableBool", "Replication", false, { entityIn, nameIn }, {{"value", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::variableBool(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableInt", "Replication", false, { entityIn, nameIn }, {{"value", P::Int}},
+                [ent, I](Ctx&, const VV& a){ return I(Re::variableInt(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableFloat", "Replication", false, { entityIn, nameIn }, {{"value", P::Float}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Re::variableFloat(ent(a, 0), aS(a, 1))) }; });
+            row("Net.Replication.variableString", "Replication", false, { entityIn, nameIn }, {{"value", P::String}},
+                [ent, S](Ctx&, const VV& a){ return S(Re::variableString(ent(a, 0), aS(a, 1))); });
+            row("Net.Replication.variableVec3", "Replication", false, { entityIn, nameIn }, {{"value", P::Vec3}},
+                [ent](Ctx&, const VV& a){ return VV{ Value::ofVec3(Re::variableVec3(ent(a, 0), aS(a, 1))) }; });
+            row("Net.Replication.hasVariable", "Replication", false, { entityIn, nameIn }, {{"declared", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Re::hasVariable(ent(a, 0), aS(a, 1))); });
+
+            // Rpc: the explicit form of a function header's Run On mode. The rows
+            // carry no arguments (a pin has a type, an argument list has no one
+            // shape); C++, Lua and Python pass the call's arguments after
+            // `function` (Thunk rows, hand-bound in ScriptContext/PyScriptBackend).
+            const ApiParam fnIn{ "function", P::String };
+            row("Net.Rpc.callServer", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::callServer(c, aI(a, 0), aS(a, 1), VV(a.begin() + std::min<size_t>(a.size(), 2), a.end()))) }; });
+            row("Net.Rpc.callClient", "Rpc", true, { playerIn, entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){
+                    return VV{ Value::ofBool(net::callClient(c, net::rosterOf(c, aR(a, 0)), aI(a, 1), aS(a, 2),
+                                                             VV(a.begin() + std::min<size_t>(a.size(), 3), a.end()))) }; });
+            row("Net.Rpc.callAllClients", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [](Ctx& c, const VV& a){ return VV{ Value::ofBool(net::callAllClients(c, aI(a, 0), aS(a, 1), VV(a.begin() + std::min<size_t>(a.size(), 2), a.end()))) }; });
+            row("Net.Rpc.setAllowAnyClient", "Rpc", true, { entityIn, fnIn }, {{"ok", P::Bool}},
+                [ent, B](Ctx&, const VV& a){ return B(Rp::setAllowAnyClient(ent(a, 0), aS(a, 1))); });
+            row("Net.Rpc.sender", "Rpc", false, {}, { playerIn },
+                [pOut](Ctx&, const VV&){ return pOut(Rp::sender()); });
+
+            // Http: the two that START something are exec rows, the readers are
+            // pure. A request answers later, as onHttpResponse.
+            row("Net.Http.get", "Http", true, { {"url", P::String} }, { requestIn },
+                [I](Ctx&, const VV& a){ return I(static_cast<int>(Ht::get(aS(a, 0)).id())); });
+            row("Net.Http.post", "Http", true, { {"url", P::String}, {"contentType", P::String}, {"body", P::String} },
+                { requestIn },
+                [I](Ctx&, const VV& a){ return I(static_cast<int>(Ht::post(aS(a, 0), aS(a, 1), aS(a, 2)).id())); });
+            row("Net.Http.isAvailable", "Http", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ht::isAvailable()); });
+            row("Net.Http.HttpRequest.isValid", "HttpRequest", false, { requestIn }, {{"valid", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isValid(req(a))); });
+            row("Net.Http.HttpRequest.isDone", "HttpRequest", false, { requestIn }, {{"done", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isDone(req(a))); });
+            row("Net.Http.HttpRequest.isOk", "HttpRequest", false, { requestIn }, {{"ok", P::Bool}},
+                [B, req](Ctx&, const VV& a){ return B(Hr::isOk(req(a))); });
+            row("Net.Http.HttpRequest.status", "HttpRequest", false, { requestIn }, {{"status", P::Int}},
+                [I, req](Ctx&, const VV& a){ return I(Hr::status(req(a))); });
+            row("Net.Http.HttpRequest.body", "HttpRequest", false, { requestIn }, {{"body", P::String}},
+                [S, req](Ctx&, const VV& a){ return S(Hr::body(req(a))); });
+            row("Net.Http.HttpRequest.error", "HttpRequest", false, { requestIn }, {{"error", P::String}},
+                [S, req](Ctx&, const VV& a){ return S(Hr::error(req(a))); });
+            row("Net.Http.HttpRequest.forget", "HttpRequest", true, { requestIn }, {},
+                [req](Ctx&, const VV& a){ Hr::forget(req(a)); return VV{}; });
+
+            // AntiCheat (docs/anti-cheat-plan.md §4.3): what a game DECLARES or
+            // DECIDES, and the report onCheatDetected hands over (an Int handle).
+            namespace Ac = ::Engine::Net::AntiCheat;
+            namespace Ar = ::Engine::Net::AntiCheat::AntiCheatReport;
+            const ApiParam reportIn = handleP("report", "AntiCheatReport", P::Int);
+            auto rep = [](const VV& a) { return ::Engine::AntiCheatReport(static_cast<uint32_t>(aI(a, 0))); };
+            row("Net.AntiCheat.expectDisplacement", "AntiCheat", true, { entityIn, {"maxDistance", P::Float} }, {},
+                [ent](Ctx&, const VV& a){ Ac::expectDisplacement(ent(a, 0), aF(a, 1)); return VV{}; });
+            row("Net.AntiCheat.report", "AntiCheat", true,
+                { playerIn, {"rule", P::String}, {"weight", P::Float}, {"detail", P::String} }, {},
+                [pl](Ctx&, const VV& a){ Ac::report(pl(a, 0), aS(a, 1), aF(a, 2), aS(a, 3)); return VV{}; });
+            row("Net.AntiCheat.setPlayerLabel", "AntiCheat", true, { playerIn, {"label", P::String} }, {},
+                [pl](Ctx&, const VV& a){ Ac::setPlayerLabel(pl(a, 0), aS(a, 1)); return VV{}; });
+            row("Net.AntiCheat.playerScore", "AntiCheat", false, { playerIn }, {{"score", P::Float}},
+                [pl](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ac::playerScore(pl(a, 0))) }; });
+            row("Net.AntiCheat.isEnabled", "AntiCheat", false, {}, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ac::isEnabled()); });
+            row("Net.AntiCheat.AntiCheatReport.level", "AntiCheatReport", false, { reportIn },
+                { engineEnumP<Ac::AntiCheatLevel>("level") },
+                [rep](Ctx&, const VV& a){ return VV{ ofEngineEnum(Ar::level(rep(a))) }; });
+            row("Net.AntiCheat.AntiCheatReport.rule", "AntiCheatReport", false, { reportIn }, {{"rule", P::String}},
+                [S, rep](Ctx&, const VV& a){ return S(Ar::rule(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.player", "AntiCheatReport", false, { reportIn }, { playerIn },
+                [pOut, rep](Ctx&, const VV& a){ return pOut(Ar::player(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.entity", "AntiCheatReport", false, { reportIn }, { entityIn },
+                [I, rep](Ctx&, const VV& a){ return I(static_cast<int>(Ar::entity(rep(a)).id())); });
+            row("Net.AntiCheat.AntiCheatReport.score", "AntiCheatReport", false, { reportIn }, {{"score", P::Float}},
+                [rep](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ar::score(rep(a))) }; });
+            row("Net.AntiCheat.AntiCheatReport.detail", "AntiCheatReport", false, { reportIn }, {{"detail", P::String}},
+                [S, rep](Ctx&, const VV& a){ return S(Ar::detail(rep(a))); });
+            row("Net.AntiCheat.AntiCheatReport.reason", "AntiCheatReport", false, { reportIn }, {{"reasonCode", P::Int}},
+                [I, rep](Ctx&, const VV& a){ return I(Ar::reason(rep(a))); });
+            // An enum pin holding a SUM of the bits: the dropdown picks one, an Int
+            // wire (Flag + Kick = 24, or 0 for log only) carries a set.
+            row("Net.AntiCheat.AntiCheatReport.respond", "AntiCheatReport", true,
+                { reportIn, engineEnumP<Ac::AntiCheatResponse>("responses") }, {},
+                [rep](Ctx&, const VV& a){
+                    Ar::respond(rep(a), aE<Ac::AntiCheatResponse>(a, 1)); return VV{}; });
+        }
+
+        // Engine::Storage: preferences, sandboxed files, SQLite and the savegame
+        // (Storage.md). FileWatch, Connection and Save are Int handles; the save's
+        // fields keep the template's dropdowns (HcEditorUtil, "Storage.SaveGame.").
+        {
+            namespace Pr = ::Engine::Storage::Prefs;
+            namespace Fs = ::Engine::Storage::FileSystem;
+            namespace Fw = ::Engine::Storage::FileSystem::FileWatch;
+            namespace Db = ::Engine::Storage::Database;
+            namespace Dc = ::Engine::Storage::Database::Connection;
+            namespace Sg = ::Engine::Storage::SaveGame;
+            namespace Sh = ::Engine::Storage::SaveGame::Save;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam entityIn = handleP("entity", "Entity", P::Int);
+            const ApiParam watchIn  = handleP("watch", "FileWatch", P::Int);
+            const ApiParam dbIn     = handleP("database", "Connection", P::Int);
+            const ApiParam saveIn   = handleP("save", "Save", P::Int);
+            const ApiParam pathIn{ "path", P::String }, keyIn{ "key", P::String }, fieldIn{ "field", P::String };
+            ApiParam names{ "names", P::String };
+            names.isArray = true;
+            auto ent = [](const VV& a, size_t k) { return ::Engine::Entity(static_cast<uint32_t>(aI(a, k))); };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto F = [](float v) { return VV{ Value::ofFloat(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto D = [](double v) { return VV{ Value::ofDouble(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            auto L = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) }; };
+            auto H = [](uint32_t id) { return VV{ Value::ofInt(static_cast<int>(id)) }; };
+            auto handleOf = [](const VV& a, size_t k) { return static_cast<uint32_t>(aI(a, k)); };
+            // Generic Enum pins: any template's enum wires in (an empty typeName
+            // accepts every definition, as the save's Struct pins do); the save
+            // checks the field.
+            const ApiParam enumIn{ "fallback", P::Enum }, enumValueIn{ "value", P::Enum };
+            auto E = [](int v) { Value e = Value::ofInt(v); e.type = P::Enum; return VV{ e }; };
+
+            // Prefs: memory, written every 2 s while changed, on quit and on save().
+            row("Storage.Prefs.string", "Prefs", false, { keyIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S](Ctx&, const VV& a){ return S(Pr::string(aS(a, 0), aS(a, 1))); });
+            row("Storage.Prefs.number", "Prefs", false, { keyIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F](Ctx&, const VV& a){ return F(Pr::number(aS(a, 0), aF(a, 1))); });
+            row("Storage.Prefs.boolean", "Prefs", false, { keyIn, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::boolean(aS(a, 0), aB(a, 1))); });
+            row("Storage.Prefs.setString", "Prefs", true, { keyIn, {"value", P::String} }, {},
+                [](Ctx&, const VV& a){ Pr::setString(aS(a, 0), aS(a, 1)); return VV{}; });
+            row("Storage.Prefs.setNumber", "Prefs", true, { keyIn, {"value", P::Float} }, {},
+                [](Ctx&, const VV& a){ Pr::setNumber(aS(a, 0), aF(a, 1)); return VV{}; });
+            row("Storage.Prefs.setBool", "Prefs", true, { keyIn, {"value", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Pr::setBool(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Storage.Prefs.has", "Prefs", false, { keyIn }, {{"present", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::has(aS(a, 0))); });
+            row("Storage.Prefs.remove", "Prefs", true, { keyIn }, {{"removed", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::remove(aS(a, 0))); });
+            row("Storage.Prefs.clear", "Prefs", true, {}, {}, [](Ctx&, const VV&){ Pr::clear(); return VV{}; });
+            row("Storage.Prefs.save", "Prefs", true, {}, {{"ok", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pr::save()); });
+
+            // FileSystem: the sandbox; a watch answers with onFileChanged.
+            row("Storage.FileSystem.writeText", "FileSystem", true, { pathIn, {"text", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::writeText(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.readText", "FileSystem", true, { pathIn }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Fs::readText(aS(a, 0))); });
+            row("Storage.FileSystem.exists", "FileSystem", false, { pathIn }, {{"exists", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::exists(aS(a, 0))); });
+            row("Storage.FileSystem.remove", "FileSystem", true, { pathIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::remove(aS(a, 0))); });
+            row("Storage.FileSystem.makeDirectory", "FileSystem", true, { pathIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::makeDirectory(aS(a, 0))); });
+            row("Storage.FileSystem.isDirectory", "FileSystem", false, { pathIn }, {{"isDirectory", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::isDirectory(aS(a, 0))); });
+            // Doubles: `modifiedTime` is Core.DateTime's clock (a file's age is
+            // now - modifiedTime), and a float counts bytes exactly only to 16 MiB.
+            row("Storage.FileSystem.size", "FileSystem", false, { pathIn }, {{"bytes", P::Double}},
+                [D](Ctx&, const VV& a){ return D(Fs::size(aS(a, 0))); });
+            row("Storage.FileSystem.modifiedTime", "FileSystem", false, { pathIn }, {{"time", P::Double}},
+                [D](Ctx&, const VV& a){ return D(Fs::modifiedTime(aS(a, 0))); });
+            row("Storage.FileSystem.list", "FileSystem", false, { {"directory", P::String} }, { names },
+                [L](Ctx&, const VV& a){ return L(Fs::list(aS(a, 0))); });
+            row("Storage.FileSystem.rename", "FileSystem", true, { {"from", P::String}, {"to", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::rename(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.copy", "FileSystem", true, { {"from", P::String}, {"to", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Fs::copy(aS(a, 0), aS(a, 1))); });
+            row("Storage.FileSystem.watch", "FileSystem", true, { pathIn }, { watchIn },
+                [H](Ctx&, const VV& a){ return H(Fs::watch(aS(a, 0)).id()); });
+            row("Storage.FileSystem.FileWatch.isValid", "FileWatch", false, { watchIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Fw::isValid(handleOf(a, 0))); });
+            row("Storage.FileSystem.FileWatch.stop", "FileWatch", true, { watchIn }, {},
+                [handleOf](Ctx&, const VV& a){ Fw::stop(handleOf(a, 0)); return VV{}; });
+
+            // Database: `open` is behind the Files permission; the readers answer
+            // about a connection this game already opened. `params` is a JSON array
+            // bound to the `?`s, the reason a graph never pastes a value into SQL.
+            row("Storage.Database.open", "Database", true, { pathIn }, { dbIn },
+                [H](Ctx&, const VV& a){ return H(Db::open(aS(a, 0)).id()); });
+            row("Storage.Database.Connection.isValid", "Connection", false, { dbIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Dc::isValid(handleOf(a, 0))); });
+            row("Storage.Database.Connection.close", "Connection", true, { dbIn }, {},
+                [handleOf](Ctx&, const VV& a){ Dc::close(handleOf(a, 0)); return VV{}; });
+            row("Storage.Database.Connection.execute", "Connection", true,
+                { dbIn, {"sql", P::String}, {"params", P::String} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Dc::execute(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.Database.Connection.query", "Connection", true,
+                { dbIn, {"sql", P::String}, {"params", P::String} }, {{"rows", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Dc::query(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.Database.Connection.changes", "Connection", false, { dbIn }, {{"rows", P::Int}},
+                [I, handleOf](Ctx&, const VV& a){ return I(Dc::changes(handleOf(a, 0))); });
+            // A Double, not an Int: a row id past 2^31 must not wrap (HC converts on the wire).
+            row("Storage.Database.Connection.lastInsertId", "Connection", false, { dbIn }, {{"id", P::Double}},
+                [D, handleOf](Ctx&, const VV& a){ return D(Dc::lastInsertId(handleOf(a, 0))); });
+            row("Storage.Database.Connection.lastError", "Connection", false, { dbIn }, {{"error", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Dc::lastError(handleOf(a, 0))); });
+
+            // SaveGame: ONE active template-shaped document (EngineApi.h). Field
+            // access validates against the template and fails LOUD.
+            row("Storage.SaveGame.create", "SaveGame", true, {{"id", P::String}}, { saveIn },
+                [H](Ctx&, const VV& a){ return H(Sg::create(aS(a, 0)).id()); });
+            row("Storage.SaveGame.load", "SaveGame", true, {{"id", P::String}}, { saveIn },
+                [H](Ctx&, const VV& a){ return H(Sg::load(aS(a, 0)).id()); });
+            row("Storage.SaveGame.write", "SaveGame", true, {}, {{"ok", P::Bool}}, [B](Ctx&, const VV&){ return B(Sg::write()); });
+            row("Storage.SaveGame.close", "SaveGame", true, {}, {}, [](Ctx&, const VV&){ Sg::close(); return VV{}; });
+            row("Storage.SaveGame.activeId", "SaveGame", false, {}, {{"id", P::String}},
+                [S](Ctx&, const VV&){ return S(Sg::activeId()); });
+            ApiParam ids{ "ids", P::String };
+            ids.isArray = true;
+            row("Storage.SaveGame.list", "SaveGame", false, {}, { ids }, [L](Ctx&, const VV&){ return L(Sg::list()); });
+            row("Storage.SaveGame.exists", "SaveGame", false, {{"id", P::String}}, {{"exists", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::exists(aS(a, 0))); });
+            row("Storage.SaveGame.remove", "SaveGame", true, {{"id", P::String}}, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::remove(aS(a, 0))); });
+            row("Storage.SaveGame.fields", "SaveGame", false, {}, { names }, [L](Ctx&, const VV&){ return L(Sg::fields()); });
+            row("Storage.SaveGame.setNumber", "SaveGame", true, { fieldIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setNumber(aS(a, 0), aF(a, 1))); });
+            row("Storage.SaveGame.number", "SaveGame", false, { fieldIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F](Ctx&, const VV& a){ return F(Sg::number(aS(a, 0), aF(a, 1))); });
+            row("Storage.SaveGame.setString", "SaveGame", true, { fieldIn, {"value", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setString(aS(a, 0), aS(a, 1))); });
+            row("Storage.SaveGame.string", "SaveGame", false, { fieldIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S](Ctx&, const VV& a){ return S(Sg::string(aS(a, 0), aS(a, 1))); });
+            row("Storage.SaveGame.setBool", "SaveGame", true, { fieldIn, {"value", P::Bool} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setBool(aS(a, 0), aB(a, 1))); });
+            row("Storage.SaveGame.boolean", "SaveGame", false, { fieldIn, {"fallback", P::Bool} }, {{"value", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::boolean(aS(a, 0), aB(a, 1))); });
+            row("Storage.SaveGame.setVec3", "SaveGame", true, { fieldIn, {"value", P::Vec3} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setVec3(aS(a, 0), aV3(a, 1))); });
+            row("Storage.SaveGame.vec3", "SaveGame", false, { fieldIn, {"fallback", P::Vec3} }, {{"value", P::Vec3}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofVec3(Sg::vec3(aS(a, 0), aV3(a, 1))) }; });
+            row("Storage.SaveGame.setEnum", "SaveGame", true, { fieldIn, enumValueIn }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Sg::setEnum(aS(a, 0), aI(a, 1))); });
+            row("Storage.SaveGame.enumValue", "SaveGame", false, { fieldIn, enumIn }, {{"value", P::Enum}},
+                [E](Ctx&, const VV& a){ return E(Sg::enumValue(aS(a, 0), aI(a, 1))); });
+            // Thunk rows: the pin is a typed Struct Value, C++ speaks the save's JSON.
+            row("Storage.SaveGame.setStruct", "SaveGame", true, { fieldIn, {"value", P::Struct} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(save::setStructV(aS(a, 0), a.size() > 1 ? a[1] : Value{})); });
+            row("Storage.SaveGame.structValue", "SaveGame", false, { fieldIn }, {{"value", P::Struct}},
+                [](Ctx&, const VV& a){ return VV{ save::getStructV(aS(a, 0)) }; });
+            row("Storage.SaveGame.saveEntityState", "SaveGame", true, { entityIn }, {{"ok", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::saveEntityState(ent(a, 0))); });
+            row("Storage.SaveGame.applyEntityState", "SaveGame", true, { entityIn }, {{"ok", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::applyEntityState(ent(a, 0))); });
+            row("Storage.SaveGame.hasEntityState", "SaveGame", false, { entityIn }, {{"has", P::Bool}},
+                [B, ent](Ctx&, const VV& a){ return B(Sg::hasEntityState(ent(a, 0))); });
+            // The Save handle: the same calls on a document that must still be the active one.
+            row("Storage.SaveGame.Save.isValid", "Save", false, { saveIn }, {{"valid", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::isValid(handleOf(a, 0))); });
+            row("Storage.SaveGame.Save.number", "Save", false, { saveIn, fieldIn, {"fallback", P::Float} }, {{"value", P::Float}},
+                [F, handleOf](Ctx&, const VV& a){ return F(Sh::number(handleOf(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Storage.SaveGame.Save.setNumber", "Save", true, { saveIn, fieldIn, {"value", P::Float} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::setNumber(handleOf(a, 0), aS(a, 1), aF(a, 2))); });
+            row("Storage.SaveGame.Save.string", "Save", false, { saveIn, fieldIn, {"fallback", P::String} }, {{"value", P::String}},
+                [S, handleOf](Ctx&, const VV& a){ return S(Sh::string(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.SaveGame.Save.setString", "Save", true, { saveIn, fieldIn, {"value", P::String} }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::setString(handleOf(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Storage.SaveGame.Save.write", "Save", true, { saveIn }, {{"ok", P::Bool}},
+                [B, handleOf](Ctx&, const VV& a){ return B(Sh::write(handleOf(a, 0))); });
+            row("Storage.SaveGame.Save.close", "Save", true, { saveIn }, {},
+                [handleOf](Ctx&, const VV& a){ Sh::close(handleOf(a, 0)); return VV{}; });
+        }
+
+        // Engine::Platform: the application, its windows, tray, menu bar and
+        // notifications, the clipboard, other programs, the project's
+        // permissions, printing and the machine (Platform.md). Window is an Int
+        // handle (the main window a tag, Window::kMain); the four Process.run
+        // results are ProcessResult's members.
+        {
+            namespace Ap = ::Engine::Platform::App;
+            namespace Wn = ::Engine::Platform::Window;
+            namespace Ww = ::Engine::Platform::Window::Window;
+            namespace Tr = ::Engine::Platform::Tray;
+            namespace Mn = ::Engine::Platform::Menu;
+            namespace Nt = ::Engine::Platform::Notification;
+            namespace Cb = ::Engine::Platform::Clipboard;
+            namespace Pr = ::Engine::Platform::Process;
+            namespace Pm = ::Engine::Platform::Permissions;
+            namespace Pt = ::Engine::Platform::Printing;
+            namespace Hw = ::Engine::Platform::Hardware;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn) {
+                std::string s = std::string("Engine::") + id;
+                for (size_t q; (q = s.find('.')) != std::string::npos;) s.replace(q, 1, "::");
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), internStr(s), std::move(fn) });
+            };
+            auto handleP = [](const char* name, const char* handle, P type)
+            {
+                ApiParam p{ name, type };
+                p.handle = handle;
+                return p;
+            };
+            const ApiParam windowIn = handleP("window", "Window", P::Int);
+            const ApiParam idIn{ "id", P::String }, menuIn{ "menu", P::String }, labelIn{ "label", P::String };
+            auto win = [](const VV& a, size_t k) { return ::Engine::Window(static_cast<uint32_t>(aI(a, k))); };
+            auto W = [](::Engine::Window w) { return VV{ Value::ofInt(static_cast<int>(w.id())) }; };
+            auto B = [](bool v) { return VV{ Value::ofBool(v) }; };
+            auto I = [](int v) { return VV{ Value::ofInt(v) }; };
+            auto F = [](float v) { return VV{ Value::ofFloat(v) }; };
+            auto S = [](std::string v) { return VV{ Value::ofString(std::move(v)) }; };
+            auto L = [](const std::vector<std::string>& v) {
+                Value arr = Value::ofArray(P::String);
+                for (const std::string& s : v) arr.items.push_back(Value::ofString(s));
+                return VV{ std::move(arr) }; };
+            ApiParam namesOut{ "names", P::String }, idsOut{ "ids", P::String };
+            namesOut.isArray = idsOut.isArray = true;
+
+            // App: the lifecycle. In the editor quit stops play mode.
+            row("Platform.App.quit", "App", true, {}, {}, [](Ctx&, const VV&){ Ap::quit(); return VV{}; });
+            row("Platform.App.requestRedraw", "App", true, {}, {},
+                [](Ctx&, const VV&){ Ap::requestRedraw(); return VV{}; });
+            row("Platform.App.setAutostart", "App", true, { {"enabled", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Ap::setAutostart(aB(a, 0)); return VV{}; });
+            row("Platform.App.isAutostartEnabled", "App", false, {}, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Ap::isAutostartEnabled()); });
+
+            // Window: the main window's three title-bar buttons, then any window.
+            row("Platform.Window.open", "Window", true, { {"title", P::String}, {"size", P::Vec2} }, { windowIn },
+                [W](Ctx&, const VV& a){ return W(Wn::open(aS(a, 0), aV2(a, 1))); });
+            row("Platform.Window.main", "Window", false, {}, { windowIn },
+                [W](Ctx&, const VV&){ return W(Wn::main()); });
+            row("Platform.Window.minimize", "Window", true, {}, {},
+                [](Ctx&, const VV&){ Wn::minimize(); return VV{}; });
+            row("Platform.Window.setMaximized", "Window", true, { {"maximized", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Wn::setMaximized(aB(a, 0)); return VV{}; });
+            row("Platform.Window.isMaximized", "Window", false, {}, {{"maximized", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Wn::isMaximized()); });
+            row("Platform.Window.Window.isValid", "Window", false, { windowIn }, {{"valid", P::Bool}},
+                [B, win](Ctx&, const VV& a){ return B(Ww::isValid(win(a, 0))); });
+            row("Platform.Window.Window.close", "Window", true, { windowIn }, {},
+                [win](Ctx&, const VV& a){ Ww::close(win(a, 0)); return VV{}; });
+            row("Platform.Window.Window.setTitle", "Window", true, { windowIn, {"title", P::String} }, {},
+                [win](Ctx&, const VV& a){ Ww::setTitle(win(a, 0), aS(a, 1)); return VV{}; });
+            row("Platform.Window.Window.setSize", "Window", true, { windowIn, {"size", P::Vec2} }, {},
+                [win](Ctx&, const VV& a){ Ww::setSize(win(a, 0), aV2(a, 1)); return VV{}; });
+            row("Platform.Window.Window.size", "Window", false, { windowIn }, {{"size", P::Vec2}},
+                [win](Ctx&, const VV& a){ return VV{ Value::ofVec2(Ww::size(win(a, 0))) }; });
+            row("Platform.Window.Window.show", "Window", true, { windowIn, handleP("widget", "Widget", P::Ref) }, {},
+                [win](Ctx&, const VV& a){ Ww::show(win(a, 0), ::Engine::Widget(aR(a, 1))); return VV{}; });
+
+            // Tray and menu bar: entries by id; choosing one fires onTrayItem / onMenuItem.
+            row("Platform.Tray.show", "Tray", true, { {"tooltip", P::String} }, {},
+                [](Ctx&, const VV& a){ Tr::show(aS(a, 0)); return VV{}; });
+            row("Platform.Tray.hide", "Tray", true, {}, {}, [](Ctx&, const VV&){ Tr::hide(); return VV{}; });
+            row("Platform.Tray.addItem", "Tray", true, { idIn, labelIn }, {},
+                [](Ctx&, const VV& a){ Tr::addItem(aS(a, 0), aS(a, 1)); return VV{}; });
+            row("Platform.Tray.clearMenu", "Tray", true, {}, {}, [](Ctx&, const VV&){ Tr::clearMenu(); return VV{}; });
+            row("Platform.Menu.add", "Menu", true, { idIn, labelIn }, {},
+                [](Ctx&, const VV& a){ Mn::add(aS(a, 0), aS(a, 1)); return VV{}; });
+            // The chord goes last: empty is "no shortcut".
+            row("Platform.Menu.addItem", "Menu", true, { menuIn, idIn, labelIn, {"shortcut", P::String} }, {},
+                [](Ctx&, const VV& a){ Mn::addItem(aS(a, 0), aS(a, 1), aS(a, 2), aS(a, 3)); return VV{}; });
+            row("Platform.Menu.addSeparator", "Menu", true, { menuIn }, {},
+                [](Ctx&, const VV& a){ Mn::addSeparator(aS(a, 0)); return VV{}; });
+            row("Platform.Menu.clear", "Menu", true, {}, {}, [](Ctx&, const VV&){ Mn::clear(); return VV{}; });
+            row("Platform.Menu.setItemEnabled", "Menu", true, { idIn, {"enabled", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Mn::setItemEnabled(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Platform.Menu.setItemChecked", "Menu", true, { idIn, {"checked", P::Bool} }, {},
+                [](Ctx&, const VV& a){ Mn::setItemChecked(aS(a, 0), aB(a, 1)); return VV{}; });
+            row("Platform.Menu.isItemEnabled", "Menu", false, { idIn }, {{"enabled", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Mn::isItemEnabled(aS(a, 0))); });
+            row("Platform.Menu.isItemChecked", "Menu", false, { idIn }, {{"checked", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Mn::isItemChecked(aS(a, 0))); });
+            row("Platform.Notification.show", "Notification", true, { {"title", P::String}, {"text", P::String} },
+                {{"shown", P::Bool}}, [B](Ctx&, const VV& a){ return B(Nt::show(aS(a, 0), aS(a, 1))); });
+            row("Platform.Notification.isAvailable", "Notification", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Nt::isAvailable()); });
+
+            row("Platform.Clipboard.text", "Clipboard", false, {}, {{"text", P::String}},
+                [S](Ctx&, const VV&){ return S(Cb::text()); });
+            row("Platform.Clipboard.setText", "Clipboard", true, { {"text", P::String} }, {},
+                [](Ctx&, const VV& a){ Cb::setText(aS(a, 0)); return VV{}; });
+            row("Platform.Clipboard.hasText", "Clipboard", false, {}, {{"has", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Cb::hasText()); });
+
+            // run answers four pins, ProcessResult's members: a caller that only
+            // wants "did it work" reads ok, one that explains a failure needs the rest.
+            ApiParam argsIn{ "args", P::String };
+            argsIn.isArray = true;
+            row("Platform.Process.run", "Process", true, { {"exe", P::String}, argsIn, {"timeoutSeconds", P::Float} },
+                { {"ok", P::Bool}, {"exitCode", P::Int}, {"out", P::String}, {"err", P::String} },
+                [](Ctx&, const VV& a){
+                    std::vector<std::string> args;
+                    if (a.size() > 1) for (const Value& v : a[1].items) args.push_back(v.s);
+                    const Pr::ProcessResult r = Pr::run(aS(a, 0), args, aF(a, 2));
+                    return VV{ Value::ofBool(r.ok), Value::ofInt(r.exitCode),
+                               Value::ofString(r.out), Value::ofString(r.err) }; });
+            row("Platform.Process.openUrl", "Process", true, { {"url", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pr::openUrl(aS(a, 0))); });
+            row("Platform.Process.which", "Process", false, { {"exe", P::String} }, {{"path", P::String}},
+                [S](Ctx&, const VV& a){ return S(Pr::which(aS(a, 0))); });
+
+            row("Platform.Permissions.isFilesGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isFilesGranted()); });
+            row("Platform.Permissions.isProcessesGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isProcessesGranted()); });
+            row("Platform.Permissions.isNetworkGranted", "Permissions", false, {}, {{"granted", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pm::isNetworkGranted()); });
+
+            // Printing: a PDF is a file ("Files outside the project"), a print job
+            // runs another program ("Run other programs"), isAvailable is neither.
+            row("Platform.Printing.toPdf", "Printing", true,
+                { {"path", P::String}, {"text", P::String}, {"title", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pt::toPdf(aS(a, 0), aS(a, 1), aS(a, 2))); });
+            row("Platform.Printing.printFile", "Printing", true, { {"path", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Pt::printFile(aS(a, 0))); });
+            row("Platform.Printing.isAvailable", "Printing", false, {}, {{"available", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Pt::isAvailable()); });
+
+            // Hardware: read-only, ungated; unknown reads empty, 0 or Unknown.
+            auto hs = [&](const char* id, const char* out, std::string (*fn)()) {
+                row(id, "Hardware", false, {}, {{out, P::String}}, [S, fn](Ctx&, const VV&){ return S(fn()); }); };
+            auto hi = [&](const char* id, const char* out, int (*fn)()) {
+                row(id, "Hardware", false, {}, {{out, P::Int}}, [I, fn](Ctx&, const VV&){ return I(fn()); }); };
+            hs("Platform.Hardware.cpuName", "name", Hw::cpuName);
+            hi("Platform.Hardware.cpuCores", "cores", Hw::cpuCores);
+            hi("Platform.Hardware.cpuThreads", "threads", Hw::cpuThreads);
+            row("Platform.Hardware.cpuArchitecture", "Hardware", false, {},
+                { engineEnumP<Hw::CpuArchitecture>("architecture") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::cpuArchitecture()) }; });
+            hi("Platform.Hardware.ramTotalMB", "mb", Hw::ramTotalMB);
+            hi("Platform.Hardware.ramFreeMB", "mb", Hw::ramFreeMB);
+            hs("Platform.Hardware.gpuName", "name", Hw::gpuName);
+            row("Platform.Hardware.gpuVendor", "Hardware", false, {}, { engineEnumP<Hw::GpuVendor>("vendor") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::gpuVendor()) }; });
+            hs("Platform.Hardware.gpuDriver", "driver", Hw::gpuDriver);
+            hi("Platform.Hardware.gpuVramMB", "mb", Hw::gpuVramMB);
+            row("Platform.Hardware.graphicsApi", "Hardware", false, {}, { engineEnumP<Hw::GraphicsApi>("api") },
+                [](Ctx&, const VV&){ return VV{ ofEngineEnum(Hw::graphicsApi()) }; });
+            hs("Platform.Hardware.osName", "name", Hw::osName);
+            hs("Platform.Hardware.osVersion", "version", Hw::osVersion);
+            row("Platform.Hardware.displaySize", "Hardware", false, {}, {{"pixels", P::Vec2}},
+                [](Ctx&, const VV&){ return VV{ Value::ofVec2(Hw::displaySize()) }; });
+            row("Platform.Hardware.displayRefreshRate", "Hardware", false, {}, {{"hz", P::Float}},
+                [F](Ctx&, const VV&){ return F(Hw::displayRefreshRate()); });
+            row("Platform.Hardware.displayScale", "Hardware", false, {}, {{"scale", P::Float}},
+                [F](Ctx&, const VV&){ return F(Hw::displayScale()); });
+            hs("Platform.Hardware.displayName", "name", Hw::displayName);
+            row("Platform.Hardware.hasBattery", "Hardware", false, {}, {{"yes", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Hw::hasBattery()); });
+            row("Platform.Hardware.isOnBattery", "Hardware", false, {}, {{"yes", P::Bool}},
+                [B](Ctx&, const VV&){ return B(Hw::isOnBattery()); });
+            hs("Platform.Hardware.summary", "text", Hw::summary);
+            row("Platform.Hardware.info", "Hardware", false, { engineEnumP<Hw::HardwareProperty>("property") },
+                {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::info(aE<Hw::HardwareProperty>(a, 0))); });
+            hi("Platform.Hardware.displayCount", "count", Hw::displayCount);
+            row("Platform.Hardware.displayNames", "Hardware", false, {}, { namesOut },
+                [L](Ctx&, const VV&){ return L(Hw::displayNames()); });
+            row("Platform.Hardware.displayDescription", "Hardware", false, { {"index", P::Int} }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::displayDescription(aI(a, 0))); });
+            hi("Platform.Hardware.currentDisplayIndex", "index", Hw::currentDisplayIndex);
+            hi("Platform.Hardware.gpuCount", "count", Hw::gpuCount);
+            row("Platform.Hardware.gpuNames", "Hardware", false, {}, { namesOut },
+                [L](Ctx&, const VV&){ return L(Hw::gpuNames()); });
+            row("Platform.Hardware.gpuIds", "Hardware", false, {}, { idsOut },
+                [L](Ctx&, const VV&){ return L(Hw::gpuIds()); });
+            row("Platform.Hardware.gpuDescription", "Hardware", false, { {"index", P::Int} }, {{"text", P::String}},
+                [S](Ctx&, const VV& a){ return S(Hw::gpuDescription(aI(a, 0))); });
+            hs("Platform.Hardware.activeGpuId", "id", Hw::activeGpuId);
+            hs("Platform.Hardware.preferredGpu", "id", Hw::preferredGpu);
+            row("Platform.Hardware.setPreferredGpu", "Hardware", true, { {"id", P::String} }, {{"ok", P::Bool}},
+                [B](Ctx&, const VV& a){ return B(Hw::setPreferredGpu(aS(a, 0))); });
+            hs("Platform.Hardware.gpuChoiceNote", "text", Hw::gpuChoiceNote);
+        }
+
+        // ── Engine::Scripting (Scripting.md): the Game Instance and HorizonCode
+        // variables from outside a graph (plan §4.5). The subscriber is whose
+        // script / native class hears onChanged_<Var>; left empty it is the
+        // caller (the C++ function's rule, so generated code needs none of its
+        // own). `target` is whose variable: gameInstance() for the Game Instance.
+        {
+            namespace Hc = ::Engine::Scripting::HorizonCode;
+            auto row = [&](const char* id, const char* cat, bool exec, std::vector<ApiParam> in,
+                           std::vector<ApiParam> out, std::function<VV(Ctx&, const VV&)> fn,
+                           const char* cppCall) {
+                t.push_back({ id, cat, exec, std::move(in), std::move(out), cppCall, std::move(fn) });
+            };
+            row("Scripting.gameInstance", "Scripting", false, {}, { objectP("gameInstance") },
+                [](Ctx&, const VV&){ return VV{ ofObject(::Engine::Scripting::gameInstance()) }; },
+                "Engine::Scripting::gameInstance");
+            row("Scripting.Object.as", "Object", false,
+                { objectP("object"), assetP("cls", HE::AssetType::HorizonCodeClass) }, { objectP("object") },
+                [](Ctx&, const VV& a){ return VV{ ofObject(::Engine::Scripting::Object::as(aObj(a, 0), aS(a, 1))) }; },
+                "Engine::Scripting::Object::as");
+            row("Scripting.HorizonCode.watchVariable", "HorizonCode", true,
+                { objectP("subscriber"), objectP("target"), {"variable", P::String} }, {{"ok", P::Bool}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofBool(Hc::watchVariable(aObj(a, 0), aObj(a, 1), aS(a, 2))) }; },
+                "Engine::Scripting::HorizonCode::watchVariable");
+            row("Scripting.HorizonCode.unwatchVariable", "HorizonCode", true,
+                { objectP("subscriber"), objectP("target"), {"variable", P::String} }, {},
+                [](Ctx&, const VV& a){ Hc::unwatchVariable(aObj(a, 0), aObj(a, 1), aS(a, 2)); return VV{}; },
+                "Engine::Scripting::HorizonCode::unwatchVariable");
+            // The pin stays String (the JSON text); C++ answers an Engine::Json.
+            row("Scripting.HorizonCode.variable", "HorizonCode", false,
+                { objectP("target"), {"name", P::String} }, {{"json", P::String}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofString(Hc::variable(aObj(a, 0), aS(a, 1)).text()) }; },
+                "Engine::Scripting::HorizonCode::variable");
+        }
 
         // ── Readable editor names (post-pass; id stays the stable identifier) ──
         // What menus and node titles show — "Sine" under Math, not "math.sin".
         static const std::pair<const char*, const char*> kNames[] = {
-            { "log", "Log" },
-            { "entity.getName", "Get Name" },       { "entity.spawn", "Spawn Entity" },
-            { "entity.destroy", "Destroy Entity" }, { "entity.distance", "Distance Between" },
-            { "entity.spawnClass", "Spawn Class" },
-            { "entity.spawnClassRotated", "Spawn Class Rotated" },
+            { "Rendering.DLSS.Upscaling.isAvailable", "Is DLSS Available" },
+            { "Rendering.DLSS.Upscaling.availableModes", "Available DLSS Modes" },
+            { "Rendering.DLSS.Upscaling.setMode", "Set DLSS Mode" },
+            { "Rendering.DLSS.Upscaling.mode", "Get DLSS Mode" },
+            { "Rendering.DLSS.FrameGen.isAvailable", "Is DLSS Frame Gen Available" },
+            { "Rendering.DLSS.FrameGen.availableModes", "Available DLSS Frame Gen Modes" },
+            { "Rendering.DLSS.FrameGen.setMode", "Set DLSS Frame Gen Mode" },
+            { "Rendering.DLSS.FrameGen.mode", "Get DLSS Frame Gen Mode" },
+            { "Rendering.DLSS.LowLatency.isAvailable", "Is DLSS Low Latency Available" },
+            { "Rendering.DLSS.LowLatency.availableModes", "Available DLSS Low Latency Modes" },
+            { "Rendering.DLSS.LowLatency.setMode", "Set DLSS Low Latency Mode" },
+            { "Rendering.DLSS.LowLatency.mode", "Get DLSS Low Latency Mode" },
+            { "Rendering.FSR.Upscaling.isAvailable", "Is FSR Available" },
+            { "Rendering.FSR.Upscaling.availableModes", "Available FSR Modes" },
+            { "Rendering.FSR.Upscaling.setMode", "Set FSR Mode" },
+            { "Rendering.FSR.Upscaling.mode", "Get FSR Mode" },
+            { "Rendering.FSR.FrameGen.isAvailable", "Is FSR Frame Gen Available" },
+            { "Rendering.FSR.FrameGen.availableModes", "Available FSR Frame Gen Modes" },
+            { "Rendering.FSR.FrameGen.setMode", "Set FSR Frame Gen Mode" },
+            { "Rendering.FSR.FrameGen.mode", "Get FSR Frame Gen Mode" },
+            { "Rendering.FSR.LowLatency.isAvailable", "Is FSR Low Latency Available" },
+            { "Rendering.FSR.LowLatency.availableModes", "Available FSR Low Latency Modes" },
+            { "Rendering.FSR.LowLatency.setMode", "Set FSR Low Latency Mode" },
+            { "Rendering.FSR.LowLatency.mode", "Get FSR Low Latency Mode" },
+            { "Rendering.XeSS.Upscaling.isAvailable", "Is XeSS Available" },
+            { "Rendering.XeSS.Upscaling.availableModes", "Available XeSS Modes" },
+            { "Rendering.XeSS.Upscaling.setMode", "Set XeSS Mode" },
+            { "Rendering.XeSS.Upscaling.mode", "Get XeSS Mode" },
+            { "Rendering.XeSS.FrameGen.isAvailable", "Is XeSS Frame Gen Available" },
+            { "Rendering.XeSS.FrameGen.availableModes", "Available XeSS Frame Gen Modes" },
+            { "Rendering.XeSS.FrameGen.setMode", "Set XeSS Frame Gen Mode" },
+            { "Rendering.XeSS.FrameGen.mode", "Get XeSS Frame Gen Mode" },
+            { "Rendering.XeSS.LowLatency.isAvailable", "Is XeSS Low Latency Available" },
+            { "Rendering.XeSS.LowLatency.availableModes", "Available XeSS Low Latency Modes" },
+            { "Rendering.XeSS.LowLatency.setMode", "Set XeSS Low Latency Mode" },
+            { "Rendering.XeSS.LowLatency.mode", "Get XeSS Low Latency Mode" },
+            { "Rendering.MetalFX.Upscaling.isAvailable", "Is MetalFX Available" },
+            { "Rendering.MetalFX.Upscaling.availableModes", "Available MetalFX Modes" },
+            { "Rendering.MetalFX.Upscaling.setMode", "Set MetalFX Mode" },
+            { "Rendering.MetalFX.Upscaling.mode", "Get MetalFX Mode" },
+            { "Rendering.MetalFX.FrameGen.isAvailable", "Is MetalFX Frame Gen Available" },
+            { "Rendering.MetalFX.FrameGen.availableModes", "Available MetalFX Frame Gen Modes" },
+            { "Rendering.MetalFX.FrameGen.setMode", "Set MetalFX Frame Gen Mode" },
+            { "Rendering.MetalFX.FrameGen.mode", "Get MetalFX Frame Gen Mode" },
+            { "Rendering.DLSS.FrameGen.isDynamicAvailable", "Is DLSS Dynamic Frame Gen Available" },
+            { "Rendering.DLSS.FrameGen.setDynamic", "Set DLSS Dynamic Frame Gen" },
+            { "Rendering.DLSS.FrameGen.isDynamic", "Is DLSS Dynamic Frame Gen" },
+            { "Rendering.activeUpscaler", "Get Active Upscaler" },
+            { "Rendering.availableUpscalers", "Available Upscalers" },
+            { "Rendering.setActiveUpscaler", "Set Active Upscaler" },
+            { "World.Level.load", "Load Level" },
+            { "World.Entity.findByName", "Find Entity By Name" },
+            { "World.Entity.isValid",    "Is Entity Valid" },
+            { "World.Transform.forward", "Get Forward Vector" },
+            { "World.Transform.right",   "Get Right Vector" },
+            { "World.Transform.up",      "Get Up Vector" },
+            { "Rendering.Camera.position", "Get Camera Position" },
+            { "Rendering.Camera.setPosition", "Set Camera Position" },
+            { "Rendering.Camera.rotation", "Get Camera Rotation" },
+            { "Rendering.Camera.setRotation", "Set Camera Rotation" },
+            { "Rendering.Camera.fov", "Get Camera FOV" },
+            { "Rendering.Camera.setFov", "Set Camera FOV" },
+            { "Rendering.Camera.hasRig", "Has Camera Rig" },
+            { "Rendering.Camera.setRigMode", "Set Camera Mode" },
+            { "Rendering.Camera.rigMode", "Get Camera Mode" },
+            { "Rendering.Camera.setRigTarget", "Set Camera Target" },
+            { "Rendering.Camera.rigTarget", "Get Camera Target" },
+            { "Rendering.Camera.setArmLength", "Set Camera Distance" },
+            { "Rendering.Camera.armLength", "Get Camera Distance" },
+            { "Rendering.Camera.setTargetYawMode", "Set Target Rotation Mode" },
+            { "Rendering.Camera.targetYawMode", "Get Target Rotation Mode" },
+            { "Rendering.Camera.rigYaw", "Get Camera Yaw" },
+            { "Rendering.Camera.rigPitch", "Get Camera Pitch" },
+            { "Rendering.Camera.addYawPitch", "Turn Camera" },
+            { "Rendering.Camera.setLagEnabled", "Set Camera Lag" },
+            { "Rendering.Camera.isLagEnabled", "Get Camera Lag" },
+            { "Rendering.Camera.setLagSpeeds", "Set Camera Lag Speeds" },
+            { "Rendering.Camera.snapRig", "Snap Camera" },
+            { "Rendering.Camera.playShake", "Play Camera Shake" },
+            { "Rendering.Camera.playShakeAsset", "Play Camera Shake Asset" },
+            { "Rendering.Camera.stopAllShakes", "Stop All Camera Shakes" },
+            { "Rendering.Camera.kickFov", "Kick Camera FOV" },
+            { "Rendering.Camera.blendTo", "Blend To Camera" },
+            { "Rendering.Camera.isBlending", "Is Camera Blending" },
+            { "Rendering.Camera.CameraShake.stop", "Stop Camera Shake" },
+            { "Rendering.Camera.CameraShake.isPlaying", "Is Camera Shake Playing" },
+            { "Rendering.Material.param", "Get Material Param" },
+            { "Rendering.Material.setParam", "Set Material Param" },
+            { "Rendering.Effects.particleEmitter", "Get Particle Emitter" },
+            { "Rendering.Effects.ParticleEmitter.play", "Play Effect" },
+            { "Rendering.Effects.ParticleEmitter.stop", "Stop Effect" },
+            { "Rendering.Effects.ParticleEmitter.burst", "Burst Particles" },
+            { "Rendering.Effects.ParticleEmitter.isPlaying", "Is Effect Playing" },
+            { "Core.Log.info", "Log" }, { "Core.Log.warning", "Log Warning" }, { "Core.Log.error", "Log Error" },
+            { "Core.String.byteLength", "String Byte Length" },
+            { "Core.DateTime.utcFormat", "Format Time UTC" }, { "Core.DateTime.utcYear", "Year UTC" },
+            { "Core.DateTime.utcMonth", "Month UTC" }, { "Core.DateTime.utcDay", "Day UTC" },
+            { "Core.DateTime.utcHour", "Hour UTC" }, { "Core.DateTime.utcMinute", "Minute UTC" },
+            { "Core.DateTime.utcSecond", "Second UTC" }, { "Core.DateTime.utcWeekday", "Weekday UTC" },
+            { "World.Entity.name", "Get Name" },       { "World.Entity.spawn", "Spawn Entity" },
+            { "World.Entity.destroy", "Destroy Entity" }, { "World.Transform.distance", "Distance Between" },
+            { "World.Entity.spawnClass", "Spawn Class" },
+            { "World.Entity.spawnClassRotated", "Spawn Class Rotated" },
             // NOT plain "Destroy Object": that name already belongs to the
             // built-in node (HcGraphHost's Reference section), and both feed the
             // same add-menu. The "(Ref)" suffix is that menu's own spelling for
             // "takes an object reference" — Call Function (Ref), Get (Ref).
-            { "entity.destroyObject", "Destroy Object (Ref)" },
-            { "entity.self", "Get Owning Entity" }, { "entity.owned", "Get Entity Of" },
-            { "entity.instance", "Get Object On Entity" },
-            { "entity.selfObject", "Get Owning Object" },
-            { "transform.getPosition", "Get Position" }, { "transform.setPosition", "Set Position" },
-            { "transform.getWorldPosition", "Get World Position" },
-            { "transform.setWorldPosition", "Set World Position" },
-            { "transform.getRotation", "Get Rotation" }, { "transform.setRotation", "Set Rotation" },
-            { "transform.getScale", "Get Scale" },       { "transform.setScale", "Set Scale" },
-            { "particle.play", "Play Effect" },   { "particle.stop", "Stop Effect" },
-            { "particle.burst", "Burst Particles" },
-            { "particle.isPlaying", "Is Effect Playing" },
-            { "animator.setParam", "Set Animator Param" }, { "animator.getParam", "Get Animator Param" },
-            { "animator.getState", "Get Animator State" },
-            { "animator.notifiesOf", "Get Clip Notifies" },
-            { "animator.setLayerWeight", "Set Layer Weight" },
-            { "animator.getLayerWeight", "Get Layer Weight" },
-            { "animator.playLayer", "Play Layer" },
-            { "animator.layerNames", "Get Layer Names" },
-            { "sequence.play", "Play Sequence" },           { "sequence.pause", "Pause Sequence" },
-            { "sequence.stop", "Stop Sequence" },           { "sequence.setTime", "Set Sequence Time" },
-            { "sequence.getTime", "Get Sequence Time" },    { "sequence.duration", "Get Sequence Duration" },
-            { "sequence.isPlaying", "Is Sequence Playing" }, { "sequence.bindSlot", "Bind Sequence Slot" },
-            { "movement.speed", "Get Speed" }, { "movement.verticalSpeed", "Get Vertical Speed" },
-            { "movement.isGrounded", "Is Grounded" }, { "movement.velocity", "Get Velocity" },
-            { "movement.forwardAmount", "Get Forward Amount" },
-            { "movement.rightAmount", "Get Right Amount" },
-            { "locomotion.move", "Move" }, { "locomotion.look", "Look" },
-            { "locomotion.setMaxSpeed", "Set Max Speed" },
-            { "locomotion.setOrientToMovement", "Set Orient To Movement" },
-            { "locomotion.jump", "Jump" }, { "locomotion.jumpWith", "Jump With Speed" },
-            { "nav.moveTo", "Move To" },
+            { "World.Entity.destroyObject", "Destroy Object (Ref)" },
+            { "World.Entity.self", "Get Owning Entity" }, { "World.Entity.owner", "Get Entity Of" },
+            { "World.Entity.object", "Get Object On Entity" },
+            { "World.Entity.selfObject", "Get Owning Object" },
+            { "World.Entity.setVisible", "Set Entity Visible" }, { "World.Entity.isVisible", "Get Entity Visible" },
+            { "World.Entity.hasTag", "Has Tag" }, { "World.Entity.addTag", "Add Tag" },
+            { "World.Entity.removeTag", "Remove Tag" }, { "World.Entity.tags", "Get Tags" },
+            { "World.Transform.position", "Get Position" }, { "World.Transform.setPosition", "Set Position" },
+            { "World.Transform.worldPosition", "Get World Position" },
+            { "World.Transform.setWorldPosition", "Set World Position" },
+            { "World.Transform.rotation", "Get Rotation" }, { "World.Transform.setRotation", "Set Rotation" },
+            { "World.Transform.scale", "Get Scale" },       { "World.Transform.setScale", "Set Scale" },
+            { "World.Level.loadAdditive", "Load Level Additive" },
+            { "World.Level.activatePending", "Activate Loaded Level" },
+            { "World.Level.hasPendingLevel", "Has Pending Level" },
+            { "World.Level.loadedZones", "Loaded Zones" },
+            { "World.Level.available", "Available Levels" },
+            { "World.Level.Zone.isValid", "Is Zone Valid" },
+            { "World.Level.Zone.unload", "Unload Zone" },
+            { "World.Level.Zone.setVisible", "Set Zone Visible" },
+            { "World.Level.Zone.position", "Get Zone Position" },
+            { "World.Level.Zone.setPosition", "Set Zone Position" },
+            { "World.Level.Zone.level", "Get Zone Level" },
+            { "World.Streaming.cellAt", "Cell At" },     { "World.Streaming.isLoaded", "Is Cell Loaded" },
+            { "World.Streaming.isSettled", "Is Area Settled" },
+            { "World.Streaming.pin", "Pin Cells" },
+            { "World.Streaming.StreamingPin.isValid", "Is Pin Held" },
+            { "World.Streaming.StreamingPin.unpin", "Unpin Cells" },
+            { "World.Water.createLake", "Create Lake" },
+            { "World.Water.createLakeAtGround", "Create Lake At Ground" },
+            { "World.Water.reshapeLake", "Reshape Lake" },  { "World.Water.digLake", "Dig Lake" },
+            { "World.Water.setLakeLevel", "Set Lake Level" }, { "World.Water.removeLake", "Remove Lake" },
+            { "World.Water.convertToLake", "Convert Pond To Lake" },
+            { "World.Water.paint", "Paint Water" },         { "World.Water.erase", "Erase Water" },
+            { "World.Water.bodyAt", "Water Body At" },      { "World.Water.levelAt", "Water Level At" },
+            { "World.Water.lakeBody", "Get Lake Body" },    { "World.Water.lakeSpline", "Get Lake Spline" },
+            { "World.Water.wetCellCount", "Count Wet Cells" },
+            { "World.Water.surfaceAt", "Water Surface At" }, { "World.Water.depthAt", "Water Depth At" },
+            { "World.Water.flowAt", "Water Flow At" },
+            { "World.Water.submergedShare", "Get Submerged Share" },
+            { "World.Water.buoyancy", "Get Water Buoyancy" },
+            { "World.Water.disturb", "Disturb Water" },     { "World.Water.setFlow", "Set Water Flow" },
+            { "World.Water.WaterBody.isValid", "Is Water Body Valid" },
+#define HE_ENV_NAME_FLOAT_Environment(m, Name, disp) \
+            { "World.Environment." #m, "Get " disp }, { "World.Environment.set" #Name, "Set " disp },
+#define HE_ENV_NAME_FLOAT_Weather(m, Name, disp) \
+            { "World.Weather." #m, "Get " disp }, { "World.Weather.set" #Name, "Set " disp },
+#define HE_ENV_NAME_FLOAT(m, Name, disp, Module) HE_ENV_NAME_FLOAT_##Module(m, Name, disp)
+#define HE_ENV_NAME_BOOL(m, Name, disp, Pub) \
+            { "World.Environment.is" #Pub, "Get " disp }, { "World.Environment.set" #Pub, "Set " disp },
+#define HE_ENV_NAME_ROW(m, Name, disp, ...) \
+            { "World.Environment." #m, "Get " disp }, { "World.Environment.set" #Name, "Set " disp },
+            HE_ENV_FIELDS_FLOAT(HE_ENV_NAME_FLOAT)
+            HE_ENV_FIELDS_BOOL(HE_ENV_NAME_BOOL)
+            HE_ENV_FIELDS_INT(HE_ENV_NAME_ROW)
+            HE_ENV_FIELDS_COLOR(HE_ENV_NAME_ROW)
+            { "World.Environment.fadeSeason", "Fade Season" },
+#undef HE_ENV_NAME_FLOAT
+#undef HE_ENV_NAME_FLOAT_Environment
+#undef HE_ENV_NAME_FLOAT_Weather
+#undef HE_ENV_NAME_BOOL
+#undef HE_ENV_NAME_ROW
+            { "World.Trails.stampFootprint", "Trail Footprint" }, { "World.Trails.stampCapsule", "Trail Press" },
+            { "World.Trails.plowCapsule", "Trail Drag" },         { "World.Trails.depthAt", "Trail Depth At" },
+            { "World.Trails.heightOffsetAt", "Trail Height At" }, { "World.Trails.clear", "Clear Trails" },
+            { "World.Trails.saveToSaveGame", "Save Trails" },     { "World.Trails.loadFromSaveGame", "Load Trails" },
+            { "Content.Assets.load", "Load Asset" },     { "Content.Assets.unload", "Unload Asset" },
+            { "Content.Assets.isLoaded", "Is Asset Loaded" }, { "Content.Assets.type", "Asset Type" },
+            { "Animation.Animator.setParam", "Set Animator Param" }, { "Animation.Animator.param", "Get Animator Param" },
+            { "Animation.Animator.state", "Get Animator State" },
+            { "Animation.Animator.notifiesOf", "Get Clip Notifies" },
+            { "Animation.Animator.setLayerWeight", "Set Layer Weight" },
+            { "Animation.Animator.layerWeight", "Get Layer Weight" },
+            { "Animation.Animator.playLayer", "Play Layer" },
+            { "Animation.Animator.layerNames", "Get Layer Names" },
+            { "Animation.Sequence.play", "Play Sequence" },         { "Animation.Sequence.pause", "Pause Sequence" },
+            { "Animation.Sequence.stop", "Stop Sequence" },         { "Animation.Sequence.setTime", "Set Sequence Time" },
+            { "Animation.Sequence.time", "Get Sequence Time" },     { "Animation.Sequence.duration", "Get Sequence Duration" },
+            { "Animation.Sequence.isPlaying", "Is Sequence Playing" }, { "Animation.Sequence.bindSlot", "Bind Sequence Slot" },
+            { "Gameplay.Movement.speed", "Get Speed" }, { "Gameplay.Movement.verticalSpeed", "Get Vertical Speed" },
+            { "Gameplay.Movement.isGrounded", "Is Grounded" }, { "Gameplay.Movement.velocity", "Get Velocity" },
+            { "Gameplay.Movement.forwardAmount", "Get Forward Amount" },
+            { "Gameplay.Movement.rightAmount", "Get Right Amount" },
+            { "Gameplay.Locomotion.move", "Move" }, { "Gameplay.Locomotion.look", "Look" },
+            { "Gameplay.Locomotion.setMaxSpeed", "Set Max Speed" }, { "Gameplay.Locomotion.maxSpeed", "Get Max Speed" },
+            { "Gameplay.Locomotion.setOrientToMovement", "Set Orient To Movement" },
+            { "Gameplay.Locomotion.setMoveSpace", "Set Move Space" },
+            { "Gameplay.Locomotion.moveSpace", "Get Move Space" },
+            { "Gameplay.Locomotion.jump", "Jump" },
+            { "Gameplay.Navigation.moveTo", "Move To" },
             // Not a bare "Stop" — Audio already spells its own "Stop Sound", and
             // the drag-off menu lists the registry flat, where an unqualified
             // "Stop" next to it is a coin toss.
-            { "nav.stop", "Stop Moving" },
-            { "nav.isMoving", "Is Moving" }, { "nav.hasPath", "Has Path" },
-            { "nav.remainingDistance", "Remaining Distance" },
+            { "Gameplay.Navigation.stop", "Stop Moving" },
+            { "Gameplay.Navigation.isMoving", "Is Moving" }, { "Gameplay.Navigation.hasPath", "Has Path" },
+            { "Gameplay.Navigation.remainingDistance", "Remaining Distance" },
             // Locomotion owns "Set Max Speed"; this one is the agent's pace.
-            { "nav.setSpeed", "Set Agent Speed" },
-            { "water.createLake", "Create Lake" },
-            { "water.createLakeAtGround", "Create Lake At Ground" },
-            { "water.reshapeLake", "Reshape Lake" },
-            { "water.digLake", "Dig Lake" },
-            { "water.setLakeLevel", "Set Lake Level" },
-            { "water.removeLake", "Remove Lake" },
-            { "water.convertToLake", "Convert Pond To Lake" },
-            { "water.paint", "Paint Water" },
-            { "water.erase", "Erase Water" },
-            { "water.bodyAt", "Water Body At" },
-            { "water.levelAt", "Water Level At" },
-            { "water.lakeBody", "Get Lake Body" },
-            { "water.lakeSpline", "Get Lake Spline" },
-            { "water.wetCells", "Count Wet Cells" },
-            { "water.surfaceAt", "Water Surface At" },
-            { "water.depthAt", "Water Depth At" },
-            { "water.flowAt", "Water Flow At" },
-            { "water.submerged", "Get Submerged Share" },
-            { "water.buoyancy", "Get Water Buoyancy" },
-            { "water.pollImmersion", "Poll Water Immersion" },
-            { "water.disturb", "Disturb Water" },
-            { "water.setFlow", "Set Water Flow" },
-            { "physics.raycast", "Raycast" }, { "physics.setVelocity", "Set Velocity" },
-            // Suffixed like Set Position and Get Velocity above, and for the
-            // same reason: Movement owns the unqualified "Is Grounded", and the
-            // drag-off menu lists the registry flat, where two rows under one
-            // name is a coin toss.
-            { "physics.isGrounded", "Is Grounded (Physics)" },
-            { "physics.sphereCast", "Sphere Cast" },   { "physics.overlapSphere", "Overlap Sphere" },
-            // "(Layers)" and not "Masked" or "Filtered": the add menu is flat
-            // and alphabetical-ish, so the suffix has to name the EXTRA input
-            // the row carries. The word is the same one the project settings
-            // page and the Details combo use for the same thing.
-            { "physics.raycastLayers", "Raycast (Layers)" },
-            { "physics.sphereCastLayers", "Sphere Cast (Layers)" },
-            { "physics.overlapSphereLayers", "Overlap Sphere (Layers)" },
-            // No "(Layers)" twins for these four: they were born with the mask,
-            // so there is only ever one row per shape.
-            { "physics.boxCast", "Box Cast" },         { "physics.capsuleCast", "Capsule Cast" },
-            { "physics.overlapBox", "Overlap Box" },   { "physics.overlapCapsule", "Overlap Capsule" },
-            { "physics.raycastAll", "Raycast All" },
-            { "physics.addForce", "Add Force" },       { "physics.addImpulse", "Add Impulse" },
-            { "physics.addTorque", "Add Torque" },
-            { "physics.addForceAtPosition", "Add Force At Position" },
-            { "physics.addImpulseAtPosition", "Add Impulse At Position" },
-            // Unsuffixed, unlike Get Velocity below: nothing else in the palette
-            // owns an angular one, so there is no coin toss to resolve.
-            { "physics.setAngularVelocity", "Set Angular Velocity" },
-            { "physics.getAngularVelocity", "Get Angular Velocity" },
-            { "physics.setGravity", "Set Gravity" },   { "physics.getGravity", "Get Gravity" },
-            { "physics.hasPhysics", "Has Physics" },
-            { "physics.addJoint", "Add Joint" },       { "physics.removeJoint", "Remove Joint" },
-            { "physics.hasJoint", "Has Joint" },
-            { "physics.setJointMotor", "Set Joint Motor" },
-            { "physics.setJointBreakForce", "Set Joint Break Force" },
-            { "physics.setJointCollideConnected", "Set Joint Collide Connected" },
-            { "physics.pollJointBroken", "Poll Joint Broken" },
-            // Suffixed for the same reason as Get Velocity below: Transform owns
-            // the unqualified "Set Position", and the add menu lists both flat.
-            { "physics.setPosition", "Set Position (Physics)" },
-            { "physics.setPositionAndReset", "Set Position And Stop (Physics)" },
-            // Suffixed like "Length (Vec2)"/"Length (Vec3)": Movement already
-            // owns a "Get Velocity", and the drag-off menu lists the registry
-            // flat, where two identically named rows are a coin toss.
-            { "physics.getVelocity", "Get Velocity (Physics)" },
-            { "material.getParam", "Get Material Param" }, { "material.setParam", "Set Material Param" },
-            { "ui.getText", "Get UI Text" },        { "ui.setText", "Set UI Text" },
-            { "ui.getColor", "Get UI Color" },      { "ui.setColor", "Set UI Color" },
-            { "ui.getVisible", "Get UI Visible" },  { "ui.setVisible", "Set UI Visible" },
-            { "ui.getPosition", "Get UI Position" },{ "ui.setPosition", "Set UI Position" },
-            { "ui.getSize", "Get UI Size" },        { "ui.setSize", "Set UI Size" },
-            { "ui.setMaterialParam", "Set UI Material Param" },
-            { "ui.pointerOverUI", "Is Pointer Over UI" },
-            { "widget.setZOrder", "Set Widget Z-Order" }, { "widget.isVisible", "Is Widget Visible" },
-            { "widget.callFunction", "Call Widget Function" },
-            { "widget.addChild", "Add Widget Child" },
-            { "widget.removeChild", "Remove Widget Child" },
-            { "widget.clearChildren", "Clear Widget Children" },
-            { "widget.setListCount", "Set List Count" },
-            { "widget.listCount", "Get List Count" },
-            { "widget.listRow", "Get List Row" },
-            { "widget.refreshList", "Refresh List" },
-            { "widget.setListSelected", "Set List Selected" },
-            { "widget.listSelected", "Get List Selected" },
-            { "widget.scrollListToItem", "Scroll List To Item" },
+            { "Gameplay.Navigation.setSpeed", "Set Agent Speed" },
+            { "Gameplay.Player.possess", "Possess" },          { "Gameplay.Player.unpossess", "Un Possess" },
+            { "Gameplay.Player.possessed", "Get Possessed Character" },
+            { "Gameplay.Player.controllerOf", "Get Player" },
+            { "Gameplay.Player.localPlayer", "Get Player At" },
+            { "Gameplay.Player.localCount", "Local Player Count" },
+            { "Gameplay.Player.localCharacter", "Get Player Character" },
+            { "Gameplay.Player.isLocal", "Is Local Player" },
+            { "Gameplay.Player.index", "Get Player Index" },
+            { "Physics.Query.raycast", "Raycast" },          { "Physics.Query.sphereCast", "Sphere Cast" },
+            { "Physics.Query.overlapSphere", "Overlap Sphere" }, { "Physics.Query.boxCast", "Box Cast" },
+            { "Physics.Query.capsuleCast", "Capsule Cast" },  { "Physics.Query.overlapBox", "Overlap Box" },
+            { "Physics.Query.overlapCapsule", "Overlap Capsule" }, { "Physics.Query.raycastAll", "Raycast All" },
+            { "Physics.Body.setVelocity", "Set Velocity" },
+            // Suffixed: Movement owns a "Get Velocity", and the drag-off menu lists
+            // the registry flat, where two identically named rows are a coin toss.
+            { "Physics.Body.velocity", "Get Velocity (Physics)" },
+            { "Physics.Body.setAngularVelocity", "Set Angular Velocity" },
+            { "Physics.Body.angularVelocity", "Get Angular Velocity" },
+            { "Physics.Body.addForce", "Add Force" },         { "Physics.Body.addImpulse", "Add Impulse" },
+            { "Physics.Body.addTorque", "Add Torque" },
+            { "Physics.Body.addForceAtPosition", "Add Force At Position" },
+            { "Physics.Body.addImpulseAtPosition", "Add Impulse At Position" },
+            { "Physics.Body.teleport", "Teleport (Physics)" }, { "Physics.Body.hasBody", "Has Physics" },
+            { "Physics.Joint.add", "Add Joint" },             { "Physics.Joint.remove", "Remove Joint" },
+            { "Physics.Joint.has", "Has Joint" },             { "Physics.Joint.setMotor", "Set Joint Motor" },
+            { "Physics.Joint.setBreakForce", "Set Joint Break Force" },
+            { "Physics.Joint.setCollideConnected", "Set Joint Collide Connected" },
+            { "Physics.Simulation.setGravity", "Set Gravity" }, { "Physics.Simulation.gravity", "Get Gravity" },
+            { "UI.Hud.text", "Get UI Text" },        { "UI.Hud.setText", "Set UI Text" },
+            { "UI.Hud.color", "Get UI Color" },      { "UI.Hud.setColor", "Set UI Color" },
+            { "UI.Hud.isVisible", "Get UI Visible" }, { "UI.Hud.setVisible", "Set UI Visible" },
+            { "UI.Hud.position", "Get UI Position" }, { "UI.Hud.setPosition", "Set UI Position" },
+            { "UI.Hud.size", "Get UI Size" },        { "UI.Hud.setSize", "Set UI Size" },
+            { "UI.Hud.setMaterialParam", "Set UI Material Param" },
+            { "UI.Theme.set", "Set Theme" }, { "UI.Theme.setPreference", "Set Theme Mode" },
+            { "UI.Theme.mode", "Get Theme Mode" }, { "UI.Theme.preference", "Get Theme Preference" },
+            { "UI.Theme.setFontScale", "Set Text Size" }, { "UI.Theme.fontScale", "Get Text Size" },
+            { "UI.Cursor.setVisible", "Set Cursor Visible" }, { "UI.Cursor.isVisible", "Is Cursor Visible" },
+            { "UI.Cursor.isPointerOverUI", "Is Pointer Over UI" },
+            { "UI.Dialog.showMessage", "Show Message Dialog" }, { "UI.Dialog.confirm", "Show Confirm Dialog" },
+            { "UI.Dialog.openFile", "Open File Dialog" }, { "UI.Dialog.saveFile", "Save File Dialog" },
+            { "UI.Dialog.pickFolder", "Pick Folder Dialog" },
+            { "UI.Widget.create", "Create Widget" },   { "UI.Widget.destroy", "Destroy Widget" },
+            { "UI.Widget.show", "Show Widget" },       { "UI.Widget.hide", "Hide Widget" },
+            { "UI.Widget.setZOrder", "Set Widget Z-Order" }, { "UI.Widget.isVisible", "Is Widget Visible" },
+            { "UI.Widget.callFunction", "Call Widget Function" },
+            { "UI.Widget.isDesignTime", "Is Design Time" },
+            { "UI.Widget.ofEntity", "World Widget Of" },
+            { "UI.Widget.showModal", "Show Modal Widget" },
+            { "UI.Widget.openPopup", "Open Popup" },
+            { "UI.Widget.openPopupAtPointer", "Open Popup At Pointer" },
+            { "UI.Widget.closeTopLayer", "Close Top Layer" },
+            { "UI.Widget.removeChild", "Remove Widget Child" },
+            { "UI.Widget.clearChildren", "Clear Widget Children" },
+            { "UI.Widget.child", "Get Child Widget" },
+            { "UI.Widget.element", "Get Widget Element" },
+            { "UI.Widget.ofScript", "Get Widget Of Script" },
+            { "UI.Widget.setListCount", "Set List Count" },
+            { "UI.Widget.listCount", "Get List Count" },
+            { "UI.Widget.listRow", "Get List Row" },
+            { "UI.Widget.refreshList", "Refresh List" },
+            { "UI.Widget.openMenu", "Open Menu" },
+            { "UI.Widget.showToast", "Show Toast" },
+            { "UI.Widget.setListSelected", "Set List Selected" },
+            { "UI.Widget.selectedIndex", "Get List Selected" },
+            { "UI.Widget.scrollListToItem", "Scroll List To Item" },
+            { "UI.Widget.selectionMode", "Get List Selection Mode" },
+            { "UI.Widget.setSelectionMode", "Set List Selection Mode" },
+            { "UI.Widget.playClip", "Play Animation" },
+            { "UI.Widget.playClipLooped", "Play Animation Looped" },
+            { "UI.Widget.stopClip", "Stop Animation" },
+            { "UI.Widget.isClipPlaying", "Is Animation Playing" },
+            { "UI.Widget.stopAllAnimations", "Stop All Animations" },
+            { "UI.Widget.restoreOriginalState", "Restore Original State" },
+            { "UI.WidgetElement.name", "Get Element Name" },
+            { "UI.WidgetElement.parent", "Get Element Parent" },
+            { "UI.WidgetElement.text", "Get Element Text" },
+            { "UI.WidgetElement.setText", "Set Element Text" },
+            { "UI.WidgetElement.setVisible", "Set Element Visible" },
+            { "UI.WidgetElement.setItems", "Set Element Items" },
+            { "UI.WidgetElement.selectedIndex", "Get Selected Index" },
+            { "UI.WidgetElement.selectedText", "Get Selected Text" },
+            { "UI.WidgetElement.value", "Get Element Value" },
+            { "UI.WidgetElement.setValue", "Set Element Value" },
+            { "UI.WidgetElement.addChild", "Add Widget Child" },
             // Animation. "Animate" alone would be a coin toss in the flat
             // drag-off list, so each says WHAT it animates — and the three
             // typed rows say it in the words a graph author is thinking in
             // ("a number", "a colour", "a point"), not in pin-type spelling.
-            { "widget.animate", "Animate Number" },
-            { "widget.animateColor", "Animate Color" },
-            { "widget.animateVec2", "Animate Position" },
-            { "widget.stopAnimation", "Stop Animating Property" },
-            { "widget.playAnimation", "Play Animation" },
-            { "widget.playAnimationLooped", "Play Animation Looped" },
-            { "widget.stopAnimationClip", "Stop Animation" },
-            { "widget.isPlayingAnimation", "Is Animation Playing" },
-            { "widget.childRef", "Get Child Widget" },
-            { "widget.isDesignTime", "Is Design Time" },
-            { "widget.stopAllAnimations", "Stop All Animations" },
-            { "widget.restoreOriginalState", "Restore Original State" },
-            { "widget.showModal", "Show Modal Widget" },
-            { "widget.openPopup", "Open Popup" },
-            { "widget.openPopupAtPointer", "Open Popup At Pointer" },
-            { "widget.closeTopLayer", "Close Top Layer" },
-            { "theme.set", "Set Theme" }, { "theme.setMode", "Set Theme Mode" },
-            { "theme.getMode", "Get Theme Mode" },
-            { "theme.getPreference", "Get Theme Preference" },
-            { "theme.setFontScale", "Set Text Size" },
-            { "theme.getFontScale", "Get Text Size" },
-            { "cursor.setVisible", "Set Cursor Visible" },
-            { "app.quit", "Quit Game" },
-            { "app.setTitle", "Set Window Title" }, { "app.setSize", "Set Window Size" },
-            { "app.size", "Get Window Size" },      { "app.requestRedraw", "Request Redraw" },
-            { "app.minimize", "Minimize Window" },   { "app.maximize", "Maximize Window" },
-            { "app.isMaximized", "Is Window Maximized" },
-            { "app.showTray", "Show Tray Icon" },    { "app.hideTray", "Hide Tray Icon" },
-            { "app.addTrayItem", "Add Tray Item" },  { "app.clearTrayMenu", "Clear Tray Menu" },
-            { "app.addMenu", "Add Menu" },           { "app.addMenuItem", "Add Menu Item" },
-            { "app.addMenuSeparator", "Add Menu Separator" },
-            { "app.notify", "Notify" },
-            { "app.notifyAvailable", "Notifications Available" },
-            { "app.setVSync", "Set VSync" },               { "app.vsync", "Get VSync" },
-            { "app.setFullscreen", "Set Fullscreen" },     { "app.isFullscreen", "Is Fullscreen" },
-            { "app.clearMenuBar", "Clear Menu Bar" },
-            { "app.setMenuItemEnabled", "Set Menu Item Enabled" },
-            { "app.setMenuItemChecked", "Set Menu Item Checked" },
-            { "app.menuItemEnabled", "Is Menu Item Enabled" },
-            { "app.menuItemChecked", "Is Menu Item Checked" },
-            { "app.setAutostart", "Set Start at Login" },
-            { "app.autostart", "Starts at Login" },
-            { "window.open", "Open Window" },        { "window.close", "Close Window" },
-            { "window.setTitle", "Set Title Of Window" },
-            { "window.setSize", "Set Size Of Window" },
-            { "window.show", "Show Widget In Window" },
-            { "clipboard.getText", "Get Clipboard Text" },
-            { "clipboard.setText", "Set Clipboard Text" },
-            { "clipboard.hasText", "Has Clipboard Text" },
-            { "dialog.message", "Show Message Dialog" },
-            { "dialog.confirm", "Show Confirm Dialog" },
-            { "dialog.openFile", "Open File Dialog" },
-            { "dialog.saveFile", "Save File Dialog" },
-            { "dialog.pickFolder", "Pick Folder Dialog" },
-            { "json.getString", "JSON Get String" }, { "json.getNumber", "JSON Get Number" },
-            { "json.getBool", "JSON Get Bool" },     { "json.has", "JSON Has" },
-            { "json.count", "JSON Array Count" },
-            { "json.setString", "JSON Set String" }, { "json.setNumber", "JSON Set Number" },
-            { "json.setBool", "JSON Set Bool" },
-            { "prefs.getString", "Get Pref String" }, { "prefs.getNumber", "Get Pref Number" },
-            { "prefs.getBool", "Get Pref Bool" },     { "prefs.setString", "Set Pref String" },
-            { "prefs.setNumber", "Set Pref Number" }, { "prefs.setBool", "Set Pref Bool" },
-            { "prefs.has", "Has Pref" }, { "prefs.remove", "Remove Pref" },
-            { "prefs.clear", "Clear Prefs" },
-            { "settings.setVolume", "Set Volume Setting" }, { "settings.volume", "Get Volume Setting" },
-            { "settings.save", "Save Settings" },        { "settings.resetToDefaults", "Reset Settings" },
-            { "datetime.now", "Now" }, { "datetime.format", "Format Time" },
-            { "datetime.year", "Year" }, { "datetime.month", "Month" }, { "datetime.day", "Day" },
-            { "datetime.hour", "Hour" }, { "datetime.minute", "Minute" },
-            { "datetime.second", "Second" }, { "datetime.weekday", "Weekday" },
-            { "math.sin", "Sine" },   { "math.cos", "Cosine" }, { "math.tan", "Tangent" },
-            { "math.sqrt", "Square Root" }, { "math.abs", "Absolute" },
-            { "math.floor", "Floor" }, { "math.ceil", "Ceil" }, { "math.round", "Round" },
-            { "math.sign", "Sign" },   { "math.pow", "Power" }, { "math.mod", "Modulo" },
+            { "UI.WidgetElement.animate", "Animate Number" },
+            { "UI.WidgetElement.animateColor", "Animate Color" },
+            { "UI.WidgetElement.animateVec2", "Animate Vec2" },
+            { "UI.WidgetElement.stopAnimation", "Stop Animating Property" },
+            { "UI.WidgetElement.stopAllAnimations", "Stop All Element Animations" },
+            { "Platform.App.quit", "Quit Application" },
+            { "Platform.App.requestRedraw", "Request Redraw" },
+            { "Platform.App.setAutostart", "Set Start at Login" },
+            { "Platform.App.isAutostartEnabled", "Starts at Login" },
+            { "Platform.Window.open", "Open Window" },          { "Platform.Window.main", "Main Window" },
+            { "Platform.Window.minimize", "Minimize Window" },  { "Platform.Window.setMaximized", "Maximize Window" },
+            { "Platform.Window.isMaximized", "Is Window Maximized" },
+            { "Platform.Window.Window.isValid", "Is Window Valid" },
+            { "Platform.Window.Window.close", "Close Window" },
+            { "Platform.Window.Window.setTitle", "Set Window Title" },
+            { "Platform.Window.Window.setSize", "Set Window Size" },
+            { "Platform.Window.Window.size", "Get Window Size" },
+            { "Platform.Window.Window.show", "Show Widget In Window" },
+            { "Platform.Tray.show", "Show Tray Icon" },         { "Platform.Tray.hide", "Hide Tray Icon" },
+            { "Platform.Tray.addItem", "Add Tray Item" },       { "Platform.Tray.clearMenu", "Clear Tray Menu" },
+            { "Platform.Menu.add", "Add Menu" },                { "Platform.Menu.addItem", "Add Menu Item" },
+            { "Platform.Menu.addSeparator", "Add Menu Separator" },
+            { "Platform.Menu.clear", "Clear Menu Bar" },
+            { "Platform.Menu.setItemEnabled", "Set Menu Item Enabled" },
+            { "Platform.Menu.setItemChecked", "Set Menu Item Checked" },
+            { "Platform.Menu.isItemEnabled", "Is Menu Item Enabled" },
+            { "Platform.Menu.isItemChecked", "Is Menu Item Checked" },
+            { "Platform.Notification.show", "Notify" },
+            { "Platform.Notification.isAvailable", "Notifications Available" },
+            { "Platform.Clipboard.text", "Get Clipboard Text" },
+            { "Platform.Clipboard.setText", "Set Clipboard Text" },
+            { "Platform.Clipboard.hasText", "Has Clipboard Text" },
+            { "Platform.Process.run", "Run Program" },          { "Platform.Process.openUrl", "Open URL" },
+            { "Platform.Process.which", "Find Program" },
+            { "Platform.Permissions.isFilesGranted", "Is File Access Granted" },
+            { "Platform.Permissions.isProcessesGranted", "Is Process Access Granted" },
+            { "Platform.Permissions.isNetworkGranted", "Is Network Access Granted" },
+            { "Platform.Printing.toPdf", "Write PDF" },         { "Platform.Printing.printFile", "Print File" },
+            { "Platform.Printing.isAvailable", "Printing Available" },
+            { "Core.Json.string", "JSON Get String" }, { "Core.Json.number", "JSON Get Number" },
+            { "Core.Json.boolean", "JSON Get Bool" },     { "Core.Json.has", "JSON Has" },
+            { "Core.Json.count", "JSON Array Count" },
+            { "Core.Json.withString", "JSON Set String" }, { "Core.Json.withNumber", "JSON Set Number" },
+            { "Core.Json.withBoolean", "JSON Set Bool" },
+            { "Settings.save", "Save Settings" }, { "Settings.reset", "Reset Settings" },
+            { "Settings.Graphics.level", "Get Quality Level" }, { "Settings.Graphics.setLevel", "Set Quality Level" },
+            { "Settings.Graphics.value", "Get Quality Value" }, { "Settings.Graphics.setValue", "Set Quality Value" },
+            { "Settings.Graphics.renderScale", "Get Render Scale" }, { "Settings.Graphics.setRenderScale", "Set Render Scale" },
+            { "Settings.Graphics.isAutoQuality", "Get Auto Quality" }, { "Settings.Graphics.setAutoQuality", "Set Auto Quality" },
+            { "Settings.Graphics.autoQualityLevel", "Get Auto Quality Level" },
+            { "Settings.Graphics.recommendedLevel", "Get Recommended Quality Level" },
+            { "Settings.Graphics.recommendedLevelReason", "Get Recommended Level Reason" },
+            { "Settings.Audio.setVolume", "Set Bus Volume" }, { "Settings.Audio.volume", "Get Bus Volume" },
+            { "Settings.Audio.buses", "Get Audio Buses" },
+            { "Settings.Display.setWindowMode", "Set Window Mode" }, { "Settings.Display.windowMode", "Get Window Mode" },
+            { "Settings.Display.setResolution", "Set Resolution" }, { "Settings.Display.resolution", "Get Resolution" },
+            { "Settings.Display.availableResolutions", "Available Resolutions" },
+            { "Settings.Display.setVSync", "Set VSync" }, { "Settings.Display.isVSyncEnabled", "Get VSync" },
+            { "Settings.Controls.setStickDeadzone", "Set Stick Deadzone" },
+            { "Settings.Controls.stickDeadzone", "Get Stick Deadzone" },
+            { "Settings.Controls.setStickLookSensitivity", "Set Stick Look Sensitivity" },
+            { "Settings.Controls.stickLookSensitivity", "Get Stick Look Sensitivity" },
+            { "Settings.Controls.setStickLookInvertY", "Set Invert Stick Look" },
+            { "Settings.Controls.isStickLookInvertY", "Get Invert Stick Look" },
+            { "Settings.Controls.setMouseLookSensitivity", "Set Mouse Look Sensitivity" },
+            { "Settings.Controls.mouseLookSensitivity", "Get Mouse Look Sensitivity" },
+            { "Settings.Controls.setMouseLookInvertY", "Set Invert Mouse Look" },
+            { "Settings.Controls.isMouseLookInvertY", "Get Invert Mouse Look" },
+            { "Platform.Hardware.cpuName", "Get CPU Name" },
+            { "Platform.Hardware.cpuCores", "Get CPU Cores" },
+            { "Platform.Hardware.cpuThreads", "Get CPU Threads" },
+            { "Platform.Hardware.cpuArchitecture", "Get CPU Architecture" },
+            { "Platform.Hardware.ramTotalMB", "Get RAM Total" },
+            { "Platform.Hardware.ramFreeMB", "Get RAM Free" },
+            { "Platform.Hardware.gpuName", "Get GPU Name" },
+            { "Platform.Hardware.gpuVendor", "Get GPU Vendor" },
+            { "Platform.Hardware.gpuDriver", "Get GPU Driver" },
+            { "Platform.Hardware.gpuVramMB", "Get GPU Memory" },
+            { "Platform.Hardware.graphicsApi", "Get Graphics API" },
+            { "Platform.Hardware.osName", "Get OS Name" },
+            { "Platform.Hardware.osVersion", "Get OS Version" },
+            { "Platform.Hardware.displaySize", "Get Display Size" },
+            { "Platform.Hardware.displayRefreshRate", "Get Display Refresh Rate" },
+            { "Platform.Hardware.displayScale", "Get Display Scale" },
+            { "Platform.Hardware.displayName", "Get Display Name" },
+            { "Platform.Hardware.hasBattery", "Has Battery" },
+            { "Platform.Hardware.isOnBattery", "Is On Battery" },
+            { "Platform.Hardware.summary", "Get Hardware Summary" },
+            { "Platform.Hardware.info", "Get Hardware Info" },
+            { "Platform.Hardware.gpuCount", "Get GPU Count" },
+            { "Platform.Hardware.activeGpuId", "Get Active GPU Id" },
+            { "Platform.Hardware.preferredGpu", "Get Preferred GPU" },
+            { "Platform.Hardware.setPreferredGpu", "Set Preferred GPU" },
+            { "Platform.Hardware.gpuChoiceNote", "Get GPU Choice Note" },
+            { "Platform.Hardware.displayCount", "Get Display Count" },
+            { "Platform.Hardware.currentDisplayIndex", "Get Current Display Index" },
+            { "Platform.Hardware.displayNames", "Display Names" },
+            { "Platform.Hardware.displayDescription", "Get Display Description" },
+            { "Platform.Hardware.gpuNames", "GPU Names" }, { "Platform.Hardware.gpuIds", "GPU Ids" },
+            { "Platform.Hardware.gpuDescription", "Get GPU Description" },
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            
+            { "Core.DateTime.now", "Now" }, { "Core.DateTime.format", "Format Time" },
+            { "Core.DateTime.year", "Year" }, { "Core.DateTime.month", "Month" }, { "Core.DateTime.day", "Day" },
+            { "Core.DateTime.hour", "Hour" }, { "Core.DateTime.minute", "Minute" },
+            { "Core.DateTime.second", "Second" }, { "Core.DateTime.weekday", "Weekday" },
+            { "Core.Math.sin", "Sine" },   { "Core.Math.cos", "Cosine" }, { "Core.Math.tan", "Tangent" },
+            { "Core.Math.sqrt", "Square Root" }, { "Core.Math.abs", "Absolute" },
+            { "Core.Math.floor", "Floor" }, { "Core.Math.ceil", "Ceil" }, { "Core.Math.round", "Round" },
+            { "Core.Math.sign", "Sign" },   { "Core.Math.pow", "Power" }, { "Core.Math.mod", "Modulo" },
             // "Bitwise" spelled out: bare And/Or/Not are the bool logic nodes
             // one menu over, and a palette search for "and" must tell them apart.
-            { "math.bitAnd", "Bitwise AND" }, { "math.bitOr", "Bitwise OR" },
-            { "math.bitXor", "Bitwise XOR" }, { "math.bitNot", "Bitwise NOT" },
-            { "math.shiftLeft", "Shift Left" }, { "math.shiftRight", "Shift Right" },
+            { "Core.Math.bitAnd", "Bitwise AND" }, { "Core.Math.bitOr", "Bitwise OR" },
+            { "Core.Math.bitXor", "Bitwise XOR" }, { "Core.Math.bitNot", "Bitwise NOT" },
+            { "Core.Math.shiftLeft", "Shift Left" }, { "Core.Math.shiftRight", "Shift Right" },
             // Spelled out both ways round: "Radians" alone says nothing about
             // which direction it converts when you meet it in the add menu.
-            { "math.radians", "Degrees to Radians" }, { "math.degrees", "Radians to Degrees" },
-            { "math.atan2", "Atan2" }, { "math.min", "Min" },   { "math.max", "Max" },
-            { "math.clamp", "Clamp" }, { "math.lerp", "Lerp" },
-            { "math.length", "Length (Vec2)" }, { "math.distance", "Distance (Vec2)" },
-            { "math.length3", "Length (Vec3)" }, { "math.distance3", "Distance (Vec3)" },
-            { "math.normalize3", "Normalize (Vec3)" }, { "math.dot3", "Dot Product" },
-            { "math.cross", "Cross Product" },
-            { "random.seed", "Seed Random" },   { "random.value", "Random Value" },
-            { "random.range", "Random Range" }, { "random.rangeInt", "Random Range (Int)" },
-            { "random.chance", "Random Chance" },
-            { "time.deltaTime", "Delta Time" }, { "time.elapsed", "Elapsed Time" },
-            { "time.frameCount", "Frame Count" },
-            { "time.setTimeScale", "Set Time Scale" }, { "time.timeScale", "Get Time Scale" },
-            { "time.unscaledDeltaTime", "Unscaled Delta Time" },
-            { "time.unscaledElapsed", "Unscaled Elapsed Time" },
+            { "Core.Math.radians", "Degrees to Radians" }, { "Core.Math.degrees", "Radians to Degrees" },
+            { "Core.Math.atan2", "Atan2" }, { "Core.Math.min", "Min" },   { "Core.Math.max", "Max" },
+            { "Core.Math.clamp", "Clamp" }, { "Core.Math.lerp", "Lerp" },
+            { "Core.Math.length", "Length (Vec2)" }, { "Core.Math.distance", "Distance (Vec2)" },
+            { "Core.Math.length3", "Length (Vec3)" }, { "Core.Math.distance3", "Distance (Vec3)" },
+            { "Core.Math.normalize", "Normalize (Vec3)" }, { "Core.Math.dot", "Dot Product" },
+            { "Core.Math.cross", "Cross Product" },
+            { "Core.Random.setSeed", "Seed Random" },   { "Core.Random.value", "Random Value" },
+            { "Core.Random.range", "Random Range" }, { "Core.Random.rangeInt", "Random Range (Int)" },
+            { "Core.Random.chance", "Random Chance" },
+            { "Core.Time.deltaTime", "Delta Time" }, { "Core.Time.elapsed", "Elapsed Time" },
+            { "Core.Time.frameCount", "Frame Count" },
+            { "Core.Time.setTimeScale", "Set Time Scale" }, { "Core.Time.timeScale", "Get Time Scale" },
+            { "Core.Time.unscaledDeltaTime", "Unscaled Delta Time" },
+            { "Core.Time.unscaledElapsed", "Unscaled Elapsed Time" },
             // "Pause Game", not "Pause": in a palette next to Delay and Play
             // Animation the bare word reads as "pause this chain".
-            { "time.pause", "Pause Game" }, { "time.resume", "Resume Game" },
-            { "time.isPaused", "Is Paused" },
-            { "time.hitStop", "Hit Stop" }, { "time.isFrozen", "Is Frozen" },
-            { "time.effectiveScale", "Effective Time Scale" },
-            { "player.possess", "Possess" },          { "player.unpossess", "Un Possess" },
-            { "player.possessed", "Get Possessed Character" },
-            { "player.controllerOf", "Get Controller" },
-            { "player.controller", "Get Player Controller" },
-            { "player.character", "Get Player Character" },
-            { "player.controllerAt", "Get Player Controller At" },
-            { "player.localPlayerCount", "Local Player Count" },
-            { "input.keyDown", "Key Down" },          { "input.mouseButton", "Mouse Button" },
-            { "input.mousePosition", "Mouse Position" }, { "input.mouseDelta", "Mouse Delta" },
-            { "input.scrollDelta", "Scroll Delta" },
-            { "input.gamepadConnected", "Gamepad Connected" },
-            { "input.gamepadButton", "Gamepad Button" },
-            { "input.gamepadAxis", "Gamepad Axis" },
-            { "input.rumble", "Rumble Gamepad" },
-            { "input.rumbleTriggers", "Rumble Gamepad Triggers" },
-            { "input.stopRumble", "Stop Gamepad Rumble" },
-            { "input.rebindBegin", "Rebind Input Action" },
-            { "input.rebindCancel", "Cancel Rebind" },
-            { "input.isRebinding", "Is Rebinding" },
-            { "input.rebindConflict", "Rebind Conflict" },
-            { "input.bindingName", "Input Binding Name" },
-            { "input.resetBindings", "Reset Input Bindings" },
-            { "input.saveBindings", "Save Input Bindings" },
-            { "input.setStickDeadzone", "Set Stick Deadzone" },
-            { "input.stickDeadzone", "Get Stick Deadzone" },
-            { "input.actionDown", "Input Action Down" },
-            { "input.actionPressed", "Input Action Pressed" },
-            { "input.actionReleased", "Input Action Released" },
-            { "input.actionAxis", "Input Action Axis" },
-            { "input.actionAxis2D", "Input Action Axis 2D" },
-            { "input.setModeGameOnly", "Set Input Mode: Game Only" },
-            { "input.setModeGameAndUI", "Set Input Mode: Game and UI" },
-            { "input.setModeUIOnly", "Set Input Mode: UI Only" },
-            { "input.mode", "Input Mode" },
-            { "entity.findByName", "Find By Name" },  { "entity.exists", "Entity Exists" },
-            { "entity.setVisible", "Set Entity Visible" }, { "entity.getVisible", "Get Entity Visible" },
-            { "entity.saveState", "Save Entity State" },
-            { "entity.hasSavedState", "Has Saved State" },
-            { "entity.applySavedState", "Apply Saved State" },
-            { "camera.getPosition", "Get Camera Position" }, { "camera.setPosition", "Set Camera Position" },
-            { "camera.getRotation", "Get Camera Rotation" }, { "camera.setRotation", "Set Camera Rotation" },
-            { "camera.getFov", "Get Camera FOV" },           { "camera.setFov", "Set Camera FOV" },
-            { "camera.setRigMode", "Set Camera Mode" },      { "camera.getRigMode", "Get Camera Mode" },
-            { "camera.setRigTarget", "Set Camera Target" },
-            { "camera.setArmLength", "Set Camera Distance" },{ "camera.getArmLength", "Get Camera Distance" },
-            { "camera.setTargetYawMode", "Set Target Rotation Mode" },
-            { "camera.getTargetYawMode", "Get Target Rotation Mode" },
-            { "camera.getRigYaw", "Get Camera Yaw" },        { "camera.getRigPitch", "Get Camera Pitch" },
-            { "camera.addYawPitch", "Turn Camera" },
-            { "camera.setLagEnabled", "Set Camera Lag" },    { "camera.getLagEnabled", "Get Camera Lag" },
-            { "camera.setLagSpeeds", "Set Camera Lag Speeds" },
-            { "camera.snapRig", "Snap Camera" },
-            { "camera.playShake", "Play Camera Shake" },     { "camera.stopShake", "Stop Camera Shake" },
-            { "camera.stopAllShakes", "Stop All Camera Shakes" },
-            { "camera.kickFov", "Kick Camera FOV" },
-            { "camera.blendTo", "Blend To Camera" },         { "camera.isBlending", "Is Camera Blending" },
-            { "camera.setStickSensitivityScale", "Set Stick Look Sensitivity" },
-            { "camera.stickSensitivityScale", "Get Stick Look Sensitivity" },
-            { "camera.setStickInvertY", "Set Invert Stick Look" },
-            { "camera.stickInvertY", "Get Invert Stick Look" },
+            { "Core.Time.pause", "Pause Game" }, { "Core.Time.resume", "Resume Game" },
+            { "Core.Time.isPaused", "Is Paused" },
+            { "Core.Time.hitStop", "Hit Stop" }, { "Core.Time.isFrozen", "Is Frozen" },
+            { "Core.Time.effectiveScale", "Effective Time Scale" },
+            { "Input.Keyboard.isDown", "Key Down" },    { "Input.Mouse.isDown", "Mouse Button" },
+            { "Input.Mouse.position", "Mouse Position" }, { "Input.Mouse.delta", "Mouse Delta" },
+            { "Input.Mouse.scrollDelta", "Scroll Delta" },
+            { "Input.Gamepad.isConnected", "Gamepad Connected" },
+            { "Input.Gamepad.isDown", "Gamepad Button" },
+            { "Input.Gamepad.axis", "Gamepad Axis" },
+            { "Input.Gamepad.rumble", "Rumble Gamepad" },
+            { "Input.Gamepad.rumbleTriggers", "Rumble Gamepad Triggers" },
+            { "Input.Gamepad.stopRumble", "Stop Gamepad Rumble" },
+            { "Input.Actions.beginRebind", "Rebind Input Action" },
+            { "Input.Actions.cancelRebind", "Cancel Rebind" },
+            { "Input.Actions.isRebinding", "Is Rebinding" },
+            { "Input.Actions.rebindConflicts", "Rebind Conflicts" },
+            { "Input.Actions.bindingName", "Input Binding Name" },
+            { "Input.Actions.resetBindings", "Reset Input Bindings" },
+            { "Input.Actions.saveBindings", "Save Input Bindings" },
+            { "Input.Actions.isDown", "Input Action Down" },
+            { "Input.Actions.wasPressed", "Input Action Pressed" },
+            { "Input.Actions.wasReleased", "Input Action Released" },
+            { "Input.Actions.axis", "Input Action Axis" },
+            { "Input.Actions.axis2D", "Input Action Axis 2D" },
+            { "Input.Routing.setMode", "Set Input Mode" },
+            { "Input.Routing.mode", "Input Mode" },
             // Environment display names — generated from the same X-lists as
             // the functions ("Get "/"Set " + the display string per field).
-#define HE_ENV_NAME_ROW(m, Name, disp) { "env.get" #Name, "Get " disp }, { "env.set" #Name, "Set " disp },
-            HE_ENV_FIELDS_FLOAT(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_BOOL(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_INT(HE_ENV_NAME_ROW)
-            HE_ENV_FIELDS_COLOR(HE_ENV_NAME_ROW)
-#undef HE_ENV_NAME_ROW
-            { "content.load", "Load Asset" },      { "content.unload", "Unload Asset" },
-            { "content.isLoaded", "Is Asset Loaded" }, { "content.typeName", "Asset Type Name" },
-            { "streaming.cellAt", "Cell At" },     { "streaming.isLoaded", "Is Cell Loaded" },
-            { "streaming.isSettled", "Is Area Settled" },
-            { "streaming.pin", "Pin Cells" },      { "streaming.unpin", "Unpin Cells" },
-            { "audio.play", "Play Sound" },        { "audio.playAt", "Play Sound At" },
-            { "audio.stop", "Stop Sound" },        { "audio.stopAll", "Stop All Sounds" },
-            { "audio.isPlaying", "Is Sound Playing" }, { "audio.setBusVolume", "Set Bus Volume" },
-            { "string.equals", "String Equals" },
-            { "string.length", "String Length" },  { "string.substring", "Substring" },
-            { "string.contains", "String Contains" }, { "string.find", "String Find" },
-            { "string.replace", "String Replace" },   { "string.toUpper", "To Upper" },
-            { "string.toLower", "To Lower" },         { "string.trim", "Trim" },
-            { "string.startsWith", "Starts With" },   { "string.endsWith", "Ends With" },
-            { "string.toNumber", "To Number" },
-            { "audio.setSoundPosition", "Set Sound Position" },
-            { "audio.pause", "Pause Sound" },      { "audio.resume", "Resume Sound" },
-            { "audio.isPaused", "Is Sound Paused" },
-            { "audio.setVolume", "Set Sound Volume" }, { "audio.getVolume", "Get Sound Volume" },
-            { "audio.setPitch", "Set Sound Pitch" },   { "audio.getPitch", "Get Sound Pitch" },
-            { "audio.setLooping", "Set Sound Looping" },
-            { "audio.seek", "Seek Sound" },        { "audio.getTime", "Get Sound Time" },
-            { "audio.getLength", "Get Sound Length" },
-            { "debug.line", "Draw Debug Line" },   { "debug.sphere", "Draw Debug Sphere" },
-            { "debug.box", "Draw Debug Box" },     { "debug.clear", "Clear Debug Draw" },
-            { "fs.writeText", "Write Text File" }, { "fs.readText", "Read Text File" },
-            { "fs.exists", "File Exists" },        { "fs.remove", "Delete File" },
-            { "fs.makeDir", "Make Directory" },
-            { "fs.isDir", "Is Directory" },        { "fs.size", "File Size" },
-            { "fs.modified", "File Modified Time" },{ "fs.list", "List Directory" },
-            { "fs.rename", "Rename File" },        { "fs.copy", "Copy File" },
-            { "fs.watch", "Watch File" },          { "fs.unwatch", "Stop Watching File" },
-            { "print.toPdf", "Write PDF" },        { "print.file", "Print File" },
-            { "print.available", "Printing Available" },
-            { "db.open", "Open Database" },        { "db.close", "Close Database" },
-            { "db.exec", "Run SQL" },              { "db.query", "Query SQL" },
-            { "db.changes", "Rows Changed" },      { "db.lastInsertId", "Last Insert Id" },
-            { "db.lastError", "Database Error" },
-            { "timer.after", "Timer After" },      { "timer.every", "Timer Every" },
-            { "timer.cancel", "Cancel Timer" },    { "timer.active", "Timer Is Running" },
-            { "timer.cancelAll", "Cancel All Timers" },
-            { "process.run", "Run Program" },      { "process.openUrl", "Open URL" },
-            { "process.which", "Find Program" },
-            { "http.get", "HTTP Get" },              { "http.post", "HTTP Post" },
-            { "http.done", "Response Arrived" },     { "http.ok", "Response OK" },
-            { "http.status", "Response Status" },    { "http.body", "Response Body" },
-            { "http.error", "Response Error" },      { "http.forget", "Forget Response" },
-            { "http.available", "HTTP Available" },
-            { "anticheat.check", "Check Rule" },
-            { "anticheat.expectDisplacement", "Expect Displacement" },
-            { "anticheat.report", "Report Observation" },
-            { "anticheat.setPlayerLabel", "Set Player Label" },
-            { "anticheat.respond", "Respond To Report" },
-            { "anticheat.kick", "Kick Player" },
-            { "anticheat.reportLevel", "Report Level" },
-            { "anticheat.reportRule", "Report Rule" },
-            { "anticheat.reportPlayer", "Report Player" },
-            { "anticheat.reportEntity", "Report Entity" },
-            { "anticheat.reportScore", "Report Score" },
-            { "anticheat.reportDetail", "Report Detail" },
-            { "anticheat.reportReason", "Report Reason" },
-            { "anticheat.playerScore", "Player Score" },
-            { "anticheat.isEnabled", "Anti-Cheat Enabled" },
-            { "net.host", "Host Session" },          { "net.joinDirect", "Join By Address" },
-            { "net.joinLan", "Join LAN Session" },   { "net.leave", "Leave Session" },
-            { "net.status", "Session Status" },      { "net.lastError", "Session Error" },
-            { "net.sessionId", "Session Id" },       { "net.joinCode", "Join Code" },
-            { "net.refreshLan", "Refresh LAN Sessions" },
-            { "net.lanSessionCount", "LAN Session Count" },
-            { "net.lanSessionName", "LAN Session Name" },
-            { "net.lanSessionPlayers", "LAN Session Players" },
-            { "net.isAuthority", "Is Authority" },   { "net.isClient", "Is Client" },
-            { "net.localPlayer", "Local Player" },   { "net.playerCount", "Player Count" },
-            { "net.playerAt", "Player At" },         { "net.playerName", "Player Name" },
-            { "net.ping", "Player Ping" },           { "net.kick", "Kick From Session" },
-            { "net.ownerOf", "Owner Of" },
-            { "net.isLocallyControlled", "Is Locally Controlled" },
-            { "net.localCharacter", "Local Character" },
-            { "net.callServer", "Call Server" },
-            { "net.callClient", "Call Client" },
-            { "net.callAllClients", "Call All Clients" },
-            { "net.allowAnyClient", "Allow Any Client" },
-            { "net.rpcSender", "Call Sender" },
-            { "net.declareVarBool", "Declare Replicated Bool" },
-            { "net.declareVarInt", "Declare Replicated Int" },
-            { "net.declareVarFloat", "Declare Replicated Float" },
-            { "net.declareVarString", "Declare Replicated String" },
-            { "net.declareVarVec3", "Declare Replicated Vector" },
-            { "net.setVarBool", "Set Replicated Bool" },
-            { "net.setVarInt", "Set Replicated Int" },
-            { "net.setVarFloat", "Set Replicated Float" },
-            { "net.setVarString", "Set Replicated String" },
-            { "net.setVarVec3", "Set Replicated Vector" },
-            { "net.getVarBool", "Get Replicated Bool" },
-            { "net.getVarInt", "Get Replicated Int" },
-            { "net.getVarFloat", "Get Replicated Float" },
-            { "net.getVarString", "Get Replicated String" },
-            { "net.getVarVec3", "Get Replicated Vector" },
-            { "net.hasVar", "Has Replicated Variable" },
-            { "hc.watch", "Watch Variable" },
-            { "hc.unwatch", "Stop Watching Variable" },
-            { "hc.getJson", "Get Variable As JSON" },
-            { "save.create", "Create Save" },        { "save.load", "Load Save" },
-            { "save.write", "Write Save" },          { "save.close", "Close Save" },
-            { "save.activeId", "Active Save Id" },   { "save.list", "List Saves" },
-            { "save.exists", "Save Exists" },        { "save.delete", "Delete Save" },
-            { "save.fields", "Save Fields" },
-            { "save.setNumber", "Save Set Number" }, { "save.getNumber", "Save Get Number" },
-            { "save.setString", "Save Set String" }, { "save.getString", "Save Get String" },
-            { "save.setBool", "Save Set Bool" },     { "save.getBool", "Save Get Bool" },
-            { "save.setStruct", "Save Set Struct" }, { "save.getStruct", "Save Get Struct" },
-            { "scene.load", "Load Scene" },          { "scene.loadAdditive", "Load Scene Additive" },
-            { "scene.unloadZone", "Unload Zone" },   { "scene.activate", "Activate Loaded Scene" },
-            { "scene.hasPendingLevel", "Has Pending Scene" },
-            { "scene.showZone", "Show Zone" },       { "scene.hideZone", "Hide Zone" },
-            { "scene.zonePosition", "Get Zone Position" },
-            { "scene.setZonePosition", "Set Zone Position" },
-            { "scene.zoneScene", "Get Zone Scene" }, { "scene.loadedZones", "Loaded Zones" },
-            { "scene.available", "Available Scenes" },
+            { "Core.String.equals", "String Equals" },
+            { "Core.String.length", "String Length" },  { "Core.String.substring", "Substring" },
+            { "Core.String.contains", "String Contains" }, { "Core.String.find", "String Find" },
+            { "Core.String.replace", "String Replace" },   { "Core.String.toUpper", "To Upper" },
+            { "Core.String.toLower", "To Lower" },         { "Core.String.trim", "Trim" },
+            { "Core.String.startsWith", "Starts With" },   { "Core.String.endsWith", "Ends With" },
+            { "Core.String.toNumber", "To Number" },
+            { "Audio.Playback.play", "Play Sound" },  { "Audio.Playback.playAt", "Play Sound At" },
+            { "Audio.Playback.stopAll", "Stop All Sounds" },
+            { "Audio.Playback.Sound.stop", "Stop Sound" },
+            { "Audio.Playback.Sound.pause", "Pause Sound" }, { "Audio.Playback.Sound.resume", "Resume Sound" },
+            { "Audio.Playback.Sound.isPlaying", "Is Sound Playing" },
+            { "Audio.Playback.Sound.isPaused", "Is Sound Paused" },
+            { "Audio.Playback.Sound.setVolume", "Set Sound Volume" },
+            { "Audio.Playback.Sound.volume", "Get Sound Volume" },
+            { "Audio.Playback.Sound.setPitch", "Set Sound Pitch" },
+            { "Audio.Playback.Sound.pitch", "Get Sound Pitch" },
+            { "Audio.Playback.Sound.setLooping", "Set Sound Looping" },
+            { "Audio.Playback.Sound.isLooping", "Is Sound Looping" },
+            { "Audio.Playback.Sound.setPosition", "Set Sound Position" },
+            { "Audio.Playback.Sound.position", "Get Sound Position" },
+            { "Audio.Playback.Sound.seek", "Seek Sound" },
+            { "Audio.Playback.Sound.time", "Get Sound Time" },
+            { "Audio.Playback.Sound.length", "Get Sound Length" },
+            { "Audio.Mixer.setVolume", "Set Bus Volume (Runtime)" },
+            { "Audio.Mixer.volume", "Get Bus Volume (Runtime)" },
+            { "Audio.AudioBus.AudioBus", "Make Audio Bus" },
+            { "Audio.AudioBus.name", "Get Bus Name" },
+            { "Audio.AudioBus.isValid", "Is Audio Bus Valid" },
+            { "Core.Debug.drawLine", "Draw Debug Line" },   { "Core.Debug.drawSphere", "Draw Debug Sphere" },
+            { "Core.Debug.drawBox", "Draw Debug Box" },     { "Core.Debug.clearDrawings", "Clear Debug Draw" },
+            { "Storage.Prefs.string", "Get Pref String" },   { "Storage.Prefs.number", "Get Pref Number" },
+            { "Storage.Prefs.boolean", "Get Pref Bool" },    { "Storage.Prefs.setString", "Set Pref String" },
+            { "Storage.Prefs.setNumber", "Set Pref Number" }, { "Storage.Prefs.setBool", "Set Pref Bool" },
+            { "Storage.Prefs.has", "Has Pref" },             { "Storage.Prefs.remove", "Remove Pref" },
+            { "Storage.Prefs.clear", "Clear Prefs" },        { "Storage.Prefs.save", "Save Prefs" },
+            { "Storage.FileSystem.writeText", "Write Text File" }, { "Storage.FileSystem.readText", "Read Text File" },
+            { "Storage.FileSystem.exists", "File Exists" },        { "Storage.FileSystem.remove", "Delete File" },
+            { "Storage.FileSystem.makeDirectory", "Make Directory" },
+            { "Storage.FileSystem.isDirectory", "Is Directory" },  { "Storage.FileSystem.size", "File Size" },
+            { "Storage.FileSystem.modifiedTime", "File Modified Time" },
+            { "Storage.FileSystem.list", "List Directory" },
+            { "Storage.FileSystem.rename", "Rename File" },        { "Storage.FileSystem.copy", "Copy File" },
+            { "Storage.FileSystem.watch", "Watch File" },
+            { "Storage.FileSystem.FileWatch.isValid", "Is Watching File" },
+            { "Storage.FileSystem.FileWatch.stop", "Stop Watching File" },
+            { "Storage.Database.open", "Open Database" },
+            { "Storage.Database.Connection.isValid", "Is Database Open" },
+            { "Storage.Database.Connection.close", "Close Database" },
+            { "Storage.Database.Connection.execute", "Run SQL" },
+            { "Storage.Database.Connection.query", "Query SQL" },
+            { "Storage.Database.Connection.changes", "Rows Changed" },
+            { "Storage.Database.Connection.lastInsertId", "Last Insert Id" },
+            { "Storage.Database.Connection.lastError", "Database Error" },
+            { "Core.Timer.after", "Timer After" },      { "Core.Timer.every", "Timer Every" },
+            { "Core.Timer.cancel", "Cancel Timer" },    { "Core.Timer.isActive", "Timer Is Running" },
+            { "Core.Timer.cancelAll", "Cancel All Timers" },
+            { "Net.AntiCheat.expectDisplacement", "Expect Displacement" },
+            { "Net.AntiCheat.report", "Report Observation" },
+            { "Net.AntiCheat.setPlayerLabel", "Set Player Label" },
+            { "Net.AntiCheat.playerScore", "Player Score" },
+            { "Net.AntiCheat.isEnabled", "Anti-Cheat Enabled" },
+            { "Net.AntiCheat.AntiCheatReport.level", "Report Level" },
+            { "Net.AntiCheat.AntiCheatReport.rule", "Report Rule" },
+            { "Net.AntiCheat.AntiCheatReport.player", "Report Player" },
+            { "Net.AntiCheat.AntiCheatReport.entity", "Report Entity" },
+            { "Net.AntiCheat.AntiCheatReport.score", "Report Score" },
+            { "Net.AntiCheat.AntiCheatReport.detail", "Report Detail" },
+            { "Net.AntiCheat.AntiCheatReport.reason", "Report Reason" },
+            { "Net.AntiCheat.AntiCheatReport.respond", "Respond To Report" },
+            { "Net.Session.host", "Host Session" },          { "Net.Session.joinDirect", "Join By Address" },
+            { "Net.Session.joinLan", "Join LAN Session" },   { "Net.Session.leave", "Leave Session" },
+            { "Net.Session.status", "Session Status" },      { "Net.Session.lastError", "Session Error" },
+            { "Net.Session.sessionId", "Session Id" },       { "Net.Session.joinCode", "Join Code" },
+            { "Net.Session.refreshLan", "Refresh LAN Sessions" },
+            { "Net.Session.lanSessions", "LAN Sessions" },
+            { "Net.Session.lanSessionCount", "LAN Session Count" },
+            { "Net.Session.lanSessionName", "LAN Session Name" },
+            { "Net.Session.lanSessionPlayers", "LAN Session Players" },
+            { "Net.Session.LanSession.name", "LAN Session Name (Session)" },
+            { "Net.Session.LanSession.players", "LAN Session Players (Session)" },
+            { "Net.Session.isAuthority", "Is Authority" },   { "Net.Session.isClient", "Is Client" },
+            { "Net.Session.localPlayer", "Local Player" },   { "Net.Session.playerCount", "Player Count" },
+            { "Net.Session.playerAt", "Player At" },         { "Net.Session.playerName", "Player Name" },
+            { "Net.Session.ping", "Player Ping" },           { "Net.Session.kick", "Kick From Session" },
+            { "Net.Replication.owner", "Owner Of" },
+            { "Net.Replication.isLocallyControlled", "Is Locally Controlled" },
+            { "Net.Rpc.callServer", "Call Server" },
+            { "Net.Rpc.callClient", "Call Client" },
+            { "Net.Rpc.callAllClients", "Call All Clients" },
+            { "Net.Rpc.setAllowAnyClient", "Allow Any Client" },
+            { "Net.Rpc.sender", "Call Sender" },
+            { "Net.Replication.declareVariableBool", "Declare Replicated Bool" },
+            { "Net.Replication.declareVariableInt", "Declare Replicated Int" },
+            { "Net.Replication.declareVariableFloat", "Declare Replicated Float" },
+            { "Net.Replication.declareVariableString", "Declare Replicated String" },
+            { "Net.Replication.declareVariableVec3", "Declare Replicated Vector" },
+            { "Net.Replication.setVariableBool", "Set Replicated Bool" },
+            { "Net.Replication.setVariableInt", "Set Replicated Int" },
+            { "Net.Replication.setVariableFloat", "Set Replicated Float" },
+            { "Net.Replication.setVariableString", "Set Replicated String" },
+            { "Net.Replication.setVariableVec3", "Set Replicated Vector" },
+            { "Net.Replication.variableBool", "Get Replicated Bool" },
+            { "Net.Replication.variableInt", "Get Replicated Int" },
+            { "Net.Replication.variableFloat", "Get Replicated Float" },
+            { "Net.Replication.variableString", "Get Replicated String" },
+            { "Net.Replication.variableVec3", "Get Replicated Vector" },
+            { "Net.Replication.hasVariable", "Has Replicated Variable" },
+            { "Net.Http.get", "HTTP Get" },              { "Net.Http.post", "HTTP Post" },
+            { "Net.Http.isAvailable", "HTTP Available" },
+            { "Net.Http.HttpRequest.isValid", "Request Started" },
+            { "Net.Http.HttpRequest.isDone", "Response Arrived" }, { "Net.Http.HttpRequest.isOk", "Response OK" },
+            { "Net.Http.HttpRequest.status", "Response Status" },  { "Net.Http.HttpRequest.body", "Response Body" },
+            { "Net.Http.HttpRequest.error", "Response Error" },    { "Net.Http.HttpRequest.forget", "Forget Response" },
+            { "Scripting.gameInstance", "Get Game Instance Object" },
+            { "Scripting.Object.as", "Cast Object To Class" },
+            { "Scripting.HorizonCode.watchVariable", "Watch Variable" },
+            { "Scripting.HorizonCode.unwatchVariable", "Stop Watching Variable" },
+            { "Scripting.HorizonCode.variable", "Get Variable As JSON" },
+            { "Storage.SaveGame.create", "Create Save" },        { "Storage.SaveGame.load", "Load Save" },
+            { "Storage.SaveGame.write", "Write Save" },          { "Storage.SaveGame.close", "Close Save" },
+            { "Storage.SaveGame.activeId", "Active Save Id" },   { "Storage.SaveGame.list", "List Saves" },
+            { "Storage.SaveGame.exists", "Save Exists" },        { "Storage.SaveGame.remove", "Delete Save" },
+            { "Storage.SaveGame.fields", "Save Fields" },
+            { "Storage.SaveGame.setNumber", "Set Saved Number" }, { "Storage.SaveGame.number", "Get Saved Number" },
+            { "Storage.SaveGame.setString", "Set Saved String" }, { "Storage.SaveGame.string", "Get Saved String" },
+            { "Storage.SaveGame.setBool", "Set Saved Bool" },     { "Storage.SaveGame.boolean", "Get Saved Bool" },
+            { "Storage.SaveGame.setStruct", "Set Saved Struct" }, { "Storage.SaveGame.structValue", "Get Saved Struct" },
+            { "Storage.SaveGame.setVec3", "Set Saved Vec3" },     { "Storage.SaveGame.vec3", "Get Saved Vec3" },
+            { "Storage.SaveGame.setEnum", "Set Saved Enum" },     { "Storage.SaveGame.enumValue", "Get Saved Enum" },
+            { "Storage.SaveGame.saveEntityState", "Save Entity State" },
+            { "Storage.SaveGame.applyEntityState", "Apply Saved State" },
+            { "Storage.SaveGame.hasEntityState", "Has Saved State" },
+            { "Storage.SaveGame.Save.isValid", "Is Save Valid" },
+            { "Storage.SaveGame.Save.number", "Get Saved Number (Save)" },
+            { "Storage.SaveGame.Save.setNumber", "Set Saved Number (Save)" },
+            { "Storage.SaveGame.Save.string", "Get Saved String (Save)" },
+            { "Storage.SaveGame.Save.setString", "Set Saved String (Save)" },
+            { "Storage.SaveGame.Save.write", "Write Save (Save)" },
+            { "Storage.SaveGame.Save.close", "Close Save (Save)" },
+            { "Core.Debug.trailPageCount", "Trail Page Count" },
         };
         for (auto& fn : t)
         {
             fn.displayName = fn.id; // fallback: never null, worst case the id shows
             for (const auto& [id, name] : kNames)
                 if (std::strcmp(fn.id, id) == 0) { fn.displayName = name; break; }
+        }
+
+        // ── Pin defaults that are not 0 (ApiParam::def) ──────────────────────
+        // The same values the thunks fall back on when an argument is missing;
+        // without them a fresh Play Sound node played at volume 0, pitch 0.
+        {
+            struct Def { const char* fn; const char* param; float v; };
+            static constexpr Def kDefs[] = {
+                { "Audio.Playback.play",   "volume", 1.0f }, { "Audio.Playback.play",   "pitch", 1.0f },
+                { "Audio.Playback.playAt", "volume", 1.0f }, { "Audio.Playback.playAt", "pitch", 1.0f },
+                { "Audio.Playback.playAt", "minDistance", 1.0f }, { "Audio.Playback.playAt", "maxDistance", 20.0f },
+                { "Audio.Playback.Sound.setVolume", "volume", 1.0f },
+                { "Audio.Playback.Sound.setPitch",  "pitch",  1.0f },
+                { "Audio.Mixer.setVolume", "volume", 1.0f },
+                { "Settings.Audio.setVolume",                   "volume", 1.0f },
+                { "Settings.Graphics.setRenderScale",           "scale",  1.0f },
+                { "Settings.Controls.setStickLookSensitivity",  "scale",  1.0f },
+                { "Settings.Controls.setMouseLookSensitivity",  "scale",  1.0f },
+                // A mask of 0 sees nothing: a fresh query node sees every channel.
+                { "Physics.Query.raycast",        "maxDistance", 1000.0f },
+                { "Physics.Query.raycast",        "layerMask", 65535.0f },
+                { "Physics.Query.sphereCast",     "layerMask", 65535.0f },
+                { "Physics.Query.overlapSphere",  "layerMask", 65535.0f },
+                { "Physics.Query.boxCast",        "layerMask", 65535.0f },
+                { "Physics.Query.capsuleCast",    "layerMask", 65535.0f },
+                { "Physics.Query.overlapBox",     "layerMask", 65535.0f },
+                { "Physics.Query.overlapCapsule", "layerMask", 65535.0f },
+                { "Physics.Query.raycastAll",     "layerMask", 65535.0f },
+            };
+            for (auto& fn : t)
+                for (const Def& d : kDefs)
+                    if (std::strcmp(fn.id, d.fn) == 0)
+                        for (auto& p : fn.params)
+                            if (std::strcmp(p.name, d.param) == 0) p.def = d.v;
         }
 
         // ── Second post-pass: the Target pin defaults to the caller ──────────
@@ -8596,13 +9771,13 @@ const std::vector<ApiFn>& registry()
         // that an author never has to ask which nodes have it.
         static constexpr const char* kNoSelfDefault[] = {
             // A validity question must not answer about a different entity than
-            // the one asked about. "Entity Exists" of a lookup that failed has to
-            // stay false, or the check it exists for is worthless.
-            "entity.exists",
+            // the one asked about. "Is Entity Valid" of a lookup that failed has
+            // to stay false, or the check it exists for is worthless.
+            "World.Entity.isValid",
             // Deleting the caller because a Find By Name missed is the one
             // mistake with no way back. Destroy Self stays explicit: wire Get
             // Owning Entity and mean it.
-            "entity.destroy",
+            "World.Entity.destroy",
         };
         for (auto& fn : t)
         {
@@ -8633,33 +9808,53 @@ const std::vector<ApiFn>& registry()
             };
         }
 
-        // ── Third post-pass: the Widget pin of the ANIMATION rows ───────────
-        // The same courtesy for the same reason, on the rows where it is the
-        // overwhelming case: a widget's own graph playing its own animation.
-        // "Play Animation" with nothing wired but the name it picked from the
-        // dropdown is the whole point of that dropdown.
-        //
-        // Deliberately NOT every widget.* row. Show, Destroy and Add Child are
-        // mostly about a widget somebody else made — a silent "self" there would
-        // be a guess, and the loud kind of wrong: destroying the caller because
-        // a pin was empty is the mistake with no way back (the same argument
-        // that keeps entity.destroy off the list above).
-        static constexpr const char* kWidgetSelfRows[] = {
-            "widget.animate", "widget.animateColor", "widget.animateVec2",
-            "widget.stopAnimation",
-            "widget.playAnimation", "widget.playAnimationLooped",
-            "widget.stopAnimationClip", "widget.isPlayingAnimation",
-            "widget.stopAllAnimations", "widget.restoreOriginalState",
-            // Not an animation, same argument: "which component sits in my slot"
-            // is a question about oneself far more often than about a stranger.
-            "widget.childRef",
-        };
+        // ── The public API's rows: their add-menu group is their module path ─
+        // "Rendering » DLSS » Upscaling" (» is the font's menu path separator; Design B: the path is the menu's
+        // filter and the tooltip's provenance, never a node of its own).
+        {
+            static std::deque<std::string> s_paths;   // stable c_str()s for ApiFn::category
+            for (auto& fn : t)
+            {
+                if (!isEngineApiId(fn.id)) continue;
+                const std::string id = fn.id;
+                std::string path = id.substr(0, id.rfind('.'));
+                for (size_t at = path.find('.'); at != std::string::npos; at = path.find('.', at))
+                    path.replace(at, 1, " \xc2\xbb ");
+                s_paths.push_back(std::move(path));
+                fn.category = s_paths.back().c_str();
+            }
+        }
+
+        // ── The public API's rows run inside the caller's context ───────────
+        // Engine:: functions take no Ctx (Engine/Context.h); the dispatch every
+        // language goes through (ApiFn::invoke) opens the scope they read it
+        // from. After the self-default wrap above, so the scope covers it too.
         for (auto& fn : t)
         {
-            bool wanted = false;
-            for (const char* id : kWidgetSelfRows)
-                if (std::strcmp(fn.id, id) == 0) { wanted = true; break; }
-            if (!wanted || fn.params.empty()) continue;
+            if (!isEngineApiId(fn.id)) continue;
+            fn.invoke = [inner = std::move(fn.invoke)](Ctx& c, const VV& a) -> VV
+            {
+                ::Engine::detail::CallerScope scope(c);
+                return inner(c, a);
+            };
+        }
+
+        // ── Third post-pass: the Widget pin of every UI.Widget row ───────────
+        // The same courtesy for the same reason: unwired, the Widget pin means
+        // the widget whose graph runs ("Play Animation" with nothing wired but
+        // the clip it picked). Every row whose first pin is a Widget, Destroy and
+        // Hide included (owner, backlog 2026-12-02): a widget closing itself is
+        // the common case, and a graph outside any widget still gets nothing.
+        // UNWIRED only (leader, backlog B): the interpreter and generated C++ mark
+        // such a value (HorizonCode::kUnwiredSelf). A wired 0 (an unset variable)
+        // is no widget: the row warns and does nothing, so Destroy or Hide of an
+        // empty variable can never hit the caller. Lua and Python have no unwired
+        // pin; their 0 is no widget too.
+        for (auto& fn : t)
+        {
+            const bool wanted = std::strncmp(fn.id, "UI.Widget.", 10) == 0 && !fn.params.empty() &&
+                                fn.params[0].handle && std::strcmp(fn.params[0].handle, "Widget") == 0;
+            if (!wanted) continue;
 
             fn.params[0].selfDefault = true;
             // Wrapped at the scripting edge, like the entity pass: the free C++
@@ -8669,6 +9864,13 @@ const std::vector<ApiFn>& registry()
                         (Ctx& c, const VV& a) -> VV
             {
                 if (a.empty() || a[0].ref != 0u) return inner(c, a);
+                // Wired and empty: widget 0 is no widget, so the row finds nothing
+                // to act on and answers its neutral value (what generated C++ gets).
+                if (a[0].typeName != HorizonCode::kUnwiredSelf)
+                {
+                    widgetOrNone(c, 0u, id);
+                    return inner(c, a);
+                }
                 const uint32_t me = widgetOrSelf(c, 0u, id);
                 if (me == 0u) return inner(c, a);
                 VV withSelf = a;
@@ -8678,35 +9880,36 @@ const std::vector<ApiFn>& registry()
         }
 
         // ── Fourth post-pass: how generated C++ calls each row (CppForm) ─────
-        // Ctx unless named here. Whole groups first: these namespaces are plain
-        // functions over process-wide state and none of their rows takes a Ctx.
-        // Then the single rows of mixed groups. A wrong entry is not a silent
-        // mistake: test_engine_api_direct.cpp calls every row in the form named
-        // here, so it stops compiling.
-        static constexpr const char* kFreeGroups[] = {
-            "debug", "fs", "input", "math", "player", "random", "save",
-            "settings", "string", "time", "timer",
-        };
-        static constexpr const char* kFreeRows[] = {
-            "app.setVSync", "app.vsync", "app.setFullscreen", "app.isFullscreen",
-            "camera.setStickSensitivityScale", "camera.stickSensitivityScale",
-            "camera.setStickInvertY", "camera.stickInvertY",
-            "scene.load", "scene.loadAdditive", "scene.unloadZone", "scene.activate",
-            "scene.hasPendingLevel", "scene.showZone", "scene.hideZone",
-            "scene.setZonePosition", "scene.zoneScene", "scene.loadedZones",
-        };
+        // Ctx unless named here. A wrong entry is not a silent mistake:
+        // test_engine_api_direct.cpp calls every row in the form named here, so
+        // it stops compiling.
         // `invoke` does more than forward, so a direct call would need a second
         // marshalling written somewhere else — exactly what this table exists to
         // prevent. These stay on hc::callApi:
         static constexpr const char* kThunkRows[] = {
             // Results are parallel arrays the thunk builds from a vector of structs.
-            "physics.raycastAll", "physics.pollJointBroken", "water.pollImmersion",
-            // `wet` is the return value, the level an out-parameter.
-            "water.levelAt", "water.surfaceAt",
+            "Physics.Query.raycastAll",
             // Every argument after `function` is forwarded as the call's own.
-            "net.callServer", "net.callClient", "net.callAllClients",
-            // The C++ signature takes the ContentManager, not a Ctx (save is Free).
-            "save.create", "save.load",
+            "Net.Rpc.callServer", "Net.Rpc.callClient", "Net.Rpc.callAllClients",
+            // A Struct field travels as a Value (its pin is typed); C++ reads and
+            // writes the save file's own JSON text of it.
+            "Storage.SaveGame.setStruct", "Storage.SaveGame.structValue",
+            // The struct Settings.Display.DisplayResolution travels as a Value; the
+            // C++ signature takes Engine::Settings::Display::DisplayResolution.
+            "Settings.Display.setResolution", "Settings.Display.resolution",
+            "Settings.Display.availableResolutions",
+            // C++ answers List<AudioBus>; the pin is the names.
+            "Settings.Audio.buses",
+            // C++ answers an Engine::Json; the pin is its text.
+            "Scripting.HorizonCode.variable",
+            // The AudioBus handle is a class: its constructor and members.
+            "Audio.AudioBus.AudioBus", "Audio.AudioBus.name", "Audio.AudioBus.isValid",
+            // Lists of handles and asset references, and the built-in struct
+            // World.Streaming.StreamingCell: C++ answers typed values, the pins carry
+            // ids, paths and a Value.
+            "World.Level.loadedZones", "World.Level.available", "World.Level.Zone.level",
+            "World.Streaming.cellAt", "World.Streaming.isLoaded", "Content.Assets.load",
+            "Net.Session.lanSessions",
         };
         auto named = [](const char* id, const auto& list)
         {
@@ -8716,13 +9919,10 @@ const std::vector<ApiFn>& registry()
         };
         for (auto& fn : t)
         {
-            const std::string_view id = fn.id;
-            const std::string_view group = id.substr(0, id.find('.'));
-            bool freeGroup = false;
-            for (const char* g : kFreeGroups)
-                if (group == g) { freeGroup = true; break; }
             if (named(fn.id, kThunkRows))                     fn.cppForm = CppForm::Thunk;
-            else if (freeGroup || named(fn.id, kFreeRows))    fn.cppForm = CppForm::Free;
+            // The public API (Engine::…) never takes a Ctx: it reads the caller's
+            // through Engine's ambient context, so every one of its rows is Free.
+            else if (isEngineApiId(fn.id))                    fn.cppForm = CppForm::Free;
         }
 
         return t;
@@ -8750,6 +9950,15 @@ Entity entityOrSelf(Ctx& c, Entity e, const char* row)
     return me;
 }
 
+uint32_t widgetOrNone(Ctx&, uint32_t widget, const char* row)
+{
+    if (widget == 0u)
+        HE_LOG_THROTTLE(Script, Warning, 5.0,
+                        "%s: the Widget wired into the pin is empty (an unset variable?) - "
+                        "nothing done", row);
+    return widget;
+}
+
 uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row)
 {
     if (widget != 0u || !c.world || !c.self) return widget;
@@ -8764,162 +9973,153 @@ uint32_t widgetOrSelf(Ctx& c, uint32_t widget, const char* row)
     return static_cast<uint32_t>(me);
 }
 
-bool isScriptGroup(std::string_view group)
+bool isEngineApiId(std::string_view id)
 {
-    static constexpr std::string_view kGroups[] = { "math", "random", "time", "input",
-                                                    "string", "camera", "env", "entity", "audio",
-                                                    "debug", "fs", "save", "scene", "player",
-                                                    "animator", "movement", "locomotion",
-                                                    // "particle" has no flat twin either:
-                                                    // without it on this list a text script
-                                                    // can spawn an effect entity but never
-                                                    // fire it, which is the state B6 exists
-                                                    // to end.
-                                                    "particle",
-                                                    // "nav" has no flat hand-written
-                                                    // twin at all: leaving it off this
-                                                    // list would mean the pathfinder
-                                                    // stays unreachable from Lua and
-                                                    // Python, which is the state B4
-                                                    // exists to end.
-                                                    "nav",
-                                                    // "physics" carries the whole force/overlap
-                                                    // surface, and the flat bindings only ever
-                                                    // got raycast/setVelocity/isGrounded — so
-                                                    // this is the only door a text script has
-                                                    // to it at all.
-                                                    "physics",
-                                                    // "ui" adds no capability the flat
-                                                    // setUIText/… bindings lack — except
-                                                    // ui.pointerOverUI, which has no flat twin
-                                                    // and is exactly what a script needs to
-                                                    // stop a menu click reaching the game.
-                                                    // "http" has no flat twin at
-                                                    // all: without it here a text
-                                                    // script cannot reach the
-                                                    // network, which is the state
-                                                    // Welle 3 exists to end.
-                                                    "http",
-                                                    "ui", "app",
-                                                    // The eight groups the application work
-                                                    // (docs/he-apps-plan.md) added. They were
-                                                    // HorizonCode-only until the merge analysis
-                                                    // found the gap: the plan promises every
-                                                    // registry group "lights up in HorizonCode,
-                                                    // Lua and Python at the same time", and for
-                                                    // these it did not. Nothing else was needed —
-                                                    // a widget travels as a Ref, which is an
-                                                    // integer on both sides, and the two frontends
-                                                    // build their tables from this list alone.
-                                                    //
-                                                    // "widget" is lists, layers, animation and
-                                                    // live children; without it a text script can
-                                                    // show a widget and never fill it.
-                                                    "widget",
-                                                    // "theme" is the light/dark switch and the
-                                                    // text size, which an application's own
-                                                    // settings screen is expected to offer.
-                                                    "theme",
-                                                    // "dialog", "clipboard" and "process" are
-                                                    // gated by the project's permissions either
-                                                    // way (perm::allowed), so listing them here
-                                                    // opens no door the project did not open.
-                                                    "dialog", "clipboard", "process",
-                                                    // "json" and "prefs" are pure text and a
-                                                    // key/value store — the two things every
-                                                    // application script reaches for first.
-                                                    "json", "prefs",
-                                                    // "settings" is the store behind a settings
-                                                    // menu: volume, save and reset. Its other
-                                                    // rows are filed under input, camera and app.
-                                                    "settings",
-                                                    // "datetime" has no flat twin at all: without
-                                                    // it a text script can read the clock as a
-                                                    // number of seconds and never say what day
-                                                    // that is.
-                                                    "datetime",
-                                                    // "timer" is the repeating half of Delay, and
-                                                    // a text script has no twin for it either:
-                                                    // without this a Lua script can sleep a
-                                                    // coroutine but never ask to be called back.
-                                                    "timer",
-                                                    // "db" has no flat twin either, and it is the
-                                                    // one group a text script would otherwise have
-                                                    // to reimplement rather than route around.
-                                                    "db",
-                                                    // "print" likewise: writing a PDF by hand from
-                                                    // Lua is not a workaround, it is a project.
-                                                    "print",
-                                                    // "window" is the second window (A5). No flat
-                                                    // twin either: without it a Lua application can
-                                                    // build a tool panel and never put it anywhere
-                                                    // but on top of its own main page.
-                                                    "window",
-                                                    // "content" has no flat twin either. Assets
-                                                    // are reachable from a script only sideways
-                                                    // today (audio.play(path), theme.set(path)) —
-                                                    // nothing can say "have this ready before the
-                                                    // door opens" or "let go of the level I just
-                                                    // left", which is what residency control is.
-                                                    "content",
-                                                    // "streaming" has no flat twin either: a
-                                                    // teleport written in Lua could otherwise
-                                                    // never wait for the floor it lands on.
-                                                    "streaming",
-                                                    // "anticheat" has no flat twin and never will:
-                                                    // the plan's Lua and Python examples (§4.3)
-                                                    // are horizon.anticheat.check / reportLevel /
-                                                    // respond, and onCheatDetected carries only a
-                                                    // ticket that these readers open.
-                                                    "anticheat",
-                                                    // "net" has no flat twin either, and it is
-                                                    // the group a Lua or Python main menu needs
-                                                    // most: without it such a project can build
-                                                    // a lobby screen and never open a session
-                                                    // from it. Nothing in it is HorizonCode-only
-                                                    // — a PlayerId and an entity are both
-                                                    // integers on every frontend.
-                                                    "net",
-                                                    // "sequence" has no flat twin either:
-                                                    // without it a Lua or Python level can
-                                                    // hold a cutscene but never start, skip
-                                                    // or cast "the player" into it. Its end
-                                                    // arrives through onAnimationNotify,
-                                                    // which both already have.
-                                                    "sequence",
-                                                    // "hc" exists FOR the text languages: it
-                                                    // is how a Lua or Python script hears a
-                                                    // HorizonCode variable change (plan §4.5).
-                                                    "hc",
-                                                    // "water" has no flat twin: a landscape's
-                                                    // lakes, ponds and the brush are reachable
-                                                    // from a text script only here, which is
-                                                    // what makes a lake something a level script
-                                                    // can raise, drain or move, not just a thing
-                                                    // an author drew.
-                                                    "water" };
-    for (std::string_view g : kGroups) if (group == g) return true;
-    return false;
+    // Old ids start with a lower-case group ("settings.setUpscaler"); the public
+    // API's are its C++ path ("Rendering.DLSS.Upscaling.setMode").
+    return !id.empty() && id[0] >= 'A' && id[0] <= 'Z';
+}
+
+std::string replacementHint(std::string_view oldId)
+{
+    struct Rename { const char* old; const char* now; };
+    static constexpr Rename kRenames[] = {
+#include "EngineApiRenames.inc"
+    };
+    for (const Rename& r : kRenames)
+        if (oldId == r.old)
+            return *r.now ? std::string("now ") + r.now : std::string("removed without replacement");
+    return {};
+}
+
+const std::vector<EngineHandle>& engineHandles()
+{
+    static const std::vector<EngineHandle> k = {
+        { "Entity", "World.Entity", { "World.Transform", "World.Water", "Rendering.Material",
+                                      "Physics.Body", "Physics.Joint", "Animation.Animator", "Animation.Sequence",
+                                      "Gameplay.Movement", "Gameplay.Locomotion", "Gameplay.Navigation",
+                                      "UI.Hud", "Net.Replication:net", "Net.Rpc:net", "Net.AntiCheat:net" },
+          // The save state of an entity is the save's (Storage.md "Handles").
+          { { "Storage.SaveGame.saveEntityState", "saveState" },
+            { "Storage.SaveGame.applyEntityState", "applySavedState" },
+            { "Storage.SaveGame.hasEntityState", "hasSavedState" } },
+          // World.md "Handles": the entity's own water reads, and the lake calls
+          // on a lake spline named for the lake (both stay in water() too).
+          { { "World.Water.submergedShare", "", "submergedShare" },
+            { "World.Water.buoyancy", "", "buoyancy" },
+            { "World.Water.setLakeLevel", "lake", "setLevel" },
+            { "World.Water.reshapeLake", "lake", "reshape" },
+            { "World.Water.digLake", "lake", "dig" },
+            { "World.Water.removeLake", "lake", "remove" },
+            { "World.Water.lakeBody", "lake", "body" } } },
+        { "CameraShake", "Rendering.Camera.CameraShake", {} },
+        { "ParticleEmitter", "Rendering.Effects.ParticleEmitter", {} },
+        { "Timer", "Core.Timer", {} },
+        { "Sound", "Audio.Playback.Sound", {} },
+        { "Zone", "World.Level.Zone", {} },
+        { "StreamingPin", "World.Streaming.StreamingPin", {} },
+        // The body is the second argument of these two (terrain first).
+        { "WaterBody", "World.Water.WaterBody", {}, {},
+          { { "World.Water.wetCellCount", "", "wetCellCount", 1 },
+            { "World.Water.lakeSpline", "", "spline", 1 } } },
+        // Object references (Ref pins), not entities: a player and the character it
+        // possesses (Gameplay.md). controllerOf is the character's accessor.
+        { "Player", "Gameplay.Player", {},
+          // The roster's functions on the player (Net.md "Handles").
+          { { "Net.Session.playerName", "name" }, { "Net.Session.ping", "ping" }, { "Net.Session.kick", "kick" },
+            // …and the anti-cheat's.
+            { "Net.AntiCheat.report", "report" }, { "Net.AntiCheat.setPlayerLabel", "setLabel" },
+            { "Net.AntiCheat.playerScore", "score" } } },
+        { "PlayerCharacter", "Gameplay.PlayerCharacter", {} },
+        // A live widget (a Ref, like the players) and one element in it (UI.md).
+        { "Widget", "UI.Widget", {} },
+        { "WidgetElement", "UI.WidgetElement", {} },
+        // A started HTTP request and a row of the LAN list (Net.md).
+        { "HttpRequest", "Net.Http.HttpRequest", {} },
+        { "LanSession", "Net.Session.LanSession", {} },
+        // An anti-cheat report (onCheatDetected), a file watch, a database
+        // connection and the active save document (Net.md, Storage.md).
+        { "AntiCheatReport", "Net.AntiCheat.AntiCheatReport", {} },
+        { "FileWatch", "Storage.FileSystem.FileWatch", {} },
+        { "Connection", "Storage.Database.Connection", {} },
+        { "Save", "Storage.SaveGame.Save", {} },
+        // A window (Platform.md): Window.main() and open() hand it out.
+        { "Window", "Platform.Window.Window", {} },
+        // Any HorizonCode object (Scripting.md, answer 100): a Ref like the
+        // players and widgets. Its variables are Scripting.HorizonCode's.
+        { "Object", "Scripting.Object", {},
+          { { "Scripting.HorizonCode.variable", "variable" },
+            { "Scripting.HorizonCode.watchVariable", "watchVariable" },
+            { "Scripting.HorizonCode.unwatchVariable", "unwatchVariable" } } },
+    };
+    return k;
+}
+
+HandleRole handleRoleOf(const ApiFn& fn)
+{
+    HandleRole r;
+    if (!isEngineApiId(fn.id) || fn.params.empty() || !fn.params[0].handle || !*fn.params[0].handle)
+        return r;
+    for (const EngineHandle& h : engineHandles())
+        if (std::string_view(h.name) == fn.params[0].handle) r.handle = &h;
+    if (!r.handle) return r;
+    const std::string_view id = fn.id;
+    const std::string_view path = id.substr(0, id.rfind('.'));
+    const bool accessor = fn.results.size() == 1 && fn.results[0].handle && *fn.results[0].handle;
+    // A view's row stays in the view even when it answers a handle
+    // (terrain.water().bodyAt(p) is a WaterBody, not an accessor of the terrain).
+    const std::string_view rowName = id.substr(id.rfind('.') + 1);
+    for (const EngineHandleMember& m : r.handle->members)
+        if (id == m.rowId) { r.form = HandleForm::Method; r.name = m.name; return r; }
+    if (path == r.handle->ownPath)
+    {
+        r.form = HandleForm::Method;
+        r.name = rowName;
+    }
+    else
+    {
+        for (const char* v : r.handle->views)
+        {
+            // "Path" or "Path:member"; the member defaults to the submodule's name.
+            const std::string_view entry = v;
+            const size_t colon = entry.find(':');
+            if (path != entry.substr(0, colon)) continue;
+            r.form = HandleForm::View;
+            if (colon != std::string_view::npos) r.name = entry.substr(colon + 1);
+            else
+            {
+                r.name = path.substr(path.rfind('.') + 1);
+                r.name[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(r.name[0])));
+            }
+        }
+        if (r.form == HandleForm::None && accessor) { r.form = HandleForm::Method; r.name = rowName; }
+    }
+    return r;
 }
 
 bool groupAllowed(std::string_view apiId, const std::vector<const char*>& allowed)
 {
     if (allowed.empty()) return true;
-    // The group is the id up to the first dot. Comparing the whole segment, not
-    // a prefix — "entityfoo.bar" must not pass as "entity".
-    const size_t dot = apiId.find('.');
-    const std::string_view group = apiId.substr(0, dot == std::string_view::npos ? apiId.size() : dot);
-    for (const char* g : allowed) if (g && group == g) return true;
+    // A group is a leading run of whole segments: "entity", or "Core.Math" for a
+    // public submodule. Whole segments, not a prefix — "entityfoo.bar" must not
+    // pass as "entity".
+    for (const char* g : allowed)
+    {
+        if (!g) continue;
+        const std::string_view gv = g;
+        if (apiId.substr(0, gv.size()) == gv && (apiId.size() == gv.size() || apiId[gv.size()] == '.'))
+            return true;
+    }
     return false;
 }
 
 bool designTimeAllows(const std::string& apiId)
 {
-    if (apiId == "widget.isDesignTime" || apiId == "widget.childRef") return true;
+    if (apiId == "UI.Widget.isDesignTime" || apiId == "UI.Widget.child") return true;
     // Groups whose pure rows compute from their arguments alone (datetime: and
     // the clock). Exec rows stay out even here — random's are exec because
     // they turn the process-wide generator, which is a side effect too.
-    static const std::vector<const char*> kPureGroups = { "math", "string", "json", "datetime" };
+    static const std::vector<const char*> kPureGroups = { "Core.Math", "Core.String", "Core.Json", "Core.DateTime" };
     if (!groupAllowed(apiId, kPureGroups)) return false;
     const ApiFn* fn = find(apiId);
     return fn && !fn->isExec;
@@ -8939,7 +10139,7 @@ designTimeCallApi(WidgetManager* widgets, std::vector<std::string>* refused)
         }
         // Get Child Widget: the world has no widgets at design time, the
         // throwaway manager does — the one the page and its embeds live in.
-        if (apiId == "widget.childRef")
+        if (apiId == "UI.Widget.child")
         {
             int id = args.empty() ? 0 : (int)args[0].ref;
             // An unwired Widget pin means the caller's own widget — the same
@@ -8980,418 +10180,4 @@ const ApiFn* find(const std::string& id)
     return it == index.end() ? nullptr : it->second;
 }
 
-} // namespace HE::api
-
-// ── C++ GameLogic services (HorizonGameServices.h) ───────────────────────────
-// Every bridge below is a captureless lambda decaying to a C function pointer;
-// `host` carries the GameServicesBinding. World and physics are resolved PER
-// CALL through the binding so a scene switch — which replaces both — never
-// leaves a stale pointer in the game library's hands.
-//
-// Nothing here reimplements engine behaviour: each row calls the matching
-// HE::api function, which is what keeps the C++ boundary honest. The rule that
-// makes it matter is the local↔world split — physics::setPosition takes a LOCAL
-// position and PhysicsWorld underneath speaks world poses, and the conversion
-// lives at that one boundary in this file. A second conversion out here would be
-// a fourth chance to get it wrong.
-
-namespace HE::api {
-namespace {
-
-Ctx bindingCtx(void* host)
-{
-    auto* b = static_cast<GameServicesBinding*>(host);
-    Ctx c;
-    c.world     = b && b->world ? b->world() : nullptr;
-    c.physics   = b && b->physics ? b->physics() : nullptr;
-    c.content   = b ? b->content : nullptr;
-    c.antiCheat = b && b->antiCheat ? b->antiCheat() : nullptr;
-    c.runtime   = b && b->runtime ? b->runtime() : nullptr;
-    c.entities  = b && b->entities ? b->entities() : nullptr;
-    return c;
-}
-// float[3]/float[2] ↔ glm, the only vector shapes that cross the C boundary.
-glm::vec3 toVec3(const float v[3])
-{ return v ? glm::vec3(v[0], v[1], v[2]) : glm::vec3(0.0f); }
-void copyVec3(const glm::vec3& v, float out[3])
-{ if (out) { out[0] = v.x; out[1] = v.y; out[2] = v.z; } }
-void copyVec2(const glm::vec2& v, float out[2])
-{ if (out) { out[0] = v.x; out[1] = v.y; } }
-void copyHit(const physics::RaycastHit& h, ::HeRaycastHit* out)
-{
-    if (!out) return;
-    *out = {};
-    out->hit      = h.hit;
-    out->entity   = (uint32_t)h.entity;
-    copyVec3(h.point, out->point);
-    copyVec3(h.normal, out->normal);
-    out->distance = h.distance;
-}
-// (host, buf, cap) string return: copy up to cap-1 bytes, always NUL-terminate,
-// report the FULL length so the caller can grow and retry.
-int copyOut(const std::string& s, char* buf, int cap)
-{
-    if (buf && cap > 0)
-    {
-        const int n = (int)std::min<size_t>(s.size(), (size_t)cap - 1);
-        std::memcpy(buf, s.data(), (size_t)n);
-        buf[n] = '\0';
-    }
-    return (int)s.size();
-}
-std::string joinLines(const std::vector<std::string>& v)
-{
-    std::string out;
-    for (size_t i = 0; i < v.size(); ++i) { if (i) out += '\n'; out += v[i]; }
-    return out;
-}
-
-} // namespace
-
-void fillSaveServices(::HeSaveServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_SAVE_ABI_VERSION;
-    out.host       = binding;
-
-    out.create = [](void* h, const char* id) {
-        auto* b = static_cast<GameServicesBinding*>(h);
-        return save::create(id ? id : "", b ? b->content : nullptr); };
-    out.load = [](void* h, const char* id) {
-        auto* b = static_cast<GameServicesBinding*>(h);
-        return save::load(id ? id : "", b ? b->content : nullptr); };
-    out.write      = [](void*) { return save::write(); };
-    out.close      = [](void*) { save::close(); };
-    out.exists     = [](void*, const char* id) { return save::exists(id ? id : ""); };
-    out.removeSave = [](void*, const char* id) { return save::remove(id ? id : ""); };
-    out.activeId   = [](void*, char* buf, int cap) { return copyOut(save::activeId(), buf, cap); };
-    out.listIds    = [](void*, char* buf, int cap) { return copyOut(joinLines(save::list()), buf, cap); };
-    out.fields     = [](void*, char* buf, int cap) { return copyOut(joinLines(save::fields()), buf, cap); };
-
-    out.setNumber = [](void*, const char* f, float v) { return save::setNumber(f ? f : "", v); };
-    out.getNumber = [](void*, const char* f, float d) { return save::getNumber(f ? f : "", d); };
-    out.setString = [](void*, const char* f, const char* v) { return save::setString(f ? f : "", v ? v : ""); };
-    out.getString = [](void*, const char* f, char* buf, int cap) {
-        return copyOut(save::getString(f ? f : "", ""), buf, cap); };
-    out.setBool = [](void*, const char* f, bool v) { return save::setBool(f ? f : "", v); };
-    out.getBool = [](void*, const char* f, bool d) { return save::getBool(f ? f : "", d); };
-    out.setStructJson = [](void*, const char* f, const char* json) {
-        return save::setStructJson(f ? f : "", json ? json : ""); };
-    out.getStructJson = [](void*, const char* f, char* buf, int cap) {
-        return copyOut(save::getStructJson(f ? f : ""), buf, cap); };
-
-    out.findEntityByName = [](void* h, const char* name) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)entity::findByName(c, name ? name : ""); };
-    out.entitySaveState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::saveState(c, e); };
-    out.entityHasSavedState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::hasSavedState(c, e); };
-    out.entityApplySavedState = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return entity::applySavedState(c, e); };
-}
-
-void fillPhysicsServices(::HePhysicsServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_PHYSICS_ABI_VERSION;
-    out.host       = binding;
-
-    out.raycast = [](void* h, const float o[3], const float d[3], float maxDist,
-                     ::HeRaycastHit* hit) {
-        Ctx c = bindingCtx(h);
-        copyHit(physics::raycast(c, toVec3(o), toVec3(d), maxDist), hit); };
-    out.sphereCast = [](void* h, const float o[3], const float d[3], float radius,
-                        float maxDist, ::HeRaycastHit* hit) {
-        Ctx c = bindingCtx(h);
-        copyHit(physics::sphereCast(c, toVec3(o), toVec3(d), radius, maxDist), hit); };
-    // Writes what fits and reports the FULL count, so a caller that guessed too
-    // small can grow and ask again instead of silently losing hits.
-    out.overlapSphere = [](void* h, const float center[3], float radius,
-                           uint32_t* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        const std::vector<Entity> hits = physics::overlapSphere(c, toVec3(center), radius);
-        if (buf && cap > 0)
-        {
-            const int n = (int)std::min<size_t>(hits.size(), (size_t)cap);
-            for (int i = 0; i < n; ++i) buf[i] = (uint32_t)hits[(size_t)i];
-        }
-        return (int)hits.size(); };
-
-    out.addForce = [](void* h, uint32_t e, const float f[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addForce(c, e, toVec3(f)); };
-    out.addImpulse = [](void* h, uint32_t e, const float i[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addImpulse(c, e, toVec3(i)); };
-    out.addTorque = [](void* h, uint32_t e, const float t[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::addTorque(c, e, toVec3(t)); };
-
-    out.setVelocity = [](void* h, uint32_t e, const float v[3]) {
-        Ctx c = bindingCtx(h);
-        physics::setVelocity(c, e, toVec3(v)); };
-    out.getVelocity = [](void* h, uint32_t e, float o[3]) {
-        Ctx c = bindingCtx(h);
-        copyVec3(physics::getVelocity(c, e), o); };
-    out.isGrounded = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return physics::isGrounded(c, e); };
-
-    // LOCAL position in, exactly like transform.setPosition — the conversion to
-    // the world pose PhysicsWorld wants happens inside physics::setPosition.
-    out.setPosition = [](void* h, uint32_t e, const float p[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::setPosition(c, e, toVec3(p)); };
-    out.setPositionAndReset = [](void* h, uint32_t e, const float p[3]) {
-        Ctx c = bindingCtx(h);
-        return physics::setPositionAndReset(c, e, toVec3(p)); };
-    out.hasPhysics = [](void* h, uint32_t e) {
-        Ctx c = bindingCtx(h);
-        return physics::hasPhysics(c, e); };
-
-    out.setGravity = [](void* h, const float g[3]) {
-        Ctx c = bindingCtx(h);
-        physics::setGravity(c, toVec3(g)); };
-    out.getGravity = [](void* h, float o[3]) {
-        Ctx c = bindingCtx(h);
-        copyVec3(physics::getGravity(c), o); };
-}
-
-void fillInputServices(::HeInputServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_INPUT_ABI_VERSION;
-    out.host       = binding;   // unused today: the snapshot is process-global
-
-    out.keyDown = [](void*, const char* name) {
-        return input::keyDown(name ? name : ""); };
-    out.mouseButton   = [](void*, int index) { return input::mouseButton(index); };
-    out.mousePosition = [](void*, float o[2]) { copyVec2(input::mousePosition(), o); };
-    out.mouseDelta    = [](void*, float o[2]) { copyVec2(input::mouseDelta(), o); };
-    out.scrollDelta   = [](void*) { return input::scrollDelta(); };
-
-    out.gamepadConnected = [](void*) { return input::gamepadConnected(); };
-    out.gamepadButton = [](void*, const char* name) {
-        return input::gamepadButton(name ? name : ""); };
-    out.gamepadAxis = [](void*, const char* name) {
-        return input::gamepadAxis(name ? name : ""); };
-
-    out.mode = [](void*) { return (int)input::mode(); };
-    // Range-checked rather than cast through: `Mode` is an enum class over a
-    // uint8_t, and a game library handing in a 7 would otherwise plant a value
-    // the routing switch has no case for. Out of range is ignored, which leaves
-    // the mode the host set.
-    out.setMode = [](void*, int m) {
-        if (m < (int)input::Mode::GameOnly || m > (int)input::Mode::UIOnly) return;
-        input::setMode((input::Mode)m); };
-
-    out.rumble = [](void*, float low, float high, float duration) {
-        return input::rumble(low, high, duration); };
-    out.rumbleTriggers = [](void*, float left, float right, float duration) {
-        return input::rumbleTriggers(left, right, duration); };
-    out.stopRumble = [](void*) { input::stopRumble(); };
-
-    out.rebindBegin = [](void*, const char* action, const char* device) {
-        return input::rebindBegin(action ? action : "", device ? device : ""); };
-    out.rebindCancel = [](void*) { input::rebindCancel(); };
-    out.isRebinding  = [](void*) { return input::isRebinding(); };
-    out.rebindConflict = [](void*, char* buf, int cap) {
-        return copyOut(input::rebindConflict(), buf, cap); };
-    out.bindingName = [](void*, const char* action, const char* device, char* buf, int cap) {
-        return copyOut(input::bindingName(action ? action : "", device ? device : ""), buf, cap); };
-    out.resetBindings = [](void*) { input::resetBindings(); };
-    out.saveBindings  = [](void*) { return input::saveBindings(); };
-
-    out.setStickDeadzone = [](void*, float deadzone) { input::setStickDeadzone(deadzone); };
-    out.stickDeadzone    = [](void*) { return input::stickDeadzone(); };
-}
-
-void fillContentServices(::HeContentServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_CONTENT_ABI_VERSION;
-    out.host       = binding;
-
-    // The id crosses as two integers and is copied on both sides — no pointer
-    // into the asset pool leaves the engine here, which is the whole rule this
-    // table exists under.
-    out.loadAsset = [](void* h, const char* path, ::HeAssetId* id) {
-        if (id) *id = {};
-        Ctx c = bindingCtx(h);
-        const HE::UUID uuid = content::loadId(c, path ? path : "");
-        if (uuid == HE::UUID{}) return false;
-        if (id) { id->hi = uuid.hi; id->lo = uuid.lo; }
-        return true; };
-    out.unloadAsset = [](void* h, ::HeAssetId id) {
-        Ctx c = bindingCtx(h);
-        return content::unloadId(c, HE::UUID{ id.hi, id.lo }); };
-    out.isLoadedId = [](void* h, ::HeAssetId id) {
-        Ctx c = bindingCtx(h);
-        return content::isLoadedId(c, HE::UUID{ id.hi, id.lo }); };
-    out.assetTypeName = [](void* h, ::HeAssetId id, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(content::typeNameId(c, HE::UUID{ id.hi, id.lo }), buf, cap); };
-}
-
-void fillAntiCheatServices(::HeAntiCheatServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_ANTICHEAT_ABI_VERSION;
-    out.host       = binding;
-
-    // Every row goes through the same anticheat::* the registry rows use, so a
-    // module and a graph see one anti-cheat and not two. The Ctx resolves the
-    // host per call (bindingCtx), which is what keeps a session's end from
-    // leaving a dangling pointer in the module's hands.
-    out.check = [](void* h, const char* rule, float value, uint32_t player) {
-        Ctx c = bindingCtx(h);
-        return anticheat::check(c, rule ? rule : "", value, (int)player) ? 1 : 0; };
-    out.expectDisplacement = [](void* h, uint32_t entity, float maxDistance) {
-        Ctx c = bindingCtx(h);
-        anticheat::expectDisplacement(c, (int)entity, maxDistance); };
-    out.report = [](void* h, uint32_t player, const char* rule, float weight, const char* detail) {
-        Ctx c = bindingCtx(h);
-        anticheat::report(c, (int)player, rule ? rule : "", weight, detail ? detail : ""); };
-    out.setPlayerLabel = [](void* h, uint32_t player, const char* label) {
-        Ctx c = bindingCtx(h);
-        anticheat::setPlayerLabel(c, (int)player, label ? label : ""); };
-    out.respond = [](void* h, int reportId, int response) {
-        Ctx c = bindingCtx(h);
-        anticheat::respond(c, reportId, response); };
-    out.kick = [](void* h, uint32_t player, int reasonCode) {
-        Ctx c = bindingCtx(h);
-        anticheat::kick(c, (int)player, reasonCode); };
-    out.reportLevel = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportLevel(c, reportId); };
-    out.reportRule = [](void* h, int reportId, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(anticheat::reportRule(c, reportId), buf, cap); };
-    out.reportPlayer = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)anticheat::reportPlayer(c, reportId); };
-    out.reportEntity = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)anticheat::reportEntity(c, reportId); };
-    out.reportScore = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportScore(c, reportId); };
-    out.reportDetail = [](void* h, int reportId, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(anticheat::reportDetail(c, reportId), buf, cap); };
-    out.reportReason = [](void* h, int reportId) {
-        Ctx c = bindingCtx(h);
-        return anticheat::reportReason(c, reportId); };
-    out.playerScore = [](void* h, uint32_t player) {
-        Ctx c = bindingCtx(h);
-        return anticheat::playerScore(c, (int)player); };
-    out.isEnabled = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return anticheat::isEnabled(c); };
-}
-
-// ── Multiplayer services for a native module (plan §7.2) ─────────────────────
-
-namespace {
-// The inverse of HE::Net::Game::argsToJson, as far as it goes. Scalars, strings
-// and arrays of those round-trip; a Vec3 does NOT come back as a Vec3, because
-// argsToJson wrote it as three numbers and nothing in the text says which
-// three-number array was a vector. That is the same boundary setStructJson
-// draws, and it is stated at HeNetServices: a native module hands over scalars
-// and lists of scalars.
-HorizonCode::Value valueFromRpcJson(const nlohmann::json& j)
-{
-    using P = HorizonCode::PinType;
-    using V = HorizonCode::Value;
-    if (j.is_boolean()) return V::ofBool(j.get<bool>());
-    // is_number_integer covers the unsigned case too; a float stays a float.
-    if (j.is_number_integer()) return V::ofInt(j.get<int>());
-    if (j.is_number())  return V::ofFloat(j.get<float>());
-    if (j.is_string())  return V::ofString(j.get<std::string>());
-    if (j.is_array())
-    {
-        V arr;
-        arr.isArray   = true;
-        arr.container = HorizonCode::ContainerKind::Array;
-        for (const auto& e : j) arr.items.push_back(valueFromRpcJson(e));
-        arr.type = arr.items.empty() ? P::Float : arr.items.front().type;
-        return arr;
-    }
-    return V{};
-}
-
-std::vector<HorizonCode::Value> argsFromJson(const char* json)
-{
-    std::vector<HorizonCode::Value> out;
-    if (!json || !*json) return out;
-    // Never throws: the string comes from a module that may have built it by
-    // hand, and a malformed one is an ordinary event, not a crash.
-    const nlohmann::json j = nlohmann::json::parse(json, nullptr, /*allow_exceptions*/ false);
-    if (!j.is_array()) return out;
-    for (const auto& e : j) out.push_back(valueFromRpcJson(e));
-    return out;
-}
-} // namespace
-
-void fillNetServices(::HeNetServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_NET_ABI_VERSION;
-    out.host       = binding;
-
-    // Every row goes through the same net::* the registry rows use, so a module
-    // and a graph reach one router and not two. The Ctx is resolved per call
-    // (bindingCtx), which is what keeps a session ending from leaving a
-    // dangling pointer in the module's hands — the rule fillAntiCheatServices
-    // follows for the same reason.
-    out.callServer = [](void* h, uint32_t entity, const char* fn, const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callServer(c, (int)entity, fn ? fn : "", argsFromJson(argsJson)); };
-    out.callClient = [](void* h, uint32_t player, uint32_t entity, const char* fn,
-                        const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callClient(c, (int)player, (int)entity, fn ? fn : "",
-                               argsFromJson(argsJson)); };
-    out.callAllClients = [](void* h, uint32_t entity, const char* fn, const char* argsJson) {
-        Ctx c = bindingCtx(h);
-        return net::callAllClients(c, (int)entity, fn ? fn : "", argsFromJson(argsJson)); };
-    out.allowAnyClient = [](void* h, uint32_t entity, const char* fn) {
-        Ctx c = bindingCtx(h);
-        return net::allowAnyClient(c, (int)entity, fn ? fn : ""); };
-    out.rpcSender = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)net::rpcSender(c); };
-    out.isAuthority = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return net::isAuthority(c); };
-    out.localPlayer = [](void* h) {
-        Ctx c = bindingCtx(h);
-        return (uint32_t)net::localPlayer(c); };
-}
-
-// ── HorizonCode variables for a native module (plan §4.5) ────────────────────
-void fillHcServices(::HeHcServices& out, GameServicesBinding* binding)
-{
-    out = {};
-    out.abiVersion = HE_HC_ABI_VERSION;
-    out.host       = binding;
-
-    // The same hc::* the registry rows use, with the module's one token. The
-    // change itself arrives as IGameLogic::onHcVariableChanged, routed by the
-    // host (HcWatchEvents); the value is read back through valueJson.
-    out.watch = [](void* h, uint32_t target, const char* var) {
-        Ctx c = bindingCtx(h);
-        return hc::watchNative(c, (int)target, var ? var : ""); };
-    out.unwatch = [](void* h, uint32_t target, const char* var) {
-        Ctx c = bindingCtx(h);
-        hc::unwatchNative(c, (int)target, var ? var : ""); };
-    out.valueJson = [](void* h, uint32_t target, const char* var, char* buf, int cap) {
-        Ctx c = bindingCtx(h);
-        return copyOut(hc::getJson(c, (int)target, var ? var : ""), buf, cap); };
-}
-
-} // namespace HE::api
+} // namespace HE::impl

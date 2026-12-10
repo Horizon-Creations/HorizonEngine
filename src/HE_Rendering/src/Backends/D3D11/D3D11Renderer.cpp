@@ -1,12 +1,16 @@
 #include "Backends/D3D11/D3D11Renderer.h"
+#include "Backends/Streamline/StreamlineDlss.h"   // NVIDIA DLSS through Streamline (AAMethod::DLSS, native size)
+#include "Backends/AntiLag/AntiLag2.h"            // AMD Anti-Lag 2 (low latency on Radeon)
 #include <Window/Window.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <ContentManager/TextureBlockDecode.h> // CPU BC1/BC3/BC4/BC5 expand when the device cannot sample them
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/RvtTilePatches.h>   // the tile ground's patches a virtual texture's consumer serves
 #include <HorizonRendering/GiCasterRange.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/UnderwaterCausticsShared.h> // shared wave trains for the caustic pass
+#include <HorizonRendering/UnderwaterSurfaceShared.h>  // the tessellated surface height for the post passes
 #include <Renderer/UIRenderObject.h>
 #include <Renderer/UIFont.h>
 #include <Diagnostics/EngineProfiler.h>
@@ -29,6 +33,13 @@
 #include <ContentManager/DefaultAssets.h>    // GI: default-cube occluder fallback
 #include <material/MaterialShaderLibrary.h> // A4: shared cross-backend material shader layer (unguarded, like Vulkan/D3D12)
 #include <MaterialGraph/MaterialGraph.h>     // kMatMaxGraphTextures (heTexP0..3)
+#include <MaterialGraph/RvtLookup.h>        // kRvtTableBinding (t40..t43), kRvtAlbedoColdBinding (t44..t46)
+#include <ContentManager/BlockEncode.h>     // RVT cold pages: BC7 encode on a worker thread (Thema 333 step 9)
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 // ── Cross-backend renderer helpers (audit 1a) ────────────────────────────────
 // Each of these replaced a private copy that every backend carried; the copies
 // were byte-identical by contract (the GPU reads the packed bytes positionally),
@@ -36,6 +47,8 @@
 #include <HorizonRendering/SkyNoise3D.h>      // CPU sky/cloud noise volume bake
 #include <HorizonRendering/SsaoKernel.h>      // SSAO sample kernel + rotation noise
 #include <HorizonRendering/SkyFrameParams.h>  // HE::BuildSkyFrameParams (folds in the cloud wind vector)
+#include <HorizonRendering/CloudDeck.h>      // which transparent draws lie behind the 3D cloud deck
+#include <HorizonRendering/MotionBlurShared.h> // HE::motionBlurReproject / motionBlurParams
 #include <HorizonRendering/SkyShaderSource.h> // the GL sky, cross-compiled for the sky pass
 #include <HorizonRendering/SkyEnvBake.h>      // shared CPU sky bake (graph materials' heSkyEnv)
 #include <JobSystem/JobSystem.h>              // parallel_for for that bake
@@ -54,11 +67,16 @@
 #include <Renderer/GpuPassTimeline.h>         // per-pass GPU timing: GpuPassScope
 #include "Backends/D3D_Shared/HlslSources.h"  // HLSL byte-identical to the D3D12 backend
 #include "Backends/D3D_Shared/D3DStartupTiming.h" // [startup] phase/compile timing (Thema 196)
+#include "Backends/D3D_Shared/DxgiAdapterLog.h"   // names the GPU in the log
+#include "Backends/D3D_Shared/Fsr1Hlsl.h"         // FSR 1 (EASU + RCAS): render scale
+#include "Backends/D3D_Shared/UIMaterialD3D.h"    // a material on a UI quad, shared with D3D12 (Thema 342)
 #include "Backends/D3D11/D3D11MaterialBindings.h" // A4: heLandscapeWeights t14/s0 per draw, shared with he_tests (Thema 57)
+#include "Backends/D3D11/D3D11Landscape.h"        // the world-scale landscape (Thema 326)
 #include <SDL3/SDL.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
+#include <dxgi1_4.h>   // IDXGIAdapter3::QueryVideoMemoryInfo (HE_RVT_MEMLOG)
 #include <wrl/client.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -432,11 +450,12 @@ cbuffer PerFrame : register(b1)
     float4   uCascadeSplits;
     float4   uCameraFwd;        // xyz = world forward, w = 1 / shadow map size
     float4   uShadowBias;
-    int4     uShadowEnabled;    // x = 0/1, y = 1 → tint fragments by cascade (debug)
+    int4     uShadowEnabled;    // x = 0/1, y = 1 → tint fragments by cascade (debug),
+                                 // z = 1 → Unlit/Wireframe view (heLitP's twin below)
     float4   uSunDir;           // xyz = sun direction toward sky, w unused
     float4   uFog;              // x = fogDensity, y = fogHeightFalloff
     float4   uViewport;        // x=width, y=height, z=ssaoEnabled (0/1)
-    float4   uGIParams;        // x = GI enabled (0/1), y = indirect intensity
+    float4   uGIParams;        // x = GI enabled (0/1), y = indirect intensity, w = albedo mip bias (FSR 1, else 0)
     float4   uGIGridOrigin;    // xyz = probe grid origin, w = spacing
     float4   uGIGridCounts;    // xyz = probe counts, w = probesPerRow
     // Forward SSR (docs/ssr-cross-backend-plan.md C5): x = 1 → a trace ran this
@@ -732,7 +751,13 @@ float3 BRDF(float3 L, float3 V, float3 N, float3 base, float metallic, float rou
 
 float4 PSMain(VSOut i) : SV_TARGET
 {
-    float3 base = (uColor.a > 0.5) ? uTexture.Sample(uSampler, i.uv).rgb : uColor.rgb;
+    float3 base = (uColor.a > 0.5) ? uTexture.SampleBias(uSampler, i.uv, uGIParams.w).rgb : uColor.rgb;
+    // Unlit view mode: the material's base colour and nothing else — before
+    // any lighting, shadow or weather term. Twin of GL's uUnlit/Metal's
+    // scene.unlit; heLitP in MaterialShaderLibrary.cpp covers graph materials
+    // and the deferred resolve the same way.
+    if (uShadowEnabled.z != 0)
+        return float4(base, uPBR.z);
     float  met  = uPBR.x, rough = max(uPBR.y, 0.04);
     float3 N    = normalize(i.normal);
 
@@ -929,7 +954,7 @@ struct GBufOut
 GBufOut GBufPS(VSOut i)
 {
     GBufOut o;
-    float3 base = (uColor.a > 0.5) ? uTexture.Sample(uSampler, i.uv).rgb * uColor.rgb : uColor.rgb;
+    float3 base = (uColor.a > 0.5) ? uTexture.SampleBias(uSampler, i.uv, uGIParams.w).rgb * uColor.rgb : uColor.rgb;
     float3 N    = normalize(i.normal);
     o.gb0 = float4(base, saturate(uPBR.x));
     o.gb1 = float4(giOctEncode(N) * 0.5 + 0.5, saturate(uPBR.y), 0.5);
@@ -1295,7 +1320,7 @@ namespace
         glm::vec4  cascadeSplits;   // xyz = planar view-space far distances, w = count
         glm::vec4  cameraFwd;       // xyz = world forward, w = 1 / shadow map size
         glm::vec4  shadowBias;      // x = slope-scaled factor, y = minimum
-        glm::ivec4 shadowEnabled;   // x = 0/1, y = cascade debug tint
+        glm::ivec4 shadowEnabled;   // x = 0/1, y = cascade debug tint, z = Unlit/Wireframe view
         glm::vec4  sunDir;   // xyz = sun direction
         glm::vec4  fog;      // x=fogDensity, y=fogHeightFalloff
         glm::vec4  viewport; // x=W, y=H, z=ssaoEnabled
@@ -1330,9 +1355,16 @@ namespace
 
 struct D3D11RendererImpl
 {
+    struct RvtColdWork;   // Thema 333 step 9, defined near D3D11Renderer::CreateRvtPool
+    // Not reached via DestroyRvtPool() alone: the renderer's own destructor just drops this struct, and a raw rvtWork
+    // would leave encode jobs on the pool that still write into it.
+    ~D3D11RendererImpl();
+
     ComPtr<ID3D11Device>           device;
     ComPtr<ID3D11DeviceContext>    context;
     ComPtr<IDXGISwapChain>         swapchain;
+    // AMD Anti-Lag 2 on an AMD adapter (SetLowLatencyMode >= 1); its sleep runs at IRenderer::LatencyInputPoint.
+    HE::AntiLag2                   antiLag;
     ComPtr<ID3D11RenderTargetView> rtv;
     ComPtr<ID3D11DepthStencilView> dsv;
     ComPtr<ID3D11ShaderResourceView> depthSRV; // C1: the same depth, readable (decals)
@@ -1372,6 +1404,11 @@ struct D3D11RendererImpl
     ComPtr<ID3D11Buffer>         perObjectCB;
     ComPtr<ID3D11Buffer>         perFrameCB;
     ComPtr<ID3D11SamplerState>   sampler;
+    // Texture quality (Thema 324/336): `sampler` (scene slot 0), m_matSampler (graph-material
+    // textures) and decalTexSampler start at mip level `textureMinLod`; samplerFull is the
+    // unclamped copy of the scene sampler for asset previews, which keep full detail.
+    ComPtr<ID3D11SamplerState>   samplerFull;
+    float                        textureMinLod = 0.0f;
     ComPtr<ID3D11DepthStencilState> depthState;
     ComPtr<ID3D11DepthStencilState> depthReadOnlyState; // transparent pass: test but no write
     ComPtr<ID3D11BlendState>        alphaBlendState;    // SRC_ALPHA / INV_SRC_ALPHA
@@ -1427,6 +1464,26 @@ struct D3D11RendererImpl
         m_tessDispByKey.try_emplace(hash, ma->customShaderDispGlsl);
     }
     std::unordered_map<uint64_t, MatShaders> m_materialShaders; // key = shader hash (opaque + blended share one entry)
+    // The shader key of a graph material, remembered per material (Thema 333): resolveShaders copies the material's whole
+    // fragment source and hashes it, per draw. For the Auto Landscape graph that is the bulk of a chunk's draw cost
+    // (0.087 ms of 0.22 ms for four chunks in an RVT page view), to learn a number that only changes when the source does.
+    // The source CAN change under a stable address and size (the Material Editor assigns the new text into the same string
+    // and does not call InvalidateMaterial), so an entry is trusted only
+    //  * within the DrawScene call that made it (`serial`): a material is hashed once per frame instead of once per draw, or
+    //  * for the page pass (`longLived`), whose view materials belong to the baker and are never edited in place.
+    // On top of that the strings must still sit where and as long as they did, and InvalidateMaterial drops the entry.
+    struct MatKeyEntry { uint64_t hash = 0; const char* f = nullptr; size_t fn = 0; const char* v = nullptr; size_t vn = 0;
+                         const char* d = nullptr; size_t dn = 0; uint64_t serial = 0; bool longLived = false;
+                         bool usesRvt = false; };   // the fragment reads the RVT table/pool (heRvtTable): t40..t43 are bound for it
+    uint64_t drawSceneSerial = 0;
+    bool     rvtPagePass = false;
+    std::unordered_map<HE::UUID, MatKeyEntry> matKeyCache;
+    static bool matKeyMatches(const MatKeyEntry& e, const MaterialAsset& m)
+    {
+        return e.f == m.customShaderFragGlsl.data() && e.fn == m.customShaderFragGlsl.size()
+            && e.v == m.customShaderVertGlsl.data() && e.vn == m.customShaderVertGlsl.size()
+            && e.d == m.customShaderDispGlsl.data() && e.dn == m.customShaderDispGlsl.size();
+    }
     // The model matrix per instance (64 B, vertex buffer 1, TEXCOORD4..7) for a graph
     // material's instanced twin (Thema 182, 2f). Its own buffer: instanceSB is a
     // structured buffer, which D3D11 does not let double as a vertex buffer. Dynamic,
@@ -1466,6 +1523,26 @@ struct D3D11RendererImpl
     bool m_matReady      = false; // true once createMaterialResources() succeeded
     bool m_matHlslLogged = false; // one-time dump of generated HLSL for HW verify
     // createMaterialResources() + GetOrBuildMaterialShaders() are defined inline below.
+
+    // A material on a UI quad (renderUIPass, D3D_Shared/UIMaterialD3D.h): the fragment paired with uiVertex.
+    // Keyed by fragment hash; a null vs is a cached failure and the quad draws plain.
+    struct UIMatShaders { ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps; bool backdrop = false; };
+    std::unordered_map<uint64_t, UIMatShaders> m_uiMaterialShaders;
+    std::string m_uiMatFrag; // resolveFragment copies the whole shader text: reused, so a frame allocates none
+    // What one UI pass needs of each material it meets, taken once however many quads wear it (cleared per pass).
+    struct UIMatEntry
+    {
+        HE::UUID                  id;
+        const UIMatShaders*       sh = nullptr;
+        ID3D11ShaderResourceView* texP[HE::kMatMaxGraphTextures] = {};
+        float                     params[HE::kMatParamFloats] = {};
+    };
+    std::vector<UIMatEntry> m_uiMatPass;
+    ComPtr<ID3D11Buffer>    m_matUICB; // HeUI — b8 PS, filled per UI quad
+    // heBackdrop (t9): what the UI pass has drawn so far, with a mip chain — the blur radius picks a level.
+    ComPtr<ID3D11Texture2D>          m_uiBackdrop;
+    ComPtr<ID3D11ShaderResourceView> m_uiBackdropSRV;
+    int                              m_uiBackdropW = 0, m_uiBackdropH = 0;
 
     // ── Screen-space decals (forward) ───────────────────────────────────────
     // docs/decals-cross-backend-plan.md §6b. D3D11 has no G-buffer, so a decal is
@@ -1629,6 +1706,61 @@ struct D3D11RendererImpl
 
     // ── Viewport offscreen render target ────────────────────────────────────
     ComPtr<ID3D11Texture2D>          viewportTex;
+    // Runtime Virtual Texture page pool (Thema 333): three RGBA8 arrays, one per view of the landscape material
+    // (BaseColor sRGB, normal, AO + roughness). Typeless, so a UNORM viewport picture copies in and the sampling
+    // view decides sRGB or not.
+    ComPtr<ID3D11Texture2D>          rvtPool[3];
+    ComPtr<ID3D11ShaderResourceView> rvtPoolSRV[3];
+    uint32_t                         rvtSlots = 0;       // the pool the manager hands slots out of (the ceiling)
+    uint32_t                         rvtAlloc = 0;       // slices the arrays hold now: they start small and grow with the pages in use
+    uint32_t                         rvtPagePx = 0;
+    // The one target every page is drawn into (made with the pool, page-sized, kept): colour typeless with a linear and
+    // an sRGB view (layer 0 is sRGB, so the hardware encodes), and its depth.
+    ComPtr<ID3D11Texture2D>          rvtPageTex;
+    ComPtr<ID3D11RenderTargetView>   rvtPageRTV[2];     // [0] UNORM, [1] UNORM_SRGB
+    ComPtr<ID3D11ShaderResourceView> rvtPageSRV;        // UNORM view of rvtPageTex, read by the RG8 pack pass only
+    ComPtr<ID3D11Texture2D>          rvtPageDepth;
+    // HE_RVT_PACK (Thema 333 step 10, counterpart of Metal 6k): the normal and surface layers hold x/z resp. AO/roughness
+    // in two channels (R8G8_UNORM) instead of four — a page can't get there with CopySubresourceRegion (the format
+    // changes), so a tiny fullscreen pass reads rvtPageSRV and writes the two kept channels into the pool slice.
+    bool                             rvtPack = false;
+    bool                             rvtPackTried = false;  // the pack pipeline failed to build once: do not retry every page
+    ComPtr<ID3D11VertexShader>       rvtPackVS;
+    ComPtr<ID3D11PixelShader>        rvtPackPS;
+    ComPtr<ID3D11Buffer>             rvtPackCB;             // { uint mode; } 1 = normal (R,B), 2 = surface (R,G)
+    ComPtr<ID3D11RasterizerState>    rvtPackRS;             // cull none (triangle winding not asserted either way)
+    // The page tables the landscape shader reads, one per volume, keyed by the consumer material that reads it: R32_UINT,
+    // mip m = (side >> m)^2 entries (SetRvtPageTable). `src` is the manager's own form (what ReadbackRvtPageTable hands
+    // back to the witness); `tex`/`srv` are rewritten per slot (uploadRvtTable, Thema 333 step 9) to say hot slice or
+    // cold bit + slot, which is what the shader actually reads.
+    struct RvtTable
+    {
+        ComPtr<ID3D11Texture2D>          tex;
+        ComPtr<ID3D11ShaderResourceView> srv;
+        uint32_t                         side = 0, mips = 0;
+        std::vector<std::vector<uint32_t>> src;
+        uint64_t                            stateVer = 0;
+        std::vector<uint32_t>               mapped;   // uploadRvtTable's rewrite of the largest mip, kept: a 100 km table's is 16 MB
+    };
+    std::unordered_map<HE::UUID, RvtTable> rvtTables;
+    // ── Cold pages (Thema 333 step 9, counterpart of Metal 6j): a page not repainted for HE_RVT_COLD_AFTER real frames is
+    // read back from its hot slice, BC7-encoded on a worker thread and kept in a second, slot-indexed array set; its hot
+    // slice goes back to the free list. The manager's slot is no longer the same as a hot array index.
+    ComPtr<ID3D11Texture2D>          rvtCold[3];       // BC7_UNORM_SRGB (albedo) / BC7_UNORM (normal, surface), slice = slot
+    ComPtr<ID3D11ShaderResourceView> rvtColdSRV[3];
+    uint32_t                         rvtColdAlloc = 0;
+    std::vector<int32_t>             rvtSlotHot;       // per manager slot: its hot slice, or -1
+    std::vector<uint8_t>             rvtSlotCold;      // per manager slot: resident in the cold arrays
+    std::vector<uint8_t>             rvtSlotBusy;      // a readback or encode of this slot is in flight
+    std::vector<uint32_t>            rvtSlotVer;       // bumped on every (re)paint; an encode of an older version is dropped
+    std::vector<uint64_t>            rvtSlotPainted;   // rvtRealFrames at the slot's last paint
+    std::vector<uint32_t>            rvtHotFree;       // hot slices not in use
+    uint64_t                         rvtStateVer   = 1; // bumped when a slot's temperature or hot slice changes
+    uint64_t                         rvtRealFrames = 0;
+    bool                             rvtColdOn     = false; // HE_RVT_COLD on and bc7enc built into this binary
+    RvtColdWork* rvtWork = nullptr;                         // the encode jobs and the readbacks in flight (defined below)
+    ComPtr<ID3D11DepthStencilView>   rvtPageDSV;
+    ComPtr<ID3D11ShaderResourceView> rvtPageDepthSRV;
     ComPtr<ID3D11RenderTargetView>   viewportRTV;
     ComPtr<ID3D11ShaderResourceView> viewportSRV;
     ComPtr<ID3D11Texture2D>          viewportDepth;
@@ -1683,12 +1815,85 @@ struct D3D11RendererImpl
     bool postFxReady     = false;
     float exposure       = 1.0f;
 
+    // ── Render scale through AMD FSR 1 (Fsr1Hlsl.h; D3D11 has no temporal upscaler, DLSS here is DLAA) ──────────
+    // Below a scale of 1 the scene, its depth AND the whole post chain run at sceneW x sceneH (createViewportRT); the AA
+    // pass writes fsr1In, EASU scales it into fsr1Mid at the viewport size, RCAS sharpens that into viewportTex, the UI
+    // follows at the viewport size. sceneW/H = viewportW/H otherwise (and in a still, and while DLSS runs): no extra pass.
+    // texBias: the frame's texture mip bias, log2(render / display) while FSR 1 upscales (uGIParams.w / HE_TEX_BIAS).
+    float    renderScale = 1.0f;   // AntiAliasingSettings::renderScale, as asked
+    uint32_t sceneW = 0, sceneH = 0;
+    bool     stillFrame = false;   // RenderSceneImage: a picture at exactly the asked size
+    float    texBias = 0.0f;
+    ComPtr<ID3D11PixelShader>        fsr1EasuPS, fsr1RcasPS;
+    ComPtr<ID3D11Buffer>             fsr1CB;   // 4 x uint4 (HE::Fsr1)
+    ComPtr<ID3D11Texture2D>          fsr1InTex, fsr1MidTex;
+    ComPtr<ID3D11RenderTargetView>   fsr1InRTV, fsr1MidRTV;
+    ComPtr<ID3D11ShaderResourceView> fsr1InSRV, fsr1MidSRV;
+    uint32_t fsr1Logged[4] = {};   // the sizes last logged (one line per size change)
+    bool fsr1Ready() const { return fsr1EasuPS && fsr1RcasPS && fsr1CB; }
+    uint32_t sceneSizeFor(uint32_t v) const
+    {
+        const bool up = fsr1Ready() && postFxReady && !stillFrame && !dlssFrame() && renderScale < 1.0f;
+        return up ? IRenderer::UpscaleRenderSize(v, renderScale) : v;
+    }
+    bool sceneScaled() const { return sceneW != viewportW || sceneH != viewportH; }
+
     // ── Underwater fog (Thema 185 Schritt 2) — alpha-blended onto hdrRTV,
     // no ping-pong target (see HlslSources.h's kUnderwaterFogHLSL comment).
     ComPtr<ID3D11PixelShader>       underwaterFogPS;
     ComPtr<ID3D11Buffer>            underwaterFogCB;
     ComPtr<ID3D11BlendState>        underwaterFogBlendState;
     bool underwaterFogReady = false;
+
+    // ── Camera motion blur (IRenderer::MotionBlurSettings; kMbVelocityHLSL / kMbBlurHLSL) ──
+    // Velocity (RG16F, px) from the depth and the two cameras, then the smear into mbTex, copied back over hdrTex so the
+    // bloom and the tonemap read the blurred image. mbPrevViewProj moves with every REAL frame (Render()), on or off, so
+    // switching it on never measures against an old camera; a still (RenderSceneImage, an RVT page) neither runs it nor
+    // moves it (mbRealFrame).
+    ComPtr<ID3D11PixelShader>        mbVelocityPS, mbBlurPS;
+    ComPtr<ID3D11Buffer>             mbCB;
+    ComPtr<ID3D11Texture2D>          mbVelTex, mbTex;
+    ComPtr<ID3D11RenderTargetView>   mbVelRTV, mbRTV;
+    ComPtr<ID3D11ShaderResourceView> mbVelSRV;
+    uint32_t  mbW = 0, mbH = 0;
+    bool      mbReady = false, mbEnabled = false, mbHasPrev = false, mbRealFrame = false;
+    float     mbIntensity = 0.5f, mbMaxBlur = 24.0f;
+    glm::mat4 mbPrevViewProj{ 1.0f };
+
+    // ── Volumetric fog (Thema 225 step 8, docs/volumetric-fog-d3d-acceptance-2026-11-06.md) ──
+    // Inject/Integrate (compute, giShadowCS's pattern) + Apply (fullscreen fragment, the
+    // underwater pass' DSV-unbind/EncodeDecals trick) + a dedicated small HeLighting fill
+    // (fogLightCB) — the scene's own fill zeroes the CSM on GI frames, fog wants it always.
+    ComPtr<ID3D11ComputeShader>      fogInjectCS;
+    ComPtr<ID3D11ComputeShader>      fogIntegrateCS;
+    ComPtr<ID3D11PixelShader>        fogApplyPS;
+    ComPtr<ID3D11BlendState>         fogApplyBlendState; // ONE, SRC_ALPHA (plan §6: Lv + Tv*Lf over dst)
+    ComPtr<ID3D11Buffer>             fogVolCB;    // HeFogVol, FogVolumeConstants (288 B) → b1 Inject / b0 Integrate+Apply
+    ComPtr<ID3D11Buffer>             fogLightCB;  // HeLighting, Inject only → b0
+    ComPtr<ID3D11SamplerState>       fogLinearClamp; // sky env / history (Inject) + integrated volume (Apply)
+    ComPtr<ID3D11Texture3D>          fogInjectTex[2];   // ping-pong: [cur] = Inject output, [1-cur] = history
+    ComPtr<ID3D11ShaderResourceView> fogInjectSRV[2];
+    ComPtr<ID3D11UnorderedAccessView> fogInjectUAV[2];
+    ComPtr<ID3D11Texture3D>          fogIntegratedTex;
+    ComPtr<ID3D11ShaderResourceView> fogIntegratedSRV;
+    ComPtr<ID3D11UnorderedAccessView> fogIntegratedUAV;
+    ComPtr<ID3D11Texture3D>          fogDummyTex3D;   // 1x1x1 black: material t34 fallback when the volume is off
+    ComPtr<ID3D11ShaderResourceView> fogDummySRV3D;
+    bool      fogPipelinesTried = false;
+    bool      fogPipelinesOk    = false;
+    glm::ivec3 fogGridAlloc     = glm::ivec3(0);
+    int       fogHist           = 0;     // which of fogInjectTex[] holds this frame's Inject output
+    bool      fogHistValid      = false;
+    double    fogLastTime       = 0.0;
+    uint32_t  fogFrameIndex     = 0;
+    glm::vec3 fogNoiseOffset    = glm::vec3(0.0f);
+    float     fogNoiseTime      = 0.0f;
+    glm::mat4 fogPrevViewProj   { 1.0f };
+    glm::vec3 fogPrevCam        { 0.0f };
+    float     fogPrevFocal      = 0.0f;
+    bool      m_fogFrameActive  = false; // this frame's Apply/material reads are valid
+    HE::FogVolumeData m_fogFrame{};
+    glm::mat4 m_fogViewProj     { 1.0f }; // unjittered world->clip, y-flip pre-baked (lit.fogViewProj)
     // ── Underwater caustics (Thema 185 Schritt 3) — a second fullscreen pass on the same
     // target with the fog's blend state (rgb = light the lines gain, alpha = share the cells
     // between them lose, Thema 205), drawn first.
@@ -1709,6 +1914,19 @@ struct D3D11RendererImpl
     // True when skyPS is the GL sky cross-compiled through he::shaderc (skyCB is
     // then a whole HE::SkyFrameParams); false on the kSkyPSHLSL fallback (SkyCB).
     bool skyFullModel = false;
+    // Clouds over the opaque geometry (cloudMode 1): the geo variant of the same GL sky
+    // (BuildSkyFragmentGLSL450(true)) marches the slab up to each opaque pixel and outputs
+    // (L, T); skyGeoBlend lays it over the lit scene (rgb = L + dst * T). Needs skyFullModel.
+    ComPtr<ID3D11PixelShader>        skyGeoPS;
+    ComPtr<ID3D11BlendState>         skyGeoBlend;
+    // ── World-scale landscape (Thema 326, step 2 part B) ──────────────────
+    // DrawScene asks the application's provider (IRenderer::SetLandscapeProvider) once per scene frame, executes the frame's uploads at
+    // once and keeps the frame until the opaque pass draws it. Not in the G-buffer: no shadows, SSAO or GI.
+    D3D11Landscape           landscape;
+    bool                     landscapeFailed = false;   // init failed once: not tried again
+    bool                     landscapeFrameLive = false; // landscapeFrame belongs to the scene frame in progress
+    HE::UUID                 landscapeMaterialLoadTried;  // the ground's material was asked for by its path, once
+    HE::LandscapeRenderFrame landscapeFrame;
     // ── Debug line pipeline ───────────────────────────────────────────────
     ComPtr<ID3D11VertexShader>  debugVS;
     ComPtr<ID3D11PixelShader>   debugPS;
@@ -1798,12 +2016,23 @@ struct D3D11RendererImpl
     float bloomThreshold = 1.0f;
     float bloomKnee      = 0.1f;
     bool  bloomEnabled   = true;
+    // EditorCameraOverride::rawOutput for the frame RenderSceneImage draws: the tonemap writes the HDR colour
+    // clamped (sRGB-encoded with rawSrgb) instead of exposure + ACES + gamma.
+    bool  rawCapture     = false;
+    bool  rawSrgb        = false;
     // Anti-aliasing method in force, already resolved against this backend's
     // capabilities (docs/anti-aliasing-plan.md). Off runs aaBlitPS instead of
     // fxaaPS — the pass itself always draws, it is what fills viewportRTV.
     HE::AAMethod aaMethod = HE::AAMethod::FXAA;
     // Post-resolve sharpen of the temporal mode (AntiAliasingSettings::sharpness).
     float aaSharpness = 0.35f;
+    // NVIDIA DLSS (StreamlineDlss.h) at the viewport size (DLAA: D3D11 has no render scale): TAA's jitter, velocity and
+    // the scene depth, dispatched on hdrTex after the fog and before motion blur (D3D12's place); dlssOut (RGBA16F +
+    // UAV, hdrTex's format) is copied back over hdrTex. dlssHistory: the previous frame was a DLSS frame of this size.
+    ComPtr<ID3D11Texture2D> dlssOut;
+    uint32_t dlssFrameIndex = 0;
+    bool     dlssHistory = false;
+    bool dlssFrame() const { return aaMethod == HE::AAMethod::DLSS && HE::StreamlineDlss::instance().available(); }
 
     // ── Temporal AA (docs/anti-aliasing-plan.md A2/A3) ───────────────────────
     // GL's RenderVelocity/RenderTaa, one for one: a positions-only velocity pass
@@ -1833,6 +2062,8 @@ struct D3D11RendererImpl
     // the image by a subpixel every frame with nothing to average it out.
     bool      taaFrame = false;
     glm::mat4 taaPrevViewProj{ 1.0f };
+    glm::dvec3 taaPrevOrigin{ 0.0 };     // the floating origin taaPrevViewProj was built for (HE::taaPrevViewProjAt)
+    bool       taaPrevOriginKnown = false;
     std::unordered_map<uint32_t, glm::mat4> taaPrevTransforms, taaCurTransforms;
 
     bool taaReady() const
@@ -1914,6 +2145,14 @@ struct D3D11RendererImpl
         ctx->OMSetRenderTargets(1, &velRTV, savedDSV.Get());
         ctx->OMSetDepthStencilState(taaVelocityDSS.Get(), 0);
         ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        // Last frame's matrix for what this frame places (the ground, a cluster's plants, a first-seen object): across a
+        // floating-origin hop it takes the origin's step (HE::taaPrevViewProjAt). A remembered model keeps taaPrevViewProj.
+        const glm::dvec3 originNow = m_renderWorld.worldOrigin;
+        const glm::mat4 prevHere = taaPrevOriginKnown ? HE::taaPrevViewProjAt(taaPrevViewProj, originNow, taaPrevOrigin) : taaPrevViewProj;
+        // The tile landscape's ground stands still; the camera's own motion is its velocity. Before the meshes: the pass
+        // writes no depth, so what stands on the ground overwrites it (vkls::velocityClip). Puts back what it sets.
+        if (landscapeFrameLive && HE::landscapeD3dPassesOn() && HE::landscapePassesOn())
+            landscape.drawVelocity(ctx, landscapeFrame, vpJit, vpClean, prevHere);
         ctx->IASetInputLayout(inputLayout.Get());
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetShader(taaVelocityVS.Get(), nullptr, 0);
@@ -1942,7 +2181,7 @@ struct D3D11RendererImpl
                     HE::TaaVelocityConstants c;
                     c.mvpJitter = vpJit * model;
                     c.mvpNow    = vpClean * model;
-                    c.mvpPrev   = taaPrevViewProj * model;
+                    c.mvpPrev   = prevHere * model;
                     D3D11_MAPPED_SUBRESOURCE m{};
                     if (FAILED(ctx->Map(taaVelocityCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
                     std::memcpy(m.pData, &c, sizeof(c));
@@ -1955,13 +2194,13 @@ struct D3D11RendererImpl
             // An object seen for the first time reports no motion — its
             // "previous" position is where it is now.
             const auto it = taaPrevTransforms.find(obj.entityId);
-            const glm::mat4 prevModel = (it != taaPrevTransforms.end()) ? it->second : obj.transform;
+            const bool known = it != taaPrevTransforms.end();
             taaCurTransforms[obj.entityId] = obj.transform;
 
             HE::TaaVelocityConstants c;
             c.mvpJitter = vpJit * obj.transform;
             c.mvpNow    = vpClean * obj.transform;
-            c.mvpPrev   = taaPrevViewProj * prevModel;
+            c.mvpPrev   = known ? taaPrevViewProj * it->second : prevHere * obj.transform;
             D3D11_MAPPED_SUBRESOURCE m{};
             if (FAILED(ctx->Map(taaVelocityCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) continue;
             std::memcpy(m.pData, &c, sizeof(c));
@@ -1974,6 +2213,8 @@ struct D3D11RendererImpl
         // Advance the history HERE, at the end of the one pass that consumed
         // it, so a frame is never compared against itself.
         taaPrevViewProj = vpClean;
+        taaPrevOrigin = originNow;
+        taaPrevOriginKnown = true;
         taaPrevTransforms.swap(taaCurTransforms);
 
         ID3D11RenderTargetView* rtv = savedRTV.Get();
@@ -2355,6 +2596,14 @@ struct D3D11RendererImpl
         for (int i = 0; i < 2; ++i)
             makeRT(DXGI_FORMAT_R16G16B16A16_FLOAT, bw, bh, bloomTex[i], bloomRTV[i], bloomSRV[i]);
         makeRT(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, ldrTex, ldrRTV, ldrSRV);
+        // FSR 1: w x h is the scene size; below the viewport's, the AA output and EASU's get targets of their own.
+        fsr1InRTV.Reset(); fsr1InSRV.Reset(); fsr1InTex.Reset();
+        fsr1MidRTV.Reset(); fsr1MidSRV.Reset(); fsr1MidTex.Reset();
+        if (w != viewportW || h != viewportH)
+        {
+            makeRT(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, fsr1InTex, fsr1InRTV, fsr1InSRV);
+            makeRT(DXGI_FORMAT_R8G8B8A8_UNORM, viewportW, viewportH, fsr1MidTex, fsr1MidRTV, fsr1MidSRV);
+        }
         createSSAOTargets((int)w, (int)h);
 
         // Forward SSR's radiance source: a full-res copy of the PREVIOUS frame's
@@ -2609,7 +2858,8 @@ struct D3D11RendererImpl
                                       ID3D11InputLayout* il,
                                       ID3D11DepthStencilState* depthSt,
                                       ID3D11RasterizerState* rasterSt,
-                                      bool reflMrt = false, bool aoWanted = true)
+                                      bool reflMrt = false, bool aoWanted = true,
+                                      const std::function<void(bool mrt)>& drawGround = {})
     {
         GpuPassScope _passTimer(this, "SSAO");
         // `reflMrt` and `aoWanted` are SEPARATE gates (plan C2, the same shape
@@ -2718,6 +2968,9 @@ struct D3D11RendererImpl
                 else
                     drawWithTransform(dc->transform);
             }
+            // The tile landscape's ground (Thema 326), into the position-only target or, with its three-target stage, into the
+            // reflection pre-pass.
+            if (drawGround) drawGround(reflMrt);
         }
 
         // Unbind the pre-pass RTVs so they can be read as SRVs. One null at slot
@@ -3192,15 +3445,19 @@ struct D3D11RendererImpl
         int32_t   nodeOffset = 0, triOffset = 0, emissiveRG = 0, emissiveB = 0;
     };
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
-    // 192 bytes (kGiReflCSHLSL). Same contract and cap (HE::kGiMaxLandscapes) as the GL and Metal paths.
+    // 224 bytes (kGiReflCSHLSL, shared with D3D12). Same contract and cap (HE::kGiMaxLandscapes) as the GL and
+    // Metal paths. rvtA/rvtB stay zero here (D3D11 does not build the RVT table — Thema "GI-Reflexionen auf
+    // Windows nachziehen", step 3 ports D3D12/Vulkan only); kept only so this mirror's byte layout matches the
+    // shared HLSL text D3D11 also compiles, not read by this backend's draws.
     struct GILandGpu
     {
         glm::mat4 worldToLocal{1.0f};
         glm::vec4 cfg{0.0f};   // xy = 1/size, z = uvTiling, w = layer count (< 0 = auto)
         glm::vec4 layer[4]{};
         glm::vec4 autoWet{0.0f}, autoSlope{0.0f}, autoSnow{0.0f};
+        glm::vec4 rvtA{0.0f}, rvtB{0.0f};
     };
-    static_assert(sizeof(GILandGpu) == 192, "HLSL GiLand is 192 bytes");
+    static_assert(sizeof(GILandGpu) == 224, "HLSL GiLand is 224 bytes");
     static constexpr int   kGIProbeOctSize     = 8;
 
     bool  giSupported          = true;  // FL 11.0 guarantees CS 5.0; compile failure clears it
@@ -3236,7 +3493,7 @@ struct D3D11RendererImpl
     int      giHfTopLevel = 0;
     float    giHfMaxH = 0.0f;
     bool     giHfActive = false;
-    std::vector<GIInstanceGpu>       giShadowInstancesCpu;   // giInstancesCpu without the terrain chunks while giHfActive
+    std::vector<GIInstanceGpu>       giShadowInstancesCpu;   // the sun-shadow kernel's list (shadowFilter)
     int  giShadowInstanceCount = 0;
     ComPtr<ID3D11Buffer>             giShadowInstanceSB;
     ComPtr<ID3D11ShaderResourceView> giShadowInstanceSRV;
@@ -3475,7 +3732,7 @@ struct D3D11RendererImpl
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             if (casterFilter.keeps(obj)) giInstancesCpu.push_back(inst);
-            if (shadowFilter.keeps(obj) && !(giHfActive && obj.terrainChunk)) giShadowInstancesCpu.push_back(inst);
+            if (shadowFilter.keeps(obj)) giShadowInstancesCpu.push_back(inst);
             if (!casterFilter.keeps(obj)) continue;
             if (giReflEnabled)
             {
@@ -3879,7 +4136,8 @@ struct D3D11RendererImpl
                                           ID3D11InputLayout* il,
                                           ID3D11DepthStencilState* depthSt,
                                           ID3D11RasterizerState* rasterSt,
-                                          bool maskPasses = true)
+                                          bool maskPasses = true,
+                                          const std::function<void()>& drawGround = {})
     {
         GpuPassScope _passTimer(this, "GIShadow");
         createGiPipelines();
@@ -3979,6 +4237,9 @@ struct D3D11RendererImpl
                 else
                     drawOne(dc->transform);
             }
+            // The tile landscape's ground (Thema 326): its pixels get a position and a normal, so the shadow rays below
+            // start from them and the ground takes the ray-traced sun shadow like any mesh.
+            if (drawGround) drawGround();
             ID3D11RenderTargetView* nulls[2] = {};
             ctx->OMSetRenderTargets(2, nulls, nullptr);
         }
@@ -4007,8 +4268,10 @@ struct D3D11RendererImpl
             if (SUCCEEDED(ctx->Map(giShadowCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             { std::memcpy(mapped.pData, &scb, sizeof(scb)); ctx->Unmap(giShadowCB.Get(), 0); }
             // The kernel's instance list: without the terrain chunks while the height field stands in for them.
+            // The height field does not need a list of its own: the tile landscape's clipmap has no chunk meshes to leave out,
+            // so its two lists are the same one and `sep` is false (with `sep` in this condition the clipmap never occluded).
             const bool sep = giShadowInstanceSRV != nullptr;
-            const bool hf  = giHfActive && sep && giHfSRV && giHfCB && !rw.heightfields.empty();
+            const bool hf  = giHfActive && giHfSRV && giHfCB && !rw.heightfields.empty();
             glm::ivec4 cnt(sep ? giShadowInstanceCount : giInstanceCount, 0, 0, 0);
             if (SUCCEEDED(ctx->Map(giCountCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             { std::memcpy(mapped.pData, &cnt, sizeof(cnt)); ctx->Unmap(giCountCB.Get(), 0); }
@@ -4461,9 +4724,12 @@ struct D3D11RendererImpl
         if (!compile(kAABlitHLSL,     "main", "ps_5_0", btB)) return false;
         if (!compile(kBloomBrightHLSL,"main", "ps_5_0", brB)) return false;
         if (!compile(kBloomBlurHLSL,  "main", "ps_5_0", blB)) return false;
-        const bool underwaterCompiled = compile(kUnderwaterFogHLSL, "main", "ps_5_0", uwB);
+        const std::string fogSrc = HE::withUnderwaterSurface(kUnderwaterFogHLSL, HE::SurfaceLang::HLSL);
+        const bool underwaterCompiled = compile(fogSrc.c_str(), "main", "ps_5_0", uwB);
+        ComPtr<ID3DBlob> mbvB, mbbB;   // motion blur: optional, a failure only switches it off
+        const bool mbCompiled = compile(kMbVelocityHLSL, "main", "ps_5_0", mbvB) && compile(kMbBlurHLSL, "main", "ps_5_0", mbbB);
         ComPtr<ID3DBlob> ucB;
-        std::string causticsSrc = kUnderwaterCausticsHLSL;
+        std::string causticsSrc = HE::withUnderwaterSurface(kUnderwaterCausticsHLSL, HE::SurfaceLang::HLSL);
         causticsSrc.replace(causticsSrc.find("@TRAINS@"), 8, HE::causticsWaveTrainsList());
         const bool causticsCompiled = compile(causticsSrc.c_str(), "main", "ps_5_0", ucB);
 
@@ -4499,7 +4765,7 @@ struct D3D11RendererImpl
           device->CreateBuffer(&bd, nullptr, &postFxCB); }
 
         { D3D11_BUFFER_DESC bd{};
-          bd.ByteWidth = 112u; bd.Usage = D3D11_USAGE_DYNAMIC;   // mat4 + 3 x float4, see kUnderwaterFogHLSL
+          bd.ByteWidth = 144u; bd.Usage = D3D11_USAGE_DYNAMIC;   // mat4 + 5 x float4, see kUnderwaterFogHLSL
           bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
           device->CreateBuffer(&bd, nullptr, &underwaterFogCB); }
         { D3D11_BLEND_DESC bd{};
@@ -4515,11 +4781,45 @@ struct D3D11RendererImpl
         underwaterFogReady = underwaterCompiled && underwaterFogPS && underwaterFogCB
                            && underwaterFogBlendState && fsVS && noDepthDSS && fsRastState;
         { D3D11_BUFFER_DESC bd{};
-          bd.ByteWidth = 144u; bd.Usage = D3D11_USAGE_DYNAMIC;   // mat4 + 5 x float4, see kUnderwaterCausticsHLSL
+          bd.ByteWidth = 176u; bd.Usage = D3D11_USAGE_DYNAMIC;   // mat4 + 7 x float4, see kUnderwaterCausticsHLSL
           bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
           device->CreateBuffer(&bd, nullptr, &underwaterCausticsCB); }
         underwaterCausticsReady = causticsCompiled && underwaterCausticsPS && underwaterCausticsCB
                                 && underwaterFogBlendState && fsVS && noDepthDSS && fsRastState;
+        if (mbCompiled)
+        {
+            device->CreatePixelShader(mbvB->GetBufferPointer(), mbvB->GetBufferSize(), nullptr, &mbVelocityPS);
+            device->CreatePixelShader(mbbB->GetBufferPointer(), mbbB->GetBufferSize(), nullptr, &mbBlurPS);
+            D3D11_BUFFER_DESC bd{};
+            bd.ByteWidth = 96u; bd.Usage = D3D11_USAGE_DYNAMIC;   // mat4 + 2 x float4, see kMbVelocityHLSL
+            bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            device->CreateBuffer(&bd, nullptr, &mbCB);
+        }
+        mbReady = mbVelocityPS && mbBlurPS && mbCB && fsVS && noDepthDSS && fsRastState;
+        if (!mbReady) HE_LOG_WARN(RHI, "%s", "D3D11Renderer: motion blur unavailable (its shaders did not build)");
+
+        // AMD FSR 1 (Fsr1Hlsl.h), AMD's headers through the include handler. Optional: without it there is no render
+        // scale (sceneSizeFor, supportsRenderScale).
+        {
+            HE::hlsl::Fsr1Include inc;
+            ComPtr<ID3DBlob> easuB, rcasB, err;
+            auto compileFsr1 = [&](const char* src, ComPtr<ID3DBlob>& out) -> bool {
+                if (SUCCEEDED(timedD3DCompile(src, strlen(src), "fsr1", nullptr, &inc, "main", "ps_5_0", flags, 0, &out, &err)))
+                    return true;
+                HE_LOG_ERROR(RHI, "D3D11Renderer: FSR 1 shader failed: %s", err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+                return false;
+            };
+            if (compileFsr1(kFsr1EasuHLSL, easuB) && compileFsr1(kFsr1RcasHLSL, rcasB))
+            {
+                device->CreatePixelShader(easuB->GetBufferPointer(), easuB->GetBufferSize(), nullptr, &fsr1EasuPS);
+                device->CreatePixelShader(rcasB->GetBufferPointer(), rcasB->GetBufferSize(), nullptr, &fsr1RcasPS);
+                D3D11_BUFFER_DESC bd{};
+                bd.ByteWidth = 64u; bd.Usage = D3D11_USAGE_DYNAMIC;   // con0..con3
+                bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                device->CreateBuffer(&bd, nullptr, &fsr1CB);
+            }
+            if (!fsr1Ready()) HE_LOG_WARN(RHI, "%s", "D3D11Renderer: FSR 1 unavailable (no render scale)");
+        }
 
         postFxReady = fsVS && tonemapPS && fxaaPS && smaaPS && aaBlitPS && bloomBrightPS && bloomBlurPS
                    && linearSampler && noDepthDSS && fsRastState && postFxCB;
@@ -4646,11 +4946,12 @@ struct D3D11RendererImpl
         device->CreateRenderTargetView(viewportTex.Get(), nullptr, &viewportRTV);
         device->CreateShaderResourceView(viewportTex.Get(), nullptr, &viewportSRV);
 
-        // Typeless + DSV/SRV pair, same reason as createDepth (C1).
+        // Typeless + DSV/SRV pair, same reason as createDepth (C1). At the scene size (smaller below a render scale of 1).
         viewportDSV.Reset();
         viewportDepthSRV.Reset();
+        const uint32_t sw = sceneSizeFor(w), sh = sceneSizeFor(h);
         D3D11_TEXTURE2D_DESC dd{};
-        dd.Width = w; dd.Height = h;
+        dd.Width = sw; dd.Height = sh;
         dd.MipLevels = dd.ArraySize = 1;
         dd.Format = DXGI_FORMAT_R24G8_TYPELESS;
         dd.SampleDesc.Count = 1;
@@ -4661,7 +4962,9 @@ struct D3D11RendererImpl
 
         viewportW = w;
         viewportH = h;
-        createHDRTargets(w, h);
+        sceneW = sw;
+        sceneH = sh;
+        createHDRTargets(sw, sh);
     }
 
     GpuMesh cube;
@@ -4974,6 +5277,8 @@ struct D3D11RendererImpl
         sd.Filter   = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
         sd.MaxLOD   = D3D11_FLOAT32_MAX;
+        device->CreateSamplerState(&sd, &samplerFull);
+        sd.MinLOD   = textureMinLod;
         device->CreateSamplerState(&sd, &sampler);
 
         D3D11_DEPTH_STENCIL_DESC dsd{};
@@ -5197,6 +5502,20 @@ struct D3D11RendererImpl
         return srv;
     }
 
+    // The upload every call site goes through: brings back bytes an earlier upload released,
+    // uploads, and lets the content manager free a block-compressed texture's CPU copy (the
+    // shipped game holds each texture once; see ContentManager::releaseCpuPixels). The
+    // texture is IMMUTABLE and CreateTexture2D copies the initial data before it returns, so
+    // the bytes are dead weight the moment an SRV came back.
+    ComPtr<ID3D11ShaderResourceView> createAlbedoSRVReleasing(ContentManager* cm, const TextureAsset* tex,
+                                                              bool asArray = false, bool honourSrgb = true)
+    {
+        if (cm && tex && tex->data.empty()) tex = cm->restoreCpuPixels(tex->id);
+        ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRV(tex, asArray, honourSrgb);
+        if (cm && tex && srv) cm->releaseCpuPixels(tex->id);
+        return srv;
+    }
+
     // Resolve an OVERRIDE material's base-color texture (dc.materialAssetId), cached by material
     // UUID. Returns true iff the material asset is loaded (outSrv is its SRV, or null when the
     // override material has no texture → flat, NOT the baked texture — exactly like GL); false
@@ -5216,7 +5535,7 @@ struct D3D11RendererImpl
         const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
         // RGBA8 + cooked BC7/BC3 with the pre-baked mip chain (skips a block format
         // this device can't sample).
-        entry.srv = createAlbedoSRV(cm->resolveTextureRef(texId0, texPath0));
+        entry.srv = createAlbedoSRVReleasing(cm, cm->resolveTextureRef(texId0, texPath0));
         outSrv = entry.srv.Get(); // null when the override material has no usable texture
         materialTexCache.emplace(materialId, std::move(entry));
         return true;
@@ -5245,17 +5564,19 @@ struct D3D11RendererImpl
         // allocation ever since the v2 8-light window landed.
         const bool cbLight = makeCB(sizeof(HE::MaterialShaderLibrary::Lighting), m_matLightCB);
         const bool cbObj   = makeCB(176, m_matObjCB);   // U
-        const bool cbParam = makeCB(256, m_matParamCB); // HeParams
+        const bool cbParam = makeCB(HE::kMatParamBytes, m_matParamCB); // HeParams
+        const bool cbUI    = makeCB(sizeof(HE::d3dui::HeUIBlock), m_matUICB); // HeUI (UI quads)
         D3D11_SAMPLER_DESC sd{};
         sd.Filter   = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
         sd.MaxLOD   = D3D11_FLOAT32_MAX;
+        sd.MinLOD   = textureMinLod;
         const bool sampOk = SUCCEEDED(device->CreateSamplerState(&sd, &m_matSampler));
         // The weightmap's own sampler (linear-clamp, s0 during the draw). Not
         // giLinearClamp: that one only exists once the GI path initialised.
         const D3D11_SAMPLER_DESC wsd = HE::d3d11mat::WeightmapSamplerDesc();
         const bool wSampOk = SUCCEEDED(device->CreateSamplerState(&wsd, &m_matWeightSampler));
-        m_matReady = cbLight && cbObj && cbParam && sampOk && wSampOk;
+        m_matReady = cbLight && cbObj && cbParam && cbUI && sampOk && wSampOk;
         Logger::LogTo(HE::Log::Cat::RHI, m_matReady ? Logger::LogLevel::Info : Logger::LogLevel::Error,
             m_matReady ? "D3D11Renderer: A4 material resources created"
                        : "D3D11Renderer: A4 material resource allocation failed");
@@ -5412,8 +5733,12 @@ struct D3D11RendererImpl
             if (!m_matHlslLogged)
             {
                 m_matHlslLogged = true;
-                HE_LOG_INFO(RHI, "%s", (std::string("D3D11 A4 material VS HLSL:\n") + vsSrc).c_str());
-                HE_LOG_INFO(RHI, "%s", (std::string("D3D11 A4 material PS HLSL:\n") + psSrc).c_str());
+                // Only on request (HE_DUMP_MATERIAL_HLSL=1): two whole shaders in every launch's log buried the lines that matter.
+                if (const char* dump = std::getenv("HE_DUMP_MATERIAL_HLSL"); dump && dump[0] == '1')
+                {
+                    HE_LOG_INFO(RHI, "%s", (std::string("D3D11 A4 material VS HLSL:\n") + vsSrc).c_str());
+                    HE_LOG_INFO(RHI, "%s", (std::string("D3D11 A4 material PS HLSL:\n") + psSrc).c_str());
+                }
             }
             return true;
         };
@@ -5523,6 +5848,55 @@ struct D3D11RendererImpl
         return &m_materialShaders.emplace(key, std::move(sh)).first->second;
     }
 
+    // The tile landscape's variant of a material (Thema 326): the landscape's vertex stage (the grid from SV_VertexID, heights from
+    // the tile atlas) with the material's fragment, its layer weights read from the tile weight pages. No input layout, no
+    // tessellation stages. Its own key in the same cache; a miss is remembered like any other (the ground keeps its fixed blend).
+    // `gbuffer`: `frag` is the material's G-buffer tail (resolveGBufferShaders), for the deferred pass; its own key, never clustered.
+    MatShaders* GetOrBuildLandscapeMaterialShaders(uint64_t hash, const std::string& frag, bool gbuffer = false)
+    {
+        const uint64_t key = hash ^ (gbuffer ? 0x7A11E56B0FFE2000ULL : 0x7A11E51A2D5C0610ULL);
+        if (auto it = m_materialShaders.find(key); it != m_materialShaders.end())
+            return it->second.vs ? &it->second : nullptr;
+        using Backend = HE::MaterialShaderLibrary::Backend;
+        UINT cflags = 0;
+#ifdef _DEBUG
+        cflags |= D3DCOMPILE_DEBUG | D3DCOMPILE_SKIP_OPTIMIZATION;
+#endif
+        MatShaders sh;
+        const HE::MaterialShaderLibrary::Compiled& vc = m_matShaderLib.landscapeVertex(Backend::HLSL);
+        ComPtr<ID3DBlob> vsb, psb, cerr;
+        std::string why = vc.log;
+        bool built = vc.ok && !vc.source.empty()
+            && SUCCEEDED(timedD3DCompile(vc.source.c_str(), vc.source.size(), "landscapeMatVS", nullptr, nullptr,
+                                         "main", "vs_5_0", cflags, 0, &vsb, &cerr));
+        if (!built && cerr) why += static_cast<const char*>(cerr->GetBufferPointer());
+        // Clustered first, like a mesh draw of the material; the 8-light window variant when that one does not build.
+        for (int pass = (matClustered() && !gbuffer) ? 0 : 1; built && pass < 2 && !psb; ++pass)
+        {
+            const HE::MaterialShaderLibrary::Compiled& fc = m_matShaderLib.landscapeFragment(key, frag, Backend::HLSL, /*clustered=*/pass == 0);
+            cerr.Reset();
+            if (!fc.ok || fc.source.empty()
+                || FAILED(timedD3DCompile(fc.source.c_str(), fc.source.size(), "landscapeMatPS", nullptr, nullptr,
+                                          "main", "ps_5_0", cflags, 0, &psb, &cerr)))
+            {
+                why += fc.log;
+                if (cerr) why += static_cast<const char*>(cerr->GetBufferPointer());
+                psb.Reset();
+            }
+        }
+        built = built && psb
+            && SUCCEEDED(device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &sh.vs))
+            && SUCCEEDED(device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sh.ps));
+        if (!built)
+        {
+            HE_LOG_WARN(RHI, "D3D11Renderer: the landscape keeps its fixed blend, its material's variant did not build: %s", why.c_str());
+            m_materialShaders.emplace(key, MatShaders{});
+            return nullptr;
+        }
+        HE_LOG_INFO(RHI, "%s", "D3D11Renderer: built a material's tile landscape variant");
+        return &m_materialShaders.emplace(key, std::move(sh)).first->second;
+    }
+
     // ── Screen-space decals ─────────────────────────────────────────────────
     // Build the decal shaders + fixed state once, lazily (like GL's
     // EnsureDecalProgram / Vulkan's EnsureDecalPipelines): a project without a
@@ -5605,6 +5979,7 @@ struct D3D11RendererImpl
             sd.Filter   = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
             sd.MaxLOD   = D3D11_FLOAT32_MAX;
+            sd.MinLOD   = textureMinLod;
             if (FAILED(device->CreateSamplerState(&sd, &decalTexSampler))) return false;
         }
         {   // The depth: point + clamp. uv = SV_Position.xy / viewport is texel-exact,
@@ -5666,7 +6041,7 @@ struct D3D11RendererImpl
         if (textureId == HE::UUID{} || !cm) return nullptr;
         if (auto it = decalTexCache.find(textureId); it != decalTexCache.end())
             return it->second.Get();
-        ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRV(cm->resolveTextureRef(textureId, {}));
+        ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRVReleasing(cm, cm->resolveTextureRef(textureId, {}));
         ID3D11ShaderResourceView* raw = srv.Get(); // cached even when null: no per-frame retry
         decalTexCache.emplace(textureId, std::move(srv));
         return raw;
@@ -5693,10 +6068,82 @@ struct D3D11RendererImpl
             return it->second.Get();
         // RGBA8 + cooked BC7/BC3 with the pre-baked mip chain (skips a block format
         // this device can't sample → null → white default).
-        ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRV(cm->resolveTextureRef(id, path), array);
+        ComPtr<ID3D11ShaderResourceView> srv = createAlbedoSRVReleasing(cm, cm->resolveTextureRef(id, path), array);
         ID3D11ShaderResourceView* raw = srv.Get();
         graphTexCache.emplace(key, std::move(srv));
         return raw;
+    }
+
+    // heTexP0..3 of a graph material: its project textures, the white dummy (an array slot, Texture Array Sample of
+    // Thema 158: the white ARRAY dummy) where a slot is empty or unloadable. The slot list is snapshotted BEFORE any
+    // resolve: a resolve may load, and a load can move the material asset out from under a held pointer.
+    void graphTextureSlots(const HE::UUID& materialId, ContentManager* cm,
+                           ID3D11ShaderResourceView* (&out)[HE::kMatMaxGraphTextures])
+    {
+        HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+        std::string gPaths[HE::kMatMaxGraphTextures];
+        size_t   nTex    = 0;
+        uint32_t arrMask = 0;
+        std::fill(std::begin(out), std::end(out), dummyTexture.Get());
+        if (const MaterialAsset* ma = cm->getMaterial(materialId))
+        {
+            arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+            for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+                if ((arrMask >> i) & 1u) out[i] = dummyArrayTexture.Get();
+            nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+                std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+            for (size_t i = 0; i < nTex; ++i)
+            {
+                if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+                if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+            }
+        }
+        for (size_t i = 0; i < nTex; ++i)
+            if (ID3D11ShaderResourceView* srv = resolveGraphTexture(gIds[i], gPaths[i], cm, (arrMask >> i) & 1u))
+                out[i] = srv;
+    }
+
+    // The shader pair of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
+    const UIMatShaders* uiMaterialShaders(const HE::UUID& materialId, ContentManager& cm)
+    {
+        uint64_t hash = 0;
+        if (!m_matShaderLib.resolveFragment(cm, materialId, hash, m_uiMatFrag)) return nullptr;
+        if (auto it = m_uiMaterialShaders.find(hash); it != m_uiMaterialShaders.end())
+            return it->second.vs ? &it->second : nullptr;
+        UIMatShaders& sh = m_uiMaterialShaders[hash]; // success or failure: no retry per frame
+        ComPtr<ID3DBlob> vsb, psb;
+        if (!HE::d3dui::compile(m_matShaderLib,
+                HE::MaterialShaderLibrary::precompiledFor(cm.getMaterial(materialId), HE::RendererBackend::D3D11),
+                hash, m_uiMatFrag, "D3D11Renderer", vsb, psb))
+            return nullptr;
+        if (FAILED(device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &sh.vs)) ||
+            FAILED(device->CreatePixelShader (psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &sh.ps)))
+        {
+            HE_LOG_ERROR(RHI, "%s", "D3D11Renderer: UI material shader creation failed, the quad draws plain");
+            sh = {};
+            return nullptr;
+        }
+        // Read off the source, as GL does: the one thing a graph, an instance and a packed build share.
+        sh.backdrop = m_uiMatFrag.find("heBackdrop") != std::string::npos;
+        return &sh;
+    }
+
+    // This pass's entry for a material, made on the first quad that wears it (m_uiMatPass is cleared per pass).
+    // Valid until the next call.
+    const UIMatEntry& uiMaterialEntry(const HE::UUID& materialId, ContentManager* cm)
+    {
+        for (const UIMatEntry& e : m_uiMatPass)
+            if (e.id == materialId) return e;
+        UIMatEntry& e = m_uiMatPass.emplace_back();
+        e.id = materialId;
+        e.sh = uiMaterialShaders(materialId, *cm);
+        if (!e.sh) return e;
+        graphTextureSlots(materialId, cm, e.texP);
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(materialId); ma && !ma->shaderParamData.empty())
+            std::memcpy(e.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+        return e;
     }
 
     // The image of a UI quad — D3D11's ResolveUITexture. Its own cache, uploaded
@@ -5712,10 +6159,397 @@ struct D3D11RendererImpl
         if (auto it = uiTexCache.find(key); it != uiTexCache.end())
             return it->second.Get();
         ComPtr<ID3D11ShaderResourceView> srv =
-            createAlbedoSRV(cm->resolveTextureRef(id, {}), /*asArray=*/false, /*honourSrgb=*/false);
+            createAlbedoSRVReleasing(cm, cm->resolveTextureRef(id, {}), /*asArray=*/false, /*honourSrgb=*/false);
         ID3D11ShaderResourceView* raw = srv.Get();
         uiTexCache.emplace(key, std::move(srv));
         return raw;
+    }
+
+    // Texture quality: Low / Medium keep the world's samplers off the finest one or two mip
+    // levels (MetalRenderer::ApplyTextureQuality, VulkanRenderer::applyTextureQuality). D3D11
+    // sampler states are immutable, so a change re-creates the three of them from their own
+    // description; the draws bind them from these ComPtrs every frame, so nothing is cached
+    // anywhere else. A texture with a single level is unaffected.
+    void applyTextureQuality(float minLod)
+    {
+        textureMinLod = minLod;
+        if (!device) return;
+        bool changed = false;
+        auto remake = [&](ComPtr<ID3D11SamplerState>& st)
+        {
+            if (!st) return;
+            D3D11_SAMPLER_DESC d{};
+            st->GetDesc(&d);
+            if (d.MinLOD == minLod) return;
+            d.MinLOD = minLod;
+            ComPtr<ID3D11SamplerState> next;
+            if (SUCCEEDED(device->CreateSamplerState(&d, &next))) { st = next; changed = true; }
+        };
+        remake(sampler); remake(m_matSampler); remake(decalTexSampler);
+        if (changed)
+            HE_LOG_INFO(RHI, "D3D11Renderer: texture quality - world and material samplers start at mip level %.0f", minLod);
+    }
+
+    // ─── Volumetric fog (Thema 225 step 8) ──────────────────────────────────────
+    // Built once, EAGERLY (like the sky/decal pipelines): MakeFogVolumeData's
+    // `enabled` gate depends on setVolumetricFogCapable being truthful BEFORE the
+    // first fog-enabled frame ever calls RenderFogVolume. Inject/Integrate are the
+    // SAME GLSL-450 kernels Metal/GL/Vulkan run (FogVolumeShaderSource.h), cross-
+    // compiled to HLSL SM 5.0 via the fresh register block the step 6 doc fixed
+    // (b0 HeLighting, b1 HeFogVol, t0..t5, u0 for Inject; b0 HeFogVol, t0, u0 for
+    // Integrate; b0 HeFogVol, t0..t2 for Apply — docs/volumetric-fog-d3d-acceptance-2026-11-06.md).
+    bool EnsureFogVolumePipelines()
+    {
+        if (fogPipelinesTried) return fogPipelinesOk;
+        fogPipelinesTried = true;
+#if !defined(HE_HAVE_SHADERC)
+        return false;
+#else
+        using Backend = HE::MaterialShaderLibrary::Backend;
+        const HE::MaterialShaderLibrary::Compiled& fi = m_matShaderLib.fogInject(Backend::HLSL);
+        const HE::MaterialShaderLibrary::Compiled& fg = m_matShaderLib.fogIntegrate(Backend::HLSL);
+        const HE::MaterialShaderLibrary::Compiled& fa = m_matShaderLib.fogApply(Backend::HLSL);
+        if (!fi.ok || !fg.ok || !fa.ok)
+        {
+            HE_LOG_ERROR(RHI, "%s", (std::string("D3D11Renderer: volumetric fog HLSL cross-compile failed: ")
+                + (!fi.ok ? fi.log : !fg.ok ? fg.log : fa.log)).c_str());
+            return false;
+        }
+        auto compile = [&](const std::string& src, const char* entry, const char* profile, ComPtr<ID3DBlob>& b) -> bool
+        {
+            ComPtr<ID3DBlob> err;
+            if (FAILED(timedD3DCompile(src.c_str(), src.size(), "fog", nullptr, nullptr,
+                                       entry, profile, startupCompileFlags(), 0, &b, &err)))
+            {
+                HE_LOG_ERROR(RHI, "%s",
+                    (std::string("D3D11Renderer: fog shader compile failed (") + entry + "): "
+                     + (err ? static_cast<const char*>(err->GetBufferPointer()) : "unknown")).c_str());
+                return false;
+            }
+            return true;
+        };
+        bool ok = true;
+        ComPtr<ID3DBlob> b;
+        if (ok && (ok = compile(fi.source, "main", "cs_5_0", b)))
+            ok = SUCCEEDED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &fogInjectCS));
+        if (ok && (ok = compile(fg.source, "main", "cs_5_0", b)))
+            ok = SUCCEEDED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &fogIntegrateCS));
+        if (ok && (ok = compile(fa.source, "main", "ps_5_0", b)))
+            ok = SUCCEEDED(device->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &fogApplyPS));
+        auto makeCB = [&](UINT bytes, ComPtr<ID3D11Buffer>& cb) -> bool
+        {
+            D3D11_BUFFER_DESC bd{};
+            bd.ByteWidth      = (bytes + 15u) & ~15u;
+            bd.Usage          = D3D11_USAGE_DYNAMIC;
+            bd.BindFlags      = D3D11_BIND_CONSTANT_BUFFER;
+            bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            return SUCCEEDED(device->CreateBuffer(&bd, nullptr, &cb));
+        };
+        ok = ok && makeCB(sizeof(HE::FogVolumeConstants), fogVolCB)
+                && makeCB(sizeof(HE::MaterialShaderLibrary::Lighting), fogLightCB);
+        if (ok)
+        {
+            D3D11_SAMPLER_DESC sd{};
+            sd.Filter   = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+            sd.MaxLOD   = D3D11_FLOAT32_MAX;
+            ok = SUCCEEDED(device->CreateSamplerState(&sd, &fogLinearClamp));
+        }
+        if (ok)
+        {
+            // Shader output is NOT premultiplied the underwater pass' way: rgb = the
+            // volume's own scattered radiance + far-field contribution (already correct
+            // to ADD), a = combined transmittance (what survives OF THE SCENE BEHIND).
+            // dst' = src*1 + dst*a — plan §6's "Lv + Tv*Lf over dst".
+            D3D11_BLEND_DESC bd{};
+            D3D11_RENDER_TARGET_BLEND_DESC& rt = bd.RenderTarget[0];
+            rt.BlendEnable = TRUE;
+            rt.SrcBlend = D3D11_BLEND_ONE;       rt.DestBlend = D3D11_BLEND_SRC_ALPHA;
+            rt.SrcBlendAlpha = D3D11_BLEND_ONE;  rt.DestBlendAlpha = D3D11_BLEND_SRC_ALPHA;
+            rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+            rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+            ok = SUCCEEDED(device->CreateBlendState(&bd, &fogApplyBlendState));
+        }
+        if (ok)
+        {
+            // 1x1x1 black: the material draw's t34 fallback whenever the volume is
+            // off this frame (fogVol.x stays 0, so heApplyFog/heApplyFogT never
+            // actually read it — this only exists so D3D11 never samples an unbound
+            // register, and so D3D12's PSO validation has something to bind later).
+            const uint16_t black[4] = { 0, 0, 0, 0 };
+            D3D11_TEXTURE3D_DESC td{};
+            td.Width = td.Height = td.Depth = 1;
+            td.MipLevels = 1;
+            td.Format    = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.Usage     = D3D11_USAGE_IMMUTABLE;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init{ black, 4 * sizeof(uint16_t), 4 * sizeof(uint16_t) };
+            ok = SUCCEEDED(device->CreateTexture3D(&td, &init, &fogDummyTex3D))
+              && SUCCEEDED(device->CreateShaderResourceView(fogDummyTex3D.Get(), nullptr, &fogDummySRV3D));
+        }
+        if (!ok)
+        {
+            HE_LOG_ERROR(RHI, "%s", "D3D11Renderer: volumetric fog pipeline build failed — analytic fog stays active");
+            fogInjectCS.Reset(); fogIntegrateCS.Reset(); fogApplyPS.Reset(); fogApplyBlendState.Reset();
+            fogVolCB.Reset(); fogLightCB.Reset(); fogLinearClamp.Reset();
+            fogDummyTex3D.Reset(); fogDummySRV3D.Reset();
+            return false;
+        }
+        fogPipelinesOk = true;
+        HE_LOG_INFO(RHI, "%s", "D3D11Renderer: volumetric fog pipelines built (Inject/Integrate/Apply, HLSL SM 5.0)");
+        return true;
+#endif
+    }
+
+    void destroyFogVolumeTargets()
+    {
+        for (int i = 0; i < 2; ++i) { fogInjectTex[i].Reset(); fogInjectSRV[i].Reset(); fogInjectUAV[i].Reset(); }
+        fogIntegratedTex.Reset(); fogIntegratedSRV.Reset(); fogIntegratedUAV.Reset();
+        fogGridAlloc = glm::ivec3(0);
+        fogHistValid = false;
+    }
+
+    bool ensureFogVolumeTargets(const glm::ivec3& grid)
+    {
+        if (fogIntegratedTex && grid == fogGridAlloc) return true;
+        destroyFogVolumeTargets();
+        auto make3D = [&](ComPtr<ID3D11Texture3D>& tex, ComPtr<ID3D11ShaderResourceView>& srv,
+                          ComPtr<ID3D11UnorderedAccessView>& uav) -> bool
+        {
+            D3D11_TEXTURE3D_DESC td{};
+            td.Width = static_cast<UINT>(grid.x); td.Height = static_cast<UINT>(grid.y); td.Depth = static_cast<UINT>(grid.z);
+            td.MipLevels = 1;
+            td.Format    = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.Usage     = D3D11_USAGE_DEFAULT;
+            td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+            if (FAILED(device->CreateTexture3D(&td, nullptr, &tex))) return false;
+            if (FAILED(device->CreateShaderResourceView(tex.Get(), nullptr, &srv))) return false;
+            D3D11_UNORDERED_ACCESS_VIEW_DESC ud{};
+            ud.Format        = td.Format;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
+            ud.Texture3D.WSize = td.Depth;
+            return SUCCEEDED(device->CreateUnorderedAccessView(tex.Get(), &ud, &uav));
+        };
+        const bool ok = make3D(fogInjectTex[0], fogInjectSRV[0], fogInjectUAV[0])
+                      && make3D(fogInjectTex[1], fogInjectSRV[1], fogInjectUAV[1])
+                      && make3D(fogIntegratedTex, fogIntegratedSRV, fogIntegratedUAV);
+        if (!ok) { destroyFogVolumeTargets(); return false; }
+        fogGridAlloc = grid;
+        fogHistValid = false; // fresh textures: no usable history
+        return true;
+    }
+
+    // Inject + Integrate, dispatched after the shadow passes and the sky cube bake,
+    // before the opaque geometry (so fillMatLight's lit.fogVol fill below sees this
+    // frame's result). Mirrors VulkanRenderer::encodeFogVolume; builds its OWN small
+    // HeLighting fill (fogLightCB) because the scene's own fill (fillMatLight) zeroes
+    // the CSM on GI frames and fog wants real sun shadows regardless of GI state.
+    void RenderFogVolume(ID3D11DeviceContext* ctx, const IRenderer::EnvironmentSettings& env,
+                         bool shadows, int nCascades,
+                         const glm::mat4 cascadeClip[D3D11RendererImpl::kCsmCascades],
+                         const glm::vec4& cascadeSplits, bool localShadows, int nLocalLayers,
+                         const glm::mat4 localClip[D3D11RendererImpl::kLocalShadowLayers],
+                         const glm::vec3& camFwd)
+    {
+        m_fogFrameActive = false;
+#if defined(HE_HAVE_SHADERC)
+        if (!fogPipelinesOk || !m_renderWorld.fogVolume.enabled) return;
+        const HE::FogVolumeData fd = m_renderWorld.fogVolume;
+        if (!ensureFogVolumeTargets(fd.grid)) return;
+
+        static const char* s_pinned = std::getenv("HE_SKY_TIME");
+        const bool   pinned = s_pinned && *s_pinned;
+        // D3D11's own wall clock (m_wallTime = SDL_GetTicks(), the sky's convention),
+        // not std::chrono — HE_SKY_TIME pins it to a fixed 60 Hz step for captures.
+        const double now    = pinned ? (fogFrameIndex / 60.0) : static_cast<double>(SDL_GetTicks()) / 1000.0;
+        float dt = (fogLastTime > 0.0 || pinned) ? static_cast<float>(now - fogLastTime) : 0.0f;
+        if (pinned && fogFrameIndex == 0) dt = 0.0f;
+        fogLastTime = now;
+        const CameraData& cam = m_renderWorld.camera;
+        const glm::mat4 viewProj    = cam.projection * cam.view;
+        const glm::mat4 invViewProj = glm::inverse(viewProj);
+        const float focal = cam.projection[1][1];
+        const bool historyOk = fogHistValid && dt > 0.0f && dt < 0.5f
+                            && glm::distance(cam.position, fogPrevCam) < 10.0f
+                            && std::abs(focal - fogPrevFocal) < 1e-4f * std::max(1.0f, std::abs(focal));
+        const float rad = glm::radians(env.windDirection);
+        fogNoiseOffset += glm::vec3(std::sin(rad), 0.0f, -std::cos(rad)) * std::max(env.windSpeed, 0.0f) * dt * 0.5f;
+        fogNoiseTime   += dt;
+
+        HE::FogVolumeTemporalState ts;
+        ts.jitter01     = HE::fogJitter(fogFrameIndex);
+        ts.historyAlpha = historyOk ? HE::fogHistoryAlpha(dt) : 1.0f;
+        ts.historyValid = historyOk;
+        ts.frameIndex   = fogFrameIndex;
+        ts.noiseOffset  = fogNoiseOffset;
+        ts.noiseTime    = fogNoiseTime;
+        const HE::FogVolumeConstants fc = HE::FillFogVolumeConstants(
+            fd, invViewProj, fogPrevViewProj, cam.position, camFwd, ts, 0.0f);
+        D3D11_MAPPED_SUBRESOURCE mv{};
+        if (SUCCEEDED(ctx->Map(fogVolCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mv)))
+        { std::memcpy(mv.pData, &fc, sizeof(fc)); ctx->Unmap(fogVolCB.Get(), 0); }
+
+        // Its own HeLighting: real sun + CSM/local shadows regardless of GI state
+        // (see the method comment), the sky colour for the ambient in-scatter term.
+        {
+            HE::MaterialShaderLibrary::Lighting lit{};
+            glm::vec3 sunDir, sunColor;
+            m_renderWorld.dominantDirectionalLight(sunDir, sunColor);
+            lit.sunDir[0] = sunDir.x; lit.sunDir[1] = sunDir.y; lit.sunDir[2] = sunDir.z;
+            lit.sunColor[0] = sunColor.r; lit.sunColor[1] = sunColor.g; lit.sunColor[2] = sunColor.b;
+            HE::FillMaterialLightWindow(m_renderWorld, lit, localShadows);
+            if (localShadows)
+            {
+                glm::mat4 lsFlipY(1.0f); lsFlipY[1][1] = -1.0f;
+                for (int v = 0; v < nLocalLayers; ++v)
+                {
+                    const glm::mat4 m = lsFlipY * localClip[v];
+                    std::memcpy(lit.localShadowVP[v], &m[0][0], 16 * sizeof(float));
+                }
+            }
+            if (shadows)
+            {
+                glm::mat4 uvFlipY(1.0f); uvFlipY[1][1] = -1.0f;
+                for (int c = 0; c < nCascades; ++c)
+                {
+                    const glm::mat4 m = uvFlipY * cascadeClip[c];
+                    std::memcpy(lit.csmVP[c], &m[0][0], 16 * sizeof(float));
+                }
+                lit.csmSplits[0] = cascadeSplits.x; lit.csmSplits[1] = cascadeSplits.y;
+                lit.csmSplits[2] = cascadeSplits.z; lit.csmSplits[3] = cascadeSplits.w;
+                lit.camFwd[0] = camFwd.x; lit.camFwd[1] = camFwd.y; lit.camFwd[2] = camFwd.z;
+                lit.shadowBias[0] = shadowSettings.slopeBias;
+                lit.shadowBias[1] = shadowSettings.minBias;
+            }
+            lit.fog[2] = m_skyEnvValid ? 1.0f : 0.0f;
+            lit.ambient[0] = m_renderWorld.ambient.r; lit.ambient[1] = m_renderWorld.ambient.g; lit.ambient[2] = m_renderWorld.ambient.b;
+            lit.camPos[0] = cam.position.x; lit.camPos[1] = cam.position.y; lit.camPos[2] = cam.position.z;
+            D3D11_MAPPED_SUBRESOURCE ml{};
+            if (SUCCEEDED(ctx->Map(fogLightCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ml)))
+            { std::memcpy(ml.pData, &lit, sizeof(lit)); ctx->Unmap(fogLightCB.Get(), 0); }
+        }
+
+        const int cur = 1 - fogHist;
+        ID3D11ShaderResourceView* csmSrv_   = shadows      ? shadowSRV.Get()      : whiteSRV.Get();
+        ID3D11ShaderResourceView* localSrv_ = localShadows ? localShadowSRV.Get() : whiteSRV.Get();
+        ID3D11ShaderResourceView* skySrv_   = m_skyEnvValid ? m_skyEnvSRV.Get()   : whiteSRV.Get();
+        ID3D11SamplerState* shadowSamp_ = shadowSampler ? shadowSampler.Get() : pointSampler.Get();
+
+        ctx->CSSetShader(fogInjectCS.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* injSrvs[6] = {
+            csmSrv_, localSrv_, skySrv_, whiteSRV.Get(), noiseSRV.Get(), fogInjectSRV[fogHist].Get() };
+        ctx->CSSetShaderResources(0, 6, injSrvs);
+        ID3D11SamplerState* injSamps[6] = {
+            shadowSamp_, shadowSamp_, fogLinearClamp.Get(), pointSampler.Get(), skyNoiseSampler.Get(), fogLinearClamp.Get() };
+        ctx->CSSetSamplers(0, 6, injSamps);
+        ID3D11Buffer* injCBs[2] = { fogLightCB.Get(), fogVolCB.Get() };
+        ctx->CSSetConstantBuffers(0, 2, injCBs);
+        ID3D11UnorderedAccessView* injUav[1] = { fogInjectUAV[cur].Get() };
+        ctx->CSSetUnorderedAccessViews(0, 1, injUav, nullptr);
+        ctx->Dispatch((static_cast<UINT>(fd.grid.x) + 7u) / 8u, (static_cast<UINT>(fd.grid.y) + 7u) / 8u,
+                     (static_cast<UINT>(fd.grid.z) + 3u) / 4u);
+        ID3D11UnorderedAccessView* nullUav1[1] = {};
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav1, nullptr);
+        ID3D11ShaderResourceView* nullSrvs6[6] = {};
+        ctx->CSSetShaderResources(0, 6, nullSrvs6);
+
+        ctx->CSSetShader(fogIntegrateCS.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* intSrv[1] = { fogInjectSRV[cur].Get() };
+        ctx->CSSetShaderResources(0, 1, intSrv);
+        ID3D11Buffer* intCB[1] = { fogVolCB.Get() };
+        ctx->CSSetConstantBuffers(0, 1, intCB);
+        ID3D11UnorderedAccessView* intUav[1] = { fogIntegratedUAV.Get() };
+        ctx->CSSetUnorderedAccessViews(0, 1, intUav, nullptr);
+        ctx->Dispatch((static_cast<UINT>(fd.grid.x) + 7u) / 8u, (static_cast<UINT>(fd.grid.y) + 7u) / 8u, 1u);
+        ID3D11UnorderedAccessView* nullUav2[1] = {};
+        ctx->CSSetUnorderedAccessViews(0, 1, nullUav2, nullptr);
+        ID3D11ShaderResourceView* nullSrv1[1] = {};
+        ctx->CSSetShaderResources(0, 1, nullSrv1);
+        ctx->CSSetShader(nullptr, nullptr, 0);
+
+        fogHist         = cur;
+        fogHistValid    = true;
+        fogPrevViewProj = viewProj;
+        fogPrevCam      = cam.position;
+        fogPrevFocal    = focal;
+        ++fogFrameIndex;
+        m_fogFrame        = fd;
+        glm::mat4 flipY(1.0f); flipY[1][1] = -1.0f;
+        m_fogViewProj      = flipY * viewProj;
+        m_fogFrameActive   = true;
+        static bool s_fogLogged = false; // the runtime witness (HE_DUMP_FOGTEST: required at fogMode 1, forbidden at 0)
+        if (!s_fogLogged)
+        {
+            s_fogLogged = true;
+            HE_LOG_INFO(RHI, "D3D11Renderer: volumetric fog frame (grid %dx%dx%d, range %.0f m, %s)",
+                       fd.grid.x, fd.grid.y, fd.grid.z, fd.distance, fd.parity ? "parity" : "full");
+        }
+#else
+        (void)ctx; (void)shadows; (void)nCascades; (void)cascadeClip; (void)cascadeSplits;
+        (void)localShadows; (void)nLocalLayers; (void)localClip; (void)camFwd;
+#endif
+    }
+
+    // Apply: full-screen pass onto the scene colour target between Decals and the
+    // transparent draws (DrawScene's own boundary). Mirrors EncodeDecals' DSV-
+    // unbind trick (the depth SRV goes on only once the DSV is off the OM) and
+    // the underwater fog pass' blend state (ONE, SRC_ALPHA — additive radiance,
+    // multiplicative on the rest of the scene via alpha).
+    void RenderFogApply(ID3D11DeviceContext* ctx, int width, int height)
+    {
+#if defined(HE_HAVE_SHADERC)
+        if (!m_fogFrameActive || !fogApplyPS || !fogIntegratedSRV) return;
+        ComPtr<ID3D11RenderTargetView> curRTV;
+        ComPtr<ID3D11DepthStencilView> curDSV;
+        ctx->OMGetRenderTargets(1, curRTV.GetAddressOf(), curDSV.GetAddressOf());
+        if (!curRTV || !curDSV) return;
+        ID3D11ShaderResourceView* depthRead =
+              (curDSV.Get() == dsv.Get())         ? depthSRV.Get()
+            : (curDSV.Get() == viewportDSV.Get()) ? viewportDepthSRV.Get()
+                                                  : nullptr;
+        if (!depthRead) return;
+
+        ID3D11RenderTargetView* rtvOnly = curRTV.Get();
+        ctx->OMSetRenderTargets(1, &rtvOnly, nullptr); // release the depth FIRST (EncodeDecals' rule)
+
+        ID3D11ShaderResourceView* srvs[3] = { fogIntegratedSRV.Get(),
+            m_skyEnvValid ? m_skyEnvSRV.Get() : whiteSRV.Get(), depthRead };
+        ctx->PSSetShaderResources(0, 3, srvs);
+        ID3D11SamplerState* samps[2] = { fogLinearClamp.Get(), fogLinearClamp.Get() };
+        ctx->PSSetSamplers(0, 2, samps);
+        ctx->PSSetConstantBuffers(0, 1, fogVolCB.GetAddressOf());
+
+        ctx->VSSetShader(fsVS.Get(), nullptr, 0);
+        ctx->PSSetShader(fogApplyPS.Get(), nullptr, 0);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->OMSetDepthStencilState(noDepthDSS.Get(), 0);
+        ctx->RSSetState(fsRastState.Get());
+        ctx->OMSetBlendState(fogApplyBlendState.Get(), nullptr, 0xFFFFFFFFu);
+        D3D11_VIEWPORT vp{}; vp.Width = static_cast<float>(width); vp.Height = static_cast<float>(height); vp.MaxDepth = 1.0f;
+        ctx->RSSetViewports(1, &vp);
+        ctx->Draw(3, 0);
+
+        ID3D11ShaderResourceView* nullSrvs3[3] = {};
+        ctx->PSSetShaderResources(0, 3, nullSrvs3);
+        ID3D11SamplerState* nullSamps2[2] = {};
+        ctx->PSSetSamplers(0, 2, nullSamps2);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        ID3D11RenderTargetView* restoreRTV = curRTV.Get();
+        ctx->OMSetRenderTargets(1, &restoreRTV, curDSV.Get());
+
+        // EncodeDecals (just before this pass) left the built-in forward pipeline
+        // bound; put it straight back so the transparent draw loop that follows
+        // (or, on a frame with none, whatever runs next) finds the state it expects.
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetShader(ps.Get(), nullptr, 0);
+        ctx->IASetInputLayout(inputLayout.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->RSSetState(rasterState.Get());
+        ctx->OMSetDepthStencilState(depthState.Get(), 0);
+#else
+        (void)ctx; (void)width; (void)height;
+#endif
     }
 
     // Draw every decal of the frame into the currently bound colour target, between
@@ -6011,7 +6845,10 @@ struct D3D11RendererImpl
     void processPendingInvalidations()
     {
         for (const HE::UUID& id : pendingMatInval)
+        {
             materialTexCache.erase(id);
+            matKeyCache.erase(id);
+        }
         pendingMatInval.clear();
         for (const HE::UUID& id : pendingTexInval)
         {
@@ -6035,7 +6872,17 @@ struct D3D11RendererImpl
         // A rebuilt mesh (sculpt, terrain LOD/tessellation) can change the scene
         // box without changing which objects exist → re-check the probe grid fit.
         if (!pendingMeshInval.empty()) giGridTrack.meshRebuilt = true;
+        // A freed buffer stays in the driver's cache on D3D11 (see the RVT pool growth): a batch of dropped meshes, e.g. the RVT scratch
+        // landscape letting go of its chunks (Thema 333), only returns its video memory after a Trim. A single sculpted chunk is not worth
+        // the ~16 ms it takes.
+        const bool bigBatch = pendingMeshInval.size() >= 32;
         pendingMeshInval.clear();
+        if (bigBatch)
+        {
+            context->Flush();
+            ComPtr<IDXGIDevice3> dxgi3;
+            if (SUCCEEDED(device.As(&dxgi3))) dxgi3->Trim();
+        }
     }
 
     // Build the queued materials' VS/PS ahead of their first draw (WarmupMaterials).
@@ -6128,7 +6975,7 @@ struct D3D11RendererImpl
             const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
             const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
             // RGBA8 + cooked BC7/BC3 with the pre-baked mip chain.
-            mesh.texture = createAlbedoSRV(cm->resolveTextureRef(texId0, texPath0));
+            mesh.texture = createAlbedoSRVReleasing(cm, cm->resolveTextureRef(texId0, texPath0));
         }
         return &meshCache.emplace(assetId, mesh).first->second;
     }
@@ -6146,6 +6993,24 @@ struct D3D11RendererImpl
                     { Stage::Fragment, 0, kSkySlotEnv.binding,   kSkySlotEnv.hlslReg   },
                     { Stage::Fragment, 0, kSkySlotMoon.binding,  kSkySlotMoon.hlslReg  },
                     { Stage::Fragment, 0, kSkySlotNoise.binding, kSkySlotNoise.hlslReg },
+                });
+        }();
+        return r;
+    }
+
+    // The clouds-over-geometry variant of that sky (same text, HE_SKY_GEO_PASS): one more
+    // register, the opaque depth on t2.
+    static const he::shaderc::Result& skyCrossHlslGeo()
+    {
+        static const he::shaderc::Result r = [] {
+            using he::shaderc::Stage;
+            using namespace HE::glsl;
+            return he::shaderc::compileHlslPinned(
+                BuildSkyFragmentGLSL450(/*cloudGeoPass=*/true), Stage::Fragment, {
+                    { Stage::Fragment, 0, kSkySlotEnv.binding,        kSkySlotEnv.hlslReg        },
+                    { Stage::Fragment, 0, kSkySlotMoon.binding,       kSkySlotMoon.hlslReg       },
+                    { Stage::Fragment, 0, kSkySlotNoise.binding,      kSkySlotNoise.hlslReg      },
+                    { Stage::Fragment, 0, kSkySlotSceneDepth.binding, kSkySlotSceneDepth.hlslReg },
                 });
         }();
         return r;
@@ -6178,6 +7043,10 @@ struct D3D11RendererImpl
         const UINT flags = startupCompileFlags() | D3DCOMPILE_PREFER_FLOW_CONTROL;
         HE::d3dprefetch::submit(hlsl.source, "main", "main", "ps_5_0", flags);
         HE::d3dprefetch::submit(HE::glsl::kSkyVSCrossHLSL, "VSSkyCross", "VSSkyCross", "vs_5_0", flags);
+        // The clouds-over-geometry variant, same flags as its compile in createSkyPipeline.
+        const he::shaderc::Result& geo = skyCrossHlslGeo();
+        if (geo.ok)
+            HE::d3dprefetch::submit(geo.source, "main", "main", "ps_5_0", flags);
 #endif
     }
 
@@ -6188,11 +7057,12 @@ struct D3D11RendererImpl
         using HE::d3dprefetch::submit;
         const UINT flags = startupCompileFlags();
         // createPostFX / createTaaPipeline: sourceName = entry.
-        std::string causticsSrc = kUnderwaterCausticsHLSL;
+        std::string causticsSrc = HE::withUnderwaterSurface(kUnderwaterCausticsHLSL, HE::SurfaceLang::HLSL);
         causticsSrc.replace(causticsSrc.find("@TRAINS@"), 8, HE::causticsWaveTrainsList());
         for (const char* src : { kTonemapHLSL, kFxaaHLSL, kSmaaHLSL, kAABlitHLSL,
-                                 kBloomBrightHLSL, kBloomBlurHLSL, kUnderwaterFogHLSL })
+                                 kBloomBrightHLSL, kBloomBlurHLSL })
             submit(src, "main", "main", "ps_5_0", flags);
+        submit(HE::withUnderwaterSurface(kUnderwaterFogHLSL, HE::SurfaceLang::HLSL), "main", "main", "ps_5_0", flags);
         submit(causticsSrc, "main", "main", "ps_5_0", flags);
         submit(kFSTriangleVS, "main", "main", "vs_5_0", flags);
         submit(kTaaVelocityHLSL, "VSVelocity", "VSVelocity", "vs_5_0", flags);
@@ -6273,7 +7143,7 @@ struct D3D11RendererImpl
             }
             return true;
         };
-        ComPtr<ID3DBlob> vsB, psB;
+        ComPtr<ID3DBlob> vsB, psB, geoB;
         // The GL sky (HorizonRendering/SkyShaderSource.h) cross-compiled to HLSL:
         // atmosphere, three-colour nebula, 3D aurora, phased moon, cirrus, 3D
         // volumetric clouds, god rays — the same text GL runs. Its loops exit on
@@ -6290,6 +7160,14 @@ struct D3D11RendererImpl
             skyFullModel = hlsl.ok
                 && compile(HE::glsl::kSkyVSCrossHLSL, std::strlen(HE::glsl::kSkyVSCrossHLSL), "VSSkyCross", "vs_5_0", vsB)
                 && compile(hlsl.source.c_str(), hlsl.source.size(), "main", "ps_5_0", psB);
+            // Clouds over the geometry: the same sky, as the geo variant. Optional — without it
+            // the 3D clouds simply stay a backdrop for the sky pixels.
+            if (skyFullModel)
+            {
+                const he::shaderc::Result& geo = skyCrossHlslGeo();
+                if (!(geo.ok && compile(geo.source.c_str(), geo.source.size(), "main", "ps_5_0", geoB)))
+                    geoB.Reset();
+            }
             flags = savedFlags;
             if (!skyFullModel)
                 HE_LOG_WARN(RHI, "%s", "D3D11 sky: cross-compiled GL sky unavailable, "
@@ -6305,6 +7183,23 @@ struct D3D11RendererImpl
         }
         device->CreateVertexShader(vsB->GetBufferPointer(), vsB->GetBufferSize(), nullptr, &skyVS);
         device->CreatePixelShader (psB->GetBufferPointer(), psB->GetBufferSize(), nullptr, &skyPS);
+        if (geoB)
+        {
+            device->CreatePixelShader(geoB->GetBufferPointer(), geoB->GetBufferSize(), nullptr, &skyGeoPS);
+            // rgb = L + dst * T (the clouds' own light, the scene seen through their transmittance);
+            // alpha is left as it was.
+            D3D11_BLEND_DESC gbd{};
+            gbd.RenderTarget[0].BlendEnable           = TRUE;
+            gbd.RenderTarget[0].SrcBlend              = D3D11_BLEND_ONE;
+            gbd.RenderTarget[0].DestBlend             = D3D11_BLEND_SRC_ALPHA;
+            gbd.RenderTarget[0].BlendOp               = D3D11_BLEND_OP_ADD;
+            gbd.RenderTarget[0].SrcBlendAlpha         = D3D11_BLEND_ZERO;
+            gbd.RenderTarget[0].DestBlendAlpha        = D3D11_BLEND_ONE;
+            gbd.RenderTarget[0].BlendOpAlpha          = D3D11_BLEND_OP_ADD;
+            gbd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+            if (FAILED(device->CreateBlendState(&gbd, &skyGeoBlend)))
+                skyGeoPS.Reset();
+        }
         D3D11_BUFFER_DESC bd{};
         // Sized for the larger of the two layouts, so either shader fits.
         bd.ByteWidth = (static_cast<UINT>(std::max(sizeof(HE::SkyFrameParams), sizeof(SkyCB))) + 15u) & ~15u;
@@ -6405,6 +7300,36 @@ struct D3D11RendererImpl
     {
         if (!skyReady) return;
         if (!env.skyEnabled) return; // no Sky entity → leave the cleared background
+        uploadSkyConstants(ctx, invVP, sunDir, env, cameraPos, time);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(skyVS.Get(), nullptr, 0);
+        ctx->PSSetShader(skyPS.Get(), nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, skyCB.GetAddressOf());
+        ctx->PSSetConstantBuffers(0, 1, skyCB.GetAddressOf());
+        ctx->OMSetDepthStencilState(noDepthDSS.Get(), 0);
+        ctx->RSSetState(fsRastState.Get());
+        ctx->PSSetSamplers(0, 1, linearSampler.GetAddressOf());
+        ID3D11ShaderResourceView* moonSrv = moonSRV ? moonSRV.Get() : nullptr;
+        ctx->PSSetShaderResources(0, 1, &moonSrv);
+        ctx->PSSetShaderResources(1, 1, noiseSRV.GetAddressOf());
+        ctx->PSSetSamplers(1, 1, skyNoiseSampler.GetAddressOf());
+        ctx->Draw(3, 0);
+        // Unbind textures and restore scene state
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        ctx->PSSetShaderResources(0, 1, &nullSrv);
+        ctx->PSSetShaderResources(1, 1, &nullSrv);
+        ctx->OMSetDepthStencilState(depthState.Get(), 0);
+        ctx->RSSetState(rasterState.Get());
+        ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
+    }
+
+    // Fills skyCB for one sky draw — shared by the sky and the clouds-over-geometry draw,
+    // which read the same constants.
+    void uploadSkyConstants(ID3D11DeviceContext* ctx, const glm::mat4& invVP,
+                            const glm::vec3& sunDir, const IRenderer::EnvironmentSettings& env,
+                            const glm::vec3& cameraPos, float time)
+    {
         // Translate the environment through the SHARED sky-constants builder
         // instead of hand-assigning fields (which is how D3D11 previously ended up
         // with +cos where GL/Metal have -cos, drifting the clouds 180° the wrong
@@ -6433,27 +7358,111 @@ struct D3D11RendererImpl
             else              std::memcpy(m.pData, &cb, sizeof(cb));
             ctx->Unmap(skyCB.Get(), 0);
         }
+    }
+
+    // Clouds over the opaque geometry (cloudMode 1). The sky above is drawn FIRST, so its clouds
+    // only ever back the pixels the geometry leaves empty: a peak could not stand in front of the
+    // deck behind it, the deck in front of it could not cover it, and flying above the deck showed
+    // the ground through no clouds at all. This draw runs after the opaque geometry: the geo
+    // variant of the same sky marches the slab up to each opaque pixel (depth on t2; sky pixels
+    // are discarded in the shader — the sky pass already did them with the whole slab) and
+    // skyGeoBlend lays the (L, T) over the lit scene.
+    //
+    // Like EncodeDecals, the DSV comes OFF the output merger before its SRV goes on and back on
+    // after: D3D11 would unbind one of them silently otherwise. The scene's own t0..t2 / s0..s1 /
+    // b0 are saved around the draw, since the sky resources sit on the same registers.
+    // Self-restoring, mid-scene: the transparent draws follow. A no-op unless the geo variant
+    // exists, the frame's depth has an SRV, and the clouds are the 3D ones.
+    //
+    // cloudCompositeReady is that whole gate, shared with the frame: the transparent draws that lie
+    // wholly behind the cloud deck are recorded BEFORE this draw (so it covers them), and only when it
+    // will really run, or they would be drawn in front of clouds that never get composited.
+    bool cloudCompositeReady(ID3D11DeviceContext* ctx, const IRenderer::EnvironmentSettings& env,
+                             ComPtr<ID3D11RenderTargetView>* outRTV = nullptr,
+                             ComPtr<ID3D11DepthStencilView>* outDSV = nullptr,
+                             ID3D11ShaderResourceView** outDepthRead = nullptr) const
+    {
+        if (!skyReady || !skyFullModel || !skyGeoPS || !skyGeoBlend) return false;
+        if (!HE::cloudDeckActive(env)) return false;
+
+        ComPtr<ID3D11RenderTargetView> curRTV;
+        ComPtr<ID3D11DepthStencilView> curDSV;
+        ctx->OMGetRenderTargets(1, curRTV.GetAddressOf(), curDSV.GetAddressOf());
+        if (!curRTV || !curDSV) return false; // not inside a scene pass
+        ID3D11ShaderResourceView* depthRead =
+              (curDSV.Get() == dsv.Get())         ? depthSRV.Get()
+            : (curDSV.Get() == viewportDSV.Get()) ? viewportDepthSRV.Get()
+                                                  : nullptr;
+        if (!depthRead) return false;
+        if (outRTV)       *outRTV       = curRTV;
+        if (outDSV)       *outDSV       = curDSV;
+        if (outDepthRead) *outDepthRead = depthRead;
+        return true;
+    }
+
+    void drawCloudsOverGeometry(ID3D11DeviceContext* ctx, const glm::mat4& invVP,
+                                const glm::vec3& sunDir, const IRenderer::EnvironmentSettings& env,
+                                const glm::vec3& cameraPos, float time)
+    {
+        ComPtr<ID3D11RenderTargetView> curRTV;
+        ComPtr<ID3D11DepthStencilView> curDSV;
+        ID3D11ShaderResourceView*      depthRead = nullptr;
+        if (!cloudCompositeReady(ctx, env, &curRTV, &curDSV, &depthRead)) return;
+
+        GpuPassScope _passTimer(this, "Clouds");
+        uploadSkyConstants(ctx, invVP, sunDir, env, cameraPos, time);
+
+        // What the scene has on the registers the sky draw takes over.
+        ID3D11ShaderResourceView* savedSrv[3] = {};
+        ID3D11SamplerState*       savedSmp[2] = {};
+        ID3D11Buffer*             savedVsCB0  = nullptr;
+        ID3D11Buffer*             savedPsCB0  = nullptr;
+        ctx->PSGetShaderResources(0, 3, savedSrv);
+        ctx->PSGetSamplers(0, 2, savedSmp);
+        ctx->VSGetConstantBuffers(0, 1, &savedVsCB0);
+        ctx->PSGetConstantBuffers(0, 1, &savedPsCB0);
+
+        ID3D11RenderTargetView* rtvOnly = curRTV.Get();
+        ctx->OMSetRenderTargets(1, &rtvOnly, nullptr); // release the depth FIRST
+        ID3D11ShaderResourceView* srvs[3] = { moonSRV ? moonSRV.Get() : nullptr, noiseSRV.Get(), depthRead };
+        ctx->PSSetShaderResources(0, 3, srvs);         // t0 moon, t1 noise, t2 opaque depth
+        ID3D11SamplerState* smps[2] = { linearSampler.Get(), skyNoiseSampler.Get() };
+        ctx->PSSetSamplers(0, 2, smps);
+
         ctx->IASetInputLayout(nullptr);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ctx->VSSetShader(skyVS.Get(), nullptr, 0);
-        ctx->PSSetShader(skyPS.Get(), nullptr, 0);
+        ctx->PSSetShader(skyGeoPS.Get(), nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, skyCB.GetAddressOf());
         ctx->PSSetConstantBuffers(0, 1, skyCB.GetAddressOf());
         ctx->OMSetDepthStencilState(noDepthDSS.Get(), 0);
         ctx->RSSetState(fsRastState.Get());
-        ctx->PSSetSamplers(0, 1, linearSampler.GetAddressOf());
-        ID3D11ShaderResourceView* moonSrv = moonSRV ? moonSRV.Get() : nullptr;
-        ctx->PSSetShaderResources(0, 1, &moonSrv);
-        ctx->PSSetShaderResources(1, 1, noiseSRV.GetAddressOf());
-        ctx->PSSetSamplers(1, 1, skyNoiseSampler.GetAddressOf());
+        ctx->OMSetBlendState(skyGeoBlend.Get(), nullptr, 0xFFFFFFFF);
         ctx->Draw(3, 0);
-        // Unbind textures and restore scene state
-        ID3D11ShaderResourceView* nullSrv = nullptr;
-        ctx->PSSetShaderResources(0, 1, &nullSrv);
-        ctx->PSSetShaderResources(1, 1, &nullSrv);
-        ctx->OMSetDepthStencilState(depthState.Get(), 0);
+        ++counters.draws;
+
+        // Depth SRV off BEFORE the depth goes back on the output merger.
+        ID3D11ShaderResourceView* nullSrvs[3] = {};
+        ctx->PSSetShaderResources(0, 3, nullSrvs);
+        ID3D11RenderTargetView* restoreRTV = curRTV.Get();
+        ctx->OMSetRenderTargets(1, &restoreRTV, curDSV.Get());
+
+        // The scene's state back, as after the decal pass: shaders, layout, raster/depth/blend,
+        // then the registers the sky draw borrowed.
+        ctx->VSSetShader(vs.Get(), nullptr, 0);
+        ctx->PSSetShader(ps.Get(), nullptr, 0);
+        ctx->IASetInputLayout(inputLayout.Get());
         ctx->RSSetState(rasterState.Get());
-        ctx->PSSetSamplers(0, 1, sampler.GetAddressOf());
+        ctx->OMSetDepthStencilState(depthState.Get(), 0);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        ctx->PSSetShaderResources(0, 3, savedSrv);
+        ctx->PSSetSamplers(0, 2, savedSmp);
+        ctx->VSSetConstantBuffers(0, 1, &savedVsCB0);
+        ctx->PSSetConstantBuffers(0, 1, &savedPsCB0);
+        for (ID3D11ShaderResourceView* s : savedSrv) if (s) s->Release();   // the Get* calls AddRef'd them
+        for (ID3D11SamplerState* s : savedSmp)        if (s) s->Release();
+        if (savedVsCB0) savedVsCB0->Release();
+        if (savedPsCB0) savedPsCB0->Release();
     }
 
     // `lineDepth` overrides the depth state (null = the scene's test+write);
@@ -6758,9 +7767,119 @@ struct D3D11RendererImpl
             { ctx->RSSetState(uiScissorRast.Get()); scissorRastBound = true; }
         };
 
+        auto upload = [&](ID3D11Buffer* buffer, const void* data, size_t bytes)
+        {
+            D3D11_MAPPED_SUBRESOURCE mr{};
+            if (SUCCEEDED(ctx->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
+            {
+                std::memcpy(mr.pData, data, bytes);
+                ctx->Unmap(buffer, 0);
+            }
+        };
+
+        // The backdrop of a material that reads it (GL's snapshotBackdrop), taken anew for each such quad so a frosted
+        // dialog over a panel blurs the panel. A copy is not a draw: the target stays bound and the scissor is no part
+        // of it. False: no texture, the quad keeps the white default.
+        auto snapshotBackdrop = [&]() -> bool
+        {
+            HE_PROFILE_SCOPE_N("UIBackdropSnapshot");
+            ComPtr<ID3D11RenderTargetView> rtv;
+            ctx->OMGetRenderTargets(1, &rtv, nullptr);
+            if (!rtv) return false;
+            if (!m_uiBackdropSRV || m_uiBackdropW != width || m_uiBackdropH != height)
+            {
+                m_uiBackdrop.Reset();
+                m_uiBackdropSRV.Reset();
+                D3D11_RENDER_TARGET_VIEW_DESC vd{};
+                rtv->GetDesc(&vd);
+                D3D11_TEXTURE2D_DESC d{};
+                d.Width            = static_cast<UINT>(width);
+                d.Height           = static_cast<UINT>(height);
+                d.ArraySize        = 1;      // MipLevels 0 = the full chain
+                d.Format           = vd.Format;
+                d.SampleDesc.Count = 1;
+                d.BindFlags        = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                d.MiscFlags        = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+                if (FAILED(device->CreateTexture2D(&d, nullptr, &m_uiBackdrop)) ||
+                    FAILED(device->CreateShaderResourceView(m_uiBackdrop.Get(), nullptr, &m_uiBackdropSRV)))
+                    return false;
+                m_uiBackdropW = width;
+                m_uiBackdropH = height;
+            }
+            ComPtr<ID3D11Resource> target;
+            rtv->GetResource(&target);
+            ctx->CopySubresourceRegion(m_uiBackdrop.Get(), 0, 0, 0, 0, target.Get(), 0, nullptr);
+            ctx->GenerateMips(m_uiBackdropSRV.Get());
+            return true;
+        };
+
+        // A quad with a node-graph material (GL: the matProg branch of its UI loop): the material's fragment on uiVertex,
+        // same strip, same blend. DISCARD maps leave the scene's earlier draws their contents, so its CBs serve here too.
+        m_uiMatPass.clear();
+        bool     materialBound = false;   // a material's shaders are on the context
+        bool     materialDrawn = false;
+        HE::UUID boundMaterial;
+        auto drawMaterialQuad = [&](const UIMatEntry& m, const UIRenderObject& obj)
+        {
+            HE_PROFILE_SCOPE_N("UIMaterialQuad");
+            if (!materialDrawn)
+            {
+                const HE::MaterialShaderLibrary::Lighting lit = HE::d3dui::frameLighting(m_renderWorld);
+                upload(m_matLightCB.Get(), &lit, sizeof(lit));
+                materialDrawn = true;
+            }
+            if (!materialBound)
+            {
+                // What the UI-domain shaders read (HLSL pins): U b1 VS; HeLighting b0, HeParams b3, HeUI b8 PS;
+                // heTex0 t2 white, heBackdrop t9 per material below; s2/s4..s7 wrap, s9 clamp.
+                ctx->VSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(0, 1, m_matLightCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(3, 1, m_matParamCB.GetAddressOf());
+                ctx->PSSetConstantBuffers(8, 1, m_matUICB.GetAddressOf());
+                ctx->PSSetShaderResources(2, 1, dummyTexture.GetAddressOf());
+                ID3D11SamplerState* wrap = m_matSampler.Get();
+                ID3D11SamplerState* wrap4[4] = { wrap, wrap, wrap, wrap };
+                ctx->PSSetSamplers(2, 1, &wrap);
+                ctx->PSSetSamplers(4, 4, wrap4);
+                ctx->PSSetSamplers(9, 1, m_matWeightSampler.GetAddressOf());
+                materialBound = true;
+                boundMaterial = {};
+            }
+            if (boundMaterial != m.id)
+            {
+                ctx->VSSetShader(m.sh->vs.Get(), nullptr, 0);
+                ctx->PSSetShader(m.sh->ps.Get(), nullptr, 0);
+                ctx->PSSetShaderResources(4, 4, m.texP);
+                upload(m_matParamCB.Get(), m.params, sizeof(m.params));
+                boundMaterial = m.id;
+            }
+            if (m.sh->backdrop)   // after the snapshot: GenerateMips may have taken the slot
+            {
+                ctx->PSSetShaderResources(9, 1, snapshotBackdrop() ? m_uiBackdropSRV.GetAddressOf()
+                                                                   : dummyTexture.GetAddressOf());
+            }
+            const HE::d3dui::UBlock u = HE::d3dui::quadU(obj, width, height);
+            upload(m_matObjCB.Get(), &u, sizeof(u));
+            const HE::d3dui::HeUIBlock heUI = HE::d3dui::quadHeUI(obj, width, height);
+            upload(m_matUICB.Get(), &heUI, sizeof(heUI));
+            ctx->Draw(4, 0);
+        };
+
         for (const UIRenderObject& obj : m_renderWorld.uiObjects)
         {
             applyClip(obj.clipRect);
+            if (obj.type == 0 && obj.materialAssetId != HE::UUID{} && m_matReady && cm)
+            {
+                const UIMatEntry& m = uiMaterialEntry(obj.materialAssetId, cm);
+                if (m.sh) { drawMaterialQuad(m, obj); continue; }
+            }
+            if (materialBound) // back to the UI's own shaders and constants
+            {
+                ctx->VSSetShader(uiVS.Get(), nullptr, 0);
+                ctx->PSSetShader(uiPS.Get(), nullptr, 0);
+                ctx->PSSetConstantBuffers(0, 1, uiCB.GetAddressOf());
+                materialBound = false;
+            }
             // A glyph quad may use an imported font's atlas — bind it on t0.
             if (obj.type == 2 && obj.fontAtlasKey != boundAtlasKey)
             {
@@ -6795,18 +7914,15 @@ struct D3D11RendererImpl
             cb.style0 = glm::vec4(obj.borderWidth, obj.gradient ? 1.0f : 0.0f, obj.gradientAngleDeg,
                                   obj.gradientShape == 1 ? 1.0f : 0.0f);
             cb.style1 = glm::vec4(obj.blur, obj.innerShadowBlur, 0.0f, 0.0f);
-            D3D11_MAPPED_SUBRESOURCE mr{};
-            if (SUCCEEDED(ctx->Map(uiCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
-            {
-                std::memcpy(mr.pData, &cb, sizeof(cb));
-                ctx->Unmap(uiCB.Get(), 0);
-            }
+            upload(uiCB.Get(), &cb, sizeof(cb));
             ctx->Draw(4, 0);
         }
 
         // Restore: rasterizer as found, no atlas SRV, opaque blend, depth on
         if (scissorRastBound) ctx->RSSetState(prevRast.Get());
         { ID3D11ShaderResourceView* nullSrv = nullptr; ctx->PSSetShaderResources(0, 1, &nullSrv); }
+        if (materialDrawn) // t2..t9: no material texture stays bound into the next frame's passes
+        { ID3D11ShaderResourceView* nulls[8] = {}; ctx->PSSetShaderResources(2, 8, nulls); }
         ctx->OMSetBlendState(nullptr, blendFactor, 0xFFFFFFFF);
         ctx->OMSetDepthStencilState(nullptr, 0);
     }
@@ -6889,7 +8005,7 @@ struct D3D11RendererImpl
             const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
             const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
             // RGBA8 + cooked BC7/BC3 with the pre-baked mip chain.
-            mesh.srv = createAlbedoSRV(cm->resolveTextureRef(texId0, texPath0));
+            mesh.srv = createAlbedoSRVReleasing(cm, cm->resolveTextureRef(texId0, texPath0));
         }
 
         return &skeletalMeshCache.emplace(assetId, std::move(mesh)).first->second;
@@ -6943,14 +8059,66 @@ void D3D11Renderer::Initialize(HE::Window* window)
     HRESULT hr;
     {
         Phase phase("D3D11", "D3D11CreateDeviceAndSwapChain");
-        hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-            nullptr, 0, D3D11_SDK_VERSION,
-            &scd, &m_impl->swapchain,
-            &m_impl->device, &fl, &m_impl->context);
+        // The GPU choice (Thema 337): an explicit adapter needs D3D_DRIVER_TYPE_UNKNOWN. Any failure goes on
+        // to the default adapter below, so a stale choice never keeps the game from starting.
+        // HE_D3D_ADAPTER (a vendor's adapter for witness runs) wins over the setting.
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> chosen = HE::d3d::adapterFromEnv("D3D11Renderer");
+        const bool chosenFromEnv = chosen != nullptr;
+        if (!chosen) chosen = HE::d3d::chooseAdapter();
+        hr = E_FAIL;
+        if (chosen)
+        {
+            hr = D3D11CreateDeviceAndSwapChain(
+                chosen.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION,
+                &scd, &m_impl->swapchain,
+                &m_impl->device, &fl, &m_impl->context);
+            if (FAILED(hr)) chosen.Reset();
+        }
+        if (FAILED(hr))
+            hr = D3D11CreateDeviceAndSwapChain(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION,
+                &scd, &m_impl->swapchain,
+                &m_impl->device, &fl, &m_impl->context);
+        if (SUCCEEDED(hr) && !chosenFromEnv) HE::d3d::noteSelection("D3D11Renderer", chosen != nullptr);
     }
     if (FAILED(hr))
         throw std::runtime_error("D3D11Renderer: D3D11CreateDeviceAndSwapChain failed");
+    {
+        ComPtr<IDXGIDevice> dxgiDev;
+        ComPtr<IDXGIAdapter> adapter;
+        if (SUCCEEDED(m_impl->device.As(&dxgiDev))) dxgiDev->GetAdapter(&adapter);
+        m_adapterInfo = HE::d3d::logAdapter("D3D11Renderer", adapter.Get(), "D3D11");
+        // NVIDIA DLSS through Streamline, on an NVIDIA adapter only. D3D11 has no device proxy (NVIDIA's manual-hooking
+        // guide): the native device is given to it, and the swapchain becomes its proxy, so its present hook runs every
+        // frame. Before any back-buffer view exists (createRTV below goes through the proxy's GetBuffer).
+        DXGI_ADAPTER_DESC ad{};
+        if (adapter && SUCCEEDED(adapter->GetDesc(&ad)) && ad.VendorId == 0x10DE)
+        {
+            HE::StreamlineDlss& sl = HE::StreamlineDlss::instance();
+            if (sl.init(HE::StreamlineDlss::Api::D3D11))
+            {
+                if (!sl.setD3DDevice(m_impl->device.Get(), &ad.AdapterLuid, sizeof(ad.AdapterLuid)))
+                    sl.shutdown();   // no DLSS on this GPU: nothing of Streamline stays in the way
+                else
+                {
+                    IDXGISwapChain* proxy = m_impl->swapchain.Get();
+                    proxy->AddRef();   // slUpgradeInterface swaps the pointer: this reference goes with it
+                    if (sl.upgradeInterface(reinterpret_cast<void**>(&proxy)))
+                        m_impl->swapchain.Attach(proxy);
+                    else
+                    {
+                        proxy->Release();
+                        sl.shutdown();   // without its present hook DLSS is not run
+                    }
+                }
+            }
+        }
+        // AMD Anti-Lag 2 on an AMD adapter (its D3D11 driver extension needs no device); the sleep before each frame's input.
+        if (adapter && ad.VendorId == 0x1002 && m_impl->antiLag.initD3D11())
+            SetLatencyInputPointHook([impl = m_impl] { impl->antiLag.inputPoint(); });
+    }
     // Hull/domain shaders are a feature level 11_0 feature: the Displacement pin
     // (Thema 207) tessellates from there on; HE_TESSELLATION=0 is GL's A/B switch.
     {
@@ -6981,6 +8149,19 @@ void D3D11Renderer::Initialize(HE::Window* window)
         Phase phase("D3D11", "createCube");
         m_impl->createCube();
     }
+    {
+        // Volumetric fog (Thema 225 step 8): built eagerly, like the sky/decal
+        // pipelines — MakeFogVolumeData's `enabled` gate depends on the extractor
+        // capability flag being truthful BEFORE the first fog-enabled frame.
+        Phase phase("D3D11", "EnsureFogVolumePipelines");
+        const bool fogOk = m_impl->EnsureFogVolumePipelines();
+        m_impl->m_extractor.setVolumetricFogCapable(fogOk);
+        // HE_FOG_VOLUME for graph materials (heFogVolume t34, heApplyFogT): only once
+        // Inject/Integrate/Apply + the t34 binding above are real, and before the first
+        // material fragment shader ever compiles (fragment()/fragmentClustered() cache
+        // by source hash — flipping this after a compile would not invalidate it).
+        m_impl->m_matShaderLib.setHlslFogVolume(fogOk);
+    }
     // Deferred-path debug/headless knobs, GL's and Metal's: HE_RENDER_PATH=1/
     // deferred forces the path without touching config, HE_DUMP_GBUFFER=1..4
     // seeds a raw G-buffer view (the editor pushes its own view mode every
@@ -7000,6 +8181,8 @@ void D3D11Renderer::Shutdown()
 {
     HE_LOG_INFO(RHI, "%s", "D3D11Renderer: shutdown");
     HE::d3dprefetch::drain();   // no prefetch job may outlive the renderer
+    SetLatencyInputPointHook({});
+    m_impl->antiLag.shutdown();   // the driver extension, before the device goes
     m_impl->meshCache.clear();
     m_impl->materialTexCache.clear(); // override-material textures (ComPtr auto-release)
     m_impl->pendingMatInval.clear();
@@ -7010,6 +8193,11 @@ void D3D11Renderer::Shutdown()
     m_impl->m_matReady = false;
     m_impl->m_matHlslLogged = false;
     m_impl->m_materialShaders.clear();
+    m_impl->m_uiMaterialShaders.clear();
+    m_impl->m_uiMatPass.clear();
+    m_impl->m_matUICB.Reset();
+    m_impl->m_uiBackdrop.Reset();
+    m_impl->m_uiBackdropSRV.Reset(); // null: the next snapshot makes both anew
     m_impl->m_matShaderLib.clear();
     m_impl->m_matLightCB.Reset();
     m_impl->m_matObjCB.Reset();
@@ -7052,6 +8240,7 @@ void D3D11Renderer::Shutdown()
     m_impl->uiSampler.Reset();
     m_impl->gpuTimerShutdown();
     m_impl->skyVS.Reset(); m_impl->skyPS.Reset(); m_impl->skyCB.Reset();
+    m_impl->skyGeoPS.Reset(); m_impl->skyGeoBlend.Reset();
     m_impl->moonSRV.Reset(); m_impl->moonTex2D.Reset();
     m_impl->noiseSRV.Reset(); m_impl->noiseTex3D.Reset(); m_impl->skyNoiseSampler.Reset();
     m_impl->debugVS.Reset(); m_impl->debugPS.Reset(); m_impl->debugVB.Reset();
@@ -7066,11 +8255,21 @@ void D3D11Renderer::Shutdown()
     m_impl->giShadowCB.Reset(); m_impl->giCountCB.Reset(); m_impl->giTemporalCB.Reset();
     m_impl->giAtrousCB.Reset(); m_impl->giProbeCB.Reset();
     m_impl->giLinearClamp.Reset();
+    // Volumetric fog (Thema 225 step 8).
+    m_impl->destroyFogVolumeTargets();
+    m_impl->fogInjectCS.Reset(); m_impl->fogIntegrateCS.Reset(); m_impl->fogApplyPS.Reset();
+    m_impl->fogApplyBlendState.Reset();
+    m_impl->fogVolCB.Reset(); m_impl->fogLightCB.Reset(); m_impl->fogLinearClamp.Reset();
+    m_impl->fogDummyTex3D.Reset(); m_impl->fogDummySRV3D.Reset();
+    m_impl->fogPipelinesTried = false; m_impl->fogPipelinesOk = false;
     // GI reflections (Thema 191 step 2).
     m_impl->giReflCS.Reset(); m_impl->giReflBlurPS.Reset(); m_impl->giReflMixPS.Reset();
     m_impl->giReflCB.Reset(); m_impl->giReflBlurCB.Reset(); m_impl->giReflMixCB.Reset();
     m_impl->giReflPipesTried = false;
     m_impl->giReflReady = false;
+    m_impl->landscape.shutdown();   // its images and shaders, before the device goes
+    m_impl->landscapeFrame = HE::LandscapeRenderFrame{};
+    m_impl->landscapeFrameLive = false;
     m_impl->rtv.Reset();
     m_impl->dsv.Reset();
     m_impl->depthSRV.Reset();
@@ -7079,6 +8278,8 @@ void D3D11Renderer::Shutdown()
     m_impl->viewportDepthSRV.Reset();
     m_impl->viewportDepth.Reset();
     m_impl->retiredViewportSRVs.clear();
+    m_impl->dlssOut.Reset();
+    HE::StreamlineDlss::instance().shutdown();   // slShutdown before the swapchain (its proxy) and the device go
     m_impl->swapchain.Reset();
     m_impl->context.Reset();
     m_impl->device.Reset();
@@ -7089,6 +8290,10 @@ void D3D11Renderer::DrawScene(int width, int height)
     if (!m_world || !m_impl->vs || width <= 0 || height <= 0) return;
     HE_PROFILE_SCOPE_N("DrawScene");
     auto& p = *m_impl;
+    ++p.drawSceneSerial;   // matKeyCache: an entry made earlier than this call is not trusted by it
+    // The extractor's walk reuse is armed only by RenderRvtPage, for the three layers of one page. If a page left it armed
+    // (a layer failed), the first ordinary draw closes it, so no frame ever reuses a walk it did not make.
+    if (!p.rvtPagePass) p.m_extractor.endFrame();
 
     // Drop caches for materials/meshes edited since last frame; they re-resolve this frame.
     p.processPendingInvalidations();
@@ -7098,10 +8303,7 @@ void D3D11Renderer::DrawScene(int width, int height)
 
     // Feed time-of-day so the extractor recomputes the sun/moon direction (otherwise the
     // sky never responds to the time slider). Mirrors OpenGL/Metal.
-    p.m_extractor.setDayNight(m_environment.dayNightCycle, m_environment.timeOfDay,
-                              m_environment.sunColor, m_environment.sunIntensity,
-                              m_environment.moonColor, m_environment.moonIntensity,
-                              m_environment.cloudCoverage);
+    p.m_extractor.setDayNight(m_environment);
     // Project shadow settings (SetShadowSettings): a changed resolution
     // re-creates the cascade array here, before any pass of this frame touches
     // it, and the extractor fits its cascades against the size that is
@@ -7112,6 +8314,8 @@ void D3D11Renderer::DrawScene(int width, int height)
         p.shadowSize = std::clamp(p.shadowSettings.resolution, 256, 8192);
         p.createShadowArray();
         p.shadowSizeDirty = false;
+        HE_LOG_INFO(RHI, "D3D11Renderer: shadow cascades rebuilt at %dx%d (%d cascades, distance %.0f)",
+                    p.shadowSize, p.shadowSize, p.shadowSettings.cascadeCount, p.shadowSettings.distance);
     }
     p.m_extractor.setShadowSettings(p.shadowSettings.distance, p.shadowSettings.cascadeCount,
                                     p.shadowSettings.splitLambda, p.shadowSize);
@@ -7124,6 +8328,14 @@ void D3D11Renderer::DrawScene(int width, int height)
     // call every UI pass below sees an empty list and draws nothing.
     p.m_extractor.extractUI(*m_world, static_cast<float>(width), static_cast<float>(height),
                             p.m_renderWorld);
+    // A virtual texture page (RenderRvtPage): the layer's view material replaces every object's own, after the walk, so
+    // the three layer views of a page can share one walk. Section lists would override it; terrain has none.
+    if (m_editorCamera.rvtMaterial != HE::UUID{})
+        for (RenderObject& o : p.m_renderWorld.objects)
+        {
+            o.materialAssetId = m_editorCamera.rvtMaterial;
+            o.sections.clear();
+        }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -7143,14 +8355,68 @@ void D3D11Renderer::DrawScene(int width, int height)
     // even when objects/sortedIndices are empty (early returns below).
     {
         ID3D11DeviceContext* skyCtx = p.context.Get();
-        const glm::mat4& skyVP = viewProj;
+        // The sky's rays from the camera's rotation alone (HE::SkyViewProj): the translation lost them far from the origin.
+        const glm::mat4 skyVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
+        const glm::mat4 skyVP = p.taaFrame ? HE::taaJitteredViewProj(skyVPClean, p.taaJitter, width, height) : skyVPClean;
         p.drawSky(skyCtx, glm::inverse(skyVP), p.m_renderWorld.sunDirection, m_environment,
                   p.m_renderWorld.camera.position, p.m_wallTime);
     }
 
+    // ── World-scale landscape (Thema 326): the provider is asked HERE, before the early returns below, and its uploads executed at once.
+    // A frame the runtime built has to be executed whether or not the scene has objects: the runtime counts its uploads as done. It is
+    // drawn later (opaque pass, after the G-buffer resolve), or right here on the two paths that leave before the pass.
+    p.landscapeFrameLive = false;
+    if (m_landscapeProvider && !p.landscapeFailed)
+    {
+        p.landscapeFrame = HE::LandscapeRenderFrame{};
+        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, p.landscapeFrame);   // viewProj is origin-relative, GL clip (the scene pass does not fix the depth)
+        if (p.landscapeFrame.active)
+        {
+            if (!p.landscape.ready())
+            {
+                std::string err;
+                if (!p.landscape.init(p.device.Get(), &err))
+                {
+                    HE_LOG_WARN(RHI, "D3D11Renderer: the world-scale landscape is off: %s", err.c_str());
+                    p.landscapeFailed = true;
+                }
+            }
+            if (p.landscape.ready())
+            {
+                p.landscape.upload(p.context.Get(), p.landscapeFrame);
+                p.landscapeFrameLive = true;
+            }
+        }
+    }
+    // The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
+    auto drawLandscape = [&]()
+    {
+        if (!p.landscapeFrameLive) return;
+        D3D11Landscape::Shading sh;
+        sh.noFarImage = m_editorCamera.rvtTileGround;
+        sh.sunDir = glm::normalize(p.m_renderWorld.sunDirection);
+        sh.ambient = p.m_renderWorld.ambient;
+        for (const LightData& l : p.m_renderWorld.lights)
+            if (l.type == static_cast<uint8_t>(HE::LightType::Directional)) { sh.sunColor = l.color * l.intensity; break; }
+        if (p.landscapeFrame.world && !p.landscapeFrame.world->albedoArrayPath.empty())
+        {
+            // The texture group's albedo array (the world-UV ground), resolved like a material's texture array; not loaded (yet) = null = flat colours.
+            sh.albedoArray = p.resolveGraphTexture(HE::UUID{}, p.landscapeFrame.world->albedoArrayPath, m_contentManager, /*array=*/true);
+            // Its normal and mask arrays, the same way; only resolved once the albedo array is there, like GL/Vulkan/Metal.
+            if (sh.albedoArray && !p.landscapeFrame.world->normalArrayPath.empty())
+                sh.normalArray = p.resolveGraphTexture(HE::UUID{}, p.landscapeFrame.world->normalArrayPath, m_contentManager, /*array=*/true);
+            if (sh.albedoArray && !p.landscapeFrame.world->maskArrayPath.empty())
+                sh.maskArray = p.resolveGraphTexture(HE::UUID{}, p.landscapeFrame.world->maskArrayPath, m_contentManager, /*array=*/true);
+        }
+        p.landscape.draw(p.context.Get(), p.landscapeFrame, viewProj, sh);
+    };
+
     // Trails live in their own per-frame band list, not in `objects`, so a scene
-    // that has nothing BUT a trail still has something to draw past here.
-    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty()) return;
+    // that has nothing BUT a trail still has something to draw past here. So has a
+    // scene with nothing but a tile landscape that is drawn with its material: that
+    // draw needs the scene pass (its lighting block, its shadow maps).
+    const bool groundNeedsPass = p.landscapeFrameLive && p.m_matReady && m_contentManager && p.landscapeFrame.materialId != HE::UUID{};
+    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     const uint64_t walk = p.m_extractor.fullExtractCount();
     {
@@ -7181,7 +8447,7 @@ void D3D11Renderer::DrawScene(int width, int height)
     }
     p.counters.total   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
     p.counters.visible = static_cast<uint32_t>(p.m_sortedIndices.size());
-    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty()) return;
+    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
 
     if (p.m_renderGraph.empty())
     {
@@ -7338,11 +8604,16 @@ void D3D11Renderer::DrawScene(int width, int height)
         f.cascadeSplits = cascadeSplits;
         f.cameraFwd     = glm::vec4(camFwd, 1.0f / static_cast<float>(std::max(p.shadowSize, 1)));
         f.shadowBias    = glm::vec4(p.shadowSettings.slopeBias, p.shadowSettings.minBias, 0.0f, 0.0f);
-        f.shadowEnabled = glm::ivec4(shadows ? 1 : 0, p.debugShadowCascades ? 1 : 0, 0, 0);
+        f.shadowEnabled = glm::ivec4(shadows ? 1 : 0, p.debugShadowCascades ? 1 : 0,
+                                     UnlitViewActive() ? 1 : 0, 0);
         f.sunDir = glm::vec4(p.m_renderWorld.sunDirection, 0.0f);
-        f.fog    = glm::vec4(m_environment.fogDensity, m_environment.fogHeightFalloff, 0, 0);
+        // Volumetric fog owns the opaque fog this frame (Thema 225 step 8) — the
+        // full-screen Apply pass fogs the finished opaque scene + sky instead, and
+        // double-applying the old analytic term on top would fog twice.
+        f.fog    = glm::vec4(p.m_fogFrameActive ? 0.0f : m_environment.fogDensity,
+                             m_environment.fogHeightFalloff, 0, 0);
         f.viewport = glm::vec4(float(width), float(height), aoActive ? 1.0f : 0.0f, 0.0f);
-        f.giParams     = glm::vec4(giActive ? 1.0f : 0.0f, p.giIndirectIntensity, 0.0f, 0.0f);
+        f.giParams     = glm::vec4(giActive ? 1.0f : 0.0f, p.giIndirectIntensity, 0.0f, p.texBias);   // w: albedo mip bias (FSR 1)
         f.ambient      = glm::vec4(p.m_renderWorld.ambient, 0.0f); // GI-branch floor only
         f.giGridOrigin = glm::vec4(p.giGridOrigin, p.giProbeSpacing);
         f.giGridCounts = glm::vec4(glm::vec3(p.giGridCounts), float(p.giProbesPerRow));
@@ -7428,6 +8699,7 @@ void D3D11Renderer::DrawScene(int width, int height)
         lit.giParams[0] = static_cast<float>(width);
         lit.giParams[1] = static_cast<float>(height);
         lit.giParams[2] = giActive ? 1.0f : 0.0f;
+        lit.giParams[3] = p.texBias;   // graph materials' texture reads (HE_TEX_BIAS), FSR 1 frames only
         // GI reflections (Thema 191 step 2): the gate rises only when
         // runGiReflections produced this frame's result (reset in
         // updateGiAccel), so heGIReflFwd (t32, BindGIReflFwd) is never sampled
@@ -7491,6 +8763,26 @@ void D3D11Renderer::DrawScene(int width, int height)
         lit.fog[1] = m_environment.fogHeightFalloff;
         lit.fog[2] = skyEnvBound ? 1.0f : 0.0f;
         lit.fog[3] = aoActive    ? 1.0f : 0.0f;
+        // Viewport view mode (v3.2): Unlit/Wireframe hand heLitP's base colour
+        // back untouched — graph materials, the deferred resolve (rl copies
+        // frameMatLight) and the forward replay all read this. Mirrors GL/Metal.
+        lit.viewMode[0] = UnlitViewActive() ? 1.0f : 0.0f;
+        lit.viewMode[1] = m_viewMode == HE::ViewMode::RvtDebug ? 1.0f : 0.0f;   // RVT debug view (RvtLookup.h)
+        // Volumetric fog (v3.6, Thema 225 step 8): fogVol.x gates the opaque heApplyFog
+        // (Apply owns it instead) and heApplyFogT (translucent graph materials read the
+        // volume themselves — they sit behind the Apply pass). Valid exactly for the
+        // frames RenderFogVolume ran this draw loop's lighting for (p.m_fogFrameActive).
+        if (p.m_fogFrameActive)
+        {
+            lit.fogVol[0] = 1.0f;
+            lit.fogVol[1] = p.m_fogFrame.distance;
+            lit.fogVol[2] = p.m_fogFrame.sliceC;
+            lit.fogVol[3] = 1.0f;
+            lit.fogVolGrid[0] = static_cast<float>(p.m_fogFrame.grid.x);
+            lit.fogVolGrid[1] = static_cast<float>(p.m_fogFrame.grid.y);
+            lit.fogVolGrid[2] = static_cast<float>(p.m_fogFrame.grid.z);
+            std::memcpy(lit.fogViewProj, &p.m_fogViewProj[0][0], 16 * sizeof(float));
+        }
         frameMatLight = lit;
         D3D11_MAPPED_SUBRESOURCE lm{};
         if (SUCCEEDED(ctx->Map(p.m_matLightCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &lm)))
@@ -7503,6 +8795,8 @@ void D3D11Renderer::DrawScene(int width, int height)
     // material of the frame samples what this uploads.
     if (p.m_matReady)
         p.updateSkyEnvCube(ctx, p.m_renderWorld.sunDirection);
+    // (Volumetric fog Inject/Integrate runs inside the scene body, after the shadow pass —
+    // see the call above the final fillPerFrame.)
     fillMatLight(false, false);
 
     const UINT stride = 8 * sizeof(float);
@@ -7633,6 +8927,22 @@ void D3D11Renderer::DrawScene(int width, int height)
                         ctx->DrawIndexed(m.indexCount, 0, 0);
                     });
                 }
+                // The tile landscape's ground casts into the same layer (Thema 326), with the depth bias of the shadow raster
+                // state that is set. Written on the Mac and NOT RUN there: on by default on Windows (HE::landscapeD3dPassesOn),
+                // HE_LANDSCAPE_D3D_PASSES=0 takes it out. `landscape_gpu_check --only d3d11` judges it with the line
+                // "the ground casts (fixed blend)" (Windows handoff, section 8).
+                // The provider culls for this layer's matrix (D3D clip, depth 0..1) and hands over the tiles that arrived, which
+                // are uploaded whether or not the ground is drawn.
+                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                {
+                    HE::LandscapeRenderFrame lf;
+                    m_landscapeProvider(glm::dmat4(clip), /*zeroToOne=*/true, lf);
+                    if (lf.active)
+                    {
+                        p.landscape.upload(ctx, lf);
+                        if (HE::landscapePassesOn()) p.landscape.drawDepth(ctx, lf, clip);
+                    }
+                }
             };
             for (int c = 0; c < cascades; ++c)
                 renderDepthLayer(p.shadowDSV[c].Get(), p.shadowSize, p.shadowViews[static_cast<size_t>(c)], cascadeClip[c]);
@@ -7688,7 +8998,18 @@ void D3D11Renderer::DrawScene(int width, int height)
                 std::max(1, width / 2), std::max(1, height / 2), p.m_renderWorld,
                 [&](HE::UUID id) -> const GpuMesh* { return p.resolveMesh(id, m_contentManager); },
                 p.cube, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
-                /*maskPasses=*/p.giEnabled);
+                /*maskPasses=*/p.giEnabled,
+                [&]()
+                {
+                    // The provider culls for THIS pass's matrix (unjittered) and hands over the tiles that arrived, which are
+                    // uploaded whether or not the ground is drawn.
+                    if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
+                    HE::LandscapeRenderFrame lf;
+                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                    if (!lf.active) return;
+                    p.landscape.upload(ctx, lf);
+                    if (HE::landscapePassesOn()) p.landscape.drawGiGBuf(ctx, lf, viewProjClean);
+                });
             if (giShadowSRV && p.giEnabled)
                 p.dispatchGiProbeUpdate(ctx, p.m_renderWorld);
             giShadingActive = p.giEnabled && giShadowSRV && p.giIrrSRV && p.giVisSRV && p.giProbeGridBuilt;
@@ -7764,7 +9085,19 @@ void D3D11Renderer::DrawScene(int width, int height)
             aoSRV = p.runSSAO(ctx, opaqueDCs_, viewProjClean, camView, camProj, width, height,
                 [&](HE::UUID id) -> const GpuMesh* { return p.resolveMesh(id, m_contentManager); },
                 p.cube, p.inputLayout.Get(), p.depthState.Get(), p.rasterState.Get(),
-                /*reflMrt=*/ssrFrameActive, aoWanted);
+                /*reflMrt=*/ssrFrameActive, aoWanted,
+                [&](bool mrt)
+                {
+                    // The ground in the position pre-pass, so it takes and gives ambient occlusion like any mesh. The provider
+                    // culls for THIS pass's matrix (unjittered) and hands over the tiles that arrived, which are uploaded whether
+                    // or not the ground is drawn.
+                    if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
+                    HE::LandscapeRenderFrame lf;
+                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                    if (!lf.active) return;
+                    p.landscape.upload(ctx, lf);
+                    if (HE::landscapePassesOn()) p.landscape.drawViewPos(ctx, lf, viewProjClean, camView, mrt);
+                });
             if (ssrFrameActive)
                 ssrSRV = p.RenderForwardSSR(ctx, width, height, viewProjClean, camView);
 
@@ -7823,6 +9156,13 @@ void D3D11Renderer::DrawScene(int width, int height)
             // through s2 (linear clamp). Nothing is bound when the trace did not
             // run; uSSRParams.x is 0 then and the branch is never taken.
             ctx->PSSetShaderResources(16, 1, &ssrSRV);
+            // Volumetric fog Inject + Integrate (Thema 225): HERE, after the shadow pass in
+            // the graph callback above has written this frame's cascades and local atlas
+            // (Inject reads both). It used to run before p.m_renderGraph.execute and so read
+            // the PREVIOUS frame's shadows (nothing on the first frame). The fills below read
+            // m_fogFrameActive: fillPerFrame zeroes the analytic fog, fillMatLight raises fogVol.
+            p.RenderFogVolume(ctx, m_environment, shadows, nCascades, cascadeClip, cascadeSplits,
+                              localShadows, nLocalLayers, localClip, camFwd);
             fillPerFrame(giShadingActive,
                          aoWanted && aoSRV != p.whiteSRV.Get(), ssrActive);
             fillMatLight(giShadingActive, aoWanted && aoSRV != p.whiteSRV.Get());
@@ -7870,6 +9210,7 @@ void D3D11Renderer::DrawScene(int width, int height)
         std::vector<DrawCall> ribbonDCs;
         std::vector<GpuMesh>  ribbonMeshes;
         std::unordered_map<const DrawCall*, const GpuMesh*> ribbonMeshByDC;
+        std::unordered_map<const DrawCall*, HE::AABB>       ribbonBoundsByDC;   // world bounds, for the cloud-deck sort
         if (!p.m_renderWorld.ribbonBatches.empty())
         {
             // Reserve BOTH before taking any address: transparentDCs below holds
@@ -7915,12 +9256,13 @@ void D3D11Renderer::DrawScene(int width, int height)
                 ribbonMeshes.push_back(rmesh);
                 ribbonDCs.push_back(std::move(dc));
                 ribbonMeshByDC.emplace(&ribbonDCs.back(), &ribbonMeshes.back());
+                ribbonBoundsByDC.emplace(&ribbonDCs.back(), rb.worldBounds);
                 transparentDCs.push_back(&ribbonDCs.back());
             }
         }
 
         // Sort transparent back-to-front by distance.
-        RenderSorter::sortBackToFront(transparentDCs, camPos);
+        RenderSorter::sortBackToFront(transparentDCs, camPos, m_contentManager);   // material sort priority first
 
         // A3: real instancing applies to the opaque pass only; the transparent pass
         // reuses drawDC with a blend state + per-instance depth sort, so it keeps the
@@ -7935,6 +9277,11 @@ void D3D11Renderer::DrawScene(int width, int height)
         bool gbufferPass = false;
         ID3D11PixelShader* builtinPS = p.ps.Get();
         std::vector<const DrawCall*> deferredForwardDCs;
+        // The tile landscape drawn with its material (Thema 326) goes through drawDC as well, so it gets every bind and every
+        // restore a mesh draw of that material gets: with `lsDraw` set, the draw call names the landscape's material, the shaders
+        // are that material's landscape variant, and the patches are drawn instead of a mesh. `lsDrawn` says it happened.
+        const HE::LandscapeRenderFrame* lsDraw = nullptr;
+        bool lsDrawn = false;
         auto drawDC = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in the ribbon
             // pool, looked up by the DrawCall that was synthesised for it.
@@ -7963,10 +9310,31 @@ void D3D11Renderer::DrawScene(int width, int height)
             if (p.m_matReady && m_contentManager)
             {
                 uint64_t matHash = 0; std::string matFrag, matVertBody;
-                if (p.m_matShaderLib.resolveShaders(*m_contentManager, dc.materialAssetId,
-                                                    matHash, matFrag, matVertBody))
+                bool _resolved = false, _fastKey = false, _usesRvt = false;
+                // Fast path: the key is remembered and its shaders are built. Not for a G-buffer or an instanced draw,
+                // which may still have to BUILD a variant from the source this path leaves empty.
+                if (!gbufferPass && !lsDraw && !(dc.instanceTotal() > 1 && allowInstancing))
+                    if (const MaterialAsset* fm = m_contentManager->getMaterial(dc.materialAssetId))
+                        if (auto ke = p.matKeyCache.find(dc.materialAssetId);
+                            ke != p.matKeyCache.end() && D3D11RendererImpl::matKeyMatches(ke->second, *fm)
+                            && ((ke->second.longLived && p.rvtPagePass) || ke->second.serial == p.drawSceneSerial)
+                            && p.m_materialShaders.count(ke->second.hash))
+                        { matHash = ke->second.hash; _resolved = _fastKey = true; _usesRvt = ke->second.usesRvt; }
+                if (!_resolved)
+                    _resolved = p.m_matShaderLib.resolveShaders(*m_contentManager, dc.materialAssetId,
+                                                    matHash, matFrag, matVertBody);
+                if (_resolved)
                 {
-                    p.foldDisplacement(*m_contentManager, dc.materialAssetId, matHash);
+                    if (!_fastKey)
+                    {
+                        _usesRvt = matFrag.find("heRvtTable") != std::string::npos;
+                        p.foldDisplacement(*m_contentManager, dc.materialAssetId, matHash);
+                        if (const MaterialAsset* fm = m_contentManager->getMaterial(dc.materialAssetId))
+                            p.matKeyCache[dc.materialAssetId] = { matHash, fm->customShaderFragGlsl.data(), fm->customShaderFragGlsl.size(),
+                                                                  fm->customShaderVertGlsl.data(), fm->customShaderVertGlsl.size(),
+                                                                  fm->customShaderDispGlsl.data(), fm->customShaderDispGlsl.size(),
+                                                                  p.drawSceneSerial, p.rvtPagePass, _usesRvt };
+                    }
                     // Transparent graph materials get a blend-on / depth-write-off
                     // shader variant. MUST use the same predicate the opaque/blended
                     // partition above used, or a draw lands in the blended pass with a
@@ -7987,7 +9355,20 @@ void D3D11Renderer::DrawScene(int width, int height)
                                        && dc.instanceTotal() <= p.k_maxInstances
                                        && RenderSorter::graphInstancingEnabled() && p.ensureMatInstVB();
                     D3D11RendererImpl::MatShaders* shInst = nullptr;
-                    if (gbufferPass)
+                    if (lsDraw)
+                    {
+                        if (gbufferPass)
+                        {
+                            // The material's G-buffer tail with the landscape's vertex stage: attributes, lit by the resolve.
+                            uint64_t gbHash = 0; std::string gbFrag, gbVertBody;
+                            if (p.m_matShaderLib.resolveGBufferShaders(*m_contentManager, dc.materialAssetId, gbHash, gbFrag, gbVertBody))
+                                sh = p.GetOrBuildLandscapeMaterialShaders(gbHash, gbFrag, /*gbuffer=*/true);
+                        }
+                        else
+                            sh = p.GetOrBuildLandscapeMaterialShaders(matHash, matFrag);
+                        if (!sh) return;   // no variant: the caller draws the ground forward, or the fixed blend; never a mesh
+                    }
+                    else if (gbufferPass)
                     {
                         // The G-buffer tail of the same graph (same expressions,
                         // attributes instead of heLitP). No variant, or one that
@@ -8016,7 +9397,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                             shInst = p.GetOrBuildMaterialShaders(matHash, matFrag, matVertBody, matPre, false,
                                                                  /*gbuffer=*/false, /*instanced=*/true);
                     }
-                    if (sh && sh->vs && sh->ps && sh->il)
+                    if (sh && sh->vs && sh->ps && (sh->il || lsDraw))
                     {
                         // heTex0 = the material's base texture, matching the built-in selection +
                         // hasTex flag: an override material's texture wins (A2), else the mesh's
@@ -8036,39 +9417,11 @@ void D3D11Renderer::DrawScene(int width, int height)
                         }
                         if (!heTex0) heTex0 = p.dummyTexture.Get(); // white default → not textured
 
-                        // heTexP0..3 = the graph's project textures (Texture Sample nodes),
-                        // white where a slot is empty or unloadable. The slot list is
-                        // snapshotted BEFORE any resolve: a resolve may load, and a load
-                        // can move the material asset out from under a held pointer —
-                        // which is also why `ma` below is fetched only AFTER this block.
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) takes a
-                        // Texture2DArray SRV, the white ARRAY dummy when empty.
-                        ID3D11ShaderResourceView* heTexP[HE::kMatMaxGraphTextures] = {
-                            p.dummyTexture.Get(), p.dummyTexture.Get(),
-                            p.dummyTexture.Get(), p.dummyTexture.Get() };
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            uint32_t arrMask = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                arrMask = HE::matGlslTextureArrayMask(ma0->customShaderFragGlsl);
-                                for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                    if ((arrMask >> i) & 1u) heTexP[i] = p.dummyArrayTexture.Get();
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                if (ID3D11ShaderResourceView* srv = p.resolveGraphTexture(gIds[i], gPaths[i], m_contentManager,
-                                                                                          (arrMask >> i) & 1u))
-                                    heTexP[i] = srv;
-                        }
+                        // heTexP0..3 = the graph's project textures (Texture Sample nodes).
+                        // Resolving may load, which can move the material asset — which is
+                        // why `ma` below is fetched only AFTER this.
+                        ID3D11ShaderResourceView* heTexP[HE::kMatMaxGraphTextures];
+                        p.graphTextureSlots(dc.materialAssetId, m_contentManager, heTexP);
 
                         // heLandscapeWeights (t14) = the object's landscape weightmap, PER
                         // DRAW like GL unit 13 / Metal slot 13: it belongs to the terrain
@@ -8117,6 +9470,23 @@ void D3D11Renderer::DrawScene(int width, int height)
                         // weightmap is filtered with whatever the last built-in pass left
                         // on s0. Restored below. (D3D11MaterialBindings.h, Thema 57)
                         HE::d3d11mat::BindLandscapeWeights(ctx, heWeights, p.m_matWeightSampler.Get());
+                        // The Runtime Virtual Texture read (RvtLookup.h): the page table and the three pool arrays on
+                        // t40..t43, read with Load only, so no sampler. Off again after the draw. Without an uploaded table
+                        // the slots are null and every Load answers 0.
+                        if (_usesRvt)
+                        {
+                            // The table of THIS volume: the draw's material is its consumer (the swap already happened).
+                            const auto tb = p.rvtTables.find(dc.materialAssetId);
+                            ID3D11ShaderResourceView* rvtSrv[4] = { tb != p.rvtTables.end() ? tb->second.srv.Get() : nullptr,
+                                                                    p.rvtPoolSRV[0].Get(), p.rvtPoolSRV[1].Get(), p.rvtPoolSRV[2].Get() };
+                            ctx->PSSetShaderResources(HE::kRvtTableBinding, 4, rvtSrv);
+                            // Cold (BC7) arrays, step 9: t44..t46, same Load-only contract. Null before the first page has
+                            // gone cold (rvtCold is allocated lazily, UpdateRvtCold) — a Load there answers 0, same as the
+                            // hot arrays before CreateRvtPool, and the shader only takes the cold branch when the table
+                            // entry's bit 23 is set, which never happens before a page has actually been encoded.
+                            ID3D11ShaderResourceView* rvtColdSrv[3] = { p.rvtColdSRV[0].Get(), p.rvtColdSRV[1].Get(), p.rvtColdSRV[2].Get() };
+                            ctx->PSSetShaderResources(HE::kRvtAlbedoColdBinding, 3, rvtColdSrv);
+                        }
                         // heGIIrradiance / heGIVisibility (t17/t18) + linear-clamp on s1/s3
                         // (Thema 120): the live probe atlases while GI shades — the gate
                         // fillMatLight raised — the white dummy otherwise, so the 2D slots
@@ -8141,6 +9511,13 @@ void D3D11Renderer::DrawScene(int width, int height)
                         // did not run — fillMatLight's giRefl.z gates the read.
                         // Restored below with the rest of the material block.
                         HE::d3d11mat::BindGIReflFwd(ctx, giReflSRV, p.giLinearClamp.Get());
+                        // heFogVolume (t34, Thema 225 step 8): this frame's integrated fog
+                        // volume, or the 1x1x1 black dummy when the pass did not run this
+                        // frame (fillMatLight's fogVol.x gates the read, same shape as
+                        // heGIReflFwd above). Read with texelFetch only — no sampler.
+                        // Restored below with the rest of the material block.
+                        HE::d3d11mat::BindFogVolume(ctx,
+                            p.m_fogFrameActive ? p.fogIntegratedSRV.Get() : p.fogDummySRV3D.Get());
                         // Displacement (Thema 207): hull + domain between the VS and the
                         // PS, 3-control-point patches. The domain stage runs the graph's
                         // height statements on the PIXEL stage's registers (b0 HeLighting,
@@ -8190,10 +9567,10 @@ void D3D11Renderer::DrawScene(int width, int height)
                                 ctx->Unmap(p.m_matObjCB.Get(), 0);
                             }
                             // HeParams (16 vec4 = 64 floats = 256 B) at b3 PS / b9 WPO VS, zero-padded.
-                            float padded[64] = { 0.0f };
+                            float padded[HE::kMatParamFloats] = { 0.0f };
                             if (params)
                                 std::memcpy(padded, params->data(),
-                                            std::min(params->size(), size_t(64)) * sizeof(float));
+                                            std::min(params->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
                             D3D11_MAPPED_SUBRESOURCE mp{};
                             if (SUCCEEDED(ctx->Map(p.m_matParamCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
                             {
@@ -8211,7 +9588,16 @@ void D3D11Renderer::DrawScene(int width, int height)
                             p.counters.tris += range.count / 3;
                         };
                         D3D11_MAPPED_SUBRESOURCE im{};
-                        if (shInst && shInst->vs && shInst->ps && shInst->il
+                        if (lsDraw)
+                        {
+                            // The ground: HeParams as for any draw of the material, then the patches with the landscape's own
+                            // blocks and images (D3D11Landscape::drawPatches); the index buffer it leaves is replaced by the
+                            // next draw, the rest by the restore below.
+                            uploadMatDraw(viewProj, glm::mat4(1.0f));
+                            // (no far image in a page of the ground or in the ground image it is baked from)
+                            lsDrawn = p.landscape.drawPatches(ctx, *lsDraw, viewProj, /*farImage=*/!m_editorCamera.rvtTileGround);
+                        }
+                        else if (shInst && shInst->vs && shInst->ps && shInst->il
                             && SUCCEEDED(ctx->Map(p.m_matInstVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &im)))
                         {
                             // The batch: every model into m_matInstVB, ONE U with the
@@ -8263,8 +9649,16 @@ void D3D11Renderer::DrawScene(int width, int height)
                             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                         }
                         HE::d3d11mat::RestoreAfterMaterialDraw(ctx, p.sampler.Get());
+                        if (_usesRvt)
+                        {
+                            ID3D11ShaderResourceView* noRvt[4] = {};
+                            ctx->PSSetShaderResources(HE::kRvtTableBinding, 4, noRvt);
+                            ID3D11ShaderResourceView* noRvtCold[3] = {};
+                            ctx->PSSetShaderResources(HE::kRvtAlbedoColdBinding, 3, noRvtCold);
+                        }
                         HE::d3d11mat::RestoreBuiltinSkyEnvAOSlots(ctx, ssrSRV);
                         HE::d3d11mat::RestoreAfterGIReflFwd(ctx); // t32 off; the built-in shader never reads it
+                        HE::d3d11mat::RestoreAfterFogVolume(ctx); // t34 off; the built-in shader never reads it
                         {
                             HE::d3d11mat::BuiltinGISlots builtin;
                             builtin.localShadowArray = localShadowSrv_;
@@ -8294,6 +9688,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                     }
                 }
             }
+            if (lsDraw) return;   // no material shaders for the landscape: the caller draws its fixed blend, never a mesh
             // Base color: an explicit MaterialComponent override (dc.materialAssetId), once its
             // material is loaded, fully replaces the mesh's baked texture — even to flat.
             ID3D11ShaderResourceView* albedo = m.texture.Get(); // baked (may be null)
@@ -8378,6 +9773,69 @@ void D3D11Renderer::DrawScene(int width, int height)
             }
         };
 
+        // The tile landscape's ground through its material (drawDC with lsDraw): `gbuffer` = into the G-buffer pass that is
+        // bound, with the material's G-buffer tail; else lit, forward. False when it has no material or no variant builds.
+        bool groundInGBuffer = false;
+        auto drawGroundMaterial = [&](bool gbuffer) -> bool
+        {
+            // A virtual texture page of meshes: the ground stays out of it (and so does the fixed blend).
+            const bool page = m_editorCamera.rvtSlot >= 0;
+            if (page && !m_editorCamera.rvtTileGround) return true;
+            if (!(p.landscapeFrameLive && p.m_matReady && m_contentManager && p.landscapeFrame.materialId != HE::UUID{})) return false;
+            const HE::LandscapeRenderFrame& lf = p.landscapeFrame;
+            if (!lf.materialPath.empty() && lf.materialId != p.landscapeMaterialLoadTried && !m_contentManager->getMaterial(lf.materialId))
+            {
+                p.landscapeMaterialLoadTried = lf.materialId;   // the texture group's material is named by no entity: from its path, once
+                if (!m_contentManager->resolveMaterialRef(lf.materialId, lf.materialPath)) m_contentManager->loadAsset(lf.materialPath);
+            }
+            const bool wasGBuffer = gbufferPass, wasInstancing = allowInstancing;
+            gbufferPass = gbuffer;
+            allowInstancing = false;
+            const auto drawWith = [&](const HE::UUID& material, const HE::LandscapeRenderFrame& frame) -> bool
+            {
+                if (frame.patches.empty()) return false;
+                DrawCall ground;
+                ground.materialAssetId = material;
+                lsDraw = &frame;
+                lsDrawn = false;
+                drawDC(ground);
+                lsDraw = nullptr;
+                return lsDrawn;
+            };
+            // The ground image the far image is baked from (Capabilities::landscapeGroundImage: rvtTileGround, no slot): the
+            // view drawn on the whole ground, never from the pages or the far image itself.
+            const bool groundImage = !page && m_editorCamera.rvtTileGround;
+            // What is drawn: on a page of the ground (rvtTileGround) the layer's view; else the extractor's derived material
+            // where the landscape's own cannot be drawn (RenderWorld::tileLandscapeMaterial), else the landscape's own.
+            const HE::UUID own = (page || groundImage) ? m_editorCamera.rvtMaterial
+                               : p.m_renderWorld.tileLandscapeMaterial != HE::UUID{} ? p.m_renderWorld.tileLandscapeMaterial : lf.materialId;
+            // Under a virtual texture (SetRvtTileGround) the patches inside its rectangle are drawn with the consumer, which
+            // reads the pages; when the consumer's variant does not build they go back to the ground's own material.
+            HE::LandscapeRenderFrame rest = lf, paged = lf;
+            paged.patches.clear();
+            bool any = false;
+            if (!page && !groundImage && m_tileRvtConsumer != HE::UUID{} && p.rvtPoolSRV[0] && p.rvtTables.count(m_tileRvtConsumer))
+            {
+                HE::splitRvtTilePatches(rest, m_tileRvtMin, m_tileRvtMax, m_tileRvtNearM, paged.patches);
+                if (drawWith(m_tileRvtConsumer, paged)) any = true;
+                else rest.patches.insert(rest.patches.end(), paged.patches.begin(), paged.patches.end());
+            }
+            // The second tier (SetRvtTileGroundFar): of what is left, the patches inside its rectangle read its coarser pages.
+            if (!page && !groundImage && m_tileRvtFarConsumer != HE::UUID{} && p.rvtPoolSRV[0] && p.rvtTables.count(m_tileRvtFarConsumer))
+            {
+                HE::LandscapeRenderFrame outer = lf;
+                outer.patches.clear();
+                HE::splitRvtTilePatchesFar(rest, m_tileRvtFarMin, m_tileRvtFarMax, paged.patches, outer.patches);
+                if (drawWith(m_tileRvtFarConsumer, outer)) any = true;
+                else rest.patches.insert(rest.patches.end(), outer.patches.begin(), outer.patches.end());
+            }
+            if (drawWith(own, rest)) any = true;
+            gbufferPass = wasGBuffer;
+            allowInstancing = wasInstancing;
+            lsDrawn = any;
+            return any;
+        };
+
         // Decals into GB0 when this frame is deferred and the variant built;
         // otherwise the forward decal over the lit colour, as before.
         const bool gbDecals = deferredActive && !p.m_renderWorld.decals.empty()
@@ -8409,6 +9867,9 @@ void D3D11Renderer::DrawScene(int width, int height)
             gbufferPass = true;
             ctx->PSSetShader(builtinPS, nullptr, 0);
             for (const DrawCall* dc : opaqueDCs) drawDC(*dc);
+            // The tile landscape's ground into the G-buffer with its material's G-buffer tail (Thema 326), so the resolve lights
+            // it with everything else; without a variant it is drawn forward after the resolve, as before.
+            if (HE::landscapeD3dPassesOn() && HE::landscapePassesOn()) groundInGBuffer = drawGroundMaterial(true);
             gbufferPass = false;
             builtinPS   = p.ps.Get();
 
@@ -8644,6 +10105,13 @@ void D3D11Renderer::DrawScene(int width, int height)
             ctx->IASetInputLayout(p.inputLayout.Get());
         }
 
+        // ── World-scale landscape (Thema 326): after the opaque geometry (and, on a deferred frame, the resolve), depth-tested into the same
+        // target. Puts every piece of context state it sets back, so the transparent pass and the decals find what they expect.
+        // With its material when it has one whose landscape variant builds (drawDC with lsDraw): lit, shadowed and fogged like any
+        // other surface of that material. Else, and on the paths that leave DrawScene before this pass, the fixed blend.
+        // On a deferred frame the G-buffer pass has drawn it already and the resolve has lit it (groundInGBuffer).
+        if (!groundInGBuffer && !drawGroundMaterial(false)) drawLandscape();
+
         // ── TAA velocity (A2): screen-space motion of the opaque geometry, right
         // after the passes whose depth it tests against and before the decals
         // (which bind that depth as an SRV). Self-restoring.
@@ -8659,14 +10127,71 @@ void D3D11Renderer::DrawScene(int width, int height)
         if (!gbDecals)
             p.EncodeDecals(ctx, viewProj, width, height, m_contentManager);
 
-        if (!transparentDCs.empty()) {
+        // ── Clouds over the opaque geometry ──────────────────────────────────
+        // The sky went in first, so its 3D clouds back only the pixels the geometry left empty.
+        // Now that the opaque depth is final (and the decals are on it), the same sky's cloud
+        // slab is marched up to each surface and blended over the lit scene — before the
+        // transparent draws, which belong in front of the clouds' own surface only where they
+        // are. Same jittered matrix and clock as the sky draw. Self-restoring.
+        //
+        // The transparent draws write no depth, so the composite cannot see them. What it can be
+        // told is a per-draw fact (HE::transparentBehindClouds): a draw wholly on the far side of the
+        // deck from the camera has ALL of the clouds in front of it. Those are drawn FIRST, so the
+        // composite covers them; the rest follow it, in front of the clouds, as before. Each group
+        // keeps its back-to-front order (stable partition of the sorted list). Only on a frame whose
+        // composite really runs: every other frame has the single pass it always had.
+        const bool cloudsRun = p.cloudCompositeReady(ctx, m_environment);
+        auto drawBehindClouds = [&](const DrawCall& dc) -> bool
+        {
+            // A trail: its own bounds. Anything else: the mesh's bounds under each instance's transform
+            // (a batch is one draw, so it is "behind" only if EVERY instance is).
+            if (auto rb = ribbonBoundsByDC.find(&dc); rb != ribbonBoundsByDC.end())
+                return rb->second.isValid()
+                    && HE::transparentBehindClouds(m_environment, camPos.y, rb->second.min.y, rb->second.max.y);
+            const GpuMesh* mesh = p.resolveMesh(dc.meshAssetId, m_contentManager);
+            if (!mesh) return false;
+            bool any = false, all = true;
+            auto test = [&](const glm::mat4& t)
+            {
+                if (!all) return;
+                any = true;
+                if (!HE::transparentBehindClouds(m_environment, camPos, mesh->localBounds, t)) all = false;
+            };
+            if (dc.instanceTotal() > 0) dc.forEachInstance(test); else test(dc.transform);
+            return any && all;
+        };
+        auto behindEnd = transparentDCs.end();
+        if (cloudsRun && !transparentDCs.empty())
+            behindEnd = std::stable_partition(transparentDCs.begin(), transparentDCs.end(),
+                                              [&](const DrawCall* dc) { return drawBehindClouds(*dc); });
+        // One group of the sorted list, with the blend + depth state the transparent pass has always
+        // used. Set per group: the composite between them restores its own state, not this one.
+        auto drawTransparentGroup = [&](std::vector<const DrawCall*>::iterator first,
+                                        std::vector<const DrawCall*>::iterator last)
+        {
+            if (first == last) return;
             allowInstancing = false; // transparent batches keep the per-instance loop (blend + depth sort)
             ctx->OMSetBlendState(p.alphaBlendState.Get(), nullptr, 0xFFFFFFFF);
             ctx->OMSetDepthStencilState(p.depthReadOnlyState.Get(), 0);
-            for (const DrawCall* dc : transparentDCs) drawDC(*dc);
+            for (; first != last; ++first) drawDC(**first);
             ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
             ctx->OMSetDepthStencilState(p.depthState.Get(), 0);
+        };
+        // Volumetric fog Apply (Thema 225 step 8): full-screen blend of the integrated volume onto the
+        // finished opaque scene + decals, at the Decals -> Transparent seam — the translucent draws that
+        // follow read the volume themselves (heApplyFogT). BEFORE the clouds over the geometry: the Apply
+        // leaves the sky's clouds unfogged, so the clouds in front of a surface are laid over the fogged
+        // surface, not fogged with it. No-op whenever p.m_fogFrameActive is false.
+        p.RenderFogApply(ctx, width, height);
+        drawTransparentGroup(transparentDCs.begin(), behindEnd);   // behind the deck (empty unless the composite runs)
+        {
+            // The sky draw's matrix: the camera's rotation alone (HE::SkyViewProj), on the frame's jitter grid.
+            const glm::mat4 skyVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
+            const glm::mat4 skyVP = p.taaFrame ? HE::taaJitteredViewProj(skyVPClean, p.taaJitter, width, height) : skyVPClean;
+            p.drawCloudsOverGeometry(ctx, glm::inverse(skyVP), p.m_renderWorld.sunDirection,
+                                     m_environment, p.m_renderWorld.camera.position, p.m_wallTime);
         }
+        drawTransparentGroup(behindEnd, transparentDCs.end());     // everything else, in front of the clouds
         // Debug lines on top of geometry, before post-process
         if (!p.m_debugLines.empty())
             p.drawDebugLines(ctx, viewProj, p.m_debugLines);
@@ -8698,21 +10223,32 @@ void D3D11Renderer::DrawViewportFrame()
     auto& p = *m_impl;
     const float bgColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
+    // The scene and the post chain run at sw x sh: the viewport's size, or less below a render scale of 1 (FSR 1 at the
+    // end of the chain brings it up). The UI draws at the viewport's size (uivp).
+    const uint32_t sw = p.sceneW, sh = p.sceneH;
+    const bool fsr1 = p.sceneScaled() && p.fsr1InRTV && p.fsr1MidRTV;
     D3D11_VIEWPORT vvp{};
-    vvp.Width    = static_cast<float>(p.viewportW);
-    vvp.Height   = static_cast<float>(p.viewportH);
+    vvp.Width    = static_cast<float>(sw);
+    vvp.Height   = static_cast<float>(sh);
     vvp.MaxDepth = 1.0f;
+    D3D11_VIEWPORT uivp = vvp;
+    uivp.Width   = static_cast<float>(p.viewportW);
+    uivp.Height  = static_cast<float>(p.viewportH);
 
     // When PostFX is available, render geometry into the RGBA16F HDR target;
     // otherwise fall back to the RGBA8 viewport target directly.
     const bool useHDR = p.postFxReady && p.hdrRTV && p.ldrRTV && p.viewportRTV;
     ID3D11RenderTargetView* sceneRTV = useHDR ? p.hdrRTV.Get() : p.viewportRTV.Get();
+    // A scene-size depth under the viewport-size target, or nothing to bring the scene up: not drawn (not reached in
+    // practice, sceneSizeFor needs the post chain and FSR 1).
+    if (p.sceneScaled() && (!useHDR || !fsr1)) return;
 
     // TAA runs only where this frame's post chain resolves it. Its targets are
     // freed as soon as the mode is off, and the history with them — a stale one
     // would blend against a different world the moment TAA comes back on.
-    p.taaFrame = useHDR && p.aaMethod == HE::AAMethod::TAA && p.taaReady()
-              && p.ensureTaaTargets(p.viewportW, p.viewportH);
+    // DLSS takes TAA's jitter and velocity (its history is the unused part of the targets).
+    p.taaFrame = useHDR && (p.aaMethod == HE::AAMethod::TAA || p.dlssFrame()) && p.taaReady()
+              && p.ensureTaaTargets(sw, sh);
     if (!p.taaFrame && p.taaHistoryTex[0])
     {
         p.destroyTaaTargets();
@@ -8729,7 +10265,11 @@ void D3D11Renderer::DrawViewportFrame()
     p.context->ClearDepthStencilView(p.viewportDSV.Get(),
                                      D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
     p.context->RSSetViewports(1, &vvp);
-    DrawScene(static_cast<int>(p.viewportW), static_cast<int>(p.viewportH));
+    // FSR 1's mip bias (AMD's FSR 1 guidance: log2(render / display), no -1), for this scene draw only.
+    static const bool s_noMipBias = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
+    p.texBias = (fsr1 && !s_noMipBias) ? std::log2(float(sw) / float(p.viewportW)) : 0.0f;
+    DrawScene(static_cast<int>(sw), static_cast<int>(sh));
+    p.texBias = 0.0f;
 
     if (useHDR)
     {
@@ -8767,6 +10307,8 @@ void D3D11Renderer::DrawViewportFrame()
                 float sun[4];
                 float sunColor[4];
                 float caustics[4];
+                float surfWave[4];
+                float surfParams[4];
             } ucb{};
             std::memcpy(ucb.invViewProj, &invViewProjUc[0][0], 16 * sizeof(float));
             ucb.depthParams[0] = -1.0f; ucb.depthParams[1] = 1.0f; ucb.depthParams[2] = 0.0f;   // same as the fog
@@ -8780,6 +10322,11 @@ void D3D11Renderer::DrawViewportFrame()
             ucb.caustics[1] = uwCam.causticsScale;
             ucb.caustics[2] = ucSeconds * uwCam.causticsSpeed;
             ucb.caustics[3] = uwCam.causticsDepth;
+            {
+                const HE::UnderwaterSurfaceUniforms su = HE::underwaterSurfaceUniforms(uwCam, ucSeconds);
+                std::memcpy(ucb.surfWave, su.wave, sizeof(su.wave));
+                std::memcpy(ucb.surfParams, su.params, sizeof(su.params));
+            }
 
             D3D11_MAPPED_SUBRESOURCE ucm{};
             if (SUCCEEDED(p.context->Map(p.underwaterCausticsCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ucm)))
@@ -8820,6 +10367,8 @@ void D3D11Renderer::DrawViewportFrame()
                 float depthParams[4];
                 float camPosSurfaceY[4];
                 float tintDensity[4];
+                float surfWave[4];
+                float surfParams[4];
             } cb{};
             std::memcpy(cb.invViewProj, &invViewProjUw[0][0], 16 * sizeof(float));
             cb.depthParams[0] = -1.0f; cb.depthParams[1] = 1.0f; cb.depthParams[2] = 0.0f; cb.depthParams[3] = 0.0f;
@@ -8829,6 +10378,14 @@ void D3D11Renderer::DrawViewportFrame()
             cb.camPosSurfaceY[3] = uwCam.surfaceY;
             cb.tintDensity[0] = uwCam.tintColor.x; cb.tintDensity[1] = uwCam.tintColor.y;
             cb.tintDensity[2] = uwCam.tintColor.z; cb.tintDensity[3] = uwCam.density;
+            {
+                static const char* s_uwTimeOv = std::getenv("HE_SKY_TIME");   // pins the wave clock for captures
+                const float uwSeconds = (s_uwTimeOv && *s_uwTimeOv) ? static_cast<float>(std::atof(s_uwTimeOv))
+                                                                    : static_cast<float>(SDL_GetTicks()) / 1000.0f;
+                const HE::UnderwaterSurfaceUniforms su = HE::underwaterSurfaceUniforms(uwCam, uwSeconds);
+                std::memcpy(cb.surfWave, su.wave, sizeof(su.wave));
+                std::memcpy(cb.surfParams, su.params, sizeof(su.params));
+            }
 
             D3D11_MAPPED_SUBRESOURCE mr{};
             if (SUCCEEDED(p.context->Map(p.underwaterFogCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
@@ -8856,9 +10413,149 @@ void D3D11Renderer::DrawViewportFrame()
             ID3D11RenderTargetView* n2 = nullptr; p.context->OMSetRenderTargets(1, &n2, nullptr);
         }
 
+        // NVIDIA DLSS (DLAA), D3D12's place: after the fog, before motion blur, bloom and the tonemap. Real jittered frames
+        // only; the output goes back over hdrTex, so the tail is the one every other mode runs.
+        if (p.dlssFrame() && p.taaFrame && p.mbRealFrame && !p.rawCapture && p.viewportDepth && p.taaVelocityTex && p.hdrTex)
+        {
+            D3D11RendererImpl::GpuPassScope _dlssTimer(&p, "DLSS");
+            D3D11_TEXTURE2D_DESC od{};
+            if (p.dlssOut) p.dlssOut->GetDesc(&od);
+            if (!p.dlssOut || od.Width != p.viewportW || od.Height != p.viewportH)
+            {
+                p.dlssOut.Reset();
+                D3D11_TEXTURE2D_DESC td{};
+                td.Width = p.viewportW; td.Height = p.viewportH; td.MipLevels = td.ArraySize = 1;
+                td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;   // hdrTex's, so CopyResource takes it
+                td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+                td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+                if (FAILED(p.device->CreateTexture2D(&td, nullptr, &p.dlssOut))) p.dlssOut.Reset();
+                p.dlssHistory = false;
+            }
+            if (p.dlssOut)
+            {
+                // The depth holds GL ndc z, the half D3D keeps (as D3D12's): its near plane is 2fn / (f + n), not n.
+                const glm::mat4& P = p.m_renderWorld.camera.projection;
+                const float A = P[2][2], B = P[3][2];
+                const float n = B / (A - 1.0f), f = B / (A + 1.0f);
+                static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
+                static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
+                const glm::mat4 vp = P * p.m_renderWorld.camera.view;
+                const glm::mat4 inv = glm::inverse(p.m_renderWorld.camera.view);
+                const uint32_t w = p.viewportW, h = p.viewportH;
+                HE::StreamlineDlss::Eval ev;
+                ev.cmd = p.context.Get();
+                ev.frameIndex = ++p.dlssFrameIndex;
+                ev.color  = { p.hdrTex.Get(), nullptr, 0u, w, h };
+                ev.depth  = { p.viewportDepth.Get(), nullptr, 0u, w, h };
+                ev.motion = { p.taaVelocityTex.Get(), nullptr, 0u, w, h };
+                ev.output = { p.dlssOut.Get(), nullptr, 0u, w, h };
+                ev.renderW = w; ev.renderH = h; ev.displayW = w; ev.displayH = h;
+                ev.scale = 1.0f;
+                // The same jitter and velocity convention as D3D12's (one HLSL, one taaJitteredViewProj).
+                ev.jitter = glm::vec2(p.taaJitter.x, s_jflip ? p.taaJitter.y : -p.taaJitter.y);
+                ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
+                ev.viewToClip = P;
+                ev.clipToPrevClip = p.mbHasPrev ? p.mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
+                ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
+                ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
+                ev.nearZ = 2.0f * f * n / (f + n); ev.farZ = f;
+                ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
+                ev.aspect = float(w) / float(std::max(1u, h));
+                ev.reset = !p.dlssHistory;
+                const bool ok = HE::StreamlineDlss::instance().evaluate(ev);
+                // DLSS leaves its compute state on the context (no state tracking under manual hooking): cleared, so no
+                // image stays bound as a UAV/SRV into the passes after it, which all bind their own.
+                ID3D11UnorderedAccessView* noUav[8] = {};
+                ID3D11ShaderResourceView* noSrv[16] = {};
+                p.context->CSSetUnorderedAccessViews(0, 8, noUav, nullptr);
+                p.context->CSSetShaderResources(0, 16, noSrv);
+                p.context->CSSetShader(nullptr, nullptr, 0);
+                if (ok)
+                {
+                    p.context->CopyResource(p.hdrTex.Get(), p.dlssOut.Get());
+                    p.dlssHistory = true;
+                    static bool s_logged = false;
+                    if (!s_logged)
+                    {
+                        s_logged = true;
+                        HE_LOG_INFO(RHI, "D3D11Renderer: DLSS active (%ux%u, DLAA)", w, h);
+                    }
+                }
+                else
+                    p.dlssHistory = false;
+            }
+        }
+
+        // Camera motion blur, after the fog and before the bloom (GL / Metal's place): velocity, then the smear into mbTex,
+        // copied back over hdrTex so everything after reads the blurred image. Real frames of a perspective camera only.
+        const glm::mat4 mbViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        if (p.mbEnabled && p.mbReady && p.mbRealFrame && p.mbHasPrev && !p.rawCapture && p.viewportDepthSRV
+            && p.m_renderWorld.camera.projection[3][3] == 0.0f)
+        {
+            D3D11RendererImpl::GpuPassScope _mbTimer(&p, "MotionBlur");
+            if (!p.mbTex || p.mbW != sw || p.mbH != sh)
+            {
+                p.mbVelSRV.Reset(); p.mbVelRTV.Reset(); p.mbVelTex.Reset(); p.mbRTV.Reset(); p.mbTex.Reset();
+                D3D11_TEXTURE2D_DESC td{};
+                td.Width = sw; td.Height = sh; td.MipLevels = td.ArraySize = 1;
+                td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+                td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                td.Format = DXGI_FORMAT_R16G16_FLOAT;
+                if (SUCCEEDED(p.device->CreateTexture2D(&td, nullptr, &p.mbVelTex)))
+                {
+                    p.device->CreateRenderTargetView(p.mbVelTex.Get(), nullptr, &p.mbVelRTV);
+                    p.device->CreateShaderResourceView(p.mbVelTex.Get(), nullptr, &p.mbVelSRV);
+                }
+                td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;   // hdrTex's, so CopyResource takes it
+                td.BindFlags = D3D11_BIND_RENDER_TARGET;
+                if (SUCCEEDED(p.device->CreateTexture2D(&td, nullptr, &p.mbTex)))
+                    p.device->CreateRenderTargetView(p.mbTex.Get(), nullptr, &p.mbRTV);
+                p.mbW = sw; p.mbH = sh;
+            }
+            if (p.mbVelRTV && p.mbVelSRV && p.mbRTV)
+            {
+                struct { float reproject[16]; glm::vec4 params; float texel[4]; } cb{};
+                const glm::mat4 reproject = HE::motionBlurReproject(p.mbPrevViewProj, mbViewProj);
+                std::memcpy(cb.reproject, &reproject[0][0], sizeof(cb.reproject));
+                cb.params = HE::motionBlurParams(p.mbIntensity, p.mbMaxBlur, int(sw), int(sh));
+                cb.texel[0] = 1.0f / float(sw); cb.texel[1] = 1.0f / float(sh);
+                D3D11_MAPPED_SUBRESOURCE mr{};
+                if (SUCCEEDED(p.context->Map(p.mbCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
+                {
+                    std::memcpy(mr.pData, &cb, sizeof(cb));
+                    p.context->Unmap(p.mbCB.Get(), 0);
+                }
+                p.context->RSSetViewports(1, &vvp);
+                p.context->IASetInputLayout(nullptr);
+                p.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                p.context->VSSetShader(p.fsVS.Get(), nullptr, 0);
+                p.context->OMSetDepthStencilState(p.noDepthDSS.Get(), 0);
+                p.context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+                p.context->RSSetState(p.fsRastState.Get());
+                p.context->PSSetConstantBuffers(0, 1, p.mbCB.GetAddressOf());
+                // 1. velocity from the depth (point: no depth blended across a silhouette)
+                p.context->OMSetRenderTargets(1, p.mbVelRTV.GetAddressOf(), nullptr);
+                p.context->PSSetShader(p.mbVelocityPS.Get(), nullptr, 0);
+                p.context->PSSetShaderResources(0, 1, p.viewportDepthSRV.GetAddressOf());
+                p.context->PSSetSamplers(0, 1, p.gbPointClamp ? p.gbPointClamp.GetAddressOf() : p.linearSampler.GetAddressOf());
+                p.context->Draw(3, 0);
+                // 2. the smear: (hdr, velocity) → mbTex, then back over hdrTex
+                p.context->OMSetRenderTargets(1, p.mbRTV.GetAddressOf(), nullptr);
+                p.context->PSSetShader(p.mbBlurPS.Get(), nullptr, 0);
+                ID3D11ShaderResourceView* mbSrvs[2] = { p.hdrSRV.Get(), p.mbVelSRV.Get() };
+                p.context->PSSetShaderResources(0, 2, mbSrvs);
+                p.context->PSSetSamplers(0, 1, p.linearSampler.GetAddressOf());
+                p.context->Draw(3, 0);
+                ID3D11ShaderResourceView* noSrvs[2] = {};
+                p.context->PSSetShaderResources(0, 2, noSrvs);
+                ID3D11RenderTargetView* noRtv = nullptr; p.context->OMSetRenderTargets(1, &noRtv, nullptr);
+                p.context->CopyResource(p.hdrTex.Get(), p.mbTex.Get());
+            }
+        }
+
         // Bloom bright-pass + ping-pong blur → bloomTex[0] (or dummyTexture if disabled).
-        const uint32_t bw = std::max(1u, p.viewportW / 2);
-        const uint32_t bh = std::max(1u, p.viewportH / 2);
+        const uint32_t bw = std::max(1u, sw / 2);
+        const uint32_t bh = std::max(1u, sh / 2);
         ID3D11ShaderResourceView* bloomResult =
             p.bloomEnabled ? p.runBloom(bw, bh) : p.dummyTexture.Get();
 
@@ -8875,7 +10572,7 @@ void D3D11Renderer::DrawViewportFrame()
 
         // Tonemap: (hdrSRV, bloomSRV) → ldrRTV.
         { D3D11RendererImpl::GpuPassScope _tonemapTimer(&p, "Tonemap");
-          const float cb[4] = { p.exposure,
+          const float cb[4] = { p.rawCapture ? (p.rawSrgb ? -2.0f : -1.0f) : p.exposure,   // x < 0: raw (see kTonemapHLSL)
                                 p.bloomEnabled ? p.bloomStrength : 0.0f, 0, 0 };
           p.updatePostFxCB(cb);
           p.context->OMSetRenderTargets(1, p.ldrRTV.GetAddressOf(), nullptr);
@@ -8890,14 +10587,14 @@ void D3D11Renderer::DrawViewportFrame()
         // resolved history instead of ldrSRV. Running on the LDR image keeps a
         // single bright HDR sample from poisoning the next dozen frames.
         ID3D11ShaderResourceView* aaSrc = p.ldrSRV.Get();
-        const bool aaTaa = p.taaFrame && p.taaHistoryRTV[0]
-                        && p.taaW == p.viewportW && p.taaH == p.viewportH;
+        const bool aaTaa = p.taaFrame && p.aaMethod == HE::AAMethod::TAA && p.taaHistoryRTV[0]
+                        && p.taaW == sw && p.taaH == sh;
         if (aaTaa)
         {
             D3D11RendererImpl::GpuPassScope _taaTimer(&p, "TAA");
             const int cur  = p.taaHistoryCur;
             const int prev = 1 - cur;
-            const float cb[4] = { 1.0f / float(p.viewportW), 1.0f / float(p.viewportH),
+            const float cb[4] = { 1.0f / float(sw), 1.0f / float(sh),
                                   p.taaHistoryValid ? HE::kTaaHistoryBlend : 0.0f, 0.0f };
             p.updatePostFxCB(cb);
             p.context->OMSetRenderTargets(1, p.taaHistoryRTV[cur].GetAddressOf(), nullptr);
@@ -8914,7 +10611,7 @@ void D3D11Renderer::DrawViewportFrame()
             if (!s_taaLogged)
             {
                 s_taaLogged = true;
-                HE_LOG_INFO(RHI, "D3D11Renderer: TAA resolve active (%ux%u)", p.viewportW, p.viewportH);
+                HE_LOG_INFO(RHI, "D3D11Renderer: TAA resolve active (%ux%u)", sw, sh);
             }
             // This frame's result IS next frame's history: flip the ping-pong.
             aaSrc = p.taaHistorySRV[cur].Get();
@@ -8924,19 +10621,64 @@ void D3D11Renderer::DrawViewportFrame()
 
         // AA resolve: ldrSRV (or the TAA result) → viewportRTV (final output
         // sampled by ImGui). Always drawn — the method only picks the pixel
-        // shader; TAA's slot is the sharpen the temporal blur asks for.
+        // shader; TAA's slot is the sharpen the temporal blur asks for. FSR 1: into fsr1InRTV at the scene size.
         { D3D11RendererImpl::GpuPassScope _aaTimer(&p, aaTaa ? "TAA Sharpen" : "AA");
-          const float cb[4] = { 1.0f / float(p.viewportW),
-                                1.0f / float(p.viewportH), aaTaa ? p.aaSharpness : 0.0f, 0 };
+          const float cb[4] = { 1.0f / float(sw),
+                                1.0f / float(sh), aaTaa ? p.aaSharpness : 0.0f, 0 };
           p.updatePostFxCB(cb);
-          p.context->OMSetRenderTargets(1, p.viewportRTV.GetAddressOf(), nullptr);
+          p.context->OMSetRenderTargets(1, fsr1 ? p.fsr1InRTV.GetAddressOf() : p.viewportRTV.GetAddressOf(), nullptr);
           p.context->PSSetShader(aaTaa                             ? p.taaSharpenPS.Get()
-                               : p.aaMethod == HE::AAMethod::Off  ? p.aaBlitPS.Get()
+                               : p.aaMethod == HE::AAMethod::Off
+                              || p.aaMethod == HE::AAMethod::DLSS ? p.aaBlitPS.Get()   // DLSS resolved it already
                                : p.aaMethod == HE::AAMethod::SMAA ? p.smaaPS.Get()
                                                                   : p.fxaaPS.Get(), nullptr, 0);
           p.context->PSSetShaderResources(0, 1, &aaSrc);
           p.context->Draw(3, 0);
           ID3D11RenderTargetView* n = nullptr; p.context->OMSetRenderTargets(1, &n, nullptr); }
+
+        // AMD FSR 1: fsr1In → EASU → fsr1Mid → RCAS → viewportTex (AMD's order: after the AA, on the LDR image).
+        // HE_FSR1_EASU=0 / HE_FSR1_RCAS=0 swap a pass for the plain linear blit (aaBlitPS): the witness's bilinear
+        // stretch of the same frame, and RCAS out of an EASU comparison.
+        if (fsr1)
+        {
+            D3D11RendererImpl::GpuPassScope _fsr1Timer(&p, "FSR 1");
+            static const bool s_noEasu = [] { const char* e = std::getenv("HE_FSR1_EASU"); return e && *e == '0'; }();
+            static const bool s_noRcas = [] { const char* e = std::getenv("HE_FSR1_RCAS"); return e && *e == '0'; }();
+            const uint32_t w = p.viewportW, h = p.viewportH;
+            if (p.fsr1Logged[0] != sw || p.fsr1Logged[1] != sh || p.fsr1Logged[2] != w || p.fsr1Logged[3] != h)
+            {
+                p.fsr1Logged[0] = sw; p.fsr1Logged[1] = sh; p.fsr1Logged[2] = w; p.fsr1Logged[3] = h;
+                HE_LOG_INFO(RHI, "D3D11Renderer: FSR 1 (EASU + RCAS) %ux%u -> %ux%u", sw, sh, w, h);
+            }
+            auto pass = [&](bool fsr1Pass, ID3D11PixelShader* ps, const void* con, size_t conBytes,
+                            ID3D11ShaderResourceView* src, ID3D11RenderTargetView* dst) {
+                if (fsr1Pass)
+                {
+                    D3D11_MAPPED_SUBRESOURCE mr{};
+                    if (SUCCEEDED(p.context->Map(p.fsr1CB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mr)))
+                    {
+                        std::memset(mr.pData, 0, 64);
+                        std::memcpy(mr.pData, con, conBytes);
+                        p.context->Unmap(p.fsr1CB.Get(), 0);
+                    }
+                    p.context->PSSetConstantBuffers(0, 1, p.fsr1CB.GetAddressOf());
+                }
+                else
+                    p.context->PSSetConstantBuffers(0, 1, p.postFxCB.GetAddressOf());
+                p.context->OMSetRenderTargets(1, &dst, nullptr);
+                p.context->PSSetShader(fsr1Pass ? ps : p.aaBlitPS.Get(), nullptr, 0);
+                p.context->PSSetShaderResources(0, 1, &src);
+                p.context->Draw(3, 0);
+                ID3D11RenderTargetView* none = nullptr; p.context->OMSetRenderTargets(1, &none, nullptr);
+                ID3D11ShaderResourceView* noSrv = nullptr; p.context->PSSetShaderResources(0, 1, &noSrv);
+            };
+            p.context->RSSetViewports(1, &uivp);
+            const HE::Fsr1::EasuConstants ec = HE::Fsr1::easu(float(sw), float(sh), float(sw), float(sh), float(w), float(h));
+            pass(!s_noEasu, p.fsr1EasuPS.Get(), &ec, sizeof(ec), p.fsr1InSRV.Get(), p.fsr1MidRTV.Get());
+            const HE::Fsr1::RcasConstants rc = HE::Fsr1::rcas(HE::Fsr1::rcasStops(p.aaSharpness));
+            pass(!s_noRcas, p.fsr1RcasPS.Get(), &rc, sizeof(rc), p.fsr1MidSRV.Get(), p.viewportRTV.Get());
+            p.context->PSSetConstantBuffers(0, 1, p.postFxCB.GetAddressOf());
+        }
 
         // Clear stale bindings, restore scene pipeline state for any future draws.
         // t0..t2: the history the sharpen just read is next frame's resolve target.
@@ -8948,14 +10690,38 @@ void D3D11Renderer::DrawViewportFrame()
 
     // UI canvas pass: draw onto the final composited viewport target (after tonemap/FXAA).
     p.context->OMSetRenderTargets(1, p.viewportRTV.GetAddressOf(), nullptr);
-    p.context->RSSetViewports(1, &vvp);
+    p.context->RSSetViewports(1, &uivp);
     p.renderUIPass(p.context.Get(), static_cast<int>(p.viewportW), static_cast<int>(p.viewportH),
                    m_contentManager);
     { ID3D11RenderTargetView* n = nullptr; p.context->OMSetRenderTargets(1, &n, nullptr); }
 }
 
+// HE_RVT_MEMLOG=1: this process's own video memory (DXGI's CurrentUsage, not the whole machine's) at named points, for the RVT
+// memory work (Thema 333). Off by default; one query is a few microseconds.
+static void rvtMemLog(ID3D11Device* dev, const char* tag)
+{
+    static const bool on = [] { const char* e = std::getenv("HE_RVT_MEMLOG"); return e && *e && *e != '0'; }();
+    if (!on || !dev) return;
+    Microsoft::WRL::ComPtr<IDXGIDevice> dd;
+    Microsoft::WRL::ComPtr<IDXGIAdapter> ad;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> ad3;
+    if (FAILED(dev->QueryInterface(IID_PPV_ARGS(&dd))) || FAILED(dd->GetAdapter(&ad)) || FAILED(ad.As(&ad3))) return;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi{};
+    if (FAILED(ad3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi))) return;
+    HE_LOG_INFO(RHI, "D3D11Renderer: VRAM of this process at %s: %.1f MB", tag, double(mi.CurrentUsage) / (1024.0 * 1024.0));
+}
+
 void D3D11Renderer::Render()
 {
+    {
+        static unsigned s_memFrame = 0;
+        ++s_memFrame;
+        if (s_memFrame == 2 || (s_memFrame % 120 == 0 && s_memFrame <= 600))
+        {
+            char tag[48]; std::snprintf(tag, sizeof(tag), "render frame %u", s_memFrame);
+            rvtMemLog(m_impl->device.Get(), tag);
+        }
+    }
     auto& p = *m_impl;
     // Last frame's draw list was the last to name these; this frame's names the live SRV.
     p.retiredViewportSRVs.clear();
@@ -8965,6 +10731,7 @@ void D3D11Renderer::Render()
     p.m_wallTime = static_cast<float>(SDL_GetTicks()) * 0.001f;
     p.counters = D3D11RendererImpl::FrameCounters{};
     p.gpuTimerBeginFrame();
+    UpdateRvtCold();   // RVT cold pages (Thema 333 step 9): a real frame only, never RenderSceneImage's still
     const float bgColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 
     // The packaged game (SetSwapchainPostProcessing): the post chain — HDR,
@@ -8988,7 +10755,8 @@ void D3D11Renderer::Render()
                         && bbDesc.SampleDesc.Count == 1 && bbDesc.Width > 0 && bbDesc.Height > 0;
     if (gameChain)
     {
-        if (!p.gameViewport || p.viewportW != bbDesc.Width || p.viewportH != bbDesc.Height)
+        if (!p.gameViewport || p.viewportW != bbDesc.Width || p.viewportH != bbDesc.Height
+            || p.sceneW != p.sceneSizeFor(bbDesc.Width) || p.sceneH != p.sceneSizeFor(bbDesc.Height))   // the render scale changed
         {
             p.createViewportRT(bbDesc.Width, bbDesc.Height);
             p.gameViewport = true;
@@ -9014,11 +10782,14 @@ void D3D11Renderer::Render()
 
     // Recreate the viewport RT if the editor requested a different size.
     if (!gameChain && p.viewportReqW > 0 && p.viewportReqH > 0 &&
-        (p.viewportReqW != p.viewportW || p.viewportReqH != p.viewportH))
+        (p.viewportReqW != p.viewportW || p.viewportReqH != p.viewportH
+         || p.sceneW != p.sceneSizeFor(p.viewportReqW) || p.sceneH != p.sceneSizeFor(p.viewportReqH)))
         p.createViewportRT(p.viewportReqW, p.viewportReqH);
 
     const bool useViewport = !gameChain && p.viewportRTV && p.viewportDSV;
 
+    // Motion blur runs in, and its previous camera moves with, these real frames only (not a still or an RVT page).
+    p.mbRealFrame = gameFrame || useViewport;
     if (gameFrame)
     {
         DrawViewportFrame();
@@ -9057,6 +10828,13 @@ void D3D11Renderer::Render()
         DrawScene(p.width, p.height);
         // UI canvas pass: swapchain RT + scene viewport already bound.
         p.renderUIPass(p.context.Get(), p.width, p.height, m_contentManager);
+    }
+    // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
+    if (p.mbRealFrame)
+    {
+        p.mbPrevViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        p.mbHasPrev      = true;
+        p.mbRealFrame    = false;   // a still taken before the next Render() is not one
     }
 
     if (m_overlayCallback)
@@ -9112,11 +10890,30 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     // chain SSR needs — false only if a TAA shader failed to compile. Only the
     // direct swapchain fallback renders unjittered (taaFrame).
     c.supportsTemporalAA = m_impl->postFxReady && m_impl->taaReady();
+    // DLSS at the viewport size (DLAA) on TAA's inputs; no render scale on D3D11, so no upscaling modes.
+    c.supportsDLSS = c.supportsTemporalAA && HE::StreamlineDlss::instance().available();
+    c.supportsAntiLag = m_impl->antiLag.available();   // AMD Anti-Lag 2 (SetLowLatencyMode)
+    // Render scale through FSR 1 at the end of the post chain (sceneSizeFor); DLSS stays DLAA, at the viewport size.
+    c.supportsRenderScale = m_impl->postFxReady && m_impl->fsr1Ready();
     // Deferred (Thema 150): the G-buffer + resolve built at init. Like SSR/TAA
     // it lives on the viewport frame's HDR target (editor viewport and the
     // packaged game's swapchain chain); the direct-swapchain branch without an
     // HDR target and the world previews stay forward.
     c.supportsDeferredRendering = m_impl->postFxReady && m_impl->deferredReady;
+    c.supportsRawCapture        = m_impl->postFxReady;   // RenderSceneImage's rawOutput rides the tonemap pass
+    c.supportsRvt               = m_impl->postFxReady;   // the page is a raw capture copied into the pool
+    // The tile landscape's ground in the shadow layers: written, not run (see renderDepthLayer). Said only with the switch on.
+    c.landscapePassMask         = HE::landscapeD3dPassesOn() ? (kLandscapePassShadow | kLandscapePassSsao | kLandscapePassGBuffer | kLandscapePassGi | kLandscapePassVelocity) : 0u;
+    c.landscapeCoarseRevision   = true;   // D3D11Landscape.cpp: new coarse and far images, the atlas stays
+    c.landscapeMaterial         = m_impl->m_matReady;   // drawDC with lsDraw: the ground through its material's landscape variant
+    c.landscapeRvt              = c.landscapeMaterial && c.supportsRvt;   // SetRvtTileGround, rvtTileGround pages (drawGroundMaterial)
+    c.landscapeRvtFarTier       = c.landscapeRvt;   // SetRvtTileGroundFar
+    c.landscapeSkirts           = true;             // D3D11Landscape::draw / drawPatches (forEachLandscapeSkirt)
+    c.landscapeGroundImage      = c.landscapeRvt;   // rvtTileGround without a slot read back (the far image's bake; drawGroundMaterial)
+    // Froxel volumetric fog (Thema 225 step 8): Inject/Integrate/Apply compiled and
+    // the HeFogVol/dummy resources built at Initialize. False leaves the analytic
+    // height-fog (applyFog/uFog) running everywhere, byte-identical to before.
+    c.supportsVolumetricFog     = m_impl->fogPipelinesOk;
     return c;
 }
 
@@ -9222,6 +11019,728 @@ bool D3D11Renderer::CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& outW, 
     return true;
 }
 
+// ─── Runtime Virtual Texture page pool (Thema 333) ────────────────────────────
+// One layer of the pool as `count` slices (Thema 333). Typeless RGBA8, so a UNORM page copies in and the view decides
+// sRGB or not. `rg` (Thema 333 step 10, layer 1/2 only, HE_RVT_PACK): two channels instead of four — RENDER_TARGET
+// as well, because the pack pass (below) is the only way data gets into it (a format change rules out a plain copy).
+static bool makeRvtPoolLayer(D3D11RendererImpl& p, int layer, uint32_t count, uint32_t pagePx, bool rg,
+                             ComPtr<ID3D11Texture2D>& tex, ComPtr<ID3D11ShaderResourceView>& srv)
+{
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = pagePx;
+    td.MipLevels  = 1;
+    td.ArraySize  = count;
+    td.Format     = rg ? DXGI_FORMAT_R8G8_TYPELESS : DXGI_FORMAT_R8G8B8A8_TYPELESS;
+    td.SampleDesc.Count = 1;
+    td.Usage      = D3D11_USAGE_DEFAULT;
+    td.BindFlags  = D3D11_BIND_SHADER_RESOURCE | (rg ? D3D11_BIND_RENDER_TARGET : 0);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = rg ? DXGI_FORMAT_R8G8_UNORM : (layer == 0 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM);
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Texture2DArray.MipLevels = 1;
+    sd.Texture2DArray.ArraySize = count;
+    return SUCCEEDED(p.device->CreateTexture2D(&td, nullptr, &tex)) &&
+           SUCCEEDED(p.device->CreateShaderResourceView(tex.Get(), &sd, &srv));
+}
+
+// The copy of a finished page into a two-channel layer: rvtPageTex (RGBA8) cannot land in an RG8 slice with
+// CopySubresourceRegion (the format changes), so a fullscreen triangle reads it with Load (exact: an 8-bit value
+// round-trips through float unchanged, like Metal's rvtPack compute kernel) and writes the two kept channels.
+// mode 1 = normal (x, z = R, B of the page), mode 2 = surface (AO, roughness = R, G of the page).
+static const char* kRvtPackHLSL = R"(
+struct VSOut { float4 pos : SV_Position; };
+VSOut VSMain(uint id : SV_VertexID)
+{
+    VSOut o;
+    o.pos.x = float((id << 1) & 2) * 2.0 - 1.0;
+    o.pos.y = 1.0 - float(id & 2) * 2.0;
+    o.pos.z = 0.0;
+    o.pos.w = 1.0;
+    return o;
+}
+Texture2D rvtPackSrc : register(t0);
+cbuffer RvtPackCB : register(b0) { uint rvtPackMode; uint3 rvtPackPad; }
+float2 PSMain(VSOut i) : SV_Target
+{
+    float4 c = rvtPackSrc.Load(int3(i.pos.xy, 0));
+    return rvtPackMode == 1u ? c.rb : c.rg;
+}
+)";
+
+// Built lazily, once (a failure sticks for the renderer's lifetime — RenderRvtPage falls back to "page not packed,
+// not written" rather than retrying every page).
+static bool ensureRvtPackPipeline(D3D11RendererImpl& p)
+{
+    if (p.rvtPackVS && p.rvtPackPS) return true;
+    if (p.rvtPackTried) return false;
+    p.rvtPackTried = true;
+    ComPtr<ID3DBlob> vsBlob, psBlob, err;
+    if (FAILED(timedD3DCompile(kRvtPackHLSL, strlen(kRvtPackHLSL), "rvtPackVS", nullptr, nullptr,
+                          "VSMain", "vs_5_0", 0, 0, &vsBlob, &err)))
+    {
+        HE_LOG_ERROR(RHI, "%s", (std::string("D3D11Renderer: RVT page pack VS compile failed: ")
+            + (err ? static_cast<const char*>(err->GetBufferPointer()) : "")).c_str());
+        return false;
+    }
+    if (FAILED(timedD3DCompile(kRvtPackHLSL, strlen(kRvtPackHLSL), "rvtPackPS", nullptr, nullptr,
+                          "PSMain", "ps_5_0", 0, 0, &psBlob, &err)))
+    {
+        HE_LOG_ERROR(RHI, "%s", (std::string("D3D11Renderer: RVT page pack PS compile failed: ")
+            + (err ? static_cast<const char*>(err->GetBufferPointer()) : "")).c_str());
+        return false;
+    }
+    if (FAILED(p.device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &p.rvtPackVS))
+        || FAILED(p.device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &p.rvtPackPS)))
+    {
+        p.rvtPackVS.Reset(); p.rvtPackPS.Reset();
+        HE_LOG_ERROR(RHI, "%s", "D3D11Renderer: RVT page pack shader-object creation failed");
+        return false;
+    }
+    D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(p.device->CreateBuffer(&cbd, nullptr, &p.rvtPackCB))) { p.rvtPackVS.Reset(); p.rvtPackPS.Reset(); return false; }
+    D3D11_RASTERIZER_DESC rd{}; rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+    if (FAILED(p.device->CreateRasterizerState(&rd, &p.rvtPackRS)))
+    { p.rvtPackVS.Reset(); p.rvtPackPS.Reset(); p.rvtPackCB.Reset(); return false; }
+    return true;
+}
+
+// The pack draw itself: rvtPageSRV (the just-finished page, RGBA8) into one slice of the RG8 pool array. Caller
+// (RenderRvtPage) has already set rvtPagePass = false and still owns the saved previous RTV/viewport — it restores
+// those; this only has to restore what IT touches that the caller does not already save (raster/blend/depth state).
+static void packRvtPage(D3D11RendererImpl& p, int layer, uint32_t hotSlice, uint32_t px)
+{
+    D3D11_RENDER_TARGET_VIEW_DESC rd{};
+    rd.Format = DXGI_FORMAT_R8G8_UNORM;
+    rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+    rd.Texture2DArray.MipSlice = 0;
+    rd.Texture2DArray.FirstArraySlice = hotSlice;
+    rd.Texture2DArray.ArraySize = 1;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(p.device->CreateRenderTargetView(p.rvtPool[layer].Get(), &rd, &rtv))) return;
+
+    D3D11_MAPPED_SUBRESOURCE mp{};
+    if (SUCCEEDED(p.context->Map(p.rvtPackCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mp)))
+    {
+        const uint32_t mode[4] = { layer == 1 ? 1u : 2u, 0, 0, 0 };
+        std::memcpy(mp.pData, mode, sizeof(mode));
+        p.context->Unmap(p.rvtPackCB.Get(), 0);
+    }
+
+    ComPtr<ID3D11RasterizerState> prevRS;
+    p.context->RSGetState(&prevRS);
+    ComPtr<ID3D11BlendState> prevBlend;
+    FLOAT prevBlendFactor[4];
+    UINT prevSampleMask;
+    p.context->OMGetBlendState(&prevBlend, prevBlendFactor, &prevSampleMask);
+    ComPtr<ID3D11DepthStencilState> prevDSS;
+    UINT prevStencilRef;
+    p.context->OMGetDepthStencilState(&prevDSS, &prevStencilRef);
+
+    ID3D11RenderTargetView* rtvRaw = rtv.Get();
+    p.context->OMSetRenderTargets(1, &rtvRaw, nullptr);
+    D3D11_VIEWPORT vp{}; vp.Width = vp.Height = static_cast<float>(px); vp.MaxDepth = 1.0f;
+    p.context->RSSetViewports(1, &vp);
+    p.context->RSSetState(p.rvtPackRS.Get());
+    p.context->IASetInputLayout(nullptr);
+    p.context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    p.context->VSSetShader(p.rvtPackVS.Get(), nullptr, 0);
+    p.context->PSSetShader(p.rvtPackPS.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srvRaw = p.rvtPageSRV.Get();
+    p.context->PSSetShaderResources(0, 1, &srvRaw);
+    ID3D11Buffer* cbRaw = p.rvtPackCB.Get();
+    p.context->PSSetConstantBuffers(0, 1, &cbRaw);
+    p.context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+    p.context->OMSetDepthStencilState(nullptr, 0);
+    p.context->Draw(3, 0);
+
+    { ID3D11ShaderResourceView* none = nullptr; p.context->PSSetShaderResources(0, 1, &none); }
+    p.context->RSSetState(prevRS.Get());
+    p.context->OMSetBlendState(prevBlend.Get(), prevBlendFactor, prevSampleMask);
+    p.context->OMSetDepthStencilState(prevDSS.Get(), prevStencilRef);
+}
+
+// The arrays hold `rvtAlloc` slices; a page for a slot beyond that grows them (a new array, the old slices copied across on the GPU,
+// the old array dropped: D3D11 keeps a resource alive while a queued command still uses it). The manager hands out slots from 0
+// upwards and reuses freed ones (the highest slot in use never exceeds the peak page count), so a scene that needs 70 pages holds ~100
+// instead of the configured 512.
+// HE_RVT_GROW=0 allocates the whole pool at once (the A/B and the reference of the old behaviour).
+static bool ensureRvtSlot(D3D11RendererImpl& p, uint32_t slot)
+{
+    if (slot < p.rvtAlloc) return true;
+    if (slot >= p.rvtSlots) return false;
+    const uint32_t grown = std::min(p.rvtSlots, std::max((slot + 32u) & ~31u, p.rvtAlloc + p.rvtAlloc / 2));
+    for (int layer = 0; layer < 3; ++layer)
+    {
+        ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv;
+        if (!makeRvtPoolLayer(p, layer, grown, p.rvtPagePx, p.rvtPack && layer > 0, tex, srv)) return false;
+        for (uint32_t i = 0; i < p.rvtAlloc; ++i)
+            p.context->CopySubresourceRegion(tex.Get(), D3D11CalcSubresource(0, i, 1), 0, 0, 0,
+                                             p.rvtPool[layer].Get(), D3D11CalcSubresource(0, i, 1), nullptr);
+        p.rvtPool[layer] = std::move(tex);
+        p.rvtPoolSRV[layer] = std::move(srv);
+    }
+    // A released texture does NOT leave video memory on D3D11 (measured, Thema 333): the old array stays in the driver's cache for good,
+    // and every later growth adds its full size on top (16 -> 24 -> 36 -> 54 -> 81 pages cost 6 + 10 + 14 + 21 MB, not the net 17).
+    // Unbind it (the context may hold the view), submit what touched it, and have the driver give its cached allocations back.
+    { ID3D11ShaderResourceView* none[4] = {}; p.context->PSSetShaderResources(HE::kRvtTableBinding, 4, none); }
+    p.context->Flush();
+    {
+        ComPtr<IDXGIDevice3> dxgi3;
+        if (SUCCEEDED(p.device.As(&dxgi3))) dxgi3->Trim();
+    }
+    HE_LOG_INFO(RHI, "D3D11Renderer: RVT pool grew %u -> %u of %u pages (%.0f MB, %s)", p.rvtAlloc, grown, p.rvtSlots,
+                double(grown) * p.rvtPagePx * p.rvtPagePx * (p.rvtPack ? 8.0 : 12.0) / (1024.0 * 1024.0),
+                p.rvtPack ? "RGBA8 + RG8 + RG8" : "RGBA8 x 3");
+    p.rvtAlloc = grown;
+    return true;
+}
+
+// ── Cold pages (Thema 333 step 9, D3D11 counterpart of Metal's step 6j): a page not repainted for HE_RVT_COLD_AFTER
+// real frames is read back from its hot slice, BC7-encoded on a worker thread and kept in a second, slot-indexed array
+// set (one quarter the bytes); its hot slice goes back to the free list so the HOT arrays can stay small. A page's
+// manager-given slot is therefore no longer the same thing as a hot array index; the cold arrays, unlike the hot ones,
+// are indexed by slot directly (no further compaction — three BC7 arrays cost little next to the hot BGRA ones).
+static bool makeRvtColdLayer(D3D11RendererImpl& p, int layer, uint32_t count, uint32_t pagePx,
+                              ComPtr<ID3D11Texture2D>& tex, ComPtr<ID3D11ShaderResourceView>& srv)
+{
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = td.Height = pagePx;
+    td.MipLevels = 1;
+    td.ArraySize = count;
+    td.Format    = layer == 0 ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage     = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = td.Format;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+    sd.Texture2DArray.MipLevels = 1;
+    sd.Texture2DArray.ArraySize = count;
+    return SUCCEEDED(p.device->CreateTexture2D(&td, nullptr, &tex)) &&
+           SUCCEEDED(p.device->CreateShaderResourceView(tex.Get(), &sd, &srv));
+}
+
+static bool ensureRvtColdSlot(D3D11RendererImpl& p, uint32_t slot)
+{
+    if (slot < p.rvtColdAlloc) return true;
+    if (slot >= p.rvtSlots) return false;
+    const uint32_t grown = std::min(p.rvtSlots, std::max((slot + 32u) & ~31u, p.rvtColdAlloc + std::max(32u, p.rvtColdAlloc / 2)));
+    for (int layer = 0; layer < 3; ++layer)
+    {
+        ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv;
+        if (!makeRvtColdLayer(p, layer, grown, p.rvtPagePx, tex, srv)) return false;
+        for (uint32_t i = 0; i < p.rvtColdAlloc; ++i)
+            p.context->CopySubresourceRegion(tex.Get(), D3D11CalcSubresource(0, i, 1), 0, 0, 0,
+                                             p.rvtCold[layer].Get(), D3D11CalcSubresource(0, i, 1), nullptr);
+        p.rvtCold[layer] = std::move(tex);
+        p.rvtColdSRV[layer] = std::move(srv);
+    }
+    HE_LOG_INFO(RHI, "D3D11Renderer: RVT cold pool grew %u -> %u of %u pages (%.1f MB, BC7)", p.rvtColdAlloc, grown, p.rvtSlots,
+                double(grown) * HE::blockEncodedBytes(p.rvtPagePx, p.rvtPagePx) * 3.0 / (1024.0 * 1024.0));
+    p.rvtColdAlloc = grown;
+    return true;
+}
+
+// The hot slice of a manager slot, taking one from the free list (or growing the hot arrays) when it has none.
+static uint32_t rvtHotFor(D3D11RendererImpl& p, uint32_t slot)
+{
+    if (p.rvtSlotHot[slot] >= 0) return uint32_t(p.rvtSlotHot[slot]);
+    if (p.rvtHotFree.empty())
+    {
+        const uint32_t before = p.rvtAlloc;
+        if (!ensureRvtSlot(p, before) || p.rvtAlloc <= before) return 0xFFFFFFFFu;
+        for (uint32_t i = p.rvtAlloc; i-- > before;) p.rvtHotFree.push_back(i);
+    }
+    const uint32_t hot = p.rvtHotFree.back();
+    p.rvtHotFree.pop_back();
+    p.rvtSlotHot[slot] = int32_t(hot);
+    ++p.rvtStateVer;
+    return hot;
+}
+
+// The table the shader reads: the manager's entries (slot | effective mip << 24) with each slot rewritten to say which
+// array and which slice — a hot page is its hot slice, a cold page is bit 23 plus its slot (the cold arrays are indexed
+// by slot). D3D11's single immediate context orders a CPU UpdateSubresource against later draws in the same context
+// correctly by itself (unlike Metal's parallel command buffers), so — unlike MetalRenderer::UploadRvtTable — this
+// updates the EXISTING texture in place; no new texture/no tear to guard against here.
+// The manager sets its table once a frame while pages arrive, and a 100 km volume's is 2048^2 entries plus mips: the rewrite
+// looks each slot up once (not a branch chain per entry) into a buffer the table keeps, not a fresh 16 MB one per call (6.5 ->
+// 5.2 ms a frame in a flight over the 100 km test world, 27.11.; the rewrite itself is ~3 ms of it, the copy ~1).
+static void uploadRvtTable(D3D11RendererImpl& p, D3D11RendererImpl::RvtTable& t)
+{
+    if (t.src.empty() || !t.tex) return;
+    std::vector<uint32_t> slotMap(p.rvtSlots);
+    for (uint32_t s = 0; s < p.rvtSlots; ++s)
+        slotMap[s] = p.rvtSlotCold[s] ? (0x800000u | s) : p.rvtSlotHot[s] >= 0 ? uint32_t(p.rvtSlotHot[s]) : 0xFFFFFFFFu;
+    std::vector<uint32_t>& mapped = t.mapped;
+    for (size_t m = 0; m < t.src.size(); ++m)
+    {
+        const std::vector<uint32_t>& in = t.src[m];
+        mapped.resize(in.size());
+        for (size_t i = 0; i < in.size(); ++i)
+        {
+            const uint32_t e = in[i], slot = e & 0xFFFFFFu;
+            const uint32_t to = (e == 0xFFFFFFFFu || slot >= p.rvtSlots) ? 0xFFFFFFFFu : slotMap[slot];
+            mapped[i] = to == 0xFFFFFFFFu ? to : (e & 0xFF000000u) | to;   // never painted here: no page
+        }
+        const uint32_t ms = t.side >> m;
+        p.context->UpdateSubresource(t.tex.Get(), static_cast<UINT>(m), nullptr, mapped.data(), ms * sizeof(uint32_t), 0);
+    }
+    t.stateVer = p.rvtStateVer;
+}
+
+// The encode jobs and the readbacks still on their way to them. A readback in flight is a STAGING texture per layer
+// plus an EVENT query: D3D11's immediate-context Map() blocks until the GPU catches up, so the render thread polls the
+// query (GetData with DONOTFLUSH) instead of mapping right away — the same page-fence idea Metal's completion handler
+// gives for free. The BC7 encode of a mapped page runs as a Low-priority job on the engine's pool (JobSystem.h), so it
+// shares the cores with the frame's other work instead of a thread of its own, and the pool's Low cap keeps workers
+// free for the frame.
+struct D3D11RendererImpl::RvtColdWork
+{
+    struct Todo   { uint32_t slot, ver; std::vector<uint8_t> rgba[3]; };
+    struct Done   { uint32_t slot, ver; std::vector<uint8_t> blocks[3]; };
+    struct Flight { uint32_t slot, ver; ComPtr<ID3D11Texture2D> staging[3]; ComPtr<ID3D11Query> query; };
+    std::mutex              mutex;   // guards `done`, the only thing a pool worker touches
+    std::deque<Done>        done;
+    std::vector<Flight>     flights;
+    std::vector<HE::JobHandle> jobs;   // render thread only: the encodes not yet pruned, so stop() can cancel and join them
+    uint32_t                pagePx = 0;
+
+    void start(uint32_t px) { pagePx = px; }
+
+    void submit(Todo&& todo)
+    {
+        HE::JobDesc desc;
+        desc.name = "D3D11::RvtColdEncode";
+        desc.priority = HE::JobPriority::Low;
+        jobs.push_back(globalPool().schedule([this, job = std::move(todo)] {
+            Done out; out.slot = job.slot; out.ver = job.ver;
+            bool ok = true;
+            for (int layer = 0; layer < 3 && ok; ++layer)
+                ok = HE::encodeBlocks(HE::BlockFormat::Bc7, job.rgba[layer].data(), pagePx, pagePx, /*srgb=*/false,
+                                      /*quality=*/0, out.blocks[layer]);
+            if (!ok) out.blocks[0].clear();   // an empty result: the page stays hot
+            std::lock_guard<std::mutex> lock(mutex);
+            done.push_back(std::move(out));
+        }, std::move(desc)));
+    }
+    // Drops the handles of encodes that have finished (their result is in `done` or was cancelled).
+    void pruneJobs()
+    {
+        std::erase_if(jobs, [](const HE::JobHandle& h) { return h.finished(); });
+    }
+    void stop()
+    {
+        // The jobs capture `this`: nothing may still run when it goes. A queued one ends Cancelled, a running one is waited for.
+        for (HE::JobHandle& h : jobs) h.cancel();
+        for (HE::JobHandle& h : jobs) h.wait();
+        jobs.clear();
+        flights.clear();   // ComPtr releases the staging textures/queries
+    }
+    ~RvtColdWork() { stop(); }
+};
+
+D3D11RendererImpl::~D3D11RendererImpl() { delete rvtWork; }
+
+bool D3D11Renderer::CreateRvtPool(uint32_t slots, uint32_t pagePx)
+{
+    auto& p = *m_impl;
+    DestroyRvtPool();
+    if (!p.device || !p.postFxReady || slots == 0 || slots > 2048 || pagePx < 8 || pagePx > 1024) return false;
+    static const bool s_grow = [] { const char* e = std::getenv("HE_RVT_GROW"); return !(e && *e == '0'); }();
+    const uint32_t first = s_grow ? std::min(slots, 64u) : slots;
+    static const bool packWanted = [] { const char* e = std::getenv("HE_RVT_PACK"); return !(e && *e == '0'); }();
+    p.rvtPack = packWanted;
+    for (int layer = 0; layer < 3; ++layer)
+    {
+        if (!makeRvtPoolLayer(p, layer, first, pagePx, p.rvtPack && layer > 0, p.rvtPool[layer], p.rvtPoolSRV[layer]))
+        {
+            DestroyRvtPool();
+            return false;
+        }
+    }
+    p.rvtAlloc = first;
+    p.rvtSlotHot.assign(slots, -1);
+    p.rvtSlotCold.assign(slots, 0);
+    p.rvtSlotBusy.assign(slots, 0);
+    p.rvtSlotVer.assign(slots, 0);
+    p.rvtSlotPainted.assign(slots, 0);
+    p.rvtHotFree.clear();
+    for (uint32_t i = first; i-- > 0;) p.rvtHotFree.push_back(i);   // pop_back hands out the lowest first
+    p.rvtColdOn = false;   // probed lazily in UpdateRvtCold, once the pool exists
+    {
+        D3D11_TEXTURE2D_DESC cd{};
+        cd.Width = cd.Height = pagePx;
+        cd.MipLevels = cd.ArraySize = 1;
+        cd.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        cd.SampleDesc.Count = 1;
+        cd.Usage = D3D11_USAGE_DEFAULT;
+        // SHADER_RESOURCE too (Thema 333 step 10): the RG8 pack pass reads the just-finished page back with this SRV
+        // (rvtPageSRV) — unused while HE_RVT_PACK=0, harmless to declare either way.
+        cd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_TEXTURE2D_DESC dd = cd;
+        dd.Format = DXGI_FORMAT_R24G8_TYPELESS;
+        dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_RENDER_TARGET_VIEW_DESC rd{};
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        bool ok = SUCCEEDED(p.device->CreateTexture2D(&cd, nullptr, &p.rvtPageTex))
+               && SUCCEEDED(p.device->CreateTexture2D(&dd, nullptr, &p.rvtPageDepth));
+        if (ok) { rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;      ok = SUCCEEDED(p.device->CreateRenderTargetView(p.rvtPageTex.Get(), &rd, &p.rvtPageRTV[0])); }
+        if (ok) { rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB; ok = SUCCEEDED(p.device->CreateRenderTargetView(p.rvtPageTex.Get(), &rd, &p.rvtPageRTV[1])); }
+        if (ok)
+        {
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // the pack pass reads layer>0's page, always drawn via rvtPageRTV[0] (UNORM, not sRGB)
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            sd.Texture2D.MipLevels = 1;
+            ok = SUCCEEDED(p.device->CreateShaderResourceView(p.rvtPageTex.Get(), &sd, &p.rvtPageSRV));
+        }
+        if (ok) p.createDepthViews(p.rvtPageDepth.Get(), p.rvtPageDSV, p.rvtPageDepthSRV);
+        if (!ok || !p.rvtPageDSV) { DestroyRvtPool(); return false; }
+    }
+    p.rvtSlots  = slots;
+    p.rvtPagePx = pagePx;
+    return true;
+}
+
+void D3D11Renderer::DestroyRvtPool()
+{
+    auto& p = *m_impl;
+    if (p.rvtWork) { p.rvtWork->stop(); delete p.rvtWork; p.rvtWork = nullptr; }
+    for (int layer = 0; layer < 3; ++layer) { p.rvtPoolSRV[layer].Reset(); p.rvtPool[layer].Reset(); }
+    for (int layer = 0; layer < 3; ++layer) { p.rvtColdSRV[layer].Reset(); p.rvtCold[layer].Reset(); }
+    p.rvtTables.clear();
+    p.rvtPageTex.Reset(); p.rvtPageRTV[0].Reset(); p.rvtPageRTV[1].Reset(); p.rvtPageSRV.Reset();
+    p.rvtPageDepth.Reset(); p.rvtPageDSV.Reset(); p.rvtPageDepthSRV.Reset();
+    p.rvtSlots = p.rvtAlloc = p.rvtPagePx = p.rvtColdAlloc = 0;
+    p.rvtColdOn = false;
+    p.rvtPack = false;   // the pack pipeline itself (rvtPackVS/PS/CB/RS) is renderer-lifetime, not pool-lifetime
+    p.rvtStateVer = 1;
+    p.rvtRealFrames = 0;
+    p.rvtSlotHot.clear(); p.rvtSlotCold.clear(); p.rvtSlotBusy.clear(); p.rvtSlotVer.clear(); p.rvtSlotPainted.clear();
+    p.rvtHotFree.clear();
+}
+
+// One virtual texture page (Thema 333): the scene, as it stands, drawn through ONE camera into the page-sized target and
+// copied into the pool. Not RenderSceneImage's frame: no viewport pair and no HDR/post set made and released per call,
+// no post chain (the target is UNORM, so the output merger clamps, and the sRGB view encodes layer 0). The draw is
+// DrawScene itself, so the landscape material binds exactly as it does on screen.
+bool D3D11Renderer::RenderRvtPage(const EditorCameraOverride& camera, uint32_t px)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.context || !p.rvtPageTex || px != p.rvtPagePx) return false;
+    if (camera.rvtLayer < 0 || camera.rvtLayer > 2 || camera.rvtSlot < 0 || uint32_t(camera.rvtSlot) >= p.rvtSlots) return false;
+
+    // What the frame reads that this changes, put back afterwards (RenderSceneImage's list, minus the viewport pair).
+    const EditorCameraOverride liveCam = m_editorCamera;
+    const bool  liveSsao = p.ssaoEnabled, liveSsr = p.ssrEnabled, liveGi = p.giEnabled, liveGiRefl = p.giReflEnabled, liveTaa = p.taaFrame;
+    const HE::RenderPath livePath = m_renderPath;
+    const D3D11RendererImpl::FrameCounters liveCounters = p.counters;
+    ComPtr<ID3D11RenderTargetView> prevRTV;
+    ComPtr<ID3D11DepthStencilView> prevDSV;
+    p.context->OMGetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.GetAddressOf());
+    UINT nvp = 1; D3D11_VIEWPORT prevVP{};
+    p.context->RSGetViewports(&nvp, &prevVP);
+
+    m_editorCamera = camera;
+    p.ssaoEnabled = p.ssrEnabled = p.giEnabled = p.giReflEnabled = p.taaFrame = false;
+    m_renderPath = HE::RenderPath::Forward;
+    // The three layers of a page are painted one after the other from the same camera over the same world: the first one
+    // walks the scene, the other two find the walk where it was left (RenderExtractor::beginFrame). The world is not
+    // edited in between (the layers differ only in rvtMaterial, which is applied after the walk).
+    if (camera.rvtLayer == 0) p.m_extractor.beginFrame();
+
+    ID3D11RenderTargetView* rtv = p.rvtPageRTV[camera.rvtLayer == 0 ? 1 : 0].Get();
+    const float bg[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    D3D11_VIEWPORT vp{}; vp.Width = vp.Height = static_cast<float>(px); vp.MaxDepth = 1.0f;
+    p.context->OMSetRenderTargets(1, &rtv, p.rvtPageDSV.Get());
+    p.context->ClearRenderTargetView(rtv, bg);
+    p.context->ClearDepthStencilView(p.rvtPageDSV.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    p.context->RSSetViewports(1, &vp);
+    p.rvtPagePass = true;
+    DrawScene(static_cast<int>(px), static_cast<int>(px));
+    p.rvtPagePass = false;
+    if (camera.rvtLayer == 2) p.m_extractor.endFrame();
+    { ID3D11RenderTargetView* n = nullptr; p.context->OMSetRenderTargets(1, &n, nullptr); }
+    {
+        const uint32_t slot = uint32_t(camera.rvtSlot);
+        if (camera.rvtLayer == 0)
+        {
+            // A new picture of this page: an encode of the old one is stale, a cold page is hot again, its age starts over.
+            ++p.rvtSlotVer[slot];
+            p.rvtSlotPainted[slot] = p.rvtRealFrames;
+        }
+        const uint32_t hotSlice = rvtHotFor(p, slot);
+        // Only clear the cold flag once a hot slice actually backs the slot — if the pool is full,
+        // the slot's BC7 data in rvtCold[] is still the last-known-good page and must stay readable.
+        if (camera.rvtLayer == 0 && hotSlice != 0xFFFFFFFFu && p.rvtSlotCold[slot])
+        {
+            p.rvtSlotCold[slot] = 0;
+            ++p.rvtStateVer;
+        }
+        if (hotSlice != 0xFFFFFFFFu)
+        {
+            const bool packed = p.rvtPack && camera.rvtLayer > 0;
+            if (!packed)
+                p.context->CopySubresourceRegion(p.rvtPool[camera.rvtLayer].Get(), D3D11CalcSubresource(0, hotSlice, 1), 0, 0, 0,
+                                                 p.rvtPageTex.Get(), 0, nullptr);
+            else if (ensureRvtPackPipeline(p) && p.rvtPageSRV)
+                packRvtPage(p, camera.rvtLayer, hotSlice, px);
+            else
+                HE_LOG_WARN(RHI, "D3D11Renderer: RVT page pack unavailable, slot %u layer %d not written this paint",
+                            slot, camera.rvtLayer);
+        }
+    }
+
+    p.context->OMSetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.Get());
+    if (nvp) p.context->RSSetViewports(1, &prevVP);
+    m_editorCamera = liveCam;
+    p.ssaoEnabled = liveSsao; p.ssrEnabled = liveSsr; p.giEnabled = liveGi; p.giReflEnabled = liveGiRefl; p.taaFrame = liveTaa;
+    m_renderPath = livePath;
+    p.counters = liveCounters;
+
+    return true;
+}
+
+void D3D11Renderer::ReleaseRvtConsumer(const HE::UUID& consumerMaterial)
+{
+    m_impl->rvtTables.erase(consumerMaterial);
+}
+
+bool D3D11Renderer::SetRvtPageTable(const HE::UUID& consumerMaterial, const std::vector<std::vector<uint32_t>>& mips)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.context || !p.rvtSlots || mips.empty() || mips.size() > 12) return false;
+    uint32_t side = 1;
+    while (uint64_t(side) * side < mips[0].size()) ++side;
+    if (uint64_t(side) * side != mips[0].size() || (side & (side - 1)) != 0 || side > 4096) return false;   // a power of two
+    for (size_t m = 0; m < mips.size(); ++m)
+    {
+        const uint32_t ms = side >> m;
+        if (ms == 0 || mips[m].size() != size_t(ms) * ms) return false;
+    }
+    D3D11RendererImpl::RvtTable& t = p.rvtTables[consumerMaterial];
+    if (!t.tex || t.side != side || t.mips != mips.size())
+    {
+        t.srv.Reset(); t.tex.Reset();
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = td.Height = side;
+        td.MipLevels = static_cast<UINT>(mips.size());
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_UINT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(p.device->CreateTexture2D(&td, nullptr, &t.tex)) ||
+            FAILED(p.device->CreateShaderResourceView(t.tex.Get(), nullptr, &t.srv)))
+        {
+            p.rvtTables.erase(consumerMaterial);
+            return false;
+        }
+        t.side = side;
+        t.mips = static_cast<uint32_t>(mips.size());
+    }
+    t.src = mips;
+    uploadRvtTable(p, t);
+    return true;
+}
+
+bool D3D11Renderer::ReadbackRvtPageTable(const HE::UUID& consumerMaterial, std::vector<std::vector<uint32_t>>& mips)
+{
+    auto& p = *m_impl;
+    const auto found = p.rvtTables.find(consumerMaterial);
+    if (found == p.rvtTables.end() || !found->second.tex) return false;
+    mips = found->second.src;   // the manager's form (what the witness compares against); the GPU texture holds the rewritten one
+    return true;
+}
+
+bool D3D11Renderer::ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_t>& rgba)
+{
+    auto& p = *m_impl;
+    // A cold page lives as BC7 blocks only: the witnesses read pages straight after painting them, hot.
+    if (layer < 0 || layer >= 3 || !p.rvtPool[layer] || slot >= p.rvtSlots || slot >= p.rvtSlotHot.size() || p.rvtSlotHot[slot] < 0)
+        return false;
+    const bool rg = p.rvtPack && layer > 0;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = desc.Height = p.rvtPagePx;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = rg ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(p.device->CreateTexture2D(&desc, nullptr, &staging))) return false;
+    p.context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, p.rvtPool[layer].Get(),
+                                     D3D11CalcSubresource(0, UINT(p.rvtSlotHot[slot]), 1), nullptr);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(p.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+    if (rg)
+    {
+        // Two channels in the pool: normal (x, z) comes back as R and B, the surface as R and G, the rest zero
+        // (RvtLayerChannels: layer 1 = 0x5, layer 2 = 0x3).
+        rgba.assign(static_cast<size_t>(p.rvtPagePx) * p.rvtPagePx * 4, 0);
+        const int gDst = layer == 1 ? 2 : 1;
+        for (uint32_t y = 0; y < p.rvtPagePx; ++y)
+        {
+            const uint8_t* row = src + static_cast<size_t>(y) * mapped.RowPitch;
+            for (uint32_t x = 0; x < p.rvtPagePx; ++x)
+            {
+                const size_t di = (static_cast<size_t>(y) * p.rvtPagePx + x) * 4;
+                rgba[di + 0] = row[x * 2 + 0];
+                rgba[di + gDst] = row[x * 2 + 1];
+                rgba[di + 3] = 255;
+            }
+        }
+    }
+    else
+    {
+        rgba.resize(static_cast<size_t>(p.rvtPagePx) * p.rvtPagePx * 4);
+        for (uint32_t y = 0; y < p.rvtPagePx; ++y)
+            std::memcpy(rgba.data() + static_cast<size_t>(y) * p.rvtPagePx * 4, src + static_cast<size_t>(y) * mapped.RowPitch,
+                        static_cast<size_t>(p.rvtPagePx) * 4);
+    }
+    p.context->Unmap(staging.Get(), 0);
+    return true;
+}
+
+uint32_t D3D11Renderer::RvtLayerChannels(int layer) const
+{
+    auto& p = *m_impl;
+    if (!p.rvtPack) return 0xFu;
+    return layer == 1 ? 0x5u : layer == 2 ? 0x3u : 0xFu;   // normal: R and B (x, z); surface: R and G; albedo: all
+}
+
+// Once per real frame (Render(), not RenderSceneImage/RenderRvtPage: those never call this): ages pages, harvests
+// finished encodes/readbacks, starts new readbacks for pages that stood still, re-uploads tables whose entries changed
+// temperature. Mirrors MetalRenderer::UpdateRvtCold (step 6j); D3D11 polls a query instead of a completion handler.
+void D3D11Renderer::UpdateRvtCold()
+{
+    auto& p = *m_impl;
+    if (!p.rvtSlots || !p.rvtPool[0]) return;
+    ++p.rvtRealFrames;
+
+    static const bool coldWanted = [] { const char* e = std::getenv("HE_RVT_COLD"); return !(e && *e == '0'); }();
+    if (!p.rvtColdOn && coldWanted)
+    {
+        std::vector<uint8_t> probe(16 * 16 * 4, 128), blocks;
+        p.rvtColdOn = HE::encodeBlocks(HE::BlockFormat::Bc7, probe.data(), 16, 16, false, 0, blocks);
+    }
+    if (!p.rvtColdOn) return;
+
+    // bc7enc's tables are a few KB (bc7enc_compress_block_init), nowhere near astcenc's ~40 MB context, so there is no
+    // Metal-style reason to wait for a big working set before compression starts: default 0 (always on once wanted).
+    static const uint32_t coldMin = [] { const char* e = std::getenv("HE_RVT_COLD_MIN"); return e && *e ? uint32_t(std::max(0, std::atoi(e))) : 0u; }();
+    const uint32_t hotUsed = p.rvtAlloc - uint32_t(p.rvtHotFree.size());
+    if (!p.rvtWork && hotUsed >= coldMin)
+    {
+        p.rvtWork = new D3D11RendererImpl::RvtColdWork();
+        p.rvtWork->start(p.rvtPagePx);
+        HE_LOG_INFO(RHI, "D3D11Renderer: RVT cold pool: %u hot pages in use, compressing the pages that stand still", hotUsed);
+    }
+    if (p.rvtWork)
+    {
+        static const uint64_t coldAfter = [] { const char* e = std::getenv("HE_RVT_COLD_AFTER"); return e && *e ? uint64_t(std::max(1, std::atoi(e))) : 120ull; }();
+        auto& w = *p.rvtWork;
+        const uint32_t px = p.rvtPagePx;
+        const size_t pageBytes = size_t(px) * px * 4;
+
+        // 1. Encodes that came back: the page goes cold if it was not painted again meanwhile.
+        std::deque<D3D11RendererImpl::RvtColdWork::Done> finished;
+        { std::lock_guard<std::mutex> lock(w.mutex); finished.swap(w.done); }
+        w.pruneJobs();
+        for (auto& d : finished)
+        {
+            p.rvtSlotBusy[d.slot] = 0;
+            if (d.blocks[0].empty() || d.ver != p.rvtSlotVer[d.slot] || p.rvtSlotHot[d.slot] < 0 || p.rvtSlotCold[d.slot]) continue;
+            if (!ensureRvtColdSlot(p, d.slot)) continue;
+            const uint32_t bx = (px + 3) / 4, rowPitch = bx * 16;
+            for (int layer = 0; layer < 3; ++layer)
+                p.context->UpdateSubresource(p.rvtCold[layer].Get(), D3D11CalcSubresource(0, d.slot, 1), nullptr,
+                                             d.blocks[layer].data(), rowPitch, 0);
+            p.rvtHotFree.push_back(uint32_t(p.rvtSlotHot[d.slot]));
+            p.rvtSlotHot[d.slot] = -1;
+            p.rvtSlotCold[d.slot] = 1;
+            ++p.rvtStateVer;
+        }
+
+        // 2. Readbacks whose GPU copy has finished (polled, never blocked): map, hand the RGBA bytes to an encode job.
+        for (auto it = w.flights.begin(); it != w.flights.end();)
+        {
+            if (p.context->GetData(it->query.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) { ++it; continue; }
+            D3D11RendererImpl::RvtColdWork::Todo job; job.slot = it->slot; job.ver = it->ver;
+            bool ok = true;
+            for (int layer = 0; layer < 3 && ok; ++layer)
+            {
+                D3D11_MAPPED_SUBRESOURCE mp{};
+                ok = SUCCEEDED(p.context->Map(it->staging[layer].Get(), 0, D3D11_MAP_READ, 0, &mp));
+                if (!ok) break;
+                job.rgba[layer].resize(pageBytes);
+                const uint8_t* s = static_cast<const uint8_t*>(mp.pData);
+                if (p.rvtPack && layer > 0)
+                {
+                    // RG8 staging: expand to RGBA for the BC7 encoder input (R, G; B, A fixed) — matches RvtLookup.h's
+                    // cold branch, which reads t.xy under HE_RVT_RGNORMAL regardless of hot or cold.
+                    for (uint32_t y = 0; y < px; ++y)
+                    {
+                        const uint8_t* row = s + size_t(y) * mp.RowPitch;
+                        uint8_t* dst = job.rgba[layer].data() + size_t(y) * px * 4;
+                        for (uint32_t x = 0; x < px; ++x)
+                        {
+                            dst[x * 4 + 0] = row[x * 2 + 0];
+                            dst[x * 4 + 1] = row[x * 2 + 1];
+                            dst[x * 4 + 2] = 0;
+                            dst[x * 4 + 3] = 255;
+                        }
+                    }
+                }
+                else
+                    for (uint32_t y = 0; y < px; ++y)
+                        std::memcpy(job.rgba[layer].data() + size_t(y) * px * 4, s + size_t(y) * mp.RowPitch, size_t(px) * 4);
+                p.context->Unmap(it->staging[layer].Get(), 0);
+            }
+            if (ok) w.submit(std::move(job));
+            else p.rvtSlotBusy[it->slot] = 0;
+            it = w.flights.erase(it);
+        }
+
+        // 3. Pages that have stood still long enough: start a readback (at most two a frame, six in flight).
+        int started = 0;
+        for (uint32_t slot = 0; slot < p.rvtSlots && started < 2 && w.flights.size() < 6; ++slot)
+        {
+            if (p.rvtSlotHot[slot] < 0 || p.rvtSlotCold[slot] || p.rvtSlotBusy[slot]) continue;
+            if (p.rvtRealFrames - p.rvtSlotPainted[slot] < coldAfter) continue;
+            D3D11RendererImpl::RvtColdWork::Flight f; f.slot = slot; f.ver = p.rvtSlotVer[slot];
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width = desc.Height = px; desc.MipLevels = desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count = 1;
+            desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            bool ok = true;
+            for (int layer = 0; layer < 3 && ok; ++layer)
+            {
+                D3D11_TEXTURE2D_DESC d2 = desc;
+                if (p.rvtPack && layer > 0) d2.Format = DXGI_FORMAT_R8G8_UNORM;
+                ok = SUCCEEDED(p.device->CreateTexture2D(&d2, nullptr, &f.staging[layer]));
+            }
+            D3D11_QUERY_DESC qd{}; qd.Query = D3D11_QUERY_EVENT;
+            if (ok) ok = SUCCEEDED(p.device->CreateQuery(&qd, &f.query));
+            if (!ok) break;
+            for (int layer = 0; layer < 3; ++layer)
+                p.context->CopySubresourceRegion(f.staging[layer].Get(), 0, 0, 0, 0, p.rvtPool[layer].Get(),
+                                                 D3D11CalcSubresource(0, UINT(p.rvtSlotHot[slot]), 1), nullptr);
+            p.context->End(f.query.Get());
+            w.flights.push_back(std::move(f));
+            p.rvtSlotBusy[slot] = 1;
+            ++started;
+        }
+    }
+
+    // 4. Tables whose entries are out of date (a page changed temperature or got a hot slice since the last upload).
+    for (auto& kv : p.rvtTables)
+        if (kv.second.stateVer != p.rvtStateVer) uploadRvtTable(p, kv.second);
+}
+
 // ─── One still from somebody else's camera ────────────────────────────────────
 // The contract is in IRenderer.h; the shape is Metal's (MetalRenderer.mm,
 // RenderSceneImage): the live viewport pair is SET ASIDE (moved out of the
@@ -9257,6 +11776,12 @@ bool D3D11Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     auto& p = *m_impl;
     if (!p.device || !p.context) return false;
     if (width == 0 || height == 0) return false;
+    // A virtual texture page has its own lean pass (the general path below stays the fallback and the reference).
+    if (camera.rvtSlot >= 0 && p.rvtPageTex && width == p.rvtPagePx && height == p.rvtPagePx)
+    {
+        rgba.clear();
+        return RenderRvtPage(camera, width);
+    }
 
     // Everything the frame reads that the request changes, saved by value.
     ComPtr<ID3D11Texture2D>          liveTex      = std::move(p.viewportTex);
@@ -9267,6 +11792,8 @@ bool D3D11Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     ComPtr<ID3D11ShaderResourceView> liveDepthSRV = std::move(p.viewportDepthSRV);
     const uint32_t                   liveW        = p.viewportW;
     const uint32_t                   liveH        = p.viewportH;
+    const uint32_t                   liveSceneW   = p.sceneW;
+    const uint32_t                   liveSceneH   = p.sceneH;
     const uint32_t                   liveReqW     = p.viewportReqW;
     const uint32_t                   liveReqH     = p.viewportReqH;
     const EditorCameraOverride       liveCam      = m_editorCamera;
@@ -9280,9 +11807,29 @@ bool D3D11Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     p.viewportReqH = height;
     m_editorCamera = camera;
 
-    // Fresh pair at the request (plus HDR & co. at that size; SSR history gone).
+    // Fresh pair at the request (plus HDR & co. at that size; SSR history gone). A still is never scaled.
+    p.stillFrame = true;
     p.createViewportRT(width, height);
+    p.stillFrame = false;
     p.taaHistoryValid = false;
+
+    // A raw capture is the materials' own colour: every effect that would change it is off for this frame
+    // and back afterwards (members the frame reads, saved by value like the camera above). Forward, because
+    // the deferred resolve lights the G-buffer.
+    const bool  liveRaw = p.rawCapture, liveSrgb = p.rawSrgb;
+    const bool  liveBloom = p.bloomEnabled, liveSsao = p.ssaoEnabled, liveSsr = p.ssrEnabled;
+    const bool  liveGi = p.giEnabled, liveGiRefl = p.giReflEnabled;
+    const HE::AAMethod   liveAa   = p.aaMethod;
+    const HE::RenderPath livePath = m_renderPath;
+    if (camera.rawOutput)
+    {
+        p.rawCapture = true;
+        p.rawSrgb    = camera.rawSrgb;
+        p.bloomEnabled = p.ssaoEnabled = p.ssrEnabled = false;
+        p.giEnabled = p.giReflEnabled = false;
+        p.aaMethod  = HE::AAMethod::Off;
+        m_renderPath = HE::RenderPath::Forward;
+    }
 
     bool ok = p.viewportRTV && p.viewportDSV;
     if (ok)
@@ -9291,7 +11838,23 @@ bool D3D11Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
         // The staging Map waits for the GPU; no world → the cleared target,
         // honestly black, which is what the viewport would show too.
         uint32_t gotW = 0, gotH = 0;
-        ok = CaptureViewport(rgba, gotW, gotH) && gotW == width && gotH == height;
+        if (camera.rvtSlot >= 0)
+        {
+            // A virtual texture page: the picture never leaves the GPU (Thema 333). This branch predates RenderRvtPage
+            // (the early return above takes every real call once a pool exists at the pool's own page size) and does a
+            // format-identical copy — which a packed layer (RG8) cannot take; refuse rather than write a garbled slice
+            // (Thema 333 step 10).
+            ok = camera.rvtLayer >= 0 && camera.rvtLayer < 3 && p.rvtPool[camera.rvtLayer]
+              && width == p.rvtPagePx && height == p.rvtPagePx && ensureRvtSlot(p, uint32_t(camera.rvtSlot))
+              && !(p.rvtPack && camera.rvtLayer > 0);
+            if (ok)
+                p.context->CopySubresourceRegion(p.rvtPool[camera.rvtLayer].Get(),
+                                                 D3D11CalcSubresource(0, UINT(camera.rvtSlot), 1), 0, 0, 0,
+                                                 p.viewportTex.Get(), 0, nullptr);
+            rgba.clear();
+        }
+        else
+            ok = CaptureViewport(rgba, gotW, gotH) && gotW == width && gotH == height;
     }
 
     // The screenshot pair is released the way createViewportRT releases every
@@ -9307,14 +11870,22 @@ bool D3D11Renderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
     p.viewportDepthSRV = std::move(liveDepthSRV);
     p.viewportW        = liveW;
     p.viewportH        = liveH;
+    p.sceneW           = liveSceneW;
+    p.sceneH           = liveSceneH;
     p.viewportReqW     = liveReqW;
     p.viewportReqH     = liveReqH;
     m_editorCamera     = liveCam;
     p.counters         = liveCounters;
+    p.rawCapture = liveRaw; p.rawSrgb = liveSrgb;
+    p.bloomEnabled = liveBloom; p.ssaoEnabled = liveSsao; p.ssrEnabled = liveSsr;
+    p.giEnabled = liveGi; p.giReflEnabled = liveGiRefl;
+    p.aaMethod = liveAa;
+    m_renderPath = livePath;
     // Intermediates back to the live size (see above). No live viewport (the
     // direct-to-swapchain path) means nothing reads them; leave them.
-    if (liveW && liveH && (liveW != width || liveH != height))
-        p.createHDRTargets(liveW, liveH);
+    // A scaled live set always: the still's targets were made at its full size, the live depth is the scene size.
+    if (liveW && liveH && (liveW != width || liveH != height || p.sceneScaled()))
+        p.createHDRTargets(liveSceneW, liveSceneH);
     // The SSR history is the screenshot camera's now (a same-size request kept
     // the targets, and the frame just captured into them). So is TAA's: the
     // still's resolve marked it valid.
@@ -9445,7 +12016,7 @@ void* D3D11Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     ctx->VSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
     ctx->PSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
     ctx->PSSetConstantBuffers(1, 1, p.previewLightCB.GetAddressOf());
-    ctx->PSSetSamplers(0, 1, p.sampler.GetAddressOf());
+    ctx->PSSetSamplers(0, 1, p.samplerFull.GetAddressOf()); // previews keep full texture detail
 
     // ── Static meshes.
     ctx->IASetInputLayout(p.inputLayout.Get());
@@ -9561,6 +12132,107 @@ void* D3D11Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     return wp.ldrSRV.Get();
 }
 
+// ─── The UI pass read back (MCP widget_screenshot) ────────────────────────────
+// The contract is in IRenderer.h; the steps are GL's RenderUIImage: a target of
+// its own per call (RGBA8 UNORM, the viewport target the frame's UI pass draws
+// into), the background uploaded into it or a clear, renderUIPass on a borrowed
+// list, a staging readback. D3D rows already run top-down. The UI blend state
+// blends alpha "over" (createUIPipeline), so a transparent clear comes back
+// premultiplied. Target, viewport and the scene pipeline are put back the way
+// RenderWorldPreview does.
+bool D3D11Renderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
+                                  uint32_t width, uint32_t height,
+                                  const glm::vec4& clear, std::vector<uint8_t>& rgba)
+{
+    auto& p = *m_impl;
+    if (!p.device || !p.context || !p.uiVS) return false;
+    const int W = std::clamp(static_cast<int>(width),  1, 8192);
+    const int H = std::clamp(static_cast<int>(height), 1, 8192);
+    const size_t rowBytes = static_cast<size_t>(W) * 4;
+    const bool hasBackground = rgba.size() == rowBytes * H;
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(W); td.Height = static_cast<UINT>(H);
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    D3D11_SUBRESOURCE_DATA init{};
+    init.pSysMem     = rgba.data();
+    init.SysMemPitch = static_cast<UINT>(rowBytes);
+    ComPtr<ID3D11Texture2D>        tex;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    if (FAILED(p.device->CreateTexture2D(&td, hasBackground ? &init : nullptr, &tex)) ||
+        FAILED(p.device->CreateRenderTargetView(tex.Get(), nullptr, &rtv)))
+        return false;
+
+    D3D11_TEXTURE2D_DESC sd = td;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(p.device->CreateTexture2D(&sd, nullptr, &staging))) return false;
+
+    ID3D11DeviceContext* ctx = p.context.Get();
+    ComPtr<ID3D11RenderTargetView> prevRTV;
+    ComPtr<ID3D11DepthStencilView> prevDSV;
+    ctx->OMGetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.GetAddressOf());
+    UINT prevVPCount = 1;
+    D3D11_VIEWPORT prevVP{};
+    ctx->RSGetViewports(&prevVPCount, &prevVP);
+
+    if (!hasBackground)
+    {
+        const float c[4] = { clear.r, clear.g, clear.b, clear.a };
+        ctx->ClearRenderTargetView(rtv.Get(), c);
+    }
+    D3D11_VIEWPORT vp{};
+    vp.Width    = static_cast<float>(W);
+    vp.Height   = static_cast<float>(H);
+    vp.MaxDepth = 1.0f;
+    ctx->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
+    ctx->RSSetViewports(1, &vp);
+    ctx->RSSetState(p.rasterState.Get());   // what the frame's UI pass inherits after the post chain
+
+    // The game frame's own UI pass, on a borrowed list: swapping (not copying)
+    // keeps the scene's objects intact even if this throws (GL's rule).
+    std::vector<UIRenderObject> saved;
+    saved.swap(p.m_renderWorld.uiObjects);
+    p.m_renderWorld.uiObjects = uiObjects;
+    p.renderUIPass(ctx, W, H, m_contentManager);
+    p.m_renderWorld.uiObjects.swap(saved);
+
+    // The staging Map waits for the GPU.
+    ctx->CopyResource(staging.Get(), tex.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const bool ok = SUCCEEDED(ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+    if (ok)
+    {
+        rgba.resize(rowBytes * H);
+        const uint8_t* src = static_cast<const uint8_t*>(mapped.pData);
+        for (int y = 0; y < H; ++y)
+            std::memcpy(rgba.data() + static_cast<size_t>(y) * rowBytes,
+                        src + static_cast<size_t>(y) * mapped.RowPitch, rowBytes);
+        ctx->Unmap(staging.Get(), 0);
+    }
+
+    // Scene state back: the next DrawScene assumes its pipeline is bound.
+    ctx->OMSetRenderTargets(1, prevRTV.GetAddressOf(), prevDSV.Get());
+    if (prevVPCount > 0) ctx->RSSetViewports(1, &prevVP);
+    ctx->OMSetDepthStencilState(p.depthState.Get(), 0);
+    ctx->RSSetState(p.rasterState.Get());
+    ctx->PSSetSamplers(0, 1, p.sampler.GetAddressOf());
+    ctx->IASetInputLayout(p.inputLayout.Get());
+    ctx->VSSetShader(p.vs.Get(), nullptr, 0);
+    ctx->PSSetShader(p.ps.Get(), nullptr, 0);
+    ctx->VSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
+    ctx->VSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
+    ctx->PSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());
+    ctx->PSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
+    if (!ok) rgba.clear();
+    return ok;
+}
+
 void D3D11Renderer::SetVSync(bool enabled)
 {
     HE_LOG_INFO(RHI, "%s", enabled ? "D3D11Renderer: VSync enabled" : "D3D11Renderer: VSync disabled");
@@ -9613,6 +12285,12 @@ void D3D11Renderer::SetDebugLines(const std::vector<DebugLine>& lines)
     m_impl->m_debugLines = lines;
 }
 
+void D3D11Renderer::SetQualitySettings(const QualitySettings& s)
+{
+    IRenderer::SetQualitySettings(s);
+    m_impl->applyTextureQuality(TextureMinLodForQuality(m_quality.textureQuality));
+}
+
 void D3D11Renderer::SetSSAOSettings(const SSAOSettings& s)
 {
     m_impl->ssaoEnabled   = s.enabled;
@@ -9630,10 +12308,29 @@ void D3D11Renderer::SetBloomSettings(const BloomSettings& s)
     m_impl->bloomStrength  = s.intensity;
 }
 
+void D3D11Renderer::SetMotionBlurSettings(const MotionBlurSettings& s)
+{
+    m_impl->mbEnabled   = s.enabled;
+    m_impl->mbIntensity = s.intensity;
+    m_impl->mbMaxBlur   = s.maxBlur;
+}
+
+void D3D11Renderer::SetLowLatencyMode(int mode)
+{
+    m_impl->antiLag.setEnabled(mode >= 1);   // AMD Anti-Lag 2: on / off; a no-op without it
+}
+
 void D3D11Renderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 {
     m_impl->aaMethod    = IRenderer::ResolveAAMethod(s.method, GetCapabilities());
     m_impl->aaSharpness = std::clamp(s.sharpness, 0.0f, 1.0f);
+    // The scene size follows at the top of the next Render (sceneSizeFor): below 1 through FSR 1, never under DLSS (DLAA).
+    m_impl->renderScale = std::isfinite(s.renderScale) ? s.renderScale : 1.0f;
+    if (m_impl->aaMethod != HE::AAMethod::DLSS)   // DLSS off: its output goes, and its history with it
+    {
+        m_impl->dlssOut.Reset();
+        m_impl->dlssHistory = false;
+    }
 }
 
 void D3D11Renderer::InvalidateMaterial(const HE::UUID& materialId)
@@ -9656,6 +12353,11 @@ void D3D11Renderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 bool D3D11Renderer::SupportsTessellation() const
 {
     return m_impl && m_impl->m_tessSupported;
+}
+
+bool D3D11Renderer::Supports3DClouds() const
+{
+    return m_impl && m_impl->skyReady && m_impl->skyFullModel && m_impl->skyGeoPS;
 }
 
 void D3D11Renderer::InvalidateMesh(const HE::UUID& meshId)

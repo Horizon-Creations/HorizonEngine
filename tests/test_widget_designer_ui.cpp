@@ -1,5 +1,7 @@
 #include "doctest.h"
 #include "ImGuiSoftwareRaster.h"
+#include <Backends/Software/SoftwareRaster.h>
+#include <Backends/Software/SoftwareRenderer.h>
 
 #include "UIEditorPanel.h"
 #include "EditorApplication.h"   // AppContext
@@ -32,6 +34,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -88,6 +91,24 @@ namespace
 			applyHorizonDarkTheme();
 		}
 		~Harness() { ImGui::DestroyContext(); }
+	};
+
+	// A renderer that draws nothing and uploads into the headless ImGui raster.
+	class UploadOnlyRenderer final : public IRenderer
+	{
+	public:
+		void Initialize(HE::Window*) override {}
+		void Shutdown() override {}
+		void Render() override {}
+		Capabilities GetCapabilities() const override { return {}; }
+		void* CreateImGuiTexture(const void* rgba, int w, int h) override
+		{
+			return reinterpret_cast<void*>(static_cast<uintptr_t>(he_ui::registerTexture(rgba, w, h)));
+		}
+		void DestroyImGuiTexture(void* t) override
+		{
+			he_ui::unregisterTexture(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(t)));
+		}
 	};
 
 	// Everything AppContext insists on being given (same shape as
@@ -147,6 +168,12 @@ namespace
 			};
 			ctx.world   = &world;
 			ctx.undoSys = &undo;
+			// The editor always has a renderer, and the canvas is drawn through
+			// it — here one that can only upload, so the designer takes its CPU
+			// path (softwareCanvas) and the canvas is the software rasterizer's
+			// picture. A test that wants another one sets its own.
+			static UploadOnlyRenderer s_upload;
+			ctx.renderer = &s_upload;
 			return ctx;
 		}
 	};
@@ -267,6 +294,71 @@ namespace
 	{
 		return std::filesystem::temp_directory_path() / "he_widget_designer_ui";
 	}
+
+	// A renderer whose UI preview path is the software UI rasterizer, uploaded
+	// into the headless ImGui raster: with it the designer takes its renderer
+	// path (the canvas is the picture of the runtime's quads), and every quad it
+	// handed over is kept for the assertions.
+	class UIPreviewRenderer final : public IRenderer
+	{
+	public:
+		ContentManager*             cm = nullptr;
+		std::vector<UIRenderObject> lastQuads;
+		uint32_t                    lastW = 0, lastH = 0;
+		int                         calls = 0;
+		ImTextureID                 tex = 0;
+
+		void Initialize(HE::Window*) override {}
+		void Shutdown() override {}
+		void Render() override {}
+		Capabilities GetCapabilities() const override { return {}; }
+		void* RenderUIPreview(const std::vector<UIRenderObject>& quads, uint32_t w, uint32_t h,
+		                      const glm::vec4& clear, uint32_t) override
+		{
+			++calls;
+			lastQuads = quads; lastW = w; lastH = h;
+			HE::sw::Image img;
+			img.resize(int(w), int(h));
+			img.clear(uint8_t(clear.r * 255.0f + 0.5f), uint8_t(clear.g * 255.0f + 0.5f),
+			          uint8_t(clear.b * 255.0f + 0.5f), 255);
+			HE::sw::draw(img, quads, glm::vec4(0.0f),
+				[](const HE::UUID& id, void* u) -> HE::sw::TextureView {
+					const TextureAsset* t = static_cast<ContentManager*>(u)->getTexture(id);
+					if (!t || t->format != TextureFormat::RGBA8) return {};
+					HE::sw::TextureView v;
+					v.rgba = t->data.data(); v.width = int(t->width); v.height = int(t->height);
+					return v;
+				}, cm, false);
+			if (tex) he_ui::unregisterTexture(tex);
+			tex = he_ui::registerTexture(img.rgba.data(), int(w), int(h));
+			return reinterpret_cast<void*>(static_cast<uintptr_t>(tex));
+		}
+		// Plain uploads (the software canvas of an app project goes this way),
+		// counted, the last one kept.
+		int                  uploads = 0;
+		std::vector<uint8_t> lastUpload;
+		int                  upW = 0, upH = 0;
+		void* CreateImGuiTexture(const void* rgba, int w, int h) override
+		{
+			++uploads;
+			const auto* p = static_cast<const uint8_t*>(rgba);
+			lastUpload.assign(p, p + size_t(w) * h * 4);
+			upW = w; upH = h;
+			return reinterpret_cast<void*>(static_cast<uintptr_t>(he_ui::registerTexture(rgba, w, h)));
+		}
+		void DestroyImGuiTexture(void* t) override
+		{
+			he_ui::unregisterTexture(static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(t)));
+		}
+		~UIPreviewRenderer() override { if (tex) he_ui::unregisterTexture(tex); }
+	};
+
+	// A grid hairline the designer puts under the widget (see drawCanvas).
+	bool isGridQuad(const UIRenderObject& q)
+	{
+		return q.color == glm::vec4(1.0f, 1.0f, 1.0f, 10.0f / 255.0f) &&
+		       (q.size.x <= 2.5f || q.size.y <= 2.5f);
+	}
 }
 
 TEST_CASE("ui shot: widget designer — the Details panel as it is (Thema 92)")
@@ -332,14 +424,11 @@ TEST_CASE("ui shot: widget designer — the Details panel as it is (Thema 92)")
 // the fix's regression test (Schritt 2).
 namespace
 {
-	// Every texture the thumbnail cache uploads, and at what size.
+	// Every texture uploaded through the stub below, and at what size.
 	std::vector<std::pair<int, int>> g_uploads107;
-	// The bytes of the last upload of at least 1024 px — the full image.
-	std::vector<uint8_t> g_fullUpload107;
-	int g_fullW107 = 0, g_fullH107 = 0;
 
 	// A renderer that renders nothing and uploads into the software rasterizer:
-	// enough for AssetThumbnailCache to hand the canvas a texture headless.
+	// enough for the canvas (its CPU path) and the thumbnail cache headless.
 	class ThumbUploadRenderer final : public IRenderer
 	{
 	public:
@@ -350,12 +439,6 @@ namespace
 		void* CreateImGuiTexture(const void* rgba, int w, int h) override
 		{
 			g_uploads107.push_back({ w, h });
-			if (w >= 1024 || h >= 1024)
-			{
-				const auto* p = static_cast<const uint8_t*>(rgba);
-				g_fullUpload107.assign(p, p + size_t(w) * h * 4);
-				g_fullW107 = w; g_fullH107 = h;
-			}
 			return reinterpret_cast<void*>(static_cast<uintptr_t>(he_ui::registerTexture(rgba, w, h)));
 		}
 		void DestroyImGuiTexture(void* t) override
@@ -489,33 +572,33 @@ TEST_CASE("repro 107: designer canvas draws the texture itself, not the thumbnai
 	Designer d{ ctx, (root / "UI" / "Startup.hasset").string() };
 	d.beforeFrame = [] { static double now = 0.0; AssetThumbnailCache::beginFrame(now += 1.0 / 60.0); };
 
-	// Negative control: no renderer, no texture — the checker greys are absent.
+	// Control: the page with no thumbnail cache behind it — the checker greys the
+	// Content Browser tile carries are absent, so any that appear below came from it.
 	AssetThumbnailCache::setContext(nullptr, &cm, "");
 	const he_ui::Image none = d.shoot("repro107-canvas-no-texture");
 	REQUIRE(none.valid());
 	const int ctl90 = countGrey(none, 90), ctl130 = countGrey(none, 130);
 
+	// The canvas is the renderer's picture of the page (the CPU path here: the
+	// stub can only upload), so what goes up is that picture — never the
+	// Content Browser's 128 px tile, which is what the canvas once borrowed.
 	ThumbUploadRenderer stub;
 	g_uploads107.clear();
 	AssetThumbnailCache::setContext(&stub, &cm, "");
+	ctx.renderer = &stub;
 	d.shoot("repro107-warmup");
 	const he_ui::Image img = d.shoot("repro107-canvas-image");
 	REQUIRE(img.valid());
 
-	// (4) What reached the canvas is the texture at its own size. No tile at all:
-	// the Content Browser is not drawn here, so a 128 px upload could only be the
-	// canvas borrowing one again.
 	const int S = static_cast<int>(AssetThumbnailCache::thumbnailSize());
 	REQUIRE(!g_uploads107.empty());
-	bool tileSized = false, fullSized = false;
+	bool tileSized = false;
 	for (const auto& [w, h] : g_uploads107)
 	{
 		MESSAGE("upload " << w << "x" << h);
 		if (w == S && h == S) tileSized = true;
-		if (w >= 1024 || h >= 1024) fullSized = true;
 	}
 	CHECK_FALSE(tileSized);
-	CHECK(fullSized);
 
 	// (1) No checkerboard: the tile's 90/130 greys are not on the canvas — the
 	// transparent background lets the page show through.
@@ -525,19 +608,11 @@ TEST_CASE("repro 107: designer canvas draws the texture itself, not the thumbnai
 	CHECK(n130 < ctl130 + 200);
 
 	// The generated picture's own facts, so the checks above cannot pass by the
-	// canvas drawing nothing: the upload keeps its alpha (corner transparent,
-	// centre opaque orange), and the orange disc is on the canvas.
-	if (texRel != "UI/HE_Logo.hasset")
+	// canvas drawing nothing: the orange disc is on the canvas, in its own
+	// colour, with the page showing through around it (no checker greys above).
+	// Only for the generated picture: a real logo (HE_REPRO107_LOGO) has its own colours.
+	if (const char* own = std::getenv("HE_REPRO107_LOGO"); !own || !*own)
 	{
-		REQUIRE(g_fullW107 == 1024);
-		REQUIRE(g_fullH107 == 1024);
-		CHECK(g_fullUpload107[3] == 0);   // (0,0): outside the disc
-		const size_t c = (size_t(512) * 1024 + 512) * 4;
-		CHECK(g_fullUpload107[c + 3] == 255);
-		const size_t o = (size_t(300) * 1024 + 512) * 4;   // above the band
-		CHECK(g_fullUpload107[o]     == 216);
-		CHECK(g_fullUpload107[o + 1] == 128);
-		CHECK(g_fullUpload107[o + 2] == 24);
 		const int orange = countColour(img, 216, 128, 24);
 		MESSAGE("orange canvas pixels: " << orange << " (control " << countColour(none, 216, 128, 24) << ")");
 		CHECK(orange > 5000);
@@ -1837,18 +1912,9 @@ TEST_CASE("repro 107: all four fixes together on one canvas")
 	CHECK(fa.mean    > 0.35);                   // …about half way at half a second
 	CHECK(fa.mean    < 0.65);
 
-	// (1) + (4) on the same canvas, at every moment: the texture itself went up,
-	// no 128 px tile, and none of the tile's checker greys where the page shows
-	// through the picture's transparent corners.
-	const int S = static_cast<int>(AssetThumbnailCache::thumbnailSize());
-	bool tileSized = false, fullSized = false;
-	for (const auto& [w, h] : g_uploads107)
-	{
-		if (w == S && h == S) tileSized = true;
-		if (w >= 1024 || h >= 1024) fullSized = true;
-	}
-	CHECK_FALSE(tileSized);
-	CHECK(fullSized);
+	// (1) on the same canvas, at every moment: none of the Content Browser
+	// tile's checker greys where the page shows through the picture's
+	// transparent corners.
 	for (const he_ui::Image* img : { &after.start, &after.mid, &after.end })
 	{
 		CHECK(countGrey(*img, 90)  < 200);
@@ -2180,6 +2246,32 @@ TEST_CASE("ui shot: widget designer — Pre Construct shows on the canvas, never
 	MESSAGE("green canvas pixels: " << green);
 	CHECK(green > 5000);
 
+	// The same green through the GPU preview path (the shot above went through
+	// the CPU one): the copy both emit from is taken while the shown values are
+	// in the tree.
+	{
+		IRenderer* const before = ctx.renderer;
+		UIPreviewRenderer pr;
+		pr.cm = &cm;
+		ctx.renderer = &pr;
+		ctx.backend  = HE::RendererBackend::Metal;
+		const he_ui::Image ri = d.shoot("widget-designer-pre-construct-rendered");
+		ctx.renderer = before;
+		REQUIRE(ri.valid());
+		CHECK(pr.calls > 0);
+		long rg = 0;
+		for (int y = 0; y < ri.height; ++y)
+			for (int x = 0; x < ri.width; ++x)
+			{
+				std::uint8_t r, g8, b, a;
+				ri.pixel(x, y, r, g8, b, a);
+				if (isGreen(r, g8, b)) ++rg;
+			}
+		MESSAGE("green canvas pixels through the renderer: " << rg);
+		CHECK(rg > 5000);
+	}
+	d.shoot("widget-designer-pre-construct-again");   // back on the CPU canvas
+
 	// …while the document, between frames, still holds what was designed.
 	HE::UIWidgetTree* live = UIEditorPanel::liveTree(rel);
 	REQUIRE(live != nullptr);
@@ -2369,6 +2461,729 @@ TEST_CASE("widget designer: undo keeps a parameter that names no property yet (T
 	fs::remove_all(root, ec);
 }
 
+// ── The arrow keys move the selection (Thema 342) ────────────────────────────
+// Only while the canvas has the keyboard; a hold is one undo step; in the
+// hierarchy the arrows stay ImGui's.
+TEST_CASE("widget designer: the arrow keys move the selection on the canvas, one undo per hold")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Nudge342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/Nudge342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Nudge342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Nudge342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto start = [&]() -> HE::UIElement&
+	{
+		HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel);
+		REQUIRE(t);
+		REQUIRE(t->find(4));
+		return *t->find(4);   // samplePage: Background 1, Logo 2, Title 3, Start 4
+	};
+	auto tap = [&](ImGuiKey key, bool shift = false)
+	{
+		if (shift) io.AddKeyEvent(ImGuiMod_Shift, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		if (shift) io.AddKeyEvent(ImGuiMod_Shift, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	REQUIRE(start().posX == doctest::Approx(540.0f));
+
+	// Selected in the hierarchy: the tree has the keyboard, nothing moves.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	tap(ImGuiKey_RightArrow);
+	CHECK(start().posX == doctest::Approx(540.0f));
+
+	// A click on the Start button on the canvas: the middle of the canvas is
+	// the middle of the page (640, 360), the button's middle is 128 units
+	// below it, and a unit is the fit scale (drawCanvas) in pixels.
+	ImVec2 at(0.0f, 0.0f);
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
+			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + 128.0f * s);
+		}
+	REQUIRE(at.x > 0.0f);
+	io.AddMousePosEvent(at.x, at.y);
+	d.frame(false);
+	d.frame(true);
+	d.frame(false);
+	d.frame(false);
+
+	tap(ImGuiKey_RightArrow);
+	CHECK(start().posX == doctest::Approx(541.0f));
+	tap(ImGuiKey_DownArrow, /*shift=*/true);
+	CHECK(start().posY == doctest::Approx(470.0f));
+
+	// Two keys in one hold are one step back.
+	io.AddKeyEvent(ImGuiKey_LeftArrow, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_UpArrow, true);
+	d.frame(false);
+	CHECK(start().posX == doctest::Approx(540.0f));
+	CHECK(start().posY == doctest::Approx(469.0f));
+	io.AddKeyEvent(ImGuiKey_LeftArrow, false);
+	io.AddKeyEvent(ImGuiKey_UpArrow, false);
+	d.frame(false);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiMod_Ctrl, true);
+	io.AddKeyEvent(ImGuiKey_Z, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_Z, false);
+	io.AddKeyEvent(ImGuiMod_Ctrl, false);
+	d.frame(false);
+	CHECK(start().posX == doctest::Approx(541.0f));
+	CHECK(start().posY == doctest::Approx(470.0f));
+
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
+// ── Try (Thema 342) ──────────────────────────────────────────────────────────
+// The canvas becomes a live instance. Untouched it is the picture the designer
+// drew a frame before; a click ticks its check box and leaves the document alone.
+TEST_CASE("ui shot: widget designer — Try runs the widget on the canvas, the document stays as authored")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Try342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();
+	const int boxId = page.add(HE::UIWidgetType::CheckBox);
+	{
+		HE::UIElement& box = *page.find(boxId);
+		box.name = "Sound";
+		HE::uiSetAnchorPreset(box, 0);
+		box.pivotX = box.pivotY = 0.0f;
+		box.posX = 540.0f; box.posY = 560.0f; box.sizeX = 200.0f; box.sizeY = 40.0f;
+	}
+	// A menu for a right click on the check box (Try hands those on too).
+	const int menuId = page.add(HE::UIWidgetType::ContextMenu);
+	{
+		HE::UIElement& menu = *page.find(menuId);
+		menu.name = "Menu";
+		menu.parentId = boxId;
+		static_cast<HE::UIContextMenu&>(menu).options = { "One", "Two" };
+	}
+	REQUIRE(page.find(4));
+	page.find(4)->hoverCursor = HE::UICursor::Hand;   // the Start button
+	page.find(boxId)->hoverCursor = HE::UICursor::Crosshair;
+	const int nameId = page.add(HE::UIWidgetType::TextInput);
+	{
+		HE::UIElement& name = *page.find(nameId);
+		name.name = "Name";
+		HE::uiSetAnchorPreset(name, 0);
+		name.pivotX = name.pivotY = 0.0f;
+		name.posX = 540.0f; name.posY = 620.0f; name.sizeX = 200.0f; name.sizeY = 40.0f;
+		name.setProp("Text", HE::UIPropValue::ofString(""));
+		name.textAlign = 1;   // centred: the caret and the typing still agree
+	}
+	// What the picture's offset has to carry besides a position: a rotation's
+	// pivot and a clip rectangle.
+	{
+		HE::UIElement& card = *page.find(page.add(HE::UIWidgetType::Panel));
+		card.name = "Card";
+		HE::uiSetAnchorPreset(card, 0);
+		card.pivotX = card.pivotY = 0.0f;
+		card.posX = 80.0f; card.posY = 420.0f; card.sizeX = 300.0f; card.sizeY = 200.0f;
+		card.rotation = 8.0f;
+		const int listId = page.add(HE::UIWidgetType::ScrollBox);
+		HE::UIElement& list = *page.find(listId);
+		list.name = "List";
+		HE::uiSetAnchorPreset(list, 0);
+		list.pivotX = list.pivotY = 0.0f;
+		list.posX = 900.0f; list.posY = 100.0f; list.sizeX = 300.0f; list.sizeY = 200.0f;
+		HE::UIElement& row = *page.find(page.add(HE::UIWidgetType::Panel));
+		row.name = "Row";
+		row.parentId = listId;
+		// Taller than the box: the scroll bar is part of both pictures.
+		row.sizeY = 400.0f;
+	}
+	int part2Id = 0;
+	// An embedded widget, turned and half transparent: at runtime its elements
+	// are the ref's children and take both from it; the designer draws them
+	// from a tree of their own and has to give them the same.
+	{
+		HE::UIWidgetTree part;
+		part.canvasWidth = 300.0f; part.canvasHeight = 120.0f;
+		HE::UIElement& a = *part.find(part.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(a, 0);
+		a.pivotX = a.pivotY = 0.0f;
+		a.posX = 10.0f; a.posY = 10.0f; a.sizeX = 100.0f; a.sizeY = 50.0f;
+		a.setProp("Color", HE::UIPropValue::ofColor({ 0.2f, 0.7f, 0.3f, 1.0f }));
+		HE::UIElement& b = *part.find(part.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(b, 0);
+		b.posX = 220.0f; b.posY = 60.0f; b.sizeX = 80.0f; b.sizeY = 40.0f;
+		b.rotation = 15.0f;
+		UIWidgetAsset partAsset;
+		partAsset.name     = "TryPart";
+		partAsset.path     = "UI/TryPart.hasset";
+		partAsset.treeJson = HE::uiWidgetTreeToJson(part);
+		REQUIRE(cm.registerWidget(std::move(partAsset)) != HE::UUID{});
+
+		HE::UIElement& ref = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		ref.name = "Part";
+		ref.setProp("Widget", HE::UIPropValue::ofString("UI/TryPart.hasset"));
+		HE::uiSetAnchorPreset(ref, 0);
+		ref.pivotX = ref.pivotY = 0.5f;
+		ref.posX = 250.0f; ref.posY = 200.0f; ref.sizeX = 300.0f; ref.sizeY = 120.0f;
+		ref.rotation = 20.0f;
+		ref.renderOpacity = 0.5f;
+
+		// The draw order: a second copy across the first, and a page panel
+		// added after both. The runtime draws the panel BEFORE either copy's
+		// elements (they are a level deeper), and the first copy's before the
+		// second's.
+		HE::UIElement& ref2 = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		part2Id = ref2.id;
+		ref2.name = "Part2";
+		ref2.setProp("Widget", HE::UIPropValue::ofString("UI/TryPart.hasset"));
+		HE::uiSetAnchorPreset(ref2, 0);
+		ref2.pivotX = ref2.pivotY = 0.0f;
+		ref2.posX = 300.0f; ref2.posY = 220.0f; ref2.sizeX = 300.0f; ref2.sizeY = 120.0f;
+		HE::UIElement& over = *page.find(page.add(HE::UIWidgetType::Panel));
+		over.name = "Over";
+		HE::uiSetAnchorPreset(over, 0);
+		over.pivotX = over.pivotY = 0.0f;
+		over.posX = 260.0f; over.posY = 210.0f; over.sizeX = 120.0f; over.sizeY = 60.0f;
+	}
+	// A uniform scale mode: a preview screen then has another canvas than the
+	// authored one, the case Try's "screen" has to resolve the same way.
+	page.scaleMode = HE::UICanvasScaleMode::FitInside;
+	const std::string rel = "UI/Try342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Try342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Try342.hasset").string() };
+	ImGuiIO& io = ImGui::GetIO();
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.shoot("widget-designer-try-off");
+	// In draw order: the designer sorts an embedded widget's elements in with
+	// the page's as the runtime's graft does (emitTreeQuads).
+	auto corner = [](const UIRenderObject& q)
+	{
+		if (q.rotation == 0.0f) return q.position;
+		const glm::vec2 d = q.position - q.rotationPivot;
+		const float c = std::cos(q.rotation), s = std::sin(q.rotation);
+		return glm::vec2(q.rotationPivot.x + d.x * c - d.y * s, q.rotationPivot.y + d.x * s + d.y * c);
+	};
+	auto quads = [&]
+	{
+		std::vector<UIRenderObject> out;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q)) out.push_back(q);
+		return out;
+	};
+	const std::vector<UIRenderObject> authored = quads();
+	REQUIRE_FALSE(authored.empty());
+	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
+
+	// Untouched, Try's picture is the designer's: quad for quad, with the
+	// rotation pivots and the clip rectangles where the designer has them.
+	auto sameAsDesigner = [&](const char* what)
+	{
+		INFO(what);
+		UIEditorPanel::setTryMode(d.assetPath, false);
+		d.frame(false);
+		d.shoot("widget-designer-try-off");
+		const std::vector<UIRenderObject> a = quads();
+		UIEditorPanel::setTryMode(d.assetPath, true);
+		d.frame(false);
+		d.shoot("widget-designer-try-on");
+		const std::vector<UIRenderObject> b = quads();
+		REQUIRE(b.size() == a.size());
+		bool rotated = false, clipped = false;
+		for (std::size_t i = 0; i < b.size(); ++i)
+		{
+			INFO("quad " << i);
+			// Where the quad's corner ends up, not how the turn is written: a
+			// rotation about one point and the same angle about another with
+			// the quad shifted to match are one picture.
+			CHECK(corner(b[i]).x == doctest::Approx(corner(a[i]).x).epsilon(1e-3));
+			CHECK(corner(b[i]).y == doctest::Approx(corner(a[i]).y).epsilon(1e-3));
+			CHECK(b[i].size.x == doctest::Approx(a[i].size.x).epsilon(1e-3));
+			CHECK(b[i].size.y == doctest::Approx(a[i].size.y).epsilon(1e-3));
+			CHECK(b[i].color.r == doctest::Approx(a[i].color.r));
+			CHECK(b[i].color.a == doctest::Approx(a[i].color.a));
+			CHECK(b[i].type == a[i].type);
+			CHECK(b[i].rotation == doctest::Approx(a[i].rotation));
+			for (int c = 0; c < 4; ++c)
+				CHECK(b[i].clipRect[c] == doctest::Approx(a[i].clipRect[c]).epsilon(1e-3));
+			rotated |= a[i].rotation != 0.0f;
+			clipped |= a[i].clipRect.z > 0.0f && a[i].clipRect.w > 0.0f;
+		}
+		CHECK(rotated);
+		CHECK(clipped);
+	};
+	sameAsDesigner("authored size");
+	UIEditorPanel::setPreviewSize(d.assetPath, 3);   // 2560 x 1080: a wider canvas under Fit Inside
+	d.frame(false);
+	sameAsDesigner("2560 x 1080");
+	CHECK(quads().size() == authored.size());
+	UIEditorPanel::setPreviewSize(d.assetPath, 0);
+	d.frame(false);
+	ImGui::GetIO().DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+	sameAsDesigner("a Retina screen");
+	ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
+	UIEditorPanel::setTryMode(d.assetPath, true);
+	d.frame(false);
+	const std::string docBefore = HE::uiWidgetTreeToJson(*UIEditorPanel::liveTree(rel));
+
+	auto checked = [&](const HE::UIWidgetTree* t)
+	{
+		REQUIRE(t);
+		const HE::UIElement* e = t->find(boxId);
+		REQUIRE(e);
+		return e->getProp("Checked").b;
+	};
+	REQUIRE_FALSE(checked(UIEditorPanel::tryTree(d.assetPath)));
+
+	// A click `below` units under the middle of the page (see the nudge test):
+	// the check box's middle is 220 under it, the text field's 280.
+	auto click = [&](float below)
+	{
+		ImVec2 at(0.0f, 0.0f);
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				at = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f,
+				            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + below * s);
+			}
+		REQUIRE(at.x > 0.0f);
+		io.AddMousePosEvent(at.x, at.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto tap = [&](ImGuiKey key, bool ctrl = false)
+	{
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto untouched = [&]
+	{
+		CHECK(HE::uiWidgetTreeToJson(*UIEditorPanel::liveTree(rel)) == docBefore);
+		CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
+	};
+
+	click(220.0f);
+	d.shoot("widget-designer-try-clicked");
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
+	untouched();
+
+	// The pointer takes the cursor the element under it asks for: the Start
+	// button's hand (128 units under the middle), the arrow beside it.
+	auto hover = [&](float right, float below)
+	{
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				io.AddMousePosEvent((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + right * s,
+				                    (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + below * s);
+			}
+		d.frame(false);
+		d.frame(false);
+		return ImGui::GetMouseCursor();
+	};
+	CHECK(hover(0.0f, 128.0f) == ImGuiMouseCursor_Hand);
+	CHECK(hover(300.0f, 128.0f) == ImGuiMouseCursor_Arrow);
+	// A crosshair has no ImGui shape: the system cursor goes away and a cross
+	// is drawn at the pointer (see the picture).
+	CHECK(hover(0.0f, 220.0f) == ImGuiMouseCursor_None);
+	d.shoot("widget-designer-try-crosshair");
+
+	// While Try is on the editing panels are switched off: a hierarchy row
+	// takes no click.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));   // the pointer was on it
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 0);
+
+	// The same click on a Retina screen lands on the same check box.
+	io.DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+	d.frame(false);
+	click(220.0f);
+	CHECK_FALSE(checked(UIEditorPanel::tryTree(d.assetPath)));
+	io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+	d.frame(false);
+
+	// Typing goes into the live text field.
+	auto typed = [&]
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::tryTree(d.assetPath);
+		REQUIRE(t);
+		REQUIRE(t->find(nameId));
+		return t->find(nameId)->getProp("Text").s;
+	};
+	click(280.0f);
+	io.AddInputCharacter('h');
+	io.AddInputCharacter('i');
+	d.frame(false);
+	d.frame(false);
+	CHECK(typed() == "hi");
+	tap(ImGuiKey_Backspace);
+	CHECK(typed() == "h");
+	untouched();
+
+	// The gamepad walks the focus as in the game: the D-pad moves it one
+	// element a press (held = one step, see `tap`'s three frames) until it
+	// stands on the check box, and south ticks that.
+	click(220.0f);
+	io.BackendFlags |= ImGuiBackendFlags_HasGamepad;   // ImGui drops gamepad keys without a backend that has one
+	auto focus = [&] { const std::string s = UIEditorPanel::tryStatus(d.assetPath); return s.substr(s.find("Focus:")); };
+	const std::string onBox = "Focus: " + UIEditorPanel::tryTree(d.assetPath)->find(boxId)->name;
+	std::string last = focus();
+	for (int i = 0; i < 6 && focus() != onBox; ++i)
+	{
+		tap(ImGuiKey_GamepadDpadDown);
+		CHECK(focus() != last);
+		last = focus();
+	}
+	REQUIRE(focus() == onBox);
+	const bool wasChecked = checked(UIEditorPanel::tryTree(d.assetPath));
+	tap(ImGuiKey_GamepadFaceDown);
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)) != wasChecked);
+	io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+	untouched();
+
+	// A right click that does not travel reaches the live widget: the check
+	// box's context menu opens (a right DRAG pans the canvas instead).
+	auto menuOpen = [&]
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::tryTree(d.assetPath);
+		REQUIRE(t);
+		REQUIRE(t->find(menuId));
+		return static_cast<const HE::UIComboBox*>(t->find(menuId))->open;
+	};
+	click(280.0f);                       // leaves the pointer on the text field
+	CHECK_FALSE(menuOpen());
+	click(220.0f);                       // …and now on the check box
+	io.AddMouseButtonEvent(1, true);
+	d.frame(false);
+	io.AddMouseButtonEvent(1, false);
+	d.frame(false);
+	d.frame(false);
+	d.shoot("widget-designer-try-right-click");
+	CHECK(menuOpen());
+	untouched();
+
+	// With an element selected, the keys are still the live widget's: Delete
+	// does not delete it, an arrow does not nudge it, Ctrl+Z undoes nothing.
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	REQUIRE(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	UIEditorPanel::setTryMode(d.assetPath, true);
+	d.frame(false);
+	click(220.0f);
+	CHECK(checked(UIEditorPanel::tryTree(d.assetPath)));
+	tap(ImGuiKey_Delete);
+	tap(ImGuiKey_RightArrow);
+	tap(ImGuiKey_Z, /*ctrl=*/true);
+	REQUIRE(UIEditorPanel::liveTree(rel)->find(4));
+	CHECK(UIEditorPanel::liveTree(rel)->find(4)->posX == doctest::Approx(540.0f));
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	untouched();
+
+	// Off again: the authored picture, the live instance gone.
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	UIEditorPanel::setTryMode(d.assetPath, false);
+	d.frame(false);
+	d.shoot("widget-designer-try-off-again");
+	CHECK(UIEditorPanel::tryTree(d.assetPath) == nullptr);
+	untouched();
+
+	// A click picks what is drawn on top: where the second copy lies over the
+	// page panel added after it, that is the copy (canvas point 340, 250).
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			io.AddMousePosEvent((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (340.0f - 640.0f) * s,
+			                    (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (250.0f - 360.0f) * s);
+		}
+	d.frame(false);
+	d.frame(true);
+	d.frame(false);
+	d.frame(false);
+	CHECK(UIEditorPanel::selectedElement(d.assetPath) == part2Id);
+
+	// An embedded widget arrives as big as it was authored (300 x 120), not
+	// at the ref type's default box.
+	{
+		const int added = UIEditorPanel::addWidgetRef(ctx, d.assetPath, "UI/TryPart.hasset");
+		const HE::UIElement* e = UIEditorPanel::liveTree(rel)->find(added);
+		REQUIRE(e);
+		CHECK(e->sizeX == doctest::Approx(300.0f));
+		CHECK(e->sizeY == doctest::Approx(120.0f));
+	}
+	// A drag on a number field covers the element's own range in about two
+	// hundred pixels and stays inside it; a field with no range keeps 0.5.
+	{
+		auto slider = HE::makeUIElement(HE::UIWidgetType::Slider);
+		float lo = 0.0f, hi = 0.0f;
+		const float mn = slider->getProp("Min").f, mx = slider->getProp("Max").f;
+		REQUIRE(mx > mn);
+		CHECK(UIEditorPanel::dragSpeedFor(*slider, "Value", lo, hi) == doctest::Approx((mx - mn) / 200.0f));
+		CHECK(lo == doctest::Approx(mn));
+		CHECK(hi == doctest::Approx(mx));
+		CHECK(UIEditorPanel::dragSpeedFor(*slider, "Thickness", lo, hi) == doctest::Approx(0.5f));
+		CHECK(lo >= hi);
+	}
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
+// Details → Surface → Corner Radius stops where the rounding stops: at half the
+// element's shorter side. The field is found the way a hand finds it — by
+// dragging the fields of the Details column far to the right, top to bottom,
+// until the radius moves — so this is the real control and not its formula.
+TEST_CASE("widget designer — the Corner Radius field ends at half the shorter side")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Radius342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/Radius342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "Radius342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Radius342.hasset").string() };
+	ImGuiIO& io = ImGui::GetIO();
+	d.frame(false);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	REQUIRE(UIEditorPanel::selectedElement(d.assetPath) == 4);
+	REQUIRE(UIEditorPanel::liveTree(rel)->find(4)->hasSurfaceStyle());
+	d.frame(false);
+	REQUIRE(d.openSection("Surface"));
+	d.frame(false);
+	d.frame(false);
+
+	ImGuiWindow* details = nullptr;
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (!details && std::strstr(w->Name, "##uiw_details")) details = w;
+	REQUIRE(details);
+	INFO("details " << details->Name << " at " << details->Pos.x << "," << details->Pos.y
+	     << " size " << details->Size.x << "x" << details->Size.y);
+	auto radius = [&] { return UIEditorPanel::liveTree(rel)->find(4)->cornerRadius.x; };
+	const float authored = radius();
+	const float x = details->Pos.x + details->Size.x * 0.7f;
+	bool found = false;
+	for (float y = details->Pos.y + 8.0f; y < details->Pos.y + details->Size.y - 8.0f && !found; y += 9.0f)
+	{
+		io.AddMousePosEvent(x, y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent(x + 40.0f, y);
+		d.frame(true);
+		io.AddMousePosEvent(x + 4000.0f, y);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+		found = radius() != authored;
+	}
+	d.shoot("widget-designer-radius-cap");
+	REQUIRE(found);
+	const HE::UIElement& e = *UIEditorPanel::liveTree(rel)->find(4);
+	const HE::UIWidgetRect r = HE::uiElementRect(*UIEditorPanel::liveTree(rel), e);
+	CHECK(radius() == doctest::Approx(std::min(r.w, r.h) * 0.5f));
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
+// ── Eye, padlock, search and the canvas menu (Thema 342) ─────────────────────
+TEST_CASE("ui shot: widget designer — hidden and locked rows, the search list, the canvas's right-click menu")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "HideLock342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const std::string rel = "UI/HideLock342.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "HideLock342";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(samplePage());
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "HideLock342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+
+	// Canvas units → screen, as drawCanvas places them (fit scale, centred).
+	auto screenOf = [&](float cx, float cy)
+	{
+		ImVec2 p(0.0f, 0.0f);
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (std::strstr(w->Name, "##uiw_canvas"))
+			{
+				const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+				p = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (cx - 640.0f) * s,
+				           (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (cy - 360.0f) * s);
+			}
+		return p;
+	};
+	auto click = [&](const ImVec2& p, ImGuiMouseButton button = ImGuiMouseButton_Left)
+	{
+		io.AddMousePosEvent(p.x, p.y);
+		d.frame(false);
+		io.AddMouseButtonEvent(button, true);
+		d.frame(button == ImGuiMouseButton_Left);
+		io.AddMouseButtonEvent(button, false);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto selected = [&] { return UIEditorPanel::selectedElement(d.assetPath); };
+	const ImVec2 onStart = screenOf(640.0f, 488.0f);   // the Start button (4), over the Background (1)
+	const ImVec2 onPage  = screenOf(200.0f, 600.0f);   // only the Background there
+
+	click(onStart);
+	REQUIRE(selected() == 4);
+
+	// Locked: the click goes through to what lies under it.
+	UIEditorPanel::setDesignLocked(d.assetPath, 4, true);
+	click(onPage);
+	click(onStart);
+	CHECK(selected() == 1);
+	// …and with that hidden as well, to nothing at all. A hidden parent hides
+	// nothing here that is not its child: the page's elements are siblings.
+	UIEditorPanel::setDesignHidden(d.assetPath, 1, true);
+	click(onStart);
+	CHECK(selected() == 0);
+	click(onPage);
+	CHECK(selected() == 0);
+	// None of it is in the document.
+	{
+		const HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel);
+		REQUIRE(t);
+		CHECK(t->find(1)->visible);
+		CHECK(t->find(1)->renderOpacity == doctest::Approx(1.0f));
+		CHECK_FALSE(UIEditorPanel::isDirtyByContentPath(rel));
+	}
+	d.shoot("widget-designer-hide-lock");
+
+	UIEditorPanel::setDesignLocked(d.assetPath, 4, false);
+	UIEditorPanel::setDesignHidden(d.assetPath, 1, false);
+
+	// A right click on an element that is not selected selects it and opens
+	// the menu; a right DRAG pans and opens nothing.
+	click(onPage);
+	REQUIRE(selected() == 1);
+	click(onStart, ImGuiMouseButton_Right);
+	CHECK(selected() == 4);
+	CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 1);
+	ImGui::GetCurrentContext()->OpenPopupStack.clear();   // dismissed
+	d.frame(false);
+	io.AddMousePosEvent(onPage.x, onPage.y);
+	d.frame(false);
+	io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+	d.frame(false);
+	for (int i = 1; i <= 5; ++i) { io.AddMousePosEvent(onPage.x + 8.0f * float(i), onPage.y); d.frame(false); }
+	io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+	d.frame(false);
+	d.frame(false);
+	CHECK(ImGui::GetCurrentContext()->OpenPopupStack.Size == 0);
+	CHECK(selected() == 4);
+
+	// The search box: a flat list of the hits, each still a row that selects.
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 4);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "LOG");
+	d.frame(false);
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 1);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Logo##hn2")));
+	CHECK(selected() == 2);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "text");   // by type: the Title
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 1);
+	UIEditorPanel::setHierarchyFilter(d.assetPath, "");
+	d.frame(false);
+	CHECK(UIEditorPanel::hierarchyRowsDrawn() == 4);
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
 // ── The hierarchy column draws only the rows in view (EDT-1802) ──────────────
 // A page of a few hundred elements, scrolled into its middle, with a container
 // folded above the view: the clipped column must be the same picture as the one
@@ -2469,4 +3284,1285 @@ TEST_CASE("ui shot: widget designer — the hierarchy clips rows out of view")
 	UIEditorPanel::forget(d.assetPath);
 	std::error_code ec;
 	std::filesystem::remove(root / "UI" / "LongList.hasset", ec);
+}
+
+// ── The canvas drawn by the renderer ─────────────────────────────────────────
+// With a renderer that has a UI preview path, the designer no longer paints an
+// ImGui imitation of the widget: it hands the renderer the quads the RUNTIME
+// would (HE::uiEmitElement) and shows the picture that comes back. Here the
+// "renderer" is the software UI rasterizer (UIPreviewRenderer, top of file), so
+// the picture can be looked at; the assertion that matters is that the quads
+// ARE the runtime's — the same list WidgetManager::extract produces for the
+// same widget at the same size.
+TEST_CASE("ui shot: widget designer — the canvas is the renderer's picture of the runtime's quads")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot();
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	// The sample page plus a card carrying everything "Schicht 0" stamps on:
+	// rounded corners, a border, a gradient, a drop shadow, a rotation.
+	HE::UIWidgetTree page = samplePage();
+	{
+		HE::UIElement& card = *page.find(page.add(HE::UIWidgetType::Panel));
+		card.name = "Card";
+		HE::uiSetAnchorPreset(card, 0);
+		card.pivotX = card.pivotY = 0.0f;
+		card.posX = 80.0f; card.posY = 420.0f; card.sizeX = 300.0f; card.sizeY = 200.0f;
+		card.setProp("Color", HE::UIPropValue::ofColor({ 0.85f, 0.30f, 0.20f, 1.0f }));
+		card.cornerRadius = glm::vec4(24.0f);
+		card.borderWidth = 4.0f; card.borderColor = glm::vec4(1.0f, 0.8f, 0.2f, 1.0f);
+		card.gradient = true; card.gradientColor = glm::vec4(0.2f, 0.3f, 0.9f, 1.0f);
+		card.shadow = true; card.shadowColor = glm::vec4(0.0f, 0.0f, 0.0f, 0.6f);
+		card.shadowBlur = 12.0f; card.shadowOffsetX = 6.0f; card.shadowOffsetY = 6.0f;
+		card.rotation = 8.0f;
+	}
+	UIWidgetAsset asset;
+	asset.name     = "RenderedPage";
+	asset.path     = "UI/RenderedPage.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;   // top-down handle, no V flip
+
+	Designer d{ ctx, (root / "UI" / "RenderedPage.hasset").string() };
+	const he_ui::Image img = d.shoot("widget-designer-rendered-canvas");
+	REQUIRE(img.valid());
+	REQUIRE(renderer.calls > 0);
+	REQUIRE(renderer.lastW > 100);
+	REQUIRE(renderer.lastH > 100);
+
+	// The designer's element quads, without its grid. The first is the
+	// Background panel at the canvas origin, which gives the zoom and offset.
+	std::vector<UIRenderObject> designer;
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (!isGridQuad(q)) designer.push_back(q);
+	REQUIRE_FALSE(designer.empty());
+	const glm::vec2 off = designer.front().position;
+	const float k = designer.front().size.x / 1280.0f;
+	REQUIRE(k > 0.1f);
+
+	// The runtime's quads for the same widget at the same size.
+	WidgetManager wm;
+	const int id = wm.createWidget(cm, "UI/RenderedPage.hasset");
+	REQUIRE(id != 0);
+	wm.showWidget(id);
+	std::vector<UIRenderObject> runtime;
+	wm.extract(1280.0f * k, 720.0f * k, runtime);
+
+	REQUIRE(designer.size() == runtime.size());
+	for (std::size_t i = 0; i < runtime.size(); ++i)
+	{
+		const UIRenderObject& a = designer[i];
+		const UIRenderObject& b = runtime[i];
+		INFO("quad " << i);
+		CHECK(a.position.x - off.x == doctest::Approx(b.position.x).epsilon(1e-3));
+		CHECK(a.position.y - off.y == doctest::Approx(b.position.y).epsilon(1e-3));
+		CHECK(a.size.x == doctest::Approx(b.size.x).epsilon(1e-3));
+		CHECK(a.size.y == doctest::Approx(b.size.y).epsilon(1e-3));
+		CHECK(a.color == b.color);
+		CHECK(a.type == b.type);
+		CHECK(a.cornerRadius == b.cornerRadius);
+		CHECK(a.borderWidth == doctest::Approx(b.borderWidth));
+		CHECK(a.gradient == b.gradient);
+		CHECK(a.blur == doctest::Approx(b.blur));
+		CHECK(a.rotation == doctest::Approx(b.rotation));
+		CHECK(a.uvMin == b.uvMin);
+		CHECK(a.uvMax == b.uvMax);
+	}
+
+	// A Retina screen: twice the framebuffer pixels per point. The target and
+	// every quad in it double, so the picture stays sharp instead of being
+	// stretched over the canvas.
+	{
+		const uint32_t w1 = renderer.lastW, h1 = renderer.lastH;
+		ImGui::GetIO().DisplayFramebufferScale = ImVec2(2.0f, 2.0f);
+		d.shoot("widget-designer-rendered-canvas-retina");
+		ImGui::GetIO().DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+		CHECK(renderer.lastW >= 2 * w1 - 2);
+		CHECK(renderer.lastW <= 2 * w1 + 2);
+		CHECK(renderer.lastH >= 2 * h1 - 2);
+		CHECK(renderer.lastH <= 2 * h1 + 2);
+		std::vector<UIRenderObject> retina;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q)) retina.push_back(q);
+		REQUIRE(retina.size() == designer.size());
+		CHECK(retina.front().size.x == doctest::Approx(designer.front().size.x * 2.0f).epsilon(1e-3));
+	}
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+// A material's parameters are rows of the element that uses it: the material's
+// own values until one is changed, and then the element's. The canvas draws the
+// element with the instance that holds its values, like the runtime will.
+TEST_CASE("ui shot: widget designer — a material's parameters are rows of the element")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "matparams";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const char* matPath = "mem://mats/designer-glow.hasset";
+	MaterialAsset mat;
+	mat.type = HE::AssetType::Material;
+	mat.name = "Glow";
+	mat.path = matPath;
+	mat.customShaderFragGlsl = "// shader";
+	mat.graphParamNames = { "Glow Color", "Strength", "Pulse", "Offset" };
+	mat.graphParamTypes = { uint8_t(HE::MatParamKind::Color), uint8_t(HE::MatParamKind::Float),
+	                        uint8_t(HE::MatParamKind::Bool),  uint8_t(HE::MatParamKind::Vec2) };
+	mat.graphParamMinMax = { 0.0f, 0.0f,  0.0f, 2.0f,  0.0f, 0.0f,  0.0f, 0.0f };
+	mat.shaderParamData = { 0.2f, 0.6f, 1.0f, 1.0f,   0.5f, 0, 0, 0,   1.0f, 0, 0, 0,   4.0f, 8.0f, 0, 0 };
+	const HE::UUID matId = cm.registerMaterial(std::move(mat));
+
+	HE::UIWidgetTree page = samplePage();
+	HE::UIElement* start = nullptr;
+	for (auto& ep : page.elements) if (ep && ep->name == "Start") start = ep.get();
+	REQUIRE(start);
+	start->material = matPath;
+	start->materialParams = { { "Strength", { 1.5f, 0.0f, 0.0f, 0.0f } } };
+	const int startId = start->id;
+
+	UIWidgetAsset asset;
+	asset.name = "MatParams"; asset.path = "UI/MatParams.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "MatParams.hasset").string() };
+	d.shoot("widget-designer-matparams-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn" + std::to_string(startId))));
+	d.frame(false);
+	REQUIRE(d.openSection("Material"));
+	const he_ui::Image img = d.shoot("widget-designer-material-params");
+	REQUIRE(img.valid());
+
+	// The canvas drew the button with an instance of the material that holds
+	// the element's Strength, and left the material as it was.
+	HE::UUID drawn{};
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (q.materialAssetId != HE::UUID{}) drawn = q.materialAssetId;
+	REQUIRE(drawn != HE::UUID{});
+	CHECK(drawn != matId);
+	float v[4] = {};
+	REQUIRE(cm.getMaterialParam(drawn, "Strength", v));
+	CHECK(v[0] == doctest::Approx(1.5f));
+	REQUIRE(cm.getMaterialParam(matId, "Strength", v));
+	CHECK(v[0] == doctest::Approx(0.5f));
+
+	// Dragging the value: twenty steps, and the content manager holds as many
+	// materials as before — the element's one instance was rewritten, and it
+	// is what the canvas draws with.
+	const std::string rel = "UI/MatParams.hasset";
+	const size_t before = cm.enumerateIds().size();
+	for (int step = 1; step <= 20; ++step)
+	{
+		UIEditorPanel::liveTree(rel)->find(startId)->materialParams =
+			{ { "Strength", { 2.0f + 0.1f * static_cast<float>(step), 0.0f, 0.0f, 0.0f } } };
+		UIEditorPanel::markEdited(ctx, rel);
+		d.frame(false);
+		d.frame(false);
+	}
+	CHECK(cm.enumerateIds().size() == before);
+	HE::UUID after{};
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (q.materialAssetId != HE::UUID{}) after = q.materialAssetId;
+	CHECK(after == drawn);
+	REQUIRE(cm.getMaterialParam(after, "Strength", v));
+	CHECK(v[0] == doctest::Approx(4.0f));
+
+	// The same for a state effect that needs a shader (a glow while hovered),
+	// on an element without a material of its own: one generated material,
+	// rewritten as the glow is dragged — and the picture follows, which is the
+	// part a material kept under one id could get wrong.
+	int bgId = 0;
+	for (const auto& ep : UIEditorPanel::liveTree(rel)->elements)
+		if (ep && ep->hasMaterialSlot() && ep->material.empty() && ep->id != startId) { bgId = ep->id; break; }
+	REQUIRE(bgId != 0);
+	UIEditorPanel::setPreviewState(d.assetPath, 1);
+	REQUIRE(d.clickRow(d.hierarchyRowId(UIEditorPanel::liveTree(rel)->find(bgId)->name + "##hn" + std::to_string(bgId))));
+	SoftwareRenderer sw;
+	sw.Initialize(nullptr);
+	sw.SetContentManager(&cm);
+	auto picture = [&](float glow)
+	{
+		UIEditorPanel::liveTree(rel)->find(bgId)->stateEffects[0].glow = { 1.0f, 0.2f, 0.1f, glow };
+		UIEditorPanel::markEdited(ctx, rel);
+		d.frame(false);
+		d.frame(false);
+		std::vector<uint8_t> px;
+		REQUIRE(sw.RasterizeUI(renderer.lastQuads, 1280, 1600, glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), px));
+		return px;
+	};
+	// The drawn glow material's shader source: the numbers are parameters, so a
+	// drag must leave it as it is (nothing generated, nothing compiled).
+	auto glowSource = [&]
+	{
+		std::string src;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (const MaterialAsset* m = q.materialAssetId == HE::UUID{} ? nullptr : cm.getMaterial(q.materialAssetId);
+			    m && m->name == "UI State Effects") src = m->customShaderFragGlsl;
+		return src;
+	};
+	const std::vector<uint8_t> faint = picture(0.2f);
+	const std::string faintSource = glowSource();
+	CHECK_FALSE(faintSource.empty());
+	const size_t withFx = cm.enumerateIds().size();
+	CHECK(withFx == before + 2);   // the canvas's and the design-time run's, one each
+	for (int step = 3; step <= 9; ++step) picture(0.1f * static_cast<float>(step));
+	const std::vector<uint8_t> strong = picture(1.0f);
+	CHECK(cm.enumerateIds().size() == withFx);
+	CHECK(faint != strong);
+	CHECK(glowSource() == faintSource);
+	// A setting that was off comes on: the one case that builds the shader anew.
+	UIEditorPanel::liveTree(rel)->find(bgId)->stateEffects[0].sheen = 0.5f;
+	// (No picture compared: where the sheen's band is depends on the clock.)
+	picture(1.0f);
+	CHECK(glowSource() != faintSource);
+	CHECK(cm.enumerateIds().size() == withFx);
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+// ── The designer's comforts (Thema 342) ──────────────────────────────────────
+// The pivot dragged on the canvas, distances while dragging, an embedded widget
+// opened by a double click, Try naming what the pointer is on, several elements
+// edited at once, the strip of a widget without animations, the palette as a
+// list, and the view a document was left with.
+TEST_CASE("ui shot: widget designer — pivot drag, open embedded, Try names the hover, several edited at once, the view kept")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "Comfort342";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	{
+		HE::UIWidgetTree card;
+		card.canvasWidth = 300.0f; card.canvasHeight = 160.0f;
+		HE::UIElement& bg = *card.find(card.add(HE::UIWidgetType::Panel));
+		HE::uiSetAnchorPreset(bg, 0);
+		bg.pivotX = bg.pivotY = 0.0f;
+		bg.sizeX = 300.0f; bg.sizeY = 160.0f;
+		UIWidgetAsset a;
+		a.name = "Card"; a.path = "UI/Card.hasset";
+		a.treeJson = HE::uiWidgetTreeToJson(card);
+		REQUIRE(cm.registerWidget(std::move(a)) != HE::UUID{});
+	}
+	const std::string rel = "UI/Comfort342.hasset";
+	int refId = 0;
+	{
+		HE::UIWidgetTree page = samplePage();
+		// The Logo (2) turns about its middle, where it was: 540,120 200x200.
+		HE::UIElement& logo = *page.find(2);
+		logo.texture.clear();
+		logo.pivotX = logo.pivotY = 0.5f;
+		logo.posX += 100.0f; logo.posY += 100.0f;
+		HE::UIElement& ref = *page.find(page.add(HE::UIWidgetType::WidgetRef));
+		refId = ref.id;
+		ref.name = "Card";
+		HE::uiSetAnchorPreset(ref, 0);
+		ref.pivotX = ref.pivotY = 0.0f;
+		ref.posX = 60.0f; ref.posY = 60.0f; ref.sizeX = 300.0f; ref.sizeY = 160.0f;
+		ref.setProp("Widget", HE::UIPropValue::ofString("UI/Card.hasset"));
+		// A control with text of its own and no 3×3 grid: the one-row Text Align.
+		HE::UIElement& check = *page.find(page.add(HE::UIWidgetType::CheckBox));
+		check.name = "Check";
+		HE::uiSetAnchorPreset(check, 0);
+		check.pivotX = check.pivotY = 0.0f;
+		check.posX = 900.0f; check.posY = 560.0f; check.sizeX = 240.0f; check.sizeY = 40.0f;
+		check.textAlign = 2;
+		UIWidgetAsset asset;
+		asset.name = "Comfort342"; asset.path = rel;
+		asset.treeJson = HE::uiWidgetTreeToJson(page);
+		REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+	}
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "Comfort342.hasset").string() };
+	d.shoot("widget-designer-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto window = [&](const char* part) -> ImGuiWindow*
+	{
+		for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+			if (w->Active && std::strstr(w->Name, part)) return w;
+		return nullptr;
+	};
+	// Canvas units → screen, as drawCanvas places them (fit scale, centred).
+	auto screenOf = [&](float cx, float cy)
+	{
+		ImVec2 p(0.0f, 0.0f);
+		if (const ImGuiWindow* w = window("##uiw_canvas"))
+		{
+			const float s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			p = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f + (cx - 640.0f) * s,
+			           (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f + (cy - 360.0f) * s);
+		}
+		return p;
+	};
+	auto click = [&](const ImVec2& p)
+	{
+		io.AddMousePosEvent(p.x, p.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+	};
+	auto selected = [&] { return UIEditorPanel::selectedElement(d.assetPath); };
+	auto tree = [&]() -> HE::UIWidgetTree& { return *UIEditorPanel::liveTree(rel); };
+
+	// No animation: the strip under the canvas is one line.
+	{
+		const ImGuiWindow* tw = window("##uiw_timeline");
+		REQUIRE(tw);
+		CHECK(tw->Size.y < 60.0f);
+	}
+
+	// ── The pivot, dragged a quarter in: the element stays where it is ───────
+	click(screenOf(640.0f, 220.0f));
+	REQUIRE(selected() == 2);
+	{
+		const HE::UIWidgetRect r0 = HE::uiElementRect(tree(), *tree().find(2));
+		const ImVec2 a = screenOf(640.0f, 220.0f), b = screenOf(590.0f, 170.0f);
+		io.AddMousePosEvent(a.x, a.y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+		d.frame(true);
+		io.AddMousePosEvent(b.x, b.y);
+		d.frame(true);
+		d.frame(false);
+		d.frame(false);
+		const HE::UIElement& logo = *tree().find(2);
+		CHECK(logo.pivotX == doctest::Approx(0.25f).epsilon(0.05));
+		CHECK(logo.pivotY == doctest::Approx(0.25f).epsilon(0.05));
+		const HE::UIWidgetRect r1 = HE::uiElementRect(tree(), logo);
+		CHECK(r1.x == doctest::Approx(r0.x));
+		CHECK(r1.y == doctest::Approx(r0.y));
+		CHECK(r1.w == doctest::Approx(r0.w));
+		CHECK(selected() == 2);
+	}
+
+	// ── Distances: the numbers, and a drag that shows them ───────────────────
+	{
+		float dist[4];
+		UIEditorPanel::distancesToFrame({ 10.0f, 20.0f, 30.0f, 40.0f }, { 0.0f, 0.0f, 100.0f, 100.0f }, dist);
+		CHECK(dist[0] == doctest::Approx(10.0f));
+		CHECK(dist[1] == doctest::Approx(20.0f));
+		CHECK(dist[2] == doctest::Approx(60.0f));
+		CHECK(dist[3] == doctest::Approx(40.0f));
+
+		click(screenOf(640.0f, 488.0f));
+		REQUIRE(selected() == 4);
+		const ImVec2 a = screenOf(640.0f, 488.0f);
+		io.AddMousePosEvent(a.x, a.y);
+		d.frame(false);
+		d.frame(true);
+		io.AddMousePosEvent(a.x + 60.0f, a.y + 30.0f);
+		d.frame(true);
+		he_ui::Image held;
+		d.frame(true, &held);
+		if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+			he_ui::writeBmp(held, std::string(dir) + "/widget-designer-drag-distances.bmp");
+		d.frame(false);
+		d.frame(false);
+		CHECK(tree().find(4)->posX > 540.0f);
+	}
+
+	// ── A double click on an embedded widget asks for its own tab ────────────
+	{
+		CHECK(UIEditorPanel::takeOpenRequest().empty());
+		const ImVec2 c = screenOf(210.0f, 140.0f);
+		io.AddMousePosEvent(c.x, c.y);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		d.frame(true);
+		d.frame(false);
+		CHECK(selected() == refId);
+		CHECK(UIEditorPanel::takeOpenRequest() == "UI/Card.hasset");
+		CHECK(UIEditorPanel::takeOpenRequest().empty());
+	}
+
+	// ── A click on the pivot dot is still a click on what lies there ─────────
+	{
+		// The Background's pivot is put on the Start button: a press on the dot
+		// that does not travel picks the button, as a press beside it would.
+		const float px = tree().find(4)->posX + 40.0f, py = tree().find(4)->posY + 20.0f;
+		HE::UIElement& bg = *tree().find(1);
+		bg.pivotX = px / 1280.0f; bg.pivotY = py / 720.0f;
+		bg.posX = px; bg.posY = py;
+		UIEditorPanel::markEdited(ctx, rel);
+		click(screenOf(200.0f, 600.0f));
+		REQUIRE(selected() == 1);
+		click(screenOf(px, py));
+		CHECK(selected() == 4);
+		CHECK(tree().find(1)->pivotX == doctest::Approx(px / 1280.0f));
+	}
+
+	// ── The palette as a list ────────────────────────────────────────────────
+	UIEditorPanel::setPaletteList(true);
+	click(screenOf(1020.0f, 580.0f));              // the check box: its Text Align is the one-row grid
+	CHECK(tree().find(selected())->name == "Check");
+	d.shoot("widget-designer-palette-list");
+	UIEditorPanel::setPaletteList(false);
+
+	// ── Try says what the pointer is on ──────────────────────────────────────
+	{
+		const HE::UIElement& start = *tree().find(4);
+		const ImVec2 s = screenOf(start.posX + 100.0f, start.posY + 28.0f);
+		UIEditorPanel::setTryMode(d.assetPath, true);
+		io.AddMousePosEvent(s.x, s.y);
+		d.frame(false);
+		d.frame(false);
+		d.frame(false);
+		const std::string status = UIEditorPanel::tryStatus(d.assetPath);
+		INFO("status: " << status);
+		CHECK(status.find("Pointer on: Start") != std::string::npos);
+		d.shoot("widget-designer-try-status");
+		UIEditorPanel::setTryMode(d.assetPath, false);
+		d.frame(false);
+		CHECK(UIEditorPanel::tryStatus(d.assetPath).empty());
+	}
+
+	// ── Several selected: a change in Details goes to all of them ────────────
+	{
+		click(screenOf(200.0f, 600.0f));               // the Background (1)
+		REQUIRE(selected() == 1);
+		const ImVec2 onStart = screenOf(tree().find(4)->posX + 100.0f, tree().find(4)->posY + 28.0f);
+		io.AddKeyEvent(ImGuiMod_Shift, true);
+		click(onStart);
+		io.AddKeyEvent(ImGuiMod_Shift, false);
+		d.frame(false);
+		const int primary = selected();
+		REQUIRE((primary == 1 || primary == 4));
+		const int other = primary == 1 ? 4 : 1;
+		REQUIRE(d.openSection("Surface"));
+		d.frame(false);
+		d.frame(false);
+		const ImGuiWindow* details = window("##uiw_details");
+		REQUIRE(details);
+		auto radius = [&](int id) { return tree().find(id)->cornerRadius.x; };
+		const float was[2] = { radius(primary), radius(other) };
+		// The scan drags the second field of every pair (x = 0.7 of the panel):
+		// the other element's first field must stay its own.
+		const float otherX = tree().find(other)->posX, otherW = tree().find(other)->sizeX;
+		const float primaryX = tree().find(primary)->posX;
+		const float x = details->Pos.x + details->Size.x * 0.7f;
+		bool found = false;
+		for (float y = details->Pos.y + 8.0f; y < details->Pos.y + details->Size.y - 8.0f && !found; y += 9.0f)
+		{
+			io.AddMousePosEvent(x, y);
+			d.frame(false);
+			d.frame(true);
+			io.AddMousePosEvent(x + 40.0f, y);
+			d.frame(true);
+			io.AddMousePosEvent(x + 90.0f, y);
+			d.frame(true);
+			d.frame(false);
+			d.frame(false);
+			found = radius(primary) != was[0];
+		}
+		d.shoot("widget-designer-multi-edit");
+		REQUIRE(found);
+		CHECK(radius(other) == doctest::Approx(radius(primary)));
+		REQUIRE(tree().find(primary)->posX == doctest::Approx(primaryX));   // the scan never touched X
+		CHECK(tree().find(other)->posX == doctest::Approx(otherX));
+		CHECK(tree().find(other)->sizeX == doctest::Approx(otherW));
+		CHECK(tree().find(other)->posY == doctest::Approx(tree().find(primary)->posY));   // Y it did
+		// One release was one undo step, for both.
+		io.AddMousePosEvent(screenOf(640.0f, 20.0f).x, screenOf(640.0f, 20.0f).y);
+		d.frame(false);
+		io.AddKeyEvent(ImGuiMod_Ctrl, true);
+		io.AddKeyEvent(ImGuiKey_Z, true);
+		d.frame(false);
+		io.AddKeyEvent(ImGuiKey_Z, false);
+		io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		CHECK(radius(primary) == doctest::Approx(was[0]));
+		CHECK(radius(other) == doctest::Approx(was[1]));
+	}
+
+	// ── The view a document is left with is the one it comes back to ─────────
+	UIEditorPanel::keepViewsInMemory(true);
+	UIEditorPanel::setCanvasZoom(d.assetPath, 2.0f);
+	d.frame(false);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	d.frame(false);
+	CHECK(UIEditorPanel::canvasZoom(d.assetPath) == doctest::Approx(2.0f));
+	UIEditorPanel::keepViewsInMemory(false);
+
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}
+
+// A Carousel and a Toast on the canvas. The carousel draws its arrows and dots
+// from a page count the LAYOUT pass caches, so the designer must come out with
+// the runtime's quads for it; the toast shows nothing until a message comes,
+// and is on the canvas as a handle only.
+TEST_CASE("ui shot: widget designer — a Carousel shows its arrows and dots, a Toast its handle")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot();
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();
+	auto place = [&](int id, float x, float y, float w, float h)
+	{
+		HE::UIElement& e = *page.find(id);
+		HE::uiSetAnchorPreset(e, 0);
+		e.pivotX = e.pivotY = 0.0f;
+		e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+	};
+	const int car = page.add(HE::UIWidgetType::Carousel);
+	page.find(car)->name = "Carousel";
+	place(car, 80.0f, 400.0f, 420.0f, 240.0f);
+	page.find(car)->setProp("Page", HE::UIPropValue::ofInt(1));
+	page.find(car)->setProp("Page Color", HE::UIPropValue::ofColor({ 0.10f, 0.11f, 0.14f, 1.0f }));
+	const glm::vec4 tints[3] = { { 0.75f, 0.28f, 0.22f, 1.0f }, { 0.20f, 0.55f, 0.35f, 1.0f },
+	                             { 0.22f, 0.36f, 0.75f, 1.0f } };
+	for (int i = 0; i < 3; ++i)
+	{
+		const int p = page.add(HE::UIWidgetType::Panel);
+		page.find(p)->parentId = car;
+		page.find(p)->name = "Page " + std::to_string(i + 1);
+		page.find(p)->setProp("Color", HE::UIPropValue::ofColor(tints[i]));
+	}
+	const int toast = page.add(HE::UIWidgetType::Toast);
+	page.find(toast)->name = "Toast";
+	place(toast, 560.0f, 420.0f, 320.0f, 44.0f);
+
+	UIWidgetAsset asset;
+	asset.name     = "CarouselPage";
+	asset.path     = "UI/CarouselPage.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "CarouselPage.hasset").string() };
+	const he_ui::Image img = d.shoot("widget-designer-carousel-toast");
+	REQUIRE(img.valid());
+
+	std::vector<UIRenderObject> designer;
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (!isGridQuad(q)) designer.push_back(q);
+	REQUIRE_FALSE(designer.empty());
+	const float k = designer.front().size.x / 1280.0f;
+	REQUIRE(k > 0.1f);
+
+	WidgetManager wm;
+	const int id = wm.createWidget(cm, "UI/CarouselPage.hasset");
+	REQUIRE(id != 0);
+	wm.showWidget(id);
+	std::vector<UIRenderObject> runtime;
+	wm.extract(1280.0f * k, 720.0f * k, runtime);
+	REQUIRE(designer.size() == runtime.size());
+	// The second page's green is there and the other two pages are not.
+	auto has = [&](const glm::vec4& c)
+	{
+		for (const UIRenderObject& q : designer) if (q.type == 0 && q.color == c) return true;
+		return false;
+	};
+	CHECK(has(tints[1]));
+	CHECK_FALSE(has(tints[0]));
+	CHECK_FALSE(has(tints[2]));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+// The same, for a page that EMBEDS a component: a parameter set on the
+// reference, a page child filling the component's slot, and the reference
+// inside a clipping panel. The runtime grafts the component into the page; the
+// designer lays it out on its own — both have to come out as the same quads.
+// An application with Advanced Shader Effects off ships on the software
+// renderer, so its designer canvas is the CPU rasterizer's picture: drawn by a
+// SoftwareRenderer (RasterizeUI) and uploaded, not handed to the GPU preview.
+// Asserted against the app's own frame: the same quads through the same
+// rasterizer at the same size give the same pixels.
+// The toolbar's State shows the SELECTION as the running application would in
+// that state: the button's hovered and pressed colours, the runtime's focus
+// ring, the disabled grey — while every other element stays as authored and
+// the document is not touched.
+TEST_CASE("ui shot: widget designer — the State switch shows the selection hovered, pressed, focused, disabled")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "state";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+	HE::UIWidgetTree page = samplePage();
+	const glm::vec4 normal (0.20f, 0.40f, 0.80f, 1.0f);
+	const glm::vec4 hovered(0.30f, 0.60f, 0.95f, 1.0f);
+	const glm::vec4 pressed(0.10f, 0.25f, 0.55f, 1.0f);
+	{
+		HE::UIElement& start = *page.find(4);   // the Button
+		REQUIRE(start.type() == HE::UIWidgetType::Button);
+		start.setProp("Normal Color",  HE::UIPropValue::ofColor(normal));
+		start.setProp("Hovered Color", HE::UIPropValue::ofColor(hovered));
+		start.setProp("Pressed Color", HE::UIPropValue::ofColor(pressed));
+	}
+	UIWidgetAsset asset;
+	asset.name = "StatePage"; asset.path = "UI/StatePage.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "StatePage.hasset").string() };
+	d.shoot("widget-designer-state-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+
+	// The button's surface quad: the one whose rect is the button's, in the
+	// authored colour family. Found by size, which every state keeps.
+	auto buttonQuad = [&]() -> const UIRenderObject*
+	{
+		const UIRenderObject* best = nullptr;
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q) && q.type == 0 && q.borderWidth <= 0.0f &&
+			    std::abs(q.size.x / q.size.y - 200.0f / 56.0f) < 0.05f)
+				best = best ? best : &q;
+		return best;
+	};
+	auto shootState = [&](int state, const char* name)
+	{
+		UIEditorPanel::setPreviewState(d.assetPath, state);
+		d.shoot(name);
+		return renderer.lastQuads;
+	};
+
+	shootState(0, "widget-designer-state-normal");
+	const UIRenderObject* q = buttonQuad();
+	REQUIRE(q);
+	CHECK(q->color == normal);
+	const std::size_t normalCount = renderer.lastQuads.size();
+
+	shootState(1, "widget-designer-state-hovered");
+	q = buttonQuad(); REQUIRE(q);
+	CHECK(q->color == hovered);
+
+	shootState(2, "widget-designer-state-pressed");
+	q = buttonQuad(); REQUIRE(q);
+	CHECK(q->color == pressed);
+
+	// Focused: exactly one more quad, the runtime's ring in its colour.
+	const auto focused = shootState(3, "widget-designer-state-focused");
+	CHECK(focused.size() == normalCount + 1);
+	int rings = 0;
+	for (const UIRenderObject& r : focused)
+		if (r.borderWidth == 2.0f && r.borderColor == HE::kUIFocusRingColour && r.color.a == 0.0f) ++rings;
+	CHECK(rings == 1);
+
+	// Disabled: the authored colour knocked back by the runtime's dim.
+	shootState(4, "widget-designer-state-disabled");
+	q = buttonQuad(); REQUIRE(q);
+	CHECK(q->color.r == doctest::Approx(normal.r * HE::kUIDisabledDim));
+	CHECK(q->color.g == doctest::Approx(normal.g * HE::kUIDisabledDim));
+	CHECK(q->color.b == doctest::Approx(normal.b * HE::kUIDisabledDim));
+
+	// Only a way of looking: the document still has the button enabled.
+	HE::UIWidgetTree* live = UIEditorPanel::liveTree("UI/StatePage.hasset");
+	REQUIRE(live);
+	CHECK(live->find(4)->enabled);
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath("UI/StatePage.hasset"));
+
+	UIEditorPanel::setPreviewState(d.assetPath, 0);
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+// Thema 342 step 13: a state effect on a parent carries its children on the
+// canvas as it does at runtime, and the Effects section is there to set it.
+TEST_CASE("ui shot: widget designer — a hovered parent's state effect moves its children, Effects section")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "fx342";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	const glm::vec4 green(0.1f, 0.9f, 0.2f, 1.0f);
+	HE::UIWidgetTree page;
+	page.canvasWidth = 1280.0f; page.canvasHeight = 720.0f;
+	const int card = page.add(HE::UIWidgetType::Panel);
+	{
+		HE::UIElement& e = *page.find(card);
+		e.name = "Card";
+		HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+		e.posX = 300.0f; e.posY = 200.0f; e.sizeX = 400.0f; e.sizeY = 200.0f;
+		e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].offsetX = 100.0f;
+		e.stateEffects[static_cast<int>(HE::UIEffectState::Hovered)].glow = { 1.0f, 1.0f, 0.0f, 1.0f };
+	}
+	const int chip = page.add(HE::UIWidgetType::Panel);
+	{
+		HE::UIElement& e = *page.find(chip);
+		e.name = "Chip"; e.parentId = card;
+		HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+		e.posX = 20.0f; e.posY = 20.0f; e.sizeX = 60.0f; e.sizeY = 30.0f;
+		e.setProp("Color", HE::UIPropValue::ofColor(green));
+	}
+	UIWidgetAsset asset;
+	asset.name = "Fx342"; asset.path = "UI/Fx342.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Fx342.hasset").string() };
+	d.shoot("widget-designer-fx-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Card##hn" + std::to_string(card))));
+	REQUIRE(d.openSection("Effects"));
+
+	auto chipX = [&]() -> float
+	{
+		for (const UIRenderObject& q : renderer.lastQuads)
+			if (!isGridQuad(q) && q.color == green) return q.position.x;
+		return -1.0f;
+	};
+	UIEditorPanel::setPreviewState(d.assetPath, 0);
+	d.shoot("widget-designer-fx-normal");
+	const float x0 = chipX();
+	REQUIRE(x0 >= 0.0f);
+
+	UIEditorPanel::setPreviewState(d.assetPath, 1);
+	const he_ui::Image img = d.shoot("widget-designer-fx-hovered");
+	REQUIRE(img.valid());
+	const float x1 = chipX();
+	CHECK(x1 > x0 + 10.0f);   // 100 canvas units at the canvas zoom, whatever that is
+
+	// The document is as authored: looking is not editing.
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath("UI/Fx342.hasset"));
+
+	UIEditorPanel::setPreviewState(d.assetPath, 0);
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+TEST_CASE("ui shot: widget designer — an app on the software renderer gets the CPU picture")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "swapp";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();
+	{
+		HE::UIElement& card = *page.find(page.add(HE::UIWidgetType::Panel));
+		card.name = "Card";
+		HE::uiSetAnchorPreset(card, 0);
+		card.pivotX = card.pivotY = 0.0f;
+		card.posX = 80.0f; card.posY = 420.0f; card.sizeX = 300.0f; card.sizeY = 200.0f;
+		card.setProp("Color", HE::UIPropValue::ofColor({ 0.85f, 0.30f, 0.20f, 1.0f }));
+		card.cornerRadius = glm::vec4(24.0f);
+		card.gradient = true; card.gradientColor = glm::vec4(0.2f, 0.3f, 0.9f, 1.0f);
+	}
+	UIWidgetAsset asset;
+	asset.name = "AppPage"; asset.path = "UI/AppPage.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	ProjectManager pm;
+	pm.currentProject().appProject = true;
+	pm.currentProject().advancedShaderEffects = false;
+	ctx.projectManager = &pm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::OpenGL;   // an upload is top-down even here
+
+	Designer d{ ctx, (root / "UI" / "AppPage.hasset").string() };
+	const he_ui::Image img = d.shoot("widget-designer-software-app");
+	REQUIRE(img.valid());
+	CHECK(renderer.calls == 0);          // never the GPU preview
+	REQUIRE(renderer.uploads > 0);
+	REQUIRE(renderer.upW > 100);
+	REQUIRE(renderer.upH > 100);
+
+	WidgetManager wm;
+	const int id = wm.createWidget(cm, "UI/AppPage.hasset");
+	REQUIRE(id != 0);
+	wm.showWidget(id);
+	const int uploadsBefore = renderer.uploads;
+	d.shoot("widget-designer-software-app-again");
+	CHECK(renderer.uploads == uploadsBefore);   // nothing changed, nothing re-drawn
+
+	// The app's own frame (the runtime's quads through a SoftwareRenderer at
+	// the authored size) has the card's gradient colour at the card's centre.
+	// The quads themselves are pinned equal to the runtime's by the test above;
+	// this asks that the CPU rasterizer drew them: that colour is in the upload.
+	std::vector<UIRenderObject> runtime;
+	wm.extract(1280.0f, 720.0f, runtime);
+	SoftwareRenderer sw;
+	sw.Initialize(nullptr);
+	sw.SetContentManager(&cm);
+	std::vector<uint8_t> ref;
+	REQUIRE(sw.RasterizeUI(runtime, 1280, 720, glm::vec4(12, 12, 14, 255) / 255.0f, ref));
+	auto px = [](const std::vector<uint8_t>& p, int w, int x, int y)
+	{ const size_t i = (size_t(y) * w + x) * 4; return glm::ivec3(p[i], p[i + 1], p[i + 2]); };
+	const glm::ivec3 want = px(ref, 1280, 230, 520);
+	// Find that colour in the upload, within the card: the picture is the
+	// same rasterizer at another scale, so the card's centre colour is there.
+	bool found = false;
+	for (int y = 0; y < renderer.upH && !found; ++y)
+		for (int x = 0; x < renderer.upW && !found; ++x)
+		{
+			const glm::ivec3 c = px(renderer.lastUpload, renderer.upW, x, y);
+			found = std::abs(c.r - want.r) <= 2 && std::abs(c.g - want.g) <= 2 && std::abs(c.b - want.b) <= 2;
+		}
+	CHECK(found);
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+TEST_CASE("ui shot: widget designer — an embedded component draws as the runtime grafts it")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "embed";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	auto place = [](HE::UIWidgetTree& t, HE::UIWidgetType type, const char* name,
+	                float x, float y, float w, float h, int parent = 0) -> HE::UIElement&
+	{
+		HE::UIElement& e = *t.find(t.add(type));
+		e.parentId = parent;
+		e.name = name;
+		HE::uiSetAnchorPreset(e, 0);
+		e.pivotX = e.pivotY = 0.0f;
+		e.posX = x; e.posY = y; e.sizeX = w; e.sizeY = h;
+		return e;
+	};
+
+	// The component: a rounded card, a label the host can set, a slot.
+	HE::UIWidgetTree card;
+	card.canvasWidth = 300.0f; card.canvasHeight = 160.0f;
+	{
+		HE::UIElement& bg = place(card, HE::UIWidgetType::Panel, "CardBg", 0, 0, 300, 160);
+		bg.setProp("Color", HE::UIPropValue::ofColor({ 0.20f, 0.35f, 0.80f, 1.0f }));
+		bg.cornerRadius = glm::vec4(16.0f);
+		HE::UIElement& label = place(card, HE::UIWidgetType::Text, "Label", 12, 8, 276, 40);
+		label.setProp("Text", HE::UIPropValue::ofString("default"));
+		place(card, HE::UIWidgetType::NamedSlot, "Body", 12, 60, 276, 88);
+		card.params.push_back({ "Label", label.id, "Text", "" });
+	}
+	{
+		UIWidgetAsset a;
+		a.name = "Card"; a.path = "UI/Card.hasset";
+		a.treeJson = HE::uiWidgetTreeToJson(card);
+		REQUIRE(cm.registerWidget(std::move(a)) != HE::UUID{});
+	}
+
+	// The page: the card twice, the second one half outside a clipping panel.
+	HE::UIWidgetTree page;
+	page.canvasWidth = 1280.0f; page.canvasHeight = 720.0f;
+	{
+		place(page, HE::UIWidgetType::Panel, "Background", 0, 0, 1280, 720);
+		HE::UIElement& clip = place(page, HE::UIWidgetType::Panel, "Clip", 500, 100, 400, 300);
+		clip.clipChildren = true;
+		HE::UIElement& r1 = place(page, HE::UIWidgetType::WidgetRef, "First", 80, 100, 300, 160);
+		auto* ref1 = dynamic_cast<HE::UIWidgetRef*>(&r1);
+		REQUIRE(ref1);
+		ref1->widgetPath = "UI/Card.hasset";
+		ref1->paramValues.push_back({ "Label", HE::UIPropValue::ofString("Hello") });
+		HE::UIElement& fill = place(page, HE::UIWidgetType::Panel, "Body", 0, 0, 276, 88, r1.id);
+		fill.setProp("Color", HE::UIPropValue::ofColor({ 0.20f, 0.80f, 0.30f, 1.0f }));
+		HE::UIElement& r2 = place(page, HE::UIWidgetType::WidgetRef, "Second", 300, 200, 300, 160, clip.id);
+		auto* ref2 = dynamic_cast<HE::UIWidgetRef*>(&r2);
+		REQUIRE(ref2);
+		ref2->widgetPath = "UI/Card.hasset";
+	}
+	{
+		UIWidgetAsset a;
+		a.name = "EmbedPage"; a.path = "UI/EmbedPage.hasset";
+		a.treeJson = HE::uiWidgetTreeToJson(page);
+		REQUIRE(cm.registerWidget(std::move(a)) != HE::UUID{});
+	}
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "EmbedPage.hasset").string() };
+	const he_ui::Image img = d.shoot("widget-designer-rendered-embed");
+	REQUIRE(img.valid());
+	REQUIRE(renderer.calls > 0);
+
+	std::vector<UIRenderObject> designer;
+	for (const UIRenderObject& q : renderer.lastQuads)
+		if (!isGridQuad(q)) designer.push_back(q);
+	REQUIRE_FALSE(designer.empty());
+	const glm::vec2 off = designer.front().position;
+	const float k = designer.front().size.x / 1280.0f;
+
+	WidgetManager wm;
+	const int id = wm.createWidget(cm, "UI/EmbedPage.hasset");
+	REQUIRE(id != 0);
+	wm.showWidget(id);
+	std::vector<UIRenderObject> runtime;
+	wm.extract(1280.0f * k, 720.0f * k, runtime);
+
+	auto describe = [&](const UIRenderObject& q, glm::vec2 o)
+	{
+		std::ostringstream s;
+		s << "pos " << q.position.x - o.x << "," << q.position.y - o.y
+		  << " size " << q.size.x << "x" << q.size.y
+		  << " col " << q.color.r << "," << q.color.g << "," << q.color.b << "," << q.color.a
+		  << " type " << int(q.type) << " clip " << q.clipRect.x - (q.clipRect.z > 0 ? o.x : 0.0f)
+		  << "," << q.clipRect.y - (q.clipRect.z > 0 ? o.y : 0.0f) << "," << q.clipRect.z << "," << q.clipRect.w;
+		return s.str();
+	};
+	std::string dl, rl;
+	for (const auto& q : designer) dl += describe(q, off) + "\n";
+	for (const auto& q : runtime)  rl += describe(q, glm::vec2(0.0f)) + "\n";
+	INFO("designer:\n" << dl << "runtime:\n" << rl);
+	REQUIRE(designer.size() == runtime.size());
+	for (std::size_t i = 0; i < runtime.size(); ++i)
+	{
+		const UIRenderObject& a = designer[i];
+		const UIRenderObject& b = runtime[i];
+		INFO("quad " << i);
+		CHECK(a.position.x - off.x == doctest::Approx(b.position.x).epsilon(1e-3));
+		CHECK(a.position.y - off.y == doctest::Approx(b.position.y).epsilon(1e-3));
+		CHECK(a.size.x == doctest::Approx(b.size.x).epsilon(1e-3));
+		CHECK(a.size.y == doctest::Approx(b.size.y).epsilon(1e-3));
+		CHECK(a.color == b.color);
+		CHECK(a.type == b.type);
+		CHECK(a.clipRect.z == doctest::Approx(b.clipRect.z).epsilon(1e-3));
+		CHECK(a.clipRect.w == doctest::Approx(b.clipRect.w).epsilon(1e-3));
+	}
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+
+// The shipped Pause Menu in the designer: the Focus view draws where the pad
+// goes from each button and rings the Start Focus, and Bindings lists what a
+// property is fed by. The block is the real asset, not a tree built here.
+#ifdef HE_EDITOR_DEPS_DIR
+TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bindings")
+{
+	Harness harness;
+	const std::filesystem::path root = tempRoot() / "blocks342";
+	std::filesystem::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+	// What makes the palette's engine list exist at all.
+	cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
+
+	HE::UIWidgetTree page;
+	{
+		ContentManager lib((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent" / "Widgets").string());
+		const UIWidgetAsset* shipped = lib.getWidget(lib.loadAsset("Game/PauseMenu.hasset"));
+		REQUIRE(shipped);
+		REQUIRE(HE::uiWidgetTreeFromJson(shipped->treeJson, page));
+	}
+	REQUIRE(page.startFocus != 0);
+	// The root row: a nested row's id hangs under its parents' and they start folded.
+	int dim = 0;
+	for (const auto& e : page.elements)
+		if (e && e->name == "Dim") dim = e->id;
+	REQUIRE(dim != 0);
+	page.find(dim)->setVarBinding("Visible", "Paused");
+
+	UIWidgetAsset asset;
+	asset.name = "Pause342"; asset.path = "UI/Pause342.hasset";
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	{
+		HorizonCode::Graph g;
+		HorizonCode::Variable paused;
+		paused.name = "Paused"; paused.type = HorizonCode::PinType::Bool;
+		g.variables.push_back(paused);
+		asset.graphJson = HorizonCode::toJson(g);
+	}
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	// The path the palette files a game block under: the Game folder is how it
+	// tells them from the application components.
+	{
+		const ContentManager::AssetFileList files = cm.assetFiles(HE::AssetType::Widget);
+		REQUIRE(files);
+		CHECK(std::any_of(files->begin(), files->end(), [](const ContentManager::AssetFileEntry& a)
+		{ return a.path == "Engine/Widgets/Game/PauseMenu.hasset"; }));
+	}
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+	UIPreviewRenderer renderer;
+	renderer.cm = &cm;
+	ctx.renderer = &renderer;
+	ctx.backend  = HE::RendererBackend::Metal;
+
+	Designer d{ ctx, (root / "UI" / "Pause342.hasset").string() };
+	d.shoot("widget-designer-blocks-warmup");
+	REQUIRE(d.clickRow(d.hierarchyRowId("Dim##hn" + std::to_string(dim))));
+	REQUIRE(d.openSection("Bindings"));
+	// The palette's last list is the engine's: scroll it into the picture.
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_palette")) ImGui::SetScrollY(w, w->ScrollMax.y);
+	const he_ui::Image plain = d.shoot("widget-designer-pause-plain");
+	REQUIRE(plain.valid());
+
+	UIEditorPanel::setFocusPaths(d.assetPath, true);
+	const he_ui::Image focus = d.shoot("widget-designer-pause-focus");
+	REQUIRE(focus.valid());
+	// The arrows are the only thing that changed between the two frames.
+	CHECK(focus.rgba != plain.rgba);
+	CHECK_FALSE(UIEditorPanel::isDirtyByContentPath("UI/Pause342.hasset"));
+
+	UIEditorPanel::forget(d.assetPath);
+	std::error_code ec;
+	std::filesystem::remove_all(root, ec);
+}
+#endif
+
+// ── Layout and hierarchy controls ────────────────────────────────────────────
+// Justify / Reverse Order / Padding per side on a box, and the moves that carry
+// a whole subtree and keep it where it is: Alt+arrows, Ctrl+Shift+M (Move To),
+// a Ctrl drag on the canvas, and a plain drag of something a box places.
+//
+//     HE_UI_DUMP_DIR=/tmp/ui ./he_tests -tc="ui shot: widget designer — layout*"
+TEST_CASE("ui shot: widget designer — layout controls and moving subtrees")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "LayoutMove";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();   // Background 1, Logo 2, Title 3, Start 4
+	{
+		HE::UIElement& box = *page.find(page.add(HE::UIWidgetType::VerticalBox));   // 5
+		box.name = "Menu";
+		HE::uiSetAnchorPreset(box, 0);
+		box.pivotX = box.pivotY = 0.0f;
+		box.posX = 40.0f; box.posY = 80.0f; box.sizeX = 260.0f; box.sizeY = 560.0f;
+		auto& bb = static_cast<HE::UIBoxBase&>(box);
+		bb.justify = static_cast<int>(HE::UIBoxJustify::SpaceEvenly);
+		bb.reverse = true;
+		bb.padLeft = 30.0f;
+		for (const char* n : { "A", "B", "C" })   // 6, 7, 8
+		{
+			HE::UIElement& b = *page.find(page.add(HE::UIWidgetType::Button));
+			b.name = n; b.parentId = box.id; b.sizeX = 200.0f; b.sizeY = 60.0f;
+		}
+	}
+	const std::string rel = "UI/LayoutMove.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "LayoutMove";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "LayoutMove.hasset").string() };
+	d.shoot("layout-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto tree = [&]() -> HE::UIWidgetTree& { HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel); REQUIRE(t); return *t; };
+	auto rect = [&](int id) { return HE::uiElementRect(tree(), *tree().find(id)); };
+	auto chord = [&](std::initializer_list<ImGuiKey> mods, ImGuiKey key)
+	{
+		for (ImGuiKey m : mods) io.AddKeyEvent(m, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		for (ImGuiKey m : mods) io.AddKeyEvent(m, false);
+		d.frame(false);
+		d.frame(false);
+	};
+
+	// The box as authored: reversed, evenly spaced, 30 more on the left.
+	CHECK(rect(8).y < rect(7).y);
+	CHECK(rect(7).y < rect(6).y);
+	CHECK(rect(6).x == doctest::Approx(70.0f));
+
+	// ── Alt+Right: Start into the Title above it (a Text), kept in place ──────
+	const HE::UIWidgetRect start0 = rect(4);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	chord({ ImGuiMod_Alt }, ImGuiKey_RightArrow);
+	CHECK(tree().find(4)->parentId == 3);
+	CHECK(rect(4).x == doctest::Approx(start0.x));
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+	d.shoot("layout-alt-right-into-text");
+	// One undo step back, one forward.
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Z);
+	CHECK(tree().find(4)->parentId == 0);
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Y);
+	CHECK(tree().find(4)->parentId == 3);
+	// Alt+Left: out again, behind the Title.
+	chord({ ImGuiMod_Alt }, ImGuiKey_LeftArrow);
+	CHECK(tree().find(4)->parentId == 0);
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+
+	// ── Ctrl+Shift+M: Move To, by name ────────────────────────────────────────
+	chord({ ImGuiMod_Ctrl, ImGuiMod_Shift }, ImGuiKey_M);
+	io.AddInputCharactersUTF8("Logo");
+	d.frame(false);
+	d.frame(false);
+	d.shoot("layout-move-to");
+	io.AddKeyEvent(ImGuiKey_Enter, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_Enter, false);
+	d.frame(false);
+	d.frame(false);
+	CHECK(tree().find(4)->parentId == 2);
+	CHECK(rect(4).x == doctest::Approx(start0.x));
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+
+	// ── The canvas: page units to screen ──────────────────────────────────────
+	ImVec2 c0(0.0f, 0.0f);
+	float s = 0.0f;
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			c0 = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f - 640.0f * s,
+			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f - 360.0f * s);
+		}
+	REQUIRE(s > 0.0f);
+	auto at = [&](float x, float y) { return ImVec2(c0.x + x * s, c0.y + y * s); };
+	auto dragTo = [&](ImVec2 from, ImVec2 to, bool ctrl, const char* shotName)
+	{
+		io.AddMousePosEvent(from.x, from.y);
+		d.frame(false);
+		d.frame(true);
+		for (int i = 1; i <= 8; ++i)
+		{
+			if (ctrl && i == 4) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+			io.AddMousePosEvent(from.x + (to.x - from.x) * i / 8.0f, from.y + (to.y - from.y) * i / 8.0f);
+			d.frame(true);
+		}
+		he_ui::Image mid;
+		d.frame(true, &mid);
+		if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+			he_ui::writeBmp(mid, std::string(dir) + "/" + shotName + ".bmp");
+		d.frame(false);
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		io.AddMousePosEvent(-1000.0f, -1000.0f);
+		d.frame(false);
+	};
+
+	// ── A plain drag carries a box's child out of the box ────────────────────
+	const HE::UIWidgetRect a0 = rect(6);
+	dragTo(at(a0.x + a0.w * 0.5f, a0.y + a0.h * 0.5f), at(1000.0f, 600.0f), false, "layout-drag-out-of-box");
+	CHECK(tree().find(6)->parentId == 1);   // the Background panel under the pointer
+	CHECK(rect(6).w == doctest::Approx(a0.w));
+	// Where the pointer let go, within what this test's estimate of the
+	// canvas scale is worth (it reads the window, the designer its own fit).
+	CHECK(rect(6).x + rect(6).w * 0.5f == doctest::Approx(1000.0f).epsilon(0.05));
+	CHECK(rect(6).y + rect(6).h * 0.5f == doctest::Approx(600.0f).epsilon(0.05));
+	CHECK(tree().childrenOf(5).size() == 2);
+
+	// ── A Ctrl drag hangs a freely placed element into whatever is under it ──
+	// Title (a Text) is dragged onto the Logo: with Ctrl any element is a home.
+	const HE::UIWidgetRect t0 = rect(3);
+	const HE::UIWidgetRect l0 = rect(2);
+	dragTo(at(t0.x + 20.0f, t0.y + t0.h * 0.5f), at(l0.x + 40.0f, l0.y + 40.0f), true, "layout-ctrl-drag-into-image");
+	CHECK(tree().find(3)->parentId == 2);
+
+	// One undo puts the Title back where it was, under the canvas.
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Z);
+	CHECK(tree().find(3)->parentId == 0);
+	CHECK(rect(3).x == doctest::Approx(t0.x));
+
+	// The Menu box selected: Details show Justify and the four paddings.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Menu##hn5")));
+	d.openSection("VerticalBox");
+	d.shoot("layout-box-details");
+
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
 }

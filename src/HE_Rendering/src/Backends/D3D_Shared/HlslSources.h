@@ -410,9 +410,76 @@ float3 aces(float3 x) {
 }
 float4 main(In i) : SV_Target {
     float3 h = uHDR.Sample(uSamp, i.uv).rgb;
+    if (uExposure < 0.0)   // raw capture (EditorCameraOverride::rawOutput): the material's colour, untouched
+    {
+        float3 c = saturate(h);
+        if (uExposure < -1.5)   // rawSrgb: the exact sRGB curve, for a picture that becomes an sRGB texture
+            c = (c <= 0.0031308) ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+        return float4(c, 1.0);
+    }
     h += uBloom.Sample(uSamp, i.uv).rgb * uBloomStrength;
     h *= uExposure;
     return float4(pow(max(aces(h), 0.0001), 1.0/2.2), 1.0);
+}
+)HLSL";
+
+// ─── Camera motion blur (IRenderer::MotionBlurSettings) ──────────────────────
+// The two passes of the GL / Metal backends (OpenGLRenderer.cpp's kMbVelocityFS / kMbBlurFS,
+// MetalRenderer.mm's kMotionBlurMSL), line for line. The D3D scene depth holds GL ndc z and
+// the uv origin is top-left (kFSTriangleVS), which is Metal's case: ndc.y = 1 - 2 uv.y in, the
+// previous uv flipped back out. Velocity in PIXELS (R16G16_FLOAT), capped at the max blur.
+// cbuffer b0 (96 B, D3D12: 24 root constants): reproject = prevViewProj * inverse(viewProj),
+// params = (shutter fraction, max blur px, target w, h), texel = (1/w, 1/h).
+// Velocity: t0 = scene depth, s0 = point clamp. Blur: t0 = HDR, t1 = velocity, s0 = linear clamp.
+inline constexpr const char* kMbVelocityHLSL = R"HLSL(
+Texture2D    uDepth : register(t0);
+SamplerState uSamp  : register(s0);
+cbuffer CB : register(b0) { float4x4 uReproject; float4 uParams; float4 uTexel; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float2 main(In i) : SV_Target
+{
+    float  d    = uDepth.Sample(uSamp, i.uv).r;
+    float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
+    float4 prev = mul(uReproject, ndc);
+    if (prev.w <= 1e-5) return float2(0.0, 0.0);   // behind the previous camera
+    float2 prevNdc = prev.xy / prev.w;
+    float2 prevUV  = float2(prevNdc.x * 0.5 + 0.5, 1.0 - (prevNdc.y * 0.5 + 0.5));
+    float2 vPx     = (i.uv - prevUV) * uParams.zw * uParams.x;
+    float  len     = length(vPx);
+    if (len > uParams.y) vPx *= uParams.y / len;
+    return vPx;
+}
+)HLSL";
+
+inline constexpr const char* kMbBlurHLSL = R"HLSL(
+Texture2D    uImage    : register(t0);
+Texture2D    uVelocity : register(t1);
+SamplerState uSamp     : register(s0);
+cbuffer CB : register(b0) { float4x4 uReproject; float4 uParams; float4 uTexel; };
+struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
+float4 main(In i) : SV_Target
+{
+    const int kTaps = 6;   // per side; 12 taps + centre over the velocity's length
+    float2 vC = uVelocity.Sample(uSamp, i.uv).rg;
+    float  lC = length(vC);
+    float4 c0 = uImage.Sample(uSamp, i.uv);
+    if (lC < 0.5) return float4(c0.rgb, 1.0);   // still: pass through, bit-exact
+    float3 sum  = c0.rgb;
+    float  wsum = 1.0;
+    [unroll] for (int k = 1; k <= kTaps; ++k)
+    {
+        float t = float(k) / float(kTaps + 1);
+        [unroll] for (int s = -1; s <= 1; s += 2)
+        {
+            float2 uv = i.uv + vC * (0.5 * t * float(s)) * uTexel.xy;
+            float2 vT = uVelocity.Sample(uSamp, uv).rg;
+            // a (near) still tap belongs to something that is not streaking: barely counted
+            float  w  = clamp(length(vT) * 2.0 / lC, 0.0, 1.0);
+            sum  += uImage.Sample(uSamp, uv).rgb * w;
+            wsum += w;
+        }
+    }
+    return float4(sum / wsum, 1.0);
 }
 )HLSL";
 
@@ -434,7 +501,10 @@ float4 main(In i) : SV_Target {
 // camera's own eye crosses y = surfaceY, never a step.
 //
 // cbuffer CB (b0, PS only): invViewProj (64B) + depthParams (16B) +
-// camPos.xyz/surfaceY (16B) + tintColor.rgb/density (16B) = 112B, no padding.
+// camPos.xyz/surfaceY (16B) + tintColor.rgb/density (16B) + surfWave (16B) + surfParams (16B) = 144B, no padding.
+// The last two are the tessellated surface (UnderwaterSurfaceShared.h, @SURF@ is spliced in before compiling):
+// the surface is the plane at surfParams.w plus the wave AT each point, so the waterline on the screen follows the
+// waves; height 0 (surfParams.x) is the flat plane exactly as before.
 // Output is PREMULTIPLIED (rgb = tint * fogAmount, a = fogAmount) for a
 // ONE/INV_SRC_ALPHA blend state: dst' = tint*fog + dst*(1-fog) in one draw.
 inline constexpr const char* kUnderwaterFogHLSL = R"HLSL(
@@ -446,7 +516,10 @@ cbuffer CB : register(b0)
     float4   uDepthParams;    // x = uv.y sign, y/z = ndc-z scale/bias, w unused
     float4   uCamPosSurfaceY; // xyz = camera world pos, w = surfaceY
     float4   uTintDensity;    // rgb = resolved tint, a = per-metre density
+    float4   uSurfWave;       // the wind on the tessellated surface: turn (rad), length / speed / steepness factor
+    float4   uSurfParams;     // height (0 = flat plane), shore width, wave clock (s), flat level
 };
+@SURF@
 struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float4 main(In i) : SV_Target
 {
@@ -458,9 +531,14 @@ float4 main(In i) : SV_Target
     float3 P = wp.xyz / max(wp.w, 1e-8);
 
     float3 camPos   = uCamPosSurfaceY.xyz;
-    float  surfaceY = uCamPosSurfaceY.w;
+    float  surfaceY = uCamPosSurfaceY.w;     // the surface under the camera
+    // The surface is a plane at uSurfParams.w plus, with tessellation, the wave AT each point (heSurfaceH):
+    // the camera, this pixel's point and the near-plane point each compare against their own height.
+    float  level  = uSurfParams.w;
+    float  gDepth = max(level - P.y, 0.0);
+    float  sP     = level + heSurfaceH(P.xz, gDepth, uSurfWave, uSurfParams);
     bool camBelow = camPos.y < surfaceY;
-    bool pBelow   = P.y < surfaceY;
+    bool pBelow   = P.y < sP;
 
     // This pixel's point on the near plane (d = 0 through the same mapping). For a DRY
     // camera (the waterline band, Thema 185 Schritt 5) the fog only belongs where the
@@ -469,15 +547,25 @@ float4 main(In i) : SV_Target
     // surface. Everywhere else the translucent surface itself is drawn (it is not in
     // this depth buffer), and fogging what lies under it would tint the lake.
     float4 wn = mul(uInvViewProj, float4(clip.xy, uDepthParams.z, 1.0));
-    bool nearBelow = wn.y / max(wn.w, 1e-8) < surfaceY;
+    float3 nearPt = wn.xyz / max(wn.w, 1e-8);
+    bool nearBelow = nearPt.y < level + heSurfaceH(nearPt.xz, 1000.0, uSurfWave, uSurfParams);
 
     float segment;
     if (camBelow == pBelow)
         segment = camBelow ? length(camPos - P) : 0.0;
     else
     {
-        float t = (surfaceY - camPos.y) / (P.y - camPos.y);
-        float3 crossPt = camPos + t * (P - camPos);
+        // Where the ray meets the displaced surface: a few steps of "intersect the plane at the height the
+        // wave has where the last guess landed" (the surface is gently sloped, it settles at once).
+        float  sY = camBelow ? surfaceY : sP;
+        float3 crossPt = camPos;
+        [unroll]
+        for (int it = 0; it < 3; ++it)
+        {
+            float t = clamp((sY - camPos.y) / (P.y - camPos.y), 0.0, 1.0);
+            crossPt = camPos + t * (P - camPos);
+            sY = level + heSurfaceH(crossPt.xz, gDepth, uSurfWave, uSurfParams);
+        }
         segment = camBelow ? length(camPos - crossPt) : (nearBelow ? length(crossPt - P) : 0.0);
     }
 
@@ -501,7 +589,8 @@ float4 main(In i) : SV_Target
 // else. Same depthParams convention as kUnderwaterFogHLSL. The derivatives are taken in
 // uniform flow only (HLSL leaves ddx/ddy undefined after divergent flow): the one early-out
 // is the same for every pixel, the sky is selected away at the end.
-// cbuffer b0 = mat4 + 5 x float4 (144 bytes), t0 = scene depth, s0 = point clamp.
+// cbuffer b0 = mat4 + 7 x float4 (176 bytes: the last two are the tessellated surface, see kUnderwaterFogHLSL),
+// t0 = scene depth, s0 = point clamp.
 inline constexpr const char* kUnderwaterCausticsHLSL = R"HLSL(
 Texture2D    uDepth : register(t0);
 SamplerState uSamp  : register(s0);
@@ -513,7 +602,10 @@ cbuffer CB : register(b0)
     float4   uSun;           // xyz = direction TOWARD the sun (unit)
     float4   uSunColor;      // rgb = sun radiance (0 at night)
     float4   uCaustics;      // x = intensity (faded in), y = scale, z = wave clock (s), w = depth where the net is gone (m)
+    float4   uSurfWave;      // the wind on the tessellated surface: turn (rad), length / speed / steepness factor
+    float4   uSurfParams;    // height (0 = flat plane), shore width, wave clock (s), flat level
 };
+@SURF@
 static const float kTrains[12] = { @TRAINS@ };
 static const int   kChopTrains = 10;     // short trains on top of the engine's six (see the GL twin)
 static const float kChopSteep  = 0.05;
@@ -546,7 +638,8 @@ float4 main(In i) : SV_Target
         return float4(0.0, 0.0, 0.0, 0.0);           // no sun
     bool hit = d < 1.0;                              // the sky has no floor to catch the net
     P = hit ? P : uCamSurface.xyz;
-    float depth = uCamSurface.w - P.y;               // metres below the flat surface
+    // Metres below the surface AT this pixel: the flat level, plus the tessellated wave there (0 when flat).
+    float depth = uSurfParams.w + heSurfaceH(P.xz, max(uSurfParams.w - P.y, 0.0), uSurfWave, uSurfParams) - P.y;
     float fadeDepth = uCaustics.w;
 
     float2 hz   = L.xz / kEta;
@@ -656,6 +749,36 @@ float2 PSVelocity(VSOut i) : SV_TARGET
     float2 ndcNow  = i.clipNow.xy  / max(i.clipNow.w,  1e-6);
     float2 ndcPrev = i.clipPrev.xy / max(i.clipPrev.w, 1e-6);
     return (ndcNow - ndcPrev) * float2(0.5, -0.5);   // uvNow - uvPrev
+}
+// Skinned meshes: this frame's palette (the one the skinned pass drew with, b2) and last frame's (b3). The skin and the
+// clip position are formed exactly as kSkinnedHLSL's VSMainSkinned forms them, so the raster lands on its depth.
+cbuffer TaaBonesCB     : register(b2) { float4x4 uBones[128]; };
+cbuffer TaaPrevBonesCB : register(b3) { float4x4 uPrevBones[128]; };
+struct VSInSkinned
+{
+    float3 pos     : POSITION;
+    float3 n       : NORMAL;
+    float2 uv      : TEXCOORD0;
+    uint4  boneIds : BLENDINDICES;
+    float4 boneWgt : BLENDWEIGHT;
+};
+VSOut VSVelocitySkinned(VSInSkinned i)
+{
+    float4x4 skin = i.boneWgt.x * uBones[i.boneIds.x]
+                  + i.boneWgt.y * uBones[i.boneIds.y]
+                  + i.boneWgt.z * uBones[i.boneIds.z]
+                  + i.boneWgt.w * uBones[i.boneIds.w];
+    float4x4 prev = i.boneWgt.x * uPrevBones[i.boneIds.x]
+                  + i.boneWgt.y * uPrevBones[i.boneIds.y]
+                  + i.boneWgt.z * uPrevBones[i.boneIds.z]
+                  + i.boneWgt.w * uPrevBones[i.boneIds.w];
+    float4 sp = mul(skin, float4(i.pos, 1.0f));
+    float4 pp = mul(prev, float4(i.pos, 1.0f));
+    VSOut o;
+    o.clip     = mul(uMvpJitter, sp);
+    o.clipNow  = mul(uMvpNow,    sp);
+    o.clipPrev = mul(uMvpPrev,   pp);
+    return o;
 }
 )HLSL";
 
@@ -973,11 +1096,13 @@ bool hfAnyHit(float3 o, float3 d, float tMin, float tMax)
     if (t0 >= t1) return false;
 
     // The receiver sits on a (possibly coarser) LOD mesh that can lie a little under the exact field:
-    // lift the start so a point on the ground is not its own occluder.
+    // lift the start so a point on the ground is not its own occluder. Only as far as a LOD mesh can be
+    // off, though: a start that is metres under the field is not ON the ground but below it (something
+    // standing under an overhang of the height clipmap), and the ground is its occluder.
     float2 tpS = tp0 + tpd * t0;
     float  hS  = hfBilinear(tpS);
     float  yS  = oL.y + dL.y * t0;
-    float  lift = max(0.0, hS + 0.15 - yS);
+    float  lift = (hS - yS) < 8.0 ? max(0.0, hS + 0.15 - yS) : 0.0;
 
     int    topLvl = int(uHfParams2.x);
     int    lvl    = min(2, topLvl);
@@ -1455,7 +1580,10 @@ void GiProbeCS(uint3 gtid : SV_GroupThreadID, uint3 groupId : SV_GroupID)
 //  · no baked sky for a ray that misses (a miss writes confidence 0, and the
 //    composite keeps the sky-cube term — GL's own behaviour without the bake);
 //  · landscapes: the reflection-only instance copy carries the landscape table index + 1 in baseColor.a (0 = not a
-//    landscape chunk); t7 is the table (HE::GiLandscape, GiLandscape.h), t8..t11 the four painted weightmaps;
+//    landscape chunk); t7 is the table (HE::GiLandscape, GiLandscape.h), t8..t11 the four painted weightmaps; a
+//    landscape drawn from the Runtime Virtual Texture (giLands[].rvtB.w > 0) reads the pages instead (giRvtAlbedo),
+//    t14..t17 the four page tables, t18/t19 the hot/cold pool (RvtLookup.h; D3D12Renderer::BuildGILandscapeTable-
+//    equivalent in updateGiAccel fills rvtA/rvtB from the consumer material's RvtVolumeA/B);
 //  · no bounce loop (GL has none either: one segment).
 // The receiver's roughness is norm.a of the prepass (GiGBufPS); the hit's
 // emissive travels in GiInst.offsets.z/.w as two packed halves (the struct stays
@@ -1471,7 +1599,8 @@ cbuffer GiReflCB : register(b0)
     float4 uGridCounts;  // xyz = probes per axis, w = probes per atlas row
     float4 uReflParams;  // x = max ray distance, y = max roughness, z = indirect intensity, w = probe atlases valid
     float4 uFrame;       // x = jitter seed, y = width, z = height, w = 1 -> glossy cone jitter
-    float4 uRays;        // x = rays per glossy pixel (tier), z = 1 -> uSkyRefl holds this frame's sky
+    float4 uRays;        // x = rays per glossy pixel (tier), z = 1 -> uSkyRefl holds this frame's sky,
+                         // w = radians per screen pixel (the real output height/FOV), the RVT hit's footprint
     float4 uLightPosRange[8];  // xyz pos, w range
     float4 uLightColorType[8]; // rgb colour*intensity, w type (1 point, 2 spot)
     float4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
@@ -1483,10 +1612,11 @@ Texture2D<float2>   uGIVis  : register(t6); // DDGI visibility atlas
 RWTexture2D<float4> uOut    : register(u0); // rgb radiance, a confidence
 SamplerState        uLinSamp : register(s1); // linear + clamp
 
-// Painted / auto landscape — HE::GiLandscape; host mirror GILandGpu (192 bytes). cfg: xy = 1/(sizeX,sizeZ),
+// Painted / auto landscape — HE::GiLandscape; host mirror GILandGpu (224 bytes). cfg: xy = 1/(sizeX,sizeZ),
 // z = uvTiling, w = layer count (< 0 = auto landscape: layer = Grass/Dirt/Rock/Snow means, autoWet/autoSlope/
-// autoSnow as in GiLandscape.h).
-struct GiLand { float4x4 worldToLocal; float4 cfg; float4 layer[4]; float4 autoWet; float4 autoSlope; float4 autoSnow; };
+// autoSnow as in GiLandscape.h). rvtA/rvtB: drawn from the Runtime Virtual Texture — the consumer's RvtVolumeA/B
+// (RvtLookup.h; rvtB.w = mip count, 0 = not from pages), see giRvtAlbedo below.
+struct GiLand { float4x4 worldToLocal; float4 cfg; float4 layer[4]; float4 autoWet; float4 autoSlope; float4 autoSnow; float4 rvtA; float4 rvtB; };
 StructuredBuffer<GiLand> giLands : register(t7);
 Texture2D<float4> uLandW0 : register(t8);   // one weightmap per landscape, in giLands order
 Texture2D<float4> uLandW1 : register(t9);
@@ -1495,6 +1625,16 @@ Texture2D<float4> uLandW3 : register(t11);
 // The real sky (clouds, weather) around the camera for rays that miss, baked each frame (D3D12Renderer::renderSkyReflCube).
 // uRays.z = 0: no bake, a miss returns nothing and the composite's cloudless cubemap shows instead.
 TextureCube<float4> uSkyRefl : register(t12);
+// A landscape drawn from the RVT (giLands[].rvtB.w > 0): its page table (one per landscape, in giLands order) and the
+// pool's albedo (hot sRGB view, cold BC7 with bit 23 of the table entry) a hit reads instead of the folded means.
+// Bound through the same host convention as D3D12's material draws (RvtLookup.h t40..t46) — valid null views when no
+// landscape reads the RVT this frame (D3D12Renderer::runGiReflections / D3D11 leaves them unbound and unread).
+Texture2D<uint>         uRvtTable0 : register(t14);
+Texture2D<uint>         uRvtTable1 : register(t15);
+Texture2D<uint>         uRvtTable2 : register(t16);
+Texture2D<uint>         uRvtTable3 : register(t17);
+Texture2DArray<float4>  uRvtHot    : register(t18);
+Texture2DArray<float4>  uRvtCold   : register(t19);
 
 static const int kOctSize = 8; // must match the host's kGIProbeOctSize
 
@@ -1514,6 +1654,53 @@ float3 giAutoLandAlbedo(GiLand L, float3 pos, float3 n)
     float pms   = L.autoSlope.w;
     float flat_ = (1.0 - smoothstep(0.2 * pms, pms, slope)) * (1.0 - snow);
     return lerp(s2, L.autoWet.rgb, L.autoWet.w * flat_);
+}
+
+// How far one pixel's footprint stretches in world XZ where the ray meets the surface — the rasterizer's largest XZ
+// derivative: 1/cos of the incidence along the in-surface ray direction, times that direction's XZ share (a cliff
+// hit from above stretches upwards, not across the ground), never below the unstretched side. Mirrors the Metal
+// kernel's giRvtStretch (MetalRenderer.mm) line for line.
+float giRvtStretch(float3 rd, float3 n)
+{
+    float c  = max(abs(dot(rd, n)), 0.1);
+    float3 t = rd - n * dot(rd, n);
+    float lt = length(t);
+    return max((lt > 1e-4 ? length(t.xz) / lt : 1.0) / c, 1.0);
+}
+
+// A landscape drawn from the Runtime Virtual Texture: the hit's colour from the pages (the real ground, textures and
+// all) instead of the folded means above. RvtLookup.h's page math: the nearest page at the mip whose texel matches
+// `footprint` (metres the reflected pixel covers there), the table already pointing a missing page at its nearest
+// coarser one. Returns false (no page there, or this landscape is not drawn from a Runtime Virtual Texture) so the
+// caller falls back to the paint/auto means. Mirrors MetalRenderer.mm's giRvtAlbedo (HW and SW kernels) line for
+// line — rvtB.y = border + 256 * volume id (fmod), bit 23 of the table entry = the cold (BC7) pool. `li` (not a
+// Texture2D parameter: fxc does not take resource objects through a ternary/local) selects this landscape's page
+// table among uRvtTable0..3; the pool (uRvtHot/uRvtCold) is the same for every landscape.
+bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)
+{
+    albedoOut = float3(0.0, 0.0, 0.0);
+    if (L.rvtB.w < 0.5) return false;
+    float2 uv = (hitPos.xz - L.rvtA.xy) / max(L.rvtA.z, 1e-3);
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return false;
+    int mipCount = max(int(L.rvtB.w + 0.5), 1);
+    int pps0     = max(int(L.rvtB.z + 0.5), 1);
+    int mip = clamp(int(floor(log2(max(footprint / max(L.rvtA.w, 1e-4), 1.0)))), 0, mipCount - 1);
+    int pps = max(pps0 >> mip, 1);
+    int2 pg = clamp(int2(uv * float(pps)), int2(0, 0), int2(pps - 1, pps - 1));
+    uint e = (li == 0) ? uRvtTable0.Load(int3(pg, mip))
+           : (li == 1) ? uRvtTable1.Load(int3(pg, mip))
+           : (li == 2) ? uRvtTable2.Load(int3(pg, mip))
+                       : uRvtTable3.Load(int3(pg, mip));
+    if (e == 0xFFFFFFFFu) return false;
+    int slot = int(e & 0x7FFFFFu);
+    int eff  = int((e >> 24) & 0x3Fu);
+    int ppsE = max(pps0 >> eff, 1);
+    float2 g  = uv * float(ppsE);
+    float ps = L.rvtB.x, bd = fmod(L.rvtB.y, 256.0);
+    float2 tuv = (bd + frac(g) * ps) / (ps + 2.0 * bd);
+    albedoOut = ((e & 0x800000u) != 0u) ? uRvtCold.SampleLevel(uLinSamp, float3(tuv, float(slot)), 0.0).rgb
+                                        : uRvtHot.SampleLevel(uLinSamp, float3(tuv, float(slot)), 0.0).rgb;
+    return true;
 }
 
 // Closest hit with the triangle index (the shadow/probe kernels use the cheaper
@@ -1760,12 +1947,25 @@ void GiReflCS(uint3 gid3 : SV_DispatchThreadID)
         // follows the hit's slope and height (hitN faces the ray). Mirrors the GL, Metal and Vulkan kernels.
         {
             int li = int(giInsts[hitInst].baseColor.a + 0.5) - 1;
-            uint nLands, strideLands;
-            giLands.GetDimensions(nLands, strideLands);
-            if (li >= 0 && li < 4 && uint(li) < nLands)
+            // No GetDimensions() bound here (dropped): undefined on a root-bound StructuredBuffer per the D3D12
+            // spec — no size travels with a root SRV. It was returning a count smaller than giLandsCpu.size() with
+            // >= 2 landscapes, silently discarding every hit on landscape index >= 1 (found while bringing up the
+            // RVT page read below — two landscapes in the witness tripped it; not RVT-specific). giLandsCpu/
+            // giLandSB are rebuilt together every frame, so li < 4 already bounds a valid index into whatever is
+            // actually there.
+            if (li >= 0 && li < 4)
             {
                 GiLand L = giLands[li];
-                if (L.cfg.w < -0.5)
+                // Metres one SCREEN pixel covers at the hit, seen through the mirror (uRays.w = radians per screen
+                // pixel from the real projection/output height, NOT the trace's own resolution; widened by the lobe,
+                // GGX alpha = roughness^2 — a mirror adds nothing): the RVT mip the rasterizer would pick for that
+                // ground seen directly. Mirrors the Metal kernel's footprint line for line.
+                float footprint = (length(pv.xyz - uCamPos.xyz) + dist) * uRays.w * giRvtStretch(Rs, hitN)
+                                + dist * rough * rough;
+                float3 rvtAlbedo;
+                if (giRvtAlbedo(L, li, hitPos, footprint, rvtAlbedo))
+                    albedo = rvtAlbedo;
+                else if (L.cfg.w < -0.5)
                     albedo = giAutoLandAlbedo(L, hitPos, hitN);
                 else if (int(L.cfg.w) > 0)
                 {

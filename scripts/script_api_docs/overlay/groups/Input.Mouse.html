@@ -1,0 +1,13 @@
+          <p>
+            Buttons, pointer and wheel of this frame's snapshot. A button is an
+            <code>Engine.Input.MouseButton</code> (<code>Left</code>,
+            <code>Right</code>, <code>Middle</code>, and the side buttons
+            <code>X1</code>, <code>X2</code>). <code>position</code>,
+            <code>delta</code> and <code>scrollDelta</code> each answer one
+            <code>Engine.Vec2</code>: the position in window pixels from the top-left,
+            the movement since the last frame (what mouse look reads, since the
+            position stops changing once the cursor is captured), and the wheel's
+            travel, x horizontal and y vertical. Under <code>UIOnly</code> routing only
+            <code>position</code> keeps answering. Every mouse input can also be bound
+            to an input action.
+          </p>

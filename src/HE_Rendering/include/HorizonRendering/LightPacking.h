@@ -112,6 +112,19 @@ HE_RENDERING_API void FillMaterialWind(const ::EnvironmentSettings&     env,
 HE_RENDERING_API void FillMaterialWeather(const ::EnvironmentSettings&     env,
                                           MaterialShaderLibrary::Lighting& out);
 
+// The tile landscape's ground colour in this season against summer (Thema 330 step 6): the far image is baked in summer
+// and its shader multiplies the ground by this (heLsFarSeason). The extractor sets it once a frame from the means of the
+// material's season blocks (giAutoLandscapeSeasonGroundTint); FillMaterialWeather packs it into weather2.z. White = as
+// baked (no seasons, summer, or no tile landscape). One value per process: there is one tile world drawn at a time.
+// rockSlope / rockBlend: the material's rock rule (GiLandscape::autoSlope.xy), packed into weather2.w, so the far image keeps
+// rock as baked also where the drawn shader has no such parameters (with RVT the ground only samples the pages).
+HE_RENDERING_API void SetLandscapeSeasonGroundTint(const glm::vec3& tint, float rockSlope = 0.0f, float rockBlend = 0.0f);
+// Slope and blend (0..1) at 10 bits each in the mantissa of a float in [1, 2), like the tint below.
+HE_RENDERING_API float PackLandscapeRockRule(float rockSlope, float rockBlend);
+// The packing on its own (tests): three log2 ratios in [-3, 3], 7 bits each, in the mantissa of a float in [1, 2), so the
+// value is never a NaN or a denormal on its way through the block. 0 = white.
+HE_RENDERING_API float PackLandscapeSeasonGroundTint(const glm::vec3& tint);
+
 // ── Graph-material water rings (the Water Ripple node, Thema 179) ─────────────
 // Copies the rings the water physics raised (IRenderer::GetWaterRipples) into the
 // Lighting tail waterRipples / waterRippleA / waterRippleB. Like wind and weather it

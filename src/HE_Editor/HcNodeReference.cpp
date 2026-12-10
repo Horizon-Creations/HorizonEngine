@@ -180,20 +180,20 @@ void install(Docs::Library& lib)
 	}
 
 	// ── Engine API ───────────────────────────────────────────────────────────
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 	{
 		HC::Node probe;
 		probe.type   = HC::NodeType::EngineCall;
 		probe.s      = fn.id;
 		probe.hasArg = fn.isExec;
-		for (const auto& p : fn.params)  probe.params.push_back({ p.name, p.type, p.isArray });
-		for (const auto& r : fn.results) probe.results.push_back({ r.name, r.type, r.isArray });
+		for (const auto& p : fn.params)  probe.params.push_back(HE::impl::toFuncParam(p));
+		for (const auto& r : fn.results) probe.results.push_back(HE::impl::toFuncParam(r));
 
 		// The Target rule is written once, here, for every row that has it —
 		// rather than repeated into sixty hand-written descriptions, where it
 		// would be right in some of them and stale in the rest.
 		std::string extra = fn.isExec ? "Runs when executed."
-		                              : "Pure - evaluated whenever an output is used.";
+		                              : "Pure — evaluated whenever an output is used.";
 		if (!fn.params.empty() && fn.params[0].selfDefault)
 			extra += " Entity left empty means the entity this object sits on, so a "
 			         "character calling this on itself wires nothing.";

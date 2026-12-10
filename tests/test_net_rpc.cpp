@@ -11,6 +11,8 @@
 #include <HorizonScene/Net/RpcRouter.h>
 #include <HorizonScene/Net/ValueWire.h>
 #include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/EngineApi.h>
+#include <HorizonScene/AntiCheat/AntiCheatEvents.h>
 
 #include <HorizonCode/HorizonCode.h>
 #include <HorizonCode/HorizonCodeRuntime.h>
@@ -293,7 +295,7 @@ HorizonCode::Graph callerClass(std::uint8_t runOn = (std::uint8_t)RunOn::Server,
 // station here — the Lua one needs a ScriptContext and gets its own case.
 struct Delivered {
     int      count        = 0;
-    PlayerId senderDuring = kNoPlayer;   // net.rpcSender WHILE the call ran
+    PlayerId senderDuring = kNoPlayer;   // Net.Rpc.sender WHILE the call ran
     PlayerId senderAfter  = kNoPlayer;   // …and after the drain loop ended
 };
 Delivered deliver(Peer& p) {
@@ -920,32 +922,6 @@ TEST_CASE("rpc: a truncated call is dropped and the next one still arrives") {
     CHECK(rig.host.runtime.getVariable(hostInst, "Opened").b == true);
 }
 
-// ─── 6. The arguments a native module sees ───────────────────────────────────
-
-TEST_CASE("rpc: arguments become JSON for the native module boundary") {
-    // IGameLogic::onRpc takes a string, the same trade onRep makes. What it
-    // takes has to be parseable, and a map has to keep its authored order —
-    // which is why a map is an array of pairs and not an object.
-    CHECK(argsToJson({}) == "[]");
-    CHECK(argsToJson({ Value::ofInt(3), Value::ofBool(true) }) == "[3,true]");
-    CHECK(argsToJson({ Value::ofString("a\"b") }) == "[\"a\\\"b\"]");
-    CHECK(argsToJson({ Value::ofVec3({ 1.0f, 2.0f, 3.0f }) }) == "[[1,2,3]]");
-
-    Value arr; arr.type = PinType::Int; arr.isArray = true;
-    arr.container = HorizonCode::ContainerKind::Array;
-    arr.items = { Value::ofInt(1), Value::ofInt(2) };
-    CHECK(argsToJson({ arr }) == "[[1,2]]");
-
-    Value map; map.type = PinType::Int; map.isArray = true;
-    map.container = HorizonCode::ContainerKind::Map;
-    map.keyType = PinType::String;
-    map.keys  = { Value::ofString("b"), Value::ofString("a") };
-    map.items = { Value::ofInt(1), Value::ofInt(2) };
-    // "b" first, because that is the order it was written in — the one thing a
-    // JSON object would have quietly changed.
-    CHECK(argsToJson({ map }) == "[[{\"key\":\"b\",\"value\":1},{\"key\":\"a\",\"value\":2}]]");
-}
-
 // ─── 7. Cross-frontend: a Lua client reaches a HorizonCode host (plan §7.2) ──
 // The case the whole design exists for. A script on one machine calls a
 // function it knows only by NAME; on the other machine a graph has that
@@ -966,7 +942,7 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
     REQUIRE(client.session->status() == NetGameSession::Status::Joined);
 
     // The client's Lua context, wired the way an application wires one — which
-    // includes the session, without which every horizon.net.* row answers its
+    // includes the session, without which every Engine.Net.* row answers its
     // offline default.
     ScriptContext lua(*client.world);
     ScriptContext::HostServices hs;
@@ -979,7 +955,7 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
     const std::string src =
         "Knock = {}\n"
         "function Knock:pull(e)\n"
-        "  return horizon.net.callServer(e, 'Open', 5)\n"
+        "  return Engine.Net.Rpc.callServer(e, 'Open', 5)\n"
         "end\n"
         "return Knock\n";
     REQUIRE(lua.loadScript("knock", src));
@@ -998,6 +974,59 @@ TEST_CASE("rpc: a Lua script on the client triggers a HorizonCode function on th
 
     lua.setHostServices({});
 }
+
+#ifdef HE_HAVE_PYTHON
+// Python's entity view: e.net().callClient(player, fn, …) is Rpc.callClient with
+// the PLAYER first and the entity second — the one view call whose entity is
+// not the first argument. Asserted by where the call lands: the named client's
+// copy of THIS entity runs the function with the argument, the other client's
+// does not, and the host does not run it either.
+TEST_CASE("rpc: a Python e.net().callClient reaches the named player's copy of that entity") {
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    const auto withArg = [] { return doorClass((std::uint8_t)RunOn::OwningClient, false, /*withParam*/ true); };
+    const HorizonCode::InstanceId hostInst = place(rig.host, door, withArg());
+    startHost(rig);
+
+    Peer& owner     = addClient(rig, 60, defaultJoin("Owner"));
+    Peer& bystander = addClient(rig, 61, defaultJoin("Bystander"));
+    const HorizonCode::InstanceId ownerInst =
+        place(owner, mirrorOf(*rig.host.world, door, *owner.world), withArg());
+    const HorizonCode::InstanceId byInst =
+        place(bystander, mirrorOf(*rig.host.world, door, *bystander.world), withArg());
+    pump(rig);
+    REQUIRE(owner.session->status() == NetGameSession::Status::Joined);
+    REQUIRE(bystander.session->status() == NetGameSession::Status::Joined);
+
+    ScriptContext py(*rig.host.world);
+    ScriptContext::HostServices hs;
+    hs.runtime = &rig.host.runtime;
+    hs.net     = rig.host.session.get();
+    py.setHostServices(std::move(hs));
+    const std::string src =
+        "import Engine\n"
+        "class Ringer(Engine.Scripting.Behavior):\n"
+        "    def onBeginPlay(self):\n"
+        "        S = Engine.Net.Session\n"
+        "        owner = [p for p in (S.playerAt(i) for i in range(S.playerCount())) if p.name() == 'Owner']\n"
+        "        assert len(owner) == 1\n"
+        "        assert self.entity.net().callClient(owner[0], 'Open', 7) is True\n";
+    REQUIRE(py.loadScript("ringer", src, HE::ScriptLanguage::Python));
+    const auto inst = py.createInstance("ringer", door);
+    REQUIRE(inst != ScriptEngine::kInvalidInstance);
+    const bool started = py.callOnStart(inst);
+    INFO("python said: " << py.lastError());
+    REQUIRE(started);
+
+    pump(rig);
+    CHECK(owner.runtime.getVariable(ownerInst, "Opened").b == true);
+    CHECK(owner.runtime.getVariable(ownerInst, "Amount").i == 7);   // the argument travelled
+    CHECK(bystander.runtime.getVariable(byInst, "Opened").b == false);
+    CHECK(rig.host.runtime.getVariable(hostInst, "Opened").b == false);
+
+    py.setHostServices({});
+}
+#endif // HE_HAVE_PYTHON
 
 // ─── 8. Two holes the review found (plan §7.7) ───────────────────────────────
 
@@ -1101,4 +1130,76 @@ TEST_CASE("rpc: a function that declares an array parameter accepts an array") {
     pump(rig);
     CHECK(rig.host.session->rpc()->stats().formatMismatch == 1u);
     CHECK(rig.host.session->rpc()->stats().delivered == 1u);
+}
+
+// ─── Engine.Net.AntiCheat on a host with a real roster (Thema 360, step 10) ──
+// The public API names a Player; the anti-cheat speaks connections. A Lua script
+// on the host reports against the joined player through player:report(), and
+// the report it gets back in onCheatDetected names that same Player.
+TEST_CASE("Net.AntiCheat: a Lua script reports a Player and the report names that Player") {
+    Rig rig;
+    const Entity door = authoredEntity(*rig.host.world, "Door");
+    startHost(rig, guardedHost());
+    Peer& client = addClient(rig, 70);
+    pump(rig);
+    REQUIRE(client.session->status() == NetGameSession::Status::Joined);
+    HE::AntiCheat::AntiCheatHost* ac = rig.host.session->antiCheat();
+    REQUIRE(ac != nullptr);
+    REQUIRE(ac->isEnabled());
+
+    ScriptContext lua(*rig.host.world);
+    ScriptContext::HostServices hs;
+    hs.runtime   = &rig.host.runtime;
+    hs.net       = rig.host.session.get();
+    hs.antiCheat = ac;
+    lua.setHostServices(std::move(hs));
+    const std::string src =
+        "Warden = {}\n"
+        "function Warden:watch(door)\n"
+        "  local p = Engine.Net.Session.playerAt(1)\n"
+        "  _G._pid = p.id\n"
+        "  p:setLabel('Mallory')\n"
+        "  p:report('Sight', 25, 'through a wall')\n"
+        "  _G._score = p:score()\n"
+        "  door:net():expectDisplacement(50)\n"
+        "end\n"
+        "function Warden:onCheatDetected(report)\n"
+        "  _G._reported = report:player().id\n"
+        "  _G._rule = report:rule()\n"
+        "  report:respond(Engine.Net.AntiCheat.AntiCheatResponse.Flag)\n"
+        "end\n"
+        "return Warden\n";
+    REQUIRE(lua.loadScript("warden", src));
+    const auto inst = lua.createInstance("warden", door);
+    REQUIRE(inst != 0);
+    REQUIRE(lua.callRpc(inst, "watch", { Value::ofInt(static_cast<int>(door)) }));
+    INFO("lua said: " << lua.lastError());
+
+    // The joined player is a remote Player whose connection the host knows.
+    HE::impl::Ctx c{};
+    c.net = rig.host.session.get();
+    c.world = rig.host.world.get();
+    const int roster = HE::impl::net::rosterOf(c, static_cast<std::uint32_t>(lua.engine().getGlobalNumber("_pid")));
+    REQUIRE(roster == 2);
+    const int conn = HE::impl::net::connectionOf(c, roster);
+    REQUIRE(conn > 0);
+    CHECK(HE::impl::net::rosterOfConnection(c, conn) == roster);
+    CHECK(lua.engine().getGlobalNumber("_score") == doctest::Approx(25.0));
+    CHECK(ac->playerScore(static_cast<HE::Net::ConnectionId>(conn)) == doctest::Approx(25.0f));
+    // The door is replicated, so the anti-cheat can name it by its network id.
+    const int net = HE::impl::net::netIdOf(c, static_cast<int>(door));
+    CHECK(net != 0);
+    CHECK(HE::impl::net::entityOfNetId(c, net) == static_cast<int>(door));
+
+    const AntiCheatEvents::InstanceMap instances{ { static_cast<std::uint32_t>(door), inst } };
+    ac->setEventSink([&](int reportId, const HE::AntiCheat::Report& r) {
+        AntiCheatEvents::dispatch(reportId, r, nullptr, rig.host.world.get(), nullptr, nullptr,
+                                  &lua, &instances);
+    });
+    REQUIRE(ac->pump() >= 1);
+    CHECK(lua.engine().getGlobalNumber("_reported") == lua.engine().getGlobalNumber("_pid"));
+    CHECK(lua.engine().getGlobalString("_rule") == "Sight");
+    ac->flush();
+    CHECK(ac->isFlagged(static_cast<HE::Net::ConnectionId>(conn)));
+    lua.setHostServices({});
 }

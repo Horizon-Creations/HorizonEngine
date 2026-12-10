@@ -106,11 +106,13 @@ namespace HE
         AnimatorStateMachine, // authored states/transitions graph, referenced by AnimatorStateMachineComponent
         StructType,       // user-defined struct (named typed fields) — see HE::TypeRegistry
         EnumType,         // user-defined enum (named int-backed entries) — see HE::TypeRegistry
-        SaveGameTemplate, // savegame field schema (typed fields + defaults), consumed by HE::api::save
+        SaveGameTemplate, // savegame field schema (typed fields + defaults), consumed by HE::impl::save
         Theme,            // UI colour roles + sizes + shadows, light and dark (docs/he-apps-plan.md D1)
         BoneMask,         // which joints an animation layer may touch, by joint NAME (HE::BoneMask)
         BlendSpace,       // N clips in a 1D/2D parameter space, mixed by parameter (HE::BlendSpace)
-        Sequence          // cinematic timeline: several actors, camera cuts, events on one clock (SequenceAsset)
+        Sequence,         // cinematic timeline: several actors, camera cuts, events on one clock (SequenceAsset)
+        LandscapeFoliageLayer, // authored foliage rule set per landscape material group (LandscapeFoliageLayerAsset)
+        CameraShake       // authored camera shake: amplitudes, frequency, envelope (CameraShakeAsset, HE::ShakeInstance)
     };
 
     // Does this kind of asset travel over a collaboration session?
@@ -162,6 +164,13 @@ namespace HE
             // editor — a director and an animator blocking the same cutscene is
             // the case this whole switch exists for.
             case AssetType::Sequence:
+            // A short list of foliage rules (mesh, density, slope, height, paint
+            // channel) tuned by looking at the landscape — a level artist and a
+            // technical artist adjusting the same biome's set is the use case.
+            case AssetType::LandscapeFoliageLayer:
+            // Ten numbers tuned by feel while the game runs: small, authored, and
+            // the kind of value two people argue about live.
+            case AssetType::CameraShake:
                 return true;
 
             case AssetType::StaticMesh:
@@ -181,8 +190,7 @@ namespace HE
     }
 
     // The enumerator's own spelling, for the boundaries that cannot carry the
-    // enum: the scripting API's content.typeName and the C-ABI table a native
-    // C++ game module reads it through (HorizonGameServices.h). The names are
+    // enum: the scripting API's Content.Assets.type. The names are
     // the enumerator names deliberately — they are what the editor, the docs and
     // the asset headers already call these things, so a script comparing against
     // "StaticMesh" is comparing against the one spelling in the project.
@@ -222,11 +230,13 @@ namespace HE
             // The two that were added after this switch was written and fell
             // through to "" — the exact failure the comment above predicts, with
             // the warning and everything. A BoneMask reported itself as unknown
-            // to content.typeName, to the C ABI and to anything listing assets by
+            // to Content.Assets.type and to anything listing assets by
             // type name.
             case AssetType::BoneMask:             return "BoneMask";
             case AssetType::BlendSpace:           return "BlendSpace";
             case AssetType::Sequence:             return "Sequence";
+            case AssetType::LandscapeFoliageLayer: return "LandscapeFoliageLayer";
+            case AssetType::CameraShake:          return "CameraShake";
         }
         // Only reachable through a cast from an out-of-range value — the same
         // "unknown" the enum's own first entry means.
@@ -266,7 +276,7 @@ namespace HE
         Sphere  = 1,
         Capsule = 2,
 
-        // The three below take their geometry from the entity itself rather than
+        // The two below take their geometry from the entity itself rather than
         // from the collider's own numbers, which is why an imported mesh no
         // longer has to pretend it is a crate.
         Mesh        = 3,  // triangle soup of the entity's mesh (LOD0). STATIC bodies
@@ -274,8 +284,9 @@ namespace HE
         ConvexHull  = 4,  // convex hull of that same mesh; fine on a dynamic body.
                           // Jolt caps a hull at 256 points and FAILS rather than
                           // simplifying, so a dense mesh may build no shape at all.
-        HeightField = 5,  // the entity's TerrainComponent height field. STATIC only,
-                          // and meaningless on an entity without a terrain.
+        RetiredHeightField = 5,  // was the single landscape's height field. A scene that
+                                 // holds it still loads and saves it; physics builds the
+                                 // authored box, as for any shape it does not have.
     };
 
     // What kind of joint holds two rigid bodies together. Like ColliderShape

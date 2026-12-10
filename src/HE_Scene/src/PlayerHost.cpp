@@ -6,12 +6,13 @@
 #include <ContentManager/Assets.h>
 #include <ContentManager/HAsset.h>
 #include <HorizonCode/HcClassResolve.h>
-#include <HorizonScene/EngineApi.h>         // HE::api::player (the possession table)
+#include <HorizonScene/EngineApi.h>         // HE::impl::player (the possession table)
 #include <HorizonScene/EntityHost.h>        // the already-bound level characters
 #include <HorizonScene/ScriptContext.h>     // the Lua/Python instances the events also reach
 #include <Application/InputAssets.h>
 #include <Diagnostics/Logger.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <type_traits>
 #include <unordered_set>
@@ -66,7 +67,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		m_contextPaths.push_back(std::move(path));
 	}
 
-	// Player classes: one instance per PlayerController asset. Characters are
+	// Player classes: one instance per Player asset. Characters are
 	// only COUNTED — see the "What is NOT spawned here" note in the header.
 	//
 	// Sorted by path for the same reason as the contexts: the spawn order is
@@ -83,18 +84,30 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	std::sort(classPaths.begin(), classPaths.end());
 
 	size_t characterClasses = 0;
+	std::vector<std::string> playerClasses;
 	for (const std::string& assetPath : classPaths)
 	{
 		// The RESOLVED engine base, not the raw string: a class deriving from
-		// another class that is a PlayerController is one too, and asking the
+		// another class that is a Player is one too, and asking the
 		// asset alone would miss every derived player in the project.
-		HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
+		const HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
 		if (HorizonCode::engineClassIsA(rc.engineBase, "PlayerCharacter"))
-		{
 			++characterClasses;
-			continue;
-		}
-		if (!HorizonCode::engineClassIsA(rc.engineBase, "PlayerController")) continue;
+		else if (HorizonCode::engineClassIsA(rc.engineBase, "Player"))
+			playerClasses.push_back(assetPath);
+	}
+
+	// One Player per local player (Gameplay.md: couch co-op = several instances
+	// of one class). The project says how many share the machine
+	// (setLocalPlayerCount); every Player class is one at least, and the seats
+	// past the classes are further instances of the LAST one, so a project with
+	// one Player class and four local players gets four of it.
+	const size_t seats = std::max(playerClasses.size(), m_localPlayerSetting);
+	for (size_t i = 0; i < seats && !playerClasses.empty(); ++i)
+	{
+		const std::string& assetPath = playerClasses[std::min(i, playerClasses.size() - 1)];
+		// Resolved per instance: the levels are moved into the runtime.
+		HorizonCode::ResolvedClass rc = HorizonCode::resolveClassAsset(cm, assetPath);
 
 		// A controller is not something you place in a level, so it stays a bare
 		// instance with no entity of its own.
@@ -116,6 +129,17 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		m_controllers.push_back(inst);
 	}
 
+	// No Player class in the project: the engine makes the players itself (owner
+	// answer 32), bare instances of the engine base with no graph. Possession,
+	// Player::localPlayer(0) and the events then work the same in every project.
+	m_projectControllers = m_controllers.size();
+	if (m_controllers.empty())
+		for (size_t i = 0; i < m_localPlayerSetting; ++i)
+			if (const HorizonCode::InstanceId inst = runtime.addLevels(
+					{}, {}, HorizonCode::ClassIdentity{ "", "Player", {} }))
+				m_controllers.push_back(inst);
+	m_lastPossessed.assign(m_controllers.size(), 0u);
+
 	// The local players (see the header): one per controller, at least one.
 	// Their bindings are the shared base plus each player's own layer (see
 	// "Rebinding" in the header); the base is kept apart so a rebind or a reset
@@ -125,14 +149,14 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	const size_t playerCount = std::max<size_t>(1, m_controllers.size());
 	m_players.resize(playerCount);
 	{
-		HE::api::Ctx ctx;
+		HE::impl::Ctx ctx;
 		for (size_t i = 0; i < playerCount; ++i)
 		{
 			LocalPlayer& p = m_players[i];
 			if (m_controllers.size() >= 2)
 				p.devices = InputDevices{ static_cast<int>(i), i == 0 };
 			p.mapping = m_baseMapping;
-			const std::string saved = HE::api::prefs::getString(ctx, bindingsPrefsKey(i), "");
+			const std::string saved = HE::impl::prefs::getString(ctx, bindingsPrefsKey(i), "");
 			if (!saved.empty() && p.overrides.fromJson(saved) && !p.overrides.empty())
 			{
 				p.overrides.applyTo(p.mapping);
@@ -146,14 +170,14 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		HE_LOG_INFO(Input, "%s", ("PlayerHost: " + std::to_string(m_controllers.size()) +
 		                          " local players - controller N reads pad slot N, the first "
 		                          "one also the keyboard and mouse").c_str());
-	HE::api::input::setBindingService({
-		[this](const std::string& a, const std::string& d) { return rebindBegin(a, d); },
-		[this]()                                            { rebindCancel(); },
-		[this]()                                            { return isRebinding(); },
-		[this]()                                            { return rebindConflict(); },
-		[this](const std::string& a, const std::string& d) { return bindingName(a, d); },
-		[this]()                                            { resetBindings(); },
-		[this]()                                            { return saveBindings(); } });
+	HE::impl::input::setBindingService({
+		[this](const std::string& a, const std::string& d, size_t p) { return rebindBegin(a, d, p); },
+		[this](size_t p)                                    { rebindCancel(p); },
+		[this](size_t p)                                    { return isRebinding(p); },
+		[this](size_t p)                                    { return rebindConflict(p); },
+		[this](const std::string& a, const std::string& d, size_t p) { return bindingName(a, d, p); },
+		[this](size_t p)                                    { resetBindings(p); },
+		[this](size_t p)                                    { return saveBindings(p); } });
 	m_bindingServiceInstalled = true;
 
 	// Every controller is registered BEFORE any of them runs. A controller's
@@ -162,7 +186,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	// must not get an answer that depends on which controller happens to start
 	// first. That is why lifecycle firing is a second pass and not part of the
 	// loop above.
-	HE::api::player::setControllers(m_controllers);
+	HE::impl::player::setControllers(m_controllers);
 
 	// The characters that were already in the level, bound by EntityHost::begin
 	// before this host started. They are picked up BEFORE any BeginPlay runs, so
@@ -182,9 +206,9 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 		runtime.fireBeginPlay(inst);
 	}
 
-	if (!m_controllers.empty() || characterClasses > 0)
+	if (m_projectControllers > 0 || characterClasses > 0)
 		HE_LOG_INFO(Input, "%s",
-			("PlayerHost: spawned " + std::to_string(m_controllers.size()) + " controller(s), " +
+			("PlayerHost: spawned " + std::to_string(m_projectControllers) + " controller(s), " +
 			 std::to_string(m_actions.size()) + " action(s), " +
 			 std::to_string(bound) + " binding entrie(s)").c_str());
 	// The one line that saves the half hour of "why is my character not there":
@@ -192,7 +216,7 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	if (characterClasses > 0)
 		HE_LOG_INFO(Input, "%s",
 			(std::to_string(characterClasses) + " PlayerCharacter classes found, none spawned "
-			 "automatically - spawn one from your PlayerController with Create Object").c_str());
+			 "automatically - spawn one from your Player with Create Object").c_str());
 	// Neither a controller nor a character class anywhere: the session starts
 	// with no player in it and, until this line existed, said nothing at all.
 	// Everything a beginner does next depends on there being one, so the silence
@@ -206,9 +230,9 @@ void PlayerHost::begin(HorizonCode::Runtime& runtime, ContentManager& cm,
 	// scripts receive the same actions through onInputPressed and friends. So
 	// this says what is missing for a HorizonCode player, and what the other
 	// languages have instead, rather than declaring the session deaf.
-	if (m_controllers.empty() && characterClasses == 0)
+	if (m_projectControllers == 0 && characterClasses == 0)
 		HE_LOG_WARN(Input, "%s",
-			"PlayerHost: no PlayerController and no PlayerCharacter class in this project - "
+			"PlayerHost: no Player and no PlayerCharacter class in this project - "
 			"no HorizonCode player will respond to input (Lua/Python entity scripts still "
 			"receive onInputPressed/onInputReleased/onInputAxis). For a HorizonCode player "
 			"create them in the Content Browser under Gameplay, then spawn the character "
@@ -248,16 +272,36 @@ void PlayerHost::addCharacter(HorizonCode::InstanceId instance)
 	m_characters.push_back(instance);
 }
 
+uint32_t PlayerHost::playerRef(size_t player) const
+{
+	// Player i is controller i; without a Player class the engine's bare one.
+	if (player < m_controllers.size()) return m_controllers[player];
+	return m_projectControllers == 0 && !m_controllers.empty() ? m_controllers.front() : 0u;
+}
+
 void PlayerHost::fireInputEvent(size_t player, const std::string& event,
                                 const HorizonCode::Value& arg)
 {
-	// No controller in the project: the pre-possession behaviour, so a project
-	// whose characters handle their own input keeps working unchanged.
-	if (m_controllers.empty())
+	// The event's elem is the Player it came from: what a native class's
+	// onInputPressed(player, action) answers (Engine/Class.h). A graph's input
+	// nodes have no elem filter, so they hear it as before.
+	const int who = static_cast<int>(playerRef(player));
+	// No Player class in the project, so the engine's own player has no graph to
+	// hear it: the pre-possession behaviour, so a project whose characters
+	// handle their own input keeps working unchanged — unless something did
+	// possess a character for that player, which then hears it as usual.
+	if (m_projectControllers == 0)
 	{
+		const HorizonCode::InstanceId pawn =
+			m_controllers.empty() ? 0u : HE::impl::player::possessed(m_controllers.front());
+		if (pawn != 0 && m_runtime->alive(pawn))
+		{
+			m_runtime->fireEvent(pawn, event, who, arg);
+			return;
+		}
 		pruneDeadCharacters();
 		for (const HorizonCode::InstanceId inst : m_characters)
-			m_runtime->fireEvent(inst, event, 0, arg);
+			m_runtime->fireEvent(inst, event, who, arg);
 		return;
 	}
 	// Player i is controller i (there is one player per controller whenever
@@ -266,15 +310,39 @@ void PlayerHost::fireInputEvent(size_t player, const std::string& event,
 	const HorizonCode::InstanceId ctrl = m_controllers[player];
 	// The controller ALWAYS gets it — possessing a character makes the
 	// controller forward input, it does not make the controller passive.
-	m_runtime->fireEvent(ctrl, event, 0, arg);
-	const HorizonCode::InstanceId pawn = HE::api::player::possessed(ctrl);
+	m_runtime->fireEvent(ctrl, event, who, arg);
+	const HorizonCode::InstanceId pawn = HE::impl::player::possessed(ctrl);
 	if (pawn != 0 && m_runtime->alive(pawn))
-		m_runtime->fireEvent(pawn, event, 0, arg);
+		m_runtime->fireEvent(pawn, event, who, arg);
 }
 
 void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, bool locked)
 {
 	if (!m_runtime) return;
+
+	// Which device each player's hands are on, before anything is silenced: a
+	// prompt is mostly read in a menu. Something HELD decides it, never an axis
+	// at rest or the mouse moving, so a drifting stick does not flip every
+	// prompt on screen; with both in use at once it stays where it was.
+	for (LocalPlayer& p : m_players)
+	{
+		bool keys = false, pad = false;
+		if (p.devices.keyboardMouse)
+		{
+			keys = mouse.buttons != 0;
+			for (int sc = 1; sc < SDL_SCANCODE_COUNT && !keys; ++sc)
+				keys = input.IsKeyDown(static_cast<SDL_Scancode>(sc));
+		}
+		// Slot -1 is every pad merged, which is what a lone player holds.
+		for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT && !pad; ++b)
+			pad = input.isGamepadButtonDown(static_cast<SDL_GamepadButton>(b), p.devices.gamepadSlot);
+		for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT && !pad; ++a)
+			pad = std::abs(input.gamepadAxisFiltered(static_cast<SDL_GamepadAxis>(a),
+			                                         p.devices.gamepadSlot)) > 0.5f;
+		if (!p.devices.keyboardMouse)  p.lastDevice = HE::BindingDevice::Gamepad;
+		else if (pad != keys)          p.lastDevice = pad ? HE::BindingDevice::Gamepad
+		                                                  : HE::BindingDevice::KeyboardMouse;
+	}
 
 	// The captures first, on the raw device state: the mapping below is exactly
 	// what a menu has silenced. A capture that finishes this frame keeps the
@@ -322,6 +390,26 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 	for (const HorizonCode::InstanceId inst : m_controllers)
 		m_runtime->fireTick(inst, dt);
 
+	// Gameplay.Player's events, from the table as it stands now: possession
+	// happens anywhere (any graph, any script) and the table has no runtime to
+	// fire from, so the host compares each player's character with last frame's.
+	// A character whose object is gone was destroyed: the player hears it once
+	// and no longer possesses it.
+	for (size_t i = 0; i < m_controllers.size() && i < m_lastPossessed.size(); ++i)
+	{
+		const HorizonCode::InstanceId ctrl = m_controllers[i];
+		HorizonCode::InstanceId now = HE::impl::player::possessed(ctrl);
+		const HorizonCode::InstanceId last = m_lastPossessed[i];
+		if (last != 0 && !m_runtime->alive(last))
+		{
+			if (now == last) { HE::impl::player::unpossess(ctrl); now = 0; }
+			m_runtime->fireOnCharacterDestroyed(ctrl, last);
+		}
+		if (now != 0 && now != last && m_runtime->alive(now))
+			m_runtime->fireOnPossessed(ctrl, now);
+		m_lastPossessed[i] = HE::impl::player::possessed(ctrl);
+	}
+
 	// A pause silences input by DEFAULT: without that the player keeps shooting
 	// through the pause menu, because the mapping below never stopped reading
 	// the keyboard. The mapping is still ticked (above) either way — dropping
@@ -332,7 +420,7 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 	// the clock standing still: a hit-stop also holds the clock at zero, and a
 	// 100 ms freeze that swallows the player's button press is a bug. A freeze
 	// stops the world; it does not stop the player being heard.
-	const bool paused = HE::api::time::isPaused();
+	const bool paused = HE::impl::time::isPaused();
 
 	// UI-only routing silences gameplay input for the same reason a pause does,
 	// and lets the same actions through: the one the author marked "run while
@@ -340,7 +428,7 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 	// it, because in UI-only mode nothing else reaches the controller. Both
 	// conditions ask "is the game being played right now", so they share the
 	// author's answer rather than growing a second flag that can contradict it.
-	const bool uiOnly = HE::api::input::mode() == HE::api::input::Mode::UIOnly;
+	const bool uiOnly = HE::impl::input::mode() == HE::impl::input::Mode::UIOnly;
 	// A cutscene's lock is the third such reason, with the same exception: the
 	// key that skips the cutscene is an action the author marked the same way.
 	const bool silenced = paused || uiOnly || locked;
@@ -354,27 +442,35 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 		if (!textScripts) return;
 		for (const auto& [entityId, inst] : *m_scriptInstances) fn(inst);
 	};
+	// Every input event carries the Player whose slot it came from (Input.md):
+	// Lua and Python get it first, as an Engine.Player (onInputPressed(self,
+	// player, action)), native classes through the event's elem.
+	auto toScripts = [&](const char* fn, std::vector<HorizonCode::Value> args)
+	{
+		eachScript([&](uint64_t inst){ m_scripts->callRpc(inst, fn, args); });
+	};
 
-	// The frame's action states, published for the polling rows
-	// (HE::api::input::actionDown/…) once the loop has decided what fired.
+	// The frame's action states per player, published for the polling rows
+	// (HE::impl::input::actionDown/…) once the loop has decided what fired.
 	// A silenced action is published as released with a zero axis — the same
 	// answer the events give, so a poll and a handler never disagree.
-	std::vector<HE::api::input::ActionState> states;
-	states.reserve(m_actions.size());
-
-	for (const ActionInfo& a : m_actions)
+	for (size_t i = 0; i < m_players.size(); ++i)
 	{
-		HE::api::input::ActionState st;
-		st.name = a.name;
-		// A rebind in progress silences EVERYTHING, the run-while-paused actions
-		// included: the press being captured, or the Start that cancels it, must
-		// not also fire the pause menu's own action.
-		if ((silenced && !a.runWhilePaused) || rebinding) { states.push_back(std::move(st)); continue; }
-		for (size_t i = 0; i < m_players.size(); ++i)
+		const InputMapping& m = m_players[i].mapping;
+		// Typed, so Lua and Python get it as their Engine.Player object.
+		HorizonCode::Value player = HorizonCode::Value::ofRef(playerRef(i));
+		player.typeName = "handle:Player";
+		std::vector<HE::impl::input::ActionState> states;
+		states.reserve(m_actions.size());
+		for (const ActionInfo& a : m_actions)
 		{
-			const InputMapping& m = m_players[i].mapping;
-			// Text scripts and the polling rows are player 0's (see the header).
-			const bool first = i == 0;
+			HE::impl::input::ActionState st;
+			st.name = a.name;
+			// A rebind in progress silences EVERYTHING, the run-while-paused actions
+			// included: the press being captured, or the Start that cancels it, must
+			// not also fire the pause menu's own action.
+			if ((silenced && !a.runWhilePaused) || rebinding) { states.push_back(std::move(st)); continue; }
+			const HorizonCode::Value action = HorizonCode::Value::ofString(a.name);
 			switch (a.kind)
 			{
 			case ActionKind::Axis:
@@ -385,8 +481,7 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 				// already a displacement. Doing it here would be wrong for both.
 				const float v = m.axisValue(a.name);
 				fireInputEvent(i, HE::inputEventAxis(a.name), HorizonCode::Value::ofFloat(v));
-				if (!first) break;
-				eachScript([&](uint64_t inst){ m_scripts->callOnInputAxis(inst, a.name, v); });
+				toScripts("onInputAxis", { player, action, HorizonCode::Value::ofFloat(v) });
 				st.x = v;
 				break;
 			}
@@ -396,8 +491,8 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 				m.axis2DValue(a.name, x, y);
 				fireInputEvent(i, HE::inputEventAxis2D(a.name),
 				               HorizonCode::Value::ofVec2(glm::vec2(x, y)));
-				if (!first) break;
-				eachScript([&](uint64_t inst){ m_scripts->callOnInputAxis2D(inst, a.name, x, y); });
+				toScripts("onInputAxis2D", { player, action, HorizonCode::Value::ofFloat(x),
+				                             HorizonCode::Value::ofFloat(y) });
 				st.x = x; st.y = y;
 				break;
 			}
@@ -407,30 +502,29 @@ void PlayerHost::tick(const Input& input, float dt, const MouseFrame& mouse, boo
 				const bool released = m.justReleased(a.name);
 				if (pressed)  fireInputEvent(i, HE::inputEventPressed(a.name), {});
 				if (released) fireInputEvent(i, HE::inputEventReleased(a.name), {});
-				if (!first) break;
 				st.down     = m.isPressed(a.name);
 				st.pressed  = pressed;
 				st.released = released;
-				if (pressed)
-					eachScript([&](uint64_t inst){ m_scripts->callOnInputPressed(inst, a.name); });
-				if (released)
-					eachScript([&](uint64_t inst){ m_scripts->callOnInputReleased(inst, a.name); });
+				if (pressed)  toScripts("onInputPressed", { player, action });
+				if (released) toScripts("onInputReleased", { player, action });
 				break;
 			}
 			}
+			states.push_back(std::move(st));
 		}
-		states.push_back(std::move(st));
+		HE::impl::input::setActions(std::move(states), i);
 	}
-	HE::api::input::setActions(std::move(states));
 }
 
 void PlayerHost::end()
 {
-	HE::api::player::clear();
+	HE::impl::player::clear();
 	if (m_runtime)
 		for (const HorizonCode::InstanceId inst : m_controllers)
 			m_runtime->destroy(inst); // fires "Destruct"
 	m_controllers.clear();
+	m_projectControllers = 0;
+	m_lastPossessed.clear();
 	m_characters.clear();
 	m_actions.clear();
 	m_baseMapping.clear();
@@ -438,7 +532,7 @@ void PlayerHost::end()
 	m_players.clear();
 	if (m_bindingServiceInstalled)
 	{
-		HE::api::input::setBindingService({});
+		HE::impl::input::setBindingService({});
 		m_bindingServiceInstalled = false;
 	}
 	m_runtime = nullptr;
@@ -446,7 +540,7 @@ void PlayerHost::end()
 	m_scriptInstances = nullptr;
 	// The polling rows answer "nothing" outside a session, not "whatever the
 	// last frame of the previous one held".
-	HE::api::input::clearActions();
+	HE::impl::input::clearActions();
 }
 
 PlayerHost::~PlayerHost()
@@ -454,7 +548,7 @@ PlayerHost::~PlayerHost()
 	// The service's functions capture `this`; a host that dies mid-session
 	// (a test without end(), an app torn down early) must not leave the rows
 	// calling into freed memory.
-	if (m_bindingServiceInstalled) HE::api::input::setBindingService({});
+	if (m_bindingServiceInstalled) HE::impl::input::setBindingService({});
 }
 
 // ── Rebinding ────────────────────────────────────────────────────────────────
@@ -482,8 +576,9 @@ const std::string& PlayerHost::rebindConflict(size_t player) const
 	return player < m_players.size() ? m_players[player].rebindConflict : kNone;
 }
 
-bool PlayerHost::isRebinding() const
+bool PlayerHost::isRebinding(size_t player) const
 {
+	if (player != kAllPlayers) return player < m_players.size() && m_players[player].capture.busy();
 	return std::any_of(m_players.begin(), m_players.end(),
 	                   [](const LocalPlayer& p) { return p.capture.busy(); });
 }
@@ -528,10 +623,12 @@ bool PlayerHost::rebindBegin(const std::string& action, const std::string& devic
 	return true;
 }
 
-void PlayerHost::rebindCancel()
+void PlayerHost::rebindCancel(size_t player)
 {
-	for (LocalPlayer& p : m_players)
+	for (size_t i = 0; i < m_players.size(); ++i)
 	{
+		if (player != kAllPlayers && i != player) continue;
+		LocalPlayer& p = m_players[i];
 		if (p.capture.busy())
 			HE_LOG_INFO(Input, "%s", ("Rebinding " + p.rebindAction + " cancelled").c_str());
 		p.capture.cancel();
@@ -552,6 +649,20 @@ std::string PlayerHost::bindingName(const std::string& action, const std::string
 	return out;
 }
 
+std::string PlayerHost::glyphName(const std::string& action, size_t player) const
+{
+	if (player >= m_players.size()) return {};
+	const LocalPlayer& p = m_players[player];
+	const auto* rows = p.mapping.actionBindings(action);
+	if (!rows) return {};
+	const HE::BindingDevice other = p.lastDevice == HE::BindingDevice::Gamepad
+		? HE::BindingDevice::KeyboardMouse : HE::BindingDevice::Gamepad;
+	for (const HE::BindingDevice dev : { p.lastDevice, other })
+		for (const ActionBinding& b : *rows)
+			if (HE::bindingBelongsTo(b, dev)) return HE::bindingDisplayName(b);
+	return {};
+}
+
 void PlayerHost::resetBindings(size_t player)
 {
 	if (player >= m_players.size()) return;
@@ -564,16 +675,18 @@ void PlayerHost::resetBindings(size_t player)
 	p.mappingDirty = true;
 }
 
-bool PlayerHost::saveBindings()
+bool PlayerHost::saveBindings(size_t player)
 {
-	HE::api::Ctx ctx;
+	if (player != kAllPlayers && player >= m_players.size()) return false;
+	HE::impl::Ctx ctx;
 	for (size_t i = 0; i < m_players.size(); ++i)
 	{
+		if (player != kAllPlayers && i != player) continue;
 		const HE::BindingOverrides& o = m_players[i].overrides;
 		if (o.empty())
-			HE::api::prefs::remove(ctx, bindingsPrefsKey(i));
+			HE::impl::prefs::remove(ctx, bindingsPrefsKey(i));
 		else
-			HE::api::prefs::setString(ctx, bindingsPrefsKey(i), o.toJson());
+			HE::impl::prefs::setString(ctx, bindingsPrefsKey(i), o.toJson());
 	}
 	return true;
 }

@@ -4,17 +4,10 @@
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/MeshComponent.h>
-#include <HorizonScene/TerrainSystem.h>
 #include <HorizonScene/TerrainPaint.h>
 #include <HorizonScene/TerrainSculpt.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
-#include <HorizonScene/Components/TransformComponent.h>
-#include <HorizonScene/Components/RigidBodyComponent.h>
-#include <HorizonScene/Components/ColliderComponent.h>
-#include <HorizonScene/PhysicsWorld.h>
-#include <ContentManager/ContentManager.h>
-#include <MaterialGraph/MaterialGraph.h>
+#include <MaterialGraph/AutoLandscapeMaterial.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
@@ -205,7 +198,7 @@ TEST_CASE("TerrainComponent serialises and round-trips via SceneSerializer")
     CHECK(loaded->frequency   == doctest::Approx(2.5f));
     CHECK(loaded->lacunarity  == doctest::Approx(1.8f));
     CHECK(loaded->gain        == doctest::Approx(0.4f));
-    // dirty must always be true after a load so TerrainSystem regenerates
+    // dirty must always be true after a load: nothing built is stored in the scene
     CHECK(loaded->dirty == true);
 
     // MeshComponent must NOT have been serialised for a terrain entity
@@ -307,7 +300,7 @@ TEST_CASE("generateTerrainChunkMeshLOD's cached downsample is bit-identical to r
     const uint32_t lod0Cells = 64;   // verts = lod0Cells>>k + 1 → 65, 33, 17, 9
     const float sizeX = 200.0f, sizeZ = 150.0f;
     struct Chunk { float u0, v0, u1, v1; };
-    // One interior chunk, one that hits the u1 = v1 = 1 clamp edge TerrainSystem::buildChunk's
+    // One interior chunk, one that hits the u1 = v1 = 1 clamp edge the
     // last chunk in each row/column always lands on, and one with a span that is NOT a power of
     // two itself (1/3, 1/7 are not exactly representable in binary floating point) — a span of
     // 0.25 or 1.0 would make `(u1-u0)*i` land on a round number for almost any stride, which
@@ -426,105 +419,6 @@ TEST_CASE("TerrainComponent sculptHeights survive save/load (base64 round-trip)"
     REQUIRE(loaded->sculptHeights.size() == tc.sculptHeights.size());
     for (size_t i = 0; i < tc.sculptHeights.size(); ++i)
         CHECK(loaded->sculptHeights[i] == doctest::Approx(tc.sculptHeights[i]));
-}
-
-// ── Chunk material follows the Landscape entity ────────────────────────────────
-// The Landscape entity itself has no mesh — its generated chunk children are what
-// render. Chunks used to be pinned to the built-in terrain material at creation,
-// so assigning (or recolouring) a material on the Landscape never reached screen.
-TEST_CASE("TerrainSystem propagates the Landscape's material to its chunks")
-{
-    HorizonWorld world;
-    ContentManager cm(".");
-    auto& reg = world.registry();
-
-    Entity te = world.createEntity("Landscape");
-    reg.emplace<TransformComponent>(te);
-    TerrainComponent tc;
-    tc.resolution = 9;      // small: 2ⁿ+1 already, no resample
-    tc.sizeX = tc.sizeZ = 16.0f;
-    tc.dirty = true;
-    reg.emplace<TerrainComponent>(te, tc);
-
-    // First tick builds the chunk entities.
-    TerrainSystem::updateTerrains(world, cm);
-    size_t chunks = 0;
-    for (auto ce : reg.view<TerrainChunkComponent>()) { (void)ce; ++chunks; }
-    REQUIRE(chunks > 0);
-
-    // Assign a different material to the Landscape (no heightfield change → the
-    // terrain is NOT dirty, so the sync must not be gated on the rebuild path).
-    const HE::UUID custom{ 0xABCDEF01ull, 0x1234ull };
-    reg.get<MaterialComponent>(te).materialAssetId = custom;
-    TerrainSystem::updateTerrains(world, cm);
-
-    for (auto [ce, tcc, mc] : reg.view<TerrainChunkComponent, MaterialComponent>().each())
-        CHECK(mc.materialAssetId == custom);
-
-    // Per-entity param overrides ride along too.
-    MaterialParamOverride ov; ov.name = "Tint"; ov.value[0] = 0.25f;
-    reg.get<MaterialComponent>(te).paramOverrides = { ov };
-    TerrainSystem::updateTerrains(world, cm);
-    for (auto [ce, tcc, mc] : reg.view<TerrainChunkComponent, MaterialComponent>().each())
-    {
-        REQUIRE(mc.paramOverrides.size() == 1);
-        CHECK(mc.paramOverrides[0].name == "Tint");
-        CHECK(mc.paramOverrides[0].value[0] == doctest::Approx(0.25f));
-    }
-}
-
-// One pass over the chunks serves every landscape (SCN-802): each chunk must
-// still follow its own.
-TEST_CASE("TerrainSystem: chunks of two landscapes each follow their own landscape's material")
-{
-    HorizonWorld world;
-    ContentManager cm(".");
-    auto& reg = world.registry();
-
-    Entity tes[2];
-    for (int i = 0; i < 2; ++i)
-    {
-        tes[i] = world.createEntity("Landscape");
-        reg.emplace<TransformComponent>(tes[i]);
-        TerrainComponent tc;
-        tc.resolution = 129;   // 2×2 chunks
-        tc.sizeX = tc.sizeZ = 16.0f;
-        tc.dirty = true;
-        reg.emplace<TerrainComponent>(tes[i], tc);
-    }
-    TerrainSystem::updateTerrains(world, cm);
-
-    const HE::UUID mats[2] = { HE::UUID{ 0xA1ull, 0x1ull }, HE::UUID{ 0xB2ull, 0x2ull } };
-    for (int i = 0; i < 2; ++i)
-    {
-        auto& m = reg.get<MaterialComponent>(tes[i]);
-        m.materialAssetId = mats[i];
-        MaterialParamOverride ov; ov.name = i == 0 ? "Tint" : "Wetness"; ov.value[0] = 0.25f + i;
-        m.paramOverrides = { ov };
-    }
-    // A chunk that lost its MaterialComponent gets the one of its own landscape.
-    entt::entity bare = entt::null;
-    for (auto [ce, cc] : reg.view<TerrainChunkComponent>().each())
-        if (cc.terrain == tes[1]) { bare = ce; break; }
-    REQUIRE((bare != entt::null));
-    reg.remove<MaterialComponent>(bare);
-
-    TerrainSystem::updateTerrains(world, cm);
-    size_t seen[2] = { 0, 0 };
-    for (auto [ce, cc] : reg.view<TerrainChunkComponent>().each())
-    {
-        const int i = cc.terrain == tes[0] ? 0 : 1;
-        REQUIRE((cc.terrain == tes[i]));
-        const auto* mc = reg.try_get<MaterialComponent>(ce);
-        REQUIRE(mc != nullptr);
-        CHECK(mc->materialAssetId == mats[i]);
-        REQUIRE(mc->paramOverrides.size() == 1);
-        CHECK(mc->paramOverrides[0].name == (i == 0 ? "Tint" : "Wetness"));
-        CHECK(mc->paramOverrides[0].value[0] == doctest::Approx(0.25f + i));
-        ++seen[i];
-    }
-    CHECK(seen[0] == 4);
-    CHECK(seen[1] == 4);
 }
 
 // ── Texture tiling ────────────────────────────────────────────────────────────
@@ -707,7 +601,7 @@ TEST_CASE("TerrainPaint falloff fades with distance and rejects bad layers")
     CHECK(near < 255);
     CHECK(far == 0);
 
-    CHECK_FALSE(TerrainPaint::paint(tc, 0.0f, 0.0f, kTerrainMaxLayers, 4.0f, 0.0f, 1.0f)); // only 8 layers
+    CHECK_FALSE(TerrainPaint::paint(tc, 0.0f, 0.0f, kTerrainMaxLayers, 4.0f, 0.0f, 1.0f)); // only 12 layers
     CHECK_FALSE(TerrainPaint::paint(tc, 0.0f, 0.0f, -1, 4.0f, 0.0f, 1.0f));
 }
 
@@ -747,6 +641,8 @@ TEST_CASE("Painted layer weights round-trip through the scene file")
 
 static_assert(kTerrainMaxLayers == HE::kMatMaxLandscapeLayers,
               "the paint tool and the material blend must agree on the layer count");
+static_assert(kTerrainWeightPages == 3 && kTerrainMaxLayers == 12,
+              "three RGBA8 weight pages = twelve paintable layers (Thema 329)");
 static_assert(kTerrainMaxLayers >= 5,
               "the auto landscape material needs grass, dirt, rock, snow, puddle");
 
@@ -932,6 +828,7 @@ TEST_CASE("A four-layer landscape writes the old scene format and an old scene l
     // the file is what a four-layer build wrote and still reads.
     CHECK(tj->contains("layerWeightsB64"));
     CHECK_FALSE(tj->contains("layerWeights2B64"));
+    CHECK_FALSE(tj->contains("layerWeights3B64"));
 
     // Loading that (= every scene saved before eight layers) gives no second
     // page, and the texture the renderer gets is the first page, square.
@@ -978,6 +875,8 @@ TEST_CASE("Layers 4..7 round-trip through the scene file, a broken second page i
     nlohmann::json* tj = terrainJsonOf(scene);
     REQUIRE(tj != nullptr);
     REQUIRE(tj->contains("layerWeights2B64"));
+    // A two-page landscape writes exactly what an eight-layer build wrote: no third key.
+    CHECK_FALSE(tj->contains("layerWeights3B64"));
     {
         // Truncated second page → dropped, the first page survives.
         nlohmann::json bad = scene;
@@ -1003,313 +902,343 @@ TEST_CASE("Layers 4..7 round-trip through the scene file, a broken second page i
     }
 }
 
-TEST_CASE("TerrainSystem uploads a 2:1 weightmap only once layers 4..7 are painted")
+// ─── Twelve layers (Thema 329, Schritt 1) ─────────────────────────────────────
+// Layers 8..11 live on a THIRD weight page (TerrainComponent::layerWeights3), the
+// last third of a 3:1 texture. Same contract as the second page: a landscape that
+// never touches layer 8+ is byte-for-byte what it was with eight layers — in
+// memory, in the scene file and on the GPU.
+
+TEST_CASE("TerrainPaint paints layers 8..11 on a third page, normalised across all three")
 {
-    HorizonWorld world;
-    ContentManager cm(".");
-    auto& reg = world.registry();
-    Entity te = world.createEntity("Landscape");
-    reg.emplace<TransformComponent>(te);
     TerrainComponent tc;
-    tc.resolution = 9;
+    tc.sizeX = tc.sizeZ = 64.0f;
+    tc.weightRes = 64;                 // 1 texel = 1 m
+    TerrainPaint::ensureWeightmap(tc);
+    const uint32_t c = tc.weightRes / 2;
+
+    // Layer 5 is on the second page: it allocates that one, and not a third.
+    REQUIRE(TerrainPaint::paint(tc, -20.0f, 0.0f, 5, 5.0f, 0.0f, 1.0f));
+    CHECK(tc.layerWeights3.empty());
+    CHECK_FALSE(TerrainPaint::usesThirdPage(tc));
+    CHECK(TerrainPaint::weightPageCount(tc) == 2);
+
+    // Layer 9 is the second channel of the third page: the stroke allocates it
+    // (all zero) beside the second, and the dab centre is fully on layer 9.
+    tc.weightsDirty = false;
+    REQUIRE(TerrainPaint::paint(tc, 0.0f, 0.0f, 9, 6.0f, 4.0f, 1.0f));
+    REQUIRE(tc.layerWeights2.size() == tc.layerWeights.size());
+    REQUIRE(tc.layerWeights3.size() == tc.layerWeights.size());
+    CHECK(TerrainPaint::usesThirdPage(tc));
+    CHECK(TerrainPaint::weightPageCount(tc) == 3);
+    CHECK(tc.weightsDirty);
+    CHECK(texelLayer(tc, c, c, 9) == 255);
+    CHECK(texelLayer(tc, c, c, 0) == 0);
+    // In the falloff band layer 0 and layer 9 share the texel.
+    CHECK(texelLayer(tc, c + 8, c, 9) > 0);
+    CHECK(texelLayer(tc, c + 8, c, 9) < 255);
+    CHECK(texelLayer(tc, c + 8, c, 0) > 0);
+    // The earlier second-page stroke is untouched outside this dab.
+    CHECK(texelLayer(tc, c - 20, c, 5) == 255);
+
+    // The other channels of the third page are reachable as well.
+    REQUIRE(TerrainPaint::paint(tc, 20.0f, 20.0f, 8, 3.0f, 0.0f, 1.0f));
+    REQUIRE(TerrainPaint::paint(tc, -20.0f, 20.0f, 11, 3.0f, 0.0f, 1.0f));
+    REQUIRE(TerrainPaint::paint(tc, 20.0f, -20.0f, 10, 3.0f, 0.0f, 1.0f));
+    CHECK(texelLayer(tc, c + 20, c + 20, 8) == 255);
+    CHECK(texelLayer(tc, c - 20, c + 20, 11) == 255);
+    CHECK(texelLayer(tc, c + 20, c - 20, 10) == 255);
+
+    // The invariant spans ALL pages: every texel sums to exactly 255.
+    for (uint32_t z = 0; z < tc.weightRes; ++z)
+        for (uint32_t x = 0; x < tc.weightRes; ++x)
+            REQUIRE(texelSum(tc, x, z) == 255);
+
+    // Partial strokes converge, and a lower-page layer painted back over a
+    // third-page one takes all of its weight.
+    for (int i = 0; i < 40; ++i)
+        TerrainPaint::paint(tc, 0.0f, 0.0f, 1, 6.0f, 0.0f, 0.5f);
+    CHECK(texelLayer(tc, c, c, 1) == 255);
+    CHECK(texelLayer(tc, c, c, 9) == 0);
+    CHECK(texelSum(tc, c, c) == 255);
+
+    // And a layer past the last one is still refused.
+    CHECK_FALSE(TerrainPaint::paint(tc, 0.0f, 0.0f, 12, 4.0f, 0.0f, 1.0f));
+}
+
+TEST_CASE("An empty third page paints the first two pages exactly like eight layers did")
+{
+    // The twelve-channel path with layers 8..11 all zero must be arithmetic-
+    // identical to the eight-channel path: the same strokes on 0..7 give the same
+    // bytes whether or not a third page has been allocated.
+    TerrainComponent a;
+    a.sizeX = a.sizeZ = 48.0f;
+    a.weightRes = 48;
+    TerrainPaint::ensureWeightmap(a);
+    TerrainPaint::paint(a, 6.0f, 6.0f, 5, 8.0f, 4.0f, 0.8f);   // both start with a second page
+    REQUIRE(a.layerWeights2.size() == a.layerWeights.size());
+    TerrainComponent b = a;
+    b.layerWeights3.assign(b.layerWeights.size(), 0);
+
+    const struct { float x, z; int layer; float r, f, s; } strokes[] = {
+        {  0.0f,  0.0f, 1, 9.0f, 5.0f, 0.35f }, {  4.0f, -3.0f, 6, 6.0f, 2.0f, 0.7f },
+        { -9.0f,  6.0f, 2, 4.0f, 8.0f, 0.15f }, {  0.0f,  0.0f, 7, 3.0f, 3.0f, 0.5f },
+        {  2.0f,  2.0f, 3, 7.0f, 0.0f, 1.0f  }, { -1.0f,  5.0f, 4, 5.0f, 9.0f, 0.05f },
+    };
+    for (const auto& st : strokes)
+    {
+        TerrainPaint::paint(a, st.x, st.z, st.layer, st.r, st.f, st.s);
+        TerrainPaint::paint(b, st.x, st.z, st.layer, st.r, st.f, st.s);
+    }
+    CHECK(a.layerWeights3.empty());               // never allocated by 0..7
+    CHECK(a.layerWeights  == b.layerWeights);
+    CHECK(a.layerWeights2 == b.layerWeights2);
+    CHECK(std::all_of(b.layerWeights3.begin(), b.layerWeights3.end(),
+                      [](uint8_t v) { return v == 0; }));
+    CHECK_FALSE(TerrainPaint::usesThirdPage(b));
+    CHECK(TerrainPaint::weightPageCount(a) == TerrainPaint::weightPageCount(b));
+}
+
+TEST_CASE("TerrainPaint::fillLayer on the third page, and back down again")
+{
+    TerrainComponent tc;
+    tc.sizeX = 40.0f; tc.sizeZ = 40.0f; tc.weightRes = 32;
+    uint8_t w[kTerrainMaxLayers];
+
+    REQUIRE(TerrainPaint::fillLayer(tc, 10));
+    REQUIRE(TerrainPaint::texelWeights(tc, 3, 4, w));
+    for (int k = 0; k < kTerrainMaxLayers; ++k) CHECK(w[k] == (k == 10 ? 255 : 0));
+    CHECK(TerrainPaint::usesThirdPage(tc));
+    CHECK(TerrainPaint::weightPageCount(tc) == 3);
+
+    // A second-page fill leaves no third page voting, and drops its bytes.
+    REQUIRE(TerrainPaint::fillLayer(tc, 5));
+    REQUIRE(TerrainPaint::texelWeights(tc, 3, 4, w));
+    for (int k = 0; k < kTerrainMaxLayers; ++k) CHECK(w[k] == (k == 5 ? 255 : 0));
+    CHECK(tc.layerWeights3.empty());
+    CHECK(TerrainPaint::weightPageCount(tc) == 2);
+
+    // A first-page fill clears both.
+    REQUIRE(TerrainPaint::fillLayer(tc, 11));
+    REQUIRE(TerrainPaint::fillLayer(tc, 0));
+    REQUIRE(TerrainPaint::texelWeights(tc, 3, 4, w));
+    for (int k = 0; k < kTerrainMaxLayers; ++k) CHECK(w[k] == (k == 0 ? 255 : 0));
+    CHECK(tc.layerWeights2.empty());
+    CHECK(tc.layerWeights3.empty());
+    CHECK(TerrainPaint::weightPageCount(tc) == 1);
+
+    CHECK_FALSE(TerrainPaint::fillLayer(tc, kTerrainMaxLayers));
+}
+
+TEST_CASE("fillLayer keeps a mixed terrain's group shares and refuses a share layer")
+{
+    // The group shares sit in layers 8..11 (third page); a fill starts the PAINT over
+    // and must neither wipe them nor refuse a paint layer.
+    TerrainComponent tc;
+    tc.sizeX = tc.sizeZ = 32.0f;
+    tc.weightRes = 16;
+    TerrainPaint::ensureWeightmap(tc);
+    REQUIRE(TerrainPaint::enableGroupMix(tc, 0));
+    REQUIRE(TerrainPaint::paintGroup(tc, 0.0f, 0.0f, 1, 40.0f, 0.0f, 1.0f));
+    float s[4];
+    REQUIRE(TerrainPaint::groupShares(tc, 8, 8, s));
+    REQUIRE(s[1] == doctest::Approx(1.0f));
+
+    CHECK_FALSE(TerrainPaint::fillLayer(tc, 9));   // a share layer is no paint layer
+    REQUIRE(TerrainPaint::fillLayer(tc, 6));
+    uint8_t w[kTerrainMaxLayers];
+    REQUIRE(TerrainPaint::texelWeights(tc, 8, 8, w));
+    CHECK(w[6] == 255);
+    CHECK(w[9] == 255);                           // the share byte survived
+    for (int k : { 0, 1, 2, 3, 4, 5, 7, 8, 10, 11 }) CHECK(w[k] == 0);
+    // A fill back on the first page keeps the shares too.
+    REQUIRE(TerrainPaint::fillLayer(tc, 2));
+    REQUIRE(TerrainPaint::groupShares(tc, 8, 8, s));
+    CHECK(s[1] == doctest::Approx(1.0f));
+}
+
+TEST_CASE("buildWeightTexture lays a used third page out as the last third of a 3:1 map")
+{
+    TerrainComponent tc;
     tc.sizeX = tc.sizeZ = 16.0f;
     tc.weightRes = 8;
-    tc.dirty = true;
+    uint32_t w = 0, h = 0;
     TerrainPaint::ensureWeightmap(tc);
-    TerrainPaint::paint(tc, 0.0f, 0.0f, 1, 3.0f, 0.0f, 1.0f);
-    reg.emplace<TerrainComponent>(te, tc);
+    TerrainPaint::paint(tc, 3.0f, -2.0f, 2, 3.0f, 2.0f, 0.6f);
 
-    TerrainSystem::updateTerrains(world, cm);
-    auto& live = reg.get<TerrainComponent>(te);
-    const HE::UUID texId = live.weightmapTextureId;
-    REQUIRE(texId != HE::UUID{});
-    const TextureAsset* t = cm.getTexture(texId);
-    REQUIRE(t != nullptr);
-    CHECK(t->width == 8);           // four layers: the square map, as before
-    CHECK(t->height == 8);
-    CHECK(t->data == live.layerWeights);
-    CHECK(live.avgLayerWeights[4] == 0.0f);
+    // An allocated but all-zero third page changes nothing — here beside no second
+    // page at all, so the upload is still the first page, square.
+    tc.layerWeights3.assign(tc.layerWeights.size(), 0);
+    CHECK(TerrainPaint::buildWeightTexture(tc, w, h) == tc.layerWeights);
+    CHECK(w == 8);
 
-    // A stroke on layer index 5 that covers the whole map → the same texture
-    // id, now 2:1.
-    REQUIRE(TerrainPaint::paint(live, 0.0f, 0.0f, 5, 16.0f, 0.0f, 1.0f));
-    TerrainSystem::updateTerrains(world, cm);
-    CHECK(live.weightmapTextureId == texId);
-    t = cm.getTexture(texId);
-    REQUIRE(t != nullptr);
-    CHECK(t->width == 16);
-    CHECK(t->height == 8);
-    // The terrain-wide mean sees the second page: all weight on layer 5.
-    CHECK(live.avgLayerWeights[5] == doctest::Approx(1.0f));
-    CHECK(live.avgLayerWeights[0] == doctest::Approx(0.0f));
-}
-
-// ─── Landscape collision (B2: the player used to fall through the ground) ─────
-//
-// ColliderShape had exactly Box, Sphere and Capsule, and NOTHING ever gave a
-// terrain entity a RigidBodyComponent — not the Create Landscape tool, not the
-// scene loader, not the chunk generator. So an outdoor level had no ground at
-// all, while NavigationSystem happily baked the same terrain chunks into the
-// navmesh: the AI walked on a floor the player dropped through. Navigation and
-// physics were looking at two different worlds.
-//
-// The collider is ONE static height field on the Landscape entity, not one per
-// chunk. That is deliberate — the chunks carry distance-LOD, and a collider made
-// from whatever LOD is on screen would change shape as the camera moved.
-//
-// A note on resolution: 33 is 2ⁿ+1, so TerrainSystem's snap is a no-op and the
-// physics height field is sample-for-sample the array everything else reads.
-
-namespace
-{
-    // A landscape with real relief and NO RigidBodyComponent — the implicit
-    // terrain body is the fallback for exactly that case, which is the one the
-    // engine actually produces.
-    Entity makeLandscape(HorizonWorld& world, TerrainComponent& outTc)
+    // With a used second page the map is the 2:1 one, exactly as it was before there
+    // was a third page: each row the page-0 row then the page-1 row — and the empty
+    // third page makes no difference to a byte of it.
+    REQUIRE(TerrainPaint::paint(tc, -4.0f, 4.0f, 6, 2.0f, 1.0f, 1.0f));
+    CHECK(TerrainPaint::weightPageCount(tc) == 2);
+    const std::vector<uint8_t> two = TerrainPaint::buildWeightTexture(tc, w, h);
+    REQUIRE(w == 16);
+    REQUIRE(h == 8);
+    REQUIRE(two.size() == size_t(16) * 8 * 4);
+    for (uint32_t z = 0; z < 8; ++z)
+        for (uint32_t x = 0; x < 8; ++x)
+            for (int k = 0; k < 4; ++k)
+            {
+                const size_t src = (size_t(z) * 8 + x) * 4 + k;
+                REQUIRE(two[(size_t(z) * 16 + x) * 4 + k]     == tc.layerWeights[src]);
+                REQUIRE(two[(size_t(z) * 16 + 8 + x) * 4 + k] == tc.layerWeights2[src]);
+            }
     {
-        TerrainComponent tc;
-        tc.sizeX = tc.sizeZ = 64.0f;
-        tc.resolution  = 33;          // 2⁵+1: no resample on the way to Jolt
-        tc.heightScale = 20.0f;
-        tc.seed        = 1234;        // non-zero → fBm relief, not a flat plane
-        outTc = tc;
-
-        Entity e = world.createEntity("Landscape");
-        TransformComponent t;
-        t.position = { 0.0f, 0.0f, 0.0f };
-        t.scale    = { 1.0f, 1.0f, 1.0f };
-        world.addComponent(e, t);
-        world.registry().emplace<TerrainComponent>(e, tc);
-        return e;
+        TerrainComponent noThird = tc;
+        noThird.layerWeights3.clear();
+        uint32_t w0 = 0, h0 = 0;
+        CHECK(TerrainPaint::buildWeightTexture(noThird, w0, h0) == two);
+        CHECK(w0 == 16);
     }
+
+    // A used third page → 3:1, each row = page 0, page 1, page 2.
+    REQUIRE(TerrainPaint::paint(tc, 5.0f, 5.0f, 10, 2.0f, 1.0f, 1.0f));
+    CHECK(TerrainPaint::usesThirdPage(tc));
+    const std::vector<uint8_t> tex = TerrainPaint::buildWeightTexture(tc, w, h);
+    REQUIRE(w == 24);
+    REQUIRE(h == 8);
+    REQUIRE(tex.size() == size_t(24) * 8 * 4);
+    for (uint32_t z = 0; z < 8; ++z)
+        for (uint32_t x = 0; x < 8; ++x)
+            for (int k = 0; k < 4; ++k)
+            {
+                const size_t src = (size_t(z) * 8 + x) * 4 + k;
+                REQUIRE(tex[(size_t(z) * 24 + x) * 4 + k]      == tc.layerWeights[src]);
+                REQUIRE(tex[(size_t(z) * 24 + 8 + x) * 4 + k]  == tc.layerWeights2[src]);
+                REQUIRE(tex[(size_t(z) * 24 + 16 + x) * 4 + k] == tc.layerWeights3[src]);
+            }
+
+    // A third page without a second beside it is uploaded with zeros in the middle
+    // (the paint API never makes that state; a scene file could).
+    {
+        TerrainComponent odd = tc;
+        odd.layerWeights2.clear();
+        const std::vector<uint8_t> t3 = TerrainPaint::buildWeightTexture(odd, w, h);
+        REQUIRE(w == 24);
+        for (uint32_t z = 0; z < 8; ++z)
+            for (uint32_t x = 0; x < 8; ++x)
+                for (int k = 0; k < 4; ++k)
+                {
+                    const size_t src = (size_t(z) * 8 + x) * 4 + k;
+                    REQUIRE(t3[(size_t(z) * 24 + x) * 4 + k]      == odd.layerWeights[src]);
+                    REQUIRE(t3[(size_t(z) * 24 + 8 + x) * 4 + k]  == 0);
+                    REQUIRE(t3[(size_t(z) * 24 + 16 + x) * 4 + k] == odd.layerWeights3[src]);
+                }
+    }
+
+    // A third page that does not match the first is never uploaded, the map stays 2:1 …
+    tc.layerWeights3.resize(tc.layerWeights3.size() - 4);
+    CHECK_FALSE(TerrainPaint::usesThirdPage(tc));
+    {
+        TerrainComponent noThird = tc;           // the pages did move with the layer-10 stroke
+        noThird.layerWeights3.clear();
+        uint32_t w0 = 0, h0 = 0;
+        const std::vector<uint8_t> want = TerrainPaint::buildWeightTexture(noThird, w0, h0);
+        CHECK(TerrainPaint::buildWeightTexture(tc, w, h) == want);
+        CHECK(w == 16);
+        CHECK(w0 == 16);
+    }
+    // … and ensureWeightmap drops it rather than carry a half-sized page.
+    TerrainPaint::ensureWeightmap(tc);
+    CHECK(tc.layerWeights3.empty());
+    CHECK_FALSE(tc.layerWeights2.empty());     // the good second page stays
+    // A third page whose second page is gone is dropped too (it only sits beside one).
+    tc.layerWeights3.assign(tc.layerWeights.size(), 7);
+    tc.layerWeights2.clear();
+    TerrainPaint::ensureWeightmap(tc);
+    CHECK(tc.layerWeights3.empty());
 }
 
-TEST_CASE("Landscape has collision and its height matches what navigation bakes")
+TEST_CASE("Layers 8..11 round-trip through the scene file, an eight-layer scene loads without them")
 {
-    HorizonWorld     world;
+    HorizonWorld world;
+    Entity e = world.createEntity("Landscape");
     TerrainComponent tc;
-    Entity           land = makeLandscape(world, tc);
+    tc.sizeX = tc.sizeZ = 32.0f;
+    tc.weightRes = 16;
+    TerrainPaint::ensureWeightmap(tc);
+    TerrainPaint::paint(tc, 4.0f, -3.0f, 2, 6.0f, 2.0f, 0.7f);
+    TerrainPaint::paint(tc, -5.0f, 6.0f, 5, 5.0f, 3.0f, 0.9f);
+    TerrainPaint::paint(tc, 7.0f, 7.0f, 11, 3.0f, 1.0f, 1.0f);
+    TerrainPaint::paint(tc, -7.0f, -7.0f, 8, 4.0f, 1.0f, 0.8f);
+    REQUIRE(TerrainPaint::usesThirdPage(tc));
+    world.registry().emplace<TerrainComponent>(e, tc);
 
-    PhysicsWorld phys;
-    phys.initialize(world);
+    SceneSerializer ser;
+    std::vector<uint8_t> bytes;
+    REQUIRE(ser.saveToMemory(world, bytes));
+    {
+        HorizonWorld w2;
+        REQUIRE(ser.loadFromMemory(w2, bytes));
+        const TerrainComponent* l = onlyTerrain(w2);
+        REQUIRE(l != nullptr);
+        CHECK(l->layerWeights  == tc.layerWeights);
+        CHECK(l->layerWeights2 == tc.layerWeights2);
+        CHECK(l->layerWeights3 == tc.layerWeights3);
+        CHECK(l->weightsDirty);
+        uint32_t w = 0, h = 0, w0 = 0, h0 = 0;
+        CHECK(TerrainPaint::buildWeightTexture(*l, w, h) == TerrainPaint::buildWeightTexture(tc, w0, h0));
+        CHECK(w == 3 * 16);
+    }
 
-    // BEFORE THE CHANGE: no terrain entity ever had a physics representation, so
-    // this was false and every raycast below missed. That is the whole blocker
-    // in one assertion.
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(land)));
-
-    // The array NavigationSystem's input is built from: the chunk meshes sample
-    // this field, and LOD0 vertices land exactly on its grid points, so a value
-    // here IS the height the navmesh has at that point.
-    const std::vector<float> field = computeTerrainHeightField(tc);
-    REQUIRE(field.size() == static_cast<size_t>(tc.resolution) * tc.resolution);
-
-    const float step = tc.sizeX / static_cast<float>(tc.resolution - 1);
-
-    // Sample at EXACT grid points. Between samples Jolt's triangulation and the
-    // bilinear lookup can differ by a little; on a sample they must agree, and
-    // that is the comparison worth pinning.
-    int checked = 0;
-    for (uint32_t iz = 4; iz < tc.resolution - 4; iz += 7)
-        for (uint32_t ix = 4; ix < tc.resolution - 4; ix += 7)
+    nlohmann::json scene = nlohmann::json::from_cbor(bytes);
+    nlohmann::json* tj = terrainJsonOf(scene);
+    REQUIRE(tj != nullptr);
+    REQUIRE(tj->contains("layerWeights3B64"));
+    {
+        // A scene saved before there were twelve layers has no third key: it loads as
+        // two pages, and uploads the 2:1 map those pages always made.
+        nlohmann::json old = scene;
+        terrainJsonOf(old)->erase("layerWeights3B64");
+        HorizonWorld w3;
+        REQUIRE(ser.loadFromMemory(w3, nlohmann::json::to_cbor(old)));
+        const TerrainComponent* l = onlyTerrain(w3);
+        REQUIRE(l != nullptr);
+        CHECK(l->layerWeights  == tc.layerWeights);
+        CHECK(l->layerWeights2 == tc.layerWeights2);
+        CHECK(l->layerWeights3.empty());
+        uint32_t w = 0, h = 0;
+        const std::vector<uint8_t> tex = TerrainPaint::buildWeightTexture(*l, w, h);
+        REQUIRE(w == 32);
+        REQUIRE(h == 16);
+        std::vector<uint8_t> want;                     // [page 0 row | page 1 row], row by row
+        for (size_t z = 0; z < 16; ++z)
         {
-            const float x = -tc.sizeX * 0.5f + static_cast<float>(ix) * step;
-            const float z = -tc.sizeZ * 0.5f + static_cast<float>(iz) * step;
-
-            const auto hit = phys.raycast({ x, 200.0f, z }, { 0.0f, -1.0f, 0.0f }, 400.0f);
-            REQUIRE(hit.hit);
-            CHECK(hit.entityId == static_cast<uint32_t>(land));
-
-            // Three descriptions of the same ground, and they have to agree:
-            // what physics hit, what FoliageSystem places on, and what the
-            // navmesh was baked from.
-            const float navHeight = field[static_cast<size_t>(iz) * tc.resolution + ix];
-            CHECK(hit.point.y == doctest::Approx(navHeight).epsilon(0.01));
-            CHECK(hit.point.y == doctest::Approx(terrainHeightAt(tc, x, z)).epsilon(0.01));
-            ++checked;
+            want.insert(want.end(), tc.layerWeights.begin()  + z * 64, tc.layerWeights.begin()  + (z + 1) * 64);
+            want.insert(want.end(), tc.layerWeights2.begin() + z * 64, tc.layerWeights2.begin() + (z + 1) * 64);
         }
-    REQUIRE(checked > 4);   // the loop actually ran
-
-    // The relief is real, not a flat plane that would make the above trivial.
-    const auto lo = *std::min_element(field.begin(), field.end());
-    const auto hi = *std::max_element(field.begin(), field.end());
-    CHECK(hi - lo > 1.0f);
-}
-
-TEST_CASE("A body dropped on a landscape comes to rest on it instead of falling through")
-{
-    HorizonWorld     world;
-    TerrainComponent tc;
-    Entity           land = makeLandscape(world, tc);
-
-    // A sphere so the resting height is exactly centre = ground + radius, with
-    // no box corner to catch on a slope.
-    const float radius = 0.5f;
-    const float dropX = 6.0f, dropZ = -10.0f;
-    const float ground = terrainHeightAt(tc, dropX, dropZ);
-
-    Entity ball = world.createEntity("Ball");
-    {
-        TransformComponent t;
-        t.position = { dropX, ground + 15.0f, dropZ };
-        t.scale    = { 1.0f, 1.0f, 1.0f };
-        world.addComponent(ball, t);
-        RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic; rb.mass = 1.0f;
-        world.addComponent(ball, rb);
-        ColliderComponent col; col.shape = ColliderShape::Sphere; col.radius = radius;
-        world.addComponent(ball, col);
+        CHECK(tex == want);
     }
-
-    PhysicsWorld phys;
-    phys.initialize(world);
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(land)));
-
-    // BEFORE THE CHANGE: with no terrain collider the ball fell for four seconds
-    // and was ~78 m below the ground it should have landed on. This is the
-    // player-falls-through-the-landscape bug, measured.
-    for (int i = 0; i < 240; ++i)
-        phys.step(world, 1.0f / 60.0f);
-
-    const auto& tr = world.registry().get<TransformComponent>(ball);
-    // A slope lets the ball roll a little before it settles, so the resting
-    // height is checked against the ground UNDER WHERE IT ENDED UP, not under
-    // where it was dropped.
-    const float groundBelow = terrainHeightAt(tc, tr.position.x, tr.position.z);
-    CHECK(tr.position.y > groundBelow - 0.1f);
-    CHECK(tr.position.y == doctest::Approx(groundBelow + radius).epsilon(0.15));
-    CHECK(tr.position.y > ground - 2.0f);   // it never sank through
-}
-
-TEST_CASE("An authored rigid body on a terrain entity wins over the implicit one")
-{
-    HorizonWorld     world;
-    TerrainComponent tc;
-    Entity           land = makeLandscape(world, tc);
-
-    // The implicit height field is a FALLBACK for the landscape nothing authors
-    // physics for. Once someone gives the terrain entity a rigid body of its
-    // own, that is the body — one entity must never end up with two, which would
-    // be an invisible second collider nothing can address or remove.
     {
-        RigidBodyComponent rb; rb.type = RigidBodyType::Static;
-        world.addComponent(land, rb);
-        ColliderComponent col;
-        col.shape = ColliderShape::Box;
-        col.halfExtents = { 2.0f, 2.0f, 2.0f };   // deliberately not terrain-shaped
-        world.addComponent(land, col);
+        // Truncated third page → dropped, the first two survive.
+        nlohmann::json bad = scene;
+        (*terrainJsonOf(bad))["layerWeights3B64"] =
+            SceneSerializer::encodeBase64(tc.layerWeights3.data(), tc.layerWeights3.size() - 4);
+        HorizonWorld w4;
+        REQUIRE(ser.loadFromMemory(w4, nlohmann::json::to_cbor(bad)));
+        const TerrainComponent* l = onlyTerrain(w4);
+        REQUIRE(l != nullptr);
+        CHECK(l->layerWeights  == tc.layerWeights);
+        CHECK(l->layerWeights2 == tc.layerWeights2);
+        CHECK(l->layerWeights3.empty());
     }
-
-    PhysicsWorld phys;
-    phys.initialize(world);
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(land)));
-
-    // The authored 4 m box sits at the origin; the terrain would have covered
-    // the whole 64 m square. A ray far out in the corner therefore hits nothing
-    // — which is only true if exactly ONE body was built, and it was the
-    // authored one.
-    const float far_ = tc.sizeX * 0.5f - 4.0f;
-    CHECK_FALSE(phys.raycast({ far_, 200.0f, far_ }, { 0.0f, -1.0f, 0.0f }, 400.0f).hit);
-
-    // And the authored box is really there.
-    CHECK(phys.raycast({ 0.0f, 200.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, 400.0f).hit);
-}
-
-TEST_CASE("Sculpting a landscape moves its collider with it")
-{
-    HorizonWorld     world;
-    TerrainComponent tc;
-    Entity           land = makeLandscape(world, tc);
-
-    PhysicsWorld phys;
-    phys.initialize(world);
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(land)));
-
-    const glm::vec3 from{ 0.0f, 200.0f, 0.0f };
-    const glm::vec3 down{ 0.0f, -1.0f, 0.0f };
-    const auto before = phys.raycast(from, down, 400.0f);
-    REQUIRE(before.hit);
-
-    // Sculpt the whole landscape up to a flat plateau the way a stroke would:
-    // write sculptHeights on the component. These are ABSOLUTE heights that
-    // override the noise, not an offset added to it — so the plateau is put well
-    // above the terrain's own 0..heightScale range to make the move unambiguous.
-    const float plateau = tc.heightScale + 40.0f;
-    auto& live = world.registry().get<TerrainComponent>(land);
-    live.sculptHeights.assign(static_cast<size_t>(live.resolution) * live.resolution, plateau);
-    REQUIRE(before.point.y < plateau - 1.0f);
-
-    // The collider does NOT follow on its own — nothing polls the component.
-    CHECK(phys.raycast(from, down, 400.0f).point.y == doctest::Approx(before.point.y));
-
-    // addEntity is the refresh, and it REPLACES rather than adds: if it stacked a
-    // second height field, the ray would still stop on the old surface below.
-    CHECK(phys.addEntity(world, static_cast<uint32_t>(land)));
-    const auto after = phys.raycast(from, down, 400.0f);
-    REQUIRE(after.hit);
-    CHECK(after.entityId == static_cast<uint32_t>(land));
-    CHECK(after.point.y == doctest::Approx(plateau).epsilon(0.01));
-    CHECK(after.point.y > before.point.y + 1.0f);
-}
-
-// Red under two independent source mutations, both applied, built and observed:
-//   - disabling the `if (physics) g_pendingTerrainColliders[...] = true` queueing
-//     in TerrainSystem::updateTerrains: the collider never catches up at all.
-//   - disabling the latch's `if (it->second)` skip so the flush rebuilds in the
-//     same tick: the TICK ONE assertion below fails, which is what keeps that
-//     assertion from being decoration.
-TEST_CASE("The terrain tick pulls the collider after a sculpt, without anyone calling addEntity")
-{
-    // The ANSCHLUSS for terrain. The test above proves addEntity refreshes a
-    // height field when something calls it; this one proves the SYSTEM calls it,
-    // which is the only version of the claim a player is affected by. Nothing
-    // here touches PhysicsWorld except to read it back.
-    HorizonWorld     world;
-    ContentManager   cm(".");
-    TerrainComponent tc;
-    Entity           land = makeLandscape(world, tc);
-
-    PhysicsWorld phys;
-    phys.initialize(world);
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(land)));
-
-    const glm::vec3 from{ 0.0f, 200.0f, 0.0f };
-    const glm::vec3 down{ 0.0f, -1.0f, 0.0f };
-    const auto before = phys.raycast(from, down, 400.0f);
-    REQUIRE(before.hit);
-
-    // A stroke, in the shape the brush leaves behind: absolute heights on the
-    // component plus the dirty flag that tells the tick to regenerate.
-    const float plateau = tc.heightScale + 40.0f;
     {
-        auto& live = world.registry().get<TerrainComponent>(land);
-        live.sculptHeights.assign(static_cast<size_t>(live.resolution) * live.resolution, plateau);
-        live.dirty = true;
+        // A third page without a second page has nothing to sit beside.
+        nlohmann::json bad = scene;
+        terrainJsonOf(bad)->erase("layerWeights2B64");
+        HorizonWorld w5;
+        REQUIRE(ser.loadFromMemory(w5, nlohmann::json::to_cbor(bad)));
+        const TerrainComponent* l = onlyTerrain(w5);
+        REQUIRE(l != nullptr);
+        CHECK(l->layerWeights == tc.layerWeights);
+        CHECK(l->layerWeights2.empty());
+        CHECK(l->layerWeights3.empty());
     }
-    REQUIRE(before.point.y < plateau - 1.0f);
-
-    // TICK ONE — the brush frame. The meshes regenerate, and the collider is
-    // deliberately left alone: a full height field per brush frame is what makes
-    // a stroke stutter, so the rebuild is queued instead. Stale collision while
-    // the brush is down is the documented trade, and pinning it here means a
-    // future change to that policy has to come past this assertion.
-    TerrainSystem::updateTerrains(world, cm, nullptr, &phys);
-    CHECK(phys.raycast(from, down, 400.0f).point.y == doctest::Approx(before.point.y));
-
-    // TICK TWO — the brush has lifted and nothing dirtied the terrain again, so
-    // the queued rebuild flushes. BEFORE THE CHANGE there was no physics-aware
-    // overload at all and the collision surface stayed on the pre-stroke shape
-    // for the rest of the session.
-    TerrainSystem::updateTerrains(world, cm, nullptr, &phys);
-    const auto after = phys.raycast(from, down, 400.0f);
-    REQUIRE(after.hit);
-    CHECK(after.entityId == static_cast<uint32_t>(land));
-    CHECK(after.point.y == doctest::Approx(plateau).epsilon(0.01));
-    CHECK(after.point.y > before.point.y + 1.0f);
-
-    // A third tick with nothing pending must not undo it — the queue is drained,
-    // not re-armed.
-    TerrainSystem::updateTerrains(world, cm, nullptr, &phys);
-    CHECK(phys.raycast(from, down, 400.0f).point.y == doctest::Approx(plateau).epsilon(0.01));
 }
 
 // ── The top of the 2ⁿ+1 ladder ─────────────────────────────────────────────────
@@ -1339,27 +1268,97 @@ TEST_CASE("terrain: a resolution that snaps to 1025 keeps its heights and settle
     CHECK_FALSE(tc.dirty);
 }
 
-TEST_CASE("terrain: updateTerrains on a 1024 landscape builds the sculpted heights and then rests")
+// Texture groups (Thema 233 step 3): the group is the terrain's MATERIAL, the weightmap is the same
+// one in every group (channel k = role k). A scene saved before groups names Mountains' id and reads
+// back as Mountains; switching the id to Forest's changes no byte of the terrain component.
+TEST_CASE("Texture groups: the weightmap does not depend on the group, a pre-group scene reads as Mountains")
 {
     HorizonWorld world;
-    ContentManager cm(".");
-    const auto e = world.createEntity("Landscape");
-    world.registry().emplace<TransformComponent>(e);
+    Entity e = world.createEntity("Landscape");
     TerrainComponent tc;
-    tc.sizeX = tc.sizeZ = 100.0f;
-    tc.resolution = 1024;
-    tc.seed = 0;
-    TerrainSculpt::ensureHeights(tc);
-    tc.sculptHeights[512 * 1025 + 512] = 25.0f;
-    tc.dirty = true;
+    tc.sizeX = tc.sizeZ = 32.0f;
+    tc.weightRes = 16;
+    TerrainPaint::ensureWeightmap(tc);
+    TerrainPaint::paint(tc, 4.0f, -3.0f, 2, 6.0f, 2.0f, 0.7f);
+    TerrainPaint::paint(tc, -5.0f, 6.0f, 4, 5.0f, 3.0f, 0.9f);   // layer 4: the second page
     world.registry().emplace<TerrainComponent>(e, tc);
+    MaterialComponent mc;
+    mc.materialAssetId = HE::kAutoLandscapeMaterialId;           // what every earlier scene stored
+    world.registry().emplace<MaterialComponent>(e, mc);
 
-    TerrainSystem::updateTerrains(world, cm);
-    const auto& after = world.registry().get<TerrainComponent>(e);
-    CHECK(after.resolution == 1025);
-    // Rested: nothing is pending, so the next tick does not rebuild.
-    CHECK_FALSE(after.dirty);
-    CHECK_FALSE(after.regionDirty);
-    TerrainSystem::updateTerrains(world, cm);
-    CHECK_FALSE(world.registry().get<TerrainComponent>(e).dirty);
+    SceneSerializer ser;
+    std::vector<uint8_t> before;
+    REQUIRE(ser.saveToMemory(world, before));
+
+    HorizonWorld w2;
+    REQUIRE(ser.loadFromMemory(w2, before));
+    const TerrainComponent* l = onlyTerrain(w2);
+    REQUIRE(l != nullptr);
+    CHECK(l->layerWeights  == tc.layerWeights);
+    CHECK(l->layerWeights2 == tc.layerWeights2);
+    for (auto ent : w2.registry().view<TerrainComponent, MaterialComponent>())
+    {
+        const HE::UUID id = w2.registry().get<MaterialComponent>(ent).materialAssetId;
+        CHECK(id == HE::kAutoLandscapeMaterialId);
+        CHECK(HE::autoLandscapeGroupOfMaterial(id) == static_cast<int>(HE::AutoLandscapeGroupId::Mountains));
+    }
+
+    // Bind the terrain to Forest: the terrain component's JSON is the same, byte for byte.
+    nlohmann::json sceneMountains = nlohmann::json::from_cbor(before);
+    world.registry().get<MaterialComponent>(e).materialAssetId =
+        HE::autoLandscapeGroup(HE::AutoLandscapeGroupId::Forest).materialId;
+    std::vector<uint8_t> after;
+    REQUIRE(ser.saveToMemory(world, after));
+    nlohmann::json sceneForest = nlohmann::json::from_cbor(after);
+    REQUIRE(terrainJsonOf(sceneMountains) != nullptr);
+    REQUIRE(terrainJsonOf(sceneForest) != nullptr);
+    CHECK(*terrainJsonOf(sceneForest) == *terrainJsonOf(sceneMountains));
+
+    HorizonWorld w3;
+    REQUIRE(ser.loadFromMemory(w3, after));
+    const TerrainComponent* f = onlyTerrain(w3);
+    REQUIRE(f != nullptr);
+    CHECK(f->layerWeights  == tc.layerWeights);
+    CHECK(f->layerWeights2 == tc.layerWeights2);
+    for (auto ent : w3.registry().view<TerrainComponent, MaterialComponent>())
+        CHECK(HE::autoLandscapeGroupOfMaterial(w3.registry().get<MaterialComponent>(ent).materialAssetId)
+              == static_cast<int>(HE::AutoLandscapeGroupId::Forest));
+}
+
+TEST_CASE("TerrainPaint::eraseLayer hands one layer back to layer 0 and leaves the others, without allocating a page")
+{
+    TerrainComponent tc;
+    tc.sizeX = tc.sizeZ = 64.0f;
+    tc.weightRes = 64;                 // 1 texel = 1 m
+    TerrainPaint::ensureWeightmap(tc);
+    const uint32_t c = tc.weightRes / 2;
+
+    // Nothing painted on layer 9's page: nothing to give back, and no page made to find out.
+    CHECK_FALSE(TerrainPaint::eraseLayer(tc, 0.0f, 0.0f, 9, 6.0f, 2.0f, 1.0f));
+    CHECK(tc.layerWeights3.empty());
+    CHECK_FALSE(TerrainPaint::eraseLayer(tc, 0.0f, 0.0f, 0, 6.0f, 2.0f, 1.0f));   // layer 0 is where it goes
+
+    REQUIRE(TerrainPaint::paint(tc, 0.0f, 0.0f, 2, 8.0f, 0.0f, 0.5f));    // dirt, half
+    REQUIRE(TerrainPaint::paint(tc, 0.0f, 0.0f, 9, 8.0f, 0.0f, 0.5f));    // pebbles, half of what is left
+    const int dirt = texelLayer(tc, c, c, 2);
+    const int pebbles = texelLayer(tc, c, c, 9);
+    const int autoW = texelLayer(tc, c, c, 0);
+    REQUIRE(pebbles > 0);
+
+    tc.weightsDirty = false;
+    REQUIRE(TerrainPaint::eraseLayer(tc, 0.0f, 0.0f, 9, 8.0f, 0.0f, 1.0f));
+    CHECK(tc.weightsDirty);
+    CHECK(texelLayer(tc, c, c, 9) == 0);
+    CHECK(texelLayer(tc, c, c, 2) == dirt);
+    CHECK(texelLayer(tc, c, c, 0) == autoW + pebbles);
+    // Outside the brush nothing moved; a second erase finds nothing.
+    CHECK_FALSE(TerrainPaint::eraseLayer(tc, 0.0f, 0.0f, 9, 8.0f, 0.0f, 1.0f));
+
+    // A partial strength takes a share of the layer, not all of it.
+    REQUIRE(TerrainPaint::fillLayer(tc, 9));
+    REQUIRE(TerrainPaint::eraseLayer(tc, 0.0f, 0.0f, 9, 8.0f, 0.0f, 0.25f));
+    const int left = texelLayer(tc, c, c, 9);
+    CHECK(left > 150);
+    CHECK(left < 255);
+    CHECK(texelLayer(tc, c, c, 0) + left == 255);
 }

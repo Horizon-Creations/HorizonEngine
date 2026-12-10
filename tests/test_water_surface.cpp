@@ -1,25 +1,13 @@
 #include "doctest.h"
 #include <HorizonScene/WaterMesh.h>
 #include <HorizonScene/WaterField.h>
-#include <HorizonScene/WaterSurface.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
-#include <HorizonScene/TerrainSystem.h>
-#include <HorizonScene/TerrainSculpt.h>
+#include <HorizonScene/SceneSystems.h>
 #include <HorizonScene/TerrainMeshGenerator.h>
-#include <HorizonScene/NavigationSystem.h>
-#include <HorizonScene/PhysicsWorld.h>
-#include <HorizonScene/Components/RigidBodyComponent.h>
-#include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
-#include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
 #include <HorizonScene/Components/TransformComponent.h>
-#include <HorizonScene/Components/NameComponent.h>
-#include <HorizonScene/Components/HierarchyComponent.h>
-#include <HorizonScene/Components/NavMeshComponent.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/DefaultAssets.h>
 #include <Physics/WaterWaves.h>
@@ -30,14 +18,13 @@
 #include <limits>
 #include <numeric>
 #include <random>
-#include <string>
 
 namespace water = HE::water;
 
-// The water surface (WaterMesh.h, WaterSurface.h): triangulation of concave shapes
-// and shapes with holes, contours out of the field, the mesh of a lake, and the
-// entities that carry it. Terrain 64 × 64 m at 64 cells unless a test says
-// otherwise, so a cell is a metre and a cell-aligned shape rasterises to 0 and 255.
+// The water surface (WaterMesh.h): triangulation of concave shapes and shapes
+// with holes, contours out of the field, and the mesh of a lake. Terrain
+// 64 × 64 m at 64 cells unless a test says otherwise, so a cell is a metre and
+// a cell-aligned shape rasterises to 0 and 255.
 
 namespace
 {
@@ -242,20 +229,6 @@ namespace
             reg.emplace<TerrainComponent>(terrain, tc);
         }
         TerrainComponent& tc() { return world.registry().get<TerrainComponent>(terrain); }
-        void update() { TerrainSystem::updateTerrains(world, cm); }
-
-        std::vector<Entity> surfaces()
-        {
-            std::vector<Entity> out;
-            for (auto e : world.registry().view<WaterSurfaceComponent>()) out.push_back(e);
-            return out;
-        }
-        Entity surfaceOf(uint16_t body)
-        {
-            for (auto [e, ws] : world.registry().view<WaterSurfaceComponent>().each())
-                if (ws.body == body) return e;
-            return entt::null;
-        }
     };
 }
 
@@ -734,386 +707,21 @@ TEST_CASE("Water mesh: a large lake is built through the hashed path in good tim
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// The surface in the world
+// What an old scene file left in the world
 // ═════════════════════════════════════════════════════════════════════════════
-
-TEST_CASE("Water surface: a lake becomes one entity with the engine water material")
-{
-    Rig rig;
-    // An L, in metres on the 64 m terrain.
-    const std::vector<glm::vec2> poly = { { -20, -20 }, { 10, -20 }, { 10, -5 }, { -5, -5 }, { -5, 20 }, { -20, 20 } };
-    const uint16_t lake = addLake(rig.tc(), poly, 2.0f);
-
-    rig.update();
-
-    const auto surfaces = rig.surfaces();
-    REQUIRE(surfaces.size() == 1);
-    auto& reg = rig.world.registry();
-    const Entity e = surfaces[0];
-    const auto& ws = reg.get<WaterSurfaceComponent>(e);
-    CHECK((ws.terrain == rig.terrain));
-    CHECK(ws.body == lake);
-
-    // An ordinary mesh with an ordinary material: nothing a backend has to know.
-    const auto* mat = reg.try_get<MaterialComponent>(e);
-    REQUIRE(mat);
-    CHECK(mat->materialAssetId == HE::kEngineWaterMaterialId);
-    const auto* mc = reg.try_get<MeshComponent>(e);
-    REQUIRE(mc);
-    CHECK(mc->meshAssetId == ws.meshId);
-    CHECK_FALSE(mc->castsShadow);
-    CHECK(mc->visible);
-    const StaticMeshAsset* mesh = rig.cm.getStaticMesh(ws.meshId);
-    REQUIRE(mesh);
-    CHECK(mesh->indices.size() == ws.triangles * 3);
-    CHECK(allFaceUp(*mesh));
-
-    // Under the landscape, at the surface height, over the middle of the lake.
-    const auto* hier = reg.try_get<HierarchyComponent>(e);
-    REQUIRE(hier);
-    CHECK((hier->parent == rig.terrain));
-    const auto& tf = reg.get<TransformComponent>(e);
-    CHECK(tf.position.y == doctest::Approx(2.0f));
-    CHECK(tf.position.x == doctest::Approx(-5.0f).epsilon(0.05));    // middle of the box x −20..10
-    CHECK(std::abs(tf.position.z) <= 0.5f);                          // z −20..20
-
-    // The mesh area is the lake's (with the corner cuts).
-    CHECK(sumArea(trisOf(*mesh, { 0.0f, 0.0f })) == doctest::Approx(polyArea(poly)).epsilon(0.01));
-    CHECK_FALSE(rig.tc().water.dirty);       // the surface cleared the flag it was told about
-
-    // The landscape's own chunks are untouched by all this.
-    CHECK_FALSE(rig.tc().dirty);
-    size_t chunks = 0;
-    for (auto c : reg.view<TerrainChunkComponent>()) { (void)c; ++chunks; }
-    CHECK(chunks > 0);
-}
-
-TEST_CASE("Water surface: nothing changes, nothing is rebuilt")
-{
-    Rig rig;
-    const uint16_t a = addLake(rig.tc(), rect(-28, -28, -8, -8), 1.0f);
-    const uint16_t b = addLake(rig.tc(), rect(8, 8, 28, 28), 4.0f);
-    rig.update();
-    REQUIRE(WaterSurface::lastStats().created == 2);
-    REQUIRE(WaterSurface::lastStats().rebuilt == 2);
-    const Entity ea = rig.surfaceOf(a), eb = rig.surfaceOf(b);
-    REQUIRE((ea != entt::null));
-    REQUIRE((eb != entt::null));
-    const auto before = rig.world.registry().get<WaterSurfaceComponent>(eb);
-
-    rig.update();
-    CHECK_FALSE(WaterSurface::lastStats().worked());
-    CHECK((rig.surfaceOf(a) == ea));
-    CHECK((rig.surfaceOf(b) == eb));
-    CHECK(rig.world.registry().get<WaterSurfaceComponent>(eb).meshId == before.meshId);
-    CHECK(rig.surfaces().size() == 2);
-}
-
-TEST_CASE("Water surface: an edit rebuilds the body it touches and leaves the others alone")
-{
-    Rig rig;
-    const uint16_t a = addLake(rig.tc(), rect(-28, -28, -8, -8), 1.0f);
-    const std::vector<glm::vec2> lPoly = { { 4, 4 }, { 28, 4 }, { 28, 12 }, { 12, 12 }, { 12, 28 }, { 4, 28 } };
-    const uint16_t b = addLake(rig.tc(), lPoly, 4.0f);
-    rig.update();
-    auto& reg = rig.world.registry();
-    const HE::UUID meshA = reg.get<WaterSurfaceComponent>(rig.surfaceOf(a)).meshId;
-    const HE::UUID meshB = reg.get<WaterSurfaceComponent>(rig.surfaceOf(b)).meshId;
-    const uint64_t hashB = reg.get<WaterSurfaceComponent>(rig.surfaceOf(b)).hash;
-    const std::vector<float> vertsB = rig.cm.getStaticMesh(meshB)->vertices;
-
-    // Make A bigger.
-    REQUIRE(water::addPolygon(rig.tc(), a, rect(-28, -28, 0, 0)).ok);
-    rig.update();
-    CHECK(WaterSurface::lastStats().rebuilt == 1);
-    CHECK(WaterSurface::lastStats().created == 0);
-    CHECK(reg.get<WaterSurfaceComponent>(rig.surfaceOf(a)).meshId == meshA);     // replaced in place
-    CHECK(reg.get<WaterSurfaceComponent>(rig.surfaceOf(b)).hash == hashB);
-    CHECK(rig.cm.getStaticMesh(meshB)->vertices == vertsB);
-    const auto grown = trisOf(*rig.cm.getStaticMesh(meshA),
-        { reg.get<TransformComponent>(rig.surfaceOf(a)).position.x, reg.get<TransformComponent>(rig.surfaceOf(a)).position.z });
-    CHECK(sumArea(grown) == doctest::Approx(28.0 * 28.0).epsilon(0.01));
-}
-
-TEST_CASE("Water surface: an edit next to a lake that does not change it does not rebuild it")
-{
-    Rig rig;
-    const std::vector<glm::vec2> lPoly = { { 4, 4 }, { 28, 4 }, { 28, 12 }, { 12, 12 }, { 12, 28 }, { 4, 28 } };
-    const uint16_t lake = addLake(rig.tc(), lPoly, 4.0f);
-    rig.update();
-    const HE::UUID meshLake = rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).meshId;
-    const uint64_t hashLake = rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).hash;
-
-    // A pond painted into the L's notch: its rectangle lies inside the lake's box,
-    // so the lake is looked at; its own cells are not touched, so it is not rebuilt.
-    const uint16_t pond = rig.tc().water.createBody(1.0f);
-    REQUIRE(water::addCircle(rig.tc(), pond, 20.0f, 20.0f, 3.0f, 1.0f).ok);
-    rig.update();
-
-    CHECK(WaterSurface::lastStats().created == 1);
-    CHECK(WaterSurface::lastStats().rebuilt == 1);
-    CHECK(WaterSurface::lastStats().kept == 1);
-    CHECK((rig.surfaceOf(pond) != entt::null));
-    CHECK(rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).meshId == meshLake);
-    CHECK(rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).hash == hashLake);
-}
-
-TEST_CASE("Water surface: a new level moves the sheet, a removed body takes its entity and mesh with it")
-{
-    Rig rig;
-    const uint16_t a = addLake(rig.tc(), rect(-28, -28, -8, -8), 1.0f);
-    const uint16_t b = addLake(rig.tc(), rect(8, 8, 28, 28), 4.0f);
-    rig.update();
-    auto& reg = rig.world.registry();
-    const HE::UUID meshA = reg.get<WaterSurfaceComponent>(rig.surfaceOf(a)).meshId;
-    const HE::UUID meshB = reg.get<WaterSurfaceComponent>(rig.surfaceOf(b)).meshId;
-
-    REQUIRE(water::setLevel(rig.tc(), a, 2.5f));
-    rig.update();
-    CHECK(reg.get<TransformComponent>(rig.surfaceOf(a)).position.y == doctest::Approx(2.5f));
-    CHECK(reg.get<TransformComponent>(rig.surfaceOf(b)).position.y == doctest::Approx(4.0f));
-    CHECK(reg.get<WaterSurfaceComponent>(rig.surfaceOf(a)).level == doctest::Approx(2.5f));
-    CHECK(WaterSurface::lastStats().rebuilt == 1);          // B's lattice did not change
-
-    REQUIRE(water::removeBody(rig.tc(), a).ok);
-    rig.update();
-    CHECK(WaterSurface::lastStats().removed == 1);
-    CHECK((rig.surfaceOf(a) == entt::null));
-    CHECK((rig.surfaceOf(b) != entt::null));
-    CHECK(rig.cm.getStaticMesh(meshA) == nullptr);          // the mesh went back to the content manager
-    CHECK(rig.cm.getStaticMesh(meshB) != nullptr);
-}
-
-TEST_CASE("Water surface: a lake dried by reshaping keeps its body and comes back under the same id")
-{
-    Rig rig;
-    const HE::UUID spline{ 0x1234ull, 0x5678ull };
-    const uint16_t lake = rig.tc().water.createBody(1.0f, spline);
-    REQUIRE(water::addPolygon(rig.tc(), lake, rect(-10, -10, 10, 10)).ok);
-    rig.update();
-    REQUIRE((rig.surfaceOf(lake) != entt::null));
-
-    REQUIRE(water::clearBody(rig.tc(), lake).ok);            // the lake tool reshapes: dry it up …
-    rig.update();
-    CHECK((rig.surfaceOf(lake) == entt::null));
-    CHECK(rig.tc().water.findBody(lake) != nullptr);
-
-    REQUIRE(water::addPolygon(rig.tc(), lake, rect(-12, -12, 12, 12)).ok);    // … and raster the new outline
-    rig.update();
-    const Entity e = rig.surfaceOf(lake);
-    REQUIRE((e != entt::null));
-    const auto* mesh = rig.cm.getStaticMesh(rig.world.registry().get<WaterSurfaceComponent>(e).meshId);
-    REQUIRE(mesh);
-    CHECK(sumArea(trisOf(*mesh)) == doctest::Approx(24.0 * 24.0).epsilon(0.01));
-}
-
-TEST_CASE("Water surface: moving the landscape moves the UVs, the lake stays in place under it")
-{
-    Rig rig;
-    const uint16_t lake = addLake(rig.tc(), rect(-10, -10, 10, 10));
-    rig.update();
-    auto& reg = rig.world.registry();
-    const HE::UUID mesh = reg.get<WaterSurfaceComponent>(rig.surfaceOf(lake)).meshId;
-    const std::vector<float> uv0 = rig.cm.getStaticMesh(mesh)->uvs;
-    const std::vector<float> pos0 = rig.cm.getStaticMesh(mesh)->vertices;
-
-    reg.get<TransformComponent>(rig.terrain).position = glm::vec3(100.0f, 0.0f, 50.0f);
-    rig.update();
-    REQUIRE(WaterSurface::lastStats().rebuilt == 1);
-    const StaticMeshAsset* moved = rig.cm.getStaticMesh(reg.get<WaterSurfaceComponent>(rig.surfaceOf(lake)).meshId);
-    REQUIRE(moved);
-    REQUIRE(moved->uvs.size() == uv0.size());
-    CHECK(moved->vertices == pos0);                         // geometry is landscape-local
-    for (size_t i = 0; i < uv0.size(); i += 2)
-    {
-        CHECK(moved->uvs[i] == doctest::Approx(uv0[i] + 100.0f));
-        CHECK(moved->uvs[i + 1] == doctest::Approx(uv0[i + 1] + 50.0f));
-    }
-}
-
-TEST_CASE("Water surface: generated entities are not saved, and come back from the field")
-{
-    Rig rig;
-    const uint16_t lake = addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    REQUIRE((rig.surfaceOf(lake) != entt::null));
-    const uint32_t trianglesBefore = rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).triangles;
-
-    SceneSerializer ser;
-    std::vector<uint8_t> bytes;
-    REQUIRE(ser.saveToMemory(rig.world, bytes));
-    const std::string text(bytes.begin(), bytes.end());
-    CHECK(text.find("WaterSurface") == std::string::npos);
-    CHECK(text.find("TerrainChunk") == std::string::npos);
-    CHECK(text.find("waterBodies") != std::string::npos);    // the source of truth did travel
-
-    HorizonWorld world2;
-    REQUIRE(ser.loadFromMemory(world2, bytes));
-    CHECK(world2.registry().view<WaterSurfaceComponent>().size() == 0);
-    for (auto [e, n] : world2.registry().view<NameComponent>().each())
-        CHECK(n.name != "WaterSurface");
-
-    ContentManager cm2(".");
-    TerrainSystem::updateTerrains(world2, cm2);
-    const auto surfaces2 = world2.registry().view<WaterSurfaceComponent>();
-    REQUIRE(surfaces2.size() == 1);
-    for (auto [e, ws] : surfaces2.each())
-        CHECK(ws.triangles == trianglesBefore);
-}
-
-TEST_CASE("Water surface: a scene rebuild (undo) gives the old meshes back and builds new ones")
-{
-    Rig rig;
-    const uint16_t lake = addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    const HE::UUID oldMesh = rig.world.registry().get<WaterSurfaceComponent>(rig.surfaceOf(lake)).meshId;
-    REQUIRE(rig.cm.getStaticMesh(oldMesh) != nullptr);
-
-    // What undo does: every entity is torn down and read back from the snapshot.
-    SceneSerializer ser;
-    std::vector<uint8_t> bytes;
-    REQUIRE(ser.saveToMemory(rig.world, bytes));
-    std::vector<Entity> all;
-    for (auto e : rig.world.registry().view<entt::entity>()) all.push_back(e);
-    for (Entity e : all)
-        if (rig.world.registry().valid(e) && e != rig.world.rootEntity()) rig.world.destroyEntity(e);
-    REQUIRE(ser.loadFromMemory(rig.world, bytes));
-
-    rig.update();
-    CHECK(rig.cm.getStaticMesh(oldMesh) == nullptr);        // not leaked
-    const auto surfaces = rig.world.registry().view<WaterSurfaceComponent>();
-    REQUIRE(surfaces.size() == 1);
-    for (auto [e, ws] : surfaces.each())
-        CHECK(rig.cm.getStaticMesh(ws.meshId) != nullptr);
-}
-
-TEST_CASE("Water surface: deleting the landscape takes the water with it")
-{
-    Rig rig;
-    addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    const HE::UUID mesh = rig.world.registry().get<WaterSurfaceComponent>(rig.surfaces()[0]).meshId;
-    rig.world.destroyEntity(rig.terrain);
-    TerrainSystem::updateTerrains(rig.world, rig.cm);
-    CHECK(rig.surfaces().empty());
-    CHECK(rig.cm.getStaticMesh(mesh) == nullptr);
-}
-
-TEST_CASE("Water surface: it is a generated child like a chunk, and clicking it answers for the landscape")
-{
-    Rig rig;
-    addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    auto& reg = rig.world.registry();
-    const Entity surface = rig.surfaces()[0];
-    CHECK(HE::isTerrainGenerated(reg, surface));
-    CHECK((HE::terrainOwnerOf(reg, surface) == rig.terrain));
-    CHECK_FALSE(HE::isTerrainGenerated(reg, rig.terrain));
-    CHECK((HE::terrainOwnerOf(reg, rig.terrain) == entt::null));
-    for (auto [c, cc] : reg.view<TerrainChunkComponent>().each())
-    {
-        CHECK(HE::isTerrainGenerated(reg, c));
-        CHECK((HE::terrainOwnerOf(reg, c) == rig.terrain));
-    }
-}
 
 TEST_CASE("Water surface: a stray copy in a scene file is swept out like a stray chunk")
 {
     Rig rig;
-    addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    // A child named like a surface that lost its component (a subtree copy that was
+    // A child named like a sheet of the single landscape (a subtree copy that was
     // saved before generated children were skipped): not live, so it is a ghost.
     Entity ghost = rig.world.createEntity("WaterSurface");
     rig.world.reparentEntity(ghost, rig.terrain);
     REQUIRE(rig.world.registry().valid(ghost));
     rig.world.purgeOrphanedGeneratedEntities();
     CHECK_FALSE(rig.world.registry().valid(ghost));
-    CHECK(rig.surfaces().size() == 1);                       // the live one stays
+    CHECK(rig.world.registry().valid(rig.terrain));          // the landscape itself stays
 }
-
-TEST_CASE("Water surface: navigation does not bake the lake as a floor")
-{
-    Rig rig;
-    rig.update();
-    NavMeshGeometry dry;
-    const size_t groundTris = NavigationSystem::collectStaticGeometry(rig.world, rig.cm, dry);
-    REQUIRE(groundTris > 0);
-
-    addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-    rig.update();
-    REQUIRE(rig.surfaces().size() == 1);
-    NavMeshGeometry wet;
-    CHECK(NavigationSystem::collectStaticGeometry(rig.world, rig.cm, wet) == groundTris);
-}
-
-TEST_CASE("Water surface: physics does not see the sheet, a body dropped over a lake reaches the ground")
-{
-    Rig rig;
-    auto& reg = rig.world.registry();
-    // A flat landscape at y = 0 with a lake whose surface stands 3 m above it.
-    const uint16_t lake = addLake(rig.tc(), rect(-20, -20, 20, 20), 3.0f);
-    rig.update();
-    const Entity sheet = rig.surfaceOf(lake);
-    REQUIRE((sheet != entt::null));
-
-    const float radius = 0.5f;
-    Entity ball = rig.world.createEntity("Ball");
-    {
-        TransformComponent t;
-        t.position = { 0.0f, 15.0f, 0.0f };
-        rig.world.addComponent(ball, t);
-        RigidBodyComponent rb; rb.type = RigidBodyType::Dynamic; rb.mass = 1.0f;
-        // This test is about the SHEET: it has no collider, so what falls through it
-        // reaches the ground. The water itself has physics since Thema 179 (a 1 kg
-        // ball of this size is about 2 kg/m³ and would float), which is
-        // test_water_buoyancy.cpp's business, so the ball opts out of it here.
-        rb.affectedByWater = false;
-        rig.world.addComponent(ball, rb);
-        ColliderComponent col; col.shape = ColliderShape::Sphere; col.radius = radius;
-        rig.world.addComponent(ball, col);
-    }
-    PhysicsWorld phys;
-    phys.initialize(rig.world);
-    REQUIRE(phys.hasPhysics(static_cast<uint32_t>(rig.terrain)));
-    CHECK_FALSE(phys.hasPhysics(static_cast<uint32_t>(sheet)));     // the sheet has no body
-
-    for (int i = 0; i < 240; ++i) phys.step(rig.world, 1.0f / 60.0f);
-    const float y = reg.get<TransformComponent>(ball).position.y;
-    // On the ground (0 + radius), not on the water (3 + radius).
-    CHECK(y < 1.5f);
-    CHECK(y > -0.5f);
-}
-
-TEST_CASE("Water surface: two landscapes keep their water apart")
-{
-    Rig rig;
-    auto& reg = rig.world.registry();
-    const uint16_t lake = addLake(rig.tc(), rect(-12, -12, 12, 12), 1.0f);
-
-    Entity second = rig.world.createEntity("Landscape2");
-    TransformComponent tf2;
-    tf2.position = glm::vec3(200.0f, 0.0f, 0.0f);
-    reg.emplace<TransformComponent>(second, tf2);
-    TerrainComponent tc2 = makeTerrain();
-    tc2.resolution = 9;
-    tc2.dirty = true;
-    reg.emplace<TerrainComponent>(second, tc2);
-    const uint16_t pond = addLake(reg.get<TerrainComponent>(second), rect(0, 0, 10, 10), 7.0f);
-
-    rig.update();
-    REQUIRE(rig.surfaces().size() == 2);
-    for (auto [e, ws] : reg.view<WaterSurfaceComponent>().each())
-    {
-        if (ws.terrain == rig.terrain) { CHECK(ws.body == lake); }
-        else                           { CHECK((ws.terrain == second)); CHECK(ws.body == pond); }
-    }
-    // Editing the second one rebuilds only its surface.
-    REQUIRE(water::addPolygon(reg.get<TerrainComponent>(second), pond, rect(0, 0, 14, 14)).ok);
-    rig.update();
-    CHECK(WaterSurface::lastStats().rebuilt == 1);
-}
-
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Shore clipping: the sheet stops where the ground comes up (Thema 174 Schritt 5)
@@ -1122,7 +730,7 @@ TEST_CASE("Water surface: two landscapes keep their water apart")
 namespace
 {
     // A height field of res × res vertices over the terrain, from height(x, z) in
-    // terrain-local metres. res must be 2ⁿ+1 or TerrainSystem would resample it.
+    // terrain-local metres. res is 2ⁿ+1, the form a landscape's height field has.
     template <class F> void shapeGround(TerrainComponent& tc, uint32_t res, F height)
     {
         tc.resolution = res;
@@ -1163,19 +771,6 @@ namespace
         double m = -1e300;
         for (const Tri& t : tris) m = std::max({ m, t.a.x, t.b.x, t.c.x });
         return m;
-    }
-
-    // The triangles of a body's sheet in a world, terrain-local; empty without a sheet.
-    std::vector<Tri> sheetOf(Rig& rig, uint16_t body)
-    {
-        const Entity e = rig.surfaceOf(body);
-        if (e == entt::null) return {};
-        auto& reg = rig.world.registry();
-        const auto& ws = reg.get<WaterSurfaceComponent>(e);
-        const auto& tf = reg.get<TransformComponent>(e);
-        const StaticMeshAsset* m = rig.cm.getStaticMesh(ws.meshId);
-        REQUIRE(m);
-        return trisOf(*m, { tf.position.x, tf.position.z });
     }
 }
 
@@ -1390,94 +985,6 @@ TEST_CASE("Water shore: ground above the level everywhere is no sheet at all")
     CHECK(s.polygons == 0);
     // The footprint alone is still there when asked for.
     CHECK_FALSE(build(tc, id).s.empty());
-}
-
-TEST_CASE("Water shore: sculpting a hill into a lake takes the water off the hill, digging it away brings it back")
-{
-    Rig rig;
-    const uint16_t lake = addLake(rig.tc(), rect(-20, -20, 20, 20), 1.0f);
-    rig.update();
-    REQUIRE((rig.surfaceOf(lake) != entt::null));
-    {
-        const auto tris = sheetOf(rig, lake);
-        CHECK(sumArea(tris) == doctest::Approx(1600.0).epsilon(0.01));
-        CHECK(covered(tris, { 0.0, 0.0 }));
-    }
-
-    // A hill: 4 m high in the middle, 6 m of falloff around a 6 m radius.
-    REQUIRE(TerrainSculpt::apply(rig.tc(), 0.0f, 0.0f, TerrainSculpt::Op::Raise, 6.0f, 6.0f, 4.0f).ok);
-    rig.update();
-    CHECK(WaterSurface::lastStats().rebuilt == 1);               // the ground moved, the sheet followed
-    CHECK_FALSE(rig.tc().water.dirty);
-    {
-        const auto tris = sheetOf(rig, lake);
-        REQUIRE_FALSE(tris.empty());
-        CHECK_FALSE(covered(tris, { 0.0, 0.0 }));                // the top of the hill is dry
-        CHECK(covered(tris, { -18.0, -18.0 }));                  // the rest of the lake is not
-        CHECK(covered(tris, { 17.0, 3.0 }));
-        CHECK(sumArea(tris) < 1550.0);                           // a hill of about 13 m radius is out
-        CHECK(sumArea(tris) > 800.0);
-        // The field did not change: the cells are still the whole 40 × 40.
-        CHECK(rig.tc().water.wetCells(lake) == 1600u);
-    }
-    // The landscape's chunks did their own thing and the water did not make them redo it.
-    CHECK_FALSE(rig.tc().dirty);
-    CHECK_FALSE(rig.tc().regionDirty);
-
-    // Level the hill again: the water is back, over the same cells.
-    REQUIRE(TerrainSculpt::apply(rig.tc(), 0.0f, 0.0f, TerrainSculpt::Op::Set, 40.0f, 0.0f, 0.0f).ok);
-    rig.update();
-    {
-        const auto tris = sheetOf(rig, lake);
-        REQUIRE_FALSE(tris.empty());
-        CHECK(covered(tris, { 0.0, 0.0 }));
-        CHECK(sumArea(tris) == doctest::Approx(1600.0).epsilon(0.01));
-    }
-}
-
-TEST_CASE("Water shore: a sculpt far from every lake does not rebuild it, and with clipping off no ground edit does")
-{
-    Rig rig;
-    const uint16_t lake = addLake(rig.tc(), rect(8, 8, 24, 24), 1.0f);
-    rig.update();
-    REQUIRE((rig.surfaceOf(lake) != entt::null));
-
-    REQUIRE(TerrainSculpt::apply(rig.tc(), -24.0f, -24.0f, TerrainSculpt::Op::Raise, 3.0f, 2.0f, 2.0f).ok);
-    rig.update();
-    CHECK_FALSE(WaterSurface::lastStats().worked());
-    CHECK(WaterSurface::lastStats().kept == 1);
-
-    water::setShoreClip(rig.tc(), false, water::kDefaultShoreOvershoot);
-    rig.update();                                                // the setting itself rebuilds
-    CHECK(WaterSurface::lastStats().rebuilt == 1);
-    REQUIRE(TerrainSculpt::apply(rig.tc(), 16.0f, 16.0f, TerrainSculpt::Op::Raise, 4.0f, 2.0f, 5.0f).ok);
-    rig.update();
-    CHECK_FALSE(WaterSurface::lastStats().worked());             // under the lake, but nobody listens
-    CHECK(covered(sheetOf(rig, lake), { 16.0, 16.0 }));          // the footprint stands over the new hill
-}
-
-TEST_CASE("Water shore: clipping on and off, and a sheet clipped away entirely comes back when it is switched off")
-{
-    Rig rig;
-    // Under the ground everywhere: the flat landscape stands at 0, the lake at −5.
-    const uint16_t lake = addLake(rig.tc(), rect(-10, -10, 10, 10), -5.0f);
-    rig.update();
-    CHECK((rig.surfaceOf(lake) == entt::null));                  // nothing to draw: no entity
-    CHECK(rig.tc().water.wetCells(lake) == 400u);               // the water is still there as intent
-
-    water::setShoreClip(rig.tc(), false, water::kDefaultShoreOvershoot);
-    rig.update();
-    REQUIRE((rig.surfaceOf(lake) != entt::null));
-    CHECK(sumArea(sheetOf(rig, lake)) == doctest::Approx(400.0).epsilon(0.01));
-
-    water::setShoreClip(rig.tc(), true, water::kDefaultShoreOvershoot);
-    rig.update();
-    CHECK((rig.surfaceOf(lake) == entt::null));                  // clipped away again, entity and mesh gone
-
-    // Raising the lake out of the ground brings it back.
-    REQUIRE(water::setLevel(rig.tc(), lake, 0.5f));
-    rig.update();
-    CHECK((rig.surfaceOf(lake) != entt::null));
 }
 
 TEST_CASE("Water shore: the settings are clamped, and a bad one keeps the old")
@@ -1732,7 +1239,7 @@ TEST_CASE("Water soft shore: the shore-proximity readback survives a landscape's
 {
     // The bake above puts (gain*e, 1, 0) in the mesh normal; the material reads it back from
     // the WORLD normal mat3(uModel) * n, normalized (vNormal in the vertex shader, NormalWS
-    // normalizes it in MaterialGraph.cpp). A landscape (or its WaterSurface child) rotated
+    // normalizes it in MaterialGraph.cpp). A landscape (or the sheet under it) rotated
     // about Y moves that tilt out of x and into z. This reimplements both the OLD decode
     // (e = n.x / (n.y*gain), MatGen/main.cpp before Schritt 8) and the NEW one
     // (e = len(n.xz) / (n.y*gain)) in C++ to check the formula itself against a world normal
@@ -1770,8 +1277,8 @@ TEST_CASE("Water soft shore: the shore-proximity readback survives a landscape's
 
 TEST_CASE("Water soft shore: a non-uniform landscape scale is pre-compensated at bake time (Thema 206 Schritt 8)")
 {
-    // End to end: bake with shoreTiltScale set the way WaterSurface.cpp sets it
-    // (shoreTiltScaleOf = sy/sx of the landscape's own world matrix), then put the baked
+    // End to end: bake with shoreTiltScale set the way its caller has to set it
+    // (sy/sx of the landscape's own world matrix), then put the baked
     // normal through the SAME transform the renderer's vertex stage applies
     // (mat3(uModel) * n, normalized) and decode with the new (rotation-robust) formula.
     // The recovered e matches the UNSCALED e: the bake-time compensation and the shader's
@@ -1858,77 +1365,36 @@ TEST_CASE("Water soft shore: a large lake with a gentle bank is built in good ti
     CHECK(ms < 2000.0);
 }
 
-#ifdef HE_EDITOR_DEPS_DIR
-// ── The material stays bound (Thema 206 Schritt 9c) ──────────────────────────
-// ensureWaterMaterial and the MaterialComponent were only done when a surface was
-// CREATED. A surface that lives on (a scene that is re-opened and adopts one, a
-// brush stroke after the material was unloaded, a component lost to an undo
-// snapshot) drew with the plain fallback until it was rebuilt.
-TEST_CASE("Water surface: a surface that already exists is given its material back, loaded and bound")
+TEST_CASE("Water material: the material a landscape's water names — any material — is kept by the scene")
 {
+    // An ordinary material of the project, named by a landscape that has water.
     Rig rig;
-    rig.cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
-    const std::vector<glm::vec2> poly = { { -20, -20 }, { 10, -20 }, { 10, 20 }, { -20, 20 } };
-    addLake(rig.tc(), poly, 2.0f);
-    rig.update();
-    auto& reg = rig.world.registry();
-    REQUIRE(rig.surfaces().size() == 1);
-    const Entity e = rig.surfaces()[0];
-    CHECK(rig.cm.isLoaded(HE::kEngineWaterMaterialId));
-    CHECK(reg.get<MaterialComponent>(e).materialAssetId == HE::kEngineWaterMaterialId);
+    MaterialAsset mine;
+    mine.type = HE::AssetType::Material;
+    mine.name = "MyWater";
+    mine.path = "Materials/MyWater.hasset";
+    mine.blendMode = 2;
+    mine.customShaderFragGlsl = "void main() {}";
+    const HE::UUID myId = rig.cm.registerMaterial(std::move(mine));
+    rig.tc().water.material = myId;
+    addLake(rig.tc(), { { -20, -20 }, { 10, -20 }, { 10, 10 }, { -20, 10 } }, 2.0f);
 
-    // The material goes away (a project switch, an unload sweep) and nothing was edited.
-    REQUIRE(rig.cm.unloadAsset(HE::kEngineWaterMaterialId));
-    REQUIRE_FALSE(rig.cm.isLoaded(HE::kEngineWaterMaterialId));
-    rig.update();
-    CHECK(rig.cm.isLoaded(HE::kEngineWaterMaterialId));
-
-    // The binding is lost (a snapshot that did not carry it, a script) and so is the material.
-    reg.remove<MaterialComponent>(e);
-    REQUIRE(rig.cm.unloadAsset(HE::kEngineWaterMaterialId));
-    rig.update();
-    const auto* mat = reg.try_get<MaterialComponent>(e);
-    REQUIRE(mat);
-    CHECK(mat->materialAssetId == HE::kEngineWaterMaterialId);
-    CHECK(rig.cm.isLoaded(HE::kEngineWaterMaterialId));
-
-    // Bound to something else: a scene that was saved with another material on it.
-    reg.get<MaterialComponent>(e).materialAssetId = HE::UUID{};
-    rig.update();
-    CHECK(reg.get<MaterialComponent>(e).materialAssetId == HE::kEngineWaterMaterialId);
+    // The reference travels with the scene and is what the preload and the packer follow.
+    const auto refs = SceneSystems::collectAssetRefs(rig.world);
+    CHECK(std::find(refs.begin(), refs.end(), myId) != refs.end());
+    SceneSerializer ser;
+    std::vector<uint8_t> bytes;
+    REQUIRE(ser.saveToMemory(rig.world, bytes));
+    HorizonWorld back;
+    REQUIRE(ser.loadFromMemory(back, bytes));
+    bool found = false;
+    for (auto [e, tc] : back.registry().view<TerrainComponent>().each())
+        if (!tc.water.bodies.empty()) { found = true; CHECK(tc.water.material == myId); }
+    CHECK(found);
+    // An untouched landscape names the engine water, and names it in the scene too.
+    TerrainComponent fresh;
+    CHECK(fresh.water.material == HE::kEngineWaterMaterialId);
 }
-
-// ── The water material has an id of its own (Thema 230 Schritt 2) ────────────
-// The water material was {0x400, 1}, the id of T_Landscape_Grass_Albedo, and the
-// ContentManager keeps ONE entry per id whatever the type. With that texture
-// resident (any project that has the landscape textures) ensureResident(water)
-// said yes, getMaterial(water) said null and the surface drew the white default,
-// with nothing in the log.
-TEST_CASE("Water surface: a landscape texture on the water material's old id does not take the material away")
-{
-    Rig rig;
-    rig.cm.setEngineContentRoot((std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent").string());
-
-    TextureAsset grass;
-    grass.id   = HE::kLegacyEngineWaterMaterialId;   // T_Landscape_Grass_Albedo's real id
-    grass.name = "T_Landscape_Grass_Albedo";
-    REQUIRE(rig.cm.registerTexture(grass) == HE::kLegacyEngineWaterMaterialId);
-
-    const std::vector<glm::vec2> poly = { { -20, -20 }, { 10, -20 }, { 10, 20 }, { -20, 20 } };
-    addLake(rig.tc(), poly, 2.0f);
-    rig.update();
-    REQUIRE(rig.surfaces().size() == 1);
-
-    // A material, not a texture, answers to the water's id ...
-    const MaterialAsset* water = rig.cm.getMaterial(HE::kEngineWaterMaterialId);
-    REQUIRE(water);
-    CHECK_FALSE(water->customShaderFragGlsl.empty());   // what the renderer draws with; empty = the white default
-    CHECK(rig.world.registry().get<MaterialComponent>(rig.surfaces()[0]).materialAssetId == HE::kEngineWaterMaterialId);
-    // ... and the texture keeps its own.
-    CHECK(rig.cm.getTexture(HE::kLegacyEngineWaterMaterialId) != nullptr);
-    CHECK(rig.cm.getMaterial(HE::kLegacyEngineWaterMaterialId) == nullptr);
-}
-#endif
 
 TEST_CASE("Water material id: a scene saved under the old id still gets the water material")
 {

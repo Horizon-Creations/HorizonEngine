@@ -71,6 +71,7 @@ namespace
 		int         written = 0;
 		int         band    = 0;   // bottom rows only (0 = the whole frame)
 		bool        armed   = false;
+		bool        click   = false;   // left press after frame 1, release after frame 3
 	};
 }
 #endif
@@ -152,9 +153,11 @@ void liveAfterRender()
 		if (!(words >> b.name)) b.name = "ui";
 		if (!(words >> b.total) || b.total < 1) b.total = 1;
 		std::vector<float> numbers;
+		bool click = false;   // "click": left press and release at x y
 		for (std::string w; words >> w;)
 		{
-			if (w.rfind("band=", 0) == 0) b.band = std::atoi(w.c_str() + 5);
+			if (w == "click")             click = true;
+			else if (w.rfind("band=", 0) == 0) b.band = std::atoi(w.c_str() + 5);
 			else                          numbers.push_back(static_cast<float>(std::atof(w.c_str())));
 		}
 		if (numbers.size() >= 2)
@@ -167,12 +170,17 @@ void liveAfterRender()
 			if (x < 0.0f || y < 0.0f) io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
 			else                      io.AddMousePosEvent(x, y);
 		}
+		b.click = click;
 		b.armed = true;
 		s_burst = std::move(b);
 		std::filesystem::create_directories(s_dir, ec);
 		// The burst starts with the next frame: the one that has seen the mouse.
 		return;
 	}
+
+	// Separate frames: a tab is selected by the press, not by a press+release in one go.
+	if (s_burst.click && (s_burst.written == 1 || s_burst.written == 3))
+		ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, s_burst.written == 1);
 
 	char index[16];
 	std::snprintf(index, sizeof(index), "-%03d.bmp", s_burst.written);

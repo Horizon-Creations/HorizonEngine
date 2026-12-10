@@ -1,8 +1,11 @@
 #include "HorizonScene/WaterBrush.h"
 #include "HorizonScene/TerrainMeshGenerator.h"   // terrainHeightAt
+#include "HorizonScene/TerrainPaint.h"
 #include "HorizonScene/TerrainSculpt.h"
 #include "HorizonScene/WaterMesh.h"
 #include "HorizonScene/Components/TerrainComponent.h"
+
+#include <glm/glm.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +50,63 @@ namespace
         return r;
     }
 
+    // ── Connected water (Thema 232) ──────────────────────────────────────────────
+    // The bed the brush digs belongs to the WATER, not to one body of it: two flat bodies of one level that touch are one
+    // sheet (WaterMesh.h flatGroupLeads), so their bed is dug from the outline of both, and a stream that runs into a lake
+    // is one water with it, so neither end of the dig treats the border between them as a shore (a ridge there).
+    // The body and every flat body of its level that touches it (a stream is its own group).
+    std::vector<uint16_t> digGroup(const TerrainComponent& tc, uint16_t body)
+    {
+        std::vector<uint16_t> ids{ body };
+        const Body* b = tc.water.findBody(body);
+        if (!b || b->stream) return ids;
+        const auto leads = flatGroupLeads(tc);
+        const auto it = leads.find(body);
+        const uint16_t lead = it != leads.end() ? it->second : body;
+        ids.clear();
+        ids.push_back(lead);
+        for (const auto& kv : leads) if (kv.second == lead) ids.push_back(kv.first);
+        if (std::find(ids.begin(), ids.end(), body) == ids.end()) ids.push_back(body);
+        return ids;
+    }
+
+    // The bodies other than `ids` with a wet cell next to a wet cell of `ids`.
+    std::vector<uint16_t> touchingBodies(const TerrainComponent& tc, const std::vector<uint16_t>& ids)
+    {
+        std::vector<uint16_t> out;
+        const Field& f = tc.water;
+        if (!f.allocated()) return out;
+        const int res = static_cast<int>(f.res);
+        auto mine = [&](uint16_t id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+        auto note = [&](uint16_t id) { if (id != kNoBody && !mine(id) && std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id); };
+        for (int z = 0; z < res; ++z)
+            for (int x = 0; x < res; ++x)
+            {
+                const size_t i = static_cast<size_t>(z) * res + x;
+                if (f.owner[i] == kNoBody || f.coverage[i] < kWet) continue;
+                const bool m = mine(f.owner[i]);
+                for (const size_t j : { x + 1 < res ? i + 1 : i, z + 1 < res ? i + res : i })
+                {
+                    if (j == i || f.owner[j] == kNoBody || f.coverage[j] < kWet || f.owner[j] == f.owner[i]) continue;
+                    if (m) note(f.owner[j]); else if (mine(f.owner[j])) note(f.owner[i]);
+                }
+            }
+        return out;
+    }
+
+    bool buildGroupLattice(const TerrainComponent& tc, const std::vector<uint16_t>& ids, const CellRect& cells, Lattice& out,
+                           const ShoreClip& clip)
+    {
+        return ids.size() > 1 ? buildLattice(tc, ids, cells, out, clip) : buildLattice(tc, ids.empty() ? kNoBody : ids[0], cells, out, clip);
+    }
+
+    // Whether any water other than `ids`' is at (x, z): ground there is that water's, not this dig's or bank's.
+    bool otherWaterAt(const TerrainComponent& tc, const std::vector<uint16_t>& ids, double x, double z)
+    {
+        const uint16_t o = bodyAt(tc, static_cast<float>(x), static_cast<float>(z));
+        return o != kNoBody && std::find(ids.begin(), ids.end(), o) == ids.end();
+    }
+
     // Put back every vertex of `was` the dab lowered that `body`'s sheet does not
     // cover — the sheet as the mesh builds it (WaterMesh.h: the lattice of the
     // body's own cells, marching squares, the field's shore clipping at the body's
@@ -74,7 +134,7 @@ namespace
         {
             moved = false;
             Lattice lattice;
-            const bool sheet = cells.valid() && buildLattice(tc, body, cells, lattice, clip);
+            const bool sheet = cells.valid() && buildGroupLattice(tc, digGroup(tc, body), cells, lattice, clip);
             for (int zi = was.z0; zi <= was.z1; ++zi)
                 for (int xi = was.x0; xi <= was.x1; ++xi)
                 {
@@ -226,7 +286,8 @@ namespace
         for (int pass = 0; pass < kBankPasses; ++pass)
         {
             Lattice lattice;
-            if (!buildLattice(tc, body, cells, lattice, ShoreClip{ tc.water.clipToGround, level, tc.water.shoreOvershoot }))
+            const std::vector<uint16_t> group = digGroup(tc, body);
+            if (!buildGroupLattice(tc, group, cells, lattice, ShoreClip{ tc.water.clipToGround, level, tc.water.shoreOvershoot }))
                 break;
             // Only the shore within this dab's own circle: a wall can only have been
             // left where this dab dug, and the shore of the rest of the body (a lake
@@ -284,6 +345,7 @@ namespace
                     if (!(bank < h - kBankTolerance)) continue;
                     const glm::dvec2 p = point(i, j);
                     if (insideSheet(lattice, p.x, p.y)) continue;   // under the water: the dig's, not the bank's
+                    if (otherWaterAt(tc, group, p.x, p.y)) continue; // under a neighbouring water (a stream's channel): not this bank's
                     h = bank;
                     moved = true;
                 }
@@ -390,7 +452,7 @@ namespace
         // clip the very water that is to cover it, and the bed below could not see it.
         Lattice wet;
         {
-            if (!buildLattice(tc, body, cells, wet, ShoreClip{ false, level, 0.0f})) return 0;
+            if (!buildGroupLattice(tc, digGroup(tc, body), cells, wet, ShoreClip{ false, level, 0.0f })) return 0;
             for (int zi = z0; zi <= z1; ++zi)
                 for (int xi = x0; xi <= x1; ++xi)
                 {
@@ -404,13 +466,21 @@ namespace
         }
 
         Lattice lattice;
-        if (!buildLattice(tc, body, cells, lattice, ShoreClip{ tc.water.clipToGround, level, tc.water.shoreOvershoot }))
+        const std::vector<uint16_t> group = digGroup(tc, body);
+        if (!buildGroupLattice(tc, group, cells, lattice, ShoreClip{ tc.water.clipToGround, level, tc.water.shoreOvershoot }))
             return lowered;
         // The distance is measured to the footprint's contour, not to the clipped
         // sheet's edge: that edge sits where the ground crosses the level and moves
         // outward as the bed below it is lowered, which would move every target
         // with it, dab after dab. The footprint is the intent and holds still.
-        const std::vector<ShoreSegment> shore = shoreSegments(wet);
+        // A stream that runs into this water is one water with it: the border between them is no shore, so the bed does
+        // not rise there into a ridge (the stream digs its own channel, see digChannel).
+        std::vector<uint16_t> outlineIds = group;
+        for (const uint16_t t : touchingBodies(tc, group))
+            if (const Body* tb = tc.water.findBody(t); tb && tb->stream) outlineIds.push_back(t);
+        Lattice outline;
+        const bool joined = outlineIds.size() > group.size() && buildGroupLattice(tc, outlineIds, cells, outline, ShoreClip{ false, level, 0.0f });
+        const std::vector<ShoreSegment> shore = shoreSegments(joined ? outline : wet);
         if (shore.empty()) return lowered;
         const ShoreField field = shoreField(shore, x0, x1, z0, z1, halfX, halfZ, stepX, stepZ);
 
@@ -422,6 +492,7 @@ namespace
                 const glm::dvec2 p = field.point(i, j);
                 if (glm::length(p - centre) > reach) continue;
                 if (!insideSheet(lattice, p.x, p.y)) continue;
+                if (otherWaterAt(tc, group, p.x, p.y)) continue;      // a stream's channel is the stream's
                 const double base = std::min(static_cast<double>(maxDepth), static_cast<double>(slope) * field.best[k]);
                 const float depth = std::max(0.0f, static_cast<float>(base) * (1.0f + roughness * bedNoise(p.x, p.y)));
                 const float target = level - depth;
@@ -430,6 +501,94 @@ namespace
                 if (!(target < h)) continue;
                 h += (target - h) * amount;
                 note(xi, zi);
+            }
+        if (lowered > 0)
+            TerrainSculpt::markRegionDirty(tc,
+                                           -halfX + static_cast<float>(cx0) * stepX - stepX,
+                                           -halfZ + static_cast<float>(cz0) * stepZ - stepZ,
+                                           -halfX + static_cast<float>(cx1) * stepX + stepX,
+                                           -halfZ + static_cast<float>(cz1) * stepZ + stepZ);
+        return lowered;
+    }
+
+    // What the brush has moved at vertex (xi, zi), summed over every body's patch
+    // (lowered ground is negative): the ground before the brush is the height now
+    // minus this. A patch the eraser closed or a body that is gone no longer counts,
+    // and ground the user sculpted since is "before" too.
+    float brushMovedAt(const TerrainComponent& tc, int xi, int zi)
+    {
+        float sum = 0.0f;
+        for (const Body& b : tc.water.bodies)
+        {
+            const GroundPatch& gp = b.brushPatch;
+            if (gp.empty() || !patchFits(gp, tc.resolution)) continue;
+            if (xi < gp.x0 || xi >= gp.x0 + gp.w || zi < gp.z0 || zi >= gp.z0 + gp.h) continue;
+            sum += gp.delta[static_cast<size_t>(zi - gp.z0) * gp.w + (xi - gp.x0)];
+        }
+        return sum;
+    }
+
+    // The channel of a stream (Thema 232 Schritt 12, see WaterBrush.h): every vertex
+    // inside the outline of the union of `bodies` (the stroke's steps) and within
+    // `reach` of the dab goes down to
+    //     (height − brushMovedAt) − min(maxDepth, slope · d) · (1 + roughness · noise),
+    // d = the distance to that outline. Nothing is cut to a level, no bank is shaped:
+    // the channel is nothing at the outline. Returns the vertices lowered.
+    uint32_t digChannel(TerrainComponent& tc, const std::vector<uint16_t>& bodies, float x, float z, float outer,
+                        float maxDepth, float slope, float roughness, float amount)
+    {
+        if (!hasArea(tc) || bodies.empty()) return 0;
+        TerrainSculpt::ensureHeights(tc);
+        const int res = static_cast<int>(tc.resolution);
+        if (tc.sculptHeights.size() != static_cast<size_t>(res) * res || !tc.water.allocated()) return 0;
+        const float halfX = tc.sizeX * 0.5f, halfZ = tc.sizeZ * 0.5f;
+        const float stepX = tc.sizeX / static_cast<float>(res - 1);
+        const float stepZ = tc.sizeZ / static_cast<float>(res - 1);
+        const float cap   = maxDepth / slope;
+        const float reach = outer + std::min(cap, kMaxBedReach);
+        const float span  = reach + 2.0f * std::max(stepX, stepZ);
+        const int x0 = std::max(0, static_cast<int>(std::floor((x - reach + halfX) / stepX)));
+        const int x1 = std::min(res - 1, static_cast<int>(std::ceil((x + reach + halfX) / stepX)));
+        const int z0 = std::max(0, static_cast<int>(std::floor((z - reach + halfZ) / stepZ)));
+        const int z1 = std::min(res - 1, static_cast<int>(std::ceil((z + reach + halfZ) / stepZ)));
+        if (x0 > x1 || z0 > z1) return 0;
+        const CellRect cells = cellRect(tc, x - span - cap, z - span - cap, x + span + cap, z + span + cap);
+        if (!cells.valid()) return 0;
+        // The stream's outline: the footprint of all its steps as one sheet, unclipped
+        // (the hidden cells between two pools are the stream's too; the channel runs on
+        // under them, which is where the band is).
+        Lattice stream;
+        if (!buildLattice(tc, bodies, cells, stream, ShoreClip{})) return 0;
+        // The outline the depth is measured to is the stream's together with the water it runs into (a lake it
+        // ends in): the border between them is no bank, so the channel runs on at its full depth up to the lake.
+        std::vector<uint16_t> outlineIds = bodies;
+        for (const uint16_t t : touchingBodies(tc, bodies)) outlineIds.push_back(t);
+        Lattice outline;
+        const bool joined = outlineIds.size() > bodies.size() && buildLattice(tc, outlineIds, cells, outline, ShoreClip{});
+        const std::vector<ShoreSegment> shore = shoreSegments(joined ? outline : stream);
+        if (shore.empty()) return 0;
+        const ShoreField field = shoreField(shore, x0, x1, z0, z1, halfX, halfZ, stepX, stepZ);
+        const glm::dvec2 centre(x, z);
+        uint32_t lowered = 0;
+        int cx0 = res, cx1 = -1, cz0 = res, cz1 = -1;
+        for (int j = 0; j < field.fh; ++j)
+            for (int i = 0; i < field.fw; ++i)
+            {
+                const size_t k = field.at(i, j);
+                if (field.nearest[k] < 0) continue;
+                const glm::dvec2 p = field.point(i, j);
+                if (glm::length(p - centre) > reach) continue;
+                if (!insideSheet(stream, p.x, p.y)) continue;
+                const double base = std::min(static_cast<double>(maxDepth), static_cast<double>(slope) * field.best[k]);
+                const float depth = std::max(0.0f, static_cast<float>(base) * (1.0f + roughness * bedNoise(p.x, p.y)));
+                const int xi = x0 + i, zi = z0 + j;
+                float& h = tc.sculptHeights[static_cast<size_t>(zi) * res + xi];
+                const float target = (h - brushMovedAt(tc, xi, zi)) - depth;
+                if (!(target < h)) continue;
+                h += (target - h) * amount;
+                ++lowered;
+                cx0 = std::min(cx0, xi); cx1 = std::max(cx1, xi);
+                cz0 = std::min(cz0, zi); cz1 = std::max(cz1, zi);
             }
         if (lowered > 0)
             TerrainSculpt::markRegionDirty(tc,
@@ -510,7 +669,9 @@ namespace
                 if (dist > outer) continue;
                 const float weight = dist <= rad ? 1.0f : 1.0f - (dist - rad) / std::max(fall, 1e-6f);
                 if (!(weight > 0.0f)) continue;
-                if (bodyAt(tc, vx, vz) == id) continue;   // still under this water: its bed stays
+                // Still under water, this body's or another's (a stream's channel is recorded on
+                // whichever step was painting, under the cells of its neighbours): its bed stays.
+                if (bodyAt(tc, vx, vz) != kNoBody) continue;
                 const float give = dl * std::min(1.0f, amount * weight);   // negative
                 tc.sculptHeights[static_cast<size_t>(zi) * res + xi] -= give;
                 dl -= give;
@@ -526,6 +687,42 @@ namespace
                                            -halfZ + static_cast<float>(cz1) * stepZ + stepZ);
         return raised;
     }
+}
+
+glm::vec2 slopeFlow(const TerrainComponent& tc, uint16_t body)
+{
+    const Field& f = tc.water;
+    if (body == kNoBody || !f.allocated() || !hasArea(tc)) return { 0.0f, 0.0f };
+    const int res = static_cast<int>(f.res);
+    const glm::vec2 cell = cellSize(tc);
+    // A 256² field of one lake is 65k cells; a few thousand samples average the
+    // slope as well, so a wide body is walked on a stride.
+    const uint32_t wet = f.wetCells(body);
+    if (wet == 0) return { 0.0f, 0.0f };
+    const uint32_t stride = std::max(1u, static_cast<uint32_t>(std::sqrt(static_cast<float>(wet) / 4096.0f)));
+
+    double gx = 0.0, gz = 0.0;
+    uint32_t n = 0;
+    for (int cz = 0; cz < res; cz += static_cast<int>(stride))
+        for (int cx = 0; cx < res; cx += static_cast<int>(stride))
+        {
+            const size_t i = static_cast<size_t>(cz) * res + cx;
+            if (f.owner[i] != body || f.coverage[i] < kWet) continue;
+            const glm::vec2 c = cellCenter(tc, cx, cz);
+            const float hx = terrainHeightAt(tc, c.x + cell.x, c.y) - terrainHeightAt(tc, c.x - cell.x, c.y);
+            const float hz = terrainHeightAt(tc, c.x, c.y + cell.y) - terrainHeightAt(tc, c.x, c.y - cell.y);
+            if (!std::isfinite(hx) || !std::isfinite(hz)) continue;
+            gx += hx / (2.0f * cell.x);
+            gz += hz / (2.0f * cell.y);
+            ++n;
+        }
+    if (n == 0) return { 0.0f, 0.0f };
+    const float mx = static_cast<float>(gx / n), mz = static_cast<float>(gz / n);
+    const float mag = std::sqrt(mx * mx + mz * mz);
+    if (!(mag > 0.0f)) return { 0.0f, 0.0f };
+    const float t = std::clamp((mag - kFlowStillSlope) / (kFlowFallSlope - kFlowStillSlope), 0.0f, 1.0f);
+    const float speed = kFlowMaxSpeed * t * t * (3.0f - 2.0f * t);
+    return { -mx / mag * speed, -mz / mag * speed };
 }
 
 Target targetAt(const TerrainComponent& tc, float x, float z, const Params& p)
@@ -560,7 +757,17 @@ void begin(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
         s.active = true;
         return;
     }
-    const Target t = targetAt(tc, x, z, p);
+    Target t = targetAt(tc, x, z, p);
+    // Follow Slope paints a stream of its own even when pressed on water that is already there (a lake it starts in):
+    // the stroke's dry cells beyond it become a stream that joins that water (WaterMesh.h joinReaches), and the
+    // water it started in is left as it is. Continuing a flat body down a slope would hang a level sheet over the ground.
+    if (p.followSlope && t.continues)
+    {
+        t.continues = false;
+        t.body = kNoBody;
+        const float ground = terrainHeightAt(tc, x, z);
+        t.level = std::isfinite(ground) ? ground + lipDepth(p) : t.level;
+    }
     s.level = t.level;
     if (t.continues)
         s.body = t.body;
@@ -570,6 +777,54 @@ void begin(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
         s.created = s.body != kNoBody;
     }
     s.active = s.body != kNoBody;
+    if (s.active) s.bodies.push_back(s.body);
+    if (s.active && p.autoFlow) setFlowAuto(tc, s.body, true);
+    // Follow Slope: a stroke is a stream, all the way (on level ground it stands still).
+    if (s.active && p.followSlope && s.created)
+    {
+        setStream(tc, s.body, true, lipDepth(p));
+        setFlowAuto(tc, s.body, true);
+    }
+}
+
+float groundSlope(const TerrainComponent& tc, float x, float z)
+{
+    if (!hasArea(tc) || !std::isfinite(x) || !std::isfinite(z)) return 0.0f;
+    const glm::vec2 cell = cellSize(tc);
+    const float hx = terrainHeightAt(tc, x + cell.x, z) - terrainHeightAt(tc, x - cell.x, z);
+    const float hz = terrainHeightAt(tc, x, z + cell.y) - terrainHeightAt(tc, x, z - cell.y);
+    if (!std::isfinite(hx) || !std::isfinite(hz)) return 0.0f;
+    const float gx = hx / (2.0f * cell.x), gz = hz / (2.0f * cell.y);
+    return std::sqrt(gx * gx + gz * gz);
+}
+
+float lipDepth(const Params& p)
+{
+    if (!p.levelFromGround) return kStreamDepthFixedLevel;
+    return std::isfinite(p.levelOffset) ? std::max(kMinLipDepth, p.levelOffset) : kStreamDepthFixedLevel;
+}
+
+namespace
+{
+    // The pebble layer under a dab (Thema 329 step 4): the brush's whole reach, its soft edge
+    // included, at full strength, and a bank half as wide again fading out beyond it — the
+    // shore the water lies on (and the stretch of land the dig's bank shapeBank reshapes) shows
+    // river-bed pebbles, the bed under the water is covered by the sheet anyway.
+    constexpr float kPebbleBankShare = 0.5f;
+
+    bool pebblesOn(const Params& p) { return p.pebbleLayer >= 0 && p.pebbleLayer < kTerrainMaxLayers; }
+
+    // True when the weightmap changed.
+    bool dabPebbles(TerrainComponent& tc, float x, float z, const Params& p, bool erase)
+    {
+        if (!pebblesOn(p)) return false;
+        const float amount = std::clamp(std::isfinite(p.amount) ? p.amount : 0.0f, 0.0f, 1.0f);
+        const float inner  = std::max(0.0f, p.radius) + std::max(0.0f, p.falloff);
+        const float bank   = inner * kPebbleBankShare;
+        if (erase)
+            return TerrainPaint::eraseLayer(tc, x, z, p.pebbleLayer, inner, bank, amount);
+        return TerrainPaint::paintInGroup(tc, x, z, p.pebbleLayer, p.pebbleGroup, inner, bank, amount);
+    }
 }
 
 Dab dab(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
@@ -579,6 +834,9 @@ Dab dab(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
 
     if (s.erase)
     {
+        // The pebbles go whether or not any water is left to dry: a layer the brush put
+        // down must be one the brush can take away.
+        d.pebbles = dabPebbles(tc, x, z, p, true);
         // Nothing painted yet: removeCircle would allocate an all-dry grid just to
         // take nothing out of it, and that grid makes the scene non-pristine.
         if (!tc.water.allocated()) { d.ok = true; ++s.dabs; return d; }
@@ -609,31 +867,62 @@ Dab dab(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
     const Result r = addCircle(tc, s.body, x, z, p.radius, p.falloff, p.amount);
     d.ok    = r.ok;
     d.cells = r.changed;
-    if (p.dig && p.digDepth > 0.0f && std::isfinite(p.digDepth))
+    if (std::isfinite(x) && std::isfinite(z)) { s.last = { x, z }; s.hasLast = true; }
+    d.pebbles = dabPebbles(tc, x, z, p, false);
+    // A stream always lies in a channel it digs (Thema 232): its sheet is the ground lifted by its depth,
+    // so on an undug slope the water would stand that far over the hillside. The channel is a little
+    // deeper than the water and its banks are steep (kStreamBankSlope), so the water's surface stays at or
+    // under the old ground from its edge inward. Dig Bed, when on, can make it deeper and the banks gentler.
+    const Body* streamBody = tc.water.findBody(s.body);
+    const bool dugStream = streamBody && streamBody->stream;
+    if (dugStream || (p.dig && p.digDepth > 0.0f && std::isfinite(p.digDepth)))
     {
         // The bed follows the shore (Thema 206 Schritt 9, see digBed): the body keeps
         // the settings it was dug with. The reach is the brush's, plus the stretch of
         // bed the shore's new position can have changed.
-        const BrushBedParams bed = clampBrushBed({ true, p.digDepth, p.bedSlope, p.bedRoughness });
+        BrushBedParams want{ true, p.digDepth, p.bedSlope, p.bedRoughness };
+        if (!p.dig || !(p.digDepth > 0.0f)) want = { true, 0.0f, 0.0f, 0.0f };
+        if (dugStream)
+        {
+            want.maxDepth = std::max(want.maxDepth, kStreamChannelFactor * streamBody->streamDepth);
+            want.slope    = std::max(want.slope, kStreamBankSlope);
+        }
+        const BrushBedParams bed = clampBrushBed(want);
         setBrushBed(tc, s.body, bed);
         const float outer = std::max(0.0f, p.radius) + std::max(0.0f, p.falloff);
         const float amount = std::clamp(std::isfinite(p.amount) ? p.amount : 0.0f, 0.0f, 1.0f);
         const float reach = outer + std::min(bed.maxDepth / bed.slope, kMaxBedReach);
         const float cellStep = std::max(tc.sizeX, tc.sizeZ) / static_cast<float>(std::max(2u, tc.resolution) - 1u);
-        const Region was = saveRegion(tc, x, z, reach + 2.0f * cellStep);
         // Everything the dab can move, the bank (out to twice the brush) included:
         // what the eraser may give back later.
         const Region everything = saveRegion(tc, x, z, std::max(reach, 2.0f * outer) + 4.0f * cellStep);
-        const uint32_t cut = digBed(tc, s.body, s.level, x, z, outer, bed.maxDepth, bed.slope, bed.roughness, amount);
-        // The pit is the water's shape and never more (Thema 188): whatever the dig
-        // lowered that the sheet, as the mesh builds it, does not cover goes back.
-        const uint32_t dug = cut > 0 ? keepUnderSheet(tc, s.body, s.level, was) : 0u;
-        d.ok = true;
-        // Where that left a wall of ground above the water, it becomes a bank down
-        // to the waterline (Thema 188 Schritt 4), dry land that never reaches the water.
-        d.bank   = (dug > 0 || d.cells > 0) ? shapeBank(tc, s.body, s.level, x, z, outer) : 0u;
-        d.ground = dug + d.bank;
+        const Body* cur = tc.water.findBody(s.body);
+        if (cur && cur->stream)
+        {
+            // A stream's bed is a channel dug from its outline (Thema 232): no bank, no cut to a level.
+            // The sheet lies on the ground, so it settles into the channel by itself.
+            std::vector<uint16_t> streams{ s.body };       // and the streams that run into this one: one channel
+            for (const uint16_t t : touchingBodies(tc, streams))
+                if (const Body* tb = tc.water.findBody(t); tb && tb->stream) streams.push_back(t);
+            const uint32_t cut = digChannel(tc, streams, x, z, outer, bed.maxDepth, bed.slope, bed.roughness, amount);
+            d.ok = true;
+            d.ground = cut;
+        }
+        else
+        {
+            const Region was = saveRegion(tc, x, z, reach + 2.0f * cellStep);
+            const uint32_t cut = digBed(tc, s.body, s.level, x, z, outer, bed.maxDepth, bed.slope, bed.roughness, amount);
+            // The pit is the water's shape and never more (Thema 188): whatever the dig
+            // lowered that the sheet, as the mesh builds it, does not cover goes back.
+            const uint32_t dug = cut > 0 ? keepUnderSheet(tc, s.body, s.level, was) : 0u;
+            d.ok = true;
+            // Where that left a wall of ground above the water, it becomes a bank down
+            // to the waterline (Thema 188 Schritt 4), dry land that never reaches the water.
+            d.bank   = (dug > 0 || d.cells > 0) ? shapeBank(tc, s.body, s.level, x, z, outer) : 0u;
+            d.ground = dug + d.bank;
+        }
         recordPatch(tc, s.body, everything);
+        if (d.ground > 0) ++tc.water.revision;      // the ground under the water moved: pools and fills are measured again
     }
     ++s.dabs;
     return d;
@@ -641,17 +930,33 @@ Dab dab(Stroke& s, TerrainComponent& tc, float x, float z, const Params& p)
 
 void end(Stroke& s, TerrainComponent& tc)
 {
-    if (s.active && s.created && s.body != kNoBody && tc.water.findBody(s.body))
+    // A press that landed nowhere (off the landscape, a brush of no size)
+    // leaves a body with no cell and no source: nothing would ever clean it up.
+    // The first body is the stroke's own only if it made it; every later one is. A later
+    // body goes with no WET cell (kWet): rim cells alone draw no sheet.
+    for (size_t k = 0; s.active && k < s.bodies.size(); ++k)
     {
-        // A press that landed nowhere (off the landscape, a brush of no size)
-        // leaves a body with no cell and no source: nothing would ever clean it up.
+        const uint16_t id = s.bodies[k];
+        if ((k == 0 && !s.created) || !tc.water.findBody(id)) continue;
+        const uint8_t needs = k == 0 ? uint8_t{ 1 } : kWet;
         bool owns = false;
         const Field& f = tc.water;
         if (f.allocated())
             for (size_t i = 0; i < f.owner.size() && !owns; ++i)
-                owns = f.owner[i] == s.body && f.coverage[i] > 0;
-        if (!owns) removeBody(tc, s.body);
+                owns = f.owner[i] == id && f.coverage[i] >= needs;
+        if (!owns) removeBody(tc, id);
     }
+    // The current follows the ground only for a body that asked for it (flowAuto);
+    // for any other physics.flow is the user's number and stays as it is. Computed
+    // once per stroke, from the cells the stroke left, not per dab.
+    if (s.active && !s.erase)
+        for (const uint16_t id : s.bodies)
+            if (const Body* b = tc.water.findBody(id); b && b->flowAuto)
+            {
+                BodyPhysics ph = b->physics;
+                ph.flow = slopeFlow(tc, id);
+                setPhysics(tc, id, ph);
+            }
     // A press that never wet a cell (or an eraser that dried the last one) leaves
     // an allocated all-dry grid behind, and a grid makes the scene non-pristine:
     // hand it back, so such a stroke costs the file nothing. Only when there is no

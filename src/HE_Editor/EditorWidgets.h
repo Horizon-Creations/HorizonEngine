@@ -94,6 +94,9 @@ SlotAction assetDropSlot(AppContext& ctx, const char* label, HE::UUID& target,
 bool primaryButton(const char* label, const ImVec2& size = ImVec2(0, 0));
 bool dangerButton (const char* label, const ImVec2& size = ImVec2(0, 0));
 bool cancelButton (const char* label, const ImVec2& size = ImVec2(0, 0));
+// Remove/Delete on a panel or row (not a dialog's confirm): red text on a red
+// wash, the same look as dangerSmallButton at full height.
+bool removeButton (const char* label, const ImVec2& size = ImVec2(0, 0));
 
 // The counterpart for creation: a square, frame-height "+" — big enough to be
 // a target, small enough to sit in a section header. The glyph alone carries
@@ -156,9 +159,16 @@ namespace Row
 	                float max = 0.0f, const char* fmt = "%.2f");
 	bool dragFloat4(const char* label, float* v, float speed, float min = 0.0f,
 	                float max = 0.0f, const char* fmt = "%.2f");
+	// The axis-coloured fields of dragFloat3/4 alone, no label cell, at the next
+	// item width: for a row that puts something else beside them.
+	bool axisDrag(const char* id, float* v, int n, float speed, float min = 0.0f,
+	              float max = 0.0f, const char* fmt = "%.2f");
 	bool dragInt(const char* label, int* v, float speed = 1.0f, int min = 0, int max = 0);
 	bool inputInt(const char* label, int* v);
 	bool combo(const char* label, int* v, const char* const items[], int count);
+	// The same combo where entries can be unavailable on this machine: `unavailable[i]` non-null = item i is greyed out,
+	// marked "(unavailable)", cannot be picked, and the text is its tooltip (why, and what it falls back to).
+	bool comboAvailable(const char* label, int* v, const char* const items[], int count, const char* const unavailable[]);
 	// Zero-separated item list ("A\0B\0C\0"), matching ImGui's other Combo overload.
 	bool comboZ(const char* label, int* v, const char* itemsSeparatedByZeros);
 	bool colorEdit3(const char* label, float* rgb, ImGuiColorEditFlags flags = 0);
@@ -277,6 +287,23 @@ bool helpForKey(const char* key);
 // needed the entry anyway (to decide between it and a plain tooltip) and
 // should not search the table a second time. Null is fine: returns false.
 bool helpForEntry(const HE::Ed::Help::Entry* entry);
+
+// ── The eye and the padlock ──────────────────────────────────────────────────
+// A row's "shown" and "locked" marks (Outliner, widget hierarchy). Drawn from
+// primitives rather than glyphs: the editor font has no eye or lock in it, and
+// a shape drawn through GetColorU32 dims with the row the way a glyph would
+// not. `min` is the top-left of a `size`×`size` box.
+void drawEye(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool open);
+void drawPadlock(ImDrawList* dl, const ImVec2& min, float size, ImU32 col, bool locked);
+
+// The ImGui shape for the cursor a hovered UI element asks for (WidgetManager::
+// hoverCursor, as an int so this header needs no UI include). ImGui owns the
+// cursor in the editor, so a widget shown inside it — play in the viewport, Try
+// in the designer — goes through setMouseCursorForUI. Crosshair has no ImGui
+// shape: the system cursor is hidden (ImGuiMouseCursor_None) and a cross is
+// drawn at the pointer instead; the packaged game gets the real one from SDL.
+ImGuiMouseCursor mouseCursorForUI(int uiCursor);
+void setMouseCursorForUI(int uiCursor);
 
 // A dimmed "?" after a control that carries the same entry — for the places
 // where hovering the control itself is not discoverable enough (a section

@@ -122,6 +122,15 @@ void signatureInto(const Node& n, NodeSig& s)
         break;
     case T::Event:
         s.execOuts = { { "", P::Exec } };
+        // A several-argument engine event: one output per argument, from the
+        // event's own description, so nothing about them is stored in the graph.
+        if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        {
+            for (const FuncParam& a : d->args) s.dataOuts.push_back(paramPin(a));
+            if (engineEventHasElement(n.s))
+                s.dataOuts.push_back({ "Element", P::Int, false, "handle:WidgetElement" });
+            break;
+        }
         // "Value" is right for an event whose payload is whatever it carries,
         // but the per-frame ones all carry the same thing and should say so —
         // reading "Value: Float" off a Tick tells you nothing you could not
@@ -129,9 +138,12 @@ void signatureInto(const Node& n, NodeSig& s)
         // name in here.
         if (n.hasArg)
         {
-            const bool perFrame = (n.s == "Tick" || n.s == "Update");
+            const bool perFrame = (n.s == "Tick" || n.s == "FixedTick" || n.s == "Update");
             s.dataOuts = { { perFrame ? "Delta Time" : "Value", n.propType, false, tn } };
         }
+        // A widget's element event names its sender (eventElementPin).
+        if (engineEventHasElement(n.s))
+            s.dataOuts.push_back({ "Element", P::Int, false, "handle:WidgetElement" });
         break;
     case T::InputAction:
         // Three shapes, from two fields that both already persist: hasArg says
@@ -147,6 +159,9 @@ void signatureInto(const Node& n, NodeSig& s)
         {
             s.execOuts = { { "Pressed", P::Exec }, { "Released", P::Exec } };
         }
+        // Whose input it was (the host fires it with the Player as its elem):
+        // after Value, so saved links keep their index.
+        s.dataOuts.push_back({ "Player", P::Ref, false, "handle:Player" });
         break;
     case T::FunctionEntry:
         s.execOuts = { { "", P::Exec } };
@@ -279,6 +294,9 @@ void signatureInto(const Node& n, NodeSig& s)
         break;
     case T::GetGameInstance: s.dataOuts = { { "Game Instance", P::Ref } }; break;
     case T::GetSelf:         s.dataOuts = { { "Self", P::Ref } };          break;
+    case T::GetElement:
+        s.dataOuts = { { n.s.empty() ? "Element" : n.s.c_str(), P::Ref } };
+        break;
     case T::ConstFloat:  s.dataOuts = { { "", P::Float } };  break;
     case T::ConstBool:   s.dataOuts = { { "", P::Bool } };   break;
     case T::ConstInt:    s.dataOuts = { { "", P::Int } };    break;
@@ -756,6 +774,7 @@ const char* nodeDisplayName(NodeType t)
         case T::CallExternal:   return "Call Function (Ref)";
         case T::GetGameInstance:return "Get Game Instance";
         case T::GetSelf:        return "Get Self";
+        case T::GetElement:     return "Get Element";
         case T::Print:        return "Print";
         case T::FunctionReturn:return "Return";
         case T::EngineCall:   return "Engine Call";
@@ -857,7 +876,7 @@ const char* nodeTooltip(NodeType t)
         case T::GetPropertyOn:
             return "Reads a property of an element of the REFERENCED widget, by the\n"
                    "element's name. Target left unwired means this widget.\n"
-                   "Pure — evaluated whenever the output is used.";
+                   "Pure — evaluated whenever an output is used.";
         case T::SetPropertyOn:
             return "Writes a property of an element of the REFERENCED widget, by the\n"
                    "element's name, when executed. Target left unwired means this\n"
@@ -869,7 +888,7 @@ const char* nodeTooltip(NodeType t)
                    "reroute passes execution straight through. Costs nothing at run time.";
         case T::GetVariable:
             return "Reads a graph variable (persistent per running instance).\n"
-                   "Pure — evaluated whenever the output is used.";
+                   "Pure — evaluated whenever an output is used.";
         case T::SetVariable:
             return "Writes the wired value to a graph variable when executed.";
         case T::ShowSelf:
@@ -940,6 +959,10 @@ const char* nodeTooltip(NodeType t)
         case T::GetSelf:
             return "Outputs a reference to this running instance (e.g. to pass to Bind\n"
                    "Event or store in a variable).";
+        case T::GetElement:
+            return "Outputs a reference to one element of this widget. Drag off it for\n"
+                   "Get/Set of that element's properties (Text, Visible, …), or store\n"
+                   "it in a variable of the element's class. Pure.";
         case T::EngineCall:
             return "Calls an engine API function (transform, input, scene, math, …).\n"
                    "Pins mirror the function's parameters and results.";
@@ -1153,6 +1176,7 @@ const char* nodeCategory(NodeType t)
         case T::CallExternal:
         case T::GetGameInstance:
         case T::GetSelf:
+        case T::GetElement:
         case T::CreateObject:
         case T::DestroyObject:
         case T::GetExternal:
@@ -1646,6 +1670,18 @@ bool dataWireAllowed(const Node& s, int si, const Node& d, int di)
             const std::string_view b = dd.typeName ? dd.typeName : "";
             if (!a.empty() && !b.empty() && a != b) return false;
         }
+        // The public API's handles are Int pins typed "handle:<Name>"
+        // (HE::impl::toFuncParam): an Entity is no ParticleEmitter. An untyped
+        // Int (a constant, an older row's entity id) still connects to either.
+        if (pt == P::Int && dataPinType(d, true, di) == P::Int)
+        {
+            PinDesc sd{}, dd{};
+            dataPinDescOf(s, false, si, sd);
+            dataPinDescOf(d, true,  di, dd);
+            const std::string_view a = sd.typeName ? sd.typeName : "";
+            const std::string_view b = dd.typeName ? dd.typeName : "";
+            if (a.rfind("handle:", 0) == 0 && b.rfind("handle:", 0) == 0 && a != b) return false;
+        }
     }
     return true;
 }
@@ -1703,7 +1739,9 @@ nlohmann::json scalarValueToJson(const Value& v, PinType t)
         case P::Vec3:   return nlohmann::json::array({ v.v3.x, v.v3.y, v.v3.z });
         case P::Vec4:   return nlohmann::json::array({ v.v4.x, v.v4.y, v.v4.z, v.v4.w });
         case P::Ref:    return v.ref;
-        case P::Enum:   return v.s;   // the entry NAME (renumber-safe)
+        // The entry NAME (renumber-safe); a pin default the editor picked holds
+        // only the number, which is written as one rather than lost.
+        case P::Enum:   return v.s.empty() ? nlohmann::json(v.i) : nlohmann::json(v.s);
         case P::Struct:
         {
             // Name-keyed field object, like everything else about user types.
@@ -1740,7 +1778,8 @@ Value scalarValueFromJson(const nlohmann::json& j, PinType t)
         case P::Vec4:   if (j.is_array() && j.size() >= 4)
                             v.v4 = { j[0].get<float>(), j[1].get<float>(), j[2].get<float>(), j[3].get<float>() }; break;
         case P::Ref:    if (j.is_number()) v.ref = j.get<uint32_t>(); break;
-        case P::Enum:   if (j.is_string()) v.s = j.get<std::string>(); break;  // entry NAME
+        case P::Enum:   if (j.is_string()) v.s = j.get<std::string>();          // entry NAME
+                        else if (j.is_number()) v.i = j.get<int>(); break;      // a pin default's number
         case P::Transform:
             if (j.is_array() && j.size() >= 9)
             {
@@ -1939,7 +1978,19 @@ bool nodeFromJsonObj(const nlohmann::json& e, Node& n)
     { n.x = p[0].get<float>(); n.y = p[1].get<float>(); }
     n.elem     = e.value("elem", 0);
     n.s        = e.value("s", std::string());
+    // The two hover pairs fired at the same moment and were merged (UI.md,
+    // answer 104); an Event node saved under an old name handles the new one.
+    if (n.type == NodeType::Event)
+    {
+        if (n.s == "OnHovered" || n.s == "OnMouseEnter") n.s = "OnHoverEnter";
+        else if (n.s == "OnUnhovered" || n.s == "OnMouseLeave") n.s = "OnHoverExit";
+    }
     n.propType = (PinType)e.value("propType", (int)P::Float);
+    // A Tab Box, Splitter and Accordion had events of their own that the graph
+    // never knew; they fire OnValueChanged now, with a Float (two were Int).
+    if (n.type == NodeType::Event &&
+        (n.s == "OnTabChanged" || n.s == "OnSplitChanged" || n.s == "OnSectionToggled"))
+    { n.s = "OnValueChanged"; n.propType = P::Float; }
     n.hasArg   = e.value("hasArg", false);
     n.access   = e.value("access", 0);
     // Absent means "not overridable" — every graph authored before this
@@ -2784,14 +2835,18 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "Construct",            "onConstruct",          P::Exec,   false },
         { "Destruct",             "onDestruct",           P::Exec,   false },
         { "Tick",                 "onTick",               P::Float,  false },
+        // The project's fixed step (Project Settings > Game, fixed timestep and
+        // max steps per frame): zero or more times a frame, on every object.
+        { "FixedTick",            "onFixedTick",          P::Float,  false },
         { "BeginPlay",            "onBeginPlay",          P::Exec,   false },
         { "OnClicked",            "onClicked",            P::Exec,   true  },
         { "OnPressed",            "onPressed",            P::Exec,   true  },
         { "OnReleased",           "onReleased",           P::Exec,   true  },
-        { "OnHovered",            "onHovered",            P::Exec,   true  },
-        { "OnUnhovered",          "onUnhovered",          P::Exec,   true  },
-        { "OnMouseEnter",         "onMouseEnter",         P::Exec,   true  },
-        { "OnMouseLeave",         "onMouseLeave",         P::Exec,   true  },
+        // One hover pair (UI.md, answer 104): OnHovered/OnUnhovered and
+        // OnMouseEnter/OnMouseLeave fired at the same moment; old graphs load
+        // as these (nodeFromJsonObj).
+        { "OnHoverEnter",         "onHoverEnter",         P::Exec,   true  },
+        { "OnHoverExit",          "onHoverExit",          P::Exec,   true  },
         { "OnFocused",            "onFocused",            P::Exec,   true  },
         { "OnUnfocused",          "onUnfocused",          P::Exec,   true  },
         { "OnTextChanged",        "onTextChanged",        P::String, true  },
@@ -2805,9 +2860,11 @@ const std::vector<EngineEventDesc>& engineEvents()
         // A colour was picked. Colour payload, because one exists and squeezing
         // four numbers through a float would make every graph unpack them again.
         { "OnColorChanged",       "onColorChanged",       P::Color,  true  },
-        // An animation reached its target. String payload: WHICH property, so
-        // "fade it, then hide it" can tell the fade from the slide beside it.
-        { "OnAnimationFinished",  "onAnimationFinished",  P::String, true  },
+        // An animation reached its target. Its payload says WHICH property (the
+        // engine enum UI.WidgetProperty), so "fade it, then hide it" can tell
+        // the fade from the slide beside it.
+        { "OnAnimationFinished",  "onAnimationFinished",  P::Exec,   true,
+          { { "Property", P::Enum, false, "engine:UI.WidgetProperty" } } },
         // A named clip from the widget's timeline ended. String payload: which.
         // No element: a clip belongs to the widget, and both the hook
         // (onClipFinished(clip)) and Runtime::fireOnClipFinished say so. This
@@ -2848,26 +2905,29 @@ const std::vector<EngineEventDesc>& engineEvents()
         // tray, for the same reason: the id comes back, never the label.
         { "OnMenuItem",           "onMenuItem",           P::String, true  },
         // A second window this application opened has closed — by its own close
-        // button, or because window.close was called. Int payload: the id
-        // window.open handed back, because that is the one thing a graph cannot
-        // work out for itself when it has two of them open. It fires while the
-        // window still exists; the widgets that hung in it are already gone.
-        { "OnWindowClosed",       "onWindowClosed",       P::Int,    true  },
+        // button, or because Window.close was called. It carries the Window
+        // (Platform.Window's handle, the one Open Window handed back; args form,
+        // same index as the Int it was), because that is the one thing a graph
+        // cannot work out for itself when it has two of them open. It fires while
+        // the window still exists; the widgets that hung in it are already gone.
+        { "OnWindowClosed",       "onWindowClosed",       P::Exec,   true,
+          { { "Window", P::Int, false, "handle:Window" } } },
         // An HTTP request this application started has been answered. Int
-        // payload: the TICKET http.get/http.post handed back, because an event
-        // carries one value and a response is four — the readers say the rest.
+        // payload: the HttpRequest Net.Http.get/post handed back; its readers
+        // say the rest (Net.Http.HttpRequest.*).
         { "OnHttpResponse",       "onHttpResponse",       P::Int,    true  },
         // A path this application watched has appeared, vanished or changed.
-        // String payload: the path, spelled the way fs.watch was called — an
-        // absolute one would be exactly what the sandbox refuses to reopen.
-        // Which of the three happened is fs.exists/fs.size's answer, not the
-        // event's: an event carries one value.
+        // String payload: the path, spelled the way Storage.FileSystem.watch was
+        // called — an absolute one would be exactly what the sandbox refuses to
+        // reopen. Which of the three happened is FileSystem.exists/size's
+        // answer, not the event's: an event carries one value.
         { "OnFileChanged",        "onFileChanged",        P::String, true  },
-        // A timer came due. Int payload: the handle, because an event carries
-        // one value and "which timer" is the only part a graph cannot work out
-        // for itself. A one-shot has already stopped existing by the time this
-        // arrives; a repeating one is on its way round again.
-        { "OnTimer",              "onTimer",              P::Int,    true  },
+        // A timer came due. It carries the Timer (Core.Timer's handle), because
+        // "which timer" is the only part a graph cannot work out for itself. A
+        // one-shot has already stopped existing by the time this arrives; a
+        // repeating one is on its way round again. Args form, so the pin is typed.
+        { "OnTimer",              "onTimer",              P::Exec,   true,
+          { { "Timer", P::Int, false, "handle:Timer" } } },
         // A link inside a rich-text label was clicked. String payload: the id the
         // markup gave it (`<link=terms>`), because a label may hold several and
         // "which one" is the only question the graph has.
@@ -2896,49 +2956,73 @@ const std::vector<EngineEventDesc>& engineEvents()
         { "OnShutdown",           "onShutdown",           P::Exec,   false },
         { "OnWindowFocusChanged", "onWindowFocusChanged", P::Bool,   false },
         // The host's anti-cheat made a report (docs/anti-cheat-plan.md §5.4), or
-        // — on a client — the host sent a notice about this very player. Int
-        // payload: the report TICKET, exactly like OnHttpResponse's, because an
-        // event carries one value and a report is a dozen; the anticheat.report*
-        // readers say the rest. No element: it belongs to the Game Instance, the
-        // level script and the Entity the report names, never to a widget.
-        { "OnCheatDetected",      "onCheatDetected",      P::Int,    false },
+        // — on a client — the host sent a notice about this very player. It
+        // carries the AntiCheatReport (Net.AntiCheat's handle, args form so the
+        // pin is typed; same index as the Int it was), because an event carries
+        // one value and a report is a dozen: Net.AntiCheat.AntiCheatReport.* say
+        // the rest. No element: it belongs to the Game Instance, the level script
+        // and the Entity the report names, never to a widget.
+        { "OnCheatDetected",      "onCheatDetected",      P::Exec,   false,
+          { { "Report", P::Int, false, "handle:AntiCheatReport" } } },
         // The multiplayer session's lifecycle (docs/gameplay-replication-plan.md
         // §7.4). Session-wide like OnCheatDetected and with no element, so they
         // belong to the Game Instance and the level script; an entity that wants
         // to know who is in the session asks net.playerCount instead of holding
         // six handlers of its own.
         //
-        // The Int on the two player events is the PlayerId — the id that is
-        // minted once per join and never handed out twice, so a score keyed on
-        // it cannot be inherited by whoever gets the connection next. Fires on
-        // the HOST only; a client hears OnConnected/OnDisconnected about itself.
-        { "OnPlayerJoined",       "onPlayerJoined",       P::Int,    false },
-        { "OnPlayerLeft",         "onPlayerLeft",         P::Int,    false },
-        // The client's own two. OnDisconnected's Int is the reason: 0 Leave,
-        // 1 Timeout, 2 Kicked, 3 Rejected, 4 VersionMismatch, 5 WrongProject.
-        // A kick arrives as OnCheatDetected FIRST and OnDisconnected(2) after,
-        // so a handler that wants to say WHY has the ticket by then.
+        // The player events carry the Player (Net.Session, Thema 360): the
+        // Gameplay handle, an object reference like OnPossessed's. Fires on the
+        // HOST only; a client hears OnConnected/OnDisconnected about itself.
+        { "OnPlayerJoined",       "onPlayerJoined",       P::Ref,    false },
+        { "OnPlayerLeft",         "onPlayerLeft",         P::Ref,    false },
+        // The client's own two. OnDisconnected's Reason is the enum
+        // Net.Session.DisconnectReason. A kick arrives as OnCheatDetected FIRST
+        // and OnDisconnected(Kicked) after, so a handler that wants to say WHY
+        // has the ticket by then.
         { "OnConnected",          "onConnected",          P::Exec,   false },
-        { "OnDisconnected",       "onDisconnected",       P::Int,    false },
+        { "OnDisconnected",       "onDisconnected",       P::Exec,   false,
+          { { "Reason", P::Enum, false, "engine:Net.Session.DisconnectReason" } } },
         // The session itself opening and closing. Both sides hear the end; only
         // the host hears the start, because only the host has one to start.
         { "OnSessionStarted",     "onSessionStarted",     P::Exec,   false },
         { "OnSessionEnded",       "onSessionEnded",       P::Exec,   false },
+        // The LAN browser's list gained, lost or updated a session after Refresh
+        // LAN Sessions: read it again (Net.Session.lanSessions).
+        { "OnLanSessionsChanged", "onLanSessionsChanged", P::Exec,   false },
         { "OnLevelLoaded",        "onLevelLoaded",        P::Exec,   false },
         { "OnLevelUnloaded",      "onLevelUnloaded",      P::Exec,   false },
-        // Physics contacts on an Entity class. The argument is the OTHER entity
-        // as an Int — the same way every entity id travels through HorizonCode
-        // (HE::api's entity/transform groups take P::Int). It is also all there
-        // is to carry: PhysicsWorld::CollisionEvent holds two entity ids and no
-        // contact point or normal.
+        // Physics contacts on an Entity class (Physics.Body, Thema 360). The OTHER
+        // entity travels as an Int, as every entity id does in HorizonCode.
         //
         // Overlap = a contact where one side is a trigger (ColliderComponent::
-        // isTrigger); Hit = a blocking contact. The split happens in
-        // PhysicsWorld, so a graph never has to ask which kind it got.
+        // isTrigger); Collision = a blocking contact, and its enter carries where
+        // and how (the engine struct Physics.Contact). The split happens in
+        // PhysicsWorld, so a graph never has to ask which kind it got. (OnHit /
+        // OnHitEnd were the same moments as the collision pair; merged, answer 104.)
         { "OnBeginOverlap",       "onBeginOverlap",       P::Int,    false },
         { "OnEndOverlap",         "onEndOverlap",         P::Int,    false },
-        { "OnHit",                "onHit",                P::Int,    false },
-        { "OnHitEnd",             "onHitEnd",             P::Int,    false },
+        { "OnCollisionEnter",     "onCollisionEnter",     P::Exec,   false,
+          { { "Other", P::Int }, { "Contact", P::Struct, false, "engine:Physics.Contact" } } },
+        { "OnCollisionExit",      "onCollisionExit",      P::Int,    false },
+        // World.Water's events (Thema 360, World.md): a body went into the water or
+        // came out of it. Which entity, how fast through the surface (m/s, 0 for an
+        // exit over the shore) and where (its centre of mass). They reach the Game
+        // Instance, the level script and the class on that entity (CollisionSystem).
+        { "OnEnterWater",         "onEnterWater",         P::Exec,   false,
+          { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
+        { "OnLeaveWater",         "onLeaveWater",         P::Exec,   false,
+          { { "Entity", P::Int }, { "Speed", P::Float }, { "Position", P::Vec3 } } },
+        // Physics.Joint's: a joint broke (A owned it, B was tied to it). The joint
+        // is already gone. Reaches the Game Instance, the level script and the
+        // classes on both entities (CollisionSystem), like the water events.
+        { "OnJointBroken",        "onJointBroken",        P::Exec,   false,
+          { { "A", P::Int }, { "B", P::Int } } },
+        // Gameplay.Player's, on a Player class: it took a character over
+        // (possess, from anywhere), and the character it drove was destroyed
+        // (it no longer possesses it; where a project respawns). The character
+        // is an object reference, like Possess's pin.
+        { "OnPossessed",          "onPossessed",          P::Ref,    false },
+        { "OnCharacterDestroyed", "onCharacterDestroyed", P::Ref,    false },
         // Animation notifies: what the artist wrote on the clip's timeline,
         // arriving as the playhead sweeps over it. String payload — the notify's
         // NAME is its entire content, and there is nothing else to carry (a
@@ -2959,19 +3043,45 @@ const EngineEventDesc* findEngineEvent(const std::string& name)
         if (name == e.name) return &e;
     return nullptr;
 }
+bool engineEventHasElement(const std::string& name)
+{
+    static const char* const kElementEvents[] = {
+        "OnClicked", "OnPressed", "OnReleased", "OnHoverEnter", "OnHoverExit",
+        "OnFocused", "OnUnfocused", "OnTextChanged", "OnTextCommitted",
+        "OnValueChanged", "OnCheckChanged", "OnSelectionChanged", "OnDateChanged",
+        "OnColorChanged", "OnAnimationFinished", "OnRowBind", "OnRowActivated",
+        "OnHeaderClicked", "OnNodeToggled", "OnRightClicked", "OnFileDropped",
+        "OnLinkClicked", "OnDragStarted", "OnDragMoved", "OnDragEnded",
+        "OnDragEnter", "OnDragLeave", "OnDrop",
+    };
+    for (const char* e : kElementEvents) if (name == e) return true;
+    return false;
+}
+int eventElementPin(const Node& n)
+{
+    if (n.type != NodeType::Event || !engineEventHasElement(n.s)) return -1;
+    // After the value pins, so a graph saved before the pin existed keeps its
+    // links on the same indices.
+    if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        return static_cast<int>(d->args.size());
+    return n.hasArg ? 1 : 0;
+}
 
 // ── the engine's own class taxonomy ─────────────────────────────────────────
 // Each row lists only what it ADDS to its base; engineClassEvents/Members walk
 // the chain. Entity is where the game lifecycle starts, because BeginPlay and
 // Tick only mean something for a class the world actually runs — a plain Object
-// is created and destroyed on demand by whoever holds its reference.
+// is created and destroyed on demand by whoever holds its reference. FixedTick is
+// the exception on Object: the fixed step reaches every live object (the Game
+// Instance and the level script included), as the old fixed-rate game logic did.
 const std::vector<EngineClassDesc>& engineClasses()
 {
     static const std::vector<EngineClassDesc> k = {
-        { "Object",           "",       { "Construct", "Destruct" }, {} },
+        { "Object",           "",       { "Construct", "Destruct", "FixedTick" }, {} },
         { "Entity",           "Object", { "BeginPlay", "Tick",
                                           "OnBeginOverlap", "OnEndOverlap",
-                                          "OnHit", "OnHitEnd",
+                                          "OnCollisionEnter", "OnCollisionExit",
+                                          "OnEnterWater", "OnLeaveWater", "OnJointBroken",
                                           "OnAnimationNotify", "OnAnimationNotifyBegin",
                                           "OnAnimationNotifyEnd",
                                           // The anti-cheat report that names THIS
@@ -2980,17 +3090,19 @@ const std::vector<EngineClassDesc>& engineClasses()
                                           // contacts are: it is addressed to a
                                           // thing in the world.
                                           "OnCheatDetected" },
-                                        { { "Get Owning Entity", "entity.owned", 0 } } },
+                                        { { "Get Owning Entity", "World.Entity.owner", 0 } } },
         { "PlayerCharacter",  "Entity", {},
-                                        { { "Get Controller", "player.controllerOf", 0 } } },
+                                        { { "Get Player", "Gameplay.Player.controllerOf", 0 } } },
         // Movement reads hang off Entity's "Get Owning Entity", not here: they
         // take an entity, and every Entity has one. Dragging off a character
         // reference therefore reads as the traversal it is — the character, its
         // entity, its speed — with no per-class table to keep in step.
-        { "PlayerController", "Entity", {},
-                                        { { "Possess",   "player.possess",   0 },
-                                          { "Un Possess", "player.unpossess", 0 },
-                                          { "Get Possessed Character", "player.possessed", 0 } } },
+        // "Player" (Gameplay.md): called PlayerController before Thema 360;
+        // normalizedClassName below still answers to the old name.
+        { "Player",           "Entity", { "OnPossessed", "OnCharacterDestroyed" },
+                                        { { "Possess",   "Gameplay.Player.possess",   0 },
+                                          { "Un Possess", "Gameplay.Player.unpossess", 0 },
+                                          { "Get Possessed Character", "Gameplay.Player.possessed", 0 } } },
     };
     return k;
 }
@@ -3002,6 +3114,8 @@ namespace
 // from falling out of every chain walk below.
 const char* normalizedClassName(const std::string& name)
 {
+    // A Cast target or a generated class saved before the rename to Player.
+    if (name == "PlayerController") return "Player";
     return name.empty() ? "Object" : name.c_str();
 }
 }
@@ -3118,6 +3232,12 @@ void inferEventDecls(Graph& g)
 bool canConvertPinType(PinType from, PinType to)
 {
     if (from == to) return true;
+    // A number into a Bool pin is not a conversion an author should get without
+    // asking: "is this 0?" belongs on the canvas as a comparison (Blueprint has
+    // the same rule). The other way, Bool into a number, stays — false is 0.
+    // Only NEW wires ask this; a saved one is restored without re-checking and
+    // still reads as "not zero" in both coerce implementations.
+    if (to == P::Bool) return false;
     auto numeric = [](PinType t)
     { return t == P::Float || t == P::Double || t == P::Int || t == P::Bool; };
     if (numeric(from) && numeric(to)) return true;
@@ -3850,6 +3970,7 @@ void Runner::fireEvent(const std::string& eventName, int elem, const Value& arg)
     m_steps = 0;
     m_limitReported = false;
     m_eventArg = arg;
+    m_eventElem = elem;
     m_execOutputs.clear();
     m_callStack.clear();
     for (const auto& n : m_graph.nodes)
@@ -3888,6 +4009,7 @@ void Runner::resumeFrom(int nodeId)
     m_steps = 0;
     m_limitReported = false;
     m_eventArg = Value{};
+    m_eventElem = 0;
     m_execOutputs.clear();
     m_callStack.clear();
     runExecChain(*n, pinRanges(*n).execOut0, 0);
@@ -3999,6 +4121,7 @@ bool Runner::breakHere(const Node& n, int resumePin)
     m_suspension.classKey    = m_ctx.traceKey;
     m_suspension.level       = m_ctx.traceLevel;
     m_suspension.eventArg    = m_eventArg;
+    m_suspension.eventElem   = m_eventElem;
     m_suspension.execOutputs = m_execOutputs;
     m_suspension.callStack   = m_callStack;
     return true;
@@ -4086,6 +4209,7 @@ void Runner::resumeSuspended(SuspendedRun run)
     if (!n) return;   // the stopped node was edited away: the run is over
     m_steps       = 0;
     m_eventArg    = std::move(run.eventArg);
+    m_eventElem   = run.eventElem;
     m_execOutputs = std::move(run.execOutputs);
     m_callStack   = std::move(run.callStack);
     m_suspended   = false;
@@ -4338,7 +4462,11 @@ void Runner::execNode(const Node& n, int depth)
         {
             std::vector<Value> args(n.params.size());
             for (size_t i = 0; i < n.params.size(); ++i)
+            {
                 args[i] = coerce(evalInput(n, (int)i, depth + 1), n.params[i].type);
+                // Only an unwired Widget pin means the calling widget (kUnwiredSelf).
+                if (isWidgetSelfPin(n.params[i]) && !inputLinked(n, (int)i)) args[i].typeName = kUnwiredSelf;
+            }
             m_execOutputs[n.id] = m_ctx.callApi(n.s, args);
         }
         break;
@@ -4505,10 +4633,23 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
     SiteScope site(m_ctx, n.id);
     switch (n.type)
     {
-    case T::Event:       return coerce(m_eventArg, n.propType);
+    case T::Event:
+        if (dataOutPin == eventElementPin(n))
+            return Value::ofInt(m_ctx.elementHandle ? m_ctx.elementHandle(m_eventElem) : 0);
+        // A several-argument event: output k is the k-th item (eventArgs()).
+        if (const EngineEventDesc* d = findEngineEvent(n.s); d && !d->args.empty())
+        {
+            const size_t k = static_cast<size_t>(dataOutPin);
+            if (k >= d->args.size() || k >= m_eventArg.items.size()) return {};
+            return coerce(m_eventArg.items[k], d->args[k].type);
+        }
+        return coerce(m_eventArg, n.propType);
     // The axis value rides in on the same event argument the host sends; a
     // digital action has no data-out to reach this at all.
-    case T::InputAction: return coerce(m_eventArg, n.propType == P::Vec2 ? P::Vec2 : P::Float);
+    case T::InputAction:
+        // The last output is the Player (pinSpec); an axis has Value before it.
+        if (dataOutPin == (n.hasArg ? 1 : 0)) return Value::ofRef(static_cast<uint32_t>(m_eventElem));
+        return coerce(m_eventArg, n.propType == P::Vec2 ? P::Vec2 : P::Float);
     case T::ConstFloat:  return Value::ofFloat(n.f[0]);
     case T::ConstBool:   return Value::ofBool(n.f[0] != 0.0f);
     case T::ConstInt:    return Value::ofInt((int)n.f[0]);
@@ -4953,6 +5094,7 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
         return coerce(evalInput(n, 1, depth + 1), n.propType); // dataIn 1 = Value (0 = Target)
     case T::GetGameInstance: return m_ctx.getGameInstance ? m_ctx.getGameInstance() : Value::ofRef(0);
     case T::GetSelf:         return m_ctx.getSelf ? m_ctx.getSelf() : Value::ofRef(0);
+    case T::GetElement:      return m_ctx.getElementRef ? m_ctx.getElementRef(n.elem) : Value::ofRef(0);
     case T::CreateWidget:
     case T::CreateObject:
     {
@@ -4999,7 +5141,11 @@ Value Runner::evalData(const Node& n, int dataOutPin, int depth)
         {
             std::vector<Value> args(n.params.size());
             for (size_t i = 0; i < n.params.size(); ++i)
+            {
                 args[i] = coerce(evalInput(n, (int)i, depth + 1), n.params[i].type);
+                // Only an unwired Widget pin means the calling widget (kUnwiredSelf).
+                if (isWidgetSelfPin(n.params[i]) && !inputLinked(n, (int)i)) args[i].typeName = kUnwiredSelf;
+            }
             std::vector<Value> res = m_ctx.callApi(n.s, args);
             if (dataOutPin >= 0 && dataOutPin < (int)res.size()) return res[dataOutPin];
         }

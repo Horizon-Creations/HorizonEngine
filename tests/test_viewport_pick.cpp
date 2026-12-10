@@ -8,7 +8,7 @@
 #include <HorizonScene/Components/AudioSourceComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
-#include <HorizonScene/Components/TerrainChunkComponent.h>
+#include <HorizonScene/Components/LandscapeGenerated.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <ContentManager/ContentManager.h>
@@ -193,55 +193,4 @@ TEST_CASE("ViewportPick: no icons without the editor camera, so nothing to click
 	rw.camera.view       = cam.view;
 	rw.camera.projection = glm::perspective(glm::radians(60.0f), kRectSize.x / kRectSize.y, 0.1f, 100.0f);
 	CHECK((clickAt(rw, reg, boxes, screenOf(rw, { 0.0f, 2.0f, -10.0f })) == entt::null));
-}
-
-TEST_CASE("ViewportPick: terrain only answers when nothing else is under the cursor, as its owner")
-{
-	// The rule the Scene window always had, kept through the move into a
-	// module: a chunk's box is huge and loose, so a prop resting on it must win
-	// even though the chunk's near face is closer — and when the ground alone
-	// is hit, the answer is the Landscape entity, never the chunk.
-	HorizonWorld world;
-	auto& reg = world.registry();
-
-	const Entity land  = world.createEntity("Landscape");
-	reg.emplace<TerrainComponent>(land, TerrainComponent{});
-	// The chunk's box reaches up to y = 2 — a hill somewhere in it — so it
-	// encloses the prop standing at y = 0.5 on flat ground, and a ray from
-	// above enters the chunk's box before the prop's.
-	const Entity chunk = placeEntity(world, "Chunk", { 0.0f, -1.0f, -10.0f }, glm::vec3(40.0f, 6.0f, 40.0f));
-	reg.emplace<TerrainChunkComponent>(chunk, TerrainChunkComponent{ land, 0, 0 });
-	const Entity prop  = placeEntity(world, "Prop", { 0.0f, 0.5f, -10.0f });
-
-	// Hand-built snapshot: the two boxes under their transforms, as the
-	// extractor would emit them, with the fallback cube as the local box.
-	RenderWorld rw;
-	rw.camera.view       = glm::lookAt(glm::vec3(0, 8, 0), glm::vec3(0, 0, -10), glm::vec3(0, 1, 0));
-	rw.camera.projection = glm::perspective(glm::radians(60.0f), kRectSize.x / kRectSize.y, 0.1f, 100.0f);
-	auto push = [&](Entity e)
-	{
-		RenderObject o;
-		o.entityId  = static_cast<uint32_t>(e);
-		o.transform = reg.get<TransformComponent>(e).worldMatrix;
-		rw.objects.push_back(o);
-	};
-	// worldMatrix is only composed by the hierarchy pass; compose it here.
-	for (const Entity e : { chunk, prop })
-	{
-		auto& t = reg.get<TransformComponent>(e);
-		t.worldMatrix = glm::scale(glm::translate(glm::mat4(1.0f), t.position), t.scale);
-	}
-	push(chunk);
-	push(prop);
-
-	const ViewportPick::BoxLookup none = [](const HE::UUID&) -> const HE::AABB* { return nullptr; };
-	const glm::mat4 vp = rw.camera.projection * rw.camera.view;
-
-	// Straight at the prop: the prop, although the ray enters the chunk's
-	// loose box first. Mesh before terrain.
-	CHECK(ViewportPick::pickAtScreen(rw, reg, none, vp, kRectMin, kRectSize,
-		screenOf(rw, { 0.0f, 0.5f, -10.0f })) == prop);
-	// Off to the side over bare ground: the Landscape, not the chunk.
-	CHECK(ViewportPick::pickAtScreen(rw, reg, none, vp, kRectMin, kRectSize,
-		screenOf(rw, { 8.0f, 0.0f, -14.0f })) == land);
 }

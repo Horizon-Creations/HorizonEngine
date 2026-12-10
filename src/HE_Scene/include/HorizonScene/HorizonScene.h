@@ -4,6 +4,7 @@
 #include "SceneSerializer.h"
 
 #include "Components/NameComponent.h"
+#include "Components/TagComponent.h"
 #include "Components/SaveStateComponent.h"
 #include "Components/StreamingComponent.h"
 #include "Components/EditorLockComponent.h"
@@ -30,6 +31,7 @@
 #include "Components/DecalComponent.h"
 #include "Components/RopeComponent.h"
 #include "Components/TrailComponent.h"
+#include "Components/WaterObstacleComponent.h"
 #include "Components/SplineComponent.h"
 #include "Components/RigidBodyComponent.h"
 #include "Components/ColliderComponent.h"
@@ -40,8 +42,7 @@
 #include "Components/EnvironmentLightComponent.h"
 #include "Components/WeatherComponent.h"
 #include "Components/TerrainComponent.h"
-#include "Components/TerrainChunkComponent.h"
-#include "Components/WaterSurfaceComponent.h"
+#include "Components/LandscapeGenerated.h"
 #include "Components/AudioSourceComponent.h"
 #include "Components/AudioListenerComponent.h"
 #include "Components/ParticleSystemComponent.h"
@@ -54,11 +55,10 @@
 #include "Components/UITextComponent.h"
 #include "Components/UIImageComponent.h"
 #include "Components/UIButtonComponent.h"
+#include "Components/WorldWidgetComponent.h"
 #include "UISystem.h"
 #include <UIWidget/WidgetManager.h>
 #include "TerrainMeshGenerator.h"
-#include "TerrainSystem.h"
-#include "WaterSurface.h"
 
 // Re-export EnTT entity type
 #include <entt/entt.hpp>

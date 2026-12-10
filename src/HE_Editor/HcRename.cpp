@@ -41,8 +41,8 @@ namespace
 
 	// ── The pins that name an animation clip ─────────────────────────────────
 	// Asked of the REGISTRY, not of a list of row ids kept here: an engine row
-	// takes an animation by having a String parameter called "animation", and
-	// four of them do today. A list here would be a second opinion about which
+	// takes an animation by having a String parameter called "clip", and four
+	// of them do today (UI.Widget.playClip, playClipLooped, stopClip, isClipPlaying). A list here would be a second opinion about which
 	// rows those are, and the day somebody adds a fifth it would be wrong in the
 	// quiet way — a rename that silently misses one node.
 	//
@@ -56,18 +56,18 @@ namespace
 		outWidgetPin = -1;
 		outWidgetDefaultsToSelf = false;
 		if (n.type != NT::EngineCall) return pins;
-		const HE::api::ApiFn* fn = HE::api::find(n.s);
+		const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 		if (!fn) return pins;
 		const HorizonCode::NodeSig s = HorizonCode::signatureOf(n);
 		const int dataIn0 = (int)s.execIns.size() + (int)s.execOuts.size();
 		for (size_t i = 0; i < fn->params.size() && i < s.dataIns.size(); ++i)
 		{
-			const HE::api::ApiParam& p = fn->params[i];
+			const HE::impl::ApiParam& p = fn->params[i];
 			// std::strcmp, not ==: ApiParam::name is a const char*, so == compares
 			// POINTERS. It even seems to work while the linker happens to fold
 			// both literals into one, which is the worst way for a bug like this
 			// to behave — right on this machine, wrong on the next.
-			const bool named = p.name && std::strcmp(p.name, "animation") == 0;
+			const bool named = p.name && std::strcmp(p.name, "clip") == 0;
 			if (named && p.type == PT::String)
 				pins.push_back(dataIn0 + (int)i);
 			// The Ref that says whose animation. `selfDefault` is the registry's
@@ -150,6 +150,9 @@ std::string classOfRefSource(const HorizonCode::Graph& g, const HorizonCode::Nod
 	{
 		case NT::GetSelf:         return selfKey;
 		case NT::GetGameInstance: return giKey;
+		// A control class ("ui:Text"): never an asset, so a rename never matches
+		// it and loadClassGraph never finds it — the menus ask for it by prefix.
+		case NT::GetElement:      return src->className;
 		case NT::CreateObject:
 		case NT::CreateWidget:    return src->s;
 		// A Cast to an ENGINE class says nothing about a HorizonCode member: the

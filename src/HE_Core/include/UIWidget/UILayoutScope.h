@@ -48,7 +48,12 @@ public:
     UILayoutScope& operator=(const UILayoutScope&) = delete;
 
     // From here until the scope closes, nothing in the tree is written.
-    void memoizeValues();
+    //
+    // reuseAutoSize: keep what uiApplyAutoSize already solved in this scope
+    // instead of solving every rect a second time. Only valid when nothing
+    // but uiUpdateScrollExtents wrote to the tree since (it drops the kept
+    // values itself when it moved anything); otherwise this is a plain start.
+    void memoizeValues(bool reuseAutoSize = false);
 
     struct Impl;
 private:

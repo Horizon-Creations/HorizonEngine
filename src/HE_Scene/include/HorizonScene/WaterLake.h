@@ -4,11 +4,14 @@
 #include <HorizonScene/HorizonWorld.h>    // Entity, HorizonWorld
 #include <Types/UUID.h>
 #include <glm/vec2.hpp>
+#include <glm/vec3.hpp>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 struct TerrainComponent;
+namespace HE { struct LandscapeWaterTable; }
 
 // ─── The lake: a closed spline that owns a body of water ─────────────────────
 // The second writer of the water model (WaterField.h) next to the brush
@@ -28,7 +31,7 @@ struct TerrainComponent;
 //   - the ENTITY one on a HorizonWorld (the spline's polygon in the terrain's
 //     space, create / reshape / dig by entity, the per-frame sync, converting a
 //     brushed body into a lake). Used by the Lake panel, the engine API
-//     (HE::api::water), HorizonCode and the MCP tool.
+//     (HE::impl::water), HorizonCode and the MCP tool.
 //
 // ── WHAT EDITS TOUCH WHAT ────────────────────────────────────────────────────
 //   Anything that changes the    the water (reshape) AND, for a lake that digs its
@@ -199,6 +202,33 @@ namespace HE::water::lake
     Result adopt(TerrainComponent& tc, uint16_t body, const HE::UUID& spline,
                  const std::vector<glm::vec2>& polygon);
 
+    // ── A tile world as the landscape (topic 355 step 8) ─────────────────────────
+    // Every action of the entity layer below also takes an entity with a
+    // LandscapeWorldComponent as its landscape. A tile world has no terrain of its
+    // own to write: the editor's edit session hands out the region terrain around
+    // the lake (LandscapeEdit.h) and writes it back, the lake's link and outline go
+    // into the world's water table (LandscapeWaterData.h). The session lives in the
+    // editor, so it sets these four; without them (a game, a test without a
+    // session) a tile world is "not a landscape" to this layer, as before.
+    // In the region's space a polygon is relative to the region's centre and a level
+    // is absolute metres.
+    // shortcut: an outline wider than one editing region (about two tiles of 512 m)
+    // is refused; lay such a lake in parts or lift the region's limit.
+    struct TileGround
+    {
+        // The region terrain holding a circle of `radius` metres around absolute
+        // (x, z), and where its origin is. Null when no region can hold it.
+        std::function<TerrainComponent*(HorizonWorld&, Entity landscape, double x, double z, double radius, glm::dvec3& centre)> acquire;
+        // What an action did to that terrain is written to the tiles and the table.
+        std::function<void(HorizonWorld&, Entity landscape)> commit;
+        // The world's bodies (null: none yet) and its size in metres; false when the
+        // world has no pack open.
+        std::function<bool(HorizonWorld&, Entity landscape, const LandscapeWaterTable*& table, glm::dvec2& sizeM)> table;
+        // Where a body's water lies, from the water loaded around the camera.
+        std::function<bool(HorizonWorld&, Entity landscape, uint16_t body, double& x, double& z, double& radius)> locate;
+    };
+    void setTileGround(TileGround ground);
+
     // ── Entity layer ─────────────────────────────────────────────────────────
     // The spline's outline in the terrain's local XZ: the adaptive polyline of the
     // curve (kPolylineTolerance), moved by inverse(terrain world) * spline world,
@@ -275,8 +305,7 @@ namespace HE::water::lake
     };
     Converted convertBody(HorizonWorld& world, Entity terrain, uint16_t body, const std::string& name = "Lake");
 
-    // The per-frame hook (TerrainSystem::updateTerrains, before the chunks are
-    // rebuilt): every lake whose outline moved since the last call is reshaped
+    // The per-frame hook: every lake whose outline moved since the last call is reshaped
     // and, if it digs its own bed, re-dug under the new outline (see "WHAT EDITS
     // TOUCH WHAT" above). A lake seen for the first time only records the
     // fingerprint, so a load or an undo reshapes and re-digs nothing. Returns how

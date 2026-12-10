@@ -28,6 +28,7 @@
 #include <HorizonScene/Components/SkeletalMeshComponent.h>
 #include <HorizonScene/Components/PropertyAnimatorComponent.h>
 #include <HorizonScene/Components/NavMeshComponent.h>
+#include <HorizonScene/Components/WaterObstacleComponent.h>
 #include <HorizonScene/Components/NavAgentComponent.h>
 // The remaining component types, for the every-component round-trip below.
 #include <HorizonScene/Components/Transform2DComponent.h>
@@ -46,12 +47,14 @@
 #include <HorizonScene/Components/UITextComponent.h>
 #include <HorizonScene/Components/UIImageComponent.h>
 #include <HorizonScene/Components/UIButtonComponent.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
 #include <HorizonScene/Components/InactiveComponent.h>
 #include <HorizonScene/EntityActive.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -990,9 +993,8 @@ TEST_CASE("Built-in sun/moon lights mirror the Sky's authored colour and brightn
 	}
 }
 
-// Terrain chunks are regenerated from the TerrainComponent and are invisible to
-// the TerrainSystem without their marker component — a serialised one is a frozen
-// second landscape nothing will ever update or delete.
+// Terrain chunks an old scene wrote out: without their marker component a
+// serialised one is a frozen second landscape nothing will ever update or delete.
 TEST_CASE("Loading a scene with serialised terrain chunks drops them")
 {
 	const fs::path file = fs::temp_directory_path() / "he_test_ghost_chunks.hescene";
@@ -1133,7 +1135,9 @@ namespace
 		CHECK(a.rainAmount          == doctest::Approx(b.rainAmount));
 		CHECK(a.cloudMode           == b.cloudMode);
 		CHECK(a.cloudHeight         == doctest::Approx(b.cloudHeight));
+		CHECK(a.cloudDomeHeight     == doctest::Approx(b.cloudDomeHeight));
 		CHECK(a.cloudQuality        == b.cloudQuality);
+		CHECK(a.cloudType           == b.cloudType);
 		CHECK(a.lowResClouds        == b.lowResClouds);
 		CHECK(a.cloudDensity        == doctest::Approx(b.cloudDensity));
 		CHECK(a.cloudFluffiness     == doctest::Approx(b.cloudFluffiness));
@@ -1151,6 +1155,17 @@ namespace
 		CHECK(a.starGlow            == doctest::Approx(b.starGlow));
 		CHECK(a.starTwinkle         == doctest::Approx(b.starTwinkle));
 		CHECK(a.starDensity         == doctest::Approx(b.starDensity));
+		CHECK(a.fogMode              == b.fogMode);
+		CHECK(a.fogQuality           == b.fogQuality);
+		CHECK(a.fogVolumeDistance    == doctest::Approx(b.fogVolumeDistance));
+		CHECK(a.fogAlbedo            == b.fogAlbedo);
+		CHECK(a.fogAnisotropy        == doctest::Approx(b.fogAnisotropy));
+		CHECK(a.fogNoiseAmount       == doctest::Approx(b.fogNoiseAmount));
+		CHECK(a.fogNoiseScale        == doctest::Approx(b.fogNoiseScale));
+		CHECK(a.fogBankDensity       == doctest::Approx(b.fogBankDensity));
+		CHECK(a.fogBankBaseY         == doctest::Approx(b.fogBankBaseY));
+		CHECK(a.fogBankThickness     == doctest::Approx(b.fogBankThickness));
+		CHECK(a.fogLocalLightScatter == doctest::Approx(b.fogLocalLightScatter));
 	}
 }
 
@@ -1168,7 +1183,7 @@ TEST_CASE("A round-tripped Sky pushes identical EnvironmentSettings to the rende
 	env.moonColor = glm::vec3(0.21f, 0.22f, 0.23f);  env.moonIntensity = 0.42f;
 	env.moonPhase = 0.23f;     env.moonPhaseAuto = false;     env.moonCycleDays = 12.5f;
 	env.cloudCoverage = 0.71f; env.windDirection = 210.0f;    env.windSpeed = 2.2f;
-	env.cloudMode = 1;         env.cloudHeight = 275.0f;      env.cloudQuality = 2;
+	env.cloudMode = 1;         env.cloudHeight = 275.0f;      env.cloudQuality = 2;   env.cloudDomeHeight = 2.4f;   env.cloudType = 3;
 	env.lowResClouds = true;   env.cloudDensity = 1.6f;       env.cloudFluffiness = 0.34f;
 	env.cloudTint = glm::vec3(0.31f, 0.32f, 0.33f);
 	env.contrailAmount = 0.18f; env.cirrusAmount = 0.29f;     env.cirrusSeed = 7.0f;
@@ -1186,6 +1201,11 @@ TEST_CASE("A round-tripped Sky pushes identical EnvironmentSettings to the rende
 	env.starBrightness = 1.25f; env.starColor = glm::vec3(0.91f, 0.92f, 0.93f);
 	env.starSize = 1.45f;      env.starSizeVariation = 0.26f;
 	env.starGlow = 1.65f;      env.starTwinkle = 0.47f;       env.starDensity = 0.58f;
+	env.fogMode = 1;           env.fogQuality = 2;            env.fogVolumeDistance = 123.0f;
+	env.fogAlbedo = glm::vec3(0.81f, 0.82f, 0.83f);
+	env.fogAnisotropy = 0.37f; env.fogNoiseAmount = 0.48f;    env.fogNoiseScale = 59.0f;
+	env.fogBankDensity = 0.19f; env.fogBankBaseY = 2.5f;      env.fogBankThickness = 7.0f;
+	env.fogLocalLightScatter = 1.3f;
 
 	const IRenderer::EnvironmentSettings before = HE::makeEnvironmentSettings(env, 0.0f);
 
@@ -1237,11 +1257,11 @@ namespace
 	void fillEveryEnvironmentField(EnvironmentComponent& e)
 	{
 		int n = 0;
-#define HE_TEST_ENV_FLOAT(m, Name, disp) e.m = 1.0f + 0.125f * static_cast<float>(++n);
-#define HE_TEST_ENV_BOOL(m, Name, disp)  e.m = !e.m;
+#define HE_TEST_ENV_FLOAT(m, Name, disp, ...) e.m = 1.0f + 0.125f * static_cast<float>(++n);
+#define HE_TEST_ENV_BOOL(m, Name, disp, ...)  e.m = !e.m;
 		// Every int knob accepts 0/1 (cloudMode has only those two), so flipping
 		// inside that range gives a non-default value that is still legal.
-#define HE_TEST_ENV_INT(m, Name, disp)   e.m = (e.m > 0) ? 0 : 1;
+#define HE_TEST_ENV_INT(m, Name, disp, ...)   e.m = (e.m > 0) ? 0 : 1;
 #define HE_TEST_ENV_COLOR(m, Name, disp) ++n; e.m = glm::vec3(0.01f * static_cast<float>(n), \
                                                               0.02f * static_cast<float>(n), \
                                                               0.03f * static_cast<float>(n));
@@ -1259,9 +1279,9 @@ namespace
 	void checkSameEnvironmentComponent(const EnvironmentComponent& a,
 	                                   const EnvironmentComponent& b)
 	{
-#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp) if (std::string_view(#m) != "flash") \
+#define HE_TEST_ENV_CMP_FLOAT(m, Name, disp, ...) if (std::string_view(#m) != "flash") \
 		CHECK(a.m == doctest::Approx(b.m));
-#define HE_TEST_ENV_CMP_EQ(m, Name, disp)    CHECK(a.m == b.m);
+#define HE_TEST_ENV_CMP_EQ(m, Name, disp, ...)    CHECK(a.m == b.m);
 #define HE_TEST_ENV_CMP_COLOR(m, Name, disp) CHECK(a.m.x == doctest::Approx(b.m.x)); \
 		CHECK(a.m.y == doctest::Approx(b.m.y)); CHECK(a.m.z == doctest::Approx(b.m.z));
 		HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_CMP_FLOAT)
@@ -1339,12 +1359,13 @@ TEST_CASE("The Environment component's on-disk keys are exactly the persisted fi
 	REQUIRE(envJson != nullptr);
 
 	std::vector<std::string> expected;
-#define HE_TEST_ENV_KEY(m, Name, disp) if (std::string_view(#m) != "flash") expected.push_back(#m);
+#define HE_TEST_ENV_KEY(m, Name, disp, ...) if (std::string_view(#m) != "flash") expected.push_back(#m);
 	HE_ENV_FIELDS_FLOAT(HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_BOOL (HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_INT  (HE_TEST_ENV_KEY)
 	HE_ENV_FIELDS_COLOR(HE_TEST_ENV_KEY)
 #undef HE_TEST_ENV_KEY
+	expected.push_back("seasonSky");   // the four seasons' table, the one key that is not a field row
 	std::sort(expected.begin(), expected.end());
 
 	std::vector<std::string> actual;
@@ -1355,6 +1376,347 @@ TEST_CASE("The Environment component's on-disk keys are exactly the persisted fi
 	CHECK(envJson->count("flash") == 0);   // runtime-only, must never reach the file
 
 	he_test::removeQuiet(file);
+}
+
+TEST_CASE("Volumetric fog (fogMode=1) round-trips all eleven fields")
+{
+	// The generic "fully-populated Environment component" test above already
+	// covers these through the X-lists; this one is the explicit, readable
+	// version plan step 2 asks for — real-looking values, not the generic filler.
+	const fs::path file = fs::temp_directory_path() / "he_test_fogvol.hescene";
+
+	HorizonWorld world;
+	const Entity sky = world.addSky();
+	auto& env = world.registry().get<EnvironmentComponent>(sky);
+	env.fogMode              = 1;
+	env.fogQuality           = 2;
+	env.fogVolumeDistance    = 150.0f;
+	env.fogAlbedo            = glm::vec3(0.9f, 0.85f, 0.8f);
+	env.fogAnisotropy        = 0.62f;
+	env.fogNoiseAmount       = 0.73f;
+	env.fogNoiseScale        = 65.0f;
+	env.fogBankDensity       = 0.31f;
+	env.fogBankBaseY         = 4.0f;
+	env.fogBankThickness     = 9.0f;
+	env.fogLocalLightScatter = 1.4f;
+
+	SceneSerializer ser;
+	REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+
+	HorizonWorld loaded;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const Entity lsky = loaded.environmentEntity();
+	REQUIRE((lsky != entt::null));
+	auto& le = loaded.registry().get<EnvironmentComponent>(lsky);
+
+	CHECK(le.fogMode              == 1);
+	CHECK(le.fogQuality           == 2);
+	CHECK(le.fogVolumeDistance    == doctest::Approx(150.0f));
+	CHECK(le.fogAlbedo.x          == doctest::Approx(0.9f));
+	CHECK(le.fogAlbedo.y          == doctest::Approx(0.85f));
+	CHECK(le.fogAlbedo.z          == doctest::Approx(0.8f));
+	CHECK(le.fogAnisotropy        == doctest::Approx(0.62f));
+	CHECK(le.fogNoiseAmount       == doctest::Approx(0.73f));
+	CHECK(le.fogNoiseScale        == doctest::Approx(65.0f));
+	CHECK(le.fogBankDensity       == doctest::Approx(0.31f));
+	CHECK(le.fogBankBaseY         == doctest::Approx(4.0f));
+	CHECK(le.fogBankThickness     == doctest::Approx(9.0f));
+	CHECK(le.fogLocalLightScatter == doctest::Approx(1.4f));
+
+	he_test::removeQuiet(file);
+}
+
+TEST_CASE("A scene saved before volumetric fog existed loads as fogMode 0 with its defaults")
+{
+	// Same recipe as "A camera rig saved before lag existed..." above: strip the
+	// keys back OUT of a freshly saved scene instead of hand-writing old JSON, so
+	// this stays a test about the missing keys and not about the rest of the
+	// format drifting.
+	const fs::path file = fs::temp_directory_path() / "he_test_fogvol_legacy.hescene";
+	constexpr const char* kNewKeys[] = {
+		"fogMode", "fogQuality", "fogVolumeDistance", "fogAlbedo", "fogAnisotropy",
+		"fogNoiseAmount", "fogNoiseScale", "fogBankDensity", "fogBankBaseY",
+		"fogBankThickness", "fogLocalLightScatter",
+	};
+
+	{
+		HorizonWorld world;
+		const Entity sky = world.addSky();
+		auto& env = world.registry().get<EnvironmentComponent>(sky);
+		env.fogDensity = 0.08f;   // a pre-existing field: must survive untouched
+		env.fogMode = 1;          // would prove the strip failed if it survived
+		SceneSerializer ser;
+		REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+	}
+	{
+		std::ifstream in(file);
+		nlohmann::json scene; in >> scene; in.close();
+		REQUIRE(scene.contains("entities"));
+		bool stripped = false;
+		for (auto& e : scene["entities"])
+		{
+			if (!e.contains("components") || !e["components"].contains("environment")) continue;
+			nlohmann::json& c = e["components"]["environment"];
+			for (const char* key : kNewKeys)
+			{
+				REQUIRE(c.contains(key));   // the save path really writes them
+				c.erase(key);
+			}
+			stripped = true;
+		}
+		REQUIRE(stripped);
+		std::ofstream out(file);
+		out << scene.dump(2);
+	}
+
+	HorizonWorld loaded;
+	SceneSerializer ser;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const Entity lsky = loaded.environmentEntity();
+	REQUIRE((lsky != entt::null));
+	auto& le = loaded.registry().get<EnvironmentComponent>(lsky);
+
+	const EnvironmentComponent fresh;
+	CHECK(le.fogDensity           == doctest::Approx(0.08f));   // what WAS there survives
+	CHECK(le.fogMode              == 0);                         // the whole point: never 1 from a missing key
+	CHECK(le.fogQuality           == fresh.fogQuality);
+	CHECK(le.fogVolumeDistance    == doctest::Approx(fresh.fogVolumeDistance));
+	CHECK(le.fogAlbedo            == fresh.fogAlbedo);
+	CHECK(le.fogAnisotropy        == doctest::Approx(fresh.fogAnisotropy));
+	CHECK(le.fogNoiseAmount       == doctest::Approx(fresh.fogNoiseAmount));
+	CHECK(le.fogNoiseScale        == doctest::Approx(fresh.fogNoiseScale));
+	CHECK(le.fogBankDensity       == doctest::Approx(fresh.fogBankDensity));
+	CHECK(le.fogBankBaseY         == doctest::Approx(fresh.fogBankBaseY));
+	CHECK(le.fogBankThickness     == doctest::Approx(fresh.fogBankThickness));
+	CHECK(le.fogLocalLightScatter == doctest::Approx(fresh.fogLocalLightScatter));
+
+	he_test::removeQuiet(file);
+}
+
+// ── Seasons (Thema 330, docs/seasons-plan-2026-12-04.md) ─────────────────────
+TEST_CASE("Seasons: the season and the four seasons' sky table round-trip (JSON + binary)")
+{
+	HorizonWorld world;
+	const Entity sky = world.addSky();
+	auto& env = world.registry().get<EnvironmentComponent>(sky);
+	env.season = 2.75f;
+	for (int i = 0; i < kSeasonCount; ++i)
+	{
+		const float f = static_cast<float>(i);
+		env.seasonSky[i] = { 0.3f + 0.2f * f, 0.3f + 0.1f * f, glm::vec3(0.5f + 0.1f * f, 0.6f, 0.7f),
+		                     glm::vec3(0.9f, 0.8f - 0.1f * f, 0.7f), -0.2f + 0.1f * f };
+	}
+	env.seasonFadeLeft = 5.0f;   // a fade in flight is runtime state and must not survive
+	env.seasonTarget   = 3.5f;
+
+	const auto check = [&](const EnvironmentComponent& le)
+	{
+		CHECK(le.season == doctest::Approx(2.75f));
+		CHECK(le.seasonFadeLeft == 0.0f);
+		CHECK(le.seasonTarget == doctest::Approx(2.75f));
+		for (int i = 0; i < kSeasonCount; ++i)
+		{
+			CHECK(le.seasonSky[i].sunTilt     == doctest::Approx(env.seasonSky[i].sunTilt));
+			CHECK(le.seasonSky[i].daylight    == doctest::Approx(env.seasonSky[i].daylight));
+			CHECK(le.seasonSky[i].lightColor.x == doctest::Approx(env.seasonSky[i].lightColor.x));
+			CHECK(le.seasonSky[i].skyTint.y    == doctest::Approx(env.seasonSky[i].skyTint.y));
+			CHECK(le.seasonSky[i].cloudOffset == doctest::Approx(env.seasonSky[i].cloudOffset));
+		}
+	};
+
+	SceneSerializer ser;
+	SUBCASE("JSON")
+	{
+		const fs::path file = fs::temp_directory_path() / "he_test_seasons.hescene";
+		REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+		HorizonWorld loaded;
+		REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+		check(loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity()));
+		he_test::removeQuiet(file);
+	}
+	SUBCASE("binary / CBOR")
+	{
+		std::vector<uint8_t> blob;
+		REQUIRE(ser.saveToMemory(world, blob));
+		HorizonWorld loaded;
+		REQUIRE(ser.loadFromMemory(loaded, blob));
+		check(loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity()));
+	}
+}
+
+TEST_CASE("Seasons: a scene saved before seasons loads as summer, and summer changes nothing")
+{
+	const fs::path file = fs::temp_directory_path() / "he_test_seasons_legacy.hescene";
+	{
+		HorizonWorld world;
+		auto& env = world.registry().get<EnvironmentComponent>(world.addSky());
+		env.season = 3.0f;                       // would prove the strip failed if it survived
+		env.seasonSky[kSeasonSummer].daylight = 0.3f;
+		SceneSerializer ser;
+		REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+	}
+	{
+		std::ifstream in(file);
+		nlohmann::json scene; in >> scene; in.close();
+		bool stripped = false;
+		for (auto& e : scene["entities"])
+		{
+			if (!e.contains("components") || !e["components"].contains("environment")) continue;
+			nlohmann::json& c = e["components"]["environment"];
+			for (const char* key : { "season", "seasonSky" })
+			{
+				REQUIRE(c.contains(key));
+				c.erase(key);
+			}
+			stripped = true;
+		}
+		REQUIRE(stripped);
+		std::ofstream out(file);
+		out << scene.dump(2);
+	}
+
+	HorizonWorld loaded;
+	SceneSerializer ser;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const auto& le = loaded.registry().get<EnvironmentComponent>(loaded.environmentEntity());
+	CHECK(le.season == 1.0f);
+
+	// The summer entry is the identity: the sun arc's old constants, factors of one,
+	// nothing added. That is what keeps an old scene's picture bit for bit.
+	const SeasonSky summer = HE::seasonSkyAt(le, le.season);
+	CHECK(summer.sunTilt == 0.45f);
+	CHECK(summer.daylight == 0.5f);
+	CHECK(summer.lightColor == glm::vec3(1.0f));
+	CHECK(summer.skyTint == glm::vec3(1.0f));
+	CHECK(summer.cloudOffset == 0.0f);
+
+	// A broken table keeps the default of what is missing and holds the rest in range.
+	{
+		std::ifstream in(file);
+		nlohmann::json scene; in >> scene; in.close();
+		for (auto& e : scene["entities"])
+			if (e.contains("components") && e["components"].contains("environment"))
+			{
+				e["components"]["environment"]["season"] = -0.5;
+				e["components"]["environment"]["seasonSky"] = nlohmann::json::array(
+					{ { { "daylight", 7.0 } }, "nonsense" });
+			}
+		std::ofstream out(file);
+		out << scene.dump(2);
+	}
+	HorizonWorld broken;
+	REQUIRE(ser.load(broken, file, SerializeFormat::JSON));
+	const auto& be = broken.registry().get<EnvironmentComponent>(broken.environmentEntity());
+	CHECK(be.season == doctest::Approx(3.5f));
+	CHECK(be.seasonSky[kSeasonSpring].daylight == kSeasonDaylightMax);
+	CHECK(be.seasonSky[kSeasonSpring].sunTilt == defaultSeasonSky(kSeasonSpring).sunTilt);
+	CHECK(be.seasonSky[kSeasonSummer].daylight == 0.5f);
+	CHECK(be.seasonSky[kSeasonWinter].sunTilt == defaultSeasonSky(kSeasonWinter).sunTilt);
+
+	he_test::removeQuiet(file);
+}
+
+TEST_CASE("Seasons: the table acts on the renderer's settings, summer bit for bit not at all, the component never")
+{
+	EnvironmentComponent env;
+	env.timeOfDay     = 0.3f;
+	env.cloudCoverage = 0.4f;
+	const IRenderer::EnvironmentSettings summer = HE::makeEnvironmentSettings(env, 0.0f);
+	CHECK(summer.timeOfDay == env.timeOfDay);
+	CHECK(summer.sunColor == env.sunColor);
+	CHECK(summer.cloudCoverage == env.cloudCoverage);
+	CHECK(summer.sunTilt == 0.45f);
+	CHECK(summer.seasonLight == glm::vec3(1.0f));
+	CHECK(summer.skyTint == glm::vec3(1.0f));
+
+	env.season = 3.0f;
+	const SeasonSky w = env.seasonSky[kSeasonWinter];
+	const IRenderer::EnvironmentSettings winter = HE::makeEnvironmentSettings(env, 0.0f);
+	CHECK(winter.sunTilt == w.sunTilt);
+	CHECK(winter.skyTint == w.skyTint);
+	CHECK(winter.seasonLight == w.lightColor);
+	CHECK(winter.sunColor.r == doctest::Approx(env.sunColor.r * w.lightColor.r));
+	CHECK(winter.cloudCoverage == doctest::Approx(0.4f + w.cloudOffset));
+	CHECK(winter.timeOfDay < 0.3f);          // a short day: 0.3 is still before sunrise
+	CHECK(env.timeOfDay == 0.3f);            // the component keeps what was authored
+	CHECK(env.cloudCoverage == 0.4f);
+	env.cloudCoverage = 0.95f;
+	CHECK(HE::makeEnvironmentSettings(env, 0.0f).cloudCoverage == 1.0f);
+
+	// The sun's clock: noon and midnight stay, sunrise and sunset sit daylight/2 from noon.
+	for (float d : { kSeasonDaylightMin, 0.36f, 0.5f, 0.7f, kSeasonDaylightMax })
+	{
+		CAPTURE(d);
+		CHECK(HE::seasonDayTime(0.0f, d) == doctest::Approx(0.0f));
+		CHECK(HE::seasonDayTime(0.5f, d) == doctest::Approx(0.5f));
+		CHECK(HE::seasonDayTime(1.0f, d) == doctest::Approx(1.0f));
+		CHECK(HE::seasonDayTime(0.5f - 0.5f * d, d) == doctest::Approx(0.25f));
+		CHECK(HE::seasonDayTime(0.5f + 0.5f * d, d) == doctest::Approx(0.75f));
+		float last = -1.0f;
+		for (int i = 0; i <= 100; ++i)       // never runs backwards
+		{
+			const float t = HE::seasonDayTime(static_cast<float>(i) / 100.0f, d);
+			CHECK(t >= last);
+			last = t;
+		}
+	}
+	CHECK(HE::seasonDayTime(0.123f, 0.5f) == 0.123f);
+}
+
+TEST_CASE("Seasons: the year is a circle, for the value, the sky table and a fade")
+{
+	CHECK(wrapSeason(4.0f) == 0.0f);
+	CHECK(wrapSeason(4.2f) == doctest::Approx(0.2f));
+	CHECK(wrapSeason(-0.5f) == doctest::Approx(3.5f));
+	CHECK(wrapSeason(-1e-9f) < 4.0f);
+	CHECK(wrapSeason(std::numeric_limits<float>::quiet_NaN()) == 1.0f);
+	CHECK(wrapSeason(std::numeric_limits<float>::infinity()) == 1.0f);
+
+	EnvironmentComponent env;
+	// Winter blends back into spring, not into nothing.
+	const SeasonSky late = HE::seasonSkyAt(env, 3.5f);
+	CHECK(late.sunTilt == doctest::Approx(0.5f * (env.seasonSky[kSeasonWinter].sunTilt + env.seasonSky[kSeasonSpring].sunTilt)));
+	CHECK(HE::seasonSkyAt(env, 7.0f).daylight == env.seasonSky[kSeasonWinter].daylight);
+	CHECK(HE::seasonSkyAt(env, -3.0f).daylight == env.seasonSky[kSeasonSummer].daylight);
+
+	// A fade from late winter to early spring runs FORWARD through 4, one season long.
+	env.season = env.seasonLast = 3.5f;
+	HE::fadeSeason(env, 0.5f, 10.0f);
+	float last = 3.5f;
+	bool wentBack = false, crossed = false;
+	for (int i = 0; i < 100; ++i)
+	{
+		HE::tickSeason(env, 0.1f);
+		CHECK(env.season >= 0.0f);
+		CHECK(env.season < 4.0f);
+		if (env.season < last) { if (last - env.season > 2.0f) crossed = true; else wentBack = true; }
+		last = env.season;
+	}
+	CHECK(crossed);
+	CHECK_FALSE(wentBack);
+	CHECK(env.season == doctest::Approx(0.5f));
+	CHECK(env.seasonFadeLeft == 0.0f);
+	HE::tickSeason(env, 1.0f);
+	CHECK(env.season == doctest::Approx(0.5f));   // done means done
+
+	// The other way round: 0.5 to 3.5 runs backward, not through summer and autumn.
+	HE::fadeSeason(env, 3.5f, 1.0f);
+	HE::tickSeason(env, 0.5f);
+	CHECK((env.season < 0.1f || env.season > 3.9f));
+
+	// A season set while a fade runs ends the fade: the newer wish wins.
+	env.season = 2.0f;
+	HE::tickSeason(env, 0.25f);
+	CHECK(env.season == 2.0f);
+	HE::tickSeason(env, 5.0f);
+	CHECK(env.season == 2.0f);
+
+	// No time is no fade, and a setter's out-of-range value is folded by the next tick.
+	HE::fadeSeason(env, 3.0f, 0.0f);
+	CHECK(env.season == 3.0f);
+	env.season = 9.0f;
+	HE::tickSeason(env, 0.016f);
+	CHECK(env.season == doctest::Approx(1.0f));
 }
 
 TEST_CASE("Play-mode cycle: snapshot, clear, restore")
@@ -1931,6 +2293,9 @@ namespace
 		a.uiText.text     = "Press Start";
 		a.uiText.fontSize = 28.0f;
 		a.uiText.color    = { 0.1f, 0.2f, 0.3f, 0.4f };
+		a.uiText.font     = "Fonts/Orbitron-Bold.hasset";
+		// Transient: set to prove it is NOT written (must read back 0).
+		a.uiText.fontAtlasKey = 0xABCDu;
 		reg.emplace<UITextComponent>(panel, a.uiText);
 
 		a.uiImage.materialAssetId = HE::UUID::generate();
@@ -1946,6 +2311,21 @@ namespace
 		// The panel is switched off: the one component that is a tag rather
 		// than values, so the round trip has to bring back its presence.
 		HE::setEntityActive(reg, panel, false);
+
+		// A rock the landscape water foams around (Thema 232).
+		{
+			const Entity rock = world.createEntity("Rock");
+			reg.emplace<TransformComponent>(rock, TransformComponent{});
+			WaterObstacleComponent wo;
+			wo.enabled = false; wo.foam = 2.5f; wo.margin = 1.25f; wo.wake = 7.5f;
+			reg.emplace<WaterObstacleComponent>(rock, wo);
+			// …with a name plate hanging over it (WorldWidgetComponent).
+			WorldWidgetComponent plate;
+			plate.widgetAsset = "UI/NamePlate.hasset";
+			plate.offset = { 0.5f, 3.0f, 0.0f }; plate.maxDistance = 12.0f; plate.visible = false;
+			plate.pixelsPerMetre = 128.0f; plate.faceCamera = false; plate.lit = true;
+			reg.emplace<WorldWidgetComponent>(rock, plate);
+		}
 
 		return a;
 	}
@@ -2327,6 +2707,8 @@ namespace
 			CHECK(t->text     == a.uiText.text);
 			CHECK(t->fontSize == doctest::Approx(a.uiText.fontSize));
 			checkVec4(t->color, a.uiText.color);
+			CHECK(t->font == a.uiText.font);
+			CHECK(t->fontAtlasKey == 0u);   // baked key is per-session, re-resolved at extract
 		}
 		{
 			const auto* img = reg.try_get<UIImageComponent>(panel);
@@ -2346,6 +2728,19 @@ namespace
 		CHECK(reg.all_of<InactiveComponent>(panel));
 		CHECK_FALSE(HE::isEntityActiveSelf(reg, panel));
 		CHECK(HE::isEntityActiveSelf(reg, actor));
+		{
+			const Entity rock = findEntityByName(world, "Rock");
+			REQUIRE((rock != entt::null));
+			const auto* p = reg.try_get<WorldWidgetComponent>(rock);
+			REQUIRE(p != nullptr);
+			CHECK(p->widgetAsset == "UI/NamePlate.hasset");
+			checkVec3(p->offset, { 0.5f, 3.0f, 0.0f });
+			CHECK(p->pixelsPerMetre == doctest::Approx(128.0f));
+			CHECK_FALSE(p->faceCamera);
+			CHECK(p->lit);
+			CHECK(p->maxDistance == doctest::Approx(12.0f));
+			CHECK_FALSE(p->visible);
+		}
 	}
 }
 
@@ -2670,6 +3065,45 @@ TEST_CASE("Every component survives a round-trip with non-default values in ever
 	}
 }
 
+TEST_CASE("World Widget: a scene saved before the plate had a size and a facing still loads")
+{
+	HorizonWorld world;
+	const Entity e = world.createEntity("Sign");
+	WorldWidgetComponent ww;
+	ww.widgetAsset = "UI/Sign.hasset"; ww.pixelsPerMetre = 64.0f; ww.faceCamera = false; ww.lit = true;
+	world.registry().emplace<WorldWidgetComponent>(e, ww);
+	const fs::path file = fs::temp_directory_path() / "he_test_old_world_widget.hescene";
+	SceneSerializer ser;
+	REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+
+	// The old form: the block without the two keys, wherever the scene keeps it.
+	nlohmann::json scene;
+	{ std::ifstream in(file); in >> scene; }
+	int stripped = 0;
+	const std::function<void(nlohmann::json&)> strip = [&](nlohmann::json& j)
+	{
+		if (j.is_object() && j.contains("worldwidget"))
+			stripped += static_cast<int>(j["worldwidget"].erase("pixelsPerMetre") + j["worldwidget"].erase("faceCamera")
+			                             + j["worldwidget"].erase("lit"));
+		if (j.is_structured()) for (auto& child : j) strip(child);
+	};
+	strip(scene);
+	REQUIRE(stripped == 3);
+	{ std::ofstream out(file); out << scene; }
+
+	HorizonWorld loaded;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	const Entity sign = findEntityByName(loaded, "Sign");
+	REQUIRE((sign != entt::null));
+	const auto* p = loaded.registry().try_get<WorldWidgetComponent>(sign);
+	REQUIRE(p != nullptr);
+	CHECK(p->widgetAsset == "UI/Sign.hasset");
+	CHECK(p->pixelsPerMetre == doctest::Approx(WorldWidgetComponent{}.pixelsPerMetre));
+	CHECK(p->faceCamera);
+	CHECK_FALSE(p->lit);
+	he_test::removeQuiet(file);
+}
+
 TEST_CASE("NetworkComponent: the scene carries the authored levers and limits, never the session's ids")
 {
 	// The all-components fixture above proves the round trip; this pins the
@@ -2918,6 +3352,66 @@ TEST_CASE("A joint saved before the motor existed loads with no motor and no bre
 	CHECK(out->motorMaxForce == doctest::Approx(0.0f));
 	CHECK(out->breakForce    == doctest::Approx(0.0f));
 	CHECK_FALSE(out->collideConnected);
+}
+
+TEST_CASE("A UI text saved before it had a Font asset loads with the default font and keeps its text")
+{
+	// The "font" key was added to "uitext" after scenes already existed. Absent
+	// means the shared default UI font, which is what those scenes always showed.
+	// Written by hand-stripping the key, because the save path now writes it.
+	HorizonWorld world;
+	const Entity label = world.createEntity("Label");
+	world.addComponent(label, TransformComponent{});
+	{
+		UITextComponent t;
+		t.text     = "Score";
+		t.fontSize = 22.0f;
+		t.color    = { 0.9f, 0.8f, 0.7f, 1.0f };
+		t.font     = "Fonts/Orbitron-Bold.hasset";
+		world.registry().emplace<UITextComponent>(label, t);
+	}
+
+	const fs::path file = fs::temp_directory_path() / "he_test_uitext_pre_font.hescene";
+	SceneSerializer ser;
+	REQUIRE(ser.save(world, file, SerializeFormat::JSON));
+
+	nlohmann::json scene;
+	{
+		std::ifstream in(file);
+		REQUIRE(in.good());
+		in >> scene;
+	}
+	bool sawFont  = false;
+	bool stripped = false;
+	for (auto& e : scene["entities"])
+	{
+		auto comps = e.find("components");
+		if (comps == e.end() || !comps->contains("uitext")) continue;
+		sawFont  = (*comps)["uitext"].contains("font");
+		(*comps)["uitext"].erase("font");
+		stripped = true;
+	}
+	REQUIRE(stripped);
+	CHECK(sawFont);   // the new form does write it
+	{
+		std::ofstream out(file);
+		REQUIRE(out.good());
+		out << scene.dump(2);
+	}
+
+	HorizonWorld loaded;
+	REQUIRE(ser.load(loaded, file, SerializeFormat::JSON));
+	he_test::removeQuiet(file);
+	const Entity loadedLabel = findEntityByName(loaded, "Label");
+	REQUIRE(loadedLabel != Entity{ entt::null });
+
+	const auto* t = loaded.registry().try_get<UITextComponent>(loadedLabel);
+	REQUIRE(t != nullptr);
+	CHECK(t->font.empty());
+	CHECK(t->fontAtlasKey == 0u);
+	CHECK(t->text == "Score");
+	CHECK(t->fontSize == doctest::Approx(22.0f));
+	checkVec4(t->color, { 0.9f, 0.8f, 0.7f, 1.0f });
 }
 
 // ─── Parallel scene parse (Thema 153, Schritt 3) ─────────────────────────────
@@ -3180,4 +3674,46 @@ TEST_CASE("Scene CBOR bench: sequential against split decode, 200k entities" * d
         MESSAGE("CBOR " << bytes.size() / (1024 * 1024) << " MiB: sequential " << ms(t1 - t0)
                 << " ms, split " << ms(t2 - t1) << " ms in " << pieces << " pieces");
     }
+}
+
+// Backlog B item 15: an entity's tags (TagComponent) are the scene key "tags", a
+// sorted list. A scene saved before tags existed (no key) loads with none, and
+// a hand-written list is sorted and de-duplicated on the way in.
+#include <HorizonScene/Components/TagComponent.h>
+TEST_CASE("SceneSerializer: tags round-trip, and a scene without them loads with none")
+{
+	SceneSerializer ser;
+	HorizonWorld world;
+	const Entity coin = world.createEntity("Coin");
+	world.registry().emplace<TagComponent>(coin, TagComponent{ { "Coin", "Pickup" } });
+	const Entity plain = world.createEntity("Plain");
+	std::vector<uint8_t> blob;
+	REQUIRE(ser.saveToMemory(world, blob));
+
+	HorizonWorld loaded;
+	REQUIRE(ser.loadFromMemory(loaded, blob));
+	bool sawCoin = false;
+	for (auto [e, n] : loaded.registry().view<NameComponent>().each())
+	{
+		if (n.name == "Coin")
+		{
+			sawCoin = true;
+			REQUIRE(loaded.registry().all_of<TagComponent>(e));
+			CHECK(loaded.registry().get<TagComponent>(e).tags == std::vector<std::string>{ "Coin", "Pickup" });
+		}
+		if (n.name == "Plain") CHECK_FALSE(loaded.registry().all_of<TagComponent>(e));
+	}
+	CHECK(sawCoin);
+	CHECK(SceneSerializer::isKnownComponentKey("tags"));
+
+	// The old form: the entity's components with no "tags" key at all.
+	nlohmann::json old = nlohmann::json::from_cbor(ser.serializeEntityComponents(world, plain));
+	CHECK_FALSE(old.contains("tags"));
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	CHECK_FALSE(world.registry().all_of<TagComponent>(plain));
+	// A hand-written list: sorted, unique, empty names dropped.
+	old["tags"] = { "b", "a", "b", "" };
+	REQUIRE(ser.applyEntityComponents(world, plain, nlohmann::json::to_cbor(old)));
+	REQUIRE(world.registry().all_of<TagComponent>(plain));
+	CHECK(world.registry().get<TagComponent>(plain).tags == std::vector<std::string>{ "a", "b" });
 }

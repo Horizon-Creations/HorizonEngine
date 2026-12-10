@@ -118,7 +118,8 @@ void writeJoinRequest(BitWriter& w, const std::string& name,
                       const std::string& clientKey  = {},
                       std::uint16_t avatarSize = 0,
                       ParticipantColor wish = {},
-                      bool syncLargeAssets = false) {
+                      bool syncLargeAssets = false,
+                      const ProjectFingerprint& fingerprint = {}) {
     w.writeUInt16(kCollabProtocolVersion);
     w.writeString(name);
     w.writeString(projectKey);
@@ -130,6 +131,11 @@ void writeJoinRequest(BitWriter& w, const std::string& name,
     w.writeByte(wish.g);
     w.writeByte(wish.b);
     w.writeBool(syncLargeAssets);
+    // v18: the project fingerprint closes the request. The default is the empty one an
+    // editor without a project sends: no assets, no sketch.
+    w.writeUInt32(fingerprint.assetCount);
+    w.writeByte(static_cast<std::uint8_t>(fingerprint.sketch.size()));
+    for (const std::uint64_t h : fingerprint.sketch) w.writeUInt64(h);
 }
 
 int colorDistSq(const ParticipantColor& a, const ParticipantColor& b) {
@@ -1807,7 +1813,9 @@ namespace {
 // with a project identity on each side.
 std::unique_ptr<Pair> makeProjectPair(const std::string& hostKey,
                                       const std::string& hostLabel,
-                                      const std::string& clientKey)
+                                      const std::string& clientKey,
+                                      const ProjectFingerprint& hostFp = {},
+                                      const ProjectFingerprint& clientFp = {})
 {
     auto p = std::make_unique<Pair>();
     auto [a, b] = LoopbackTransport::createPair();
@@ -1820,9 +1828,11 @@ std::unique_ptr<Pair> makeProjectPair(const std::string& hostKey,
     hostCfg.displayName  = "Anna";
     hostCfg.projectKey   = hostKey;
     hostCfg.projectLabel = hostLabel;
+    hostCfg.projectFingerprint = hostFp;
     CollabSession::Config clientCfg;
     clientCfg.displayName = "Bob";
     clientCfg.projectKey  = clientKey;
+    clientCfg.projectFingerprint = clientFp;
 
     p->host   = std::make_unique<CollabSession>(p->hostNet.get(),   NetRole::Host,   hostCfg);
     p->client = std::make_unique<CollabSession>(p->clientNet.get(), NetRole::Client, clientCfg);
@@ -3544,95 +3554,125 @@ TEST_CASE("LanBeacon: the browser carries the flag through to the row the panel 
     CHECK(b.sessions()[0].address == "192.168.1.61");
 }
 
-// ── Landscape patches ────────────────────────────────────────────────────────
+// ─── Project fingerprint ─────────────────────────────────────────────────────
+// The manifest id says two editors MEAN the same project; the fingerprint says
+// whether their files agree. Two failures it exists for: a copy of a project that
+// kept the id but is another project (a template, a "Save As"), and the same
+// project whose id was minted separately on one machine.
 
-TEST_CASE("CollabSession: a landscape patch reaches the host, and comes back to its sender as its echo")
+namespace {
+// A project of `count` assets whose ids are `firstId`, `firstId + 1`, …
+ProjectFingerprint projectOf(std::uint64_t firstId, std::uint32_t count)
 {
-    auto p = makePair();
-    p->hostState.data = makeBlob(64);
-    p->pump();
-    REQUIRE(p->client->isJoined());
+    std::vector<std::uint64_t> hashes;
+    for (std::uint32_t i = 0; i < count; ++i)
+        hashes.push_back(ProjectFingerprint::fold(0xABCD0000u, firstId + i));
+    return ProjectFingerprint::fromHashes(std::move(hashes));
+}
+} // namespace
 
-    // No lock on this channel: a host holding the landscape does not stop it.
-    constexpr std::uint64_t kLandscape = 0xABCDull;
-    REQUIRE(p->host->requestLock(kLandscape));
-    p->pump(4);
-
-    std::vector<CollabSession::TerrainPatch> hostGot;
-    std::vector<std::pair<CollabSession::TerrainPatch, bool>> clientGot;
-    p->host->onTerrainPatch([&](ParticipantId, const CollabSession::TerrainPatch& t, bool own) {
-        CHECK_FALSE(own);   // the host never hears its own
-        hostGot.push_back(t);
-    });
-    p->client->onTerrainPatch([&](ParticipantId, const CollabSession::TerrainPatch& t, bool own) {
-        clientGot.push_back({ t, own });
-    });
-
-    CollabSession::TerrainPatch t;
-    t.netId = kLandscape;
-    t.seq   = 7;
-    t.field = 1 | 0x80;
-    t.res   = 65;
-    t.x0 = 3; t.z0 = 4; t.w = 5; t.h = 2;
-    t.bytes = makeBlob(5 * 2 * 4);
-    REQUIRE(p->client->sendTerrainPatch(t));
-    p->pump(4);
-
-    REQUIRE(hostGot.size() == 1);
-    CHECK(hostGot[0].netId == kLandscape);
-    CHECK(hostGot[0].field == t.field);
-    CHECK(hostGot[0].res == 65);
-    CHECK(hostGot[0].x0 == 3);
-    CHECK(hostGot[0].z0 == 4);
-    CHECK(hostGot[0].w == 5);
-    CHECK(hostGot[0].h == 2);
-    CHECK(hostGot[0].bytes == t.bytes);
-    REQUIRE(clientGot.size() == 1);
-    CHECK(clientGot[0].second);              // its own, back from the host
-    CHECK(clientGot[0].first.seq == 7);
-
-    // The host's own goes to the client as a peer's.
-    CollabSession::TerrainPatch h = t;
-    h.seq = 1;
-    REQUIRE(p->host->sendTerrainPatch(h));
-    p->pump(4);
-    REQUIRE(clientGot.size() == 2);
-    CHECK_FALSE(clientGot[1].second);
-    CHECK(clientGot[1].first.bytes == h.bytes);
-    CHECK(hostGot.size() == 1);
+TEST_CASE("ProjectFingerprint: the overlap estimate follows the real overlap")
+{
+    // The same set of 500 assets is the same project.
+    CHECK(ProjectFingerprint::overlap(projectOf(0, 500), projectOf(0, 500)) == doctest::Approx(1.0));
+    // Two projects with nothing in common.
+    CHECK(ProjectFingerprint::overlap(projectOf(0, 500), projectOf(10000, 500)) == doctest::Approx(0.0));
+    // 90% shared (450 of 500 in common, 50 each on the sides): Jaccard 450/550 = 0.82.
+    const double mostly = ProjectFingerprint::overlap(projectOf(0, 500), projectOf(50, 500));
+    CHECK(mostly > 0.6);
+    CHECK(mostly < 1.0);
+    // Half shared: Jaccard 250/750 = 0.33 — clearly between the two thresholds.
+    const double half = ProjectFingerprint::overlap(projectOf(0, 500), projectOf(250, 500));
+    CHECK(half > ProjectFingerprint::kDivergedBelow);
+    CHECK(half < ProjectFingerprint::kSameContentAtLeast);
+    // A project too small to say anything about itself is not compared at all.
+    CHECK(ProjectFingerprint::overlap(projectOf(0, 3), projectOf(0, 3)) == doctest::Approx(-1.0));
+    CHECK(ProjectFingerprint::overlap(projectOf(0, 500), ProjectFingerprint{}) == doctest::Approx(-1.0));
+    // A sketch is bounded however large the project is.
+    CHECK(projectOf(0, 5000).sketch.size() == ProjectFingerprint::kSketchSize);
+    CHECK(projectOf(0, 5000).assetCount == 5000);
 }
 
-TEST_CASE("CollabSession: a cleared grid is a patch with no bytes, and an oversize one is not sent")
+TEST_CASE("CollabSession: the same id with a different set of assets is refused as a diverged project")
 {
-    CollabSession::Config small;
-    small.maxSnapshotBytes = 1024;
-    auto p = makePair("Anna", "Bob", small, small);
+    auto p = makeProjectPair("proj-aaa", "Template", "proj-aaa",
+                             projectOf(0, 400), projectOf(100000, 400));
     p->hostState.data = makeBlob(64);
+
+    JoinRejectReason reason = JoinRejectReason::None;
+    std::string      detail;
+    p->client->onJoinRejected([&](JoinRejectReason r, const std::string& d) { reason = r; detail = d; });
     p->pump();
-    REQUIRE(p->client->isJoined());
 
-    int arrived = 0;
-    bool emptyArrived = false;
-    p->host->onTerrainPatch([&](ParticipantId, const CollabSession::TerrainPatch& t, bool) {
-        ++arrived;
-        emptyArrived = emptyArrived || t.bytes.empty();
-    });
+    CHECK_FALSE(p->client->isJoined());
+    CHECK(reason == JoinRejectReason::ProjectDiverged);
+    CHECK(detail == "Template");
+    CHECK(p->clientState.applyCalls == 0);   // the scene never went over
+}
 
-    CollabSession::TerrainPatch clear;
-    clear.netId = 5;
-    clear.field = 1 | 0x80;   // res 0, no rectangle, no bytes
-    REQUIRE(p->client->sendTerrainPatch(clear));
+TEST_CASE("CollabSession: different ids but the same assets is told apart from a different project")
+{
+    auto p = makeProjectPair("proj-aaa", "Shooter", "proj-minted-here",
+                             projectOf(0, 400), projectOf(0, 400));
+    p->hostState.data = makeBlob(64);
 
-    CollabSession::TerrainPatch big;
-    big.netId = 5;
-    big.bytes = makeBlob(2048);
-    CHECK_FALSE(p->client->sendTerrainPatch(big));
+    JoinRejectReason reason = JoinRejectReason::None;
+    p->client->onJoinRejected([&](JoinRejectReason r, const std::string&) { reason = r; });
+    p->pump();
 
-    CollabSession::TerrainPatch noId;
-    noId.bytes = makeBlob(16);
-    CHECK_FALSE(p->client->sendTerrainPatch(noId));
+    CHECK_FALSE(p->client->isJoined());
+    // Not ProjectMismatch: "open another project" is the wrong advice, the user has the right one.
+    CHECK(reason == JoinRejectReason::ProjectIdMismatch);
+}
 
-    p->pump(4);
-    CHECK(arrived == 1);
-    CHECK(emptyArrived);
+TEST_CASE("CollabSession: different ids and different assets is still a plain project mismatch")
+{
+    auto p = makeProjectPair("proj-aaa", "Shooter", "proj-bbb",
+                             projectOf(0, 400), projectOf(100000, 400));
+    p->hostState.data = makeBlob(64);
+
+    JoinRejectReason reason = JoinRejectReason::None;
+    p->client->onJoinRejected([&](JoinRejectReason r, const std::string&) { reason = r; });
+    p->pump();
+    CHECK(reason == JoinRejectReason::ProjectMismatch);
+}
+
+TEST_CASE("CollabSession: a collaborator who is a few assets ahead is not a different project")
+{
+    // The ordinary state of two people on one project: one has made a few things
+    // the other has not pulled yet.
+    auto p = makeProjectPair("proj-aaa", "Shooter", "proj-aaa",
+                             projectOf(0, 400), projectOf(30, 400));
+    p->hostState.data = makeBlob(64);
+
+    bool rejected = false;
+    p->client->onJoinRejected([&](JoinRejectReason, const std::string&) { rejected = true; });
+    p->pump();
+
+    CHECK_FALSE(rejected);
+    CHECK(p->client->isJoined());
+}
+
+TEST_CASE("CollabSession: a project too small to fingerprint is judged by its id alone")
+{
+    // A fresh project has a handful of assets; its content says nothing yet.
+    auto same = makeProjectPair("proj-aaa", "New", "proj-aaa", projectOf(0, 5), projectOf(900, 5));
+    same->hostState.data = makeBlob(64);
+    same->pump();
+    CHECK(same->client->isJoined());
+
+    auto other = makeProjectPair("proj-aaa", "New", "proj-bbb", projectOf(0, 5), projectOf(0, 5));
+    other->hostState.data = makeBlob(64);
+    JoinRejectReason reason = JoinRejectReason::None;
+    other->client->onJoinRejected([&](JoinRejectReason r, const std::string&) { reason = r; });
+    other->pump();
+    CHECK(reason == JoinRejectReason::ProjectMismatch);
+}
+
+TEST_CASE("assetUuidSubject: stable, asset-space, and not tied to a path")
+{
+    const std::uint64_t a = assetUuidSubject(1, 2);
+    CHECK(a == assetUuidSubject(1, 2));
+    CHECK(a != assetUuidSubject(1, 3));
+    CHECK((a >> 63) == 1);   // never an entity handle
 }

@@ -38,7 +38,7 @@ struct HE_API ProjectConfig {
     // LOUD warning instead of a silent slowdown.
     bool         horizonCodeCompiled = false;
     // Content-relative path of the project's default SaveGameTemplate asset —
-    // what save.create() bases a new save on (see HE::api::save). Empty = the
+    // what save.create() bases a new save on (see HE::impl::save). Empty = the
     // project defined none (v2 configs load as empty).
     std::string  defaultSaveTemplate;
 
@@ -49,10 +49,10 @@ struct HE_API ProjectConfig {
     // changed. Rides in the existing flags word, so the file format does not
     // move and an older runtime simply ignores the bit.
     bool         appMode = false;
-    // advancedShaderEffects: may this project use material graphs on its UI
-    // ("Schicht 1")? Off means the editor never offered a material asset, so
-    // nothing references one, and the runtime can be built without a shader
-    // compiler. Default TRUE — a game always has them, which is also why the
+    // advancedShaderEffects: does this build carry a GPU renderer? Off, it is
+    // the software renderer and the runtime is built without a shader compiler;
+    // its widget materials ("Schicht 1") run on the CPU (HE::MatCpuProgram), and
+    // the editor only offered the nodes that can. Default TRUE — a game always has them, which is also why the
     // flags bit stores the NEGATION: a config written before this existed has
     // the bit clear and must read back as enabled.
     bool         advancedShaderEffects = true;
@@ -76,7 +76,7 @@ struct HE_API ProjectConfig {
     //
     // allowFiles is about what a SCRIPT may name on its own. A path the person
     // using the app picked in a file dialog is granted for that session either
-    // way — the choosing is the permission (HE::api::fs::grantPath).
+    // way — the choosing is the permission (HE::impl::fs::grantPath).
     bool         allowFiles     = false;
     bool         allowProcesses = false;
     bool         allowNetwork   = false;   // reserved for `http` (Welle 3)
@@ -119,6 +119,9 @@ struct HE_API ProjectConfig {
     // above: default-constructed (no buses) leaves the tail out of the file.
     HE::AudioBusConfig audioBuses;
 };
+
+// Themes are an application feature (the editor's twin: ProjectManager.h).
+inline bool projectSupportsThemes(const ProjectConfig& c) { return c.appMode; }
 
 class HE_API ProjectConfigLoader {
 public:

@@ -1,5 +1,6 @@
 #pragma once
 #include <Types/Defines.h>
+#include "QualitySettings.h"   // shadows, graphics and the quality presets (no JSON, SDK-safe)
 #include <nlohmann/json_fwd.hpp>
 #include <glm/vec3.hpp>
 #include <cstdint>
@@ -53,6 +54,9 @@ namespace HE {
 //   graphics        the graphics half of that config.json, and the editor viewport's
 //                   look, when `graphics.enabled` (see ProjectGraphics).
 //   input           the game's gamepad deadzones when `input.enabled`.
+//   rvt             the Runtime Virtual Texture's tuning (pool, texel size, radii, paint budget,
+//                   native near view). On/off is the global switch since RVT 2.0 (Thema 335): an
+//                   old file's "rvt.enabled" is read past.
 //   anticheat       the host's AntiCheatService (HorizonScene) — thresholds,
 //                   what happens per level, the game's value rules.
 //   multiplayer     NetGameSession::setProjectDefaults — the port, the seats,
@@ -85,37 +89,37 @@ struct HE_API ProjectGameSettings
     // text and deliberately NOT the bundle version: that lives in the .heproj
     // and never reaches the runtime, and a subtitle somebody typed is honest.
     std::string splashSubtitle;
-};
 
-struct HE_API ProjectShadowSettings
-{
-    // Directional-light cascaded shadow maps (Metal + OpenGL). Defaults are the
-    // constants RenderExtractor::extract has always fit its cascades with.
-    // The road to the renderer: the editor (and the packaged game) push these
-    // as IRenderer::ShadowSettings every frame; the backend hands distance /
-    // count / lambda / resolution to its RenderExtractor and the bias pair to
-    // its shaders. Backends without cascades (D3D11/D3D12/Vulkan, still on one
-    // whole-scene map) ignore the push and draw as they always have.
-    float distance     = 250.0f;   // metres of shadow coverage from the camera
-    int   cascadeCount = 3;        // 1..kMaxCascades
-    int   resolution   = 2048;     // texels per cascade edge, a power of two
-    float splitLambda  = 0.5f;     // 0 = uniform splits, 1 = logarithmic
-    // The receiver-side depth bias, as the CSM shaders (GL kUnlitFS, Metal
-    // shadowFactor, the material library's heCsmShadow) spell it:
-    //   bias = clamp(slopeBias * tan(acos(N·L)), minBias, 0.02) * (cascade + 1)
-    // Defaults are the literals those shaders carried before this existed.
-    float slopeBias    = 0.0008f;
-    float minBias      = 0.0002f;
+    // ── Static entities ──────────────────────────────────────────────────────
+    // The export packs which meshes never change at run time (no script, animation, physics body, ...)
+    // beside each scene, and the shipped game extracts those from a flat block instead of walking
+    // their entities every frame (docs/entity-cooking-export-2026-11-17.md). Only the EXPORT and the
+    // game act on it: the editor never cooks unless HE_COOK_STATIC=1 asks, and a pack exported with it
+    // off is drawn exactly as before. On by default; a project file written before the key existed
+    // therefore loads with it on, too.
+    bool        cookStaticEntities = true;
 
-    // 3, not ShadowData::kMaxCascades (4): every cascade consumer — the GL
-    // shader's CSM_CASCADES, Metal's SceneUniforms::cascadeVP[3], the
-    // material library's append-only Lighting::csmVP[3] — is built for three,
-    // and the panel must not offer a fourth the renderer would silently drop.
-    // A fourth cascade is a renderer change, and this ceiling moves with it.
-    static constexpr int   kMaxCascades   = 3;
-    static constexpr int   kMinResolution = 256;
-    static constexpr int   kMaxResolution = 8192;
-    static constexpr float kMaxDistance   = 5000.0f;
+    // ── Local players (couch co-op) ──────────────────────────────────────────
+    // How many players share this machine. The engine makes one Player per local
+    // player at the start of play (PlayerHost): with ONE Player class, that many
+    // instances of it; with several, at least one per class. Player N reads the
+    // pad slot N, player 1 also keyboard and mouse. 1 = single player, which is
+    // what every project made before the key existed loads as.
+    int         localPlayers = 1;
+    static constexpr int kMaxLocalPlayers = 8;
+
+    // ── Fixed tick ───────────────────────────────────────────────────────────
+    // Every object's onFixedTick (HE::runFixedTicks) runs at this step, in game
+    // seconds, in the game and the editor's Play: as many whole steps as a frame
+    // holds, at most maxFixedSteps of them (times the time scale); what is left
+    // over the cap is dropped, not carried. The defaults are what the removed
+    // ApplicationConfig fed the C++ game logic's fixed update, so a project
+    // file without the keys ticks as before.
+    float       fixedTimestep = 1.0f / 60.0f;   // s
+    int         maxFixedSteps = 5;
+    static constexpr float kMinFixedTimestep = 0.001f;
+    static constexpr float kMaxFixedTimestep = 1.0f;
+    static constexpr int   kMaxFixedSteps    = 100;
 };
 
 struct HE_API ProjectPhysicsSettings
@@ -191,74 +195,6 @@ struct HE_API ProjectRenderDefaults
     static constexpr int kMaxWindowEdge = 16384;
 };
 
-// ─── Graphics ─────────────────────────────────────────────────────────────────
-// How the game LOOKS: anti-aliasing, post-processing, reflections, global
-// illumination and the render path. Until now these lived in the editor's own
-// config.json — one set for every project on the machine — and the exporter
-// wrote that set into every build ("the graphics half is the editor's live
-// configuration"). Two projects therefore shared their bloom, and what a game
-// looked like depended on who exported it. Here they travel with the project.
-//
-// `enabled` false (the default) IS that old behaviour, so a project without
-// this block ships exactly what it always did: the exporting editor's values,
-// and the editor's viewport previews with the user's own. `enabled` true makes
-// the values below the project's word — the export writes them, and the
-// viewport follows them unless the user chose "my own values" for the preview
-// (Preferences ▸ Viewport Quality).
-//
-// One list, expanded where a struct, a comparison, the file and the editor's
-// config need it, so a field is added in exactly one place. Columns: type,
-// member (also the key in the file), default, the EditorConfig member it
-// mirrors, lowest and highest accepted value (ignored for bool).
-#define HE_PROJECT_GRAPHICS_FIELDS(X) \
-    /* Quality */ \
-    X(int,   renderPath,                 0,     RenderPath,                0.0,    1.0) \
-    X(int,   antiAliasing,               1,     AntiAliasing,              0.0,    4.0) \
-    X(float, aaSharpness,                0.35f, AASharpness,               0.0,    1.0) \
-    X(float, renderScale,                1.0f,  RenderScale,               0.25,   2.0) \
-    X(bool,  specularAA,                 true,  SpecularAA,                0.0,    1.0) \
-    X(float, specularAAStrength,         1.0f,  SpecularAAStrength,        0.0,    2.0) \
-    X(bool,  occlusionCulling,           false, OcclusionCulling,          0.0,    1.0) \
-    X(bool,  gpuParticles,               true,  GpuParticles,              0.0,    1.0) \
-    /* Post-processing */ \
-    X(bool,  bloomEnabled,               true,  BloomEnabled,              0.0,    1.0) \
-    X(float, bloomThreshold,             1.0f,  BloomThreshold,            0.0,    10.0) \
-    X(float, bloomIntensity,             0.6f,  BloomIntensity,            0.0,    5.0) \
-    X(bool,  ssaoEnabled,                true,  SSAOEnabled,               0.0,    1.0) \
-    X(float, ssaoRadius,                 0.5f,  SSAORadius,                0.01,   10.0) \
-    X(float, ssaoIntensity,              1.0f,  SSAOIntensity,             0.0,    1.0) \
-    X(int,   ssaoMethod,                 0,     SSAOMethod,                0.0,    2.0) \
-    X(bool,  dofEnabled,                 false, DoFEnabled,                0.0,    1.0) \
-    X(float, dofFocusDistance,           10.0f, DoFFocusDistance,          0.1,    1000.0) \
-    X(float, dofFocusRange,              4.0f,  DoFFocusRange,             0.0,    1000.0) \
-    X(float, dofAperture,                2.8f,  DoFAperture,               1.0,    22.0) \
-    X(bool,  motionBlurEnabled,          false, MotionBlurEnabled,         0.0,    1.0) \
-    X(float, motionBlurIntensity,        0.5f,  MotionBlurIntensity,       0.0,    2.0) \
-    X(float, motionBlurMax,              24.0f, MotionBlurMax,             0.0,    128.0) \
-    /* Reflections and global illumination */ \
-    X(bool,  ssrEnabled,                 false, SSREnabled,                0.0,    1.0) \
-    X(float, ssrIntensity,               1.0f,  SSRIntensity,              0.0,    2.0) \
-    X(float, ssrMaxRoughness,            0.6f,  SSRMaxRoughness,           0.0,    1.0) \
-    X(int,   ssrQuality,                 1,     SSRQuality,                0.0,    2.0) \
-    X(bool,  giEnabled,                  false, GlobalIlluminationEnabled, 0.0,    1.0) \
-    X(float, giIndirectIntensity,        1.0f,  GIIndirectIntensity,       0.0,    5.0) \
-    X(float, giLightRadius,              0.5f,  GILightRadius,             0.0,    10.0) \
-    X(int,   giShadowQuality,            1,     GIShadowQuality,           0.0,    2.0) \
-    X(bool,  giReflectionsEnabled,       false, GIReflectionsEnabled,      0.0,    1.0) \
-    X(float, giReflIntensity,            1.0f,  GIReflIntensity,           0.0,    2.0) \
-    X(float, giReflMaxRoughness,         0.6f,  GIReflMaxRoughness,        0.0,    1.0) \
-    X(int,   giReflQuality,              1,     GIReflQuality,             0.0,    2.0) \
-    X(int,   giReflBounces,              1,     GIReflBounces,             1.0,    4.0) \
-    X(bool,  giReflBlur,                 false, GIReflBlur,                0.0,    1.0)
-
-struct HE_API ProjectGraphics
-{
-    bool enabled = false;
-#define HE_X(T, name, def, editorName, lo, hi) T name = def;
-    HE_PROJECT_GRAPHICS_FIELDS(HE_X)
-#undef HE_X
-};
-
 // ─── Input ────────────────────────────────────────────────────────────────────
 // The gamepad deadzones the GAME uses. They were the editor's (config.json),
 // which is what the game in the editor read and the exported game did not: what
@@ -270,6 +206,38 @@ struct HE_API ProjectInputSettings
     float triggerDeadzone = 0.05f;
 
     static constexpr float kMaxDeadzone = 0.9f;
+};
+
+// ─── Runtime Virtual Texture (Thema 333, docs/rvt-design-2026-11-04.md) ───────────────────────────────────
+// The landscape material rendered once into pages of a shared pool, then only read; the shader that paints it runs
+// when something changes. Whether it is on at all is the global switch (Preferences > Rendering, the game's config.json;
+// RvtLandscape::wanted, Thema 335): this is the project's tuning of it.
+struct HE_API ProjectRvtSettings
+{
+    // The pool: pages of 136 px, three layers each (BaseColor, Normal, Surface), 222 KB a page. Changing it rebuilds the
+    // pool and repaints every page.
+    int   poolPages         = 512;       // 108 MB
+    // The finest level: metres of ground per texel of a page. Changing it rebuilds the pool.
+    float metersPerTexel    = 0.25f;
+    // Pages at the finest level are kept within this radius of the camera (metres). Changes live, without a rebuild.
+    float nearRadiusM       = 64.0f;
+    // How many pages one frame may paint: the budget that spreads a fill or a stroke's repaint over frames.
+    int   maxPagesPerFrame  = 8;
+    // Native near view: the ground closer than the distance where a finest-level texel covers one pixel keeps its own material
+    // (as sharp as the material is); only the rest is drawn from pages. Live, no rebuild. Off by default: the tile landscape's
+    // patches are 128 m and larger and change material whole, so the near view takes far more ground off the pages than the
+    // radius (2.7 ms of 12.7 at 1600 x 900 on an M5).
+    bool  tileNativeNear    = false;
+
+    // One declaration a line: MSVC refuses a second name after a comma in a dllexport class (C2487).
+    static constexpr int   kMinPoolPages     = 64;
+    static constexpr int   kMaxPoolPages     = 2048;
+    static constexpr float kMinTexel         = 0.01f;   // ~1.5 cm is the finest preset; the page table is kept page by page
+    static constexpr float kMaxTexel         = 4.0f;
+    static constexpr float kMinRadius        = 8.0f;
+    static constexpr float kMaxRadius        = 5000.0f;
+    static constexpr int   kMinPagesPerFrame = 1;
+    static constexpr int   kMaxPagesPerFrame = 64;
 };
 
 // ─── Anti-cheat ───────────────────────────────────────────────────────────────
@@ -510,7 +478,9 @@ struct HE_API ProjectSettings
     ProjectPhysicsSettings       physics;
     ProjectRenderDefaults        renderDefaults;
     ProjectGraphics              graphics;
+    ProjectAutoQuality           autoQuality;
     ProjectInputSettings         input;
+    ProjectRvtSettings           rvt;
     ProjectAntiCheatSettings     antiCheat;
     ProjectMultiplayerSettings   multiplayer;
     ProjectSourceControlSettings sourceControl;

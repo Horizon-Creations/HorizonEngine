@@ -104,8 +104,8 @@ struct RenderObject {
     // resolves. Per-OBJECT, not per-material: two landscapes can share one
     // material and still paint independently.
     HE::UUID     weightmapTextureId;
-    // Mean of that weightmap over the whole landscape (TerrainComponent::
-    // avgLayerWeights). The rasterizer samples the real texel and never needs
+    // Mean of that weightmap over the whole landscape. The rasterizer samples the
+    // real texel and never needs
     // this; a consumer that shades per INSTANCE with no texel at all (the DDGI
     // probe bounce) blends the material's per-layer colours by this mean instead
     // of reflecting one arbitrary layer. { 1, 0, 0, 0 } (= layer 0, the shader's
@@ -116,9 +116,6 @@ struct RenderObject {
     // the paint per texel, instead of settling for the mean above (a mirrored
     // hillside would otherwise be one flat colour). See GiLandscape.h.
     int32_t      landscapeIndex = -1;
-    // A piece of a landscape (TerrainChunkComponent). The GI sun-shadow kernel traces the
-    // landscape's height field instead of these meshes when one is available.
-    bool         terrainChunk = false;
     // Foliage cluster. -1 = an ordinary object, one entity = one entry. >= 0 = this
     // ONE object stands for a whole run of instances (one bucket of a foliage layer):
     // the index into RenderWorld::instanceBlocks that holds their storage, range and

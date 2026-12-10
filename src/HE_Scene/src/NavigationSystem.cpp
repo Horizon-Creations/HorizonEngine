@@ -8,7 +8,7 @@
 #include <HorizonScene/Components/HierarchyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/LODComponent.h>
-#include <HorizonScene/Components/WaterSurfaceComponent.h>
+#include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/RigidBodyComponent.h>
 #include <HorizonScene/Components/ColliderComponent.h>
 #include <HorizonScene/Components/CharacterControllerComponent.h>
@@ -131,7 +131,7 @@ std::size_t NavigationSystem::collectStaticGeometry(HorizonWorld& world, Content
         if (!mc.visible) continue;
         // Water is something you wade through or swim in, not walk on: the sheet
         // at a lake's level must not make the lake a walkable floor.
-        if (reg.all_of<WaterSurfaceComponent>(e)) continue;
+        if (const auto* px = reg.try_get<LandscapeProxyComponent>(e); px && px->kind == LandscapeProxyComponent::Kind::Water) continue;
         if (const auto* col = reg.try_get<ColliderComponent>(e); col && col->isTrigger) continue;
         if (movesAtRuntime(reg, e)) continue;
 
@@ -510,7 +510,7 @@ bool NavigationSystem::moveTo(HorizonWorld& world, entt::entity e, const glm::ve
     if (!agent)
     {
         HE_LOG_THROTTLE(Nav, Warning, 5.0,
-                        "Entity %u: nav.moveTo did nothing — the entity has no Nav Agent "
+                        "Entity %u: Gameplay.Navigation.moveTo did nothing — the entity has no Nav Agent "
                         "component", static_cast<std::uint32_t>(e));
         return false;
     }
@@ -528,8 +528,8 @@ bool NavigationSystem::moveTo(HorizonWorld& world, entt::entity e, const glm::ve
     {
         if (!nmc || !nmc->navQuery)
             HE_LOG_THROTTLE(Nav, Warning, 5.0, "%s",
-                            nmc ? "nav.moveTo failed: the scene's NavMesh is not baked"
-                                : "nav.moveTo failed: the scene has no NavMesh entity");
+                            nmc ? "Gameplay.Navigation.moveTo failed: the scene's NavMesh is not baked"
+                                : "Gameplay.Navigation.moveTo failed: the scene has no NavMesh entity");
         // Stopped rather than left walking: an agent told to go somewhere new
         // must not keep walking to the old place as if nothing was said. The
         // next update() releases the character's velocity.

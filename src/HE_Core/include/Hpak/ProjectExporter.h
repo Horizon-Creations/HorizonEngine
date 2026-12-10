@@ -173,10 +173,31 @@ struct HE_API ExportSettings {
     // quietly overrule it. Empty = nothing copied and nothing removed (a tool
     // packing a bare directory).
     std::filesystem::path projectSettingsFile;
+    // Loose files that ship beside the pak in the data folder: a world-scale landscape's tile pack is read by seeking and can be gigabytes,
+    // so it is not an asset of the pak. `dest` is relative to the data folder (forward slashes, no "..", no leading slash). `afterCopy`
+    // runs on the COPY, in the export's thread, and may change it (the landscape appends its HLOD table); a false return fails the export.
+    // Not part of a profile: the editor fills it per export from the scenes it serializes.
+    struct DataFile {
+        std::filesystem::path source;
+        std::string           dest;
+        std::function<bool(const std::filesystem::path& copied, std::string& error)> afterCopy;
+    };
+    std::vector<DataFile> dataFiles;
     // Glob patterns (relative to contentDir, forward slashes) for assets to skip
     // when packing — e.g. "Debug/*", "*_test.hasset". Engine defaults are matched
     // with their "Engine/" prefix. See Hpak::PackSettings.
     std::vector<std::string> excludePatterns;
+    // Pack only the assets the game reaches (Hpak/ReachFilter.h): from the startup scene, the
+    // scenes something loads, the manifest, GameInstance and scripts, and the engine's implicit
+    // needs. An asset nothing reachable names is left out, and so is one only another unreached
+    // asset names. `alwaysIncludePatterns` (globs on the addressed path, like excludePatterns)
+    // are roots too, for the assets a script builds a path for at run time.
+    // Off here (a caller that hands over loose assets and no scene wants them all); the editor
+    // passes the export profile's setting, which is on by default.
+    bool onlyReferenced = false;
+    std::vector<std::string> alwaysIncludePatterns;
+    // One line for what the filter left out. Same thread rule as `progress`.
+    std::function<void(const std::string&)> onNotice;
     // Incremental packing: reuse the stored (compressed + encrypted) bytes of
     // unchanged assets from the previous export at the same outputDir, keyed by
     // the hash of each asset's rewritten blob (persisted in a
@@ -196,6 +217,17 @@ struct HE_API ExportSettings {
     // Hpak::PackSettings::textureQuality). Fast is what every export did before
     // the knob existed.
     uint8_t textureQuality = 0;
+    // Also block-compress texture ARRAYS (Hpak::PackSettings::cookTextureArrays). The GI
+    // landscape colours of such an array come from means baked at pack time (CHUNK_TXSM),
+    // so BC7 / ASTC arrays are safe to ship; off keeps them RGBA8.
+    bool cookTextureArrays = true;
+    // Bake textures onto static meshes whose materials are plain PBR texture sets
+    // (Hpak::PackSettings::bakeMeshTextures). Which meshes, and in which form, is each mesh's
+    // own choice (the Export bake switches in the Mesh Viewer). Needs the reachability filter.
+    bool bakeMeshTextures = true;
+    // Meshes the bake must leave alone because an entity overrides their materials (the editor
+    // collects them from the scenes it exports). See Hpak::PackSettings::bakeSkipMeshes.
+    std::vector<HE::UUID> bakeSkipMeshes;
     // macOS only: emit a <projectName>.app bundle instead of a flat folder —
     // executable + engine dylibs in Contents/MacOS, pak/hcfg/GameLogic in
     // Contents/Resources (where SDL_GetBasePath resolves inside a bundle), a
@@ -207,7 +239,9 @@ struct HE_API ExportSettings {
     // thread-safe when exporting on a worker thread.
     std::function<void(int, int, const std::string&)> progress;
     // Optional stage callback, called as each phase of the export begins with a
-    // stable identifier: "layout", "pack", "binaries", "hclib", "config",
+    // stable identifier: "layout", "cook" (assets are cooked: references rewritten,
+    // textures and meshes converted), "pack" (the cooked assets are compressed and
+    // stored), "binaries", "hclib", "config",
     // "bundle". The counters above only describe packing; this is what lets a
     // caller tell "packaging" from "finishing up" — copying a runtime and
     // codesigning an .app are neither instant nor part of the pak. Same thread
@@ -218,6 +252,9 @@ struct HE_API ExportSettings {
     // `progress`. This is what lets a build window list WHAT was packed, not only
     // how many.
     std::function<void(const std::string&, bool)> onAsset;
+    // Optional, one call per asset the cook pass handled (see Hpak::PackSettings::onCook): the
+    // line a build window shows under "Cook". Same thread rule as `progress`.
+    std::function<void(const std::string&)> onCook;
     // Optional, one call per problem the pack found and worked around by leaving
     // something out (see Hpak::PackSettings::onWarning). Same thread rule as `progress`.
     std::function<void(const std::string&)> onWarning;
@@ -226,7 +263,7 @@ struct HE_API ExportSettings {
     // `compileShaderVariants` is supplied by the editor (it links the shader compiler):
     // (fragment GLSL, backend bitmask) → PSHD-encoded bytes.
     uint32_t shaderBackends = 0;
-    std::function<std::vector<uint8_t>(const std::string&, const std::string&, uint32_t)> compileShaderVariants;
+    std::function<std::vector<uint8_t>(const std::string&, const std::string&, const std::string&, uint32_t)> compileShaderVariants;
     // Precompile particle color/alpha-over-life shaders (CHUNK_PPSD), reusing
     // shaderBackends above. (nodeGraphJson, backend bitmask) → PPSD-encoded bytes —
     // see Hpak::PackSettings::compileParticleShaderVariants.
@@ -369,7 +406,7 @@ inline constexpr const char* kAssetPathIndexEntry = "__asset_index__";
 // Without it a shipped game only learns an asset's type once the asset is loaded
 // (ContentManager fills its type index on load, and mounting a pak contributes
 // residency + paths but no types) — and discoverAssets, which finds a game's
-// startup PlayerController classes, asks BEFORE anything is loaded. It then found
+// startup Player classes, asks BEFORE anything is loaded. It then found
 // nothing, no controller was instantiated, no BeginPlay ran, and the packaged game
 // booted into an empty world. "__asset_types__".
 //
@@ -381,7 +418,7 @@ inline constexpr const char* kAssetTypeIndexEntry = "__asset_types__";
 // Well-known name (→ sceneUuidForPath UUID) of the pak's SCENE index: a JSON
 // array of every packed scene's project-relative path, so scene.available() can
 // enumerate scenes in a shipped build (pak entries are UUID-keyed — the paths
-// aren't recoverable from them). Mirrored by HE::api::scene::kSceneIndexEntry in
+// aren't recoverable from them). Mirrored by HE::impl::scene::kSceneIndexEntry in
 // HE_Scene (which cannot depend on this header); the two literals MUST match or
 // the game looks up a UUID the exporter never wrote. "__scene_index__".
 inline constexpr const char* kSceneIndexEntry = "__scene_index__";
@@ -389,7 +426,7 @@ inline constexpr const char* kSceneIndexEntry = "__scene_index__";
 // Well-known name (→ sceneUuidForPath UUID) of the pak's USER-TYPE index: a JSON
 // array of the project-relative paths of every packed type DEFINITION asset —
 // Struct, Enum and SaveGameTemplate. The game loads these eagerly at startup —
-// BEFORE the script backends bootstrap — so horizon.enums/horizon.structs and
+// BEFORE the script backends bootstrap — so Engine.Scripting.HorizonCode.enums/Engine.Scripting.HorizonCode.structs and
 // every graph's type pins resolve without waiting for on-demand streaming to
 // happen to touch them. "__type_index__".
 //

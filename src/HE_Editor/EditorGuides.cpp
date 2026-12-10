@@ -216,7 +216,7 @@ Docs::Page page(std::string id, std::string title, std::string summary,
 // every point where the editor does nothing instead of complaining.
 //
 // Everything it names was read off the code that draws it — the component menu
-// and Details rows in InspectorPanel.cpp, the node display names in the HE::api
+// and Details rows in InspectorPanel.cpp, the node display names in the HE::impl
 // registry (EngineApi.cpp) and HorizonCode's own node names.
 namespace
 {
@@ -342,9 +342,9 @@ namespace
 				  "default capsule 2.0 m tall with a radius of 0.3 m." },
 			}),
 			warn("Box and Mesh colliders are ignored on a character", {
-				para("A Character Controller understands a capsule. Give it a Box, Mesh, "
-				     "Convex Hull or Height Field collider and it falls back to the same "
-				     "default capsule as if there were no Collider at all — quietly."),
+				para("A Character Controller understands a capsule. Give it a Box, Mesh "
+				     "or Convex Hull collider and it falls back to the same default "
+				     "capsule as if there were no Collider at all — quietly."),
 				para("The entity's scale is not applied to the capsule either. Scaling "
 				     "the transform to make a bigger enemy changes the mesh and leaves "
 				     "the thing that collides exactly where it was; set the Collider's "
@@ -440,28 +440,20 @@ namespace
 			code("enemy.lua",
 			     "local M = {}\n"
 			     "\n"
-			     "function M.onUpdate(self, dt)\n"
-			     "    local player = horizon.entity.owned(horizon.player.character())\n"
-			     "    local x, y, z = horizon.getPosition(player)\n"
-			     "    if not horizon.nav.moveTo(self.entityId, x, y, z) then\n"
+			     "function M.onTick(self, dt)\n"
+			     "    local player = Engine.Gameplay.Player.localCharacter():entity()\n"
+			     "    local p = player:transform():worldPosition()\n"
+			     "    if not Engine.Gameplay.Navigation.moveTo(self.entity, p) then\n"
 			     "        -- no route: idle, bark, give up\n"
 			     "    end\n"
 			     "end\n"
 			     "\n"
 			     "return M\n"),
-			para("self.entityId is the entity the script sits on. The nav group is "
+			para("self.entity is the entity the script sits on. Navigation is "
 			     "there in both Lua and Python without any setup, and the calls are "
-			     "spelled the same in both — only the entry point differs: Python's "
-			     "starter class uses on_update(self, dt), not onUpdate."),
-			warn("A text script cannot ask for a world position yet", {
-				para("horizon.getPosition answers the LOCAL position, and the transform "
-				     "group — the one with the world-space getter — is not exposed to "
-				     "Lua or Python. So the Lua version above is only correct while the "
-				     "player is not parented under anything."),
-				para("The detour: keep the player at the top level of the scene, or "
-				     "write the chase as a HorizonCode class, where Get World Position "
-				     "is available and this limitation does not exist."),
-			}),
+			     "spelled the same in both, onTick(self, dt) included — only the "
+			     "shape differs: Python's starter is a class deriving from "
+			     "Engine.Scripting.Behavior."),
 			rich({ run("Every node on this page is listed with its pins in the "),
 			       link("HorizonCode Node Reference", nodes()), run(".") }),
 		}));
@@ -537,8 +529,8 @@ namespace
 			     "jump speed squared, divided by twice the gravity. The defaults — 5 "
 			     "and 9.81 — carry a character about 1.27 m. There is no field for the "
 			     "height itself."),
-			para("Two nodes fire it: Jump, which uses the Jump Speed on the component, "
-			     "and Jump With Speed, which takes the speed on a pin. Both answer "
+			para("The Jump node fires it. Leave its Speed pin empty for the Jump Speed "
+			     "on the component, or give it a speed of its own. It answers "
 			     "whether the character actually left the ground — that is the pin to "
 			     "hang a sound or a takeoff animation on."),
 			warn("A jump that does not fire is diagnosed at Is Grounded, not at speed", {

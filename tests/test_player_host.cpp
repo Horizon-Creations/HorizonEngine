@@ -10,6 +10,7 @@
 //     controller silently receives no input at all.
 #include "doctest.h"
 #include "TestFsUtil.h"
+#include <Engine/Engine.h>   // Engine::Input::Actions, per player
 #include <HorizonScene/PlayerHost.h>
 #include <HorizonScene/EntityHost.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -46,13 +47,13 @@ namespace
 
 	// A graph that counts its BeginPlay into a variable. Enough to tell "this
 	// class was instantiated" from "this class was only looked at".
-	Graph beginPlayCounter()
+	Graph beginPlayCounter(const char* event = "BeginPlay")
 	{
 		Graph g;
 		Variable v; v.name = "beginPlays"; v.type = PinType::Int;
 		g.variables.push_back(v);
 
-		Node ev; ev.type = NodeType::Event; ev.s = "BeginPlay";
+		Node ev; ev.type = NodeType::Event; ev.s = event;
 		const int e = g.addNode(std::move(ev));
 		Node get; get.type = NodeType::GetVariable; get.s = "beginPlays"; get.propType = PinType::Int;
 		const int gv = g.addNode(std::move(get));
@@ -87,7 +88,7 @@ TEST_CASE("PlayerHost starts controllers and leaves PlayerCharacter classes alon
 	TempDir dir("he_test_playerhost_no_autospawn");
 	ContentManager cm(dir.path.string());
 	writeClass(cm, "Hero",    "PlayerCharacter");
-	writeClass(cm, "Controls", "PlayerController");
+	writeClass(cm, "Controls", "Player");
 
 	Runtime rt;
 	PlayerHost host;
@@ -97,11 +98,11 @@ TEST_CASE("PlayerHost starts controllers and leaves PlayerCharacter classes alon
 	// The character class was found (the log says so) but never instantiated, so
 	// there is nothing to possess and nothing possessed it.
 	CHECK(host.fallbackCharacterCount() == 0);
-	CHECK(HE::api::player::character() == 0);
-	CHECK(HE::api::player::possessed(HE::api::player::controller()) == 0);
+	CHECK(HE::impl::player::character() == 0);
+	CHECK(HE::impl::player::possessed(HE::impl::player::controller()) == 0);
 
 	host.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 TEST_CASE("PlayerHost finds the PlayerCharacter the level already placed")
@@ -134,7 +135,7 @@ TEST_CASE("PlayerHost finds the PlayerCharacter the level already placed")
 
 	host.end();
 	entities.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 TEST_CASE("PlayerHost: a character registered twice is still one character")
@@ -156,7 +157,7 @@ TEST_CASE("PlayerHost: a character registered twice is still one character")
 	CHECK(host.fallbackCharacterCount() == 1);
 
 	host.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 // ─── Several mapping contexts: a union, in path order ────────────────────────
@@ -246,8 +247,8 @@ namespace
 
 		// And the frame agrees: J alone is a jump (Z's binding survived A), and
 		// ten pixels of mouse are ten units of look, not twenty.
-		HE::api::time::resume();
-		HE::api::input::setModeGameAndUI();
+		HE::impl::time::resume();
+		HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 		Input input;
 		SDL_Event down{};
 		down.type         = SDL_EVENT_KEY_DOWN;
@@ -257,12 +258,12 @@ namespace
 		MouseFrame mouse;
 		mouse.dx = 10.0f;
 		host.tick(input, 1.0f / 60.0f, mouse);
-		CHECK(HE::api::input::actionDown("Jump"));
+		CHECK(HE::impl::input::actionDown("Jump"));
 		CHECK(host.mapping().axisValue("Look") == doctest::Approx(10.0f));
 
 		host.end();
 		CHECK(host.mappingContexts().empty());
-		HE::api::player::clear();
+		HE::impl::player::clear();
 	}
 }
 
@@ -319,11 +320,11 @@ namespace
 	// A script that writes every event it hears into globals the test reads.
 	const char* kListener = R"lua(
 local M = {}
-function M.onStart(self) _heIn = "" _heAxis = 0 end
-function M.onInputPressed(self, action)  _heIn = _heIn .. "+" .. action end
-function M.onInputReleased(self, action) _heIn = _heIn .. "-" .. action end
-function M.onInputAxis(self, action, v)  _heAxis = v end
-function M.onTimer(self, handle)         _heTimer = handle end
+function M.onBeginPlay(self) _heIn = "" _heAxis = 0 end
+function M.onInputPressed(self, player, action)  _heIn = _heIn .. "+" .. action _hePlayer = player.id _hePlayerObj = (getmetatable(player) == Engine.Player) and 1 or 0 end
+function M.onInputReleased(self, player, action) _heIn = _heIn .. "-" .. action end
+function M.onInputAxis(self, player, action, v)  _heAxis = v end
+function M.onTimer(self, timer)          _heTimer = timer.id _heTimerObj = (getmetatable(timer) == Engine.Timer) and 1 or 0 _heTimerLive = timer:isActive() and 1 or 0 end
 return M
 )lua";
 }
@@ -348,13 +349,13 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	// No controller and no character class anywhere: a plain Lua project.
 	host.begin(rt, cm);
 	host.setTextScripts(&scripts, &instances);
-	HE::api::time::resume();
-	HE::api::input::setModeGameAndUI();
+	HE::impl::time::resume();
+	HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 
 	Input input;
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "");
-	CHECK_FALSE(HE::api::input::actionDown("Jump"));
+	CHECK_FALSE(HE::impl::input::actionDown("Jump"));
 
 	// Press: the edge fires once, the poll says held and pressed.
 	keyEvent(input, SDL_SCANCODE_SPACE, true);
@@ -362,16 +363,21 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Jump");
 	CHECK(scripts.engine().getGlobalNumber("_heAxis") == doctest::Approx(1.0));
-	CHECK(HE::api::input::actionDown("Jump"));
-	CHECK(HE::api::input::actionPressed("Jump"));
-	CHECK_FALSE(HE::api::input::actionReleased("Jump"));
-	CHECK(HE::api::input::actionAxis("Move") == doctest::Approx(1.0f));
+	// The event carries the Player: here the engine's own, made for a project without one.
+	REQUIRE(host.controllers().size() == 1);
+	CHECK(host.controllers()[0] != 0u);
+	CHECK(scripts.engine().getGlobalNumber("_hePlayer") == doctest::Approx((double)host.controllers()[0]));
+	CHECK(scripts.engine().getGlobalNumber("_hePlayerObj") == 1.0);   // an Engine.Player, not a number
+	CHECK(HE::impl::input::actionDown("Jump"));
+	CHECK(HE::impl::input::actionPressed("Jump"));
+	CHECK_FALSE(HE::impl::input::actionReleased("Jump"));
+	CHECK(HE::impl::input::actionAxis("Move") == doctest::Approx(1.0f));
 
 	// Held: no second edge, still down.
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Jump");
-	CHECK(HE::api::input::actionDown("Jump"));
-	CHECK_FALSE(HE::api::input::actionPressed("Jump"));
+	CHECK(HE::impl::input::actionDown("Jump"));
+	CHECK_FALSE(HE::impl::input::actionPressed("Jump"));
 
 	// Release.
 	keyEvent(input, SDL_SCANCODE_SPACE, false);
@@ -379,28 +385,28 @@ TEST_CASE("PlayerHost: Lua instances receive the action events and the poll agre
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Jump-Jump");
 	CHECK(scripts.engine().getGlobalNumber("_heAxis") == doctest::Approx(0.0));
-	CHECK(HE::api::input::actionReleased("Jump"));
-	CHECK_FALSE(HE::api::input::actionDown("Jump"));
+	CHECK(HE::impl::input::actionReleased("Jump"));
+	CHECK_FALSE(HE::impl::input::actionDown("Jump"));
 
 	// A pause silences the script exactly as it silences a graph: no press
 	// reaches it, and the poll reads released rather than what the keyboard
 	// says — a handler and a poll must never disagree.
-	HE::api::time::pause();
+	HE::impl::time::pause();
 	keyEvent(input, SDL_SCANCODE_SPACE, true);
 	host.tick(input, 1.0f / 60.0f);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Jump-Jump");
-	CHECK_FALSE(HE::api::input::actionDown("Jump"));
-	HE::api::time::resume();
+	CHECK_FALSE(HE::impl::input::actionDown("Jump"));
+	HE::impl::time::resume();
 
 	// Unknown action: false and zero, never a throw.
-	CHECK_FALSE(HE::api::input::actionDown("NoSuchAction"));
-	CHECK(HE::api::input::actionAxis("NoSuchAction") == 0.0f);
+	CHECK_FALSE(HE::impl::input::actionDown("NoSuchAction"));
+	CHECK(HE::impl::input::actionAxis("NoSuchAction") == 0.0f);
 
 	// end() withdraws the sink and the snapshot: outside a session the poll
 	// answers nothing, not the last frame of the previous session.
 	host.end();
-	CHECK_FALSE(HE::api::input::actionReleased("Jump"));
-	HE::api::player::clear();
+	CHECK_FALSE(HE::impl::input::actionReleased("Jump"));
+	HE::impl::player::clear();
 }
 
 // A cutscene's Lock Player Input (SequenceSystem::locksPlayerInput, handed to
@@ -438,8 +444,8 @@ TEST_CASE("PlayerHost: a locked frame is silenced like a pause, run-while-paused
 	PlayerHost host;
 	host.begin(rt, cm);
 	host.setTextScripts(&scripts, &instances);
-	HE::api::time::resume();
-	HE::api::input::setModeGameAndUI();
+	HE::impl::time::resume();
+	HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 
 	Input input;
 	host.tick(input, 1.0f / 60.0f, {}, true);
@@ -452,19 +458,19 @@ TEST_CASE("PlayerHost: a locked frame is silenced like a pause, run-while-paused
 	host.tick(input, 1.0f / 60.0f, {}, true);
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Skip");
 	CHECK(scripts.engine().getGlobalNumber("_heAxis") == doctest::Approx(0.0));
-	CHECK_FALSE(HE::api::input::actionDown("Jump"));
-	CHECK(HE::api::input::actionAxis("Move") == 0.0f);
-	CHECK(HE::api::input::actionDown("Skip"));
+	CHECK_FALSE(HE::impl::input::actionDown("Jump"));
+	CHECK(HE::impl::input::actionAxis("Move") == 0.0f);
+	CHECK(HE::impl::input::actionDown("Skip"));
 
 	// The same held keys unlocked: the axis is heard at once. The press edge
 	// fell inside the lock and is gone — dropped, never queued, as in a pause.
 	host.tick(input, 1.0f / 60.0f, {}, false);
 	CHECK(scripts.engine().getGlobalNumber("_heAxis") == doctest::Approx(1.0));
-	CHECK(HE::api::input::actionDown("Jump"));
+	CHECK(HE::impl::input::actionDown("Jump"));
 	CHECK(scripts.engine().getGlobalString("_heIn") == "+Skip");
 
 	host.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 TEST_CASE("PlayerHost: without a sink the pump still runs and nothing crashes")
@@ -476,16 +482,16 @@ TEST_CASE("PlayerHost: without a sink the pump still runs and nothing crashes")
 	Runtime rt;
 	PlayerHost host;
 	host.begin(rt, cm);
-	HE::api::time::resume();
+	HE::impl::time::resume();
 
 	Input input;
 	keyEvent(input, SDL_SCANCODE_SPACE, true);
 	host.tick(input, 1.0f / 60.0f);
 	// The polling rows are fed either way — they do not depend on a script
 	// context existing, only on the host ticking.
-	CHECK(HE::api::input::actionPressed("Jump"));
+	CHECK(HE::impl::input::actionPressed("Jump"));
 	host.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
 }
 
 // ─── Rebinding: the player's layer, through the script rows ──────────────────
@@ -528,14 +534,14 @@ namespace
 
 TEST_CASE("PlayerHost: rebinding in a UI-only menu, the conflict, prefs, reset and cancel")
 {
-	using namespace HE::api;
+	using namespace HE::impl;
 	TempDir dir("he_test_playerhost_rebind");
 	ContentManager cm(dir.path.string());
 	writeRebindAssets(cm);
 
 	const auto sandbox = std::filesystem::temp_directory_path() / "he_test_playerhost_rebind_prefs";
 	he_test::removeAllQuiet(sandbox);
-	HE::api::fs::setSandboxRoot(sandbox.string());
+	HE::impl::fs::setSandboxRoot(sandbox.string());
 	Ctx ctx;
 	prefs::clear(ctx);
 
@@ -667,7 +673,7 @@ TEST_CASE("PlayerHost: rebinding in a UI-only menu, the conflict, prefs, reset a
 }
 
 // ─── Local players: one controller per player, one pad slot each ─────────────
-// With two PlayerController classes the session has two local players: the
+// With two Player classes the session has two local players: the
 // controllers are spawned sorted by path, controller i hears pad slot i only,
 // and controller 0 also has the desk. With ONE controller nothing changes —
 // every pad, merged, plus the desk. Pinned from the controller's side: a graph
@@ -703,7 +709,7 @@ namespace
 		a.type      = HE::AssetType::HorizonCodeClass;
 		a.name      = name;
 		a.path      = std::string(name) + ".hasset";
-		a.baseClass = "PlayerController";
+		a.baseClass = "Player";
 		a.graphJson = toJson(jumpCounter());
 		REQUIRE(cm.saveAsset(a));
 	}
@@ -728,9 +734,50 @@ namespace
 	}
 }
 
+TEST_CASE("PlayerHost: glyphName follows the device in hand, and a stick at rest does not take it")
+{
+	TempDir dir("he_test_playerhost_glyph");
+	ContentManager cm(dir.path.string());
+	writeRebindAssets(cm);   // Jump: Space + pad A; Menu: C only
+	Runtime rt;
+	PlayerHost host;
+	CHECK(host.glyphName("Jump").empty());       // no session
+	host.begin(rt, cm);
+	const float dt = 1.0f / 60.0f;
+	Input input;
+
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "Space");    // nothing touched yet: the keyboard
+	CHECK(host.glyphName("Nope").empty());
+
+	padButton(input, SDL_GAMEPAD_BUTTON_NORTH, true);
+	host.tick(input, dt);
+	padButton(input, SDL_GAMEPAD_BUTTON_NORTH, false);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "A (South)");   // …and it stays after the release
+	CHECK(host.glyphName("Menu") == "C");           // no pad binding: the other device's
+
+	// A stick short of half is drift, not a hand.
+	keyEvent(input, SDL_SCANCODE_W, true);
+	host.tick(input, dt);
+	keyEvent(input, SDL_SCANCODE_W, false);
+	CHECK(host.glyphName("Jump") == "Space");
+	GamepadFrame f = input.gamepad();
+	f.connected = true;
+	f.axes[SDL_GAMEPAD_AXIS_LEFTX] = 0.3f;
+	input.SetGamepadFrame(f);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "Space");
+	f.axes[SDL_GAMEPAD_AXIS_LEFTX] = 0.9f;
+	input.SetGamepadFrame(f);
+	host.tick(input, dt);
+	CHECK(host.glyphName("Jump") == "A (South)");
+	host.end();
+}
+
 TEST_CASE("PlayerHost: two controllers are two local players, each on its own pad slot")
 {
-	using namespace HE::api;
+	using namespace HE::impl;
 	TempDir dir("he_test_playerhost_local_players");
 	ContentManager cm(dir.path.string());
 	writeRebindAssets(cm);   // Jump: Space + pad South; Menu: C; Move: D/A
@@ -740,7 +787,7 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 
 	const auto sandbox = std::filesystem::temp_directory_path() / "he_test_playerhost_players_prefs";
 	he_test::removeAllQuiet(sandbox);
-	HE::api::fs::setSandboxRoot(sandbox.string());
+	HE::impl::fs::setSandboxRoot(sandbox.string());
 	Ctx ctx;
 	prefs::clear(ctx);
 
@@ -793,6 +840,15 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	CHECK_FALSE(host.rebindBegin("Jump", "gamepad", 2));   // no player 3
 	REQUIRE(host.rebindBegin("Jump", "gamepad", 1));
 	host.tick(input, 1.0f / 60.0f);                        // arms
+	// Per player (Input.md): player 2 listens, player 1 does not, and cancelling
+	// player 1's capture leaves player 2's alone.
+	CHECK(input::isRebinding(1));
+	CHECK_FALSE(input::isRebinding(0));
+	CHECK(input::isRebinding());                           // any player
+	CHECK(Engine::Input::Actions::isRebinding(Engine::Player(p2)));
+	CHECK_FALSE(Engine::Input::Actions::isRebinding(Engine::Player(p1)));
+	Engine::Input::Actions::cancelRebind(Engine::Player(p1));
+	CHECK(host.isRebinding(1));
 	tap(host, input, 0, SDL_GAMEPAD_BUTTON_WEST);          // player 1's West: not it
 	CHECK(host.isRebinding());
 	tap(host, input, 1, SDL_GAMEPAD_BUTTON_WEST);
@@ -805,11 +861,21 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	tap(host, input, 1, SDL_GAMEPAD_BUTTON_SOUTH);
 	CHECK(jumpsOf(rt, p2) == 2);                           // South is not player 2's any more
 
+	// Saved per player: player 1's save writes nothing of player 2's.
+	CHECK(Engine::Input::Actions::saveBindings(Engine::Player(p1)));
+	CHECK_FALSE(prefs::has(ctx, PlayerHost::bindingsPrefsKey(1)));
+	CHECK_FALSE(host.saveBindings(5));                     // no such player
 	// Saved under player 2's key only, and the next session gives it back to
 	// player 2.
-	CHECK(host.saveBindings());
+	CHECK(Engine::Input::Actions::saveBindings(Engine::Player(p2)));
 	CHECK(prefs::has(ctx, PlayerHost::bindingsPrefsKey(1)));
 	CHECK_FALSE(prefs::has(ctx, PlayerHost::kBindingsPrefsKey));
+	// A second capture for player 2, cancelled by player 2's own cancel.
+	REQUIRE(host.rebindBegin("Jump", "gamepad", 1));
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(input::isRebinding(1));
+	Engine::Input::Actions::cancelRebind(Engine::Player(p2));
+	CHECK_FALSE(input::isRebinding(1));
 	host.end();
 	CHECK(player::localPlayerCount() == 0);
 	host.begin(rt, cm);
@@ -822,6 +888,65 @@ TEST_CASE("PlayerHost: two controllers are two local players, each on its own pa
 	he_test::removeAllQuiet(sandbox);
 }
 
+// Backlog B item 13 (Gameplay.md: couch co-op = several instances of one
+// class): the project says how many local players there are, and ONE Player
+// class gives that many players, each on its own pad slot.
+TEST_CASE("PlayerHost: one Player class, three local players, three instances")
+{
+	using namespace HE::impl;
+	TempDir dir("he_test_playerhost_couch_coop");
+	ContentManager cm(dir.path.string());
+	writeRebindAssets(cm);
+	writeJumpController(cm, "Couch");
+
+	Runtime rt;
+	PlayerHost host;
+	host.setLocalPlayerCount(3);
+	host.begin(rt, cm);
+	time::resume();
+	input::setMode(input::Mode::GameAndUI);
+
+	REQUIRE(host.controllerCount() == 3);
+	REQUIRE(host.playerCount() == 3);
+	for (const InstanceId p : host.controllers()) CHECK(rt.classKeyOf(p) == "Couch.hasset");
+	CHECK(host.controllers()[0] != host.controllers()[1]);
+	CHECK(Engine::Gameplay::Player::localCount() == 3);
+	CHECK(Engine::Gameplay::Player::localPlayer(2).id() == host.controllers()[2]);
+	CHECK(Engine::Player(host.controllers()[1]).index() == 1);
+	CHECK(host.devicesOf(2).gamepadSlot == 2);
+
+	Input input;
+	tap(host, input, 2, SDL_GAMEPAD_BUTTON_SOUTH);   // player 3's pad
+	CHECK(jumpsOf(rt, host.controllers()[0]) == 0);
+	CHECK(jumpsOf(rt, host.controllers()[1]) == 0);
+	CHECK(jumpsOf(rt, host.controllers()[2]) == 1);
+
+	// Lua sees the same players.
+	HorizonWorld world;
+	ScriptContext ctx(world);
+	REQUIRE(ctx.engine().exec("_G._n = Engine.Gameplay.Player.localCount()\n"
+	                          "_G._third = Engine.Gameplay.Player.localPlayer(2).id\n"));
+	CHECK(ctx.engine().getGlobalNumber("_n") == 3.0);
+	CHECK(static_cast<InstanceId>(ctx.engine().getGlobalNumber("_third")) == host.controllers()[2]);
+	host.end();
+
+	// Two classes and one seat asked for: still one Player per class.
+	writeJumpController(cm, "Zebra");
+	host.setLocalPlayerCount(1);
+	host.begin(rt, cm);
+	CHECK(host.controllerCount() == 2);
+	host.end();
+	// No Player class at all: the engine's own Player, one per seat.
+	TempDir empty("he_test_playerhost_couch_coop_empty");
+	ContentManager none(empty.path.string());
+	host.setLocalPlayerCount(2);
+	host.begin(rt, none);
+	CHECK(host.controllerCount() == 2);
+	CHECK(rt.baseClassOf(host.controllers()[1]) == "Player");
+	host.end();
+	player::clear();
+}
+
 TEST_CASE("PlayerHost: one controller hears every pad slot, merged, and the desk")
 {
 	TempDir dir("he_test_playerhost_one_player");
@@ -832,13 +957,13 @@ TEST_CASE("PlayerHost: one controller hears every pad slot, merged, and the desk
 	Runtime rt;
 	PlayerHost host;
 	host.begin(rt, cm);
-	HE::api::time::resume();
-	HE::api::input::setMode(HE::api::input::Mode::GameAndUI);
+	HE::impl::time::resume();
+	HE::impl::input::setMode(HE::impl::input::Mode::GameAndUI);
 
 	REQUIRE(host.playerCount() == 1);
 	CHECK(host.devicesOf(0).gamepadSlot == -1);
 	CHECK(host.devicesOf(0).keyboardMouse);
-	CHECK(HE::api::player::localPlayerCount() == 1);
+	CHECK(HE::impl::player::localPlayerCount() == 1);
 	const InstanceId solo = host.controllers()[0];
 
 	Input input;
@@ -847,13 +972,71 @@ TEST_CASE("PlayerHost: one controller hears every pad slot, merged, and the desk
 	CHECK(jumpsOf(rt, solo) == 2);
 
 	host.end();
-	HE::api::player::clear();
+	HE::impl::player::clear();
+}
+
+// ─── The engine's own Player and the possession events (Gameplay.md) ────────
+TEST_CASE("PlayerHost: a project without a Player class still gets player 1")
+{
+	TempDir dir("he_test_playerhost_engine_player");
+	ContentManager cm(dir.path.string());
+	Runtime rt;
+	PlayerHost host;
+	host.begin(rt, cm);
+	CHECK(host.controllerCount() == 1);
+	CHECK(HE::impl::player::localPlayerCount() == 1);
+	CHECK(HE::impl::player::controller() != 0);
+	host.end();
+	CHECK(HE::impl::player::localPlayerCount() == 0);
+	HE::impl::player::clear();
+}
+
+TEST_CASE("PlayerHost: OnPossessed and OnCharacterDestroyed reach the Player class")
+{
+	TempDir dir("he_test_playerhost_possess_events");
+	ContentManager cm(dir.path.string());
+	for (const char* ev : { "OnPossessed", "OnCharacterDestroyed" })
+	{
+		HorizonCodeClassAsset a;
+		a.type      = HE::AssetType::HorizonCodeClass;
+		a.name      = ev;
+		a.path      = std::string(ev) + ".hasset";
+		a.baseClass = "Player";
+		a.graphJson = toJson(beginPlayCounter(ev));
+		REQUIRE(cm.saveAsset(a));
+	}
+	Runtime rt;
+	PlayerHost host;
+	host.begin(rt, cm);
+	REQUIRE(host.controllerCount() == 2);
+	// Sorted by path: OnCharacterDestroyed.hasset first.
+	const InstanceId destroyedHears = host.controllers()[0];
+	const InstanceId possessedHears = host.controllers()[1];
+	const InstanceId hero  = rt.add(Graph{});
+	const InstanceId hero2 = rt.add(Graph{});
+	REQUIRE(hero != 0);
+	Input input;
+
+	HE::impl::player::possess(possessedHears, hero);
+	HE::impl::player::possess(destroyedHears, hero2);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(possessedHears, "beginPlays").i == 1);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(possessedHears, "beginPlays").i == 1);   // once, not per frame
+
+	rt.destroy(hero2);
+	host.tick(input, 1.0f / 60.0f);
+	CHECK(rt.getVariable(destroyedHears, "beginPlays").i == 1);
+	CHECK(HE::impl::player::possessed(destroyedHears) == 0);
+
+	host.end();
+	HE::impl::player::clear();
 }
 
 // ─── Timers reach both frontends ─────────────────────────────────────────────
 TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua instance")
 {
-	HE::api::timer::cancelAll();
+	HE::impl::timer::cancelAll();
 
 	HorizonWorld world;
 	const Entity e = world.createEntity("Clock");
@@ -864,7 +1047,9 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	scripts.engine().callOnStart(lua);
 	ScriptContext::InstanceMap instances{ { static_cast<uint32_t>(e), lua } };
 
-	// A GameInstance graph that stores the handle OnTimer carries.
+	// A GameInstance graph that stores the Timer OnTimer carries. The node is
+	// built as one saved before backlog C (a one-value Int event): it still loads,
+	// and its pin is the typed Timer now (EngineEventDesc::args), at the same index.
 	Graph g;
 	Variable v; v.name = "got"; v.type = PinType::Int;
 	g.variables.push_back(v);
@@ -875,11 +1060,17 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	const int sn = g.addNode(std::move(set));
 	REQUIRE(g.connect(en, 0, sn, 0));
 	REQUIRE(g.connect(en, 1, sn, 2));
+	{
+		const auto sig = signatureOf(*g.findNode(en));
+		REQUIRE(sig.dataOuts.size() == 1);
+		CHECK(sig.dataOuts[0].name == std::string("Timer"));
+		CHECK(std::string(sig.dataOuts[0].typeName ? sig.dataOuts[0].typeName : "") == "handle:Timer");
+	}
 	Runtime rt;
 	const InstanceId gi = rt.setGameInstance(g);
 	REQUIRE(gi != 0);
 
-	const int h = HE::api::timer::after(0.05);
+	const int h = HE::impl::timer::after(0.05);
 	REQUIRE(h != 0);
 
 	// Not yet due: nothing fires, nothing is delivered.
@@ -890,16 +1081,18 @@ TEST_CASE("TimerSystem: a due timer reaches the GameInstance and every Lua insta
 	CHECK(TimerSystem::dispatch(0.1, &rt, &scripts, &instances) == 1);
 	CHECK(rt.getVariable(gi, "got").i == h);
 	CHECK(static_cast<int>(scripts.engine().getGlobalNumber("_heTimer")) == h);
+	CHECK(scripts.engine().getGlobalNumber("_heTimerObj") == 1.0);    // an Engine.Timer, not a number
+	CHECK(scripts.engine().getGlobalNumber("_heTimerLive") == 0.0);   // a one-shot is over when it fires
 
 	// A one-shot is gone afterwards.
-	CHECK_FALSE(HE::api::timer::active(h));
+	CHECK_FALSE(HE::impl::timer::active(h));
 	CHECK(TimerSystem::dispatch(1.0, &rt, &scripts, &instances) == 0);
 
 	// Null receivers are a valid configuration (a session with no scripts),
 	// and the timer is still consumed rather than left standing.
-	const int h2 = HE::api::timer::after(0.01);
+	const int h2 = HE::impl::timer::after(0.01);
 	REQUIRE(h2 != 0);
 	CHECK(TimerSystem::dispatch(0.1, nullptr, nullptr, nullptr) == 1);
-	CHECK_FALSE(HE::api::timer::active(h2));
-	HE::api::timer::cancelAll();
+	CHECK_FALSE(HE::impl::timer::active(h2));
+	HE::impl::timer::cancelAll();
 }

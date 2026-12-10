@@ -64,6 +64,12 @@ namespace EditorTabs
 	                int& selectRequest, const std::string& assetPath,
 	                const std::string& label = {}, const ContentManager* cm = nullptr);
 
+	// The same find-or-push without touching the selection: a tab opened for
+	// work done elsewhere (an MCP client's) must not pull the human away from
+	// theirs. Returns the tab's index; `created` = it was pushed just now.
+	int openInBackground(std::vector<AppContext::EditorTab>& tabs, const std::string& assetPath,
+	                     bool& created, const ContentManager* cm = nullptr);
+
 	// Bring the scene tab (the one with no asset behind it) forward.
 	bool focusSceneTab(const std::vector<AppContext::EditorTab>& tabs, int& activeTab,
 	                   int& selectRequest);

@@ -1,0 +1,7844 @@
+{
+ "(new)": {
+  "targets": [
+   "Audio.Mixer.volume"
+  ],
+  "action": "new"
+ },
+ "(new) lanSessionChanged": {
+  "targets": [
+   "Net.Session.onLanSessionsChanged"
+  ],
+  "action": "replaced"
+ },
+ "World.Entity.applySavedState": {
+  "targets": [
+   "Storage.SaveGame.applyEntityState"
+  ],
+  "action": "moved"
+ },
+ "World.Entity.hasSavedState": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "moved"
+ },
+ "World.Entity.saveState": {
+  "targets": [
+   "Storage.SaveGame.saveEntityState"
+  ],
+  "action": "moved"
+ },
+ "animator.getLayerWeight": {
+  "targets": [
+   "Animation.Animator.layerWeight"
+  ],
+  "action": "rename"
+ },
+ "animator.getParam": {
+  "targets": [
+   "Animation.Animator.param"
+  ],
+  "action": "rename"
+ },
+ "animator.getState": {
+  "targets": [
+   "Animation.Animator.state"
+  ],
+  "action": "rename"
+ },
+ "animator.layerNames": {
+  "targets": [
+   "Animation.Animator.layerNames"
+  ],
+  "action": "keep"
+ },
+ "animator.notifiesOf": {
+  "targets": [
+   "Animation.Animator.notifiesOf"
+  ],
+  "action": "keep"
+ },
+ "animator.playLayer": {
+  "targets": [
+   "Animation.Animator.playLayer"
+  ],
+  "action": "keep"
+ },
+ "animator.setLayerWeight": {
+  "targets": [
+   "Animation.Animator.setLayerWeight"
+  ],
+  "action": "keep"
+ },
+ "animator.setParam": {
+  "targets": [
+   "Animation.Animator.setParam"
+  ],
+  "action": "keep"
+ },
+ "anticheat.check": {
+  "targets": [],
+  "action": "remove"
+ },
+ "anticheat.expectDisplacement": {
+  "targets": [
+   "Net.AntiCheat.expectDisplacement"
+  ],
+  "action": "rename"
+ },
+ "anticheat.isEnabled": {
+  "targets": [
+   "Net.AntiCheat.isEnabled"
+  ],
+  "action": "keep"
+ },
+ "anticheat.kick": {
+  "targets": [
+   "Net.Session.kick"
+  ],
+  "action": "merge"
+ },
+ "anticheat.playerScore": {
+  "targets": [
+   "Net.AntiCheat.playerScore"
+  ],
+  "action": "rename"
+ },
+ "anticheat.report": {
+  "targets": [
+   "Net.AntiCheat.report"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportDetail": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.detail"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportEntity": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.entity"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportLevel": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.level"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportPlayer": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.player"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportReason": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.reason"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportRule": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.rule"
+  ],
+  "action": "rename"
+ },
+ "anticheat.reportScore": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.score"
+  ],
+  "action": "rename"
+ },
+ "anticheat.respond": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.respond"
+  ],
+  "action": "rename"
+ },
+ "anticheat.setPlayerLabel": {
+  "targets": [
+   "Net.AntiCheat.setPlayerLabel"
+  ],
+  "action": "rename"
+ },
+ "app.addMenu": {
+  "targets": [
+   "Platform.Menu.add"
+  ],
+  "action": "rename"
+ },
+ "app.addMenuItem": {
+  "targets": [
+   "Platform.Menu.addItem"
+  ],
+  "action": "rename"
+ },
+ "app.addMenuSeparator": {
+  "targets": [
+   "Platform.Menu.addSeparator"
+  ],
+  "action": "rename"
+ },
+ "app.addTrayItem": {
+  "targets": [
+   "Platform.Tray.addItem"
+  ],
+  "action": "rename"
+ },
+ "app.autostart": {
+  "targets": [
+   "Platform.App.isAutostartEnabled"
+  ],
+  "action": "rename"
+ },
+ "app.clearMenuBar": {
+  "targets": [
+   "Platform.Menu.clear"
+  ],
+  "action": "rename"
+ },
+ "app.clearTrayMenu": {
+  "targets": [
+   "Platform.Tray.clearMenu"
+  ],
+  "action": "rename"
+ },
+ "app.hideTray": {
+  "targets": [
+   "Platform.Tray.hide"
+  ],
+  "action": "rename"
+ },
+ "app.isFullscreen": {
+  "targets": [
+   "Settings.Display.windowMode"
+  ],
+  "action": "moved"
+ },
+ "app.isMaximized": {
+  "targets": [
+   "Platform.Window.isMaximized"
+  ],
+  "action": "keep"
+ },
+ "app.maximize": {
+  "targets": [
+   "Platform.Window.setMaximized"
+  ],
+  "action": "rename"
+ },
+ "app.menuItemChecked": {
+  "targets": [
+   "Platform.Menu.isItemChecked"
+  ],
+  "action": "rename"
+ },
+ "app.menuItemEnabled": {
+  "targets": [
+   "Platform.Menu.isItemEnabled"
+  ],
+  "action": "rename"
+ },
+ "app.minimize": {
+  "targets": [
+   "Platform.Window.minimize"
+  ],
+  "action": "keep"
+ },
+ "app.notify": {
+  "targets": [
+   "Platform.Notification.show"
+  ],
+  "action": "rename"
+ },
+ "app.notifyAvailable": {
+  "targets": [
+   "Platform.Notification.isAvailable"
+  ],
+  "action": "rename"
+ },
+ "app.quit": {
+  "targets": [
+   "Platform.App.quit"
+  ],
+  "action": "keep"
+ },
+ "app.requestRedraw": {
+  "targets": [
+   "Platform.App.requestRedraw"
+  ],
+  "action": "keep"
+ },
+ "app.setAutostart": {
+  "targets": [
+   "Platform.App.setAutostart"
+  ],
+  "action": "keep"
+ },
+ "app.setFullscreen": {
+  "targets": [
+   "Settings.Display.setWindowMode"
+  ],
+  "action": "moved"
+ },
+ "app.setMenuItemChecked": {
+  "targets": [
+   "Platform.Menu.setItemChecked"
+  ],
+  "action": "rename"
+ },
+ "app.setMenuItemEnabled": {
+  "targets": [
+   "Platform.Menu.setItemEnabled"
+  ],
+  "action": "rename"
+ },
+ "app.setSize": {
+  "targets": [
+   "Platform.Window.Window.setSize"
+  ],
+  "action": "merge"
+ },
+ "app.setTitle": {
+  "targets": [
+   "Platform.Window.Window.setTitle"
+  ],
+  "action": "merge"
+ },
+ "app.setVSync": {
+  "targets": [
+   "Settings.Display.setVSync"
+  ],
+  "action": "moved"
+ },
+ "app.showTray": {
+  "targets": [
+   "Platform.Tray.show"
+  ],
+  "action": "rename"
+ },
+ "app.size": {
+  "targets": [
+   "Platform.Window.Window.size"
+  ],
+  "action": "merge"
+ },
+ "app.vsync": {
+  "targets": [
+   "Settings.Display.isVSyncEnabled"
+  ],
+  "action": "moved"
+ },
+ "audio.getLength": {
+  "targets": [
+   "Audio.Playback.Sound.length"
+  ],
+  "action": "rename"
+ },
+ "audio.getPitch": {
+  "targets": [
+   "Audio.Playback.Sound.pitch"
+  ],
+  "action": "rename"
+ },
+ "audio.getTime": {
+  "targets": [
+   "Audio.Playback.Sound.time"
+  ],
+  "action": "rename"
+ },
+ "audio.getVolume": {
+  "targets": [
+   "Audio.Playback.Sound.volume"
+  ],
+  "action": "rename"
+ },
+ "audio.isPaused": {
+  "targets": [
+   "Audio.Playback.Sound.isPaused"
+  ],
+  "action": "keep"
+ },
+ "audio.isPlaying": {
+  "targets": [
+   "Audio.Playback.Sound.isPlaying"
+  ],
+  "action": "keep"
+ },
+ "audio.pause": {
+  "targets": [
+   "Audio.Playback.Sound.pause"
+  ],
+  "action": "keep"
+ },
+ "audio.play": {
+  "targets": [
+   "Audio.Playback.play"
+  ],
+  "action": "keep"
+ },
+ "audio.playAt": {
+  "targets": [
+   "Audio.Playback.playAt"
+  ],
+  "action": "keep"
+ },
+ "audio.resume": {
+  "targets": [
+   "Audio.Playback.Sound.resume"
+  ],
+  "action": "keep"
+ },
+ "audio.seek": {
+  "targets": [
+   "Audio.Playback.Sound.seek"
+  ],
+  "action": "keep"
+ },
+ "audio.setBusVolume": {
+  "targets": [
+   "Audio.Mixer.setVolume"
+  ],
+  "action": "rename"
+ },
+ "audio.setLooping": {
+  "targets": [
+   "Audio.Playback.Sound.setLooping"
+  ],
+  "action": "keep"
+ },
+ "audio.setPitch": {
+  "targets": [
+   "Audio.Playback.Sound.setPitch"
+  ],
+  "action": "keep"
+ },
+ "audio.setSoundPosition": {
+  "targets": [
+   "Audio.Playback.Sound.setPosition"
+  ],
+  "action": "rename"
+ },
+ "audio.setVolume": {
+  "targets": [
+   "Audio.Playback.Sound.setVolume"
+  ],
+  "action": "keep"
+ },
+ "audio.stop": {
+  "targets": [
+   "Audio.Playback.Sound.stop"
+  ],
+  "action": "keep"
+ },
+ "audio.stopAll": {
+  "targets": [
+   "Audio.Playback.stopAll"
+  ],
+  "action": "keep"
+ },
+ "cabi:HeAntiCheatServices.check": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:HeAntiCheatServices.expectDisplacement": {
+  "targets": [
+   "Net.AntiCheat.expectDisplacement"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.isEnabled": {
+  "targets": [
+   "Net.AntiCheat.isEnabled"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.kick": {
+  "targets": [
+   "Net.Session.kick"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.playerScore": {
+  "targets": [
+   "Net.AntiCheat.playerScore"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.report": {
+  "targets": [
+   "Net.AntiCheat.report"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportDetail": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.detail"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportEntity": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.entity"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportLevel": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.level"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportPlayer": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.player"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportReason": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.reason"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportRule": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.rule"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.reportScore": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.score"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.respond": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.respond"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeAntiCheatServices.setPlayerLabel": {
+  "targets": [
+   "Net.AntiCheat.setPlayerLabel"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeContentServices.assetTypeName": {
+  "targets": [
+   "Content.Assets.type"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeContentServices.isLoadedId": {
+  "targets": [
+   "Content.Assets.isLoaded"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeContentServices.loadAsset": {
+  "targets": [
+   "Content.Assets.load"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeContentServices.unloadAsset": {
+  "targets": [
+   "Content.Assets.unload"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeEngineServices": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:HeHcServices.unwatch": {
+  "targets": [
+   "Scripting.HorizonCode.unwatchVariable"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeHcServices.valueJson": {
+  "targets": [
+   "Scripting.HorizonCode.variable"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeHcServices.watch": {
+  "targets": [
+   "Scripting.HorizonCode.watchVariable"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeInputServices.bindingName": {
+  "targets": [
+   "Input.Actions.bindingName"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.gamepadAxis": {
+  "targets": [
+   "Input.Gamepad.axis"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.gamepadButton": {
+  "targets": [
+   "Input.Gamepad.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.gamepadConnected": {
+  "targets": [
+   "Input.Gamepad.isConnected"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.isRebinding": {
+  "targets": [
+   "Input.Actions.isRebinding"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.keyDown": {
+  "targets": [
+   "Input.Keyboard.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.mode": {
+  "targets": [
+   "Input.Routing.mode"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.mouseButton": {
+  "targets": [
+   "Input.Mouse.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.mouseDelta": {
+  "targets": [
+   "Input.Mouse.delta"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.mousePosition": {
+  "targets": [
+   "Input.Mouse.position"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.rebindBegin": {
+  "targets": [
+   "Input.Actions.beginRebind"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.rebindCancel": {
+  "targets": [
+   "Input.Actions.cancelRebind"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.rebindConflict": {
+  "targets": [
+   "Input.Actions.rebindConflicts"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.resetBindings": {
+  "targets": [
+   "Input.Actions.resetBindings"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.rumble": {
+  "targets": [
+   "Input.Gamepad.rumble"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.rumbleTriggers": {
+  "targets": [
+   "Input.Gamepad.rumbleTriggers"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.saveBindings": {
+  "targets": [
+   "Input.Actions.saveBindings"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.scrollDelta": {
+  "targets": [
+   "Input.Mouse.scrollDelta"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.setMode": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.setStickDeadzone": {
+  "targets": [
+   "Settings.Controls.setStickDeadzone"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.stickDeadzone": {
+  "targets": [
+   "Settings.Controls.stickDeadzone"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeInputServices.stopRumble": {
+  "targets": [
+   "Input.Gamepad.stopRumble"
+  ],
+  "action": "remove"
+ },
+ "cabi:HeNetServices.allowAnyClient": {
+  "targets": [
+   "Net.Rpc.setAllowAnyClient"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.callAllClients": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.callClient": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.callServer": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.isAuthority": {
+  "targets": [
+   "Net.Session.isAuthority"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.localPlayer": {
+  "targets": [
+   "Net.Session.localPlayer"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeNetServices.rpcSender": {
+  "targets": [
+   "Net.Rpc.sender"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.addForce": {
+  "targets": [
+   "Physics.Body.addForce"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.addImpulse": {
+  "targets": [
+   "Physics.Body.addImpulse"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.addTorque": {
+  "targets": [
+   "Physics.Body.addTorque"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.getGravity": {
+  "targets": [
+   "Physics.Simulation.gravity"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.getVelocity": {
+  "targets": [
+   "Physics.Body.velocity"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.hasPhysics": {
+  "targets": [
+   "Physics.Body.hasBody"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.overlapSphere": {
+  "targets": [
+   "Physics.Query.overlapSphere"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.raycast": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.setGravity": {
+  "targets": [
+   "Physics.Simulation.setGravity"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.setPosition": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.setPositionAndReset": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.setVelocity": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "cabi:HePhysicsServices.sphereCast": {
+  "targets": [
+   "Physics.Query.sphereCast"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.activeId": {
+  "targets": [
+   "Storage.SaveGame.activeId"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.close": {
+  "targets": [
+   "Storage.SaveGame.close"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.create": {
+  "targets": [
+   "Storage.SaveGame.create"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.entityApplySavedState": {
+  "targets": [
+   "Storage.SaveGame.applyEntityState"
+  ],
+  "action": "keep"
+ },
+ "cabi:HeSaveServices.entityHasSavedState": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.entitySaveState": {
+  "targets": [
+   "Storage.SaveGame.saveEntityState"
+  ],
+  "action": "keep"
+ },
+ "cabi:HeSaveServices.exists": {
+  "targets": [
+   "Storage.SaveGame.exists"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.fields": {
+  "targets": [
+   "Storage.SaveGame.fields"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.findEntityByName": {
+  "targets": [
+   "World.Entity.findByName"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.getBool": {
+  "targets": [
+   "Storage.SaveGame.boolean"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.getNumber": {
+  "targets": [
+   "Storage.SaveGame.number"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.getString": {
+  "targets": [
+   "Storage.SaveGame.string"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.getStructJson": {
+  "targets": [
+   "Storage.SaveGame.structValue"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.listIds": {
+  "targets": [
+   "Storage.SaveGame.list"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.load": {
+  "targets": [
+   "Storage.SaveGame.load"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.removeSave": {
+  "targets": [
+   "Storage.SaveGame.remove"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.setBool": {
+  "targets": [
+   "Storage.SaveGame.setBool"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.setNumber": {
+  "targets": [
+   "Storage.SaveGame.setNumber"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.setString": {
+  "targets": [
+   "Storage.SaveGame.setString"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.setStructJson": {
+  "targets": [
+   "Storage.SaveGame.setStruct"
+  ],
+  "action": "merge"
+ },
+ "cabi:HeSaveServices.write": {
+  "targets": [
+   "Storage.SaveGame.write"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::Level": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatLevel"
+  ],
+  "action": "rename"
+ },
+ "cabi:he::anticheat::Response": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatResponse"
+  ],
+  "action": "-"
+ },
+ "cabi:he::anticheat::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::anticheat::check": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::anticheat::expectDisplacement": {
+  "targets": [
+   "Net.AntiCheat.expectDisplacement"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::isEnabled": {
+  "targets": [
+   "Net.AntiCheat.isEnabled"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::kick": {
+  "targets": [
+   "Net.Session.kick"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::playerScore": {
+  "targets": [
+   "Net.AntiCheat.playerScore"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::report": {
+  "targets": [
+   "Net.AntiCheat.report"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportDetail": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.detail"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportEntity": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.entity"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportLevel": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.level"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportPlayer": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.player"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportReason": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.reason"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportRule": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.rule"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::reportScore": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.score"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::respond": {
+  "targets": [
+   "Net.AntiCheat.AntiCheatReport.respond"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::anticheat::setPlayerLabel": {
+  "targets": [
+   "Net.AntiCheat.setPlayerLabel"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::content::available": {
+  "targets": [
+   "Content.Assets"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::content::isLoaded": {
+  "targets": [
+   "Content.Assets.isLoaded"
+  ],
+  "action": "keep"
+ },
+ "cabi:he::content::load": {
+  "targets": [
+   "Content.Assets.load"
+  ],
+  "action": "keep"
+ },
+ "cabi:he::content::typeName": {
+  "targets": [
+   "Content.Assets.type"
+  ],
+  "action": "rename"
+ },
+ "cabi:he::content::unload": {
+  "targets": [
+   "Content.Assets.unload"
+  ],
+  "action": "keep"
+ },
+ "cabi:he::detail::fetchString": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::fromC(HeAssetId)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::fromC(HeRaycastHit)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::hcSvc": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::netSvc": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::splitLines": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::detail::toC(AssetId)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::entity::applySavedState": {
+  "targets": [
+   "Storage.SaveGame.applyEntityState"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::entity::findByName": {
+  "targets": [
+   "World.Entity.findByName"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::entity::hasSavedState": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::entity::saveState": {
+  "targets": [
+   "Storage.SaveGame.saveEntityState"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::hc::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::hc::unwatch": {
+  "targets": [
+   "Scripting.HorizonCode.unwatchVariable"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::hc::valueJson": {
+  "targets": [
+   "Scripting.HorizonCode.variable"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::hc::watch": {
+  "targets": [
+   "Scripting.HorizonCode.watchVariable"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::input::Mode": {
+  "targets": [
+   "Input.InputMode"
+  ],
+  "action": "rename"
+ },
+ "cabi:he::input::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::input::bindingName": {
+  "targets": [
+   "Input.Actions.bindingName"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::gamepadAxis": {
+  "targets": [
+   "Input.Gamepad.axis"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::gamepadButton": {
+  "targets": [
+   "Input.Gamepad.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::gamepadConnected": {
+  "targets": [
+   "Input.Gamepad.isConnected"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::isRebinding": {
+  "targets": [
+   "Input.Actions.isRebinding"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::keyDown": {
+  "targets": [
+   "Input.Keyboard.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::mode": {
+  "targets": [
+   "Input.Routing.mode"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::mouseButton": {
+  "targets": [
+   "Input.Mouse.isDown"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::mouseDelta": {
+  "targets": [
+   "Input.Mouse.delta"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::mousePosition": {
+  "targets": [
+   "Input.Mouse.position"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::rebindBegin": {
+  "targets": [
+   "Input.Actions.beginRebind"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::rebindCancel": {
+  "targets": [
+   "Input.Actions.cancelRebind"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::rebindConflict": {
+  "targets": [
+   "Input.Actions.rebindConflicts"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::resetBindings": {
+  "targets": [
+   "Input.Actions.resetBindings"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::rumble": {
+  "targets": [
+   "Input.Gamepad.rumble"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::rumbleTriggers": {
+  "targets": [
+   "Input.Gamepad.rumbleTriggers"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::saveBindings": {
+  "targets": [
+   "Input.Actions.saveBindings"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::scrollDelta": {
+  "targets": [
+   "Input.Mouse.scrollDelta"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::setModeGameAndUI": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::setModeGameOnly": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::setModeUIOnly": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::setStickDeadzone": {
+  "targets": [
+   "Settings.Controls.setStickDeadzone"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::stickDeadzone": {
+  "targets": [
+   "Settings.Controls.stickDeadzone"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::input::stopRumble": {
+  "targets": [
+   "Input.Gamepad.stopRumble"
+  ],
+  "action": "remove"
+ },
+ "cabi:he::net::allowAnyClient": {
+  "targets": [
+   "Net.Rpc.setAllowAnyClient"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::net::callAllClients": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::callClient": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::callServer": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::isAuthority": {
+  "targets": [
+   "Net.Session.isAuthority"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::localPlayer": {
+  "targets": [
+   "Net.Session.localPlayer"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::net::rpcSender": {
+  "targets": [
+   "Net.Rpc.sender"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::addForce": {
+  "targets": [
+   "Physics.Body.addForce"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::addImpulse": {
+  "targets": [
+   "Physics.Body.addImpulse"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::addTorque": {
+  "targets": [
+   "Physics.Body.addTorque"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::physics::getGravity": {
+  "targets": [
+   "Physics.Simulation.gravity"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::getVelocity": {
+  "targets": [
+   "Physics.Body.velocity"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::hasPhysics": {
+  "targets": [
+   "Physics.Body.hasBody"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::overlapSphere": {
+  "targets": [
+   "Physics.Query.overlapSphere"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::raycast": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::setGravity": {
+  "targets": [
+   "Physics.Simulation.setGravity"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::setPosition": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::setPositionAndReset": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::setVelocity": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::physics::sphereCast": {
+  "targets": [
+   "Physics.Query.sphereCast"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::activeId": {
+  "targets": [
+   "Storage.SaveGame.activeId"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::available": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cabi:he::save::close": {
+  "targets": [
+   "Storage.SaveGame.close"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::create": {
+  "targets": [
+   "Storage.SaveGame.create"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::exists": {
+  "targets": [
+   "Storage.SaveGame.exists"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::fields": {
+  "targets": [
+   "Storage.SaveGame.fields"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::getBool": {
+  "targets": [
+   "Storage.SaveGame.boolean"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::getNumber": {
+  "targets": [
+   "Storage.SaveGame.number"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::getString": {
+  "targets": [
+   "Storage.SaveGame.string"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::getStructJson": {
+  "targets": [
+   "Storage.SaveGame.structValue"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::list": {
+  "targets": [
+   "Storage.SaveGame.list"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::load": {
+  "targets": [
+   "Storage.SaveGame.load"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::remove": {
+  "targets": [
+   "Storage.SaveGame.remove"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::setBool": {
+  "targets": [
+   "Storage.SaveGame.setBool"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::setNumber": {
+  "targets": [
+   "Storage.SaveGame.setNumber"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::setString": {
+  "targets": [
+   "Storage.SaveGame.setString"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::setStructJson": {
+  "targets": [
+   "Storage.SaveGame.setStruct"
+  ],
+  "action": "merge"
+ },
+ "cabi:he::save::write": {
+  "targets": [
+   "Storage.SaveGame.write"
+  ],
+  "action": "merge"
+ },
+ "camera.addYawPitch": {
+  "targets": [
+   "Rendering.Camera.addYawPitch"
+  ],
+  "action": "keep"
+ },
+ "camera.blendTo": {
+  "targets": [
+   "Rendering.Camera.blendTo"
+  ],
+  "action": "keep"
+ },
+ "camera.getArmLength": {
+  "targets": [
+   "Rendering.Camera.armLength"
+  ],
+  "action": "rename"
+ },
+ "camera.getFov": {
+  "targets": [
+   "Rendering.Camera.fov"
+  ],
+  "action": "rename"
+ },
+ "camera.getLagEnabled": {
+  "targets": [
+   "Rendering.Camera.isLagEnabled"
+  ],
+  "action": "rename"
+ },
+ "camera.getPosition": {
+  "targets": [
+   "Rendering.Camera.position"
+  ],
+  "action": "rename"
+ },
+ "camera.getRigMode": {
+  "targets": [
+   "Rendering.Camera.rigMode"
+  ],
+  "action": "rename"
+ },
+ "camera.getRigPitch": {
+  "targets": [
+   "Rendering.Camera.rigPitch"
+  ],
+  "action": "rename"
+ },
+ "camera.getRigYaw": {
+  "targets": [
+   "Rendering.Camera.rigYaw"
+  ],
+  "action": "rename"
+ },
+ "camera.getRotation": {
+  "targets": [
+   "Rendering.Camera.rotation"
+  ],
+  "action": "rename"
+ },
+ "camera.getTargetYawMode": {
+  "targets": [
+   "Rendering.Camera.targetYawMode"
+  ],
+  "action": "rename"
+ },
+ "camera.isBlending": {
+  "targets": [
+   "Rendering.Camera.isBlending"
+  ],
+  "action": "keep"
+ },
+ "camera.kickFov": {
+  "targets": [
+   "Rendering.Camera.kickFov"
+  ],
+  "action": "keep"
+ },
+ "camera.playShake": {
+  "targets": [
+   "Rendering.Camera.playShake"
+  ],
+  "action": "rename"
+ },
+ "camera.setArmLength": {
+  "targets": [
+   "Rendering.Camera.setArmLength"
+  ],
+  "action": "keep"
+ },
+ "camera.setFov": {
+  "targets": [
+   "Rendering.Camera.setFov"
+  ],
+  "action": "keep"
+ },
+ "camera.setLagEnabled": {
+  "targets": [
+   "Rendering.Camera.setLagEnabled"
+  ],
+  "action": "keep"
+ },
+ "camera.setLagSpeeds": {
+  "targets": [
+   "Rendering.Camera.setLagSpeeds"
+  ],
+  "action": "keep"
+ },
+ "camera.setPosition": {
+  "targets": [
+   "Rendering.Camera.setPosition"
+  ],
+  "action": "keep"
+ },
+ "camera.setRigMode": {
+  "targets": [
+   "Rendering.Camera.setRigMode"
+  ],
+  "action": "rename"
+ },
+ "camera.setRigTarget": {
+  "targets": [
+   "Rendering.Camera.setRigTarget"
+  ],
+  "action": "rename"
+ },
+ "camera.setRotation": {
+  "targets": [
+   "Rendering.Camera.setRotation"
+  ],
+  "action": "keep"
+ },
+ "camera.setStickInvertY": {
+  "targets": [
+   "Settings.Controls.setStickLookInvertY"
+  ],
+  "action": "moved"
+ },
+ "camera.setStickSensitivityScale": {
+  "targets": [
+   "Settings.Controls.setStickLookSensitivity"
+  ],
+  "action": "moved"
+ },
+ "camera.setTargetYawMode": {
+  "targets": [
+   "Rendering.Camera.setTargetYawMode"
+  ],
+  "action": "rename"
+ },
+ "camera.snapRig": {
+  "targets": [
+   "Rendering.Camera.snapRig"
+  ],
+  "action": "keep"
+ },
+ "camera.stickInvertY": {
+  "targets": [
+   "Settings.Controls.isStickLookInvertY"
+  ],
+  "action": "moved"
+ },
+ "camera.stickSensitivityScale": {
+  "targets": [
+   "Settings.Controls.stickLookSensitivity"
+  ],
+  "action": "moved"
+ },
+ "camera.stopAllShakes": {
+  "targets": [
+   "Rendering.Camera.stopAllShakes"
+  ],
+  "action": "keep"
+ },
+ "camera.stopShake": {
+  "targets": [
+   "Rendering.Camera.CameraShake.stop"
+  ],
+  "action": "merge"
+ },
+ "clipboard.getText": {
+  "targets": [
+   "Platform.Clipboard.text"
+  ],
+  "action": "rename"
+ },
+ "clipboard.hasText": {
+  "targets": [
+   "Platform.Clipboard.hasText"
+  ],
+  "action": "keep"
+ },
+ "clipboard.setText": {
+  "targets": [
+   "Platform.Clipboard.setText"
+  ],
+  "action": "keep"
+ },
+ "content.isLoaded": {
+  "targets": [
+   "Content.Assets.isLoaded"
+  ],
+  "action": "rename"
+ },
+ "content.load": {
+  "targets": [
+   "Content.Assets.load"
+  ],
+  "action": "rename"
+ },
+ "content.typeName": {
+  "targets": [
+   "Content.Assets.type"
+  ],
+  "action": "rename"
+ },
+ "content.unload": {
+  "targets": [
+   "Content.Assets.unload"
+  ],
+  "action": "rename"
+ },
+ "cpp:HE::api::Scope": {
+  "targets": [
+   "Scripting.HorizonCode.Scope"
+  ],
+  "action": "rename"
+ },
+ "cpp:HE::api::Scope::ctx": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::Scope::operator Ctx&": {
+  "targets": [],
+  "action": "merge"
+ },
+ "cpp:HE::api::audio::setPlaybackHeld": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::content::isLoadedId": {
+  "targets": [
+   "Content.Assets.isLoaded"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::content::loadId": {
+  "targets": [
+   "Content.Assets.load"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::content::typeNameId": {
+  "targets": [
+   "Content.Assets.type"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::content::unloadId": {
+  "targets": [
+   "Content.Assets.unload"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::cpp::asPinHelper": {
+  "targets": [
+   "Internal.HcCodegen.asPinHelper"
+  ],
+  "action": "keep,"
+ },
+ "cpp:HE::api::cpp::callExpr": {
+  "targets": [
+   "Internal.HcCodegen.callExpr"
+  ],
+  "action": "keep,"
+ },
+ "cpp:HE::api::cpp::directCallsSource": {
+  "targets": [
+   "Internal.HcCodegen.directCallsSource"
+  ],
+  "action": "keep,"
+ },
+ "cpp:HE::api::cpp::hookArgType": {
+  "targets": [
+   "Internal.HcCodegen.hookArgType"
+  ],
+  "action": "keep,"
+ },
+ "cpp:HE::api::cpp::hookParams": {
+  "targets": [
+   "Internal.HcCodegen.hookParams"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::cpp::pinTypeName": {
+  "targets": [
+   "Internal.HcCodegen.pinTypeName"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::cpp::resultMember": {
+  "targets": [
+   "Internal.HcCodegen.resultMember"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::cpp::valueType": {
+  "targets": [
+   "Internal.HcCodegen.valueType"
+  ],
+  "action": "keep,"
+ },
+ "cpp:HE::api::db::closeAll": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::debug::collect": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::designTimeAllows": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::designTimeCallApi": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::entity::applyState": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::entity::stateOf": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::entityOrSelf": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::env::get<Name>/set<Name>": {
+  "targets": [
+   "World.Environment.<field>"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::fillSaveServices": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::find": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::fs::clearGrants": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::clearWatches": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::grantPath (EngineApi.h 1306-1740)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::grantPath (EngineApi.h 1741-2175)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::grantedPaths": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::pollWatches": {
+  "targets": [
+   "Storage.FileSystem.onFileChanged"
+  ],
+  "action": "replaced"
+ },
+ "cpp:HE::api::fs::setSandboxRoot": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::fs::takeChange": {
+  "targets": [
+   "Storage.FileSystem.onFileChanged"
+  ],
+  "action": "replaced"
+ },
+ "cpp:HE::api::groupAllowed": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::hc::scriptToken": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::hc::sourceEntity": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::hc::targetInstance": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::hc::unwatchNative": {
+  "targets": [
+   "Scripting.HorizonCode.unwatchVariable"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::hc::watchNative": {
+  "targets": [
+   "Scripting.HorizonCode.watchVariable"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::http::shutdown (EngineApi.cpp)": {
+  "targets": [],
+  "action": "keep-internal"
+ },
+ "cpp:HE::api::http::shutdown (EngineApi.h)": {
+  "targets": [],
+  "action": "keep-internal"
+ },
+ "cpp:HE::api::http::takeFinished (EngineApi.cpp)": {
+  "targets": [],
+  "action": "keep-internal"
+ },
+ "cpp:HE::api::http::takeFinished (EngineApi.h)": {
+  "targets": [],
+  "action": "keep-internal"
+ },
+ "cpp:HE::api::input::clear": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::clearActions": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::mode": {
+  "targets": [
+   "Input.Routing.mode"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::input::modeName": {
+  "targets": [
+   "Input.Routing.mode"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::input::pushSdlSnapshot": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setActions": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setBindingService": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setGamepad": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setKeysDown": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setMode": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::input::setMouse": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setRumbleGate": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::input::setRumbleSink": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::isScriptGroup": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::perm::allowed": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::perm::get": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::perm::set": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::pin::Of": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.Of"
+  ],
+  "action": "rename"
+ },
+ "cpp:HE::api::pin::asColor": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::pin::asFloat": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::pin::asInt": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::pin::asRef": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::pin::asVec4": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::pin::toPin": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPin"
+  ],
+  "action": "rename"
+ },
+ "cpp:HE::api::pin::toPinArray": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.toPinArray"
+  ],
+  "action": "rename"
+ },
+ "cpp:HE::api::pin::type": {
+  "targets": [
+   "Scripting.HorizonCode.Pin.Of"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::player::clear": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::player::setControllers": {
+  "targets": [],
+  "action": "keep"
+ },
+ "cpp:HE::api::registry": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:HE::api::save::defaultTemplate (EngineApi.cpp 5041-5460)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::defaultTemplate (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::entityState (EngineApi.cpp 5461-5880)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::entityState (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::getStructJson (EngineApi.cpp 5461-5880)": {
+  "targets": [
+   "Storage.SaveGame.structValue"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::save::getStructJson (EngineApi.h 2611-3045)": {
+  "targets": [
+   "Storage.SaveGame.structValue"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::save::hasEntityState (EngineApi.cpp 5461-5880)": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::save::hasEntityState (EngineApi.h 2611-3045)": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::save::inPlayMode (EngineApi.cpp 5041-5460)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::inPlayMode (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setDefaultTemplate (EngineApi.cpp 5041-5460)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setDefaultTemplate (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setEntityState (EngineApi.cpp 5461-5880)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setEntityState (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setPlayMode (EngineApi.cpp 5041-5460)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setPlayMode (EngineApi.h 2611-3045)": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::save::setStructJson (EngineApi.cpp 5461-5880)": {
+  "targets": [
+   "Storage.SaveGame.setStruct"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::save::setStructJson (EngineApi.h 2611-3045)": {
+  "targets": [
+   "Storage.SaveGame.setStruct"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::scene::requestZonePosition": {
+  "targets": [
+   "World.Level.Zone.setPosition"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::scene::requestZoneVisible": {
+  "targets": [
+   "World.Level.Zone.setVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::scene::setZoneVisible": {
+  "targets": [
+   "World.Level.Zone.setVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::scene::showZone": {
+  "targets": [
+   "World.Level.Zone.setVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::scene::takeRequests": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::scene::zoneInfo": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::aaMethodFor": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::fromJson": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::install": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::installed": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::load": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::lowLatencyModeFor": {
+  "targets": [
+   "Rendering.DLSS.LowLatency.mode",
+   "Rendering.FSR.LowLatency.mode"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::settings::renderScaleFor": {
+  "targets": [
+   "Rendering.Display.effectiveRenderScale"
+  ],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::set": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::tickAutoQuality": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::toJson": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::uninstall": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::upscalerNameOf": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::settings::values": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::streaming::install": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::streaming::installed": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::time::advance": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::time::pause(PauseReason)": {
+  "targets": [
+   "Core.Time.pause"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::time::reset": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::time::resetControls": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::time::resume(PauseReason)": {
+  "targets": [
+   "Core.Time.resume"
+  ],
+  "action": "merge"
+ },
+ "cpp:HE::api::timer::nextDueSeconds": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::timer::poll": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:HE::api::timer::takeFired": {
+  "targets": [
+   "Core.Timer.onTimer"
+  ],
+  "action": "replaced"
+ },
+ "cpp:HE::api::widget::create": {
+  "targets": [
+   "UI.Widget.create"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::widget::destroy": {
+  "targets": [
+   "UI.Widget.destroy"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::widget::hide": {
+  "targets": [
+   "UI.Widget.hide"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::widget::show": {
+  "targets": [
+   "UI.Widget.show"
+  ],
+  "action": "keep"
+ },
+ "cpp:HE::api::widgetOrSelf": {
+  "targets": [],
+  "action": "internal"
+ },
+ "cpp:ScriptApi::addWidgetChild": {
+  "targets": [
+   "UI.WidgetElement.addChild"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::animateColor": {
+  "targets": [
+   "UI.WidgetElement.animateColor"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::animateNumber": {
+  "targets": [
+   "UI.WidgetElement.animate"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::animateVec2": {
+  "targets": [
+   "UI.WidgetElement.animateVec2"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::callWidgetFunction": {
+  "targets": [
+   "UI.Widget.callFunction"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::childWidget": {
+  "targets": [
+   "UI.Widget.child"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::clearWidgetChildren": {
+  "targets": [
+   "UI.Widget.clearChildren"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::closeTopLayer": {
+  "targets": [
+   "UI.Widget.closeTopLayer"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::createWidget": {
+  "targets": [
+   "UI.Widget.create"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::destroy": {
+  "targets": [
+   "World.Entity.destroy"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::destroyWidget": {
+  "targets": [
+   "UI.Widget.destroy"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::fontScale": {
+  "targets": [
+   "UI.Theme.fontScale"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getMaterialParam": {
+  "targets": [
+   "Rendering.Material.param"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getName": {
+  "targets": [
+   "World.Entity.name"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getPosition": {
+  "targets": [
+   "World.Transform.position"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getRotation": {
+  "targets": [
+   "World.Transform.rotation"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getScale": {
+  "targets": [
+   "World.Transform.scale"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getUIColor": {
+  "targets": [
+   "UI.Hud.color"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getUIPosition": {
+  "targets": [
+   "UI.Hud.position"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getUISize": {
+  "targets": [
+   "UI.Hud.size"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::getUIText": {
+  "targets": [
+   "UI.Hud.text"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::hideWidget": {
+  "targets": [
+   "UI.Widget.hide"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::isClipPlaying": {
+  "targets": [
+   "UI.Widget.isClipPlaying"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::isUIVisible": {
+  "targets": [
+   "UI.Hud.isVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::isWidgetVisible": {
+  "targets": [
+   "UI.Widget.isVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::listCount": {
+  "targets": [
+   "UI.Widget.listCount"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::listRow": {
+  "targets": [
+   "UI.Widget.listRow"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::listSelected": {
+  "targets": [
+   "UI.Widget.selectedIndex"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::log": {
+  "targets": [
+   "Core.Log.info"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::openWidgetPopup": {
+  "targets": [
+   "UI.Widget.openPopup"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::openWidgetPopupAtPointer": {
+  "targets": [
+   "UI.Widget.openPopupAtPointer"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::playClip": {
+  "targets": [
+   "UI.Widget.playClipLooped"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::playClipAsAuthored": {
+  "targets": [
+   "UI.Widget.playClip"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::pointerOverUI": {
+  "targets": [
+   "UI.Cursor.isPointerOverUI"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::raycast": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::refreshList": {
+  "targets": [
+   "UI.Widget.refreshList"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::removeWidgetChild": {
+  "targets": [
+   "UI.Widget.removeChild"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::restoreOriginalState": {
+  "targets": [
+   "UI.Widget.restoreOriginalState"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::scrollListToItem": {
+  "targets": [
+   "UI.Widget.scrollListToItem"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setCursorHook": {
+  "targets": [],
+  "action": "remove"
+ },
+ "cpp:ScriptApi::setCursorVisible": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setFontScale": {
+  "targets": [
+   "UI.Theme.setFontScale"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setListCount": {
+  "targets": [
+   "UI.Widget.setListCount"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setListSelected": {
+  "targets": [
+   "UI.Widget.setListSelected"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setMaterialParam": {
+  "targets": [
+   "Rendering.Material.setParam"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setPosition": {
+  "targets": [
+   "World.Transform.setPosition"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setRotation": {
+  "targets": [
+   "World.Transform.setRotation"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setScale": {
+  "targets": [
+   "World.Transform.setScale"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setTheme": {
+  "targets": [
+   "UI.Theme.set"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setThemeMode": {
+  "targets": [
+   "UI.Theme.setPreference"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUIColor": {
+  "targets": [
+   "UI.Hud.setColor"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUIMaterialParam": {
+  "targets": [
+   "UI.Hud.setMaterialParam"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUIPosition": {
+  "targets": [
+   "UI.Hud.setPosition"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUISize": {
+  "targets": [
+   "UI.Hud.setSize"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUIText": {
+  "targets": [
+   "UI.Hud.setText"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setUIVisible": {
+  "targets": [
+   "UI.Hud.setVisible"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setVelocity": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::setWidgetZOrder": {
+  "targets": [
+   "UI.Widget.setZOrder"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::showModalWidget": {
+  "targets": [
+   "UI.Widget.showModal"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::showWidget": {
+  "targets": [
+   "UI.Widget.show"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::showWidgetInWindow": {
+  "targets": [
+   "Platform.Window.Window.show"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::spawn": {
+  "targets": [
+   "World.Entity.spawn"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::stopAllAnimations": {
+  "targets": [
+   "UI.Widget.stopAllAnimations"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::stopAnimation": {
+  "targets": [
+   "UI.WidgetElement.stopAnimation"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::stopClip": {
+  "targets": [
+   "UI.Widget.stopClip"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::themeMode": {
+  "targets": [
+   "UI.Theme.mode"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::themePreference": {
+  "targets": [
+   "UI.Theme.preference"
+  ],
+  "action": "merge"
+ },
+ "cpp:ScriptApi::widgetOfScript": {
+  "targets": [
+   "UI.Widget.ofScript"
+  ],
+  "action": "rename"
+ },
+ "cursor.setVisible": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "rename"
+ },
+ "datetime.day": {
+  "targets": [
+   "Core.DateTime.day"
+  ],
+  "action": "keep"
+ },
+ "datetime.format": {
+  "targets": [
+   "Core.DateTime.format"
+  ],
+  "action": "keep"
+ },
+ "datetime.hour": {
+  "targets": [
+   "Core.DateTime.hour"
+  ],
+  "action": "keep"
+ },
+ "datetime.minute": {
+  "targets": [
+   "Core.DateTime.minute"
+  ],
+  "action": "keep"
+ },
+ "datetime.month": {
+  "targets": [
+   "Core.DateTime.month"
+  ],
+  "action": "keep"
+ },
+ "datetime.now": {
+  "targets": [
+   "Core.DateTime.now"
+  ],
+  "action": "rename"
+ },
+ "datetime.second": {
+  "targets": [
+   "Core.DateTime.second"
+  ],
+  "action": "keep"
+ },
+ "datetime.weekday": {
+  "targets": [
+   "Core.DateTime.weekday"
+  ],
+  "action": "keep"
+ },
+ "datetime.year": {
+  "targets": [
+   "Core.DateTime.year"
+  ],
+  "action": "keep"
+ },
+ "db.changes": {
+  "targets": [
+   "Storage.Database.Connection.changes"
+  ],
+  "action": "rename"
+ },
+ "db.close": {
+  "targets": [
+   "Storage.Database.Connection.close"
+  ],
+  "action": "merge"
+ },
+ "db.exec": {
+  "targets": [
+   "Storage.Database.Connection.execute"
+  ],
+  "action": "rename"
+ },
+ "db.lastError": {
+  "targets": [
+   "Storage.Database.Connection.lastError"
+  ],
+  "action": "rename"
+ },
+ "db.lastInsertId": {
+  "targets": [
+   "Storage.Database.Connection.lastInsertId"
+  ],
+  "action": "rename"
+ },
+ "db.open": {
+  "targets": [
+   "Storage.Database.open"
+  ],
+  "action": "rename"
+ },
+ "db.query": {
+  "targets": [
+   "Storage.Database.Connection.query"
+  ],
+  "action": "rename"
+ },
+ "debug.box": {
+  "targets": [
+   "Core.Debug.drawBox"
+  ],
+  "action": "rename"
+ },
+ "debug.clear": {
+  "targets": [
+   "Core.Debug.clearDrawings"
+  ],
+  "action": "rename"
+ },
+ "debug.line": {
+  "targets": [
+   "Core.Debug.drawLine"
+  ],
+  "action": "rename"
+ },
+ "debug.sphere": {
+  "targets": [
+   "Core.Debug.drawSphere"
+  ],
+  "action": "rename"
+ },
+ "dialog.confirm": {
+  "targets": [
+   "UI.Dialog.confirm"
+  ],
+  "action": "keep"
+ },
+ "dialog.message": {
+  "targets": [
+   "UI.Dialog.showMessage"
+  ],
+  "action": "rename"
+ },
+ "dialog.openFile": {
+  "targets": [
+   "UI.Dialog.openFile"
+  ],
+  "action": "keep"
+ },
+ "dialog.pickFolder": {
+  "targets": [
+   "UI.Dialog.pickFolder"
+  ],
+  "action": "keep"
+ },
+ "dialog.saveFile": {
+  "targets": [
+   "UI.Dialog.saveFile"
+  ],
+  "action": "keep"
+ },
+ "entity.applySavedState": {
+  "targets": [
+   "Storage.SaveGame.applyEntityState"
+  ],
+  "action": "moved"
+ },
+ "entity.destroy": {
+  "targets": [
+   "World.Entity.destroy"
+  ],
+  "action": "keep"
+ },
+ "entity.destroyObject": {
+  "targets": [
+   "World.Entity.destroyObject"
+  ],
+  "action": "merge"
+ },
+ "entity.distance": {
+  "targets": [
+   "World.Transform.distance"
+  ],
+  "action": "keep"
+ },
+ "entity.exists": {
+  "targets": [
+   "World.Entity.isValid"
+  ],
+  "action": "rename"
+ },
+ "entity.findByName": {
+  "targets": [
+   "World.Entity.findByName"
+  ],
+  "action": "keep"
+ },
+ "entity.getName": {
+  "targets": [
+   "World.Entity.name"
+  ],
+  "action": "rename"
+ },
+ "entity.getVisible": {
+  "targets": [
+   "World.Entity.isVisible"
+  ],
+  "action": "rename"
+ },
+ "entity.hasSavedState": {
+  "targets": [
+   "Storage.SaveGame.hasEntityState"
+  ],
+  "action": "moved"
+ },
+ "entity.instance": {
+  "targets": [
+   "World.Entity.object"
+  ],
+  "action": "rename"
+ },
+ "entity.owned": {
+  "targets": [
+   "World.Entity.owner"
+  ],
+  "action": "rename"
+ },
+ "entity.saveState": {
+  "targets": [
+   "Storage.SaveGame.saveEntityState"
+  ],
+  "action": "moved"
+ },
+ "entity.self": {
+  "targets": [
+   "World.Entity.self"
+  ],
+  "action": "keep"
+ },
+ "entity.selfObject": {
+  "targets": [
+   "World.Entity.selfObject"
+  ],
+  "action": "keep"
+ },
+ "entity.setVisible": {
+  "targets": [
+   "World.Entity.setVisible"
+  ],
+  "action": "keep"
+ },
+ "entity.spawn": {
+  "targets": [
+   "World.Entity.spawn"
+  ],
+  "action": "keep"
+ },
+ "entity.spawnClass": {
+  "targets": [
+   "World.Entity.spawnClass"
+  ],
+  "action": "keep"
+ },
+ "entity.spawnClassRotated": {
+  "targets": [
+   "World.Entity.spawnClassRotated"
+  ],
+  "action": "merge"
+ },
+ "env.get<Name>:BOOL": {
+  "targets": [
+   "World.Environment.is<Field>Enabled"
+  ],
+  "action": "rename"
+ },
+ "env.get<Name>:COLOR": {
+  "targets": [
+   "World.Environment.<field>"
+  ],
+  "action": "rename"
+ },
+ "env.get<Name>:FLOAT": {
+  "targets": [
+   "World.Environment.<field>"
+  ],
+  "action": "rename"
+ },
+ "env.get<Name>:INT": {
+  "targets": [
+   "World.Environment.<field>"
+  ],
+  "action": "split"
+ },
+ "env.getAuroraColor": {
+  "targets": [
+   "World.Environment.auroraColor"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraColorTop": {
+  "targets": [
+   "World.Environment.auroraColorTop"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraFragmentation": {
+  "targets": [
+   "World.Environment.auroraFragmentation"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraHeight": {
+  "targets": [
+   "World.Environment.auroraHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getAuroraIntensity": {
+  "targets": [
+   "World.Environment.auroraIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getAutoAdvance": {
+  "targets": [
+   "World.Environment.isAutoAdvanceEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCirrusAmount": {
+  "targets": [
+   "World.Environment.cirrusAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getCirrusSeed": {
+  "targets": [
+   "World.Environment.cirrusSeed"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudCoverage": {
+  "targets": [
+   "World.Environment.cloudCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudDensity": {
+  "targets": [
+   "World.Environment.cloudDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudDomeHeight": {
+  "targets": [
+   "World.Environment.cloudDomeHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudEvolution": {
+  "targets": [
+   "World.Environment.cloudEvolution"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudFluffiness": {
+  "targets": [
+   "World.Environment.cloudFluffiness"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudHeight": {
+  "targets": [
+   "World.Environment.cloudHeight"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudInterShadows": {
+  "targets": [
+   "World.Environment.isCloudInterShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudMode": {
+  "targets": [
+   "World.Environment.cloudMode"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudQuality": {
+  "targets": [
+   "World.Environment.cloudQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudShadowStrength": {
+  "targets": [
+   "World.Environment.cloudShadowStrength"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudShadows": {
+  "targets": [
+   "World.Environment.isCloudShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudStyle": {
+  "targets": [
+   "World.Environment.cloudStyle"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudTint": {
+  "targets": [
+   "World.Environment.cloudTint"
+  ],
+  "action": "rename"
+ },
+ "env.getCloudType": {
+  "targets": [
+   "World.Environment.cloudType"
+  ],
+  "action": "rename"
+ },
+ "env.getContrailAmount": {
+  "targets": [
+   "World.Environment.contrailAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getCycleSeconds": {
+  "targets": [
+   "World.Environment.cycleSeconds"
+  ],
+  "action": "rename"
+ },
+ "env.getDayNightCycle": {
+  "targets": [
+   "World.Environment.isDayNightCycleEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getFlash": {
+  "targets": [
+   "World.Weather.flash"
+  ],
+  "action": "rename"
+ },
+ "env.getFogAlbedo": {
+  "targets": [
+   "World.Environment.fogAlbedo"
+  ],
+  "action": "rename"
+ },
+ "env.getFogAnisotropy": {
+  "targets": [
+   "World.Environment.fogAnisotropy"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankBaseY": {
+  "targets": [
+   "World.Environment.fogBankBaseY"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankDensity": {
+  "targets": [
+   "World.Environment.fogBankDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getFogBankThickness": {
+  "targets": [
+   "World.Environment.fogBankThickness"
+  ],
+  "action": "rename"
+ },
+ "env.getFogDensity": {
+  "targets": [
+   "World.Environment.fogDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getFogHeightFalloff": {
+  "targets": [
+   "World.Environment.fogHeightFalloff"
+  ],
+  "action": "rename"
+ },
+ "env.getFogLocalLightScatter": {
+  "targets": [
+   "World.Environment.fogLocalLightScatter"
+  ],
+  "action": "rename"
+ },
+ "env.getFogMode": {
+  "targets": [
+   "World.Environment.fogMode"
+  ],
+  "action": "rename"
+ },
+ "env.getFogNoiseAmount": {
+  "targets": [
+   "World.Environment.fogNoiseAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getFogNoiseScale": {
+  "targets": [
+   "World.Environment.fogNoiseScale"
+  ],
+  "action": "rename"
+ },
+ "env.getFogQuality": {
+  "targets": [
+   "World.Environment.fogQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getFogVolumeDistance": {
+  "targets": [
+   "World.Environment.fogVolumeDistance"
+  ],
+  "action": "rename"
+ },
+ "env.getGodRays": {
+  "targets": [
+   "World.Environment.godRays"
+  ],
+  "action": "rename"
+ },
+ "env.getLensFlare": {
+  "targets": [
+   "World.Environment.lensFlare"
+  ],
+  "action": "rename"
+ },
+ "env.getLowResClouds": {
+  "targets": [
+   "World.Environment.isLowResCloudsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.getMilkyWayIntensity": {
+  "targets": [
+   "World.Environment.milkyWayIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonColor": {
+  "targets": [
+   "World.Environment.moonColor"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonCycleDays": {
+  "targets": [
+   "World.Environment.moonCycleDays"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonIntensity": {
+  "targets": [
+   "World.Environment.moonIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonPhase": {
+  "targets": [
+   "World.Environment.moonPhase"
+  ],
+  "action": "rename"
+ },
+ "env.getMoonPhaseAuto": {
+  "targets": [
+   "World.Environment.isMoonPhaseAutomatic"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor": {
+  "targets": [
+   "World.Environment.nebulaColor"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor2": {
+  "targets": [
+   "World.Environment.nebulaColor2"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaColor3": {
+  "targets": [
+   "World.Environment.nebulaColor3"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaCoverage": {
+  "targets": [
+   "World.Environment.nebulaCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaIntensity": {
+  "targets": [
+   "World.Environment.nebulaIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaQuality": {
+  "targets": [
+   "World.Environment.nebulaQuality"
+  ],
+  "action": "rename"
+ },
+ "env.getNebulaSeed": {
+  "targets": [
+   "World.Environment.nebulaSeed"
+  ],
+  "action": "rename"
+ },
+ "env.getRainAmount": {
+  "targets": [
+   "World.Weather.rainAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getShootingStars": {
+  "targets": [
+   "World.Environment.shootingStars"
+  ],
+  "action": "rename"
+ },
+ "env.getSnowAmount": {
+  "targets": [
+   "World.Weather.snowAmount"
+  ],
+  "action": "rename"
+ },
+ "env.getStarBrightness": {
+  "targets": [
+   "World.Environment.starBrightness"
+  ],
+  "action": "rename"
+ },
+ "env.getStarColor": {
+  "targets": [
+   "World.Environment.starColor"
+  ],
+  "action": "rename"
+ },
+ "env.getStarDensity": {
+  "targets": [
+   "World.Environment.starDensity"
+  ],
+  "action": "rename"
+ },
+ "env.getStarGlow": {
+  "targets": [
+   "World.Environment.starGlow"
+  ],
+  "action": "rename"
+ },
+ "env.getStarSize": {
+  "targets": [
+   "World.Environment.starSize"
+  ],
+  "action": "rename"
+ },
+ "env.getStarSizeVariation": {
+  "targets": [
+   "World.Environment.starSizeVariation"
+  ],
+  "action": "rename"
+ },
+ "env.getStarTwinkle": {
+  "targets": [
+   "World.Environment.starTwinkle"
+  ],
+  "action": "rename"
+ },
+ "env.getSunColor": {
+  "targets": [
+   "World.Environment.sunColor"
+  ],
+  "action": "rename"
+ },
+ "env.getSunIntensity": {
+  "targets": [
+   "World.Environment.sunIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.getTimeOfDay": {
+  "targets": [
+   "World.Environment.timeOfDay"
+  ],
+  "action": "rename"
+ },
+ "env.getWetness": {
+  "targets": [
+   "World.Weather.wetness"
+  ],
+  "action": "rename"
+ },
+ "env.getWindDirection": {
+  "targets": [
+   "World.Weather.windDirection"
+  ],
+  "action": "rename"
+ },
+ "env.getWindSpeed": {
+  "targets": [
+   "World.Weather.windSpeed"
+  ],
+  "action": "rename"
+ },
+ "env.set<Name>:BOOL": {
+  "targets": [
+   "World.Environment.set<Field>Enabled"
+  ],
+  "action": "rename"
+ },
+ "env.set<Name>:COLOR": {
+  "targets": [
+   "World.Environment.set<Field>"
+  ],
+  "action": "rename"
+ },
+ "env.set<Name>:FLOAT": {
+  "targets": [
+   "World.Environment.set<Field>"
+  ],
+  "action": "rename"
+ },
+ "env.set<Name>:INT": {
+  "targets": [
+   "World.Environment.set<Field>"
+  ],
+  "action": "split"
+ },
+ "env.setAuroraColor": {
+  "targets": [
+   "World.Environment.setAuroraColor"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraColorTop": {
+  "targets": [
+   "World.Environment.setAuroraColorTop"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraFragmentation": {
+  "targets": [
+   "World.Environment.setAuroraFragmentation"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraHeight": {
+  "targets": [
+   "World.Environment.setAuroraHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setAuroraIntensity": {
+  "targets": [
+   "World.Environment.setAuroraIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setAutoAdvance": {
+  "targets": [
+   "World.Environment.setAutoAdvanceEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCirrusAmount": {
+  "targets": [
+   "World.Environment.setCirrusAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setCirrusSeed": {
+  "targets": [
+   "World.Environment.setCirrusSeed"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudCoverage": {
+  "targets": [
+   "World.Environment.setCloudCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudDensity": {
+  "targets": [
+   "World.Environment.setCloudDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudDomeHeight": {
+  "targets": [
+   "World.Environment.setCloudDomeHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudEvolution": {
+  "targets": [
+   "World.Environment.setCloudEvolution"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudFluffiness": {
+  "targets": [
+   "World.Environment.setCloudFluffiness"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudHeight": {
+  "targets": [
+   "World.Environment.setCloudHeight"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudInterShadows": {
+  "targets": [
+   "World.Environment.setCloudInterShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudMode": {
+  "targets": [
+   "World.Environment.setCloudMode"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudQuality": {
+  "targets": [
+   "World.Environment.setCloudQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudShadowStrength": {
+  "targets": [
+   "World.Environment.setCloudShadowStrength"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudShadows": {
+  "targets": [
+   "World.Environment.setCloudShadowsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudStyle": {
+  "targets": [
+   "World.Environment.setCloudStyle"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudTint": {
+  "targets": [
+   "World.Environment.setCloudTint"
+  ],
+  "action": "rename"
+ },
+ "env.setCloudType": {
+  "targets": [
+   "World.Environment.setCloudType"
+  ],
+  "action": "rename"
+ },
+ "env.setContrailAmount": {
+  "targets": [
+   "World.Environment.setContrailAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setCycleSeconds": {
+  "targets": [
+   "World.Environment.setCycleSeconds"
+  ],
+  "action": "rename"
+ },
+ "env.setDayNightCycle": {
+  "targets": [
+   "World.Environment.setDayNightCycleEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setFlash": {
+  "targets": [
+   "World.Weather.setFlash"
+  ],
+  "action": "rename"
+ },
+ "env.setFogAlbedo": {
+  "targets": [
+   "World.Environment.setFogAlbedo"
+  ],
+  "action": "rename"
+ },
+ "env.setFogAnisotropy": {
+  "targets": [
+   "World.Environment.setFogAnisotropy"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankBaseY": {
+  "targets": [
+   "World.Environment.setFogBankBaseY"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankDensity": {
+  "targets": [
+   "World.Environment.setFogBankDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setFogBankThickness": {
+  "targets": [
+   "World.Environment.setFogBankThickness"
+  ],
+  "action": "rename"
+ },
+ "env.setFogDensity": {
+  "targets": [
+   "World.Environment.setFogDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setFogHeightFalloff": {
+  "targets": [
+   "World.Environment.setFogHeightFalloff"
+  ],
+  "action": "rename"
+ },
+ "env.setFogLocalLightScatter": {
+  "targets": [
+   "World.Environment.setFogLocalLightScatter"
+  ],
+  "action": "rename"
+ },
+ "env.setFogMode": {
+  "targets": [
+   "World.Environment.setFogMode"
+  ],
+  "action": "rename"
+ },
+ "env.setFogNoiseAmount": {
+  "targets": [
+   "World.Environment.setFogNoiseAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setFogNoiseScale": {
+  "targets": [
+   "World.Environment.setFogNoiseScale"
+  ],
+  "action": "rename"
+ },
+ "env.setFogQuality": {
+  "targets": [
+   "World.Environment.setFogQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setFogVolumeDistance": {
+  "targets": [
+   "World.Environment.setFogVolumeDistance"
+  ],
+  "action": "rename"
+ },
+ "env.setGodRays": {
+  "targets": [
+   "World.Environment.setGodRays"
+  ],
+  "action": "rename"
+ },
+ "env.setLensFlare": {
+  "targets": [
+   "World.Environment.setLensFlare"
+  ],
+  "action": "rename"
+ },
+ "env.setLowResClouds": {
+  "targets": [
+   "World.Environment.setLowResCloudsEnabled"
+  ],
+  "action": "rename"
+ },
+ "env.setMilkyWayIntensity": {
+  "targets": [
+   "World.Environment.setMilkyWayIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonColor": {
+  "targets": [
+   "World.Environment.setMoonColor"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonCycleDays": {
+  "targets": [
+   "World.Environment.setMoonCycleDays"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonIntensity": {
+  "targets": [
+   "World.Environment.setMoonIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonPhase": {
+  "targets": [
+   "World.Environment.setMoonPhase"
+  ],
+  "action": "rename"
+ },
+ "env.setMoonPhaseAuto": {
+  "targets": [
+   "World.Environment.setMoonPhaseAutomatic"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor": {
+  "targets": [
+   "World.Environment.setNebulaColor"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor2": {
+  "targets": [
+   "World.Environment.setNebulaColor2"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaColor3": {
+  "targets": [
+   "World.Environment.setNebulaColor3"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaCoverage": {
+  "targets": [
+   "World.Environment.setNebulaCoverage"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaIntensity": {
+  "targets": [
+   "World.Environment.setNebulaIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaQuality": {
+  "targets": [
+   "World.Environment.setNebulaQuality"
+  ],
+  "action": "rename"
+ },
+ "env.setNebulaSeed": {
+  "targets": [
+   "World.Environment.setNebulaSeed"
+  ],
+  "action": "rename"
+ },
+ "env.setRainAmount": {
+  "targets": [
+   "World.Weather.setRainAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setShootingStars": {
+  "targets": [
+   "World.Environment.setShootingStars"
+  ],
+  "action": "rename"
+ },
+ "env.setSnowAmount": {
+  "targets": [
+   "World.Weather.setSnowAmount"
+  ],
+  "action": "rename"
+ },
+ "env.setStarBrightness": {
+  "targets": [
+   "World.Environment.setStarBrightness"
+  ],
+  "action": "rename"
+ },
+ "env.setStarColor": {
+  "targets": [
+   "World.Environment.setStarColor"
+  ],
+  "action": "rename"
+ },
+ "env.setStarDensity": {
+  "targets": [
+   "World.Environment.setStarDensity"
+  ],
+  "action": "rename"
+ },
+ "env.setStarGlow": {
+  "targets": [
+   "World.Environment.setStarGlow"
+  ],
+  "action": "rename"
+ },
+ "env.setStarSize": {
+  "targets": [
+   "World.Environment.setStarSize"
+  ],
+  "action": "rename"
+ },
+ "env.setStarSizeVariation": {
+  "targets": [
+   "World.Environment.setStarSizeVariation"
+  ],
+  "action": "rename"
+ },
+ "env.setStarTwinkle": {
+  "targets": [
+   "World.Environment.setStarTwinkle"
+  ],
+  "action": "rename"
+ },
+ "env.setSunColor": {
+  "targets": [
+   "World.Environment.setSunColor"
+  ],
+  "action": "rename"
+ },
+ "env.setSunIntensity": {
+  "targets": [
+   "World.Environment.setSunIntensity"
+  ],
+  "action": "rename"
+ },
+ "env.setTimeOfDay": {
+  "targets": [
+   "World.Environment.setTimeOfDay"
+  ],
+  "action": "rename"
+ },
+ "env.setWetness": {
+  "targets": [
+   "World.Weather.setWetness"
+  ],
+  "action": "rename"
+ },
+ "env.setWindDirection": {
+  "targets": [
+   "World.Weather.setWindDirection"
+  ],
+  "action": "rename"
+ },
+ "env.setWindSpeed": {
+  "targets": [
+   "World.Weather.setWindSpeed"
+  ],
+  "action": "rename"
+ },
+ "event:BeginPlay": {
+  "targets": [
+   "Scripting.Events.onBeginPlay"
+  ],
+  "action": "keep"
+ },
+ "event:Construct": {
+  "targets": [
+   "Scripting.Events.onConstruct"
+  ],
+  "action": "keep"
+ },
+ "event:Destruct": {
+  "targets": [
+   "Scripting.Events.onDestruct"
+  ],
+  "action": "keep"
+ },
+ "event:FixedTick": {
+  "targets": [
+   "Scripting.Events.onFixedTick"
+  ],
+  "action": "new"
+ },
+ "event:OnAnimationFinished": {
+  "targets": [
+   "UI.Widget.onAnimationFinished"
+  ],
+  "action": "keep"
+ },
+ "event:OnAnimationNotify": {
+  "targets": [
+   "Animation.Animator.onAnimationNotify"
+  ],
+  "action": "keep"
+ },
+ "event:OnAnimationNotifyBegin": {
+  "targets": [
+   "Animation.Animator.onAnimationNotifyBegin"
+  ],
+  "action": "keep"
+ },
+ "event:OnAnimationNotifyEnd": {
+  "targets": [
+   "Animation.Animator.onAnimationNotifyEnd"
+  ],
+  "action": "keep"
+ },
+ "event:OnBeginOverlap": {
+  "targets": [
+   "Physics.Body.onBeginOverlap"
+  ],
+  "action": "move"
+ },
+ "event:OnCheatDetected": {
+  "targets": [
+   "Net.AntiCheat.onCheatDetected"
+  ],
+  "action": "moved"
+ },
+ "event:OnCheckChanged": {
+  "targets": [
+   "UI.Widget.onCheckChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnClicked": {
+  "targets": [
+   "UI.Widget.onClicked"
+  ],
+  "action": "keep"
+ },
+ "event:OnClipFinished": {
+  "targets": [
+   "UI.Widget.onClipFinished"
+  ],
+  "action": "keep"
+ },
+ "event:OnColorChanged": {
+  "targets": [
+   "UI.Widget.onColorChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnConnected": {
+  "targets": [
+   "Net.Session.onConnected"
+  ],
+  "action": "moved"
+ },
+ "event:OnDateChanged": {
+  "targets": [
+   "UI.Widget.onDateChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnDisconnected": {
+  "targets": [
+   "Net.Session.onDisconnected"
+  ],
+  "action": "moved"
+ },
+ "event:OnDismissed": {
+  "targets": [
+   "UI.Widget.onDismissed"
+  ],
+  "action": "keep"
+ },
+ "event:OnDragEnded": {
+  "targets": [
+   "UI.Widget.onDragEnded"
+  ],
+  "action": "keep"
+ },
+ "event:OnDragEnter": {
+  "targets": [
+   "UI.Widget.onDragEnter"
+  ],
+  "action": "keep"
+ },
+ "event:OnDragLeave": {
+  "targets": [
+   "UI.Widget.onDragLeave"
+  ],
+  "action": "keep"
+ },
+ "event:OnDragMoved": {
+  "targets": [
+   "UI.Widget.onDragMoved"
+  ],
+  "action": "keep"
+ },
+ "event:OnDragStarted": {
+  "targets": [
+   "UI.Widget.onDragStarted"
+  ],
+  "action": "keep"
+ },
+ "event:OnDrop": {
+  "targets": [
+   "UI.Widget.onDrop"
+  ],
+  "action": "keep"
+ },
+ "event:OnEndOverlap": {
+  "targets": [
+   "Physics.Body.onEndOverlap"
+  ],
+  "action": "move"
+ },
+ "event:OnFileChanged": {
+  "targets": [
+   "Storage.FileSystem.onFileChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnFileDropped": {
+  "targets": [
+   "UI.Widget.onFileDropped"
+  ],
+  "action": "keep"
+ },
+ "event:OnFocused": {
+  "targets": [
+   "UI.Widget.onFocused"
+  ],
+  "action": "keep"
+ },
+ "event:OnHeaderClicked": {
+  "targets": [
+   "UI.Widget.onHeaderClicked"
+  ],
+  "action": "keep"
+ },
+ "event:OnHit": {
+  "targets": [
+   "Physics.Body.onCollisionEnter"
+  ],
+  "action": "merge"
+ },
+ "event:OnHitEnd": {
+  "targets": [
+   "Physics.Body.onCollisionExit"
+  ],
+  "action": "merge"
+ },
+ "event:OnHovered": {
+  "targets": [
+   "UI.Widget.onHoverEnter"
+  ],
+  "action": "rename"
+ },
+ "event:OnHttpResponse": {
+  "targets": [
+   "Net.Http.onHttpResponse"
+  ],
+  "action": "moved"
+ },
+ "event:OnInit": {
+  "targets": [
+   "Platform.App.onInit"
+  ],
+  "action": "keep"
+ },
+ "event:OnLevelLoaded": {
+  "targets": [
+   "World.Level.onLevelLoaded"
+  ],
+  "action": "keep"
+ },
+ "event:OnLevelUnloaded": {
+  "targets": [
+   "World.Level.onLevelUnloaded"
+  ],
+  "action": "keep"
+ },
+ "event:OnLinkClicked": {
+  "targets": [
+   "UI.Widget.onLinkClicked"
+  ],
+  "action": "keep"
+ },
+ "event:OnMenuItem": {
+  "targets": [
+   "Platform.Menu.onMenuItem"
+  ],
+  "action": "keep"
+ },
+ "event:OnMouseEnter": {
+  "targets": [
+   "UI.Widget.onHoverEnter"
+  ],
+  "action": "merge"
+ },
+ "event:OnMouseLeave": {
+  "targets": [
+   "UI.Widget.onHoverExit"
+  ],
+  "action": "merge"
+ },
+ "event:OnNodeToggled": {
+  "targets": [
+   "UI.Widget.onNodeToggled"
+  ],
+  "action": "keep"
+ },
+ "event:OnPlayerJoined": {
+  "targets": [
+   "Net.Session.onPlayerJoined"
+  ],
+  "action": "moved"
+ },
+ "event:OnPlayerLeft": {
+  "targets": [
+   "Net.Session.onPlayerLeft"
+  ],
+  "action": "moved"
+ },
+ "event:OnPressed": {
+  "targets": [
+   "UI.Widget.onPressed"
+  ],
+  "action": "keep"
+ },
+ "event:OnReleased": {
+  "targets": [
+   "UI.Widget.onReleased"
+  ],
+  "action": "keep"
+ },
+ "event:OnRightClicked": {
+  "targets": [
+   "UI.Widget.onRightClicked"
+  ],
+  "action": "keep"
+ },
+ "event:OnRowActivated": {
+  "targets": [
+   "UI.Widget.onRowActivated"
+  ],
+  "action": "keep"
+ },
+ "event:OnRowBind": {
+  "targets": [
+   "UI.Widget.onRowBind"
+  ],
+  "action": "keep"
+ },
+ "event:OnSelectionChanged": {
+  "targets": [
+   "UI.Widget.onSelectionChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnSessionEnded": {
+  "targets": [
+   "Net.Session.onSessionEnded"
+  ],
+  "action": "moved"
+ },
+ "event:OnSessionStarted": {
+  "targets": [
+   "Net.Session.onSessionStarted"
+  ],
+  "action": "moved"
+ },
+ "event:OnShutdown": {
+  "targets": [
+   "Platform.App.onShutdown"
+  ],
+  "action": "keep"
+ },
+ "event:OnTextChanged": {
+  "targets": [
+   "UI.Widget.onTextChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnTextCommitted": {
+  "targets": [
+   "UI.Widget.onTextCommitted"
+  ],
+  "action": "keep"
+ },
+ "event:OnTrayItem": {
+  "targets": [
+   "Platform.Tray.onTrayItem"
+  ],
+  "action": "keep"
+ },
+ "event:OnUnfocused": {
+  "targets": [
+   "UI.Widget.onUnfocused"
+  ],
+  "action": "keep"
+ },
+ "event:OnUnhovered": {
+  "targets": [
+   "UI.Widget.onHoverExit"
+  ],
+  "action": "rename"
+ },
+ "event:OnValueChanged": {
+  "targets": [
+   "UI.Widget.onValueChanged"
+  ],
+  "action": "keep"
+ },
+ "event:OnWindowClosed": {
+  "targets": [
+   "Platform.Window.onWindowClosed"
+  ],
+  "action": "keep"
+ },
+ "event:OnWindowFocusChanged": {
+  "targets": [
+   "Platform.Window.onWindowFocusChanged"
+  ],
+  "action": "keep"
+ },
+ "event:PreConstruct": {
+  "targets": [
+   "UI.Widget.onPreConstruct"
+  ],
+  "action": "keep"
+ },
+ "event:Tick": {
+  "targets": [
+   "Scripting.Events.onTick"
+  ],
+  "action": "keep"
+ },
+ "fs.copy": {
+  "targets": [
+   "Storage.FileSystem.copy"
+  ],
+  "action": "keep"
+ },
+ "fs.exists": {
+  "targets": [
+   "Storage.FileSystem.exists"
+  ],
+  "action": "keep"
+ },
+ "fs.isDir": {
+  "targets": [
+   "Storage.FileSystem.isDirectory"
+  ],
+  "action": "rename"
+ },
+ "fs.list": {
+  "targets": [
+   "Storage.FileSystem.list"
+  ],
+  "action": "keep"
+ },
+ "fs.makeDir": {
+  "targets": [
+   "Storage.FileSystem.makeDirectory"
+  ],
+  "action": "rename"
+ },
+ "fs.modified": {
+  "targets": [
+   "Storage.FileSystem.modifiedTime"
+  ],
+  "action": "rename"
+ },
+ "fs.readText": {
+  "targets": [
+   "Storage.FileSystem.readText"
+  ],
+  "action": "keep"
+ },
+ "fs.remove": {
+  "targets": [
+   "Storage.FileSystem.remove"
+  ],
+  "action": "keep"
+ },
+ "fs.rename": {
+  "targets": [
+   "Storage.FileSystem.rename"
+  ],
+  "action": "keep"
+ },
+ "fs.size": {
+  "targets": [
+   "Storage.FileSystem.size"
+  ],
+  "action": "keep"
+ },
+ "fs.unwatch": {
+  "targets": [
+   "Storage.FileSystem.FileWatch.stop"
+  ],
+  "action": "merge"
+ },
+ "fs.watch": {
+  "targets": [
+   "Storage.FileSystem.watch"
+  ],
+  "action": "rename"
+ },
+ "fs.writeText": {
+  "targets": [
+   "Storage.FileSystem.writeText"
+  ],
+  "action": "keep"
+ },
+ "hardware.activeGpuId": {
+  "targets": [
+   "Platform.Hardware.activeGpuId"
+  ],
+  "action": "keep"
+ },
+ "hardware.cpuArch": {
+  "targets": [
+   "Platform.Hardware.cpuArchitecture"
+  ],
+  "action": "rename"
+ },
+ "hardware.cpuCores": {
+  "targets": [
+   "Platform.Hardware.cpuCores"
+  ],
+  "action": "keep"
+ },
+ "hardware.cpuName": {
+  "targets": [
+   "Platform.Hardware.cpuName"
+  ],
+  "action": "keep"
+ },
+ "hardware.cpuThreads": {
+  "targets": [
+   "Platform.Hardware.cpuThreads"
+  ],
+  "action": "keep"
+ },
+ "hardware.currentDisplayIndex": {
+  "targets": [
+   "Platform.Hardware.currentDisplayIndex"
+  ],
+  "action": "keep"
+ },
+ "hardware.displayAt": {
+  "targets": [
+   "Platform.Hardware.displayDescription"
+  ],
+  "action": "rename"
+ },
+ "hardware.displayCount": {
+  "targets": [
+   "Platform.Hardware.displayCount"
+  ],
+  "action": "keep"
+ },
+ "hardware.displayHeight": {
+  "targets": [
+   "Platform.Hardware.displaySize"
+  ],
+  "action": "merge"
+ },
+ "hardware.displayName": {
+  "targets": [
+   "Platform.Hardware.displayName"
+  ],
+  "action": "keep"
+ },
+ "hardware.displayNames": {
+  "targets": [
+   "Platform.Hardware.displayNames"
+  ],
+  "action": "keep"
+ },
+ "hardware.displayRefreshHz": {
+  "targets": [
+   "Platform.Hardware.displayRefreshRate"
+  ],
+  "action": "rename"
+ },
+ "hardware.displayScale": {
+  "targets": [
+   "Platform.Hardware.displayScale"
+  ],
+  "action": "keep"
+ },
+ "hardware.displayWidth": {
+  "targets": [
+   "Platform.Hardware.displaySize"
+  ],
+  "action": "merge"
+ },
+ "hardware.fields": {
+  "targets": [
+   "Platform.Hardware.HardwareProperty"
+  ],
+  "action": "merge"
+ },
+ "hardware.gpuAt": {
+  "targets": [
+   "Platform.Hardware.gpuDescription"
+  ],
+  "action": "rename"
+ },
+ "hardware.gpuChoiceNote": {
+  "targets": [
+   "Platform.Hardware.gpuChoiceNote"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuCount": {
+  "targets": [
+   "Platform.Hardware.gpuCount"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuDriver": {
+  "targets": [
+   "Platform.Hardware.gpuDriver"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuIds": {
+  "targets": [
+   "Platform.Hardware.gpuIds"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuName": {
+  "targets": [
+   "Platform.Hardware.gpuName"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuNames": {
+  "targets": [
+   "Platform.Hardware.gpuNames"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuVendor": {
+  "targets": [
+   "Platform.Hardware.gpuVendor"
+  ],
+  "action": "keep"
+ },
+ "hardware.gpuVramMB": {
+  "targets": [
+   "Platform.Hardware.gpuVramMB"
+  ],
+  "action": "keep"
+ },
+ "hardware.graphicsApi": {
+  "targets": [
+   "Platform.Hardware.graphicsApi"
+  ],
+  "action": "keep"
+ },
+ "hardware.hasBattery": {
+  "targets": [
+   "Platform.Hardware.hasBattery"
+  ],
+  "action": "keep"
+ },
+ "hardware.info": {
+  "targets": [
+   "Platform.Hardware.info"
+  ],
+  "action": "keep"
+ },
+ "hardware.onBattery": {
+  "targets": [
+   "Platform.Hardware.isOnBattery"
+  ],
+  "action": "rename"
+ },
+ "hardware.osName": {
+  "targets": [
+   "Platform.Hardware.osName"
+  ],
+  "action": "keep"
+ },
+ "hardware.osVersion": {
+  "targets": [
+   "Platform.Hardware.osVersion"
+  ],
+  "action": "keep"
+ },
+ "hardware.preferredGpu": {
+  "targets": [
+   "Platform.Hardware.preferredGpu"
+  ],
+  "action": "keep"
+ },
+ "hardware.ramFreeMB": {
+  "targets": [
+   "Platform.Hardware.ramFreeMB"
+  ],
+  "action": "keep"
+ },
+ "hardware.ramTotalMB": {
+  "targets": [
+   "Platform.Hardware.ramTotalMB"
+  ],
+  "action": "keep"
+ },
+ "hardware.recommendedPreset": {
+  "targets": [
+   "Settings.Graphics.recommendedLevel"
+  ],
+  "action": "moved"
+ },
+ "hardware.recommendedPresetReason": {
+  "targets": [
+   "Settings.Graphics.recommendedLevelReason"
+  ],
+  "action": "moved"
+ },
+ "hardware.setPreferredGpu": {
+  "targets": [
+   "Platform.Hardware.setPreferredGpu"
+  ],
+  "action": "keep"
+ },
+ "hardware.summary": {
+  "targets": [
+   "Platform.Hardware.summary"
+  ],
+  "action": "keep"
+ },
+ "hardware.value": {
+  "targets": [
+   "Platform.Hardware.info"
+  ],
+  "action": "merge"
+ },
+ "hc.getJson": {
+  "targets": [
+   "Scripting.HorizonCode.variable"
+  ],
+  "action": "rename"
+ },
+ "hc.unwatch": {
+  "targets": [
+   "Scripting.HorizonCode.unwatchVariable"
+  ],
+  "action": "rename"
+ },
+ "hc.watch": {
+  "targets": [
+   "Scripting.HorizonCode.watchVariable"
+  ],
+  "action": "rename"
+ },
+ "http.available": {
+  "targets": [
+   "Net.Http.isAvailable"
+  ],
+  "action": "rename"
+ },
+ "http.body": {
+  "targets": [
+   "Net.Http.HttpRequest.body"
+  ],
+  "action": "keep"
+ },
+ "http.done": {
+  "targets": [
+   "Net.Http.HttpRequest.isDone"
+  ],
+  "action": "rename"
+ },
+ "http.error": {
+  "targets": [
+   "Net.Http.HttpRequest.error"
+  ],
+  "action": "keep"
+ },
+ "http.forget": {
+  "targets": [
+   "Net.Http.HttpRequest.forget"
+  ],
+  "action": "keep"
+ },
+ "http.get": {
+  "targets": [
+   "Net.Http.get"
+  ],
+  "action": "rename"
+ },
+ "http.ok": {
+  "targets": [
+   "Net.Http.HttpRequest.isOk"
+  ],
+  "action": "rename"
+ },
+ "http.post": {
+  "targets": [
+   "Net.Http.post"
+  ],
+  "action": "rename"
+ },
+ "http.status": {
+  "targets": [
+   "Net.Http.HttpRequest.status"
+  ],
+  "action": "keep"
+ },
+ "input.actionAxis": {
+  "targets": [
+   "Input.Actions.axis"
+  ],
+  "action": "rename"
+ },
+ "input.actionAxis2D": {
+  "targets": [
+   "Input.Actions.axis2D"
+  ],
+  "action": "rename"
+ },
+ "input.actionDown": {
+  "targets": [
+   "Input.Actions.isDown"
+  ],
+  "action": "rename"
+ },
+ "input.actionPressed": {
+  "targets": [
+   "Input.Actions.wasPressed"
+  ],
+  "action": "rename"
+ },
+ "input.actionReleased": {
+  "targets": [
+   "Input.Actions.wasReleased"
+  ],
+  "action": "rename"
+ },
+ "input.bindingName": {
+  "targets": [
+   "Input.Actions.bindingName"
+  ],
+  "action": "keep"
+ },
+ "input.gamepadAxis": {
+  "targets": [
+   "Input.Gamepad.axis"
+  ],
+  "action": "rename"
+ },
+ "input.gamepadButton": {
+  "targets": [
+   "Input.Gamepad.isDown"
+  ],
+  "action": "rename"
+ },
+ "input.gamepadConnected": {
+  "targets": [
+   "Input.Gamepad.isConnected"
+  ],
+  "action": "rename"
+ },
+ "input.isRebinding": {
+  "targets": [
+   "Input.Actions.isRebinding"
+  ],
+  "action": "keep"
+ },
+ "input.keyDown": {
+  "targets": [
+   "Input.Keyboard.isDown"
+  ],
+  "action": "rename"
+ },
+ "input.mode": {
+  "targets": [
+   "Input.Routing.mode"
+  ],
+  "action": "rename"
+ },
+ "input.mouseButton": {
+  "targets": [
+   "Input.Mouse.isDown"
+  ],
+  "action": "rename"
+ },
+ "input.mouseDelta": {
+  "targets": [
+   "Input.Mouse.delta"
+  ],
+  "action": "rename"
+ },
+ "input.mousePosition": {
+  "targets": [
+   "Input.Mouse.position"
+  ],
+  "action": "rename"
+ },
+ "input.rebindBegin": {
+  "targets": [
+   "Input.Actions.beginRebind"
+  ],
+  "action": "rename"
+ },
+ "input.rebindCancel": {
+  "targets": [
+   "Input.Actions.cancelRebind"
+  ],
+  "action": "rename"
+ },
+ "input.rebindConflict": {
+  "targets": [
+   "Input.Actions.rebindConflicts"
+  ],
+  "action": "rename"
+ },
+ "input.resetBindings": {
+  "targets": [
+   "Input.Actions.resetBindings"
+  ],
+  "action": "keep"
+ },
+ "input.rumble": {
+  "targets": [
+   "Input.Gamepad.rumble"
+  ],
+  "action": "keep"
+ },
+ "input.rumbleTriggers": {
+  "targets": [
+   "Input.Gamepad.rumbleTriggers"
+  ],
+  "action": "keep"
+ },
+ "input.saveBindings": {
+  "targets": [
+   "Input.Actions.saveBindings"
+  ],
+  "action": "keep"
+ },
+ "input.scrollDelta": {
+  "targets": [
+   "Input.Mouse.scrollDelta"
+  ],
+  "action": "change"
+ },
+ "input.setModeGameAndUI": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "merge"
+ },
+ "input.setModeGameOnly": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "merge"
+ },
+ "input.setModeUIOnly": {
+  "targets": [
+   "Input.Routing.setMode"
+  ],
+  "action": "merge"
+ },
+ "input.setStickDeadzone": {
+  "targets": [
+   "Settings.Controls.setStickDeadzone"
+  ],
+  "action": "moved"
+ },
+ "input.stickDeadzone": {
+  "targets": [
+   "Settings.Controls.stickDeadzone"
+  ],
+  "action": "moved"
+ },
+ "input.stopRumble": {
+  "targets": [
+   "Input.Gamepad.stopRumble"
+  ],
+  "action": "keep"
+ },
+ "json.count": {
+  "targets": [
+   "Core.Json.count"
+  ],
+  "action": "keep"
+ },
+ "json.getBool": {
+  "targets": [
+   "Core.Json.boolean"
+  ],
+  "action": "rename"
+ },
+ "json.getNumber": {
+  "targets": [
+   "Core.Json.number"
+  ],
+  "action": "rename"
+ },
+ "json.getString": {
+  "targets": [
+   "Core.Json.string"
+  ],
+  "action": "rename"
+ },
+ "json.has": {
+  "targets": [
+   "Core.Json.has"
+  ],
+  "action": "keep"
+ },
+ "json.setBool": {
+  "targets": [
+   "Core.Json.withBoolean"
+  ],
+  "action": "rename"
+ },
+ "json.setNumber": {
+  "targets": [
+   "Core.Json.withNumber"
+  ],
+  "action": "rename"
+ },
+ "json.setString": {
+  "targets": [
+   "Core.Json.withString"
+  ],
+  "action": "rename"
+ },
+ "locomotion.jump": {
+  "targets": [
+   "Gameplay.Locomotion.jump"
+  ],
+  "action": "keep"
+ },
+ "locomotion.jumpWith": {
+  "targets": [
+   "Gameplay.Locomotion.jump"
+  ],
+  "action": "merge"
+ },
+ "locomotion.look": {
+  "targets": [
+   "Gameplay.Locomotion.look"
+  ],
+  "action": "keep"
+ },
+ "locomotion.move": {
+  "targets": [
+   "Gameplay.Locomotion.move"
+  ],
+  "action": "keep"
+ },
+ "locomotion.setMaxSpeed": {
+  "targets": [
+   "Gameplay.Locomotion.setMaxSpeed"
+  ],
+  "action": "keep"
+ },
+ "locomotion.setOrientToMovement": {
+  "targets": [
+   "Gameplay.Locomotion.setOrientToMovement"
+  ],
+  "action": "keep"
+ },
+ "log": {
+  "targets": [
+   "Core.Log.info"
+  ],
+  "action": "rename"
+ },
+ "lua:callWidgetFunction": {
+  "targets": [
+   "UI.Widget.callFunction"
+  ],
+  "action": "merge"
+ },
+ "lua:createWidget": {
+  "targets": [
+   "UI.Widget.create"
+  ],
+  "action": "merge"
+ },
+ "lua:destroy": {
+  "targets": [
+   "World.Entity.destroy"
+  ],
+  "action": "merge"
+ },
+ "lua:destroyWidget": {
+  "targets": [
+   "UI.Widget.destroy"
+  ],
+  "action": "merge"
+ },
+ "lua:enums": {
+  "targets": [
+   "Scripting.HorizonCode.enums"
+  ],
+  "action": "keep"
+ },
+ "lua:getMaterialParam": {
+  "targets": [
+   "Rendering.Material.param"
+  ],
+  "action": "merge"
+ },
+ "lua:getName": {
+  "targets": [
+   "World.Entity.name"
+  ],
+  "action": "merge"
+ },
+ "lua:getPosition": {
+  "targets": [
+   "World.Transform.position"
+  ],
+  "action": "merge"
+ },
+ "lua:getRotation": {
+  "targets": [
+   "World.Transform.rotation"
+  ],
+  "action": "merge"
+ },
+ "lua:getScale": {
+  "targets": [
+   "World.Transform.scale"
+  ],
+  "action": "merge"
+ },
+ "lua:getUIColor": {
+  "targets": [
+   "UI.Hud.color"
+  ],
+  "action": "merge"
+ },
+ "lua:getUIPosition": {
+  "targets": [
+   "UI.Hud.position"
+  ],
+  "action": "merge"
+ },
+ "lua:getUISize": {
+  "targets": [
+   "UI.Hud.size"
+  ],
+  "action": "merge"
+ },
+ "lua:getUIText": {
+  "targets": [
+   "UI.Hud.text"
+  ],
+  "action": "merge"
+ },
+ "lua:hideCursor": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "merge"
+ },
+ "lua:hideWidget": {
+  "targets": [
+   "UI.Widget.hide"
+  ],
+  "action": "merge"
+ },
+ "lua:isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "lua:isGrounded (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "lua:isGrounded (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "lua:isUIVisible": {
+  "targets": [
+   "UI.Hud.isVisible"
+  ],
+  "action": "merge"
+ },
+ "lua:isWidgetVisible": {
+  "targets": [
+   "UI.Widget.isVisible"
+  ],
+  "action": "merge"
+ },
+ "lua:log": {
+  "targets": [
+   "Core.Log.info"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callAllClients (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callAllClients (ScriptContext.cpp 1281-1904)": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callAllClients (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callClient (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callClient (ScriptContext.cpp 1281-1904)": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callClient (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callServer (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callServer (ScriptContext.cpp 1281-1904)": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "lua:net.callServer (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "lua:raycast (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "lua:raycast (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "lua:setMaterialParam": {
+  "targets": [
+   "Rendering.Material.setParam"
+  ],
+  "action": "merge"
+ },
+ "lua:setPosition": {
+  "targets": [
+   "World.Transform.setPosition"
+  ],
+  "action": "merge"
+ },
+ "lua:setRotation": {
+  "targets": [
+   "World.Transform.setRotation"
+  ],
+  "action": "merge"
+ },
+ "lua:setScale": {
+  "targets": [
+   "World.Transform.setScale"
+  ],
+  "action": "merge"
+ },
+ "lua:setUIColor": {
+  "targets": [
+   "UI.Hud.setColor"
+  ],
+  "action": "merge"
+ },
+ "lua:setUIMaterialParam": {
+  "targets": [
+   "UI.Hud.setMaterialParam"
+  ],
+  "action": "merge"
+ },
+ "lua:setUIPosition": {
+  "targets": [
+   "UI.Hud.setPosition"
+  ],
+  "action": "merge"
+ },
+ "lua:setUISize": {
+  "targets": [
+   "UI.Hud.setSize"
+  ],
+  "action": "merge"
+ },
+ "lua:setUIText": {
+  "targets": [
+   "UI.Hud.setText"
+  ],
+  "action": "merge"
+ },
+ "lua:setUIVisible": {
+  "targets": [
+   "UI.Hud.setVisible"
+  ],
+  "action": "merge"
+ },
+ "lua:setVelocity (ScriptContext.cpp 1-640)": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "lua:setVelocity (ScriptContext.cpp 641-1280)": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "lua:setWidgetZOrder": {
+  "targets": [
+   "UI.Widget.setZOrder"
+  ],
+  "action": "merge"
+ },
+ "lua:showCursor": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "merge"
+ },
+ "lua:showWidget": {
+  "targets": [
+   "UI.Widget.show"
+  ],
+  "action": "merge"
+ },
+ "lua:spawn": {
+  "targets": [
+   "World.Entity.spawn"
+  ],
+  "action": "merge"
+ },
+ "lua:structs": {
+  "targets": [
+   "Scripting.HorizonCode.structs"
+  ],
+  "action": "keep"
+ },
+ "material.getParam": {
+  "targets": [
+   "Rendering.Material.param"
+  ],
+  "action": "keep"
+ },
+ "material.setParam": {
+  "targets": [
+   "Rendering.Material.setParam"
+  ],
+  "action": "keep"
+ },
+ "math.abs": {
+  "targets": [
+   "Core.Math.abs"
+  ],
+  "action": "keep"
+ },
+ "math.atan2": {
+  "targets": [
+   "Core.Math.atan2"
+  ],
+  "action": "keep"
+ },
+ "math.bitAnd": {
+  "targets": [
+   "Core.Math.bitAnd"
+  ],
+  "action": "keep"
+ },
+ "math.bitNot": {
+  "targets": [
+   "Core.Math.bitNot"
+  ],
+  "action": "keep"
+ },
+ "math.bitOr": {
+  "targets": [
+   "Core.Math.bitOr"
+  ],
+  "action": "keep"
+ },
+ "math.bitXor": {
+  "targets": [
+   "Core.Math.bitXor"
+  ],
+  "action": "keep"
+ },
+ "math.ceil": {
+  "targets": [
+   "Core.Math.ceil"
+  ],
+  "action": "keep"
+ },
+ "math.clamp": {
+  "targets": [
+   "Core.Math.clamp"
+  ],
+  "action": "keep"
+ },
+ "math.cos": {
+  "targets": [
+   "Core.Math.cos"
+  ],
+  "action": "keep"
+ },
+ "math.cross": {
+  "targets": [
+   "Core.Math.cross"
+  ],
+  "action": "keep"
+ },
+ "math.degrees": {
+  "targets": [
+   "Core.Math.degrees"
+  ],
+  "action": "keep"
+ },
+ "math.distance": {
+  "targets": [
+   "Core.Math.distance"
+  ],
+  "action": "keep"
+ },
+ "math.distance3": {
+  "targets": [
+   "Core.Math.distance3"
+  ],
+  "action": "rename"
+ },
+ "math.dot3": {
+  "targets": [
+   "Core.Math.dot"
+  ],
+  "action": "rename"
+ },
+ "math.floor": {
+  "targets": [
+   "Core.Math.floor"
+  ],
+  "action": "keep"
+ },
+ "math.length": {
+  "targets": [
+   "Core.Math.length"
+  ],
+  "action": "keep"
+ },
+ "math.length3": {
+  "targets": [
+   "Core.Math.length3"
+  ],
+  "action": "rename"
+ },
+ "math.lerp": {
+  "targets": [
+   "Core.Math.lerp"
+  ],
+  "action": "keep"
+ },
+ "math.max": {
+  "targets": [
+   "Core.Math.max"
+  ],
+  "action": "keep"
+ },
+ "math.min": {
+  "targets": [
+   "Core.Math.min"
+  ],
+  "action": "keep"
+ },
+ "math.mod": {
+  "targets": [
+   "Core.Math.mod"
+  ],
+  "action": "keep"
+ },
+ "math.normalize3": {
+  "targets": [
+   "Core.Math.normalize"
+  ],
+  "action": "rename"
+ },
+ "math.pow": {
+  "targets": [
+   "Core.Math.pow"
+  ],
+  "action": "keep"
+ },
+ "math.radians": {
+  "targets": [
+   "Core.Math.radians"
+  ],
+  "action": "keep"
+ },
+ "math.round": {
+  "targets": [
+   "Core.Math.round"
+  ],
+  "action": "keep"
+ },
+ "math.shiftLeft": {
+  "targets": [
+   "Core.Math.shiftLeft"
+  ],
+  "action": "keep"
+ },
+ "math.shiftRight": {
+  "targets": [
+   "Core.Math.shiftRight"
+  ],
+  "action": "keep"
+ },
+ "math.sign": {
+  "targets": [
+   "Core.Math.sign"
+  ],
+  "action": "keep"
+ },
+ "math.sin": {
+  "targets": [
+   "Core.Math.sin"
+  ],
+  "action": "keep"
+ },
+ "math.sqrt": {
+  "targets": [
+   "Core.Math.sqrt"
+  ],
+  "action": "keep"
+ },
+ "math.tan": {
+  "targets": [
+   "Core.Math.tan"
+  ],
+  "action": "keep"
+ },
+ "movement.forwardAmount": {
+  "targets": [
+   "Gameplay.Movement.forwardAmount"
+  ],
+  "action": "keep"
+ },
+ "movement.isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "keep"
+ },
+ "movement.rightAmount": {
+  "targets": [
+   "Gameplay.Movement.rightAmount"
+  ],
+  "action": "keep"
+ },
+ "movement.speed": {
+  "targets": [
+   "Gameplay.Movement.speed"
+  ],
+  "action": "keep"
+ },
+ "movement.velocity": {
+  "targets": [
+   "Gameplay.Movement.velocity"
+  ],
+  "action": "keep"
+ },
+ "movement.verticalSpeed": {
+  "targets": [
+   "Gameplay.Movement.verticalSpeed"
+  ],
+  "action": "keep"
+ },
+ "nav.hasPath": {
+  "targets": [
+   "Gameplay.Navigation.hasPath"
+  ],
+  "action": "keep"
+ },
+ "nav.isMoving": {
+  "targets": [
+   "Gameplay.Navigation.isMoving"
+  ],
+  "action": "keep"
+ },
+ "nav.moveTo": {
+  "targets": [
+   "Gameplay.Navigation.moveTo"
+  ],
+  "action": "keep"
+ },
+ "nav.remainingDistance": {
+  "targets": [
+   "Gameplay.Navigation.remainingDistance"
+  ],
+  "action": "keep"
+ },
+ "nav.setSpeed": {
+  "targets": [
+   "Gameplay.Navigation.setSpeed"
+  ],
+  "action": "keep"
+ },
+ "nav.stop": {
+  "targets": [
+   "Gameplay.Navigation.stop"
+  ],
+  "action": "keep"
+ },
+ "net.allowAnyClient": {
+  "targets": [
+   "Net.Rpc.setAllowAnyClient"
+  ],
+  "action": "rename"
+ },
+ "net.callAllClients": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "rename"
+ },
+ "net.callClient": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "rename"
+ },
+ "net.callServer": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "rename"
+ },
+ "net.declareVarBool": {
+  "targets": [
+   "Net.Replication.declareVariableBool"
+  ],
+  "action": "merge"
+ },
+ "net.declareVarFloat": {
+  "targets": [
+   "Net.Replication.declareVariableFloat"
+  ],
+  "action": "merge"
+ },
+ "net.declareVarInt": {
+  "targets": [
+   "Net.Replication.declareVariableInt"
+  ],
+  "action": "merge"
+ },
+ "net.declareVarString": {
+  "targets": [
+   "Net.Replication.declareVariableString"
+  ],
+  "action": "merge"
+ },
+ "net.declareVarVec3": {
+  "targets": [
+   "Net.Replication.declareVariableVec3"
+  ],
+  "action": "merge"
+ },
+ "net.getVarBool": {
+  "targets": [
+   "Net.Replication.variableBool"
+  ],
+  "action": "rename"
+ },
+ "net.getVarFloat": {
+  "targets": [
+   "Net.Replication.variableFloat"
+  ],
+  "action": "rename"
+ },
+ "net.getVarInt": {
+  "targets": [
+   "Net.Replication.variableInt"
+  ],
+  "action": "rename"
+ },
+ "net.getVarString": {
+  "targets": [
+   "Net.Replication.variableString"
+  ],
+  "action": "rename"
+ },
+ "net.getVarVec3": {
+  "targets": [
+   "Net.Replication.variableVec3"
+  ],
+  "action": "rename"
+ },
+ "net.hasVar": {
+  "targets": [
+   "Net.Replication.hasVariable"
+  ],
+  "action": "rename"
+ },
+ "net.host": {
+  "targets": [
+   "Net.Session.host"
+  ],
+  "action": "keep"
+ },
+ "net.isAuthority": {
+  "targets": [
+   "Net.Session.isAuthority"
+  ],
+  "action": "keep"
+ },
+ "net.isClient": {
+  "targets": [
+   "Net.Session.isClient"
+  ],
+  "action": "keep"
+ },
+ "net.isLocallyControlled": {
+  "targets": [
+   "Net.Replication.isLocallyControlled"
+  ],
+  "action": "keep"
+ },
+ "net.joinCode": {
+  "targets": [
+   "Net.Session.joinCode"
+  ],
+  "action": "keep"
+ },
+ "net.joinDirect": {
+  "targets": [
+   "Net.Session.joinDirect"
+  ],
+  "action": "keep"
+ },
+ "net.joinLan": {
+  "targets": [
+   "Net.Session.joinLan"
+  ],
+  "action": "keep"
+ },
+ "net.kick": {
+  "targets": [
+   "Net.Session.kick"
+  ],
+  "action": "rename"
+ },
+ "net.lanSessionCount": {
+  "targets": [
+   "Net.Session.lanSessionCount"
+  ],
+  "action": "keep"
+ },
+ "net.lanSessionName": {
+  "targets": [
+   "Net.Session.lanSessionName"
+  ],
+  "action": "keep"
+ },
+ "net.lanSessionPlayers": {
+  "targets": [
+   "Net.Session.lanSessionPlayers"
+  ],
+  "action": "keep"
+ },
+ "net.lastError": {
+  "targets": [
+   "Net.Session.lastError"
+  ],
+  "action": "keep"
+ },
+ "net.leave": {
+  "targets": [
+   "Net.Session.leave"
+  ],
+  "action": "keep"
+ },
+ "net.localCharacter": {
+  "targets": [
+   "Gameplay.Player.localCharacter"
+  ],
+  "action": "remove"
+ },
+ "net.localPlayer": {
+  "targets": [
+   "Net.Session.localPlayer"
+  ],
+  "action": "keep"
+ },
+ "net.ownerOf": {
+  "targets": [
+   "Net.Replication.owner"
+  ],
+  "action": "rename"
+ },
+ "net.ping": {
+  "targets": [
+   "Net.Session.ping"
+  ],
+  "action": "keep"
+ },
+ "net.playerAt": {
+  "targets": [
+   "Net.Session.playerAt"
+  ],
+  "action": "keep"
+ },
+ "net.playerCount": {
+  "targets": [
+   "Net.Session.playerCount"
+  ],
+  "action": "keep"
+ },
+ "net.playerName": {
+  "targets": [
+   "Net.Session.playerName"
+  ],
+  "action": "keep"
+ },
+ "net.refreshLan": {
+  "targets": [
+   "Net.Session.refreshLan"
+  ],
+  "action": "keep"
+ },
+ "net.rpcSender": {
+  "targets": [
+   "Net.Rpc.sender"
+  ],
+  "action": "rename"
+ },
+ "net.sessionId": {
+  "targets": [
+   "Net.Session.sessionId"
+  ],
+  "action": "keep"
+ },
+ "net.setVarBool": {
+  "targets": [
+   "Net.Replication.setVariableBool"
+  ],
+  "action": "merge"
+ },
+ "net.setVarFloat": {
+  "targets": [
+   "Net.Replication.setVariableFloat"
+  ],
+  "action": "merge"
+ },
+ "net.setVarInt": {
+  "targets": [
+   "Net.Replication.setVariableInt"
+  ],
+  "action": "merge"
+ },
+ "net.setVarString": {
+  "targets": [
+   "Net.Replication.setVariableString"
+  ],
+  "action": "merge"
+ },
+ "net.setVarVec3": {
+  "targets": [
+   "Net.Replication.setVariableVec3"
+  ],
+  "action": "merge"
+ },
+ "net.status": {
+  "targets": [
+   "Net.Session.status"
+  ],
+  "action": "keep"
+ },
+ "particle.burst": {
+  "targets": [
+   "Rendering.Effects.ParticleEmitter.burst"
+  ],
+  "action": "rename"
+ },
+ "particle.isPlaying": {
+  "targets": [
+   "Rendering.Effects.ParticleEmitter.isPlaying"
+  ],
+  "action": "rename"
+ },
+ "particle.play": {
+  "targets": [
+   "Rendering.Effects.ParticleEmitter.play"
+  ],
+  "action": "rename"
+ },
+ "particle.stop": {
+  "targets": [
+   "Rendering.Effects.ParticleEmitter.stop"
+  ],
+  "action": "rename"
+ },
+ "physics.addForce": {
+  "targets": [
+   "Physics.Body.addForce"
+  ],
+  "action": "keep"
+ },
+ "physics.addForceAtPosition": {
+  "targets": [
+   "Physics.Body.addForceAtPosition"
+  ],
+  "action": "rename"
+ },
+ "physics.addImpulse": {
+  "targets": [
+   "Physics.Body.addImpulse"
+  ],
+  "action": "keep"
+ },
+ "physics.addImpulseAtPosition": {
+  "targets": [
+   "Physics.Body.addImpulseAtPosition"
+  ],
+  "action": "rename"
+ },
+ "physics.addJoint": {
+  "targets": [
+   "Physics.Joint.add"
+  ],
+  "action": "rename"
+ },
+ "physics.addTorque": {
+  "targets": [
+   "Physics.Body.addTorque"
+  ],
+  "action": "keep"
+ },
+ "physics.boxCast": {
+  "targets": [
+   "Physics.Query.boxCast"
+  ],
+  "action": "keep"
+ },
+ "physics.capsuleCast": {
+  "targets": [
+   "Physics.Query.capsuleCast"
+  ],
+  "action": "keep"
+ },
+ "physics.getAngularVelocity": {
+  "targets": [
+   "Physics.Body.angularVelocity"
+  ],
+  "action": "rename"
+ },
+ "physics.getGravity": {
+  "targets": [
+   "Physics.Simulation.gravity"
+  ],
+  "action": "rename"
+ },
+ "physics.getVelocity": {
+  "targets": [
+   "Physics.Body.velocity"
+  ],
+  "action": "rename"
+ },
+ "physics.hasJoint": {
+  "targets": [
+   "Physics.Joint.has"
+  ],
+  "action": "rename"
+ },
+ "physics.hasPhysics": {
+  "targets": [
+   "Physics.Body.hasBody"
+  ],
+  "action": "rename"
+ },
+ "physics.isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "physics.overlapBox": {
+  "targets": [
+   "Physics.Query.overlapBox"
+  ],
+  "action": "keep"
+ },
+ "physics.overlapCapsule": {
+  "targets": [
+   "Physics.Query.overlapCapsule"
+  ],
+  "action": "keep"
+ },
+ "physics.overlapSphere": {
+  "targets": [
+   "Physics.Query.overlapSphere"
+  ],
+  "action": "keep"
+ },
+ "physics.overlapSphereLayers": {
+  "targets": [
+   "Physics.Query.overlapSphere"
+  ],
+  "action": "merge"
+ },
+ "physics.pollJointBroken": {
+  "targets": [
+   "Physics.Joint.onJointBroken"
+  ],
+  "action": "replaced"
+ },
+ "physics.raycast": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "keep"
+ },
+ "physics.raycastAll": {
+  "targets": [
+   "Physics.Query.raycastAll"
+  ],
+  "action": "keep"
+ },
+ "physics.raycastLayers": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "physics.removeJoint": {
+  "targets": [
+   "Physics.Joint.remove"
+  ],
+  "action": "rename"
+ },
+ "physics.setAngularVelocity": {
+  "targets": [
+   "Physics.Body.setAngularVelocity"
+  ],
+  "action": "keep"
+ },
+ "physics.setGravity": {
+  "targets": [
+   "Physics.Simulation.setGravity"
+  ],
+  "action": "keep"
+ },
+ "physics.setJointBreakForce": {
+  "targets": [
+   "Physics.Joint.setBreakForce"
+  ],
+  "action": "rename"
+ },
+ "physics.setJointCollideConnected": {
+  "targets": [
+   "Physics.Joint.setCollideConnected"
+  ],
+  "action": "rename"
+ },
+ "physics.setJointMotor": {
+  "targets": [
+   "Physics.Joint.setMotor"
+  ],
+  "action": "rename"
+ },
+ "physics.setPosition": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "rename"
+ },
+ "physics.setPositionAndReset": {
+  "targets": [
+   "Physics.Body.teleport"
+  ],
+  "action": "merge"
+ },
+ "physics.setVelocity": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "keep"
+ },
+ "physics.sphereCast": {
+  "targets": [
+   "Physics.Query.sphereCast"
+  ],
+  "action": "keep"
+ },
+ "physics.sphereCastLayers": {
+  "targets": [
+   "Physics.Query.sphereCast"
+  ],
+  "action": "merge"
+ },
+ "player.character": {
+  "targets": [
+   "Gameplay.Player.localCharacter"
+  ],
+  "action": "rename"
+ },
+ "player.controller": {
+  "targets": [
+   "Gameplay.Player.localPlayer"
+  ],
+  "action": "merge"
+ },
+ "player.controllerAt": {
+  "targets": [
+   "Gameplay.Player.localPlayer"
+  ],
+  "action": "merge"
+ },
+ "player.controllerOf": {
+  "targets": [
+   "Gameplay.Player.controllerOf"
+  ],
+  "action": "rename"
+ },
+ "player.localPlayerCount": {
+  "targets": [
+   "Gameplay.Player.localCount"
+  ],
+  "action": "merge"
+ },
+ "player.possess": {
+  "targets": [
+   "Gameplay.Player.possess"
+  ],
+  "action": "keep"
+ },
+ "player.possessed": {
+  "targets": [
+   "Gameplay.Player.possessed"
+  ],
+  "action": "keep"
+ },
+ "player.unpossess": {
+  "targets": [
+   "Gameplay.Player.unpossess"
+  ],
+  "action": "keep"
+ },
+ "prefs.clear": {
+  "targets": [
+   "Storage.Prefs.clear"
+  ],
+  "action": "keep"
+ },
+ "prefs.getBool": {
+  "targets": [
+   "Storage.Prefs.boolean"
+  ],
+  "action": "rename"
+ },
+ "prefs.getNumber": {
+  "targets": [
+   "Storage.Prefs.number"
+  ],
+  "action": "rename"
+ },
+ "prefs.getString": {
+  "targets": [
+   "Storage.Prefs.string"
+  ],
+  "action": "rename"
+ },
+ "prefs.has": {
+  "targets": [
+   "Storage.Prefs.has"
+  ],
+  "action": "keep"
+ },
+ "prefs.remove": {
+  "targets": [
+   "Storage.Prefs.remove"
+  ],
+  "action": "keep"
+ },
+ "prefs.setBool": {
+  "targets": [
+   "Storage.Prefs.setBool"
+  ],
+  "action": "keep"
+ },
+ "prefs.setNumber": {
+  "targets": [
+   "Storage.Prefs.setNumber"
+  ],
+  "action": "keep"
+ },
+ "prefs.setString": {
+  "targets": [
+   "Storage.Prefs.setString"
+  ],
+  "action": "keep"
+ },
+ "print.available": {
+  "targets": [
+   "Platform.Printing.isAvailable"
+  ],
+  "action": "rename"
+ },
+ "print.file": {
+  "targets": [
+   "Platform.Printing.printFile"
+  ],
+  "action": "rename"
+ },
+ "print.toPdf": {
+  "targets": [
+   "Platform.Printing.toPdf"
+  ],
+  "action": "rename"
+ },
+ "process.openUrl": {
+  "targets": [
+   "Platform.Process.openUrl"
+  ],
+  "action": "keep"
+ },
+ "process.run": {
+  "targets": [
+   "Platform.Process.run"
+  ],
+  "action": "keep"
+ },
+ "process.which": {
+  "targets": [
+   "Platform.Process.which"
+  ],
+  "action": "keep"
+ },
+ "python:<rpc name verbatim>": {
+  "targets": [],
+  "action": "keep"
+ },
+ "python:Behavior": {
+  "targets": [
+   "Scripting.Events.Behavior"
+  ],
+  "action": "rename"
+ },
+ "python:_engineCall": {
+  "targets": [],
+  "action": "remove"
+ },
+ "python:_netCallAllClients (PyScriptBackend.cpp 1-580)": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "python:_netCallAllClients (PyScriptBackend.cpp 581-1160)": {
+  "targets": [
+   "Net.Rpc.callAllClients"
+  ],
+  "action": "merge"
+ },
+ "python:_netCallClient (PyScriptBackend.cpp 1-580)": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "python:_netCallClient (PyScriptBackend.cpp 581-1160)": {
+  "targets": [
+   "Net.Rpc.callClient"
+  ],
+  "action": "merge"
+ },
+ "python:_netCallServer (PyScriptBackend.cpp 1-580)": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "python:_netCallServer (PyScriptBackend.cpp 581-1160)": {
+  "targets": [
+   "Net.Rpc.callServer"
+  ],
+  "action": "merge"
+ },
+ "python:callWidgetFunction": {
+  "targets": [
+   "UI.Widget.callFunction"
+  ],
+  "action": "merge"
+ },
+ "python:createWidget": {
+  "targets": [
+   "UI.Widget.create"
+  ],
+  "action": "merge"
+ },
+ "python:destroy": {
+  "targets": [
+   "World.Entity.destroy"
+  ],
+  "action": "merge"
+ },
+ "python:destroyWidget": {
+  "targets": [
+   "UI.Widget.destroy"
+  ],
+  "action": "merge"
+ },
+ "python:getMaterialParam": {
+  "targets": [
+   "Rendering.Material.param"
+  ],
+  "action": "merge"
+ },
+ "python:getName": {
+  "targets": [
+   "World.Entity.name"
+  ],
+  "action": "merge"
+ },
+ "python:getPosition": {
+  "targets": [
+   "World.Transform.position"
+  ],
+  "action": "merge"
+ },
+ "python:getRotation": {
+  "targets": [
+   "World.Transform.rotation"
+  ],
+  "action": "merge"
+ },
+ "python:getScale": {
+  "targets": [
+   "World.Transform.scale"
+  ],
+  "action": "merge"
+ },
+ "python:getUIColor": {
+  "targets": [
+   "UI.Hud.color"
+  ],
+  "action": "merge"
+ },
+ "python:getUIPosition": {
+  "targets": [
+   "UI.Hud.position"
+  ],
+  "action": "merge"
+ },
+ "python:getUISize": {
+  "targets": [
+   "UI.Hud.size"
+  ],
+  "action": "merge"
+ },
+ "python:getUIText": {
+  "targets": [
+   "UI.Hud.text"
+  ],
+  "action": "merge"
+ },
+ "python:hideCursor": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "merge"
+ },
+ "python:hideWidget": {
+  "targets": [
+   "UI.Widget.hide"
+  ],
+  "action": "merge"
+ },
+ "python:isGrounded": {
+  "targets": [
+   "Gameplay.Movement.isGrounded"
+  ],
+  "action": "merge"
+ },
+ "python:isUIVisible": {
+  "targets": [
+   "UI.Hud.isVisible"
+  ],
+  "action": "merge"
+ },
+ "python:isWidgetVisible": {
+  "targets": [
+   "UI.Widget.isVisible"
+  ],
+  "action": "merge"
+ },
+ "python:log": {
+  "targets": [
+   "Core.Log.info"
+  ],
+  "action": "merge"
+ },
+ "python:on_animation_notify": {
+  "targets": [
+   "Animation.Animator.onAnimationNotify"
+  ],
+  "action": "rename"
+ },
+ "python:on_animation_notify_begin": {
+  "targets": [
+   "Animation.Animator.onAnimationNotifyBegin"
+  ],
+  "action": "rename"
+ },
+ "python:on_animation_notify_end": {
+  "targets": [
+   "Animation.Animator.onAnimationNotifyEnd"
+  ],
+  "action": "rename"
+ },
+ "python:on_begin_overlap": {
+  "targets": [
+   "Physics.Body.onBeginOverlap"
+  ],
+  "action": "rename"
+ },
+ "python:on_changed_`<name>": {
+  "targets": [
+   "Scripting.HorizonCode.onChanged_<name>"
+  ],
+  "action": "rename"
+ },
+ "python:on_cheat_detected": {
+  "targets": [
+   "Net.AntiCheat.onCheatDetected"
+  ],
+  "action": "rename"
+ },
+ "python:on_click": {
+  "targets": [
+   "UI.Hud.onClick"
+  ],
+  "action": "rename"
+ },
+ "python:on_collision_enter": {
+  "targets": [
+   "Physics.Body.onCollisionEnter"
+  ],
+  "action": "merge"
+ },
+ "python:on_collision_exit": {
+  "targets": [
+   "Physics.Body.onCollisionExit"
+  ],
+  "action": "merge"
+ },
+ "python:on_connected": {
+  "targets": [
+   "Net.Session.onConnected"
+  ],
+  "action": "rename"
+ },
+ "python:on_disconnected": {
+  "targets": [
+   "Net.Session.onDisconnected"
+  ],
+  "action": "rename"
+ },
+ "python:on_end_overlap": {
+  "targets": [
+   "Physics.Body.onEndOverlap"
+  ],
+  "action": "rename"
+ },
+ "python:on_hover_enter": {
+  "targets": [
+   "UI.Hud.onHoverEnter"
+  ],
+  "action": "rename"
+ },
+ "python:on_hover_exit": {
+  "targets": [
+   "UI.Hud.onHoverExit"
+  ],
+  "action": "rename"
+ },
+ "python:on_input_axis": {
+  "targets": [
+   "Input.Actions.onInputAxis"
+  ],
+  "action": "rename"
+ },
+ "python:on_input_axis2d": {
+  "targets": [
+   "Input.Actions.onInputAxis2D"
+  ],
+  "action": "rename"
+ },
+ "python:on_input_pressed": {
+  "targets": [
+   "Input.Actions.onInputPressed"
+  ],
+  "action": "rename"
+ },
+ "python:on_input_released": {
+  "targets": [
+   "Input.Actions.onInputReleased"
+  ],
+  "action": "rename"
+ },
+ "python:on_player_joined": {
+  "targets": [
+   "Net.Session.onPlayerJoined"
+  ],
+  "action": "rename"
+ },
+ "python:on_player_left": {
+  "targets": [
+   "Net.Session.onPlayerLeft"
+  ],
+  "action": "rename"
+ },
+ "python:on_rep_`<name>": {
+  "targets": [
+   "Net.Replication.onRep_<name>"
+  ],
+  "action": "rename"
+ },
+ "python:on_session_ended": {
+  "targets": [
+   "Net.Session.onSessionEnded"
+  ],
+  "action": "rename"
+ },
+ "python:on_session_started": {
+  "targets": [
+   "Net.Session.onSessionStarted"
+  ],
+  "action": "rename"
+ },
+ "python:on_start": {
+  "targets": [
+   "Scripting.Events.onBeginPlay"
+  ],
+  "action": "merge"
+ },
+ "python:on_timer": {
+  "targets": [
+   "Core.Timer.onTimer"
+  ],
+  "action": "rename"
+ },
+ "python:on_update": {
+  "targets": [
+   "Scripting.Events.onTick"
+  ],
+  "action": "merge"
+ },
+ "python:raycast (PyScriptBackend.cpp 1-580)": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "python:raycast (PyScriptBackend.cpp 581-1160)": {
+  "targets": [
+   "Physics.Query.raycast"
+  ],
+  "action": "merge"
+ },
+ "python:setMaterialParam": {
+  "targets": [
+   "Rendering.Material.setParam"
+  ],
+  "action": "merge"
+ },
+ "python:setPosition": {
+  "targets": [
+   "World.Transform.setPosition"
+  ],
+  "action": "merge"
+ },
+ "python:setRotation": {
+  "targets": [
+   "World.Transform.setRotation"
+  ],
+  "action": "merge"
+ },
+ "python:setScale": {
+  "targets": [
+   "World.Transform.setScale"
+  ],
+  "action": "merge"
+ },
+ "python:setUIColor": {
+  "targets": [
+   "UI.Hud.setColor"
+  ],
+  "action": "merge"
+ },
+ "python:setUIMaterialParam": {
+  "targets": [
+   "UI.Hud.setMaterialParam"
+  ],
+  "action": "merge"
+ },
+ "python:setUIPosition": {
+  "targets": [
+   "UI.Hud.setPosition"
+  ],
+  "action": "merge"
+ },
+ "python:setUISize": {
+  "targets": [
+   "UI.Hud.setSize"
+  ],
+  "action": "merge"
+ },
+ "python:setUIText": {
+  "targets": [
+   "UI.Hud.setText"
+  ],
+  "action": "merge"
+ },
+ "python:setUIVisible": {
+  "targets": [
+   "UI.Hud.setVisible"
+  ],
+  "action": "merge"
+ },
+ "python:setVelocity (PyScriptBackend.cpp 1-580)": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "python:setVelocity (PyScriptBackend.cpp 581-1160)": {
+  "targets": [
+   "Physics.Body.setVelocity"
+  ],
+  "action": "merge"
+ },
+ "python:setWidgetZOrder": {
+  "targets": [
+   "UI.Widget.setZOrder"
+  ],
+  "action": "merge"
+ },
+ "python:showCursor": {
+  "targets": [
+   "UI.Cursor.setVisible"
+  ],
+  "action": "merge"
+ },
+ "python:showWidget": {
+  "targets": [
+   "UI.Widget.show"
+  ],
+  "action": "merge"
+ },
+ "python:spawn": {
+  "targets": [
+   "World.Entity.spawn"
+  ],
+  "action": "merge"
+ },
+ "random.chance": {
+  "targets": [
+   "Core.Random.chance"
+  ],
+  "action": "keep"
+ },
+ "random.range": {
+  "targets": [
+   "Core.Random.range"
+  ],
+  "action": "keep"
+ },
+ "random.rangeInt": {
+  "targets": [
+   "Core.Random.rangeInt"
+  ],
+  "action": "keep"
+ },
+ "random.seed": {
+  "targets": [
+   "Core.Random.setSeed"
+  ],
+  "action": "rename"
+ },
+ "random.value": {
+  "targets": [
+   "Core.Random.value"
+  ],
+  "action": "keep"
+ },
+ "save.activeId": {
+  "targets": [
+   "Storage.SaveGame.activeId"
+  ],
+  "action": "keep"
+ },
+ "save.close": {
+  "targets": [
+   "Storage.SaveGame.close"
+  ],
+  "action": "keep"
+ },
+ "save.create": {
+  "targets": [
+   "Storage.SaveGame.create"
+  ],
+  "action": "keep"
+ },
+ "save.delete": {
+  "targets": [
+   "Storage.SaveGame.remove"
+  ],
+  "action": "rename"
+ },
+ "save.exists": {
+  "targets": [
+   "Storage.SaveGame.exists"
+  ],
+  "action": "keep"
+ },
+ "save.fields": {
+  "targets": [
+   "Storage.SaveGame.fields"
+  ],
+  "action": "keep"
+ },
+ "save.getBool": {
+  "targets": [
+   "Storage.SaveGame.boolean"
+  ],
+  "action": "rename"
+ },
+ "save.getNumber": {
+  "targets": [
+   "Storage.SaveGame.number"
+  ],
+  "action": "rename"
+ },
+ "save.getString": {
+  "targets": [
+   "Storage.SaveGame.string"
+  ],
+  "action": "rename"
+ },
+ "save.getStruct": {
+  "targets": [
+   "Storage.SaveGame.structValue"
+  ],
+  "action": "rename"
+ },
+ "save.list": {
+  "targets": [
+   "Storage.SaveGame.list"
+  ],
+  "action": "keep"
+ },
+ "save.load": {
+  "targets": [
+   "Storage.SaveGame.load"
+  ],
+  "action": "keep"
+ },
+ "save.setBool": {
+  "targets": [
+   "Storage.SaveGame.setBool"
+  ],
+  "action": "keep"
+ },
+ "save.setNumber": {
+  "targets": [
+   "Storage.SaveGame.setNumber"
+  ],
+  "action": "keep"
+ },
+ "save.setString": {
+  "targets": [
+   "Storage.SaveGame.setString"
+  ],
+  "action": "keep"
+ },
+ "save.setStruct": {
+  "targets": [
+   "Storage.SaveGame.setStruct"
+  ],
+  "action": "keep"
+ },
+ "save.write": {
+  "targets": [
+   "Storage.SaveGame.write"
+  ],
+  "action": "keep"
+ },
+ "scene.activate": {
+  "targets": [
+   "World.Level.activatePending"
+  ],
+  "action": "rename"
+ },
+ "scene.available": {
+  "targets": [
+   "World.Level.available"
+  ],
+  "action": "rename"
+ },
+ "scene.hasPendingLevel": {
+  "targets": [
+   "World.Level.hasPendingLevel"
+  ],
+  "action": "keep"
+ },
+ "scene.hideZone": {
+  "targets": [
+   "World.Level.Zone.setVisible"
+  ],
+  "action": "merge"
+ },
+ "scene.load": {
+  "targets": [
+   "World.Level.load"
+  ],
+  "action": "keep"
+ },
+ "scene.loadAdditive": {
+  "targets": [
+   "World.Level.loadAdditive"
+  ],
+  "action": "keep"
+ },
+ "scene.loadedZones": {
+  "targets": [
+   "World.Level.loadedZones"
+  ],
+  "action": "keep"
+ },
+ "scene.setZonePosition": {
+  "targets": [
+   "World.Level.Zone.setPosition"
+  ],
+  "action": "rename"
+ },
+ "scene.showZone": {
+  "targets": [
+   "World.Level.Zone.setVisible"
+  ],
+  "action": "merge"
+ },
+ "scene.unloadZone": {
+  "targets": [
+   "World.Level.Zone.unload"
+  ],
+  "action": "rename"
+ },
+ "scene.zonePosition": {
+  "targets": [
+   "World.Level.Zone.position"
+  ],
+  "action": "rename"
+ },
+ "scene.zoneScene": {
+  "targets": [
+   "World.Level.Zone.level"
+  ],
+  "action": "rename"
+ },
+ "sequence.bindSlot": {
+  "targets": [
+   "Animation.Sequence.bindSlot"
+  ],
+  "action": "keep"
+ },
+ "sequence.duration": {
+  "targets": [
+   "Animation.Sequence.duration"
+  ],
+  "action": "keep"
+ },
+ "sequence.getTime": {
+  "targets": [
+   "Animation.Sequence.time"
+  ],
+  "action": "rename"
+ },
+ "sequence.isPlaying": {
+  "targets": [
+   "Animation.Sequence.isPlaying"
+  ],
+  "action": "keep"
+ },
+ "sequence.pause": {
+  "targets": [
+   "Animation.Sequence.pause"
+  ],
+  "action": "keep"
+ },
+ "sequence.play": {
+  "targets": [
+   "Animation.Sequence.play"
+  ],
+  "action": "keep"
+ },
+ "sequence.setTime": {
+  "targets": [
+   "Animation.Sequence.setTime"
+  ],
+  "action": "keep"
+ },
+ "sequence.stop": {
+  "targets": [
+   "Animation.Sequence.stop"
+  ],
+  "action": "keep"
+ },
+ "settings.autoQuality": {
+  "targets": [
+   "Settings.Graphics.isAutoQuality"
+  ],
+  "action": "moved"
+ },
+ "settings.autoQualityLevel": {
+  "targets": [
+   "Settings.Graphics.autoQualityLevel"
+  ],
+  "action": "moved"
+ },
+ "settings.engine": {
+  "targets": [],
+  "action": "remove"
+ },
+ "settings.frameGeneration": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.mode",
+   "Rendering.FSR.FrameGen.mode",
+   "Rendering.XeSS.FrameGen.mode",
+   "Rendering.MetalFX.FrameGen.mode"
+  ],
+  "action": "merge"
+ },
+ "settings.frameGenerationDynamic": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.isDynamic"
+  ],
+  "action": "rename"
+ },
+ "settings.frameGenerationModes": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.availableModes",
+   "Rendering.FSR.FrameGen.availableModes",
+   "Rendering.XeSS.FrameGen.availableModes",
+   "Rendering.MetalFX.FrameGen.availableModes"
+  ],
+  "action": "merge"
+ },
+ "settings.isFrameGenerationAvailable": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.isAvailable",
+   "Rendering.FSR.FrameGen.isAvailable",
+   "Rendering.XeSS.FrameGen.isAvailable",
+   "Rendering.MetalFX.FrameGen.isAvailable"
+  ],
+  "action": "merge"
+ },
+ "settings.isFrameGenerationDynamicAvailable": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.isDynamicAvailable"
+  ],
+  "action": "rename"
+ },
+ "settings.isLowLatencyAvailable": {
+  "targets": [
+   "Rendering.DLSS.LowLatency.isAvailable",
+   "Rendering.FSR.LowLatency.isAvailable"
+  ],
+  "action": "merge"
+ },
+ "settings.isUpscalerAvailable": {
+  "targets": [
+   "Rendering.DLSS.Upscaling.isAvailable",
+   "Rendering.FSR.Upscaling.isAvailable",
+   "Rendering.XeSS.Upscaling.isAvailable",
+   "Rendering.MetalFX.Upscaling.isAvailable"
+  ],
+  "action": "rename"
+ },
+ "settings.lowLatency": {
+  "targets": [
+   "Rendering.DLSS.LowLatency.mode",
+   "Rendering.FSR.LowLatency.mode"
+  ],
+  "action": "merge"
+ },
+ "settings.lowLatencyModes": {
+  "targets": [
+   "Rendering.DLSS.LowLatency.availableModes",
+   "Rendering.FSR.LowLatency.availableModes"
+  ],
+  "action": "merge"
+ },
+ "settings.qualityFields": {
+  "targets": [],
+  "action": "remove"
+ },
+ "settings.qualityLevel": {
+  "targets": [
+   "Settings.Graphics.level"
+  ],
+  "action": "moved"
+ },
+ "settings.qualityOf": {
+  "targets": [
+   "Settings.Graphics.level"
+  ],
+  "action": "moved"
+ },
+ "settings.qualityPreset": {
+  "targets": [
+   "Settings.Graphics.level"
+  ],
+  "action": "moved"
+ },
+ "settings.qualityPresetNames": {
+  "targets": [],
+  "action": "remove"
+ },
+ "settings.qualityValue": {
+  "targets": [
+   "Settings.Graphics.value"
+  ],
+  "action": "moved"
+ },
+ "settings.resetToDefaults": {
+  "targets": [
+   "Settings.reset"
+  ],
+  "action": "moved"
+ },
+ "settings.save": {
+  "targets": [
+   "Settings.save"
+  ],
+  "action": "moved"
+ },
+ "settings.setAutoQuality": {
+  "targets": [
+   "Settings.Graphics.setAutoQuality"
+  ],
+  "action": "moved"
+ },
+ "settings.setFrameGeneration": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.setMode",
+   "Rendering.FSR.FrameGen.setMode",
+   "Rendering.XeSS.FrameGen.setMode",
+   "Rendering.MetalFX.FrameGen.setMode"
+  ],
+  "action": "merge"
+ },
+ "settings.setFrameGenerationDynamic": {
+  "targets": [
+   "Rendering.DLSS.FrameGen.setDynamic"
+  ],
+  "action": "rename"
+ },
+ "settings.setLowLatency": {
+  "targets": [
+   "Rendering.DLSS.LowLatency.setMode",
+   "Rendering.FSR.LowLatency.setMode"
+  ],
+  "action": "merge"
+ },
+ "settings.setQualityLevel": {
+  "targets": [
+   "Settings.Graphics.setLevel"
+  ],
+  "action": "moved"
+ },
+ "settings.setQualityOf": {
+  "targets": [
+   "Settings.Graphics.setLevel"
+  ],
+  "action": "moved"
+ },
+ "settings.setQualityPreset": {
+  "targets": [
+   "Settings.Graphics.setLevel"
+  ],
+  "action": "moved"
+ },
+ "settings.setQualityValue": {
+  "targets": [
+   "Settings.Graphics.setValue"
+  ],
+  "action": "moved"
+ },
+ "settings.setUpscaler": {
+  "targets": [
+   "Rendering.setActiveUpscaler"
+  ],
+  "action": "rename"
+ },
+ "settings.setUpscalerMode": {
+  "targets": [
+   "Rendering.DLSS.Upscaling.setMode",
+   "Rendering.FSR.Upscaling.setMode",
+   "Rendering.XeSS.Upscaling.setMode",
+   "Rendering.MetalFX.Upscaling.setMode"
+  ],
+  "action": "merge"
+ },
+ "settings.setVolume": {
+  "targets": [
+   "Settings.Audio.setVolume"
+  ],
+  "action": "moved"
+ },
+ "settings.upscaler": {
+  "targets": [
+   "Rendering.activeUpscaler"
+  ],
+  "action": "rename"
+ },
+ "settings.upscalerMode": {
+  "targets": [
+   "Rendering.DLSS.Upscaling.mode",
+   "Rendering.FSR.Upscaling.mode",
+   "Rendering.XeSS.Upscaling.mode",
+   "Rendering.MetalFX.Upscaling.mode"
+  ],
+  "action": "merge"
+ },
+ "settings.upscalerModes": {
+  "targets": [
+   "Rendering.DLSS.Upscaling.availableModes",
+   "Rendering.FSR.Upscaling.availableModes",
+   "Rendering.XeSS.Upscaling.availableModes",
+   "Rendering.MetalFX.Upscaling.availableModes"
+  ],
+  "action": "merge"
+ },
+ "settings.upscalers": {
+  "targets": [
+   "Rendering.availableUpscalers"
+  ],
+  "action": "rename"
+ },
+ "settings.volume": {
+  "targets": [
+   "Settings.Audio.volume"
+  ],
+  "action": "moved"
+ },
+ "streaming.cellAt": {
+  "targets": [
+   "World.Streaming.cellAt"
+  ],
+  "action": "keep"
+ },
+ "streaming.isLoaded": {
+  "targets": [
+   "World.Streaming.isLoaded"
+  ],
+  "action": "rename"
+ },
+ "streaming.isSettled": {
+  "targets": [
+   "World.Streaming.isSettled"
+  ],
+  "action": "keep"
+ },
+ "streaming.pin": {
+  "targets": [
+   "World.Streaming.pin"
+  ],
+  "action": "keep"
+ },
+ "streaming.unpin": {
+  "targets": [
+   "World.Streaming.StreamingPin.unpin"
+  ],
+  "action": "rename"
+ },
+ "string.contains": {
+  "targets": [
+   "Core.String.contains"
+  ],
+  "action": "keep"
+ },
+ "string.endsWith": {
+  "targets": [
+   "Core.String.endsWith"
+  ],
+  "action": "keep"
+ },
+ "string.equals": {
+  "targets": [
+   "Core.String.equals"
+  ],
+  "action": "keep"
+ },
+ "string.find": {
+  "targets": [
+   "Core.String.find"
+  ],
+  "action": "keep"
+ },
+ "string.length": {
+  "targets": [
+   "Core.String.length"
+  ],
+  "action": "keep"
+ },
+ "string.replace": {
+  "targets": [
+   "Core.String.replace"
+  ],
+  "action": "keep"
+ },
+ "string.startsWith": {
+  "targets": [
+   "Core.String.startsWith"
+  ],
+  "action": "keep"
+ },
+ "string.substring": {
+  "targets": [
+   "Core.String.substring"
+  ],
+  "action": "keep"
+ },
+ "string.toLower": {
+  "targets": [
+   "Core.String.toLower"
+  ],
+  "action": "keep"
+ },
+ "string.toNumber": {
+  "targets": [
+   "Core.String.toNumber"
+  ],
+  "action": "keep"
+ },
+ "string.toUpper": {
+  "targets": [
+   "Core.String.toUpper"
+  ],
+  "action": "keep"
+ },
+ "string.trim": {
+  "targets": [
+   "Core.String.trim"
+  ],
+  "action": "keep"
+ },
+ "theme.getFontScale": {
+  "targets": [
+   "UI.Theme.fontScale"
+  ],
+  "action": "keep"
+ },
+ "theme.getMode": {
+  "targets": [
+   "UI.Theme.mode"
+  ],
+  "action": "keep"
+ },
+ "theme.getPreference": {
+  "targets": [
+   "UI.Theme.preference"
+  ],
+  "action": "keep"
+ },
+ "theme.set": {
+  "targets": [
+   "UI.Theme.set"
+  ],
+  "action": "rename"
+ },
+ "theme.setFontScale": {
+  "targets": [
+   "UI.Theme.setFontScale"
+  ],
+  "action": "keep"
+ },
+ "theme.setMode": {
+  "targets": [
+   "UI.Theme.setPreference"
+  ],
+  "action": "rename"
+ },
+ "time.deltaTime": {
+  "targets": [
+   "Core.Time.deltaTime"
+  ],
+  "action": "keep"
+ },
+ "time.effectiveScale": {
+  "targets": [
+   "Core.Time.effectiveScale"
+  ],
+  "action": "keep"
+ },
+ "time.elapsed": {
+  "targets": [
+   "Core.Time.elapsed"
+  ],
+  "action": "rename"
+ },
+ "time.frameCount": {
+  "targets": [
+   "Core.Time.frameCount"
+  ],
+  "action": "keep"
+ },
+ "time.hitStop": {
+  "targets": [
+   "Core.Time.hitStop"
+  ],
+  "action": "keep"
+ },
+ "time.isFrozen": {
+  "targets": [
+   "Core.Time.isFrozen"
+  ],
+  "action": "keep"
+ },
+ "time.isPaused": {
+  "targets": [
+   "Core.Time.isPaused"
+  ],
+  "action": "keep"
+ },
+ "time.pause": {
+  "targets": [
+   "Core.Time.pause"
+  ],
+  "action": "keep"
+ },
+ "time.resume": {
+  "targets": [
+   "Core.Time.resume"
+  ],
+  "action": "keep"
+ },
+ "time.setTimeScale": {
+  "targets": [
+   "Core.Time.setTimeScale"
+  ],
+  "action": "keep"
+ },
+ "time.timeScale": {
+  "targets": [
+   "Core.Time.timeScale"
+  ],
+  "action": "keep"
+ },
+ "time.unscaledDeltaTime": {
+  "targets": [
+   "Core.Time.unscaledDeltaTime"
+  ],
+  "action": "keep"
+ },
+ "time.unscaledElapsed": {
+  "targets": [
+   "Core.Time.unscaledElapsed"
+  ],
+  "action": "rename"
+ },
+ "timer.active": {
+  "targets": [
+   "Core.Timer.isActive"
+  ],
+  "action": "rename"
+ },
+ "timer.after": {
+  "targets": [
+   "Core.Timer.after"
+  ],
+  "action": "rename"
+ },
+ "timer.cancel": {
+  "targets": [
+   "Core.Timer.cancel"
+  ],
+  "action": "rename"
+ },
+ "timer.cancelAll": {
+  "targets": [
+   "Core.Timer.cancelAll"
+  ],
+  "action": "keep"
+ },
+ "timer.every": {
+  "targets": [
+   "Core.Timer.every"
+  ],
+  "action": "rename"
+ },
+ "trail.clear": {
+  "targets": [
+   "World.Trails.clear"
+  ],
+  "action": "keep"
+ },
+ "trail.depthAt": {
+  "targets": [
+   "World.Trails.depthAt"
+  ],
+  "action": "keep"
+ },
+ "trail.drag": {
+  "targets": [
+   "World.Trails.plowCapsule"
+  ],
+  "action": "rename"
+ },
+ "trail.footprint": {
+  "targets": [
+   "World.Trails.stampFootprint"
+  ],
+  "action": "rename"
+ },
+ "trail.heightAt": {
+  "targets": [
+   "World.Trails.heightOffsetAt"
+  ],
+  "action": "rename"
+ },
+ "trail.load": {
+  "targets": [
+   "World.Trails.loadFromSaveGame"
+  ],
+  "action": "rename"
+ },
+ "trail.pageCount": {
+  "targets": [
+   "Core.Debug.trailPageCount"
+  ],
+  "action": "rename"
+ },
+ "trail.press": {
+  "targets": [
+   "World.Trails.stampCapsule"
+  ],
+  "action": "rename"
+ },
+ "trail.save": {
+  "targets": [
+   "World.Trails.saveToSaveGame"
+  ],
+  "action": "rename"
+ },
+ "transform.getPosition": {
+  "targets": [
+   "World.Transform.position"
+  ],
+  "action": "rename"
+ },
+ "transform.getRotation": {
+  "targets": [
+   "World.Transform.rotation"
+  ],
+  "action": "rename"
+ },
+ "transform.getScale": {
+  "targets": [
+   "World.Transform.scale"
+  ],
+  "action": "rename"
+ },
+ "transform.getWorldPosition": {
+  "targets": [
+   "World.Transform.worldPosition"
+  ],
+  "action": "rename"
+ },
+ "transform.setPosition": {
+  "targets": [
+   "World.Transform.setPosition"
+  ],
+  "action": "keep"
+ },
+ "transform.setRotation": {
+  "targets": [
+   "World.Transform.setRotation"
+  ],
+  "action": "keep"
+ },
+ "transform.setScale": {
+  "targets": [
+   "World.Transform.setScale"
+  ],
+  "action": "keep"
+ },
+ "transform.setWorldPosition": {
+  "targets": [
+   "World.Transform.setWorldPosition"
+  ],
+  "action": "keep"
+ },
+ "ui.getColor": {
+  "targets": [
+   "UI.Hud.color"
+  ],
+  "action": "rename"
+ },
+ "ui.getPosition": {
+  "targets": [
+   "UI.Hud.position"
+  ],
+  "action": "rename"
+ },
+ "ui.getSize": {
+  "targets": [
+   "UI.Hud.size"
+  ],
+  "action": "rename"
+ },
+ "ui.getText": {
+  "targets": [
+   "UI.Hud.text"
+  ],
+  "action": "rename"
+ },
+ "ui.getVisible": {
+  "targets": [
+   "UI.Hud.isVisible"
+  ],
+  "action": "rename"
+ },
+ "ui.pointerOverUI": {
+  "targets": [
+   "UI.Cursor.isPointerOverUI"
+  ],
+  "action": "rename"
+ },
+ "ui.setColor": {
+  "targets": [
+   "UI.Hud.setColor"
+  ],
+  "action": "keep"
+ },
+ "ui.setMaterialParam": {
+  "targets": [
+   "UI.Hud.setMaterialParam"
+  ],
+  "action": "keep"
+ },
+ "ui.setPosition": {
+  "targets": [
+   "UI.Hud.setPosition"
+  ],
+  "action": "keep"
+ },
+ "ui.setSize": {
+  "targets": [
+   "UI.Hud.setSize"
+  ],
+  "action": "keep"
+ },
+ "ui.setText": {
+  "targets": [
+   "UI.Hud.setText"
+  ],
+  "action": "keep"
+ },
+ "ui.setVisible": {
+  "targets": [
+   "UI.Hud.setVisible"
+  ],
+  "action": "keep"
+ },
+ "water.bodyAt": {
+  "targets": [
+   "World.Water.bodyAt"
+  ],
+  "action": "keep"
+ },
+ "water.buoyancy": {
+  "targets": [
+   "World.Water.buoyancy"
+  ],
+  "action": "keep"
+ },
+ "water.convertToLake": {
+  "targets": [
+   "World.Water.convertToLake"
+  ],
+  "action": "keep"
+ },
+ "water.createLake": {
+  "targets": [
+   "World.Water.createLake"
+  ],
+  "action": "keep"
+ },
+ "water.createLakeAtGround": {
+  "targets": [
+   "World.Water.createLakeAtGround"
+  ],
+  "action": "keep"
+ },
+ "water.depthAt": {
+  "targets": [
+   "World.Water.depthAt"
+  ],
+  "action": "keep"
+ },
+ "water.digLake": {
+  "targets": [
+   "World.Water.digLake"
+  ],
+  "action": "keep"
+ },
+ "water.disturb": {
+  "targets": [
+   "World.Water.disturb"
+  ],
+  "action": "keep"
+ },
+ "water.erase": {
+  "targets": [
+   "World.Water.erase"
+  ],
+  "action": "keep"
+ },
+ "water.flowAt": {
+  "targets": [
+   "World.Water.flowAt"
+  ],
+  "action": "keep"
+ },
+ "water.lakeBody": {
+  "targets": [
+   "World.Water.lakeBody"
+  ],
+  "action": "keep"
+ },
+ "water.lakeSpline": {
+  "targets": [
+   "World.Water.lakeSpline"
+  ],
+  "action": "keep"
+ },
+ "water.levelAt": {
+  "targets": [
+   "World.Water.levelAt"
+  ],
+  "action": "keep"
+ },
+ "water.paint": {
+  "targets": [
+   "World.Water.paint"
+  ],
+  "action": "keep"
+ },
+ "water.pollImmersion": {
+  "targets": [
+   "World.Water.onEnterWater",
+   "World.Water.onLeaveWater"
+  ],
+  "action": "replaced"
+ },
+ "water.removeLake": {
+  "targets": [
+   "World.Water.removeLake"
+  ],
+  "action": "keep"
+ },
+ "water.reshapeLake": {
+  "targets": [
+   "World.Water.reshapeLake"
+  ],
+  "action": "keep"
+ },
+ "water.setFlow": {
+  "targets": [
+   "World.Water.setFlow"
+  ],
+  "action": "keep"
+ },
+ "water.setLakeLevel": {
+  "targets": [
+   "World.Water.setLakeLevel"
+  ],
+  "action": "keep"
+ },
+ "water.submerged": {
+  "targets": [
+   "World.Water.submergedShare"
+  ],
+  "action": "rename"
+ },
+ "water.surfaceAt": {
+  "targets": [
+   "World.Water.surfaceAt"
+  ],
+  "action": "keep"
+ },
+ "water.wetCells": {
+  "targets": [
+   "World.Water.wetCellCount"
+  ],
+  "action": "rename"
+ },
+ "widget.addChild": {
+  "targets": [
+   "UI.WidgetElement.addChild"
+  ],
+  "action": "merge"
+ },
+ "widget.animate": {
+  "targets": [
+   "UI.WidgetElement.animate"
+  ],
+  "action": "rename"
+ },
+ "widget.animateColor": {
+  "targets": [
+   "UI.WidgetElement.animateColor"
+  ],
+  "action": "rename"
+ },
+ "widget.animateVec2": {
+  "targets": [
+   "UI.WidgetElement.animateVec2"
+  ],
+  "action": "rename"
+ },
+ "widget.callFunction": {
+  "targets": [
+   "UI.Widget.callFunction"
+  ],
+  "action": "rename"
+ },
+ "widget.childRef": {
+  "targets": [
+   "UI.Widget.child"
+  ],
+  "action": "rename"
+ },
+ "widget.clearChildren": {
+  "targets": [
+   "UI.Widget.clearChildren"
+  ],
+  "action": "keep"
+ },
+ "widget.closeTopLayer": {
+  "targets": [
+   "UI.Widget.closeTopLayer"
+  ],
+  "action": "keep"
+ },
+ "widget.isDesignTime": {
+  "targets": [
+   "UI.Widget.isDesignTime"
+  ],
+  "action": "keep"
+ },
+ "widget.isPlayingAnimation": {
+  "targets": [
+   "UI.Widget.isClipPlaying"
+  ],
+  "action": "rename"
+ },
+ "widget.isVisible": {
+  "targets": [
+   "UI.Widget.isVisible"
+  ],
+  "action": "keep"
+ },
+ "widget.listCount": {
+  "targets": [
+   "UI.Widget.listCount"
+  ],
+  "action": "keep"
+ },
+ "widget.listRow": {
+  "targets": [
+   "UI.Widget.listRow"
+  ],
+  "action": "keep"
+ },
+ "widget.listSelected": {
+  "targets": [
+   "UI.Widget.selectedIndex"
+  ],
+  "action": "rename"
+ },
+ "widget.openPopup": {
+  "targets": [
+   "UI.Widget.openPopup"
+  ],
+  "action": "rename"
+ },
+ "widget.openPopupAtPointer": {
+  "targets": [
+   "UI.Widget.openPopupAtPointer"
+  ],
+  "action": "keep"
+ },
+ "widget.playAnimation": {
+  "targets": [
+   "UI.Widget.playClip"
+  ],
+  "action": "rename"
+ },
+ "widget.playAnimationLooped": {
+  "targets": [
+   "UI.Widget.playClipLooped"
+  ],
+  "action": "rename"
+ },
+ "widget.refreshList": {
+  "targets": [
+   "UI.Widget.refreshList"
+  ],
+  "action": "keep"
+ },
+ "widget.removeChild": {
+  "targets": [
+   "UI.Widget.removeChild"
+  ],
+  "action": "keep"
+ },
+ "widget.restoreOriginalState": {
+  "targets": [
+   "UI.Widget.restoreOriginalState"
+  ],
+  "action": "keep"
+ },
+ "widget.scrollListToItem": {
+  "targets": [
+   "UI.Widget.scrollListToItem"
+  ],
+  "action": "keep"
+ },
+ "widget.setListCount": {
+  "targets": [
+   "UI.Widget.setListCount"
+  ],
+  "action": "keep"
+ },
+ "widget.setListSelected": {
+  "targets": [
+   "UI.Widget.setListSelected"
+  ],
+  "action": "keep"
+ },
+ "widget.setZOrder": {
+  "targets": [
+   "UI.Widget.setZOrder"
+  ],
+  "action": "rename"
+ },
+ "widget.showModal": {
+  "targets": [
+   "UI.Widget.showModal"
+  ],
+  "action": "keep"
+ },
+ "widget.stopAllAnimations": {
+  "targets": [
+   "UI.Widget.stopAllAnimations"
+  ],
+  "action": "keep"
+ },
+ "widget.stopAnimation": {
+  "targets": [
+   "UI.WidgetElement.stopAnimation"
+  ],
+  "action": "rename"
+ },
+ "widget.stopAnimationClip": {
+  "targets": [
+   "UI.Widget.stopClip"
+  ],
+  "action": "rename"
+ },
+ "window.close": {
+  "targets": [
+   "Platform.Window.Window.close"
+  ],
+  "action": "rename"
+ },
+ "window.open": {
+  "targets": [
+   "Platform.Window.open"
+  ],
+  "action": "rename"
+ },
+ "window.setSize": {
+  "targets": [
+   "Platform.Window.Window.setSize"
+  ],
+  "action": "rename"
+ },
+ "window.setTitle": {
+  "targets": [
+   "Platform.Window.Window.setTitle"
+  ],
+  "action": "rename"
+ },
+ "window.show": {
+  "targets": [
+   "Platform.Window.Window.show"
+  ],
+  "action": "rename"
+ }
+}

@@ -98,7 +98,7 @@ Graph guardGraph()
 // onStart counts in a Lua global, so a second start shows.
 constexpr const char* kTorchLua = R"lua(
 local M = {}
-function M.onStart(self)
+function M.onBeginPlay(self)
     _torchStarts = (_torchStarts or 0) + 1
 end
 return M
@@ -233,7 +233,7 @@ struct Host final : HE::ICellHost
 		cellWholeAtUnload = there == 4;   // Guard, Wanderer, Torch, Rock
 		HE::stopCellScripts(scripts, world, root);
 	}
-	void cellApiCtx(HE::api::Ctx& ctx) override
+	void cellApiCtx(HE::impl::Ctx& ctx) override
 	{
 		ctx.content  = cm;
 		ctx.runtime  = scripts.runtime;

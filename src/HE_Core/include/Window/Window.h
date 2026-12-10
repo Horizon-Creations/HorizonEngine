@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdint>
 #include <functional>
+#include <vector>
 #include <SDL3/SDL_events.h>
 
 struct SDL_Window;
@@ -136,6 +137,16 @@ namespace HE
         void        SetVSync(bool enabled);
         void        SetFullscreen(bool fullscreen);
         void        SetBorderless(bool borderless);
+
+        // ── Exclusive fullscreen (the player's resolution, Engine::Settings::Display) ──
+        // The display modes of the display the window is on, in pixels, as SDL lists
+        // them (largest first). SetFullscreenMode picks the one with exactly that
+        // size and rate for fullscreen — exclusive, the display switches to it;
+        // width 0 goes back to desktop fullscreen (the window's own size). False,
+        // and nothing changed, for a mode the display does not have.
+        struct DisplayModeInfo { int width = 0; int height = 0; float refreshRate = 0.0f; };
+        std::vector<DisplayModeInfo> GetFullscreenModes() const;
+        bool        SetFullscreenMode(int width, int height, float refreshRate);
 
         // ── The other two title-bar buttons (plan F3) ───────────────────────
         // A window without a system frame draws its own three buttons, and two

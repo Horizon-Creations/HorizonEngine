@@ -71,6 +71,13 @@ namespace
 	  "the air, a projectile streak. Points are dropped as it travels and fade out "
 	  "again after their lifetime.",
 	  "", "systems#particles" },
+	{ "Component/Water Obstacle", "Water Obstacle",
+	  "Makes the landscape water treat the entity as standing in it: a rock in a "
+	  "river, a bridge pier, a post in a lake. Where the water runs past it, foam "
+	  "gathers along its mesh bounds, thick where the water meets it and trailing "
+	  "off downstream, the stronger the faster the water. Still water shows none. "
+	  "The water does not flow around it: this is the foam, not a change to the water.",
+	  "", "scenes#components" },
 	{ "Component/Rigid Body", "Rigid Body",
 	  "Hands the entity to the physics solver. Without a Collider it uses a box "
 	  "derived from the transform.",
@@ -102,13 +109,67 @@ namespace
 	  "boom behind it (third person). First person is simply an arm length of 0.",
 	  "", "rendering#cameras" },
 	{ "Component/Script", "Script",
-	  "Runs a Lua or Python script on this entity: onStart once, onUpdate every "
-	  "frame. Properties the script exposes appear below it.",
+	  "Runs a Lua or Python script on this entity: onBeginPlay once, onTick every "
+	  "frame, onFixedTick at the project's fixed timestep (Project Settings). "
+	  "Properties the script exposes appear below it.",
 	  "", "scripting#attach" },
 	{ "Component/Terrain", "Terrain",
 	  "A generated landscape: a heightfield the size of the entity, split into "
 	  "chunks with their own level of detail, sculptable and paintable.",
 	  "", "scenes#terrain" },
+	{ "Component/Landscape Stamp", "Landscape Stamp",
+	  "A heightmap laid over the Tile Landscape: the texture's red channel is "
+	  "added to the ground under this entity. Move, turn and scale the entity "
+	  "to place it, as often as you like; the landscape is not changed until an "
+	  "export bakes the stamps into the shipped pack. A stamp that is not "
+	  "moved costs nothing while the editor runs.",
+	  "", "scenes#terrain" },
+	{ "Landscape Stamp/Enabled", "",
+	  "Off takes the stamp away without deleting the entity; the ground under "
+	  "it goes back to what it was.",
+	  "", "scenes#terrain" },
+	{ "Landscape Stamp/Heightmap File", "",
+	  "The heightmap as a picture file instead of a texture asset: PNG or PGM at 8 or 16 bits, or a headerless .r16 / .raw. "
+	  "A file is read at 16 bits, 65 536 height steps; a texture asset holds 8 bits, 256 steps, which shows as terraces on a "
+	  "tall stamp. Absolute, or relative to the project's folder. When both are set the file is used. The file is only needed "
+	  "while editing: an export bakes the stamps into the landscape.",
+	  "", "scenes#terrain" },
+	{ "Landscape Stamp/Browse Heightmap...", "",
+	  "Opens a file dialog and puts the chosen heightmap file into the field above.",
+	  "", "scenes#terrain" },
+	{ "Tile Landscape/Stamp Heightmap File", "",
+	  "The heightmap file the next stamp placed by the Stamp tool gets (16-bit PNG, PGM, .r16). Used instead of the texture when set.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Browse Heightmap...", "",
+	  "Opens a file dialog for the Stamp tool's heightmap file.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape Stamp/Channel", "",
+	  "Which channel of the texture or file is the height: red, green, blue, alpha, or the grey value of the colour "
+	  "(Luminance). One packed texture can so hold up to four different stamps. A grey picture gives its grey for red, green "
+	  "and blue; a picture without an alpha channel is white (full height) for Alpha.",
+	  "", "scenes#terrain" },
+	{ "Tile Landscape/Stamp Channel", "",
+	  "The channel of the heightmap the next stamp placed by the Stamp tool reads: red, green, blue, alpha or the grey value.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape Stamp/Size", "",
+	  "Edge length of the stamp's square footprint at scale 1. The entity's X "
+	  "and Z scale stretch it.",
+	  "", "scenes#terrain" },
+	{ "Landscape Stamp/Height", "",
+	  "How many metres a white pixel adds, at scale 1 (the entity's Y scale "
+	  "multiplies it). A negative value digs instead of raising.",
+	  "", "scenes#terrain" },
+	{ "Landscape Stamp/Falloff", "",
+	  "How far in from its edge the stamp fades out, as a share of the way to "
+	  "the centre. 0 is a hard edge, 1 fades over the whole stamp.",
+	  "", "scenes#terrain" },
+	{ "Component/Tile Landscape", "Tile Landscape",
+	  "A landscape too big to hold in memory: a grid of 512 m tiles in a pack "
+	  "file, streamed in around the camera and drawn with a quadtree of "
+	  "levels of detail, out to 100 km. It does not replace the Terrain "
+	  "component, which stays the right tool for one small landscape; use "
+	  "Migrate Terrain to Tiles to turn one into a tile landscape.",
+	  "", "editor#landscape-mode" },
 	{ "Component/Foliage", "Foliage",
 	  "Scatters a mesh across this entity's terrain — grass, rocks, trees. The "
 	  "instances are generated, not saved, so a seed reproduces the same layout.",
@@ -181,6 +242,16 @@ namespace
 	  "Where this entity lives when the scene is split into cells: in a cell that "
 	  "loads around the camera, or always loaded in the base scene.",
 	  "", "scenes#streaming" },
+	{ "Component/Mobility", "Mobility",
+	  "Whether this entity may ever change at run time. Static lets the engine "
+	  "reduce it to flat render/physics data (entity cooking) once nothing else "
+	  "about it objects; Movable keeps it a full entity. With no Mobility "
+	  "component the engine decides on its own from what the entity carries.",
+	  "", "rendering#performance" },
+	{ "Component/Tags", "Tags",
+	  "Labels a script asks about (Has Tag, entity:hasTag(\"Coin\")): exact, "
+	  "case-sensitive names. Scripts add and remove them at run time too.",
+	  "", "scenes#scene-files" },
 	{ "Component/LOD", "LOD",
 	  "Swaps this entity's mesh for cheaper versions as the camera gets further "
 	  "away.",
@@ -206,6 +277,46 @@ namespace
 	  "", "ui#elements" },
 	{ "Component/UI Button", "UI Button",
 	  "A clickable region with a colour per state and an action to fire.",
+	  "", "ui#elements" },
+	{ "Component/World Widget", "World Widget",
+	  "Hangs a Widget asset at this entity while the game runs: a name plate over "
+	  "a head, a sign at a door. The widget is drawn on a flat plate in the scene "
+	  "that stands with its bottom centre on the entity plus the offset. It is an "
+	  "object like any other: smaller with distance, and a wall in front covers it. "
+	  "The mouse works its buttons and sliders where they are seen, unless a "
+	  "collider stands in between. While the game holds the mouse captive, the "
+	  "middle of the picture is the pointer: look at a button and click.",
+	  "", "ui#elements" },
+	{ "World Widget/Widget", "",
+	  "The Widget asset to show. Its canvas is the plate's picture, so give it a "
+	  "small canvas. Pick it from the project's widgets.",
+	  "", "ui#elements" },
+	{ "World Widget/Offset", "",
+	  "Where the plate hangs, measured from the entity's position along the world "
+	  "axes, in metres. Two metres up puts it over a character's head.",
+	  "", "ui#elements" },
+	{ "World Widget/Pixels Per Metre", "",
+	  "How many canvas pixels make one metre of plate. A 256 pixel wide widget at "
+	  "256 is one metre wide; a lower number makes the plate bigger.",
+	  "", "ui#elements" },
+	{ "World Widget/Face Camera", "",
+	  "On, the plate always turns to the camera, as a name plate does. Off, it "
+	  "keeps the entity's rotation, like a sign on a wall, and is seen from both sides.",
+	  "", "ui#elements" },
+	{ "World Widget/Lit", "",
+	  "Off, the plate shows its own colours whatever the light, with soft edges: "
+	  "a name plate that reads at night. On, it is a painted board in the scene: "
+	  "the lights and shadows fall on it, it casts a shadow and reflections show "
+	  "it. Its edges are then cut out instead of blended, so half transparent "
+	  "parts of the widget are either there or not.",
+	  "", "ui#elements" },
+	{ "World Widget/Max Distance", "",
+	  "Farther from the camera than this and the plate is hidden. 0 shows it at "
+	  "any distance.",
+	  "", "ui#elements" },
+	{ "World Widget/Visible", "",
+	  "Switches the plate off without removing the component. Scripts get the "
+	  "live widget with World Widget Of and can set its texts.",
 	  "", "ui#elements" },
 
 	// ── Transform ────────────────────────────────────────────────────────────
@@ -315,6 +426,14 @@ namespace
 	  "wants less, an open sea more). y = metres of water over which they grow in from "
 	  "the coast (0.1 to 3): the surface is flat at the waterline whatever x is. A "
 	  "landscape's water sets it per body in the landscape's Water details.",
+	  "", "materials#water" },
+	{ "Material/Flow", "",
+	  "Only in the Flow permutation of the water, which a water body with a current draws "
+	  "with (a landscape's Water details, Flow, or water.setFlow). x, y = the current's X "
+	  "and Z in world axes, metres per second: the ripples, the foam lace and the caustics "
+	  "are carried along it, so the surface visibly runs downstream. The big wave trains and "
+	  "the tessellated swell keep their own direction. The engine sets it per body; still "
+	  "water has no such knob and costs nothing extra.",
 	  "", "materials#water" },
 	{ "Material/WaveB", "",
 	  "Second wave train, laid across the swell so the crests do not line up. "
@@ -475,11 +594,11 @@ namespace
 	  "have a rigid body at all.",
 	  "", "systems#physics" },
 	{ "Collider/Shape", "",
-	  "Box, Sphere or Capsule for a shape from the numbers below; Mesh, Convex "
-	  "Hull or Height Field to take the geometry from the entity itself. A "
-	  "capsule stands along Y and is what a character usually wants; the sides "
-	  "let it slide past corners instead of catching. Mesh and Height Field are "
-	  "static-only, so a moving body wants Convex Hull.",
+	  "Box, Sphere or Capsule for a shape from the numbers below; Mesh or Convex "
+	  "Hull to take the geometry from the entity itself. A capsule stands along Y "
+	  "and is what a character usually wants; the sides let it slide past corners "
+	  "instead of catching. Mesh is static-only, so a moving body wants Convex "
+	  "Hull.",
 	  "", "systems#physics" },
 	{ "Collider/Half Extents", "",
 	  "Half the box's size on each axis — so 0.5 is a one-metre cube.",
@@ -839,6 +958,29 @@ namespace
 	  "a hair short of it. On a gentle bank it pushes the rim further than on a "
 	  "steep one. 0 ends it exactly where the surface meets the ground.",
 	  "", "scenes#terrain" },
+	{ "Terrain/Water Material", "",
+	  "The material every lake, pond and stream of this landscape is drawn with — the "
+	  "engine's Water unless you drop another one here. Its Static Switches Flow, Stream "
+	  "and Tessellation are turned on where the water runs or tessellates; a material "
+	  "without them draws the same everywhere. It reads the sheet (shore, depth, slope) "
+	  "through the Water Surface node.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Curtain", "",
+	  "The particle system that falls from the lip wherever a stream of this landscape "
+	  "drops over a steep edge — the engine's water curtain unless you drop another one "
+	  "here. It is placed and tuned per fall (how wide the edge, how high the drop, which "
+	  "way the water leaves), the look is the asset's. Its graph's +X is the way the water "
+	  "leaves, +Z runs along the edge. Empty: no curtain.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Drops", "",
+	  "The particle system thrown up where fast water lands in calm water, at the foot of "
+	  "a fall — the engine's drops by default, stronger for a higher fall. Its graph's +X "
+	  "is the way the water arrives. Empty: none.",
+	  "", "scenes#terrain" },
+	{ "Terrain/Fall Mist", "",
+	  "The particle system that hangs over the foot of a fall — the engine's mist by "
+	  "default, thicker for a higher fall. Empty: none.",
+	  "", "scenes#terrain" },
 	{ "Terrain/Seed", "",
 	  "Which random landscape is generated. 0 is flat ground; any other number is "
 	  "a different set of hills, reproduced exactly on every load.",
@@ -916,7 +1058,7 @@ namespace
 	  "What the layer is called in this list and in the Landscape panel. Empty "
 	  "shows it as \"Layer N\".",
 	  "", "scenes#foliage" },
-	{ "Foliage/Cast Shadows", "",
+	{ "Foliage/Casts Shadow", "",
 	  "Whether the layer casts shadows. Off saves a lot for short grass, whose "
 	  "shadow nobody sees.",
 	  "", "scenes#foliage" },
@@ -1018,6 +1160,69 @@ namespace
 	  "so a camera that hovers on a boundary does not make plants flicker "
 	  "between two levels. The Draw Distance edge is not affected.",
 	  "", "scenes#foliage" },
+	{ "Foliage/Generate LODs", "",
+	  "Makes simpler versions of the layer's mesh, kept inside the mesh's own "
+	  "asset, and replaces this layer's detail levels with them. Each "
+	  "level starts at the distance where its error shrinks to the pixel error "
+	  "you choose, and the far ones draw fewer plants. The layer's Draw Distance "
+	  "is kept; a level that would start beyond it is left out. Undo takes the "
+	  "layer's levels back; the mesh keeps its new versions.",
+	  "", "scenes#foliage" },
+
+	{ "Foliage/Bake Impostor", "",
+	  "Bakes a picture of the layer's plant, seen from two sides, and makes it the "
+	  "layer's farthest detail level: a cross card (two crossed quads, sized to the "
+	  "plant) with a cut-out material over the picture. Writes Name_Impostor, "
+	  "Name_ImpostorMat and Name_ImpostorCard next to the mesh; baking again "
+	  "replaces them in place. The size is the one in Generate LODs. Undo takes "
+	  "the level back; the files stay on disk.",
+	  "", "scenes#foliage" },
+
+	// ── Generate LODs (dialog) ───────────────────────────────────────────────
+	{ "Generate LODs/Levels", "",
+	  "How many simpler copies to make after the original: 3 gives the original "
+	  "plus three, each with fewer triangles.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/Reduction Per Level", "",
+	  "The share of the previous level's triangles each level keeps: 50 % halves "
+	  "the count every step. The last level ignores this and lands on Lowest Level.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/Lowest Level", "",
+	  "The share of the original's triangles the last level keeps, in percent.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/Pixel Error", "",
+	  "How wrong a level may look, in pixels on a 1080 p screen at 60 degrees, "
+	  "where it takes over. Each level's distance is worked out from the error "
+	  "its simplification introduced, so a higher value switches earlier.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/Foliage Mode", "",
+	  "For leaf cards and other thin geometry: whole pieces may disappear, and if "
+	  "the material's texture has an alpha channel a level has to keep most of "
+	  "the original's visible leaf area. Leave off for solid meshes such as rocks.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/End on Cross Card", "",
+	  "Adds the engine's cross card as the last detail level. Without Bake "
+	  "Impostor it draws the layer's material, so it only looks right for "
+	  "materials whose texture already shows one plant.",
+	  "", "scenes#foliage" },
+	{ "Generate LODs/Bake Impostor", "",
+	  "Also bakes a picture of the plant, seen from two sides, and puts it on the "
+	  "last level's cross card (the card is sized to the plant). Implies End on "
+	  "Cross Card. The files are Name_Impostor, Name_ImpostorMat and "
+	  "Name_ImpostorCard next to the mesh.",
+	  "", "scenes#foliage" },
+	{ "Generate LODs/Impostor Size", "",
+	  "Texels along one side of each view; the picture holds both views side by "
+	  "side. 512 suits a plant that is a few pixels tall when the card takes over; "
+	  "1024 for a tree that is still large.",
+	  "", "scenes#foliage" },
+	{ "Generate LODs/Generate", "",
+	  "Writes the simplified meshes next to the original and applies them where "
+	  "this dialog was opened from.",
+	  "", "rendering#performance" },
+	{ "Generate LODs/Cancel", "",
+	  "Closes the dialog without making anything.",
+	  "Esc", "rendering#performance" },
 
 	// ── Navigation ───────────────────────────────────────────────────────────
 	{ "Nav Mesh/Cell Size", "",
@@ -1072,9 +1277,10 @@ namespace
 	{ "Audio Source/Asset ID", "", "The sound this source plays.", "", "systems#audio" },
 	{ "Audio Source/Bus", "",
 	  "Which mixer bus the sound goes through — music, sfx, voice — so a whole "
-	  "group can be turned down at once. Empty uses the bus the clip itself was "
-	  "given in the Audio Editor, or the master bus when it has none. A name the "
-	  "mixer does not have is skipped the same way, with a warning in the log.",
+	  "group can be turned down at once. The Clip's Bus uses the bus the clip "
+	  "itself was given in the Audio Editor, or the master bus when it has none. "
+	  "A bus that was removed from the mixer is shown as missing and skipped the "
+	  "same way.",
 	  "", "systems#audio-bus-eq" },
 	{ "Audio Source/Volume", "", "Playback volume. 1 is the file as recorded.",
 	  "", "systems#audio" },
@@ -1134,14 +1340,42 @@ namespace
 
 	// ── Environment (Sky) ────────────────────────────────────────────────────
 	{ "Environment/Time of Day", "",
-	  "The clock the whole sky follows: 0 and 1 are midnight, 0.25 sunrise, 0.5 "
-	  "noon. It moves the sun and the moon, and with them every shadow.",
+	  "The clock the whole sky follows: 0 and 1 are midnight, 0.5 is noon, and "
+	  "sunrise is 0.25 in summer (a season with less Daylight moves it later). "
+	  "It moves the sun and the moon, and with them every shadow.",
 	  "", "rendering#sky" },
 	{ "Environment/Day-Night Cycle", "",
 	  "Let time of day advance on its own while the scene runs.",
 	  "", "rendering#sky" },
 	{ "Environment/Day Length", "",
 	  "How long a full day takes when the cycle runs, in seconds.",
+	  "", "rendering#sky" },
+	{ "Environment/Season", "",
+	  "The time of year, one value that runs in a circle: 0 spring, 1 summer, 2 "
+	  "autumn, 3 winter, and the part after the point blends toward the next "
+	  "season. The sky follows the entries below, and materials that read the "
+	  "season follow it too. Scripts set it or fade it over time.",
+	  "", "rendering#sky" },
+	{ "Environment/Sun Height", "",
+	  "How high the sun stands at noon in this season, in degrees above the "
+	  "horizon. Low winter suns give long shadows; below 20 the sky would look "
+	  "like dusk all day, so it stops there.",
+	  "", "rendering#sky" },
+	{ "Environment/Daylight", "",
+	  "The share of the day the sun is up in this season: 0.5 is sunrise at "
+	  "06:00 and sunset at 18:00, less is a short winter day. Noon stays at 12:00.",
+	  "", "rendering#sky" },
+	{ "Environment/Light Color", "",
+	  "Tints the sunlight in this season, multiplied into Sun Color. White "
+	  "leaves the sun as it is.",
+	  "", "rendering#sky" },
+	{ "Environment/Sky Tint", "",
+	  "Tints the sky in this season, and the fog with it, because the fog takes "
+	  "its colour from the sky. White leaves both as they are.",
+	  "", "rendering#sky" },
+	{ "Environment/Cloud Offset", "",
+	  "Added to the cloud Coverage in this season: +0.2 makes winter cloudier "
+	  "than the same weather in summer, 0 changes nothing.",
 	  "", "rendering#sky" },
 	{ "Environment/Sun Color", "",
 	  "Tint of the sunlight. The sky reddens the sun near the horizon on its own — "
@@ -1177,9 +1411,19 @@ namespace
 	  "The world height of the cloud deck's base, in metres. Set it above your "
 	  "highest terrain, or the camera ends up above the weather.",
 	  "", "rendering#sky" },
+	{ "Environment/Dome Cloud Height", "",
+	  "How high the sky-dome clouds look. 1 is the classic look; higher puts the "
+	  "clouds further up, so they read smaller and drift slower against their own "
+	  "size; lower brings them close and large. 3D volumetric clouds use Cloud Altitude instead.",
+	  "", "rendering#sky" },
 	{ "Environment/Cloud Style", "",
 	  "Classic is the original flat, drifting layer. Realistic builds cauliflower "
 	  "shapes that tower and dissolve, at a higher cost.",
+	  "", "rendering#sky" },
+	{ "Environment/Cloud Type", "",
+	  "The kind of cloud the Realistic layer grows: mixed cumulus (default), flat "
+	  "cumulus, towering cumulus, stratocumulus sheets or cumulonimbus. Changes cell size "
+	  "and height; Coverage still decides how much sky they fill.",
 	  "", "rendering#sky" },
 	{ "Environment/Evolution", "",
 	  "How fast clouds change shape as they drift. 0 freezes the formation and "
@@ -1219,7 +1463,7 @@ namespace
 	  "Let clouds cast shadows within their own body, so a tall tower darkens what "
 	  "is behind it. Costs a second light march.",
 	  "", "rendering#sky" },
-	{ "Environment/Low-res clouds (quarter-res pass)", "",
+	{ "Environment/Low-res clouds", "",
 	  "Raymarch the clouds at quarter resolution and upscale. Much cheaper on a "
 	  "sky-filled view, slightly softer edges.",
 	  "", "rendering#performance" },
@@ -1248,6 +1492,57 @@ namespace
 	{ "Environment/Ground Hugging", "",
 	  "How much the fog pools near the ground instead of filling the air evenly. "
 	  "High values give valley mist.",
+	  "", "rendering#sky" },
+	{ "Environment/Mode##fogvol", "Volumetric Fog Mode",
+	  "Analytic keeps today's flat per-pixel blend toward the horizon. Volumetric "
+	  "raymarches a real 3D fog volume with sun/light shafts and in-fog shadow, past "
+	  "Volume Distance the analytic fog still takes over. A Sky you add today starts "
+	  "on Volumetric (it draws nothing until Density or Bank Density is above 0); a "
+	  "scene saved before this existed stays Analytic. Greyed out on a backend that "
+	  "has not implemented it yet (Direct3D 11/12 for now): a scene with Volumetric "
+	  "chosen still loads and plays there, with the Density fog standing in.",
+	  "", "rendering#sky" },
+	{ "Environment/Quality##fogvol", "Volumetric Fog Quality",
+	  "Size of the froxel grid the volume is computed on. Higher resolves finer "
+	  "light shafts and sharper bank edges, at a higher GPU cost.",
+	  "", "rendering#performance" },
+	{ "Environment/Volume Distance", "",
+	  "How far the volumetric fog reaches before the Density fog above continues "
+	  "seamlessly. Clamped to the directional shadow distance, so the volume is "
+	  "never asked to shade past where it has a shadow map to sample.",
+	  "", "rendering#sky" },
+	{ "Environment/Albedo##fogvol", "Volumetric Fog Albedo",
+	  "Scattering tint of the volume. White scatters the sky and sun colour "
+	  "unchanged; a tint colours the fog itself, the way dust or smoke would.",
+	  "", "rendering#sky" },
+	{ "Environment/Anisotropy", "",
+	  "Henyey-Greenstein scattering phase. Negative scatters light back toward the "
+	  "camera; positive forms a brighter shaft when looking toward the sun.",
+	  "", "rendering#sky" },
+	{ "Environment/Noise Amount", "",
+	  "How much 3D noise breaks up the volume's height formula. 0 keeps a smooth "
+	  "layer; higher gives drifting wisps and clearer patches. Foggy weather raises "
+	  "it; once you move it the weather leaves it alone until the next preset pick.",
+	  "", "rendering#sky" },
+	{ "Environment/Noise Scale", "",
+	  "World size of one noise period. Small values give fine wisps, large values "
+	  "broad patches of thicker and thinner fog.",
+	  "", "rendering#sky" },
+	{ "Environment/Bank Density", "",
+	  "A ground-hugging fog bank layered on top of the height fog, with its own "
+	  "edges — valley mist or haze sitting over a lake bed. A Weather preset drives "
+	  "it (Foggy a thick bank, Rain a faint one); once you move it the weather leaves "
+	  "it alone until the next preset pick.",
+	  "", "rendering#sky" },
+	{ "Environment/Bank Base", "",
+	  "World Y of the fog bank's lower edge.", "", "rendering#sky" },
+	{ "Environment/Bank Thickness", "",
+	  "How tall the fog bank stands. Its top edge is soft and eroded by noise, "
+	  "never a hard line.",
+	  "", "rendering#sky" },
+	{ "Environment/Local Light Scatter", "",
+	  "How much point and spot lights scatter inside the volume, on top of the "
+	  "sun or moon. 0 switches it off.",
 	  "", "rendering#sky" },
 	{ "Environment/Star Brightness", "",
 	  "How bright the star field is. Stars fade out by themselves as the sky "
@@ -1346,7 +1641,8 @@ namespace
 	  "", "rendering#weather" },
 	{ "Weather/Fog Density##wx", "",
 	  "Atmospheric fog thickness — the Sky's Density. Moving it takes it away from the "
-	  "preset until the next pick.",
+	  "preset until the next pick. With the Sky's Fog Mode on Volumetric the preset "
+	  "also sets the ground bank and its noise (Bank Density, Noise Amount).",
 	  "", "rendering#weather" },
 	{ "Weather/Wind Speed##wx", "",
 	  "Cloud drift and rain slant, 1 = calm. The Sky's Wind Speed, set from here.",
@@ -1397,8 +1693,9 @@ namespace
 	  "inside that: this only turns the whole mix up or down.",
 	  "", "rendering#weather" },
 	{ "Weather/Bus", "",
-	  "The mixer bus the weather plays through (SFX by default). A name the mixer "
-	  "does not have falls back to the clip's own bus, then to master.",
+	  "The mixer bus the weather plays through (SFX by default), picked from the "
+	  "project's buses. A bus that was removed from the mixer is shown as missing "
+	  "and falls back to the clip's own bus, then to master.",
 	  "", "rendering#weather" },
 	{ "Weather/Rain Sound", "Rain Sound",
 	  "The rain bed, a loop that fades in as rain falls and out as it stops. Empty "
@@ -1470,6 +1767,11 @@ namespace
 	{ "UI Text/Color", "",
 	  "Text colour, alpha included. Fading a whole panel is usually better done on "
 	  "the panel's opacity than on each label.",
+	  "", "ui#elements" },
+	{ "UI Text/Font", "",
+	  "The Font asset this text draws with, baked into its own atlas at the "
+	  "font's size. Empty uses the shared default UI font — the same resolution "
+	  "a widget's Font slot goes through.",
 	  "", "ui#elements" },
 	{ "UI Image/Tint", "",
 	  "Multiplied into the image. White leaves the texture alone; the alpha "
@@ -1608,7 +1910,7 @@ namespace
 	  "Where this layer's playhead stands: SECONDS on a clip source, but a "
 	  "normalised phase between 0 and 1 on a blend space, whose samples share "
 	  "one cycle rather than one clock. Scrubbable, and the field a one-shot "
-	  "layer is set back to 0 in — or animator.playLayer from a script, which "
+	  "layer is set back to 0 in — or Animation.Animator.playLayer from a script, which "
 	  "also re-arms the clip's frame-0 notify.",
 	  "", "systems#animation" },
 	{ "Animation Layers/Looping", "",
@@ -1871,7 +2173,7 @@ namespace
 	  "one of them; drag the handle in the Scene view (Spline mode) or type the "
 	  "numbers here.",
 	  "", "scenes#components" },
-	{ "Spline/+ Point", "",
+	{ "Spline/Add Point", "",
 	  "Adds a control point at the far end, carrying on in the direction of the "
 	  "last segment, so it lands somewhere you can see and grab.",
 	  "", "scenes#components" },
@@ -1883,7 +2185,7 @@ namespace
 	  "Joins the last point back to the first so the line becomes an outline "
 	  "(it needs three points). One undo step.",
 	  "", "editor#viewport" },
-	{ "Spline Tool/Delete Point", "",
+	{ "Spline Tool/Remove Point", "",
 	  "Removes the selected point from the line. The Delete key does the same "
 	  "while the Scene view has the focus; the neighbouring point is selected "
 	  "next, so holding the key eats the line from the end you are at.",
@@ -1979,6 +2281,28 @@ namespace
 	  "How long a dropped point survives. It is also the length of the band in "
 	  "time: a fast entity with a short lifetime leaves a short streak.",
 	  "", "systems#particles" },
+	{ "Water Obstacle/Enabled", "",
+	  "Off: no foam around this entity, the settings stay.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Foam", "",
+	  "How much foam: 1 is the default look, 0 none, up to 4 for a churning rapid. "
+	  "The current scales it further — slow water foams little, from 1.5 m/s on it "
+	  "is at full strength.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Margin", "",
+	  "How far the foam reaches out from the mesh bounds at the sides and upstream, "
+	  "where the water piles against it.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Foam Material", "",
+	  "The material the foam band is drawn with: the engine's own foam by default. "
+	  "Any translucent material can take its place; it reads the band through the "
+	  "Foam Band node (where on the band, how strong, which way the water runs). Give "
+	  "it a higher Sort Priority than the water so it draws on top.",
+	  "", "scenes#components" },
+	{ "Water Obstacle/Wake", "",
+	  "How far the foam trails downstream behind it at full current. A slower current "
+	  "draws a shorter wake.",
+	  "", "scenes#components" },
 	{ "Trail/Min Vertex Distance", "",
 	  "How far the entity has to travel before the next point is dropped. Larger "
 	  "spends fewer points on a long trail; smaller follows a tight curve without "
@@ -2007,8 +2331,8 @@ namespace
 	  "to \"why do I see nothing\": the entity has not moved.",
 	  "", "systems#particles" },
 	{ "Script/Enabled", "",
-	  "Off leaves the script attached but never calls it — neither onStart nor "
-	  "onUpdate. The way to take one out of the picture without losing its "
+	  "Off leaves the script attached but never calls it — neither onBeginPlay nor "
+	  "onTick. The way to take one out of the picture without losing its "
 	  "property values.",
 	  "", "scripting#attach" },
 	{ "Streaming/Mode", "",
@@ -2018,6 +2342,29 @@ namespace
 	  "waypoint a script looks up by name. Auto leaves the choice to the split. Takes "
 	  "effect the next time the scene is split.",
 	  "", "scenes#streaming" },
+	{ "Tags/New Tag", "",
+	  "The name of a tag to add: exact and case-sensitive, so \"Coin\" and "
+	  "\"coin\" are two tags.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Add", "",
+	  "Adds the tag typed above. A tag the entity already has is not added twice.",
+	  "", "scenes#scene-files" },
+	{ "Tags/Remove", "",
+	  "Takes this tag off the entity.",
+	  "", "scenes#scene-files" },
+	{ "Mobility/Static", "",
+	  "This entity never moves, scripts or reparents, so it may be cooked into "
+	  "flat render/physics data at export and at startup. Click to make it "
+	  "Movable. Static on an entity that still carries a script, an animator or "
+	  "a dynamic body does not cook it either way; the analysis reports the "
+	  "contradiction instead. Without a choice of its own, an entity shows "
+	  "Static when nothing about it blocks cooking.",
+	  "", "rendering#performance" },
+	{ "Mobility/Movable", "",
+	  "Keeps this entity a full entity, never cooked — use it to pin an entity "
+	  "that is still changed from outside the paths cooking watches (code that "
+	  "writes the transform directly, for instance). Click to make it Static.",
+	  "", "rendering#performance" },
 	{ "Save State/Enabled", "",
 	  "Include this entity in savegames. Off, it is whatever the scene file says "
 	  "every time the game is loaded.",
@@ -2095,13 +2442,16 @@ namespace
 	  "computed from this terrain's size — the usual starting point, instead of "
 	  "one texture stretched over the whole landscape.",
 	  "", "scenes#terrain" },
-	{ "Foliage/Regenerate", "",
-	  "Scatters the instances again from the current seed and density. Needed "
-	  "after the terrain under them was sculpted.",
-	  "", "scenes#foliage" },
 	{ "LOD/+ Level", "",
 	  "Adds a detail level: a cheaper mesh and the distance from which it takes "
 	  "over.",
+	  "", "rendering#performance" },
+	{ "LOD/Generate LODs", "",
+	  "Makes simpler versions of this entity's mesh, kept inside the mesh's own "
+	  "asset, and replaces the levels here with them: LOD 0 stays the "
+	  "mesh itself, each further level shows from the distance where its error "
+	  "shrinks to the pixel error you choose, scaled by the entity's size. Undo "
+	  "takes the levels here back; the mesh keeps its new versions.",
 	  "", "rendering#performance" },
 	{ "UI Canvas/Screen Space", "",
 	  "The canvas is drawn flat on the screen, at the same size wherever the "
@@ -2134,7 +2484,7 @@ namespace
 	  "", "editor#project-hub" },
 	{ "File/Import Asset...", "",
 	  "Brings a file from outside into the project — meshes, textures, audio, "
-	  "fonts — converting it on the way in. The same import as Assets ▸ Import "
+	  "fonts — converting it on the way in. The same import as Assets » Import "
 	  "Asset, offered here too because File is where a newcomer looks for it.",
 	  "", "editor#content-browser" },
 	{ "File/Close Project", "",
@@ -2231,6 +2581,201 @@ namespace
 	  "by itself when a run stops; while nothing is stopped it shows the Game "
 	  "Instance's variables live.",
 	  "", "horizoncode#debugging" },
+	{ "Window/Stamp Heightmap", "",
+	  "Opens the tab that makes the heightmap of a Landscape Stamp: generate a landform, or sketch roughly and let "
+	  "Naturalize turn the sketch into ground that looks grown, then erode and filter. A test landscape beside the "
+	  "picture shows the result in 3D; with Live Preview the real landscape follows too.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape Stamp/Edit Heightmap...", "",
+	  "Opens the Stamp Heightmap tab with this stamp's heightmap file in it. Without a file the tab keeps its picture; "
+	  "Assign to Selected Stamp there gives it to this stamp.",
+	  "", "scenes#terrain" },
+	{ "Tile Landscape/Edit Heightmap...", "",
+	  "Opens the Stamp Heightmap tab with the Stamp tool's heightmap file in it.",
+	  "", "editor#landscape-mode" },
+	// ── Stamp Heightmap ──────────────────────────────────────────────────────
+	{ "Stamp Heightmap/Tool", "",
+	  "Raise and Lower add or take height under the brush, Smooth evens it out, Flatten pulls it to Start Height. Line: "
+	  "drag from one point to another, the ground along it is pulled to a height that runs from Start Height to End "
+	  "Height (a ridge, a wall, a road, a valley; a click is a dot). Transition: drag a direction, the whole picture runs "
+	  "from Start Height to End Height along it. Select and Deselect paint the selection that Generate and the filters "
+	  "are limited to. A rough sketch is enough: Naturalize works it out.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Redo Step", "",
+	  "Brings back the step Undo Step took away.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Landform", "",
+	  "What Generate makes: rolling hills, a single mountain, a mountain range of ridges, a plateau with a steep edge, "
+	  "a crater, a volcano with its crater, dunes with a long windward and a short lee side, or an island.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Blend", "",
+	  "How the generated landform meets what is in the picture: replace it, add to it, subtract from it, or keep the "
+	  "higher (Lighten) or the lower (Darken) of the two.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Seed", "",
+	  "The number the landform, Naturalize and Erode take their randomness from. The same seed gives the same result, "
+	  "another seed a sibling of it.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Feature Size", "",
+	  "Size of the largest features as a share of the picture: small for many hills, large for one broad form.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Octaves", "",
+	  "How many times the features repeat at half the size on top of each other. More gives finer detail.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Roughness", "",
+	  "How much each finer octave keeps of the one above: low is soft, high is craggy.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Warp", "",
+	  "Bends the form with slow noise, so nothing in it stays straight or perfectly round.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Peak Height", "",
+	  "The height of the landform's highest point, from 0 to 1 (the stamp's full height).",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Generate", "",
+	  "Makes the landform with the settings above. With a selection only inside it, blended over its soft edge, so one "
+	  "region can be made again while the rest stays.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/New Seed", "",
+	  "Counts the seed up and generates again: another variant of the same landform, in the selection when there is one.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Smoothing", "",
+	  "How much of the hand Naturalize takes out of the sketch before it works: the blur radius as a share of the picture.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Relief", "",
+	  "How much ridged detail Naturalize lays over the sketch. It grows with the height: plains stay calm, heights get crags.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Erosion", "",
+	  "How strongly water and gravity work on the result of Naturalize: channels, fans and slopes that have slid.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Naturalize Sketch", "",
+	  "Turns what is in the picture into ground that looks grown rather than drawn: brush marks are blurred away, outlines "
+	  "bent, ridged relief added and the result eroded. Sketch where it is high and how high, roughly; this does the rest. "
+	  "Works in the selection when there is one.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Water", "",
+	  "How many drops Erode lets run downhill. Each takes ground where it is fast and lays it down where it slows.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Gravity Passes", "",
+	  "How often Erode lets slopes steeper than the angle of repose slide to the neighbour below. More passes, gentler slopes.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Erode", "",
+	  "Runs water and gravity over the picture (or the selection). A large picture takes a moment.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Blur Radius", "",
+	  "How far Blur spreads each height, in pixels of the picture.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Blur", "",
+	  "Softens the picture (or the selection).",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Terrace Steps", "",
+	  "How many levels Terrace cuts the heights into.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Terrace Sharpness", "",
+	  "From 0 (the ground as it is) to 1 (flat treads with short risers).",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Terrace", "",
+	  "Cuts the picture (or the selection) into steps, as on rice terraces or layered rock.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Edge Fade Width", "",
+	  "How far in from the border Fade Edges reaches, as a share of half the picture.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Fade Edges", "",
+	  "Fades the picture to nothing toward its border, so the stamp meets the landscape without a rim.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Normalize", "",
+	  "Stretches the heights so the lowest becomes 0 and the highest 1: the stamp uses its whole height.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Invert", "",
+	  "Turns high into low and low into high, in the selection when there is one.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Clear Selection", "",
+	  "Drops the selection: Generate and the filters work on the whole picture again.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Invert Selection", "",
+	  "Selects what was not selected and the other way round.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Feather Selection", "",
+	  "Softens the selection's edge by half the brush radius, so what is made inside it blends into the rest.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Test Size", "",
+	  "Edge of the test landscape beside the picture, in metres. Set it to the stamp's size to judge slopes as they will be.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Test Height", "",
+	  "What white is on the test landscape, in metres. Set it to the stamp's height.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Time of Day", "",
+	  "Where the sun stands over the test landscape. A low sun shows relief best.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Radius", "",
+	  "Half the width of the brush or the line, in pixels of the picture. The stroke fades out toward it.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Strength", "",
+	  "How fast the brush works, and how far a line or a transition replaces what is there: 1 sets the height, less blends.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Start Height", "",
+	  "The height where a line or a transition begins, from 0 (black, nothing added) to 1 (white, the stamp's full height). Fill uses it too.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/End Height", "",
+	  "The height where a line or a transition ends. The same as Start Height gives a level line.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Undo Step", "",
+	  "Takes back the last stroke, generator, filter, New, Fill or Load. Up to 16 steps.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/New Picture", "",
+	  "Starts a black picture at the size picked. The stamp stretches it over its footprint, so more pixels give finer detail.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/128 x 128", "",
+	  "A small picture: fast, for a simple form.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/256 x 256", "",
+	  "The usual size for one hill or one mountain.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/512 x 512", "",
+	  "For a stamp with fine relief or a large footprint.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/1024 x 1024", "",
+	  "The finest picture. Erode and Naturalize take a moment at this size.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Brush", "",
+	  "Whether a stroke in the Select mode adds to the selection or takes away from it.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Ground Colours", "",
+	  "Colours the test landscape as ground: grass low, soil above, rock where it is steep, snow on top. Off shows it in "
+	  "one even grey, to judge the form alone.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Brightness", "",
+	  "How bright the ground of the test landscape is. Turn it down when the relief burns out in the sun; the sky behind "
+	  "it keeps its own brightness.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Clouds", "",
+	  "How overcast the sky over the test landscape is. More clouds dim the sun and soften the shadows.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Frame Test Landscape", "",
+	  "Puts the whole test landscape back in view. F does the same while the mouse is over it.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Fill", "",
+	  "Sets the whole picture to Start Height.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Name", "",
+	  "The file's name: the picture is saved as Heightmaps/<Name>.pgm in the project's folder, at 16 bits.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Save", "",
+	  "Writes the picture to its file. Stamps that use the file show it at once.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Open", "",
+	  "Reads the file of the name above (Heightmaps/<Name>.pgm) into the editor to go on working on it.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Live Preview", "",
+	  "Once the picture has been saved or loaded, every stroke is written to the file and the stamps that use it follow "
+	  "on the landscape while you paint. Changing the name stops it until the next Save.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Assign to Selected Stamp", "",
+	  "Saves the picture and makes it the heightmap file of the selected Landscape Stamp entity.",
+	  "", "editor#landscape-mode" },
+	{ "Stamp Heightmap/Use in Stamp Tool", "",
+	  "Saves the picture and makes it the heightmap file of the Landscape mode's Stamp tool: the next click on the "
+	  "landscape places a stamp with it.",
+	  "", "editor#landscape-mode" },
 	{ "Window/Task Board", "",
 	  "Opens the Planner on its Tasks database: the project's to-do list, with a "
 	  "status and a priority per task, linked to the assets, entities, scenes and "
@@ -2550,7 +3095,7 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Script Debug", "",
 	  "The lines, boxes and spheres a script or HorizonCode graph draws through "
-	  "debug.line / debug.box / debug.sphere. They keep ageing while hidden, so "
+	  "Core.Debug.drawLine / drawBox / drawSphere. They keep ageing while hidden, so "
 	  "switching them back on shows only what is still alive.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Collaborators", "",
@@ -2567,6 +3112,14 @@ namespace
 	  "shows for a scene without cells. The numbers are in the profiler's "
 	  "Streaming tab.",
 	  "", "editor#viewport" },
+	{ "Viewport Show/Landscape Tiles", "",
+	  "For a world-scale tile landscape: one square per tile around the camera, "
+	  "lying on the ground. Green tiles are in memory, yellow ones are loading, "
+	  "blue ones lie within the keep radius but are not loaded, red ones were "
+	  "just dropped, grey ones lie beyond the keep radius. The two rings are the "
+	  "load and keep radius. Off by default. The numbers, the memory budget and "
+	  "the HLOD are in the profiler's Streaming tab.",
+	  "", "editor#viewport" },
 	{ "Viewport Show/Stats", "",
 	  "The frame's counters in the corner of the viewport: frame rate and frame "
 	  "time, draw calls, triangles, visible objects out of all of them, and GPU "
@@ -2575,7 +3128,8 @@ namespace
 	  "", "editor#viewport" },
 	{ "Viewport Show/Show All Overlays", "",
 	  "Switches every overlay back to its default — on for all of them except "
-	  "Stats, which is a diagnostic rather than part of the scene.",
+	  "Stats and Landscape Tiles, which are diagnostics rather than part of the "
+	  "scene.",
 	  "", "editor#viewport" },
 	{ "Viewport Show/Hide All Overlays", "",
 	  "Switches every overlay off — the scene and nothing else, for a moment.",
@@ -2725,6 +3279,14 @@ namespace
 	  "The triangle edges of every mesh, unlit. Shows how dense a model is and "
 	  "where the LOD switches; the sky and particles stay as they are.",
 	  "Alt+2", "editor#viewport" },
+	{ "Viewport View Mode/RVT Mip Levels", "",
+	  "Unlit, with every landscape drawn from the Runtime Virtual Texture coloured "
+	  "by the detail level of the page it reads: red finest (mip 0), then orange, "
+	  "yellow, green, cyan, blue, magenta for ever coarser pages. Dark stripes mark "
+	  "pixels that want a finer page than the pool holds there, so they show a "
+	  "coarser one. Surfaces without RVT stay plain Unlit; with the virtual texture "
+	  "off (Preferences > World > Virtual Texture) nothing is coloured.",
+	  "", "editor#viewport" },
 	{ "Viewport View Mode/Base Color", "",
 	  "The G-buffer's base colour, straight from the material. Needs the "
 	  "Deferred render path (Preferences > Rendering) — the forward path has "
@@ -2743,6 +3305,16 @@ namespace
 	{ "Viewport View Mode/Emissive", "",
 	  "The G-buffer's emissive colour on its own — what glows, and how much, "
 	  "before bloom gets to it. Deferred render path only.",
+	  "", "editor#viewport" },
+	{ "Viewport View Mode/Virtual Texture", "",
+	  "The page map of the Runtime Virtual Texture, drawn unlit. A landscape read "
+	  "from pages is coloured by the mip of the page it shows (green is the "
+	  "finest, each coarser mip steps round the colour wheel); thin white lines "
+	  "are page borders, dark diagonal stripes mark a page that stands in for a "
+	  "finer one that is not painted yet, a pale checker marks a painted page "
+	  "that is stale and waits to be repainted, and flat black is no page at all. "
+	  "Needs the RVT switch on (Preferences > Rendering) and a landscape drawn "
+	  "from pages; anything else is shown unlit.",
 	  "", "editor#viewport" },
 
 	// ── World Outliner ───────────────────────────────────────────────────────
@@ -2780,6 +3352,12 @@ namespace
 	  "", "editor#outliner" },
 
 	// ── Content Browser ──────────────────────────────────────────────────────
+	{ "Content Browser/Base class", "",
+	  "The engine class the new C++ class derives from: Object (plain), Entity (on "
+	  "an entity, with collisions), Player Character, Player (a local "
+	  "player: input and possession), or Game Instance (the app-wide object). It also writes the class asset the class is used by; the engine "
+	  "registers the class from that asset when it builds the game module.",
+	  "", "scripting#cpp" },
 	{ "Content Browser/Create Asset", "",
 	  "Makes a new asset in this folder. What kinds there are is the list below "
 	  "it — everything the editor can author itself, as opposed to import.",
@@ -2817,6 +3395,30 @@ namespace
 	  "Reads the source file again and rebuilds the asset from it — after the "
 	  "model was changed in the program it came from. A texture keeps its "
 	  "color space setting.",
+	  "", "editor#content-browser" },
+	{ "Content Browser/Generate LODs...", "",
+	  "Makes simpler versions of this static mesh, e.g. 100 / 50 / 25 / 10 % of the "
+	  "triangles, and keeps them inside the mesh's asset: no extra files in the "
+	  "Content Browser. They draw with the mesh's material slots. Every entity that "
+	  "shows the mesh switches between them by distance on its own; the Static Mesh "
+	  "tab shows each one. Running it again replaces them and keeps their references. "
+	  "Old Name_LOD1 files beside the mesh are merged in and removed.",
+	  "", "editor#content-browser" },
+	{ "Mesh Viewer/LOD", "Detail level",
+	  "Which detail level the tab shows. LOD 0 is the mesh itself; the others are "
+	  "the simpler versions kept inside this asset, which the game draws from "
+	  "further away. The views and the numbers on the left follow the choice; the "
+	  "material slots are the mesh's and apply to every level.",
+	  "", "editor#content-browser" },
+	{ "Mesh Viewer/Generate LODs...", "",
+	  "Makes (or remakes) the simpler versions of this mesh inside its asset. "
+	  "Existing levels keep their identity, so whatever uses them keeps working.",
+	  "", "editor#content-browser" },
+	{ "Mesh Viewer/Merge Level Files", "",
+	  "This mesh still has its levels as separate Name_LOD1 files from an older "
+	  "engine version. Rebuilds them inside the mesh's asset from the mesh itself "
+	  "and removes the files. The levels keep their identity, so scenes and foliage "
+	  "layers that use them need no change.",
 	  "", "editor#content-browser" },
 	{ "Content Browser/Color Space...", "",
 	  "Says whether the selected textures hold color (sRGB, decoded by the GPU) "
@@ -2907,7 +3509,7 @@ namespace
 	  "A HorizonCode class that lives on an entity in the world — the usual "
 	  "shape for a pickup, a door, an enemy.",
 	  "", "horizoncode#hosts" },
-	{ "New Asset/Player Controller", "",
+	{ "New Asset/Player", "",
 	  "The class that receives the player's input and decides what to possess. "
 	  "It outlives the character it drives.",
 	  "", "horizoncode#players" },
@@ -2954,9 +3556,10 @@ namespace
 	  "this is how it changes hands.",
 	  "", "collaboration#locks" },
 	{ "Source Root/C++ Class", "",
-	  "Scaffolds a native class into this project's Source folder — header, "
-	  "source and its registration — and it is compiled into the game module on "
-	  "the next build.",
+	  "Scaffolds a native class into this project's Source folder — header and "
+	  "source — plus its class asset in Content. The engine generates its "
+	  "registration from the asset and compiles it into the game module on the "
+	  "next build.",
 	  "", "scripting#cpp" },
 	{ "New Asset/Gameplay", "",
 	  "The classes that run logic: HorizonCode classes, the player controller "
@@ -3103,6 +3706,9 @@ namespace
 	  "", "" },
 	{ "Planner/Open", "Open",
 	  "Lists everything you can open: tables, timelines, boards, calendars, pages and whiteboards. Each is open once; picking one that is open takes you to its tab. The x on a tab closes the tab, not the thing.",
+	  "", "" },
+	{ "Planner/Open Row", "Open Row",
+	  "Opens this row in the side panel: every property and the page the row carries.",
 	  "", "" },
 	{ "Planner/+ Table", "+ Table",
 	  "Adds a table view to this database: rows down, one column per property. "
@@ -3269,6 +3875,36 @@ namespace
 	{ "Planner/Data", "Data",
 	  "The rows and columns behind this view. Rename them here. Tables, timelines, boards and calendars made from the same data show the same rows; change a row in one and it changes in all.",
 	  "", "" },
+	{ "Planner/Timeline or Calendar", "Timeline / Calendar",
+	  "Shows the same dated rows along a time axis (Timeline) or on the days of a month (Calendar). The choice is saved with the view.",
+	  "", "" },
+	{ "Planner/Code Language", "",
+	  "The language this code block is coloured as. A new code block (three backticks) starts in the language picked last.",
+	  "", "" },
+	{ "Planner/Export Page", "Export",
+	  "Writes this page as Markdown (.md) or as a Word document (.docx) into the project's Export/Planner folder. Headings, lists, to-dos, quotes, code and dividers keep their look; links to engine objects, pages and tables become their names.",
+	  "", "" },
+	{ "Planner/Export Calendar", "Export",
+	  "Writes the dated rows this view shows as all-day events into an iCalendar file (.ics) in the project's Export/Planner folder. On macOS, Add to Calendar also opens it in Calendar, which asks which calendar to add them to; doing it again updates the events instead of adding them twice.",
+	  "", "" },
+	{ "Planner/Assigned to me", "Mine",
+	  "Shows only the rows assigned to you: your name in the data's people column (Assignees on Tasks). Signed in to a team server, you are your member name; otherwise the name this editor writes under.",
+	  "", "" },
+	{ "Planner/Markdown (.md)", "",
+	  "Writes this page as Markdown into the project's Export/Planner folder: headings, lists, to-dos, quotes, code and dividers as Markdown marks them.",
+	  "", "" },
+	{ "Planner/Word (.docx)", "",
+	  "Writes this page as a Word document into the project's Export/Planner folder, with Word's own heading styles.",
+	  "", "" },
+	{ "Planner/iCalendar file (.ics)", "",
+	  "Writes the dated rows this view shows as all-day events into an .ics file in the project's Export/Planner folder.",
+	  "", "" },
+	{ "Planner/Add to Calendar", "",
+	  "Writes the .ics file and opens it in Calendar, which asks which calendar to add the events to. Doing it again updates them.",
+	  "", "" },
+	{ "Planner/Group By", "Group",
+	  "Which Select property makes the lanes of this board: one lane per option. Dragging a card to another lane sets that option.",
+	  "", "" },
 	{ "Planner/Delete Data", "Delete Data",
 	  "Deletes the data behind a view that is its only one, with all its rows, after you confirm. Source control has the previous version.",
 	  "", "" },
@@ -3277,6 +3913,18 @@ namespace
 	  "", "" },
 	{ "Planner/New Item", "New Item",
 	  "Adds a card in the first lane and opens it. The + at the top of a lane adds to that lane.",
+	  "", "" },
+	{ "Planner/Add Card to Lane", "Add Card",
+	  "Adds a card to this lane, with the lane's value already set.",
+	  "", "" },
+	{ "Planner/Remove Filter", "Remove Filter",
+	  "Removes this filter from the view.",
+	  "", "" },
+	{ "Planner/Remove Link", "Remove Link",
+	  "Removes this link. What it points at is not changed.",
+	  "", "" },
+	{ "Planner/Remove Page Link", "Remove Page Link",
+	  "Clears the page this block points to. The page itself stays.",
 	  "", "" },
 	{ "Planner/Close Details", "Close Details",
 	  "Closes the details of this row (Esc does too). The row stays as it is.",
@@ -3406,9 +4054,8 @@ namespace
 	{ "Task Board/Footer Task", "",
 	  "Opens the Task Board with this task's details.",
 	  "", "" },
-	{ "Task Board/Open Task Board", "Open Task Board",
-	  "Brings up the Task Board panel (Window ▸ Task Board), where tasks are "
-	  "added, linked and assigned.",
+	{ "Task Board/Open Planner", "Open Planner",
+	  "Opens the Planner on Tasks, where tasks are added, linked and assigned.",
 	  "", "" },
 
 	// ── Audio Mixer ──────────────────────────────────────────────────────────
@@ -3523,12 +4170,13 @@ namespace
 
 	// ── Project Hub and the reader itself ────────────────────────────────────
 	{ "Project Hub/Advanced Shader Effects", "",
-	  "Whether this application may author MATERIALS — shader graphs of its own. "
-	  "Off, the editor offers none and the packaged build ships the small renderer: "
-	  "widgets are still styled with rounded corners, borders, gradients and "
-	  "shadows, which is what an interface actually uses. On, everything a game "
-	  "has is available and the build carries a GPU renderer. Offered for "
-	  "applications only, and it cannot be changed afterwards.",
+	  "Which renderer the packaged application ships. Off, it is the small software "
+	  "renderer: no GPU and no driver needed, and materials are limited to the "
+	  "widget nodes it runs itself (colours, parameters, textures, the element's "
+	  "size, state and shape, maths, logic, Backdrop and the shipped UI effects). "
+	  "On, everything a game has is available, every material node included, and "
+	  "the build carries a GPU renderer. Offered for applications only, and it "
+	  "cannot be changed afterwards.",
 	  "", "editor#project-hub" },
 	{ "Project Hub/Remove from list", "",
 	  "Takes the project off this list. The project itself is untouched on disk "
@@ -3554,7 +4202,7 @@ namespace
 	  "for the next time the tour starts.",
 	  "", "getting-started#first-project" },
 	{ "Project Hub/Not now", "",
-	  "Puts the offer away. It comes back through Help ▸ Interactive Tutorial "
+	  "Puts the offer away. It comes back through Help » Interactive Tutorial "
 	  "whenever you want it.",
 	  "", "getting-started#first-project" },
 	{ "Scene Changed/Reload Scene", "",
@@ -3567,14 +4215,21 @@ namespace
 	  "overwrites the file that came from disk with what is open here. Another "
 	  "change to the file on disk asks again.",
 	  "", "" },
+	{ "Project Hub/Try Again", "",
+	  "Asks the team server for the project's newest version again (and signs in again with the saved session if that had failed).",
+	  "", "" },
+	{ "Project Hub/Open Without Updating", "",
+	  "Opens the project as it is on this machine, without waiting for the team server. Your saves go to the team and the newest version comes once the sync gets through.",
+	  "", "" },
 	{ "Project Hub/Open Anyway", "",
-	  "Opens the project although some of the engine content it uses could not be "
-	  "downloaded. Materials and meshes that use the missing files look wrong until "
-	  "they arrive; the editor keeps trying to fetch them whenever something needs them.",
+	  "Opens the project although something could not be had first. Engine content that "
+	  "could not be downloaded: materials and meshes that use it look wrong until it "
+	  "arrives, the editor keeps trying. The team's newest version: you work on the copy "
+	  "on this machine, and it catches up once the team server is reachable.",
 	  "", "editor#project-hub" },
 	{ "Project Hub/Close Project", "",
 	  "Does not open the project and goes back to the Project Hub. Nothing was loaded, "
-	  "so nothing needs saving; open it again once the EngineContent server is reachable.",
+	  "so nothing needs saving; open it again once the server it waits for is reachable.",
 	  "", "editor#project-hub" },
 	{ "Project Hub/Close Editor", "",
 	  "Quits the editor without opening the project.",
@@ -4098,6 +4753,14 @@ namespace
 	  "and this machine actually support — some features (ray-traced GI) exist "
 	  "on some backends and not on others.",
 	  "", "rendering#backends" },
+	{ "Preferences/Display/Renderer Capabilities", "Renderer Capabilities",
+	  "What the renderer the editor is running on can do on this platform: each line is a feature, yes or no. The answers "
+	  "come from the backend itself, for this machine: a feature can be missing because the graphics API has no way to do "
+	  "it, because the driver is short of something it needs, or because it is not built for this backend yet. A feature "
+	  "that says no is skipped without an error: the frame is drawn without it. The Tile Landscape lines say where its "
+	  "ground takes part (shadows, ambient occlusion, GI, the virtual texture); they differ most between backends. A "
+	  "backend picked in the list above only starts with the next launch, so until then the list is still the running one's.",
+	  "", "rendering#backends" },
 	{ "Preferences/Display/Render Path", "",
 	  "Forward shades each object as it is drawn. Deferred shades the whole screen "
 	  "at once, which is what lifts the light count and turns on SSAO and SSR.",
@@ -4106,6 +4769,16 @@ namespace
 	  "Skips drawing what a wall, a hill or a building is already hiding. The "
 	  "picture stays the same; the draw count drops. Off by default until it "
 	  "has proven itself on real scenes.",
+	  "", "rendering#performance" },
+	{ "Preferences/Display/Runtime Virtual Texture", "",
+	  "The one switch for Runtime Virtual Textures. On: a material with an RVT Write node is painted once into pages of a "
+	  "shared pool, and the RVT Read node only reads them back, so what comes before the Write node runs again only when "
+	  "something there changes. Off: the RVT Write node is skipped, the RVT Read node is replaced by whatever feeds the Write "
+	  "node, and the graph computes directly, the same shader as a graph without the pair.\n\n"
+	  "Needs a graphics backend that can hold a virtual texture (Metal, D3D11, D3D12, Vulkan and OpenGL with enough texture "
+	  "units do; the software renderer, an OpenGL driver with too few texture units or a Vulkan device at the sampler minimum "
+	  "do not): there it stays off whatever this says. The export follows the same switch, so a game exported with it off "
+	  "ships the direct graph. The environment variable HE_RVT=1 or 0 forces it on or off over this switch.",
 	  "", "rendering#performance" },
 	{ "Preferences/Display/VSync", "",
 	  "Waits for the display before showing a frame: no tearing, and the frame "
@@ -4118,7 +4791,15 @@ namespace
 	{ "Preferences/Post-Processing/Anti-Aliasing", "",
 	  "How jagged edges are smoothed. SMAA is one cheap pass; TAA is steadier in "
 	  "motion but needs a velocity buffer, which falls back to SMAA on a backend "
-	  "that is not ready to write one yet.",
+	  "that is not ready to write one yet. FSR is AMD's temporal upscaler "
+	  "(DirectX 12 and Vulkan, any GPU vendor); DLSS is NVIDIA's (NVIDIA RTX GPUs, "
+	  "through NVIDIA Streamline; DLSS at Render Scale 1 is DLAA); XeSS is Intel's "
+	  "(DirectX 12 and Vulkan; Intel Arc runs it on its XMX units, other GPUs with Shader "
+	  "Model 6.4 through DP4a). An entry this machine cannot run is greyed out with the "
+	  "reason; a config that names one falls back (DLSS/XeSS to FSR, FSR to TAA). "
+	  "A game that ships with DLSS must name NVIDIA DLSS in its credits (NVIDIA's licence). "
+	  "Frame generation in the packaged game follows the upscaler: AMD's with FSR, NVIDIA "
+	  "DLSS Frame Generation (with Reflex) with DLSS.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/AA Sharpness", "",
 	  "How much detail is pulled back after the anti-aliasing pass softened it. "
@@ -4126,8 +4807,34 @@ namespace
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Render Scale", "",
 	  "Renders the 3D view at a fraction of the window size and upscales it. The "
-	  "single most effective performance dial there is; 0.75 is often invisible.",
-	  "", "rendering#performance" },
+	  "single most effective performance dial there is; 0.75 is often invisible. "
+	  "With FSR, DLSS, XeSS or MetalFX as the anti-aliasing that upscaler does it; with any "
+	  "other AA (or none) the frame is anti-aliased at the smaller size and AMD FSR 1 "
+	  "scales and sharpens it (AA Sharpness). On the Windows backends values above 1 count "
+	  "as 1. DLSS picks its mode from it: 1 DLAA, 0.67 Quality, 0.58 Balanced, 0.5 "
+	  "Performance, 0.33 Ultra Performance.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Upscaler Quality", "",
+	  "The upscalers' named modes as presets of Render Scale: Native AA 1, Quality 0.67, "
+	  "Balanced 0.59, Performance 0.5, Ultra Performance 0.33. Custom means the slider sits "
+	  "between them. Players can pick their own in a settings menu (Rendering.<Tech>.Upscaling.setMode).",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Frame Generation", "",
+	  "Extra frames generated between two rendered ones in the packaged game: AMD's with FSR, "
+	  "NVIDIA DLSS Frame Generation (with Reflex) with DLSS, Intel's with XeSS, Apple's with MetalFX "
+	  "(VSync on: the game then renders at half the display's rate). It raises the frames shown, "
+	  "not the frames rendered, and adds a little latency, so it pays off only below the "
+	  "display's refresh rate. This is the game's default; players "
+	  "change it in a settings menu (Rendering.<Tech>.FrameGen.setMode). The editor viewport never "
+	  "generates frames. Greyed-out entries need another upscaler or a newer GPU.",
+	  "", "rendering#upscaling" },
+	{ "Preferences/Post-Processing/Dynamic Frame Generation", "",
+	  "NVIDIA dynamic multi frame generation (DLSS, GeForce RTX 50): instead of a fixed multiplier, "
+	  "DLSS generates as many frames each moment as the display's refresh rate needs, the Frame "
+	  "Generation multiplier being the most it may use. This is the game's default; players "
+	  "change it in a settings menu (Rendering.DLSS.FrameGen.setDynamic). Greyed out without "
+	  "DLSS as the anti-aliasing or on a GPU that does not offer it.",
+	  "", "rendering#upscaling" },
 	{ "Preferences/Post-Processing/Specular AA", "",
 	  "Tames the sparkle that fine, shiny detail produces in motion, by widening "
 	  "the highlight where the surface curves too fast for the pixel.",
@@ -4181,7 +4888,7 @@ namespace
 	{ "Preferences/Post-Processing/Motion Blur", "",
 	  "Streaks the picture along the camera's movement between two frames, the "
 	  "way a real shutter does. Only the camera counts: an object crossing a "
-	  "still camera stays sharp. OpenGL and Metal.",
+	  "still camera stays sharp. Every backend but the software renderer.",
 	  "", "rendering#postfx" },
 	{ "Preferences/Post-Processing/Shutter", "",
 	  "How much of one frame's motion goes into the streak. 0.5 is the classic "
@@ -4249,6 +4956,10 @@ namespace
 	  "Simulate rain and snow on the GPU. Far more drops for the same frame time; "
 	  "it needs a backend that can do it, and falls back quietly where it cannot.",
 	  "", "rendering#weather" },
+	{ "Preferences/Effects/Particle Density", "",
+	  "How many of the particles every emitter and the weather would spawn are drawn: 1 is "
+	  "all of them, 0.25 a quarter. The VFX quality area's one value; Low and Medium lower it.",
+	  "", "rendering#weather" },
 	{ "Preferences/Effects/Weather Sounds in Edit Mode", "",
 	  "Hear the scene's weather (rain, wind, snow, storm, thunder) in the edit-mode "
 	  "viewport as well as in Play. Turn it off when a rain loop is in the way; the "
@@ -4314,6 +5025,13 @@ namespace
 	  "Keeps mesh and texture data in main memory after it has been uploaded to "
 	  "the GPU. It costs RAM and saves a re-read.",
 	  "", "advanced#assets" },
+	{ "Preferences/Content Browser/Generate LODs on Import", "",
+	  "When a static mesh is imported, also make simplified versions of it at 50, "
+	  "25 and 10 % of the triangles, kept inside the mesh's asset. Reimporting "
+	  "a mesh that already has them refreshes them. Off by default: it makes every "
+	  "import slower and every mesh bigger. Generate LODs in the Content Browser does "
+	  "the same for a mesh that is already in the project.",
+	  "", "editor#preferences" },
 	{ "Preferences/Content Browser/Refresh Interval (s)", "",
 	  "How often the Content Browser re-checks the project folder for files "
 	  "changed outside the editor.",
@@ -4377,7 +5095,7 @@ namespace
 	  "rest on the green alone. It is written in a sixth of a second, or "
 	  "appears whole with reduced motion, and fades with the line. Saving "
 	  "again right after does not draw it again. The same check is written "
-	  "into a HorizonCode graph's \"compiles clean\" readout after Compile.",
+	  "into a HorizonCode graph's \"Compiles clean\" readout after Compile.",
 	  "", "editor#preferences" },
 	{ "Preferences/Feedback/Light Edge", "",
 	  "One thin line of light along the top edge of the footer that spreads "
@@ -4637,17 +5355,17 @@ namespace
 	  "git's credential helper (the system keychain), where git finds it for "
 	  "every push and pull.",
 	  "", "editor#github" },
-	{ "Source Control/Sign out", "Sign out",
+	{ "Source Control/Sign Out", "Sign Out",
 	  "Removes the GitHub token from git's credential helper, so neither the "
 	  "editor nor git on this machine uses it any more. GitHub still lists "
 	  "Horizon Engine under Settings \xe2\x96\xb8 Applications until you revoke it "
 	  "there.",
 	  "", "editor#github" },
-	{ "Source Control/Copy code & open GitHub", "Copy code & open GitHub",
+	{ "Source Control/Copy Code & Open GitHub", "Copy Code & Open GitHub",
 	  "Puts the code on the clipboard and opens GitHub's device page in your "
 	  "browser. Paste the code there and approve. The editor notices on its own.",
 	  "", "editor#github" },
-	{ "Source Control/Copy code", "Copy code",
+	{ "Source Control/Copy Code", "Copy Code",
 	  "Puts the code on the clipboard, for when the browser is on another "
 	  "machine or already open.",
 	  "", "editor#github" },
@@ -4658,12 +5376,12 @@ namespace
 	{ "Source Control/Try again", "Try again",
 	  "Starts the sign-in over with a fresh code.",
 	  "", "editor#github" },
-	// The clone dialog's "Load my repositories", shown once signed in. The
-	// suffix stayed from when a token field had a button of the same name.
-	{ "Source Control/Load my repositories##signin", "Load my repositories",
-	  "Asks GitHub for every repository your sign-in can see \xe2\x80\x94 yours, and "
-	  "those of organisations you belong to \xe2\x80\x94 newest first. No token to "
-	  "type: the editor reads the sign-in from git's credential helper.",
+	// The clone dialog loads the list on its own once signed in; this asks again.
+	{ "Source Control/Refresh##repos", "Refresh",
+	  "Asks GitHub again for every repository your sign-in can see \xe2\x80\x94 yours, "
+	  "and those of organisations you belong to \xe2\x80\x94 newest first. The list "
+	  "loads by itself when the dialog opens; use this after creating a repository "
+	  "on GitHub, or when loading failed.",
 	  "", "editor#github" },
 	{ "Source Control/Push automatically after each commit", "",
 	  "Send every commit to the remote as it is made. Convenient alone, and a "
@@ -4684,7 +5402,7 @@ namespace
 	// them (Collision Layers, Permissions, Application, Fonts) write the .heproj
 	// and moved here from Preferences with their keys unchanged.
 	// ── Game ▸ General ───────────────────────────────────────────────────────
-	{ "Project General/Project", "Project",
+	{ "Project General/Project name", "Project name",
 	  "The project's name — the .heproj's file name, and what the export derives "
 	  "the bundle name from. Shown here so the page says whose settings these "
 	  "are; it is changed by renaming the project in the Project Hub, not typed "
@@ -4708,6 +5426,43 @@ namespace
 	  "It only opens when a picture is set: with no logo the splash would draw "
 	  "the engine's own wordmark, and the engine does not advertise itself "
 	  "inside your game. Saved to Config/ProjectSettings.json.",
+	  "", "export#overview" },
+	{ "Project General/Local players", "Local players",
+	  "How many people play on this machine (couch co-op). When play starts the "
+	  "engine makes one Player per local player: that many instances of the "
+	  "project's Player class, or at least one per class when there are several "
+	  "(sorted by asset path; the last class fills the remaining seats). Player 2 "
+	  "and up read only their own gamepad, player 1 also the keyboard and mouse. "
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#players" },
+	{ "Project General/Fixed timestep", "Fixed timestep",
+	  "The step of every object's Fixed Tick event (onFixedTick in C++, Lua and "
+	  "Python), in game seconds. Each frame runs as many whole steps as its game "
+	  "time holds and carries the remainder, so logic in Fixed Tick advances at "
+	  "the same rate whatever the frame rate; a pause stops it. The default, "
+	  "0.0167 s (60 a second), is what a project without the setting uses.\n\n"
+	  "Saved to Config/ProjectSettings.json and used in the editor's Play and in "
+	  "the exported game alike.",
+	  "", "horizoncode#hosts" },
+	{ "Project General/Max fixed steps", "Max fixed steps",
+	  "How many Fixed Ticks one frame may run. A frame that holds more (a "
+	  "loading hitch, a breakpoint) runs this many and drops the rest of its "
+	  "time instead of carrying it, so a slow frame cannot snowball into ever "
+	  "more catch-up work. Multiplied by the time scale while the game runs "
+	  "faster than real time. Default 5.\n\n"
+	  "Saved to Config/ProjectSettings.json.",
+	  "", "horizoncode#hosts" },
+	{ "Project General/Cook static entities", "Cook static entities",
+	  "On by default. When on, the export finds the meshes that never change while the game runs "
+	  "(no script, animation, physics body, replication or level of detail, and no "
+	  "such parent) and ships that list inside each scene. The game then draws them "
+	  "from a flat block of ready data instead of walking every entity each frame, "
+	  "and skips the analysis at load. A scene exported without it loads and draws "
+	  "exactly as before.\n\n"
+	  "An entity that a script or the engine API changes afterwards, or that gets a "
+	  "script, an animator or a body, falls back to normal handling on its own. "
+	  "Saved to Config/ProjectSettings.json as game.cookStaticEntities. The editor "
+	  "viewport is not affected; HE_COOK_STATIC=1 is the editor's switch.",
 	  "", "export#overview" },
 	{ "Project General/Splash image", "Splash image",
 	  "A PNG the splash shows, project-relative (Content/Splash.png). The export "
@@ -4830,11 +5585,10 @@ namespace
 	  "Permissions page — the two are kept apart on purpose.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Name", "Rule name",
-	  "What the game's check names: anticheat.check(\"Damage\", value, player) "
-	  "finds the row called Damage. The engine cannot know what damage or loot "
-	  "means, so the game declares the value here once and asks about each "
-	  "claim with one call; a false answer means \"do not apply it\", and the "
-	  "score, report and log are already taken care of.",
+	  "The row's name. The engine cannot know what damage or loot means, so the "
+	  "game declares the value here once. The per-claim check that looked a row "
+	  "up by this name is not part of the 0.8 Engine API (it always allowed the "
+	  "claim); the table is kept for it.",
 	  "", "collaboration#gameplay" },
 	{ "Anti-Cheat/Rule Min", "Min",
 	  "The smallest value a single claim may carry. Anything below fails the "
@@ -4869,7 +5623,7 @@ namespace
 	// already running.
 	{ "Multiplayer/Default port", "Default port",
 	  "The port a host opens when nothing else names one — the editor's Play as "
-	  "Host, a packaged game started with --host, a script calling net.host "
+	  "Host, a packaged game started with --host, a script calling Engine.Net.Session.host "
 	  "without a number. 47824 is deliberately one above the port sessions "
 	  "announce themselves on, so a single firewall rule can name the pair.\n\n"
 	  "0 means \"let the system pick a free one\", which is what two instances on "
@@ -4971,7 +5725,7 @@ namespace
 	  "the way every project has worked so far. On, the rows on this page are the "
 	  "project's answer: they are written into Config/ProjectSettings.json, go "
 	  "into the exported build's config.json and are what the viewport previews "
-	  "with, unless the user chose their own values under Preferences ▸ Viewport "
+	  "with, unless the user chose their own values under Preferences » Viewport "
 	  "Quality.\n\n"
 	  "Switching on starts from the values the editor shows right now, so nothing "
 	  "jumps. Switching off leaves the project's values in the file, unused.",
@@ -5038,7 +5792,7 @@ namespace
 	  "Which graphics API the packaged build renders through. The platform "
 	  "default is the right answer almost always; a backend the target machine "
 	  "cannot create falls back to that default at start with a line in the "
-	  "log. The names are the same ones Preferences ▸ Display offers.",
+	  "log. The names are the same ones Preferences » Display offers.",
 	  "", "rendering#backends" },
 	// ── Rendering ▸ Shadows ──────────────────────────────────────────────────
 	{ "Shadows/Shadow distance", "Shadow distance",
@@ -5047,8 +5801,7 @@ namespace
 	  "distance spreads the same texels thinner — 250 is what the engine has "
 	  "always used.\n\n"
 	  "Saved to Config/ProjectSettings.json and read by the renderer as you "
-	  "edit (Metal and OpenGL draw cascades; the other backends still use one "
-	  "whole-scene map and ignore this page).",
+	  "edit.",
 	  "", "rendering#shadows" },
 	{ "Shadows/Cascades", "Cascades",
 	  "How many shadow maps the distance is cut into: a sharp one near the "
@@ -5076,6 +5829,101 @@ namespace
 	  "floor under the slope bias — the number that matters on flat ground under "
 	  "a high sun.",
 	  "", "rendering#shadows" },
+	// ── World ▸ Quality ──────────────────────────────────────────────────────
+	{ "Quality/Quality preset", "Quality preset",
+	  "One word for the whole quality bundle. Low and Medium save frame time on slower machines, High is the everyday setting, Ultra turns every effect up. A preset writes shadows, anti-aliasing, render scale, ambient occlusion, reflections, global illumination and texture and material detail together, and makes this project's graphics its own.\n\n"
+	  "Change any single value afterwards and the preset reads Custom. Picking Custom keeps the values as they are. Scripts change the player's choice at run time with Set Quality Level (Overall).",
+	  "", "rendering#quality" },
+	{ "Quality/Anti-aliasing", "Anti-aliasing",
+	  "How edges are smoothed: Off, FXAA (cheap blur of edges), SMAA (sharper, a bit dearer), TAA (uses earlier frames, softest and best on thin detail, Metal and OpenGL) or MetalFX (Metal only). A method the backend cannot do falls back to the next simpler one.",
+	  "", "rendering#quality" },
+	{ "Quality/Render scale", "Render scale",
+	  "How large the picture is drawn before it is put on screen, as a fraction of the window. Below 1 draws fewer pixels and upscales, which is the cheapest way to gain frames; above 1 draws more and shrinks, a costly supersample.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow resolution", "Shadow resolution",
+	  "Texels along one edge of each cascade's shadow map: the same value as Shadows ▸ Resolution. 2048 is the engine's default; 4096 sharpens the far cascades at four times the memory and fill.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow distance", "Shadow distance",
+	  "How far from the camera the sun's shadows reach, in metres: the same value as Shadows ▸ Shadow distance. Beyond it nothing casts a shadow.",
+	  "", "rendering#quality" },
+	{ "Quality/Shadow cascades", "Shadow cascades",
+	  "How many shadow maps the distance is cut into: the same value as Shadows ▸ Cascades. More is sharper close to the camera and costs one more depth pass each; three is the ceiling.",
+	  "", "rendering#quality" },
+	{ "Quality/Ambient occlusion", "Ambient occlusion",
+	  "Darkens creases and contact points where ambient light cannot reach. Costs a screen-space pass per frame. The radius, strength and method are on Post-Processing.",
+	  "", "rendering#quality" },
+	{ "Quality/Screen-space reflections", "Screen-space reflections",
+	  "Reflections of what is already on screen, on glossy surfaces. Cheap next to ray-traced ones, but cannot show what is off screen. Used where the backend supports it (Metal deferred in the first version).",
+	  "", "rendering#quality" },
+	{ "Quality/Reflection quality", "Reflection quality",
+	  "How many steps the reflection ray takes: Low 16, Medium 32 with a blur, High 64 with glossy blur. More steps find thinner detail and cost more.",
+	  "", "rendering#quality" },
+	{ "Quality/Global illumination", "Global illumination",
+	  "Light that bounces between surfaces, so a sunlit floor tints the wall beside it and shadows are not pure black. The most expensive effect in this list; used where the backend can ray trace.",
+	  "", "rendering#quality" },
+	{ "Quality/GI shadow quality", "GI shadow quality",
+	  "How many sun rays are traced per pixel for the shadow mask of global illumination: Low 1, Medium 2, High more. More rays reduce flicker in soft shadow edges and cost a full trace each.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflections", "GI reflections",
+	  "Ray-traced reflections that include global illumination, so a mirror shows bounced light too. Needs ray tracing hardware support; where there is none the setting does nothing.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflection quality", "GI reflection quality",
+	  "The resolution and ray count of the ray-traced reflections: Low raw, Medium blurred, High glossy with temporal smoothing. Each step costs noticeably more.",
+	  "", "rendering#quality" },
+	{ "Quality/GI reflection bounces", "GI reflection bounces",
+	  "How many times a reflection ray may bounce between mirrors, 1 to 4. Metal only; OpenGL traces one segment. Each extra bounce adds a full trace.",
+	  "", "rendering#quality" },
+	{ "Quality/Texture quality", "Texture quality",
+	  "How much texture detail the game uses. Low and Medium keep material textures off their finest two or one mip levels, so they read blurrier and take less memory bandwidth. High uses every level, as the engine always did. Acts on Metal today; a texture without a mip chain does not change.",
+	  "", "rendering#quality" },
+	{ "Quality/Material quality", "Material quality",
+	  "Switches expensive material features off on weaker machines. Materials with procedural noise (the water and landscape graphs) use fewer noise octaves at Low and Medium and all four at High, and a Quality Level node lets a material graph branch on the level itself. Acts on every render backend through the shared material parameters.",
+	  "", "rendering#quality" },
+	{ "Quality/Automatic quality", "Automatic quality",
+	  "Lets the game lower and raise its own quality level to hold a frame rate. A frame rate that stays below the target for about two seconds steps the level down; a long steady stretch (about fifteen seconds) tries one level up, and a level that just failed is left alone for a minute. Saved with the project, but not part of the preset. The player can turn it off by picking a preset, and the editor viewport never uses it.",
+	  "", "rendering#quality" },
+	{ "Quality/Target frame rate", "Target frame rate",
+	  "The frame rate automatic quality tries to hold. A game that meets it for a long time may try a higher level; one that misses it steps down.",
+	  "", "rendering#quality" },
+	{ "Quality/Lowest level", "Lowest level",
+	  "The level automatic quality never goes below, however slow the machine is.",
+	  "", "rendering#quality" },
+	{ "Quality/Highest level", "Highest level",
+	  "The level automatic quality never goes above, however fast the machine is.",
+	  "", "rendering#quality" },
+	// ── World ▸ Virtual Texture ──────────────────────────────────────────────
+	{ "Virtual Texture/Native near view on tile landscapes", "Native near view on tile landscapes",
+	  "The native near view for a Tile Landscape: its ground close to the camera is drawn with the material itself instead of "
+	  "from pages, which is sharper from close up. Off by default, because a tile landscape changes material a whole patch "
+	  "(128 m and more) at a time, so much more ground than the near radius is computed in place: about a fifth more frame "
+	  "time for the ground. Turn it on when the ground right at the camera looks soft and the frame time allows it.",
+	  "", "rendering#performance" },
+	{ "Virtual Texture/Pool size", "Pool size",
+	  "How many pages the pool holds, shared by every landscape: each page is 136 x 136 pixels in three layers, about "
+	  "0.22 MB, so 512 pages are 108 MB of video memory. A pool that is too small shows up on this page as a request "
+	  "count and an orange line: the farthest pages are then not painted and that part of the landscape stays on its "
+	  "own material.\n\n"
+	  "Changing it rebuilds the pool and repaints every page, so pick it once.",
+	  "", "rendering#performance" },
+	{ "Virtual Texture/Texel size", "Texel size",
+	  "How much ground one pixel of the finest page covers. 0.25 m is a pixel the size of a hand span on the screen from a "
+	  "walking camera; each finer step (12.5, 6.3, 3.1, 1.6 cm) doubles the detail. The finest level is only kept within a "
+	  "short distance of the camera: up to where one of its texels still covers a screen pixel (about 15 m at 1.6 cm on a "
+	  "1080-pixel image), each coarser level twice as far, so a finer texel costs pages close by, not over the whole landscape. 0.5 m and 1 m are the coarse end. Where the "
+	  "backend reports which pages the image actually reads (Metal), those are painted, within the same distance bands. "
+	  "A landscape too large for the finest choice (over 2048 pages a side) gets the finest texel that fits.\n\n"
+	  "Changing it rebuilds the pool and repaints every page, so pick it once.",
+	  "", "rendering#performance" },
+	{ "Virtual Texture/Near radius", "Near radius",
+	  "How far around the camera the landscape is kept at the finest level, in metres. Beyond it coarser levels are used, "
+	  "four times fewer pages per step. A larger radius needs more pages (see the pool size) and paints more after a "
+	  "change; changes to it apply at once, without rebuilding anything.",
+	  "", "rendering#performance" },
+	{ "Virtual Texture/Pages per frame", "Pages per frame",
+	  "The most pages one frame may paint, over every landscape together: the budget that spreads a first fill or the "
+	  "repaint after a stroke over several frames instead of one long one. A higher number finishes sooner and makes the "
+	  "frames it works in longer. The status line on this page shows what the last painting cost.",
+	  "", "rendering#performance" },
 	// ── Physics ▸ Simulation ─────────────────────────────────────────────────
 	{ "Physics/Fixed rate", "Fixed rate",
 	  "How many simulation steps a second of game time is cut into, whatever "
@@ -5189,7 +6037,7 @@ namespace
 	  "empty and the export writes no icon at all, which is what it did before "
 	  "this existed.",
 	  "", "editor#preferences" },
-	{ "Application/Plate colour", "Plate colour",
+	{ "Application/Plate color", "Plate color",
 	  "The rounded square the icon sits on. The icon itself is white on a dark "
 	  "plate and near-black on a light one, so this is one choice and not two — "
 	  "white on yellow is not an option somebody should be able to pick by "
@@ -5306,6 +6154,23 @@ namespace
 	  "editor, which are the two things that change its answer.",
 	  "", "editor#preferences" },
 
+	// ── Preferences » Preview » Hardware ─────────────────────────────────────
+	// A table of what this machine is, as text; only the copy button is a control.
+	{ "Hardware/Graphics card to use", "Graphics card to use",
+	  "Which graphics card the program starts on when the machine has more than one (a laptop with an "
+	  "integrated and a dedicated card, a PC with two). \"Default (system)\" lets the system decide, as "
+	  "before. A chosen card is looked up by its id when the program starts; one that is gone (removed, or "
+	  "the settings moved to another PC) falls back to the default card with a warning in the log. The "
+	  "change takes effect at the next start. OpenGL cannot pick a card (the drop-down is greyed and says "
+	  "so): use Direct3D 11, Direct3D 12 or Vulkan. A game sets the same choice with Set Preferred GPU.",
+	  "", "rendering#hardware" },
+	{ "Hardware/Copy summary", "Copy summary",
+	  "Puts the main facts on the clipboard as text: processor, memory, graphics card with "
+	  "driver and video memory, display, and operating system. Paste it into a bug report or a "
+	  "forum post. A line says \"unknown\" when the machine could not tell. Nothing is sent "
+	  "anywhere; the same values are what a game reads through the hardware rows.",
+	  "", "rendering#hardware" },
+
 	// ── The tool setup dialog (ToolSetupDialog) ──────────────────────────────
 	// cmake, the C++ compiler, git, Git LFS and the git identity in one list. It
 	// opens at startup when something is missing and from every "Set Up…" notice.
@@ -5336,10 +6201,6 @@ namespace
 	  "terminated. A half-finished Visual Studio setup can be left behind; Retry "
 	  "starts it again. An installer that runs with administrator rights may refuse "
 	  "to end, then the install stays listed as running until it exits.",
-	  "", "horizoncode#compiler" },
-	{ "Tool Setup/Show Log", "Show Log",
-	  "Opens the installer's output below the list, where the last lines say why "
-	  "it stopped.",
 	  "", "horizoncode#compiler" },
 	{ "Tool Setup/Copy Command", "Copy the install command",
 	  "Puts the command on the clipboard, for running it in your own terminal "
@@ -5373,7 +6234,7 @@ namespace
 	  "then unsaved until you save it yourself; nothing is written to the file "
 	  "here.",
 	  "", "editor#preferences" },
-	{ "Scene Recovery/Delete Snapshot", "Delete Snapshot",
+	{ "Scene Recovery/Delete Copy", "Delete Copy",
 	  "Removes the autosaved copy for good. The scene file is not touched. "
 	  "Choose this when the copy holds nothing you want to keep, for example "
 	  "an experiment you had already decided against.",
@@ -5460,6 +6321,12 @@ namespace
 	  "here IS the set of layers the Landscape tool offers, in this order — up to "
 	  "eight, four per RGBA weightmap page (both pages travel in one texture).",
 	  "", "materials#nodes" },
+	{ "Material Node/Foliage Set", "Landscape Foliage Set",
+	  "The foliage set (a Landscape Foliage asset) this landscape material names for "
+	  "its terrain: which plants grow on which paint layer, and where. Click to pick one "
+	  "or drop it from the Content Browser. The node draws nothing and changes no "
+	  "shader, it only tells the Landscape tool which set belongs to this material.",
+	  "", "materials#nodes" },
 	{ "Material Node/Lit", "",
 	  "Whether the scene's lights reach this material. Off makes it emissive-flat: "
 	  "the graph's colour is the pixel, useful for skies, holograms and anything "
@@ -5536,6 +6403,12 @@ namespace
 	  "rest of the editor.",
 	  "", "materials#parameters" },
 
+	{ "Material Settings/Sort Priority", "",
+	  "For a translucent material: which blended draws come later. Within one priority "
+	  "the far ones are drawn first; a higher priority is drawn after every lower one, "
+	  "whatever the distances. Give foam or spray lying on water a higher priority than "
+	  "the water, or a lake whose middle is nearer the camera covers them.",
+	  "", "materials#concept" },
 	{ "Material Settings/Clip", "Clip Threshold",
 	  "Where a masked material cuts: pixels whose opacity falls below this are "
 	  "discarded entirely, leaving a hard edge. It is what makes leaves and "
@@ -5586,10 +6459,18 @@ namespace
 	  "not one: the middle of a container puts the widget inside it, and the top "
 	  "and bottom edges put it in front of or behind that row among its siblings "
 	  "— which is how a Spacer lands BETWEEN two children of a Vertical Box "
-	  "instead of only ever at the end. A widget that cannot hold children at all "
-	  "— a label, an image, a spacer — has no inside, so its two halves are "
-	  "simply before and after; an empty box still has its middle. The line "
-	  "drawn while you drag is where the widget would land.\n\n"
+	  "instead of only ever at the end. Every other widget — a label, an image, "
+	  "a slider — can hold children too, it just has a narrower middle, so that "
+	  "dropping between two of them stays easy; only a List View has no inside. "
+	  "The line drawn while you drag is where the widget would land. The whole "
+	  "subtree moves, and it stays where it was on the canvas: its anchor is "
+	  "kept and its position re-expressed in the new parent.\n\n"
+	  "Without dragging: Alt+Up / Alt+Down move the selection among its "
+	  "siblings, Alt+Left takes it out of its parent, Alt+Right puts it into "
+	  "the sibling above, and Ctrl+Shift+M (Move To) picks any target by name. "
+	  "On the canvas, hold Ctrl (Cmd) while dragging to let go INTO the widget "
+	  "under the pointer; a widget a layout box places is carried that way by "
+	  "a plain drag.\n\n"
 	  "What the order then means depends on the parent. In a box, a grid or "
 	  "another layout container it is the layout order, top to bottom or left to "
 	  "right. In a Panel, on a Button or at the top level it is the DRAWING "
@@ -5603,12 +6484,143 @@ namespace
 	  "widget on it moves that widget out to the top level, at the end. To put "
 	  "one between two top-level widgets, drop on one of their rows instead.",
 	  "", "ui#designer" },
+	{ "UI Hierarchy/Open Widget", "Open Widget",
+	  "Opens the widget this element embeds in a tab of its own, where it is "
+	  "edited; every place that embeds it follows. A double click on it on the "
+	  "canvas does the same.",
+	  "", "ui#designer" },
+	{ "UI Palette/List", "List",
+	  "Shows the components as rows of one line (a small picture and the whole "
+	  "name) instead of tiles, so about three times as many fit. Click again for "
+	  "the tiles. Remembered like the panel sizes.",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Duplicate", "Duplicate",
 	  "Copies this widget and everything under it, as a sibling. The copy keeps "
 	  "the properties and the layout, and gets its own name. With several rows "
 	  "selected, every one of them is copied, and one undo removes all the "
 	  "copies.",
 	  "Ctrl+D", "ui#designer" },
+	{ "UI Hierarchy/Move", "Move",
+	  "Moves the selected widgets, each with everything under it, one step "
+	  "through the hierarchy or into any other widget. Every move keeps the "
+	  "widget where it is on the canvas: the anchor stays and the position is "
+	  "re-expressed in the new parent (inside a layout box the box places it). "
+	  "One undo takes each step back.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Move Up", "Move Up",
+	  "Swaps the selected widget with the sibling before it. In a layout box "
+	  "that is the layout order; in a Panel or at the top level it is the "
+	  "drawing order, so the widget goes one place further back.",
+	  "Alt+Up", "ui#designer" },
+	{ "UI Hierarchy/Move Down", "Move Down",
+	  "Swaps the selected widget with the sibling after it: one place later in "
+	  "a layout box, one place further to the front in a Panel.",
+	  "Alt+Down", "ui#designer" },
+	{ "UI Hierarchy/Out of Parent", "Out of Parent",
+	  "Takes the selected widget, with its children, out of its parent and puts "
+	  "it right behind that parent, one level up. It stays where it is on the "
+	  "canvas.",
+	  "Alt+Left", "ui#designer" },
+	{ "UI Hierarchy/Into Previous", "Into Previous",
+	  "Makes the selected widget, with its children, the last child of the "
+	  "sibling just above it. Any widget can take children this way except a "
+	  "List View. It stays where it is on the canvas.",
+	  "Alt+Right", "ui#designer" },
+	{ "UI Hierarchy/Move To...", "Move To...",
+	  "Opens a list of every widget the selection could go into, as the tree "
+	  "shows them, with a search box: type a few letters of the name or the "
+	  "type and press Enter, or click a row. The whole subtree moves and keeps "
+	  "its place on the canvas.",
+	  "Ctrl+Shift+M", "ui#designer" },
+	{ "ui.hierarchy-moveto", "Move To",
+	  "Search the widgets by name or type. Enter takes the first one that can "
+	  "hold the selection; greyed rows cannot (the selection itself, what is "
+	  "inside it, a List View).",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Wrap In", "Wrap In",
+	  "Puts the selected widgets into a NEW container of the type you pick. The "
+	  "container takes their place among their siblings and is exactly as large "
+	  "as all of them together, so nothing moves on screen. Inside a Panel each "
+	  "widget keeps its rectangle, as a top-left anchored box; inside a layout "
+	  "box (Vertical, Horizontal, Wrap, Grid, Scroll) the box places them, in "
+	  "the order they had. Greyed out when the selection spans more than one "
+	  "parent. One undo takes it back.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Change Type", "Change Type",
+	  "Turns the selected widget into another kind of widget. It keeps its "
+	  "name, its place in the tree, its children, its layout, its material and "
+	  "every property the new type also has under the same name (a Text's "
+	  "text becomes the Text Input's); what the new type does not know is "
+	  "dropped. A type that cannot hold children is greyed out while the widget "
+	  "has some. Graph nodes and animation tracks that name the widget still "
+	  "point at it; one that names a property the new type lacks does nothing "
+	  "until you change it.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Hidden In Designer", "Hidden In Designer",
+	  "Takes the selected widgets, and everything under them, off the canvas "
+	  "while you work: they are not drawn and cannot be clicked there, so what "
+	  "lies behind them can be reached. The layout does not change, and nothing "
+	  "about the widget does: this is not the Visible property, the game still "
+	  "shows them, and it is not saved with the widget. The same switch as the "
+	  "eye on a row.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Locked In Designer", "Locked In Designer",
+	  "Keeps the selected widgets, and everything under them, from being "
+	  "clicked, dragged, resized or moved with the arrow keys on the canvas; a "
+	  "click goes through to what is under them. They can still be selected in "
+	  "the hierarchy and edited in Details. A working aid like the eye: not "
+	  "saved with the widget, and the game knows nothing of it. The same switch "
+	  "as the padlock on a row.",
+	  "", "ui#designer" },
+	{ "ui.designer-hide", "Hide in the designer",
+	  "Click the eye to take this widget and its children off the canvas while "
+	  "you work, for instance a full-screen panel that covers what you want to "
+	  "reach. The layout stays as it is. It is not the Visible property: the "
+	  "game still shows the widget, and the eye is not saved with it.",
+	  "", "ui#designer" },
+	{ "ui.designer-lock", "Lock in the designer",
+	  "Click the padlock to keep this widget and its children from being "
+	  "clicked or moved on the canvas; clicks go through to what is under it. "
+	  "It can still be selected here and edited in Details. Not saved with the "
+	  "widget.",
+	  "", "ui#designer" },
+	{ "ui.hierarchy-search", "Search widgets",
+	  "Type part of a widget's name or of its type. While the box holds text, "
+	  "the tree below is a flat list of the widgets that match; clear it to get "
+	  "the tree back. Rows of the list select, open the menu and carry the eye "
+	  "and the padlock as usual, but cannot be dragged.",
+	  "", "ui#designer" },
+	{ "ui.designer-canvas-menu", "The canvas's right-click menu",
+	  "A right click on a widget on the canvas opens the same menu as a right "
+	  "click on its row: copy, cut, paste, duplicate, wrap in a container, "
+	  "change the type, hide, lock and delete. On a widget outside the "
+	  "selection it selects that one first. Dragging with the right button "
+	  "still pans the view.",
+	  "", "ui#designer" },
+	{ "ui.designer-nudge", "Moving the selection with the arrow keys",
+	  "With the canvas clicked, the arrow keys move the selection by one unit, "
+	  "and by ten with Shift held. Holding a key repeats, and the whole hold is "
+	  "one undo step. A widget placed by a layout box does not move: the box "
+	  "decides where it is.",
+	  "Arrow keys", "ui#designer" },
+	{ "ui.designer-try", "Try",
+	  "Makes the canvas a live copy of the widget, as the game would show it: "
+	  "buttons hover and press, check boxes tick, sliders drag, text fields "
+	  "take typing, Tab and the arrow keys move the focus, a connected gamepad "
+	  "does the same as in the game (D-pad or left stick moves, the stick also "
+	  "diagonally, A activates, B goes back; "
+	  "click the canvas once so it has the keyboard), "
+	  "and the widget's graph runs. Nothing reaches the document; switching Try off shows the "
+	  "widget as authored again. The graph runs in the designer's sandbox: "
+	  "calls into the world, files or the network are refused and listed "
+	  "under the canvas. The pointer takes the cursor each element asks for (a "
+	  "crosshair is drawn at the pointer). The second line at the top names the "
+	  "element the pointer is on and the one that has the focus. "
+	  "While Try is on, everything that edits the widget is greyed out: the "
+	  "palette, the hierarchy, the timeline and Details. Dragging with the "
+	  "right mouse button still pans; a right click that does not move goes "
+	  "to the widget (OnRightClicked, a context menu).",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Copy", "Copy",
 	  "Puts the selected widgets and everything under them on the clipboard. "
 	  "The clipboard is shared by every open widget, so a card built in one "
@@ -5727,6 +6739,12 @@ namespace
 	  "A list of joint names an animation layer is allowed to touch. Made here "
 	  "and edited in its own tab; a layer without one covers the whole skeleton.",
 	  "", "systems#animation" },
+	{ "New Asset/Camera Shake", "",
+	  "A camera shake authored once and played from anywhere: how far it "
+	  "moves and turns the camera, how fast, and how it fades in and out. "
+	  "Made here and edited in its own tab; a script or a graph plays it with "
+	  "Play Camera Shake Asset.",
+	  "", "rendering#cameras" },
 	{ "New Asset/Blend Space", "",
 	  "Several animation clips placed in a 1D or 2D parameter space and mixed by "
 	  "where the parameters stand — speed into walk/jog/run, direction and speed "
@@ -5748,7 +6766,7 @@ namespace
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter X", "",
 	  "The name of the animator parameter this axis reads — the same name a "
-	  "script writes with animator.setFloat. A name nothing writes reads 0, "
+	  "script writes with Animation.Animator.setParam. A name nothing writes reads 0, "
 	  "which the clamp turns into the leftmost sample rather than into nothing.",
 	  "", "systems#animation" },
 	{ "Blend Space Editor/Parameter Y", "",
@@ -5941,7 +6959,7 @@ namespace
 	  "A cutscene: several actors moving on one clock, camera cuts and blends, "
 	  "skeletal clips, events and sound. Made here as an empty sequence and "
 	  "edited in its own Cinematic tab; a Sequence Player component in the "
-	  "scene plays it, on start or from a script (sequence.play).",
+	  "scene plays it, on start or from a script (Animation.Sequence.play).",
 	  "", "cutscenes#overview" },
 	{ "cinematic.play", "Play / Pause",
 	  "Runs the playhead along the sequence and shows it in the preview above "
@@ -6143,7 +7161,7 @@ namespace
 	  "", "cutscenes#cinematic-tab" },
 	{ "cinematic.binding-name", "Actor name",
 	  "The label this actor wears in the strip and the name a script uses "
-	  "with sequence.bindSlot to cast a different entity at run time, the "
+	  "with Animation.Sequence.bindSlot to cast a different entity at run time, the "
 	  "spawned player character for instance.",
 	  "", "cutscenes#cinematic-tab" },
 	{ "Cinematic/Through Camera", "",
@@ -6151,6 +7169,36 @@ namespace
 	  "included, the way the game will show it. Off, or before the first "
 	  "cut, it looks through the Scene window's editor camera.",
 	  "", "cutscenes#cinematic-tab" },
+	{ "Camera Shake Editor/Position", "",
+	  "How far the shake moves the camera at its peak, in metres, along the "
+	  "camera's own right, up and forward axes. A few centimetres already reads "
+	  "as a hit; whole metres read as the camera falling off its rig.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Rotation", "",
+	  "How far the shake turns the camera at its peak, in degrees, as pitch, "
+	  "yaw and roll. Roll is what makes a hit feel like a hit: the rig never "
+	  "rolls otherwise, so a little of it is noticed at once.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Frequency", "",
+	  "How many times a second the shake changes direction. Low is a heavy "
+	  "rumble, high is a buzz.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Duration", "",
+	  "How long the shake lasts, in seconds, fades included. 0 runs until the "
+	  "script stops the shake it got back: an engine idling, a quake.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend In", "",
+	  "Seconds the shake takes to reach full strength. A few hundredths for an "
+	  "impact, longer for something that builds up.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Blend Out", "",
+	  "Seconds the shake takes to die down at its end. Ignored when Duration is "
+	  "0, since an endless shake stops when it is told to.",
+	  "", "rendering#cameras" },
+	{ "Camera Shake Editor/Seed", "",
+	  "Picks which noise the shake follows. 0 gives every play its own; any "
+	  "other number makes every play of this asset move exactly the same way.",
+	  "", "rendering#cameras" },
 	{ "Bone Mask Editor/Reference Skeleton", "",
 	  "A skeleton to pick joints from. It is this editor's own reference and is "
 	  "NOT saved into the mask: a mask holds joint names, so it works on every "
@@ -6316,6 +7364,74 @@ namespace
 	  "Nothing, with a size. It draws no pixel and takes no click; all it does is "
 	  "occupy its slot, which in a box is what pushes everything after it along.",
 	  "", "ui#elements" },
+	{ "UI Palette/ContextMenu", "",
+	  "A menu that opens at the pointer. Put it UNDER the element it belongs "
+	  "to: a right-click on that element, or on anything inside it, opens the "
+	  "menu. It draws nothing until then. The entries are its Options; a pick "
+	  "fires On Selection Changed with the entry's index. Its Width is the "
+	  "menu's width. A graph opens it with Open Menu.",
+	  "", "ui#elements" },
+	{ "UI Widget/Track Material", "",
+	  "A User Interface material for the groove behind the fill of a slider or "
+	  "a progress bar. The Material slot above stays the fill's. Empty draws "
+	  "the track in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Handle Material", "",
+	  "A User Interface material for the slider's handle (both handles of a "
+	  "range slider). Empty draws the handle in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Mark Material", "",
+	  "A User Interface material for the mark: a check box's tick, a switch's "
+	  "knob, a radio button's dot. The Material slot above stays the box's. "
+	  "Empty draws the mark in its colour.",
+	  "", "ui#designer" },
+	{ "UI Widget/Hover Sound", "",
+	  "An audio asset played when the pointer comes onto this element. Empty "
+	  "means silent. Only a running widget plays it, the designer does not.",
+	  "", "ui#designer" },
+	{ "UI Widget/Click Sound", "",
+	  "An audio asset played when this element is activated: a click, or "
+	  "Enter while it has the focus. A disabled element makes no sound.",
+	  "", "ui#designer" },
+	{ "UI Widget/Focus Sound", "",
+	  "An audio asset played when this element takes the keyboard or gamepad "
+	  "focus, which is what a menu walked with a controller sounds like.",
+	  "", "ui#designer" },
+	{ "UI Palette/SafeArea", "",
+	  "A container that stays out of what the screen cuts off: a notch, "
+	  "rounded corners, the system's bars, and the edge a television crops. "
+	  "It starts stretched over its parent; hang the HUD inside it and its "
+	  "corners are always readable. It draws nothing itself.",
+	  "", "ui#elements" },
+	{ "UI Widget/Overscan", "",
+	  "Percent of the canvas kept free on every side, for televisions that "
+	  "crop the picture. The device's own cut-off (a notch) is respected "
+	  "anyway; the larger of the two wins per edge. 0 = only the device's.",
+	  "", "ui#elements" },
+	{ "UI Palette/InputGlyph", "",
+	  "A keycap that shows what an Input Action is bound to: the key while the "
+	  "player uses the keyboard, the pad button once they pick up the gamepad, "
+	  "and the new one after a rebind. Put it next to a Text for a prompt like "
+	  "\"Press [E] to open\". In the designer it shows the action's name.",
+	  "", "ui#elements" },
+	{ "UI Widget/Input Action", "",
+	  "The Input Action whose binding this glyph shows. It shows the first "
+	  "binding on the device the player last touched, or the other device's "
+	  "when that one has none.",
+	  "", "ui#elements" },
+	{ "UI Widget/Open On Right Click", "",
+	  "On: a right-click on the menu's parent element opens it. Off: only a "
+	  "graph or script does (Open Menu), for a menu behind a button.",
+	  "", "ui#designer" },
+	{ "UI Palette/Separator", "",
+	  "A dividing line through the middle of its rect: horizontal, or Vertical "
+	  "for one between the items of a row. In a layout box it spans the box on "
+	  "its own. The rect around the line is the room it keeps on either side.",
+	  "", "ui#elements" },
+	{ "UI Widget/Thickness", "",
+	  "How thick the separator's line is, in canvas pixels. The line stays "
+	  "centred in the element's rect.",
+	  "", "ui#designer" },
 	{ "UI Palette/ListView", "",
 	  "A list of any length built from ONE authored row. It holds a COUNT and a "
 	  "row widget, not the items — so ten thousand entries cost the rows the "
@@ -6388,6 +7504,12 @@ namespace
 	  "", "ui#elements" },
 
 	// ── Lining elements up while dragging ────────────────────────────────────
+	{ "ui.cpp-class", "C++ Class",
+	  "In a C++ project: writes this widget's logic as a C++ class, Source/<Widget>Logic.h "
+	  "and .cpp deriving from Engine::UI::Widget, plus a class asset naming this "
+	  "widget. The engine registers it before the next build and runs it for every "
+	  "instance of the widget. Lit once the class exists.",
+	  "", "scripting#cpp" },
 	{ "ui.snap", "Snap",
 	  "While you drag or resize an element, its edges and its middle catch on "
 	  "the edges and middles of its neighbours and of the frame around it — the "
@@ -6463,6 +7585,43 @@ namespace
 	  "its theme, and nothing is written to the asset. What it is for is the "
 	  "question every themed widget raises: does this still read on somebody "
 	  "else's palette?",
+	  "", "ui#designer" },
+	// ── Looking at the selection in another state ───────────────────────────
+	{ "ui.state-preview", "State",
+	  "Shows the selected elements as they look under the pointer, pressed, with "
+	  "the keyboard on them or switched off — hover colours, pressed colours, the "
+	  "focus ring, the disabled grey and every material that reads Element State. "
+	  "Only the picture changes; nothing is written to the widget. Needs the "
+	  "renderer-drawn canvas (any backend with a renderer).",
+	  "", "ui#designer" },
+	{ "ui.focus-paths", "Focus",
+	  "Draws where the arrow keys and the gamepad move the focus: a dot on "
+	  "every element they can land on, an arrow to where each direction leads, "
+	  "and a ring on the widget's Start Focus. An element with no arrow coming "
+	  "in cannot be reached without a mouse. Only a picture; nothing is written.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Focus", "",
+	  "The element the keyboard or the gamepad starts on: focused when the "
+	  "widget is shown with nothing in it focused. One per widget; ticking it "
+	  "here takes it from the element that had it.",
+	  "", "ui#widgets" },
+	{ "UI State Preview/Normal", "",
+	  "The selection as authored, with nothing hovering, pressing or focusing it.",
+	  "", "ui#designer" },
+	{ "UI State Preview/Hovered", "",
+	  "The selection as it looks with the pointer resting on it.",
+	  "", "ui#designer" },
+	{ "UI State Preview/Pressed", "",
+	  "The selection while it is held down: hovered and pressed together, as a "
+	  "click is.",
+	  "", "ui#designer" },
+	{ "UI State Preview/Focused", "",
+	  "The selection with the keyboard or gamepad on it, including the focus ring "
+	  "the running application draws (around the Focus Frame ancestor, if one is set).",
+	  "", "ui#designer" },
+	{ "UI State Preview/Disabled", "",
+	  "The selection switched off: greyed out, together with everything inside it, "
+	  "exactly as Enabled = off makes it at runtime.",
 	  "", "ui#designer" },
 	{ "UI Theme Preview/From the preview", "",
 	  "Draw with the theme the running preview uses, which is what the widget "
@@ -6637,6 +7796,10 @@ namespace
 	  "Removes this key. The track keeps the others, and a track with one key "
 	  "left is simply a constant.",
 	  "", "ui#elements" },
+	{ "UI Timeline/Remove Track", "Remove Track",
+	  "Takes this property out of the animation, with all of its keys. The "
+	  "element keeps its own value again while the animation plays.",
+	  "", "ui#elements" },
 
 	// ── Components: what a widget offers whoever embeds it ───────────────────
 	{ "Canvas/Parameter Name", "",
@@ -6703,6 +7866,35 @@ namespace
 	  // Website repository). Pointed at the one that exists rather than at one
 	  // that would 404 — a dead link teaches people the button does nothing.
 	  "", "ui#widgets" },
+	{ "UI Widget/Justify", "",
+	  "Where the room goes that no child takes. Start puts every child at the "
+	  "beginning (what a box always did), End at the end, Center in the middle; "
+	  "Space Between spreads them from edge to edge, Space Around gives each the "
+	  "same room on both sides, Space Evenly makes every gap the same, the two "
+	  "at the edges included. A child with Slot Fill takes the room itself, so "
+	  "then Justify changes nothing. A Wrap Box does this per line.",
+	  "", "ui#elements" },
+	{ "UI Widget/Reverse Order", "",
+	  "Stacks the children last to first: the last one in the tree stands at "
+	  "the start. The tree order, and with it the drawing and Tab order, stays "
+	  "as it is — a chat log that grows upwards or a button row that reads "
+	  "right to left without re-sorting the hierarchy.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Left", "",
+	  "Extra room inside the container on its left edge, ADDED to Padding. "
+	  "Padding 10 with Padding Left 20 is 10 on three sides and 30 on the left.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Top", "",
+	  "Extra room inside the container on its top edge, added to Padding — a "
+	  "card with a heading band wants more above than beside.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Right", "",
+	  "Extra room inside the container on its right edge, added to Padding. In "
+	  "a Scroll Box this keeps the content clear of the scrollbar.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Bottom", "",
+	  "Extra room inside the container on its bottom edge, added to Padding.",
+	  "", "ui#elements" },
 	{ "UI Widget/Line Spacing", "",
 	  "The gap between two LINES of a Wrap Box. Its own number beside Spacing, "
 	  "which is the gap between two items on the same line — a row of chips almost "
@@ -6873,6 +8065,31 @@ namespace
 	  "whole frame is mirrored, so the Slice Left margin ends up on the right edge. "
 	  "The editor preview and the running game flip the same way.",
 	  "", "ui#elements" },
+	{ "UI Widget/Pixelated", "",
+	  "Draws the image without smoothing: every pixel of the picture stays a sharp "
+	  "square however large the element is, which is what pixel art wants. Off "
+	  "blends neighbouring pixels, which suits photos and icons. The designer "
+	  "preview always draws smoothed; Play and the exported game show the setting "
+	  "(Software, Metal and OpenGL; Vulkan and Direct3D still smooth).",
+	  "", "ui#elements" },
+	{ "UI Widget/Sheet Columns", "",
+	  "Plays the picture as a sprite sheet: how many frames sit side by side in "
+	  "it. 1 column and 1 row is an ordinary picture. Frames play left to right, "
+	  "then row by row, looping.",
+	  "", "ui#elements" },
+	{ "UI Widget/Sheet Rows", "",
+	  "How many rows of frames the sprite sheet has. Together with Sheet Columns "
+	  "it cuts the picture into equal cells.",
+	  "", "ui#elements" },
+	{ "UI Widget/Sheet Frames", "",
+	  "How many of the cells are frames, counted from the top left. 0 uses every "
+	  "cell; fewer leaves the last cells of the grid out, for a sheet whose last "
+	  "row is not full.",
+	  "", "ui#elements" },
+	{ "UI Widget/Sheet FPS", "",
+	  "Frames per second the sheet plays at. 0 holds the first frame. The "
+	  "designer shows the first frame; Play and the exported application animate.",
+	  "", "ui#elements" },
 	{ "UI Widget/Flip Vertical", "",
 	  "Mirrors the image top to bottom inside its box. Combined with Flip "
 	  "Horizontal it is the picture turned half a circle. On a 9-sliced image the "
@@ -6881,10 +8098,11 @@ namespace
 	{ "UI Widget/Corner Radius", "",
 	  "How far the surface's corners are rounded off, in canvas pixels. It is one "
 	  "number for all four; at half the shorter side the shape becomes a capsule, "
-	  "and no further. Text and the layout boxes do not have it, because they have "
-	  "no surface to round.",
+	  "and no further, so the field stops there: a larger number would change "
+	  "nothing on screen. Text and the layout boxes do not have it, because they "
+	  "have no surface to round.",
 	  "", "ui#elements" },
-	{ "UI Widget/Per corner", "",
+	{ "UI Widget/Per Corner", "",
 	  "Rounds each corner on its own: the four fields are laid out where the "
 	  "corners are, top row first. A tab, a chat bubble and the head of a card are "
 	  "all one rounded and one square pair. Switching back off keeps the top-left "
@@ -6954,7 +8172,15 @@ namespace
 	  "Where the text sits inside its own box: the nine cells are left/centre/right "
 	  "across and top/middle/bottom down. This is not the anchor — the anchor places "
 	  "the element in its parent, this places the letters in the element. A caption "
-	  "stretched across a button needs this one.",
+	  "stretched across a button needs this one. A Combo Box has it too: the "
+	  "selected entry sits there, and every row of the open list takes the "
+	  "left/centre/right half of it. Every other control that draws text of its "
+	  "own (a text field's content, the label of a check box or radio button, tab "
+	  "and section captions, list headers, a toast) has the middle row of that grid "
+	  "instead: left, centre or right. No cell lit is Default, what that control has "
+	  "always done; click the lit cell to go back to it. In a text field it "
+	  "moves a line shorter than the field; a longer one scrolls as before. A "
+	  "multi-line field aligns each of its lines by itself.",
 	  "", "ui#designer" },
 	{ "UI Widget/Slot Fill", "",
 	  "0 keeps the widget's own size along the box's axis. Above 0 it takes a "
@@ -7010,7 +8236,97 @@ namespace
 	{ "UI Widget/Pivot", "",
 	  "The point of the widget that its position refers to, and the point it "
 	  "rotates about. 0,0 is the top left corner, 0.5,0.5 the middle, 1,1 the "
-	  "bottom right.",
+	  "bottom right. On the canvas it is the ringed dot in the selected "
+	  "element: drag it to move the pivot while the element stays where it is "
+	  "(it catches at the edges and the middle; hold Alt to place it freely).",
+	  "", "ui#designer" },
+	{ "UI Widget/Step", "",
+	  "The grid a slider's value lands on, counted from Min: dragging and the "
+	  "arrow keys both move in steps of this size. 0 means any value. If the "
+	  "step does not divide the range, the last step below Max is the end.",
+	  "", "ui#designer" },
+	{ "UI Widget/Vertical", "",
+	  "Turns the slider upright: Min at the bottom, Max at the top. Up and "
+	  "Down change the value then, and Left and Right move the focus on.",
+	  "", "ui#designer" },
+	{ "UI Widget/Use Material's Value", "",
+	  "Drops this element's own value for the parameter: it shows the "
+	  "material's value again and follows it when the material changes.",
+	  "", "ui#designer" },
+	{ "UI Palette/Carousel", "",
+	  "Pages shown one at a time and turned: its children are the pages. An "
+	  "arrow on either side, a row of dots underneath (click one to jump), a "
+	  "swipe across it, or Left/Right on keys and gamepad once the focus has "
+	  "nowhere further to go inside the page. On Value Changed fires with "
+	  "the new page. The page switches at once; it does not slide. Work on "
+	  "another page in the designer by setting Page.",
+	  "", "ui#elements" },
+	{ "UI Widget/Page", "",
+	  "Which of the carousel's pages shows, counted from 0. Out of range "
+	  "shows the first.",
+	  "", "ui#designer" },
+	{ "UI Widget/Wrap", "",
+	  "After the last page comes the first again, and before the first the "
+	  "last. Off: the arrows stop at the ends and go pale there.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Arrows", "",
+	  "The arrow on either side. They take their width from the page; "
+	  "without them the page is as wide as the carousel.",
+	  "", "ui#designer" },
+	{ "UI Widget/Show Dots", "",
+	  "The row of dots under the page, one per page, the shown one "
+	  "highlighted. A click on a dot goes to its page.",
+	  "", "ui#designer" },
+	{ "UI Widget/Arrow Size", "",
+	  "Width of each arrow's column, in canvas pixels. The arrow itself is "
+	  "drawn to fit it.",
+	  "", "ui#designer" },
+	{ "UI Widget/Dot Size", "",
+	  "Diameter of a page dot, in canvas pixels. The row under the page is "
+	  "two and a half dots high.",
+	  "", "ui#designer" },
+	{ "UI Palette/Toast", "",
+	  "Short messages that fade in, stay a moment and fade out by themselves "
+	  "(\"Saved\", \"Item picked up\"). Nothing shows until a graph or script "
+	  "calls Show Toast with this element's name and a text. The element's "
+	  "rect is one message; further ones stack beside it, the newest in "
+	  "place. It never takes a click. The stacked rows lie outside the rect, "
+	  "so do not put it inside a box that clips.",
+	  "", "ui#elements" },
+	{ "UI Widget/Duration", "",
+	  "Seconds a toast message stays fully visible. The two fades come on top.",
+	  "", "ui#designer" },
+	{ "UI Widget/Fade", "",
+	  "Seconds a toast message takes to fade in, and again to fade out. 0 = "
+	  "it is simply there and gone.",
+	  "", "ui#designer" },
+	{ "UI Widget/Max Count", "",
+	  "How many toast messages may be up at once. One more than this and the "
+	  "oldest goes at once.",
+	  "", "ui#designer" },
+	{ "UI Widget/Stack Up", "",
+	  "Older toast messages move up instead of down. For a toast placed at "
+	  "the bottom of the screen.",
+	  "", "ui#designer" },
+	{ "UI Widget/Range", "",
+	  "Gives the slider a second handle: it then holds a span from Value Low "
+	  "to Value, and the fill lies between the two. A press takes the nearer "
+	  "handle. With keys or a gamepad the arrows move one handle, and Enter or "
+	  "the south button switches to the other. On Value Changed fires for "
+	  "either handle, with the value of the one that moved.",
+	  "", "ui#designer" },
+	{ "UI Widget/Value Low", "",
+	  "The lower end of a Range slider. It never passes Value: where the two "
+	  "would cross, the one being moved stops at the other.",
+	  "", "ui#designer" },
+	{ "UI Widget/Radial", "",
+	  "Fills the progress bar as a pie that grows clockwise, cut to the bar's "
+	  "own shape: round it fully for a circular timer, or leave it square for "
+	  "a cooldown over an icon. The element's Material is not used for a "
+	  "radial fill.",
+	  "", "ui#designer" },
+	{ "UI Widget/Start Angle", "",
+	  "Where a radial fill begins, in degrees clockwise from straight up.",
 	  "", "ui#designer" },
 	{ "UI Widget/Min Size", "",
 	  "The width and height this widget never goes below, whoever decides its "
@@ -7061,29 +8377,97 @@ namespace
 	  "Fades this widget and everything inside it. One value on a root panel "
 	  "fades a whole menu, which is what a menu fade-in is made of.",
 	  "", "ui#widgets" },
-	{ "UI Widget/Hover cursor", "",
+	{ "UI Widget/Hover Cursor", "",
 	  "Which mouse cursor is shown while the pointer is over this widget. It "
 	  "needs the widget to be hit-testable, since a widget the pointer passes "
 	  "through is never hovered.",
 	  "", "ui#runtime" },
-	{ "UI Widget/Hit-testable", "",
+	{ "UI Widget/Hit Testable", "",
 	  "Off makes the widget transparent to the pointer: clicks pass straight "
 	  "through it to whatever is behind. For decoration that must not swallow "
 	  "input.",
 	  "", "ui#runtime" },
-	{ "UI Widget/Window drag", "",
+	{ "UI Widget/Window Drag", "",
 	  "Pressing here moves the WINDOW, the way a title bar does. For an "
 	  "application that draws its own title bar and asked the system for a "
 	  "window without one (window mode Borderless). Independent of hit-testable: "
 	  "a title bar is usually a container the pointer passes through, and "
 	  "anything clickable sitting on it — a close button — keeps its click.",
 	  "", "ui#runtime" },
-	{ "UI Widget/Clip children", "",
+	{ "UI Widget/Effects", "",
+	  "What this element does while it is hovered, pressed, focused or disabled: "
+	  "a tint, a scale, a shift, a glow, a sheen, a fade to grey. No material and "
+	  "no graph needed; the engine builds the shader for the ones that need one.",
+	  "", "ui#widgets" },
+	{ "UI Widget/Bindings", "",
+	  "Properties of this element that follow something else: a variable of "
+	  "this widget's graph (written into the property every frame while the "
+	  "widget runs) or a parameter the page embedding the widget sets. No "
+	  "node needed for either.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Add Binding", "",
+	  "Pick a property, then a variable of this widget's graph whose type "
+	  "fits, or make the property a new parameter. A number, a switch or a "
+	  "text can feed a text property; numbers feed numbers; a colour a colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/New Parameter", "",
+	  "Offers this property to pages that embed the widget, under the "
+	  "property's name. Rename or remove it in the canvas's Parameters list.",
+	  "", "ui#widgets" },
+	{ "UI Widget Bindings/Remove", "",
+	  "Unbinds the property; it keeps the value it holds here.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/State", "",
+	  "Which state's effects are listed below. The canvas shows the selection in "
+	  "that state while you edit (the toolbar's State preview follows).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Tint", "",
+	  "The colour the element leans towards in this state. Alpha is how far: 0 "
+	  "leaves it alone, 1 replaces its colour.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Scale", "",
+	  "Size in this state, about the element's centre. 1 = as authored. Children "
+	  "grow with it. The clickable area stays where it was.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Offset", "",
+	  "How far the element moves in this state, in canvas units. Children move "
+	  "with it.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Glow", "",
+	  "Light along the inside of the element's outline. Alpha is the strength. "
+	  "Drawn over the element, which keeps its texture and border. Needs the "
+	  "element's Material slot to be empty: an own Material replaces it.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Sheen", "",
+	  "A highlight that sweeps across the element while the state lasts. "
+	  "0..1 = how bright.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Desaturate", "",
+	  "Fades the element's colours towards grey; 1 leaves none. A texture keeps "
+	  "its own colours (tint it instead). The usual look of a "
+	  "disabled control.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Remove", "",
+	  "Takes this effect out of the state (back to its neutral value).",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Add Effect", "",
+	  "Adds an effect to the state chosen above. Glow and Sheen are "
+	  "only offered on elements that have a Material slot.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Transition", "",
+	  "Seconds a state change takes to arrive, for all four states and for a "
+	  "button's own hover colours. 0 = at once.",
+	  "", "ui#widgets" },
+	{ "UI Widget Effects/Takes Pointer", "",
+	  "Lets hover and press reach an element that is not a control by itself (a "
+	  "panel, an image). Buttons and the other controls take the pointer anyway.",
+	  "", "ui#widgets" },
+	{ "UI Widget/Clip Children", "",
 	  "Cuts everything inside this widget off at its own edge. Clipped pixels are "
 	  "neither drawn nor clickable — it is what makes a list longer than its box "
 	  "look like a list in a box instead of spilling across the screen.",
 	  "", "ui#widgets" },
-	{ "UI Widget/Focus frame", "",
+	{ "UI Widget/Focus Frame", "",
 	  "While anything INSIDE this element has the keyboard focus, the focus ring "
 	  "is drawn around this element instead of around whatever holds it. A "
 	  "search field is a rounded frame with an icon and a text field inset "
@@ -7091,7 +8475,7 @@ namespace
 	  "sees as the control, and a ring around the field alone is a small "
 	  "rectangle floating inside a pill. Set it on the frame.",
 	  "", "ui#widgets" },
-	{ "UI Widget/Tab index", "",
+	{ "UI Widget/Tab Index", "",
 	  "Where Tab goes next. Left at 0 the route follows the tree on the left, "
 	  "parents before their children, which is the order you arranged and the "
 	  "only one you can predict. A number above 0 pulls the element to the front "
@@ -7100,7 +8484,7 @@ namespace
 	  "0 takes it off the route altogether, and only off the route — a click and "
 	  "the arrow keys still reach it.",
 	  "", "ui#widgets" },
-	{ "UI Widget/Accepts drop", "",
+	{ "UI Widget/Accepts Drop", "",
 	  "Makes this element a drop zone: a file dragged in from the desktop and let "
 	  "go over it fires On File Dropped, once per file, with the file's path. The "
 	  "drop travels UP from whatever the pointer met to the first element that "
@@ -7139,7 +8523,7 @@ namespace
 	  "Drop. Like Accepts drop, this bubbles: pressing the label of a draggable "
 	  "card carries the card.",
 	  "", "ui#widgets" },
-	{ "UI Widget/Drag payload", "",
+	{ "UI Widget/Drag Payload", "",
 	  "What this element calls itself when it is dropped somewhere: the string "
 	  "the target receives with On Drop. A list row writes its index in here, a "
 	  "tool button its tool. Left empty it falls back to the element's name, "
@@ -7153,11 +8537,19 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Graph/Get", "Get",
 	  "Adds a node that READS this property or variable. Dropping something from "
-	  "the hierarchy or the variables list onto the canvas is what offers this.",
+	  "the hierarchy or the variables list onto the canvas is what offers this. "
+	  "For an element it adds two: the element's reference and a Get of the "
+	  "property on it, already wired.",
 	  "", "ui#graph" },
 	{ "UI Graph/Set", "Set",
 	  "Adds a node that WRITES it. A function-local variable can only be used "
-	  "inside its own function, which is why this is sometimes greyed out.",
+	  "inside its own function, which is why this is sometimes greyed out. For "
+	  "an element: its reference and a Set of the property on it, wired.",
+	  "", "ui#graph" },
+	{ "UI Graph/Reference", "Reference",
+	  "Adds the element as an object: a small node with the element's name and "
+	  "one output. Drag off that output for Get or Set of any of its properties, "
+	  "or store it in a variable of the element's type.",
 	  "", "ui#graph" },
 	{ "UI Graph/Get Ref", "Get Ref",
 	  "The same read, but through a REFERENCE: the node takes a widget and the "
@@ -7190,7 +8582,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Variable/Access", "",
 	  "Public can be read and written from a script through "
-	  "horizon.callWidgetFunction and friends. Private is the widget's own "
+	  "widget:callFunction (UI.Widget.callFunction). Private is the widget's own "
 	  "business.",
 	  "", "ui#graph" },
 	{ "UI Variable/Expose on Spawn", "",
@@ -7257,7 +8649,7 @@ namespace
 	  "", "ui#graph" },
 	{ "UI Graph Node/Access", "",
 	  "Public makes the function callable from a script through "
-	  "horizon.callWidgetFunction(). Private keeps it inside the widget.",
+	  "widget:callFunction() (UI.Widget.callFunction). Private keeps it inside the widget.",
 	  "", "ui#graph" },
 	{ "UI Graph Node/Event", "",
 	  "Which event this handler answers. Picked from the bound widget's own "
@@ -7425,6 +8817,44 @@ namespace
 	  "can paint are the ones named by the material's Landscape Layer Blend "
 	  "node, and with no such node the Paint tool stays greyed out.",
 	  "", "scenes#terrain" },
+	{ "Landscape/Texture Group", "Texture Group",
+	  "The terrain theme the landscape is shaded as: Mountains, Forest, "
+	  "Grassland or Desert. Each is its own landscape material with its own textures and its "
+	  "own names for the paint layers. Switching keeps everything you painted — "
+	  "there is one weightmap per landscape and layer 1 to 4 mean the same role "
+	  "(ground, soil, rock, snow) in every group, so only the look changes. Auto "
+	  "(layer 0) picks the texture by slope and height; painting a layer on top "
+	  "chooses one by hand. Layer 6 is Path and layer 7 is Water (river-bed pebbles) in "
+	  "every group — painted by hand only, with no automatic placement of their own.",
+	  "", "scenes#terrain" },
+	{ "Landscape/Mix Texture Groups", "",
+	  "Lets this landscape show all four texture groups at once. The group chosen above "
+	  "stays what every spot starts as; the Paint tab's Group row then paints any other "
+	  "group onto it, with that group's own layers underneath. It uses the paint channels "
+	  "8 to 11 for the groups' shares, so a custom material that paints there loses that "
+	  "paint when this is switched on (it is folded into layer 0). Switching it off drops "
+	  "the groups' shares and the landscape is its one group again.",
+	  "", "scenes#terrain" },
+	{ "Landscape/Apply Group Meshes", "",
+	  "Adds a foliage layer for every procedural mesh of the landscape's texture "
+	  "group that it does not scatter yet: ferns, stumps, logs and mossy rocks in "
+	  "the Forest, tall grass, flower tufts and a few stones in the Grassland, dune "
+	  "grass, cacti and sandstone blocks in the Desert, grass "
+	  "tufts, pebbles, boulders and snow drifts in the Mountains. Rock is placed "
+	  "where the group's own material shows rock. It only adds - switching the "
+	  "group never removes or changes a layer, and a layer you already have is left "
+	  "alone.",
+	  "", "scenes#terrain" },
+	{ "Landscape/Apply Foliage", "",
+	  "Materializes the foliage set named on the landscape's material (a Landscape "
+	  "Foliage node in its graph) into this terrain's foliage layers: one layer per "
+	  "entry, with the mesh, material, density and placement rules (slope, height, "
+	  "paint channel) the set author gave it. It only adds and refreshes its own "
+	  "layers - a layer you added by hand, or one from a different foliage set, is "
+	  "never touched, and re-pressing it after editing the set brings its layers up "
+	  "to date without losing their painted density masks or visibility. Disabled "
+	  "while the set is still downloading from the EngineContent server.",
+	  "", "scenes#terrain" },
 	{ "Landscape/Reset to Engine Default", "",
 	  "Puts the built-in landscape material back on the terrain. It is only "
 	  "offered while a material of your own is assigned.",
@@ -7450,10 +8880,17 @@ namespace
 	  "was painted. A starting point for a landscape built by hand: fill with the "
 	  "base layer, then paint the rest over it. One undo step.",
 	  "", "editor#landscape-mode" },
+	{ "Landscape/Active Group", "Group",
+	  "Which texture group this stroke paints, beside the layer below: the terrain's "
+	  "own group or any other, all on the same landscape. Picking a group other than the "
+	  "terrain's own switches Mix Texture Groups on (Setup tab); the layer list below "
+	  "then shows that group's own layers. Ctrl+drag always hands the spot back to the "
+	  "terrain's own group, whichever is picked.",
+	  "", "scenes#terrain" },
 	{ "Landscape/Layer", "Paint Layer",
 	  "Which of the material's layers the brush paints. The names come from the "
 	  "material's Landscape Layer Blend node, in weightmap-channel order — up to "
-	  "eight, four per weightmap page.",
+	  "twelve, four per weightmap page.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Radius", "Brush Radius",
 	  "The inner, full-strength part of the brush, in metres — the tight circle "
@@ -7487,8 +8924,8 @@ namespace
 	  "only — sculpting, foliage and water keep the Brush Strength.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Weightmap", "Weightmap Resolution",
-	  "How many texels per side the layer weightmap has, from 32 to 2048 — click "
-	  "the field and type a number, 1024 for instance — "
+	  "How many texels per side the layer weightmap has, from 32 to 2048 (drag, or "
+	  "double-click and type a number), "
 	  "stretched over the whole landscape — a large terrain needs more of them "
 	  "before a painted edge stops looking blocky. It is locked as soon as "
 	  "anything has been painted, because changing it would throw the existing "
@@ -7570,11 +9007,61 @@ namespace
 	  "fresh shape with the same settings. Mountains already made stay as "
 	  "they are.",
 	  "", "editor#landscape-mode" },
+	{ "Preferences/Content Browser/Far Landscape Bake", "",
+	  "When the editor bakes a landscape's far tiles, and the distant proxies of "
+	  "the streaming cells (Streaming tab). Off: only the export does. "
+	  "Manual: with Bake Far Image in Tile Landscape and Bake Cell Proxies in the "
+	  "Streaming tab. Automatic: by itself, a "
+	  "few seconds after a landscape was last changed, and for the cell proxies "
+	  "every few seconds a cell's file changed; the editor pauses for the "
+	  "length of a far landscape bake.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Ridges##mountain", "Mountain Ridges",
+	  "How much of the relief is ridged: sharp crests with V-shaped valleys "
+	  "between them, the ridgelines wandering instead of running straight. At 0 "
+	  "the relief is the round noise of the landscape itself. Needs Roughness "
+	  "above 0 to show.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Erosion##mountain", "Mountain Erosion",
+	  "Lets flanks that are steeper than a scree slope (about 40 degrees) shed "
+	  "material downhill, so spikes and cliffs of the noise become the debris "
+	  "fans a real mountain has. Higher values run more passes. The peak still "
+	  "reaches Max Height and the rim stays where it is.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Terraces##mountain", "Mountain Terraces",
+	  "Cuts the height into this many level steps from the ground up to the "
+	  "peak, like rice terraces or the benches of a quarry. 0 turns it off.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Terrace Sharpness##mountain", "Terrace Sharpness",
+	  "How much of each step is a level bench. At 0 the slope stays as it was, "
+	  "at 1 the mountain is a staircase with steep risers.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Paths##mountain", "Mountain Paths",
+	  "How many trails lead from the rim of the area up to the summit, spread "
+	  "evenly round the mountain. Each is cut into the ground as a level bench "
+	  "and turns back on itself where the flank is steeper than Path Max Grade. "
+	  "0 makes none.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Path Width##mountain", "Path Width",
+	  "How wide the level bench of a path is, in metres. It blends into the "
+	  "slope over another half width on either side.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Path Max Grade##mountain", "Path Max Grade",
+	  "The steepest a path should climb, as rise over run: 0.3 is 30 cm up per "
+	  "metre walked. On a steeper flank the path traverses and turns back "
+	  "instead of going straight up. A low value gives long winding trails.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Create Path Splines##mountain", "Create Path Splines",
+	  "On: every path also becomes a Spline entity named Mountain Path that "
+	  "follows the trail, so a fence, a road or a script can use the line. "
+	  "They are created in the same undo step as the mountain.",
+	  "", "editor#landscape-mode" },
 	{ "Landscape/Clear Paint", "",
 	  "Throws away every painted layer weight, putting the whole landscape back "
 	  "on the first layer. It is one undo step, but it removes the entire "
 	  "weightmap rather than the last stroke — and it is what unlocks the "
-	  "weightmap resolution again.",
+	  "weightmap resolution again. Any Mix Groups are dropped with it, since "
+	  "their shares lived in the same weightmap.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Reset Sculpting", "",
 	  "Discards every sculpted height, so the landscape falls back to the shape "
@@ -7605,6 +9092,210 @@ namespace
 	  "16-bit heightmaps the way World Machine and Unreal exchange them, and "
 	  "JPEG, BMP, TGA at 8 bits. Same rules as Apply: black is 0 m, white is "
 	  "Height Scale, the sculpt is replaced, paint and foliage stay.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Enabled", "",
+	  "Switches the whole tile landscape off without losing its settings. Turning it off releases the pack file and every tile in memory.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Pack File", "",
+	  "The pack the landscape streams from (a .hlp file). Changing it opens the new pack at once; a path that cannot be opened is reported in the log and the landscape stays empty. Use an absolute path: the game opens it as written.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Browse...", "",
+	  "Picks an existing pack file for this landscape.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Load Radius", "",
+	  "How far around the camera the tiles are kept in memory, in metres. The tiles beyond are drawn from the coarse world that is always loaded. A larger radius needs more memory; the budget below cuts it down if it does not fit.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Memory Budget", "",
+	  "The most the decoded tiles may take, in megabytes. The load radius shrinks to fit rather than the budget being passed. The Streaming tab of the Profiler shows how much is used.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Height Min", "",
+	  "The height in metres of a stored value of 0. A pack made here writes the right number in; change it only for a pack that came from elsewhere.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Height Range", "",
+	  "The height in metres from a stored value of 0 to the highest (65535). The pack's own header wins when it has one, this is the fallback for older packs.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Texture Group", "",
+	  "The ground textures the landscape is drawn with: Mountains, Forest, Grassland or Desert, tiled in world coordinates, or flat layer colours. A group whose textures are not on this machine yet is drawn flat until they arrive.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Texture Metres", "",
+	  "How many metres one repeat of the ground texture covers.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Output File", "",
+	  "Where Generate, Migrate and Import write the pack. An existing file is replaced only when the build succeeds; a cancelled or failed build leaves it alone. When the build ends, the landscape points at this file.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Choose Output...", "",
+	  "Picks the file the next build writes.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Tile Size", "",
+	  "The edge of one tile in the packs made below. 512 m is right for large worlds. Smaller tiles suit small worlds: a 300 m island is one mostly empty 512 m tile, or nine 128 m tiles. A pack keeps the tile size it was made with.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Vertex Spacing", "",
+	  "The distance between two height samples in the packs made below. 1 m has four times the vertices of 2 m, and 0.5 m sixteen times; a tile takes about 2 and 7 times the memory (the paint stays at 4 m) and about 2 and 5 times the disk. The two lines below show what a tile costs and how much of the memory budget the load radius takes. Paint, water and foliage stay at 4 m. A pack keeps the spacing it was made with.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Tiles X", "",
+	  "How many tiles the generated world has from west to east. The line below the button shows the size in kilometres for the chosen Tile Size.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Tiles Z", "",
+	  "How many tiles the generated world has from north to south.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Seed", "",
+	  "The same seed and size always give the same world.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Octaves", "",
+	  "How many layers of noise the relief is made of. More octaves add finer detail and cost time to generate.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Generated Height Range", "",
+	  "The height in metres between the lowest and the highest ground of the generated world.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/100 km World", "",
+	  "Sets Tiles X and Z so the world is a little over 100 km on a side (196 tiles of 512 m). Generating it took 9 minutes and 3.6 GB of disk at 2 m between vertices on a fast Mac, and 23 minutes and 5.8 GB at 1 m (the disk depends on how rough the ground is).",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Generate Procedural World", "",
+	  "Builds a pack from the engine's noise: mountains, valleys, and layer paint by height and slope. It runs in the background with a progress bar and can be cancelled. Good for tests and as a starting point.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Bake Far Image", "",
+	  "Bakes the image the ground beyond the loaded tiles is drawn with, from the tiles as you edited them: the same bake the "
+	  "export runs, only the regions whose tiles changed are painted again. It runs in the background, the editor goes on. The "
+	  "result is kept in the project's Saved folder, where the next export finds it, and shows at once. Preferences decides "
+	  "whether it runs by itself after an edit.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Migrate Terrain to Tiles", "",
+	  "Cuts the scene's Terrain (its sculpted heights and painted layers) into tiles and writes them as a pack. The tiles keep the vertices the Terrain has (2 m, 1 m or 0.5 m) and are as small as the Terrain needs: a 300 m island is nine 128 m tiles. Tile Size and Vertex Spacing above do not apply here. The Terrain's south-west corner lands at the pack's origin. Its water is not carried over. The Terrain stays in the scene; hide or delete it once the tile landscape looks right.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Metres per Pixel", "",
+	  "How far apart the height map's pixels are on the ground. A 4097 pixel picture at 2 m covers 8 km.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Import Height Min", "",
+	  "The height in metres of a black pixel.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Import Height Range", "",
+	  "The height in metres from a black to a white pixel. A 16-bit picture keeps its full precision.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Flip File Rows", "",
+	  "For a tile set whose first row of files (y0) is the southern-most, as World Machine numbers them. The pictures themselves stay as they are.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Paint Layers from Shape", "",
+	  "Paints the ground layers from the heights: flat ground, steep rock and high ground. Off puts layer 0 everywhere. The paint can be changed afterwards.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Import Height Map File...", "",
+	  "Makes a pack from one height map picture: 16-bit PNG, PGM, or a square .r16/.raw as World Machine and Gaea export them. Pixels become height samples, Metres per Pixel apart.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Import Tiled Height Map Folder...", "",
+	  "Makes a pack from a folder of tiles named name_x0_y0.png (or .r16, .raw, .pgm), as World Machine and Gaea write a tiled build. The files are read as they are needed, so the set can be far larger than memory. A missing file is a hole at height 0; files of different sizes are refused.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Cancel Build", "",
+	  "Stops the build under way. The pack file that was being written is removed and the old one is left as it was.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Stream Tiles", "",
+	  "On: only the tiles within Load Radius of the camera are in memory, and far ground is drawn from the coarse levels. Off: every tile of the world is loaded and kept, whatever the camera does; the far levels are there all the same, so the picture does not change. Off works for worlds of up to 1024 tiles (16 km a side at 512 m tiles), because each loaded tile is a layer of the GPU atlas; a larger world says so in the log and stays unloaded until streaming is on again.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Paint Group", "",
+	  "On a landscape with mixed texture groups: the group whose layer the Paint brush paints. A stroke makes the ground under it that group's and paints the chosen layer of it, so Forest and Mossy Rock is one pick here and one in Paint Layer.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Foliage Layer", "",
+	  "Which foliage the brush works on. A layer of the landscape's Foliage component has a mask of its own, so trees can be cleared where the grass stays. All Layers paints the one mask every layer shares.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Foliage Target Density", "",
+	  "The density the Foliage brush pulls the painted mask toward: 0 thins the foliage out until none is left, 1 lets all of it stand, a value between leaves that share. Holding Ctrl always grows the foliage back fully.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Shape", "",
+	  "How the drag marks the Mountain tool's area. Circle: press at the centre and drag out to the rim. Rectangle: press at one corner and drag to the opposite one; the mountain fills the ellipse inside it.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Seed", "",
+	  "The number the Mountain tool's shape is made from. The same drag with the same seed and settings gives the same mountain. It counts up by one after every mountain, so the next one differs; type a seed back in to repeat one.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/New Mountain Seed", "",
+	  "Picks a random seed for the next mountain.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Erase Water", "",
+	  "On: the Water brush takes water away instead of painting it. Holding Ctrl turns the brush around for one stroke either way.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level from Ground", "",
+	  "On: a new lake's surface lies at the height of the ground where the stroke begins, plus the offset. Off: it lies at the height typed in Water Level. A stroke that begins on existing water always continues that water at its own level.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level Offset", "",
+	  "How far above the ground under the stroke's first point a new lake's surface lies, in metres.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Level", "",
+	  "The height of a new lake's surface in metres, when the level is not taken from the ground.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Bed Slope", "",
+	  "How steeply the dug bed sinks from the shore: metres down per metre away from the water's edge, until Water Depth is reached.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Bed Roughness", "",
+	  "How uneven the dug bed is: the share of its depth that a fixed noise adds or takes. 0 is a smooth bed.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Close Water Bed on Erase", "",
+	  "On: erasing water also gives back the ground the brush dug under it, so no dry pit is left.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Flow From Slope", "",
+	  "When a stroke ends, the water it painted gets a current that runs downhill along the ground under it, faster the steeper that is. The current is stored in the body's Flow (Water Physics, below) and switches that body's Flow From Slope on.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Follows Slope", "",
+	  "On: a stroke that starts on dry ground paints a stream, one sheet that lies on the ground and runs down the hill with it in a channel it digs itself, instead of flat water at one level. For a pond or a lake turn it off.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Paint Pebbles", "",
+	  "Also paints the material's Water layer (river-bed pebbles) while you paint water: the whole reach of the brush at full strength and a bank half as wide again fading out past it, so the shore is stony and the bed under the water too. On a world with mixed texture groups the pebbles go to the group picked as Paint Group in the Paint tab. Erasing water takes the pebbles away again, and only them: other painted layers stay. Greyed out when the landscape's material has no layer called Water (the auto landscape materials have one). By hand, the layer is the Water row of the Paint tab. One undo step takes it back together with the water.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Tile Brush", "",
+	  "What the Sculpt brush does. Hold the left button in the viewport to work; each press is one stroke and one step of Undo. Raise and Lower move the ground (Ctrl turns one into the other), Smooth evens it out, Flatten pulls it to the height where the stroke began, Roughen adds small bumps, Ramp draws a straight slope from where the stroke began to the cursor, Mountain grows one mountain in the area a drag marks, Stamp places a heightmap as an entity that can be moved afterwards. The pack itself is never changed: edits are kept in a file beside it (<pack>.edits), shown by every editor and game that opens the pack, and baked into the shipped pack by an export.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Dig Water Bed", "",
+	  "On: the Water tool also lowers the ground under the water it paints, so the lake gets a bed instead of lying on the surface. The ground is edited like with the sculpt tools and is saved with the tile edits.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Water Depth", "",
+	  "How deep the Water tool digs the bed below the lake's surface at most, in metres.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Stamp Height", "",
+	  "How many metres a white pixel of the heightmap adds where the Stamp tool places it. Negative digs. The brush radius plus falloff is half the stamp's edge. Each click makes a Landscape Stamp entity: select it in the Scene mode to move, turn or scale the stamp later; an export bakes all stamps into the shipped landscape.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Height", "",
+	  "How high the Mountain tool's peak rises above the ground, in metres. Negative digs a basin. Drag in the viewport to mark the mountain's foot (its outline is shown on the ground); it grows when the button is let go. The brush falloff is how softly it meets the ground.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Ridges", "",
+	  "How much of the mountain's relief is ridged: sharp crests with V-shaped valleys between them. At 0 it is the round noise of a plain hill.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Erosion", "",
+	  "Lets flanks steeper than a scree slope shed material downhill, so spikes of the noise become debris fans. Higher values run more passes.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Terraces", "",
+	  "Cuts the mountain's height into this many level steps from the ground up to the peak. 0 turns it off.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Paths", "",
+	  "How many trails lead from the foot of the mountain up to its summit, spread evenly round it. Each is cut into the ground as a level bench and turns back on itself where the flank is too steep. 0 makes none.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Path Width", "",
+	  "How wide the level bench of a mountain path is, in metres.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mountain Path Splines", "",
+	  "On: every path the Mountain tool cuts also becomes a Spline entity named Mountain Path that follows the trail. One Undo takes the mountain and its splines back together.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Brush Radius", "",
+	  "The radius of full strength, in metres. Radius plus falloff can be about 950 m at most: the brush works on a block of up to 4 x 4 tiles around the cursor, and the ring turns red where no block holds it.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Brush Falloff", "",
+	  "The width outside the radius over which the brush fades to nothing, in metres.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Brush Strength", "",
+	  "How fast the brush works: metres a second times twenty for Raise and Lower, the share a second for Smooth and Paint Layer. A change smaller than half a height step (shown below the buttons) is lost, because a tile stores heights in 16 bit.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Paint Layer", "",
+	  "The ground layer the Paint brush paints, by the name the landscape's material gives it (Auto is the automatic ground of a texture group; the next four are the group's own surfaces). A material without a Landscape Layer Blend node shows the twelve layers as numbers.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Mix Texture Groups", "",
+	  "On: the Paint tab can paint any of the four texture groups on this landscape; the group it has now stays what every unpainted spot is. The groups' shares are stored in every tile, so switching it is a job over the whole pack with a progress line (Undo does not take it back). Off again drops the shares and the landscape looks like its one group.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Fill World With Layer", "",
+	  "Covers the whole world with the picked layer: every tile of the pack is written again, with the edits so far in it. This is a job with a progress line, not a brush stroke, and Undo does not take it back. On a world with mixed texture groups the groups' shares stay.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Erase Foliage Everywhere", "",
+	  "Sets the picked foliage layer's mask to zero over the whole world (All Layers: the mask every layer shares), so nothing grows until it is painted back in. A job over every tile of the pack; Undo does not take it back.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Reset Foliage Mask", "",
+	  "Throws the picked foliage layer's painted mask away over the whole world, so the layer grows everywhere its rules allow again. A job over every tile of the pack; Undo does not take it back.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Save Tile Edits", "",
+	  "Writes the edited tiles to the file beside the pack. Saving the scene does the same.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Flip Z", "",
 	  "Mirrors the picture top-to-bottom before laying it over the ground. "
@@ -7737,8 +9428,37 @@ namespace
 	  "reaching up to the brush's radius plus falloff past the shore. "
 	  "It only ever lowers — a hole already deeper stays — and holding still "
 	  "does not dig on forever. "
+	  "With Follow Slope, a stream always digs a channel, with or without Dig "
+	  "Bed: the ground under it goes down a little deeper than the water, with "
+	  "steep banks, so the water does not stand over the slope. Dig Bed makes "
+	  "that channel deeper (Max Depth) and the banks gentler (Slope). No bank is "
+	  "shaved there. "
 	  "The eraser never digs. One undo step takes the water and the pit back "
 	  "together.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Flow From Slope##water", "Flow From Slope",
+	  "When a stroke ends, the water it painted gets a current that runs downhill "
+	  "along the ground under it, faster the steeper that is (still on level ground "
+	  "and in a bowl, up to 3 m/s on a steep slope). The current is stored in the "
+	  "body's Flow (Water Physics) and switches that body's Flow From Slope on. "
+	  "Off: a stroke never switches it on, so the Flow you set stays. A body "
+	  "that already follows the ground keeps doing so until you turn that off in "
+	  "its Water Physics.",
+	  "", "editor#landscape-mode" },
+	{ "Landscape/Follow Slope##water", "Follow Slope",
+	  "Water stays flat, so a stroke dragged down a hillside would only grow an ever "
+	  "deeper wedge hanging in the air over the slope. With this on, a stroke that "
+	  "starts on dry ground paints a stream: one smooth sheet that lies on the ground, "
+	  "Above Ground deep, runs down the hill with it and thins out at its edges, in a "
+	  "channel it digs for itself so the water does not stand over the slope. Its "
+	  "current at every point is the way the ground falls there, faster the steeper it "
+	  "is, and you see it in the ripples and the streaks along the water. On level "
+	  "ground the same water stands still, so a stroke that runs on over the foot of "
+	  "the hill is one body without a seam. A stroke that starts on water that is "
+	  "already there leaves that water as it is, and a stream that runs into a lake "
+	  "joins it. For a pond or a lake with a level of its own, turn this off. With Dig "
+	  "Bed on, the channel can be deeper (see Dig Bed). One undo step still takes the "
+	  "whole stroke back.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Close Bed on Erase##water", "Close Bed on Erase",
 	  "When the eraser dries ground the brush dug (Dig Bed), that ground is raised "
@@ -7769,8 +9489,8 @@ namespace
 	  "How many cells per side the landscape's water is stored in, from 32 to "
 	  "2048, stretched over the whole landscape. The cell size is shown under "
 	  "it: a shore can only be as fine as that, so a large landscape wants more "
-	  "cells for small ponds. Type a number and press Enter (or click away): it "
-	  "is applied then, not on every digit, keeping the shape of what is "
+	  "cells for small ponds. Drag it, or double-click and type: it "
+	  "is applied when you let go, not on every step, keeping the shape of what is "
 	  "painted; one undo step.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/To Lake", "",
@@ -7795,7 +9515,8 @@ namespace
 	{ "Landscape/Clear All Water", "",
 	  "Removes every body of water from the landscape — painted ponds and "
 	  "spline lakes alike. The ground is not touched, and the grid resolution "
-	  "stays. One undo step.",
+	  "stays. One undo step. On a tile world it is a job over every tile of "
+	  "the pack (the water's cells are in the tiles) and Undo does not take it back.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Physics##wphys", "Water Physics",
 	  "What this body of water does to a body in it: it lifts the light ones, "
@@ -7836,6 +9557,13 @@ namespace
 	  "in the water is pulled toward it through the drag, so a river carries what "
 	  "floats on it; there is no force beyond that, and the waves of the water "
 	  "material do not follow it. Rings travel with it. 0 is still water.",
+	  "", "systems#water-physics" },
+	{ "Landscape/Flow From Slope##wphysauto", "Water Flow From Slope",
+	  "On: when the water brush finishes a stroke on this body, it works out the "
+	  "current from the ground under the water: downhill, as fast as the slope is "
+	  "steep (still below about 2 degrees, 3 m/s from about 35 degrees), and writes it "
+	  "into Flow. A pond in a bowl stays still. Off (the default): Flow is yours and "
+	  "painting never changes it. Sculpting afterwards does not recompute it.",
 	  "", "systems#water-physics" },
 	{ "Landscape/Splash##wphys", "Water Splash",
 	  "How strong the rings are that a body makes in this water when it falls in, "
@@ -8078,6 +9806,79 @@ namespace
 	  "No block compression: RGBA8 with the mip chain baked in. The exact "
 	  "pixels, at roughly four to eight times the size of a compressed texture.",
 	  "", "export#overview" },
+	{ "Export/Pack only referenced assets", "Pack only referenced assets",
+	  "Leave out every asset the game never reaches. The game starts from the "
+	  "startup scene, the scenes something loads, the project manifest, "
+	  "GameInstance and the scripts, and follows what they name: a scene's "
+	  "meshes and their materials and textures, a widget's textures, a "
+	  "graph's classes. Reaching is transitive from those starting points: a "
+	  "mesh that names a material is no reason to keep either when nothing "
+	  "reachable names the mesh. The engine's own needs (input actions, "
+	  "player classes, struct and enum types, weather sounds, layer meshes) "
+	  "always stay. A script that builds a path at run time cannot be "
+	  "followed: list it under Always include. The export log lists what "
+	  "was left out. Saved in the profile.",
+	  "", "export#overview" },
+	{ "Export/Compress texture arrays", "Compress texture arrays",
+	  "Also block-compress texture arrays: the Auto landscape's albedo, normal "
+	  "and mask arrays, about 110 MB each as RGBA8 and by far the largest part "
+	  "of an exported game. They shrink to a quarter, in the pak and in video "
+	  "memory, at the same quality as every other compressed texture. The GI "
+	  "keeps its landscape colours: they are baked into the pak from the "
+	  "uncompressed pixels. Switch it off to ship the arrays as RGBA8. "
+	  "Needs a texture compression other than None. Saved in the profile.",
+	  "", "export#overview" },
+	{ "Export/Bake textures onto meshes", "Bake textures onto meshes",
+	  "A mesh with several materials that only show textures (a plain PBR set: "
+	  "base color, metal/rough/occlusion, normal map, emissive) is exported on ONE "
+	  "material with atlas textures, so it draws in one call with one set of "
+	  "texture binds, and the source materials and textures leave the pak. Each mesh "
+	  "decides in the Mesh Viewer (Export bake) whether and how: Merge textures "
+	  "copies the texels unchanged, One UV texture resamples and resolves tiling "
+	  "and may make the atlas larger. A mesh that an entity in an exported scene "
+	  "draws with a material of its own (a Material component override, whole mesh "
+	  "or one slot) is left as it is, because the override would read its texture "
+	  "through the atlas UVs. The scan covers every scene (placed prefabs are "
+	  "plain entities there) and the component body of every HorizonCode class. "
+	  "A material a script assigns at run time is not seen: switch Export bake "
+	  "off in the Mesh Viewer for such a mesh. Needs Pack only referenced "
+	  "assets. Saved in the profile.",
+	  "", "export#overview" },
+	{ "Export/Bake far landscape", "Bake far landscape",
+	  "Far terrain is drawn from a picture instead of from the landscape's material. "
+	  "A Tile Landscape gets a far image: one picture of the whole world, what "
+	  "its layer blend comes to, written into the shipped copy of its pack and read "
+	  "with one texture access for all ground beyond the streamed tiles. It is made "
+	  "in regions of 8 x 8 tiles and only the regions whose tiles changed since the "
+	  "last export are made again (the last result is kept under Saved/LandscapeFar); "
+	  "the export log's cook step says how many were baked and how many unchanged. "
+	  "Saved in the profile.",
+	  "", "export#overview" },
+	{ "Export/Bake streaming cell proxies", "Bake streaming cell proxies",
+	  "A scene with a Tile Landscape and streaming cells (Streaming tab, Split into Cells) ships the "
+	  "landscape's pack as a loose file in the game's data folder (Landscape/<name>.pack), and the "
+	  "exported scene names that copy. With this on, the export also merges the static meshes of every "
+	  "cell (visible, no skeleton, no animator, no moving body) into one distant proxy per cell and "
+	  "appends them to the shipped copy of the pack: while a cell is not built yet, or has been unloaded, "
+	  "its proxy stands in as a plain silhouette in the right place and size, drawn with the default "
+	  "material. A cell is capped at 20 000 triangles and 4 000 instances, the biggest first. Your "
+	  "project's own pack is never changed. Off: the pack is still shipped, without proxies. Saved in "
+	  "the profile.",
+	  "", "export#overview" },
+	{ "Export/Far landscape budget (MB)", "Far landscape budget (MB)",
+	  "What the far image of a Tile Landscape may cost in the shipped pack, in "
+	  "megabytes. When the picture the screen would want does not fit, it is made "
+	  "coarser until it does. Saved in the profile.",
+	  "", "export#overview" },
+	{ "Export/Match the game's backend", "Match the game's backend",
+	  "Bake the precompiled material shaders for the one graphics backend the "
+	  "exported game runs: the one the project's Render Defaults name, else the "
+	  "platform's default (Metal on macOS, OpenGL elsewhere). The other "
+	  "backends' variants would only be dead weight in the pak. Switch it off "
+	  "to pick the backends by hand, for a build that may run on several. A "
+	  "game that ends up on a backend without baked shaders compiles them on "
+	  "first use, as it does with none selected. Saved in the profile.",
+	  "", "export#overview" },
 	{ "Export/Texture quality", "Texture quality",
 	  "How hard the encoder works on each texture. Fast is what every export "
 	  "did before this existed; Balanced tries every block partition; High adds "
@@ -8188,6 +9989,12 @@ namespace
 	  "squares on the ground, coloured by what the game would load, keep or drop "
 	  "from the editor camera, and the load and unload radius around it.",
 	  "", "editor#profiler" },
+	{ "Profiler/Show the tiles in the Scene window", "",
+	  "The same switch as Show > Landscape Tiles in the Scene window: the tile "
+	  "landscape's tiles on the ground, coloured like the map below (resident, "
+	  "loading, kept, just dropped), and the load and keep radius around the "
+	  "editor camera.",
+	  "", "editor#profiler" },
 	{ "Profiler/Split into Streaming Cells", "",
 	  "Moves the scene's placed things (meshes, point and spot lights, static "
 	  "bodies, decals, placed prefabs, particle systems, skeletal meshes and "
@@ -8204,6 +10011,16 @@ namespace
 	  "Loads every cell of a split scene back into it as ordinary entities and "
 	  "drops the cell list, so the scene is one piece again and everything in it "
 	  "can be edited. Split again when done. One undo step; save to keep it.",
+	  "", "editor#profiler" },
+	{ "Profiler/Bake Cell Proxies", "",
+	  "Bakes what Play and the game draw for a streaming cell that is not built: "
+	  "the static meshes of the cell merged into one simple mesh, coloured like "
+	  "the materials, drawn out to a few kilometres while the real objects stay "
+	  "unloaded. The file reading and the merge run on worker threads, the "
+	  "editor goes on. Only cells whose file changed are baked again; the result "
+	  "is kept in the project's Saved folder. A changed mesh or material is not "
+	  "seen: split again to bake those cells. Preferences > Far Landscape Bake "
+	  "decides whether this runs by itself.",
 	  "", "editor#profiler" },
 	{ "Profiler/Fit", "",
 	  "Resets the timeline's zoom and pan so the whole capture fits the view "
@@ -8629,6 +10446,31 @@ namespace
 	  "overrides all slots for that entity alone. Cmd/Ctrl+Z steps back over "
 	  "slot changes while this tab is hovered.",
 	  "", "editor#asset-editors" },
+	{ "Mesh Viewer/Vertex colors", "Vertex colors",
+	  "Export bake. For a mesh whose materials only show textures, the export "
+	  "samples each texture at every vertex and stores the color in the mesh, so "
+	  "the material needs no texture lookup at run time and the texture can drop "
+	  "out of the pak. It looks right on a dense mesh or a smooth texture and "
+	  "blurs detail on coarse low-poly. Applied only when the export targets "
+	  "OpenGL and/or Metal; off by default. Does nothing in the editor. At most "
+	  "one bake form is applied per mesh, in the order Vertex colors, Merge "
+	  "textures, One UV texture. Saved in the mesh asset.",
+	  "", "editor#asset-editors" },
+	{ "Mesh Viewer/Merge textures", "Merge textures",
+	  "Export bake. A mesh with several simple texture-only materials gets one "
+	  "material and one atlas texture, so it draws in one call with one texture "
+	  "bind. Lossless: only when every UV lies inside the 0..1 tile, the source "
+	  "texels are copied unchanged. On by default. Does nothing in the editor. "
+	  "Saved in the mesh asset.",
+	  "", "editor#asset-editors" },
+	{ "Mesh Viewer/One UV texture", "One UV texture",
+	  "Export bake. The textures of all simple texture-only sections are "
+	  "resampled into a single texture over the mesh's own UVs, with tiling "
+	  "baked out. The texture can end up larger than the sources (it is capped "
+	  "at 4096 per side) but the mesh draws in one call. Used when Merge "
+	  "textures does not apply, for example because the UVs tile. On by "
+	  "default. Does nothing in the editor. Saved in the mesh asset.",
+	  "", "editor#asset-editors" },
 	{ "Mesh Viewer/Clip:", "Preview Clip",
 	  "An animation clip to pose this skeleton with, dropped from the Content "
 	  "Browser. Empty leaves it in its bind pose. Choosing one is preview state on "
@@ -8842,8 +10684,8 @@ namespace
 	  "", "horizoncode#functions" },
 	{ "Script Variable/Save Game", "",
 	  "Part of the savegame. When an entity running this class has a Save State "
-	  "component, entity.saveState writes this variable's value into the active "
-	  "save and entity.applySavedState sets it back, by name. Unticked variables "
+	  "component, Storage.SaveGame.saveEntityState writes this variable's value into "
+	  "the active save and applyEntityState sets it back, by name. Unticked variables "
 	  "are never saved. An Object variable cannot be ticked: a reference points "
 	  "at something that exists only in this run — save a name or an id "
 	  "instead.",
@@ -9140,34 +10982,21 @@ namespace
 	  "a renamed or moved scene cannot leave a path behind that no longer points "
 	  "anywhere.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Animation", "Animation",
+	{ "Node Parameter/Clip", "Clip",
 	  "Which of the widget's animations this call plays or asks about, picked "
 	  "from the ones it actually has — its own and the ones its embedded "
 	  "components brought with them. A typed name that does not match plays "
 	  "nothing and says nothing, which is the whole reason this is a list.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Direction", "Direction",
-	  "Which way the animation runs: forwards, backwards, or out and back. "
-	  "Backwards reads the same animation from its end, so \"the way it came in, "
-	  "in reverse\" is a setting rather than a second animation to maintain. "
-	  "Ping Pong takes twice as long, and with Loop it is the shape every "
-	  "breathing animation has.",
-	  "", "horizoncode#palette" },
-	{ "Node Parameter/Easing", "Easing",
-	  "The curve the value travels along. Out curves land softly, In curves "
-	  "leave softly, In Out does both, and Out Back overshoots and settles, "
-	  "which is what makes a dialog land instead of arrive.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/Element", "Element",
 	  "Which element of this widget the call acts on, by the name it carries in "
 	  "the Designer. Only named elements are offered: a name is what a graph can "
 	  "hold on to, and an element without one is the asset's private business.",
 	  "", "horizoncode#palette" },
-	{ "Node Parameter/Property", "Property",
-	  "Which property of the element named beside it. The list follows that "
-	  "element, so picking another one changes what is on offer — and on an "
-	  "Animate call it holds only what can be moved: a number, a colour, a "
-	  "point.",
+	{ "Node Parameter/Name", "Name",
+	  "Which element of this widget, by the name it carries in the Designer, or "
+	  "on Call Widget Function which of its public functions. Only named elements "
+	  "are offered: a name is what a graph can hold on to.",
 	  "", "horizoncode#palette" },
 	{ "Node Parameter/List", "List",
 	  "Which list this call drives. Only ListView elements are offered, because "
@@ -9423,6 +11252,14 @@ namespace
 	  "On: every member sees the session and can join it without an invitation. "
 	  "Off: only the members you invite can join. Can be changed while hosting.",
 	  "", "collaboration" },
+	{ "Team/Stop Hosting", "",
+	  "Ends the session you host. Everyone in it is disconnected, and the team "
+	  "stops seeing it.",
+	  "", "collaboration" },
+	{ "Team/Invite Again", "",
+	  "Sends the invitation to your session again, for a member who missed or "
+	  "dismissed the first one.",
+	  "", "collaboration" },
 	{ "Team/Host Session", "",
 	  "Starts a collaboration session through the team server and announces it "
 	  "to the team. Nobody needs an address or a join code: the session is found "
@@ -9482,7 +11319,7 @@ namespace
 	  "No colour of your own: the team shows you in grey, and in a session the "
 	  "host picks a free colour for you.",
 	  "", "collaboration" },
-	{ "Team/Custom", "",
+	{ "Team/Custom", "Custom colour",
 	  "Any colour, not just the presets. The team sees it shortly after you stop "
 	  "changing it. Two members may have the same colour; in a session the host "
 	  "gives one of them another if they collide.",
@@ -9570,6 +11407,10 @@ namespace
 	  "Commit and push in one step, commit everything even though some files are "
 	  "ticked, or fold what is staged into the last commit.",
 	  "", "" },
+	{ "Team Sync/Open Team Settings", "",
+	  "Opens Preferences, Team, where you sign in to the team this project "
+	  "belongs to.",
+	  "", "collaboration" },
 	{ "Team Sync/Sync Now", "",
 	  "Sends every change in the project folder that the team server does not have "
 	  "yet, and fetches what the others saved. Every save in the editor does this "
@@ -9587,6 +11428,67 @@ namespace
 	  "they differ in different places; where both changed the same thing, and for "
 	  "graphs and binary assets, your version wins and the team's is kept on the "
 	  "server's horizon-conflicts branch.",
+	  "", "" },
+	{ "Team Sync/Branch", "",
+	  "Which version of the project you work on: the project itself (main) or one of its branches. "
+	  "Switching makes your folder exactly that version; it waits until your changes are on the team server. "
+	  "Only you switch; the others stay where they are.",
+	  "", "" },
+	{ "Team Sync/Create Branch", "",
+	  "Makes a branch of the project as it is now on the team server and switches you to it. Your saves then "
+	  "go to the branch until you merge it back.",
+	  "", "" },
+	{ "Team Sync/Merge into Project", "",
+	  "Switches you back to the project and has the team server apply everything the branch changed since it "
+	  "was made, merged with what changed meanwhile like any save. Where both changed the same thing, the "
+	  "branch's version wins and the other is kept to resolve.",
+	  "", "" },
+	{ "Team Sync/Resolve", "",
+	  "Opens this conflict: your version and the one in the project side by side, and you pick or merge.",
+	  "", "" },
+	{ "Team Sync/Restore", "",
+	  "Puts the whole project back to this revision and saves that for the team as a new revision. "
+	  "Nothing in the history is lost; the state from before can be restored the same way.",
+	  "", "" },
+	{ "Team Sync/Cancel", "",
+	  "Leaves everything as it is.",
+	  "", "" },
+	{ "Team Sync/Pick", "",
+	  "Which side this changed block keeps: Yours (your save that lost), Theirs (what the project has now) or Both (yours, then theirs).",
+	  "", "" },
+	{ "Team Sync/All Yours", "",
+	  "Takes your side for every changed block.",
+	  "", "" },
+	{ "Team Sync/All Theirs", "",
+	  "Takes the project's side for every changed block, as it is now.",
+	  "", "" },
+	{ "Team Sync/Use This Result", "",
+	  "Writes the merged file into the project and saves it for the team. Only when the result is still valid "
+	  "(a scene or settings file must stay JSON).",
+	  "", "" },
+	{ "Team Sync/Keep Theirs", "",
+	  "Keeps the project's version as it is and closes the conflict. Your version stays on the team server.",
+	  "", "" },
+	{ "Team Sync/Use Yours", "",
+	  "Puts your version back into the project and saves it for the team; theirs stays on the team server.",
+	  "", "" },
+	{ "Team Sync/Use the Team Server...", "",
+	  "Lets the team server you are signed in to keep this project's history instead of git. "
+	  "Every save then goes there and is merged with the others' saves; nothing is committed, "
+	  "pulled or pushed by hand. Asks for the project's name on the server first.",
+	  "", "" },
+	{ "Team Sync/Switch to the Team Server", "",
+	  "Writes the switch into Config/ProjectSettings.json (everyone who gets the project switches "
+	  "with it) and starts syncing. If the project does not exist on the server yet, a team admin "
+	  "creates it with this copy from the view that follows.",
+	  "", "" },
+	{ "Team Sync/Switch Back to Git...", "",
+	  "Stops sending this project's saves to the team server and uses the local git repository "
+	  "again. Not while a collaboration session is running.",
+	  "", "" },
+	{ "Team Sync/Switch to Git", "",
+	  "Writes the switch back into Config/ProjectSettings.json. The local repository picks up where "
+	  "it stopped; the team server keeps the history it has.",
 	  "", "" },
 	{ "Team Sync/Create Project on Team Server", "",
 	  "Team admins only. Creates this project on the team server and uploads the "
@@ -9717,13 +11619,13 @@ namespace
 	{ "Source Control/Copy Install Command", "Copy the install command",
 	  "Puts the command shown above on the clipboard, to run in your own "
 	  "terminal. This is the way when the editor cannot install git itself, for "
-	  "example on Linux without a graphical password prompt. Press Recheck "
-	  "afterwards; no restart is needed.",
+	  "example on Linux without a graphical password prompt. For Git LFS it is "
+	  "the Git LFS command. Press Recheck afterwards; no restart is needed.",
 	  "", "editor#preferences" },
 	{ "Source Control/Download Page", "Download Page",
 	  "Opens git's download page for this system in a browser, for installing it "
 	  "by hand. On Windows without winget this is the Git for Windows installer, "
-	  "which brings Git LFS along.",
+	  "which brings Git LFS along. For Git LFS alone it opens git-lfs.com.",
 	  "", "editor#preferences" },
 	{ "Source Control/Install Git LFS", "Install Git LFS",
 	  "Installs Git LFS the same way: winget on Windows, Homebrew on macOS, the "
@@ -9732,14 +11634,6 @@ namespace
 	  "drag down every version of every asset. Where the editor cannot install it "
 	  "(Apple's Command Line Tools have no LFS), the command to run yourself is "
 	  "shown instead.",
-	  "", "editor#preferences" },
-	{ "Source Control/Copy LFS Command", "Copy the Git LFS command",
-	  "Puts the Git LFS install command on the clipboard, to run in your own "
-	  "terminal. Press Recheck afterwards rather than restarting.",
-	  "", "editor#preferences" },
-	{ "Source Control/git-lfs.com", "git-lfs.com",
-	  "Opens the Git LFS home page, where it can be downloaded and installed by "
-	  "hand.",
 	  "", "editor#preferences" },
 
 	// ── The issue reporter ───────────────────────────────────────────────────
@@ -9840,7 +11734,7 @@ namespace
 	  "", "collaboration#overview" },
 	{ "panel.team", "Team",
 	  "Your team on the team server: members and who is online, the sessions "
-	  "they host, invitations. Signing in is in Preferences ▸ Team or right here.",
+	  "they host, invitations. Signing in is in Preferences » Team or right here.",
 	  "", "collaboration" },
 	{ "panel.source-control", "Source Control",
 	  "Git for the whole project, large assets included: what has changed, what to "
@@ -9937,11 +11831,13 @@ namespace
 		// The target-folder dialog of "Import to Project...", raised from the same
 		// context menu.
 		{ "Import to Project/", "editor-interface", "Editor Interface", "Content Browser" },
+		{ "Generate LODs/",     "editor-interface", "Editor Interface", "Content Browser" },
 		{ "New Asset/",        "editor-interface", "Editor Interface", "Creating assets" },
 		{ "Console/",          "editor-interface", "Editor Interface", "Console" },
 		{ "Audio Mixer/",      "editor-interface", "Editor Interface", "Audio Mixer" },
 		{ "Undo History/",     "editor-interface", "Editor Interface", "Undo History" },
 		{ "Watch/",            "editor-interface", "Editor Interface", "Watch" },
+		{ "Stamp Heightmap/",  "editor-interface", "Editor Interface", "Stamp Heightmap" },
 		{ "Task Board/",       "editor-interface", "Editor Interface", "Task Board" },
 		{ "Planner/",          "editor-interface", "Editor Interface", "Planner" },
 		{ "Notifications/",    "editor-interface", "Editor Interface", "Notifications" },
@@ -9993,6 +11889,7 @@ namespace
 		{ "settings.",       "editor-settings", "Settings Reference", "Preferences" },
 		{ "Source Control/", "editor-settings", "Settings Reference", "Source control setup" },
 		{ "Tool Status/",    "editor-settings", "Settings Reference", "Tool status" },
+		{ "Hardware/",       "editor-settings", "Settings Reference", "Hardware" },
 		// The palette's element types get their own section of the UI chapter:
 		// "what can I put on a page" is the first question somebody has, and it
 		// deserves a list rather than being scattered through the designer's
@@ -10008,8 +11905,10 @@ namespace
 		{ "Anti-Cheat/",      "editor-settings", "Settings Reference", "Project: anti-cheat" },
 		{ "Multiplayer/",      "editor-settings", "Settings Reference", "Project: multiplayer" },
 		{ "Render Defaults/",  "editor-settings", "Settings Reference", "Project: render defaults" },
+		{ "Quality/",          "editor-settings", "Settings Reference", "Project: quality" },
 		{ "Shadows/",          "editor-settings", "Settings Reference", "Project: shadows" },
-		{ "Physics/",          "editor-settings", "Settings Reference", "Project: physics" },
+		{ "Virtual Texture/",  "editor-settings", "Settings Reference", "Project: virtual texture" },
+		{ "Physics/",         "editor-settings", "Settings Reference", "Project: physics" },
 		{ "Audio Buses/",      "editor-settings", "Settings Reference", "Project: audio buses" },
 		{ "Permissions/",    "editor-settings", "Settings Reference", "Project permissions" },
 		{ "Fonts/",          "editor-settings", "Settings Reference", "Project fonts" },
@@ -10038,6 +11937,9 @@ namespace
 		{ "UI Widget/",      "editor-ui", "UI Designer", "Widget properties" },
 		{ "UI Graph/",       "editor-ui", "UI Designer", "Widget logic" },
 		{ "UI Theme Preview/", "editor-ui", "UI Designer", "Previewing a theme" },
+		{ "UI State Preview/", "editor-ui", "UI Designer", "Previewing a state" },
+		{ "UI Widget Effects/", "editor-ui", "UI Designer", "State effects" },
+		{ "UI Widget Bindings/", "editor-ui", "UI Designer", "Bindings" },
 		{ "UI Align/",       "editor-ui", "UI Designer", "Lining widgets up" },
 		{ "UI Timeline/",    "editor-ui", "UI Designer", "The timeline" },
 		{ "UI Graph Node/",  "editor-ui", "UI Designer", "Nodes in the graph" },
@@ -10075,6 +11977,7 @@ namespace
 		{ "Mesh Viewer/",               "editor-animation", "Animation Editors", "Mesh viewer" },
 		{ "Notify Timeline/",           "editor-animation", "Animation Editors", "Notify timeline" },
 		{ "Bone Mask Editor/",          "editor-animation", "Animation Editors", "Bone mask editor" },
+		{ "Camera Shake Editor/",       "editor-animation", "Animation Editors", "Camera shake editor" },
 		{ "Blend Space Editor/",        "editor-animation", "Animation Editors", "Blend space editor" },
 		{ "Sequencer/",                 "editor-animation", "Animation Editors", "Sequencer" },
 		{ "sequencer.",                 "editor-animation", "Animation Editors", "Sequencer" },
@@ -10110,15 +12013,15 @@ namespace
 	// editor.
 	constexpr const char* kComponentScopes[] = {
 		"Transform", "Transform 2D", "Mesh", "Skeletal Mesh", "Material", "Light",
-		"Decal", "Rope", "Spline", "Trail", "Rigid Body", "Collider", "Joint", "Character Controller", "Movement",
+		"Decal", "Rope", "Spline", "Trail", "Water Obstacle", "Rigid Body", "Collider", "Joint", "Character Controller", "Movement",
 		"Replication",
-		"Camera", "Camera Rig", "Script", "Terrain", "Foliage", "Nav Mesh",
+		"Camera", "Camera Rig", "Script", "Terrain", "Tile Landscape", "Landscape Stamp", "Foliage", "Nav Mesh",
 		"Nav Agent", "Audio Source", "Audio Listener", "Animator", "Animator Blend",
 		"Animator State Machine", "Root Motion", "Animation Layers",
 		"Inverse Kinematics",
 		"Property Animator", "Sequence Player", "Particle System",
-		"Save State", "Streaming", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
-		"UI Text", "UI Image", "UI Button",
+		"Save State", "Streaming", "Mobility", "Tags", "LOD", "Environment", "Weather", "UI Canvas", "UI Element",
+		"UI Text", "UI Image", "UI Button", "World Widget",
 	};
 
 	// The current section, as a stack. A vector rather than one string because

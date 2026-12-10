@@ -29,6 +29,7 @@ namespace
 		{ "Rope",                   "rope" },
 		{ "Spline",                 "spline" },
 		{ "Trail",                  "trail" },
+		{ "Water Obstacle",         "waterObstacle" },
 		{ "Rigid Body",             "rigidbody" },
 		{ "Collider",               "collider" },
 		{ "Joint",                  "joint" },
@@ -42,6 +43,8 @@ namespace
 		{ "Script",                 "script" },
 		{ "Terrain",                "terrain" },
 		{ "Foliage",                "foliage" },
+		{ "Tile Landscape",         "landscapeWorld" },
+		{ "Landscape Stamp",        "landscapeStamp" },
 		{ "Nav Mesh",               "navmesh" },
 		{ "Nav Agent",              "navagent" },
 		{ "Audio Source",           "audiosource" },
@@ -56,6 +59,7 @@ namespace
 		{ "Sequence Player",        "sequenceplayer" },
 		{ "Particle System",        "particlesystem" },
 		{ "Save State",             "saveState" },
+		{ "Tags",                   "tags" },
 		{ "Streaming",              "streaming" },
 		{ "LOD",                    "lod" },
 		{ "Environment",            "environment" },
@@ -65,6 +69,7 @@ namespace
 		{ "UI Text",                "uitext" },
 		{ "UI Image",               "uiimage" },
 		{ "UI Button",              "uibutton" },
+		{ "World Widget",           "worldwidget" },
 	};
 }
 

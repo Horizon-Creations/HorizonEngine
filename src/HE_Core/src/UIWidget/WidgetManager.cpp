@@ -2,6 +2,8 @@
 #include <HorizonCode/HcCompiledLoader.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
+#include <MaterialGraph/MaterialGraph.h>   // matGlslUsesTime
+#include <MaterialGraph/UIEffectMaterials.h>   // the material behind an element's state effects
 #include <Renderer/UIFont.h>
 #include <UIWidget/UIShortcut.h>  // a menu entry's chord, parsed out of its text
 #include <UIWidget/UILayoutScope.h>  // one layout pass per widget in extract and the hit test
@@ -10,6 +12,7 @@
 #include <cmath>      // std::abs — the border stamp compares rects
 #include <functional> // std::function — the tab order walks the tree recursively
 #include <limits>     // the sort key an un-indexed element gets in the tab order
+#include <mutex>      // the element-handle table (elementHandle)
 
 namespace
 {
@@ -191,7 +194,7 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		m_visualDirty = true;
 		// Asset-path properties change what the element draws with — re-resolve
 		// immediately so the set is visible this frame, not on the next reload.
-		if (prop == "Material" || prop == "Font")
+		if (HE::uiPropChangesAssets(prop))
 			refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
@@ -216,7 +219,7 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 		if (!e || !w) return;
 		e->setPropAny(prop, HE::uiHcValueToProp(v, e->getPropAny(prop).type));
 		m_visualDirty = true;
-		if (prop == "Material" || prop == "Font") refreshElementAssets(*w, *e);
+		if (HE::uiPropChangesAssets(prop)) refreshElementAssets(*w, *e);
 		afterScriptWrite(*w, *e, prop);
 	};
 	// "Self" for an EMBEDDED widget is that widget, not the whole page it sits
@@ -237,46 +240,245 @@ HorizonCode::HostBindings WidgetManager::makeBindings()
 				if (HE::UIElement* ref = w->tree.find(em.rootElem)) ref->visible = vis;
 	};
 	b.showSelf = [setSelfVisible](HorizonCode::InstanceId id){ setSelfVisible(id, true); };
+	// An Event node's Element pin: the handle of the element in the host tree,
+	// so it equals what Get Widget Element answers for the same name.
+	b.elementHandle = [this](HorizonCode::InstanceId id, int elem) -> int
+	{
+		const int widget = widgetIdForScript(id);
+		return widget && elem ? static_cast<int>(elementHandle(widget, hostElementId(id, elem))) : 0;
+	};
+	b.onEvent = [this](HorizonCode::InstanceId id, const char* event, int elem, const HorizonCode::Value& arg)
+	{
+		if (!m_scriptEventSink) return;
+		const int widget = widgetIdForScript(id);
+		if (!widget) return;
+		m_scriptEventSink(widget, elem ? elementHandle(widget, hostElementId(id, elem)) : 0u, event, arg);
+	};
 	b.hideSelf = [setSelfVisible](HorizonCode::InstanceId id){ setSelfVisible(id, false); };
 	return b;
+}
+
+// The in-memory material instances that hold an element's own parameter values
+// (resolveElementAssets) all live under this path.
+static const std::string kUiParamInstancePrefix = "mem://ui-material-params/";
+// …and the ones kept per element (resolveElementAssets' ownKey).
+static const std::string kUiOwnMaterialPrefix = "mem://ui-own/";
+
+// A parameter the element does NOT set stays the material's: a script that
+// changes it on the material at runtime (setMaterialParam) must still reach an
+// element that fixed some other parameter. Nothing tells an instance that its
+// parent's values moved, so the widget tick copies them. True when one changed.
+static bool followMaterialOfParamInstance(ContentManager& content, HE::UUID id)
+{
+	MaterialAsset* inst = content.getMaterialMutable(id);
+	if (!inst || (inst->path.compare(0, kUiParamInstancePrefix.size(), kUiParamInstancePrefix) != 0 &&
+	              inst->path.compare(0, kUiOwnMaterialPrefix.size(), kUiOwnMaterialPrefix) != 0)) return false;
+	const MaterialAsset* parent = content.getMaterial(content.idForPath(inst->parentMaterialPath));
+	if (!parent) return false;
+	// The parent was regenerated (other parameters, other shader): the full sync.
+	if (parent->graphParamNames != inst->graphParamNames
+	    || parent->shaderParamData.size() != inst->shaderParamData.size())
+	{
+		content.syncMaterialInstance(id);
+		return true;
+	}
+	bool changed = false;
+	for (size_t i = 0; i < inst->graphParamNames.size() && i * 4 + 3 < inst->shaderParamData.size(); ++i)
+	{
+		const auto& own = inst->instanceOverriddenParams;
+		if (std::find(own.begin(), own.end(), inst->graphParamNames[i]) != own.end()) continue;
+		for (size_t k = i * 4; k < i * 4 + 4; ++k)
+			if (inst->shaderParamData[k] != parent->shaderParamData[k])
+			{
+				inst->shaderParamData[k] = parent->shaderParamData[k];
+				changed = true;
+			}
+	}
+	return changed;
 }
 
 void WidgetManager::refreshElementAssets(Instance& w, HE::UIElement& e)
 {
 	if (!m_content) return;
-	// Material path → UUID.
-	if (e.material.empty())
-		w.materials.erase(e.id);
-	else
+	std::string ownKey;
+	if (!m_ownMaterialKey.empty()) ownKey = m_ownMaterialKey + "#" + std::to_string(e.id);
+	const HE::UUID mid = resolveElementAssets(*m_content, e, ownKey.empty() ? nullptr : &ownKey);
+	if (mid == HE::UUID{}) w.materials.erase(e.id);
+	else                   w.materials[e.id] = mid;
+}
+
+// The materials kept per element (resolveElementAssets' ownKey): their path,
+// and the values last written into them, so an unchanged element costs a lookup.
+static std::unordered_map<std::string, std::string>& ownMaterials()
+{
+	static std::unordered_map<std::string, std::string> m;
+	return m;
+}
+
+void WidgetManager::releaseOwnMaterials(ContentManager& content, const std::string& ownKeyPrefix)
+{
+	const std::string prefix = kUiOwnMaterialPrefix + ownKeyPrefix;
+	auto& own = ownMaterials();
+	for (auto it = own.begin(); it != own.end(); )
 	{
-		const HE::UUID mid = m_content->loadAsset(e.material);
-		if (mid == HE::UUID{}) w.materials.erase(e.id);
-		else                   w.materials[e.id] = mid;
+		if (it->first.compare(0, prefix.size(), prefix) != 0) { ++it; continue; }
+		if (const HE::UUID id = content.idForPath(it->first); id != HE::UUID{}) content.unloadAsset(id);
+		it = own.erase(it);
 	}
+}
+
+HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElement& e,
+                                             const std::string* ownKey)
+{
 	// Texture path → UUID, straight on the element: unlike the material (which
 	// the backends look up per draw) the picture is part of what the element
 	// emits, so render() needs it without a signature that knows about assets.
-	e.textureAssetId = e.texture.empty() ? HE::UUID{} : m_content->loadAsset(e.texture);
+	e.textureAssetId = e.texture.empty() ? HE::UUID{} : content.loadAsset(e.texture);
 	// …and its source size, which is what turns 9-slice margins in pixels into
 	// the UVs the quads need. Unknown (not loaded) leaves 0 and the image draws
 	// stretched rather than sliced wrongly.
 	e.textureW = e.textureH = 0;
 	if (e.textureAssetId != HE::UUID{})
-		if (const TextureAsset* ta = m_content->getTexture(e.textureAssetId))
+		if (const TextureAsset* ta = content.getTexture(e.textureAssetId))
 		{ e.textureW = ta->width; e.textureH = ta->height; }
 
 	// Font path → baked atlas key (0 = shared default font).
 	e.fontAtlasKey = 0;
 	if (!e.font.empty())
 	{
-		const HE::UUID fid = m_content->loadAsset(e.font);
-		if (const FontAsset* fa = fid == HE::UUID{} ? nullptr : m_content->getFont(fid);
+		const HE::UUID fid = content.loadAsset(e.font);
+		if (const FontAsset* fa = fid == HE::UUID{} ? nullptr : content.getFont(fid);
 		    fa && !fa->fontData.empty())
 		{
 			const float bakePx = fa->size > 0 ? (float)fa->size : 48.0f;
 			e.fontAtlasKey = HE::UIFontCache::keyFor(fid.hi ^ fid.lo, fa->fontData, bakePx);
 		}
 	}
+	// A radial ProgressBar's fill: one generated material for all of them, kept
+	// on the element because it is drawn beside whatever material it has.
+	if (auto* bar = HE::uiCast<HE::UIProgressBar>(&e); bar && bar->radial)
+	{
+		const std::string path = HE::uiRadialFillMaterialPath();
+		bar->radialMaterialId = content.idForPath(path);
+		if (bar->radialMaterialId == HE::UUID{})
+		{
+			MaterialAsset a;
+			a.type          = HE::AssetType::Material;
+			a.name          = "UI Radial Fill";
+			a.path          = path;
+			a.nodeGraphJson = HE::materialGraphToJson(HE::buildUIRadialFillMaterial());
+			bar->radialMaterialId = content.registerMaterial(std::move(a));
+			content.regenerateMaterialFromGraph(bar->radialMaterialId);
+		}
+	}
+	// The parts' materials, on the element like the texture: render() puts each
+	// on its own quad.
+	for (HE::UIElement::PartMaterial& p : e.partMaterials)
+		p.id = p.material.empty() ? HE::UUID{} : content.loadAsset(p.material);
+	// Material path → UUID, which the caller keeps beside the element.
+	if (!e.material.empty())
+	{
+		const HE::UUID base = content.loadAsset(e.material);
+		if (e.materialParams.empty() || base == HE::UUID{}) return base;
+		// The element's own parameter values: an in-memory INSTANCE of the
+		// material that holds them. An instance and not a copy, so it has the
+		// parent's shader (one pipeline for all of them) and follows the parent
+		// when that is edited. Found by its path, which is the material plus
+		// the values — two elements that say the same share one.
+		// One per distinct set of values, kept for as long as the content
+		// manager lives: a running widget's values are the authored ones, so
+		// there are as many as the widgets say. The designer, where a drag
+		// walks through values, passes `ownKey` and gets one per element.
+		std::vector<const HE::UIElement::MaterialParam*> ps;
+		for (const auto& p : e.materialParams) ps.push_back(&p);
+		std::sort(ps.begin(), ps.end(), [](const auto* a, const auto* b) { return a->name < b->name; });
+		std::string key = e.material;
+		for (const auto* p : ps)
+		{
+			key += '|'; key += p->name;
+			key.append(reinterpret_cast<const char*>(p->value), sizeof(p->value));
+		}
+		const std::string path = ownKey
+			? kUiOwnMaterialPrefix + *ownKey + "/params"
+			: kUiParamInstancePrefix + std::to_string(std::hash<std::string>{}(key))
+			  + "-" + std::to_string(key.size());
+		if (const HE::UUID known = content.idForPath(path); known != HE::UUID{})
+		{
+			if (!ownKey) return known;
+			std::string& applied = ownMaterials()[path];
+			if (applied == key) return known;
+			// The element's one instance, rewritten: another parent, another
+			// set of overridden names, other values.
+			if (MaterialAsset* inst = content.getMaterialMutable(known))
+			{
+				inst->parentMaterialPath = e.material;
+				inst->instanceOverriddenParams.clear();
+				for (const auto* p : ps) inst->instanceOverriddenParams.push_back(p->name);
+			}
+			content.syncMaterialInstance(known);
+			for (const auto* p : ps) content.setMaterialParam(known, p->name, p->value, 4);
+			applied = key;
+			return known;
+		}
+		if (ownKey) ownMaterials()[path] = key;
+		MaterialAsset a;
+		a.type               = HE::AssetType::Material;
+		a.name               = "UI Material Parameters";
+		a.path               = path;
+		a.parentMaterialPath = e.material;
+		for (const auto* p : ps) a.instanceOverriddenParams.push_back(p->name);
+		const HE::UUID id = content.registerMaterial(std::move(a));
+		content.syncMaterialInstance(id);
+		for (const auto* p : ps) content.setMaterialParam(id, p->name, p->value, 4);
+		return id;
+	}
+
+	// No material of its own: the one its state effects need (glow, sheen —
+	// light drawn over it, see uiEmitElement), built here the first time
+	// anything asks for these values and found by its path ever after. Never written to disk — the values on the
+	// element are the source, and the graph is a function of them.
+	if (!e.hasMaterialSlot()) return {};
+	const std::string fxPath = HE::uiStateEffectMaterialPath(e.stateEffects);
+	if (fxPath.empty()) return {};
+	// `fxPath` IS the values (uiStateEffectMaterialPath), so it is also what
+	// says whether the element's own material still shows them.
+	const std::string path = ownKey ? kUiOwnMaterialPrefix + *ownKey + "/effects" : fxPath;
+	if (const HE::UUID known = content.idForPath(path); known != HE::UUID{})
+	{
+		if (!ownKey) return known;
+		std::string& applied = ownMaterials()[path];
+		if (applied != fxPath)
+		{
+			// Other numbers are other parameter values; only a setting that
+			// was off and is on now is not in the shader yet and builds it anew.
+			const auto params = HE::uiStateEffectMaterialParams(e.stateEffects);
+			const auto write = [&]
+			{
+				bool all = true;
+				for (const auto& p : params)
+					if (!content.setMaterialParam(known, p.name, p.value, 4) && p.used) all = false;
+				return all;
+			};
+			if (!write())
+			{
+				if (MaterialAsset* m = content.getMaterialMutable(known))
+					m->nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
+				content.regenerateMaterialFromGraph(known);
+				write();   // regenerating keeps the old values by name
+			}
+			applied = fxPath;
+		}
+		return known;
+	}
+	if (ownKey) ownMaterials()[path] = fxPath;
+	MaterialAsset a;
+	a.type          = HE::AssetType::Material;
+	a.name          = "UI State Effects";
+	a.path          = path;
+	a.nodeGraphJson = HE::materialGraphToJson(HE::buildUIStateEffectMaterial(e.stateEffects));
+	const HE::UUID id = content.registerMaterial(std::move(a));
+	content.regenerateMaterialFromGraph(id);
+	return id;
 }
 
 void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
@@ -311,7 +513,7 @@ void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
 		// and a vector that grows moves what it holds — a reference taken here
 		// would be read after the move.
 		const std::vector<std::string> chain = queue[qi].chain;
-		auto* ref = dynamic_cast<HE::UIWidgetRef*>(w.tree.find(refId));
+		auto* ref = HE::uiCast<HE::UIWidgetRef>(w.tree.find(refId));
 		if (!ref || ref->embedded || ref->widgetPath.empty()) continue;
 
 		if (chain.size() > kMaxDepth)
@@ -414,7 +616,7 @@ void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
 			std::vector<HE::UINamedSlot*> slots;
 			for (const auto& ep : w.tree.elements)
 				if (ep && ep->id > offset && ep->id <= em.idMax)
-					if (auto* ns = dynamic_cast<HE::UINamedSlot*>(ep.get()))
+					if (auto* ns = HE::uiCast<HE::UINamedSlot>(ep.get()))
 						slots.push_back(ns);
 			std::vector<HE::UIElement*> given;
 			for (const auto& ep : w.tree.elements)
@@ -859,7 +1061,7 @@ HorizonCode::InstanceId WidgetManager::graftChildRef(Instance& w, ContentManager
 		if (w.embeds[i].rootElem == refId) { child = w.embeds[i].scriptId; break; }
 	if (child == 0) child = w.embeds[embedsBefore].scriptId;
 
-	if (auto* placed = dynamic_cast<HE::UIWidgetRef*>(w.tree.find(refId));
+	if (auto* placed = HE::uiCast<HE::UIWidgetRef>(w.tree.find(refId));
 	    placed && placed->contentW > 0.0f && placed->contentH > 0.0f)
 	{
 		// The slot is as big as the row was authored — a row drawn for 400x48
@@ -1129,7 +1331,7 @@ void WidgetManager::popGrabAt(std::size_t index, bool notify)
 	if (g.kind == Grab::Kind::Dropdown)
 	{
 		if (Instance* w = find(g.widget))
-			if (auto* cb = dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)))
+			if (auto* cb = HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)))
 			{ cb->open = false; cb->hoverIndex = -1; }
 		return;
 	}
@@ -1462,7 +1664,8 @@ bool WidgetManager::fireMenuShortcut(const std::string& keyName, bool ctrl,
 	// A shortcut is the menu answered without opening it, so one that is open
 	// has been answered too and must not stay hanging over the page.
 	closeMenu();
-	if (const HorizonCode::InstanceId gi = rt().gameInstance())
+	if (m_menuItemSink) m_menuItemSink(id);
+	else if (const HorizonCode::InstanceId gi = rt().gameInstance())
 		rt().fireOnMenuItem(gi, 0, id);
 	// True even with no graph listening: the key was spoken for either way, and
 	// letting it fall through to the camera because nothing was bound yet is the
@@ -1623,7 +1826,7 @@ HE::UIListView* WidgetManager::findList(int widgetId, const std::string& listNam
 	if (!w) return nullptr;
 	for (const auto& ep : w->tree.elements)
 		if (ep && ep->name == listName)
-			return dynamic_cast<HE::UIListView*>(ep.get());
+			return HE::uiCast<HE::UIListView>(ep.get());
 	return nullptr;
 }
 const HE::UIListView* WidgetManager::findList(int widgetId, const std::string& listName) const
@@ -1632,7 +1835,7 @@ const HE::UIListView* WidgetManager::findList(int widgetId, const std::string& l
 	if (!w) return nullptr;
 	for (const auto& ep : w->tree.elements)
 		if (ep && ep->name == listName)
-			return dynamic_cast<const HE::UIListView*>(ep.get());
+			return HE::uiCast<HE::UIListView>(ep.get());
 	return nullptr;
 }
 
@@ -1640,7 +1843,7 @@ std::vector<HE::UIWidgetRef*> WidgetManager::listRowsOf(Instance& w, int listId)
 {
 	std::vector<HE::UIWidgetRef*> rows;
 	for (auto& ep : w.tree.elements)
-		if (auto* r = dynamic_cast<HE::UIWidgetRef*>(ep.get());
+		if (auto* r = HE::uiCast<HE::UIWidgetRef>(ep.get());
 		    r && r->parentId == listId && r->rowIndex >= 0)
 			rows.push_back(r);
 	return rows;
@@ -1674,7 +1877,7 @@ HorizonCode::InstanceId WidgetManager::listRow(int widgetId, const std::string& 
 	const HE::UIListView* lv = findList(widgetId, listName);
 	if (!w || !lv || index < 0) return 0;
 	for (const auto& ep : w->tree.elements)
-		if (const auto* r = dynamic_cast<const HE::UIWidgetRef*>(ep.get());
+		if (const auto* r = HE::uiCast<HE::UIWidgetRef>(ep.get());
 		    r && r->parentId == lv->id && r->rowIndex == index)
 			return instanceOfChild(*w, r->id);
 	return 0;
@@ -1777,7 +1980,7 @@ void WidgetManager::afterScriptWrite(Instance& w, HE::UIElement& e, const std::s
 	// Checked = false is left alone: a script may want a group with no answer
 	// (a form reset), and only a press refuses that.
 	if (prop == "Checked")
-		if (auto* rb = dynamic_cast<HE::UIRadioButton*>(&e); rb && rb->checked)
+		if (auto* rb = HE::uiCast<HE::UIRadioButton>(&e); rb && rb->checked)
 			checkRadioButton(w, *rb, /*notify=*/false);
 }
 
@@ -1806,7 +2009,7 @@ void WidgetManager::checkRadioButton(Instance& w, HE::UIRadioButton& rb, bool no
 	std::vector<int> flipped;
 	for (auto& ep : w.tree.elements)
 	{
-		auto* other = dynamic_cast<HE::UIRadioButton*>(ep.get());
+		auto* other = HE::uiCast<HE::UIRadioButton>(ep.get());
 		if (!other || other == &rb || !other->checked) continue;
 		if (other->id <= lo || other->id > hi) continue;
 		if (!rb.sharesGroupWith(*other)) continue;
@@ -1876,7 +2079,7 @@ const WidgetManager::ColumnInfo* WidgetManager::columnInfoFor(ContentManager& co
 		            path.c_str());
 		return remember();
 	}
-	if (const auto* box = dynamic_cast<const HE::UIBoxBase*>(root))
+	if (const auto* box = HE::uiCast<HE::UIBoxBase>(root))
 	{
 		info.padding = box->padding;
 		info.spacing = box->spacing;
@@ -1940,7 +2143,7 @@ void WidgetManager::syncLists(Instance& w)
 
 	for (const int listId : listIds)
 	{
-		HE::UIListView* lv = dynamic_cast<HE::UIListView*>(w.tree.find(listId));
+		HE::UIListView* lv = HE::uiCast<HE::UIListView>(w.tree.find(listId));
 		if (!lv) continue;
 
 		// ── The column titles, from the ASSET ────────────────────────────────
@@ -2025,7 +2228,7 @@ void WidgetManager::syncLists(Instance& w)
 			// this line is meaningful if it did.
 			if (!w.tree.find(listId)) break;
 		}
-		lv = dynamic_cast<HE::UIListView*>(w.tree.find(listId));
+		lv = HE::uiCast<HE::UIListView>(w.tree.find(listId));
 		if (!lv) continue;
 		rows = listRowsOf(w, listId);
 		if (rows.empty()) continue;
@@ -2220,7 +2423,21 @@ void WidgetManager::clear()
 
 // Each of these changes what the next frame would look like, so each raises the
 // visual-dirty flag an event-driven app sleeps on (see consumeVisualDirty).
-void WidgetManager::showWidget(int id)  { if (Instance* w = find(id)) { w->visible = true;  m_visualDirty = true; } }
+void WidgetManager::showWidget(int id)
+{
+	Instance* w = find(id);
+	if (!w) return;
+	w->visible = true;
+	m_visualDirty = true;
+	// The widget's Start Focus (UIWidgetTree::startFocus): a menu put up for a
+	// gamepad has to have the pad ON something. Not when it already holds one,
+	// and not while a layer above holds the input: a HUD shown behind an open
+	// dialog must not take the focus out of it.
+	if (w->tree.inWorld || w->focusedElem != 0 || !takesInput(id)) return;
+	const HE::UIElement* s = w->tree.find(w->tree.startFocus);
+	if (s && isFocusable(*w, *s, resolveCanvas(w->tree, w->windowId, m_lastViewportW, m_lastViewportH)))
+		setFocus(id, s->id);
+}
 void WidgetManager::hideWidget(int id)
 {
 	// Hiding a dialog IS closing it. The natural OK button is
@@ -2264,6 +2481,23 @@ void WidgetManager::releaseGrabsOf(int widgetId)
 	}
 }
 void WidgetManager::setZOrder(int id, int z) { if (Instance* w = find(id)) { w->zOrder = z; m_visualDirty = true; } }
+
+void WidgetManager::setInWorld(int id)
+{
+	Instance* w = find(id);
+	if (!w || w->tree.inWorld) return;
+	w->tree.inWorld = true;
+	// A window of its own that no window has: extract(worldWindowOf(id)) draws
+	// this widget alone, and no pointer, key or pad of a real window reaches it.
+	setWidgetWindow(id, worldWindowOf(id));
+}
+
+std::vector<int> WidgetManager::worldWidgets() const
+{
+	std::vector<int> ids;
+	for (const Instance& w : m_instances) if (w.tree.inWorld) ids.push_back(w.id);
+	return ids;
+}
 
 const HE::UIWidgetTree* WidgetManager::tree(int widgetId) const
 {
@@ -2546,6 +2780,52 @@ int WidgetManager::restoreOriginalState(int widgetId)
 	return n;
 }
 
+int WidgetManager::hostElementId(HorizonCode::InstanceId scriptId, int elem) const
+{
+	if (!scriptId || elem == 0) return elem;
+	for (const Instance& w : m_instances)
+		for (const Instance::Embed& em : w.embeds)
+			if (em.scriptId == scriptId) return elem + em.idOffset;
+	return elem;
+}
+
+namespace {
+struct ElementKey { int widget = 0; int elem = 0; };
+std::mutex                              s_elemMutex;
+std::vector<ElementKey>                 s_elems{ ElementKey{} };   // [0] = none
+std::unordered_map<uint64_t, uint32_t>  s_elemIds;
+} // namespace
+
+uint32_t WidgetManager::elementHandle(int widgetId, int elem)
+{
+	if (widgetId == 0 || elem == 0) return 0;
+	const uint64_t k = (uint64_t(uint32_t(widgetId)) << 32) | uint32_t(elem);
+	std::lock_guard<std::mutex> lock(s_elemMutex);
+	auto [it, added] = s_elemIds.emplace(k, static_cast<uint32_t>(s_elems.size()));
+	if (added) s_elems.push_back({ widgetId, elem });
+	return it->second;
+}
+
+bool WidgetManager::elementOfHandle(uint32_t handle, int& widgetId, int& elem)
+{
+	std::lock_guard<std::mutex> lock(s_elemMutex);
+	const ElementKey k = handle < s_elems.size() ? s_elems[handle] : ElementKey{};
+	widgetId = k.widget;
+	elem = k.elem;
+	return k.widget != 0;
+}
+
+void WidgetManager::setScriptOwner(int widgetId, uint64_t owner)
+{
+	if (Instance* w = find(widgetId)) w->scriptOwner = owner;
+}
+
+uint64_t WidgetManager::scriptOwner(int widgetId) const
+{
+	const Instance* w = find(widgetId);
+	return w ? w->scriptOwner : 0;
+}
+
 int WidgetManager::widgetIdForScript(HorizonCode::InstanceId scriptId) const
 {
 	if (!scriptId) return 0;
@@ -2637,6 +2917,31 @@ bool WidgetManager::isAnimating() const
 
 void WidgetManager::tick(float dt)
 {
+	// ── Input glyphs ─────────────────────────────────────────────────────────
+	// Asked every tick rather than on a change: nothing tells the UI that the
+	// player rebound a key or picked up the pad, and the layout reads the
+	// answer the same frame (the keycap is as wide as what is written on it).
+	for (auto& w : m_instances)
+		for (const auto& ep : w.tree.elements)
+			if (ep && ep->type() == HE::UIWidgetType::InputGlyph)
+			{
+				auto& g = static_cast<HE::UIInputGlyph&>(*ep);
+				g.shown = m_inputGlyphSource ? m_inputGlyphSource(g.actionName()) : std::string();
+			}
+			// Aged whether or not anybody can see it: a message shown on a
+			// hidden widget must not be waiting there when the widget comes back.
+			else if (dt > 0.0f && ep && ep->type() == HE::UIWidgetType::Toast)
+			{
+				auto& t = static_cast<HE::UIToast&>(*ep);
+				if (!t.shown.empty()) { t.advance(dt); m_visualDirty = true; }
+			}
+
+	// ── Element parameter instances follow their material ────────────────────
+	if (m_content)
+		for (auto& w : m_instances)
+			for (const auto& [elemId, materialId] : w.materials)
+				if (followMaterialOfParamInstance(*m_content, materialId)) m_visualDirty = true;
+
 	// ── Authored clips ───────────────────────────────────────────────────────
 	// Before the single-property ones, so that a tween started DURING a clip
 	// (the "animate() replaces a clip's track" half of the rule) has the last
@@ -2774,12 +3079,43 @@ void WidgetManager::tick(float dt)
 			// Elements that need an entry: the two targets, when they have a
 			// transition at all. Anything else in the map is on its way back to 0
 			// and stays until it gets there.
-			for (const int elem : { hoverTarget, pressTarget })
+			// A new entry starts from what the tick last saw of focus and
+			// disabled, or a hover on a focused element would blend its focus
+			// in from nothing.
+			const auto entryFor = [&w](int elem)
 			{
-				if (elem == 0) continue;
+				if (elem == 0) return;
 				const HE::UIElement* e = w.tree.find(elem);
-				if (e && e->transition > 0.0f) w.blends.try_emplace(elem);
+				if (!e || e->transition <= 0.0f) return;
+				const auto [it, fresh] = w.blends.try_emplace(elem);
+				if (!fresh) return;
+				it->second.focus    = elem == w.blendFocusElem ? 1.0f : 0.0f;
+				it->second.disabled = w.blendDisabled.count(elem) ? 1.0f : 0.0f;
+			};
+			for (const int elem : { hoverTarget, pressTarget }) entryFor(elem);
+
+			// Focus moved since the last tick: the element it left and the one
+			// it landed on both have a journey to make.
+			const int focusTarget = w.focusedElem;
+			if (focusTarget != w.blendFocusElem)
+			{
+				if (w.blendSeeded) { entryFor(w.blendFocusElem); entryFor(focusTarget); }
+				w.blendFocusElem = focusTarget;
 			}
+			// Disabled or enabled since the last tick. Only elements that have a
+			// Disabled state effect to blend are looked at; the first tick only
+			// takes stock, so a widget that starts disabled does not fade into it.
+			for (const auto& ep : w.tree.elements)
+			{
+				const HE::UIElement& e = *ep;
+				if (e.transition <= 0.0f ||
+				    !e.stateEffects[static_cast<int>(HE::UIEffectState::Disabled)].active()) continue;
+				const bool now = !HE::uiElementEffectiveEnabled(w.tree, e);
+				if (now == (w.blendDisabled.count(e.id) != 0)) continue;
+				if (w.blendSeeded) entryFor(e.id);
+				if (now) w.blendDisabled.insert(e.id); else w.blendDisabled.erase(e.id);
+			}
+			w.blendSeeded = true;
 
 			bool moved = false;
 			for (auto it = w.blends.begin(); it != w.blends.end(); )
@@ -2802,11 +3138,17 @@ void WidgetManager::tick(float dt)
 				};
 				it->second.hover = toward(it->second.hover, it->first == hoverTarget ? 1.0f : 0.0f);
 				it->second.press = toward(it->second.press, it->first == pressTarget ? 1.0f : 0.0f);
+				const float focusGoal    = it->first == focusTarget ? 1.0f : 0.0f;
+				const float disabledGoal = w.blendDisabled.count(it->first) ? 1.0f : 0.0f;
+				it->second.focus    = toward(it->second.focus, focusGoal);
+				it->second.disabled = toward(it->second.disabled, disabledGoal);
 
 				// Arrived, and arrived at rest: nothing is left to draw and
 				// nothing is left to remember. Kept while the value is 1, because
-				// that entry is what the way back out will start from.
+				// that entry is what the way back out will start from. Focus and
+				// disabled need no entry once they have arrived at either end.
 				if (it->second.hover == 0.0f && it->second.press == 0.0f &&
+				    it->second.focus == focusGoal && it->second.disabled == disabledGoal &&
 				    it->first != hoverTarget && it->first != pressTarget)
 					it = w.blends.erase(it);
 				else
@@ -2833,9 +3175,16 @@ void WidgetManager::tick(float dt)
 			if (!w.visible) continue;
 			for (const auto& ep : w.tree.elements)
 			{
-				const auto* pb = dynamic_cast<const HE::UIProgressBar*>(ep.get());
-				if (!pb || !pb->indeterminate) continue;
-				if (!HE::uiElementEffectiveVisible(w.tree, *pb)) continue;
+				// An indeterminate bar, a playing sprite sheet, or a material that
+				// reads Time (a pulse, a sheen, a panner): the picture is a function
+				// of the clock, and an event-driven app has to keep drawing it.
+				if (!ep) continue;
+				bool moves = ep->movesWithTime();
+				if (!moves && m_content)
+					if (const auto mit = w.materials.find(ep->id); mit != w.materials.end())
+						if (const MaterialAsset* ma = m_content->getMaterial(mit->second))
+							moves = HE::matGlslUsesTime(ma->customShaderFragGlsl);
+				if (!moves || !HE::uiElementEffectiveVisible(w.tree, *ep)) continue;
 				m_spinning = true;
 				break;
 			}
@@ -2907,6 +3256,68 @@ void WidgetManager::tick(float dt)
 		scripts.push_back(w->scriptId);
 		for (const Instance::Embed& em : w->embeds) scripts.push_back(em.scriptId);
 		for (const HorizonCode::InstanceId sid : scripts) rt().fireTick(sid, dt);
+	}
+
+	// ── Variable bindings (UIElement::varBindings) ───────────────────────────
+	// After the scripts, so what a Tick just computed is on screen this frame.
+	for (auto& w : m_instances)
+	{
+		if (w.scriptId == 0) continue;
+		for (const auto& ep : w.tree.elements)
+		{
+			if (!ep || ep->varBindings.empty()) continue;
+			// An embedded widget's elements are bound to ITS graph's variables:
+			// the innermost embed whose id range holds this element.
+			HorizonCode::InstanceId sid = w.scriptId;
+			int innermost = -1;
+			for (const Instance::Embed& em : w.embeds)
+				if (ep->id > em.idOffset && ep->id <= em.idMax && em.idOffset > innermost)
+				{ innermost = em.idOffset; sid = em.scriptId; }
+			for (const auto& [prop, var] : ep->varBindings)
+			{
+				const HE::UIPropValue cur = ep->getPropAny(prop);
+				HE::UIPropValue v;
+				// shortcut: an undeclared name reads as Float 0 (Runtime::getVariable),
+				// so a binding left behind by a renamed variable shows 0; check
+				// variablesSnapshot here if that ever confuses anybody.
+				if (!uiPropFromScriptValue(rt().getVariable(sid, var), cur.type, v)) continue;
+				if (v.f == cur.f && v.i == cur.i && v.b == cur.b && v.s == cur.s &&
+				    v.v2 == cur.v2 && v.col == cur.col) continue;
+				ep->setPropAny(prop, v);
+				m_visualDirty = true;
+				afterScriptWrite(w, *ep, prop);   // what a Set Property node's write is followed by
+			}
+		}
+	}
+}
+
+bool uiPropFromScriptValue(const HorizonCode::Value& v, HE::UIPropType want, HE::UIPropValue& out)
+{
+	using P = HorizonCode::PinType;
+	if (v.isArray) return false;
+	const bool number = v.type == P::Float || v.type == P::Int || v.type == P::Double;
+	const double n = v.type == P::Int ? v.i : v.type == P::Double ? v.d : v.f;
+	switch (want)
+	{
+	case HE::UIPropType::Float:  if (!number) return false; out = HE::UIPropValue::ofFloat(static_cast<float>(n)); return true;
+	case HE::UIPropType::Int:    if (!number) return false; out = HE::UIPropValue::ofInt(static_cast<int>(std::lround(n))); return true;
+	case HE::UIPropType::Bool:   if (v.type != P::Bool) return false; out = HE::UIPropValue::ofBool(v.b); return true;
+	case HE::UIPropType::Vec2:   if (v.type != P::Vec2) return false; out = HE::UIPropValue::ofVec2(v.v2); return true;
+	case HE::UIPropType::Color:
+		if (v.type != P::Color && v.type != P::Vec4) return false;
+		out = HE::UIPropValue::ofColor(v.type == P::Color ? v.col : v.v4); return true;
+	case HE::UIPropType::String:
+	{
+		if (v.type == P::String) { out = HE::UIPropValue::ofString(v.s); return true; }
+		if (v.type == P::Bool)   { out = HE::UIPropValue::ofString(v.b ? "true" : "false"); return true; }
+		if (!number) return false;
+		// A whole number without a tail, anything else as short as it reads.
+		char buf[32];
+		if (v.type == P::Int) std::snprintf(buf, sizeof buf, "%d", v.i);
+		else                  std::snprintf(buf, sizeof buf, "%.6g", n);
+		out = HE::UIPropValue::ofString(buf); return true;
+	}
+	default: return false;
 	}
 }
 
@@ -3009,6 +3420,18 @@ namespace
 		HE::uiElementUnitScale(tree, cb, us, vs, canvas);
 		const float rowH  = cb.optionHeight() * vs;
 		const float total = rowH * static_cast<float>(cb.options.size());
+		// A context menu hangs from where it was opened, as wide as the element
+		// is, and is pushed back inside the canvas: opened near the right or
+		// the bottom edge it grows the other way, as every menu does.
+		if (const auto* menu = HE::uiCast<HE::UIContextMenu>(&cb))
+		{
+			const float cw = canvas ? canvas->width : tree.canvasWidth;
+			const float ch = canvas ? canvas->height : tree.canvasHeight;
+			HE::UIWidgetRect r{ menu->anchorX, menu->anchorY, box.w, total };
+			if (r.x + r.w > cw) r.x = std::max(0.0f, r.x - r.w);
+			if (r.y + r.h > ch) r.y = std::max(0.0f, r.y - r.h);
+			return r;
+		}
 		// A CARD with a gap, not a lid glued to the box. The box may be a pill,
 		// and a rectangle glued under a pill leaves two notches of background
 		// where its bottom corners curve away — while a card that stands off it
@@ -3056,6 +3479,8 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 	// "the pointer does something here" has to be one of the answers to "does
 	// the pointer do something here".
 	if (e.draggable) return true;
+	// …and so does anything its author says does (UIElement::takesPointer).
+	if (e.takesPointer) return true;
 	// Bound by a pointer-event node? (elem 0 = any element.) eventBindingsOf
 	// serves interpreted (Event nodes) and compiled (static tables) scripts alike.
 	// The bindings to ask are the ones of the script that OWNS this element, and
@@ -3066,11 +3491,21 @@ bool WidgetManager::isInteractive(const Instance& w, const HE::UIElement& e) con
 		{
 			const std::string& n = b.name;
 			if (n == "OnClicked" || n == "OnPressed"    || n == "OnReleased" ||
-			    n == "OnHovered" || n == "OnUnhovered"  ||
-			    n == "OnMouseEnter" || n == "OnMouseLeave")
+			    n == "OnHoverEnter" || n == "OnHoverExit")
 				return true;
 		}
 	return false;
+}
+
+bool WidgetManager::pointerWouldHit(uint32_t windowId, float vpWidth, float vpHeight, float x, float y)
+{
+	if (topGrabOf(windowId)) return true;   // a dialog, an open menu or a dropdown owns the whole window
+	// topmostHit asks which window the mouse is in; for the length of the question it is this one.
+	const uint32_t was = m_pointerWindow;
+	m_pointerWindow = windowId;
+	const bool hit = topmostHit(vpWidth, vpHeight, x, y).widget != nullptr;
+	m_pointerWindow = was;
+	return hit;
 }
 
 // Topmost hit-testable element under a point. The pointer asks this, and so
@@ -3162,21 +3597,21 @@ WidgetManager::PointerHit WidgetManager::topmostHit(float vpWidth, float vpHeigh
 				// the same reason the field does: the shape is what tells a
 				// reader that the words can be picked up at all.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* lb = dynamic_cast<const HE::UIText*>(&e))
+					if (const auto* lb = HE::uiCast<HE::UIText>(&e))
 						if (lb->selectionEnabled()) hit.cursor = HE::UICursor::Text;
 				// …and a splitter asks for the arrows only where it can be
 				// GRABBED. Its rect covers both panes, so asking by type alone
 				// would put a resize cursor over the whole thing and promise a
 				// drag that a press there does not start.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* sp = dynamic_cast<const HE::UISplitter*>(&e))
+					if (const auto* sp = HE::uiCast<HE::UISplitter>(&e))
 						if (splitterDividerAt(w.tree, *sp, canvas, mcx, mcy))
 							hit.cursor = splitterCursor(*sp);
 				// …and a table's column divider, for exactly that reason: a
 				// list's rect is mostly rows, and the seams are a few pixels of
 				// it. Asked of the same geometry the drawing used.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* lv = dynamic_cast<const HE::UIListView*>(&e);
+					if (const auto* lv = HE::uiCast<HE::UIListView>(&e);
 					    lv && lv->resizableColumns)
 					{
 						HE::UIWidgetRect pxr{};
@@ -3280,7 +3715,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	// arrives sixty times a second and would otherwise outvote the keyboard on
 	// everything the two of them share — a menu's highlight, above all.
 	const bool moved = valid && (mouseX != m_pointerX || mouseY != m_pointerY);
-	if (valid) { m_pointerX = mouseX; m_pointerY = mouseY; }
+	if (valid) { m_pointerX = mouseX; m_pointerY = mouseY; m_pointerVpW = vpWidth; m_pointerVpH = vpHeight; }
 
 	// ── An open dropdown owns the pointer ────────────────────────────────────
 	// Its list hangs OUTSIDE the combo's own rectangle, and every rectangle the
@@ -3333,8 +3768,10 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				const HE::AppMenu& m = m_menuBar[static_cast<std::size_t>(m_menuOpen)];
 				const std::string id = m.items[static_cast<std::size_t>(overItem)].id;
 				closeMenu();
-				if (const HorizonCode::InstanceId gi = rt().gameInstance())
-					if (!id.empty()) rt().fireOnMenuItem(gi, 0, id);
+				if (id.empty()) {}
+				else if (m_menuItemSink) m_menuItemSink(id);
+				else if (const HorizonCode::InstanceId gi = rt().gameInstance())
+					rt().fireOnMenuItem(gi, 0, id);
 			}
 			else if (overTitle < 0)
 			{
@@ -3373,7 +3810,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	{
 		const Grab g = m_grabs.back();
 		Instance* w = find(g.widget);
-		auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)) : nullptr;
+		auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)) : nullptr;
 		if (!w || !cb) popGrab(/*notify=*/false);   // it went away under us
 		else
 		{
@@ -3396,13 +3833,9 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			// way and therefore happens at the same moment.
 			if (!primaryDown && m_wasDown)
 			{
-				if (over >= 0 && cb->selectedIndex != over)
-				{
-					cb->selectedIndex = over;
-					const ScriptTarget t = scriptTargetFor(*w, cb->id);
-					rt().fireOnSelectionChanged(t.scriptId, t.elem, over);
-				}
+				// Closed first: the handler may open something of its own.
 				popGrab(/*notify=*/false);
+				pickDropdownOption(g.widget, g.elem, over);
 			}
 			// Right-click closes it too — on ITS release, for the same reason.
 			// A menu that one button dismisses and the other does not is a menu
@@ -3495,6 +3928,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	const bool pressEdge   = primaryDown && !m_wasDown;
 	const bool releaseEdge = !primaryDown && m_wasDown;
 	const bool secondEdge  = secondaryDown && !m_wasSecondaryDown;
+	const bool secondUp    = !secondaryDown && m_wasSecondaryDown;
 	m_wasSecondaryDown = secondaryDown;
 
 	// ── Which scrollbar thumb this press would take ──────────────────────────
@@ -3556,6 +3990,28 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			    return false;
 		    }))
 			rt().fireOnRightClicked(listener.scriptId, listener.elem);
+	}
+
+	// …and when it comes UP over an element that has a ContextMenu placed under
+	// it (or under one of its ancestors), that menu opens at the pointer. On the
+	// release, because the open list closes on a right button's release: opened
+	// on the press, the same click would shut it again.
+	if (secondUp && valid && topW && topHit != 0)
+	{
+		int menuElem = 0;
+		firstAncestorWhere(topW->tree, topHit, [&](const HE::UIElement& e)
+		{
+			for (const auto& c : topW->tree.elements)
+				if (c && c->parentId == e.id && c->type() == HE::UIWidgetType::ContextMenu &&
+				    static_cast<const HE::UIContextMenu&>(*c).openOnRightClick)
+				{ menuElem = c->id; return true; }
+			return false;
+		});
+		if (menuElem != 0 && openContextMenuAt(*topW, menuElem, vpWidth, vpHeight, mouseX, mouseY))
+		{
+			m_pointerOverUI = true;
+			return true;
+		}
 	}
 
 	// ── An armed press that has travelled far enough is a drag ───────────────
@@ -3660,20 +4116,13 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		};
 
 		// ── Hover transitions ────────────────────────────────────────────────
-		// Event names differ per type; fire BOTH candidate names — the Runner
-		// only matches Event nodes that actually exist.
+		// One pair for every type (UI.md, answer 104: the two name pairs this
+		// fired back to back were merged).
 		if (w.hoveredElem != hot)
 		{
-			if (w.hoveredElem != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnUnhovered, w.hoveredElem);
-				fireP(&HorizonCode::Runtime::fireOnMouseLeave, w.hoveredElem);
-			}
-			if (hot != 0)
-			{
-				fireP(&HorizonCode::Runtime::fireOnHovered, hot);
-				fireP(&HorizonCode::Runtime::fireOnMouseEnter, hot);
-			}
+			if (w.hoveredElem != 0) fireP(&HorizonCode::Runtime::fireOnHoverExit, w.hoveredElem);
+			if (hot != 0)           fireP(&HorizonCode::Runtime::fireOnHoverEnter, hot);
+			if (hot != 0)           playElementSound(w, hot, &HE::UIElement::hoverSound);
 			w.hoveredElem = hot;
 		}
 
@@ -3684,7 +4133,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// under it, which only this arithmetic knows.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* lv = dynamic_cast<HE::UIListView*>(ep.get());
+			auto* lv = HE::uiCast<HE::UIListView>(ep.get());
 			if (!lv) continue;
 			const int was = lv->hoveredRow;
 			// Still "on the list" when the pointer is on something INSIDE one of
@@ -3700,7 +4149,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// and so only needs the pointer to be on the tree itself.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* tv = dynamic_cast<HE::UITreeView*>(ep.get());
+			auto* tv = HE::uiCast<HE::UITreeView>(ep.get());
 			if (!tv) continue;
 			const int was = tv->hoveredRow;
 			tv->hoveredRow = -1;
@@ -3719,7 +4168,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// the pointer never leaves the picker while it travels from day to day.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* dp = dynamic_cast<HE::UIDatePicker*>(ep.get());
+			auto* dp = HE::uiCast<HE::UIDatePicker>(ep.get());
 			if (!dp) continue;
 			const int was = dp->hoverCell;
 			dp->hoverCell = -1;
@@ -3759,12 +4208,17 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					fireP(&HorizonCode::Runtime::fireOnPressed, hot);
 				// Slider: start dragging (value updated below).
 				if (e && e->type() == HE::UIWidgetType::Slider)
+				{
 					w.draggingSlider = hot;
+					// Which of a range's two handles: decided in the drag below,
+					// which is where the pointer becomes a place on the track.
+					static_cast<HE::UISlider*>(w.tree.find(hot))->pickPending = true;
+				}
 				// Splitter: only the DIVIDER starts a drag. A press anywhere
 				// else in the splitter's rect is a press on whatever pane is
 				// there, and grabbing the whole container would make the panes
 				// unclickable.
-				if (const auto* sp = dynamic_cast<const HE::UISplitter*>(e))
+				if (const auto* sp = HE::uiCast<HE::UISplitter>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3777,7 +4231,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// takes the caret as it always did. Same shape as the tab strip
 				// below — the geometry is asked of the ELEMENT, so what is
 				// clicked and what is drawn cannot come apart.
-				if (const auto* ti = dynamic_cast<const HE::UITextInput*>(e))
+				if (const auto* ti = HE::uiCast<HE::UITextInput>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3794,7 +4248,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// the geometry ever moves.
 					HE::UIWidgetRect clearR{};
 					if (ti->clearButtonRect(pxr, clearR) && inside(clearR))
-						if (auto* live = dynamic_cast<HE::UITextInput*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UITextInput>(w.tree.find(hot)))
 							if (live->applyClear())
 							{
 								m_visualDirty = true;
@@ -3811,7 +4265,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					{
 						const int dir = inside(upR) ? 1 : (inside(downR) ? -1 : 0);
 						if (dir != 0)
-							if (auto* live = dynamic_cast<HE::UITextInput*>(w.tree.find(hot)))
+							if (auto* live = HE::uiCast<HE::UITextInput>(w.tree.find(hot)))
 							{
 								// A read-only field shows its number and does
 								// not let anyone change it — by the arrows any
@@ -3835,7 +4289,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// click. The arrows are here for the same reason the number
 				// field's are — pressing one and holding must not also drop a
 				// selection on the day behind it.
-				if (const auto* dp = dynamic_cast<const HE::UIDatePicker*>(e))
+				if (const auto* dp = HE::uiCast<HE::UIDatePicker>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3843,7 +4297,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					const HE::UIWidgetRect pxr = toPixelRect(r, canvas);
 					const int dir = HE::UIDatePicker::arrowAt(pxr, mouseX, mouseY);
 					if (dir != 0)
-						if (auto* live = dynamic_cast<HE::UIDatePicker*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UIDatePicker>(w.tree.find(hot)))
 						{
 							live->addMonths(dir);
 							m_visualDirty = true;
@@ -3855,7 +4309,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				}
 				// A colour picker: which of its three parts took hold is
 				// decided HERE, once, and held for the whole drag.
-				if (const auto* cp = dynamic_cast<const HE::UIColorPicker*>(e))
+				if (const auto* cp = HE::uiCast<HE::UIColorPicker>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3876,8 +4330,28 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					               : (in(parts.sv) ? 0 : -1);
 					if (part >= 0) { w.draggingColor = hot; w.colorPart = part; }
 				}
+				// A Carousel: an arrow or a dot turns the page at the press.
+				// Anywhere else in it (its page, or anything on the page) the
+				// press may become a swipe, settled when it is let go.
+				const HE::UICarousel* car = HE::uiCast<HE::UICarousel>(e);
+				w.swipeElem = 0;
+				for (const HE::UIElement* a = e; a && !w.swipeElem; a = w.tree.find(a->parentId))
+					if (a->type() == HE::UIWidgetType::Carousel) w.swipeElem = a->id;
+				w.swipeX = mouseX;
+				if (car)
+				{
+					const HE::UIWidgetCanvas canvas =
+						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
+					float us = 1.0f, vs = 1.0f;
+					HE::uiElementUnitScale(w.tree, *car, us, vs, &canvas);
+					const HE::UIWidgetRect pxr =
+						toPixelRect(HE::uiElementRect(w.tree, *car, &canvas), canvas);
+					const int to = car->pageAtPoint(pxr, canvas.scaleY * vs,
+						HE::uiChildCountOf(w.tree, hot), mouseX, mouseY);
+					if (to >= 0) { w.swipeElem = 0; turnCarousel(w, hot, to); }
+				}
 				// A Tab Box: the strip switches pages, the rest is the page.
-				if (const auto* tb = dynamic_cast<const HE::UITabBox*>(e))
+				else if (const auto* tb = HE::uiCast<HE::UITabBox>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3906,7 +4380,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						tb->tabPadding * tabPx, tb->tabHeight * tabPx,
 						labels, tb->fontAtlasKey, mouseX, mouseY);
 					if (hit >= 0 && hit != tb->activeTab)
-						if (auto* live = dynamic_cast<HE::UITabBox*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UITabBox>(w.tree.find(hot)))
 						{
 							live->activeTab = hit;
 							m_visualDirty = true;
@@ -3916,7 +4390,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						}
 				}
 				// An Accordion: the headings fold, the rest is the section's own.
-				if (const auto* ac = dynamic_cast<const HE::UIAccordion*>(e))
+				if (const auto* ac = HE::uiCast<HE::UIAccordion>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -3941,7 +4415,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 							0.0f, ac->headerHeight, ac->spacing, bodies,
 							ac->effectiveMask(n), localY);
 						if (hit >= 0)
-							if (auto* live = dynamic_cast<HE::UIAccordion*>(w.tree.find(hot)))
+							if (auto* live = HE::uiCast<HE::UIAccordion>(w.tree.find(hot)))
 							{
 								const uint32_t was = live->effectiveMask(n);
 								const uint32_t next = HE::UIAccordion::toggledMask(
@@ -3981,6 +4455,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						w.focusedElem = hot;
 						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
+						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
 					// A click IS the confirmation: pointing at a field and
 					// pressing is nobody's idea of "select it for later". The
@@ -3997,7 +4472,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// not have. m_focusEditing stays where it is — nothing here is
 				// being edited, and a label that claimed to be would take the
 				// keyboard away from a form it happens to sit in.
-				else if (const auto* lb = dynamic_cast<const HE::UIText*>(e);
+				else if (const auto* lb = HE::uiCast<HE::UIText>(e);
 				         lb && lb->selectionEnabled())
 				{
 					if (w.focusedElem != hot)
@@ -4007,6 +4482,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						w.focusedElem = hot;
 						m_focusWidget = w.id;
 						fireP(&HorizonCode::Runtime::fireOnFocused, hot);
+						playElementSound(w, hot, &HE::UIElement::focusSound);
 					}
 					setCaretFromPointer(vpWidth, vpHeight, mouseX, mouseY);
 					w.draggingText = hot;
@@ -4025,7 +4501,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// so what took the press is the tree itself and no walk up
 					// is needed. It takes the focus for the same reason the list
 					// does — the arrows then step through its rows.
-					if (auto* tv = dynamic_cast<HE::UITreeView*>(w.tree.find(hot)))
+					if (auto* tv = HE::uiCast<HE::UITreeView>(w.tree.find(hot)))
 					{
 						setFocus(w.id, tv->id);
 						float lx = 0.0f, ly = 0.0f;
@@ -4057,8 +4533,8 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// B2 and B7 meet in. The hover highlight already walks from
 					// the raw hit for the same reason.
 					const HE::UIElement* onList = firstAncestorWhere(w.tree, isTop ? topHit : 0,
-						[](const HE::UIElement& c) { return dynamic_cast<const HE::UIListView*>(&c) != nullptr; });
-					if (auto* lv = onList ? dynamic_cast<HE::UIListView*>(w.tree.find(onList->id)) : nullptr)
+						[](const HE::UIElement& c) { return HE::uiCast<HE::UIListView>(&c) != nullptr; });
+					if (auto* lv = onList ? HE::uiCast<HE::UIListView>(w.tree.find(onList->id)) : nullptr)
 					{
 						setFocus(w.id, lv->id);
 						// The HEADER first, and instead of the rows. A
@@ -4120,17 +4596,23 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// ── Slider drag ──────────────────────────────────────────────────────
 		if (w.draggingSlider != 0 && primaryDown)
 		{
-			if (auto* s = dynamic_cast<HE::UISlider*>(w.tree.find(w.draggingSlider)))
+			if (auto* s = HE::uiCast<HE::UISlider>(w.tree.find(w.draggingSlider)))
 			{
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 				const HE::UIWidgetRect r = HE::uiElementRect(w.tree, *s, &canvas);
-				const float mouseCanvasX = mouseX / canvas.scaleX;
-				float t = r.w > 0.0f ? (mouseCanvasX - r.x) / r.w : 0.0f;
+				float t;
+				if (s->vertical)   // Max is at the top
+					t = r.h > 0.0f ? 1.0f - (mouseY / canvas.scaleY - r.y) / r.h : 0.0f;
+				else
+					t = r.w > 0.0f ? (mouseX / canvas.scaleX - r.x) / r.w : 0.0f;
 				t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
-				const float nv = s->minValue + t * (s->maxValue - s->minValue);
-				if (nv != s->value)
+				if (s->pickPending)
 				{
-					s->value = nv;
+					s->pickPending = false;
+					if (s->range) s->pickHandle(t);
+				}
+				if (float nv = 0.0f; s->moveActive(s->minValue + t * (s->maxValue - s->minValue), nv))
+				{
 					const ScriptTarget t2 = scriptTargetFor(w, w.draggingSlider);
 					rt().fireOnValueChanged(t2.scriptId, t2.elem, nv);
 				}
@@ -4144,7 +4626,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// against the window.
 		if (w.draggingSplit != 0 && primaryDown)
 		{
-			if (auto* sp = dynamic_cast<HE::UISplitter*>(w.tree.find(w.draggingSplit)))
+			if (auto* sp = HE::uiCast<HE::UISplitter>(w.tree.find(w.draggingSplit)))
 			{
 				// The arrows stay for as long as the grab does. A drag runs
 				// ahead of the divider it is moving — the pointer is off the
@@ -4183,7 +4665,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// a cursor that flicks back mid-drag says the grab was lost.
 		if (w.draggingColumn != 0 && primaryDown)
 		{
-			if (auto* lv = dynamic_cast<HE::UIListView*>(w.tree.find(w.draggingColumn)))
+			if (auto* lv = HE::uiCast<HE::UIListView>(w.tree.find(w.draggingColumn)))
 			{
 				m_hoverCursor = HE::UICursor::ResizeWE;
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4201,7 +4683,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// inside a scaled canvas measures against itself.
 		if (w.draggingColor != 0 && primaryDown)
 		{
-			if (auto* cp = dynamic_cast<HE::UIColorPicker*>(w.tree.find(w.draggingColor)))
+			if (auto* cp = HE::uiCast<HE::UIColorPicker>(w.tree.find(w.draggingColor)))
 			{
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 				const HE::UIWidgetRect r = HE::uiElementRect(w.tree, *cp, &canvas);
@@ -4271,8 +4753,32 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			// A press that turned into a drag is not a click. Without this every
 			// draggable button fires the moment it is put down again, which is
 			// the one thing a drag must not do.
-			if (w.pressedElem != 0 && w.pressedElem == hot && !m_dragAteClick)
-				activateElement(w, hot);
+			// A press inside a carousel let go well to the side of where it
+			// began is a swipe: the page turns and nothing is clicked. Not while
+			// the same press is dragging something of its own (a slider on the
+			// page, a selection, a divider) — that hand is busy.
+			bool swiped = false;
+			if (const int sw = std::exchange(w.swipeElem, 0);
+			    sw != 0 && w.pressedElem != 0 && !m_dragAteClick && w.draggingSlider == 0 &&
+			    w.draggingText == 0 && w.draggingSplit == 0 && w.draggingColor == 0)
+				if (const auto* car = HE::uiCast<HE::UICarousel>(w.tree.find(sw)))
+				{
+					const HE::UIWidgetCanvas canvas =
+						resolveCanvas(w.tree, w.windowId, vpWidth, vpHeight);
+					const HE::UIWidgetRect pxr =
+						toPixelRect(HE::uiElementRect(w.tree, *car, &canvas), canvas);
+					const float dx = mouseX - w.swipeX;
+					if (std::abs(dx) >= std::max(24.0f, pxr.w * 0.15f))
+					{
+						swiped = true;
+						// Dragging the page to the left brings the next one in.
+						turnCarousel(w, sw, car->stepped(
+							HE::uiChildCountOf(w.tree, sw), dx < 0.0f ? +1 : -1));
+					}
+				}
+			if (Instance* still = swiped ? nullptr : find(widgetId);
+			    still && still->pressedElem != 0 && still->pressedElem == hot && !m_dragAteClick)
+				activateElement(*still, hot);
 			// Found again: OnClicked is graph code, and opening a dialog from it
 			// is the commonest thing it does — that moves m_instances, so `w`
 			// may no longer be this widget. If a handler destroyed it, there is
@@ -4549,7 +5055,7 @@ HE::UITextInput* WidgetManager::focusedTextField(Instance*& outWidget)
 	if (m_focusWidget == 0) return nullptr;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return nullptr;
-	auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem));
+	auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	if (!ti) return nullptr;
 	// Switched off or hidden while it had the focus — by a clip's Enabled or
 	// Visible track, or a script. It takes no keystrokes until it is back, the
@@ -4681,7 +5187,7 @@ bool WidgetManager::hasComposition() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	return ti && !ti->composition.empty();
 }
 
@@ -4984,7 +5490,7 @@ HE::UIText* WidgetManager::focusedSelectableLabel(Instance*& outWidget)
 	if (m_focusWidget == 0) return nullptr;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return nullptr;
-	auto* lb = dynamic_cast<HE::UIText*>(w->tree.find(w->focusedElem));
+	auto* lb = HE::uiCast<HE::UIText>(w->tree.find(w->focusedElem));
 	if (!lb || !lb->selectionEnabled()) return nullptr;
 	// Same reason the field re-clamps: a script, an animation or a component
 	// parameter may have rewritten the text since the last keystroke.
@@ -5021,9 +5527,9 @@ std::string WidgetManager::focusedSelection() const
 	// A label answers this too — copying out of one is the whole point of the
 	// flag, and the clipboard key must not have to ask which of the two it is
 	// standing on.
-	if (const auto* lb = dynamic_cast<const HE::UIText*>(e))
+	if (const auto* lb = HE::uiCast<HE::UIText>(e))
 		return lb->selectionEnabled() ? lb->selectedText() : std::string();
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(e);
+	const auto* ti = HE::uiCast<HE::UITextInput>(e);
 	return ti ? ti->selectedText() : std::string();
 }
 
@@ -5063,7 +5569,7 @@ void WidgetManager::sealFocusedUndoRun()
 {
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return;
-	if (auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem)))
+	if (auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem)))
 		ti->sealUndoRun();
 }
 
@@ -5149,6 +5655,7 @@ bool WidgetManager::dragCaretFromPointer(float vpWidth, float vpHeight,
 bool WidgetManager::selectWordAtPointer(float vpWidth, float vpHeight,
                                         float mouseX, float mouseY)
 {
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	Instance* w = nullptr;
 	HE::UITextInput* ti = focusedTextField(w);
 	size_t at = 0;
@@ -5198,7 +5705,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 {
 	static const std::vector<std::string> kText   = { "Text" };
 	static const std::vector<std::string> kCheck  = { "Checked" };
-	static const std::vector<std::string> kSlider = { "Value" };
+	static const std::vector<std::string> kSlider = { "Value", "Value Low" };
 	static const std::vector<std::string> kCombo  = { "Selected Index" };
 	// Column Widths sits beside Selection for exactly the same reason: it is
 	// what a PERSON dragged, and a reload that threw it away would put every
@@ -5208,6 +5715,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 	// PERSON put there, so a save must not throw them away — the same rule the
 	// text in a field follows.
 	static const std::vector<std::string> kTab    = { "Active Tab" };
+	static const std::vector<std::string> kPage   = { "Page" };
 	static const std::vector<std::string> kSplit  = { "Ratio" };
 	// Which sections are folded open is the same kind of thing: a person put it
 	// there by clicking headings, and a reload that threw it away would fold the
@@ -5226,6 +5734,7 @@ const std::vector<std::string>* statePropsOf(HE::UIWidgetType t)
 		case HE::UIWidgetType::RadioButton: return &kCheck;
 		case HE::UIWidgetType::TreeView:    return &kTree;
 		case HE::UIWidgetType::TabBox:      return &kTab;
+		case HE::UIWidgetType::Carousel:    return &kPage;
 		case HE::UIWidgetType::Splitter:    return &kSplit;
 		case HE::UIWidgetType::Accordion:   return &kAcc;
 		case HE::UIWidgetType::DatePicker:  return &kDate;
@@ -5263,7 +5772,7 @@ WidgetManager::StateSnapshot WidgetManager::captureState() const
 				for (const std::string& p : *props)
 					row.props.emplace_back(p, e.getPropAny(p));
 
-			if (const auto* ti = dynamic_cast<const HE::UITextInput*>(&e))
+			if (const auto* ti = HE::uiCast<HE::UITextInput>(&e))
 				row.caret = static_cast<long long>(ti->caret);
 			// Asked through the same virtual the scrolling itself goes through,
 			// so a scroll box and a list are one case and a container added
@@ -5321,7 +5830,7 @@ int WidgetManager::restoreState(const StateSnapshot& snapshot)
 			++landed;
 		}
 		if (row.caret >= 0)
-			if (auto* ti = dynamic_cast<HE::UITextInput*>(e))
+			if (auto* ti = HE::uiCast<HE::UITextInput>(e))
 			{
 				// Clamped to the text that is actually there now, and moved to a
 				// character boundary: the text may have been restored from the
@@ -5391,7 +5900,7 @@ void WidgetManager::inputSubmit()
 	if (m_focusWidget == 0) return;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return;
-	auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem));
+	auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	if (!ti) return;
 	const ScriptTarget t = scriptTargetFor(*w, w->focusedElem);
 
@@ -5432,10 +5941,21 @@ void WidgetManager::inputSubmit()
 	rt().fireOnTextCommitted(t.scriptId, t.elem, ti->text);
 }
 
+void WidgetManager::playElementSound(const Instance& w, int elem, std::string HE::UIElement::* which)
+{
+	if (!m_soundSink) return;
+	const HE::UIElement* e = w.tree.find(elem);
+	// A disabled control answers nothing, and that includes the click it would
+	// have made.
+	if (!e || (e->*which).empty() || !HE::uiElementEffectiveEnabled(w.tree, *e)) return;
+	m_soundSink(e->*which);
+}
+
 void WidgetManager::activateElement(Instance& w, int elemId)
 {
 	HE::UIElement* e = w.tree.find(elemId);
 	if (!e) return;
+	playElementSound(w, elemId, &HE::UIElement::clickSound);
 	const ScriptTarget target = scriptTargetFor(w, elemId);
 	auto fireP = [&](void (HorizonCode::Runtime::*fn)(HorizonCode::InstanceId, int))
 	{ (rt().*fn)(target.scriptId, target.elem); };
@@ -5451,7 +5971,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		fireP(&HorizonCode::Runtime::fireOnClicked);
 		break;
 	case HE::UIWidgetType::CheckBox:
-		if (auto* cb = dynamic_cast<HE::UICheckBox*>(e))
+		if (auto* cb = HE::uiCast<HE::UICheckBox>(e))
 		{
 			cb->checked = !cb->checked;
 			rt().fireOnCheckChanged(target.scriptId, target.elem, cb->checked);
@@ -5460,7 +5980,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 	case HE::UIWidgetType::RadioButton:
 		// On, never off: a group with no answer is not a state a set of radio
 		// buttons has. The others in its group go off inside.
-		if (auto* rb = dynamic_cast<HE::UIRadioButton*>(e))
+		if (auto* rb = HE::uiCast<HE::UIRadioButton>(e))
 			checkRadioButton(w, *rb);
 		break;
 	case HE::UIWidgetType::ComboBox:
@@ -5468,7 +5988,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		// three entries, unusable with twenty, and is not what a dropdown means
 		// anywhere else in computing. The open list belongs to the manager (see
 		// the Dropdown grab) because it hangs outside this element's rect.
-		if (auto* combo = dynamic_cast<HE::UIComboBox*>(e))
+		if (auto* combo = HE::uiCast<HE::UIComboBox>(e))
 			if (!combo->options.empty() && !combo->open)
 			{
 				combo->open = true;
@@ -5487,7 +6007,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		// Which day, asked at the pointer's LAST position — the release just
 		// happened there, and the press/release pairing above has already made
 		// sure the press was on this element too.
-		if (auto* dp = dynamic_cast<HE::UIDatePicker*>(e))
+		if (auto* dp = HE::uiCast<HE::UIDatePicker>(e))
 		{
 			const HE::UIWidgetCanvas canvas =
 				resolveCanvas(w.tree, w.windowId,m_lastViewportW, m_lastViewportH);
@@ -5531,7 +6051,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 // clickable somewhere other than where it is written.
 std::string WidgetManager::linkAtPoint(Instance& w, int elemId, float x, float y) const
 {
-	const auto* t = dynamic_cast<const HE::UIText*>(w.tree.find(elemId));
+	const auto* t = HE::uiCast<HE::UIText>(w.tree.find(elemId));
 	if (!t || !t->richText) return {};
 	const HE::UIWidgetCanvas canvas =
 		resolveCanvas(w.tree, w.windowId,m_lastViewportW, m_lastViewportH);
@@ -5558,7 +6078,7 @@ std::string WidgetManager::linkAtPoint(Instance& w, int elemId, float x, float y
 bool WidgetManager::onKeyboardRoute(const HE::UIElement& e) const
 {
 	if (e.tabIndex > 0) return true;
-	if (const auto* lb = dynamic_cast<const HE::UIText*>(&e))
+	if (const auto* lb = HE::uiCast<HE::UIText>(&e))
 		if (lb->selectionEnabled()) return false;
 	return true;
 }
@@ -5623,6 +6143,7 @@ bool WidgetManager::setFocus(int widgetId, int elementId)
 	w->focusedElem = elementId;
 	m_focusWidget  = widgetId;
 	fireFocus(&HorizonCode::Runtime::fireOnFocused, elementId);
+	playElementSound(*w, elementId, &HE::UIElement::focusSound);
 	return true;
 }
 
@@ -5635,7 +6156,7 @@ bool WidgetManager::isSelectingText() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* lb = dynamic_cast<const HE::UIText*>(w->tree.find(w->focusedElem));
+	const auto* lb = HE::uiCast<HE::UIText>(w->tree.find(w->focusedElem));
 	return lb && lb->selectionEnabled();
 }
 
@@ -5652,7 +6173,7 @@ bool WidgetManager::hasFocusedTextField() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	// Editable OR selectable: a read-only field still takes the arrows to move
 	// its selection and Ctrl+C to copy out of it, so it owns the keyboard just
 	// as much as one being typed into. A field that is neither is inert and
@@ -5661,6 +6182,87 @@ bool WidgetManager::hasFocusedTextField() const
 	return ti && (ti->editable || ti->selectable) &&
 	       HE::uiElementEffectiveEnabled(w->tree, *ti) &&
 	       HE::uiElementEffectiveVisible(w->tree, *ti);
+}
+
+// The entry of an open list that was chosen, by pointer or by Enter. A combo
+// keeps it and says so only when it changed; a context menu keeps nothing and
+// says so every time — choosing "Copy" twice is two commands.
+void WidgetManager::pickDropdownOption(int widgetId, int elemId, int index)
+{
+	Instance* w = find(widgetId);
+	auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(elemId)) : nullptr;
+	if (!cb || index < 0 || index >= static_cast<int>(cb->options.size())) return;
+	const bool menu = cb->type() == HE::UIWidgetType::ContextMenu;
+	if (!menu && cb->selectedIndex == index) return;
+	if (!menu) cb->selectedIndex = index;
+	const ScriptTarget t = scriptTargetFor(*w, cb->id);
+	rt().fireOnSelectionChanged(t.scriptId, t.elem, index);
+}
+
+// Hangs `menuElem`'s card at a point of the viewport (pixels). The same grab a
+// ComboBox's list takes, so everything that closes one closes the other.
+bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
+                                      float px, float py)
+{
+	auto* menu = HE::uiCast<HE::UIContextMenu>(w.tree.find(menuElem));
+	if (!menu || menu->open || menu->options.empty()) return false;
+	if (!HE::uiElementEffectiveEnabled(w.tree, *menu) || !HE::uiElementEffectiveVisible(w.tree, *menu))
+		return false;
+	const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId, vpWidth, vpHeight);
+	if (canvas.scaleX <= 0.0f || canvas.scaleY <= 0.0f) return false;
+	menu->anchorX = px / canvas.scaleX;
+	menu->anchorY = py / canvas.scaleY;
+	menu->open = true;
+	menu->hoverIndex = -1;
+	Grab g;
+	g.kind = Grab::Kind::Dropdown;
+	g.widget = w.id;
+	g.elem   = menuElem;
+	g.prevFocusWidget = m_focusWidget;
+	if (const Instance* pf = find(m_focusWidget)) g.prevFocusElem = pf->focusedElem;
+	m_grabs.push_back(g);
+	m_visualDirty = true;
+	return true;
+}
+
+bool WidgetManager::turnCarousel(Instance& w, int carouselElem, int page)
+{
+	auto* car = HE::uiCast<HE::UICarousel>(w.tree.find(carouselElem));
+	const int count = car ? HE::uiChildCountOf(w.tree, carouselElem) : 0;
+	if (!car || page < 0 || page >= count || page == car->page(count)) return false;
+	car->activeTab = page;
+	m_visualDirty = true;
+	// The focus must not stay on something nobody can see any more.
+	if (const HE::UIElement* f = w.tree.find(w.focusedElem);
+	    f && f->id != carouselElem && w.tree.isDescendantOf(f->id, carouselElem) &&
+	    !HE::uiElementEffectiveVisible(w.tree, *f))
+		w.focusedElem = 0;
+	// Last: the handler is graph code and may create or destroy widgets, which
+	// moves m_instances under `w`.
+	const ScriptTarget t = scriptTargetFor(w, carouselElem);
+	rt().fireOnValueChanged(t.scriptId, t.elem, static_cast<float>(page));
+	return true;
+}
+
+bool WidgetManager::showToast(int widgetId, const std::string& toastName, const std::string& text)
+{
+	Instance* w = find(widgetId);
+	const int elem = w ? elementIdByName(widgetId, toastName) : 0;
+	auto* toast = elem != 0 ? HE::uiCast<HE::UIToast>(w->tree.find(elem)) : nullptr;
+	if (!toast) return false;
+	toast->show(text);
+	// Said here and not left to the next tick: an application that only draws
+	// when something asks would otherwise never get to that tick.
+	m_spinning = true;
+	m_visualDirty = true;
+	return true;
+}
+
+bool WidgetManager::openContextMenu(int widgetId, const std::string& menuName)
+{
+	Instance* w = find(widgetId);
+	const int elem = w ? elementIdByName(widgetId, menuName) : 0;
+	return elem != 0 && openContextMenuAt(*w, elem, m_lastViewportW, m_lastViewportH, m_pointerX, m_pointerY);
 }
 
 bool WidgetManager::hasOpenDropdown() const
@@ -5673,7 +6275,7 @@ HE::UIComboBox* WidgetManager::openDropdown(Instance** owner)
 	if (!hasOpenDropdown()) return nullptr;
 	Instance* w = find(m_grabs.back().widget);
 	if (!w) return nullptr;
-	auto* cb = dynamic_cast<HE::UIComboBox*>(w->tree.find(m_grabs.back().elem));
+	auto* cb = HE::uiCast<HE::UIComboBox>(w->tree.find(m_grabs.back().elem));
 	if (cb && owner) *owner = w;
 	return cb;
 }
@@ -5690,14 +6292,9 @@ bool WidgetManager::activateFocused()
 	if (Instance* dw = nullptr; HE::UIComboBox* cb = openDropdown(&dw))
 	{
 		const int pick = cb->hoverIndex;
-		if (pick >= 0 && pick < static_cast<int>(cb->options.size()) &&
-		    cb->selectedIndex != pick)
-		{
-			cb->selectedIndex = pick;
-			const ScriptTarget t = scriptTargetFor(*dw, cb->id);
-			rt().fireOnSelectionChanged(t.scriptId, t.elem, pick);
-		}
+		const int wid = dw->id, elem = cb->id;
 		popGrab(/*notify=*/false);
+		pickDropdownOption(wid, elem, pick);
 		return true;
 	}
 
@@ -5712,16 +6309,23 @@ bool WidgetManager::activateFocused()
 	// the keyboard — this is the confirmation that does, and until it comes the
 	// arrows and Tab still belong to the form, which is what stops the tab order
 	// from dying in the first search box it walks into.
-	if (const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	if (const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	    ti && (ti->editable || ti->selectable))
 	{
 		m_focusEditing = true;
 		return true;
 	}
+	// A range slider switches which of its two handles the arrows move: the
+	// only way to the lower one without a mouse.
+	if (auto* rs = HE::uiCast<HE::UISlider>(w->tree.find(w->focusedElem)); rs && rs->range)
+	{
+		rs->lowActive = !rs->lowActive;
+		return true;
+	}
 	// A list opens its picked row rather than clicking itself. Deliberately NOT
 	// in activateElement: that one also runs on every pointer release, and a
 	// list where a single click both picks and opens is a list you cannot browse.
-	if (auto* lv = dynamic_cast<HE::UIListView*>(w->tree.find(w->focusedElem)))
+	if (auto* lv = HE::uiCast<HE::UIListView>(w->tree.find(w->focusedElem)))
 	{
 		const int item = lv->firstSelected();
 		if (item < 0) return false;
@@ -5730,7 +6334,7 @@ bool WidgetManager::activateFocused()
 		return true;
 	}
 	// …and a tree opens its picked NODE, for the same reason.
-	if (auto* tv = dynamic_cast<HE::UITreeView*>(w->tree.find(w->focusedElem)))
+	if (auto* tv = HE::uiCast<HE::UITreeView>(w->tree.find(w->focusedElem)))
 	{
 		if (tv->selected < 0 || tv->selected >= tv->nodeCount()) return false;
 		const ScriptTarget t = scriptTargetFor(*w, tv->id);
@@ -5744,6 +6348,7 @@ bool WidgetManager::activateFocused()
 bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
                                       float mouseX, float mouseY)
 {
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	syncLists();
 	// Only the window the pointer is in — this is a gesture aimed at a place,
 	// and a place is in exactly one window.
@@ -5756,8 +6361,8 @@ bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
 		const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 		for (auto& ep : w.tree.elements)
 		{
-			auto* lv = dynamic_cast<HE::UIListView*>(ep.get());
-			auto* tv = dynamic_cast<HE::UITreeView*>(ep.get());
+			auto* lv = HE::uiCast<HE::UIListView>(ep.get());
+			auto* tv = HE::uiCast<HE::UITreeView>(ep.get());
 			if (!lv && !tv) continue;
 			const HE::UIElement& e = *ep;
 			if (!HE::uiElementEffectiveVisible(w.tree, e)) continue;
@@ -5790,6 +6395,33 @@ bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
 		}
 	}
 	return false;
+}
+
+bool WidgetManager::navigateStick(float x, float y, float vpWidth, float vpHeight)
+{
+	// Past half the throw is a direction, inside a third is let go, and in
+	// between the last answer stands: a stick resting on the edge of the zone
+	// does not step again and again.
+	const float len = std::sqrt(x * x + y * y);
+	// Eight equal sectors, counted clockwise from "right" (y runs down).
+	static const NavDir kOctant[8] = { NavDir::Right, NavDir::DownRight, NavDir::Down, NavDir::DownLeft,
+	                                   NavDir::Left,  NavDir::UpLeft,    NavDir::Up,   NavDir::UpRight };
+	const float angle = std::atan2(y, x) / 0.78539816f;   // in sectors, -4..4
+	int dir = m_stickDir;
+	if (len < 0.3f) dir = -1;
+	else if (dir >= 0)
+	{
+		// The same for the angle: a sector is left only a fifth of a sector
+		// past its border, so a stick held on the line between "right" and
+		// "down-right" stays what it was.
+		float off = angle - static_cast<float>(dir);
+		off -= 8.0f * std::round(off / 8.0f);
+		if (std::fabs(off) > 0.7f) dir = static_cast<int>(std::floor(angle + 8.5f)) % 8;
+	}
+	else if (len > 0.55f) dir = static_cast<int>(std::floor(angle + 8.5f)) % 8;
+	if (dir == m_stickDir) return false;
+	m_stickDir = dir;
+	return dir >= 0 && navigate(kOctant[dir], vpWidth, vpHeight);
 }
 
 bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
@@ -5829,7 +6461,9 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 		if (const Grab* g = topGrabOf(kwin)) { w = find(g->widget); if (!w) return false; }
 		else
 		{
-			const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true);
+			// A sign in the world is not where the pad starts: it is pointed at, not walked to.
+			const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true,
+				[](const Instance& inst) { return !inst.tree.inWorld; });
 			w = sorted.empty() ? nullptr : sorted.front();
 			if (!w) return false;
 		}
@@ -5841,7 +6475,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 	// whatever is below the list, so a list is not a place the keyboard gets
 	// stuck in.
 	if (w->focusedElem != 0 && (dir == NavDir::Up || dir == NavDir::Down))
-		if (auto* lv = dynamic_cast<HE::UIListView*>(w->tree.find(w->focusedElem));
+		if (auto* lv = HE::uiCast<HE::UIListView>(w->tree.find(w->focusedElem));
 		    lv && lv->itemCount > 0 && lv->selectionMode != 0)
 		{
 			const int cur  = lv->firstSelected();
@@ -5870,7 +6504,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 	// years, and a tree that takes only two of the keys is one you have to reach
 	// for the mouse to fold.
 	if (w->focusedElem != 0)
-		if (auto* tv = dynamic_cast<HE::UITreeView*>(w->tree.find(w->focusedElem)))
+		if (auto* tv = HE::uiCast<HE::UITreeView>(w->tree.find(w->focusedElem)))
 		{
 			const std::vector<int> rows = tv->visibleRows();
 			const auto& ns = tv->nodes();
@@ -5891,7 +6525,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 						return true;
 					}
 				}
-				else if (curRow >= 0)
+				else if (curRow >= 0 && (dir == NavDir::Left || dir == NavDir::Right))
 				{
 					const int node = tv->selected;
 					const HE::UITreeView::Node& n = ns[static_cast<std::size_t>(node)];
@@ -5915,18 +6549,20 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 
 	// A focused slider takes left/right as a value step instead of handing the
 	// focus on — that is what those keys mean while a slider has the focus.
-	if (w->focusedElem != 0 && (dir == NavDir::Left || dir == NavDir::Right))
-		if (auto* s = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem)))
+	// A vertical one takes up/down the same way, and left/right move on.
+	if (w->focusedElem != 0)
+		if (auto* s = HE::uiCast<HE::UISlider>(w->tree.find(w->focusedElem));
+		    s && (s->vertical ? (dir == NavDir::Up || dir == NavDir::Down)
+		                      : (dir == NavDir::Left || dir == NavDir::Right)))
 		{
 			const float span = s->maxValue - s->minValue;
 			if (span > 0.0f)
 			{
-				const float step = span * 0.05f;
-				const float nv = std::clamp(s->value + (dir == NavDir::Right ? step : -step),
-				                            s->minValue, s->maxValue);
-				if (nv != s->value)
+				const float step = s->step > 0.0f ? s->step : span * 0.05f;
+				const bool  more = dir == NavDir::Right || dir == NavDir::Up;
+				const float from = s->range && s->lowActive ? s->low() : s->value;
+				if (float nv = 0.0f; s->moveActive(from + (more ? step : -step), nv))
 				{
-					s->value = nv;
 					const ScriptTarget t = scriptTargetFor(*w, w->focusedElem);
 					rt().fireOnValueChanged(t.scriptId, t.elem, nv);
 					return true;
@@ -5935,56 +6571,45 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 			return false;
 		}
 
-	auto centre = [&](const HE::UIElement& e, float& cx, float& cy)
+	// The arrow keys follow the same route Tab does (onKeyboardRoute). Without
+	// that a Down from the field above a paragraph lands ON the paragraph, which
+	// then swallows every further arrow to move its own caret.
+	const auto reachable = [&](const HE::UIElement& e)
+	{ return isFocusable(*w, e, canvas) && onKeyboardRoute(e); };
+	// Nothing focused yet: the widget's Start Focus if it has a usable one.
+	if (w->focusedElem == 0)
+		if (const HE::UIElement* s = w->tree.find(w->tree.startFocus); s && reachable(*s))
+			return setFocus(w->id, s->id);
+	const int best = HE::uiNavTarget(w->tree, &canvas, w->focusedElem, static_cast<int>(dir), reachable);
+	// A carousel turns its page on Left/Right once the focus has nowhere
+	// further to go INSIDE it: the next thing that way is on the next page, not
+	// beside the carousel. At its last page (and no Wrap) the focus moves on.
+	if (dir == NavDir::Left || dir == NavDir::Right)
 	{
-		const HE::UIWidgetRect r = HE::uiElementRect(w->tree, e, &canvas);
-		cx = r.x + r.w * 0.5f; cy = r.y + r.h * 0.5f;
-	};
-
-	const HE::UIElement* from = w->focusedElem != 0 ? w->tree.find(w->focusedElem) : nullptr;
-	float fx = 0.0f, fy = 0.0f;
-	if (from) centre(*from, fx, fy);
-
-	int   best = 0;
-	float bestCost = 0.0f;
-	for (const auto& ep : w->tree.elements)
-	{
-		const HE::UIElement& e = *ep;
-		if (e.id == w->focusedElem) continue;
-		if (!isFocusable(*w, e, canvas)) continue;
-		// …and the arrow keys follow the same route Tab does. Without this a
-		// Down from the field above a paragraph lands ON the paragraph, which
-		// then swallows every further arrow to move its own caret.
-		if (!onKeyboardRoute(e)) continue;
-
-		float cx = 0.0f, cy = 0.0f;
-		centre(e, cx, cy);
-		float cost = 0.0f;
-		if (!from)
+		int carId = 0;
+		for (const HE::UIElement* a = w->tree.find(w->focusedElem); a && !carId;
+		     a = w->tree.find(a->parentId))
+			if (a->type() == HE::UIWidgetType::Carousel) carId = a->id;
+		if (carId != 0 && (best == 0 || best == carId || !w->tree.isDescendantOf(best, carId)))
 		{
-			// Nothing focused yet: take the top-most, then left-most candidate,
-			// which is where a menu expects to start.
-			cost = cy * 10000.0f + cx;
-		}
-		else
-		{
-			const float dx = cx - fx, dy = cy - fy;
-			// Along the direction, and how far off to the side. The lateral
-			// term is weighted so a candidate straight ahead beats a nearer one
-			// that is well off to the side — that is what makes a grid feel
-			// like a grid.
-			float along = 0.0f, lateral = 0.0f;
-			switch (dir)
+			const int to = static_cast<const HE::UICarousel*>(w->tree.find(carId))->stepped(
+				HE::uiChildCountOf(w->tree, carId), dir == NavDir::Right ? +1 : -1);
+			if (to >= 0)
 			{
-			case NavDir::Up:    along = -dy; lateral = std::fabs(dx); break;
-			case NavDir::Down:  along =  dy; lateral = std::fabs(dx); break;
-			case NavDir::Left:  along = -dx; lateral = std::fabs(dy); break;
-			case NavDir::Right: along =  dx; lateral = std::fabs(dy); break;
+				const int wid = w->id;
+				turnCarousel(*w, carId, to);
+				w = find(wid);            // the page's handler may have moved it
+				if (!w) return true;
+				// On to the first thing the new page offers; a page with
+				// nothing to focus leaves it on the carousel, which turns on.
+				int target = carId;
+				for (const auto& ep : w->tree.elements)
+					if (ep && ep->id != carId && w->tree.isDescendantOf(ep->id, carId) && reachable(*ep))
+					{ target = ep->id; break; }
+				setFocus(wid, target);
+				return true;
 			}
-			if (along <= 0.5f) continue;   // not in this direction at all
-			cost = along + lateral * 2.0f;
 		}
-		if (best == 0 || cost < bestCost) { best = e.id; bestCost = cost; }
 	}
 	if (best == 0) return false;
 	return setFocus(w->id, best);
@@ -6015,7 +6640,7 @@ bool WidgetManager::focusNext(bool backwards, float vpWidth, float vpHeight)
 	if (!w || !w->visible || !takesInput(w->id))
 	{
 		const auto sorted = widgetsByZ(m_instances, kwin, /*topFirst=*/true,
-			[this](const Instance& inst) { return takesInput(inst.id); });
+			[this](const Instance& inst) { return takesInput(inst.id) && !inst.tree.inWorld; });
 		w = sorted.empty() ? nullptr : sorted.front();
 	}
 	if (!w) return false;
@@ -6118,6 +6743,7 @@ bool WidgetManager::processWheel(float vpWidth, float vpHeight,
                                  float mouseX, float mouseY, float wheel)
 {
 	if (wheel == 0.0f) return false;
+	pointerPlace(vpWidth, vpHeight, mouseX, mouseY);
 	syncLists();            // a list's rows decide how far it can scroll at all
 	m_visualDirty = true;   // a scrolled box moves everything inside it
 	// One notch moves this many canvas units — the same order as a text line,
@@ -6246,8 +6872,9 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 		// changes it) and before any rect is asked for.
 		HE::uiUpdateScrollExtents(w.tree);
 		// The last write to the tree this frame. From here the draw only reads,
-		// so each rect, visibility and opacity is solved once and remembered.
-		layout.memoizeValues();
+		// so each rect, visibility and opacity is solved once and remembered —
+		// mostly already by auto-size above, which is taken over as it is.
+		layout.memoizeValues(/*reuseAutoSize=*/true);
 
 		// Draw elements of this widget, painter-ordered by (layer, depth).
 		struct Item { const HE::UIElement* e; int key; HE::UIWidgetRect r; };
@@ -6263,16 +6890,17 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 		std::stable_sort(items.begin(), items.end(),
 			[](const Item& a, const Item& b){ return a.key < b.key; });
 
+		// Does anything here have a state effect (UIElement::stateEffects)? Asked
+		// once, so a widget without any never walks a parent chain for them.
+		bool anyStateFx = false;
 		for (const Item& it : items)
+			for (const HE::UIStateEffect& fx : it.e->stateEffects)
+				anyStateFx = anyStateFx || fx.active();
+
+		// Transient interaction state. A function, because an element with a
+		// hovered ANCESTOR needs that ancestor's state too (see below).
+		const auto stateOf = [&](const HE::UIElement& e)
 		{
-			const HE::UIElement& e = *it.e;
-
-			// Rect in pixels.
-			HE::UIWidgetRect px;
-			px.x = it.r.x * sx; px.y = it.r.y * sy;
-			px.w = it.r.w * sx; px.h = it.r.h * sy;
-
-			// Transient interaction state.
 			HE::UIElementRenderState st;
 			st.hovered = (e.id == w.hoveredElem);
 			st.pressed = (e.id == w.pressedElem && m_wasDown);
@@ -6306,275 +6934,64 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 					blendIt != w.blends.end() ? blendIt->second : Instance::Blend{};
 				st.hoverT = HE::uiEaseApply(HE::UIEase::OutQuad, b.hover);
 				st.pressT = HE::uiEaseApply(HE::UIEase::OutQuad, b.press);
+				// Focus and disabled: on a journey while there is an entry,
+				// otherwise what the tick last saw — not the bools, or the frame
+				// between the change and the tick shows the far end (the same
+				// flicker as above). Before the first tick nobody has looked.
+				if (blendIt != w.blends.end())
+				{
+					st.focusT    = HE::uiEaseApply(HE::UIEase::OutQuad, b.focus);
+					st.disabledT = HE::uiEaseApply(HE::UIEase::OutQuad, b.disabled);
+				}
+				else if (w.blendSeeded)
+				{
+					st.focusT = e.id == w.blendFocusElem ? 1.0f : 0.0f;
+					if (e.stateEffects[static_cast<int>(HE::UIEffectState::Disabled)].active())
+						st.disabledT = w.blendDisabled.count(e.id) ? 1.0f : 0.0f;
+				}
+			}
+			return st;
+		};
+
+		for (const Item& it : items)
+		{
+			const HE::UIElement& e = *it.e;
+			HE::UIElementRenderState st = stateOf(e);
+
+			// What the ancestors' state effects come to: a button that grows on
+			// hover takes its label with it. Nearest ancestor first; the guard
+			// bounds a chain a hand-edited file could have made cyclic.
+			if (anyStateFx)
+			{
+				int guard = 0;
+				const HE::UIElement* cur = &e;
+				while (cur->parentId != 0 && guard++ < static_cast<int>(w.tree.elements.size()) + 1)
+				{
+					const HE::UIElement* p = w.tree.find(cur->parentId);
+					if (!p) break;
+					st.inherited = st.inherited.then(HE::uiStateEffectXform(
+						w.tree, *p, HE::uiElementRect(w.tree, *p, &canvas), canvas, stateOf(*p)));
+					cur = p;
+				}
 			}
 
 			const auto matIt = w.materials.find(e.id);
 			const HE::UUID matId = matIt != w.materials.end() ? matIt->second : HE::UUID{};
 
-			// Cut off by a clipping ancestor? An element with nothing left of it
-			// is dropped here rather than handed to the backend to scissor
-			// away — that covers both an empty clip rect (clippers that do not
-			// overlap each other) and a rect that simply misses this element,
-			// which is every row of a list that is scrolled out of view.
-			HE::UIWidgetRect clip{};
-			const bool clipped = HE::uiElementClipRect(w.tree, e, clip, &canvas);
-			if (clipped)
-			{
-				if (clip.w <= 0.0f || clip.h <= 0.0f) continue;
-				if (it.r.x + it.r.w <= clip.x || it.r.x >= clip.x + clip.w ||
-				    it.r.y + it.r.h <= clip.y || it.r.y >= clip.y + clip.h) continue;
-			}
-
-			// The element draws itself (quads + glyphs) into `out`. The scale
-			// handed over turns one of THIS element's units into a pixel, so an
-			// embedded widget's factor belongs in it: its rect is already
-			// scaled, and a font size that is not would come out 1/factor too
-			// big — the one part of an element that is not a rectangle.
-			float eus = 1.0f, evs = 1.0f;
-			HE::uiElementUnitScale(w.tree, e, eus, evs, &canvas);
-			// ── The drop shadow, emitted BEFORE the element ──────────────────
-			// It is the element's own shape once more, in one colour, offset and
-			// softened — a quad like any other, which is why "Schicht 0" needs
-			// no blur pass and works in every backend.
-			//
-			// Before render() so it lands UNDER this element's own quads and
-			// over everything drawn earlier, which is where a shadow belongs;
-			// the vector is appended to, never inserted into.
-			//
-			// Grown by the blur on every side: the falloff reaches that far past
-			// the shape, and a quad cut off at the shape's edge would show the
-			// shadow as a hard line. The shader measures the shape against a box
-			// inset by exactly that much (see UIRenderObject::blur).
-			const size_t emitStart = out.size();
-			if (e.shadow && e.hasSurfaceStyle() && e.shadowColor.a > 0.001f)
-			{
-				const float blurPx = std::max(0.0f, e.shadowBlur * sy * evs);
-				UIRenderObject sh;
-				// The offset is a length on each axis and takes that axis's
-				// factor; the blur is one number and follows the radius.
-				sh.position = { px.x + e.shadowOffsetX * sx * eus - blurPx,
-				                px.y + e.shadowOffsetY * sy * evs - blurPx };
-				sh.size     = { px.w + 2.0f * blurPx, px.h + 2.0f * blurPx };
-				sh.color    = e.shadowColor;
-				sh.type     = 0;
-				sh.cornerRadius = e.cornerRadius * (sy * evs);
-				sh.blur     = blurPx;
-				out.push_back(std::move(sh));
-			}
-			const size_t firstQuad = out.size();
-			e.render(px, st, matId, sy * evs, out);
-
-			// ── The element's state, handed to its material (D5 Schicht 1) ───
-			// Stamped onto the quads that actually carry the material, not onto
-			// the first quad like the border: the border asks "which quad is the
-			// surface", this asks "which quad will a shader read it in", and a
-			// widget that draws its material on a second quad still means it.
-			//
-			// Through hoverAmount()/pressAmount(), never the raw hoverT/pressT:
-			// those carry the -1 "nobody is driving this" sentinel, and a
-			// negative hover in a shader is a black button.
-			if (matId != HE::UUID{})
-			{
-				const glm::vec4 state(st.hoverAmount(), st.pressAmount(),
-				                      st.focused ? 1.0f : 0.0f,
-				                      e.enabled ? 0.0f : 1.0f);
-				for (size_t qi = firstQuad; qi < out.size(); ++qi)
-					if (out[qi].materialAssetId == matId) out[qi].uiState = state;
-			}
-
-			// ── The border, stamped onto the element's SURFACE ────────────────
-			// Only the FIRST quad an element emits, and only when it covers the
-			// element's whole rect. That is the background — the surface the
-			// border belongs to. Stamping every quad would outline a progress
-			// bar's fill as well as its track, and a slider's handle as well as
-			// its groove; testing the rect is what tells a background apart from
-			// a part drawn on top of one, without any widget type knowing that
-			// borders exist.
-			if ((e.maxCornerRadius() > 0.0f || e.borderWidth > 0.0f || e.gradient ||
-			     e.innerShadow) && out.size() > firstQuad)
-			{
-				UIRenderObject& first = out[firstQuad];
-				const bool coversRect =
-					first.type == 0 &&
-					std::abs(first.position.x - px.x) < 0.5f &&
-					std::abs(first.position.y - px.y) < 0.5f &&
-					std::abs(first.size.x - px.w)     < 0.5f &&
-					std::abs(first.size.y - px.h)     < 0.5f;
-				if (coversRect)
-				{
-					// A length, so it scales with the canvas — and clamped the
-					// way the shaders clamp it, so a radius larger than the box
-					// is a capsule rather than a mistake.
-					// All four take the SAME factor: a radius is a length along
-					// the shorter way round its corner, and giving x and y their
-					// own scale would turn a circle into an ellipse the shaders
-					// cannot draw.
-					if (e.maxCornerRadius() > 0.0f)
-						first.cornerRadius = e.cornerRadius * (sy * evs);
-					if (e.borderWidth > 0.0f)
-					{
-						// In pixels like every other length here, so a scaled
-						// canvas scales the line with the box it outlines.
-						first.borderWidth = e.borderWidth * sy * evs;
-						first.borderColor = e.borderColor;
-					}
-					if (e.gradient)
-					{
-						// The angle is not a length, so it does NOT scale.
-						first.gradient         = true;
-						first.gradientColor    = e.gradientColor;
-						first.gradientAngleDeg = e.gradientAngle;
-						first.gradientShape    = e.gradientShape;
-					}
-					// The inner shadow rides on the surface itself, because it
-					// has to be cut off by the surface's own shape — a second
-					// quad could not be.
-					if (e.innerShadow && e.innerShadowColor.a > 0.001f)
-					{
-						first.innerShadowBlur  = std::max(0.0f, e.innerShadowBlur)
-						                       * sy * evs;
-						first.innerShadowColor = e.innerShadowColor;
-					}
-				}
-			}
-
-			// Inherited opacity and the disabled dim, applied to whatever the
-			// element emitted — same reason as the clip below: a widget type
-			// with five quads gets both right without knowing they exist.
-			// Multiplied, never assigned: an element's own colours keep their
-			// alpha, they are only faded further.
-			// …and the thing under the hand is half there. A drag whose source
-			// stays solid in its old place reads as a copy, which is the wrong
-			// promise for a gesture that is about to move something.
-			const float alpha = HE::uiElementEffectiveOpacity(w.tree, e)
-			                  * (st.dragging ? HE::kUIDraggedAlpha : 1.0f);
-			const bool  usable = HE::uiElementEffectiveEnabled(w.tree, e);
-			if (alpha < 1.0f || !usable)
-			{
-				const float dim = usable ? 1.0f : HE::kUIDisabledDim;
-				for (size_t i = emitStart; i < out.size(); ++i)
-				{
-					out[i].color.r *= dim;
-					out[i].color.g *= dim;
-					out[i].color.b *= dim;
-					out[i].color.a *= alpha;
-				}
-			}
-
-			// Every quad the element just emitted inherits the clip. Stamped
-			// here rather than passed into render(), so no widget type has to
-			// know clipping exists — a type that emits five quads gets it right
-			// by construction.
-			if (clipped)
-			{
-				const glm::vec4 r(clip.x * sx, clip.y * sy,
-				                  std::max(clip.w * sx, 0.0f), std::max(clip.h * sy, 0.0f));
-				for (size_t i = emitStart; i < out.size(); ++i) out[i].clipRect = r;
-			}
-
-			// Rotation, folded down the chain: the quads are shifted so the
-			// element's own pivot lands where its ancestors' rotations carried
-			// it, and then everything turns about that point. Stamped like the
-			// clip above, so no widget type has to know rotation exists.
-			{
-				HE::UIRotation rot;
-				if (HE::uiElementRotation(w.tree, e, rot, &canvas))
-				{
-					const float shiftX = (rot.dstX - rot.srcX) * sx;
-					const float shiftY = (rot.dstY - rot.srcY) * sy;
-					const float rad = rot.degrees * 3.14159265358979323846f / 180.0f;
-					const glm::vec2 pivot(rot.dstX * sx, rot.dstY * sy);
-					for (size_t i = emitStart; i < out.size(); ++i)
-					{
-						out[i].position.x += shiftX;
-						out[i].position.y += shiftY;
-						out[i].rotation      = rad;
-						out[i].rotationPivot = pivot;
-					}
-				}
-			}
-
-			// Focus ring: ONE outlined rectangle around the element the keyboard
-			// or gamepad is on. Drawn here rather than by the widget types
-			// because every type needs it and none of them should have to know.
-			//
-			// It follows the element's OWN corners. It used to be four
-			// hairlines, and four rectangles can only draw a square: around a
-			// rounded search field that put a square ring with its corners
-			// sticking out past the curve, which reads as a drawing mistake
-			// rather than as focus. No fill and a border — the shaders blend the
-			// border over the fill, so a transparent fill leaves the outline.
-			//
-			// Two things ask for one, so the ring itself is written once: the
-			// keyboard is on this element, or something is being dragged over
-			// it. They differ in WHICH element they hang on and in colour, and
-			// in nothing else.
-			auto emitRing = [&](const HE::UIElement& ringOn, const glm::vec4& colour)
-			{
-				constexpr float kRing = 2.0f;   // pixels
-				const size_t ringFirst = out.size();
-				HE::UIWidgetRect rpx{ px.x, px.y, px.w, px.h };
-				float rus = eus, rvs = evs;
-				if (&ringOn != &e)
-				{
-					const HE::UIWidgetRect rr = HE::uiElementRect(w.tree, ringOn, &canvas);
-					rpx = { rr.x * sx, rr.y * sy, rr.w * sx, rr.h * sy };
-					HE::uiElementUnitScale(w.tree, ringOn, rus, rvs, &canvas);
-				}
-				// ON the element's edge, not around it. Outside would be the
-				// prettier ring and it is the one that disappears: a text field
-				// clips its own glyphs to its rect (uiElementClipRect), a list
-				// row is clipped by its box, and a ring drawn two pixels beyond
-				// the edge is two pixels of nothing but clipped-away band. It
-				// also cannot bleed into whatever sits next to it.
-				UIRenderObject ro;
-				ro.position = { rpx.x, rpx.y };
-				ro.size     = { rpx.w, rpx.h };
-				ro.color    = glm::vec4(0.0f);
-				ro.cornerRadius = ringOn.maxCornerRadius() > 0.0f
-					? ringOn.cornerRadius * (sy * rvs) : glm::vec4(0.0f);
-				ro.borderWidth  = kRing;
-				ro.borderColor  = colour;
-				out.push_back(std::move(ro));
-				// Clipped by whatever clips the element the ring is drawn ON —
-				// which for a focus frame is NOT the focused element. The field
-				// clips itself; the frame around it does not, and stamping the
-				// field's clip onto a ring that belongs to the frame is how a
-				// ring ends up cut away to nothing.
-				HE::UIWidgetRect rclip{};
-				if (HE::uiElementClipRect(w.tree, ringOn, rclip, &canvas))
-				{
-					const glm::vec4 r(rclip.x * sx, rclip.y * sy,
-					                  std::max(rclip.w * sx, 0.0f),
-					                  std::max(rclip.h * sy, 0.0f));
-					for (size_t i = ringFirst; i < out.size(); ++i) out[i].clipRect = r;
-				}
-			};
+			// The element's quads: shadow, own render, surface style, opacity, clip
+			// and rotation — the one producer the designer canvas draws through too.
+			HE::UIEmitted em;
+			if (!HE::uiEmitElement(w.tree, e, it.r, canvas, st, matId, out, &em)) continue;
+			// Focus ring around the element the keyboard or gamepad is on — or
+			// around the FRAME that says it is the control (UIElement::focusFrame) —
+			// and the drop zone, in a colour of its own. Both are the manager's to
+			// draw, since no widget type should have to know they exist; the ring
+			// itself is shared with the designer's state preview (uiEmitRing).
 			if (st.focused && m_focusWidget == w.id)
-			{
-				// Around the element, or around the FRAME that says it is the
-				// control (UIElement::focusFrame). A search field is a rounded
-				// panel with an icon and an inset text field inside it: the
-				// field takes the keyboard, but the thing a person sees is the
-				// panel, and a ring around the field is a small rectangle
-				// floating inside a pill.
-				const HE::UIElement* ringOn = &e;
-				for (int p = e.parentId; p != 0; )
-				{
-					const HE::UIElement* anc = w.tree.find(p);
-					if (!anc) break;
-					if (anc->focusFrame) { ringOn = anc; break; }
-					p = anc->parentId;
-				}
-				emitRing(*ringOn, glm::vec4(1.0f, 0.78f, 0.25f, 0.95f));
-			}
-			// The drop zone, in a colour of its own — "this is where it lands"
-			// and "this is where the keys go" are two different promises, and a
-			// person dragging a file has to be able to tell them apart at a
-			// glance. On the ACCEPTING element itself: it is the one that said
-			// it takes drops, so it is the one the drop belongs to.
+				HE::uiEmitRing(w.tree, HE::uiFocusRingTarget(w.tree, e), canvas,
+				               HE::kUIFocusRingColour, out);
 			if (st.dropTarget)
-				emitRing(e, glm::vec4(0.35f, 0.80f, 1.0f, 0.95f));
+				HE::uiEmitRing(w.tree, e, canvas, HE::kUIDropRingColour, out);
 		}
 	}
 
@@ -6792,7 +7209,7 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 	if (m_grabs.empty() || m_grabs.back().kind != Grab::Kind::Dropdown) return;
 	const Grab g = m_grabs.back();
 	Instance* w = find(g.widget);
-	auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)) : nullptr;
+	auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)) : nullptr;
 	if (!w || !cb || cb->options.empty()) return;
 
 	const HE::UIWidgetCanvas canvas = resolveCanvas(w->tree, w->windowId,vpWidth, vpHeight);
@@ -6810,7 +7227,7 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 	const float rad = HE::UIComboBox::listRadius(
 		cb->maxCornerRadius() * (sy * evs), rowH, hei);
 	// …and the inset follows that rounding, so no label crosses the curve.
-	const float pad = HE::UIComboBox::contentInset(rad);
+	const float pad = HE::UIComboBox::contentInset(rad, rowH);
 
 	UIRenderObject bg;
 	bg.position = { x, y };
@@ -6849,6 +7266,8 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 		}
 		HE::UITextLayout opts;
 		opts.alignV = 1;   // centred in its row
+		// A Context Menu has no Align H of its own; its rows go by Text Align.
+		opts.alignH = std::clamp(cb->textAlign >= 0 ? cb->textAlign : cb->alignH, 0, 2);
 		HE::emitUITextGlyphs(HE::sharedUIFont(), 0, cb->options[i],
 		                     { x + pad, ry }, { wid - 2.0f * pad, rowH },
 		                     cb->fontSize * sy * evs * m_fontScale, cb->textColor,

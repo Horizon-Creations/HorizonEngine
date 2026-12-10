@@ -18,7 +18,7 @@ enum class ProjectPreset
 	Tool,        // Assets, Source sub-folders
 	Tutorial,    // Game skeleton + a furnished sandbox scene for the guided tour
 	// A project that can be played the moment it opens: ground, light, sky, and a
-	// PlayerController + PlayerCharacter already wired to WASD, the mouse and
+	// Player + PlayerCharacter already wired to WASD, the mouse and
 	// Space. Every other preset is a folder skeleton, and that is what made the
 	// first hour of this engine a scavenger hunt — the pieces a player is made of
 	// are five assets in four places, and nothing said so.
@@ -109,8 +109,8 @@ namespace HE::tools
 // ─── Native C++ gameplay scaffolding ─────────────────────────────────────────
 // A Cpp project authors gameplay as a native GameLogic shared library instead of
 // engine assets. These generators emit self-contained C++ source (under the
-// project's Source/ folder) that compiles against only <IGameLogic.h> — every
-// generated method is an empty stub, so the tree builds before the user writes a
+// project's Source/ folder) that links the engine and derives from its classes
+// (Engine/Class.h) — every generated method is an empty stub, so the tree builds before the user writes a
 // line. The CMakeLists globs Source/*.cpp into a GameLogic library, and per-level
 // scripts self-register by scene name, so adding a class or a level needs no
 // hand-editing of the existing files. projectRoot is the project folder (the
@@ -124,8 +124,8 @@ namespace HE::tools
 }
 
 // Create the whole Source/ tree for a freshly created Cpp project: the runtime
-// header/impl, a GameInstance class, a LevelScript for the startup scene, the
-// IGameLogic entry point, a CMakeLists and a README. Existing files are left
+// header/impl, a GameInstance class, a LevelScript for the startup scene, a
+// CMakeLists and a README. Existing files are left
 // untouched. Returns false only on a filesystem failure.
 HE_TOOLS_API bool scaffoldCppProject(const std::string& projectRoot,
                                      const std::string& projectName,
@@ -145,7 +145,7 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // The five assets a ProjectPreset::ThirdPerson project needs in order to be
 // playable on first open, written straight as .hasset containers:
 //
-//   Content/Gameplay/PlayerController.hasset  Begin Play → Create Object → Possess
+//   Content/Gameplay/Player.hasset  Begin Play → Create Object → Possess
 //   Content/Gameplay/PlayerCharacter.hasset   Move on the Move axis, Jump on Jump
 //   Content/Input/Move.hasset                 Axis2D
 //   Content/Input/Look.hasset                 Axis2D
@@ -163,19 +163,21 @@ HE_TOOLS_API bool scaffoldTutorialProject(const std::string& projectRoot,
 // is safe. Returns false only on a write failure.
 HE_TOOLS_API bool scaffoldThirdPersonProject(const std::string& projectRoot);
 
-// Emit Source/<Scene>LevelScript.{h,cpp} with the level event stubs
-// (OnLevelLoaded / OnLevelUnloaded / OnUpdate) and a REGISTER_LEVEL_SCRIPT for
-// the scene. Called when a scene is created in a Cpp project. No-op (returns
-// true) if the files already exist. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppLevelScript(const std::string& projectRoot,
-                                      const std::string& sceneName);
 
-// Emit Source/<Class>.{h,cpp} — a plain gameplay-class stub. Auto-uniquifies the
-// file name if it exists. On success, outCreatedPath (when non-null) receives the
-// absolute path of the generated header. Returns false only on a write failure.
-HE_TOOLS_API bool writeCppClass(const std::string& projectRoot,
-                                const std::string& className,
-                                std::string* outCreatedHeaderPath = nullptr);
+
+// A NATIVE class (Thema 360): Source/<Class>.{h,cpp} deriving from the engine class
+// `baseClass` ("Object", "Entity", "PlayerCharacter", "GameInstance") AND its class
+// asset Content/<Class>.hasset (CHUNK_HCNC names the C++ class), from which the
+// engine writes the registration before each build. Auto-uniquifies the name.
+HE_TOOLS_API bool writeNativeClass(const std::string& projectRoot,
+                                   const std::string& className,
+                                   const std::string& baseClass,
+                                   std::string* outCreatedHeaderPath = nullptr,
+                                   const std::string& target = {});
+// A level's native level script (base LevelScript, target = the level's
+// content-relative scene path): Source/<Scene>LevelScript.{h,cpp} + its class asset.
+HE_TOOLS_API bool writeNativeLevelScript(const std::string& projectRoot,
+                                         const std::string& sceneRelativePath);
 
 // A named, persisted packaging preset (Build > Export Project). Stored in the
 // .heproj manifest so export settings survive editor restarts. The editor maps
@@ -213,6 +215,11 @@ struct ExportProfile
 	// (bitmask of 1u << HE::RendererBackend). Default = Metal | OpenGL (the runtime-
 	// consumed backends). 0 → shaders cross-compile at runtime as before.
 	uint32_t shaderBackends = (1u << 4) | (1u << 0); // Metal | OpenGL
+	// true (default): the backends above are ignored and the pak carries the variants of the
+	// ONE backend the shipped game runs (the project's Render Defaults backend, else the
+	// platform default; GameBackendRules.h shaderBackendMaskFor). A profile saved before this
+	// field existed keeps its explicit set unless that set is the old Metal | OpenGL default.
+	bool autoShaderBackends = true;
 	// Compile HorizonCode graphs to native C++ in the packaged build (needs
 	// cmake + a C++ toolchain on the exporting machine).
 	bool compileHorizonCode = false;
@@ -229,6 +236,27 @@ struct ExportProfile
 	// 0 Fast (what every export did), 1 Balanced, 2 High — how hard the encoder
 	// works, whichever format Auto chose. See Hpak::PackSettings::textureQuality.
 	int textureQuality = 0;
+	// Block-compress texture ARRAYS (the Auto landscape albedo/normal/mask arrays, ~110 MB
+	// each as RGBA8) like every other texture. On by default; off ships them as RGBA8.
+	// See Hpak::PackSettings::cookTextureArrays.
+	bool compressTextureArrays = true;
+	// Bake textures onto static meshes whose materials are plain PBR texture sets (the
+	// per-mesh switches in the Mesh Viewer decide how). On by default; needs onlyReferenced.
+	// See Hpak::PackSettings::bakeMeshTextures.
+	bool bakeMeshTextures = true;
+	// Bake the far image of a tile landscape into the shipped copy of its pack (HorizonScene/LandscapeExport.h): the ground
+	// beyond the streamed tiles reads it with one texture access. On by default; farLandscapeBudgetMB caps what it may cost.
+	bool bakeFarLandscape = true;
+	int  farLandscapeBudgetMB = 512;
+	// A tile landscape's pack ships beside the pak; with this on, the static meshes of the scene's streaming cells are baked into
+	// distant proxies and appended to the shipped copy (HorizonScene/LandscapeExport.h). The project's own pack is never changed.
+	bool bakeCellHlod = true;
+	// Pack only the assets the game reaches (the startup scene, the scenes something loads,
+	// scripts, the manifest, the engine's own needs) and leave out the rest. On by default.
+	// `alwaysIncludePatterns` are globs on the addressed path (like excludePatterns) that
+	// count as reached: for what a script builds a path for at run time.
+	bool onlyReferenced = true;
+	std::vector<std::string> alwaysIncludePatterns;
 };
 
 // The two seeded defaults for projects that have no profiles yet (also used by
@@ -275,12 +303,12 @@ struct ProjectData
 	// physics; the packaged build gets ProjectConfig::appMode and draws only when
 	// something changed. Persisted as ".heproj \"appProject\"".
 	bool appProject = false;
-	// advancedShaderEffects: may this project author MATERIALS (the node graphs
-	// that give a widget a custom shader, "Schicht 1" in the plan)? Off is the
-	// same kind of HARD restriction as scriptLanguage above: the Content Browser
-	// hides the material creators, the material editor stays shut, widgets offer
-	// no material slot, and the packaged runtime can be built without a shader
-	// compiler. Default TRUE, because every project that predates the flag has
+	// advancedShaderEffects: does this project ship a GPU renderer? Off is the
+	// same kind of HARD restriction as scriptLanguage above: the packaged runtime
+	// is the software renderer, built without a shader compiler, and materials
+	// (the node graphs that give a widget a custom look, "Schicht 1" in the plan)
+	// are limited to the nodes it runs itself — HE::matCpuSupports, which is
+	// exactly what the material editor's add menu then offers. Default TRUE, because every project that predates the flag has
 	// them and a game always does.
 	bool advancedShaderEffects = true;
 
@@ -378,6 +406,12 @@ struct ProjectData
 	// before this behaved.
 	HE::ProjectSettings settings;
 };
+
+// Themes are an application feature: a game styles its widgets directly and is
+// not offered a theme to pick. Its own question, not "is this an app?", so the
+// rule can move without every caller that asks about worlds or renderers moving
+// with it. The runtime's twin is in Hpak/ProjectConfig.h.
+inline bool projectSupportsThemes(const ProjectData& p) { return p.appProject; }
 
 class HE_TOOLS_API ProjectManager
 {

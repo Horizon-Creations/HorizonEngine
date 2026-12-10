@@ -2,8 +2,6 @@
 
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
-#include <Application/GameLoop.h>
-#include <IGameLogic.h>
 #include <Hpak/ProjectExporter.h>
 #include <nlohmann/json.hpp>
 
@@ -174,9 +172,9 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
                           const std::vector<HorizonCode::Value>& args)
             -> std::vector<HorizonCode::Value>
         {
-            const HE::api::ApiFn* fn = HE::api::find(id);
+            const HE::impl::ApiFn* fn = HE::impl::find(id);
             if (!fn) return {};
-            HE::api::Ctx c{ &world, nullptr, &cm };
+            HE::impl::Ctx c{ &world, nullptr, &cm };
             return fn->invoke(c, args);
         };
         runtime.setServices(std::move(svc));
@@ -226,7 +224,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int ownerId = rowGraph.addNode(owner);
         Node self; self.type = NT::GetSelf;
         const int selfId = rowGraph.addNode(self);
-        Node call; call.type = NT::EngineCall; call.s = "widget.removeChild"; call.hasArg = true;
+        Node call; call.type = NT::EngineCall; call.s = "UI.Widget.removeChild"; call.hasArg = true;
         call.params  = { { "widget", P::Ref }, { "child", P::Ref } };
         call.results = { { "ok", P::Bool } };
         const int callId = rowGraph.addNode(call);
@@ -272,22 +270,27 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         const int parentId = pageGraph.addNode(parent);
         Node asset; asset.type = NT::ConstString; asset.s = "mem://TodoRow.hasset";
         const int assetId = pageGraph.addNode(asset);
-        Node add; add.type = NT::EngineCall; add.s = "widget.addChild"; add.hasArg = true;
-        add.params  = { { "widget", P::Ref }, { "parent", P::String },
-                        { "widgetAsset", P::String } };
+        // The list element (Get Widget Element), then Add Widget Child on it.
+        Node elem; elem.type = NT::EngineCall; elem.s = "UI.Widget.element";
+        elem.params  = { { "widget", P::Ref }, { "name", P::String } };
+        elem.results = { { "element", P::Int } };
+        const int elemId = pageGraph.addNode(elem);
+        REQUIRE(pageGraph.connect(selfId, 0, elemId, 0));
+        REQUIRE(pageGraph.connect(parentId, 0, elemId, 1));
+        Node add; add.type = NT::EngineCall; add.s = "UI.WidgetElement.addChild"; add.hasArg = true;
+        add.params  = { { "element", P::Int }, { "widgetTemplate", P::String } };
         add.results = { { "child", P::Ref } };
         const int addId = pageGraph.addNode(add);
         REQUIRE(pageGraph.connect(evId, 0, addId, 0));
-        REQUIRE(pageGraph.connect(selfId, 0, addId, 2));
-        REQUIRE(pageGraph.connect(parentId, 0, addId, 3));
-        REQUIRE(pageGraph.connect(assetId, 0, addId, 4));
+        REQUIRE(pageGraph.connect(elemId, 2, addId, 2));
+        REQUIRE(pageGraph.connect(assetId, 0, addId, 3));
 
         // Owner ← this page, so the row's delete button has something to call.
         Node setOwner; setOwner.type = NT::SetExternal; setOwner.s = "Owner";
         setOwner.propType = P::Ref;
         const int setOwnerId = pageGraph.addNode(setOwner);
         REQUIRE(pageGraph.connect(addId, 1, setOwnerId, 0));      // exec
-        REQUIRE(pageGraph.connect(addId, 5, setOwnerId, 2));      // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, setOwnerId, 2));      // child → Target
         REQUIRE(pageGraph.connect(selfId, 0, setOwnerId, 3));     // this page → Value
 
         // …and the text, straight out of the field.
@@ -298,7 +301,7 @@ TEST_CASE("Todo app: rows appear, carry their text, and delete themselves")
         callRow.params = { { "Text", P::String } };
         const int callRowId = pageGraph.addNode(callRow);
         REQUIRE(pageGraph.connect(setOwnerId, 1, callRowId, 0));
-        REQUIRE(pageGraph.connect(addId, 5, callRowId, 2));       // child → Target
+        REQUIRE(pageGraph.connect(addId, 4, callRowId, 2));       // child → Target
         REQUIRE(pageGraph.connect(textId, 0, callRowId, 3));      // field text → param
 
         // …and empty the field, the way every add-something form does. Not
@@ -659,50 +662,6 @@ TEST_CASE("Todo app: the other flavour ships the platform's own renderer")
     MESSAGE("advanced build left at " << out.string());
 }
 
-// ── What the acceptance found ────────────────────────────────────────────────
-// An event-driven application draws when something changes, so a frame at idle
-// is a tenth of a second long — six fixed steps for a cap of five, every frame,
-// forever. Carrying that backlog is the spiral of death; the exported todo app
-// warned about it once every two seconds with a number that only grew.
-TEST_CASE("A long frame does not leave a backlog that grows forever")
-{
-    HE::GameLoopConfig cfg;
-    cfg.fixedTimestep = 1.0f / 60.0f;
-    cfg.maxFixedSteps = 5;
-    HE::GameLoop loop(cfg);
-    HorizonWorld world;
-
-    int ran = 0;
-    struct CountingLogic final : IGameLogic
-    {
-        int* n = nullptr;
-        void onStart(HorizonWorld&) override {}
-        void onUpdate(HorizonWorld&, float) override { ++*n; }
-        void onStop(HorizonWorld&) override {}
-    } logic;
-    logic.n = &ran;
-
-    // Ten frames of an idle application's heartbeat: 100 ms each, which is more
-    // simulation time than the cap of five steps can run.
-    for (int i = 0; i < 10; ++i) CHECK(loop.tick(world, &logic, 0.1f));
-    CHECK(ran == 50);            // five per frame, the cap, and not one more
-
-    // A frame that fits again runs the steps IT is worth, not a hundred catching
-    // up — which is what "the backlog is gone" means from the outside.
-    ran = 0;
-    loop.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(ran == 1);
-
-    // And an application, which ships no game-logic module at all, is never told
-    // that a simulation it does not have is running late.
-    HE::GameLoop quiet(cfg);
-    for (int i = 0; i < 10; ++i) CHECK(quiet.tick(world, nullptr, 0.1f));
-    int after = 0;
-    logic.n = &after;
-    quiet.tick(world, &logic, 1.0f / 60.0f);
-    CHECK(after == 1);           // no backlog was silently kept for later
-}
-
 // ── The start test the risk list has been asking for ─────────────────────────
 // docs/he-apps-plan.md's risk list: "ab Tag eins ein Test, der eine
 // App-Konfiguration headless hochfährt, und ab Welle 2 muss er BEIDE
@@ -731,14 +690,16 @@ namespace
     // not launch — skipped" — the same shape the no-display-server skip on
     // Linux uses, not a new kind of gap.
 #ifdef _WIN32
-    int bootOnce(const std::filesystem::path&, int, int)
+    int bootOnce(const std::filesystem::path&, int, int, const std::string& = {})
     {
         MESSAGE("bootOnce is POSIX-only (popen + kill by pid) — "
                 "needs a CreateProcess port; skipped on Windows");
         return -1;
     }
 #else
-    int bootOnce(const std::filesystem::path& exe, int frames, int timeoutSeconds)
+    // `env` is more of the same in front of the binary ("NAME=value ").
+    int bootOnce(const std::filesystem::path& exe, int frames, int timeoutSeconds,
+                 const std::string& env = {})
     {
         const std::string dir = exe.parent_path().string();
         // Redirected to a log beside the binary, so a failure leaves something to
@@ -756,7 +717,7 @@ namespace
         // would already imply it (hiddenWindowRequested), but written out it
         // survives a change to that rule and says what the test wants.
         const std::string cmd =
-            "cd " + dir + " && HE_HIDDEN_WINDOW=1 HE_EXIT_AFTER_FRAMES=" + std::to_string(frames) +
+            "cd " + dir + " && " + env + "HE_HIDDEN_WINDOW=1 HE_EXIT_AFTER_FRAMES=" + std::to_string(frames) +
             " HE_CAPTURE_FRAME=" + std::to_string(frames > 4 ? frames - 4 : 1) +
             " HE_CAPTURE_PATH=" + shot +
             " ./" + exe.filename().string() + " > " + log + " 2>&1 & echo $!";
@@ -976,4 +937,297 @@ TEST_CASE("Both app flavours actually start")
         CHECK(std::abs(corner.r - corner.b) < 24);   // grey-ish, not blue
         CHECK(std::abs(corner.g - corner.b) < 24);
     }
+}
+
+// ── A game, packed, with a widget standing in its world ─────────────────────
+// Everything about a world widget so far was shown in the editor or against a
+// world a test built in its own process. This is the other end: the exporter
+// has to carry the widget a WorldWidgetComponent names (the scene holds it as a
+// path, nothing else points at it), the shipped game has to build the plate's
+// material at run time, and a click has to go through the game's own input
+// path to the checkbox on the plate.
+#include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/TransformComponent.h>
+#include <HorizonScene/Components/WorldWidgetComponent.h>
+
+namespace
+{
+    struct Ppm { int w = 0, h = 0; std::vector<unsigned char> px; };
+    Ppm loadPpm(const std::filesystem::path& file)
+    {
+        Ppm p;
+        std::ifstream in(file, std::ios::binary);
+        std::string magic; int maxv = 0;
+        if (!(in >> magic >> p.w >> p.h >> maxv) || magic != "P6" || p.w <= 0 || p.h <= 0) return {};
+        in.get();
+        p.px.resize(static_cast<size_t>(p.w) * p.h * 3);
+        in.read(reinterpret_cast<char*>(p.px.data()), static_cast<std::streamsize>(p.px.size()));
+        return in ? p : Ppm{};
+    }
+    // At a fraction of the picture, so a Retina drawable needs no second set of numbers.
+    Rgb at(const Ppm& p, float fx, float fy)
+    {
+        const size_t i = (static_cast<size_t>(fy * p.h) * p.w + static_cast<size_t>(fx * p.w)) * 3;
+        return { p.px[i], p.px[i + 1], p.px[i + 2] };
+    }
+    int apart(const Rgb& a, const Rgb& b)
+    {
+        return std::abs(a.r - b.r) + std::abs(a.g - b.g) + std::abs(a.b - b.b);
+    }
+}
+
+TEST_CASE("A packed game draws a world widget and its mouse reaches it")
+{
+#if defined(__unix__) && !defined(__APPLE__)
+    if (!std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY"))
+    {
+        MESSAGE("no display server (neither DISPLAY nor WAYLAND_DISPLAY) — skipped");
+        return;
+    }
+#endif
+    const std::filesystem::path runtimeDir = HE_TEST_GAME_RUNTIME_DIR;
+    if (!std::filesystem::is_directory(runtimeDir)) { MESSAGE("no deployed game runtime — skipped"); return; }
+
+    sweepDeadTempDirs("he_sign_project");
+    sweepDeadTempDirs("he_sign_export");
+    const auto proj = ownTempDir("he_sign_project");
+    const auto out  = ownTempDir("he_sign_export");
+    std::filesystem::remove_all(proj);
+    std::filesystem::remove_all(out);
+    std::filesystem::create_directories(proj / "UI");
+
+    // 400 x 200 pixels: a checkbox on the left half, a plain red panel on the right.
+    {
+        ContentManager cm(proj.string());
+        HE::UIWidgetTree t;
+        t.canvasWidth = 400.0f; t.canvasHeight = 200.0f;
+        const auto place = [&](int id, float x)
+        {
+            HE::UIElement& e = *t.find(id);
+            HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+            e.posX = x; e.posY = 0.0f; e.sizeX = 200.0f; e.sizeY = 200.0f;
+        };
+        const int cb = t.add(HE::UIWidgetType::CheckBox);
+        t.find(cb)->setProp("Label", HE::UIPropValue::ofString(""));
+        place(cb, 0.0f);
+        const int red = t.add(HE::UIWidgetType::Panel);
+        t.find(red)->setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 0.0f, 1.0f }));
+        place(red, 200.0f);
+        UIWidgetAsset asset;
+        asset.type     = HE::AssetType::Widget;
+        asset.name     = "Sign";
+        asset.path     = "UI/Sign.hasset";
+        asset.treeJson = HE::uiWidgetTreeToJson(t);
+        REQUIRE(cm.saveAsset(asset));
+
+        // A second, small sign that is all blue: the one that falls (below).
+        HE::UIWidgetTree b;
+        b.canvasWidth = b.canvasHeight = 100.0f;
+        const int blue = b.add(HE::UIWidgetType::Panel);
+        b.find(blue)->setProp("Color", HE::UIPropValue::ofColor({ 0.0f, 0.0f, 1.0f, 1.0f }));
+        HE::uiSetAnchorPreset(*b.find(blue), HE::kUIAnchorFill);
+        b.find(blue)->posX = b.find(blue)->posY = b.find(blue)->sizeX = b.find(blue)->sizeY = 0.0f;
+        // Its own asset object: a saved one carries its id, and a second file
+        // under the same id is one entry in the pak.
+        UIWidgetAsset falling;
+        falling.type = HE::AssetType::Widget;
+        falling.name = "Falling"; falling.path = "UI/Falling.hasset";
+        falling.treeJson = HE::uiWidgetTreeToJson(b);
+        REQUIRE(cm.saveAsset(falling));
+
+        // The pause menu, on the screen: a magenta card to see it by and one
+        // button whose own graph closes the menu — On Clicked → Hide Widget(self).
+        HE::UIWidgetTree m;
+        m.canvasWidth = 1280.0f; m.canvasHeight = 720.0f;
+        const auto put = [&](int id, float x)
+        {
+            HE::UIElement& e = *m.find(id);
+            HE::uiSetAnchorPreset(e, 0); e.pivotX = e.pivotY = 0.0f;
+            e.posX = x; e.posY = 560.0f; e.sizeX = 200.0f; e.sizeY = 100.0f;
+        };
+        const int card = m.add(HE::UIWidgetType::Panel);
+        m.find(card)->setProp("Color", HE::UIPropValue::ofColor({ 1.0f, 0.0f, 1.0f, 1.0f }));
+        put(card, 40.0f);
+        const int resume = m.add(HE::UIWidgetType::Button);
+        put(resume, 280.0f);
+        HorizonCode::Graph g;
+        Node ev; ev.type = NT::Event; ev.s = "OnClicked"; ev.elem = resume;
+        const int evId = g.addNode(ev);
+        Node hide; hide.type = NT::HideWidget;
+        const int hideId = g.addNode(hide);
+        Node self; self.type = NT::GetSelf;
+        const int selfId = g.addNode(self);
+        REQUIRE(g.connect(evId, 0, hideId, 0));
+        REQUIRE(g.connect(selfId, 0, hideId, 2));
+        UIWidgetAsset pause;
+        pause.type = HE::AssetType::Widget;
+        pause.name = "Pause"; pause.path = "UI/Pause.hasset";
+        pause.treeJson  = HE::uiWidgetTreeToJson(m);
+        pause.graphJson = HorizonCode::toJson(g);
+        REQUIRE(cm.saveAsset(pause));
+    }
+
+    // The game opens the pause menu as it starts, MODAL: On Init → Create
+    // Widget → Show Modal Widget. Until it is closed nothing under it is reachable.
+    HorizonCode::Graph gi;
+    {
+        Node ev; ev.type = NT::Event; ev.s = "OnInit";
+        const int evId = gi.addNode(ev);
+        Node create; create.type = NT::CreateWidget; create.s = "UI/Pause.hasset";
+        const int createId = gi.addNode(create);
+        const HE::impl::ApiFn* fn = HE::impl::find("UI.Widget.showModal");
+        REQUIRE(fn != nullptr);
+        Node call; call.type = NT::EngineCall; call.s = fn->id;
+        call.hasArg = fn->isExec;
+        for (const auto& p : fn->params)  call.params.push_back({ p.name, p.type, p.isArray });
+        for (const auto& r : fn->results) call.results.push_back({ r.name, r.type, r.isArray });
+        const int callId = gi.addNode(call);
+        REQUIRE(gi.connect(evId, 0, createId, 0));
+        REQUIRE(gi.connect(createId, 1, callId, 0));
+        REQUIRE(gi.connect(createId, 2, callId, 2));
+    }
+
+    // The game's own camera (no authored one) stands at (0, 2, 8) and looks down
+    // -Z with 60 degrees: the plate, 4 m x 2 m and five metres in front of it,
+    // covers the middle of the 16:9 frame — x 0.35…0.74, y 0.33…0.67. Half a
+    // metre to the right of the axis, so the middle of the picture (the
+    // crosshair) is on the checkbox's half and not on the seam.
+    std::vector<uint8_t> scene;
+    {
+        HorizonWorld world;
+        const Entity sign = world.createEntity("Sign");
+        TransformComponent tc;
+        tc.position = { 0.5f, 0.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(sign, tc);
+        WorldWidgetComponent ww;
+        ww.widgetAsset    = "UI/Sign.hasset";
+        ww.offset         = { 0.0f, 1.0f, 0.0f };
+        ww.pixelsPerMetre = 100.0f;
+        ww.faceCamera     = false;
+        world.registry().emplace<WorldWidgetComponent>(sign, ww);
+
+        // The entity that MOVES: a body dropped from four metres onto a floor,
+        // carrying the blue sign. Where it was authored the sign is above the
+        // frame; where the body comes to rest (y 0.5) the sign's middle is at
+        // eye height, at x 0.84 of the frame. Blue there means the plate went
+        // with the body, in the game's own physics step.
+        const Entity floor = world.createEntity("Floor");
+        tc.position = { 3.5f, 0.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(floor, tc);
+        ColliderComponent slab; slab.halfExtents = { 1.0f, 0.25f, 1.0f };
+        world.registry().emplace<ColliderComponent>(floor, slab);
+        world.registry().emplace<RigidBodyComponent>(floor);
+        const Entity faller = world.createEntity("Falling sign");
+        tc.position = { 3.5f, 4.0f, 3.0f };
+        world.registry().emplace_or_replace<TransformComponent>(faller, tc);
+        ColliderComponent box; box.halfExtents = glm::vec3(0.25f);
+        world.registry().emplace<ColliderComponent>(faller, box);
+        RigidBodyComponent body; body.type = RigidBodyType::Dynamic; body.restitution = 0.0f;
+        world.registry().emplace<RigidBodyComponent>(faller, body);
+        ww.widgetAsset = "UI/Falling.hasset";
+        world.registry().emplace<WorldWidgetComponent>(faller, ww);
+        REQUIRE(SceneSerializer().saveToMemory(world, scene));
+    }
+
+    ExportSettings settings;
+    settings.gameRuntimeDir = runtimeDir;
+    settings.bundlePython   = false;
+    settings.compress       = true;
+    settings.onlyReferenced = true;      // the case that could lose the widget
+    const auto res = ProjectExporter::exportProject(proj, "SignGame", "", out, settings, scene, {},
+                                                    HorizonCode::toJson(gi));
+    REQUIRE_MESSAGE(res.success, res.errorMessage);
+
+    const auto exe = out / (runtimeHasEngineDir(runtimeDir) ? exportedExecutableName("SignGame", false)
+                                                             : std::string("HorizonGame"));
+    if (!std::filesystem::exists(exe)) { MESSAGE("no runnable binary for this platform — skipped"); return; }
+
+#ifdef NDEBUG
+    constexpr int kDeadline = 120;
+#else
+    constexpr int kDeadline = 600;
+#endif
+    // Three runs. All have the witness mouse, which clicks on frame 200 and ends
+    // parked in the corner. Two of them first close the pause menu with the pad
+    // (D-pad down on frame 100, south on frame 120: SDL buttons 12 and 0) and
+    // differ only in where the click lands; the third leaves the menu up.
+    const std::string kPad = "HE_GAME_PAD=12,100,103:0,120,123 ";
+    const auto run = [&](const char* where, const std::string& pad, const char* keep) -> Ppm
+    {
+        const int code = bootOnce(exe, /*frames=*/300, kDeadline,
+                                  pad + "HE_GAME_POINTER=" + where + " ");
+        if (code == -1) return {};
+        INFO((out / "boot.log").string() << logTail(out / "boot.log"));
+        CHECK_MESSAGE(code == 0, "the game did not reach a clean exit");
+        const Ppm p = loadPpm(out / "boot.ppm");
+        std::error_code ec;
+        std::filesystem::copy_file(out / "boot.ppm", out / keep,
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        return p;
+    };
+    const Ppm beside = run("0.10,0.50,200,205", kPad, "beside.ppm");
+    if (beside.px.empty()) { MESSAGE("could not launch, or no frame captured — skipped"); return; }
+    const Ppm onIt = run("0.45,0.50,200,205", kPad, "clicked.ppm");
+    REQUIRE(onIt.px.size() == beside.px.size());
+    const Ppm paused = run("0.45,0.50,200,205", "", "paused.ppm");
+    REQUIRE(paused.px.size() == beside.px.size());
+    // A fourth: the mouse stays captive, as a first-person game has it, and
+    // only clicks. What it presses is what the middle of the picture looks at.
+    const Ppm aimed = run("0,0,200,205,1", kPad, "aimed.ppm");
+    REQUIRE(aimed.px.size() == beside.px.size());
+    INFO("frames: " << (out / "beside.ppm").string() << "  clicked.ppm  paused.ppm  aimed.ppm");
+
+    // The pause menu: gone where the pad pressed its button, still up where
+    // nobody did. Its card is magenta, bottom left.
+    const auto magenta = [](const Rgb& c) { return c.r > 150 && c.b > 150 && c.g < 100; };
+    CHECK_MESSAGE(magenta(at(paused, 0.109f, 0.847f)), "the game did not open its pause menu");
+    CHECK_MESSAGE(!magenta(at(beside, 0.109f, 0.847f)), "the pad did not close the pause menu");
+    CHECK(!magenta(at(onIt, 0.109f, 0.847f)));
+    // The ticked checkbox is the only green thing on the sign's left half.
+    const auto green = [](const Ppm& p)
+    {
+        int n = 0;
+        for (int y = static_cast<int>(0.36f * p.h); y < static_cast<int>(0.64f * p.h); ++y)
+            for (int x = static_cast<int>(0.35f * p.w); x < static_cast<int>(0.54f * p.w); ++x)
+            {
+                const size_t i = (static_cast<size_t>(y) * p.w + x) * 3;
+                if (p.px[i + 1] > p.px[i] + 60 && p.px[i + 1] > p.px[i + 2] + 40) ++n;
+            }
+        return n;
+    };
+    INFO("green pixels: clicked " << green(onIt) << ", beside " << green(beside) << ", paused " << green(paused));
+    CHECK_MESSAGE(green(onIt) >= 60, "the click on the sign did not tick its checkbox");
+    CHECK(green(beside) == 0);
+    CHECK_MESSAGE(green(paused) == 0, "a click went through the modal pause menu to the sign behind it");
+    CHECK_MESSAGE(green(aimed) >= 60, "with the mouse captive, the click did not reach the sign in the crosshair");
+    // The falling sign is where its body landed.
+    const Rgb fallen = at(beside, 0.84f, 0.5f);
+    INFO("fallen sign " << fallen.r << "," << fallen.g << "," << fallen.b);
+    CHECK_MESSAGE((fallen.b > fallen.r + 80 && fallen.b > fallen.g + 80),
+                  "the sign on the falling body is not where the body came to rest");
+
+    // The plate is there at all: red where the panel is, not red beside it.
+    const Rgb panel = at(beside, 0.65f, 0.5f), sky = at(beside, 0.10f, 0.5f);
+    INFO("panel " << panel.r << "," << panel.g << "," << panel.b << "  beside " << sky.r << "," << sky.g << "," << sky.b);
+    CHECK_MESSAGE(panel.r > panel.g + 80, "the packed game shows no plate where the sign stands");
+    CHECK(panel.r > panel.b + 80);
+    CHECK_FALSE(sky.r > sky.g + 80);
+
+    // The click on the sign ticked the checkbox; the one beside it did not. The
+    // panel half of the same plate is the same picture in both.
+    // Every pixel of that half: the box itself is small (a checkbox does not
+    // grow with its element), about 24 pixels across at 1280 x 720.
+    int changed = 0;
+    for (int y = static_cast<int>(0.36f * onIt.h); y < static_cast<int>(0.64f * onIt.h); ++y)
+        for (int x = static_cast<int>(0.35f * onIt.w); x < static_cast<int>(0.54f * onIt.w); ++x)
+        {
+            const size_t i = (static_cast<size_t>(y) * onIt.w + x) * 3;
+            if (std::abs(beside.px[i] - onIt.px[i]) + std::abs(beside.px[i + 1] - onIt.px[i + 1]) +
+                std::abs(beside.px[i + 2] - onIt.px[i + 2]) > 60) ++changed;
+        }
+    INFO(changed << " pixels on the checkbox half differ");
+    CHECK_MESSAGE(changed >= 60, "the click on the sign changed nothing on it");
+    CHECK(apart(at(onIt, 0.65f, 0.5f), panel) < 24);
 }

@@ -5,12 +5,14 @@
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/DefaultAssets.h>
 #include <ContentManager/HAsset.h>
+#include <HorizonCode/HorizonCode.h>
 #include <ContentManager/TextureArrayBuild.h>
 #include "ImporterCommon.h"   // import provenance: writeAsset / sourceFileOf / reimport
 #include <Diagnostics/GlobalState.h>
 #include <MaterialGraph/MaterialGraph.h> // HE::MatParamKind
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <Types/TypeRegistry.h>              // struct/enum defs mirror in on load
+#include <material/MaterialShaderLibrary.h>  // the per-draw shader key
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -186,7 +188,7 @@ TEST_CASE("ContentManager HorizonCode class baseClass round-trip")
 		a.name      = "PC";
 		a.path      = "PC.hasset";
 		a.graphJson = R"({"nextId":1,"nodes":[],"links":[],"variables":[]})";
-		a.baseClass = "PlayerController";
+		a.baseClass = "Player";
 		REQUIRE(cm.saveAsset(a));
 		savedId = a.id;
 	}
@@ -194,8 +196,35 @@ TEST_CASE("ContentManager HorizonCode class baseClass round-trip")
 		ContentManager cm(dir.path.string());
 		const HorizonCodeClassAsset* a = cm.getHorizonCodeClass(cm.loadAsset("PC.hasset"));
 		REQUIRE(a != nullptr);
-		CHECK(a->baseClass == "PlayerController");
+		CHECK(a->baseClass == "Player");
 	}
+}
+
+// Backlog B item 12: the engine class PlayerController is called Player now
+// (Gameplay.md). A class asset saved with the old name loads as a Player, and
+// the taxonomy and a Cast target still answer to the old spelling.
+TEST_CASE("ContentManager: a class saved as a PlayerController loads as a Player")
+{
+	TempContentDir dir;
+	{
+		ContentManager cm(dir.path.string());
+		HorizonCodeClassAsset a;
+		a.type      = HE::AssetType::HorizonCodeClass;
+		a.name      = "OldPC";
+		a.path      = "OldPC.hasset";
+		a.graphJson = R"({"nextId":1,"nodes":[],"links":[],"variables":[]})";
+		a.baseClass = "PlayerController";   // what an asset from before the rename carries
+		REQUIRE(cm.saveAsset(a));
+	}
+	ContentManager cm(dir.path.string());
+	const HorizonCodeClassAsset* a = cm.getHorizonCodeClass(cm.loadAsset("OldPC.hasset"));
+	REQUIRE(a != nullptr);
+	CHECK(a->baseClass == "Player");
+	CHECK(HorizonCode::findEngineClass("Player") != nullptr);
+	CHECK(HorizonCode::findEngineClass("PlayerController") == HorizonCode::findEngineClass("Player"));
+	CHECK(HorizonCode::engineClassIsA("PlayerController", "Entity"));
+	CHECK(HorizonCode::engineClassIsA("Player", "PlayerController"));
+	CHECK_FALSE(HorizonCode::engineClassIsA("PlayerCharacter", "Player"));
 }
 
 TEST_CASE("ContentManager input action + mapping context round-trip")
@@ -721,6 +750,32 @@ TEST_CASE("ContentManager replaceStaticMesh keeps the UUID, swaps the payload")
 	CHECK_FALSE(cm.replaceMaterial(id, MaterialAsset{}));
 	CHECK_FALSE(cm.replaceStaticMesh(HE::UUID::generate(), StaticMeshAsset{}));
 	CHECK(cm.getStaticMesh(id)->indices.size() == 6);
+}
+
+TEST_CASE("MaterialShaderLibrary: the per-draw shader key follows the text, even an in-place edit of the same length")
+{
+	TempContentDir dir("he_test_shader_key");
+	ContentManager cm(dir.path.string());
+	MaterialAsset mat;
+	mat.customShaderFragGlsl = "void main() { float a = 0.5; }";
+	mat.customShaderGBufGlsl = "void main() { float g = 0.5; }";
+	const HE::UUID id = cm.registerMaterial(std::move(mat));
+
+	HE::MaterialShaderLibrary lib;
+	uint64_t k1 = 0, k2 = 0, g1 = 0;
+	std::string frag, vert;
+	REQUIRE(lib.resolveShaders(cm, id, k1, frag, vert));
+	REQUIRE(lib.resolveShaders(cm, id, k2, frag, vert));
+	CHECK(k1 == k2);                                         // unchanged text, the remembered key
+	CHECK(k1 == std::hash<std::string>{}(frag));             // and it is the plain hash of the text
+	REQUIRE(lib.resolveGBufferShaders(cm, id, g1, frag, vert));
+	CHECK(g1 != k1);                                         // the G-buffer key is its own
+
+	// A writer that rewrites the text in place, same length, nobody told: a new key all the same.
+	cm.getMaterialMutable(id)->customShaderFragGlsl = "void main() { float a = 0.7; }";
+	REQUIRE(lib.resolveShaders(cm, id, k2, frag, vert));
+	CHECK(k2 != k1);
+	CHECK(k2 == std::hash<std::string>{}(frag));
 }
 
 TEST_CASE("ContentManager registers a runtime material and mesh distinctly")
@@ -3355,6 +3410,48 @@ TEST_CASE("A mesh without a section table saves byte-identically to before")
 	CHECK(again->sections[0].materialPath == "mat.hasset");
 }
 
+TEST_CASE("Mesh bake switches: absent chunk = defaults, changed switches round-trip")
+{
+	// A mesh nobody touched saves without MBKE (byte-identical to before) and
+	// loads with the defaults; a changed switch writes the chunk and comes back.
+	TempContentDir dir("he_test_mesh_bake_switches");
+	ContentManager cm(dir.path.string());
+
+	StaticMeshAsset mesh;
+	mesh.type         = HE::AssetType::StaticMesh;
+	mesh.name         = "tri";
+	mesh.path         = "tri.hasset";
+	mesh.vertices     = { 0,0,0,  1,0,0,  0,1,0 };
+	mesh.indices      = { 0, 1, 2 };
+	mesh.materialPath = "mat.hasset";
+	REQUIRE(cm.saveAsset(mesh));
+	CHECK_FALSE(hasChunk(dir.path / "tri.hasset", HAsset::CHUNK_MBKE));
+	const StaticMeshAsset* plain = cm.getStaticMesh(cm.loadAsset("tri.hasset"));
+	REQUIRE(plain != nullptr);
+	CHECK(plain->bake == MeshBakeSettings());
+	CHECK_FALSE(plain->bake.vertexColors);
+	CHECK(plain->bake.mergeTextures);
+	CHECK(plain->bake.uvTexture);
+
+	StaticMeshAsset changed = mesh;
+	changed.path = "tri2.hasset";
+	changed.bake.vertexColors  = true;
+	changed.bake.mergeTextures = false;
+	REQUIRE(cm.saveAsset(changed));
+	CHECK(hasChunk(dir.path / "tri2.hasset", HAsset::CHUNK_MBKE));
+	const StaticMeshAsset* back = cm.getStaticMesh(cm.loadAsset("tri2.hasset"));
+	REQUIRE(back != nullptr);
+	CHECK(back->bake.vertexColors);
+	CHECK_FALSE(back->bake.mergeTextures);
+	CHECK(back->bake.uvTexture);
+
+	// Bits a newer build might add are ignored, the known ones still read.
+	MeshBakeSettings allOn;
+	allOn.vertexColors = true;
+	CHECK(MeshBakeSettings::fromByte(0xFF) == allOn);
+	CHECK(MeshBakeSettings::fromByte(0).toByte() == 0);
+}
+
 TEST_CASE("A multi-section mesh round-trips through save and load")
 {
 	TempContentDir dir("he_test_sections_roundtrip");
@@ -3566,6 +3663,42 @@ TEST_CASE("Remote EngineContent: a local file is never shadowed by the remote en
 
 	CHECK(cm.loadAsset("Engine/Textures/Rock.hasset") == texId);   // read from disk, at once
 	CHECK(rock.calls == 0);                                         // no download asked for
+}
+
+TEST_CASE("Remote EngineContent: a file indexed and then deleted is asked for again, not given up on")
+{
+	// The editor indexes the engine folders at startup; the EngineContent sync then removes a cached file
+	// the server has a newer copy of ("is out of date … it downloads again when it is used"). The index
+	// still lists the id, so registering the remote entry used to be skipped as "resolvable some other
+	// way" — and every later load of the path ended in "Cannot load asset … no readable .hasset" with no
+	// download ever started.
+	TempContentDir project, engineDir("he_test_remote_engine"), staging("he_test_remote_stage");
+	HE::UUID texId;
+	{
+		ContentManager src(staging.path.string());
+		TextureAsset t;
+		t.type = HE::AssetType::Texture; t.name = "Rock"; t.path = "Rock.hasset";
+		t.width = t.height = 1; t.channels = 4; t.data = { 9, 8, 7, 255 };
+		t.id = texId = HE::UUID::generate();
+		REQUIRE(src.saveAsset(t));
+	}
+	fs::create_directories(engineDir.path / "Textures");
+	fs::copy_file(staging.path / "Rock.hasset", engineDir.path / "Textures" / "Rock.hasset");
+
+	ContentManager cm(project.path.string());
+	cm.setEngineContentRoot(engineDir.path.string());
+	cm.scanContentDirectory();                                    // the startup index sees the file…
+	fs::remove(engineDir.path / "Textures" / "Rock.hasset");      // …and the sync removes it as stale
+
+	FakeRemote rock;
+	const std::string path = "Engine/Textures/Rock.hasset";
+	registerFake(cm, rock, texId, path, staging.path / "Rock.hasset", engineDir.path, "Textures/Rock.hasset");
+
+	CHECK(cm.loadAsset(path) == HE::UUID{});   // not there yet…
+	CHECK(rock.calls == 1);                    // …and the download is under way
+	rock.arrive();
+	REQUIRE(pumpUntil(cm, [&] { return cm.isLoaded(texId); }));
+	CHECK(cm.loadAsset(path) == texId);
 }
 
 TEST_CASE("Remote EngineContent: an arriving material pulls its textures and its parent")

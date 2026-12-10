@@ -32,7 +32,7 @@ constexpr UUID kDefaultGridTextureId  = { 0x0000000000000004ULL, 0x0000000000000
 
 // A flat neutral-grey, double-sided, rough material with no texture — keeps
 // terrain readable without visual noise. Assigned to newly created Landscape
-// entities and to every terrain chunk the TerrainSystem spawns.
+// entities.
 constexpr UUID kDefaultTerrainMaterialId = { 0x0000000000000005ULL, 0x0000000000000001ULL };
 
 // A 1×1 billboard quad in the XY plane, normal pointing +Z.
@@ -98,9 +98,41 @@ constexpr int kEditorIconTextureSize = 64;
 constexpr UUID kEngineWaterMaterialId = { 0x0000000000000600ULL, 0x0000000000000001ULL };
 
 // The same water with its "Tessellation" Static Switch on: the swell as real geometry
-// (a runtime Material Instance WaterSurface registers under this id when a landscape's
-// water asks for tessellation; never a file, never saved).
+// (the id of a runtime Material Instance for a landscape water that asks for
+// tessellation; never a file, never saved).
 constexpr UUID kEngineWaterTessellatedMaterialId = { 0x0000000000000600ULL, 0x0000000000000002ULL };
+
+// The same water with its "Flow" Static Switch on (Thema 232 step 3): the ripples, the foam lace and
+// the caustics are carried along the body's current (BodyPhysics::flow). Made the same way and for the
+// same reason as the tessellated one: a runtime Material Instance of the plain water, in memory, never
+// a file; only a body whose flow is not zero draws with it. The second one has both switches on.
+constexpr UUID kEngineWaterFlowMaterialId            = { 0x0000000000000600ULL, 0x0000000000000003ULL };
+constexpr UUID kEngineWaterFlowTessellatedMaterialId = { 0x0000000000000600ULL, 0x0000000000000004ULL };
+
+// The water of a STREAM (Body::stream, the brush painted down a slope): Flow AND Stream on. The current is
+// not one number per body but the ground's downhill direction at every vertex (the mesh carries the slope
+// in its UV), run by a two-phase flow map, with streaks along the current; the sheet's lean lights it. Never
+// tessellated. Same kind of in-memory Material Instance as the others.
+constexpr UUID kEngineWaterStreamMaterialId          = { 0x0000000000000600ULL, 0x0000000000000005ULL };
+
+// The spray of a waterfall: its falling curtain, the drops at its foot and the mist over it (the fall's
+// spray emitters, drawn as particle bands, RenderWorld.h kParticleBandLevels). Lit, translucent, a soft
+// frayed blob on each particle's quad, faded by the alpha the band's UV carries. Content path
+// "Engine/Materials/WaterSpray.hasset", mat_gen's third material ({0x600 + 2, 1}).
+constexpr UUID kEngineWaterSprayMaterialId           = { 0x0000000000000602ULL, 0x0000000000000001ULL };
+
+// The foam around an obstacle standing in the water (WaterObstacleComponent; HE::water::obstacleFoam builds the band
+// every frame). Lit, translucent; the band's UV carries the foam's fade and strength, its normal the current.
+// Content path "Engine/Materials/WaterFoam.hasset", mat_gen's fourth material ({0x600 + 3, 1}).
+constexpr UUID kEngineWaterFoamMaterialId            = { 0x0000000000000603ULL, 0x0000000000000001ULL };
+
+// The particle graphs of a fall's spray, fx_gen's output ("Engine/Particles/…"): the curtain falling from the lip,
+// the drops thrown up at the foot and the mist over it. A landscape's water names them (Field::fallCurtain,
+// fallDrops, fallMist — any particle graph can take their place); an emitter of each is tuned per fall
+// with ParticleEmitterModifiers. They draw with the spray material. The 0x700 block is fx_gen's.
+constexpr UUID kEngineWaterCurtainParticlesId        = { 0x0000000000000700ULL, 0x0000000000000001ULL };
+constexpr UUID kEngineWaterDropsParticlesId          = { 0x0000000000000701ULL, 0x0000000000000001ULL };
+constexpr UUID kEngineWaterMistParticlesId           = { 0x0000000000000702ULL, 0x0000000000000001ULL };
 
 // What the water material was called before it moved out of the textures' block.
 // A scene saved up to then names it by this id; SceneSerializer maps it onto
@@ -131,6 +163,24 @@ constexpr UUID kEngineRockAMeshId     = { 0x000000000000010EULL, 0x0000000000000
 constexpr UUID kEngineRockBMeshId     = { 0x0000000000000111ULL, 0x0000000000000001ULL };   // 3 levels
 constexpr UUID kEngineRockCMeshId     = { 0x0000000000000114ULL, 0x0000000000000001ULL };   // 3 levels
 constexpr UUID kEngineSnowDriftMeshId = { 0x0000000000000117ULL, 0x0000000000000001ULL };   // 2 levels
+
+// Landscape 3.0 (Thema 233): the Forest and Grassland sets, the next ids in mesh_gen's table (the
+// index is the id, append only). Names: Fern, FernLod1, FernLod2, ForestStump, ForestStumpLod1,
+// FallenLog, FallenLogLod1, MossRock .. MossRockLod2, TallGrass .. TallGrassLod2, FlowerTuft ..
+// FlowerTuftLod2, ScreeChip, ScreeChipLod1. Which set shows which kinds: LayerMeshPresets.h.
+constexpr UUID kEngineFernMeshId        = { 0x0000000000000119ULL, 0x0000000000000001ULL };   // 3 levels
+constexpr UUID kEngineForestStumpMeshId = { 0x000000000000011CULL, 0x0000000000000001ULL };   // 2 levels
+constexpr UUID kEngineFallenLogMeshId   = { 0x000000000000011EULL, 0x0000000000000001ULL };   // 2 levels
+constexpr UUID kEngineMossRockMeshId    = { 0x0000000000000120ULL, 0x0000000000000001ULL };   // 3 levels
+constexpr UUID kEngineTallGrassMeshId   = { 0x0000000000000123ULL, 0x0000000000000001ULL };   // 3 levels
+constexpr UUID kEngineFlowerTuftMeshId  = { 0x0000000000000126ULL, 0x0000000000000001ULL };   // 3 levels
+constexpr UUID kEngineScreeChipMeshId   = { 0x0000000000000129ULL, 0x0000000000000001ULL };   // 2 levels
+
+// The Desert set (step 6), the next block: DuneGrass .. DuneGrassLod2, Cactus, CactusLod1,
+// Sandstone .. SandstoneLod2 (0x12B..0x132). The Desert set also lists Scree Chip.
+constexpr UUID kEngineDuneGrassMeshId   = { 0x000000000000012BULL, 0x0000000000000001ULL };   // 3 levels
+constexpr UUID kEngineCactusMeshId      = { 0x000000000000012EULL, 0x0000000000000001ULL };   // 2 levels
+constexpr UUID kEngineSandstoneMeshId   = { 0x0000000000000130ULL, 0x0000000000000001ULL };   // 3 levels
 
 // ── Engine weather sounds (FILES, not registered here) ──────────────────────
 // The sounds WeatherComponent plays when none of its sound slots is set, so a

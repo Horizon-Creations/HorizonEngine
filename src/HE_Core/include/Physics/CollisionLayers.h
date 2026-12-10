@@ -43,7 +43,7 @@ struct HE_API CollisionLayerConfig
         kPlayer    = 1,   // nothing lands here on its own; the name is the point
         kTrigger   = 2,   // for volumes that only report — see the note below
         kCharacter = 3,   // default of CharacterControllerComponent::collisionLayer
-        kTerrain   = 4,   // the implicit landscape height field, fixed
+        kTerrain   = 4,   // the landscape's tile height fields, fixed
     };
 
     // Empty means "no name authored" and reads back as "Layer <n>" from

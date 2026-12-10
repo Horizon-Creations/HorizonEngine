@@ -10,6 +10,8 @@
 #include "Components/EntityIdComponent.h"
 #include <UIWidget/WidgetManager.h>
 
+namespace HE { class LandscapeRuntime; }
+
 using Entity = entt::entity;
 
 class HorizonWorld {
@@ -103,6 +105,14 @@ public:
 	const glm::dvec3& origin() const { return m_origin; }
 	void setOrigin(const glm::dvec3& origin) { m_origin = origin; }
 
+	// ── World-scale landscape (Thema 326) ────────────────────────────────────
+	// The application's HE::LandscapeRuntime, if the scene streams one (null otherwise); not owned,
+	// not touched by clear() — the application sets it once per frame (GameApplication/EditorApplication),
+	// whatever HorizonWorld clear() does to the rest. The render extractor reads it to put the resident
+	// tiles' height clipmap into RenderWorld::heightfields.
+	const HE::LandscapeRuntime* landscapeRuntime() const { return m_landscapeRuntime; }
+	void setLandscapeRuntime(const HE::LandscapeRuntime* runtime) { m_landscapeRuntime = runtime; }
+
 	// ── Cell streaming (Thema 153) ───────────────────────────────────────────
 	// The scene file's "cells" object, kept verbatim (HE::CellManifest reads it):
 	// a scene split by scripts/split_scene_cells.py loads its cells by distance
@@ -172,9 +182,8 @@ public:
 	// data — the user removes them in the Outliner, the engine does not guess.
 	void warnOnDuplicateEnvironmentEntities() const;
 	// Deletes engine-generated entities that a scene file should never have
-	// contained: terrain chunks (TerrainSystem regenerates them from the
-	// TerrainComponent) that came back from disk WITHOUT their TerrainChunkComponent
-	// and are therefore invisible to that regeneration. Called by the scene loader.
+	// contained: the single landscape's chunks and water sheets, which came back
+	// from disk as plain mesh entities. Called by the scene loader.
 	void purgeOrphanedGeneratedEntities();
 
 	// ── Sky & Weather scene entities ───────────────────────────────────────────
@@ -316,6 +325,7 @@ private:
 	bool           m_hierarchyDirty = true;
 	uint64_t       m_structureEpoch = 1;
 	glm::dvec3     m_origin{ 0.0 };
+	const HE::LandscapeRuntime* m_landscapeRuntime = nullptr;
 	std::string    m_cellManifestJson;
 	std::string    m_cellHeadJson;
 	// Declared before the widget managers so it outlives them (they point at it).

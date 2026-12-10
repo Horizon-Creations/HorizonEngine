@@ -7,6 +7,7 @@
 #include <HorizonScene/EngineApi.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,6 +54,12 @@ struct Fixture
 	bool        saveWorks = true;
 	bool        foreignLock = false;   // a collaboration peer holds the document
 
+	// A class asset the panel does not hold until `open` loads it.
+	HC::Graph   classGraph;
+	bool        classLoaded = false;
+	int         claims = 0;
+	std::optional<ToolResult> claimAnswer;   // set = the claim refuses
+
 	McpToolRegistry registry;
 
 	Fixture()
@@ -62,10 +69,17 @@ struct Fixture
 		doc.kind  = "level";
 
 		McpHcHooks h;
-		h.documents = [this] { return std::vector<McpHcDoc>{ doc }; };
+		h.documents = [this] {
+			std::vector<McpHcDoc> out{ doc };
+			if (classLoaded) out.push_back({ "Scripts/Enemy.hasset", "Scripts/Enemy.hasset", "class", false, {}, {} });
+			return out;
+		};
 		h.resolve   = [this](const std::string& key) -> HC::Graph* {
+			if (key == "Scripts/Enemy.hasset") return classLoaded ? &classGraph : nullptr;
 			return key == doc.key ? &graph : nullptr;
 		};
+		h.open  = [this](const std::string& key) { if (key == "Scripts/Enemy.hasset") classLoaded = true; };
+		h.claim = [this](const std::string&) { ++claims; return claimAnswer; };
 		h.beginEdit = [this](const std::string&) { ++begins; };
 		h.endEdit   = [this](const std::string&) { ++ends; };
 		h.save      = [this](const std::string&) { ++saves; return saveWorks; };
@@ -122,9 +136,9 @@ std::vector<std::string> signaturePinLabels(const HC::Node& n)
 // The first engine-API row that takes at least one parameter and runs on exec —
 // picked from the registry rather than named, so a renamed row does not turn
 // this file red for a reason that has nothing to do with MCP.
-const HE::api::ApiFn* someExecApiRow()
+const HE::impl::ApiFn* someExecApiRow()
 {
-	for (const HE::api::ApiFn& fn : HE::api::registry())
+	for (const HE::impl::ApiFn& fn : HE::impl::registry())
 		if (fn.isExec && !fn.params.empty()) return &fn;
 	return nullptr;
 }
@@ -229,7 +243,7 @@ TEST_CASE("hc tools: an unknown node type is refused, and an excluded one too")
 
 TEST_CASE("hc tools: an Engine Call node mirrors the registry row, and a bad id is refused")
 {
-	const HE::api::ApiFn* row = someExecApiRow();
+	const HE::impl::ApiFn* row = someExecApiRow();
 	REQUIRE(row != nullptr);
 
 	Fixture f;
@@ -757,4 +771,25 @@ TEST_CASE("hc tools: hc_documents is the only place a key comes from")
 	// them at all.
 	CHECK(docs["documents"][0]["apiGroups"].is_array());
 	CHECK(docs["documents"][0]["excludedNodeTypes"].is_array());
+}
+
+TEST_CASE("hc tools: a class nobody opened is loaded on first use, and a write claims it")
+{
+	Fixture f;
+	// Not held before: the tool asks the editor to load it, then reads it.
+	CHECK_FALSE(f.call("hc_get", json{ { "key", "Scripts/Enemy.hasset" } }).isError);
+	CHECK(f.classLoaded);
+	CHECK(f.claims == 0);   // reading claims nothing
+
+	// Another client holds it: refused before any edit begins.
+	f.claimAnswer = ToolResult::fail("claimed_by_other", "held by MCP client #2");
+	const ToolResult refused = f.call("hc_add_node", json{ { "key", "Scripts/Enemy.hasset" }, { "type", "Branch" } });
+	CHECK(refused.errorCode == "claimed_by_other");
+	CHECK(f.classGraph.nodes.empty());
+	CHECK(f.begins == 0);
+
+	f.claimAnswer.reset();
+	CHECK_FALSE(f.call("hc_add_node", json{ { "key", "Scripts/Enemy.hasset" }, { "type", "Branch" } }).isError);
+	CHECK(f.classGraph.nodes.size() == 1);
+	CHECK(f.claims == 2);
 }

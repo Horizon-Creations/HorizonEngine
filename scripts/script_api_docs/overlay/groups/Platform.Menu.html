@@ -1,0 +1,20 @@
+          <p>
+            The application's menu bar, built by <code>clear()</code> and
+            <code>add()</code>. Windows and Linux draw it along the top of the window,
+            macOS puts it in the system bar. Choosing an entry or pressing its shortcut
+            fires <code>onMenuItem(self, id)</code>.
+          </p>
+          <ul>
+            <li>
+              <strong>Ids and labels.</strong> A menu or an entry without an id is
+              refused with a log line; an empty label shows the id. Adding a menu id
+              twice is one menu. A shortcut that does not parse is dropped with a log
+              line and the entry arrives without it; <code>"Ctrl"</code> means Command
+              on a Mac.
+            </li>
+            <li>
+              Choosing an entry does not toggle its check mark: the handler does, with
+              <code>setItemChecked</code>. A disabled entry's shortcut does nothing
+              either.
+            </li>
+          </ul>

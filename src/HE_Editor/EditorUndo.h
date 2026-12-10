@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -35,6 +36,19 @@ class EditorUndo
 {
 public:
 	void setWorld(HorizonWorld* world) { m_world = world; }
+
+	// Fired right before restore() calls m_world->clear() for an undo/redo/
+	// jump, so a holder of ids keyed to the outgoing world (RVT segments by
+	// entt::entity, same reasoning as CollabController::onWorldReplacing) can
+	// detach before clear() recycles them.
+	void onWorldReplacing(std::function<void()> fn) { m_onWorldReplacing = std::move(fn); }
+
+	// State that is the scene's but not in the world's snapshot: the tile landscape's edits live in an overlay beside the pack,
+	// megabytes a stroke, with their own steps (HE::LandscapeEditSession). Every entry carries the position `capture` returns when
+	// it is pushed, and a restore hands the entry's position to `restore` after the world is loaded. So a brush stroke is one
+	// step of this history like any other edit: its snapshot holds the position before the stroke (topic 355, step 8).
+	void setExternalState(std::function<uint64_t()> capture, std::function<void(uint64_t)> restore)
+	{ m_extCapture = std::move(capture); m_extRestore = std::move(restore); }
 
 	void capturePre();      // serialize the current world into the scratch slot
 	// scratch → pending (edit session started). The label is decided NOW,
@@ -113,15 +127,20 @@ private:
 	{
 		Snapshot    data;
 		std::string label;
+		uint64_t    external = 0;   // setExternalState's position when the entry was made
 	};
 
-	void restore(const Snapshot& snapshot);
+	void restore(const Entry& entry);
+	uint64_t externalNow() const { return m_extCapture ? m_extCapture() : 0; }
+	std::function<uint64_t()>     m_extCapture;
+	std::function<void(uint64_t)> m_extRestore;
 	void pushUndo(Snapshot&& snapshot, std::string label);
 	std::string resolveLabel(const char* label) const;
 
 	static constexpr size_t kMaxEntries = 64;
 
 	HorizonWorld* m_world = nullptr;
+	std::function<void()> m_onWorldReplacing;
 	Snapshot      m_scratch;
 	Snapshot      m_pending;
 	std::string   m_pendingLabel;

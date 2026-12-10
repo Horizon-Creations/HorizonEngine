@@ -348,14 +348,14 @@ std::vector<HC::NodeType> excludedTypes(const McpHcDoc& doc)
 	return out;
 }
 
-// `HE::api::groupAllowed` wants a vector of raw pointers; the document carries
+// `HE::impl::groupAllowed` wants a vector of raw pointers; the document carries
 // strings because it crosses an interface. Borrowed, never outliving the call.
 bool apiAllowed(const McpHcDoc& doc, const char* apiId)
 {
 	std::vector<const char*> groups;
 	groups.reserve(doc.apiGroups.size());
 	for (const std::string& g : doc.apiGroups) groups.push_back(g.c_str());
-	return HE::api::groupAllowed(apiId, groups);
+	return HE::impl::groupAllowed(apiId, groups);
 }
 
 // ── Small readers ────────────────────────────────────────────────────────────
@@ -441,6 +441,8 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 		return d;
 	}
 
+	if (h.open) h.open(key);
+
 	// The descriptor comes from the list rather than being invented here: it
 	// carries the frontend's restrictions, and a document that is not in the
 	// list is one the editor is not offering.
@@ -452,9 +454,9 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 	if (!d.g || d.desc.key.empty())
 	{
 		d.failure = ToolResult::fail(
-			kNotFound, "No HorizonCode document '" + key + "'. Call hc_documents — a "
-			           "class asset the editor has never opened is not addressable, "
-			           "and the human has to open its tab first.");
+			kNotFound, "No HorizonCode document '" + key + "'. Call hc_documents; a "
+			           "class is addressed by its content-relative path (asset_list "
+			           "with type 'HorizonCodeClass' lists them).");
 		return d;
 	}
 
@@ -472,6 +474,8 @@ Doc openDoc(const McpHcHooks& h, const json& args, bool mutating)
 			"other peer close or release it, then retry.");
 		return d;
 	}
+	if (mutating && h.claim)
+		if (auto refused = h.claim(key)) { d.failure = std::move(*refused); return d; }
 
 	d.ok = true;
 	return d;
@@ -734,7 +738,7 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 
 			json api       = json::array();
 			int  truncated = 0;
-			for (const HE::api::ApiFn& fn : HE::api::registry())
+			for (const HE::impl::ApiFn& fn : HE::impl::registry())
 			{
 				if (!apiAllowed(d.desc, fn.id)) continue;
 				const char* shown = fn.displayName ? fn.displayName : fn.id;
@@ -744,7 +748,7 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 				    lowered(fn.category).find(q) == std::string::npos) continue;
 				if (static_cast<int>(api.size()) >= limit) { ++truncated; continue; }
 
-				auto paramList = [](const std::vector<HE::api::ApiParam>& ps) {
+				auto paramList = [](const std::vector<HE::impl::ApiParam>& ps) {
 					json a = json::array();
 					for (const auto& p : ps)
 						a.push_back(json{ { "name", p.name ? p.name : "" },
@@ -852,7 +856,7 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 			// the add menu and the node-reference page do it.
 			if (nt == HC::NodeType::EngineCall)
 			{
-				const HE::api::ApiFn* fn = HE::api::find(n.s);
+				const HE::impl::ApiFn* fn = HE::impl::find(n.s);
 				if (!fn)
 					return ToolResult::fail(kBadPayload,
 						"'" + n.s + "' is not an engine-API id. hc_node_types returns the "
@@ -863,8 +867,14 @@ void registerHcTools(McpToolRegistry& registry, McpHcHooks hooks)
 						"This document's add menu does not offer the engine group of '" +
 						n.s + "'. hc_documents reports which groups it allows.");
 				n.hasArg = fn->isExec;
-				for (const auto& p : fn->params)  n.params.push_back({ p.name, p.type, p.isArray });
-				for (const auto& r : fn->results) n.results.push_back({ r.name, r.type, r.isArray });
+				for (const auto& p : fn->params)  n.params.push_back(HE::impl::toFuncParam(p));
+				for (const auto& r : fn->results) n.results.push_back(HE::impl::toFuncParam(r));
+				// The registry's non-zero defaults (ApiParam::def), as the canvas seeds them.
+				for (size_t i = 0; i < fn->params.size(); ++i)
+					if (fn->params[i].def != 0.0f && !n.pinDefaults.count((int)i))
+						n.pinDefaults[(int)i] = fn->params[i].type == HC::PinType::Int
+							? HC::Value::ofInt(static_cast<int>(fn->params[i].def))
+							: HC::Value::ofFloat(fn->params[i].def);
 			}
 
 			// The id is minted here rather than by `Graph::addNode`, because the

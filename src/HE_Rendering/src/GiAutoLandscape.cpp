@@ -46,7 +46,12 @@ int giAutoLandscapeParams(const MaterialAsset& ma,
 
 	int slot = -1;
 	for (size_t i = 0; i < ma.graphTexturePaths.size(); ++i)
-		if (ma.graphTexturePaths[i] == kAutoLandscapeAlbedoArray) { slot = static_cast<int>(i); break; }
+	{
+		// The albedo array of ANY texture group (Forest and Grassland have their own arrays).
+		int map = -1;
+		if (autoLandscapeGroupOfArray(ma.graphTexturePaths[i].c_str(), &map) >= 0 && map == 0)
+		{ slot = static_cast<int>(i); break; }
+	}
 	if (slot < 0 && ma.graphTexturePaths.empty() && !ma.graphTextureIds.empty()) slot = 0; // packed: ids only
 	if (slot < 0) return -1;
 
@@ -63,58 +68,83 @@ int giAutoLandscapeParams(const MaterialAsset& ma,
 	return slot;
 }
 
-bool giAutoLandscapeSliceMeans(const TextureAsset& t, GiLandscape& out)
+bool giAutoLandscapeSliceMeans(const TextureAsset& t, GiLandscape& out, const AutoLandscapeSeasonLayout* seasons, float season)
 {
-	if (t.layers < 5 || !textureArrayPayloadValid(t)) return false;
-	// This reads RGBA8 texels. A block-compressed array (BC1/BC3/BC4/BC5) is expanded one level of one
-	// slice at a time below; BC7 and ASTC have no CPU decoder here, so the GI keeps its default colours.
-	if (t.format != ::TextureFormat::RGBA8 && !textureFormatCpuDecodable(t.format)) return false;
-	// Smallest level with both sides ≤ 16 (or the last one stored).
-	uint32_t level = 0, w = t.width, h = t.height;
-	while (level + 1 < t.mipLevels && (w > 16 || h > 16))
+	if (t.layers < 5) return false;
+	// A cooked array carries its slice means (CHUNK_TXSM): BC7 and ASTC have no CPU decoder, so
+	// they come from the pack, taken from the RGBA8 the encoder saw. Without them (a loose asset,
+	// or an array cooked before the chunk existed) the means are read from the pixels: RGBA8 in
+	// place, a block-compressed BC1/BC3/BC4/BC5 array expanded one small level of one slice at a
+	// time (decoding the whole array costs ~440 ms for a 13-slice 2K BC3 array and the extractor
+	// asks every frame: Thema 180 Schritt 6, docs/perf-audit/).
+	const bool baked = t.sliceMeans.size() == static_cast<size_t>(t.layers) * 3;
+	if (!baked)
 	{
-		++level;
-		w = std::max<uint32_t>(1, w >> 1);
-		h = std::max<uint32_t>(1, h >> 1);
+		if (!textureArrayPayloadValid(t)) return false;
+		if (t.format != ::TextureFormat::RGBA8 && !textureFormatCpuDecodable(t.format)) return false;
 	}
-	// Level 0 of a mip-less 4k array is still 16M texels: walk a ≤ 16×16 grid.
-	const uint32_t sx = std::max<uint32_t>(1, w / 16), sy = std::max<uint32_t>(1, h / 16);
-	auto decode = [&](uint8_t b)
-	{
-		const float c = b / 255.0f;
-		if (!t.srgb) return c;
-		return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-	};
-	// The texels of one slice at `level`: in place for RGBA8, decoded into `scratch` for a block format.
-	// (Decoding the whole array here, as the first BCn version did, costs ~440 ms for a 13-slice 2K BC3
-	// array and the extractor asks every frame: Thema 180 Schritt 6, docs/perf-audit/.)
-	std::vector<uint8_t> scratch;
-	auto texels = [&](uint32_t slice) -> const uint8_t*
-	{
-		const size_t off = textureArrayOffset(t.width, t.height, t.mipLevels, slice, level, t.format);
-		if (t.format == ::TextureFormat::RGBA8) return t.data.data() + off;
-		scratch.resize(static_cast<size_t>(w) * h * 4);
-		return decodeBlockLevelToRGBA8(t.format, t.data.data() + off, textureLevelBytes(t.format, w, h), w, h,
-		                               scratch.data()) ? scratch.data() : nullptr;
-	};
-	// Layer g's variant 0 (the arrays hold 4 * V + 1 slices, Thema 180 Schritt 3: V = 1 is slices 0..4 as ever,
-	// V = 3 has Grass at 0, Dirt at 3, Rock at 6, Snow at 9 and WetGround last).
 	const int depth = static_cast<int>(t.layers);
-	glm::vec3 mean[5];
-	for (int g = 0; g < 5; ++g)
+	auto meanOf = [&](int slice, glm::vec3& m) {
+		if (slice < 0 || slice >= depth) return false;
+		float c[3];
+		if (baked)
+			for (int i = 0; i < 3; ++i) c[i] = t.sliceMeans[static_cast<size_t>(slice) * 3 + i];
+		else if (!textureArraySliceMean(t, static_cast<uint32_t>(slice), c))
+			return false;
+		m = glm::vec3(c[0], c[1], c[2]);
+		return true;
+	};
+	// Variant 0 of each block. Without seasons the arrays hold 4 * V + 1 slices (Thema 180 Schritt 3: V = 1 is
+	// slices 0..4 as ever, V = 3 has Grass at 0, Dirt at 3, Rock at 6, Snow at 9); with seasons the material reads
+	// V = depth / blocks (AutoLandscapeMaterial.h, Seasons), and so does this. WetGround is the last slice either way.
+	const int blocks = seasons ? seasons->blocks : kAutoLandscapeRoleCount;
+	const int V = std::max(1, (depth - 1) / blocks);
+	// MF_Season's weights (the Season node, MaterialGraph.cpp): one tent per season around the year.
+	float wgt[kAutoLandscapeSeasonCount] = { 0.0f, 1.0f, 0.0f, 0.0f };
+	if (seasons)
 	{
-		const uint8_t* px = texels(static_cast<uint32_t>(autoLandscapeSliceOf(g, 0, depth)));
-		if (!px) return false;
-		glm::vec3 sum(0.0f);
-		uint32_t  n = 0;
-		for (uint32_t y = 0; y < h; y += sy)
-			for (uint32_t x = 0; x < w; x += sx, ++n)
-			{
-				const uint8_t* p = px + (static_cast<size_t>(y) * w + x) * 4;
-				sum += glm::vec3(decode(p[0]), decode(p[1]), decode(p[2]));
-			}
-		mean[g] = sum / static_cast<float>(std::max<uint32_t>(n, 1));
+		float s = std::isfinite(season) ? season - 4.0f * std::floor(season / 4.0f) : 1.0f;
+		if (s >= 4.0f) s = 0.0f;
+		for (int k = 0; k < kAutoLandscapeSeasonCount; ++k)
+		{
+			const float d = std::fabs(s - static_cast<float>(k));
+			wgt[k] = std::max(0.0f, 1.0f - std::min(d, 4.0f - d));
+		}
 	}
+	glm::vec3 tint(0.0f);
+	for (int k = 0; k < kAutoLandscapeSeasonCount; ++k)
+		tint += wgt[k] * glm::vec3(kAutoLandscapeSeasonTint[k][0], kAutoLandscapeSeasonTint[k][1], kAutoLandscapeSeasonTint[k][2]);
+
+	glm::vec3 mean[5];
+	for (int r = 0; r < kAutoLandscapeRoleCount; ++r)
+	{
+		if (!seasons)
+		{
+			if (!meanOf(std::min(r * V, depth - 1), mean[r])) return false;
+			continue;
+		}
+		glm::vec3 m(0.0f);
+		for (int k = 0; k < kAutoLandscapeSeasonCount; ++k)
+		{
+			if (wgt[k] <= 0.0f) continue;
+			glm::vec3 b;
+			if (!meanOf(seasons->block[r][k] * V, b)) return false;
+			m += wgt[k] * b;
+		}
+		mean[r] = seasons->tint[r] ? m * tint : m;
+	}
+	// The forest's fallen leaves: the material covers role 0 in patches with leafRole's variant, by an amount of
+	// autumn + half of winter, about half the floor at autumn's peak. The share of the floor here follows the
+	// material's smoothstep against its noise (edges 0.15..0.95), the leaves tinted like the material tints them.
+	if (seasons && seasons->leafRole >= 0)
+	{
+		const float amount = wgt[2] + 0.5f * wgt[3];
+		const float cover = std::clamp((amount * 0.65f - 0.15f) / 0.8f, 0.0f, 1.0f);
+		glm::vec3 leaf;
+		if (cover > 0.0f && meanOf(seasons->block[seasons->leafRole][1] * V + seasons->leafVariant, leaf))
+			mean[0] = glm::mix(mean[0], leaf * tint, cover);
+	}
+	if (!meanOf(depth - 1, mean[4])) return false;
 	for (int i = 0; i < 4; ++i) out.layerColor[i] = glm::vec4(mean[i], 0.0f);
 	// A puddle is half wet rim, half standing water (the graph darkens water
 	// to 0.35 of the wet ground): 0.5 × (1 + 0.35).

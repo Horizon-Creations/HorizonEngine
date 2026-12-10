@@ -1,6 +1,6 @@
 #include "HorizonScene/SceneSystems.h"
 #include <algorithm>
-#include "HorizonScene/TerrainSystem.h"
+#include "HorizonScene/TrailSystem.h"
 #include "HorizonScene/AnimationSystem.h"
 #include "HorizonScene/AnimationBlendSystem.h"
 #include "HorizonScene/AnimationStateMachineSystem.h"
@@ -9,9 +9,9 @@
 #include "HorizonScene/NavigationSystem.h"
 #include "HorizonScene/MovementSystem.h"
 #include "HorizonScene/WeatherSystem.h"
+#include "HorizonScene/EnvironmentPush.h"
 #include "HorizonScene/ParticleSystem.h"
 #include "HorizonScene/RopeTrailSystem.h"
-#include "HorizonScene/FoliageSystem.h"
 #include "HorizonScene/LODSystem.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/Components/WeatherComponent.h"
@@ -34,6 +34,7 @@
 #include "HorizonScene/Components/LODComponent.h"
 #include "HorizonScene/Components/RopeComponent.h"
 #include "HorizonScene/Components/TrailComponent.h"
+#include "HorizonScene/Components/WaterObstacleComponent.h"
 #include "HorizonScene/Components/LightComponent.h"
 #include "HorizonScene/Components/RigidBodyComponent.h"
 #include "RootMotionApply.h"
@@ -57,8 +58,9 @@ namespace {
 constexpr int kDefaultPrecipCap = 20000;
 int getWeatherPrecipCap(const WeatherComponent* wc, bool isSnow)
 {
-    if (!wc) return kDefaultPrecipCap;
-    return isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    const int cap = !wc ? kDefaultPrecipCap : isSnow ? wc->maxSnowParticles : wc->maxRainParticles;
+    // The VFX quality thins the weather like every emitter (ParticleSystem::density).
+    return static_cast<int>(std::lround(static_cast<float>(std::max(0, cap)) * ParticleSystem::density()));
 }
 
 // Build the GPU precipitation parameters from the EnvironmentComponent (the single
@@ -112,13 +114,18 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     // nobody was profiling.
     HE_LOG_SLOW_SCOPE(Scene, 16.0, "SceneSystems::tickWorld");
 
-    // Terrain runs first, so a landscape whose heights just changed has its
-    // collider rebuilt before Movement and before physics steps this same frame.
-    // const_cast for the same reason MovementSystem needs one four lines below:
-    // the parameter is const because most of the tick only reads physics, and
-    // the two systems that write it are the exception.
-    { HE_PROFILE_SCOPE_N("Terrain");               TerrainSystem::updateTerrains(world, cm, renderer,
-        const_cast<PhysicsWorld*>(physics)); }
+    // A landscape of the old single kind (a TerrainComponent entity) has no runtime
+    // any more: the editor converts the scene to a tile landscape when it is opened.
+    // A world that still holds one gets no ground, and has to say so once.
+    {
+        static const HorizonWorld* s_warned = nullptr;
+        if (s_warned != &world && !world.registry().view<TerrainComponent>().empty())
+        {
+            s_warned = &world;
+            HE_LOG_ERROR(Scene, "%s", "This scene holds a landscape of the old single kind, which is no longer "
+                                      "drawn. Open the scene in the editor (it is converted to a tile landscape) and save it.");
+        }
+    }
     // Movement turns this frame's intent into character motion. Gameplay side,
     // like navigation — it must land before physics steps and long before the
     // animation phase reads the result.
@@ -136,11 +143,16 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
     { HE_PROFILE_SCOPE_N("Navigation");            NavigationSystem::update(world, dt,
         const_cast<PhysicsWorld*>(physics)); }
     { HE_PROFILE_SCOPE_N("Weather");               WeatherSystem::update(world, dt, cameraPos, physics, gpuParticles); } // env clouds/fog/wind + precip
+    // The season's fade, next to the weather: both run in the editor and in the game.
+    if (const Entity sky = world.environmentEntity(); sky != entt::null)
+        if (auto* env = world.registry().try_get<EnvironmentComponent>(sky)) HE::tickSeason(*env, dt);
     // Searched once for the whole tick: pushGpuParticleParams below and
     // pushProfilerSceneCounters at the end both need the scene's WeatherComponent
     // (if any) and used to each run this same view().each() search themselves.
     const WeatherComponent* weather = nullptr;
     for (auto [e, wc] : world.registry().view<WeatherComponent>().each()) { weather = &wc; break; }
+    // The trodden snow and sand heal with this weather, and the landscape reads them back through a texture.
+    { HE_PROFILE_SCOPE_N("Trails");              TrailSystem::update(world, cm, renderer, cameraPos, dt, weather); }
     if (renderer)
     {
         HE_PROFILE_SCOPE_N("GpuParticleParams");
@@ -151,18 +163,12 @@ void SceneSystems::tickWorld(HorizonWorld& world, ContentManager& cm, IRenderer*
         pushGpuParticleParams(world, renderer, cameraPos, dt, gpuParticles, clock, weather);
     }
     { HE_PROFILE_SCOPE_N("ParticleSystem"); ParticleSystem::update(world, cm, dt, physics); } // entity-bound emitters only — precipitation is WeatherSystem's own pool
-    { HE_PROFILE_SCOPE_N("Foliage");        FoliageSystem::update(world); }
     // Effect geometry like the particles above it, and ahead of LOD for the same
     // reason everything else is: LOD swaps meshes, and nothing that produces one
     // should run after it.
     { HE_PROFILE_SCOPE_N("RopeTrail");      RopeTrailSystem::update(world, cm, renderer, cameraPos, dt); }
-    // The refined terrain level near the camera: it becomes levels[0] of the
-    // chunk's LOD chain, so it too has to land before LOD picks.
-    { HE_PROFILE_SCOPE_N("TerrainTess");    TerrainSystem::updateTessellation(world, cm, renderer, cameraPos); }
+    { HE_PROFILE_SCOPE_N("LODBind");        LODSystem::bindAssetLevels(world, cm); }
     { HE_PROFILE_SCOPE_N("LOD");            LODSystem::update(world, cameraPos); }
-    // Needs the levels LOD just chose (a seam is only mixed once both sides
-    // have picked theirs), so it is the one thing that runs after it.
-    { HE_PROFILE_SCOPE_N("TerrainSeams");   TerrainSystem::stitchSeams(world, cm, renderer); }
 
     pushProfilerSceneCounters(world, cm, gpuParticles, weather);
 }
@@ -291,11 +297,18 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
     for (auto [e, c] : reg.view<AudioSourceComponent>().each())     if (keep(e)) add(c.assetId);
     for (auto [e, c] : reg.view<UIImageComponent>().each())         if (keep(e)) add(c.materialAssetId);
     for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e)) add(c.heightmapTexture);
+    // A landscape's water material, when it has water to draw (its Static Switch variants are made from it at run time).
+    for (auto [e, c] : reg.view<TerrainComponent>().each())         if (keep(e) && !c.water.bodies.empty()) add(c.water.material);
+    // …and the particle graphs of its falls, when it has a stream that can fall.
+    for (auto [e, c] : reg.view<TerrainComponent>().each())
+        if (keep(e) && std::any_of(c.water.bodies.begin(), c.water.bodies.end(), [](const HE::water::Body& b) { return b.stream; }))
+            { add(c.water.fallCurtain); add(c.water.fallDrops); add(c.water.fallMist); }
     // Only the MATERIAL of a rope or a trail. RopeComponent::runtimeMeshId is
     // the UUID of a procedural mesh that exists in memory and nowhere else — put
     // it in here and the packer would go looking for a file that was never written.
     for (auto [e, c] : reg.view<RopeComponent>().each())            if (keep(e)) add(c.materialAssetId);
     for (auto [e, c] : reg.view<TrailComponent>().each())           if (keep(e)) add(c.materialAssetId);
+    for (auto [e, c] : reg.view<WaterObstacleComponent>().each())   if (keep(e)) add(c.foamMaterial);
     // The weather's OWN sounds, the slots that are set. A null slot plays the
     // EngineContent default (WeatherAudio::soundFor) and is deliberately not listed:
     // the exporter ships the whole engine content folder in the pak, WeatherAudio

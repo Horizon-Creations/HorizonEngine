@@ -1,0 +1,22 @@
+          <p>
+            Loading assets ahead of time. Everything a level uses is loaded with
+            it, so these calls are for what a level does not name yet: the level
+            behind a door, a mesh a script will spawn. An asset is named by its
+            path inside the project's <code>Content</code> folder, as the Content
+            Browser shows it, for example <code>Meshes/Crate.hasset</code>.
+            <code>load</code> reads the file right away, in the calling frame,
+            so call it before the moment the asset is needed.
+          </p>
+          <p>
+            <code>load</code> on an asset that is already in memory succeeds
+            without reading it again. It returns the asset: in C++ a handle whose
+            <code>isValid()</code> is false when loading failed, in Lua and Python
+            the asset's path, empty on failure. A path that does not exist logs
+            where it looked. <code>unload</code> lets go of the asset, so whatever
+            still uses it (a mesh, a playing sound) loses it; it returns
+            <code>false</code> for an asset that is not in memory, the second
+            time included. <code>type</code> answers an
+            <code>Engine.Content.Assets.AssetType</code>
+            (<code>StaticMesh</code>, <code>Texture</code>, <code>Material</code>
+            …) only for a loaded asset, and <code>Unknown</code> otherwise.
+          </p>
