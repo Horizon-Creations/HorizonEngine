@@ -15,6 +15,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <system_error>
@@ -341,7 +342,9 @@ struct TeamSyncService::Impl
 	void run();
 	bool loadState();
 	void saveState();
-	std::map<std::string, std::string> scan();
+	// Empty when the walk did not finish (stopped, the folder unreadable): every
+	// file a partial list misses would read as deleted and go up as a deletion.
+	std::optional<std::map<std::string, std::string>> scan();
 	bool ensureConnected();
 	bool call(const std::function<std::uint32_t(ScClient::ReplyFn)>& send, ScClient::Reply& out);
 	bool pumpUntil(const std::function<bool()>& done);
@@ -947,7 +950,7 @@ void TeamSyncService::Impl::saveState()
 		HE_SC_WARN("Team sync: could not write %s", settings.stateFile.string().c_str());
 }
 
-std::map<std::string, std::string> TeamSyncService::Impl::scan()
+std::optional<std::map<std::string, std::string>> TeamSyncService::Impl::scan()
 {
 	IgnoreRules rules;
 	rules.addText(RepoConfig::gitignoreText());
@@ -1001,9 +1004,25 @@ std::map<std::string, std::string> TeamSyncService::Impl::scan()
 			continue;
 		}
 		const std::string sha = shaOfFile(e.path());
-		if (sha.empty()) continue;
+		if (sha.empty())
+		{
+			// There but unreadable right now (another program holds it on
+			// Windows): not a deletion. Its last known content stands, and the
+			// next scan hashes it again (no cache entry).
+			const auto b = base.find(rel);
+			if (c != cache.end() && !c->second.sha.empty()) local[rel] = c->second.sha;
+			else if (b != base.end()) local[rel] = b->second;
+			continue;
+		}
 		local[rel] = sha;
 		seen[rel]  = Cache{ size, mtime, sha };
+	}
+	if (stopping) return std::nullopt;
+	if (ec)
+	{
+		setStatus([&](Status& s) { s.error = "Cannot read the project folder: " + ec.message(); });
+		HE_SC_WARN("Team sync: scan of %s stopped: %s", root.string().c_str(), ec.message().c_str());
+		return std::nullopt;
 	}
 	cache = std::move(seen);
 	return local;
@@ -1137,7 +1156,10 @@ bool TeamSyncService::Impl::ensureConnected()
 	setStatus([&](Status& s) {
 		s.connected      = true;
 		s.projectMissing = projectMissing;
-		s.phase          = Phase::Idle;
+		// Not Idle yet: the work that asked for the connection runs next, and
+		// the loop's end says Idle once it is done (an Idle here read as "in
+		// sync at r0" before the first manifest was even asked for).
+		s.phase          = Phase::Working;
 		s.error.clear();
 		s.activity.clear();
 	});
@@ -1198,7 +1220,9 @@ bool TeamSyncService::Impl::reconcile(bool adopt)
 		const std::vector<std::string> f = splitTabs(line);
 		if (f.size() >= 2 && !f[0].empty()) team[f[0]] = f[1];
 	}
-	std::map<std::string, std::string> local = scan();
+	std::optional<std::map<std::string, std::string>> scanned = scan();
+	if (!scanned) return false;
+	std::map<std::string, std::string> local = std::move(*scanned);
 
 	bool hold = false, mirrorNow = false;
 	{
@@ -1349,7 +1373,9 @@ bool TeamSyncService::Impl::reconcile(bool adopt)
 bool TeamSyncService::Impl::upload(const std::string& msg)
 {
 	setStatus([&](Status& s) { s.phase = Phase::Working; s.activity = "Looking for changes…"; });
-	const std::map<std::string, std::string> local = scan();
+	const std::optional<std::map<std::string, std::string>> scanned = scan();
+	if (!scanned) return false;
+	const std::map<std::string, std::string>& local = *scanned;
 
 	struct Entry { char op; std::string path, base, sha; };
 	std::vector<Entry> entries;
@@ -1561,7 +1587,9 @@ void TeamSyncService::Impl::restore(std::uint64_t target)
 		const std::vector<std::string> f = splitTabs(line);
 		if (f.size() >= 2 && !f[0].empty()) then[f[0]] = f[1];
 	}
-	const std::map<std::string, std::string> local = scan();
+	const std::optional<std::map<std::string, std::string>> scanned = scan();
+	if (!scanned) return;
+	const std::map<std::string, std::string>& local = *scanned;
 
 	struct Want { std::string path, sha, expect; bool remove = false; };
 	std::vector<Want> wants;
