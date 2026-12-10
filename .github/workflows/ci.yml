@@ -66,8 +66,11 @@ jobs:
               || github.event.pull_request.head.repo.full_name == github.repository))
               && '["self-hosted","nn-ws03"]' || '"windows-latest"' }}
             cache: sccache
+          # Pinned: ubuntu-latest moved to 26.04 (image 20261207), whose apt sources
+          # carry only packages.microsoft.com, so none of the dev packages below resolve.
+          # 24.04 is what this job ran on until then, and what the lavapipe job uses.
           - name: Linux
-            runner: '"ubuntu-latest"'
+            runner: '"ubuntu-24.04"'
             cache: ccache
 
     name: ${{ matrix.name }}
