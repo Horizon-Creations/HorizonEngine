@@ -53,7 +53,8 @@ HE_ENGINE_ENUM(WidgetProperty, "UI",
     HoveredGlow, HoveredSheen, HoveredDesaturate, PressedGlow, PressedSheen, PressedDesaturate,
     FocusedGlow, FocusedSheen, FocusedDesaturate, DisabledGlow, DisabledSheen, DisabledDesaturate,
     StartAngle, Thickness, Overscan, ValueLow, Duration, Fade,
-    ArrowSize, DotSize, DotColor, ActiveDotColor)
+    ArrowSize, DotSize, DotColor, ActiveDotColor,
+    PaddingLeft, PaddingTop, PaddingRight, PaddingBottom)
 
 } // namespace Engine::UI
 
