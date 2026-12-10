@@ -49,6 +49,10 @@ namespace
     // are in canvas units; visibility, enabled state and opacity are not).
     LayoutMemo* memoFor(const UIWidgetTree& tree, const UIElement& e,
                         const UIWidgetCanvas* canvas, bool canvasMatters);
+    // The same split in two, for a loop over many siblings: the scope (null =
+    // no memo on this canvas) once, then each element's slot from it.
+    UILayoutScope::Impl* memoScope(const UIWidgetTree& tree, const UIWidgetCanvas* canvas);
+    LayoutMemo* memoIn(UILayoutScope::Impl& s, const UIElement& e);
 
     // The walks behind the memoized public answers, unchanged.
     float uiElementEffectiveOpacityWalk(const UIWidgetTree& tree, const UIElement& e);
@@ -671,7 +675,8 @@ namespace
         if (const auto* sb = uiCast<UIScrollBox>(&box))
             cursor -= sb->scrollOffset * axisScale;
         const UIWidgetRect out{ inner.x, inner.y, inner.w, inner.h };
-        const bool  memoAll = memoFor(tree, child, canvas, true) != nullptr;
+        UILayoutScope::Impl* scope = memoScope(tree, canvas);
+        const bool  memoAll = scope && memoIn(*scope, child) != nullptr;
         bool         found = false;
         UIWidgetRect result = out;
         forEachChild(tree, box.id, [&](const UIElement& sp)
@@ -690,7 +695,7 @@ namespace
                 found = true;
             }
             if (memoAll)
-                if (LayoutMemo* m = memoFor(tree, sp, canvas, true))
+                if (LayoutMemo* m = memoIn(*scope, sp))
                 {
                     m->unbounded = alignInSlot(sp, slot, bus, bvs);
                     m->have |= LayoutMemo::kUnbounded;
@@ -1206,6 +1211,7 @@ struct UILayoutScope::Impl
     // and in tree order inside each group.
     struct Range { int begin = 0, count = 0; };
     std::unordered_map<int, Range> kids;
+    std::vector<Range>             denseKids;    // by parent id, when denseIndex is used
     std::vector<const UIElement*>  order;
     std::vector<int>               childPos;     // element index → place among its siblings
 
@@ -1215,6 +1221,8 @@ struct UILayoutScope::Impl
     std::vector<LayoutMemo>             memo;
     std::unordered_map<int, GridSolved> grids;   // by the grid's element index
     uint32_t                            gen = 0;
+    // Auto-size's borrowed values, still true of the tree (see memoizeValues).
+    bool                                kept = false;
 
     void forgetValues() { ++gen; grids.clear(); }
 };
@@ -1255,6 +1263,15 @@ namespace
         return e && e->id == id ? i : -1;
     }
 
+    const UILayoutScope::Impl::Range* kidsOf(const UILayoutScope::Impl& s, int parentId)
+    {
+        if (!s.denseKids.empty())
+            return parentId >= 0 && static_cast<std::size_t>(parentId) < s.denseKids.size()
+                ? &s.denseKids[static_cast<std::size_t>(parentId)] : nullptr;
+        const auto it = s.kids.find(parentId);
+        return it == s.kids.end() ? nullptr : &it->second;
+    }
+
     const UIElement* scopedFind(const UIWidgetTree& tree, int id)
     {
         const UILayoutScope::Impl* s = activeScope(tree);
@@ -1268,9 +1285,9 @@ namespace
     {
         const UILayoutScope::Impl* s = activeScope(tree);
         if (!s) return false;
-        const auto it = s->kids.find(parentId);
-        outKids  = it == s->kids.end() ? nullptr : s->order.data() + it->second.begin;
-        outCount = it == s->kids.end() ? 0 : it->second.count;
+        const UILayoutScope::Impl::Range* r = kidsOf(*s, parentId);
+        outKids  = r ? s->order.data() + r->begin : nullptr;
+        outCount = r ? r->count : 0;
         return true;
     }
 
@@ -1289,8 +1306,8 @@ namespace
     {
         const UILayoutScope::Impl* s = activeScope(tree);
         if (!s) return false;
-        const auto it = s->kids.find(parentId);
-        out = it == s->kids.end() ? 0 : it->second.count;
+        const UILayoutScope::Impl::Range* r = kidsOf(*s, parentId);
+        out = r ? r->count : 0;
         return true;
     }
 
@@ -1310,13 +1327,24 @@ namespace
         UILayoutScope::Impl* s = activeScope(tree);
         if (!s || !s->values) return nullptr;
         if (canvasMatters && !sameCanvas(*s, canvas)) return nullptr;
-        const int i = scopedIndexOf(*s, e.id);
+        return memoIn(*s, e);
+    }
+
+    LayoutMemo* memoIn(UILayoutScope::Impl& s, const UIElement& e)
+    {
+        const int i = scopedIndexOf(s, e.id);
         // An element that is not THIS tree's (a copy, a probe the caller made
         // up) shares nothing with the table.
-        if (i < 0 || s->elems[static_cast<std::size_t>(i)] != &e) return nullptr;
-        LayoutMemo& m = s->memo[static_cast<std::size_t>(i)];
-        if (m.gen != s->gen) { m = LayoutMemo{}; m.gen = s->gen; }
+        if (i < 0 || s.elems[static_cast<std::size_t>(i)] != &e) return nullptr;
+        LayoutMemo& m = s.memo[static_cast<std::size_t>(i)];
+        if (m.gen != s.gen) { m = LayoutMemo{}; m.gen = s.gen; }
         return &m;
+    }
+
+    UILayoutScope::Impl* memoScope(const UIWidgetTree& tree, const UIWidgetCanvas* canvas)
+    {
+        UILayoutScope::Impl* s = activeScope(tree);
+        return s && s->values && sameCanvas(*s, canvas) ? s : nullptr;
     }
 
     const GridSolved* scopedGrid(const UIWidgetTree& tree, const UIGrid& grid,
@@ -1343,7 +1371,7 @@ UILayoutScope::UILayoutScope(const UIWidgetTree& tree, const UIWidgetCanvas* can
     const std::size_t n = tree.elements.size();
     s.elems.resize(n);
     s.childPos.assign(n, -1);
-    int maxId = -1;
+    int maxId = -1, maxParent = -1;
     bool negative = false;
     for (std::size_t i = 0; i < n; ++i)
     {
@@ -1351,36 +1379,57 @@ UILayoutScope::UILayoutScope(const UIWidgetTree& tree, const UIWidgetCanvas* can
         s.elems[i] = e;
         if (!e) continue;
         maxId = std::max(maxId, e->id);
-        negative |= e->id < 0;
-        ++s.kids[e->parentId].count;
+        maxParent = std::max(maxParent, e->parentId);
+        negative |= e->id < 0 || e->parentId < 0;
     }
-    // Dense when the largest id is within a few times the element count;
-    // first element with an id wins, exactly as `index` (emplace) decides.
-    // Only one of the two is built: the hash map is a heap node per element,
-    // and the scope is rebuilt every frame.
-    if (!negative && maxId >= 0 && static_cast<std::size_t>(maxId) <= 8 * n + 4096)
+    // Dense when the largest id is within a few times the element count (ids
+    // come from a counter, so they nearly always are): plain arrays indexed by
+    // id instead of hash maps, which are a heap node per entry, rebuilt every
+    // frame, and a probe per question. First element with an id wins, exactly
+    // as `index` (emplace) decides. A parent id past the largest element id
+    // (a parent that is not in the tree) is still a valid key.
+    const int top = std::max(maxId, maxParent);
+    if (!negative && top >= 0 && static_cast<std::size_t>(top) <= 8 * n + 4096)
     {
-        s.denseIndex.assign(static_cast<std::size_t>(maxId) + 1, -1);
+        s.denseIndex.assign(static_cast<std::size_t>(top) + 1, -1);
+        s.denseKids.assign(static_cast<std::size_t>(top) + 1, Impl::Range{});
         for (std::size_t i = 0; i < n; ++i)
-            if (const UIElement* e = s.elems[i]; e && s.denseIndex[static_cast<std::size_t>(e->id)] < 0)
-                s.denseIndex[static_cast<std::size_t>(e->id)] = static_cast<int>(i);
+            if (const UIElement* e = s.elems[i])
+            {
+                if (s.denseIndex[static_cast<std::size_t>(e->id)] < 0)
+                    s.denseIndex[static_cast<std::size_t>(e->id)] = static_cast<int>(i);
+                ++s.denseKids[static_cast<std::size_t>(e->parentId)].count;
+            }
+        int at = 0;
+        for (Impl::Range& r : s.denseKids) { r.begin = at; at += r.count; r.count = 0; }
+        s.order.resize(static_cast<std::size_t>(at));
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                Impl::Range& r = s.denseKids[static_cast<std::size_t>(e->parentId)];
+                s.childPos[i] = r.count;
+                s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+            }
     }
     else
     {
         s.index.reserve(n);
         for (std::size_t i = 0; i < n; ++i)
-            if (const UIElement* e = s.elems[i]) s.index.emplace(e->id, static_cast<int>(i));
-    }
-    int at = 0;
-    for (auto& [parentId, r] : s.kids) { r.begin = at; at += r.count; r.count = 0; }
-    s.order.resize(static_cast<std::size_t>(at));
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        const UIElement* e = s.elems[i];
-        if (!e) continue;
-        Impl::Range& r = s.kids[e->parentId];
-        s.childPos[i] = r.count;
-        s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+            if (const UIElement* e = s.elems[i])
+            {
+                s.index.emplace(e->id, static_cast<int>(i));
+                ++s.kids[e->parentId].count;
+            }
+        int at = 0;
+        for (auto& [parentId, r] : s.kids) { r.begin = at; at += r.count; r.count = 0; }
+        s.order.resize(static_cast<std::size_t>(at));
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i])
+            {
+                Impl::Range& r = s.kids[e->parentId];
+                s.childPos[i] = r.count;
+                s.order[static_cast<std::size_t>(r.begin + r.count++)] = e;
+            }
     }
 
     s.prev = t_layoutScopes;
@@ -1395,9 +1444,13 @@ UILayoutScope::~UILayoutScope()
         if (*link == m_impl.get()) { *link = m_impl->prev; break; }
 }
 
-void UILayoutScope::memoizeValues()
+void UILayoutScope::memoizeValues(bool reuseAutoSize)
 {
+    const bool reuse = reuseAutoSize && m_impl->kept &&
+                       m_impl->memo.size() == m_impl->elems.size();
+    m_impl->kept = false;
     m_impl->values = true;
+    if (reuse) return;
     m_impl->memo.assign(m_impl->elems.size(), LayoutMemo{});
     m_impl->forgetValues();
 }
@@ -1431,9 +1484,11 @@ namespace
         ~BorrowedMemo()
         {
             if (!s) return;
+            // Off for everyone else, but kept: every write auto-size made went
+            // through wrote(), so what is left is true of the tree as it now
+            // is, and memoizeValues(true) can take it over.
             s->values = false;
-            s->memo.clear();
-            s->grids.clear();
+            s->kept = true;
         }
         // A size was written: if it changed, nothing remembered can be trusted.
         void wrote(float before, float after) const
@@ -2159,6 +2214,10 @@ bool uiElementEffectiveVisible(const UIWidgetTree& tree, const UIElement& e)
 
 void uiUpdateScrollExtents(UIWidgetTree& tree)
 {
+    // Whether anything a rect depends on moved; if so, the values auto-size
+    // left in an open scope are not true any more (memoizeValues(true)).
+    bool moved = false;
+    const auto setF = [&moved](float& field, float v) { moved |= field != v; field = v; };
     for (auto& bp : tree.elements)
     {
         // A list measures itself from its item COUNT, not from its children —
@@ -2166,16 +2225,16 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         // scroll box's, though, so both end up at the same last line.
         if (auto* lv = uiCast<UIListView>(bp.get()))
         {
-            lv->contentExtent = lv->measuredExtent();
-            lv->scrollOffset  = std::clamp(lv->scrollOffset, 0.0f, lv->maxScroll());
+            setF(lv->contentExtent, lv->measuredExtent());
+            setF(lv->scrollOffset, std::clamp(lv->scrollOffset, 0.0f, lv->maxScroll()));
             continue;
         }
         // A tree measures itself from the rows its folds leave visible — the
         // same idea as the list's count, with the fold state in the sum.
         if (auto* tv = uiCast<UITreeView>(bp.get()))
         {
-            tv->contentExtent = tv->measuredExtent();
-            tv->scrollOffset  = std::clamp(tv->scrollOffset, 0.0f, tv->maxScroll());
+            setF(tv->contentExtent, tv->measuredExtent());
+            setF(tv->scrollOffset, std::clamp(tv->scrollOffset, 0.0f, tv->maxScroll()));
             continue;
         }
         // An accordion measures the same walk twice over: what its headings say
@@ -2185,6 +2244,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         // right height, and before any rect is asked for.
         if (auto* acc = uiCast<UIAccordion>(bp.get()))
         {
+            const std::vector<float> bodiesBefore = std::move(acc->sectionBodies);
             acc->sectionBodies.clear();
             std::size_t sections = 0;
             forEachChild(tree, acc->id, [&](const UIElement& cp)
@@ -2195,6 +2255,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
                 acc->sectionBodies.push_back(cp.sizeY);
             });
             acc->sectionLabels.resize(sections);
+            moved |= acc->sectionBodies != bodiesBefore;
             const int n = static_cast<int>(acc->sectionBodies.size());
             if (n > UIAccordion::kMaxSections && !acc->warnedOverflow)
             {
@@ -2203,10 +2264,10 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
                                     "32-bit mask: everything past the 32nd stays folded.",
                             acc->name.c_str(), n);
             }
-            acc->contentExtent = UIAccordion::contentHeight(
+            setF(acc->contentExtent, UIAccordion::contentHeight(
                 acc->headerHeight, acc->spacing, acc->sectionBodies,
-                acc->effectiveMask(n));
-            acc->scrollOffset = std::clamp(acc->scrollOffset, 0.0f, acc->maxScroll());
+                acc->effectiveMask(n)));
+            setF(acc->scrollOffset, std::clamp(acc->scrollOffset, 0.0f, acc->maxScroll()));
             continue;
         }
         auto* sb = uiCast<UIScrollBox>(bp.get());
@@ -2224,9 +2285,11 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
             if (cp.slotFill <= 0.0f) total += cp.sizeY + slotPadY(cp);
         });
         if (count > 1) total += std::max(0.0f, sb->spacing) * static_cast<float>(count - 1);
-        sb->contentExtent = total;
-        sb->scrollOffset = std::clamp(sb->scrollOffset, 0.0f, sb->maxScroll());
+        setF(sb->contentExtent, total);
+        setF(sb->scrollOffset, std::clamp(sb->scrollOffset, 0.0f, sb->maxScroll()));
     }
+    if (moved)
+        if (UILayoutScope::Impl* s = activeScope(tree)) s->kept = false;
 }
 
 // Any element that says it scrolls — the scroll box and the list view today.

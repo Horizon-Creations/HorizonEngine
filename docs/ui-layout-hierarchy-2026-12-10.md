@@ -79,3 +79,16 @@ Alle Kürzel des Designers stehen gesammelt in [ui-designer-shortcuts.md](ui-des
   processPointer 0,61 → 0,34, autosize+scroll 1,06 → 0,58, layout-questions 0,72 → 0,40.
 * Nicht verifiziert: Windows/NN-WS03 und Mac. Nächste Kandidaten laut callgrind:
   solveGrid-Lambda (~4 %), `kids`-Hash-Map im Scope, `thread_local`-Zugriff in activeScope.
+
+## Nachtrag 2: UI-Frame-Zeit Runde 2
+
+* `UILayoutScope`: bei dichten IDs auch die Kind-Tabelle als Array (`denseKids`), keine Hash-Map pro Frame.
+* `boxSlotRect` holt den Memo-Scope einmal pro Box (`memoScope`/`memoIn`) statt pro Geschwister.
+* `memoizeValues(true)` übernimmt die Werte, die `uiApplyAutoSize` im selben Scope gelöst hat
+  (BorrowedMemo behält sie, `kept`); `uiUpdateScrollExtents` verwirft sie, wenn es Offset,
+  Extent oder Accordion-Körper ändert. Nur `WidgetManager::extract` nutzt das.
+  Test: "values kept from auto-size match the walk" (test_ui_layout_scope.cpp).
+* Bench Linux: extract 0,72 → 0,58 ms, processPointer 0,34 → 0,26, autosize+scroll 0,58 → 0,45,
+  layout-questions 0,40 → 0,32. Gegenüber vor Runde 1: extract 1,34 → 0,58 (-57 %).
+* Bekannt, nicht geändert: erster Frame eines neuen Widgets ist O(n²), weil jede geänderte
+  Textgröße in Auto-Size das ganze Memo verwirft (1550 Verwerfungen im Bench, nur beim Laden).

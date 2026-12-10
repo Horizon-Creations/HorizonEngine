@@ -6872,8 +6872,9 @@ void WidgetManager::extract(uint32_t windowId, float vpWidth, float vpHeight,
 		// changes it) and before any rect is asked for.
 		HE::uiUpdateScrollExtents(w.tree);
 		// The last write to the tree this frame. From here the draw only reads,
-		// so each rect, visibility and opacity is solved once and remembered.
-		layout.memoizeValues();
+		// so each rect, visibility and opacity is solved once and remembered —
+		// mostly already by auto-size above, which is taken over as it is.
+		layout.memoizeValues(/*reuseAutoSize=*/true);
 
 		// Draw elements of this widget, painter-ordered by (layer, depth).
 		struct Item { const HE::UIElement* e; int key; HE::UIWidgetRect r; };
