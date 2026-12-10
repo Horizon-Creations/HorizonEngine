@@ -495,6 +495,20 @@ TEST_CASE("Seasons (Thema 330 step 5): a group's season material reads blocks A 
 				for (const HE::MatGraphLink& k : seas.graph.links)
 					if (k.dstNode == n.id && k.dstPin == (n.type == HE::MatNodeType::TextureArraySample ? 2 : 3))
 						CHECK(static_cast<int>(seas.graph.findNode(k.srcNode)->p[0]) == l.blocks);
+		// The Water layer's pebbles (seed 53, Thema 329) read WetGround, the last slice: block `blocks`, not 4 (a season
+		// block where there are season blocks; past the layout's role tables in Forest).
+		int pebbleReads = 0;
+		for (const HE::MatGraphNode& n : seas.graph.nodes)
+			if (n.type == HE::MatNodeType::TextureArrayBombSample && static_cast<int>(n.p[2]) == 53)
+				for (const HE::MatGraphLink& k : seas.graph.links)
+					if (k.dstNode == n.id && k.dstPin == 1)
+					{
+						++pebbleReads;
+						const HE::MatGraphNode* src = seas.graph.findNode(k.srcNode);
+						CHECK(src->type == HE::MatNodeType::ConstFloat);
+						CHECK(static_cast<int>(src->p[0]) == l.blocks);
+					}
+		CHECK(pebbleReads == 2);   // albedo and mask (the normal read is its own node type)
 		const HE::MatShaderGen gen = HE::generateFragment(seas.graph, HE::weatherFunctionLoader());
 		REQUIRE_FALSE(gen.glsl.empty());
 		CHECK(gen.glsl.find("heLight.weather2.y") != std::string::npos);

@@ -280,6 +280,11 @@ AutoLandscapeGraph buildAutoLandscapeGraph(AutoLandscapeView view, AutoLandscape
         return lr;
     };
     auto layer = [&](AutoLandscapeLayer L, int uv, int seed, int variant = -1) {
+        // WetGround (the Water layer's pebbles) is the arrays' last slice: after the season blocks, at block `blocks`
+        // (V = depth / blocks), not at 4 * V, which is a season block. It has no seasons, and the layout's tables
+        // stop at the four roles.
+        if (seasonal && static_cast<int>(L) >= kAutoLandscapeRoleCount)
+            return layerAt(w.constF(static_cast<float>(seasonLayout.blocks), 2), uv, seed, variant);
         const int role = w.constF(static_cast<float>(static_cast<int>(L)), 2);
         if (seasonal && autoLandscapeRoleHasSeasons(seasonLayout, static_cast<int>(L)))
         {

@@ -1264,6 +1264,17 @@ void EditorApplication::finishDumpGround(IRenderer* r)
 
 void EditorApplication::dumpGroundMidRun(bool beforeScene)
 {
+	// HE_DUMP_SEASONTO=<0..4> (Thema 330 step 6): halfway through the settle frames the Sky's season jumps there, the way a
+	// script switches it in a running game. The first half paints the RVT pages in HE_DUMP_SEASON's season; the capture
+	// shows whether they were painted again (compare it with a run that starts in the new season).
+	if (const char* st = std::getenv("HE_DUMP_SEASONTO"); st && *st && !beforeScene && m_editorWorld)
+		if (auto* e = m_editorWorld->registry().try_get<EnvironmentComponent>(m_editorWorld->environmentEntity()))
+		{
+			e->season = wrapSeason(static_cast<float>(std::atof(st)));
+			pushEnvironment(0.0f);
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SEASONTO switched the season to %.2f mid-run", e->season);
+		}
+
 	// HE_DUMP_AUTOLANDARRIVE=<dir> (Thema 210): the auto material's three texture arrays arrive LATE, the way a download lands
 	// them in the per-user cache: copied from <dir> and loaded before the scene (HE_DUMP_AUTOLANDARRIVEAT=early) or halfway
 	// through the settle frames (=mid, the default). Needs a private cache without them; never overwrites a file.
