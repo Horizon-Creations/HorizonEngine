@@ -68,3 +68,14 @@ Alle Kürzel des Designers stehen gesammelt in [ui-designer-shortcuts.md](ui-des
 - **Traps:** Anker-Preset 5 = Mitte (Index = Zeile*4+Spalte), nicht 4.
 - **Next steps:** 1. Auf dem Mac im echten Editor einmal Ctrl-Drag und Ctrl+Shift+M
   durchklicken. 2. Handbuch-Kapitel (anderes Repo) um die Shortcuts ergänzen.
+
+## Nachtrag: UI-Frame-Zeit (1d5b13d5)
+
+* `uiCast<T>` (UIElements.h, Ende) statt `dynamic_cast` in UIWidgetTree.cpp und WidgetManager.cpp;
+  neue Unterklasse einer gelisteten Klasse → in `HE_UI_TYPE_TEST` eintragen, der Test
+  "uiCast answers what dynamic_cast answers" prüft es.
+* `UILayoutScope`: flache `denseIndex`-Tabelle bei dichten IDs, dann keine Hash-Map pro Frame.
+* Bench Linux (`-tc="UI layout scope: frame cost*" --no-skip`): extract 1,34 → 0,72 ms,
+  processPointer 0,61 → 0,34, autosize+scroll 1,06 → 0,58, layout-questions 0,72 → 0,40.
+* Nicht verifiziert: Windows/NN-WS03 und Mac. Nächste Kandidaten laut callgrind:
+  solveGrid-Lambda (~4 %), `kids`-Hash-Map im Scope, `thread_local`-Zugriff in activeScope.
