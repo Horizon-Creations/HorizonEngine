@@ -12,6 +12,8 @@ unter Geschwistern, Drei-Zonen-Drag im Hierarchiebaum, Wrap In, Change Type, Meh
 
 ## Neu
 
+Alle Kürzel des Designers stehen gesammelt in [ui-designer-shortcuts.md](ui-designer-shortcuts.md).
+
 **Container (UIBoxBase, `UIElements.h`):**
 - `Justify` (Int, Combo): Start, Center, End, Space Between, Space Around, Space Evenly.
   Vertical/Horizontal/Scroll Box; Wrap Box je Zeile. Wirkt nur, wenn kein Kind Slot Fill hat.
