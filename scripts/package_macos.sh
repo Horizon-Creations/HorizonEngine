@@ -427,6 +427,19 @@ for fw_lib in "$FW_PATH/"*.dylib; do
     done < <(otool -L "$fw_lib" 2>/dev/null | tail -n +2 | awk '{print $1}')
 done
 
+# The executable itself can link a bundled lib by its absolute path too: with
+# MoltenVK installed via Homebrew it loads /opt/homebrew/.../libMoltenVK.dylib,
+# and a Mac without that file refuses to start the editor at all.
+while IFS= read -r dep; do
+    case "$dep" in
+        @*|/usr/lib/*|/System/*|"") continue ;;
+    esac
+    dep_name="$(basename "$dep")"
+    if [ -f "$FW_PATH/$dep_name" ]; then
+        install_name_tool -change "$dep" "@rpath/$dep_name" "$BINARY" 2>/dev/null || true
+    fi
+done < <(otool -L "$BINARY" 2>/dev/null | tail -n +2 | awk '{print $1}')
+
 # ─── 10. Verify: no stray absolute paths remain ───────────────────────────────
 echo "--> Verifying linkage..."
 VERIFY_FAIL=0
@@ -438,7 +451,9 @@ for f in "$BINARY" "$FW_PATH/"*.dylib; do
         esac
         echo "    BAD in $(basename "$f"): $dep"
         VERIFY_FAIL=1
-    done < <(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}')
+    # A universal dylib (libphonon) prints one "<file> (architecture …):" header
+    # per arch; those lines end in ':' and are not dependencies.
+    done < <(otool -L "$f" 2>/dev/null | tail -n +2 | awk '!/:$/ {print $1}')
 done
 if [ "$VERIFY_FAIL" -eq 1 ]; then
     echo "    WARNING: absolute paths remain — app may not run on other machines."
