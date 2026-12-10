@@ -416,8 +416,9 @@ TEST_CASE("widget_add refuses a parent that takes no children, and one that is n
 {
 	Fixture f("add5");
 	f.writeWidget("UI/Menu.hasset");
+	// Only a List View refuses children (its rows come from its template).
 	const ToolResult text = f.call("widget_add", json{ { "path", "UI/Menu.hasset" },
-	                                                   { "type", "Text" } });
+	                                                   { "type", "ListView" } });
 	REQUIRE_FALSE(text.isError);
 	const int textId = text.content["id"].get<int>();
 
@@ -709,7 +710,7 @@ TEST_CASE("widget_move refuses a cycle and a parent that takes no children, unto
 	                                             { "type", "Panel" },
 	                                             { "parent", box } }).content["id"];
 	const int text = f.call("widget_add", json{ { "path", "UI/Menu.hasset" },
-	                                            { "type", "Text" } }).content["id"];
+	                                            { "type", "ListView" } }).content["id"];
 
 	const ToolResult cycle = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
 	                                                     { "element", box },
@@ -738,6 +739,43 @@ TEST_CASE("widget_move refuses a cycle and a parent that takes no children, unto
 	const UIWidgetTree disk = f.fromDisk("UI/Menu.hasset");
 	CHECK(elem(disk, box)->parentId == 0);
 	CHECK(elem(disk, inner)->parentId == box);
+}
+
+TEST_CASE("widget_move keeps the rect by default, nests into any element, and steps")
+{
+	Fixture f("move3");
+	f.writeWidget("UI/Menu.hasset");
+	const int img = f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Image" },
+	                                           { "position", json::array({ 100, 100 }) },
+	                                           { "size", json::array({ 200, 200 }) } }).content["id"];
+	const int badge = f.call("widget_add", json{ { "path", "UI/Menu.hasset" }, { "type", "Panel" },
+	                                             { "position", json::array({ 250, 110 }) },
+	                                             { "size", json::array({ 40, 20 }) } }).content["id"];
+	// Into an Image: any element takes children now. Kept where it was.
+	const UIWidgetTree was = f.fromDisk("UI/Menu.hasset");
+	const HE::UIWidgetRect r0 = HE::uiElementRect(was, *elem(was, badge));
+	const ToolResult r = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                 { "element", badge }, { "parent", img } });
+	REQUIRE_FALSE(r.isError);
+	const UIWidgetTree disk = f.fromDisk("UI/Menu.hasset");
+	CHECK(elem(disk, badge)->parentId == img);
+	const HE::UIWidgetRect rb = HE::uiElementRect(disk, *elem(disk, badge));
+	CHECK(rb.x == doctest::Approx(r0.x));
+	CHECK(rb.y == doctest::Approx(r0.y));
+	CHECK(rb.w == doctest::Approx(r0.w));
+
+	// Out again with a step, and a step that cannot be.
+	const ToolResult out = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                   { "element", badge }, { "step", "out" } });
+	REQUIRE_FALSE(out.isError);
+	CHECK(elem(f.fromDisk("UI/Menu.hasset"), badge)->parentId == 0);
+	const ToolResult up = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                  { "element", img }, { "step", "up" } });
+	CHECK(up.isError);
+	const ToolResult bad = f.call("widget_move", json{ { "path", "UI/Menu.hasset" },
+	                                                   { "element", img }, { "step", "sideways" } });
+	CHECK(bad.isError);
+	CHECK(bad.errorCode == "invalid_payload");
 }
 
 // ─── Removing ────────────────────────────────────────────────────────────────

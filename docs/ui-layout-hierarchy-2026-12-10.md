@@ -1,0 +1,64 @@
+# UI-Designer: mehr Layout-Kontrolle in Containern, alles in alles, Teilbaum verschieben
+
+Stand 10.12.2026, `release/0.8.0`. Wunsch von Connor: mehr Kontrolle über das Layout in
+Containern, jedes Element jedem anderen unterordnen können, ein Shortcut, der einen ganzen
+Teilbaum verschiebt.
+
+## Was es vorher schon gab (nicht neu gebaut)
+
+Slot Fill, Slot Align H/V, Slot Padding je Seite (am Kind), Min/Max-Größe, Size To Content,
+Grid mit Spuren/Spans, Wrap Box, Anker-Rechteck mit 16 Presets, `moveElement` mit Position
+unter Geschwistern, Drei-Zonen-Drag im Hierarchiebaum, Wrap In, Change Type, Mehrfachauswahl.
+
+## Neu
+
+**Container (UIBoxBase, `UIElements.h`):**
+- `Justify` (Int, Combo): Start, Center, End, Space Between, Space Around, Space Evenly.
+  Vertical/Horizontal/Scroll Box; Wrap Box je Zeile. Wirkt nur, wenn kein Kind Slot Fill hat.
+  Rechnung einmal: `uiBoxJustifyOffsets` (`UIElement.cpp`).
+- `Reverse Order` (Bool): Vertical/Horizontal/Scroll Box legen die Kinder von hinten an;
+  Baum-, Zeichen- und Tab-Reihenfolge bleiben.
+- `Padding Left/Top/Right/Bottom`: werden zu `Padding` ADDIERT (alte Assets unverändert);
+  Box, Scroll, Wrap, Grid und Size To Content lesen `insetLeft()` usw.
+- JSON: `paddingSides` [l,t,r,b], `justify`, `reverse`, nur geschrieben wenn gesetzt.
+
+**Hierarchie:**
+- `UIElement::refusesChildren()`: jedes Element darf Kinder haben, nur ListView nicht.
+  `acceptsChildren()` bleibt der Designer-Default für Drops/neue Elemente.
+  `canMoveElement`, Paste, Change Type und MCP folgen der neuen Regel.
+- `uiMoveElementKeepingRect` (`UIWidgetTree.cpp`): Teilbaum umhängen, Anker + Pivot
+  bleiben, Position/Größe werden im neuen Parent neu ausgedrückt (oder `landAt`). In eine
+  Layout-Box: gestreckte Achse wird feste Größe.
+- `uiStepElement` / `uiCanStepElement` (Up, Down, Out, In).
+
+**Designer (`UIEditorPanel.cpp`):**
+- Alt+Hoch/Runter: unter Geschwistern; Alt+Links: aus dem Parent (dahinter);
+  Alt+Rechts: in das Geschwister darüber. Ctrl+Shift+M: „Move To…“-Popup mit Suche (Enter
+  nimmt den ersten Treffer). Alles auch im Kontextmenü „Move“. Ein Undo-Schritt je Aktion.
+- Hierarchie-Drag: Blätter haben jetzt eine schmale „hinein“-Zone (35–65 %); jeder Drop
+  behält den Platz auf dem Canvas.
+- Canvas: Ctrl(Cmd)-Drag hängt in das Element unter dem Zeiger (jeder Typ); ein Kind einer
+  Layout-Box lässt sich ohne Taste herausziehen oder in der Box umsortieren (nur Container
+  als Ziel). Grüner Rahmen + „Into <Name>“ + Einfügelinie zeigen das Ziel.
+
+**MCP:** `widget_move` hat `keepRect` (Standard true) und `step` (up/down/out/in);
+`widget_add`/`widget_move` verweigern nur noch ListView; `widget_types` meldet `takesChildren`.
+
+## Handoff
+
+- **Branch / commit:** release/0.8.0 (direkt, kein PR).
+- **Verified:** Linux-Release-Build `he_tests` (ohne Assimp/Shaderc/ASTC/Steam Audio),
+  neue Tests `test_ui_layout_hierarchy.cpp`, `widget_move keeps the rect…`
+  (`test_mcp_tools_widget.cpp`), UI-Shot `ui shot: widget designer — layout controls and
+  moving subtrees` (`test_widget_designer_ui.cpp`, Bilder angesehen), Help-Audit.
+- **Not verified:** Mac/Metal und Windows nicht gebaut; Editor nicht interaktiv gestartet
+  (nur headless UI-Test); Kollaborations-Sync der neuen Moves nicht gesondert geprüft (läuft
+  über denselben commitEdit wie jeder Drag).
+- **Decisions taken:** Padding je Seite additiv statt Override; Justify ohne Wirkung bei
+  Fill-Kindern; Grid ohne Justify (Spuren regeln das); `keepRect` Standard true.
+- **Pending / fehlt noch:** Cross-Axis-Default am Container (heute nur Slot Align je Kind);
+  Gap-Override je Kind; Reverse für Wrap Box; Mehrfach-Ziel-Vorschau im Canvas zeigt nur
+  den Rahmen, keinen Geisterumriss.
+- **Traps:** Anker-Preset 5 = Mitte (Index = Zeile*4+Spalte), nicht 4.
+- **Next steps:** 1. Auf dem Mac im echten Editor einmal Ctrl-Drag und Ctrl+Shift+M
+  durchklicken. 2. Handbuch-Kapitel (anderes Repo) um die Shortcuts ergänzen.

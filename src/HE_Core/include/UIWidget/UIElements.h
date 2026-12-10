@@ -1113,11 +1113,53 @@ public:
 // unless its slotFill is > 0, in which case the filling children share whatever
 // space is left; across the axis every child gets the box's full inner extent.
 // Invisible children take no space at all, so hiding one closes the gap.
+//
+// ── How the children share the room along the axis ──────────────────────────
+// With nothing filling there is room left over, and Justify says where it
+// goes: all behind the children (Start, what a box always did), in front of
+// them (End), half on each side (Center), or between them (the three Space
+// modes, CSS's justify-content). A filling child takes the room itself, so
+// then there is nothing to distribute and Justify changes nothing. The wrap
+// box distributes per LINE; the grid has tracks for this and ignores it.
+//
+// The numbers are the on-disk and HorizonCode value ("Justify" is an Int):
+// append, never insert.
+enum class UIBoxJustify : int { Start = 0, Center, End, SpaceBetween, SpaceAround, SpaceEvenly, COUNT };
+HE_API const char* uiBoxJustifyName(int justify);
+
+// Where `freeSpace` goes among `count` children: `lead` in front of the first,
+// `extraGap` added to every gap between two. Shared by the box and the wrap
+// box so the two can never disagree on what "Space Around" means.
+HE_API void uiBoxJustifyOffsets(int justify, float freeSpace, int count,
+                                float& lead, float& extraGap);
+
 class HE_API UIBoxBase : public UIElement
 {
 public:
     float padding = 0.0f;  // inset on all four sides, canvas units
     float spacing = 4.0f;  // gap between two children
+
+    // ── Padding per side ─────────────────────────────────────────────────────
+    // ADDED to Padding on that one side, so every box authored before these
+    // existed keeps its inset, and "10 all round, 30 on the left" is Padding 10
+    // plus Padding Left 20 rather than four numbers to keep in step.
+    float padLeft = 0.0f, padTop = 0.0f, padRight = 0.0f, padBottom = 0.0f;
+
+    // See UIBoxJustify. Read by the stacked boxes (vertical, horizontal,
+    // scroll) and per line by the wrap box.
+    int   justify = 0;
+
+    // Stack the children last to first: the last child in the tree sits at the
+    // start of the axis. Hierarchy order stays paint order and tab order; only
+    // the places along the axis are mirrored — a chat log that grows upwards,
+    // a right-to-left button row, without reordering the tree.
+    bool  reverse = false;
+
+    // The four insets the layout actually uses, canvas units of this box.
+    float insetLeft()   const { return (padding > 0.0f ? padding : 0.0f) + (padLeft   > 0.0f ? padLeft   : 0.0f); }
+    float insetTop()    const { return (padding > 0.0f ? padding : 0.0f) + (padTop    > 0.0f ? padTop    : 0.0f); }
+    float insetRight()  const { return (padding > 0.0f ? padding : 0.0f) + (padRight  > 0.0f ? padRight  : 0.0f); }
+    float insetBottom() const { return (padding > 0.0f ? padding : 0.0f) + (padBottom > 0.0f ? padBottom : 0.0f); }
 
     // ── Size to content ──────────────────────────────────────────────────────
     // While this is on, the box's size is not authored: it is measured from
@@ -1297,7 +1339,7 @@ public:
     // The furthest it may be scrolled — 0 when everything already fits.
     float maxScroll() const
     {
-        const float inner = sizeY - 2.0f * padding;
+        const float inner = sizeY - insetTop() - insetBottom();
         const float over  = contentExtent - inner;
         return over > 0.0f ? over : 0.0f;
     }
@@ -1651,6 +1693,7 @@ public:
     // Rows come from the template, so a drop into the designer would create an
     // element the next frame throws away. Saying no here is what says that.
     bool acceptsChildren() const override { return false; }
+    bool refusesChildren() const override { return true; }
 
     // ── The three numbers everything else is derived from ────────────────────
     float rowStep()     const { return rowHeight + spacing; }

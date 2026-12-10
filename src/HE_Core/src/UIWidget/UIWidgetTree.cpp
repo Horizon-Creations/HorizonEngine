@@ -213,7 +213,9 @@ bool UIWidgetTree::canMoveElement(int id, int newParentId) const
     if (id == 0 || !find(id)) return false;
     if (newParentId == 0) return true;          // the canvas always takes children
     const UIElement* p = find(newParentId);
-    if (!p || !p->acceptsChildren()) return false;
+    // Any element may hold children (UIElement::refusesChildren): which ones a
+    // drop nests into BY DEFAULT is the designer's acceptsChildren question.
+    if (!p || p->refusesChildren()) return false;
     // No element inside itself or inside its own subtree. isDescendantOf counts
     // an element as its own ancestor, so this covers "dropped onto itself" too.
     return !isDescendantOf(newParentId, id);
@@ -609,13 +611,22 @@ namespace
         uiElementUnitScale(tree, box, bus, bvs, canvas);
         const bool  vert = box.stacksVertically();
         const float axisScale = vert ? bvs : bus;
+        // Every type that reaches this walk is a UIBoxBase (vertical,
+        // horizontal, scroll); the property read is the fallback for one that
+        // is not, which then has one Padding and nothing else.
+        const auto* bb = dynamic_cast<const UIBoxBase*>(&box);
         const float pad  = std::max(0.0f, box.getProp("Padding").f);
         const float gap  = std::max(0.0f, box.getProp("Spacing").f) * axisScale;
+        const float padL = (bb ? bb->insetLeft()   : pad) * bus;
+        const float padT = (bb ? bb->insetTop()    : pad) * bvs;
+        const float padR = (bb ? bb->insetRight()  : pad) * bus;
+        const float padB = (bb ? bb->insetBottom() : pad) * bvs;
+        const int   justify = bb ? bb->justify : 0;
+        const bool  reverse = bb && bb->reverse;
 
-        const float padX = pad * bus, padY = pad * bvs;
-        UIWidgetRect inner{ b.x + padX, b.y + padY,
-                            std::max(0.0f, b.w - 2.0f * padX),
-                            std::max(0.0f, b.h - 2.0f * padY) };
+        UIWidgetRect inner{ b.x + padL, b.y + padT,
+                            std::max(0.0f, b.w - padL - padR),
+                            std::max(0.0f, b.h - padT - padB) };
         const float axisSpace = vert ? inner.h : inner.w;
 
         // One pass over the siblings for the totals, a second to walk to this
@@ -639,10 +650,22 @@ namespace
         const float gaps = count > 1 ? gap * static_cast<float>(count - 1) : 0.0f;
         const float leftover = std::max(0.0f, axisSpace - fixed - gaps);
 
+        // What nobody fills is distributed by Justify; a filling child has
+        // already taken it all.
+        float lead = 0.0f, extraGap = 0.0f;
+        if (fillSum <= 0.0f) uiBoxJustifyOffsets(justify, leftover, count, lead, extraGap);
+        const float step = gap + extraGap;
+
         // A scroll box shifts its whole stack along the axis. It is the only
         // thing that distinguishes it from a plain vertical box — the clipping
         // that makes the shift readable is the ordinary clipChildren.
-        float cursor = vert ? inner.y : inner.x;
+        //
+        // Reversed, the walk is the same in the same tree order and runs from
+        // the FAR end backwards: the first child lands last on the axis.
+        const float axisLo = vert ? inner.y : inner.x;
+        float cursor = reverse ? axisLo + axisSpace - lead : axisLo + lead;
+        if (reverse && axisSpace < fixed + gaps)
+            cursor = axisLo + fixed + gaps;   // overflowing: still starts at the top/left
         if (const auto* sb = dynamic_cast<const UIScrollBox*>(&box))
             cursor -= sb->scrollOffset * axisScale;
         const UIWidgetRect out{ inner.x, inner.y, inner.w, inner.h };
@@ -656,8 +679,9 @@ namespace
                 ? leftover * (sp.slotFill / fillSum)
                 : (vert ? sp.sizeY + slotPadY(sp)
                         : sp.sizeX + slotPadX(sp)) * axisScale;
-            const UIWidgetRect slot = vert ? UIWidgetRect{ inner.x, cursor, inner.w, extent }
-                                           : UIWidgetRect{ cursor, inner.y, extent, inner.h };
+            const float at = reverse ? cursor - extent : cursor;
+            const UIWidgetRect slot = vert ? UIWidgetRect{ inner.x, at, inner.w, extent }
+                                           : UIWidgetRect{ at, inner.y, extent, inner.h };
             if (!found && sp.id == child.id)
             {
                 result = alignInSlot(child, slot, bus, bvs);
@@ -669,7 +693,7 @@ namespace
                     m->unbounded = alignInSlot(sp, slot, bus, bvs);
                     m->have |= LayoutMemo::kUnbounded;
                 }
-            cursor += extent + gap;
+            cursor += reverse ? -(extent + step) : extent + step;
         });
         return result;
     }
@@ -827,12 +851,10 @@ namespace
 
         // ── Track sizes ──────────────────────────────────────────────────────
         const UIWidgetRect b = uiElementRect(tree, grid, canvas);
-        const float pad  = std::max(0.0f, grid.padding);
-        const float padX = pad * us, padY = pad * vs;
         const float gapX = std::max(0.0f, grid.spacing)    * us;
         const float gapY = std::max(0.0f, grid.rowSpacing) * vs;
-        const float innerW = std::max(0.0f, b.w - 2.0f * padX);
-        const float innerH = std::max(0.0f, b.h - 2.0f * padY);
+        const float innerW = std::max(0.0f, b.w - (grid.insetLeft() + grid.insetRight()) * us);
+        const float innerH = std::max(0.0f, b.h - (grid.insetTop() + grid.insetBottom()) * vs);
 
         auto solveAxisTracks = [&](const std::vector<UIGridTrack>& tracks, int count,
                                    float avail, float gap, float unit, bool horizontal,
@@ -985,8 +1007,7 @@ namespace
         const UIWidgetRect b = uiElementRect(tree, grid, canvas);
         float us = 1.0f, vs = 1.0f;
         uiElementUnitScale(tree, grid, us, vs, canvas);
-        const float pad = std::max(0.0f, grid.padding);
-        const UIWidgetRect inner{ b.x + pad * us, b.y + pad * vs, 0.0f, 0.0f };
+        const UIWidgetRect inner{ b.x + grid.insetLeft() * us, b.y + grid.insetTop() * vs, 0.0f, 0.0f };
 
         GridSolved solvedHere;
         const GridSolved* cached = scopedGrid(tree, grid, canvas);
@@ -1028,13 +1049,12 @@ namespace
         float us = 1.0f, vs = 1.0f;
         uiElementUnitScale(tree, box, us, vs, canvas);
 
-        const float pad  = std::max(0.0f, box.padding);
         const float gapX = std::max(0.0f, box.spacing)     * us;
         const float gapY = std::max(0.0f, box.lineSpacing) * vs;
-        const float padX = pad * us, padY = pad * vs;
-        const UIWidgetRect inner{ b.x + padX, b.y + padY,
-                                  std::max(0.0f, b.w - 2.0f * padX),
-                                  std::max(0.0f, b.h - 2.0f * padY) };
+        const float padL = box.insetLeft() * us, padT = box.insetTop() * vs;
+        const UIWidgetRect inner{ b.x + padL, b.y + padT,
+                                  std::max(0.0f, b.w - padL - box.insetRight() * us),
+                                  std::max(0.0f, b.h - padT - box.insetBottom() * vs) };
 
         // Two passes over the children rather than one: a child's place on a
         // line is known the moment it is reached, but the line's HEIGHT is not
@@ -1071,6 +1091,28 @@ namespace
 
         UIWidgetRect found{ inner.x, inner.y, 0.0f, 0.0f };
         if (!child) return found;
+
+        // Justify, per line: what a line leaves free on its right is spread by
+        // the same rule a straight box uses. Shifts x only, so where the lines
+        // broke (and the content height) is untouched by it.
+        if (box.justify != 0 && !placed.empty())
+        {
+            std::size_t i = 0;
+            while (i < placed.size())
+            {
+                std::size_t j = i;
+                float used = 0.0f;
+                while (j < placed.size() && placed[j].line == placed[i].line)
+                    used += placed[j++].w;
+                const int n = static_cast<int>(j - i);
+                used += gapX * static_cast<float>(n - 1);
+                float lead = 0.0f, extra = 0.0f;
+                uiBoxJustifyOffsets(box.justify, inner.w - used, n, lead, extra);
+                for (std::size_t k = i; k < j; ++k)
+                    placed[k].x += lead + extra * static_cast<float>(k - i);
+                i = j;
+            }
+        }
         // Fill on the line's axis means what it always did here — the child's
         // own height, at the top of the line — and not "as tall as the tallest
         // thing on this line": a row of chips with one tall entry must not grow
@@ -1849,9 +1891,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
             wrapSlotRect(tree, *wb, nullptr, canvas, &content);
             float wus = 1.0f, wvs = 1.0f;
             uiElementUnitScale(tree, *wb, wus, wvs, canvas);
-            const float pad = std::max(0.0f, wb->padding);
             const float wasY = wb->sizeY;
-            wb->sizeY = held(*wb, content / std::max(1e-4f, wvs) + 2.0f * pad, false);
+            wb->sizeY = held(*wb, content / std::max(1e-4f, wvs) + wb->insetTop() + wb->insetBottom(), false);
             memo.wrote(wasY, wb->sizeY);
             continue;
         }
@@ -1864,16 +1905,14 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
             const GridSolved sg = solveGrid(tree, *gr, canvas);
             float gus = 1.0f, gvs = 1.0f;
             uiElementUnitScale(tree, *gr, gus, gvs, canvas);
-            const float pad = std::max(0.0f, gr->padding);
             const float wasX = gr->sizeX, wasY = gr->sizeY;
-            gr->sizeX = held(*gr, sg.contentW / std::max(1e-4f, gus) + 2.0f * pad, true);
-            gr->sizeY = held(*gr, sg.contentH / std::max(1e-4f, gvs) + 2.0f * pad, false);
+            gr->sizeX = held(*gr, sg.contentW / std::max(1e-4f, gus) + gr->insetLeft() + gr->insetRight(), true);
+            gr->sizeY = held(*gr, sg.contentH / std::max(1e-4f, gvs) + gr->insetTop() + gr->insetBottom(), false);
             memo.wrote(wasX, gr->sizeX);
             memo.wrote(wasY, gr->sizeY);
             continue;
         }
         const bool  vert = box->stacksVertically();
-        const float pad  = std::max(0.0f, box->padding);
         const float gap  = std::max(0.0f, box->spacing);
         float along = 0.0f, across = 0.0f;
         int   count = 0;
@@ -1891,8 +1930,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
                                            : cp.sizeY + slotPadY(cp));
         });
         if (count > 1) along += gap * static_cast<float>(count - 1);
-        const float w = (vert ? across : along) + 2.0f * pad;
-        const float h = (vert ? along : across) + 2.0f * pad;
+        const float w = (vert ? across : along) + box->insetLeft() + box->insetRight();
+        const float h = (vert ? along : across) + box->insetTop() + box->insetBottom();
         const float wasX = box->sizeX, wasY = box->sizeY;
         box->sizeX = held(*box, w, true);
         box->sizeY = held(*box, h, false);
@@ -3362,7 +3401,7 @@ std::vector<int> uiElementsFromClipboard(UIWidgetTree& tree, const std::string& 
     if (parentId != 0)
     {
         const UIElement* p = tree.find(parentId);
-        if (!p || !p->acceptsChildren()) return out;
+        if (!p || p->refusesChildren()) return out;
     }
     const nlohmann::json& arr = j.value("elements", nlohmann::json::array());
     if (!arr.is_array() || arr.empty()) return out;
@@ -3976,7 +4015,98 @@ bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type)
     const UIElement* e = tree.find(id);
     if (!e || e->type() == type || type == UIWidgetType::WidgetRef
         || e->type() == UIWidgetType::WidgetRef) return false;
-    return tree.childrenOf(id).empty() || makeUIElement(type)->acceptsChildren();
+    return tree.childrenOf(id).empty() || !makeUIElement(type)->refusesChildren();
+}
+
+// ── Move a whole subtree and keep it where it is ─────────────────────────────
+
+bool uiMoveElementKeepingRect(UIWidgetTree& tree, int id, int newParentId, int beforeSiblingId,
+                              const UIWidgetCanvas* canvas, const UIWidgetRect* landAt)
+{
+    if (!tree.canMoveElement(id, newParentId)) return false;
+    const UIElement* before = tree.find(id);
+    const UIWidgetRect keep = landAt ? *landAt : uiElementRect(tree, *before, canvas);
+    if (!tree.moveElement(id, newParentId, beforeSiblingId)) return false;
+
+    UIElement& e = *tree.find(id);
+    float us = 1.0f, vs = 1.0f;
+    uiElementUnitScale(tree, e, us, vs, canvas);
+    if (us <= 0.0f) us = 1.0f;
+    if (vs <= 0.0f) vs = 1.0f;
+    const UIElement* parent = newParentId != 0 ? tree.find(newParentId) : nullptr;
+    const int stretched = e.stretchedAxes();
+    if (parent && parent->laysOutChildren())
+    {
+        if (stretched & UIElement::kAxisX) { e.anchorMaxX = e.anchorMinX; e.sizeX = keep.w / us; }
+        if (stretched & UIElement::kAxisY) { e.anchorMaxY = e.anchorMinY; e.sizeY = keep.h / vs; }
+        return true;
+    }
+    // The rect is linear in size and position whatever the anchor: one pass
+    // for the size (a stretching anchor's inset moves the width one for one,
+    // a point anchor's size IS the width), then one for the position, which
+    // the pivot couples to the size.
+    UIWidgetRect now = uiElementRect(tree, e, canvas);
+    e.sizeX += (keep.w - now.w) / us;
+    e.sizeY += (keep.h - now.h) / vs;
+    now = uiElementRect(tree, e, canvas);
+    e.posX += (keep.x - now.x) / us;
+    e.posY += (keep.y - now.y) / vs;
+    return true;
+}
+
+namespace
+{
+    // Where a step would land: the new parent and the sibling to stand before.
+    bool stepTarget(const UIWidgetTree& tree, int id, UIHierarchyStep step,
+                    int& parentOut, int& beforeOut)
+    {
+        const UIElement* e = tree.find(id);
+        if (!e) return false;
+        const std::vector<int> sibs = tree.childrenOf(e->parentId);
+        const auto it = std::find(sibs.begin(), sibs.end(), id);
+        if (it == sibs.end()) return false;
+        const std::size_t i = static_cast<std::size_t>(it - sibs.begin());
+        switch (step)
+        {
+        case UIHierarchyStep::Up:
+            if (i == 0) return false;
+            parentOut = e->parentId; beforeOut = sibs[i - 1];
+            return true;
+        case UIHierarchyStep::Down:
+            if (i + 1 >= sibs.size()) return false;
+            parentOut = e->parentId; beforeOut = i + 2 < sibs.size() ? sibs[i + 2] : 0;
+            return true;
+        case UIHierarchyStep::Out:
+        {
+            if (e->parentId == 0) return false;
+            const UIElement* p = tree.find(e->parentId);
+            if (!p) return false;
+            const std::vector<int> up = tree.childrenOf(p->parentId);
+            const auto pit = std::find(up.begin(), up.end(), p->id);
+            parentOut = p->parentId;
+            beforeOut = (pit != up.end() && pit + 1 != up.end()) ? *(pit + 1) : 0;
+            return true;
+        }
+        case UIHierarchyStep::In:
+            if (i == 0) return false;
+            parentOut = sibs[i - 1]; beforeOut = 0;
+            return tree.canMoveElement(id, parentOut);
+        }
+        return false;
+    }
+}
+
+bool uiCanStepElement(const UIWidgetTree& tree, int id, UIHierarchyStep step)
+{
+    int parent = 0, before = 0;
+    return stepTarget(tree, id, step, parent, before);
+}
+
+bool uiStepElement(UIWidgetTree& tree, int id, UIHierarchyStep step, const UIWidgetCanvas* canvas)
+{
+    int parent = 0, before = 0;
+    if (!stepTarget(tree, id, step, parent, before)) return false;
+    return uiMoveElementKeepingRect(tree, id, parent, before, canvas);
 }
 
 bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type)

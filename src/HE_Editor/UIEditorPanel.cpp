@@ -238,6 +238,18 @@ struct State
 	// The palette's search box (left column). View state, never saved.
 	std::string paletteFilter;
 
+	// "Move To" (Ctrl+Shift+M or the element menu): a request from wherever it
+	// was asked for, opened at the panel's level next frame, and the search
+	// box inside it. View state.
+	bool        openMoveTo = false;
+	std::string moveToFilter;
+	// A drag in the canvas that hangs the selection into another element (a
+	// Ctrl drag, or any drag of something a layout box places): the element
+	// under the pointer that would take it, and where among its children —
+	// recomputed every frame of the drag, read on release. -1 = no target.
+	int         hangTarget = -1;
+	int         hangBefore = 0;
+
 	// The arrow keys move the selection only while the CANVAS has the keyboard
 	// (written by drawCanvas, read a frame later by the shortcuts): in the
 	// hierarchy and in Details they are ImGui's own navigation.
@@ -817,6 +829,37 @@ void duplicateSelection(State& st)
 	if (!fresh.empty()) selectSet(st, fresh);
 }
 
+// One hierarchy step (Alt+arrows, the Move menu) for every root of the
+// selection, the whole subtree each. Down and Out walk the roots back to
+// front, so two neighbours moved together keep their order; each keeps its
+// place on the canvas (uiStepElement).
+bool canStepSelection(const State& st, HE::UIHierarchyStep step)
+{
+	for (int id : HE::uiSelectionRoots(st.tree, selectionIds(st)))
+		if (HE::uiCanStepElement(st.tree, id, step)) return true;
+	return false;
+}
+
+bool stepSelection(State& st, HE::UIHierarchyStep step)
+{
+	std::vector<int> roots = HE::uiSelectionRoots(st.tree, selectionIds(st));
+	if (step == HE::UIHierarchyStep::Down || step == HE::UIHierarchyStep::Out)
+		std::reverse(roots.begin(), roots.end());
+	bool any = false;
+	for (int id : roots) any |= HE::uiStepElement(st.tree, id, step);
+	return any;
+}
+
+// Can every root of the selection go into `target` (0 = the canvas)?
+bool canMoveSelectionInto(const State& st, int target)
+{
+	const std::vector<int> roots = HE::uiSelectionRoots(st.tree, selectionIds(st));
+	if (roots.empty()) return false;
+	for (int id : roots)
+		if (!st.tree.canMoveElement(id, target)) return false;
+	return true;
+}
+
 // ── Hidden / locked in the designer (State::designHidden, designLocked) ─────
 // Is `id`, or anything above it, in `ids`? The eye and the padlock reach down.
 bool designFlagged(const State& st, const std::vector<int>& ids, int id)
@@ -1150,6 +1193,83 @@ const char* hierarchyLabel(const UIElement& n)
 // the caller's BeginPopup and EndPopup. Everything means the whole selection
 // (its roots); Change Type means the primary, the one Details shows.
 // `structureEdit` is set when the tree changed: the caller commits, once.
+// ── Move To ──────────────────────────────────────────────────────────────────
+// Every element the selection could hang into, as the hierarchy shows them
+// (indented, tree order), with a search box that has the keyboard when it
+// opens: Ctrl+Shift+M, type a few letters, Enter. The whole subtree moves and
+// keeps its place on the canvas; one undo step.
+void drawMoveToPopup(State& st, AppContext& ctx)
+{
+	HE::Ed::Help::Scope helpScope("UI Hierarchy");
+	if (st.openMoveTo)
+	{
+		st.openMoveTo = false;
+		st.moveToFilter.clear();
+		ImGui::OpenPopup("##uiw_moveto");
+	}
+	ImGui::SetNextWindowSizeConstraints(ImVec2(260.0f, 0.0f), ImVec2(420.0f, 480.0f));
+	if (!ImGui::BeginPopup("##uiw_moveto")) return;
+	ImGui::TextDisabled("Move the selection into");
+	if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+	ImGui::SetNextItemWidth(-1.0f);
+	const bool enter = ImGui::InputTextWithHint("##moveto_find", "Search", &st.moveToFilter,
+	                                            ImGuiInputTextFlags_EnterReturnsTrue);
+	EditorWidgets::helpForKey("ui.hierarchy-moveto");
+	std::string needle = st.moveToFilter;
+	for (char& c : needle) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+	// Depth-first, the hierarchy's own order.
+	std::vector<std::pair<int, int>> rows;   // (id, depth); id 0 = the canvas
+	rows.push_back({ 0, 0 });
+	std::vector<std::pair<int, int>> stack;
+	const std::vector<int> roots0 = st.tree.childrenOf(0);
+	for (auto it = roots0.rbegin(); it != roots0.rend(); ++it) stack.push_back({ *it, 1 });
+	while (!stack.empty())
+	{
+		const auto [id, depth] = stack.back();
+		stack.pop_back();
+		rows.push_back({ id, depth });
+		const std::vector<int> kids = st.tree.childrenOf(id);
+		for (auto it = kids.rbegin(); it != kids.rend(); ++it) stack.push_back({ *it, depth + 1 });
+	}
+	int chosen = -1, firstHit = -1;
+	ImGui::BeginChild("##moveto_list", ImVec2(0.0f, 300.0f), ImGuiChildFlags_None);
+	for (const auto& [id, depth] : rows)
+	{
+		const UIElement* e = id != 0 ? st.tree.find(id) : nullptr;
+		if (id != 0 && !e) continue;
+		std::string label = e ? (e->name.empty() ? std::string(e->typeName()) : e->name)
+		                      : std::string("Canvas");
+		if (!needle.empty())
+		{
+			std::string hay = label + " " + (e ? e->typeName() : "");
+			for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			if (hay.find(needle) == std::string::npos) continue;
+		}
+		const bool ok = canMoveSelectionInto(st, id);
+		if (ok && firstHit < 0) firstHit = id;
+		if (needle.empty()) ImGui::Indent(static_cast<float>(depth) * 12.0f + 0.001f);
+		ImGui::BeginDisabled(!ok);
+		char buf[16]; std::snprintf(buf, sizeof buf, "##mt%d", id);
+		if (ImGui::Selectable((label + (e ? std::string("  (") + e->typeName() + ")" : "") + buf).c_str(), false))
+			chosen = id;
+		ImGui::EndDisabled();
+		if (needle.empty()) ImGui::Unindent(static_cast<float>(depth) * 12.0f + 0.001f);
+	}
+	ImGui::EndChild();
+	if (enter && chosen < 0) chosen = firstHit;
+	if (chosen >= 0)
+	{
+		bool any = false;
+		for (int id : HE::uiSelectionRoots(st.tree, selectionIds(st)))
+			any |= HE::uiMoveElementKeepingRect(st.tree, id, chosen, 0);
+		if (any) commitEdit(st, ctx);
+		ImGui::CloseCurrentPopup();
+	}
+	if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+	ImGui::EndPopup();
+}
+
 void drawElementMenu(State& st, bool& structureEdit)
 {
 	HE::Ed::Help::Scope helpScope("UI Hierarchy");
@@ -1222,6 +1342,26 @@ void drawElementMenu(State& st, bool& structureEdit)
 			                    HE::uiCanChangeElementType(st.tree, st.selected, type)))
 				if (HE::uiChangeElementType(st.tree, st.selected, type)) structureEdit = true;
 		}
+		ImGui::EndMenu();
+	}
+	// The whole subtree, one step through the hierarchy or anywhere at all.
+	// Every one keeps the element where it stands on the canvas.
+	const bool moveOpen = ImGui::BeginMenu("Move", any);
+	EditorWidgets::helpForLabel("Move");
+	if (moveOpen)
+	{
+		using Step = HE::UIHierarchyStep;
+		static constexpr struct { const char* label; const char* keys; Step step; } kSteps[] = {
+			{ "Move Up",       "Alt+Up",    Step::Up },
+			{ "Move Down",     "Alt+Down",  Step::Down },
+			{ "Out of Parent", "Alt+Left",  Step::Out },
+			{ "Into Previous", "Alt+Right", Step::In },
+		};
+		for (const auto& k : kSteps)
+			if (EditorWidgets::menuItem(k.label, k.keys, false, canStepSelection(st, k.step)))
+				if (stepSelection(st, k.step)) structureEdit = true;
+		if (EditorWidgets::menuItem("Move To...", "Ctrl+Shift+M"))
+			st.openMoveTo = true;
 		ImGui::EndMenu();
 	}
 	ImGui::Separator();
@@ -1381,10 +1521,13 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 			const float rel = h > 0.0f ? (ImGui::GetMousePos().y - rowMin.y) / h : 0.5f;
 			// Containers take children (see UIElement::acceptsChildren) — a
 			// Panel, a layout box, and a Button, whose caption and icon ARE
-			// children.
+			// children — and get the wide middle. Every other element can
+			// hold children too (refusesChildren); its middle is narrower,
+			// so that "between two leaves" stays easy to hit.
 			const bool container = n->acceptsChildren();
-			const bool before = container ? rel < 0.30f : rel < 0.50f;
-			const bool after  = container ? rel > 0.70f : !before;
+			const bool holds = !n->refusesChildren();
+			const bool before = container ? rel < 0.30f : holds ? rel < 0.35f : rel < 0.50f;
+			const bool after  = container ? rel > 0.70f : holds ? rel > 0.65f : !before;
 
 			int targetParent = nodeId;   // "into"
 			int beforeSibling = 0;
@@ -1424,7 +1567,11 @@ void drawHierarchyNode(State& st, AppContext& ctx, int nodeId, const HierarchyIn
 				else
 					dl->AddRect(rowMin, rowMax, col, 0.0f, 0, 2.0f);
 
-				if (p->IsDelivery() && st.tree.moveElement(dragged, targetParent, beforeSibling))
+				// The whole subtree goes, and it stays where it was on the
+				// canvas: anchor kept, position and size re-expressed in the
+				// new parent (a box places it, of course).
+				if (p->IsDelivery() &&
+				    HE::uiMoveElementKeepingRect(st.tree, dragged, targetParent, beforeSibling))
 					structureEdit = true;
 			}
 		}
@@ -2481,6 +2628,19 @@ void drawContentSection(State& st, AppContext& ctx, UIElement& n, bool& edit, bo
 			if (EditorWidgets::Row::combo("Selection", &mode, kModes, 3))
 			{
 				n.setProp("Selection", HE::UIPropValue::ofInt(mode));
+				edit = committed = true;
+			}
+			continue;
+		}
+		// Where the room nobody fills goes, by name (UIBoxJustify).
+		if (pd.name == "Justify")
+		{
+			static const char* kJustify[] = { "Start", "Center", "End",
+			                                  "Space Between", "Space Around", "Space Evenly" };
+			int j = std::clamp(n.getProp("Justify").i, 0, 5);
+			if (EditorWidgets::Row::combo("Justify", &j, kJustify, 6))
+			{
+				n.setProp("Justify", HE::UIPropValue::ofInt(j));
 				edit = committed = true;
 			}
 			continue;
@@ -6621,9 +6781,22 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 						st.selected = cur;
 					}
 				}
+				// Something a layout box places cannot be moved by its
+				// position, but it can be carried somewhere else: a drag of
+				// it hangs it into whatever it is let go over (mode 5),
+				// another place in the same box included.
+				if (UIElement* n2 = st.tree.find(st.selected);
+				    n2 && !draggable(n2) && !designLocked(st, n2->id))
+				{
+					st.dragMode = 5;
+					st.dragStartMouse = mouse;
+					st.dragDidEdit = false;
+					st.hangTarget = -1;
+				}
 				if (UIElement* n2 = st.tree.find(st.selected); n2 && draggable(n2))
 				{
 					st.dragMode = 1;
+					st.hangTarget = -1;
 					st.dragStartMouse = mouse;
 					st.dragStartPos[0] = n2->posX; st.dragStartPos[1] = n2->posY;
 					st.dragDidEdit = false;
@@ -6829,6 +7002,82 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 		}
 	}
 
+	// ── Hanging the selection into another element ───────────────────────────
+	// A Ctrl (Cmd) drag of a freely placed selection, or any drag of something a
+	// layout box places, lets go INTO the element under the pointer: the
+	// topmost one that is not part of what is carried. With Ctrl that may be
+	// any element at all (refusesChildren aside); without it — the box
+	// children's plain drag — only a container (acceptsChildren), so a drag
+	// across a few labels does not bury itself in one of them. Under a layout
+	// box the pointer also picks the place among the children.
+	if ((st.dragMode == 1 || st.dragMode == 5) && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+	{
+		const bool ctrlNow = ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeySuper;
+		const float travel = std::max(std::abs(mouse.x - st.dragStartMouse.x),
+		                              std::abs(mouse.y - st.dragStartMouse.y));
+		st.hangTarget = -1;
+		st.hangBefore = 0;
+		if ((st.dragMode == 5 && travel >= 4.0f) || (st.dragMode == 1 && ctrlNow && st.dragDidEdit))
+		{
+			if (st.dragMode == 5) st.dragDidEdit = true;
+			const std::vector<int> roots = HE::uiSelectionRoots(st.tree, selectionIds(st));
+			const ImVec2 cpt = toCanvas(mouse);
+			const auto carried = [&](int id)
+			{
+				for (int r : roots) if (st.tree.isDescendantOf(id, r)) return true;
+				return false;
+			};
+			int target = 0;
+			for (auto it = items.rbegin(); it != items.rend(); ++it)
+			{
+				if (cpt.x < it->r.mn.x || cpt.x > it->r.mx.x || cpt.y < it->r.mn.y || cpt.y > it->r.mx.y)
+					continue;
+				if (carried(it->n->id) || designLocked(st, it->n->id)) continue;
+				if (it->n->refusesChildren()) continue;
+				if (!ctrlNow && !it->n->acceptsChildren()) continue;
+				target = it->n->id;
+				break;
+			}
+			if (canMoveSelectionInto(st, target))
+			{
+				st.hangTarget = target;
+				const UIElement* tp = target != 0 ? st.tree.find(target) : nullptr;
+				ImU32 col = IM_COL32(90, 220, 140, 230);
+				if (tp && tp->laysOutChildren())
+				{
+					// In front of the first child whose middle lies past the
+					// pointer, along the box's axis; behind them all otherwise.
+					const bool vert = tp->stacksVertically();
+					for (int c : st.tree.childrenOf(target))
+					{
+						const UIElement* ce = st.tree.find(c);
+						if (!ce || carried(c) || !ce->visible) continue;
+						const HE::UIWidgetRect r = HE::uiElementRect(st.tree, *ce, layoutCanvas);
+						const float mid = vert ? r.y + r.h * 0.5f : r.x + r.w * 0.5f;
+						if ((vert ? cpt.y : cpt.x) < mid)
+						{
+							st.hangBefore = c;
+							const ImVec2 a = toScreen(vert ? ImVec2(r.x, r.y) : ImVec2(r.x, r.y));
+							const ImVec2 b = toScreen(vert ? ImVec2(r.x + r.w, r.y) : ImVec2(r.x, r.y + r.h));
+							dl->AddLine(a, b, col, 3.0f);
+							break;
+						}
+					}
+				}
+				Rect tr{ ImVec2(0.0f, 0.0f), ImVec2(canvasW, canvasH) };
+				if (tp) tr = elementCanvasRect(st.tree, *tp, layoutCanvas);
+				dl->AddRect(toScreen(tr.mn), toScreen(tr.mx), col, 0.0f, 0, 2.0f);
+				const std::string label = "Into " + (tp ? (tp->name.empty() ? std::string(tp->typeName()) : tp->name)
+				                                        : std::string("Canvas"));
+				const ImVec2 at(mouse.x + 14.0f, mouse.y + 10.0f);
+				const ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+				dl->AddRectFilled(ImVec2(at.x - 4.0f, at.y - 2.0f), ImVec2(at.x + ts.x + 4.0f, at.y + ts.y + 2.0f),
+				                  IM_COL32(20, 22, 28, 230), 3.0f);
+				dl->AddText(at, col, label.c_str());
+			}
+		}
+	}
+
 	// ── How far from the frame ───────────────────────────────────────────────
 	// While an element is moved or resized: its distance to the four sides of
 	// what it sits in (its parent, or the canvas), in canvas units, on a line
@@ -6919,12 +7168,31 @@ void drawCanvas(State& st, AppContext& ctx, const ImVec2& avail)
 				selectSet(st, ids);
 			}
 		}
-		else if (st.dragDidEdit) commitEdit(st, ctx);
+		else if (st.dragDidEdit && (st.dragMode == 1 || st.dragMode == 5) && st.hangTarget >= 0)
+		{
+			// Let go over a new home: every root goes, whole subtree, and lands
+			// where the pointer took it — a moved element where it now is, one
+			// a box placed where the pointer carried it.
+			const ImVec2 c0 = toCanvas(st.dragStartMouse), c1 = toCanvas(mouse);
+			const float dx = st.dragMode == 5 ? c1.x - c0.x : 0.0f;
+			const float dy = st.dragMode == 5 ? c1.y - c0.y : 0.0f;
+			for (int id : HE::uiSelectionRoots(st.tree, selectionIds(st)))
+				if (const UIElement* e = st.tree.find(id))
+				{
+					HE::UIWidgetRect land = HE::uiElementRect(st.tree, *e, layoutCanvas);
+					land.x += dx; land.y += dy;
+					HE::uiMoveElementKeepingRect(st.tree, id, st.hangTarget, st.hangBefore,
+					                             layoutCanvas, &land);
+				}
+			commitEdit(st, ctx);
+		}
+		else if (st.dragDidEdit && st.dragMode != 5) commitEdit(st, ctx);
 		// It never became a drag, so it was a click after all: the pick the
 		// press held back happens now — and a click is a selection of ONE.
 		else if (st.hasPendingPick) selectOnly(st, st.pendingPick);
 		st.hasPendingPick = false;
 		st.dragMode = 0;
+		st.hangTarget = -1;
 		st.resizeHandle = -1;
 		st.dragGroup.clear();
 		st.hasSnapGuide[0] = st.hasSnapGuide[1] = false;
@@ -8520,12 +8788,31 @@ void render(AppContext& ctx, const std::string& assetPath,
 			if (ctrl && ImGui::IsKeyPressed(ImGuiKey_A))
 				selectSet(st, st.tree.childrenOf(0));
 
+			// ── Alt+arrows carry the selection through the hierarchy ─────────
+			// The whole subtree, one undo step a press, the rect kept: Up and
+			// Down among the siblings, Left out of the parent, Right into the
+			// sibling above. Ctrl+Shift+M picks any target by name.
+			const bool alt = ImGui::GetIO().KeyAlt;
+			if (alt && !ctrl && st.selected != 0)
+			{
+				using Step = HE::UIHierarchyStep;
+				static constexpr struct { ImGuiKey key; Step step; } kSteps[] = {
+					{ ImGuiKey_UpArrow, Step::Up }, { ImGuiKey_DownArrow, Step::Down },
+					{ ImGuiKey_LeftArrow, Step::Out }, { ImGuiKey_RightArrow, Step::In },
+				};
+				for (const auto& k : kSteps)
+					if (ImGui::IsKeyPressed(k.key, ImGuiInputFlags_Repeat) && stepSelection(st, k.step))
+						commitEdit(st, ctx);
+			}
+			if (ctrl && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_M) && st.selected != 0)
+				st.openMoveTo = true;
+
 			// ── The arrow keys move the selection ────────────────────────────
 			// One unit a press, ten with Shift, repeating while held. Only
 			// while the canvas has the keyboard, and the keys are OWNED for as
 			// long as it does: unowned, ImGui's keyboard navigation would walk
 			// its focus over the panel with every press.
-			if (st.canvasFocused && !ctrl)
+			if (st.canvasFocused && !ctrl && !alt)
 			{
 				static constexpr struct { ImGuiKey key; float dx, dy; } kArrows[] = {
 					{ ImGuiKey_LeftArrow, -1.0f, 0.0f }, { ImGuiKey_RightArrow, 1.0f, 0.0f },
@@ -8564,6 +8851,8 @@ void render(AppContext& ctx, const std::string& assetPath,
 			}
 		}
 	}
+
+	drawMoveToPopup(st, ctx);
 
 	// ── Three-pane layout ─────────────────────────────────────────────────────
 	// Sizes are the user's (PanelSize), clamped each frame to what the window can hold:
@@ -8923,7 +9212,7 @@ void render(AppContext& ctx, const std::string& assetPath,
 					// it means "out of every container, at the end". Dropping
 					// BETWEEN two roots is what the roots' own rows are for.
 					const int dragged = *static_cast<const int*>(p->Data);
-					if (st.tree.moveElement(dragged, 0, 0)) commitEdit(st, ctx);
+					if (HE::uiMoveElementKeepingRect(st.tree, dragged, 0, 0)) commitEdit(st, ctx);
 				}
 				if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("HE_UIWIDGET_NEW"))
 				{

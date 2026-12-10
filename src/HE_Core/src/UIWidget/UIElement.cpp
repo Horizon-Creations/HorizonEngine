@@ -620,6 +620,15 @@ const UIPropTable& UIBoxBase::propTable() const
         uiprop::slot<&UIBoxBase::padding>({ "Padding", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIBoxBase::spacing>({ "Spacing", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIBoxBase::sizeToContent>({ "Size To Content", UIPropType::Bool }),
+        // Appended: the rows above are the order every saved graph and test
+        // knows them in.
+        uiprop::slot<&UIBoxBase::padLeft>({ "Padding Left", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padTop>({ "Padding Top", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padRight>({ "Padding Right", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padBottom>({ "Padding Bottom", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::justify>({ "Justify", UIPropType::Int, 0.0f,
+                                            static_cast<float>(static_cast<int>(UIBoxJustify::COUNT) - 1) }),
+        uiprop::slot<&UIBoxBase::reverse>({ "Reverse Order", UIPropType::Bool }),
     };
     return t;
 }
@@ -679,6 +688,10 @@ const UIPropTable& UIGrid::propTable() const
         uiprop::slot<&UIGrid::spacing>({ "Spacing", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIGrid::rowSpacing>({ "Row Spacing", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIGrid::sizeToContent>({ "Size To Content", UIPropType::Bool }),
+        uiprop::slot<&UIBoxBase::padLeft>({ "Padding Left", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padTop>({ "Padding Top", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padRight>({ "Padding Right", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padBottom>({ "Padding Bottom", UIPropType::Float, 0.0f, 200.0f }),
     };
     return t;
 }
@@ -692,6 +705,12 @@ const UIPropTable& UIWrapBox::propTable() const
         uiprop::slot<&UIWrapBox::spacing>({ "Spacing", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIWrapBox::lineSpacing>({ "Line Spacing", UIPropType::Float, 0.0f, 200.0f }),
         uiprop::slot<&UIWrapBox::sizeToContent>({ "Size To Content", UIPropType::Bool }),
+        uiprop::slot<&UIBoxBase::padLeft>({ "Padding Left", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padTop>({ "Padding Top", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padRight>({ "Padding Right", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padBottom>({ "Padding Bottom", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::justify>({ "Justify", UIPropType::Int, 0.0f,
+                                            static_cast<float>(static_cast<int>(UIBoxJustify::COUNT) - 1) }),
     };
     return t;
 }
@@ -706,6 +725,13 @@ const UIPropTable& UIScrollBox::propTable() const
         uiprop::slot<&UIScrollBox::sizeToContent>({ "Size To Content", UIPropType::Bool }),
         uiprop::slot<&UIScrollBox::barWidth>({ "Bar Width", UIPropType::Float, 0.0f, 40.0f }),
         uiprop::slot<&UIScrollBox::barColor>({ "Bar Color", UIPropType::Color }),
+        uiprop::slot<&UIBoxBase::padLeft>({ "Padding Left", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padTop>({ "Padding Top", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padRight>({ "Padding Right", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::padBottom>({ "Padding Bottom", UIPropType::Float, 0.0f, 200.0f }),
+        uiprop::slot<&UIBoxBase::justify>({ "Justify", UIPropType::Int, 0.0f,
+                                            static_cast<float>(static_cast<int>(UIBoxJustify::COUNT) - 1) }),
+        uiprop::slot<&UIBoxBase::reverse>({ "Reverse Order", UIPropType::Bool }),
     };
     return t;
 }
@@ -2872,9 +2898,46 @@ void UISeparator::readJson(const nlohmann::json& j)
     vertical = j.value("vertical", false);
 }
 
+const char* uiBoxJustifyName(int justify)
+{
+    static const char* kNames[] = { "Start", "Center", "End",
+                                    "Space Between", "Space Around", "Space Evenly" };
+    return justify >= 0 && justify < static_cast<int>(UIBoxJustify::COUNT) ? kNames[justify] : "Start";
+}
+
+void uiBoxJustifyOffsets(int justify, float freeSpace, int count, float& lead, float& extraGap)
+{
+    lead = extraGap = 0.0f;
+    if (count <= 0 || freeSpace <= 0.0f) return;   // overflowing: everything from the start
+    switch (static_cast<UIBoxJustify>(justify))
+    {
+    case UIBoxJustify::Center:       lead = freeSpace * 0.5f; break;
+    case UIBoxJustify::End:          lead = freeSpace;        break;
+    case UIBoxJustify::SpaceBetween:
+        // One child has no "between": it stays at the start, as in CSS.
+        if (count > 1) extraGap = freeSpace / static_cast<float>(count - 1);
+        break;
+    case UIBoxJustify::SpaceAround:
+        extraGap = freeSpace / static_cast<float>(count);
+        lead = extraGap * 0.5f;
+        break;
+    case UIBoxJustify::SpaceEvenly:
+        extraGap = freeSpace / static_cast<float>(count + 1);
+        lead = extraGap;
+        break;
+    default: break;
+    }
+}
+
 void UIBoxBase::writeJson(nlohmann::json& j) const
 {
     j["padding"] = padding; j["spacing"] = spacing;
+    // All four written only once used, so a box authored before they existed
+    // stays byte-identical.
+    if (padLeft != 0.0f || padTop != 0.0f || padRight != 0.0f || padBottom != 0.0f)
+        j["paddingSides"] = { padLeft, padTop, padRight, padBottom };
+    if (justify != 0) j["justify"] = justify;
+    if (reverse) j["reverse"] = true;
     // Written only once used, so a box authored before this existed stays
     // byte-identical.
     if (sizeToContent) j["sizeToContent"] = true;
@@ -2886,6 +2949,13 @@ void UIBoxBase::readJson(const nlohmann::json& j)
 {
     padding = j.value("padding", padding); spacing = j.value("spacing", spacing);
     sizeToContent = j.value("sizeToContent", false);
+    if (const auto ps = j.find("paddingSides"); ps != j.end() && ps->is_array() && ps->size() == 4)
+    {
+        padLeft = (*ps)[0].get<float>(); padTop    = (*ps)[1].get<float>();
+        padRight = (*ps)[2].get<float>(); padBottom = (*ps)[3].get<float>();
+    }
+    justify = std::clamp(j.value("justify", 0), 0, static_cast<int>(UIBoxJustify::COUNT) - 1);
+    reverse = j.value("reverse", false);
 }
 
 void UIGrid::writeJson(nlohmann::json& j) const

@@ -4397,3 +4397,172 @@ TEST_CASE("ui shot: widget designer — the Pause Menu block, Focus view and Bin
 	std::filesystem::remove_all(root, ec);
 }
 #endif
+
+// ── Layout and hierarchy controls ────────────────────────────────────────────
+// Justify / Reverse Order / Padding per side on a box, and the moves that carry
+// a whole subtree and keep it where it is: Alt+arrows, Ctrl+Shift+M (Move To),
+// a Ctrl drag on the canvas, and a plain drag of something a box places.
+//
+//     HE_UI_DUMP_DIR=/tmp/ui ./he_tests -tc="ui shot: widget designer — layout*"
+TEST_CASE("ui shot: widget designer — layout controls and moving subtrees")
+{
+	Harness harness;
+	namespace fs = std::filesystem;
+	const fs::path root = tempRoot() / "LayoutMove";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root / "UI");
+	ContentManager cm;
+	cm.setContentRoot(root.string());
+
+	HE::UIWidgetTree page = samplePage();   // Background 1, Logo 2, Title 3, Start 4
+	{
+		HE::UIElement& box = *page.find(page.add(HE::UIWidgetType::VerticalBox));   // 5
+		box.name = "Menu";
+		HE::uiSetAnchorPreset(box, 0);
+		box.pivotX = box.pivotY = 0.0f;
+		box.posX = 40.0f; box.posY = 80.0f; box.sizeX = 260.0f; box.sizeY = 560.0f;
+		auto& bb = static_cast<HE::UIBoxBase&>(box);
+		bb.justify = static_cast<int>(HE::UIBoxJustify::SpaceEvenly);
+		bb.reverse = true;
+		bb.padLeft = 30.0f;
+		for (const char* n : { "A", "B", "C" })   // 6, 7, 8
+		{
+			HE::UIElement& b = *page.find(page.add(HE::UIWidgetType::Button));
+			b.name = n; b.parentId = box.id; b.sizeX = 200.0f; b.sizeY = 60.0f;
+		}
+	}
+	const std::string rel = "UI/LayoutMove.hasset";
+	UIWidgetAsset asset;
+	asset.name     = "LayoutMove";
+	asset.path     = rel;
+	asset.treeJson = HE::uiWidgetTreeToJson(page);
+	REQUIRE(cm.registerWidget(std::move(asset)) != HE::UUID{});
+
+	HorizonWorld world;
+	EditorUndo   undo;
+	ContextBits  bits;
+	AppContext   ctx = bits.make(world, undo);
+	ctx.contentManager = &cm;
+
+	Designer d{ ctx, (root / "UI" / "LayoutMove.hasset").string() };
+	d.shoot("layout-warmup");
+	ImGuiIO& io = ImGui::GetIO();
+	auto tree = [&]() -> HE::UIWidgetTree& { HE::UIWidgetTree* t = UIEditorPanel::liveTree(rel); REQUIRE(t); return *t; };
+	auto rect = [&](int id) { return HE::uiElementRect(tree(), *tree().find(id)); };
+	auto chord = [&](std::initializer_list<ImGuiKey> mods, ImGuiKey key)
+	{
+		for (ImGuiKey m : mods) io.AddKeyEvent(m, true);
+		io.AddKeyEvent(key, true);
+		d.frame(false);
+		io.AddKeyEvent(key, false);
+		for (ImGuiKey m : mods) io.AddKeyEvent(m, false);
+		d.frame(false);
+		d.frame(false);
+	};
+
+	// The box as authored: reversed, evenly spaced, 30 more on the left.
+	CHECK(rect(8).y < rect(7).y);
+	CHECK(rect(7).y < rect(6).y);
+	CHECK(rect(6).x == doctest::Approx(70.0f));
+
+	// ── Alt+Right: Start into the Title above it (a Text), kept in place ──────
+	const HE::UIWidgetRect start0 = rect(4);
+	REQUIRE(d.clickRow(d.hierarchyRowId("Start##hn4")));
+	chord({ ImGuiMod_Alt }, ImGuiKey_RightArrow);
+	CHECK(tree().find(4)->parentId == 3);
+	CHECK(rect(4).x == doctest::Approx(start0.x));
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+	d.shoot("layout-alt-right-into-text");
+	// One undo step back, one forward.
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Z);
+	CHECK(tree().find(4)->parentId == 0);
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Y);
+	CHECK(tree().find(4)->parentId == 3);
+	// Alt+Left: out again, behind the Title.
+	chord({ ImGuiMod_Alt }, ImGuiKey_LeftArrow);
+	CHECK(tree().find(4)->parentId == 0);
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+
+	// ── Ctrl+Shift+M: Move To, by name ────────────────────────────────────────
+	chord({ ImGuiMod_Ctrl, ImGuiMod_Shift }, ImGuiKey_M);
+	io.AddInputCharactersUTF8("Logo");
+	d.frame(false);
+	d.frame(false);
+	d.shoot("layout-move-to");
+	io.AddKeyEvent(ImGuiKey_Enter, true);
+	d.frame(false);
+	io.AddKeyEvent(ImGuiKey_Enter, false);
+	d.frame(false);
+	d.frame(false);
+	CHECK(tree().find(4)->parentId == 2);
+	CHECK(rect(4).x == doctest::Approx(start0.x));
+	CHECK(rect(4).y == doctest::Approx(start0.y));
+
+	// ── The canvas: page units to screen ──────────────────────────────────────
+	ImVec2 c0(0.0f, 0.0f);
+	float s = 0.0f;
+	for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows)
+		if (std::strstr(w->Name, "##uiw_canvas"))
+		{
+			s = std::min(w->InnerRect.GetWidth() / 1280.0f, w->InnerRect.GetHeight() / 720.0f) * 0.92f;
+			c0 = ImVec2((w->InnerRect.Min.x + w->InnerRect.Max.x) * 0.5f - 640.0f * s,
+			            (w->InnerRect.Min.y + w->InnerRect.Max.y) * 0.5f - 360.0f * s);
+		}
+	REQUIRE(s > 0.0f);
+	auto at = [&](float x, float y) { return ImVec2(c0.x + x * s, c0.y + y * s); };
+	auto dragTo = [&](ImVec2 from, ImVec2 to, bool ctrl, const char* shotName)
+	{
+		io.AddMousePosEvent(from.x, from.y);
+		d.frame(false);
+		d.frame(true);
+		for (int i = 1; i <= 8; ++i)
+		{
+			if (ctrl && i == 4) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+			io.AddMousePosEvent(from.x + (to.x - from.x) * i / 8.0f, from.y + (to.y - from.y) * i / 8.0f);
+			d.frame(true);
+		}
+		he_ui::Image mid;
+		d.frame(true, &mid);
+		if (const char* dir = std::getenv("HE_UI_DUMP_DIR"); dir && *dir)
+			he_ui::writeBmp(mid, std::string(dir) + "/" + shotName + ".bmp");
+		d.frame(false);
+		if (ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+		d.frame(false);
+		io.AddMousePosEvent(-1000.0f, -1000.0f);
+		d.frame(false);
+	};
+
+	// ── A plain drag carries a box's child out of the box ────────────────────
+	const HE::UIWidgetRect a0 = rect(6);
+	dragTo(at(a0.x + a0.w * 0.5f, a0.y + a0.h * 0.5f), at(1000.0f, 600.0f), false, "layout-drag-out-of-box");
+	CHECK(tree().find(6)->parentId == 1);   // the Background panel under the pointer
+	CHECK(rect(6).w == doctest::Approx(a0.w));
+	// Where the pointer let go, within what this test's estimate of the
+	// canvas scale is worth (it reads the window, the designer its own fit).
+	CHECK(rect(6).x + rect(6).w * 0.5f == doctest::Approx(1000.0f).epsilon(0.05));
+	CHECK(rect(6).y + rect(6).h * 0.5f == doctest::Approx(600.0f).epsilon(0.05));
+	CHECK(tree().childrenOf(5).size() == 2);
+
+	// ── A Ctrl drag hangs a freely placed element into whatever is under it ──
+	// Title (a Text) is dragged onto the Logo: with Ctrl any element is a home.
+	const HE::UIWidgetRect t0 = rect(3);
+	const HE::UIWidgetRect l0 = rect(2);
+	dragTo(at(t0.x + 20.0f, t0.y + t0.h * 0.5f), at(l0.x + 40.0f, l0.y + 40.0f), true, "layout-ctrl-drag-into-image");
+	CHECK(tree().find(3)->parentId == 2);
+
+	// One undo puts the Title back where it was, under the canvas.
+	chord({ ImGuiMod_Ctrl }, ImGuiKey_Z);
+	CHECK(tree().find(3)->parentId == 0);
+	CHECK(rect(3).x == doctest::Approx(t0.x));
+
+	// The Menu box selected: Details show Justify and the four paddings.
+	REQUIRE(d.clickRow(d.hierarchyRowId("Menu##hn5")));
+	d.openSection("VerticalBox");
+	d.shoot("layout-box-details");
+
+	io.AddMousePosEvent(-1000.0f, -1000.0f);
+	d.frame(false);
+	UIEditorPanel::forget(d.assetPath);
+	fs::remove_all(root, ec);
+}

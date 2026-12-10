@@ -6459,10 +6459,18 @@ namespace
 	  "not one: the middle of a container puts the widget inside it, and the top "
 	  "and bottom edges put it in front of or behind that row among its siblings "
 	  "— which is how a Spacer lands BETWEEN two children of a Vertical Box "
-	  "instead of only ever at the end. A widget that cannot hold children at all "
-	  "— a label, an image, a spacer — has no inside, so its two halves are "
-	  "simply before and after; an empty box still has its middle. The line "
-	  "drawn while you drag is where the widget would land.\n\n"
+	  "instead of only ever at the end. Every other widget — a label, an image, "
+	  "a slider — can hold children too, it just has a narrower middle, so that "
+	  "dropping between two of them stays easy; only a List View has no inside. "
+	  "The line drawn while you drag is where the widget would land. The whole "
+	  "subtree moves, and it stays where it was on the canvas: its anchor is "
+	  "kept and its position re-expressed in the new parent.\n\n"
+	  "Without dragging: Alt+Up / Alt+Down move the selection among its "
+	  "siblings, Alt+Left takes it out of its parent, Alt+Right puts it into "
+	  "the sibling above, and Ctrl+Shift+M (Move To) picks any target by name. "
+	  "On the canvas, hold Ctrl (Cmd) while dragging to let go INTO the widget "
+	  "under the pointer; a widget a layout box places is carried that way by "
+	  "a plain drag.\n\n"
 	  "What the order then means depends on the parent. In a box, a grid or "
 	  "another layout container it is the layout order, top to bottom or left to "
 	  "right. In a Panel, on a Button or at the top level it is the DRAWING "
@@ -6492,6 +6500,43 @@ namespace
 	  "selected, every one of them is copied, and one undo removes all the "
 	  "copies.",
 	  "Ctrl+D", "ui#designer" },
+	{ "UI Hierarchy/Move", "Move",
+	  "Moves the selected widgets, each with everything under it, one step "
+	  "through the hierarchy or into any other widget. Every move keeps the "
+	  "widget where it is on the canvas: the anchor stays and the position is "
+	  "re-expressed in the new parent (inside a layout box the box places it). "
+	  "One undo takes each step back.",
+	  "", "ui#designer" },
+	{ "UI Hierarchy/Move Up", "Move Up",
+	  "Swaps the selected widget with the sibling before it. In a layout box "
+	  "that is the layout order; in a Panel or at the top level it is the "
+	  "drawing order, so the widget goes one place further back.",
+	  "Alt+Up", "ui#designer" },
+	{ "UI Hierarchy/Move Down", "Move Down",
+	  "Swaps the selected widget with the sibling after it: one place later in "
+	  "a layout box, one place further to the front in a Panel.",
+	  "Alt+Down", "ui#designer" },
+	{ "UI Hierarchy/Out of Parent", "Out of Parent",
+	  "Takes the selected widget, with its children, out of its parent and puts "
+	  "it right behind that parent, one level up. It stays where it is on the "
+	  "canvas.",
+	  "Alt+Left", "ui#designer" },
+	{ "UI Hierarchy/Into Previous", "Into Previous",
+	  "Makes the selected widget, with its children, the last child of the "
+	  "sibling just above it. Any widget can take children this way except a "
+	  "List View. It stays where it is on the canvas.",
+	  "Alt+Right", "ui#designer" },
+	{ "UI Hierarchy/Move To...", "Move To...",
+	  "Opens a list of every widget the selection could go into, as the tree "
+	  "shows them, with a search box: type a few letters of the name or the "
+	  "type and press Enter, or click a row. The whole subtree moves and keeps "
+	  "its place on the canvas.",
+	  "Ctrl+Shift+M", "ui#designer" },
+	{ "ui.hierarchy-moveto", "Move To",
+	  "Search the widgets by name or type. Enter takes the first one that can "
+	  "hold the selection; greyed rows cannot (the selection itself, what is "
+	  "inside it, a List View).",
+	  "", "ui#designer" },
 	{ "UI Hierarchy/Wrap In", "Wrap In",
 	  "Puts the selected widgets into a NEW container of the type you pick. The "
 	  "container takes their place among their siblings and is exactly as large "
@@ -7821,6 +7866,35 @@ namespace
 	  // Website repository). Pointed at the one that exists rather than at one
 	  // that would 404 — a dead link teaches people the button does nothing.
 	  "", "ui#widgets" },
+	{ "UI Widget/Justify", "",
+	  "Where the room goes that no child takes. Start puts every child at the "
+	  "beginning (what a box always did), End at the end, Center in the middle; "
+	  "Space Between spreads them from edge to edge, Space Around gives each the "
+	  "same room on both sides, Space Evenly makes every gap the same, the two "
+	  "at the edges included. A child with Slot Fill takes the room itself, so "
+	  "then Justify changes nothing. A Wrap Box does this per line.",
+	  "", "ui#elements" },
+	{ "UI Widget/Reverse Order", "",
+	  "Stacks the children last to first: the last one in the tree stands at "
+	  "the start. The tree order, and with it the drawing and Tab order, stays "
+	  "as it is — a chat log that grows upwards or a button row that reads "
+	  "right to left without re-sorting the hierarchy.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Left", "",
+	  "Extra room inside the container on its left edge, ADDED to Padding. "
+	  "Padding 10 with Padding Left 20 is 10 on three sides and 30 on the left.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Top", "",
+	  "Extra room inside the container on its top edge, added to Padding — a "
+	  "card with a heading band wants more above than beside.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Right", "",
+	  "Extra room inside the container on its right edge, added to Padding. In "
+	  "a Scroll Box this keeps the content clear of the scrollbar.",
+	  "", "ui#elements" },
+	{ "UI Widget/Padding Bottom", "",
+	  "Extra room inside the container on its bottom edge, added to Padding.",
+	  "", "ui#elements" },
 	{ "UI Widget/Line Spacing", "",
 	  "The gap between two LINES of a Wrap Box. Its own number beside Spacing, "
 	  "which is the gap between two items on the same line — a row of chips almost "

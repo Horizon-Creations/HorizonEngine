@@ -1027,6 +1027,18 @@ public:
     // no here was what made it impossible to put a second thing on a button.
     virtual bool acceptsChildren() const { return false; }
 
+    // ── May this element hold children at all? ──────────────────────────────
+    // acceptsChildren() above is the designer's DEFAULT (what a drop or a new
+    // element nests into without being asked). This is the hard rule that a
+    // deliberate move obeys: the hierarchy's "into" zone, Alt+Right, Move To,
+    // a Ctrl drag in the canvas and widget_move all let ANY element take
+    // children — an icon on a slider, a badge on an image, a label over a
+    // progress bar — and such children place themselves by their anchors in
+    // the parent's rect like under a Panel. Only a type whose children would
+    // not survive says no here: the List View builds its rows from its
+    // template and throws everything else away.
+    virtual bool refusesChildren() const { return false; }
+
     // A layout container PLACES its direct children: they ignore their own
     // anchors and position, and take the slot the box hands them. Returning
     // true here is what switches uiElementRect over for every child.

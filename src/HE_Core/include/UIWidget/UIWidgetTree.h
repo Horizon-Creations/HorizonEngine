@@ -610,6 +610,33 @@ HE_API int uiWrapElements(UIWidgetTree& tree, const std::vector<int>& ids, UIWid
 HE_API bool uiCanChangeElementType(const UIWidgetTree& tree, int id, UIWidgetType type);
 HE_API bool uiChangeElementType(UIWidgetTree& tree, int id, UIWidgetType type);
 
+// ── Move a whole subtree and keep it where it is ─────────────────────────────
+// moveElement plus the one thing it cannot know: where the element stood on
+// screen. Under a parent that does not place its children (a Panel, a Button,
+// any element at all) the element keeps its ANCHOR and its pivot, and its
+// position and size are re-expressed against the new parent so the rect is
+// the one it had — or `landAt` (canvas units) when given, which is where a
+// drag in the canvas let go of it. Under a layout box the box places it; only
+// an axis the anchor stretches gets a plain size there, because a stretching
+// anchor's "size" is an inset and a box would read it as a width. The children
+// come along untouched: they hang off the moved element, not off the canvas.
+// False, the tree untouched, wherever moveElement says no.
+HE_API bool uiMoveElementKeepingRect(UIWidgetTree& tree, int id, int newParentId,
+                                     int beforeSiblingId = 0,
+                                     const UIWidgetCanvas* canvas = nullptr,
+                                     const UIWidgetRect* landAt = nullptr);
+
+// One step through the hierarchy, the designer's Alt+arrow keys and the
+// "Move" menu: Up/Down swap with the sibling before/after, Out hangs the
+// element behind its parent (one level up), In makes it the last child of
+// the sibling before it. Each keeps the rect (uiMoveElementKeepingRect).
+// False when there is no such place (the first child cannot go up, a root
+// cannot go out, nothing before it to go into, or that one refuses children).
+enum class UIHierarchyStep : int { Up = 0, Down, Out, In };
+HE_API bool uiCanStepElement(const UIWidgetTree& tree, int id, UIHierarchyStep step);
+HE_API bool uiStepElement(UIWidgetTree& tree, int id, UIHierarchyStep step,
+                          const UIWidgetCanvas* canvas = nullptr);
+
 // ── Resolve theme roles into ordinary colours ────────────────────────────────
 // Every property an element bound to a role (see UIElement::themeRoles) is
 // ASSIGNED the role's colour for `mode`. Called when a widget is created, when

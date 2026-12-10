@@ -264,17 +264,35 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
         { UIWidgetType::VerticalBox, {
             { "Padding", UIPropType::Float },
             { "Spacing", UIPropType::Float },
-            { "Size To Content", UIPropType::Bool } } },
+            { "Size To Content", UIPropType::Bool },
+            { "Padding Left", UIPropType::Float },
+            { "Padding Top", UIPropType::Float },
+            { "Padding Right", UIPropType::Float },
+            { "Padding Bottom", UIPropType::Float },
+            { "Justify", UIPropType::Int },
+            { "Reverse Order", UIPropType::Bool } } },
         { UIWidgetType::HorizontalBox, {
             { "Padding", UIPropType::Float },
             { "Spacing", UIPropType::Float },
-            { "Size To Content", UIPropType::Bool } } },
+            { "Size To Content", UIPropType::Bool },
+            { "Padding Left", UIPropType::Float },
+            { "Padding Top", UIPropType::Float },
+            { "Padding Right", UIPropType::Float },
+            { "Padding Bottom", UIPropType::Float },
+            { "Justify", UIPropType::Int },
+            { "Reverse Order", UIPropType::Bool } } },
         { UIWidgetType::ScrollBox, {
             { "Padding", UIPropType::Float },
             { "Spacing", UIPropType::Float },
             { "Size To Content", UIPropType::Bool },
             { "Bar Width", UIPropType::Float },
-            { "Bar Color", UIPropType::Color } } },
+            { "Bar Color", UIPropType::Color },
+            { "Padding Left", UIPropType::Float },
+            { "Padding Top", UIPropType::Float },
+            { "Padding Right", UIPropType::Float },
+            { "Padding Bottom", UIPropType::Float },
+            { "Justify", UIPropType::Int },
+            { "Reverse Order", UIPropType::Bool } } },
         { UIWidgetType::WidgetRef, {
             { "Widget", UIPropType::String } } },
         // A Spacer is its rect and nothing else: the size on the box's axis and
@@ -312,7 +330,12 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Padding", UIPropType::Float },
             { "Spacing", UIPropType::Float },
             { "Line Spacing", UIPropType::Float },
-            { "Size To Content", UIPropType::Bool } } },
+            { "Size To Content", UIPropType::Bool },
+            { "Padding Left", UIPropType::Float },
+            { "Padding Top", UIPropType::Float },
+            { "Padding Right", UIPropType::Float },
+            { "Padding Bottom", UIPropType::Float },
+            { "Justify", UIPropType::Int } } },
         // A Grid's two track lists are its whole vocabulary; Row Spacing is the
         // gap between rows, `Spacing` the one between columns.
         { UIWidgetType::Grid, {
@@ -321,7 +344,11 @@ TEST_CASE("element property tables are the pinned on-disk name/type list")
             { "Padding", UIPropType::Float },
             { "Spacing", UIPropType::Float },
             { "Row Spacing", UIPropType::Float },
-            { "Size To Content", UIPropType::Bool } } },
+            { "Size To Content", UIPropType::Bool },
+            { "Padding Left", UIPropType::Float },
+            { "Padding Top", UIPropType::Float },
+            { "Padding Right", UIPropType::Float },
+            { "Padding Bottom", UIPropType::Float } } },
         // A Tab Box's PAGES are its children and their names are the labels, so
         // there is no list property here — that is the whole point of the design.
         { UIWidgetType::TabBox, {
@@ -18033,8 +18060,11 @@ TEST_CASE("Clipboard: a subtree comes back whole, with fresh ids and its order")
 
     SUBCASE("into something that takes no children: nothing, and the tree untouched")
     {
+        // Only a List View refuses (its rows come from its template); an Image
+        // holds whatever is pasted into it like any other element.
+        const int list = t.add(HE::UIWidgetType::ListView);
         const std::size_t before = t.elements.size();
-        CHECK(HE::uiElementsFromClipboard(t, doc, lone).empty());
+        CHECK(HE::uiElementsFromClipboard(t, doc, list).empty());
         CHECK(t.elements.size() == before);
         // …and a document that is not one.
         CHECK(HE::uiElementsFromClipboard(t, "not json", 0).empty());
@@ -21636,11 +21666,11 @@ TEST_CASE("Change an element's type: id, place, children and shared properties s
     REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Panel));
     CHECK(t.find(first)->name == t.find(first)->typeName());
 
-    // Children: only to something that takes them.
+    // Children: only to something that may hold them — every type but a List View.
     const int kid = t.add(HE::UIWidgetType::Image);
     REQUIRE(t.moveElement(kid, first, 0));
-    CHECK_FALSE(HE::uiCanChangeElementType(t, first, HE::UIWidgetType::Text));
-    CHECK_FALSE(HE::uiChangeElementType(t, first, HE::UIWidgetType::Text));
+    CHECK_FALSE(HE::uiCanChangeElementType(t, first, HE::UIWidgetType::ListView));
+    CHECK_FALSE(HE::uiChangeElementType(t, first, HE::UIWidgetType::ListView));
     REQUIRE(HE::uiChangeElementType(t, first, HE::UIWidgetType::VerticalBox));
     CHECK(t.childrenOf(first) == std::vector<int>{ kid });
 

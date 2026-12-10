@@ -543,6 +543,9 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 				json j = json::object();
 				j["name"]            = name;
 				j["acceptsChildren"] = e->acceptsChildren();
+				// acceptsChildren is the designer's default for a drop; any
+				// element whose type does not refuse may hold children.
+				j["takesChildren"]   = !e->refusesChildren();
 				j["hasTextureSlot"]  = e->hasTextureSlot();
 				j["hasMaterialSlot"] = e->hasMaterialSlot();
 				j["properties"]      = propertyCatalog(*e);
@@ -642,11 +645,11 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 					elementArg(d, args, "parent", failure);
 					return failure;
 				}
-				if (!p->acceptsChildren())
+				if (p->refusesChildren())
 					return ToolResult::fail("invalid_payload",
 						"Element " + std::to_string(parentId) + " is a " + p->typeName() +
-						", which takes no children. Panels, boxes, grids, tab boxes and "
-						"splitters do — widget_types says which.");
+						", which takes no children (its rows come from its template). "
+						"Every other element does — widget_types says which.");
 			}
 
 			std::unique_ptr<UIElement> e = makeUIElement(uiWidgetTypeFromName(typeName));
@@ -782,12 +785,15 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 		McpTool t;
 		t.name        = "widget_move";
 		t.description =
-			"Move an element to another parent, to another place among its siblings, or "
-			"both. Sibling order is what a layout box stacks by, which page a Tab Box "
-			"calls its third and which of two overlapping elements covers the other — so "
-			"'before' is as much of a move as 'parent' is. Refused, with the widget "
-			"untouched, when the move cannot be: into itself or its own descendant, or "
-			"into an element that takes no children.";
+			"Move an element WITH ITS WHOLE SUBTREE to another parent, to another place "
+			"among its siblings, or both. Sibling order is what a layout box stacks by, "
+			"which page a Tab Box calls its third and which of two overlapping elements "
+			"covers the other — so 'before' is as much of a move as 'parent' is. Any "
+			"element may be the parent (an icon on a slider, a badge on an image) except "
+			"a ListView. By default the element keeps its anchor and stays where it is on "
+			"the canvas (keepRect); 'step' is the designer's Alt+arrow shortcut instead of "
+			"parent/before. Refused, with the widget untouched, when the move cannot be: "
+			"into itself or its own descendant, or into a ListView.";
 		t.mutates     = true;
 		t.inputSchema = objectSchema(json{
 			{ "path",    pathProp() },
@@ -796,6 +802,18 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			                         "parent it has and only reorder.") },
 			{ "before",  elementProp("Land in FRONT of this sibling. Omit or 0 for the "
 			                         "end of the new parent's children.") },
+			{ "keepRect", json{ { "type", "boolean" },
+			                    { "description", "Keep the element's place and size on the "
+			                                     "canvas: anchor and pivot stay, position and "
+			                                     "size are re-expressed in the new parent. "
+			                                     "Default true; false keeps the raw numbers "
+			                                     "(the element then moves with its parent)." } } },
+			{ "step", json{ { "type", "string" },
+			                { "enum", json::array({ "up", "down", "out", "in" }) },
+			                { "description", "One step through the hierarchy instead of "
+			                                 "parent/before: up/down among the siblings, out "
+			                                 "of the parent (behind it), in = last child of "
+			                                 "the sibling before. Always keeps the rect." } } },
 		}, { "path", "element" });
 		t.handler = [cm, h](const json& args) -> ToolResult {
 			Doc d = openDoc(*cm, *h, args, /*forWrite=*/true);
@@ -805,6 +823,33 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			UIElement* e = elementArg(d, args, "element", failure);
 			if (!e) return failure;
 			const int id = e->id;
+
+			if (hasArg(args, "step"))
+			{
+				const std::string st = strArg(args, "step");
+				HE::UIHierarchyStep step;
+				if      (st == "up")   step = HE::UIHierarchyStep::Up;
+				else if (st == "down") step = HE::UIHierarchyStep::Down;
+				else if (st == "out")  step = HE::UIHierarchyStep::Out;
+				else if (st == "in")   step = HE::UIHierarchyStep::In;
+				else
+					return ToolResult::fail("invalid_payload",
+						"'step' is one of up, down, out, in.");
+				if (!HE::uiStepElement(*d.tree, id, step))
+					return ToolResult::fail("invalid_payload",
+						"Element " + std::to_string(id) + " cannot go " + st + ": " +
+						(st == "up" ? "it is the first of its siblings."
+						 : st == "down" ? "it is the last of its siblings."
+						 : st == "out" ? "it is already on the canvas."
+						 : "there is no sibling before it, or that one refuses children."));
+				ToolResult scratch;
+				if (ToolResult* r = commit(d, *cm, *h, scratch)) return *r;
+				json out = docState(d, *h);
+				const UIElement* moved = d.tree->find(id);
+				out["element"]  = elementSummary(*d.tree, *moved);
+				out["siblings"] = d.tree->childrenOf(moved->parentId);
+				return ToolResult::ok(std::move(out));
+			}
 
 			// Absent is not 0 here: 0 is the canvas, and reading "keep the
 			// parent" as "make it a root" is a move nobody asked for.
@@ -818,7 +863,7 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 			if (!d.tree->canMoveElement(id, newParent))
 			{
 				const UIElement* p = newParent == 0 ? nullptr : d.tree->find(newParent);
-				if (p && !p->acceptsChildren())
+				if (p && p->refusesChildren())
 					return ToolResult::fail("invalid_payload",
 						"Element " + std::to_string(newParent) + " is a " + p->typeName() +
 						", which takes no children.");
@@ -827,7 +872,12 @@ void registerWidgetTools(McpToolRegistry& registry, ContentManager& content,
 					std::to_string(newParent) + ": that is itself or something inside it, "
 					"and a tree cannot contain itself.");
 			}
-			if (!d.tree->moveElement(id, newParent, intArg(args, "before", 0)))
+			const bool keepRect = !(args.is_object() && args.contains("keepRect") &&
+			                        args["keepRect"].is_boolean() && !args["keepRect"].get<bool>());
+			const bool moved = keepRect
+				? HE::uiMoveElementKeepingRect(*d.tree, id, newParent, intArg(args, "before", 0))
+				: d.tree->moveElement(id, newParent, intArg(args, "before", 0));
+			if (!moved)
 				return ToolResult::fail("failed",
 					"The move of element " + std::to_string(id) + " was refused by the "
 					"widget tree.");
