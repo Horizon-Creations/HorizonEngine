@@ -80,12 +80,15 @@ TEST_CASE("Texture groups: the table is consistent and Mountains is the legacy m
 			// landscape_tex_gen writes the arrays under materialId.hi + 1 + map (0x400 block).
 			CHECK(g.materialId.hi + 1 + map <= g.materialId.hi + 3);
 		}
-		// Six paint channels in the same role order in every group: Auto first, Puddles last.
+		// Eight paint channels in the same role order in every group: Auto first, then the four roles,
+		// Snow, Puddles, and the two paint-only layers of Thema 329: Path (6) and Water (7).
 		const std::vector<std::string> names = HE::matLandscapeLayerNames(g.paintLayerNames);
 		REQUIRE(names.size() == static_cast<size_t>(HE::kAutoLandscapePaintLayerCount));
 		CHECK(names.front() == "Auto");
 		CHECK(names[static_cast<int>(HE::AutoLandscapePaintLayer::Snow)] == "Snow");
-		CHECK(names.back() == "Puddles");
+		CHECK(names[static_cast<int>(HE::AutoLandscapePaintLayer::Puddles)] == "Puddles");
+		CHECK(names[static_cast<int>(HE::AutoLandscapePaintLayer::Path)] == "Path");
+		CHECK(names.back() == "Water");
 		for (int role = 0; role < HE::kAutoLandscapeRoleCount; ++role)
 			CHECK(names[1 + role] == g.roleLabels[role]);
 	}

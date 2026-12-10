@@ -86,6 +86,7 @@ namespace
 		if (has("snow") || has("ice"))                   return IM_COL32(222, 232, 245, 255);
 		if (has("puddle") || has("water") || has("wet")) return IM_COL32( 74, 127, 168, 255);
 		if (has("sand") || has("beach"))                 return IM_COL32(214, 190, 130, 255);
+		if (has("path") || has("trail") || has("track")) return IM_COL32(168, 150, 112, 255);
 		uint32_t h = 2166136261u;
 		for (char c : n) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
 		float r, g, b;

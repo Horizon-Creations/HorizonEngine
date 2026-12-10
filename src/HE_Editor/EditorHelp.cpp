@@ -8750,7 +8750,8 @@ namespace
 	  "there is one weightmap per landscape and layer 1 to 4 mean the same role "
 	  "(ground, soil, rock, snow) in every group, so only the look changes. Auto "
 	  "(layer 0) picks the texture by slope and height; painting a layer on top "
-	  "chooses one by hand.",
+	  "chooses one by hand. Layer 6 is Path and layer 7 is Water (river-bed pebbles) in "
+	  "every group — painted by hand only, with no automatic placement of their own.",
 	  "", "scenes#terrain" },
 	{ "Landscape/Mix Texture Groups", "",
 	  "Lets this landscape show all four texture groups at once. The group chosen above "
@@ -8815,7 +8816,7 @@ namespace
 	{ "Landscape/Layer", "Paint Layer",
 	  "Which of the material's layers the brush paints. The names come from the "
 	  "material's Landscape Layer Blend node, in weightmap-channel order — up to "
-	  "eight, four per weightmap page.",
+	  "twelve, four per weightmap page.",
 	  "", "editor#landscape-mode" },
 	{ "Landscape/Radius", "Brush Radius",
 	  "The inner, full-strength part of the brush, in metres — the tight circle "
@@ -9158,6 +9159,9 @@ namespace
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Water Follows Slope", "",
 	  "On: a stroke that starts on dry ground paints a stream, one sheet that lies on the ground and runs down the hill with it in a channel it digs itself, instead of flat water at one level. For a pond or a lake turn it off.",
+	  "", "editor#landscape-mode" },
+	{ "Tile Landscape/Paint Pebbles", "",
+	  "Also paints the material's Water layer (river-bed pebbles) while you paint water: the whole reach of the brush at full strength and a bank half as wide again fading out past it, so the shore is stony and the bed under the water too. On a world with mixed texture groups the pebbles go to the group picked as Paint Group in the Paint tab. Erasing water takes the pebbles away again, and only them: other painted layers stay. Greyed out when the landscape's material has no layer called Water (the auto landscape materials have one). By hand, the layer is the Water row of the Paint tab. One undo step takes it back together with the water.",
 	  "", "editor#landscape-mode" },
 	{ "Tile Landscape/Tile Brush", "",
 	  "What the Sculpt brush does. Hold the left button in the viewport to work; each press is one stroke and one step of Undo. Raise and Lower move the ground (Ctrl turns one into the other), Smooth evens it out, Flatten pulls it to the height where the stroke began, Roughen adds small bumps, Ramp draws a straight slope from where the stroke began to the cursor, Mountain grows one mountain in the area a drag marks, Stamp places a heightmap as an entity that can be moved afterwards. The pack itself is never changed: edits are kept in a file beside it (<pack>.edits), shown by every editor and game that opens the pack, and baked into the shipped pack by an export.",

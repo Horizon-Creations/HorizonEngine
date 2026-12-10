@@ -150,6 +150,7 @@ namespace LandscapeWorldTools
 		bool  waterCloseBed = false;                               // erasing gives the dug ground back
 		bool  waterFollowSlope = false;                            // a stroke on dry ground paints a stream (WB::Params::followSlope)
 		bool  waterFlowFromSlope = false;                          // the painted body's current comes from the ground (autoFlow)
+		bool  waterPebbles = false;                                // also paint the material's Water layer (river-bed pebbles, Thema 329)
 	};
 	Brush&      brush();
 	// The edit session's place in its strokes, kept with every entry of the editor's undo history (EditorUndo::setExternalState), so a

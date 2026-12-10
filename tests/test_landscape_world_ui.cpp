@@ -18,6 +18,8 @@
 #include <HorizonScene/Components/LandscapeWorldComponent.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/TerrainComponent.h>
+#include <HorizonScene/Components/MaterialComponent.h>
+#include <ContentManager/ContentManager.h>
 #include <HorizonScene/Components/TransformComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonRendering/RenderWorld.h>
@@ -1007,6 +1009,139 @@ TEST_CASE("landscape mode on tiles: Mountain's seed and Rectangle shape, the Fol
 	for (const HE::LandscapeWaterBody& body : rt.edits()->water()->bodies) { stream = stream || body.stream; flowAuto = flowAuto || body.flowAuto; }
 	CHECK(stream);
 	CHECK(flowAuto);
+
+	b = defaults;
+	LWT::setRuntime(nullptr);
+	world.setLandscapeRuntime(nullptr);
+	he_test::removeAllQuiet(dir);
+}
+
+// Thema 329: the auto landscape's two paint-only layers on tiles. Path is a row of the Paint tab (layer 6 by the material's names),
+// the pebbles ride on the Water brush into the layer the material calls "Water" (7); erasing water takes only the pebbles back.
+TEST_CASE("landscape mode on tiles: Path paints layer 6, the Water brush's pebbles paint and erase the material's Water layer")
+{
+	Harness h;
+	const fs::path dir = tempDir("pebbles");
+	HorizonWorld world;
+	const Entity land = world.createEntity("Landscape");
+	world.registry().emplace<LandscapeWorldComponent>(land);
+	ContentManager cm(".");
+	MaterialAsset mat;
+	mat.type = HE::AssetType::Material;
+	mat.name = "PebbleTest";
+	mat.graphLayerNames = { "Auto", "Grass", "Dirt", "Rock", "Snow", "Puddles", "Path", "Water" };
+	world.registry().emplace<MaterialComponent>(land, MaterialComponent{ cm.registerMaterial(std::move(mat)) });
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	EditorCamera editorCamera;
+	ctx.world = &world;
+	ctx.editorCamera = &editorCamera;
+	ctx.contentManager = &cm;
+
+	LWT::GenerateSettings gs;
+	gs.tilesX = gs.tilesZ = 4;
+	REQUIRE(LWT::startGenerate(world, land, (dir / "pebbles.hlp").string(), gs).empty());
+	waitForBuild(world);
+	HE::LandscapeRuntime rt;
+	LWT::setRuntime(&rt);
+	for (int i = 0; i < 3000 && !(rt.active() && rt.store()->settled()); ++i)
+	{
+		rt.update(world, 0.016f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	REQUIRE(rt.active());
+	world.setLandscapeRuntime(&rt);
+
+	EditorUndo undo;
+	undo.setWorld(&world);
+	undo.setExternalState([] { return LWT::editPosition(); }, [](uint64_t p) { LWT::moveEditTo(p); });
+	ctx.undoSys = &undo;
+	bits.config.mode = EditorMode::Landscape;
+	const LWT::Brush defaults;
+	LWT::Brush& b = LWT::brush();
+	b = defaults;
+	b.strength = 5.0f;
+
+	RenderWorld snap;
+	const glm::dvec3 eye(1000.0, 4000.0, 1000.0);
+	snap.camera.projection = glm::perspective(glm::radians(60.0f), float(W) / float(H), 1.0f, 20000.0f);
+	snap.camera.view = glm::lookAt(glm::vec3(eye), glm::vec3(1000.0f, 0.0f, 1000.2f), glm::vec3(0.0f, 1.0f, 0.0f));
+	const float cx = float(W) * 0.5f, cy = float(H) * 0.5f;
+	const auto hold = [&](int frames) {
+		for (int i = 0; i <= frames + 1; ++i)
+		{
+			ImGuiIO& io = ImGui::GetIO();
+			io.AddMousePosEvent(cx, cy);
+			io.AddMouseButtonEvent(ImGuiMouseButton_Left, i > 0 && i <= frames);
+			ImGui::NewFrame();
+			LWT::brushInViewport(ctx, snap, ImVec2(0, 0), ImVec2(float(W), float(H)), /*navigating=*/false, /*viewportHovered=*/true, 1.0f / 60.0f);
+			ImGui::EndFrame();
+		}
+	};
+	// Channel `c` of the texel under the cursor (1000, 1000), as the tiles hold it now. The generated world has weight in channels
+	// 6 and 7 already, so the checks are against what was there before.
+	const auto at = [&](int c) {
+		HE::LandscapeEditSession probe(rt, *rt.edits());
+		REQUIRE(probe.focus(1000.0, 1000.0, 10.0));
+		const TerrainComponent& t = probe.terrain();
+		const std::vector<uint8_t>& page = c < 4 ? t.layerWeights : c < 8 ? t.layerWeights2 : t.layerWeights3;
+		const uint32_t wr = t.weightRes;
+		if (wr == 0 || page.size() != static_cast<size_t>(wr) * wr * 4) return 0;
+		const auto texel = [&](double abs, double centre, float size) {
+			return std::clamp(static_cast<int>((abs - centre + 0.5 * size) / size * wr), 0, static_cast<int>(wr) - 1);
+		};
+		const size_t i = static_cast<size_t>(texel(1000.0, probe.centre().z, t.sizeZ)) * wr + static_cast<size_t>(texel(1000.0, probe.centre().x, t.sizeX));
+		return static_cast<int>(page[i * 4 + static_cast<size_t>(c % 4)]);
+	};
+	const int path0 = at(6), water0 = at(7);
+	CHECK(water0 < 200);
+
+	// Path: the Paint tab's layer 6.
+	LWT::setTool(4);
+	b.layer = 6;
+	hold(30);
+	CHECK(at(6) > 200);
+	REQUIRE(undo.undo());
+	CHECK(at(6) == path0);
+
+	// Water with Paint Pebbles: the water and the Water layer in one stroke; off, only the water.
+	LWT::setTool(10);
+	b.waterPebbles = false;
+	hold(20);
+	CHECK(at(7) == water0);
+	REQUIRE(undo.undo());
+	b.waterPebbles = true;
+	hold(20);
+	CHECK(undo.undoLabel() == "Paint Water");
+	CHECK(at(7) > 200);
+	// A Path painted over the shore stays when the water is erased: the eraser hands back only the pebbles.
+	LWT::setTool(4);
+	b.layer = 6;
+	b.strength = 0.5f;
+	hold(3);
+	const int pathBefore = at(6);
+	CHECK(pathBefore > path0);
+	LWT::setTool(10);
+	b.strength = 5.0f;
+	b.waterErase = true;
+	hold(60);
+	CHECK(undo.undoLabel() == "Erase Water");
+	CHECK(at(7) == 0);
+	CHECK(at(6) == pathBefore);
+
+	// A material without a Water layer paints no pebbles.
+	REQUIRE(undo.undo());
+	REQUIRE(undo.undo());
+	REQUIRE(undo.undo());
+	CHECK(at(7) == water0);
+	MaterialAsset plain;
+	plain.type = HE::AssetType::Material;
+	plain.name = "NoWaterLayer";
+	plain.graphLayerNames = { "Auto", "Grass" };
+	world.registry().get<MaterialComponent>(land).materialAssetId = cm.registerMaterial(std::move(plain));
+	b.waterErase = false;
+	hold(20);
+	CHECK(at(7) == water0);
 
 	b = defaults;
 	LWT::setRuntime(nullptr);

@@ -913,6 +913,25 @@ void waterStandInDone(const TerrainComponent& tc)
 }
 
 // The Water tab's bodies on a tile world: the single landscape's panel over the stand-in.
+// The weight layer the tile world's material calls "Water" (the auto landscape materials' river-bed pebbles, Thema 329), -1
+// without one. By name, not channel, so a custom material that declares such a layer works too.
+static int tileWaterLayer(AppContext& ctx)
+{
+	for (auto ent : ctx.world->registry().view<LandscapeWorldComponent>())
+	{
+		const auto* mc = ctx.world->registry().try_get<MaterialComponent>(ent);
+		const MaterialAsset* m = mc && ctx.contentManager && mc->materialAssetId != HE::UUID{} ? ctx.contentManager->getMaterial(mc->materialAssetId) : nullptr;
+		if (!m) return -1;
+		for (size_t i = 0; i < m->graphLayerNames.size() && i < static_cast<size_t>(kTerrainMaxLayers); ++i)
+		{
+			const std::string& n = m->graphLayerNames[i];
+			if (n.size() == 5 && std::equal(n.begin(), n.end(), "water", [](char a, char b) { return (a | 32) == b; })) return static_cast<int>(i);
+		}
+		return -1;
+	}
+	return -1;
+}
+
 static void drawTileWaterBodies(AppContext& ctx)
 {
 	if (!ctx.world) return;
@@ -1082,6 +1101,11 @@ void drawModeTab(AppContext& ctx, int tab)
 		EditorWidgets::checkbox("Close Water Bed on Erase##tlwe", &e.waterCloseBed);
 		EditorWidgets::checkbox("Water Flow From Slope##tlwe", &e.waterFlowFromSlope);
 		EditorWidgets::checkbox("Water Follows Slope##tlwe", &e.waterFollowSlope);
+		const bool hasWaterLayer = tileWaterLayer(ctx) >= 0;
+		ImGui::BeginDisabled(!hasWaterLayer);
+		EditorWidgets::checkbox("Paint Pebbles##tlwe", &e.waterPebbles);
+		ImGui::EndDisabled();
+		if (!hasWaterLayer) ImGui::TextDisabled("The landscape's material has no Water layer.");
 		drawTileWaterBodies(ctx);
 	}
 	if (e.tool >= 0)
@@ -1518,6 +1542,12 @@ void brushInViewport(AppContext& ctx, const RenderWorld& sceneSnapshot, const Im
 		wp.closeBed = e.waterCloseBed;
 		wp.autoFlow = e.waterFlowFromSlope;
 		wp.followSlope = e.waterFollowSlope;
+		if (e.waterPebbles)
+		{
+			// The pebbles go on the material's Water layer, of the Paint tab's group on a mixed world.
+			wp.pebbleLayer = tileWaterLayer(ctx);
+			wp.pebbleGroup = tc.groupMix ? std::clamp(e.group, 0, 3) : -1;
+		}
 		if (!e.waterStroke.active) WB::begin(e.waterStroke, tc, lx, lz, wp);
 		if (e.waterStroke.active) WB::dab(e.waterStroke, tc, lx, lz, wp);
 		break;

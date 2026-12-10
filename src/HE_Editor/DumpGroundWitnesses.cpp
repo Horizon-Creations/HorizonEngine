@@ -598,6 +598,23 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 			TerrainPaint::paintGroup(ltc,  34.0f, 0.0f, static_cast<int>(HE::AutoLandscapeGroupId::Desert),    26.0f, 8.0f, 1.0f);
 			TerrainPaint::paintGroup(ltc,   0.0f, 44.0f, static_cast<int>(HE::AutoLandscapeGroupId::Grassland), 16.0f, 8.0f, 1.0f);
 		}
+		// HE_DUMP_AUTOLANDPAINT=1 (Thema 329): the two paint-only layers on the plain, carried into the tiles by the conversion:
+		// Path (layer 6) as a 4 m wide track along z = -6 from x = -60 to -30, Water (layer 7, the river-bed pebbles) as a disc of
+		// 8 m (+4 m falloff) at (-45, 14). HE_DUMP_AUTOLANDPAINTLAYER=<n>: the track in layer n instead and no disc (the control).
+		// Camera: CAMX=-20 CAMY=315 CAMZ=0 PITCH=-20 YAW=-90. With RVT on give it HE_DUMP_FRAMES=90 (after 8 frames the plain
+		// still showed without its sand and puddles, with a track in an older layer too).
+		if (envOn("HE_DUMP_AUTOLANDPAINT"))
+		{
+			if (ltc.layerWeights.empty()) ltc.weightRes = 256;
+			TerrainPaint::ensureWeightmap(ltc);
+			const char* tl = std::getenv("HE_DUMP_AUTOLANDPAINTLAYER");
+			const bool trackOnly = tl && *tl;
+			const int pathLayer = trackOnly ? std::atoi(tl) : static_cast<int>(HE::AutoLandscapePaintLayer::Path);
+			for (float x = -60.0f; x <= -30.0f; x += 1.0f)
+				TerrainPaint::paint(ltc, x, -6.0f, pathLayer, 2.0f, 1.0f, 1.0f);
+			if (!trackOnly)
+				TerrainPaint::paint(ltc, -45.0f, 14.0f, static_cast<int>(HE::AutoLandscapePaintLayer::Water), 8.0f, 4.0f, 1.0f);
+		}
 		const Entity land = placeGround("AutoLandscape", glm::vec3(envFloat("HE_DUMP_AUTOLANDX", 0.0f), kBaseY, 0.0f), ltc, amId);
 		// HE_DUMP_SEASON=<0..4> with the landscape witness (Thema 330 step 5): the Sky's season, a Sky added if the scene has
 		// none (HE_DUMP_SKYTEST sets it the same way). With a --seasons material the ground follows it.
