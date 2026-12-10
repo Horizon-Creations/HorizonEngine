@@ -335,6 +335,30 @@ TEST_CASE("Team sync: ScClient requests against the fake sync server")
     CHECK(sc.puts == 1);
 }
 
+TEST_CASE("Team sync: a project folder that cannot be read sends no deletions")
+{
+    // A scan that does not finish (the folder gone, or a stop mid-walk) once
+    // came back as a short list, and every file it missed went up as deleted.
+    FakeTeamServer server;
+    FakeScServer   sc(server);
+    Member anna("Anna"), bob("Bob");
+    startInSync(server, sc, anna, bob);
+
+    const int commits = sc.commits;
+    fs::path aside = anna.root;
+    aside += "-aside";
+    fs::rename(anna.root, aside);
+    anna.sync.requestSync();
+    REQUIRE(pumpSync(&server, { &anna, &bob }, [&] { return !anna.st().error.empty(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(pumpSync(&server, { &anna, &bob }, [&] { return anna.settled(1); }));
+    CHECK(sc.commits == commits);
+    CHECK(sc.head("game") == 1);
+    CHECK(bob.file("Content/door.txt") == "closed\n");
+
+    fs::rename(aside, anna.root);
+}
+
 TEST_CASE("Team sync: a save goes up and reaches the other member")
 {
     FakeTeamServer server;
