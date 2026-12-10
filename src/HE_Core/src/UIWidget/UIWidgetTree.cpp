@@ -160,7 +160,7 @@ namespace
         if (!p) return s;
         const std::vector<int> kids = tree.childrenOf(parentId);
         const int count = static_cast<int>(kids.size());
-        if (const auto* tb = dynamic_cast<const UITabBox*>(p))
+        if (const auto* tb = uiCast<UITabBox>(p))
         {
             // The same clamp hidesChild uses, so "which page is showing" here
             // means what the user is actually looking at.
@@ -168,7 +168,7 @@ namespace
             s.activeTabIdx = active;
             if (active < count) s.activeTabId = kids[static_cast<std::size_t>(active)];
         }
-        else if (const auto* ac = dynamic_cast<const UIAccordion*>(p))
+        else if (const auto* ac = uiCast<UIAccordion>(p))
         {
             const uint32_t m = ac->effectiveMask(count);
             for (int i = 0; i < count && i < UIAccordion::kMaxSections; ++i)
@@ -182,7 +182,7 @@ namespace
     {
         UIElement* p = parentId == 0 ? nullptr : tree.find(parentId);
         if (!p) return;
-        if (auto* tb = dynamic_cast<UITabBox*>(p))
+        if (auto* tb = uiCast<UITabBox>(p))
         {
             const int idx = s.activeTabId ? uiChildIndexOf(tree, parentId, s.activeTabId) : -1;
             if (idx >= 0) { tb->activeTab = idx; return; }
@@ -192,7 +192,7 @@ namespace
             const int count = uiChildCountOf(tree, parentId);
             tb->activeTab = count > 0 ? std::min(s.activeTabIdx, count - 1) : 0;
         }
-        else if (auto* ac = dynamic_cast<UIAccordion*>(p))
+        else if (auto* ac = uiCast<UIAccordion>(p))
         {
             uint32_t m = 0u;
             for (int openId : s.openSectionIds)
@@ -319,7 +319,7 @@ namespace
                 // screen, so the same scale-mode arithmetic the graft uses
                 // turns one into the other. At runtime designSlots is empty
                 // and the child's parent IS the slot, so this never runs.
-                if (const auto* ref = dynamic_cast<const UIWidgetRef*>(p))
+                if (const auto* ref = uiCast<UIWidgetRef>(p))
                     if (const UIWidgetRef::DesignSlot* s = ref->designSlotFor(e.name);
                         s && ref->contentW > 0.0f && ref->contentH > 0.0f)
                     {
@@ -614,9 +614,11 @@ namespace
         // Every type that reaches this walk is a UIBoxBase (vertical,
         // horizontal, scroll); the property read is the fallback for one that
         // is not, which then has one Padding and nothing else.
-        const auto* bb = dynamic_cast<const UIBoxBase*>(&box);
-        const float pad  = std::max(0.0f, box.getProp("Padding").f);
-        const float gap  = std::max(0.0f, box.getProp("Spacing").f) * axisScale;
+        const auto* bb = uiCast<UIBoxBase>(&box);
+        // Read straight off the box: a property lookup by name is a string
+        // compare per row, and this runs for every box child every frame.
+        const float pad  = std::max(0.0f, bb ? bb->padding : box.getProp("Padding").f);
+        const float gap  = std::max(0.0f, bb ? bb->spacing : box.getProp("Spacing").f) * axisScale;
         const float padL = (bb ? bb->insetLeft()   : pad) * bus;
         const float padT = (bb ? bb->insetTop()    : pad) * bvs;
         const float padR = (bb ? bb->insetRight()  : pad) * bus;
@@ -666,7 +668,7 @@ namespace
         float cursor = reverse ? axisLo + axisSpace - lead : axisLo + lead;
         if (reverse && axisSpace < fixed + gaps)
             cursor = axisLo + fixed + gaps;   // overflowing: still starts at the top/left
-        if (const auto* sb = dynamic_cast<const UIScrollBox*>(&box))
+        if (const auto* sb = uiCast<UIScrollBox>(&box))
             cursor -= sb->scrollOffset * axisScale;
         const UIWidgetRect out{ inner.x, inner.y, inner.w, inner.h };
         const bool  memoAll = memoFor(tree, child, canvas, true) != nullptr;
@@ -929,7 +931,7 @@ namespace
         float bus = 1.0f, bvs = 1.0f;
         uiElementUnitScale(tree, tabs, bus, bvs, canvas);
         // A carousel has no strip; its page is what its arrows and dots leave.
-        if (const auto* car = dynamic_cast<const UICarousel*>(&tabs))
+        if (const auto* car = uiCast<UICarousel>(&tabs))
             return car->parts(b, bvs, uiChildCountOf(tree, tabs.id),
                               canvas && canvas->scaleX > 0.0f
                                   ? bvs * canvas->scaleY / canvas->scaleX : bvs).page;
@@ -1162,7 +1164,7 @@ namespace
                           std::max(0.0f, b.w - 2.0f * padX),
                           std::max(0.0f, b.h - 2.0f * padY) };
 
-        const auto* ref = dynamic_cast<const UIWidgetRef*>(&child);
+        const auto* ref = uiCast<UIWidgetRef>(&child);
         const int   idx = ref ? ref->rowIndex : -1;
         // Anything that is not a realized row gets a zero-height slot at the top
         // rather than the whole inner rect: an element that ended up in here by
@@ -1194,6 +1196,11 @@ struct UILayoutScope::Impl
     // FIRST element carrying it, which is what the linear find returns.
     std::vector<const UIElement*> elems;
     std::unordered_map<int, int>  index;
+    // The same map as a flat table when the ids are dense enough (they are
+    // handed out by a counter, so they nearly always are): an id → index
+    // lookup is asked several times per element per frame, and a hash probe
+    // was a measurable share of it. Empty = use `index`.
+    std::vector<int>              denseIndex;
     // Children grouped by their parentId VALUE — a parent that is not in the
     // tree still has its children counted, exactly like the walk counts them —
     // and in tree order inside each group.
@@ -1231,10 +1238,21 @@ namespace
     // and the caller walks, rather than an answer about the wrong element.
     int scopedIndexOf(const UILayoutScope::Impl& s, int id)
     {
-        const auto it = s.index.find(id);
-        if (it == s.index.end()) return -1;
-        const UIElement* e = s.elems[static_cast<std::size_t>(it->second)];
-        return e && e->id == id ? it->second : -1;
+        int i = -1;
+        if (!s.denseIndex.empty())
+        {
+            if (id < 0 || static_cast<std::size_t>(id) >= s.denseIndex.size()) return -1;
+            i = s.denseIndex[static_cast<std::size_t>(id)];
+            if (i < 0) return -1;
+        }
+        else
+        {
+            const auto it = s.index.find(id);
+            if (it == s.index.end()) return -1;
+            i = it->second;
+        }
+        const UIElement* e = s.elems[static_cast<std::size_t>(i)];
+        return e && e->id == id ? i : -1;
     }
 
     const UIElement* scopedFind(const UIWidgetTree& tree, int id)
@@ -1325,14 +1343,33 @@ UILayoutScope::UILayoutScope(const UIWidgetTree& tree, const UIWidgetCanvas* can
     const std::size_t n = tree.elements.size();
     s.elems.resize(n);
     s.childPos.assign(n, -1);
-    s.index.reserve(n);
+    int maxId = -1;
+    bool negative = false;
     for (std::size_t i = 0; i < n; ++i)
     {
         const UIElement* e = tree.elements[i].get();
         s.elems[i] = e;
         if (!e) continue;
-        s.index.emplace(e->id, static_cast<int>(i));
+        maxId = std::max(maxId, e->id);
+        negative |= e->id < 0;
         ++s.kids[e->parentId].count;
+    }
+    // Dense when the largest id is within a few times the element count;
+    // first element with an id wins, exactly as `index` (emplace) decides.
+    // Only one of the two is built: the hash map is a heap node per element,
+    // and the scope is rebuilt every frame.
+    if (!negative && maxId >= 0 && static_cast<std::size_t>(maxId) <= 8 * n + 4096)
+    {
+        s.denseIndex.assign(static_cast<std::size_t>(maxId) + 1, -1);
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i]; e && s.denseIndex[static_cast<std::size_t>(e->id)] < 0)
+                s.denseIndex[static_cast<std::size_t>(e->id)] = static_cast<int>(i);
+    }
+    else
+    {
+        s.index.reserve(n);
+        for (std::size_t i = 0; i < n; ++i)
+            if (const UIElement* e = s.elems[i]) s.index.emplace(e->id, static_cast<int>(i));
     }
     int at = 0;
     for (auto& [parentId, r] : s.kids) { r.begin = at; at += r.count; r.count = 0; }
@@ -1417,7 +1454,7 @@ void uiElementUnitScaleWalk(const UIWidgetTree& tree, const UIElement& e,
     {
         const UIElement* p = tree.find(cur->parentId);
         if (!p) return;
-        if (const auto* ref = dynamic_cast<const UIWidgetRef*>(p))
+        if (const auto* ref = uiCast<UIWidgetRef>(p))
         {
             if (ref->contentW <= 0.0f || ref->contentH <= 0.0f) return;
             // The ref's rect is that widget's screen, and its own scale mode
@@ -1574,17 +1611,17 @@ UIWidgetRect rectUnboundedWalk(const UIWidgetTree& tree, const UIElement& e,
             // Three walks, because they are three different questions. A box
             // stacks along one axis; a list places by ITEM INDEX (the rows
             // before this one do not exist); a wrap box runs and breaks.
-            if (const auto* lv = dynamic_cast<const UIListView*>(p))
+            if (const auto* lv = uiCast<UIListView>(p))
                 return listSlotRect(tree, *lv, e, canvas);
-            if (const auto* wb = dynamic_cast<const UIWrapBox*>(p))
+            if (const auto* wb = uiCast<UIWrapBox>(p))
                 return wrapSlotRect(tree, *wb, &e, canvas);
-            if (const auto* gr = dynamic_cast<const UIGrid*>(p))
+            if (const auto* gr = uiCast<UIGrid>(p))
                 return gridSlotRect(tree, *gr, e, canvas);
-            if (const auto* tb = dynamic_cast<const UITabBox*>(p))
+            if (const auto* tb = uiCast<UITabBox>(p))
                 return tabSlotRect(tree, *tb, canvas);
-            if (const auto* sp = dynamic_cast<const UISplitter*>(p))
+            if (const auto* sp = uiCast<UISplitter>(p))
                 return splitSlotRect(tree, *sp, e, canvas);
-            if (const auto* ac = dynamic_cast<const UIAccordion*>(p))
+            if (const auto* ac = uiCast<UIAccordion>(p))
                 return accordionSlotRect(tree, *ac, e, canvas);
             return boxSlotRect(tree, *p, e, canvas);
         }
@@ -1807,7 +1844,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
     // the worst a stale entry can cost is a label one frame old.
     for (auto& e : tree.elements)
     {
-        auto* tabs = dynamic_cast<UITabBox*>(e.get());
+        auto* tabs = uiCast<UITabBox>(e.get());
         if (!tabs) continue;
         std::size_t pages = 0;
         forEachChild(tree, tabs->id, [&](const UIElement& c)
@@ -1865,7 +1902,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
     std::vector<std::pair<int, UIBoxBase*>> boxes;   // (depth, box)
     for (auto& ep : tree.elements)
     {
-        auto* box = dynamic_cast<UIBoxBase*>(ep.get());
+        auto* box = uiCast<UIBoxBase>(ep.get());
         if (!box || !box->sizeToContent) continue;
         int depth = 0, guard = 0;
         for (const UIElement* c = box;
@@ -1885,7 +1922,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         // A wrap box is measured by WRAPPING, not by stacking — and only on the
         // height. Its width is what the children are wrapped against, so
         // measuring that from them would be the question answering itself.
-        if (auto* wb = dynamic_cast<UIWrapBox*>(box))
+        if (auto* wb = uiCast<UIWrapBox>(box))
         {
             float content = 0.0f;
             wrapSlotRect(tree, *wb, nullptr, canvas, &content);
@@ -1900,7 +1937,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         // weighted ones count as nothing, exactly as a filling child counts as
         // nothing when a box measures itself — a share of the leftover is what
         // this is trying to compute.
-        if (auto* gr = dynamic_cast<UIGrid*>(box))
+        if (auto* gr = uiCast<UIGrid>(box))
         {
             const GridSolved sg = solveGrid(tree, *gr, canvas);
             float gus = 1.0f, gvs = 1.0f;
@@ -2127,7 +2164,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         // A list measures itself from its item COUNT, not from its children —
         // the whole point is that most of them are not there. Its clamp is the
         // scroll box's, though, so both end up at the same last line.
-        if (auto* lv = dynamic_cast<UIListView*>(bp.get()))
+        if (auto* lv = uiCast<UIListView>(bp.get()))
         {
             lv->contentExtent = lv->measuredExtent();
             lv->scrollOffset  = std::clamp(lv->scrollOffset, 0.0f, lv->maxScroll());
@@ -2135,7 +2172,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         }
         // A tree measures itself from the rows its folds leave visible — the
         // same idea as the list's count, with the fold state in the sum.
-        if (auto* tv = dynamic_cast<UITreeView*>(bp.get()))
+        if (auto* tv = uiCast<UITreeView>(bp.get()))
         {
             tv->contentExtent = tv->measuredExtent();
             tv->scrollOffset  = std::clamp(tv->scrollOffset, 0.0f, tv->maxScroll());
@@ -2146,7 +2183,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
         // made of, so the caches render() draws from are filled HERE — after
         // auto-size, so a body that measured itself this frame is already the
         // right height, and before any rect is asked for.
-        if (auto* acc = dynamic_cast<UIAccordion*>(bp.get()))
+        if (auto* acc = uiCast<UIAccordion>(bp.get()))
         {
             acc->sectionBodies.clear();
             std::size_t sections = 0;
@@ -2172,7 +2209,7 @@ void uiUpdateScrollExtents(UIWidgetTree& tree)
             acc->scrollOffset = std::clamp(acc->scrollOffset, 0.0f, acc->maxScroll());
             continue;
         }
-        auto* sb = dynamic_cast<UIScrollBox*>(bp.get());
+        auto* sb = uiCast<UIScrollBox>(bp.get());
         if (!sb) continue;
         // The stacked height of the visible children, in the same terms the
         // slot algorithm uses: own size unless the slot fills, plus the gaps.
@@ -2978,7 +3015,7 @@ bool widgetTreeFromText(const std::string& json, UIWidgetTree& out,
         label->sizeX = label->sizeY = 0.0f;
         // A caption must never swallow the click meant for the button under it.
         label->hitTestable = false;
-        if (auto* txt = dynamic_cast<UIText*>(label.get()))
+        if (auto* txt = uiCast<UIText>(label.get()))
         {
             txt->text     = lc.text;
             txt->fontSize = lc.fontSize;

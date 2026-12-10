@@ -2665,4 +2665,49 @@ public:
     int ownIdFloor = 0;
 };
 
+// ── A downcast that costs a virtual call, not a type-name compare ───────────
+// The layout walks ask "is the parent a scroll box / a grid / a tab box" for
+// every element every frame, and dynamic_cast across a shared library compares
+// type_info NAMES (strcmp) on the way up the hierarchy — a quarter of a frame
+// of an application shell went there. type() answers the same question from
+// the vtable. Only classes whose subtypes are all listed here are castable;
+// a new subclass of one of them has to be added to its test, which the
+// uiCast test in test_ui_layout_hierarchy.cpp checks against dynamic_cast.
+template <class T> struct UITypeTest;
+#define HE_UI_TYPE_TEST(Class, ...)                                              \
+    template <> struct UITypeTest<Class> {                                       \
+        static bool is(UIWidgetType t) {                                         \
+            for (UIWidgetType k : { __VA_ARGS__ }) if (t == k) return true;      \
+            return false; } };
+HE_UI_TYPE_TEST(UIBoxBase, UIWidgetType::VerticalBox, UIWidgetType::HorizontalBox,
+                UIWidgetType::WrapBox, UIWidgetType::Grid, UIWidgetType::ScrollBox)
+HE_UI_TYPE_TEST(UIScrollBox, UIWidgetType::ScrollBox)
+HE_UI_TYPE_TEST(UIWrapBox,   UIWidgetType::WrapBox)
+HE_UI_TYPE_TEST(UIGrid,      UIWidgetType::Grid)
+HE_UI_TYPE_TEST(UITabBox,    UIWidgetType::TabBox, UIWidgetType::Carousel)
+HE_UI_TYPE_TEST(UICarousel,  UIWidgetType::Carousel)
+HE_UI_TYPE_TEST(UIAccordion, UIWidgetType::Accordion)
+HE_UI_TYPE_TEST(UISplitter,  UIWidgetType::Splitter)
+HE_UI_TYPE_TEST(UIListView,  UIWidgetType::ListView)
+HE_UI_TYPE_TEST(UITreeView,  UIWidgetType::TreeView)
+HE_UI_TYPE_TEST(UIWidgetRef, UIWidgetType::WidgetRef)
+HE_UI_TYPE_TEST(UIText,      UIWidgetType::Text)
+HE_UI_TYPE_TEST(UICheckBox,    UIWidgetType::CheckBox)
+HE_UI_TYPE_TEST(UISlider,      UIWidgetType::Slider)
+HE_UI_TYPE_TEST(UIProgressBar, UIWidgetType::ProgressBar)
+HE_UI_TYPE_TEST(UITextInput,   UIWidgetType::TextInput)
+HE_UI_TYPE_TEST(UIComboBox,    UIWidgetType::ComboBox, UIWidgetType::ContextMenu)
+HE_UI_TYPE_TEST(UIContextMenu, UIWidgetType::ContextMenu)
+HE_UI_TYPE_TEST(UIToast,       UIWidgetType::Toast)
+HE_UI_TYPE_TEST(UIDatePicker,  UIWidgetType::DatePicker)
+HE_UI_TYPE_TEST(UIColorPicker, UIWidgetType::ColorPicker)
+HE_UI_TYPE_TEST(UIRadioButton, UIWidgetType::RadioButton)
+HE_UI_TYPE_TEST(UINamedSlot,   UIWidgetType::NamedSlot)
+#undef HE_UI_TYPE_TEST
+
+template <class T> inline const T* uiCast(const UIElement* e)
+{ return e && UITypeTest<T>::is(e->type()) ? static_cast<const T*>(e) : nullptr; }
+template <class T> inline T* uiCast(UIElement* e)
+{ return e && UITypeTest<T>::is(e->type()) ? static_cast<T*>(e) : nullptr; }
+
 } // namespace HE

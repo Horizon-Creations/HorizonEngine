@@ -332,3 +332,39 @@ TEST_CASE("Box layout with Justify stays cheap on a long list")
     CHECK(sum > 0.0f);
     CHECK(ms < 2000.0);
 }
+
+TEST_CASE("uiCast answers what dynamic_cast answers, for every type")
+{
+    // The layout walks use uiCast instead of dynamic_cast (speed); a subclass
+    // added to one of these classes without its UITypeTest would silently be
+    // laid out as something else. This pins the two together.
+    for (UIWidgetType ty : uiWidgetTypeRegistry())
+    {
+        auto p = makeUIElement(ty);
+        UIElement* e = p.get();
+        INFO(e->typeName());
+        CHECK((uiCast<UIBoxBase>(e)   != nullptr) == (dynamic_cast<UIBoxBase*>(e)   != nullptr));
+        CHECK((uiCast<UIScrollBox>(e) != nullptr) == (dynamic_cast<UIScrollBox*>(e) != nullptr));
+        CHECK((uiCast<UIWrapBox>(e)   != nullptr) == (dynamic_cast<UIWrapBox*>(e)   != nullptr));
+        CHECK((uiCast<UIGrid>(e)      != nullptr) == (dynamic_cast<UIGrid*>(e)      != nullptr));
+        CHECK((uiCast<UITabBox>(e)    != nullptr) == (dynamic_cast<UITabBox*>(e)    != nullptr));
+        CHECK((uiCast<UICarousel>(e)  != nullptr) == (dynamic_cast<UICarousel*>(e)  != nullptr));
+        CHECK((uiCast<UIAccordion>(e) != nullptr) == (dynamic_cast<UIAccordion*>(e) != nullptr));
+        CHECK((uiCast<UISplitter>(e)  != nullptr) == (dynamic_cast<UISplitter*>(e)  != nullptr));
+        CHECK((uiCast<UIListView>(e)  != nullptr) == (dynamic_cast<UIListView*>(e)  != nullptr));
+        CHECK((uiCast<UITreeView>(e)  != nullptr) == (dynamic_cast<UITreeView*>(e)  != nullptr));
+        CHECK((uiCast<UIWidgetRef>(e) != nullptr) == (dynamic_cast<UIWidgetRef*>(e) != nullptr));
+        CHECK((uiCast<UIText>(e)      != nullptr) == (dynamic_cast<UIText*>(e)      != nullptr));
+        CHECK((uiCast<UICheckBox>(e) != nullptr) == (dynamic_cast<UICheckBox*>(e) != nullptr));
+        CHECK((uiCast<UISlider>(e) != nullptr) == (dynamic_cast<UISlider*>(e) != nullptr));
+        CHECK((uiCast<UIProgressBar>(e) != nullptr) == (dynamic_cast<UIProgressBar*>(e) != nullptr));
+        CHECK((uiCast<UITextInput>(e) != nullptr) == (dynamic_cast<UITextInput*>(e) != nullptr));
+        CHECK((uiCast<UIComboBox>(e) != nullptr) == (dynamic_cast<UIComboBox*>(e) != nullptr));
+        CHECK((uiCast<UIContextMenu>(e) != nullptr) == (dynamic_cast<UIContextMenu*>(e) != nullptr));
+        CHECK((uiCast<UIToast>(e) != nullptr) == (dynamic_cast<UIToast*>(e) != nullptr));
+        CHECK((uiCast<UIDatePicker>(e) != nullptr) == (dynamic_cast<UIDatePicker*>(e) != nullptr));
+        CHECK((uiCast<UIColorPicker>(e) != nullptr) == (dynamic_cast<UIColorPicker*>(e) != nullptr));
+        CHECK((uiCast<UIRadioButton>(e) != nullptr) == (dynamic_cast<UIRadioButton*>(e) != nullptr));
+        CHECK((uiCast<UINamedSlot>(e) != nullptr) == (dynamic_cast<UINamedSlot*>(e) != nullptr));
+    }
+}

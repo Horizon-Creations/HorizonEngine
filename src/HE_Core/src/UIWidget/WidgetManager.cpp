@@ -356,7 +356,7 @@ HE::UUID WidgetManager::resolveElementAssets(ContentManager& content, HE::UIElem
 	}
 	// A radial ProgressBar's fill: one generated material for all of them, kept
 	// on the element because it is drawn beside whatever material it has.
-	if (auto* bar = dynamic_cast<HE::UIProgressBar*>(&e); bar && bar->radial)
+	if (auto* bar = HE::uiCast<HE::UIProgressBar>(&e); bar && bar->radial)
 	{
 		const std::string path = HE::uiRadialFillMaterialPath();
 		bar->radialMaterialId = content.idForPath(path);
@@ -513,7 +513,7 @@ void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
 		// and a vector that grows moves what it holds — a reference taken here
 		// would be read after the move.
 		const std::vector<std::string> chain = queue[qi].chain;
-		auto* ref = dynamic_cast<HE::UIWidgetRef*>(w.tree.find(refId));
+		auto* ref = HE::uiCast<HE::UIWidgetRef>(w.tree.find(refId));
 		if (!ref || ref->embedded || ref->widgetPath.empty()) continue;
 
 		if (chain.size() > kMaxDepth)
@@ -616,7 +616,7 @@ void WidgetManager::embedWidgetRefs(Instance& w, ContentManager& content,
 			std::vector<HE::UINamedSlot*> slots;
 			for (const auto& ep : w.tree.elements)
 				if (ep && ep->id > offset && ep->id <= em.idMax)
-					if (auto* ns = dynamic_cast<HE::UINamedSlot*>(ep.get()))
+					if (auto* ns = HE::uiCast<HE::UINamedSlot>(ep.get()))
 						slots.push_back(ns);
 			std::vector<HE::UIElement*> given;
 			for (const auto& ep : w.tree.elements)
@@ -1061,7 +1061,7 @@ HorizonCode::InstanceId WidgetManager::graftChildRef(Instance& w, ContentManager
 		if (w.embeds[i].rootElem == refId) { child = w.embeds[i].scriptId; break; }
 	if (child == 0) child = w.embeds[embedsBefore].scriptId;
 
-	if (auto* placed = dynamic_cast<HE::UIWidgetRef*>(w.tree.find(refId));
+	if (auto* placed = HE::uiCast<HE::UIWidgetRef>(w.tree.find(refId));
 	    placed && placed->contentW > 0.0f && placed->contentH > 0.0f)
 	{
 		// The slot is as big as the row was authored — a row drawn for 400x48
@@ -1331,7 +1331,7 @@ void WidgetManager::popGrabAt(std::size_t index, bool notify)
 	if (g.kind == Grab::Kind::Dropdown)
 	{
 		if (Instance* w = find(g.widget))
-			if (auto* cb = dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)))
+			if (auto* cb = HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)))
 			{ cb->open = false; cb->hoverIndex = -1; }
 		return;
 	}
@@ -1826,7 +1826,7 @@ HE::UIListView* WidgetManager::findList(int widgetId, const std::string& listNam
 	if (!w) return nullptr;
 	for (const auto& ep : w->tree.elements)
 		if (ep && ep->name == listName)
-			return dynamic_cast<HE::UIListView*>(ep.get());
+			return HE::uiCast<HE::UIListView>(ep.get());
 	return nullptr;
 }
 const HE::UIListView* WidgetManager::findList(int widgetId, const std::string& listName) const
@@ -1835,7 +1835,7 @@ const HE::UIListView* WidgetManager::findList(int widgetId, const std::string& l
 	if (!w) return nullptr;
 	for (const auto& ep : w->tree.elements)
 		if (ep && ep->name == listName)
-			return dynamic_cast<const HE::UIListView*>(ep.get());
+			return HE::uiCast<HE::UIListView>(ep.get());
 	return nullptr;
 }
 
@@ -1843,7 +1843,7 @@ std::vector<HE::UIWidgetRef*> WidgetManager::listRowsOf(Instance& w, int listId)
 {
 	std::vector<HE::UIWidgetRef*> rows;
 	for (auto& ep : w.tree.elements)
-		if (auto* r = dynamic_cast<HE::UIWidgetRef*>(ep.get());
+		if (auto* r = HE::uiCast<HE::UIWidgetRef>(ep.get());
 		    r && r->parentId == listId && r->rowIndex >= 0)
 			rows.push_back(r);
 	return rows;
@@ -1877,7 +1877,7 @@ HorizonCode::InstanceId WidgetManager::listRow(int widgetId, const std::string& 
 	const HE::UIListView* lv = findList(widgetId, listName);
 	if (!w || !lv || index < 0) return 0;
 	for (const auto& ep : w->tree.elements)
-		if (const auto* r = dynamic_cast<const HE::UIWidgetRef*>(ep.get());
+		if (const auto* r = HE::uiCast<HE::UIWidgetRef>(ep.get());
 		    r && r->parentId == lv->id && r->rowIndex == index)
 			return instanceOfChild(*w, r->id);
 	return 0;
@@ -1980,7 +1980,7 @@ void WidgetManager::afterScriptWrite(Instance& w, HE::UIElement& e, const std::s
 	// Checked = false is left alone: a script may want a group with no answer
 	// (a form reset), and only a press refuses that.
 	if (prop == "Checked")
-		if (auto* rb = dynamic_cast<HE::UIRadioButton*>(&e); rb && rb->checked)
+		if (auto* rb = HE::uiCast<HE::UIRadioButton>(&e); rb && rb->checked)
 			checkRadioButton(w, *rb, /*notify=*/false);
 }
 
@@ -2009,7 +2009,7 @@ void WidgetManager::checkRadioButton(Instance& w, HE::UIRadioButton& rb, bool no
 	std::vector<int> flipped;
 	for (auto& ep : w.tree.elements)
 	{
-		auto* other = dynamic_cast<HE::UIRadioButton*>(ep.get());
+		auto* other = HE::uiCast<HE::UIRadioButton>(ep.get());
 		if (!other || other == &rb || !other->checked) continue;
 		if (other->id <= lo || other->id > hi) continue;
 		if (!rb.sharesGroupWith(*other)) continue;
@@ -2079,7 +2079,7 @@ const WidgetManager::ColumnInfo* WidgetManager::columnInfoFor(ContentManager& co
 		            path.c_str());
 		return remember();
 	}
-	if (const auto* box = dynamic_cast<const HE::UIBoxBase*>(root))
+	if (const auto* box = HE::uiCast<HE::UIBoxBase>(root))
 	{
 		info.padding = box->padding;
 		info.spacing = box->spacing;
@@ -2143,7 +2143,7 @@ void WidgetManager::syncLists(Instance& w)
 
 	for (const int listId : listIds)
 	{
-		HE::UIListView* lv = dynamic_cast<HE::UIListView*>(w.tree.find(listId));
+		HE::UIListView* lv = HE::uiCast<HE::UIListView>(w.tree.find(listId));
 		if (!lv) continue;
 
 		// ── The column titles, from the ASSET ────────────────────────────────
@@ -2228,7 +2228,7 @@ void WidgetManager::syncLists(Instance& w)
 			// this line is meaningful if it did.
 			if (!w.tree.find(listId)) break;
 		}
-		lv = dynamic_cast<HE::UIListView*>(w.tree.find(listId));
+		lv = HE::uiCast<HE::UIListView>(w.tree.find(listId));
 		if (!lv) continue;
 		rows = listRowsOf(w, listId);
 		if (rows.empty()) continue;
@@ -3423,7 +3423,7 @@ namespace
 		// A context menu hangs from where it was opened, as wide as the element
 		// is, and is pushed back inside the canvas: opened near the right or
 		// the bottom edge it grows the other way, as every menu does.
-		if (const auto* menu = dynamic_cast<const HE::UIContextMenu*>(&cb))
+		if (const auto* menu = HE::uiCast<HE::UIContextMenu>(&cb))
 		{
 			const float cw = canvas ? canvas->width : tree.canvasWidth;
 			const float ch = canvas ? canvas->height : tree.canvasHeight;
@@ -3597,21 +3597,21 @@ WidgetManager::PointerHit WidgetManager::topmostHit(float vpWidth, float vpHeigh
 				// the same reason the field does: the shape is what tells a
 				// reader that the words can be picked up at all.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* lb = dynamic_cast<const HE::UIText*>(&e))
+					if (const auto* lb = HE::uiCast<HE::UIText>(&e))
 						if (lb->selectionEnabled()) hit.cursor = HE::UICursor::Text;
 				// …and a splitter asks for the arrows only where it can be
 				// GRABBED. Its rect covers both panes, so asking by type alone
 				// would put a resize cursor over the whole thing and promise a
 				// drag that a press there does not start.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* sp = dynamic_cast<const HE::UISplitter*>(&e))
+					if (const auto* sp = HE::uiCast<HE::UISplitter>(&e))
 						if (splitterDividerAt(w.tree, *sp, canvas, mcx, mcy))
 							hit.cursor = splitterCursor(*sp);
 				// …and a table's column divider, for exactly that reason: a
 				// list's rect is mostly rows, and the seams are a few pixels of
 				// it. Asked of the same geometry the drawing used.
 				if (hit.cursor == HE::UICursor::Default)
-					if (const auto* lv = dynamic_cast<const HE::UIListView*>(&e);
+					if (const auto* lv = HE::uiCast<HE::UIListView>(&e);
 					    lv && lv->resizableColumns)
 					{
 						HE::UIWidgetRect pxr{};
@@ -3810,7 +3810,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 	{
 		const Grab g = m_grabs.back();
 		Instance* w = find(g.widget);
-		auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)) : nullptr;
+		auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)) : nullptr;
 		if (!w || !cb) popGrab(/*notify=*/false);   // it went away under us
 		else
 		{
@@ -4133,7 +4133,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// under it, which only this arithmetic knows.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* lv = dynamic_cast<HE::UIListView*>(ep.get());
+			auto* lv = HE::uiCast<HE::UIListView>(ep.get());
 			if (!lv) continue;
 			const int was = lv->hoveredRow;
 			// Still "on the list" when the pointer is on something INSIDE one of
@@ -4149,7 +4149,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// and so only needs the pointer to be on the tree itself.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* tv = dynamic_cast<HE::UITreeView*>(ep.get());
+			auto* tv = HE::uiCast<HE::UITreeView>(ep.get());
 			if (!tv) continue;
 			const int was = tv->hoveredRow;
 			tv->hoveredRow = -1;
@@ -4168,7 +4168,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// the pointer never leaves the picker while it travels from day to day.
 		for (auto& ep : w.tree.elements)
 		{
-			auto* dp = dynamic_cast<HE::UIDatePicker*>(ep.get());
+			auto* dp = HE::uiCast<HE::UIDatePicker>(ep.get());
 			if (!dp) continue;
 			const int was = dp->hoverCell;
 			dp->hoverCell = -1;
@@ -4218,7 +4218,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// else in the splitter's rect is a press on whatever pane is
 				// there, and grabbing the whole container would make the panes
 				// unclickable.
-				if (const auto* sp = dynamic_cast<const HE::UISplitter*>(e))
+				if (const auto* sp = HE::uiCast<HE::UISplitter>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4231,7 +4231,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// takes the caret as it always did. Same shape as the tab strip
 				// below — the geometry is asked of the ELEMENT, so what is
 				// clicked and what is drawn cannot come apart.
-				if (const auto* ti = dynamic_cast<const HE::UITextInput*>(e))
+				if (const auto* ti = HE::uiCast<HE::UITextInput>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4248,7 +4248,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// the geometry ever moves.
 					HE::UIWidgetRect clearR{};
 					if (ti->clearButtonRect(pxr, clearR) && inside(clearR))
-						if (auto* live = dynamic_cast<HE::UITextInput*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UITextInput>(w.tree.find(hot)))
 							if (live->applyClear())
 							{
 								m_visualDirty = true;
@@ -4265,7 +4265,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					{
 						const int dir = inside(upR) ? 1 : (inside(downR) ? -1 : 0);
 						if (dir != 0)
-							if (auto* live = dynamic_cast<HE::UITextInput*>(w.tree.find(hot)))
+							if (auto* live = HE::uiCast<HE::UITextInput>(w.tree.find(hot)))
 							{
 								// A read-only field shows its number and does
 								// not let anyone change it — by the arrows any
@@ -4289,7 +4289,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// click. The arrows are here for the same reason the number
 				// field's are — pressing one and holding must not also drop a
 				// selection on the day behind it.
-				if (const auto* dp = dynamic_cast<const HE::UIDatePicker*>(e))
+				if (const auto* dp = HE::uiCast<HE::UIDatePicker>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4297,7 +4297,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					const HE::UIWidgetRect pxr = toPixelRect(r, canvas);
 					const int dir = HE::UIDatePicker::arrowAt(pxr, mouseX, mouseY);
 					if (dir != 0)
-						if (auto* live = dynamic_cast<HE::UIDatePicker*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UIDatePicker>(w.tree.find(hot)))
 						{
 							live->addMonths(dir);
 							m_visualDirty = true;
@@ -4309,7 +4309,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				}
 				// A colour picker: which of its three parts took hold is
 				// decided HERE, once, and held for the whole drag.
-				if (const auto* cp = dynamic_cast<const HE::UIColorPicker*>(e))
+				if (const auto* cp = HE::uiCast<HE::UIColorPicker>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4333,7 +4333,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// A Carousel: an arrow or a dot turns the page at the press.
 				// Anywhere else in it (its page, or anything on the page) the
 				// press may become a swipe, settled when it is let go.
-				const HE::UICarousel* car = dynamic_cast<const HE::UICarousel*>(e);
+				const HE::UICarousel* car = HE::uiCast<HE::UICarousel>(e);
 				w.swipeElem = 0;
 				for (const HE::UIElement* a = e; a && !w.swipeElem; a = w.tree.find(a->parentId))
 					if (a->type() == HE::UIWidgetType::Carousel) w.swipeElem = a->id;
@@ -4351,7 +4351,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					if (to >= 0) { w.swipeElem = 0; turnCarousel(w, hot, to); }
 				}
 				// A Tab Box: the strip switches pages, the rest is the page.
-				else if (const auto* tb = dynamic_cast<const HE::UITabBox*>(e))
+				else if (const auto* tb = HE::uiCast<HE::UITabBox>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4380,7 +4380,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						tb->tabPadding * tabPx, tb->tabHeight * tabPx,
 						labels, tb->fontAtlasKey, mouseX, mouseY);
 					if (hit >= 0 && hit != tb->activeTab)
-						if (auto* live = dynamic_cast<HE::UITabBox*>(w.tree.find(hot)))
+						if (auto* live = HE::uiCast<HE::UITabBox>(w.tree.find(hot)))
 						{
 							live->activeTab = hit;
 							m_visualDirty = true;
@@ -4390,7 +4390,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 						}
 				}
 				// An Accordion: the headings fold, the rest is the section's own.
-				if (const auto* ac = dynamic_cast<const HE::UIAccordion*>(e))
+				if (const auto* ac = HE::uiCast<HE::UIAccordion>(e))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4415,7 +4415,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 							0.0f, ac->headerHeight, ac->spacing, bodies,
 							ac->effectiveMask(n), localY);
 						if (hit >= 0)
-							if (auto* live = dynamic_cast<HE::UIAccordion*>(w.tree.find(hot)))
+							if (auto* live = HE::uiCast<HE::UIAccordion>(w.tree.find(hot)))
 							{
 								const uint32_t was = live->effectiveMask(n);
 								const uint32_t next = HE::UIAccordion::toggledMask(
@@ -4472,7 +4472,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 				// not have. m_focusEditing stays where it is — nothing here is
 				// being edited, and a label that claimed to be would take the
 				// keyboard away from a form it happens to sit in.
-				else if (const auto* lb = dynamic_cast<const HE::UIText*>(e);
+				else if (const auto* lb = HE::uiCast<HE::UIText>(e);
 				         lb && lb->selectionEnabled())
 				{
 					if (w.focusedElem != hot)
@@ -4501,7 +4501,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// so what took the press is the tree itself and no walk up
 					// is needed. It takes the focus for the same reason the list
 					// does — the arrows then step through its rows.
-					if (auto* tv = dynamic_cast<HE::UITreeView*>(w.tree.find(hot)))
+					if (auto* tv = HE::uiCast<HE::UITreeView>(w.tree.find(hot)))
 					{
 						setFocus(w.id, tv->id);
 						float lx = 0.0f, ly = 0.0f;
@@ -4533,8 +4533,8 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 					// B2 and B7 meet in. The hover highlight already walks from
 					// the raw hit for the same reason.
 					const HE::UIElement* onList = firstAncestorWhere(w.tree, isTop ? topHit : 0,
-						[](const HE::UIElement& c) { return dynamic_cast<const HE::UIListView*>(&c) != nullptr; });
-					if (auto* lv = onList ? dynamic_cast<HE::UIListView*>(w.tree.find(onList->id)) : nullptr)
+						[](const HE::UIElement& c) { return HE::uiCast<HE::UIListView>(&c) != nullptr; });
+					if (auto* lv = onList ? HE::uiCast<HE::UIListView>(w.tree.find(onList->id)) : nullptr)
 					{
 						setFocus(w.id, lv->id);
 						// The HEADER first, and instead of the rows. A
@@ -4596,7 +4596,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// ── Slider drag ──────────────────────────────────────────────────────
 		if (w.draggingSlider != 0 && primaryDown)
 		{
-			if (auto* s = dynamic_cast<HE::UISlider*>(w.tree.find(w.draggingSlider)))
+			if (auto* s = HE::uiCast<HE::UISlider>(w.tree.find(w.draggingSlider)))
 			{
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 				const HE::UIWidgetRect r = HE::uiElementRect(w.tree, *s, &canvas);
@@ -4626,7 +4626,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// against the window.
 		if (w.draggingSplit != 0 && primaryDown)
 		{
-			if (auto* sp = dynamic_cast<HE::UISplitter*>(w.tree.find(w.draggingSplit)))
+			if (auto* sp = HE::uiCast<HE::UISplitter>(w.tree.find(w.draggingSplit)))
 			{
 				// The arrows stay for as long as the grab does. A drag runs
 				// ahead of the divider it is moving — the pointer is off the
@@ -4665,7 +4665,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// a cursor that flicks back mid-drag says the grab was lost.
 		if (w.draggingColumn != 0 && primaryDown)
 		{
-			if (auto* lv = dynamic_cast<HE::UIListView*>(w.tree.find(w.draggingColumn)))
+			if (auto* lv = HE::uiCast<HE::UIListView>(w.tree.find(w.draggingColumn)))
 			{
 				m_hoverCursor = HE::UICursor::ResizeWE;
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
@@ -4683,7 +4683,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 		// inside a scaled canvas measures against itself.
 		if (w.draggingColor != 0 && primaryDown)
 		{
-			if (auto* cp = dynamic_cast<HE::UIColorPicker*>(w.tree.find(w.draggingColor)))
+			if (auto* cp = HE::uiCast<HE::UIColorPicker>(w.tree.find(w.draggingColor)))
 			{
 				const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 				const HE::UIWidgetRect r = HE::uiElementRect(w.tree, *cp, &canvas);
@@ -4761,7 +4761,7 @@ bool WidgetManager::processPointer(uint32_t windowId, float vpWidth, float vpHei
 			if (const int sw = std::exchange(w.swipeElem, 0);
 			    sw != 0 && w.pressedElem != 0 && !m_dragAteClick && w.draggingSlider == 0 &&
 			    w.draggingText == 0 && w.draggingSplit == 0 && w.draggingColor == 0)
-				if (const auto* car = dynamic_cast<const HE::UICarousel*>(w.tree.find(sw)))
+				if (const auto* car = HE::uiCast<HE::UICarousel>(w.tree.find(sw)))
 				{
 					const HE::UIWidgetCanvas canvas =
 						resolveCanvas(w.tree, w.windowId, vpWidth, vpHeight);
@@ -5055,7 +5055,7 @@ HE::UITextInput* WidgetManager::focusedTextField(Instance*& outWidget)
 	if (m_focusWidget == 0) return nullptr;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return nullptr;
-	auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem));
+	auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	if (!ti) return nullptr;
 	// Switched off or hidden while it had the focus — by a clip's Enabled or
 	// Visible track, or a script. It takes no keystrokes until it is back, the
@@ -5187,7 +5187,7 @@ bool WidgetManager::hasComposition() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	return ti && !ti->composition.empty();
 }
 
@@ -5490,7 +5490,7 @@ HE::UIText* WidgetManager::focusedSelectableLabel(Instance*& outWidget)
 	if (m_focusWidget == 0) return nullptr;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return nullptr;
-	auto* lb = dynamic_cast<HE::UIText*>(w->tree.find(w->focusedElem));
+	auto* lb = HE::uiCast<HE::UIText>(w->tree.find(w->focusedElem));
 	if (!lb || !lb->selectionEnabled()) return nullptr;
 	// Same reason the field re-clamps: a script, an animation or a component
 	// parameter may have rewritten the text since the last keystroke.
@@ -5527,9 +5527,9 @@ std::string WidgetManager::focusedSelection() const
 	// A label answers this too — copying out of one is the whole point of the
 	// flag, and the clipboard key must not have to ask which of the two it is
 	// standing on.
-	if (const auto* lb = dynamic_cast<const HE::UIText*>(e))
+	if (const auto* lb = HE::uiCast<HE::UIText>(e))
 		return lb->selectionEnabled() ? lb->selectedText() : std::string();
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(e);
+	const auto* ti = HE::uiCast<HE::UITextInput>(e);
 	return ti ? ti->selectedText() : std::string();
 }
 
@@ -5569,7 +5569,7 @@ void WidgetManager::sealFocusedUndoRun()
 {
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return;
-	if (auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem)))
+	if (auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem)))
 		ti->sealUndoRun();
 }
 
@@ -5772,7 +5772,7 @@ WidgetManager::StateSnapshot WidgetManager::captureState() const
 				for (const std::string& p : *props)
 					row.props.emplace_back(p, e.getPropAny(p));
 
-			if (const auto* ti = dynamic_cast<const HE::UITextInput*>(&e))
+			if (const auto* ti = HE::uiCast<HE::UITextInput>(&e))
 				row.caret = static_cast<long long>(ti->caret);
 			// Asked through the same virtual the scrolling itself goes through,
 			// so a scroll box and a list are one case and a container added
@@ -5830,7 +5830,7 @@ int WidgetManager::restoreState(const StateSnapshot& snapshot)
 			++landed;
 		}
 		if (row.caret >= 0)
-			if (auto* ti = dynamic_cast<HE::UITextInput*>(e))
+			if (auto* ti = HE::uiCast<HE::UITextInput>(e))
 			{
 				// Clamped to the text that is actually there now, and moved to a
 				// character boundary: the text may have been restored from the
@@ -5900,7 +5900,7 @@ void WidgetManager::inputSubmit()
 	if (m_focusWidget == 0) return;
 	Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return;
-	auto* ti = dynamic_cast<HE::UITextInput*>(w->tree.find(w->focusedElem));
+	auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	if (!ti) return;
 	const ScriptTarget t = scriptTargetFor(*w, w->focusedElem);
 
@@ -5971,7 +5971,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		fireP(&HorizonCode::Runtime::fireOnClicked);
 		break;
 	case HE::UIWidgetType::CheckBox:
-		if (auto* cb = dynamic_cast<HE::UICheckBox*>(e))
+		if (auto* cb = HE::uiCast<HE::UICheckBox>(e))
 		{
 			cb->checked = !cb->checked;
 			rt().fireOnCheckChanged(target.scriptId, target.elem, cb->checked);
@@ -5980,7 +5980,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 	case HE::UIWidgetType::RadioButton:
 		// On, never off: a group with no answer is not a state a set of radio
 		// buttons has. The others in its group go off inside.
-		if (auto* rb = dynamic_cast<HE::UIRadioButton*>(e))
+		if (auto* rb = HE::uiCast<HE::UIRadioButton>(e))
 			checkRadioButton(w, *rb);
 		break;
 	case HE::UIWidgetType::ComboBox:
@@ -5988,7 +5988,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		// three entries, unusable with twenty, and is not what a dropdown means
 		// anywhere else in computing. The open list belongs to the manager (see
 		// the Dropdown grab) because it hangs outside this element's rect.
-		if (auto* combo = dynamic_cast<HE::UIComboBox*>(e))
+		if (auto* combo = HE::uiCast<HE::UIComboBox>(e))
 			if (!combo->options.empty() && !combo->open)
 			{
 				combo->open = true;
@@ -6007,7 +6007,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 		// Which day, asked at the pointer's LAST position — the release just
 		// happened there, and the press/release pairing above has already made
 		// sure the press was on this element too.
-		if (auto* dp = dynamic_cast<HE::UIDatePicker*>(e))
+		if (auto* dp = HE::uiCast<HE::UIDatePicker>(e))
 		{
 			const HE::UIWidgetCanvas canvas =
 				resolveCanvas(w.tree, w.windowId,m_lastViewportW, m_lastViewportH);
@@ -6051,7 +6051,7 @@ void WidgetManager::activateElement(Instance& w, int elemId)
 // clickable somewhere other than where it is written.
 std::string WidgetManager::linkAtPoint(Instance& w, int elemId, float x, float y) const
 {
-	const auto* t = dynamic_cast<const HE::UIText*>(w.tree.find(elemId));
+	const auto* t = HE::uiCast<HE::UIText>(w.tree.find(elemId));
 	if (!t || !t->richText) return {};
 	const HE::UIWidgetCanvas canvas =
 		resolveCanvas(w.tree, w.windowId,m_lastViewportW, m_lastViewportH);
@@ -6078,7 +6078,7 @@ std::string WidgetManager::linkAtPoint(Instance& w, int elemId, float x, float y
 bool WidgetManager::onKeyboardRoute(const HE::UIElement& e) const
 {
 	if (e.tabIndex > 0) return true;
-	if (const auto* lb = dynamic_cast<const HE::UIText*>(&e))
+	if (const auto* lb = HE::uiCast<HE::UIText>(&e))
 		if (lb->selectionEnabled()) return false;
 	return true;
 }
@@ -6156,7 +6156,7 @@ bool WidgetManager::isSelectingText() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* lb = dynamic_cast<const HE::UIText*>(w->tree.find(w->focusedElem));
+	const auto* lb = HE::uiCast<HE::UIText>(w->tree.find(w->focusedElem));
 	return lb && lb->selectionEnabled();
 }
 
@@ -6173,7 +6173,7 @@ bool WidgetManager::hasFocusedTextField() const
 {
 	const Instance* w = find(m_focusWidget);
 	if (!w || w->focusedElem == 0) return false;
-	const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	// Editable OR selectable: a read-only field still takes the arrows to move
 	// its selection and Ctrl+C to copy out of it, so it owns the keyboard just
 	// as much as one being typed into. A field that is neither is inert and
@@ -6190,7 +6190,7 @@ bool WidgetManager::hasFocusedTextField() const
 void WidgetManager::pickDropdownOption(int widgetId, int elemId, int index)
 {
 	Instance* w = find(widgetId);
-	auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(elemId)) : nullptr;
+	auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(elemId)) : nullptr;
 	if (!cb || index < 0 || index >= static_cast<int>(cb->options.size())) return;
 	const bool menu = cb->type() == HE::UIWidgetType::ContextMenu;
 	if (!menu && cb->selectedIndex == index) return;
@@ -6204,7 +6204,7 @@ void WidgetManager::pickDropdownOption(int widgetId, int elemId, int index)
 bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, float vpHeight,
                                       float px, float py)
 {
-	auto* menu = dynamic_cast<HE::UIContextMenu*>(w.tree.find(menuElem));
+	auto* menu = HE::uiCast<HE::UIContextMenu>(w.tree.find(menuElem));
 	if (!menu || menu->open || menu->options.empty()) return false;
 	if (!HE::uiElementEffectiveEnabled(w.tree, *menu) || !HE::uiElementEffectiveVisible(w.tree, *menu))
 		return false;
@@ -6227,7 +6227,7 @@ bool WidgetManager::openContextMenuAt(Instance& w, int menuElem, float vpWidth, 
 
 bool WidgetManager::turnCarousel(Instance& w, int carouselElem, int page)
 {
-	auto* car = dynamic_cast<HE::UICarousel*>(w.tree.find(carouselElem));
+	auto* car = HE::uiCast<HE::UICarousel>(w.tree.find(carouselElem));
 	const int count = car ? HE::uiChildCountOf(w.tree, carouselElem) : 0;
 	if (!car || page < 0 || page >= count || page == car->page(count)) return false;
 	car->activeTab = page;
@@ -6248,7 +6248,7 @@ bool WidgetManager::showToast(int widgetId, const std::string& toastName, const 
 {
 	Instance* w = find(widgetId);
 	const int elem = w ? elementIdByName(widgetId, toastName) : 0;
-	auto* toast = elem != 0 ? dynamic_cast<HE::UIToast*>(w->tree.find(elem)) : nullptr;
+	auto* toast = elem != 0 ? HE::uiCast<HE::UIToast>(w->tree.find(elem)) : nullptr;
 	if (!toast) return false;
 	toast->show(text);
 	// Said here and not left to the next tick: an application that only draws
@@ -6275,7 +6275,7 @@ HE::UIComboBox* WidgetManager::openDropdown(Instance** owner)
 	if (!hasOpenDropdown()) return nullptr;
 	Instance* w = find(m_grabs.back().widget);
 	if (!w) return nullptr;
-	auto* cb = dynamic_cast<HE::UIComboBox*>(w->tree.find(m_grabs.back().elem));
+	auto* cb = HE::uiCast<HE::UIComboBox>(w->tree.find(m_grabs.back().elem));
 	if (cb && owner) *owner = w;
 	return cb;
 }
@@ -6309,7 +6309,7 @@ bool WidgetManager::activateFocused()
 	// the keyboard — this is the confirmation that does, and until it comes the
 	// arrows and Tab still belong to the form, which is what stops the tab order
 	// from dying in the first search box it walks into.
-	if (const auto* ti = dynamic_cast<const HE::UITextInput*>(w->tree.find(w->focusedElem));
+	if (const auto* ti = HE::uiCast<HE::UITextInput>(w->tree.find(w->focusedElem));
 	    ti && (ti->editable || ti->selectable))
 	{
 		m_focusEditing = true;
@@ -6317,7 +6317,7 @@ bool WidgetManager::activateFocused()
 	}
 	// A range slider switches which of its two handles the arrows move: the
 	// only way to the lower one without a mouse.
-	if (auto* rs = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem)); rs && rs->range)
+	if (auto* rs = HE::uiCast<HE::UISlider>(w->tree.find(w->focusedElem)); rs && rs->range)
 	{
 		rs->lowActive = !rs->lowActive;
 		return true;
@@ -6325,7 +6325,7 @@ bool WidgetManager::activateFocused()
 	// A list opens its picked row rather than clicking itself. Deliberately NOT
 	// in activateElement: that one also runs on every pointer release, and a
 	// list where a single click both picks and opens is a list you cannot browse.
-	if (auto* lv = dynamic_cast<HE::UIListView*>(w->tree.find(w->focusedElem)))
+	if (auto* lv = HE::uiCast<HE::UIListView>(w->tree.find(w->focusedElem)))
 	{
 		const int item = lv->firstSelected();
 		if (item < 0) return false;
@@ -6334,7 +6334,7 @@ bool WidgetManager::activateFocused()
 		return true;
 	}
 	// …and a tree opens its picked NODE, for the same reason.
-	if (auto* tv = dynamic_cast<HE::UITreeView*>(w->tree.find(w->focusedElem)))
+	if (auto* tv = HE::uiCast<HE::UITreeView>(w->tree.find(w->focusedElem)))
 	{
 		if (tv->selected < 0 || tv->selected >= tv->nodeCount()) return false;
 		const ScriptTarget t = scriptTargetFor(*w, tv->id);
@@ -6361,8 +6361,8 @@ bool WidgetManager::activateAtPointer(float vpWidth, float vpHeight,
 		const HE::UIWidgetCanvas canvas = resolveCanvas(w.tree, w.windowId,vpWidth, vpHeight);
 		for (auto& ep : w.tree.elements)
 		{
-			auto* lv = dynamic_cast<HE::UIListView*>(ep.get());
-			auto* tv = dynamic_cast<HE::UITreeView*>(ep.get());
+			auto* lv = HE::uiCast<HE::UIListView>(ep.get());
+			auto* tv = HE::uiCast<HE::UITreeView>(ep.get());
 			if (!lv && !tv) continue;
 			const HE::UIElement& e = *ep;
 			if (!HE::uiElementEffectiveVisible(w.tree, e)) continue;
@@ -6475,7 +6475,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 	// whatever is below the list, so a list is not a place the keyboard gets
 	// stuck in.
 	if (w->focusedElem != 0 && (dir == NavDir::Up || dir == NavDir::Down))
-		if (auto* lv = dynamic_cast<HE::UIListView*>(w->tree.find(w->focusedElem));
+		if (auto* lv = HE::uiCast<HE::UIListView>(w->tree.find(w->focusedElem));
 		    lv && lv->itemCount > 0 && lv->selectionMode != 0)
 		{
 			const int cur  = lv->firstSelected();
@@ -6504,7 +6504,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 	// years, and a tree that takes only two of the keys is one you have to reach
 	// for the mouse to fold.
 	if (w->focusedElem != 0)
-		if (auto* tv = dynamic_cast<HE::UITreeView*>(w->tree.find(w->focusedElem)))
+		if (auto* tv = HE::uiCast<HE::UITreeView>(w->tree.find(w->focusedElem)))
 		{
 			const std::vector<int> rows = tv->visibleRows();
 			const auto& ns = tv->nodes();
@@ -6551,7 +6551,7 @@ bool WidgetManager::navigate(NavDir dir, float vpWidth, float vpHeight)
 	// focus on — that is what those keys mean while a slider has the focus.
 	// A vertical one takes up/down the same way, and left/right move on.
 	if (w->focusedElem != 0)
-		if (auto* s = dynamic_cast<HE::UISlider*>(w->tree.find(w->focusedElem));
+		if (auto* s = HE::uiCast<HE::UISlider>(w->tree.find(w->focusedElem));
 		    s && (s->vertical ? (dir == NavDir::Up || dir == NavDir::Down)
 		                      : (dir == NavDir::Left || dir == NavDir::Right)))
 		{
@@ -7208,7 +7208,7 @@ void WidgetManager::drawOpenDropdown(float vpWidth, float vpHeight,
 	if (m_grabs.empty() || m_grabs.back().kind != Grab::Kind::Dropdown) return;
 	const Grab g = m_grabs.back();
 	Instance* w = find(g.widget);
-	auto* cb = w ? dynamic_cast<HE::UIComboBox*>(w->tree.find(g.elem)) : nullptr;
+	auto* cb = w ? HE::uiCast<HE::UIComboBox>(w->tree.find(g.elem)) : nullptr;
 	if (!w || !cb || cb->options.empty()) return;
 
 	const HE::UIWidgetCanvas canvas = resolveCanvas(w->tree, w->windowId,vpWidth, vpHeight);
