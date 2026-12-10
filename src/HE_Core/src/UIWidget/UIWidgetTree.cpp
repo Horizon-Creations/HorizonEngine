@@ -1220,11 +1220,20 @@ struct UILayoutScope::Impl
     // which is how auto-size borrows the memo between two of its own writes.
     std::vector<LayoutMemo>             memo;
     std::unordered_map<int, GridSolved> grids;   // by the grid's element index
+    std::unordered_map<int, uint32_t>   gridAt;  // stamp each grid was solved at
     uint32_t                            gen = 0;
+    // Forgetting PART of the memo (auto-size wrote one size): the subtree under
+    // an element is stale when its `dirtyAt` is newer than an entry's `at`.
+    // Checked lazily up the parent chain, and only once anything is dirty, so
+    // marking is O(1) however big the subtree is.
+    std::vector<uint32_t>               dirtyAt;   // by element index
+    std::vector<uint32_t>               memoAt;    // stamp each memo entry was started at
+    std::vector<int>                    parentIdx; // by element index, -1 = none
+    uint32_t                            stamp = 0, lastDirty = 0;
     // Auto-size's borrowed values, still true of the tree (see memoizeValues).
     bool                                kept = false;
 
-    void forgetValues() { ++gen; grids.clear(); }
+    void forgetValues() { ++gen; grids.clear(); gridAt.clear(); }
 };
 
 namespace
@@ -1330,6 +1339,26 @@ namespace
         return memoIn(*s, e);
     }
 
+    // True when element `i` or one above it was marked dirty after `at`.
+    bool staleSince(const UILayoutScope::Impl& s, int i, uint32_t at)
+    {
+        if (at > s.lastDirty || s.dirtyAt.empty()) return false;
+        for (std::size_t guard = 0; i >= 0 && guard <= s.elems.size(); ++guard)
+        {
+            if (s.dirtyAt[static_cast<std::size_t>(i)] > at) return true;
+            i = s.parentIdx[static_cast<std::size_t>(i)];
+        }
+        return false;
+    }
+
+    // Only reached while auto-size has marked something dirty.
+    void restartIfStale(UILayoutScope::Impl& s, int i, LayoutMemo& m)
+    {
+        uint32_t& at = s.memoAt[static_cast<std::size_t>(i)];
+        if (!m.have) at = s.stamp;   // nothing in it yet: it starts now
+        else if (staleSince(s, i, at)) { m = LayoutMemo{}; m.gen = s.gen; at = s.stamp; }
+    }
+
     LayoutMemo* memoIn(UILayoutScope::Impl& s, const UIElement& e)
     {
         const int i = scopedIndexOf(s, e.id);
@@ -1337,7 +1366,12 @@ namespace
         // up) shares nothing with the table.
         if (i < 0 || s.elems[static_cast<std::size_t>(i)] != &e) return nullptr;
         LayoutMemo& m = s.memo[static_cast<std::size_t>(i)];
-        if (m.gen != s.gen) { m = LayoutMemo{}; m.gen = s.gen; }
+        if (m.gen != s.gen)
+        {
+            m = LayoutMemo{}; m.gen = s.gen;
+            if (!s.memoAt.empty()) s.memoAt[static_cast<std::size_t>(i)] = s.stamp;
+        }
+        else if (s.lastDirty != 0) restartIfStale(s, i, m);
         return &m;
     }
 
@@ -1354,9 +1388,17 @@ namespace
         UILayoutScope::Impl& s = *activeScope(tree);
         const int i = scopedIndexOf(s, grid.id);
         auto it = s.grids.find(i);
+        if (it != s.grids.end() && s.lastDirty != 0 && staleSince(s, i, s.gridAt[i]))
+        { s.grids.erase(it); it = s.grids.end(); }
         // Solved BEFORE it goes into the map: the solve asks for the grid's own
         // rect, which may solve an enclosing grid and insert that one first.
-        if (it == s.grids.end()) it = s.grids.emplace(i, solveGrid(tree, grid, canvas)).first;
+        if (it == s.grids.end())
+        {
+            const uint32_t at = s.stamp;
+            GridSolved g = solveGrid(tree, grid, canvas);
+            it = s.grids.insert_or_assign(i, std::move(g)).first;
+            s.gridAt[i] = at;
+        }
         return &it->second;
     }
 }
@@ -1451,6 +1493,7 @@ void UILayoutScope::memoizeValues(bool reuseAutoSize)
     m_impl->kept = false;
     m_impl->values = true;
     if (reuse) return;
+    m_impl->lastDirty = 0;   // every entry starts over below; nothing is stale
     m_impl->memo.assign(m_impl->elems.size(), LayoutMemo{});
     m_impl->forgetValues();
 }
@@ -1480,6 +1523,15 @@ namespace
             s->values = true;
             s->memo.assign(s->elems.size(), LayoutMemo{});
             s->forgetValues();
+            // Only auto-size marks parts dirty, so only it needs the parents.
+            const std::size_t n = s->elems.size();
+            s->dirtyAt.assign(n, 0u);
+            s->memoAt.assign(n, 0u);
+            s->stamp = s->lastDirty = 0;
+            s->parentIdx.assign(n, -1);
+            for (std::size_t i = 0; i < n; ++i)
+                if (const UIElement* e = s->elems[i]; e && e->parentId != 0)
+                    s->parentIdx[i] = scopedIndexOf(*s, e->parentId);
         }
         ~BorrowedMemo()
         {
@@ -1490,9 +1542,25 @@ namespace
             s->values = false;
             s->kept = true;
         }
-        // A size was written: if it changed, nothing remembered can be trusted.
-        void wrote(float before, float after) const
-        { if (s && before != after) s->forgetValues(); }
+        // `e`'s size was written. If it changed, what depends on it is forgotten:
+        // its own subtree (anchored to its rect), and when its parent lays its
+        // children out, the parent's whole subtree (the siblings move). Nothing
+        // above or beside that reads a child's size — a container that sizes
+        // itself to its content writes that size later, through here as well.
+        // Forgetting everything instead made the first frame of a new widget,
+        // where nearly every text measures itself, quadratic.
+        void wrote(const UIElement& e, float before, float after) const
+        {
+            if (!s || before == after) return;
+            int root = scopedIndexOf(*s, e.id);
+            if (root < 0 || s->elems[static_cast<std::size_t>(root)] != &e)
+            { s->forgetValues(); return; }   // not this tree's element: play safe
+            if (const int pi = s->parentIdx[static_cast<std::size_t>(root)];
+                pi >= 0 && s->elems[static_cast<std::size_t>(pi)]->laysOutChildren())
+                root = pi;
+            s->dirtyAt[static_cast<std::size_t>(root)] = ++s->stamp;
+            s->lastDirty = s->stamp;
+        }
     };
 }
 
@@ -1947,8 +2015,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         const int axes = e->autoSizedAxes();
         if (axes & UIElement::kAxisX) e->sizeX = held(*e, e->sizeX, true);
         if (axes & UIElement::kAxisY) e->sizeY = held(*e, e->sizeY, false);
-        memo.wrote(wasX, e->sizeX);
-        memo.wrote(wasY, e->sizeY);
+        memo.wrote(*e, wasX, e->sizeX);
+        memo.wrote(*e, wasY, e->sizeY);
     }
 
     // Then the containers that size themselves to what is in them, INNERMOST
@@ -1985,7 +2053,7 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
             uiElementUnitScale(tree, *wb, wus, wvs, canvas);
             const float wasY = wb->sizeY;
             wb->sizeY = held(*wb, content / std::max(1e-4f, wvs) + wb->insetTop() + wb->insetBottom(), false);
-            memo.wrote(wasY, wb->sizeY);
+            memo.wrote(*wb, wasY, wb->sizeY);
             continue;
         }
         // A grid is measured by its TRACKS. Fixed and `auto` ones add up;
@@ -2000,8 +2068,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
             const float wasX = gr->sizeX, wasY = gr->sizeY;
             gr->sizeX = held(*gr, sg.contentW / std::max(1e-4f, gus) + gr->insetLeft() + gr->insetRight(), true);
             gr->sizeY = held(*gr, sg.contentH / std::max(1e-4f, gvs) + gr->insetTop() + gr->insetBottom(), false);
-            memo.wrote(wasX, gr->sizeX);
-            memo.wrote(wasY, gr->sizeY);
+            memo.wrote(*gr, wasX, gr->sizeX);
+            memo.wrote(*gr, wasY, gr->sizeY);
             continue;
         }
         const bool  vert = box->stacksVertically();
@@ -2027,8 +2095,8 @@ void uiApplyAutoSize(UIWidgetTree& tree, const UIWidgetCanvas* canvas, float fon
         const float wasX = box->sizeX, wasY = box->sizeY;
         box->sizeX = held(*box, w, true);
         box->sizeY = held(*box, h, false);
-        memo.wrote(wasX, box->sizeX);
-        memo.wrote(wasY, box->sizeY);
+        memo.wrote(*box, wasX, box->sizeX);
+        memo.wrote(*box, wasY, box->sizeY);
     }
 }
 

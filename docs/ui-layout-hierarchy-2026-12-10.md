@@ -92,3 +92,15 @@ Alle Kürzel des Designers stehen gesammelt in [ui-designer-shortcuts.md](ui-des
   layout-questions 0,40 → 0,32. Gegenüber vor Runde 1: extract 1,34 → 0,58 (-57 %).
 * Bekannt, nicht geändert: erster Frame eines neuen Widgets ist O(n²), weil jede geänderte
   Textgröße in Auto-Size das ganze Memo verwirft (1550 Verwerfungen im Bench, nur beim Laden).
+
+## Nachtrag 3: erster Frame eines neuen Widgets
+
+* Auto-Size verwirft bei einer geänderten Größe nicht mehr das ganze Memo, sondern markiert nur den
+  Teilbaum (das Element, oder den Container, wenn er seine Kinder anordnet) mit einem Stempel
+  (`dirtyAt`, O(1)). Veraltete Einträge werden lazy über die Elternkette erkannt (`staleSince`,
+  `memoAt`, `gridAt`), nur solange `lastDirty != 0`.
+* Bench (erster Frame, Auto-Size auf frischer Kopie): 5,05 → 3,6 ms. Rest ist inhärent bei
+  sequenzieller Semantik (300 Texte in einer Box: jede Box-Neuberechnung O(n); Grid mit auto-Spalte
+  wird pro geändertem Text neu gelöst).
+* Linux-Wandzeit: processPointer/Layout-Abfragen im Bench ~10-15 % langsamer gegenüber aa8bd755, obwohl
+  callgrind nur +2 % Instruktionen und gleiche Cache-Misses zeigt (Code-Layout?). Auf Windows/Mac prüfen.

@@ -427,6 +427,22 @@ TEST_CASE("UI layout scope: frame cost of an application shell" * doctest::skip(
     // tables only, as extract runs it), then every question the draw asks of
     // every element, memoized. The rest of extract is the elements drawing.
     const HE::UIWidgetCanvas canvas = HE::uiResolveCanvas(tree, 1920.0f, 1080.0f);
+    // The FIRST frame of a freshly loaded widget: every auto-sized element
+    // measures itself for the first time, so nearly every size changes.
+    double firstMs = 0.0;
+    const int firsts = 5;
+    for (int f = 0; f < firsts; ++f)
+    {
+        HE::UIWidgetTree fresh = tree;
+        const auto t1 = std::chrono::steady_clock::now();
+        {
+            HE::UILayoutScope scope(fresh, &canvas);
+            HE::uiApplyAutoSize(fresh, &canvas, 1.0f);
+            HE::uiUpdateScrollExtents(fresh);
+        }
+        firstMs += msSince(t1, firsts);
+    }
+    std::printf("[ui-layout-bench] first-frame autosize=%.3f ms\n", firstMs);
     t0 = std::chrono::steady_clock::now();
     for (int f = 0; f < frames; ++f)
     {
