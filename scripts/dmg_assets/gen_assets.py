@@ -162,6 +162,14 @@ THEMES = {
     "nimbus": ([(0.0, (22, 30, 44)), (0.38, (46, 60, 78)),
                 (0.70, (96, 114, 134)), (1.0, (176, 190, 202))],
                (190, 210, 228), 120, 0, (196, 210, 222)),
+    # 0.8.0 "Equinox" — the seasons release: the sun on the horizon on the day that
+    # holds as much night as day. Night above (deep blue, a few stars still out),
+    # day below (a warm, level band of gold at the horizon), and a calm lavender
+    # between them where the two meet. The glow is a low sun that has not risen yet.
+    "equinox": ([(0.0, (14, 24, 58)), (0.42, (58, 66, 116)),
+                 (0.70, (176, 140, 132)), (0.88, (232, 182, 128)),
+                 (1.0, (250, 222, 170))],
+                (255, 214, 150), 170, 35, (252, 220, 164)),
 }
 
 # Themes listed here also get northern-lights curtains over the sky. The base

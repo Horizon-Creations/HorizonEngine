@@ -7,7 +7,7 @@ zwei Stellen sichtbar:
 - **App-Titel / About**: z. B. `Horizon Engine 0.3.0 „Aurora"`
 - **DMG-Installer-Look**: jeder Codename hat ein passendes Hintergrund-Theme
   (`scripts/dmg_assets/gen_assets.py`). Vorhanden: `twilight`, `midnight`,
-  `sunrise`, `aurora`, `alpenglow`, `parhelion`, `nimbus`. Geplant: `sunset`, `solar-eclipse`.
+  `sunrise`, `aurora`, `alpenglow`, `parhelion`, `nimbus`, `equinox`. Geplant: `sunset`, `solar-eclipse`.
 
 ---
 
@@ -24,6 +24,7 @@ zwei Stellen sichtbar:
 | **0.4.0** | **Alpenglow** | Charakter-Release: Animations-State-Machines + Sync-Graphen, Kamera-Rig, Gamepad, HorizonCode-Vererbung, Anti-Aliasing, volumetrische Wolken, Startfenster + Marken-Theme | `alpenglow` ✅ |
 | **0.5.0** | **Parhelion** ✅ | Welt-Release: Mehrfachauswahl, Prefab-Links mit Overrides, Sequencer, Assimp-Import, Terrain-Heightmap + Foliage, Submeshes/Material-Slots, Schatten + Material-Graph auf D3D11/D3D12/Vulkan, TAA auf Metal+GL, HorizonCode-Debugging, Apps Welle 2 | `parhelion` ✅ |
 | **0.7.0** | **Nimbus** ✅ | Wetter-Release: Wetter-Panel mit Regen, Schnee und Gewitter samt Sounds, wetterabhängige Pfützen und Schnee im Material, Auto-Landschaftsmaterial mit echten Texturen, EngineContent-Bibliothek per SFTP | `nimbus` ✅ |
+| **0.8.0** | **Equinox** ✅ | Jahreszeiten- und Welt-Release: eine Landschaft im Weltmaßstab (100 × 100 km, Kachel-Streaming, Seen, Pfade), vier Jahreszeiten für Himmel und Landschaft per Script, volumetrischer Nebel, 3D-Wolken, Upscaling (FSR/DLSS/XeSS/MetalFX), Widget-System, Engine-API `Engine::<Modul>` | `equinox` ✅ |
 
 Ein Patch behält den Codenamen seines Minor-Release — der Name gehört zu 0.3,
 nicht zu 0.3.x. Was ein Patch trotzdem braucht, ist der Versions-Bump selbst:
@@ -73,7 +74,8 @@ Abend/Nacht über; **dramatische Himmelsereignisse** sind den großen Meilenstei
 | Rest der 0.x     | 0.4 *(vergeben)*    | **Alpenglow** ✅    | rosa Bergleuchten — der Charakter-Release   | `alpenglow` ✅   |
 | Rest der 0.x     | 0.5 *(vergeben)*    | **Parhelion** ✅    | Nebensonne — der Welt-Release (Licht durch Material/Schatten-Pipelines) | `parhelion` ✅   |
 | Rest der 0.x     | 0.7 *(vergeben)*    | **Nimbus** ✅       | Regenwolke — der Wetter-Release            | `nimbus` ✅      |
-| Rest der 0.x     | 0.8+                | **Daybreak**, **Morning Star** | Morgen-Pool weiterzählen        | (neu anlegen)    |
+| Rest der 0.x     | 0.8 *(vergeben)*    | **Equinox** ✅      | Tagundnachtgleiche — der Jahreszeiten-Release | `equinox` ✅     |
+| Rest der 0.x     | 0.9+                | **Daybreak**, **Morning Star** | Morgen-Pool weiterzählen        | (neu anlegen)    |
 | Erstes Stable    | **1.0**             | **Golden Hour**     | warmes, reifes Licht — alle Plattformen da | sunset (geplant) |
 | Reifer Höhepunkt | 2.0                 | **Zenith**          | Sonne am höchsten — Leistungs-/Feature-Peak| (neu: „day")     |
 | Übergang         | 2.x                 | **Sunset**          | Abendlicht                                  | `sunset` (geplant)|
@@ -100,7 +102,7 @@ Abend/Nacht über; **dramatische Himmelsereignisse** sind den großen Meilenstei
 ### ☀️ Tag / Sonne  (reife, leistungsstarke Releases)
 - **Zenith** — Sonnenhöchststand; ideal für einen Peak/Major
 - **Solstice** — Sonnenwende (längster Tag)
-- **Equinox** — Tagundnachtgleiche → „Balance", gut für ein besonders stabiles Release
+- **Equinox** ✅ — Tagundnachtgleiche → „Balance"; 0.8.0, der Jahreszeiten-Release
 - **Meridian**
 - **High Noon**
 - **Corona** ★ — Sonnenkorona (auch Eclipse-Bezug)

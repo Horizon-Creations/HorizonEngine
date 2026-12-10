@@ -10029,8 +10029,14 @@ void EditorApplication::dumpFrameHeadless()
 	for (int i = 0; i < settleFrames; ++i)
 	{
 		if (i == settleFrames / 2) dumpGroundMidRun(false);
+		const uint32_t pagesBefore = dumpRvtPages;
+		const auto frameStart = std::chrono::steady_clock::now();
 		if (dumpRvt) dumpRvtTick();
 		r->Render();
+		// With HE_DUMP_SEASONTO: what the season switch costs, frame by frame (pages painted again, wall time of tick + frame).
+		if (std::getenv("HE_DUMP_SEASONTO") && i >= settleFrames / 2 && dumpRvtPages != pagesBefore)
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SEASONTO frame %d: %u page(s) painted, %.2f ms", i, dumpRvtPages - pagesBefore,
+			            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameStart).count());
 		// HE_DUMP_SETTLEMS: a pause after each settle frame, so material pipelines that build in the
 		// background (a freshly registered graph material) are ready for the captured frame.
 		if (const char* sm = std::getenv("HE_DUMP_SETTLEMS"); sm && *sm)

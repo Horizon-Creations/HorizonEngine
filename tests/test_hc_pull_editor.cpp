@@ -27,6 +27,12 @@ namespace
 		def.fields = { score, name };
 		HE::TypeRegistry::instance().registerStruct(def);
 	}
+	// The registry is process-wide: a Stats left behind collides with test_type_registry's own "Stats".
+	struct StatsType
+	{
+		StatsType() { registerStats(); }
+		~StatsType() { HE::TypeRegistry::instance().removeType(kStats); }
+	};
 
 	Variable intTarget(const char* src, const char* var, const char* member = "")
 	{
@@ -50,7 +56,7 @@ namespace
 
 TEST_CASE("Pull editor: only public instance variables are offered, each with its fit")
 {
-	registerStats();
+	const StatsType stats;
 	const Graph gi = giGraph();
 	const auto vars = HcPull::publicVariables(gi);
 	REQUIRE(vars.size() == 4);   // Hidden is private
@@ -69,7 +75,7 @@ TEST_CASE("Pull editor: only public instance variables are offered, each with it
 
 TEST_CASE("Pull editor: the status line says what the runtime would warn")
 {
-	registerStats();
+	const StatsType stats;
 	const auto vars = HcPull::publicVariables(giGraph());
 
 	HcPull::Status ok = HcPull::check(intTarget(kPullFromGameInstance, "Run", "Score"), &vars);
@@ -109,7 +115,7 @@ TEST_CASE("Pull editor: the status line says what the runtime would warn")
 
 TEST_CASE("Bind To editor: the reference source — its list, its class, its status line")
 {
-	registerStats();
+	const StatsType stats;
 	Graph owner;
 	Variable target; target.name = "Target"; target.type = PinType::Ref;
 	target.className = "Classes/Enemy.hasset";
@@ -157,7 +163,7 @@ TEST_CASE("Bind To editor: the reference source — its list, its class, its sta
 
 TEST_CASE("Pull editor: Add to Target writes what is missing, and nothing else")
 {
-	registerStats();
+	const StatsType stats;
 	SUBCASE("a plain variable is added with the target's shape and default")
 	{
 		Graph gi = giGraph();

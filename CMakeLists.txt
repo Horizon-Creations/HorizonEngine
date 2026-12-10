@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(HorizonEngine VERSION 0.7.0 LANGUAGES CXX)
+project(HorizonEngine VERSION 0.8.0 LANGUAGES CXX)
 
 # CMP0135 (CMake >= 3.24): archives fetched via FetchContent URL get the
 # extraction time as file timestamp instead of the archive's own, so a changed
@@ -1070,7 +1070,7 @@ endfunction()
 # FORCE so editing this line always wins over a value already stored in the CMake
 # cache — without it, a reconfigure keeps the old cached codename (the version from
 # project() updates, but the codename would silently stay stale).
-set(HE_VERSION_CODENAME "Nimbus" CACHE STRING "Sky-themed codename for this release" FORCE)
+set(HE_VERSION_CODENAME "Equinox" CACHE STRING "Sky-themed codename for this release" FORCE)
 # The commit this build comes from, for the log's Build line: a bug report with only a build
 # time cannot say which side of a fix the package is on. Read at configure time, so a local
 # build shows the commit it was last configured at; CI configures fresh. "unknown" without git.

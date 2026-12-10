@@ -245,6 +245,10 @@ namespace HE::landscape
     // landscape entity's overrides): what the page views, the consumer and the RVT-free stand-in are cut from. `key` changes
     // whenever the result would; 0 = the material is not there or has no graph.
     uint64_t tileGroundKey(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc);
+    // The material whose graph `material` is drawn from: itself, or for a material instance (it has no graph of its own) its
+    // parent, followed up to 8 levels; the instance's parameters and switches go on top (tileGroundGraph). Null = no graph
+    // (a packaged material). The pointer lives until the next asset load.
+    const MaterialAsset* groundGraphSource(ContentManager& cm, const HE::UUID& material);
     // Seasons (Thema 330 step 5): a material that calls MF_Season paints the season of the moment into its pages (the page
     // paint reads the live lighting block). The season is rounded to 1/16 of a step: a change of that repaints the pages, so a
     // fade costs at most 16 repaints per season and a hard switch one. 0 = the material reads no season (or there is no sky).

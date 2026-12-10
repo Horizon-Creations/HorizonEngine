@@ -2054,14 +2054,29 @@ std::string MaterialShaderLibrary::landscapeFragmentSource(const std::string& gl
             // top. For the auto landscape (the one with the snow above); whether it follows the season is the extractor's call
             // (weather2.z stays 0 otherwise). The rock rule (Rock Slope / Blend) comes from weather2.w, not from the shader's
             // parameters: with RVT the ground drawn here only samples the pages and has neither the rule nor the Season node.
+            // The painted layers of weight page 0 follow too: Grass (G) reads the same role as the automatic ground, so the same
+            // factor; Dirt (B) is tinted in every group with seasons (autoLandscapeSeasonLayout), kAutoLandscapeSeasonTint by
+            // MF_Season's weights from weather2.y (summer is white). Rock stays; Path (page 1) is Dirt pulled to its tone, left as baked.
+            std::string dirtTint;
+            for (int k = 0; k < kAutoLandscapeSeasonCount; ++k)
+            {
+                char buf[96];
+                std::snprintf(buf, sizeof(buf), "%sheSw[%d] * vec3(%.3f, %.3f, %.3f)", k ? " + " : "", k,
+                              kAutoLandscapeSeasonTint[k][0], kAutoLandscapeSeasonTint[k][1], kAutoLandscapeSeasonTint[k][2]);
+                dirtTint += buf;
+            }
             const std::string season = snow.empty() ? std::string()
                 : "if (heLight.weather2.z > 0.0) { uint heQ = floatBitsToUint(heLight.weather2.z); "
                   "vec3 heT = exp2(vec3(float((heQ >> 14u) & 127u), float((heQ >> 7u) & 127u), float(heQ & 127u)) * (6.0 / 127.0) - 3.0); "
                   "uint heR = floatBitsToUint(heLight.weather2.w); float heRs = float((heR >> 10u) & 1023u) / 1023.0; "
-                  "float heG = (1.0 - smoothstep(heRs, heRs + max(float(heR & 1023u) / 1023.0, 1e-3), 1.0 - normalize(vNormal).y)) "
-                  "* heLsWeight(vec2(vUV.x / 3.0, vUV.y)).r "
+                  "vec4 heW = heLsWeight(vec2(vUV.x / 3.0, vUV.y)); "
+                  "float heS = heLight.weather2.y > 0.0 ? mod(heLight.weather2.y - 1.0, 4.0) : 1.0; "
+                  "vec4 heSw = abs(vec4(heS) - vec4(0.0, 1.0, 2.0, 3.0)); heSw = max(vec4(0.0), vec4(1.0) - min(heSw, vec4(4.0) - heSw)); "
                   // the height snow baked into the image is the material's Snow Color and stays as it is
-                  "* smoothstep(0.03, 0.15, distance(heFar.rgb, " + col + ")); heFar.rgb *= mix(vec3(1.0), heT, heG); } ";
+                  "float heK = smoothstep(0.03, 0.15, distance(heFar.rgb, " + col + ")); "
+                  "float heG = ((1.0 - smoothstep(heRs, heRs + max(float(heR & 1023u) / 1023.0, 1e-3), 1.0 - normalize(vNormal).y)) "
+                  "* heW.r + heW.g) * heK; float heD = heW.b * heK; "
+                  "heFar.rgb *= vec3(1.0 - heG - heD) + heT * heG + (" + dirtTint + ") * heD; } ";
             const std::string body = gbuffer
                 ? "    { vec4 heFar; if (heLsFar(heFar)) { " + season + snow + "oGB0 = vec4(heFar.rgb, 0.0); "
                   "oGB1 = vec4(heOctEncode(normalize(vNormal)) * 0.5 + 0.5, 0.9, 0.5); oGB2 = vec4(0.0, 0.0, 0.0, heFar.a); "
