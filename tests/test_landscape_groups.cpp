@@ -20,6 +20,7 @@
 #include <Trails/TrailClipmap.h>
 #include <MaterialGraph/WeatherMaterialFunctions.h>
 #include <MaterialGraph/SeasonMaterialFunctions.h>
+#include <HorizonScene/RvtLandscape.h>
 #include <Renderer/IRenderer.h>
 #include <material/MaterialShaderBake.h>
 #include <material/MaterialShaderLibrary.h>
@@ -431,6 +432,48 @@ TEST_CASE("The shipped mix material is exactly what the builder makes")
 	              "re-run: landscape_tex_gen EditorDeps/EngineContent/Materials --mix --from <dir>");
 	CHECK(m->graphLayerNames == HE::matLandscapeLayerNames(HE::kAutoLandscapePaintLayerNames));
 	REQUIRE(!m->customShaderFragGlsl.empty());
+}
+
+TEST_CASE("Tile RVT: a material instance on the tile landscape is cut from its parent's graph")
+{
+	// An instance has no graph of its own. The tile RVT read it as 'no graph': no pages, and the ground drew the RVT shader the
+	// instance copied from its parent without any page (flat white). Its parent's graph, its own values and switches on top.
+	const std::filesystem::path root = std::filesystem::path(HE_EDITOR_DEPS_DIR) / "EngineContent";
+	ContentManager cm((root / "Materials").string());
+	cm.setEngineContentRoot(root.string());
+	const HE::AutoLandscapeGroup& group = HE::autoLandscapeGroup(AutoLandscapeGroupId::Grassland);
+	const HE::UUID parentId = cm.loadAsset(group.materialPath);
+	REQUIRE(parentId == group.materialId);
+	MaterialAsset inst;
+	inst.type = HE::AssetType::Material;
+	inst.name = "GrasslandInstance";
+	inst.parentMaterialPath       = group.materialPath;
+	inst.graphParamNames          = { HE::kAutoLandscapeParamSnowHeight };
+	inst.shaderParamData          = { 123.0f, 0.0f, 0.0f, 0.0f };
+	inst.instanceOverriddenParams = { HE::kAutoLandscapeParamSnowHeight };
+	inst.instanceSwitchNames      = { HE::kAutoLandscapeSwitchBombing };
+	inst.instanceSwitchValues     = { 0 };
+	const HE::UUID instId = cm.registerMaterial(std::move(inst));
+	cm.syncMaterialInstance(instId);
+	REQUIRE(cm.getMaterial(instId));
+	CHECK(cm.getMaterial(instId)->nodeGraphJson.empty());
+
+	CHECK(HE::landscape::groundGraphSource(cm, instId) == cm.getMaterial(parentId));
+	CHECK(HE::landscape::groundGraphSource(cm, parentId) == cm.getMaterial(parentId));
+	const uint64_t instKey = HE::landscape::tileGroundKey(cm, instId, nullptr);
+	CHECK(instKey != 0);
+	CHECK(instKey != HE::landscape::tileGroundKey(cm, parentId, nullptr));   // its own values and switch
+
+	HE::MaterialGraph g;
+	REQUIRE(HE::landscape::tileGroundGraph(cm, instId, nullptr, g));
+	int snow = 0, bombing = 0;
+	for (const HE::MatGraphNode& n : g.nodes)
+	{
+		if (n.s == HE::kAutoLandscapeParamSnowHeight && n.type == HE::MatNodeType::ParamFloat) { ++snow; CHECK(n.p[0] == 123.0f); }
+		if (n.s == HE::kAutoLandscapeSwitchBombing && n.type == HE::MatNodeType::StaticSwitch) { ++bombing; CHECK(n.p[0] == 0.0f); }
+	}
+	CHECK(snow > 0);
+	CHECK(bombing > 0);
 }
 #endif // HE_EDITOR_DEPS_DIR
 

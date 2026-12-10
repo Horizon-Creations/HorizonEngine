@@ -20,17 +20,35 @@
 namespace HE::landscape
 {
 
+const MaterialAsset* groundGraphSource(ContentManager& cm, const HE::UUID& material)
+{
+    HE::UUID id = material;
+    for (int depth = 0; depth < 8; ++depth)   // an instance of an instance is legal; a cycle is not followed forever
+    {
+        const MaterialAsset* ma = cm.getMaterial(id);
+        if (!ma) return nullptr;
+        if (!ma->nodeGraphJson.empty()) return ma;
+        if (ma->parentMaterialPath.empty()) return nullptr;
+        const std::string parent = ma->parentMaterialPath;   // copied: loading the parent moves the pool `ma` lives in
+        id = cm.loadAsset(parent);
+    }
+    return nullptr;
+}
+
 uint64_t tileGroundKey(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc)
 {
-    const MaterialAsset* ma = cm.getMaterial(source);
-    if (!ma || ma->nodeGraphJson.empty()) return 0;
+    const MaterialAsset* gs = groundGraphSource(cm, source);
+    const size_t graphSize = gs ? gs->nodeGraphJson.size() : 0;
+    const MaterialAsset* ma = cm.getMaterial(source);   // after the parent's load
+    if (!ma || graphSize == 0) return 0;
     uint64_t key = 0xcbf29ce484222325ULL;
     const auto mix = [&](const void* p, size_t n) {
         for (size_t i = 0; i < n; ++i) key = (key ^ static_cast<const uint8_t*>(p)[i]) * 0x100000001b3ULL;
     };
-    const size_t sizes[2] = { ma->nodeGraphJson.size(), ma->customShaderFragGlsl.size() };
+    const size_t sizes[2] = { graphSize, ma->customShaderFragGlsl.size() };
     mix(sizes, sizeof(sizes));
     mix(ma->shaderParamData.data(), ma->shaderParamData.size() * sizeof(float));
+    mix(ma->instanceSwitchValues.data(), ma->instanceSwitchValues.size());   // an instance's switches (none on a material)
     if (mc)
         for (const MaterialParamOverride& o : mc->paramOverrides) { mix(o.name.data(), o.name.size()); mix(o.value, sizeof(o.value)); }
     return key ? key : 1;
@@ -46,10 +64,15 @@ uint32_t rvtSeasonKey(HorizonWorld& live, const MaterialAsset* material)
 
 bool tileGroundGraph(ContentManager& cm, const HE::UUID& source, const MaterialComponent* mc, MaterialGraph& out)
 {
-    const MaterialAsset* ma = cm.getMaterial(source);
-    if (!ma || ma->nodeGraphJson.empty() || !materialGraphFromJson(ma->nodeGraphJson, out)) return false;
+    const MaterialAsset* gs = groundGraphSource(cm, source);
+    if (!gs || !materialGraphFromJson(gs->nodeGraphJson, out)) return false;
+    const MaterialAsset* ma = cm.getMaterial(source);   // the instance itself: its parameter values and switches
+    if (!ma) return false;
     for (MatGraphNode& n : out.nodes)
     {
+        if (n.type == MatNodeType::StaticSwitch)
+            for (size_t i = 0; i < ma->instanceSwitchNames.size() && i < ma->instanceSwitchValues.size(); ++i)
+                if (ma->instanceSwitchNames[i] == n.s) n.p[0] = ma->instanceSwitchValues[i] ? 1.0f : 0.0f;
         if (n.type != MatNodeType::ParamFloat && n.type != MatNodeType::ParamColor && n.type != MatNodeType::ParamVec4
             && n.type != MatNodeType::ParamVec2 && n.type != MatNodeType::ParamBool)
             continue;
@@ -94,7 +117,7 @@ bool RvtLandscape::tileGroundWanted(HorizonWorld& live)
     if (key == 0) removeTileGround();
     if (key == 0 || key == t.failedKey) return false;
     // The season moved (rvtSeasonKey): the same page graphs, painted again.
-    if (const uint32_t sk = rvtSeasonKey(live, m_cm.getMaterial(source)); sk != t.seasonKey)
+    if (const uint32_t sk = rvtSeasonKey(live, groundGraphSource(m_cm, source)); sk != t.seasonKey)
     {
         t.seasonKey = sk;
         if (key == t.key && m_manager)

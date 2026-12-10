@@ -474,7 +474,9 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		if (!ma) return source;
 		const bool rvt = ma->customShaderFragGlsl.find("heRvtSample(") != std::string::npos;
 		const bool overridden = mc && !mc->paramOverrides.empty();
-		if ((!rvt && !overridden) || ma->nodeGraphJson.empty()) return source;
+		// A material instance has no graph of its own: its parent's (groundGraphSource), else the RVT shader it copied draws the
+		// ground without pages (flat white).
+		if ((!rvt && !overridden) || !HE::landscape::groundGraphSource(cm, source)) return source;
 		const uint64_t key = HE::landscape::tileGroundKey(cm, source, mc);
 		if (cache.source == source && cache.key == key && cm.getMaterial(cache.derived)) return cache.derived;
 
