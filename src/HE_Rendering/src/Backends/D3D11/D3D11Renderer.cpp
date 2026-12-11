@@ -8348,11 +8348,14 @@ void D3D11Renderer::DrawScene(int width, int height)
     // A virtual texture page (RenderRvtPage): the layer's view material replaces every object's own, after the walk, so
     // the three layer views of a page can share one walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        p.m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : p.m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of

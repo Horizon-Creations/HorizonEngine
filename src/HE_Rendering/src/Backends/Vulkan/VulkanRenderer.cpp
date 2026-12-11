@@ -461,6 +461,7 @@ void VulkanRenderer::Shutdown()
         if (mesh.albedoMem)   vkFreeMemory      (m_device, mesh.albedoMem,   nullptr);
     }
     m_meshCache.clear();
+    releaseGpuScene();
     destroyPooledBuffer(m_cube.vbuf, m_cube.valloc);
     destroyPooledBuffer(m_cube.ibuf, m_cube.ialloc);
     m_cube = {};
@@ -571,6 +572,11 @@ void VulkanRenderer::Render()
     for (auto it = m_retiredGiBufs.begin(); it != m_retiredGiBufs.end(); )
     {
         if (--it->frames <= 0) { destroyGiBuffer(it->buf); it = m_retiredGiBufs.erase(it); }
+        else ++it;
+    }
+    for (auto it = m_retiredGpuScene.begin(); it != m_retiredGpuScene.end(); )
+    {
+        if (--it->frames <= 0) { destroyPooledBuffer(it->b.buf, it->b.alloc); it = m_retiredGpuScene.erase(it); }
         else ++it;
     }
     // ... and so do replaced hardware BLAS and the input/scratch of builds the GPU has finished.
@@ -11262,6 +11268,54 @@ bool VulkanRenderer::createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFla
     return true;
 }
 
+void VulkanRenderer::uploadGpuScene()
+{
+    HE_PROFILE_SCOPE_N("Vulkan::GpuScene");
+    m_gpuScene.update(m_renderWorld);
+    if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+        HE_LOG_ERROR(RHI, "VulkanRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
+                     static_cast<unsigned long long>(m_renderWorld.walkSerial));
+    size_t moved = 0;
+    for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+    {
+        const auto     table = static_cast<HE::GpuSceneMirror::Table>(t);
+        const size_t   need  = m_gpuScene.bytes(table);
+        const uint8_t* src   = static_cast<const uint8_t*>(m_gpuScene.data(table));
+        if (need == 0) continue;
+        GpuSceneBuf& b = m_gpuSceneBufs[t];
+        if (need > b.cap || !b.buf)
+        {
+            // A table that outgrew its buffer gets a bigger one, filled whole; the old one waits for the frames in flight.
+            if (b.buf) m_retiredGpuScene.push_back({ b, static_cast<int>(k_maxFramesInFlight) + 2 });
+            b = GpuSceneBuf{};
+            const size_t cap = std::max<size_t>(need + need / 2, 64 * 1024);
+            std::vector<uint8_t> init(cap, 0);
+            std::memcpy(init.data(), src, need);
+            if (!createDeviceLocalBuffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, init.data(), b.buf, b.alloc)) continue;
+            b.cap = cap;
+            moved += need;
+            continue;
+        }
+        for (const HE::GpuSceneMirror::Range& r : m_gpuScene.dirtyRanges(table))
+        {
+            VkBuffer stage = VK_NULL_HANDLE; VkDeviceSize stageOff = 0;
+            if (!stageUpload(src + r.offset, r.bytes, stage, stageOff)) continue;
+            const VkBufferCopy region{ stageOff, r.offset, r.bytes };
+            vkCmdCopyBuffer(uploadCmd(), stage, b.buf, 1, &region);
+            moved += r.bytes;
+        }
+    }
+    meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+}
+
+void VulkanRenderer::releaseGpuScene()
+{
+    for (GpuSceneBuf& b : m_gpuSceneBufs) { destroyPooledBuffer(b.buf, b.alloc); b = GpuSceneBuf{}; }
+    for (RetiredGpuSceneBuf& r : m_retiredGpuScene) destroyPooledBuffer(r.b.buf, r.b.alloc);
+    m_retiredGpuScene.clear();
+    m_gpuScene = HE::GpuSceneMirror{};
+}
+
 void VulkanRenderer::destroyPooledBuffer(VkBuffer& buf, PoolAlloc& alloc)
 {
     if (buf) vkDestroyBuffer(m_device, buf, nullptr);
@@ -12604,11 +12658,14 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // Sky is independent of scene geometry — draw it before any early returns so it
     // always renders even when the scene is empty or fully culled (otherwise the
@@ -12634,6 +12691,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
 
     refineObjectBounds();
+    if (m_extractor.incremental()) uploadGpuScene();   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
     // PBR scalars per object, per material slot and per skinned object, each from
     // its own material (+ the Translucent clamp) — what GL/Metal's per-draw
     // ResolveMaterialParams gives them, in time for partitionByOpacity.

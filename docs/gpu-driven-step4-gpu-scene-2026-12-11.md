@@ -96,6 +96,26 @@ inc against inc differs as much as inc against full (skin 2139 vs 3724/955, prev
 4667 vs 1668/1142), max channel difference 23 to 60 on both sides. The object data is exact: verify mode
 reports 0 mismatches in those scenes.
 
+## 5. Vulkan (MoltenVK) and the rest of the Mac
+
+`VulkanRenderer::uploadGpuScene` mirrors Metal: dirty ranges through the staging ring (`stageUpload` + `uploadCmd`) into
+device-local storage buffers; a grown table's old buffer waits `k_maxFramesInFlight + 2` frames. Scene d, MoltenVK,
+`=0` / default: `Extract::meshes` 6.52 / 1.11 ms, `Vulkan::GpuScene` 0 / 0.056 ms, fps 2.60 / 2.57 (GPU-bound),
+upload in the window 0 / 20.8 MB (the one full rebuild at the end of streaming, then 0 per frame). VRAM reads 0 on
+MoltenVK (no memory-budget query wired: open with the PC VRAM work). Pixel A/B against the build before (pinned sky):
+base, secondary, shadow, skin, tile equal to the control; water on Vulkan differs as much between two runs of the
+same build (44k px) as between the builds. Verify mode: 0 mismatches in those six.
+
+**OpenGL 4.1** (the Mac's GL) has no storage buffers or compute: it keeps the CPU draw path and gets no GPU tables.
+It uses the incremental walk like every backend.
+
+**Bug found on the way:** a virtual texture page overwrote the kept objects' materials after the walk (Metal,
+Vulkan, D3D11). The next normal walk would have kept them. Those sites now drop the memo (`meshMemo.reset()`).
+
+## Open on Windows and the PC backends
+
+D3D12, D3D11 and GL 4.3+ do not upload the GPU tables yet (copy `uploadGpuScene`); scene d not measured on the PC.
+
 ## Handoff
 
 - **Topic / step:** 384, step 4 of 18 (Metal part; PC backends pending)

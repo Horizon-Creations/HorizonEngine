@@ -12,6 +12,7 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
 #include <HorizonRendering/RvtTableMirror.h>
+#include <HorizonRendering/GpuScene.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -264,6 +265,11 @@ private:
 	// after the walk, and every pass calls this again as its guarantee that the bounds are real
 	// and finds it done. A new walk or a different object array starts over (Thema 162, step 4).
 	void refineObjectBounds();
+	// The GPU scene tables (HorizonRendering/GpuScene.h, gpu-driven step 4) follow the walk: only the dirty byte ranges go
+	// up, through the staging ring into device-local storage buffers. Nothing reads them yet (step 7).
+	void uploadGpuScene();
+	void releaseGpuScene();
+	HE::GpuSceneMirror m_gpuScene;
 	FrameCull m_frameCull;   // the walk's refined bounds, the culls over them and the camera cull of the frame
 	uint64_t  m_frameStamp = 0;   // bumped once per Render()
 	// Camera cull + draw order of m_renderWorld into m_visible / m_sortedIndices, shared by the
@@ -2076,6 +2082,11 @@ private:
 	                            VkDeviceSize from = 0, VkDeviceSize reserve = 0, bool fresh = false);
 	struct RetiredGiBuf { GiBuffer buf; int frames = 0; };
 	std::vector<RetiredGiBuf> m_retiredGiBufs;
+	// The GPU scene tables' buffers (uploadGpuScene); a grown table's old buffer waits in m_retiredGpuScene.
+	struct GpuSceneBuf { VkBuffer buf = VK_NULL_HANDLE; PoolAlloc alloc; VkDeviceSize cap = 0; };
+	GpuSceneBuf m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+	struct RetiredGpuSceneBuf { GpuSceneBuf b; int frames = 0; };
+	std::vector<RetiredGpuSceneBuf> m_retiredGpuScene;
 	void         destroyGiBuffer(GiBuffer& b);
 	HE::GiBlasStore m_giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
 	GiBuffer m_giNodeBuf;

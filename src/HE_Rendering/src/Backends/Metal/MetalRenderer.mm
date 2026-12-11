@@ -13737,6 +13737,7 @@ void MetalRenderer::BindRvtForDraw(void* renderEncoder, const HE::UUID& material
 void MetalRenderer::ApplyRvtPageMaterial()
 {
 	if (m_editorCamera.rvtMaterial == HE::UUID{}) return;
+	m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
 	for (RenderObject& o : m_renderWorld.objects)
 	{
 		o.materialAssetId = m_editorCamera.rvtMaterial;
