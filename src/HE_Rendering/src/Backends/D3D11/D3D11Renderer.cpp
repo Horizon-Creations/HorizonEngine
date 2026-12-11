@@ -8090,6 +8090,12 @@ void D3D11Renderer::Initialize(HE::Window* window)
         ComPtr<IDXGIAdapter> adapter;
         if (SUCCEEDED(m_impl->device.As(&dxgiDev))) dxgiDev->GetAdapter(&adapter);
         m_adapterInfo = HE::d3d::logAdapter("D3D11Renderer", adapter.Get(), "D3D11");
+        // GPU-driven frame (Thema 384): feature level 11_0 has compute and DrawIndexedInstancedIndirect, one draw per call
+        // and no GPU count; no bindless, no 64-bit atomics, no mesh shaders.
+        m_gpuDriven = HE::GpuDrivenCaps{};
+        m_gpuDriven.compute        = fl >= D3D_FEATURE_LEVEL_11_0;
+        m_gpuDriven.drawIndirect   = fl >= D3D_FEATURE_LEVEL_11_0;
+        m_gpuDriven.memoryBudgetMB = static_cast<uint32_t>(m_adapterInfo.vramMB);
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only. D3D11 has no device proxy (NVIDIA's manual-hooking
         // guide): the native device is given to it, and the swapchain becomes its proxy, so its present hook runs every
         // frame. Before any back-buffer view exists (createRTV below goes through the proxy's GetBuffer).

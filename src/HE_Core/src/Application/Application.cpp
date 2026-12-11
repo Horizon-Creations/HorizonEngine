@@ -465,6 +465,7 @@ namespace HE
 				// Hardware info (Thema 337): the renderer knows which GPU it runs on, the window system
 				// which display the window is on. Scripts and the editor's Hardware page read both.
 				HE::setGpuInfo(m_renderer->GetAdapterInfo());
+				HE_LOG_INFO(Core, "%s", HE::describeGpuDrivenCaps(m_renderer->GetGpuDrivenCaps()).c_str());
 				publishDisplays(m_window->GetNativeWindow());
 				{   // One log line per group, so a bug report's log names the machine completely.
 					const std::string summary = HE::hardwareSummary();

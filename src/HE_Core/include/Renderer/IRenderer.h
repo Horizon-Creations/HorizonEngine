@@ -1,5 +1,6 @@
 #pragma once
 #include <Diagnostics/HardwareInfo.h>   // HE::GpuInfo (GetAdapterInfo)
+#include "Renderer/GpuDrivenCaps.h"   // HE::GpuDrivenCaps (GetGpuDrivenCaps)
 #include "Types/Defines.h"
 #include "Types/Enums.h" // HE::RenderPath
 #include "Types/UUID.h"
@@ -413,6 +414,9 @@ public:
     // Empty before that. The application hands it to HE::setGpuInfo so scripts and the editor's
     // Hardware page can show it (Thema 337).
     HE::GpuInfo GetAdapterInfo() const { return m_adapterInfo; }
+    // What the device offers a GPU-driven frame (indirect draws, bindless, 64-bit atomics, mesh shaders; Thema 384),
+    // from real queries in Initialize(). All false before that and on the Software backend.
+    HE::GpuDrivenCaps GetGpuDrivenCaps() const { return m_gpuDriven; }
 
     // Why GI reflections cannot run although Capabilities::supportsGIReflections says the
     // backend has them: the pipelines are built on the first GI frame, so a driver that
@@ -1341,6 +1345,7 @@ protected:
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
     QualitySettings      m_quality;
     HE::GpuInfo          m_adapterInfo;   // set by each backend's Initialize
+    HE::GpuDrivenCaps    m_gpuDriven;     // likewise
     HE::ViewMode         m_viewMode             = HE::ViewMode::Lit;
     HorizonWorld*        m_world                = nullptr;
     ContentManager*      m_contentManager       = nullptr;

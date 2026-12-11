@@ -13647,6 +13647,37 @@ void D3D12Renderer::Initialize(HE::Window* window)
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
         m_adapterInfo = HE::d3d::logAdapter("D3D12Renderer", adapter.Get(), "D3D12");
+        {   // What the device offers a GPU-driven frame (Thema 384). ExecuteIndirect (with a GPU count) is core; bindless and
+            // 64-bit atomics need shader model 6.6, which a driver that does not know 6.6 refuses to be asked about.
+            ID3D12Device* dev = m_impl->device.Get();
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+            const bool sm66 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm))
+                           && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+            D3D12_FEATURE_DATA_D3D12_OPTIONS  o0{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS9 o9{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 o11{};
+            D3D12_FEATURE_DATA_ARCHITECTURE arch{};
+            const bool has0  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o0, sizeof o0));
+            const bool has7  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof o7));
+            const bool has9  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &o9, sizeof o9));
+            const bool has11 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &o11, sizeof o11));
+            const bool hasA  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch));
+            HE::GpuDrivenCaps& g = m_gpuDriven;
+            g.compute            = true;
+            g.drawIndirect       = true;
+            g.multiDrawIndirect  = true;
+            g.drawIndirectCount  = true;
+            g.int64AtomicsBuffer = sm66 && has9 && o9.AtomicInt64OnTypedResourceSupported;
+            g.int64AtomicsImage  = g.int64AtomicsBuffer && has11 && o11.AtomicInt64OnDescriptorHeapResourceSupported;
+            g.bindless           = sm66 && has0 && o0.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+            g.meshShader         = has7 && o7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
+            g.unifiedMemory      = hasA && arch.UMA;
+            // shortcut: ReBAR on a discrete GPU (OPTIONS16 GPUUploadHeapSupported) is not asked, the Windows SDK of CI may
+            // not know it; only a UMA device counts as CPU-visible until the D3D12 geometry pool (step 5) needs the answer.
+            g.cpuVisibleVram     = g.unifiedMemory;
+            g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);
+        }
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only: after the device, before the command queue and the
         // swapchain (both are made through its proxies below, so it sees the queue and every present).
         DXGI_ADAPTER_DESC ad{};

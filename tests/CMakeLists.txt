@@ -68,6 +68,8 @@ add_executable(he_tests
     test_engine_content_manifest_lock.cpp
     test_game_instance.cpp
     test_culling.cpp
+    # GPU-driven rendering (Thema 384): the capability tier and the RenderObject size baseline.
+    test_gpu_driven_caps.cpp
     test_world_preview_grid.cpp
     test_light_window_order.cpp
     test_world_preview_backends.cpp

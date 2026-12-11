@@ -35,6 +35,7 @@
 #include <SDL3/SDL.h>
 #include <stdexcept>
 #include <cstring>
+#include <string_view>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -3675,19 +3676,33 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 		}
 		m_adapterInfo.api    = "OpenGL";
 		m_adapterInfo.vramMB = 0;   // GL has no portable query; NVIDIA answers through GL_NVX_gpu_memory_info
+		// What the context offers a GPU-driven frame (Thema 384): compute and multi-draw indirect from 4.3, the GPU's own
+		// draw count from 4.6 (or ARB_indirect_parameters); 64-bit atomics, bindless textures and mesh shaders only as
+		// NVIDIA extensions. macOS (4.1) has none of it and stays on the CPU-fed path.
+		HE::GpuDrivenCaps& g = m_gpuDriven;
+		g.compute           = GLAD_GL_VERSION_4_3 != 0;
+		g.drawIndirect      = GLAD_GL_VERSION_4_3 != 0;   // 4.0 has single indirect draws; the path needs 4.3's compute anyway
+		g.multiDrawIndirect = GLAD_GL_VERSION_4_3 != 0;
+		g.drawIndirectCount = GLAD_GL_VERSION_4_6 != 0;
 		GLint extCount = 0;
 		glGetIntegerv(GL_NUM_EXTENSIONS, &extCount);
 		for (GLint i = 0; i < extCount; ++i)
 		{
-			const GLubyte* e = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
-			if (e && std::strcmp(reinterpret_cast<const char*>(e), "GL_NVX_gpu_memory_info") == 0)
+			const GLubyte* raw = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+			if (!raw) continue;
+			const std::string_view e(reinterpret_cast<const char*>(raw));
+			if (e == "GL_NVX_gpu_memory_info")
 			{
 				GLint kb = 0;
 				glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &kb);
 				if (kb > 0) m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u;
-				break;
 			}
+			else if (e == "GL_ARB_indirect_parameters") g.drawIndirectCount = g.drawIndirectCount || g.multiDrawIndirect;
+			else if (e == "GL_NV_shader_atomic_int64")  g.int64AtomicsBuffer = true;
+			else if (e == "GL_ARB_bindless_texture")    g.bindless = true;
+			else if (e == "GL_NV_mesh_shader")          g.meshShader = true;
 		}
+		g.memoryBudgetMB = static_cast<uint32_t>(m_adapterInfo.vramMB);
 	}
 	// Displacement tessellation (Thema 207): core since GL 4.0, so macOS (4.1)
 	// has it too. HE_TESSELLATION=0 turns it off for an A/B against the fallback,

@@ -24,6 +24,7 @@ instead of ps, and the run is kept off the network (HE_COLLAB_OFFLINE,
 HE_NET_LOOPBACK_ONLY: no firewall prompt for a new exe path).
 """
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -153,11 +154,50 @@ def summarise(dump: Path):
         out["cpuScopePerFrame"] = {
             k: {"p10": pct(v, 10), "p50": pct(v, 50), "p90": pct(v, 90), "frames": len(v)}
             for k, v in per_scope.items()}
+        # Per-frame counters as medians (meshUploadBytes as the capture's total): the
+        # columns the GPU-driven baseline (Thema 384) compares before and after.
+        out["countersMedian"] = {
+            k: statistics.median(f.get("stats", {}).get(k, 0) for f in frames)
+            for k in ("draws", "tris", "visible", "total", "vramUsedMB", "vramBudgetMB")}
+        out["countersMedian"]["meshUploadBytesTotal"] = sum(
+            f.get("stats", {}).get("meshUploadBytes", 0) for f in frames)
     cs = s.get("cpuScopes", {})
     out["cpuScopes"] = {k: {"avg": v["avg"], "self": v["selfMs"] / max(1, len(frames)),
                             "p95": v["p95"], "count": v["count"], "depth": v["depth"]}
                         for k, v in cs.items()}
     return out
+
+
+CSV_SCOPES = ("Extract::transforms", "Extract::meshes", "Extract::foliage", "Extract::lights",
+              "Extract::shadowFit", "ExtractFoliage")
+
+
+def append_csv(path: Path, summ):
+    """One row per run (Thema 384 step 2): CPU ms per phase, GPU ms per pass, counters.
+    The pass columns are the union over all rows, so a backend with other pass names
+    still lines up; a header that grows rewrites the file."""
+    r = summ["runner"]
+    row = {"label": r["label"], "rhi": r["rhi"], "scene": Path(r["scene"]).name if r["scene"] else "",
+           "fps": (summ.get("fps") or {}).get("avg"),
+           "cpuMs_p50": (summ.get("cpuMs") or {}).get("p50"),
+           "gpuMs_p50": (summ.get("gpuMs") or {}).get("p50"),
+           "rssMB_max": (summ.get("rssMB") or {}).get("max")}
+    row.update((summ.get("countersMedian") or {}))
+    per_scope = summ.get("cpuScopePerFrame") or {}
+    for k in CSV_SCOPES:
+        row[f"cpu:{k}"] = (per_scope.get(k) or {}).get("p50")
+    for k, v in sorted((summ.get("gpuPassPercentiles") or {}).items()):
+        row[f"gpu:{k}"] = v.get("p50")
+    rows = []
+    if path.exists():
+        with path.open(newline="", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    rows = [x for x in rows if x.get("label") != row["label"]] + [row]
+    cols = list(dict.fromkeys(k for x in rows for k in x))
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
 
 
 def main():
@@ -249,6 +289,7 @@ def main():
                       "frames": a.frames, "detailed": a.detailed, "counters": not a.no_counters,
                       "vsync": a.vsync, "rhi": a.rhi, "env": a.env}
     (outdir / f"{a.label}.summary.json").write_text(json.dumps(summ, indent=2), encoding="utf-8")
+    append_csv(outdir / "runs.csv", summ)
     fps = (summ.get("fps") or {}).get("avg")
     cpu = (summ.get("cpuMs") or {}).get("p50")
     gpu = (summ.get("gpuMs") or {}).get("p50")

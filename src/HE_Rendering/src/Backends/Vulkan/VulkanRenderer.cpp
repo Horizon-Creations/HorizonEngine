@@ -2061,17 +2061,18 @@ void VulkanRenderer::createInstance()
         }
     }
 
-    // Vulkan 1.2 is required for the HW ray-query GI path (SPIR-V 1.4+,
-    // buffer-device-address core). A 1.0 loader has no
-    // vkEnumerateInstanceVersion — fetch it dynamically; if the loader can't
-    // do 1.2 we fall back to 1.0 (everything else in this backend is 1.0-
-    // compatible) and the HW-RT gate in createDevice() stays off.
+    // Vulkan 1.3 is required (decision of 2026-12-08, Thema 384): the GPU-driven path builds on its core
+    // (indirect count, descriptor indexing, buffer device address, synchronization2). A loader without it
+    // stops the backend here, the way a machine without any Vulkan driver does. A 1.0 loader has no
+    // vkEnumerateInstanceVersion — fetch it dynamically.
     uint32_t loaderVersion = VK_API_VERSION_1_0;
     if (auto enumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
             vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion")))
         enumVer(&loaderVersion);
-    m_instanceApiVersion = loaderVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2
-                                                               : VK_API_VERSION_1_0;
+    if (loaderVersion < VK_API_VERSION_1_3)
+        throw std::runtime_error("Vulkan: the Vulkan loader is " + std::to_string(VK_API_VERSION_MAJOR(loaderVersion)) + "."
+                                 + std::to_string(VK_API_VERSION_MINOR(loaderVersion)) + ", Vulkan 1.3 is required");
+    m_instanceApiVersion = VK_API_VERSION_1_3;
 
 #ifdef _WIN32
     // NVIDIA DLSS through Streamline (StreamlineDlss.h): its Vulkan rule is slInit before the instance, and the instance
@@ -2106,10 +2107,6 @@ void VulkanRenderer::createInstance()
         uint32_t minApi = 0;
         if (HE::XessSr::instance().vkInstanceExtensions(want, minApi))
         {
-            // XeSS 3 wants a Vulkan 1.3 instance: taken where the loader has it (the device is asked again in createDevice).
-            if (minApi > m_instanceApiVersion && minApi <= VK_API_VERSION_1_3 && loaderVersion >= minApi
-                && m_instanceApiVersion >= VK_API_VERSION_1_2)
-                m_instanceApiVersion = minApi;
             uint32_t en = 0;
             vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
             std::vector<VkExtensionProperties> eprops(en);
@@ -2183,6 +2180,55 @@ void VulkanRenderer::createSurface()
 {
     if (!SDL_Vulkan_CreateSurface(m_sdlWindow, m_instance, nullptr, &m_surface))
         throw std::runtime_error("Vulkan: SDL_Vulkan_CreateSurface failed");
+}
+
+// What the device offers a GPU-driven frame (Thema 384): core 1.0/1.2 features and the extensions for image
+// 64-bit atomics and mesh shaders. Only asked here; createDevice enables none of it yet.
+static HE::GpuDrivenCaps queryGpuDrivenCaps(VkPhysicalDevice dev, const VkPhysicalDeviceProperties& props)
+{
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(dev, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> exts(n);
+    if (n) vkEnumerateDeviceExtensionProperties(dev, nullptr, &n, exts.data());
+    auto has = [&](const char* e) { return std::any_of(exts.begin(), exts.end(), [&](const VkExtensionProperties& x) { return std::strcmp(x.extensionName, e) == 0; }); };
+
+    VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT img64{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT };
+    VkPhysicalDeviceMeshShaderFeaturesEXT mesh{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+    VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    f2.pNext = &v12;
+    void** tail = &v12.pNext;
+    if (has(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) { *tail = &img64; tail = &img64.pNext; }
+    if (has(VK_EXT_MESH_SHADER_EXTENSION_NAME))               { *tail = &mesh;  tail = &mesh.pNext; }
+    vkGetPhysicalDeviceFeatures2(dev, &f2);
+
+    VkPhysicalDeviceMemoryProperties mem{};
+    vkGetPhysicalDeviceMemoryProperties(dev, &mem);
+    HE::GpuDrivenCaps g;
+    g.compute            = true;   // every Vulkan graphics queue family this backend picks also computes
+    g.drawIndirect       = true;
+    g.multiDrawIndirect  = f2.features.multiDrawIndirect == VK_TRUE && f2.features.drawIndirectFirstInstance == VK_TRUE;
+    g.drawIndirectCount  = v12.drawIndirectCount == VK_TRUE;
+    g.int64AtomicsBuffer = v12.shaderBufferInt64Atomics == VK_TRUE;
+    g.int64AtomicsImage  = img64.shaderImageInt64Atomics == VK_TRUE;
+    g.bindless           = v12.descriptorIndexing == VK_TRUE && v12.runtimeDescriptorArray == VK_TRUE
+                        && v12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE
+                        && v12.descriptorBindingPartiallyBound == VK_TRUE;
+    g.meshShader         = mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
+    g.unifiedMemory      = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    // ReBAR: a device-local, host-visible memory type in a heap larger than the classic 256 MiB window.
+    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i)
+    {
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        if ((mem.memoryTypes[i].propertyFlags & want) == want && mem.memoryHeaps[mem.memoryTypes[i].heapIndex].size > (256ull << 20))
+            g.cpuVisibleVram = true;
+    }
+    VkDeviceSize best = 0;
+    for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
+        if ((mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mem.memoryHeaps[i].size > best)
+            best = mem.memoryHeaps[i].size;
+    g.memoryBudgetMB = static_cast<uint32_t>(best / (1024ull * 1024ull));
+    return g;
 }
 
 void VulkanRenderer::pickPhysicalDevice()
@@ -2309,6 +2355,11 @@ void VulkanRenderer::pickPhysicalDevice()
                 best = mem.memoryHeaps[i].size;
         m_adapterInfo.vramMB = best / (1024ull * 1024ull);
     }
+    if (props.apiVersion < VK_API_VERSION_1_3)
+        throw std::runtime_error(std::string("Vulkan: ") + props.deviceName + " has Vulkan "
+                                 + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "."
+                                 + std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + ", Vulkan 1.3 is required");
+    m_gpuDriven = queryGpuDrivenCaps(m_physDevice, props);
 
     // The whole device list, for platforms whose own detection cannot list adapters (Linux; Windows lists
     // through DXGI and ignores this). Same order Vulkan numbers them in, ordinals among identical ids.
@@ -2566,8 +2617,8 @@ void VulkanRenderer::createDevice()
     // NVIDIA device that has them all; otherwise Streamline is shut down again here. Its features come as names of
     // VkPhysicalDeviceVulkan12Features members, and with that struct in the chain the separate 1.2 structs (timeline,
     // buffer address) must not be: it then carries all of them. DLSS Frame Generation (with Reflex + PC Latency) asks for
-    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (a 1.3 feature:
-    // VK_KHR_synchronization2 on this 1.2 device) and queues of its own after the host's; a device without all of that
+    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (core on the
+    // 1.3 device) and queues of its own after the host's; a device without all of that
     // keeps DLSS and loses only the frame generation.
     VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceSynchronization2FeaturesKHR sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
@@ -2612,7 +2663,7 @@ void VulkanRenderer::createDevice()
             {
                 const std::string_view f(req.features13[i]);
                 if (f != "synchronization2") return "Vulkan 1.3 feature " + std::string(f) + " asked for";
-                if (!has("VK_KHR_synchronization2") || !haveSync2.synchronization2) return "synchronization2 missing";
+                if (!haveSync2.synchronization2) return "synchronization2 missing";   // core on the 1.3 device
                 wantSync2 = true;
             }
             for (uint32_t i = 0; i < req.numDeviceExtensions; ++i)
@@ -2657,10 +2708,7 @@ void VulkanRenderer::createDevice()
                 dlssgDevice = true;
                 slExts = fgExts;
                 v12 = fg12;
-                if (fgSync2) { slExts.push_back("VK_KHR_synchronization2"); sync2.synchronization2 = VK_TRUE; }
-                // VK_NV_optical_flow's own dependency on this 1.2 device (core in 1.3; Streamline does not list it).
-                const bool opticalFlow = std::any_of(slExts.begin(), slExts.end(), [](const char* e) { return std::strcmp(e, "VK_NV_optical_flow") == 0; });
-                if (opticalFlow && has("VK_KHR_format_feature_flags2")) slExts.push_back("VK_KHR_format_feature_flags2");
+                if (fgSync2) sync2.synchronization2 = VK_TRUE;   // a Vulkan 1.3 core feature, no extension
                 slGraphicsQueues = reqFg.graphicsQueues;
                 slComputeQueues = reqFg.computeQueues;
             }

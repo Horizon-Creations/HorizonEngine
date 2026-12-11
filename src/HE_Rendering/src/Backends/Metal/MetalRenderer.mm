@@ -7286,6 +7286,29 @@ void MetalRenderer::Initialize(HE::Window* window)
 	if (m_adapterInfo.vendor.empty()) m_adapterInfo.vendor = "Apple";
 	m_adapterInfo.api    = "Metal";
 	m_adapterInfo.vramMB = static_cast<uint64_t>([device recommendedMaxWorkingSetSize]) / (1024ull * 1024ull);
+	// What the device offers a GPU-driven frame (Thema 384), from Apple's feature-set tables: indirect draws on every
+	// Metal device; indirect command buffers (many draws, count from the GPU) from Apple3 and on every Metal 3 GPU;
+	// mesh shaders on every Metal 3 GPU; 64-bit atomic min/max on textures from Apple8 (macOS only), the full set from Apple9.
+	{
+		const bool metal3 = [device supportsFamily:MTLGPUFamilyMetal3];
+		const bool icb    = [device supportsFamily:MTLGPUFamilyApple3] || metal3;
+		HE::GpuDrivenCaps& g = m_gpuDriven;
+		g.compute            = true;
+		g.drawIndirect       = true;
+		g.multiDrawIndirect  = icb;
+		g.drawIndirectCount  = icb;
+		g.int64AtomicsBuffer = [device supportsFamily:MTLGPUFamilyApple9];
+#if TARGET_OS_OSX
+		g.int64AtomicsImage  = [device supportsFamily:MTLGPUFamilyApple8] || g.int64AtomicsBuffer;
+#else
+		g.int64AtomicsImage  = g.int64AtomicsBuffer;
+#endif
+		g.bindless           = [device argumentBuffersSupport] == MTLArgumentBuffersTier2;
+		g.meshShader         = metal3;
+		g.unifiedMemory      = [device hasUnifiedMemory];
+		g.cpuVisibleVram     = g.unifiedMemory;
+		g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);
+	}
 	{
 		// Every Metal device of this Mac (a MacBook Pro with two GPUs, an eGPU): the list a GPU choice is made from.
 		// Metal exposes no PCI ids, so the vendor's id stands in and the ordinal counts devices of that vendor.
@@ -21664,6 +21687,12 @@ IRenderer::FrameGpuStats MetalRenderer::GetFrameGpuStats() const
 	s.totalObjects    = m_counters.total;
 	s.occlusionCulled = m_counters.occlusionCulled;
 	s.framesShown     = m_mfxInterp ? 2 : 1;   // the interpolator exists while a generated frame goes out with every real one
+	if (m_device)   // what this process holds on the GPU against the working-set limit macOS recommends for it
+	{
+		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+		s.vramUsedMB   = double(device.currentAllocatedSize) / (1024.0 * 1024.0);
+		s.vramBudgetMB = double(device.recommendedMaxWorkingSetSize) / (1024.0 * 1024.0);
+	}
 	return s;
 }
 
