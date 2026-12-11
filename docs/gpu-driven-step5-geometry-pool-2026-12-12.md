@@ -63,6 +63,7 @@ as an invalidated mesh's); GL is unchanged.
 
 ## 3. Open on Windows
 
+- The game's cell release is backend-free and runs there too; D3D12/D3D11/GL `vramUsedMB` stays the PC's (step 2 gate).
 - D3D12 and D3D11 still give every mesh its own buffers; GL 4.5 likewise. To do on the PC: the same `GeometryPool`
   in a DEFAULT heap (D3D12, `CopyBufferRegion` for a grow) and a default buffer (D3D11), bind with offsets.
   Recorded in Hive step 2239.
@@ -84,5 +85,3 @@ as an invalidated mesh's); GL is unchanged.
   its edited scene shares the assets. A camera that never stops streaming defers the release (by design: no churn
   while moving). Vulkan fills `vramUsedMB`/`vramBudgetMB` from VK_EXT_memory_budget.
 - **Next (step 6):** bindless + GPU material table; then step 7 draws indirect from the instance + mesh tables.
-- **Old note:** cell unload
-  freeing meshes (`collectAssetRefs`) and `vramUsedMB` are the lifecycle half of the plan's item 3/4.
