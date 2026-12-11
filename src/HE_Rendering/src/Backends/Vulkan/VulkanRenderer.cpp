@@ -7312,9 +7312,11 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         ev.jitter = glm::vec2(m_taaJitter.x, s_jflip ? -m_taaJitter.y : m_taaJitter.y);
         // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
         ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-        ev.viewToClip = CameraRasterProj();
+        // Reversed-Z like the depth it reads, but y up as before (the raster matrices are y down).
+        ev.viewToClip = HE::reversedZProjection(P);
         ev.depthInverted = true;
-        ev.clipToPrevClip = m_mbHasPrev ? m_mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
+        const glm::mat4 yUp = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f));
+        ev.clipToPrevClip = m_mbHasPrev ? yUp * m_mbPrevViewProj * glm::inverse(vp) * yUp : glm::mat4(1.0f);
         ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
         ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
         ev.nearZ = B / (A - 1.0f); ev.farZ = B / (A + 1.0f);   // kVulkanClipFix: the projection's own planes
