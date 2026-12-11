@@ -13,20 +13,20 @@ Jede Aussage trägt eine Marke:
 1. **Android ist machbar, der Port selbst ist kein Hindernis:** 267 Dateien von HorizonCore/Scene/Rendering/Game
    gehen durch den NDK-Compiler mit **einem** Fehlerpaar (`backtrace`, 1 Datei), und alle gemeinsamen Abhängigkeiten
    bauen mit dem NDK ohne Fehler **[gemessen]**.
-2. **Die Arbeit liegt im Vulkan-Renderer, nicht im Portieren:** er ist auf Desktop-GPUs geschrieben (BC7 statt ASTC,
-   keine aktivierten Texturkompressions-Features, kein Umgang mit Surface-Verlust, Shader werden zur Laufzeit
+2. **Die Arbeit liegt im Vulkan-Renderer, nicht im Portieren:** er ist auf Desktop-GPUs geschrieben (Kaltpool des RVT in
+   BC7 ohne Format-Abfrage, kein ASTC im Uploader, kein Umgang mit Surface-Verlust, Shader werden zur Laufzeit
    mit glslang übersetzt) **[Code]**. Das ist der größte Block (6–9 AT) und nur auf echten Geräten prüfbar.
 3. **Aufwand gesamt 31–50 AT** (Vorlage: 25–40), ±30 % **[angenommen]**. Die Obergrenze liegt höher, weil Vulkan-Härtung
    und Shader-Vorbacken hier einzeln gezählt sind.
-4. **Empfehlung: Android als eigenes Folgethema anlegen, aber erst starten, wenn die iOS-Messung am Gerät den
-   Renderer-Aufwand beziffert hat.** iOS hat auf dem iPhone 16 bei voller Auflösung 52 FPS bei 20–31 ms GPU
-   und mit Render-Scale 0,5 stabil 60 FPS erreicht (Post `ios-spike`, Schritt 1986); das ist ein gutes Zeichen
-   für den Desktop-Renderer auf Handys, gilt aber für eine Apple-GPU mit Tile-Deferred-Pfad. Auf Adreno/Mali ist
-   der Vulkan-Pfad ohne diese Tile-Pfade deutlich weniger erprobt **[angenommen]**.
-5. **Wenn ja, erst die Android-Probe** (siehe „Vorgeschlagene Schritte", 3–5 AT): Gradle-Hülle mit SDL, Vulkan-Fenster,
-   Testszene auf einem echten Gerät. Sie beantwortet die offene Frage (Treiber, Frametime) ehe 30+ AT investiert sind.
+4. **Empfehlung: ja, Android als eigenes Folgethema, und zwar mit der Probe (3–5 AT) als erstem und einzigem
+   festen Schritt.** Das Gate aus der Vorlage („erst nach iOS-Messung") ist erfüllt: der iPhone-16-Lauf liegt vor
+   (voller Auflösung 52 FPS bei 20–31 ms GPU, mit Render-Scale 0,5 stabil 60 FPS; Post `ios-spike`, Schritt 1986, Doku
+   `ios-port-2026-12-11.md`). Er sagt „der Desktop-Renderer ist auf einem Handy mit Skalierung machbar", gilt aber für eine
+   Apple-GPU mit Tile-Deferred-Pfad. Ob Adreno/Mali ohne diesen Pfad reichen, weiß erst die Probe **[angenommen]**.
+5. **Die Probe entscheidet über die restlichen 27–45 AT** (Treiber, Frametime, Startzeit der Shader).
 
-**Frage an den Menschen: Android als Folgethema, ja oder nein?** (und wenn ja: Probe sofort oder nach der iOS-Messung)
+**Frage an den Menschen: Android als Folgethema, ja oder nein?** Wenn ja, brauche ich für die Probe **ein echtes
+Android-Gerät mit Adreno und eines mit Mali** (oder die Angabe, welche vorhanden sind), sonst bleibt jede Renderer-Aussage unbelegt.
 
 ## 1. NDK-Syntax-Probe
 
@@ -34,7 +34,7 @@ Jede Aussage trägt eine Marke:
 Zielsystem `aarch64-linux-android29`, `-fsyntax-only -std=gnu++20`. Include-Pfade und Defines je Datei aus der
 Mac-`compile_commands.json` des Release-Baums (Stand 7.12.), Pfade auf diesen Worktree umgebogen; MoltenVK-Header
 durch die des NDK ersetzt (Vulkan 1.4.335 im Sysroot). Dateimenge: alle `.cpp` der vier Ziele, die auf dem Mac
-gebaut werden (264) plus die 3 Dateien, die nicht in der Datenbank stehen und nicht Windows/D3D/Metal/GL sind
+gebaut werden (264 verschiedene Dateien, 290 Einträge in der Datenbank, weil manche Dateien in mehreren Zielen stehen) plus die 3 Dateien, die nicht in der Datenbank stehen und nicht Windows/D3D/Metal/GL sind
 (`SeasonMaterialFunctions.cpp`, `EngineDllDir.cpp`, `LandscapeRelief.cpp`). Das Skript lag in `/tmp`, nicht im Repo.
 
 | Ziel | Dateien | Fehler |
@@ -49,6 +49,11 @@ gebaut werden (264) plus die 3 Dateien, die nicht in der Datenbank stehen und ni
 (`src/HE_Core/src/Diagnostics/CrashHandler.cpp:92-93`). Bionic hat `<execinfo.h>` erst ab API 33. Mit
 `aarch64-linux-android33` gleiche Datei: 0 Fehler. Behebung bei minSdk 29: `#if __ANDROID_API__ >= 33`
 oder `_Unwind_Backtrace` (S, ½ AT). Andere Fehlerarten (fehlende Header, Typen, Plattform-Syscalls): **keine**.
+
+**Bilanz der Datenbank (303 Einträge in den vier Zielen) [gemessen]:** 290 `.cpp` (in der Probe), 5 `.mm` (Metal/Apple,
+laufen nicht auf Android), 1 Vendor (`bc7enc.cpp`, echt kompiliert, siehe 2), 1 `.c` (`glad.c`, der Desktop-GL-Lader, nicht für Android),
+6 Dateien seit dem 7.12. entfernt oder umbenannt (`TerrainSystem`, `LandscapeHlodBaker`, `LandscapeHlod`, `RvtProducer`,
+`RvtBaseBake`, `WaterSurface`; keine neuen Namen in der Differenz zu `git ls-files`, also gelöscht oder zusammengelegt).
 
 **Grenzen der Probe (wichtig):**
 - Nicht geprüft: Metal-, D3D- und Windows-Dateien (laufen auf Android nicht; Metal ist `.mm`, D3D und die 7
@@ -75,7 +80,8 @@ oder `_Unwind_Backtrace` (S, ½ AT). Andere Fehlerarten (fehlende Header, Typen,
 | lz4 1.9.4, zstd 1.5.6 | bauen (der Wurzel-CMake fällt ohne System-Bibliothek auf Quellen zurück) | [gemessen] |
 | mbedTLS 3.6.7 (`HE_PREFER_MBEDTLS`) | baut | [gemessen]; auf Android ist OpenSSL nicht vorhanden, mbedTLS also Pflicht |
 | glslang 15.4.0 + SPIRV-Cross | bauen (`libglslang.a` 57 MB Archiv, SPIRV-Cross-Archive zusammen 66 MB; das ist Archivgröße, nicht der Beitrag zur `.so`) | [gemessen] |
-| miniaudio | Android-Backends AAudio/OpenSL im Header (`MA_HAS_AAUDIO`, `MA_HAS_OPENSL`, `miniaudio.h:6685,6688`); die Datei wurde in der Syntax-Probe mitkompiliert | [Code] + [gemessen: Syntax] |
+| miniaudio | Android-Backends AAudio/OpenSL im Header (`MA_HAS_AAUDIO`, `MA_HAS_OPENSL`, `src/HE_Scene/vendor/miniaudio.h:6685,6688`). Die Übersetzungseinheit mit `MA_IMPLEMENTATION` ist `src/HE_Scene/src/AudioEngine.cpp:11`; sie wurde **echt kompiliert** (`clang++ --target=aarch64-linux-android29 -c -O1`): 0 Fehler, 16 s. Gelinkt nicht | [gemessen] |
+| bc7enc (`src/HE_Core/vendor/bc7enc/bc7enc.cpp`, einzige Vendor-Datei der vier Ziele) | echt kompiliert (`-c`), 0 Fehler, Symbole `bc7enc_compress_block` im Objekt | [gemessen] |
 | meshoptimizer, recast, sqlite3, astcenc | **nicht gebaut**; reines C/C++, SIMD-Pfad bei astcenc auf arm64 NEON | [angenommen] |
 | Steam Audio (libphonon), Python-Einbettung, SFTP/libssh2, Assimp, Streamline/XeSS/FSR-Blobs | gehören nicht auf Mobil, schalten sich per Option bzw. dlopen-Fehlschlag ab; wie bei iOS aus | [angenommen]; iOS-Branch hat sie schon so aus |
 
@@ -97,10 +103,16 @@ würde damit wahr) **[gemessen]**.
   (`BlockFormat::Astc4x4`, `BlockEncode.h:15`) und den Export-Weg (iOS: „Auto = ASTC 4x4", `ProjectExporter.h:213`).
   ASTC 4x4 hat dieselbe Blockgröße wie BC7 (16 B je 4x4), die Pegelrechnung (`textureLevelBytes`) bleibt gleich.
   Einbau: ein `case` auf `VK_FORMAT_ASTC_4X4_{SRGB,UNORM}_BLOCK` (**S**, 1 AT mit Test auf lavapipe).
-- **Fehlt komplett [Code]:** der Renderer aktiviert **kein** `textureCompression*`-Feature beim Anlegen des Geräts
+- **Features nicht aktiviert [Code]:** der Renderer aktiviert kein `textureCompression*`-Feature beim Anlegen des Geräts
   (`grep textureCompression` in `VulkanRenderer.cpp`: 0 Treffer; `coreEnable` setzt nur Tessellation, Int16 und
-  Storage-Image-ohne-Format, `:2479-2495`). Auf dem Desktop läuft es trotzdem, auf Android ist es Verstoß gegen die
-  Spezifikation und bei strengen Treibern ein Fehlschlag. **Muss mit rein** (S).
+  Storage-Image-ohne-Format, `:2479-2495`). **Ob das auf Android ein Fehler ist, ist offen:** die Spezifikation sagt allgemein,
+  ein unterstütztes Feature müsse zum Nutzen aktiviert werden, und bei den drei Kompressions-Features, „if the feature is not
+  enabled" könne man `vkGetPhysicalDeviceFormatProperties` „as normal" nutzen; ob ein so gemeldetes Format ohne Feature benutzbar ist,
+  steht dort **nicht ausdrücklich** ([Vulkan-Spec, Features](https://docs.vulkan.org/spec/latest/chapters/features.html),
+  gelesen durch einen Unter-Agenten, Formats-Kapitel nur zur Hälfte). Der Uploader fragt `vkGetPhysicalDeviceFormatProperties`
+  (`:11879-11889`) und liegt damit auf der sicheren Seite. **Der echte Fehler ist der Kaltpool:** `rvtMakeImage` legt BC7-Bilder an
+  ohne Format-Abfrage (`:8786-8801`), vgl. unten. Das Feature beim Gerätebau mitzuschalten, wenn die GPU es hat, ist trotzdem
+  billig (S, 3 Zeilen) und vermeidet die Frage **[Entscheidung, Empfehlung]**.
 - **BC7-Kaltpool des RVT [Code]:** `rvtMakeImage(VK_FORMAT_BC7_*)` in `:9321-9322` (Anlage mit 1 Slice) und `:8887-8889`
   (Wachstum). Er hängt an `m_matRvtCold` (`:4241`), also an Descriptor-Limits, **nicht** an der BC-Fähigkeit des Geräts.
   Schlägt `vkCreateImage` fehl, fällt der Code leise zurück: Kaltseiten gehen nie an, die Bindings 44-46 zeigen auf
@@ -129,10 +141,13 @@ würde damit wahr) **[gemessen]**.
   „Vulkan-only auf Android" aus der Vorlage.
 - **Je GPU-Familie (Adreno, Mali, PowerVR, Xclipse) [angenommen, nicht belegt]:** ASTC ist bei Adreno 4xx+, Mali ab T624
   üblich, ETC2 überall mit Vulkan/GLES 3.0 ([Unity: Texturformat je Plattform](https://docs.unity3d.com/Manual/texture-choose-format-by-platform.html)).
-  Ob `textureCompressionBC` gesetzt ist, ließ sich über die Websuche **nicht** belegen; BC ist ein Desktop-Format
-  und auf Mali nach meinem Wissen meist aus, auf Adreno gemischt. **Konkrete Tabelle je GPU bleibt offen**: sie kommt
-  aus gpuinfo.org (`textureCompressionBC`, `maxPerStageDescriptorSamplers`, Vulkan-Version) oder aus der Geräteprobe,
-  nicht aus dieser Untersuchung. Konsequenz bleibt: **ASTC als Standard, BC nirgends voraussetzen.**
+  `textureCompressionBC`: zwei Websuchen gaben **keine** Zahlen aus gpuinfo.org (die Seite selbst kam nicht in die Treffer, der
+  Zugriff darauf wurde nicht versucht). Sekundärquelle (ein Nachrichtenartikel,
+  [windowsforum.com](https://windowsforum.com/news/xiaomi-xring-o3-exposes-bc-textures-for-windows-games.444894/)): Mali-Geräte hätten BC
+  bisher meist nicht gemeldet (ein Xiaomi-Chip mit Mali sei eine Ausnahme), Adreno-Treiber meldeten es im Allgemeinen. PowerVR und Xclipse:
+  **nichts gefunden**. **Das ist als Kriterium „je GPU-Familie Version/Features" nicht erfüllt** (siehe Handoff); die Tabelle kommt aus
+  gpuinfo.org (`textureCompressionBC`, `textureCompressionASTC_LDR`, `maxPerStageDescriptorSamplers`, Vulkan-Version) oder aus der
+  Geräteprobe. Konsequenz bleibt: **ASTC als Standard, BC nirgends voraussetzen.**
 - **Swapchain-Rotation [Code]:** `sci.preTransform = caps.currentTransform` (`:2959`). Auf Android meldet ein quer
   gehaltenes Handy oft `ROTATE_90`; die Engine rendert aber ohne Gegendrehung der Projektion, das Bild stünde schief
   oder die Auflösung vertauscht **[angenommen]**. Lösung: auf `IDENTITY` setzen (Compositor dreht, kostet Strom) oder
@@ -185,18 +200,18 @@ Stand aus `docs/asset-export-audit-2026-11-01.md` Abschnitt 11/12 und am Code ge
 
 | Weg | Inhalt | Aufwand | Haken |
 |---|---|---|---|
-| A: beim ersten Start entpacken | `data/` aus dem APK nach `SDL_GetPrefPath` kopieren, `dataDir()` darauf zeigen lassen; **HpakReader bleibt unverändert** | S–M (2 AT) | doppelter Speicher (APK + Kopie), erster Start dauert; SDL 3.2 hat auf Android **kein** Verzeichnislisten der Assets, also braucht es eine Dateiliste im Export |
+| A: beim ersten Start entpacken | `data/` aus dem APK nach `SDL_GetPrefPath` kopieren, `dataDir()` darauf zeigen lassen; **HpakReader bleibt unverändert** | S–M (2 AT) | doppelter Speicher (APK + Kopie), erster Start dauert; SDL 3.2.14 hat auf Android **kein** Auflisten der Assets (kein `Enumerate` in `src/core/android/SDL_android.c`, `src/filesystem/android/` hat nur `SDL_sysfilesystem.c`; `SDL_EnumerateDirectory` ist nur die POSIX-Variante für echte Verzeichnisse, `SDL_sysfsops.c:38`) **[Code, SDL-Quelle]**; der Export müsste eine Dateiliste mitgeben |
 | B: `AAsset_openFileDescriptor64` + `pread` | Pak unkomprimiert im APK, Datei-Handle plus Versatz, volle wahlfreie Lesbarkeit | M (3 AT) | geht nur bei **unkomprimiertem** Asset (`noCompress` in Gradle); Rückgabe sonst <0 [Web, Vorlage] |
 | C: `HpakReader` auf `SDL_IOStream` | zweite Quelle neben `ifstream`: Pfad beginnt mit Marke, `SDL_ReadIO`/`SDL_SeekIO` | M (3–4 AT) | `AAsset` ist nicht thread-sicher, passt aber: jeder Streaming-Job öffnet seinen eigenen Reader. `seek` auf **komprimierten** Assets muss lesen, also langsam: `noCompress` für `.hpak` ist Pflicht |
 
 - Kleine lose Dateien (`config.json`, `project.hcfg`, `AppIcon.png`, `GameInstance.hcode`) liest die Engine mit
   `std::ifstream` von `dataDir()` (`GameApplication.cpp:724, 806, 990`). Das sind viele Stellen; deshalb bleibt **A für die
-  kleinen Dateien** nötig, **C für das große Pak**. Das reicht für APK-Größen unter 200 MB (Basismodul-Limit des AAB, [angenommen]).
+  kleinen Dateien** nötig, **C für das große Pak**. Das reicht, solange das Pak ins Basismodul passt (AAB-Limit pro Modul nach meinem Wissen 200 MB, [angenommen]).
 - **Play Asset Delivery [angenommen, nicht geprüft]:** Install-time-Packs liegen im AssetManager (gleicher Weg wie C).
   Fast-follow/On-demand-Packs landen als echte Dateien im internen Speicher und lassen sich per Pfad öffnen (der heutige
   `ifstream` würde dort laufen). Beide brauchen die Play-Core-Asset-Pack-API (Java/NDK), also zusätzlichen Code und ein
-  Play-Konto zum Prüfen. **Erst nötig, wenn das Pak > ~150 MB wird.** Catania ist 96 MB mit Metal-Shadern, 213 MB als
-  Kachel-Pak (`ios-port-2026-12-11.md`): knapp über der Grenze.
+  Play-Konto zum Prüfen. **Erst nötig, wenn das Pak nicht mehr ins Basismodul passt (~200 MB, [angenommen]).** Catania ist 96 MB mit Metal-Shadern, 213 MB als
+  Kachel-Pak (`ios-port-2026-12-11.md`): das Kachel-Pak liegt schon über der Grenze, Catania ohne Kacheln darunter.
 - Mod-Ordner (`data/Mods`) und Saves: Saves laufen schon über `SDL_GetPrefPath` (`GameApplication.cpp:525, 1017`).
   Mods auf Android = nicht im ersten Wurf.
 
@@ -204,12 +219,13 @@ Stand aus `docs/asset-export-audit-2026-11-01.md` Abschnitt 11/12 und am Code ge
 
 - **HorizonGame ist eine ausführbare Datei** (`src/HE_Game/CMakeLists.txt:6`, `add_executable(HorizonGame WIN32 …)`) mit
   `main` in `main.cpp:13` und `SDL_main.h` schon eingebunden **[Code]**. Android lädt die App als Shared Library
-  (`libmain.so`); SDLs `SDL_main.h` macht aus `main` den exportierten Einstieg, wenn das Ziel `SHARED` ist. **S**
+  (`libmain.so`); SDLs `SDL_main.h` macht aus `main` den Einstieg `SDL_main`, den die Java-Hülle aufruft **[angenommen, aus SDL-Doku/Vorlage, nicht gebaut]**,
+  das Ziel müsste `SHARED` statt `add_executable` sein. **S**
   (CMake-Weiche, wie `if(IOS)` auf dem iOS-Branch, `cmake/sdk/HorizonEngineGame.cmake`).
 - **Java-Hülle:** SDL liefert `android-project` (Gradle, `SDLActivity`) mit **[Code]** (`sdl3-src/android-project`, plus
   `build-scripts/create-android-project.py`). Eine eigene Activity brauchen wir nicht. Die AAR/Prefab-Variante ist
   eine Alternative **[angenommen]**.
-- **Build:** Gradle ruft CMake per `externalNativeBuild`, ABI `arm64-v8a` (x86_64 nur für den Emulator). minSdk 29, Pflicht
+- **Build [angenommen, SDL-Vorlage und Vorlage-Doku]:** Gradle ruft CMake per `externalNativeBuild`, ABI `arm64-v8a` (x86_64 nur für den Emulator). minSdk 29, Pflicht
   `targetSdk` und AGP ≥ 8.5.1 für 16 KB (Vorlage; libSDL3 ist schon 16-KB-aligned, **[gemessen]**).
 - **Signierung:** Debug-Keystore für Tests, Upload-Key für Play. AAB für Play, APK für Seitenladen **[angenommen]**.
   Android braucht dafür ein JDK, das Android SDK (`sdkmanager`, Build-Tools, `apksigner`, `bundletool`) und Gradle:
@@ -323,14 +339,15 @@ Alles ±30 % **[angenommen]**, nicht gemessen. Block B, C, G hängen an Geräten
 - **Fertig:** alle acht Punkte beantwortet, mit Marken. NDK r30 installiert (`/opt/homebrew/share/android-ndk`,
   außerhalb des Repos). Syntax-Probe 267 Dateien: 2 Fehler in `CrashHandler.cpp`. Abhängigkeiten SDL3, Jolt, Lua, lz4, zstd,
   mbedTLS, glslang, SPIRV-Cross: 639/639 Bauschritte grün.
+- **Nicht erfüllt:** die Tabelle Vulkan-Version/Features je GPU-Familie (Adreno, Mali, PowerVR, Xclipse): keine Gerätedaten gefunden, gpuinfo.org nicht abgerufen.
 - **Nicht verifiziert:** Link der Gesamtengine; alles auf einem Gerät oder im Emulator; BC/ASTC-Unterstützung je GPU-Familie
   (nur Web-Hinweise, keine Gerätedaten); Startdauer glslang auf Handy; ob die Surface-Zerstörung bei Pause wirklich so abläuft;
-  die Download-Größe der `.so`; meshoptimizer/recast/sqlite/astcenc/miniaudio mit dem NDK **gebaut** (nur Syntax bzw. Annahme).
+  die Download-Größe der `.so`; meshoptimizer/recast/sqlite/astcenc mit dem NDK gebaut (Annahme); miniaudio ist kompiliert, nicht gelinkt.
 - **Entscheidungen:** keine getroffen. Vorschläge: ASTC statt BC als Standard; glslang zuerst in die App; Pak per
-  `SDL_IOStream`, kleine Dateien entpacken; Android erst nach der iOS-Messung.
+  `SDL_IOStream`, kleine Dateien entpacken; Android als Folgethema mit der Probe als erstem Schritt (iOS-Messung liegt vor).
 - **Abweichung von der Aufgabe:** die Zeilenangaben `VulkanRenderer.cpp:9663/6739/7164` stimmen nicht mehr (Code seit der
   Vorlage verändert); die richtigen stehen in Abschnitt 3.
-- **Fallen:** (1) `SDL_GetBasePath` gibt auf Android `NULL`, ohne Gegenmittel ist die App leer. (2) Der Vulkan-Renderer
-  aktiviert keine `textureCompression*`-Features. (3) zsh: `$R:src` ist ein Modifier, `${R}:src` schreiben. (4) `ninja` liegt
+- **Fallen:** (1) `SDL_GetBasePath` gibt auf Android `NULL`, ohne Gegenmittel ist die App leer. (2) Der Kaltpool des RVT legt BC7-Bilder
+  ohne Format-Abfrage an (`rvtMakeImage`); `textureCompression*` wird nirgends aktiviert (ob nötig: Spec nicht eindeutig). (3) zsh: `$R:src` ist ein Modifier, `${R}:src` schreiben. (4) `ninja` liegt
   nicht im `PATH`, nur in CLion. (5) Die Mac-`compile_commands.json` im Hauptbaum ist vom 7.12.; Pfade auf den Worktree umbiegen.
 - **Nächste Schritte:** Entscheidung des Menschen (Folgethema ja/nein), dann Schritt 1 der Liste oben.
