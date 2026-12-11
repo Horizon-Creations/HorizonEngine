@@ -4,6 +4,8 @@
 #include "doctest.h"
 #include <Renderer/GpuDrivenCaps.h>
 #include <HorizonRendering/RenderObject.h>
+#include <HorizonRendering/ClipSpace.h>
+#include <glm/gtc/matrix_transform.hpp>
 
 TEST_CASE("GPU-driven tier: CPU without compute or indirect draws")
 {
@@ -46,4 +48,32 @@ TEST_CASE("RenderObject size: the per-object state the extractor rebuilds every 
 	// GPU instance buffer (96-128 B per instance, step 4) replaces it.
 	MESSAGE("sizeof(RenderObject) = " << sizeof(RenderObject));
 	CHECK(sizeof(RenderObject) <= 320);
+}
+
+TEST_CASE("Reversed-Z projection: near lands on 1, far on 0, and distant surfaces stay apart (step 3)")
+{
+	const float n = 0.1f, f = 100000.0f;
+	const glm::mat4 gl = glm::perspectiveRH_NO(glm::radians(60.0f), 16.0f / 9.0f, n, f);
+	const glm::mat4 rz = HE::reversedZProjection(gl);
+	auto depth = [](const glm::mat4& p, float dist) { const glm::vec4 c = p * glm::vec4(0.0f, 0.0f, -dist, 1.0f); return c.z / c.w; };
+	CHECK(depth(rz, n) == doctest::Approx(1.0f).epsilon(1e-5));
+	CHECK(depth(rz, f) == doctest::Approx(0.0f).epsilon(1e-6));
+	// x/y are untouched: the same pixel either way.
+	const glm::vec4 a = gl * glm::vec4(3.0f, -2.0f, -50.0f, 1.0f), b = rz * glm::vec4(3.0f, -2.0f, -50.0f, 1.0f);
+	CHECK(a.x / a.w == doctest::Approx(b.x / b.w));
+	CHECK(a.y / a.w == doctest::Approx(b.y / b.w));
+	// The point of it: two surfaces 1 m apart at 10 km still store different depths. GL's 0..1 remap
+	// (what Metal stored before) folds them onto the same float.
+	CHECK(depth(rz, 10000.0f) != depth(rz, 10001.0f));
+	const glm::mat4 std01 = HE::kMetalClipFix * gl;
+	CHECK(depth(std01, 10000.0f) == depth(std01, 10001.0f));
+	// Linear depth from the matrix entries is convention-free: -z = P[3][2] / (d + P[2][2]).
+	CHECK(rz[3][2] / (depth(rz, 1234.0f) + rz[2][2]) == doctest::Approx(1234.0f).epsilon(1e-4));
+	// Infinite far: depth = n / dist.
+	const glm::mat4 inf = HE::reversedZProjection(glm::infinitePerspectiveRH_NO(glm::radians(60.0f), 1.0f, n));
+	CHECK(depth(inf, 50.0f) == doctest::Approx(n / 50.0f));
+	// Orthographic: near → 1, far → 0.
+	const glm::mat4 o = HE::reversedZProjection(glm::orthoRH_NO(-10.0f, 10.0f, -10.0f, 10.0f, 1.0f, 500.0f));
+	CHECK(depth(o, 1.0f) == doctest::Approx(1.0f));
+	CHECK(depth(o, 500.0f) == doctest::Approx(0.0f));
 }

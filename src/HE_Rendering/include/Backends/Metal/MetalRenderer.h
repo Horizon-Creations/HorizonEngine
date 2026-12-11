@@ -690,9 +690,10 @@ private:
 	void* m_sceneInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
 	void* m_sceneBlendPipeline   = nullptr; // id<MTLRenderPipelineState> (alpha-blended transparency)
 	void* m_skinnedPipeline      = nullptr; // id<MTLRenderPipelineState> (LBS skinning vertex shader)
-	void* m_sceneDepthState = nullptr; // id<MTLDepthStencilState> (test+write)
+	void* m_sceneDepthState = nullptr; // id<MTLDepthStencilState> (test+write, GreaterEqual: reversed-Z camera depth)
+	void* m_shadowDepthState = nullptr; // id<MTLDepthStencilState> LessEqual+write: shadow maps keep standard 0..1 depth
 	void* m_noDepthState    = nullptr; // id<MTLDepthStencilState> (overlay)
-	void* m_skyDepthState   = nullptr; // id<MTLDepthStencilState> (sky: LessEqual, no write)
+	void* m_skyDepthState   = nullptr; // id<MTLDepthStencilState> (sky: GreaterEqual vs reversed-Z far, no write)
 	void* m_dummyTexture    = nullptr; // id<MTLTexture>, 1×1 white — bound when shadow/AO/moon texture is absent
 	void* m_whiteArrayTexture = nullptr; // id<MTLTexture>, 1×1×1 white texture2d_array (empty array slot)
 	// Runtime Virtual Texture (Thema 333): the page pool (BGRA8 arrays; [0] is read through the sRGB view below), the page
@@ -1153,6 +1154,11 @@ private:
 	// The rasterisation matrix: `viewProj` shifted by this frame's subpixel
 	// jitter. Identity-equivalent when TAA is off.
 	glm::mat4 JitteredViewProj(const glm::mat4& viewProj, int width, int height) const;
+	// The camera's view-projection every camera pass rasterises with and every scene-depth reader inverts: reversed-Z (near 1,
+	// far 0, HE::reversedZProjection). Culling keeps camera.projection (GL); x/y are the same in both, so a reprojection that
+	// only uses clip x/y may take either.
+	glm::mat4 CameraRasterViewProj() const;
+	glm::mat4 CameraRasterProj() const;
 	void  EncodeVelocity(void* cmdBuf, int width, int height);
 	void  EncodeTaa(void* cmdBuf, int width, int height);
 

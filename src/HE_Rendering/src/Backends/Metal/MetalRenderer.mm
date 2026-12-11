@@ -1632,11 +1632,10 @@ fragment float4 blurFragment(FSOut in [[stage_in]],
 // Mirrors the GL kDofCocFS / kDofBlurFS / kDofCompositeFS 1:1 — see the GL
 // backend for the algorithm write-up (CoC-weighted scatter-as-gather, near
 // spills over far, far never over near, alpha = gathered blurriness). Depth is
-// the Depth32Float scene target, bound as depth2d. The scene raster uses the
-// UNFIXED GL projection (see ssaoDepthPosFragment), so the stored value already
-// IS the GL-convention ndc z — no 0..1 → -1..1 remap here, unlike the GL
-// backend, whose depth texture holds window z. (The first build remapped and
-// read every distance at half its true value.)
+// the Depth32Float scene target, bound as depth2d, holding the reversed-Z ndc z
+// (near 1, far 0). The linear depth comes from the raster projection's own
+// entries (proj.y / (d + proj.x) holds for any depth convention), so there is
+// no remap here, unlike the GL backend, whose depth texture holds window z.
 static const char* kDofMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -1664,7 +1663,7 @@ struct DofParams
 
 static float dofLinearDepth(float d, float2 proj)
 {
-	return proj.y / (d + proj.x);   // d is already GL ndc z (see above)
+	return proj.y / (d + proj.x);   // d is the raster's ndc z, proj its entries (see above)
 }
 static float dofSignedRadius(float linearDepth, float4 params)
 {
@@ -1748,7 +1747,7 @@ fragment float4 dofCompositeFragment(FSOut in [[stage_in]],
 // Mirrors the GL kMbVelocityFS / kMbBlurFS 1:1 — see the GL backend for the
 // write-up (camera reprojection from depth → velocity in pixels → taps along
 // it, still taps weighted down). Two conventions differ and live here: the
-// depth is already GL ndc z (no ·2-1, same as kDofMSL), and Metal's uv origin
+// depth is the raster's reversed-Z ndc z (no ·2-1, same as kDofMSL), and Metal's uv origin
 // is top-left, so ndc.y = 1 - 2·uv.y going in and the velocity's y flips sign
 // coming out — a yaw must streak horizontally on both backends, a pitch
 // vertically.
@@ -1759,7 +1758,7 @@ fragment float4 dofCompositeFragment(FSOut in [[stage_in]],
 // @TRAINS@) give the surface's curvature there, and 1/|det| of the light's
 // surface->floor mapping is how much it is squeezed. Since Thema 205 Schritt 2 the light
 // is redistributed (scene * (1 - a) + rgb) and fades out by depth; see the GL twin.
-// Metal depth is already GL ndc z (same convention as mbVelocityFragment above).
+// Metal depth is the reversed-Z ndc z (near 1, far 0), inverted with the raster matrix (as in mbVelocityFragment above).
 //
 // The same pass carries the depth fog (Thema 185 Schritt 2: a separate alpha-blended pass
 // on the D3D/Vulkan backends, see HlslSources.h kUnderwaterFogHLSL), folded in AFTER the
@@ -1897,7 +1896,7 @@ fragment float4 ucFragment(FSOut in [[stage_in]],
 	float3 P  = wp.xyz / max(wp.w, 1e-8);
 	float3 dPx = dfdx(P);                                       // before any early-out: derivatives are
 	float3 dPy = dfdy(P);                                       // undefined after divergent flow
-	float4 net = causticLight(u, P, dPx, dPy, d < 1.0);               // the sky has no floor to catch the net
+	float4 net = causticLight(u, P, dPx, dPy, d > 0.0);               // the sky (reversed-Z far, 0) has no floor to catch the net
 	float3 lit = sc * (1.0 - net.a) + net.rgb;                         // the D3D/Vulkan blend, ONE / INV_SRC_ALPHA
 
 	// The fog (twin of kUnderwaterFogHLSL): Beer-Lambert over the part of the camera->P ray
@@ -1910,10 +1909,10 @@ fragment float4 ucFragment(FSOut in [[stage_in]],
 	float  surfaceY = u.camSurface.w;
 	bool   camBelow = camPos.y < surfaceY;
 	bool   pBelow   = P.y < surfaceY;
-	// This pixel's point on the near plane (d = 0 through the same mapping): a DRY camera (the
+	// This pixel's point on the near plane (d = 1 through the same mapping, reversed-Z): a DRY camera (the
 	// waterline band, Thema 185 Schritt 5) fogs only where the near plane sliced the water sheet
 	// off, never what lies under the translucent surface (see kUnderwaterFogHLSL).
-	float4 wn = u.invViewProj * float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, 0.0, 1.0);
+	float4 wn = u.invViewProj * float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, 1.0, 1.0);
 	bool   nearBelow = wn.y / max(wn.w, 1e-8) < surfaceY;
 	float  segment;
 	if (camBelow == pBelow)
@@ -2068,9 +2067,8 @@ vertex SSAOOut ssaoVertex(uint vid [[vertex_id]])
 // Deferred (plan P5): reconstruct the view-space position from the G-buffer
 // depth instead of re-rasterizing the scene — the whole extract/cull/sort +
 // geometry pre-pass disappears when the G-buffer exists this frame. Stored
-// depth is the GL-convention ndc z (the scene raster uses the unfixed
-// projection), so invProj is the plain inverse of the GL projection; uv origin
-// is top-left → ndc.y flips.
+// depth is the reversed-Z ndc z (near 1, far 0: CameraRasterProj), so invProj
+// is the inverse of that projection; uv origin is top-left → ndc.y flips.
 struct SSAODepthPosParams { float4x4 invProj; };
 fragment float4 ssaoDepthPosFragment(SSAOOut in [[stage_in]],
                                      texture2d<float> depthTex [[texture(0)]],
@@ -2078,7 +2076,7 @@ fragment float4 ssaoDepthPosFragment(SSAOOut in [[stage_in]],
                                      constant SSAODepthPosParams& P [[buffer(0)]])
 {
 	float d = depthTex.sample(smp, in.uv).r;
-	if (d >= 1.0) return float4(0.0);              // background → a = 0
+	if (d <= 0.0) return float4(0.0);              // background (reversed-Z far) → a = 0
 	float4 clip = float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, d, 1.0);
 	float4 v = P.invProj * clip;
 	return float4(v.xyz / max(v.w, 1e-8), 1.0);    // a = 1 → valid geometry
@@ -3184,7 +3182,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 	// Same fade window as the SSR trace (cfg.z*0.7 → cfg.z), so both
 	// reflection sources agree on which surfaces reflect at all.
 	const float roughFade = 1.0 - smoothstep(P.texSize.z * 0.7, P.texSize.z, rough);
-	if (d >= 1.0 || roughFade <= 0.0) // background / above the roughness cutoff
+	if (d <= 0.0 || roughFade <= 0.0) // background (reversed-Z far) / above the roughness cutoff
 	{
 		outRefl.write(float4(0.0), gid);
 		outHistRad.write(float4(0.0), gid);
@@ -4110,7 +4108,7 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 	const float4 g1 = gbAttr.sample(smp, uv);
 	const float rough = clamp(g1.b, 0.0, 1.0);
 	const float roughFade = 1.0 - smoothstep(P.texSize.z * 0.7, P.texSize.z, rough);
-	if (d >= 1.0 || roughFade <= 0.0)
+	if (d <= 0.0 || roughFade <= 0.0)   // background (reversed-Z far)
 	{
 		outRefl.write(float4(0.0), gid);
 		outHistRad.write(float4(0.0), gid);
@@ -4320,7 +4318,7 @@ vertex SkyOut skyVertex(uint vid [[vertex_id]])
 	float x = float((vid & 1) << 2) - 1.0;
 	float y = float((vid & 2) << 1) - 1.0;
 	SkyOut o;
-	o.position = float4(x, y, 1.0, 1.0); // far plane
+	o.position = float4(x, y, 0.0, 1.0); // far plane (reversed-Z: 0)
 	o.ndc      = float2(x, y);
 	return o;
 }
@@ -6416,7 +6414,7 @@ fragment float4 cloudFragment(SkyOut in [[stage_in]],
 }
 
 // Clouds in front of the opaque geometry (MetalRenderer::EncodeFogApplyAndReopen, cloudMode 1).
-// The sky pass only fills the pixels the geometry left at depth 1, so its clouds are a backdrop.
+// The sky pass only fills the pixels the geometry left at the far depth (0, reversed-Z), so its clouds are a backdrop.
 // This draw covers the frame, discards those sky pixels, marches the slab up to each opaque
 // surface at full resolution and outputs (L, T); the blend (ONE, SRC_ALPHA) lays it over the lit
 // scene. Mirrors the uCloudGeoPass branch of kSkyFS's main().
@@ -6427,13 +6425,14 @@ fragment float4 cloudGeoFragment(SkyOut in [[stage_in]],
                                  depth2d<float> sceneDepth [[texture(2)]])
 {
 	const float sd = sceneDepth.read(uint2(in.position.xy));
-	if (sd >= 1.0) discard_fragment();
+	if (sd <= 0.0) discard_fragment();   // reversed-Z far: the sky pass's pixels
 	float4 wp1 = p.invViewProj * float4(in.ndc,  1.0, 1.0);
 	float4 wp0 = p.invViewProj * float4(in.ndc, -1.0, 1.0);
 	float3 dir = normalize(wp1.xyz / wp1.w - wp0.xyz / wp0.w);
-	// invViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj), GL clip z (the depth
-	// buffer's 0..1 is kMetalClipFix of it), so the unprojected point is relative to the camera.
-	float4 ws = p.invViewProj * float4(in.ndc, sd * 2.0 - 1.0, 1.0);
+	// invViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj), GL clip z. The depth
+	// buffer holds reversed-Z (HE::reversedZProjection), whose d is exactly (1 - z_gl) / 2, so
+	// z_gl = 1 - 2d; the unprojected point is relative to the camera.
+	float4 ws = p.invViewProj * float4(in.ndc, 1.0 - 2.0 * sd, 1.0);
 	const float surfaceT = max(length(ws.xyz / ws.w), 1.0e-3);
 	return clouds3DLT(dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z, p.params.y,
 	                  p.sunColor.xyz, p.wind.xyz, float4(p.drift.xyz, p.shape.x), p.cloud.x, p.cloud.z, p.cloud.y,
@@ -7595,6 +7594,7 @@ void MetalRenderer::Shutdown()
 	if (m_particleDrawPipeline) { CFBridgingRelease(m_particleDrawPipeline); m_particleDrawPipeline = nullptr; }
 	if (m_particleBuffer)       { CFBridgingRelease(m_particleBuffer);       m_particleBuffer = nullptr; }
 	if (m_sceneDepthState) { CFBridgingRelease(m_sceneDepthState); m_sceneDepthState = nullptr; }
+	if (m_shadowDepthState) { CFBridgingRelease(m_shadowDepthState); m_shadowDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
 	if (m_shadowDepthTex)  { CFBridgingRelease(m_shadowDepthTex);  m_shadowDepthTex = nullptr; }
@@ -7711,16 +7711,12 @@ void MetalRenderer::EncodeDebugLines(void* renderEncoderPtr, const glm::mat4& vi
 			*ptr++ = l.color.r; *ptr++ = l.color.g; *ptr++ = l.color.b;
 		}
 
-		// The SAME clip convention as the scene pass, which is the UNfixed GL
-		// projection (u.mvp = viewProj * transform; the stored depth is the GL
-		// ndc z, see the deferred resolve and ssaoDepthPosFragment). With
-		// kMetalClipFix applied here and not there, a line's depth was
-		// 0.5·z + 0.5 against geometry at z — farther than everything, so a
-		// depth-tested line only ever showed against the sky: the ground grid
-		// vanished over the floor, the MCP camera frustums and the collaboration
-		// rings in front of a mesh were simply not there (Thema 74, Schritt 4).
-		// The price is the scene's own: geometry closer than ~2× the near plane
-		// clips, and so do lines.
+		// The SAME clip convention as the scene pass (the caller hands
+		// CameraRasterViewProj, reversed-Z). A line on another convention than
+		// the depth it is tested against only ever shows against the sky: the
+		// ground grid vanished over the floor, the MCP camera frustums and the
+		// collaboration rings in front of a mesh were simply not there
+		// (Thema 74, Schritt 4).
 		glm::mat4 vp = viewProj;
 
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_debugLinePipeline];
@@ -8128,7 +8124,7 @@ void MetalRenderer::CreateScenePipeline()
 					+ (taaError ? [[taaError localizedDescription] UTF8String] : "unknown"));
 
 			// Velocity: RG16F colour, depth-tested against the depth the G-buffer
-			// pass already wrote (LessEqual, no write) so only visible surfaces
+			// pass already wrote (GreaterEqual, reversed-Z, no write) so only visible surfaces
 			// report motion.
 			MTLRenderPipelineDescriptor* velDesc = [[MTLRenderPipelineDescriptor alloc] init];
 			velDesc.vertexFunction   = [taaLib newFunctionWithName:@"velocityVertex"];
@@ -8357,20 +8353,24 @@ void MetalRenderer::CreateScenePipeline()
 				+ (skyError ? [[skyError localizedDescription] UTF8String] : "unknown"));
 		m_skyLutPipeline = (void*)CFBridgingRetain(lutPso);
 
+		// Reversed-Z (Thema 384 Schritt 3): every camera pass rasterises with HE::reversedZProjection, near = 1, far = 0, cleared to
+		// 0 — so nearer is GREATER. Shadow maps keep the standard 0..1 (kMetalClipFix): an orthographic cascade gains nothing.
 		MTLDepthStencilDescriptor* depthDesc = [[MTLDepthStencilDescriptor alloc] init];
-		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		depthDesc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
 		depthDesc.depthWriteEnabled    = YES;
 		m_sceneDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
+		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		m_shadowDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
 		// Overlay (ImGui) draws on top of everything — no depth test/write.
 		depthDesc.depthCompareFunction = MTLCompareFunctionAlways;
 		depthDesc.depthWriteEnabled    = NO;
 		m_noDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
-		// Sky drawn LAST: depth-test == far (LessEqual vs the z=1 fullscreen tri),
-		// no write — the sky shader only runs on the background pixels the scene
-		// didn't cover, not behind solid geometry.
-		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		// Sky drawn LAST: depth-test == far (GreaterEqual vs the z=0 fullscreen tri,
+		// reversed-Z), no write — the sky shader only runs on the background pixels
+		// the scene didn't cover, not behind solid geometry.
+		depthDesc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
 		depthDesc.depthWriteEnabled    = NO;
 		m_skyDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
@@ -8975,7 +8975,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:sp];
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowPipeline];
-			[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
+			[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_shadowDepthState];   // standard 0..1, not reversed
 			[enc setViewport:(MTLViewport){ 0.0, 0.0, (double)size, (double)size, 0.0, 1.0 }];
 
 			// Same-mesh runs → one instanced draw each; a run of one stays on the
@@ -9851,12 +9851,10 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	if (m_sortedIndices.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
-	// Raster matrix needs the GL→Metal depth remap (like EncodeShadowMap's
-	// lightClip) or geometry closer than ~2× the near plane falls outside Metal's
-	// [0,w] clip range and drops out of the G-buffer. The temporal reprojection
-	// below keeps using the UNfixed viewProj: kMetalClipFix only rescales z, and
-	// giShadowTemporal's ndc math uses clip.xy/clip.w exclusively.
-	const glm::mat4 viewProjRaster = HE::kMetalClipFix * viewProj;
+	// Raster matrix is the camera's reversed-Z one (near 1, far 0, like every
+	// camera pass). The temporal reprojection below keeps the GL viewProj: only
+	// z differs, and giShadowTemporal's ndc math uses clip.xy/clip.w exclusively.
+	const glm::mat4 viewProjRaster = HE::reversedZProjection(m_renderWorld.camera.projection) * m_renderWorld.camera.view;
 
 	@autoreleasepool
 	{
@@ -9874,7 +9872,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		gp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_giGBufDepth;
 		gp.depthAttachment.loadAction  = MTLLoadActionClear;
 		gp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		gp.depthAttachment.clearDepth  = 1.0;
+		gp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 		id<MTLRenderCommandEncoder> genc = [cmdBuf renderCommandEncoderWithDescriptor:gp];
 		[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 		[genc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
@@ -10860,7 +10858,7 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 		std::max(0.001f, 0.02f * radius), (dist + 8.0f) * radius + 1.0f);
 	const glm::mat4 model(1.0f);
 	UnlitUniforms ui;
-	ui.mvp   = proj * view * model;
+	ui.mvp   = HE::reversedZProjection(proj) * view * model;   // reversed-Z, like every Metal camera pass
 	ui.model = model;
 	ui.color = glm::vec4(ma ? glm::vec3(ma->baseColor[0], ma->baseColor[1], ma->baseColor[2]) : glm::vec3(1.0f), 1.0f);
 	ui.flags = glm::vec4(0.0f);
@@ -11056,7 +11054,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 	// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no camera
 	// slot of its own and the preview shader is the only consumer of these fields.
 	UnlitUniforms u;
-	u.mvp   = proj * view * model;
+	u.mvp   = HE::reversedZProjection(proj) * view * model;   // reversed-Z, like every Metal camera pass
 	u.model = model;
 	u.color = glm::vec4(baseColor, 1.0f);
 	u.flags = glm::vec4(texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
@@ -11121,7 +11119,7 @@ void* MetalRenderer::RenderMaterialPreview(ContentManager& cm, const HE::UUID& m
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_previewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11281,7 +11279,7 @@ bool MetalRenderer::RenderParticleThumbnail(ContentManager& cm, const HE::UUID& 
 	const glm::vec3 camPos = center + glm::vec3(std::sin(0.7f) * cp, sp, std::cos(0.7f) * cp) * camDist;
 	const glm::mat4 view = glm::lookAt(camPos, center, glm::vec3(0.0f, 1.0f, 0.0f));
 	const glm::mat4 proj = glm::perspective(glm::radians(35.0f), 1.0f, 0.01f, camDist * 20.0f + 10.0f);
-	const glm::mat4 viewProj = HE::kMetalClipFix * proj * view;
+	const glm::mat4 viewProj = HE::reversedZProjection(proj) * view;   // reversed-Z, like every Metal camera pass
 	const glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
 	const glm::vec3 camUp   (view[0][1], view[1][1], view[2][1]);
 
@@ -11296,7 +11294,7 @@ bool MetalRenderer::RenderParticleThumbnail(ContentManager& cm, const HE::UUID& 
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11343,7 +11341,7 @@ bool MetalRenderer::RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiO
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbUIDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11418,7 +11416,7 @@ void* MetalRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObject
 		rp.depthAttachment.texture     = (__bridge id<MTLTexture>)t.depth;
 		rp.depthAttachment.loadAction  = MTLLoadActionClear;
 		rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		rp.depthAttachment.clearDepth  = 1.0;
+		rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 		// Committed on the same queue ahead of the frame that shows it, so the
 		// ImGui pass sampling the target runs after this — no wait, no readback.
@@ -11529,7 +11527,7 @@ bool MetalRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
 		rp.depthAttachment.texture     = depth;
 		rp.depthAttachment.loadAction  = MTLLoadActionClear;
 		rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		rp.depthAttachment.clearDepth  = 1.0;
+		rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 		// RenderUIPreview's pass on a borrowed list, cmdBuf and pass included so a
 		// Backdrop material can cut the pass and snapshot what is behind it.
@@ -11583,7 +11581,7 @@ bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	// Fixed three-quarter view — a thumbnail has no orbit interaction, and one
 	// shared angle makes a grid of tiles comparable at a glance.
@@ -11803,7 +11801,7 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_skelPreviewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11825,10 +11823,10 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 
 	// Hand the framing out so a caller can overlay in the same space (model is
 	// identity here, so the view-projection is the whole transform).
-	if (outViewProj) *outViewProj = proj * view;
+	if (outViewProj) *outViewProj = proj * view;   // GL clip, the IRenderer contract
 
 	UnlitUniforms u;
-	u.mvp   = proj * view * model;
+	u.mvp   = HE::reversedZProjection(proj) * view * model;   // the raster: reversed-Z, like every Metal camera pass
 	u.model = model;
 	u.color = glm::vec4(0.75f, 0.75f, 0.75f, 1.0f);
 	u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
@@ -11988,8 +11986,9 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	const glm::vec3 camPos = camera.position;
 	const glm::mat4 view = camera.view;
 	const glm::mat4 proj = worldPreviewProjection(camera, aspect);
-	const glm::mat4 viewProj = proj * view;
+	const glm::mat4 viewProj = proj * view;   // GL clip: the caller's overlay space (IRenderer contract) and the sky's rays
 	if (outViewProj) *outViewProj = viewProj;
+	const glm::mat4 rasterViewProj = HE::reversedZProjection(proj) * view;   // what the meshes rasterise with (reversed-Z)
 
 	// ── Snapshot the caller's world. Its OWN extractor, not m_extractor: that
 	// one carries the main scene's day-night state (setDayNight), and a preview
@@ -12086,7 +12085,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)wp.depthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -12142,7 +12141,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no
 		// camera slot of its own, matching EncodeMeshPreview.
 		UnlitUniforms u;
-		u.mvp   = viewProj * obj.transform;
+		u.mvp   = rasterViewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
 		u.flags = glm::vec4(mesh->texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
@@ -12177,7 +12176,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		                                            length:kMaxBones * sizeof(glm::mat4)
 		                                           options:MTLResourceStorageModeShared];
 		UnlitUniforms u;
-		u.mvp   = viewProj * obj.transform;
+		u.mvp   = rasterViewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
 		u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
@@ -12429,7 +12428,7 @@ void* MetalRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /
 	const glm::vec3 camPos = center + glm::vec3(std::sin(yaw) * cp, sp, std::cos(yaw) * cp) * camDist;
 	const glm::mat4 view = glm::lookAt(camPos, center, glm::vec3(0.0f, 1.0f, 0.0f));
 	const glm::mat4 proj = glm::perspective(glm::radians(35.0f), 1.0f, 0.01f, camDist * 20.0f + 10.0f);
-	const glm::mat4 viewProj = HE::kMetalClipFix * proj * view;
+	const glm::mat4 viewProj = HE::reversedZProjection(proj) * view;   // reversed-Z, like every Metal camera pass
 	const glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
 	const glm::vec3 camUp   (view[0][1], view[1][1], view[2][1]);
 
@@ -12441,7 +12440,7 @@ void* MetalRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_particlePreviewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -14426,7 +14425,7 @@ void* MetalRenderer::EncodeDepthOfField(void* cmdBufPtr, int fullW, int fullH)
 	if (!m_dofCocPipeline || !m_dofBlurPipeline || !m_dofCompositePipeline
 	    || !m_hdrColor || !m_hdrDepth)
 		return nullptr;
-	const glm::mat4& proj = m_renderWorld.camera.projection;
+	const glm::mat4 proj = CameraRasterProj();   // the depth buffer's own (reversed-Z): linear depth comes from its entries
 	if (proj[3][3] != 0.0f) return nullptr;   // orthographic: no lens, no depth of field
 	EnsureDepthOfFieldTargets(fullW, fullH);
 	if (!m_dofColor) return nullptr;
@@ -14537,7 +14536,7 @@ void* MetalRenderer::EncodeMotionBlur(void* cmdBufPtr, void* sourceHdr, int full
 	if (!m_mbColor) return nullptr;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 
-	const glm::mat4 viewProj  = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj  = CameraRasterViewProj();   // inverts the stored (reversed-Z) depth
 	const glm::mat4 reproject = (m_mbHasPrev ? m_mbPrevViewProj : viewProj) * glm::inverse(viewProj);
 	const float maxBlurPx = std::max(m_mbMaxBlur, 0.0f) * (static_cast<float>(m_mbH) / 720.0f);
 	// Layout mirrors the MSL MbParams struct (96 bytes).
@@ -14645,7 +14644,7 @@ void* MetalRenderer::EncodeUnderwaterCaustics(void* cmdBufPtr, void* sourceHdr, 
 	float engineSeconds = static_cast<float>(SDL_GetTicks()) / 1000.0f;
 	if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov)
 		engineSeconds = static_cast<float>(std::atof(ov));   // deterministic headless captures
-	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the stored (reversed-Z) depth
 	const glm::mat4 invViewProj = glm::inverse(viewProj);
 	const glm::vec3 cam = m_renderWorld.camera.position;
 
@@ -14865,7 +14864,8 @@ void MetalRenderer::EncodeFogVolume(void* cmdBufPtr, float aspect)
 	if (pinned && m_fogFrameIndex == 0) dt = 0.0f;
 	m_fogLastTime = now;
 	const CameraData& cam = m_renderWorld.camera;
-	const glm::mat4 viewProj  = cam.projection * cam.view;
+	// Reversed-Z, like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same either way).
+	const glm::mat4 viewProj  = HE::reversedZProjection(cam.projection) * cam.view;
 	const glm::mat4 invViewProj = glm::inverse(viewProj);
 	const glm::vec3 camFwd    = -glm::normalize(glm::vec3(glm::inverse(cam.view)[2]));
 	const float     focal     = cam.projection[1][1];
@@ -15179,7 +15179,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 			[blit endEncoding];
 		}
 		const glm::mat4 view     = m_renderWorld.camera.view;
-		const glm::mat4 viewProj = m_renderWorld.camera.projection * view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // tests against the scene's reversed-Z depth
 		MTLRenderPassDescriptor* pp = [MTLRenderPassDescriptor renderPassDescriptor];
 		pp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ssaoPosTex;
 		pp.colorAttachments[0].loadAction  = MTLLoadActionClear;
@@ -15197,7 +15197,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 		pp.depthAttachment.storeAction = MTLStoreActionDontCare;
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_reflPosPipeline];
-		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 		// Back-to-front like the tail itself: nothing writes depth here, so the surface
 		// drawn LAST (the nearest) is the one the traces see.
 		for (const TPDraw& d : draws)
@@ -15256,7 +15256,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	// <= half-pixel offset between the AO/reflection lookups and the jittered
 	// scene raster — invisible under the AO blur, and the temporal filter
 	// averages the per-frame wobble away.
-	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // the pre-pass's raster: reversed-Z like the scene
 	const glm::mat4 view     = m_renderWorld.camera.view;
 	// SSAO is three encoders (pos pre-pass → occlusion → blur); time the whole
 	// feature by sampling start on the first and end on the last (capture only).
@@ -15278,7 +15278,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_ssaoDepthPosPipeline];
 			struct { glm::mat4 invProj; } dp;
-			dp.invProj = glm::inverse(m_renderWorld.camera.projection);
+			dp.invProj = glm::inverse(CameraRasterProj());   // the G-buffer depth is reversed-Z
 			[enc setFragmentBytes:&dp length:sizeof(dp) atIndex:0];
 			[enc setFragmentTexture:(__bridge id<MTLTexture>)m_gbDepth atIndex:0];
 			[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_ssaoPointSampler atIndex:0];
@@ -15305,12 +15305,12 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			pp.colorAttachments[2].texture     = (__bridge id<MTLTexture>)m_reflDepthTex;
 			pp.colorAttachments[2].loadAction  = MTLLoadActionClear;
 			pp.colorAttachments[2].storeAction = MTLStoreActionStore;
-			pp.colorAttachments[2].clearColor  = MTLClearColorMake(1.0, 0.0, 0.0, 0.0); // depth 1 → background
+			pp.colorAttachments[2].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 0.0); // depth 0 (reversed-Z far) → background
 		}
 		pp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_ssaoPosDepth;
 		pp.depthAttachment.loadAction  = MTLLoadActionClear;
 		pp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		pp.depthAttachment.clearDepth  = 1.0;
+		pp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 		ftAttachStart((__bridge void*)pp, ssaoBase);
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 		void* const plainPipeline = mrt ? m_reflPosPipeline : m_ssaoPosPipeline;
@@ -16048,9 +16048,10 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 
 	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 
-	const glm::mat4 viewProjClean = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	// Reversed-Z like the depth it tests against; the velocity itself is clip x/y, the same in either convention.
+	const glm::mat4 viewProjClean = CameraRasterViewProj();
 	const glm::mat4 viewProjJit   = JitteredViewProj(viewProjClean, width, height);
 
 	struct VelocityUniformsCPU { glm::mat4 mvpJitter, mvpNow, mvpPrev; };
@@ -16257,8 +16258,8 @@ void* MetalRenderer::EncodeMetalFX(void* cmdBufPtr, void* sourceHdr, int inW, in
 		// Which part of the input textures holds this frame: all of them.
 		scaler.inputContentWidth  = inW;
 		scaler.inputContentHeight = inH;
-		// Our depth is GL's ndc z: 0 at the near plane, not reversed.
-		scaler.depthReversed = NO;
+		// Our depth is reversed-Z (CameraRasterProj): 1 at the near plane, 0 at the far one.
+		scaler.depthReversed = YES;
 		// Our velocity texture holds "where this pixel moved TO", in UV units.
 		// MetalFX wants "where it came FROM", in input pixels — so the scale
 		// carries both the unit conversion AND the sign flip. Two constants, one
@@ -16346,12 +16347,11 @@ void* MetalRenderer::EncodeMetalFxInterpolate(void* cmdBufPtr, int inW, int inH,
 		fi.motionVectorScaleY = -static_cast<float>(inH);
 		fi.jitterOffsetX = -m_taaJitter.x;
 		fi.jitterOffsetY = -m_taaJitter.y;
-		fi.depthReversed = NO;
-		// The depth is GL's ndc z, whose kept half starts at 2fn/(f+n): that is its near plane (the upscalers' too).
-		const glm::mat4& P = m_renderWorld.camera.projection;
+		fi.depthReversed = YES;   // CameraRasterProj: near 1, far 0
+		const glm::mat4& P = m_renderWorld.camera.projection;   // GL: its near/far are the raster's too
 		const float n = P[3][2] / (P[2][2] - 1.0f), f = P[3][2] / (P[2][2] + 1.0f);
 		const bool perspective = n > 0.0f && f > n;   // an orthographic camera has no such planes: the interpolator's defaults
-		fi.nearPlane    = perspective ? 2.0f * f * n / (f + n) : 0.1f;
+		fi.nearPlane    = perspective ? n : 0.1f;
 		fi.farPlane     = perspective ? f : 1000.0f;
 		fi.fieldOfView  = perspective ? glm::degrees(2.0f * std::atan(1.0f / P[1][1])) : 60.0f;
 		fi.aspectRatio  = static_cast<float>(outW) / static_cast<float>(std::max(outH, 1));
@@ -16399,6 +16399,16 @@ glm::mat4 MetalRenderer::JitteredViewProj(const glm::mat4& viewProj, int width, 
 	j[3][0] = m_taaJitter.x * 2.0f / static_cast<float>(width);
 	j[3][1] = m_taaJitter.y * 2.0f / static_cast<float>(height);
 	return j * viewProj;
+}
+
+glm::mat4 MetalRenderer::CameraRasterProj() const
+{
+	return HE::reversedZProjection(m_renderWorld.camera.projection);
+}
+
+glm::mat4 MetalRenderer::CameraRasterViewProj() const
+{
+	return CameraRasterProj() * m_renderWorld.camera.view;
 }
 
 void MetalRenderer::EnsureTaaTargets(int width, int height)
@@ -17414,9 +17424,10 @@ bool MetalRenderer::EnsureLandscape()
 void MetalRenderer::EncodeLandscapePass(void* renderEncoder, const glm::mat4& clip, int kind, const glm::mat4& aux0, const glm::mat4& aux1)
 {
 	// kind: 0 shadow map layer (depth only), 1 GI pre-pass (position + normal), 2 SSAO position, 3 SSAO position with the forward
-	// reflections' normal and depth beside it, 4 velocity. 0 and 1 hand a matrix with depth 0..1, the others the scene's GL one.
+	// reflections' normal and depth beside it, 4 velocity. Every one hands a matrix with depth 0..1: the shadow map's standard,
+	// the camera passes' reversed (near 1, far 0 — the same six planes, the near and far ones swapped).
 	if (kind < 0 || kind >= kLandscapePassKinds) return;
-	const bool zeroToOne = kind <= 1;
+	const bool zeroToOne = true;
 	if (!m_landscapeProvider || m_landscapeFailed) return;
 	// HE_LANDSCAPE_PASSES=0: the ground in the scene pass alone, as before (the A/B of landscape_gpu_check; read per call so a
 	// running process can switch).
@@ -17448,7 +17459,8 @@ void MetalRenderer::EncodeLandscapePass(void* renderEncoder, const glm::mat4& cl
 	if (!pso) frame.patches.clear();   // nothing to draw with, but the frame's uploads are still this frame's: encode() applies them
 	MetalLandscape::Shading sh;
 	sh.passPipeline = pso;
-	sh.passKeepsDepthState = kind == 4;   // velocity tests against the scene's depth and does not write
+	// Velocity tests against the scene's depth and does not write; a shadow layer keeps the shadow pass's standard-Z state.
+	sh.passKeepsDepthState = kind == 4 || kind == 0;
 	sh.aux0 = aux0;
 	sh.aux1 = aux1;
 	m_landscape.encode(renderEncoder, frame, clip, sh);
@@ -17518,7 +17530,7 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	// forward over the resolved picture. Without it here the G-buffer witness compared two identical frames.
 	if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') return false;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, frame);   // reversed-Z: 0..1
 	if (!frame.active || !EnsureLandscape()) return false;
 	MetalLandscape::Shading sh;
 	sh.noFarImage = m_editorCamera.rvtTileGround;
@@ -17685,7 +17697,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// the resolve's own fullscreen draw — has to sit on the same sample grid as
 	// the G-buffer geometry, or the temporal filter sees them fighting.
 	const glm::mat4 viewProj = JitteredViewProj(
-		m_renderWorld.camera.projection * m_renderWorld.camera.view, width, height);
+		CameraRasterViewProj(), width, height);   // reversed-Z
 
 	// Direction toward the sun for sky + image-based ambient — resolved by the
 	// extractor (scene directional light, or the day-night cycle when enabled).
@@ -17732,7 +17744,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// the matrix the scene pass rasterises with (the plain GL-convention one, see MetalLandscape::encode), so the frustum is a GL one too; a
 	// scene without a landscape gets an inactive frame and the sky-only exits below stay as they were.
 	HE::LandscapeRenderFrame landscapeFrame;
-	if (m_landscapeProvider && !m_landscapeFailed) m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, landscapeFrame);
+	if (m_landscapeProvider && !m_landscapeFailed) m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, landscapeFrame);   // reversed-Z: 0..1
 	const bool onlySky = m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !landscapeFrame.active;
 	if (m_renderWorld.objects.empty() && onlySky)
 	{
@@ -18488,7 +18500,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	{
 		if (first == last) return;
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline];
-		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 		[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
 		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 		[encoder setFragmentTexture:(__bridge id<MTLTexture>)m_shadowDepthTex atIndex:1]; // CSM array; sampling gated by shadowEnabled
@@ -18850,8 +18862,7 @@ void MetalRenderer::EncodeDeferredResolveTile(void* renderEncoder, int width, in
 	[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
 
 	HE::MaterialShaderLibrary::ResolveUniforms ru;
-	const glm::mat4 viewProj =
-		m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z G-buffer depth
 	HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // camera-relative: see FarOriginPrecision.h
 	ru.depthParams[0] = -1.0f; // same conventions as the two-pass resolve
 	ru.depthParams[1] = 1.0f;
@@ -18977,8 +18988,7 @@ void MetalRenderer::EncodeDecals(void* renderEncoder, int width, int height)
 	if (m_renderWorld.decals.empty() || !EnsureDecalPipeline()) return;
 	id<MTLRenderCommandEncoder> encoder = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 
-	const glm::mat4 viewProj =
-		m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z G-buffer depth
 	const glm::mat4 ivp = glm::inverse(viewProj);
 
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_decalPipeline];
@@ -19165,8 +19175,7 @@ void MetalRenderer::EncodeSSRPasses(void* cmdBufPtr, int width, int height)
 		const int tw = std::max(1, width / 2), th = std::max(1, height / 2);
 		if (ssrOn) EnsureSSRTarget(tw, th);
 
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // the trace inverts the reversed-Z depth with it
 		const glm::vec3 camFwd =
 			-glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -19391,8 +19400,7 @@ void MetalRenderer::EncodeForwardSSR(void* cmdBufPtr, int width, int height)
 		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 		const int tw = std::max(1, width / 2), th = std::max(1, height / 2);
 		EnsureSSRTarget(tw, th);
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // the trace inverts the reversed-Z depth with it
 		const glm::vec3 camFwd =
 			-glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -19645,8 +19653,7 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 		m_giReflFrameSeed = HE::NextGIJitterSeed(m_giReflFrameSeed); // wraps: GIJitter.h
 
 		GIReflParamsCPU rp{};
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z depth
 		rp.invViewProj  = glm::inverse(viewProj);
 		rp.prevViewProj = m_giReflPrevViewProj;
 		rp.camPos       = glm::vec4(m_renderWorld.camera.position, m_giReflMaxDistance);
@@ -19952,7 +19959,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// otherwise). The clean matrix stays available for the velocity pass, which
 	// must measure motion, not jitter.
 	const glm::mat4 viewProj = JitteredViewProj(
-		m_renderWorld.camera.projection * m_renderWorld.camera.view, width, height);
+		CameraRasterViewProj(), width, height);   // reversed-Z
 
 	// A tile landscape is geometry too: with one, the pass runs for the ground alone.
 	const bool land = m_landscapeProvider && !m_landscapeFailed;
@@ -20914,10 +20921,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					gbPass.colorAttachments[a].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
 				}
 				// Clear GB1's normal channels to the encoded +Z so untouched pixels
-				// decode to a valid direction, and the NDC-depth attachment to 1
-				// (background — the resolve discards there).
+				// decode to a valid direction, and the NDC-depth attachment to 0
+				// (reversed-Z far: background — the resolve discards there).
 				gbPass.colorAttachments[1].clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.5);
-				gbPass.colorAttachments[3].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
+				gbPass.colorAttachments[3].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
 				if (deferredTile)
 				{
 					// Single pass (P6): the HDR colour rides as attachment 4 and
@@ -20930,14 +20937,14 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					gbPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;
 					gbPass.depthAttachment.loadAction  = MTLLoadActionClear;
 					gbPass.depthAttachment.storeAction = MTLStoreActionStore; // pass 2 loads it
-					gbPass.depthAttachment.clearDepth  = 1.0;
+					gbPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 				}
 				else
 				{
 					gbPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_gbDepth;
 					gbPass.depthAttachment.loadAction  = MTLLoadActionClear;
 					gbPass.depthAttachment.storeAction = MTLStoreActionStore; // sampled by the resolve
-					gbPass.depthAttachment.clearDepth  = 1.0;
+					gbPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 				}
 				id<MTLRenderCommandEncoder> gbEncoder =
 					[cmdBuf renderCommandEncoderWithDescriptor:gbPass];
@@ -21063,7 +21070,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			                                       || m_fogFrameActive || cloudsGeo)
 			                                          ? MTLStoreActionStore
 			                                          : MTLStoreActionDontCare;
-			hdrPass.depthAttachment.clearDepth  = 1.0;
+			hdrPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			// "Scene" pass = sky + clouds + opaque + skinned + particles + debug.
 			// In an empty world this isolates the sky/cloud GPU cost from post-FX.
@@ -21140,7 +21147,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// Debug lines on top of the opaque scene, still in the HDR pass.
 			if (!m_debugLines.empty())
 			{
-				const glm::mat4 vp = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+				const glm::mat4 vp = CameraRasterViewProj();   // tested against the scene's reversed-Z depth
 				EncodeDebugLines((__bridge void*)sceneEncoder, vp);
 				SamplePoint((__bridge void*)sceneEncoder, "Debug");   // closes the Debug interval
 			}
@@ -21217,7 +21224,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// This frame's camera becomes next frame's "previous" — on or off,
 			// so switching the pass on never measures against a stale matrix.
 			// The encoder above already copied the matrix into its byte buffer.
-			m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+			m_mbPrevViewProj = CameraRasterViewProj();
 			m_mbHasPrev      = true;
 
 			// A virtual texture page ends here: its picture goes from the scene's target into its pool slice (rvtStore, by
@@ -21430,7 +21437,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			pass.depthAttachment.texture     = (__bridge id<MTLTexture>)target.depthTexture;
 			pass.depthAttachment.loadAction  = MTLLoadActionClear;
 			pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-			pass.depthAttachment.clearDepth  = 1.0;
+			pass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			// "Present" pass = direct-mode FXAA + in-game UI + ImGui overlay.
 			ftAttachPass((__bridge void*)pass, "Present");
@@ -21961,7 +21968,7 @@ void MetalRenderer::DrawGpuParticles(void* renderEncoder, const glm::mat4& viewP
 	u.camPos   = glm::vec4(camPos, 0.0f);
 	u.snow     = glm::vec4(p.isSnow ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_particleDrawPipeline];
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_particleBuffer offset:0 atIndex:0];
 	[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)count];
@@ -21980,7 +21987,7 @@ void MetalRenderer::DrawParticleGraphBatches(void* renderEncoder, const glm::mat
 	const glm::vec4 camRight(view[0][0], view[1][0], view[2][0], 0.0f);
 	const glm::vec4 camUp   (view[0][1], view[1][1], view[2][1], 0.0f);
 
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 
 	for (const ParticleBatch& batch : m_renderWorld.particleBatches)
 	{
@@ -22296,7 +22303,7 @@ void MetalRenderer::EncodeWindowUI(SDL_Window* sdlWin, WindowTarget& target, uin
 			pass.depthAttachment.texture     = (__bridge id<MTLTexture>)target.depthTexture;
 			pass.depthAttachment.loadAction  = MTLLoadActionClear;
 			pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-			pass.depthAttachment.clearDepth  = 1.0;
+			pass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 			// May hand back a SECOND encoder — a Backdrop material cuts the pass
