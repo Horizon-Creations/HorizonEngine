@@ -17,7 +17,7 @@ bool CompiledClassTable::load(const std::filesystem::path& libPath, const std::s
     if (m_lib.isLoaded()) return true;   // process-lifetime: load once
 
     std::error_code ec;
-    if (!std::filesystem::exists(libPath, ec))
+    if (!libPath.empty() && !std::filesystem::exists(libPath, ec))   // empty = linked in, DynLib::load
         return false;   // absence is the normal interpreted case — callers log context
 
     if (!m_lib.load(libPath))

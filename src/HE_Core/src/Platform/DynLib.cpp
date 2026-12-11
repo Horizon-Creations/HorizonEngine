@@ -43,7 +43,11 @@ bool DynLib::load(const std::filesystem::path& path)
         HE_LOG_ERROR(Platform, "LoadLibrary('%s') failed, GetLastError=%lu",
                      path.string().c_str(), static_cast<unsigned long>(::GetLastError()));
 #else
-    m_handle = ::dlopen(path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+    // An empty path is the running program itself: on iOS the game's code is
+    // linked into the app (no loadable libraries there), and the loaders find
+    // its exports the same way they find a library's.
+    m_handle = path.empty() ? ::dlopen(nullptr, RTLD_NOW)
+                            : ::dlopen(path.string().c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!m_handle)
     {
         const char* err = ::dlerror();
@@ -52,7 +56,8 @@ bool DynLib::load(const std::filesystem::path& path)
     }
 #endif
     if (m_handle)
-        HE_LOG_INFO(Platform, "Loaded dynamic library '%s'", path.string().c_str());
+        HE_LOG_INFO(Platform, "Loaded dynamic library '%s'",
+                    path.empty() ? "(the running program)" : path.string().c_str());
     return m_handle != nullptr;
 }
 

@@ -41,6 +41,16 @@ if(HE_IOS)
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${HE_IOS_BUNDLE_ID}"
 		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
 		XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${HE_IOS_TEAM_ID}")
+	# iOS loads no libraries, so a game's C++ (GameLogic) and its compiled HorizonCode
+	# (HorizonCodeGen) are compiled into the app; GameApplication finds their exports
+	# in the executable.
+	set(HE_IOS_GAME_SOURCES "" CACHE STRING "C++ sources of the game (GameLogic, generated HorizonCode) linked into the iOS app")
+	set(HE_IOS_GAME_INCLUDE_DIRS "" CACHE STRING "Include directories for HE_IOS_GAME_SOURCES")
+	if(HE_IOS_GAME_SOURCES)
+		target_sources(HorizonGame PRIVATE ${HE_IOS_GAME_SOURCES})
+		target_include_directories(HorizonGame PRIVATE ${HE_IOS_GAME_INCLUDE_DIRS})
+		target_compile_definitions(HorizonGame PRIVATE HCGEN_BUILD_DYLIB)
+	endif()
 	set(HE_IOS_GAME_DATA "" CACHE PATH "data/ folder of an exported game to put into the iOS bundle")
 	if(HE_IOS_GAME_DATA)
 		add_custom_command(TARGET HorizonGame POST_BUILD

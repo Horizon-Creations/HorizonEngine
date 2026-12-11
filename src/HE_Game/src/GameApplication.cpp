@@ -2,6 +2,10 @@
 #include <Diagnostics/HardwareInfo.h>   // the player's graphics-card choice (Thema 337)
 #include <chrono>
 #include <cstdint>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <dlfcn.h>   // iOS: the game's code is linked in, its exports are looked up in the app
+#endif
 #include "EmbeddedPakKey.h"
 #include "CompiledBuildConfig.h"   // HEGameBuildConfig.h when the export compiled one in
 #include <fstream>
@@ -936,10 +940,16 @@ void GameApplication::OnInit()
 	// interpreter on a miss. A misconfiguration (hcfg says compiled, library
 	// missing/rejected) is loud, not a silent slowdown.
 	{
+#if TARGET_OS_IPHONE
+		// iOS loads no libraries: the export links the generated classes into the app.
+		if (dlsym(RTLD_MAIN_ONLY, "HE_HorizonCodeGenClasses"))
+			HorizonCode::compiledClasses().load({}, HE_VERSION_STRING);
+#else
 		const std::filesystem::path engineDir = HE::GameLayout::engineDir();
 		HorizonCode::compiledClasses().load(
 			(engineDir.empty() ? exeDir : engineDir) / HorizonCode::compiledLibraryName(),
 			HE_VERSION_STRING);
+#endif
 		if (m_config.horizonCodeCompiled && !HorizonCode::compiledClasses().loaded())
 			HE_LOG_WARN(Core, "%s",
 				"GameApplication: project.hcfg says HorizonCode is compiled, but the "
@@ -1583,6 +1593,11 @@ void GameApplication::OnInit()
 	// (built from the game's C++ project). Its native classes join the
 	// compiled-class table and hear the engine's events like every other class.
 	// Absent library = pure script game, no warning needed.
+#if TARGET_OS_IPHONE
+	// The same classes, linked into the app (HE_IOS_GAME_SOURCES) instead of loaded.
+	if (dlsym(RTLD_MAIN_ONLY, "HE_NativeClasses"))
+		logicLoader().load({});
+#else
 #ifdef _WIN32
 	const auto logicPath = exeDir / "GameLogic.dll";
 #elif defined(__APPLE__)
@@ -1592,6 +1607,7 @@ void GameApplication::OnInit()
 #endif
 	if (std::filesystem::exists(logicPath))
 		logicLoader().load(logicPath);
+#endif
 
 	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });

@@ -20,7 +20,9 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	}
 
 	std::error_code ec;
-	if (!std::filesystem::exists(dllPath, ec) || ec) return false;
+	const bool linked = dllPath.empty();   // the code is in the executable (iOS), see DynLib::load
+	const std::string name = linked ? std::string("the app (linked in)") : dllPath.filename().string();
+	if (!linked && (!std::filesystem::exists(dllPath, ec) || ec)) return false;
 
 	// Never dlopen the watched path directly: on macOS dyld caches by path/inode
 	// (and can hand back a previously loaded image on reload), on Windows the
@@ -29,6 +31,7 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	// best-effort (TLS/Obj-C can pin the old image), so a name is never reused.
 	static unsigned s_loadCounter = 0;
 	std::filesystem::path loadPath = dllPath;
+	if (!linked)
 	{
 		++s_loadCounter;
 		char suffix[32];
@@ -58,7 +61,7 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	{
 		HE_LOG_ERROR(GameLogic, "GameLogicLoader: %s exports no HE_NativeClasses - a game library "
 		             "registers its classes with HE_IMPLEMENT_NATIVE_CLASSES() (Engine/Class.h)",
-		             dllPath.filename().string().c_str());
+		             name.c_str());
 		unload();
 		return false;
 	}
@@ -73,7 +76,7 @@ bool GameLogicLoader::load(const std::filesystem::path& dllPath)
 	}
 	HorizonCode::compiledClasses().addNative(entries, count, this);
 	HE_LOG_INFO(GameLogic, "GameLogicLoader: loaded %s, %d native classes",
-	            dllPath.filename().string().c_str(), count);
+	            name.c_str(), count);
 	return true;
 }
 
