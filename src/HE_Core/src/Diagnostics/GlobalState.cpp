@@ -1,4 +1,7 @@
 #include "Diagnostics/GlobalState.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include "Diagnostics/Log.h"
 #include "Diagnostics/Logger.h"
 #include "Platform/BuildProfile.h"   // HE_FEATURE_ENV_OVERRIDES / _TEST_HOOKS
@@ -64,7 +67,14 @@ void GlobalState::setLogFile(const std::string& exePath)
 		    && HE::Log::openLogFile((dir / "HorizonEngine.log").string(), /*keepBackups=*/3);
 	};
 
-	if (openIn(exeDir))
+	// iOS: the app bundle is read-only on a device (the simulator lets it pass,
+	// which would hide the difference), so the log goes to the data container.
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+	const bool besideExe = false;
+#else
+	const bool besideExe = openIn(exeDir);
+#endif
+	if (besideExe)
 		m_diagnosticsDir = exeDir.string();
 	else
 	{
