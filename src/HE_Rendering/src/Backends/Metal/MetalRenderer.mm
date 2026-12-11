@@ -7614,6 +7614,7 @@ void MetalRenderer::Shutdown()
 	if (m_debugLinePipeline) { CFBridgingRelease(m_debugLinePipeline); m_debugLinePipeline = nullptr; }
 	ReleaseRibbonBuffers();
 	ReleaseUploadRing();
+	ReleaseGpuScene();
 
 	if (m_imguiPassDescriptor) { CFBridgingRelease(m_imguiPassDescriptor); m_imguiPassDescriptor = nullptr; }
 	if (m_commandQueue)        { CFBridgingRelease(m_commandQueue);        m_commandQueue = nullptr; }
@@ -7889,6 +7890,66 @@ void MetalRenderer::ReleaseUploadRing()
 		if (b) CFBridgingRelease(b);
 	m_uploadRingBufs.clear();
 	m_uploadRing = std::make_shared<HE::FrameUploadRing>();
+}
+
+void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
+{
+	HE_PROFILE_SCOPE_N("Metal::GpuScene");
+	id<MTLDevice>        device = (__bridge id<MTLDevice>)m_device;
+	id<MTLCommandBuffer> cb     = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	if (!device || !cb) return;
+	m_gpuScene.update(m_renderWorld);
+	if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+		HE_LOG_ERROR(RHI, "MetalRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
+		             static_cast<unsigned long long>(m_renderWorld.walkSerial));
+	id<MTLBlitCommandEncoder> blit = nil;
+	size_t moved = 0;
+	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+	{
+		const auto   table = static_cast<HE::GpuSceneMirror::Table>(t);
+		const size_t need  = m_gpuScene.bytes(table);
+		if (need == 0) continue;
+		// A table that outgrew its buffer gets a bigger one, filled whole.
+		bool whole = false;
+		if (need > m_gpuSceneCap[t] || !m_gpuSceneBufs[t])
+		{
+			if (m_gpuSceneBufs[t]) CFBridgingRelease(m_gpuSceneBufs[t]);
+			const size_t cap = std::max<size_t>(need + need / 2, 64 * 1024);
+			id<MTLBuffer> b = [device newBufferWithLength:cap options:MTLResourceStorageModePrivate];
+			m_gpuSceneBufs[t] = b ? (void*)CFBridgingRetain(b) : nullptr;
+			m_gpuSceneCap[t]  = b ? cap : 0;
+			if (!b) continue;
+			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : @"HE GPU scene sections";
+			whole = true;
+		}
+		id<MTLBuffer>  dst = (__bridge id<MTLBuffer>)m_gpuSceneBufs[t];
+		const uint8_t* src = static_cast<const uint8_t*>(m_gpuScene.data(table));
+		const auto copy = [&](size_t offset, size_t bytes) {
+			void*  ring = nullptr;
+			size_t ringOffset = 0;
+			if (!UploadTransientBytes(src + offset, bytes, ring, ringOffset)) return;
+			if (!blit) blit = [cb blitCommandEncoder];
+			[blit copyFromBuffer:(__bridge id<MTLBuffer>)ring sourceOffset:ringOffset
+			            toBuffer:dst destinationOffset:offset size:bytes];
+			moved += bytes;
+		};
+		if (whole) copy(0, need);
+		else
+			for (const HE::GpuSceneMirror::Range& r : m_gpuScene.dirtyRanges(table)) copy(r.offset, r.bytes);
+	}
+	if (blit) [blit endEncoding];
+	meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+}
+
+void MetalRenderer::ReleaseGpuScene()
+{
+	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+	{
+		if (m_gpuSceneBufs[t]) CFBridgingRelease(m_gpuSceneBufs[t]);
+		m_gpuSceneBufs[t] = nullptr;
+		m_gpuSceneCap[t]  = 0;
+	}
+	m_gpuScene = HE::GpuSceneMirror{};
 }
 
 void MetalRenderer::ReleaseRibbonBuffers()
@@ -20656,6 +20717,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				HE_PROFILE_SCOPE_N("Metal::ExtractFrame");
 				ExtractFrame(shadowAspect);
 				if (m_world) RefineObjectBounds();
+				if (m_world && m_extractor.incremental()) UploadGpuScene((__bridge void*)cmdBuf);   // =0: the path before step 4
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver

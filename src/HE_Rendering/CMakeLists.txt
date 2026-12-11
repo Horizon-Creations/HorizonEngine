@@ -432,6 +432,7 @@ add_library(HorizonRendering SHARED
     src/WorldWidgetPlates.cpp
     src/FoliageExtract.cpp
     src/RenderWorld.cpp
+    src/GpuScene.cpp
     src/FrustumCuller.cpp
     src/FrameCull.cpp
     src/OcclusionCuller.cpp

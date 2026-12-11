@@ -138,6 +138,7 @@ namespace
 	{
 		ex.setContentManager(&cm);
 		ex.setCookStatic(cook);
+		ex.setIncremental(false);   // the block only works without the incremental walk, which supersedes it
 	}
 }
 
@@ -1286,4 +1287,30 @@ TEST_CASE("CookedStatic LOD: a refined mesh is not cooked, a moved LOD entity an
 	CHECK(objectOf(rwCook, swapped)->meshAssetId == l.s.meshId);
 	cook.extract(l.s.world, rwCook, 1.0f);
 	CHECK(block(l.s).state[static_cast<size_t>(block(l.s).rowOf(swapped))] == HE::CookedStatic::State::Walk);
+}
+
+TEST_CASE("CookedStatic pack: the default extractor (incremental walk) still builds the block and draws what a plain walk draws")
+{
+	Scene s;
+	s.build(60);
+	HorizonWorld w;
+	load(w, pack(s, true));
+	RenderExtractor def;  def.setContentManager(&s.cm);   // the shipped game's configuration: incremental on
+	RenderExtractor walk; setUp(walk, s.cm, false);
+	RenderWorld rwDef, rwWalk;
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		def.extract(w, rwDef, 1.0f);
+		walk.extract(w, rwWalk, 1.0f);
+		checkSameObjects(rwDef, rwWalk);
+	}
+	// A raw write the block's rows cannot see (the positive control of the un-cook tests): the incremental walk does.
+	const Entity e = w.findByEntityId(s.world.registry().get<EntityIdComponent>(s.statics[5]).id);
+	const bool shadow = !w.registry().get<MeshComponent>(e).castsShadow;
+	w.registry().get<MeshComponent>(e).castsShadow = shadow;
+	def.extract(w, rwDef, 1.0f);
+	CHECK(objectOf(rwDef, e)->castsShadow == shadow);
+	const HE::CookedStatic* c = w.registry().ctx().find<HE::CookedStatic>();
+	REQUIRE(c != nullptr);                              // built: TransformHierarchy's frozen transforms live in it
+	CHECK(c->size() == s.statics.size());
 }

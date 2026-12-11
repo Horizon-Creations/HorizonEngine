@@ -803,7 +803,7 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		return a.isValid() == b.isValid() && (!a.isValid() || (a.min == b.min && a.max == b.max));
 	};
 
-	HE::AABB walked;
+	HE::AABB walked, refined;
 	{
 		RenderExtractor::FrameScope frame(ex);
 		ex.extract(world, rw, 1.5f, &cam);                // the frame's walk
@@ -813,7 +813,7 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		walked = rw.objects[7].worldBounds;
 		CHECK_FALSE(walked.isValid());                    // no content manager: the walk leaves it invalid
 		for (RenderObject& o : rw.objects) o.refineWorldBounds(meshBound);   // the first pass that needs bounds
-		const HE::AABB refined = rw.objects[7].worldBounds;
+		refined = rw.objects[7].worldBounds;
 		REQUIRE(refined.isValid());                       // positive control: the refine wrote something
 
 		ex.extract(world, rw, 1.5f, &cam);                // the shadow pass's key check
@@ -827,6 +827,14 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		RenderExtractor::FrameScope frame(ex);
 		ex.extract(world, rw, 1.5f, &cam);                // the next frame
 		CHECK(ex.fullExtractCount() == 2u);               // the count moved: refine again
+		// Nothing about the object changed, so the incremental walk (gpu-driven step 4) kept it, refined bound
+		// and all: the refine writes the same box from the same mesh and transform every time.
+		CHECK(same(rw.objects[7].worldBounds, refined));
+	}
+	ex.setIncremental(false);
+	{
+		RenderExtractor::FrameScope frame(ex);
+		ex.extract(world, rw, 1.5f, &cam);                // a full walk
 		CHECK(same(rw.objects[7].worldBounds, walked));   // the walk's own bound, not the last frame's refine
 	}
 }

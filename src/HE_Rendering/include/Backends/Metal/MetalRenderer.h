@@ -15,6 +15,7 @@
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/FrameUploadRing.h>
+#include <HorizonRendering/GpuScene.h>
 #include <HorizonRendering/FogVolume.h>
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/RvtTableMirror.h>
@@ -1752,6 +1753,16 @@ private:
 	// The same for a GeometryPass batch, read from its spans in place when it has them.
 	bool  UploadMvpModel(const DrawCall& dc, const glm::mat4& viewProj, void*& outBuf, size_t& outOffset);
 	void  ReleaseUploadRing();
+
+	// ── GPU scene tables (gpu-driven step 4) ──────────────────────────────────
+	// The static mesh objects as flat tables in private buffers (GpuSceneMirror): after the
+	// frame's walk and bound refine, only the ranges that changed are copied in, through
+	// the upload ring and a blit. Nothing reads them yet (GPU culling, step 7).
+	HE::GpuSceneMirror m_gpuScene;
+	void*  m_gpuSceneBufs[HE::GpuSceneMirror::TableCount] = {};
+	size_t m_gpuSceneCap[HE::GpuSceneMirror::TableCount]  = {};
+	void  UploadGpuScene(void* cmdBuf);
+	void  ReleaseGpuScene();
 
 	// ── GPU weather particles (compute simulation + vertex-pull billboards) ──
 	// A fixed camera-following rain/snow pool lives in one MTLBuffer (interleaved

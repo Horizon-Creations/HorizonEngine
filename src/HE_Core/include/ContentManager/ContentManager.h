@@ -128,6 +128,10 @@ public:
 	// it moved, they forget and look once more. Never goes back, starts at 0.
 	uint64_t contentEpoch() const { return m_contentEpoch; }
 	void     noteContentChanged() { ++m_contentEpoch; }
+	// A counter that moves whenever a static mesh or a material may have changed in memory: loaded,
+	// registered, replaced, unloaded, or handed out writable (getStaticMeshMutable / getMaterialMutable).
+	// RenderExtractor keeps the objects it built while this stands still (gpu-driven step 4).
+	uint64_t meshMaterialRevision() const { return m_meshMaterialRevision; }
 
 	// ── Loose-file index (the editor's asset pickers) ─────────────────────
 	// One file on disk: its stem (what a picker shows), the path a reference
@@ -1012,6 +1016,7 @@ private:
 	std::unordered_map<std::string, HE::UUID>                            m_pathToUUID;
 	std::unordered_map<std::string, std::filesystem::file_time_type>     m_pathMtime;      // disk mtime at last load
 	uint64_t                                                             m_contentEpoch = 0; // see contentEpoch()
+	uint64_t                                                             m_meshMaterialRevision = 0; // see meshMaterialRevision()
 	// assetFiles()/sceneFiles() caches, built lazily by const queries. A fresh
 	// manager starts at epoch 0, so "never built" has to be a different value.
 	struct FileIndex

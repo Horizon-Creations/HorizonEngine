@@ -472,7 +472,7 @@ TEST_CASE("RenderExtractor: a LOD level with a material of its own draws with it
 	}
 }
 
-TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in view order")
+TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in pool order")
 {
 	// 6000 entities = three blocks of the wide walk. Mixed on purpose: single-section meshes (bounds
 	// memo), a two-slot mesh (the serial fix-up), whole-mesh and slot overrides, param overrides, an
@@ -536,8 +536,14 @@ TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the
 	local[twoId] = HE::AABB{ glm::vec3(-2.0f), glm::vec3(2.0f) };
 	const HE::ActiveFilter active(reg);
 	bool allOk = true;
-	for (auto [e, t, mesh] : reg.view<TransformComponent, MeshComponent>().each())
+	// Pool order: the view's order reversed (gpu-driven step 4, a spawn appends).
+	std::vector<entt::entity> order;
+	for (const entt::entity e : reg.view<TransformComponent, MeshComponent>()) order.push_back(e);
+	std::reverse(order.begin(), order.end());
+	for (const entt::entity e : order)
 	{
+		const TransformComponent& t = reg.get<TransformComponent>(e);
+		const MeshComponent& mesh = reg.get<MeshComponent>(e);
 		if (!mesh.visible || active.off(e)) continue;
 		REQUIRE(k < rw.objects.size());
 		const RenderObject& o = rw.objects[k++];
