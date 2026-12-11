@@ -54,10 +54,10 @@ bool isEngineLibrary(const fs::path& p)
 } // namespace
 
 GameSdk findGameSdk(const fs::path& editorBase, const std::string& profile,
-                    const fs::path& overrideRoot)
+                    const fs::path& overrideRoot, const char* dirName)
 {
     if (!overrideRoot.empty()) return sdkAt(overrideRoot, profile);
-    const char* dir = kGameSdkDirName;
+    const char* dir = dirName;
     if (GameSdk s = sdkAt(editorBase / dir, profile); s.valid()) return s;
     if (!editorBase.empty())
     {
@@ -182,7 +182,7 @@ fs::path exportEngineDir(const fs::path& exportedExe)
 }
 
 HE::hccg::DylibBuildSpec makeBuildSpec(const GameSdk& sdk, const fs::path& workDir,
-                                       const fs::path& header)
+                                       const fs::path& header, const IosGameSources* ios)
 {
     HE::hccg::DylibBuildSpec spec;
     spec.sourceDir     = sdk.templateDir;
@@ -202,6 +202,23 @@ HE::hccg::DylibBuildSpec makeBuildSpec(const GameSdk& sdk, const fs::path& workD
         "HE_GAME_BUILD_CONFIG=" + header.generic_string(),
         "HE_GAME_PORTABLE=ON",
     };
+    if (ios)
+    {
+        const bool simulator = sdk.root.filename().string().find("simulator") != std::string::npos;
+        const auto joined = [](const std::vector<fs::path>& paths)
+        {
+            std::string out;
+            for (const fs::path& p : paths) out += (out.empty() ? "" : ";") + p.generic_string();
+            return out;
+        };
+        spec.artifactNames = { "HorizonGame.app/HorizonGame" };
+        spec.defines.push_back("CMAKE_SYSTEM_NAME=iOS");
+        spec.defines.push_back(std::string("CMAKE_OSX_SYSROOT=") + (simulator ? "iphonesimulator" : "iphoneos"));
+        spec.defines.push_back("CMAKE_OSX_ARCHITECTURES=arm64");
+        spec.defines.push_back("CMAKE_OSX_DEPLOYMENT_TARGET=17.0");
+        spec.defines.push_back("HE_GAME_SOURCES=" + joined(ios->sources));
+        spec.defines.push_back("HE_GAME_INCLUDE_DIRS=" + joined(ios->includeDirs));
+    }
     return spec;
 }
 

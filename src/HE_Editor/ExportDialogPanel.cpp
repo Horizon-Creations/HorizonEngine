@@ -311,9 +311,17 @@ static HE::ExportSdk::ExportGate currentExportGate(AppContext& ctx)
 	const std::string profile = HE::ExportSdk::sdkProfileFor(s_exportDevTools);
 	const char* env = std::getenv("HE_GAME_SDK_DIR");
 	const ExportPlatform platform = exportPlatformFromName(s_exportPlatform);
+	// iOS (Hive #364): the whole app is compiled on this Mac from the iOS SDK an iOS
+	// engine tree installed beside the editor (EngineSDK-iphoneos).
+#if defined(__APPLE__)
+	const bool ios = platform == ExportPlatform::iOS;
+#else
+	const bool ios = false;
+#endif
 	auto gate = HE::ExportSdk::checkExportGate(
-		HE::ExportSdk::findGameSdk(base, profile, env ? std::filesystem::path(env) : std::filesystem::path{}),
-		profile, platform == ExportPlatform::Host, ctx.toolchainProbe, exportPlatformName(platform));
+		HE::ExportSdk::findGameSdk(base, profile, env ? std::filesystem::path(env) : std::filesystem::path{},
+		                           ios ? HE::ExportSdk::kIosGameSdkDirName : HE::ExportSdk::kGameSdkDirName),
+		profile, platform == ExportPlatform::Host || ios, ctx.toolchainProbe, exportPlatformName(platform));
 	// This machine's own platform by name runs on the GameRuntimes/<name> bundle
 	// of a cross export; the compiled game is the Host target's.
 #if defined(__APPLE__)
@@ -725,7 +733,8 @@ struct SdkGameResult
 };
 static SdkGameResult compileGameFromSdk(const ProjectConfig& planned, const std::filesystem::path& settingsFile,
                                         const HE::ExportSdk::GameSdk& sdk, const std::string& toolchain,
-                                        const std::string& projName, int step)
+                                        const std::string& projName, int step,
+                                        const HE::ExportSdk::IosGameSources* ios = nullptr)
 {
 	namespace fs = std::filesystem;
 	const std::string profile = sdk.profile;
@@ -743,10 +752,11 @@ static SdkGameResult compileGameFromSdk(const ProjectConfig& planned, const std:
 	// export folder. The work dir is the build cache: kept per project and
 	// profile, reused while its key (SDK, profile, toolchain, defines) holds.
 	std::error_code ec;
-	const fs::path workDir = sdkGameWorkDir(projName, profile);
+	// An iOS app has its own build tree: another toolchain, same project.
+	const fs::path workDir = sdkGameWorkDir(ios ? projName + "-ios" : projName, profile);
 	fs::create_directories(workDir, ec);
 	const fs::path header = workDir / "HEGameBuildConfig.h";
-	auto spec = HE::ExportSdk::makeBuildSpec(sdk, workDir, header);
+	auto spec = HE::ExportSdk::makeBuildSpec(sdk, workDir, header, ios);
 
 	Build::setActivity("Checking the build cache\xe2\x80\xa6");
 	const auto cache = HE::ExportSdk::prepareBuildCache(
@@ -1466,8 +1476,10 @@ void startExport(AppContext& ctx)
                 // HorizonCode → C++ codegen runs for Host exports only (v1: the
                 // generated dylib is built with the host toolchain, plan §8.4).
                 // Cross-platform targets ship interpreted with an explicit note.
+                // iOS compiles the generated C++ into the app itself.
                 const bool hcCompile = s_exportCompileHC
-                    && exportPlatformFromName(s_exportPlatform) == ExportPlatform::Host;
+                    && (exportPlatformFromName(s_exportPlatform) == ExportPlatform::Host
+                        || exportPlatformFromName(s_exportPlatform) == ExportPlatform::iOS);
                 if (s_exportCompileHC && !hcCompile)
                     HE_LOG_WARN(Editor, "%s",
                         "Export: HorizonCode compile skipped — target platform != host; "
@@ -1791,8 +1803,10 @@ void startExport(AppContext& ctx)
                                           ctx.projectManager->currentProject().advancedShaderEffects;
                 const RuntimeFlavor wantFlavor = runtimeFlavorFor(projAppMode, projAdvanced);
                 RuntimeFlavor gotFlavor = wantFlavor;
-                const std::filesystem::path runtimeDir =
-                    findRuntimeBundle(base, platform, wantFlavor, &gotFlavor);
+                // iOS needs no prebuilt runtime: the app is compiled from the iOS SDK.
+                const std::filesystem::path runtimeDir = platform == ExportPlatform::iOS
+                    ? gate.sdk.root
+                    : findRuntimeBundle(base, platform, wantFlavor, &gotFlavor);
 
                 // ── The run's shape is known now: build the step list and show it.
                 //
@@ -1989,9 +2003,22 @@ void startExport(AppContext& ctx)
                 // (the window and backend are the project's, not remembered here).
                 es.gameConfigJson   = buildGameConfigJson(ctx);
                 es.gameRuntimeDir   = runtimeDir;
-                // GameRuntimes/iOS holds the iOS HorizonGame.app (Hive #364).
-                if (platform == ExportPlatform::iOS)
-                    es.iosRuntimeApp = runtimeDir / "HorizonGame.app";
+                // iOS: the app compiled below (compileGameFromSdk) goes into
+                // es.iosRuntimeApp there; the exporter fills and signs it.
+                const bool iosTarget = platform == ExportPlatform::iOS;
+                if (iosTarget) es.gameRuntimeDir.clear();
+                // A C++ project's Source/: iOS loads no GameLogic library, so its
+                // .cpp files are compiled into the app.
+                HE::ExportSdk::IosGameSources iosGame;
+                if (iosTarget)
+                {
+                    const std::filesystem::path src = projectRoot / "Source";
+                    std::error_code srcEc;
+                    for (auto it = std::filesystem::recursive_directory_iterator(src, srcEc);
+                         !srcEc && it != std::filesystem::recursive_directory_iterator(); it.increment(srcEc))
+                        if (it->path().extension() == ".cpp") iosGame.sources.push_back(it->path());
+                    if (!iosGame.sources.empty()) iosGame.includeDirs.push_back(src);
+                }
                 // Engine-wide default content (primitive meshes, default materials)
                 // ships INSIDE the pak under "Engine/…": it lives next to the editor,
                 // not in the project, so without this the shipped game resolves no
@@ -2102,7 +2129,7 @@ void startExport(AppContext& ctx)
                                               gameInstanceJson, hcCompile, hcSources,
                                               stepBuild, stepPackage, stepCleanup, hostTarget,
                                               stepSdkGame, gameSdk, sdkToolchain,
-                                              hcSdk, gotFlavor]()
+                                              hcSdk, gotFlavor, iosTarget, iosGame]() mutable
                 {
                     // An exception escaping a std::thread is std::terminate — and
                     // exportProject touches the filesystem (unreadable dirs,
@@ -2127,9 +2154,15 @@ void startExport(AppContext& ctx)
                             Build::stepFailed(stepSdkGame);
                             throw std::runtime_error(plan.errorMessage);
                         }
-                        const SdkGameResult game = compileGameFromSdk(
-                            plan.config, es.projectSettingsFile, gameSdk, sdkToolchain, projName, stepSdkGame);
-                        if (!game.ok) throw std::runtime_error(game.text);
+                        // iOS compiles its game after HorizonCode below: the
+                        // generated C++ goes into the app.
+                        SdkGameResult game;
+                        if (!iosTarget)
+                        {
+                            game = compileGameFromSdk(
+                                plan.config, es.projectSettingsFile, gameSdk, sdkToolchain, projName, stepSdkGame);
+                            if (!game.ok) throw std::runtime_error(game.text);
+                        }
 
                         // ── HorizonCode → C++ (plan §8.1): generate + build the
                         // classes dylib BEFORE packing, so the exporter can ship
@@ -2257,6 +2290,15 @@ void startExport(AppContext& ctx)
                                 hcMsg = " — HorizonCode: shipped interpreted (" + why + ")";
                                 buildLine = "build: SKIPPED — " + why;
                             }
+                            else if (iosTarget)
+                            {
+                                for (const std::string& f : cppFiles) iosGame.sources.push_back(genDir / f);
+                                iosGame.includeDirs.push_back(genDir);
+                                hcLibBuilt = true;
+                                hcMsg = " \xe2\x80\x94 HorizonCode: " + std::to_string(total - fellBack) +
+                                        " compiled into the app";
+                                buildLine = "build: compiled into the iOS app";
+                            }
                             else
                             {
                                 Build::setActivity("Compiling the generated C++\xe2\x80\xa6");
@@ -2356,6 +2398,15 @@ void startExport(AppContext& ctx)
                         // failure path reports it and finishes the step list.
                         if (!hcFatal.empty()) throw std::runtime_error(hcFatal);
 
+                        if (iosTarget)
+                        {
+                            Build::stepBegin(stepSdkGame);
+                            game = compileGameFromSdk(plan.config, es.projectSettingsFile, gameSdk,
+                                                      sdkToolchain, projName, stepSdkGame, &iosGame);
+                            if (!game.ok) throw std::runtime_error(game.text);
+                            esEff.iosRuntimeApp = game.artifact.parent_path();
+                        }
+
                         // Package and Clean up are entered by the exporter itself,
                         // through es.onStage — it is the only thing that knows when
                         // packing ends and finishing begins.
@@ -2393,7 +2444,7 @@ void startExport(AppContext& ctx)
                         if (res.success) msg += hcMsg;
                         // Clean up is the exporter's last ring and still running:
                         // the built game goes over the runtime's executable there.
-                        if (res.success)
+                        if (res.success && !iosTarget)
                         {
                             const SdkGameResult installed = installSdkGame(res, gameSdk, game, stepCleanup, gotFlavor);
                             msg = installed.ok ? msg + installed.text : "Error: " + installed.text;
