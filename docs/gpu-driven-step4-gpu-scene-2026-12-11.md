@@ -58,6 +58,23 @@ lands in the timed span. Not chased further: it is the fallback path.
 Pixel A/B, same binary, 21 witnesses, `=0` twice (control) against default: see §4. Verify mode in 9 witnesses
 (shadow, decal, skin, preview, ssr, water, tile, rope, motion blur): 0 mismatches.
 
+### Frametime, scenes a, b, d (after the follow-up commit)
+
+`HE_EXTRACT_INCREMENTAL=0` now also skips the GPU tables, so it is the path before this step (plus pool order).
+Alternating, two rounds, `--warmup 300 --frames 300` (d: 90), `--no-counters`. Another GPU load was on the
+machine in round 1 (b and a swing by 20 fps between rounds on both sides); compare within a round.
+
+| run | fps =0 / default | CPU ms p50 | GPU ms p50 | VRAM MB | `Extract::meshes` ms | full rebuilds in window |
+|---|---|---|---|---|---|---|
+| b round 2 | 65.3 / 66.6 | 8.82 / 8.49 | 18.5 / 18.1 | 1117 / 1117 | 0.93 / 0.15 | 0 |
+| a round 2 | 55.2 / 54.8 | 17.7 / 17.8 | 20.9 / 21.2 | 2396 / 2366 | 0.00 / 0.00 | 0 |
+| d round 1 | 2.66 / 2.70 | 375 / 382 | 378 / 386 | 1237 / 1256 | 6.27 / 1.16 | 1 |
+| d round 2 | 2.62 / 2.60 | 392 / 395 | 395 / 400 | 1215 / 1256 | 6.40 / 1.13 | 1 |
+
+GPU-bound everywhere, so fps does not move; the CPU gain is in `Extract::meshes`. The GPU tables cost
+about 20 MB of VRAM in d (100k x 144 B + 25k param entries). The one full rebuild in each d window is the late
+end of mesh streaming (asset revision), its upload is the 20.8 MB in that window; no other frame uploads.
+
 ## 4. Pixel A/B
 
 Same binary, 21 witnesses, pixels with a channel difference above 2 (1280x720). `full` and `ctl` are two
@@ -92,7 +109,8 @@ reports 0 mismatches in those scenes.
 - **Verified:** `test_extract_delta` (1000 frames of moves/spawns/destroys/visibility/material and param edits,
   every frame equal to the full walk; a deliberately broken compare is caught), `test_gpu_scene`, full ctest,
   scene d capture above, verify mode in 9 witnesses, pixel A/B.
-- **Not verified:** D3D11/D3D12/Vulkan/GL do not upload the tables yet (their drawing is unchanged and uses the
+- **Not verified:** how often the water, rope and tile witnesses fall back to a full rebuild (scope
+  `Extract::allDirty` counts it; their scenes are not in the perf capture). D3D11/D3D12/Vulkan/GL do not upload the tables yet (their drawing is unchanged and uses the
   kept objects like Metal). Editor with 4 live viewports only via the SECONDARY and PREVIEW witnesses.
 - **Decisions taken:** compare inputs instead of entt signals (plan doc `perf-audit/extract-incremental-plan`,
   variant B); incremental supersedes the cooked block; pool order for `out.objects`.
