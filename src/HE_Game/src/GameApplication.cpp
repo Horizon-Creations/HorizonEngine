@@ -2833,6 +2833,9 @@ void GameApplication::updateCameraController(float dt)
 	// another app.
 	SDL_Window* warpWin = window() ? window()->GetNativeWindow() : nullptr;
 	if (warpWin && !(SDL_GetWindowFlags(warpWin) & SDL_WINDOW_INPUT_FOCUS)) warpWin = nullptr;
+	// Touch-only (a phone): the warp would move the touch-emulated mouse to the
+	// centre, and the finger's next motion would then read as one huge jump.
+	if (SDL_HasScreenKeyboardSupport() && !SDL_HasMouse()) warpWin = nullptr;
 
 	// A camera rig wins when the scene has one it can actually drive. Only when
 	// it cannot — no rig camera, or a target that does not resolve — does the
