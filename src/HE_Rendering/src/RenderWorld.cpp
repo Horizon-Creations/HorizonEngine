@@ -6,6 +6,9 @@
 void RenderWorld::clear()
 {
 	objects.clear();
+	meshObjectCount = 0;
+	dirtyObjects.clear();
+	objectsAllDirty = true;
 	instanceBlocks.clear();   // the clusters in `objects` index into it: the two live and die together
 	skinnedObjects.clear();
 	lights.clear();

@@ -161,6 +161,8 @@ def summarise(dump: Path):
             for k in ("draws", "tris", "visible", "total", "vramUsedMB", "vramBudgetMB")}
         out["countersMedian"]["meshUploadBytesTotal"] = sum(
             f.get("stats", {}).get("meshUploadBytes", 0) for f in frames)
+        out["countersMedian"]["instanceUploadBytesTotal"] = sum(
+            f.get("stats", {}).get("instanceUploadBytes", 0) for f in frames)
     cs = s.get("cpuScopes", {})
     out["cpuScopes"] = {k: {"avg": v["avg"], "self": v["selfMs"] / max(1, len(frames)),
                             "p95": v["p95"], "count": v["count"], "depth": v["depth"]}

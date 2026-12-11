@@ -21,6 +21,8 @@ inline constexpr uint64_t kLandscapeGiHeightfieldKey = ~0ull;
 
 // The height field a landscape was built from, shared with the terrain component (no copy
 // per frame). `version` changes when it is rebuilt; the backends re-upload only then.
+namespace HE { struct MeshExtractMemo; }   // RenderExtractor.cpp: the incremental mesh walk's memory
+
 struct GiHeightfield {
     std::shared_ptr<const std::vector<float>> data;
     uint32_t  res     = 0;                  // res x res samples
@@ -518,6 +520,15 @@ public:
     }
 
     std::vector<RenderObject>        objects;
+    // objects[0, meshObjectCount) are the static mesh entities (RenderExtractor's mesh walk), in a stable
+    // order. The walk keeps them across frames and rebuilds only the entities whose inputs changed: their
+    // slots are in dirtyObjects, unless objectsAllDirty says the whole prefix was rebuilt. Everything after
+    // the prefix (foliage clusters, ropes, billboards, editor icons) is rebuilt every frame. A persistent GPU
+    // copy of the prefix uploads exactly these slots (gpu-driven step 4).
+    uint32_t                         meshObjectCount = 0;
+    std::vector<uint32_t>            dirtyObjects;
+    bool                             objectsAllDirty = true;
+    std::shared_ptr<HE::MeshExtractMemo> meshMemo;   // shared by copies; the walk re-checks it is this world's
     std::vector<SkinnedRenderObject> skinnedObjects;
     // Storage behind RenderObject::instanceBlock (foliage clusters); empty without foliage.
     std::vector<InstanceBlock>       instanceBlocks;

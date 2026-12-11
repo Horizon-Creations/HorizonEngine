@@ -48,6 +48,7 @@ void bindRuntimeTextureIds(ContentManager& cm, MaterialAsset& m)
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <type_traits>
 #include <optional>
 #include <unordered_set>
 
@@ -785,6 +786,7 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 	m_handleToUUID[id]         = handle;
 	m_assetTypeIndex[id]       = type;
 	m_pathToUUID[relativePath] = id;
+	if (type == HE::AssetType::StaticMesh || type == HE::AssetType::Material) ++m_meshMaterialRevision;
 	if (type == HE::AssetType::StaticMesh) registerMeshLods(id);
 	if (!fullPath.empty())
 	{
@@ -3076,7 +3078,7 @@ static T* lookupAssetMutable(const std::unordered_map<HE::UUID, SlotHandle>& ind
 
 const StaticMeshAsset*    ContentManager::getStaticMesh(HE::UUID id) const    { return lookupAsset(m_handleToUUID, m_staticMeshAssets, id); }
 const SkeletalMeshAsset*  ContentManager::getSkeletalMesh(HE::UUID id) const  { return lookupAsset(m_handleToUUID, m_skeletalMeshAssets, id); }
-StaticMeshAsset*          ContentManager::getStaticMeshMutable(HE::UUID id)   { return lookupAssetMutable(m_handleToUUID, m_staticMeshAssets, id); }
+StaticMeshAsset*          ContentManager::getStaticMeshMutable(HE::UUID id)   { ++m_meshMaterialRevision; return lookupAssetMutable(m_handleToUUID, m_staticMeshAssets, id); }
 TextureAsset*             ContentManager::getTextureMutable(HE::UUID id)      { return lookupAssetMutable(m_handleToUUID, m_textureAssets, id); }
 SkeletalMeshAsset*        ContentManager::getSkeletalMeshMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_skeletalMeshAssets, id); }
 const TextureAsset*       ContentManager::getTexture(HE::UUID id) const       { return lookupAsset(m_handleToUUID, m_textureAssets, id); }
@@ -3123,7 +3125,7 @@ const StructTypeAsset*    ContentManager::getStructType(HE::UUID id) const    { 
 StructTypeAsset*          ContentManager::getStructTypeMutable(HE::UUID id)   { return lookupAssetMutable(m_handleToUUID, m_structTypeAssets, id); }
 const EnumTypeAsset*      ContentManager::getEnumType(HE::UUID id) const      { return lookupAsset(m_handleToUUID, m_enumTypeAssets, id); }
 EnumTypeAsset*            ContentManager::getEnumTypeMutable(HE::UUID id)     { return lookupAssetMutable(m_handleToUUID, m_enumTypeAssets, id); }
-MaterialAsset*            ContentManager::getMaterialMutable(HE::UUID id)     { return lookupAssetMutable(m_handleToUUID, m_materialAssets, id); }
+MaterialAsset*            ContentManager::getMaterialMutable(HE::UUID id)     { ++m_meshMaterialRevision; return lookupAssetMutable(m_handleToUUID, m_materialAssets, id); }
 
 // The parameter slot named `name` (graphParamNames is in slot order), -1 when the
 // material has no such parameter.
@@ -3174,6 +3176,7 @@ HE::UUID ContentManager::registerRuntimeAsset(SlotMap<T>& map, T asset, HE::Asse
 
 	SlotHandle handle = map.insert(std::move(asset));
 	m_handleToUUID[id]   = handle;
+	if (type == HE::AssetType::StaticMesh || type == HE::AssetType::Material) ++m_meshMaterialRevision;
 	m_assetTypeIndex[id] = type;
 	if (!path.empty())
 		m_pathToUUID[path] = id; // virtual path, optional
@@ -3198,6 +3201,7 @@ bool ContentManager::replaceRuntimeAsset(SlotMap<T>& map, HE::UUID id, T asset)
 	asset.name = existing->name;
 	asset.path = existing->path;
 	*existing  = std::move(asset);
+	if constexpr (std::is_same_v<T, StaticMeshAsset> || std::is_same_v<T, MaterialAsset>) ++m_meshMaterialRevision;
 	return true;
 }
 
@@ -3351,6 +3355,7 @@ bool ContentManager::unloadAsset(HE::UUID id)
 	});
 	if (!removed)
 		return false;
+	++m_meshMaterialRevision;   // any type: cheaper than asking which pool it was
 
 	for (auto pit = m_pathToUUID.begin(); pit != m_pathToUUID.end(); ++pit)
 		if (pit->second == id) { m_pathMtime.erase(pit->first); m_pathToUUID.erase(pit); break; }

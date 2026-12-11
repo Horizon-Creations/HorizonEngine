@@ -138,6 +138,7 @@ namespace
 	{
 		ex.setContentManager(&cm);
 		ex.setCookStatic(cook);
+		ex.setIncremental(false);   // the block only works without the incremental walk, which supersedes it
 	}
 }
 

@@ -1,0 +1,191 @@
+#include "HorizonRendering/GpuScene.h"
+#include <algorithm>
+#include <cstring>
+
+namespace HE
+{
+namespace
+{
+	void rowsOf(const glm::mat4& m, glm::vec4 (&rows)[3])
+	{
+		for (int r = 0; r < 3; ++r) rows[r] = glm::vec4(m[0][r], m[1][r], m[2][r], m[3][r]);
+	}
+
+	// Sorted, merged byte ranges of the touched entries of a table.
+	void rangesOf(std::vector<uint32_t>& touched, size_t stride, std::vector<GpuSceneMirror::Range>& out)
+	{
+		out.clear();
+		std::sort(touched.begin(), touched.end());
+		touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+		for (const uint32_t i : touched)
+		{
+			const size_t at = size_t(i) * stride;
+			if (!out.empty() && out.back().offset + out.back().bytes == at) out.back().bytes += stride;
+			else out.push_back({ at, stride });
+		}
+		touched.clear();
+	}
+}
+
+uint32_t GpuSceneMirror::meshIdOf(const HE::UUID& id)
+{
+	if (id == HE::UUID{}) return 0;
+	return m_meshIds.try_emplace(id, static_cast<uint32_t>(m_meshIds.size() + 1)).first->second;
+}
+
+uint32_t GpuSceneMirror::materialIdOf(const HE::UUID& id)
+{
+	if (id == HE::UUID{}) return 0;
+	return m_materialIds.try_emplace(id, static_cast<uint32_t>(m_materialIds.size() + 1)).first->second;
+}
+
+void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPrev)
+{
+	GpuInstance& g = m_inst[slot];
+	const glm::vec4 oldWorld[3] = { g.world[0], g.world[1], g.world[2] };
+	rowsOf(o.transform, g.world);
+	// The same entity keeps the matrix it had as its previous one; a new one starts at rest.
+	if (keepPrev && m_entity[slot] == o.entityId)
+	{
+		std::memcpy(g.prevWorld, oldWorld, sizeof g.prevWorld);
+		if (std::memcmp(g.prevWorld, g.world, sizeof g.world) != 0) m_prevPending.push_back(slot);
+	}
+	else std::memcpy(g.prevWorld, g.world, sizeof g.world);
+	m_entity[slot] = o.entityId;
+	const bool valid = o.worldBounds.isValid();
+	g.boundsMin  = valid ? o.worldBounds.min : glm::vec3(0.0f);
+	g.boundsMax  = valid ? o.worldBounds.max : glm::vec3(0.0f);
+	g.meshId     = meshIdOf(o.meshAssetId);
+	g.materialId = materialIdOf(o.materialAssetId);
+	g.flags      = (o.castsShadow ? kInstCastsShadow : 0u) | (o.receivesShadow ? kInstReceivesShadow : 0u)
+	             | (valid ? kInstBoundsValid : 0u) | (o.contributesAO ? kInstContributesAO : 0u);
+	if (!valid) m_boundsPending.push_back(slot);
+
+	// Params: one fixed-size entry, reused in place while the object keeps having one.
+	if (!o.paramOverride.empty())
+	{
+		if (g.paramIndex < 0)
+		{
+			if (!m_freeParams.empty()) { g.paramIndex = m_freeParams.back(); m_freeParams.pop_back(); }
+			else { g.paramIndex = static_cast<int32_t>(m_params.size() / kGpuParamFloats); m_params.resize(m_params.size() + kGpuParamFloats); }
+		}
+		float* dst = &m_params[size_t(g.paramIndex) * kGpuParamFloats];
+		const size_t n = std::min(o.paramOverride.size(), kGpuParamFloats);
+		std::copy(o.paramOverride.begin(), o.paramOverride.begin() + n, dst);
+		std::fill(dst + n, dst + kGpuParamFloats, 0.0f);
+		m_touchedParams.push_back(static_cast<uint32_t>(g.paramIndex));
+	}
+	else if (g.paramIndex >= 0) { m_freeParams.push_back(g.paramIndex); g.paramIndex = -1; }
+
+	// Sections: in place when the count is the same, else a new run at the end; the old one is garbage
+	// until the next full rebuild (taken once garbage is half the table).
+	const size_t count = std::min<size_t>(o.sections.size(), 0xFFFF);
+	if (count != g.sectionCount)
+	{
+		m_sectionGarbage += g.sectionCount;
+		g.sectionFirst = count ? static_cast<uint32_t>(m_sections.size()) : 0;
+		if (count) m_sections.resize(m_sections.size() + count);
+		g.sectionCount = static_cast<uint16_t>(count);
+	}
+	for (size_t k = 0; k < count; ++k)
+	{
+		const RenderSection& s = o.sections[k];
+		m_sections[g.sectionFirst + k] = { s.indexOffset, s.indexCount, materialIdOf(s.materialAssetId), 0u };
+		m_touchedSections.push_back(static_cast<uint32_t>(g.sectionFirst + k));
+	}
+	m_touchedInst.push_back(slot);
+}
+
+void GpuSceneMirror::rebuildAll(const RenderWorld& world)
+{
+	const uint32_t n = world.meshObjectCount;
+	m_inst.assign(n, GpuInstance{});
+	m_entity.assign(n, 0u);
+	m_params.clear(); m_freeParams.clear();
+	m_sections.clear(); m_sectionGarbage = 0;
+	m_prevPending.clear(); m_boundsPending.clear();
+	// shortcut: a full rebuild (a spawn, a destroy, an asset change) restarts every previous matrix at the
+	// current one, so motion vectors of that one frame are zero; key prev by entity when step 7 reads them.
+	for (uint32_t i = 0; i < n; ++i) writeSlot(i, world.objects[i], false);
+	m_touchedInst.clear(); m_touchedParams.clear(); m_touchedSections.clear();
+	m_dirty[Instances] = n ? std::vector<Range>{ { 0, m_inst.size() * sizeof(GpuInstance) } } : std::vector<Range>{};
+	m_dirty[Params]    = m_params.empty() ? std::vector<Range>{} : std::vector<Range>{ { 0, m_params.size() * sizeof(float) } };
+	m_dirty[Sections]  = m_sections.empty() ? std::vector<Range>{} : std::vector<Range>{ { 0, m_sections.size() * sizeof(GpuSection) } };
+}
+
+void GpuSceneMirror::update(const RenderWorld& world)
+{
+	const uint32_t n = world.meshObjectCount;
+	if (world.objectsAllDirty || n > world.objects.size() || m_sectionGarbage * 2 > m_sections.size() + 64)
+	{
+		rebuildAll(world);
+		return;
+	}
+	// Fewer objects (a destroy): the tail goes, with its param entries and sections. More (a spawn): the new
+	// slots are in the dirty list like any rebuilt one.
+	for (size_t s = n; s < m_inst.size(); ++s)
+	{
+		if (m_inst[s].paramIndex >= 0) m_freeParams.push_back(m_inst[s].paramIndex);
+		m_sectionGarbage += m_inst[s].sectionCount;
+	}
+	m_inst.resize(n);
+	m_entity.resize(n, 0u);
+	const auto gone = [n](uint32_t s) { return s >= n; };
+	m_prevPending.erase(std::remove_if(m_prevPending.begin(), m_prevPending.end(), gone), m_prevPending.end());
+	m_boundsPending.erase(std::remove_if(m_boundsPending.begin(), m_boundsPending.end(), gone), m_boundsPending.end());
+	// Moved last time: the previous matrix catches up with the current one (unless rewritten below).
+	std::vector<uint32_t> prev;
+	prev.swap(m_prevPending);
+	for (const uint32_t s : prev)
+	{
+		std::memcpy(m_inst[s].prevWorld, m_inst[s].world, sizeof m_inst[s].world);
+		m_touchedInst.push_back(s);
+	}
+	for (const uint32_t s : world.dirtyObjects) writeSlot(s, world.objects[s], true);
+	// Bounds a backend refined after the walk (a mesh that became resident).
+	std::vector<uint32_t> pending;
+	pending.swap(m_boundsPending);
+	for (const uint32_t s : pending)
+	{
+		const HE::AABB& b = world.objects[s].worldBounds;
+		if (!b.isValid()) { m_boundsPending.push_back(s); continue; }
+		m_inst[s].boundsMin = b.min;
+		m_inst[s].boundsMax = b.max;
+		m_inst[s].flags |= kInstBoundsValid;
+		m_touchedInst.push_back(s);
+	}
+	rangesOf(m_touchedInst, sizeof(GpuInstance), m_dirty[Instances]);
+	rangesOf(m_touchedParams, kGpuParamFloats * sizeof(float), m_dirty[Params]);
+	rangesOf(m_touchedSections, sizeof(GpuSection), m_dirty[Sections]);
+}
+
+const void* GpuSceneMirror::data(Table t) const
+{
+	switch (t)
+	{
+	case Instances: return m_inst.data();
+	case Params:    return m_params.data();
+	case Sections:  return m_sections.data();
+	default:        return nullptr;
+	}
+}
+
+size_t GpuSceneMirror::bytes(Table t) const
+{
+	switch (t)
+	{
+	case Instances: return m_inst.size() * sizeof(GpuInstance);
+	case Params:    return m_params.size() * sizeof(float);
+	case Sections:  return m_sections.size() * sizeof(GpuSection);
+	default:        return 0;
+	}
+}
+
+size_t GpuSceneMirror::uploadBytes() const
+{
+	size_t sum = 0;
+	for (const auto& t : m_dirty)
+		for (const Range& r : t) sum += r.bytes;
+	return sum;
+}
+}

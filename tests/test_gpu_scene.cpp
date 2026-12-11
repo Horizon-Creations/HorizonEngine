@@ -1,0 +1,150 @@
+#include "doctest.h"
+#include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/RenderWorld.h>
+#include <glm/gtc/matrix_transform.hpp>
+
+// GPU-driven step 4: the GPU scene tables follow the extractor's dirty list, so a frame
+// with nothing changed copies 0 bytes and one moved object copies its 144-byte record
+// (and once more the next frame, when its previous matrix catches up).
+
+namespace
+{
+	RenderWorld makeWorld(uint32_t n)
+	{
+		RenderWorld w;
+		w.objects.resize(n + 2);   // two trailing objects outside the mesh prefix (billboards, ropes)
+		for (uint32_t i = 0; i < n; ++i)
+		{
+			RenderObject& o = w.objects[i];
+			o.entityId    = 100 + i;
+			o.meshAssetId = HE::UUID{ 1, 1 + (i % 3) };
+			o.transform   = glm::translate(glm::mat4(1.0f), glm::vec3(float(i), 0.0f, 0.0f));
+			o.worldBounds.expand(glm::vec3(float(i) - 0.5f));
+			o.worldBounds.expand(glm::vec3(float(i) + 0.5f));
+			if (i % 4 == 0) o.paramOverride.assign(64, float(i));
+			if (i % 5 == 0) o.sections = { RenderSection{ 0, 3 }, RenderSection{ 3, 3 } };
+		}
+		w.meshObjectCount = n;
+		w.objectsAllDirty = true;
+		return w;
+	}
+}
+
+TEST_CASE("GpuScene: full build, then an unchanged frame uploads nothing")
+{
+	RenderWorld w = makeWorld(1000);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	CHECK(m.instances().size() == 1000);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Instances).size() == 1);
+	CHECK(m.uploadBytes() == 1000 * sizeof(HE::GpuInstance) + 250 * 64 * sizeof(float) + 200 * 2 * sizeof(HE::GpuSection));
+	CHECK(m.instances()[4].paramIndex >= 0);
+	CHECK(m.instances()[5].sectionCount == 2);
+	CHECK(m.instances()[1].meshId != m.instances()[0].meshId);
+	CHECK(m.instances()[3].meshId == m.instances()[0].meshId);
+
+	w.objectsAllDirty = false;
+	w.dirtyObjects.clear();
+	m.update(w);
+	CHECK(m.uploadBytes() == 0);
+}
+
+TEST_CASE("GpuScene: a moved object uploads its record, then its previous matrix catches up once")
+{
+	RenderWorld w = makeWorld(100);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	w.objectsAllDirty = false;
+
+	const glm::vec4 before = m.instances()[42].world[0];
+	w.objects[42].transform = glm::translate(glm::mat4(1.0f), glm::vec3(50.0f, 1.0f, 0.0f));
+	w.dirtyObjects = { 42 };
+	m.update(w);
+	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
+	CHECK(m.instances()[42].world[1].w == doctest::Approx(1.0f));
+	CHECK(m.instances()[42].prevWorld[0] == before);   // last frame's matrix as the previous one
+
+	w.dirtyObjects.clear();
+	m.update(w);
+	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
+	CHECK(m.instances()[42].prevWorld[0] == m.instances()[42].world[0]);
+
+	m.update(w);
+	CHECK(m.uploadBytes() == 0);
+}
+
+TEST_CASE("GpuScene: params and sections are patched in their own tables")
+{
+	RenderWorld w = makeWorld(40);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	w.objectsAllDirty = false;
+
+	// A changed override: the instance and its one param entry.
+	w.objects[8].paramOverride[0] = 7.0f;
+	w.dirtyObjects = { 8 };
+	m.update(w);
+	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance) + 64 * sizeof(float));
+	CHECK(m.params()[size_t(m.instances()[8].paramIndex) * 64] == 7.0f);
+
+	// The override gone: its entry is freed and reused by the next object that gets one.
+	const int32_t freed = m.instances()[8].paramIndex;
+	w.objects[8].paramOverride.clear();
+	w.objects[9].paramOverride.assign(64, 3.0f);
+	w.dirtyObjects = { 8, 9 };
+	m.update(w);
+	CHECK(m.instances()[8].paramIndex == -1);
+	CHECK(m.instances()[9].paramIndex == freed);
+
+	// A third section: a new run, the old one left as garbage.
+	w.objects[10].sections.push_back(RenderSection{ 6, 3 });
+	w.dirtyObjects = { 10 };
+	m.update(w);
+	CHECK(m.instances()[10].sectionCount == 3);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Sections).size() == 1);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Sections)[0].bytes == 3 * sizeof(HE::GpuSection));
+}
+
+TEST_CASE("GpuScene: an invalid bound is picked up once a refine fills it")
+{
+	RenderWorld w = makeWorld(10);
+	w.objects[3].worldBounds = HE::AABB{};
+	HE::GpuSceneMirror m;
+	m.update(w);
+	CHECK((m.instances()[3].flags & HE::kInstBoundsValid) == 0);
+	w.objectsAllDirty = false;
+	w.objects[3].refineWorldBounds(HE::AABB{ glm::vec3(-1.0f), glm::vec3(1.0f) });
+	m.update(w);
+	CHECK((m.instances()[3].flags & HE::kInstBoundsValid) != 0);
+	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
+	m.update(w);
+	CHECK(m.uploadBytes() == 0);
+}
+
+TEST_CASE("GpuScene: a spawn grows the table by its slot, a destroy shrinks it without a full upload")
+{
+	RenderWorld w = makeWorld(20);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	w.objectsAllDirty = false;
+
+	RenderWorld bigger = makeWorld(21);
+	bigger.objectsAllDirty = false;
+	bigger.dirtyObjects = { 20 };
+	m.update(bigger);
+	CHECK(m.instances().size() == 21);
+	// Object 20 carries params (every 4th) and two sections (every 5th): its record, one param entry, two sections.
+	const size_t one = sizeof(HE::GpuInstance) + 64 * sizeof(float) + 2 * sizeof(HE::GpuSection);
+	CHECK(m.uploadBytes() == one);
+
+	// The pool moved its last entity (slot 20) into the hole at 4 and dropped the tail.
+	RenderWorld smaller = makeWorld(20);
+	smaller.objects[4] = bigger.objects[20];
+	smaller.objectsAllDirty = false;
+	smaller.dirtyObjects = { 4 };
+	m.update(smaller);
+	CHECK(m.instances().size() == 20);
+	CHECK(m.instances()[4].paramIndex >= 0);   // slot 4 had an entry and keeps it for the moved object's params
+	CHECK(m.instances()[4].sectionCount == 2);
+	CHECK(m.uploadBytes() == one);   // only slot 4: the dropped tail costs no upload
+}
