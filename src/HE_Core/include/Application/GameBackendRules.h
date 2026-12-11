@@ -51,6 +51,7 @@ inline std::vector<const char*> choicesFor(std::string_view platform)
     const std::string target = targetPlatformName(platform);
     if (target == "Windows") return { "OpenGL", "Vulkan", "D3D11", "D3D12" };
     if (target == "macOS")   return { "Metal", "OpenGL" };
+    if (target == "iOS")     return { "Metal" };
     return { "OpenGL", "Vulkan" };
 }
 
@@ -87,7 +88,8 @@ inline std::string forExport(bool appProject, bool advancedShaderEffects,
 // OpenGL on the desktop runtimes).
 inline const char* defaultBackendNameFor(std::string_view platform)
 {
-    return targetPlatformName(platform) == "macOS" ? "Metal" : "OpenGL";
+    const std::string target = targetPlatformName(platform);
+    return target == "macOS" || target == "iOS" ? "Metal" : "OpenGL";
 }
 
 // Which precompiled material shaders (CHUNK_PSHD) an export has to carry, as the

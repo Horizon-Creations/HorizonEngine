@@ -33,6 +33,7 @@ const char* exportPlatformName(ExportPlatform p)
     case ExportPlatform::Windows: return "Windows";
     case ExportPlatform::MacOS:   return "macOS";
     case ExportPlatform::Linux:   return "Linux";
+    case ExportPlatform::iOS:     return "iOS";
     case ExportPlatform::Host:
     default:                      return "Host";
     }
@@ -43,6 +44,7 @@ ExportPlatform exportPlatformFromName(const std::string& name)
     if (name == "Windows") return ExportPlatform::Windows;
     if (name == "macOS")   return ExportPlatform::MacOS;
     if (name == "Linux")   return ExportPlatform::Linux;
+    if (name == "iOS")     return ExportPlatform::iOS;
     return ExportPlatform::Host;
 }
 
@@ -92,7 +94,8 @@ static bool isRuntimeBundle(const std::filesystem::path& dir)
     std::error_code ec;
     if (std::filesystem::exists(dir / "project.hcfg", ec)) return false;
     return std::filesystem::is_regular_file(dir / "HorizonGame", ec)
-        || std::filesystem::is_regular_file(dir / "HorizonGame.exe", ec);
+        || std::filesystem::is_regular_file(dir / "HorizonGame.exe", ec)
+        || std::filesystem::is_regular_file(dir / "HorizonGame.app" / "HorizonGame", ec);   // iOS
 }
 
 std::filesystem::path findRuntimeBundle(const std::filesystem::path& editorBaseDir,
@@ -1626,6 +1629,160 @@ static std::optional<ExportResult> finalizeAppBundle(const std::string&    proje
     return std::nullopt;
 }
 
+// ─── iOS app (Hive #364) ──────────────────────────────────────────────────────
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+// First line a command prints, trailing newline dropped; empty on failure.
+static std::string shellLine(const std::string& cmd)
+{
+    std::string out;
+    if (FILE* f = ::popen(cmd.c_str(), "r"))
+    {
+        char buf[512];
+        if (std::fgets(buf, sizeof(buf), f)) out = buf;
+        ::pclose(f);
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+    return out;
+}
+
+// The SHA-1 of the first "Apple Development" signing identity in the keychain.
+static std::string findDevelopmentIdentity()
+{
+    return shellLine("/usr/bin/security find-identity -v -p codesigning 2>/dev/null"
+                     " | /usr/bin/grep 'Apple Development' | /usr/bin/awk '{print $2}'");
+}
+
+// A provisioning profile (Xcode's folder, then the older one) whose app id is
+// <team>.<bundleId> or the team's wildcard; empty when none is there.
+static std::filesystem::path findProvisioningProfile(const std::string& bundleId)
+{
+    const char* home = std::getenv("HOME");
+    if (!home) return {};
+    std::error_code ec;
+    for (const char* sub : { "Library/Developer/Xcode/UserData/Provisioning Profiles",
+                             "Library/MobileDevice/Provisioning Profiles" })
+    {
+        const std::filesystem::path dir = std::filesystem::path(home) / sub;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec))
+        {
+            if (e.path().extension() != ".mobileprovision") continue;
+            const std::string appId = shellLine(
+                "/usr/bin/security cms -D -i " + shellQuote(e.path()) + " 2>/dev/null"
+                " | /usr/bin/plutil -extract Entitlements.application-identifier raw -o - - 2>/dev/null");
+            const size_t dot = appId.find('.');
+            if (dot == std::string::npos) continue;
+            const std::string id = appId.substr(dot + 1);
+            if (id == bundleId || id == "*") return e.path();
+        }
+    }
+    return {};
+}
+#endif
+
+static ExportResult exportIosApp(
+    const std::filesystem::path& contentDir,
+    const std::string&           projectName,
+    const std::string&           startupSceneName,
+    const std::filesystem::path& outputDir,
+    const ExportSettings&        settings,
+    const std::vector<uint8_t>&  startupSceneBinary,
+    const std::vector<std::pair<std::string, std::vector<uint8_t>>>& extraScenes,
+    const std::string&           gameInstanceJson)
+{
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // iOS loads no libraries: compiled HorizonCode has to be built into the app.
+    if (!settings.horizonCodeGenLib.empty())
+        return ExportResult{false, "iOS: compiled HorizonCode cannot ship as a library; export with "
+                                   "HorizonCode interpreted, or build the app with HE_IOS_GAME_SOURCES", 0};
+    const fs::path runtimeExe = settings.iosRuntimeApp / "HorizonGame";
+    if (!fs::is_regular_file(runtimeExe, ec))
+        return ExportResult{false, "iOS runtime not found: " + runtimeExe.string(), 0};
+
+    // A fresh copy every time: a previous export's seal and data would break the
+    // signature. shortcut: no incremental pak reuse for iOS, add it when exports get slow.
+    const fs::path app = outputDir / (exportedExecutableName(projectName, false) + ".app");
+    fs::remove_all(app, ec); ec.clear();
+    fs::create_directories(outputDir, ec);
+    fs::copy(settings.iosRuntimeApp, app, fs::copy_options::recursive, ec);
+    if (ec) return ExportResult{false, "Cannot copy the iOS runtime: " + ec.message(), 0};
+    fs::remove_all(app / HE::GameLayout::kDataDirName, ec); ec.clear();   // a dev build's test data
+    fs::remove_all(app / "_CodeSignature", ec); ec.clear();
+
+    // The data is an ordinary data-only export into the bundle's data/ folder,
+    // which GameLayout::dataDir finds on iOS like everywhere else.
+    ExportSettings inner = settings;
+    inner.iosRuntimeApp.clear();
+    inner.gameRuntimeDir.clear();
+    inner.appBundle   = false;
+    inner.incremental = false;
+    ExportResult r = ProjectExporter::exportProject(contentDir, projectName, startupSceneName,
+                                                    app / HE::GameLayout::kDataDirName, inner,
+                                                    startupSceneBinary, extraScenes, gameInstanceJson);
+    if (!r.success) return r;
+
+    const fs::path exe = app / "HorizonGame";
+    // The key goes into the app's key block too. shortcut: with no runtime the
+    // inner export also leaves it in project.hcfg (its legacy fallback), which is
+    // where it is read from here; zero that copy once the iOS path packs with the
+    // runtime in place.
+    ProjectConfig cfg;
+    if (settings.encrypt && ProjectConfigLoader::load(app / HE::GameLayout::kDataDirName, cfg))
+    {
+        const int patched = patchEmbeddedPakKey(exe, cfg.encKey);
+        if (patched < 0) return ExportResult{false, "Failed to embed the pak key into the iOS app", r.assetsPacked};
+        r.keyEmbedded = patched > 0;
+    }
+
+    const std::string bundleId = settings.bundleId.empty() ? bundleIdentifier(projectName) : settings.bundleId;
+    const std::string name = settings.displayName.empty() ? projectName : settings.displayName;
+    const fs::path plist = app / "Info.plist";
+    for (const auto& [key, value] : { std::pair<const char*, std::string>{ "CFBundleIdentifier", bundleId },
+                                      { "CFBundleName", name }, { "CFBundleDisplayName", name },
+                                      { "CFBundleShortVersionString", settings.appVersion } })
+        if (runShell("/usr/bin/plutil -replace " + std::string(key) + " -string " + shellQuote(value)
+                     + " " + shellQuote(plist)) != 0)
+            return ExportResult{false, std::string("Cannot set ") + key + " in the iOS Info.plist", r.assetsPacked};
+
+    // Simulator apps run ad hoc signed; a device needs a development identity and
+    // a profile naming this bundle id, embedded with its entitlements.
+    const bool device = shellLine("/usr/bin/plutil -extract CFBundleSupportedPlatforms.0 raw -o - "
+                                  + shellQuote(plist)) == "iPhoneOS";
+    std::string sign = "/usr/bin/codesign --force --sign - " + shellQuote(app);
+    if (device)
+    {
+        const std::string identity = settings.iosSigningIdentity.empty() ? findDevelopmentIdentity()
+                                                                         : settings.iosSigningIdentity;
+        const fs::path profile = settings.iosProvisioningProfile.empty() ? findProvisioningProfile(bundleId)
+                                                                         : settings.iosProvisioningProfile;
+        if (identity.empty())
+            return ExportResult{false, "No \"Apple Development\" signing identity in the keychain "
+                                       "(Xcode > Settings > Accounts)", r.assetsPacked};
+        if (profile.empty())
+            return ExportResult{false, "No provisioning profile for " + bundleId + " (build any app with "
+                                       "that bundle id once in Xcode, or set the profile)", r.assetsPacked};
+        fs::copy_file(profile, app / "embedded.mobileprovision", fs::copy_options::overwrite_existing, ec);
+        const fs::path ent = outputDir / (exportedExecutableName(projectName, false) + ".entitlements");
+        if (ec || runShell("/usr/bin/security cms -D -i " + shellQuote(profile) + " 2>/dev/null"
+                           " | /usr/bin/plutil -extract Entitlements xml1 -o " + shellQuote(ent) + " -") != 0)
+            return ExportResult{false, "Cannot read the entitlements of " + profile.string(), r.assetsPacked};
+        sign = "/usr/bin/codesign --force --sign " + shellQuote(identity) + " --entitlements "
+             + shellQuote(ent) + " " + shellQuote(app);
+    }
+    if (runShell(sign + " 2>/dev/null") != 0)
+        return ExportResult{false, "codesign failed for " + app.string(), r.assetsPacked};
+
+    r.binaryFilesCopied = 1;
+    r.executablePath = exe;
+    return r;
+#else
+    (void)contentDir; (void)projectName; (void)startupSceneName; (void)outputDir; (void)settings;
+    (void)startupSceneBinary; (void)extraScenes; (void)gameInstanceJson;
+    return ExportResult{false, "An iOS app is exported on a Mac", 0};
+#endif
+}
+
 ExportResult ProjectExporter::exportProject(
     const std::filesystem::path& contentDir,
     const std::string&           projectName,
@@ -1636,6 +1793,10 @@ ExportResult ProjectExporter::exportProject(
     const std::vector<std::pair<std::string, std::vector<uint8_t>>>& extraScenes,
     const std::string&           gameInstanceJson)
 {
+    if (!settings.iosRuntimeApp.empty())
+        return exportIosApp(contentDir, projectName, startupSceneName, outputDir, settings,
+                            startupSceneBinary, extraScenes, gameInstanceJson);
+
     ExportContext ctx;
 
     // Announce each phase as it starts, so a caller with a progress display can

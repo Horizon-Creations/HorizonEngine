@@ -1972,6 +1972,8 @@ void startExport(AppContext& ctx)
                 uint8_t texComp;
                 if (s_exportTextureFormat == "None")
                     texComp = static_cast<uint8_t>(0);       // RGBA8 — no block compression
+                else if (s_exportPlatform == "iOS")
+                    texComp = static_cast<uint8_t>(1);       // ASTC_4x4 — every iOS GPU
                 else if (exportAppBundleApplicable(s_exportPlatform))
                     texComp = (ctx.backend == HE::RendererBackend::OpenGL)
                                   ? static_cast<uint8_t>(3)  // BC3 — macOS GL
@@ -1987,6 +1989,9 @@ void startExport(AppContext& ctx)
                 // (the window and backend are the project's, not remembered here).
                 es.gameConfigJson   = buildGameConfigJson(ctx);
                 es.gameRuntimeDir   = runtimeDir;
+                // GameRuntimes/iOS holds the iOS HorizonGame.app (Hive #364).
+                if (platform == ExportPlatform::iOS)
+                    es.iosRuntimeApp = runtimeDir / "HorizonGame.app";
                 // Engine-wide default content (primitive meshes, default materials)
                 // ships INSIDE the pak under "Engine/…": it lives next to the editor,
                 // not in the project, so without this the shipped game resolves no
