@@ -141,12 +141,14 @@ würde damit wahr) **[gemessen]**.
   „Vulkan-only auf Android" aus der Vorlage.
 - **Je GPU-Familie (Adreno, Mali, PowerVR, Xclipse) [angenommen, nicht belegt]:** ASTC ist bei Adreno 4xx+, Mali ab T624
   üblich, ETC2 überall mit Vulkan/GLES 3.0 ([Unity: Texturformat je Plattform](https://docs.unity3d.com/Manual/texture-choose-format-by-platform.html)).
-  `textureCompressionBC`: zwei Websuchen gaben **keine** Zahlen aus gpuinfo.org (die Seite selbst kam nicht in die Treffer, der
-  Zugriff darauf wurde nicht versucht). Sekundärquelle (ein Nachrichtenartikel,
+  **Gesamtabdeckung aller Android-Geräte** ([gpuinfo.org, Core-1.0-Features, Android](https://vulkan.gpuinfo.org/listfeaturescore10.php?platform=android),
+  von einem Unter-Agenten abgerufen, Zeitfilter „1 Jahr oder alle" im Abruf nicht erkennbar, Gerätezahl nicht genannt) **[Web]**:
+  `textureCompressionBC` 36,49 %, `textureCompressionASTC_LDR` 99,93 %, `textureCompressionETC2` 99,93 %. Das belegt „ASTC als Standard,
+  BC nicht voraussetzen" (BC fehlt auf fast zwei Dritteln der Geräte). Je GPU-Familie: zwei Websuchen ohne Zahlen. Sekundärquelle (ein Nachrichtenartikel,
   [windowsforum.com](https://windowsforum.com/news/xiaomi-xring-o3-exposes-bc-textures-for-windows-games.444894/)): Mali-Geräte hätten BC
   bisher meist nicht gemeldet (ein Xiaomi-Chip mit Mali sei eine Ausnahme), Adreno-Treiber meldeten es im Allgemeinen. PowerVR und Xclipse:
-  **nichts gefunden**. **Das ist als Kriterium „je GPU-Familie Version/Features" nicht erfüllt** (siehe Handoff); die Tabelle kommt aus
-  gpuinfo.org (`textureCompressionBC`, `textureCompressionASTC_LDR`, `maxPerStageDescriptorSamplers`, Vulkan-Version) oder aus der
+  **nichts gefunden**. **Die Aufschlüsselung je GPU-Familie (Adreno/Mali/PowerVR/Xclipse) und die Vulkan-Version je Familie sind damit nicht erfüllt** (siehe Handoff); sie kommt aus
+  gpuinfo.org (Filter je GPU-Name) (`textureCompressionBC`, `textureCompressionASTC_LDR`, `maxPerStageDescriptorSamplers`, Vulkan-Version) oder aus der
   Geräteprobe. Konsequenz bleibt: **ASTC als Standard, BC nirgends voraussetzen.**
 - **Swapchain-Rotation [Code]:** `sci.preTransform = caps.currentTransform` (`:2959`). Auf Android meldet ein quer
   gehaltenes Handy oft `ROTATE_90`; die Engine rendert aber ohne Gegendrehung der Projektion, das Bild stünde schief
@@ -339,7 +341,7 @@ Alles ±30 % **[angenommen]**, nicht gemessen. Block B, C, G hängen an Geräten
 - **Fertig:** alle acht Punkte beantwortet, mit Marken. NDK r30 installiert (`/opt/homebrew/share/android-ndk`,
   außerhalb des Repos). Syntax-Probe 267 Dateien: 2 Fehler in `CrashHandler.cpp`. Abhängigkeiten SDL3, Jolt, Lua, lz4, zstd,
   mbedTLS, glslang, SPIRV-Cross: 639/639 Bauschritte grün.
-- **Nicht erfüllt:** die Tabelle Vulkan-Version/Features je GPU-Familie (Adreno, Mali, PowerVR, Xclipse): keine Gerätedaten gefunden, gpuinfo.org nicht abgerufen.
+- **Nicht erfüllt:** die Aufschlüsselung Vulkan-Version/Features je GPU-Familie (Adreno, Mali, PowerVR, Xclipse). Nur die Gesamtabdeckung aller Android-Geräte ist belegt (BC 36,5 %, ASTC 99,93 %, ETC2 99,93 %, gpuinfo.org); je Familie nur eine Sekundärquelle zu Mali/Adreno.
 - **Nicht verifiziert:** Link der Gesamtengine; alles auf einem Gerät oder im Emulator; BC/ASTC-Unterstützung je GPU-Familie
   (nur Web-Hinweise, keine Gerätedaten); Startdauer glslang auf Handy; ob die Surface-Zerstörung bei Pause wirklich so abläuft;
   die Download-Größe der `.so`; meshoptimizer/recast/sqlite/astcenc mit dem NDK gebaut (Annahme); miniaudio ist kompiliert, nicht gelinkt.
