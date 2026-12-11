@@ -1,4 +1,4 @@
-add_library(HorizonCore SHARED
+add_library(HorizonCore ${HE_ENGINE_LIB_TYPE}
 	src/Application/Application.cpp
 	src/Application/AppIcon.cpp
 	src/Application/DocumentTypes.cpp

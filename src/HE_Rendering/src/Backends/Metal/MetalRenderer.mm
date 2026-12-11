@@ -63,6 +63,27 @@
 	#define HE_HAS_METALFX 0
 #endif
 #import <QuartzCore/CAMetalLayer.h>
+#include <TargetConditionals.h>
+
+// CPU readback staging (Hive #364). A Mac keeps Managed + an explicit synchronise,
+// which a discrete GPU needs; iOS has no Managed mode, and there a Shared texture is
+// CPU-visible once the command buffer completes, so the synchronise is not needed.
+static inline MTLStorageMode heReadbackStorage()
+{
+#if TARGET_OS_IPHONE
+	return MTLStorageModeShared;
+#else
+	return MTLStorageModeManaged;
+#endif
+}
+static inline void heSyncForCpu(id<MTLBlitCommandEncoder> blit, id<MTLResource> r)
+{
+#if TARGET_OS_IPHONE
+	(void)blit; (void)r;
+#else
+	[blit synchronizeResource:r];
+#endif
+}
 #include <cstdint>
 #include <cstring>
 
@@ -7170,7 +7191,11 @@ void MetalRenderer::Initialize(HE::Window* window)
 				return v == "Apple" ? 0x106bu : v == "AMD" ? 0x1002u : v == "Intel" ? 0x8086u : v == "NVIDIA" ? 0x10deu : 0u; };
 			std::map<uint32_t, int> seen;
 			std::vector<HE::GpuInfo> ids;
+			#if TARGET_OS_IPHONE   // one GPU, no MTLCopyAllDevices
+			NSArray<id<MTLDevice>>* all = @[ MTLCreateSystemDefaultDevice() ];
+#else
 			NSArray<id<MTLDevice>>* all = MTLCopyAllDevices();
+#endif
 			for (id<MTLDevice> dev in all)
 			{
 				std::string v = HE::gpuVendorFromText([[dev name] UTF8String]);
@@ -7294,7 +7319,11 @@ void MetalRenderer::Initialize(HE::Window* window)
 		m_adapterInfo.vendorId = vendorIdOf(m_adapterInfo.vendor);
 		std::vector<HE::GpuInfo> all;
 		std::map<uint32_t, int> seen;
-		NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+		#if TARGET_OS_IPHONE   // one GPU, no MTLCopyAllDevices
+			NSArray<id<MTLDevice>>* devices = @[ MTLCreateSystemDefaultDevice() ];
+#else
+			NSArray<id<MTLDevice>>* devices = MTLCopyAllDevices();
+#endif
 		for (id<MTLDevice> dev in devices)
 		{
 			HE::GpuInfo g;
@@ -11115,13 +11144,13 @@ void* MetalRenderer::RenderMaterialPreview(ContentManager& cm, const HE::UUID& m
 	{
 		MTLTextureDescriptor* sd2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSceneColorFormat
 			width:S height:S mipmapped:NO];
-		sd2.storageMode = MTLStorageModeManaged; sd2.usage = MTLTextureUsageShaderRead;
+		sd2.storageMode = heReadbackStorage(); sd2.usage = MTLTextureUsageShaderRead;
 		staging = [device newTextureWithDescriptor:sd2];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 		[blit copyFromTexture:colorTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 		           sourceSize:MTLSizeMake(S,S,1) toTexture:staging destinationSlice:0 destinationLevel:0
 		    destinationOrigin:MTLOriginMake(0,0,0)];
-		[blit synchronizeResource:staging];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 	}
 	[cb commit];
@@ -11195,14 +11224,14 @@ bool MetalRenderer::CommitAndReadThumbnail(void* commandBuffer, int S, std::vect
 
 	MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSceneColorFormat
 		width:S height:S mipmapped:NO];
-	sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+	sd.storageMode = heReadbackStorage(); sd.usage = MTLTextureUsageShaderRead;
 	id<MTLTexture> staging = [device newTextureWithDescriptor:sd];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	[blit copyFromTexture:(__bridge id<MTLTexture>)m_thumbColorTex
 	          sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 	           sourceSize:MTLSizeMake(S,S,1) toTexture:staging destinationSlice:0 destinationLevel:0
 	    destinationOrigin:MTLOriginMake(0,0,0)];
-	[blit synchronizeResource:staging];
+	heSyncForCpu(blit, staging);
 	[blit endEncoding];
 	[cb commit];
 	[cb waitUntilCompleted];
@@ -11338,14 +11367,14 @@ bool MetalRenderer::RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiO
 	// RGBA16F targets need.
 	MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
 		width:S height:S mipmapped:NO];
-	sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+	sd.storageMode = heReadbackStorage(); sd.usage = MTLTextureUsageShaderRead;
 	id<MTLTexture> staging = [device newTextureWithDescriptor:sd];
 	id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 	[blit copyFromTexture:(__bridge id<MTLTexture>)m_thumbUIColorTex
 	          sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 	           sourceSize:MTLSizeMake(S,S,1) toTexture:staging destinationSlice:0 destinationLevel:0
 	    destinationOrigin:MTLOriginMake(0,0,0)];
-	[blit synchronizeResource:staging];
+	heSyncForCpu(blit, staging);
 	[blit endEncoding];
 	[cb commit];
 	[cb waitUntilCompleted];
@@ -11420,14 +11449,14 @@ void* MetalRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObject
 		{
 			MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
 				width:W height:H mipmapped:NO];
-			sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+			sd.storageMode = heReadbackStorage(); sd.usage = MTLTextureUsageShaderRead;
 			staging = [device newTextureWithDescriptor:sd];
 			id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 			[blit copyFromTexture:(__bridge id<MTLTexture>)t.color
 			          sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
 			           sourceSize:MTLSizeMake(W, H, 1) toTexture:staging destinationSlice:0
 			     destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-			[blit synchronizeResource:staging];
+			heSyncForCpu(blit, staging);
 			[blit endEncoding];
 		}
 		[cb commit];
@@ -11478,7 +11507,7 @@ bool MetalRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
 		id<MTLTexture> depth = [device newTextureWithDescriptor:dd];
 		MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
 			width:W height:H mipmapped:NO];
-		sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+		sd.storageMode = heReadbackStorage(); sd.usage = MTLTextureUsageShaderRead;
 		id<MTLTexture> staging = [device newTextureWithDescriptor:sd];
 		if (!color || !depth || !staging) return false;
 
@@ -11523,7 +11552,7 @@ bool MetalRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
 		[blit copyFromTexture:color sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
 		           sourceSize:MTLSizeMake(W, H, 1) toTexture:staging destinationSlice:0
 		     destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-		[blit synchronizeResource:staging];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 		[cb commit];
 		[cb waitUntilCompleted];
@@ -11896,13 +11925,13 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 	{
 		MTLTextureDescriptor* sd2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSceneColorFormat
 			width:W height:H mipmapped:NO];
-		sd2.storageMode = MTLStorageModeManaged; sd2.usage = MTLTextureUsageShaderRead;
+		sd2.storageMode = heReadbackStorage(); sd2.usage = MTLTextureUsageShaderRead;
 		staging = [device newTextureWithDescriptor:sd2];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 		[blit copyFromTexture:colorTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 		           sourceSize:MTLSizeMake(W,H,1) toTexture:staging destinationSlice:0 destinationLevel:0
 		    destinationOrigin:MTLOriginMake(0,0,0)];
-		[blit synchronizeResource:staging];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 	}
 	[cb commit];
@@ -12203,13 +12232,13 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	{
 		MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSwapchainFormat
 			width:W height:H mipmapped:NO];
-		sd.storageMode = MTLStorageModeManaged; sd.usage = MTLTextureUsageShaderRead;
+		sd.storageMode = heReadbackStorage(); sd.usage = MTLTextureUsageShaderRead;
 		staging = [device newTextureWithDescriptor:sd];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 		[blit copyFromTexture:colorTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 		           sourceSize:MTLSizeMake(W,H,1) toTexture:staging destinationSlice:0 destinationLevel:0
 		    destinationOrigin:MTLOriginMake(0,0,0)];
-		[blit synchronizeResource:staging];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 	}
 	[cb commit];
@@ -12431,13 +12460,13 @@ void* MetalRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /
 	{
 		MTLTextureDescriptor* sd2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kSceneColorFormat
 			width:S height:S mipmapped:NO];
-		sd2.storageMode = MTLStorageModeManaged; sd2.usage = MTLTextureUsageShaderRead;
+		sd2.storageMode = heReadbackStorage(); sd2.usage = MTLTextureUsageShaderRead;
 		staging = [device newTextureWithDescriptor:sd2];
 		id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
 		[blit copyFromTexture:colorTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
 		           sourceSize:MTLSizeMake(S,S,1) toTexture:staging destinationSlice:0 destinationLevel:0
 		    destinationOrigin:MTLOriginMake(0,0,0)];
-		[blit synchronizeResource:staging];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 	}
 	[cb commit];
@@ -12501,7 +12530,9 @@ void MetalRenderer::CreateTarget(SDL_Window* sdlWin, WindowTarget& out)
 	                                // ignore the alpha channel so transparent UI
 	                                // (glyph gaps, rounded corners) shows the scene
 	                                // behind it, not a black alpha hole.
+#if !TARGET_OS_IPHONE   // iOS always presents on the display's refresh
 	layer.displaySyncEnabled = m_vsync;
+#endif
 
 	out.metalView  = (void*)view;
 	out.metalLayer = (__bridge void*)layer; // borrowed — the view keeps it alive
@@ -12570,7 +12601,7 @@ bool MetalRenderer::CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& width,
 		// managed staging texture, synchronise it, then read it back.
 		MTLTextureDescriptor* desc = [MTLTextureDescriptor
 			texture2DDescriptorWithPixelFormat:kSwapchainFormat width:w height:h mipmapped:NO];
-		desc.storageMode = MTLStorageModeManaged;
+		desc.storageMode = heReadbackStorage();
 		desc.usage       = MTLTextureUsageShaderRead;
 		id<MTLTexture> staging = [device newTextureWithDescriptor:desc];
 		if (!staging) return false;
@@ -12584,7 +12615,7 @@ bool MetalRenderer::CaptureViewport(std::vector<uint8_t>& rgba, uint32_t& width,
 		            toTexture:staging
 		     destinationSlice:0 destinationLevel:0
 		    destinationOrigin:MTLOriginMake(0, 0, 0)];
-		[blit synchronizeTexture:staging slice:0 level:0];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 		[cb commit];
 		[cb waitUntilCompleted];
@@ -13418,7 +13449,7 @@ bool MetalRenderer::ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_
 		const bool rg = m_rvtPack && layer > 0;
 		MTLTextureDescriptor* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(rg ? MTLPixelFormatRG8Unorm : kSwapchainFormat)
 		                                                                                width:px height:px mipmapped:NO];
-		desc.storageMode = MTLStorageModeManaged;
+		desc.storageMode = heReadbackStorage();
 		desc.usage       = MTLTextureUsageShaderRead;
 		id<MTLTexture> staging = [device newTextureWithDescriptor:desc];
 		if (!staging) return false;
@@ -13427,7 +13458,7 @@ bool MetalRenderer::ReadbackRvtSlot(int layer, uint32_t slot, std::vector<uint8_
 		[blit copyFromTexture:(__bridge id<MTLTexture>)m_rvtPool[layer] sourceSlice:NSUInteger(m_rvtSlotHot[slot]) sourceLevel:0
 		         sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(px, px, 1)
 		            toTexture:staging destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
-		[blit synchronizeTexture:staging slice:0 level:0];
+		heSyncForCpu(blit, staging);
 		[blit endEncoding];
 		[cb commit];
 		[cb waitUntilCompleted];
@@ -21473,11 +21504,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			{
 				// What the display took, counted by it (a presented drawable has a time), against what was drawn.
 				// Only with the stats switch: the handler is a block allocation per drawable that nobody reads otherwise.
+#if !TARGET_OS_IPHONE   // the iOS SDK's MTLDrawable has no presented handler
 				if (s_fgStats)
 				{
 					std::shared_ptr<std::atomic<uint64_t>> presented = m_fgPresented;
 					[drawable addPresentedHandler:^(id<MTLDrawable> d) { if (d.presentedTime > 0.0) presented->fetch_add(1, std::memory_order_relaxed); }];
 				}
+#endif
 				++(generated ? m_fgGenerated : m_fgRendered);
 			}
 		}
@@ -22168,10 +22201,12 @@ void MetalRenderer::SetGISettings(const GISettings& s)
 void MetalRenderer::SetVSync(bool enabled)
 {
 	m_vsync = enabled;
+#if !TARGET_OS_IPHONE   // iOS always presents on the display's refresh
 	if (m_primaryTarget.metalLayer)
 		((__bridge CAMetalLayer*)m_primaryTarget.metalLayer).displaySyncEnabled = enabled;
 	for (auto& [sdlWin, target] : m_secondaryTargets)
 		((__bridge CAMetalLayer*)target.metalLayer).displaySyncEnabled = enabled;
+#endif
 }
 
 // ─── Multi-window support ─────────────────────────────────────────────────────

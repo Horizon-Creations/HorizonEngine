@@ -9,6 +9,30 @@ if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
 endif()
 
+# ─── iOS (Hive #364) ──────────────────────────────────────────────────────────
+# Configure with -G Xcode or Ninja and -DCMAKE_SYSTEM_NAME=iOS (plus
+# -DCMAKE_OSX_SYSROOT=iphonesimulator for the simulator); docs/ios-port-2026-12-11.md.
+# iOS loads no unsigned code and no loose dylibs, so the engine libraries are static
+# and the game links them whole. Everything that is a tool, an editor, a host-only
+# dependency or a Desktop backend is switched off here, before its option() runs.
+# APPLE stays true on iOS; HE_IOS separates the Mac-only branches.
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(HE_IOS TRUE)
+    foreach(_he_ios_off HE_ENABLE_MOLTENVK HE_ENABLE_ASSIMP HE_ENABLE_STEAM_AUDIO
+                        HE_ENABLE_ASTC HE_ENABLE_FSR HE_ENABLE_XESS HE_ENABLE_DLSS
+                        HE_BUILD_TESTS HE_VALIDATE_SHADERS)
+        set(${_he_ios_off} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(HE_PREFER_MBEDTLS ON CACHE BOOL "" FORCE)
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "17.0" CACHE STRING "" FORCE)
+    endif()
+    set(HE_ENGINE_LIB_TYPE STATIC)
+else()
+    set(HE_IOS FALSE)
+    set(HE_ENGINE_LIB_TYPE SHARED)
+endif()
+
 # ─── Architecture guard ──────────────────────────────────────────────────────
 # This engine is built and shipped as x64. If CMake is configured from an x86
 # toolchain environment (e.g. the "x86 Native Tools" prompt / vcvars32), the
@@ -84,14 +108,27 @@ include("${CMAKE_SOURCE_DIR}/cmake/HEMoltenVK.cmake")
 
 # ─── SDL3 ──────────────────────────────────────────────────────────────────────
 include(FetchContent)
+# iOS takes a newer SDL: apps linked against the iOS 27 SDK must adopt the UIScene
+# life cycle (UIKit traps at launch otherwise), which SDL has since 3.4. The desktop
+# platforms stay on the version they are tested with.
+if(HE_IOS)
+    set(HE_SDL3_TAG release-3.4.22)
+else()
+    set(HE_SDL3_TAG release-3.2.14)
+endif()
 FetchContent_Declare(
     SDL3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG        release-3.2.14
+    GIT_TAG        ${HE_SDL3_TAG}
     GIT_SHALLOW    TRUE
 )
-set(SDL_SHARED  ON  CACHE BOOL "" FORCE)
-set(SDL_STATIC  OFF CACHE BOOL "" FORCE)
+if(HE_IOS)
+    set(SDL_SHARED  OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC  ON  CACHE BOOL "" FORCE)
+else()
+    set(SDL_SHARED  ON  CACHE BOOL "" FORCE)
+    set(SDL_STATIC  OFF CACHE BOOL "" FORCE)
+endif()
 set(SDL_TEST    OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(SDL3)
 
@@ -128,7 +165,14 @@ FetchContent_Declare(
 )
 set(LUA_BUILD_SHARED    OFF CACHE BOOL "" FORCE)
 set(LUA_ENABLE_TESTING  OFF CACHE BOOL "" FORCE)
+if(HE_IOS)  # lua/luac are command-line tools; an iOS executable must be an app bundle
+    set(LUA_BUILD_BINARY   OFF CACHE BOOL "" FORCE)
+    set(LUA_BUILD_COMPILER OFF CACHE BOOL "" FORCE)
+endif()
 FetchContent_MakeAvailable(lua)
+if(HE_IOS)  # Lua's own switch: os.execute answers "no shell" instead of calling system()
+    target_compile_definitions(lua_static PRIVATE LUA_USE_IOS)
+endif()
 
 # ─── Jolt Physics ─────────────────────────────────────────────────────────────
 FetchContent_Declare(
@@ -496,6 +540,7 @@ endif()
 if(Libssh2_DIR AND "${Libssh2_DIR}" MATCHES "^${CMAKE_BINARY_DIR}")
     unset(Libssh2_DIR CACHE)
 endif()
+if(NOT HE_IOS)
 find_package(Libssh2 QUIET NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
 if(NOT TARGET Libssh2::libssh2 AND NOT LIBSSH2_FOUND)
     if(WIN32)
@@ -545,6 +590,7 @@ else()
     message(STATUS "HorizonEngine: libssh2 found (system) — Editor EngineContent SFTP sync enabled")
     set(HE_HAVE_LIBSSH2 TRUE)
 endif()
+endif() # NOT HE_IOS: libssh2 serves the editor only
 
 # ─── Python (optional: CPython embedding for Python gameplay scripting) ───────
 # Gameplay scripts can be written in Python (in addition to Lua). Dev builds link
@@ -552,8 +598,12 @@ endif()
 # is available. Shipping needs a bundled interpreter (see docs/scripting design).
 # Interpreter is requested alongside Development.Embed so the shipping bundle step
 # (src/HE_Game) can locate the stdlib (Python3_STDLIB) and run the interpreter to zip it.
-find_package(Python3 QUIET COMPONENTS Interpreter Development.Embed)
-if(Python3_Development.Embed_FOUND)
+if(NOT HE_IOS)  # host interpreter only on iOS: no embedded Python on the phone
+    find_package(Python3 QUIET COMPONENTS Interpreter Development.Embed)
+else()
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+endif()
+if(Python3_Development.Embed_FOUND AND NOT HE_IOS)
     message(STATUS "HorizonEngine: Python3 found (${Python3_VERSION}) — Python scripting enabled")
     set(HE_HAVE_PYTHON TRUE)
 else()
@@ -1056,6 +1106,9 @@ endif()
 # Game DLLs are compiled separately (without HE_EDITOR) and deployed
 # by the HorizonGame post-build step.
 function(he_deploy_dll target)
+    if(HE_IOS)  # no editor deploy on iOS: the libraries are static and live in the app
+        return()
+    endif()
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${DEPLOY_EDITOR}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -1095,7 +1148,9 @@ include_directories("${CMAKE_BINARY_DIR}/generated")
 add_subdirectory(src/HE_Core)
 add_subdirectory(src/HE_Net)
 # Editor-only; deliberately absent from HE_Game's and hc_codegen's deploy lists.
-add_subdirectory(src/HE_SourceControl)
+if(NOT HE_IOS)
+    add_subdirectory(src/HE_SourceControl)
+endif()
 # Editor-only, same reasoning as HE_SourceControl. Skipped entirely when libssh2
 # could not be resolved (see the libssh2 block above) — the Editor still builds
 # and runs, it just falls back to whatever EngineContent is present on disk.
@@ -1114,13 +1169,15 @@ add_subdirectory(src/HE_Rendering)
 # The four engine libraries as one HorizonEngine library, for the game and the
 # SDK only. After the four and the Python plugin, before HE_Game, which links it.
 include("${CMAKE_SOURCE_DIR}/cmake/HorizonEngineBundle.cmake")
-add_subdirectory(src/HE_Tools)
+if(NOT HE_IOS)
+    add_subdirectory(src/HE_Tools)
+endif()
 add_subdirectory(src/HE_Game)
 # An app-flavour tree builds a runtime, not an editor. Skipping the subdirectory
 # is not a saving of build time alone: HE_Editor links every backend by name
 # (ImGui has a backend file per renderer), so keeping it would drag exactly the
 # libraries this flavour exists to leave out back into the tree.
-if(HE_RUNTIME_FLAVOR STREQUAL "game")
+if(HE_RUNTIME_FLAVOR STREQUAL "game" AND NOT HE_IOS)
     add_subdirectory(src/HE_Editor)
 endif()
 
@@ -1133,7 +1190,9 @@ endif()
 
 # ─── Engine SDK (install component HorizonSDK, target HorizonSDK) ─────────────
 # After every library: it reads their final interface definitions.
-include("${CMAKE_SOURCE_DIR}/cmake/HorizonSDK.cmake")
+if(NOT HE_IOS)
+    include("${CMAKE_SOURCE_DIR}/cmake/HorizonSDK.cmake")
+endif()
 
 # ─── Tests ─────────────────────────────────────────────────────────────────────
 option(HE_BUILD_TESTS "Build the doctest unit tests" ON)

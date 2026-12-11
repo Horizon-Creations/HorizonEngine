@@ -3,6 +3,56 @@
 # setup below (sources, .mm flags, frameworks, rpath, HE_VULKAN_ENABLED, dev
 # hotkeys, HE_GAME_BUILD_CONFIG). A change here belongs there too; ctest
 # sdk_example_project builds that copy.
+# ── iOS (Hive #364, docs/ios-port-2026-12-11.md) ─────────────────────────────
+# An .app with the engine linked in whole: HorizonEngine is a static archive on
+# iOS, and an archive drops every object nothing references, which would lose the
+# self-registering components, API rows and nodes. No deploy folder, no Python, no
+# dylibs to bundle. HE_IOS_GAME_DATA names the data/ folder of an exported game
+# (the .hpak, project.hcfg, ...), copied into the bundle as data/, where
+# GameLayout::dataDir() looks.
+if(HE_IOS)
+	add_executable(HorizonGame MACOSX_BUNDLE
+		src/main.cpp
+		src/GameApplication.cpp
+		src/EmbeddedPakKey.cpp
+		src/CompiledBuildConfig.cpp
+		src/AppIosStubs.cpp)
+	target_include_directories(HorizonGame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+	target_link_libraries(HorizonGame PRIVATE
+		"$<LINK_LIBRARY:WHOLE_ARCHIVE,HorizonEngine>"
+		SDL3::SDL3
+		"-framework UIKit" "-framework Metal" "-framework QuartzCore")
+	he_target_build_profile(HorizonGame PRIVATE)
+	target_compile_definitions(HorizonGame PRIVATE
+		$<$<CONFIG:Debug,RelWithDebInfo>:HE_GAME_DEV_HOTKEYS>)
+	if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+		set(HE_IOS_PLATFORM "iPhoneSimulator")
+	else()
+		set(HE_IOS_PLATFORM "iPhoneOS")
+	endif()
+	set(HE_IOS_BUNDLE_ID "dev.horizoncreations.horizongame" CACHE STRING "iOS bundle identifier of HorizonGame")
+	set(HE_IOS_TEAM_ID "" CACHE STRING "Apple development team for signing a device build (empty = unsigned / simulator)")
+	set_target_properties(HorizonGame PROPERTIES
+		MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
+		MACOSX_BUNDLE_GUI_IDENTIFIER "${HE_IOS_BUNDLE_ID}"
+		MACOSX_BUNDLE_BUNDLE_NAME "HorizonGame"
+		MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+		MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${HE_IOS_BUNDLE_ID}"
+		XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+		XCODE_ATTRIBUTE_DEVELOPMENT_TEAM "${HE_IOS_TEAM_ID}")
+	set(HE_IOS_GAME_DATA "" CACHE PATH "data/ folder of an exported game to put into the iOS bundle")
+	if(HE_IOS_GAME_DATA)
+		add_custom_command(TARGET HorizonGame POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_BUNDLE_DIR:HorizonGame>/data"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory "${HE_IOS_GAME_DATA}"
+				"$<TARGET_BUNDLE_DIR:HorizonGame>/data"
+			COMMENT "Copying ${HE_IOS_GAME_DATA} into the iOS bundle"
+			VERBATIM)
+	endif()
+	return()
+endif()
+
 add_executable(HorizonGame WIN32
 	src/main.cpp
 	src/GameApplication.cpp

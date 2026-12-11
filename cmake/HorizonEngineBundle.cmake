@@ -154,7 +154,7 @@ foreach(_l IN LISTS _he_link)
     endif()
 endforeach()
 
-add_library(HorizonEngine SHARED ${_he_bundle_objects})
+add_library(HorizonEngine ${HE_ENGINE_LIB_TYPE} ${_he_bundle_objects})
 add_dependencies(HorizonEngine ${HE_ENGINE_BUNDLE_PARTS} ${_he_bundle_absorbed})
 
 # Link side: whatever the parts and the absorbed static libraries link, PRIVATE

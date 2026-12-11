@@ -217,6 +217,23 @@ static std::string shellQuote(const std::filesystem::path& p)
 }
 
 #if defined(__APPLE__) || defined(__linux__)
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+// std::system, which iOS does not have (Hive #364). Exporting runs on a desktop;
+// on a phone every tool call reports failure instead of failing to compile.
+static int runShell(const std::string& cmd)
+{
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    (void)cmd;
+    return -1;
+#else
+    return std::system(cmd.c_str());
+#endif
+}
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
 // Drop the LOCAL symbol table from a copied binary. `-x` and nothing more: the
 // exported symbols stay, so a crash backtrace out of a shipped build still names
 // functions, and a game-logic module still finds what it links against. What
@@ -228,7 +245,7 @@ static std::string shellQuote(const std::filesystem::path& p)
 // stripped Mach-O has an invalid signature and arm64 kills those on launch.
 static bool stripLocalSymbols(const std::filesystem::path& p)
 {
-    return std::system(("/usr/bin/strip -x " + shellQuote(p) + " 2>/dev/null").c_str()) == 0;
+    return runShell("/usr/bin/strip -x " + shellQuote(p) + " 2>/dev/null") == 0;
 }
 #endif
 
@@ -242,7 +259,7 @@ static bool resignMachO(const std::filesystem::path& p)
     // quotes as '\'' (an apostrophe in the export path must not break the
     // command — that would skip the re-sign, not just look ugly).
     const std::string cmd = "/usr/bin/codesign --force --sign - " + shellQuote(p) + " 2>/dev/null";
-    return std::system(cmd.c_str()) == 0;
+    return runShell(cmd) == 0;
 }
 #endif
 
@@ -423,7 +440,7 @@ static bool signAppBundle(const std::filesystem::path& appPath)
     quoted += "'";
     const std::string cmd =
         "/usr/bin/codesign --force --deep --sign - " + quoted + " 2>/dev/null";
-    return std::system(cmd.c_str()) == 0;
+    return runShell(cmd) == 0;
 }
 #endif
 

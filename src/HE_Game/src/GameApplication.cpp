@@ -459,7 +459,13 @@ GameApplication::GameApplication(std::string startupPath)
 {
 	applyShippedConfig();
 	// The audio device opens while SDL, the window and the renderer come up (see m_audioInit).
-	m_audioInit = std::async(std::launch::async, [this] { return m_audioEngine.init(); });
+	// HE_AUDIO_NO_DEVICE (dev trees): mix without opening a device. The iOS simulator's
+	// remote-IO unit times out and aborts the process on a Mac whose audio it cannot reach.
+	bool audioNoDevice = false;
+#if HE_FEATURE_ENV_OVERRIDES
+	audioNoDevice = std::getenv("HE_AUDIO_NO_DEVICE") != nullptr;
+#endif
+	m_audioInit = std::async(std::launch::async, [this, audioNoDevice] { return m_audioEngine.init(audioNoDevice); });
 	// So does the 256³ sky/cloud noise every backend bakes at renderer start (61 ms on the job
 	// pool): the renderer takes the finished volume instead of baking it on the frame's path.
 	// The software rasteriser has no sky; it would only hold 33 MB.
@@ -695,9 +701,12 @@ void GameApplication::OnInit()
 
 	// Enable SDL text-input so focused in-game TextInput widgets receive
 	// SDL_EVENT_TEXT_INPUT. Harmless when no field is focused (OnEvent only
-	// routes text while a widget field has focus).
+	// routes text while a widget field has focus). Not where the keyboard is on
+	// screen (iOS): there it would cover half the game from the first frame on;
+	// a focused field has to ask for it instead (Hive #364, step 5).
 	if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
-		SDL_StartTextInput(w);
+		if (!SDL_HasScreenKeyboardSupport())
+			SDL_StartTextInput(w);
 
 	// The shipped data: <exe dir>/data, or the base path itself (.app, old flat
 	// exports). Named exeDir from the time both were the same folder.

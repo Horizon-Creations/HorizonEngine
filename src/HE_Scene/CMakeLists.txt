@@ -1,4 +1,4 @@
-add_library(HorizonScene SHARED
+add_library(HorizonScene ${HE_ENGINE_LIB_TYPE}
 	src/GameReplication.cpp
 	src/Net/NetGameSession.cpp
 	src/Net/SpawnReplicator.cpp
@@ -187,6 +187,13 @@ if(HE_HAVE_ZSTD)
     target_compile_definitions(HorizonScene PRIVATE HE_HAVE_ZSTD)
 endif()
 
+# miniaudio's iOS backend configures the AVAudioSession, which is Objective-C:
+# its implementation TU has to be compiled as Objective-C++ there (miniaudio.h's
+# own instruction). The Mac build keeps it plain C++.
+if(HE_IOS)
+    set_source_files_properties(src/AudioEngine.cpp PROPERTIES LANGUAGE OBJCXX)
+    target_link_libraries(HorizonScene PRIVATE "-framework AVFoundation")
+endif()
 if(APPLE)
     target_link_libraries(HorizonScene PRIVATE
         "-framework CoreFoundation"

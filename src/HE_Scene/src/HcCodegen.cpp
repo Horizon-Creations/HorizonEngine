@@ -32,6 +32,9 @@
 #include <process.h>  // _getpid — avoids pulling in windows.h just for a pid
 #else
 #include <unistd.h>   // getpid
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #endif
 
 // The HorizonCode → C++ emitter. Structure (plan §5): Stage A validates a graph
@@ -4643,6 +4646,9 @@ bool cmakeAnswers(const std::string& cmd)
 {
 #if defined(_WIN32)
     return HE::hiddenSystem(cmdLine(cmd + " --version >NUL 2>&1")) == 0;
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    (void)cmd;
+    return false;   // iOS has no shell and no compiler to find (Hive #364)
 #else
     return std::system((cmd + " --version >/dev/null 2>&1").c_str()) == 0;
 #endif
