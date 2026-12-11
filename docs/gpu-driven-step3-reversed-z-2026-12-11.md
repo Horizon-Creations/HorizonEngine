@@ -36,12 +36,20 @@ near plane.
 - `he_tests`: new case "Reversed-Z projection ..." in `test_gpu_driven_caps.cpp` (near 1, far 0,
   xy unchanged, 10000 m vs 10001 m distinct where `kMetalClipFix` collapses them, infinite far,
   ortho); 37 shader/landscape/deferred/TAA test files green.
-- Pixel A/B, `he_shot.py` 21 configurations (SECTIONTEST forward+deferred, DOF, FOG, SSR, GIREFL,
-  DECAL, WATER, SKIN, motion blur, TAA, MetalFX, clouds, tile world, instances, ortho, gizmo, MCP
-  gizmo, shadow instances, material preview, secondary view), step-2 deploy vs this build, with a
-  control (step-2 deploy twice). Every difference is below the control's own (animated sky/stars,
-  TAA/MetalFX history), e.g. SSR 247 px > 8/255 vs control 15330, water 639 vs 14508.
-  DOF, gizmo, instances, motion blur: max 7/255.
+- Pixel A/B, `he_shot.py`, step-2 deploy vs this build, each with a control (step-2 deploy twice).
+  Round 2 pins the sky (`TOD=0.5 DAYNIGHT=0 COVERAGE=0 CLOUDMODE=0 STARDENS=0 NEBULA=0 MILKYWAY=0
+  AURORA=0`) so the control is tight (max 0..9/255, 0 px > 8/255). 22 configurations: DECAL, GIREFL,
+  SSR, FOG, WATER, water at the horizon, SKIN, SHADOWINST, tile world in daylight, TAA still and
+  panning (`PANMOVE`), MetalFX, MCP gizmo, rain, glass cube, point/spot shadows, many lights,
+  occlusion, selection box, icons, lit world widgets, secondary view. Result: 18 inside the control;
+  shadow-instances 8 px, GI reflections 11 px, selection box 1 px > 8/255, all on silhouette pixels
+  (the far edge of the ground plane, the rim of a reflected object), i.e. depth values that moved,
+  not a pass that broke. Round 1 (animated sky) additionally covered DOF, motion blur, instances,
+  gizmo (max 7/255) and the forward path.
+- OpenGL and Vulkan (MoltenVK) with the shaders this step touched (`SSRTEST`, `DECALTEST`,
+  `FOGTEST`, deferred): GL identical (0/255), Vulkan SSR/decals max 1/255, Vulkan fog differs as much
+  between two runs of the *old* build (74/255, 4631 px) as old vs new: its own noise.
+- Full `ctest`: 419/419.
 - **Ortho view was broken before** (sphere half clipped to a ghost, depth outside 0..1) and is
   correct now: `scratchpad/rz/ortho_before.png` vs `ortho_after.png`.
 - Perf A/B: see table below.
@@ -56,8 +64,10 @@ Perf A/B (`he_perf_capture.py --cam 0,25,90,0,-0.25 --warmup 300 --frames 300 --
 | (d) 100k entities | 2.45 / 2.62 | 2.53 / 2.58 | 414 / 385 | 401 / 394 |
 
 No change beyond the run-to-run spread, as expected: reversed-Z changes precision, not work.
-Scene (a) only from round 1: from the second capture on, *both* builds load it with no foliage
-(visible 0, 120 fps), a state of the copied project, not of this step.
+Scene (a) only from round 1. Later captures of (a) showed 0 visible clusters for *both* builds:
+the editor converts the scene's old landscape to tiles on load (moves the world by 500 m) and saves
+`Saved/EditorView.json`, whose camera then wins over `--cam`. With that file removed, both builds
+again agree (83.3 vs 81.1 fps, GPU 16.7 vs 17.0 ms, same 256 clusters, at the converted camera).
 
 OpenGL and Vulkan (MoltenVK) SECTIONTEST frame before vs after: GL identical (max 0), Vulkan max
 6/255 (its own run-to-run noise); neither backend is converted yet.
@@ -73,15 +83,18 @@ OpenGL and Vulkan (MoltenVK) SECTIONTEST frame before vs after: GL identical (ma
   depth reader listed above), `MetalLandscape.mm` (`Greater`), `MaterialShaderLibrary.cpp`
   (`kFarDepthGlsl`, `withReversedZ`), `FogVolumeShaderSource.h` (`HE_FOG_SKY`).
 - **Verified:** as above.
-- **Not verified:** a precision witness far from the origin in a rendered frame (the unit test
-  covers the math); MetalFX frame interpolation (needs a display, `depthReversed` set by docs).
+- **Not verified:** a rendered precision witness. Tried: two 8 km slabs 5 cm apart in a copy of
+  the Präsi project (`HE_CONFIG_DIR` + `CAMY=1.5 PITCH=-1`); the project's materials did not give
+  two colours that can be told apart where they overlap (MI_Orange showed whether it lay 5 cm below or 0.5 m above MI_Blue, in the old build too; not looked into), so the
+  frame proves nothing either way. The unit test covers the math (10000 m vs 10001 m); MetalFX frame interpolation (needs a display, `depthReversed` set by docs).
 - **Decisions taken:** convert in the projection, not with `kMetalClipFix` + a depth flip, so one
   matrix per pass; xy-only matrices stay GL to keep the diff small; shadows stay standard depth.
 - **Pending:** Vulkan (MoltenVK can verify on the Mac), then D3D11/D3D12 and GL 4.5
   (`glClipControl`), each with the same `HE_REVERSED_Z` define for the shared shaders; GL 4.1 on
   the Mac has no clip control and stays standard.
 - **Traps:** scene (a) loses its foliage after the first capture with the copied Präsi project
-  (both builds); `HE_DUMP_*` shots of animated skies differ run to run, always take a control pair;
+  (both builds), see the perf note: delete `Saved/EditorView.json` before every capture;
+  `HE_DUMP_*` shots of animated skies differ run to run, always take a control pair;
   `he_perf_capture.py --project` wants the `.heproj` file, not the folder.
 - **Next steps:** 1. Vulkan: depth clears/compare ops in `VulkanRenderer.cpp`, raster matrices,
   readers, define `HE_REVERSED_Z` in its GLSL compiles. 2. D3D/GL on the PC. 3. Step 4.
