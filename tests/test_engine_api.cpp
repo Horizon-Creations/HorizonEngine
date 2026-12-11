@@ -1299,6 +1299,17 @@ TEST_CASE("Input: the pushed snapshot reflects through the registry")
     CHECK(sc.v2.x == doctest::Approx(-1.0f));
     CHECK(sc.v2.y == doctest::Approx(3.0f));
 
+    CHECK(call("Input.Touch.count", {})[0].i == 0);
+    HE::impl::input::setTouches({ { 7, { 0.25f, 0.5f } }, { 9, { 0.75f, 0.1f } } });
+    CHECK(call("Input.Touch.count", {})[0].i == 2);
+    CHECK(call("Input.Touch.id", { Value::ofInt(1) })[0].i == 9);
+    const Value tp = call("Input.Touch.position", { Value::ofInt(0) })[0];
+    CHECK(tp.v2.x == doctest::Approx(0.25f));
+    CHECK(tp.v2.y == doctest::Approx(0.5f));
+    // An index past the fingers is no finger, not a crash.
+    CHECK(call("Input.Touch.id", { Value::ofInt(2) })[0].i == 0);
+    CHECK(call("Input.Touch.position", { Value::ofInt(-1) })[0].v2.x == doctest::Approx(0.0f));
+
     HE::impl::input::clear();
 }
 

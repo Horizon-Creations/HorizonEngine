@@ -3,6 +3,7 @@
 // frame; the enums become the SDL names that snapshot is keyed by.
 #include <Engine/Input/Keyboard.h>
 #include <Engine/Input/Mouse.h>
+#include <Engine/Input/Touch.h>
 #include <Engine/Input/Gamepad.h>
 #include <Engine/Input/Actions.h>
 #include <Engine/Input/Routing.h>
@@ -86,6 +87,20 @@ Vec2 position()    { return in::mousePosition(); }
 Vec2 delta()       { return in::mouseDelta(); }
 Vec2 scrollDelta() { return in::scrollDelta(); }
 } // namespace Mouse
+
+namespace Touch {
+int count() { return static_cast<int>(in::touches().size()); }
+Vec2 position(int index)
+{
+    const auto& t = in::touches();
+    return index >= 0 && index < static_cast<int>(t.size()) ? t[static_cast<size_t>(index)].pos : Vec2(0.0f);
+}
+int id(int index)
+{
+    const auto& t = in::touches();
+    return index >= 0 && index < static_cast<int>(t.size()) ? t[static_cast<size_t>(index)].id : 0;
+}
+} // namespace Touch
 
 namespace Gamepad {
 bool isConnected() { return in::gamepadConnected(); }

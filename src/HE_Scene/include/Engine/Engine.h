@@ -36,6 +36,7 @@
 #include <Engine/Audio/Mixer.h>
 #include <Engine/Input/Keyboard.h>
 #include <Engine/Input/Mouse.h>
+#include <Engine/Input/Touch.h>
 #include <Engine/Input/Gamepad.h>
 #include <Engine/Input/Actions.h>
 #include <Engine/Input/Routing.h>
