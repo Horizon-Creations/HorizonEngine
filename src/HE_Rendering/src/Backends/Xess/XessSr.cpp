@@ -275,8 +275,8 @@ bool XessSr::ensure(uint32_t displayW, uint32_t displayH, float scale)
     const xess_quality_settings_t q = qualityFor(scale);
     // Linear HDR before the tonemap with no exposure of its own (a fixed 1): XeSS works it out, as DLSS does. Velocity is
     // the engine's own uv delta at the render size (low-res, not jittered), turned into pixels by the velocity scale.
-    // Vulkan's camera depth is reversed-Z (near 1, far 0); D3D12's is not yet.
-    const uint32_t flags = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE | (m_api == Api::Vulkan ? XESS_INIT_FLAG_INVERTED_DEPTH : 0u);
+    // Vulkan's and D3D12's camera depth is reversed-Z (near 1, far 0).
+    const uint32_t flags = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE | XESS_INIT_FLAG_INVERTED_DEPTH;
     xess_result_t r = XESS_RESULT_ERROR_UNKNOWN;
     if (m_api == Api::D3D12)
     {

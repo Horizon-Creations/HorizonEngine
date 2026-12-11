@@ -247,6 +247,28 @@ private:
 	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
 	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
 	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
+	// ── Reversed-Z (Thema 384 Schritt 3) ────────────────────────────────────────────────────────
+	// Only where the context has glClipControl (4.5 / ARB_clip_control) and HE_GL_NO_CLIP_CONTROL is not 1; GL 4.1 (macOS)
+	// keeps the standard depth, every path below is then exactly what it was. On: DrawScene's camera passes rasterise with
+	// HE::reversedZProjection (near 1, far 0, ZERO_TO_ONE, D32F, GREATER, clear 0), the shadow maps keep standard depth
+	// (SetCameraDepth(false) around them), everything outside DrawScene (previews, thumbnails, UI) stays standard.
+	bool         m_reversedZ   = false;
+	bool         m_cameraDepth = false;   // the context is in the camera convention right now (inside DrawScene, outside its shadow passes)
+	// Switches the context's depth convention between the camera passes' (true) and the standard one (false): clip control,
+	// the clear value and the default depth function. No-op without m_reversedZ.
+	void         SetCameraDepth(bool camera);
+	// Depth tests and clears for whichever convention is active: a function shared by the scene and a preview (debug lines,
+	// the sky, the landscape) then follows its caller.
+	unsigned int DepthLess() const;     // GL_LESS, GL_GREATER in the camera convention
+	unsigned int DepthLequal() const;   // GL_LEQUAL, GL_GEQUAL in the camera convention
+	float        FarDepth() const { return m_cameraDepth ? 0.0f : 1.0f; }   // what a depth / NDC-depth target clears to
+	unsigned int DepthFormat() const;   // GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT32F under m_reversedZ (camera depth attachments)
+	// The camera's raster matrices: HE::reversedZProjection(projection) under m_reversedZ, the extractor's GL one otherwise.
+	glm::mat4    CameraRasterProj() const;
+	glm::mat4    CameraRasterViewProj() const;
+	// A hand-written GLSL source of a camera-depth reader with the reversed-Z prelude after its #version: heGlNdcZ(d) (the
+	// depth buffer's value -> NDC z), heGlIsFar(d), HE_GL_NEAR_NDC_Z, and HE_REVERSED_Z itself under m_reversedZ.
+	std::string  ReversedZSource(const char* src) const;
 	// The procedural sky as a fullscreen pass into the currently bound target.
 	// Shared by the scene frame and the world preview — there is one sky, and a
 	// cheaper stand-in for the preview was tried and looked like one.

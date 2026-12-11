@@ -706,7 +706,7 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	const uint32_t slot = m.passNext++ % Impl::kMaxPasses;
 	const VkDeviceSize offset = Impl::kGlobalsStride * (1 + slot);
 	vkls::Globals g;
-	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
+	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip, /*reversedZ=*/true) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
 	if (viewForPosition) std::memcpy(g.aux0, &(*viewForPosition)[0][0], sizeof(g.aux0));
 	if (velocityPrev) std::memcpy(g.aux1, &(*velocityPrev)[0][0], sizeof(g.aux1));
 	std::memcpy(static_cast<uint8_t*>(m.uboMapped[frameIndex]) + offset, &g, sizeof(g));

@@ -262,6 +262,12 @@ public:
     // are never gated by this: it only ever narrows the Vulkan path.
     static void SetRvtColdVulkanFits(bool fits) { s_rvtColdVulkanFits = fits; }
 
+    // Reversed-Z on OpenGL (Thema 384 Schritt 3): Vulkan, D3D11/D3D12 and Metal always have a reversed camera depth, GL only
+    // where glClipControl exists (4.5 / ARB_clip_control; macOS 4.1 keeps the standard depth). OpenGLRenderer decides once at
+    // init, before the first GLSL410 compile; the shared sources that read the scene depth then get HE_REVERSED_Z.
+    static void SetGlReversedZ(bool on) { s_glReversedZ = on; }
+    static bool GlReversedZ() { return s_glReversedZ; }
+
     struct Compiled
     {
         bool                  ok = false;
@@ -681,6 +687,7 @@ private:
     // only narrows the Vulkan SpirV path) never risks compiling a shader that statically references a binding its
     // descriptor layout lacks.
     static inline bool s_rvtColdVulkanFits = false;
+    static inline bool s_glReversedZ       = false;   // SetGlReversedZ
 
     std::unordered_map<int, Compiled>      m_vertCache;  // key = (int)backend (+0x100 instanced)
     std::unordered_map<uint64_t, Compiled> m_fragCache;  // key = mix(sourceHash, backend, clustered)

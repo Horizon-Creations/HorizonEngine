@@ -72,9 +72,15 @@ uniform float     uCloudPrepass; // 1 = this draw outputs (L, T) only (the quart
 uniform sampler2D uSceneDepth;   // opaque scene depth (read only behind uCloudGeoPass)
 uniform float     uCloudGeoPass; // 1 = this draw outputs (L, T) of the clouds IN FRONT OF the opaque geometry (blended over it)
 // Opaque depth value -> clip-space z for uInvViewProj. GL clip z is -1..1, the Vulkan/D3D
-// prelude redefines this for their 0..1.
+// prelude redefines this for their 0..1. A GL context with clip control (OpenGLRenderer's reversed-Z, it compiles this with
+// HE_REVERSED_Z) holds the camera's reversed 0..1 depth, d = (1 - z_gl) / 2, and far is 0.
+#ifdef HE_REVERSED_Z
+#define heSceneDepthToNdc(d) (1.0 - 2.0 * (d))
+#define heSceneDepthIsFar(d) ((d) <= 0.0)
+#else
 #define heSceneDepthToNdc(d) ((d) * 2.0 - 1.0)
 #define heSceneDepthIsFar(d) ((d) >= 1.0)
+#endif
 uniform float     uRainAmount;   // rain (0..1) → rainbow arc when the sun is up + low
 uniform float     uGodRays;      // crepuscular sun-shaft strength (0 = off)
 uniform float     uShootingStars; // meteor frequency (0 = none) — night only

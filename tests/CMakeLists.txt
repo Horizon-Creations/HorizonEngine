@@ -70,6 +70,8 @@ add_executable(he_tests
     test_culling.cpp
     # GPU-driven rendering (Thema 384): the capability tier and the RenderObject size baseline.
     test_gpu_driven_caps.cpp
+    # Reversed-Z on every backend (Thema 384 Schritt 3): the landscape velocity pull, GL's runtime switch, a D3D11 WARP precision witness.
+    test_reversed_z.cpp
     test_world_preview_grid.cpp
     test_light_window_order.cpp
     test_world_preview_backends.cpp

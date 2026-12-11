@@ -1065,16 +1065,19 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
 }
 )";
 
-// Reversed-Z (Thema 384 Schritt 3): Metal's and Vulkan's camera depth is near 1, far 0, GL's and D3D's far is 1. The
-// shared sources that read the scene depth test the background through HE_IS_FAR (kFarDepthGlsl, right after their
-// #version); the Metal and SPIR-V compiles define HE_REVERSED_Z first (withReversedZ / reversedZFor). Everything else they do with the depth inverts the backend's own matrix
-// and needs no switch.
+// Reversed-Z (Thema 384 Schritt 3): the camera depth is near 1, far 0 on Metal, Vulkan, D3D11/D3D12 and on GL where
+// glClipControl exists (SetGlReversedZ); only GL 4.1 keeps far = 1. The shared sources that read the scene depth test the
+// background through HE_IS_FAR (kFarDepthGlsl, right after their #version); the compiles of a reversed backend define
+// HE_REVERSED_Z first (withReversedZ / reversedZFor). Everything else they do with the depth inverts the backend's own
+// matrix and needs no switch.
 constexpr const char* kFarDepthGlsl =
     "#ifdef HE_REVERSED_Z\n#define HE_IS_FAR(d) ((d) <= 0.0)\n#else\n#define HE_IS_FAR(d) ((d) >= 1.0)\n#endif\n";
 std::string withReversedZ(std::string src) { return HE::withReversedZDefine(std::move(src)); }
 std::string reversedZFor(MaterialShaderLibrary::Backend b, std::string src)
 {
-    return b == MaterialShaderLibrary::Backend::SpirV ? withReversedZ(std::move(src)) : src;
+    using B = MaterialShaderLibrary::Backend;
+    const bool reversed = b == B::SpirV || b == B::HLSL || (b == B::GLSL410 && MaterialShaderLibrary::GlReversedZ());
+    return reversed ? withReversedZ(std::move(src)) : src;
 }
 
 // Insert the preamble right after the material's #version directive (GLSL requires
@@ -2458,7 +2461,7 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
             pins.push_back({ Stage::Fragment, 0, 25, 25 });
             pins.push_back({ Stage::Fragment, 0, 26, 26 });
         }
-        return toCompiled(compileHlslPinned(injected, Stage::Fragment, pins));
+        return toCompiled(compileHlslPinned(reversedZFor(backend, injected), Stage::Fragment, pins));
     }
     if (backend == Backend::SpirV && clustered && !tile)
     {
@@ -3109,7 +3112,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrTrace(Backend b
         else if (backend == Backend::HLSL)
             // The variant D3D11 actually draws with, moved into its bindable
             // register range (see kSSRHlslPins).
-            out = toCompiled(compileHlslPinned(kSSRTraceFS, Stage::Fragment, kSSRHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, kSSRHlslPins()));
         else
             out = toCompiled(compile(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, toTarget(backend)));
         return out;
@@ -3584,7 +3587,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentSampl
                   { Stage::Fragment, 0, 19, 0 },    // decal texture → texture/sampler 0
                   { Stage::Fragment, 0, 22, 1 } })); // G-buffer depth → texture/sampler 1
         else if (backend == Backend::HLSL)
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
             out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
@@ -3608,7 +3611,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentForwa
         else if (backend == Backend::HLSL)
             // The variant D3D11 and D3D12 actually draw with — pinned into their
             // bindable register range (see kDecalHlslPins).
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
             out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
@@ -4191,13 +4194,13 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fogApply(Backend b
               { Stage::Fragment, 0, 15, 1 },   // sky env cube (+ sampler 1)
               { Stage::Fragment, 0, 39, 2 } })); // scene depth (fetched)
     else if (backend == Backend::GLSL410)
-        out = toCompiled(compile(fogApplyGlslGL(), Stage::Fragment, Target::Glsl410));
+        out = toCompiled(compile(reversedZFor(backend, fogApplyGlslGL()), Stage::Fragment, Target::Glsl410));
     else if (backend == Backend::SpirV)
         out = toCompiled(compile(withReversedZ(fogApplyGlsl()), Stage::Fragment, Target::SpirvBinary));
     else if (backend == Backend::HLSL)
         // Fullscreen fragment pass: b0 HeFogVol, t0 integrated volume, t1 sky env
         // cube, t2 scene depth.
-        out = toCompiled(compileHlslPinned(fogApplyGlsl(), Stage::Fragment,
+        out = toCompiled(compileHlslPinned(withReversedZ(fogApplyGlsl()), Stage::Fragment,
             { { Stage::Fragment, 0, 36, 0 },   // HeFogVol
               { Stage::Fragment, 0, 34, 0 },   // integrated volume
               { Stage::Fragment, 0, 15, 1 },   // sky env cube

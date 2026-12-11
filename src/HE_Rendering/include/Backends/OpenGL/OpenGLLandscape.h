@@ -35,6 +35,9 @@ public:
 		unsigned int materialProgram = 0;
 		// With materialProgram: test LEQUAL against the depth that is there and write none (the TAA velocity pass).
 		bool depthReadOnly = false;
+		// The bound target holds the camera's reversed-Z depth (OpenGLRenderer::m_cameraDepth: glClipControl ZERO_TO_ONE, cleared 0): the
+		// tests are GREATER / GEQUAL instead of LESS / LEQUAL. False for a shadow layer and everywhere reversed-Z is off.
+		bool reversedZ = false;
 		// With materialProgram: the ground image the far image is baked from, never drawn from the far image itself.
 		bool noFarImage = false;
 	};
