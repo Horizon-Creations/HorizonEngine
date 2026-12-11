@@ -529,6 +529,7 @@ namespace HE
 				break;
 			case SDL_EVENT_DID_ENTER_FOREGROUND:
 				if (app.m_suspended) { app.m_suspended = false; app.OnSuspend(false); }
+				app.m_redrawRequested = true;   // an event-driven app has nothing else to redraw for
 				HE_LOG_INFO(Core, "%s", "App back in the foreground");
 				break;
 			case SDL_EVENT_LOW_MEMORY:
@@ -549,6 +550,10 @@ namespace HE
 		// Last frame that was actually drawn — the reference the event-driven
 		// heartbeat measures against (see setEventDriven).
 		Uint64 lastDrawTick = SDL_GetTicksNS();
+		// iOS shows nothing an app presents before its scene is on screen, and an
+		// event-driven app presents again only on input: the first second always
+		// presents, so an untouched app does not stay black.
+		const Uint64 loopStartTick = lastDrawTick;
 
 #if HE_FEATURE_PROFILER_CAPTURE
 		{
@@ -581,7 +586,8 @@ namespace HE
 			const int waitMs = (m_nextWakeMs >= 0 && m_nextWakeMs < m_idleHeartbeatMs)
 			                 ? (m_nextWakeMs > 0 ? m_nextWakeMs : 1)
 			                 : m_idleHeartbeatMs;
-			if (m_eventDriven && !m_redrawRequested)
+			const bool starting = SDL_GetTicksNS() - loopStartTick < 1000000000ull;
+			if (m_eventDriven && !m_redrawRequested && !starting)
 			{
 				HE_PROFILE_SCOPE_N("IdleWait");
 				Window::WaitForEvent(waitMs);
@@ -954,7 +960,7 @@ namespace HE
 			// by WantsPresent() — so a heartbeat that finds nothing changed ticks
 			// the app forward without touching the GPU at all.
 			const bool inputHappened = m_window->EventsLastPoll() > 0 || m_redrawRequested;
-			const bool runThisFrame  = !m_eventDriven || inputHappened || heartbeatDue;
+			const bool runThisFrame  = !m_eventDriven || inputHappened || heartbeatDue || starting;
 			m_redrawRequested = false;
 			if (!runThisFrame)
 			{
@@ -990,7 +996,7 @@ namespace HE
 					// something changed. WantsPresent() is CONSUMING, so it is
 					// called exactly once per frame and never inside a short-circuit.
 					const bool appChanged = WantsPresent();
-					present = !m_eventDriven || inputHappened || appChanged;
+					present = !m_eventDriven || inputHappened || appChanged || starting;
 					if (present) lastDrawTick = nowTick;
 					if (m_renderer && present)
 					{
