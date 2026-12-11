@@ -7899,6 +7899,9 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 	id<MTLCommandBuffer> cb     = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 	if (!device || !cb) return;
 	m_gpuScene.update(m_renderWorld);
+	if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+		HE_LOG_ERROR(RHI, "MetalRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
+		             static_cast<unsigned long long>(m_renderWorld.walkSerial));
 	id<MTLBlitCommandEncoder> blit = nil;
 	size_t moved = 0;
 	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
@@ -20714,7 +20717,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				HE_PROFILE_SCOPE_N("Metal::ExtractFrame");
 				ExtractFrame(shadowAspect);
 				if (m_world) RefineObjectBounds();
-				if (m_world) UploadGpuScene((__bridge void*)cmdBuf);
+				if (m_world && m_extractor.incremental()) UploadGpuScene((__bridge void*)cmdBuf);   // =0: the path before step 4
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver

@@ -26,6 +26,7 @@ namespace
 		}
 		w.meshObjectCount = n;
 		w.objectsAllDirty = true;
+		w.walkSerial      = 1;
 		return w;
 	}
 }
@@ -45,7 +46,7 @@ TEST_CASE("GpuScene: full build, then an unchanged frame uploads nothing")
 
 	w.objectsAllDirty = false;
 	w.dirtyObjects.clear();
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == 0);
 }
 
@@ -59,17 +60,17 @@ TEST_CASE("GpuScene: a moved object uploads its record, then its previous matrix
 	const glm::vec4 before = m.instances()[42].world[0];
 	w.objects[42].transform = glm::translate(glm::mat4(1.0f), glm::vec3(50.0f, 1.0f, 0.0f));
 	w.dirtyObjects = { 42 };
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
 	CHECK(m.instances()[42].world[1].w == doctest::Approx(1.0f));
 	CHECK(m.instances()[42].prevWorld[0] == before);   // last frame's matrix as the previous one
 
 	w.dirtyObjects.clear();
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
 	CHECK(m.instances()[42].prevWorld[0] == m.instances()[42].world[0]);
 
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == 0);
 }
 
@@ -83,7 +84,7 @@ TEST_CASE("GpuScene: params and sections are patched in their own tables")
 	// A changed override: the instance and its one param entry.
 	w.objects[8].paramOverride[0] = 7.0f;
 	w.dirtyObjects = { 8 };
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance) + 64 * sizeof(float));
 	CHECK(m.params()[size_t(m.instances()[8].paramIndex) * 64] == 7.0f);
 
@@ -92,14 +93,14 @@ TEST_CASE("GpuScene: params and sections are patched in their own tables")
 	w.objects[8].paramOverride.clear();
 	w.objects[9].paramOverride.assign(64, 3.0f);
 	w.dirtyObjects = { 8, 9 };
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.instances()[8].paramIndex == -1);
 	CHECK(m.instances()[9].paramIndex == freed);
 
 	// A third section: a new run, the old one left as garbage.
 	w.objects[10].sections.push_back(RenderSection{ 6, 3 });
 	w.dirtyObjects = { 10 };
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.instances()[10].sectionCount == 3);
 	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Sections).size() == 1);
 	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Sections)[0].bytes == 3 * sizeof(HE::GpuSection));
@@ -114,10 +115,10 @@ TEST_CASE("GpuScene: an invalid bound is picked up once a refine fills it")
 	CHECK((m.instances()[3].flags & HE::kInstBoundsValid) == 0);
 	w.objectsAllDirty = false;
 	w.objects[3].refineWorldBounds(HE::AABB{ glm::vec3(-1.0f), glm::vec3(1.0f) });
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK((m.instances()[3].flags & HE::kInstBoundsValid) != 0);
 	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance));
-	m.update(w);
+	++w.walkSerial; m.update(w);
 	CHECK(m.uploadBytes() == 0);
 }
 
@@ -130,6 +131,7 @@ TEST_CASE("GpuScene: a spawn grows the table by its slot, a destroy shrinks it w
 
 	RenderWorld bigger = makeWorld(21);
 	bigger.objectsAllDirty = false;
+	bigger.walkSerial = 2;
 	bigger.dirtyObjects = { 20 };
 	m.update(bigger);
 	CHECK(m.instances().size() == 21);
@@ -141,10 +143,29 @@ TEST_CASE("GpuScene: a spawn grows the table by its slot, a destroy shrinks it w
 	RenderWorld smaller = makeWorld(20);
 	smaller.objects[4] = bigger.objects[20];
 	smaller.objectsAllDirty = false;
+	smaller.walkSerial = 3;
 	smaller.dirtyObjects = { 4 };
 	m.update(smaller);
 	CHECK(m.instances().size() == 20);
 	CHECK(m.instances()[4].paramIndex >= 0);   // slot 4 had an entry and keeps it for the moved object's params
 	CHECK(m.instances()[4].sectionCount == 2);
 	CHECK(m.uploadBytes() == one);   // only slot 4: the dropped tail costs no upload
+}
+
+TEST_CASE("GpuScene: a walk the mirror did not see rebuilds it whole, the same walk twice changes nothing")
+{
+	RenderWorld w = makeWorld(50);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	w.objectsAllDirty = false;
+	w.objects[7].transform[3].x += 2.0f;
+	w.dirtyObjects = { 7 };
+	w.walkSerial += 2;   // one walk in between went to another consumer: its dirty list is lost
+	m.update(w);
+	CHECK(m.uploadBytes() == m.bytes(HE::GpuSceneMirror::Instances) + m.bytes(HE::GpuSceneMirror::Params)
+	                       + m.bytes(HE::GpuSceneMirror::Sections));
+	CHECK(m.matchesRebuild(w));
+	m.update(w);         // the same walk again
+	CHECK(m.uploadBytes() == 0);
+	CHECK(m.matchesRebuild(w));
 }

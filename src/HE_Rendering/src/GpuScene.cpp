@@ -1,6 +1,7 @@
 #include "HorizonRendering/GpuScene.h"
 #include <algorithm>
 #include <cstring>
+#include <Diagnostics/Log.h>
 
 namespace HE
 {
@@ -115,8 +116,16 @@ void GpuSceneMirror::rebuildAll(const RenderWorld& world)
 
 void GpuSceneMirror::update(const RenderWorld& world)
 {
+	if (m_built && world.walkSerial == m_serial)
+	{
+		for (auto& d : m_dirty) d.clear();
+		return;
+	}
+	const bool missedWalk = !m_built || world.walkSerial != m_serial + 1;
+	m_serial = world.walkSerial;
+	m_built  = true;
 	const uint32_t n = world.meshObjectCount;
-	if (world.objectsAllDirty || n > world.objects.size() || m_sectionGarbage * 2 > m_sections.size() + 64)
+	if (missedWalk || world.objectsAllDirty || n > world.objects.size() || m_sectionGarbage * 2 > m_sections.size() + 64)
 	{
 		rebuildAll(world);
 		return;
@@ -157,6 +166,43 @@ void GpuSceneMirror::update(const RenderWorld& world)
 	rangesOf(m_touchedInst, sizeof(GpuInstance), m_dirty[Instances]);
 	rangesOf(m_touchedParams, kGpuParamFloats * sizeof(float), m_dirty[Params]);
 	rangesOf(m_touchedSections, sizeof(GpuSection), m_dirty[Sections]);
+}
+
+bool GpuSceneMirror::matchesRebuild(const RenderWorld& world) const
+{
+	GpuSceneMirror fresh;
+	fresh.m_meshIds     = m_meshIds;       // the same dense ids for the same assets
+	fresh.m_materialIds = m_materialIds;
+	fresh.rebuildAll(world);
+	if (fresh.m_inst.size() != m_inst.size())
+	{
+		HE_LOG_ERROR(RHI, "GpuScene verify: %zu instances kept, %zu rebuilt", m_inst.size(), fresh.m_inst.size());
+		return false;
+	}
+	for (size_t i = 0; i < m_inst.size(); ++i)
+	{
+		const GpuInstance& a = m_inst[i];
+		const GpuInstance& b = fresh.m_inst[i];
+		const char* field = nullptr;
+		if (std::memcmp(a.world, b.world, sizeof a.world) != 0) field = "world";
+		else if (a.meshId != b.meshId || a.materialId != b.materialId || a.flags != b.flags) field = "ids/flags";
+		else if ((b.flags & kInstBoundsValid) && (a.boundsMin != b.boundsMin || a.boundsMax != b.boundsMax)) field = "bounds";
+		else if ((a.paramIndex < 0) != (b.paramIndex < 0)) field = "has params";
+		else if (a.paramIndex >= 0 && std::memcmp(&m_params[size_t(a.paramIndex) * kGpuParamFloats],
+		                                          &fresh.m_params[size_t(b.paramIndex) * kGpuParamFloats],
+		                                          kGpuParamFloats * sizeof(float)) != 0) field = "params";
+		else if (a.sectionCount != b.sectionCount) field = "section count";
+		else
+			for (uint32_t k = 0; k < a.sectionCount && !field; ++k)
+				if (std::memcmp(&m_sections[a.sectionFirst + k], &fresh.m_sections[b.sectionFirst + k], sizeof(GpuSection)) != 0)
+					field = "sections";
+		if (field)
+		{
+			HE_LOG_ERROR(RHI, "GpuScene verify: instance %zu differs in %s", i, field);
+			return false;
+		}
+	}
+	return true;
 }
 
 const void* GpuSceneMirror::data(Table t) const

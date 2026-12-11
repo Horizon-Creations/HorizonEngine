@@ -377,6 +377,8 @@ public:
     // the assets. HE_EXTRACT_INCREMENTAL=0 turns it off (every walk rebuilds all), HE_EXTRACT_VERIFY=1
     // runs the full walk beside it every frame and logs every object that differs.
     void setIncremental(bool on) { m_incremental = on; }
+    bool incremental() const     { return m_incremental; }
+    bool verify() const          { return m_verify; }
     void setVerify(bool on)      { m_verify = on; }
     // Objects the verify walk found different from the kept ones, since construction.
     uint64_t verifyMismatchCount() const { return m_verifyMismatches; }

@@ -528,6 +528,7 @@ public:
     uint32_t                         meshObjectCount = 0;
     std::vector<uint32_t>            dirtyObjects;
     bool                             objectsAllDirty = true;
+    uint64_t                         walkSerial = 0;   // +1 per full extract walk (not per reuse); never reset by clear()
     std::shared_ptr<HE::MeshExtractMemo> meshMemo;   // shared by copies; the walk re-checks it is this world's
     std::vector<SkinnedRenderObject> skinnedObjects;
     // Storage behind RenderObject::instanceBlock (foliage clusters); empty without foliage.

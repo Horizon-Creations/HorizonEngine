@@ -142,6 +142,12 @@ namespace HE
 		}
 
 		HE::UUID lod0MeshOf(const LODComponent* lc) { return lc && !lc->levels.empty() ? lc->levels[0].meshId : HE::UUID{}; }
+		// The chosen level's own material: lodLevelMaterial below, for a pointer that may be null.
+		HE::UUID levelMaterialOf(const LODComponent* lc)
+		{
+			if (!lc || lc->current == LODComponent::kRefined || lc->current == 0 || lc->current >= lc->levels.size()) return {};
+			return lc->levels[lc->current].materialId;
+		}
 
 		bool snapMatches(const MeshSnap& s, const TransformComponent& t, const MeshComponent& m,
 		                 const MaterialComponent* mc, const LODComponent* lc)
@@ -152,7 +158,8 @@ namespace HE
 			if (s.hasMat != (mc != nullptr) || s.hasLod != (lc != nullptr)) return false;
 			if (mc && (s.mat != mc->materialAssetId || s.slots != mc->slotOverrides || !sameParams(s.params, mc->paramOverrides)))
 				return false;
-			if (lc && (s.lodCurrent != lc->current || s.lodLevels != lc->levels.size() || s.lod0Mesh != lod0MeshOf(lc)))
+			if (lc && (s.lodCurrent != lc->current || s.lodLevels != lc->levels.size() || s.lod0Mesh != lod0MeshOf(lc)
+		           || s.levelMat != levelMaterialOf(lc)))
 				return false;
 			return true;
 		}
@@ -174,6 +181,7 @@ namespace HE
 			s.lodCurrent = lc ? lc->current : 0;
 			s.lodLevels  = lc ? static_cast<uint32_t>(lc->levels.size()) : 0;
 			s.lod0Mesh   = lod0MeshOf(lc);
+			s.levelMat   = levelMaterialOf(lc);
 		}
 	}
 }
@@ -718,6 +726,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				for (const uint32_t i : blk.keep) drawn.push_back(ents[i]);
 		}
 		const bool   keepObjects = memo && memo->kept && out.objects.size() == memo->drawn.size();
+		if (memo && !keepObjects) { HE_PROFILE_SCOPE_N("Extract::allDirty"); }   // its count = how often the kept objects were lost
 		const size_t keptCount   = keepObjects ? out.objects.size() : 0;
 		if (!keepObjects) out.objects.clear();
 		out.objects.resize(total);
@@ -2645,16 +2654,17 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// walk and the block can never disagree about which entities exist) and the content epoch.
 	HE::CookedStatic* cooked = nullptr;
 	// HE_COOK_STATIC=1, or a world loaded from a scene exported with the project's cooking setting on.
-	// Not with the incremental walk: it keeps every object it built too, and it sees the raw writes the
-	// block cannot. HE_EXTRACT_INCREMENTAL=0 brings the block back.
+	// The block stays built (TransformHierarchy's frozen transforms live in it), but the incremental walk does not
+	// read its rows: it keeps every object it built too, and it sees the raw writes the block cannot.
+	// HE_EXTRACT_INCREMENTAL=0 brings the rows back.
 	const HE::CookedStatic* packedCook = reg.ctx().find<HE::CookedStatic>();
-	if (!memo && (m_cookStatic || (packedCook && packedCook->enabled)))
+	if (m_cookStatic || (packedCook && packedCook->enabled))
 	{
 		HE::refreshCookedStatic(reg, world.structureEpoch());
 		cooked = &HE::cookedStaticOf(reg);
 		cooked->syncContent(m_contentManager, m_sectionMaterialEpoch);
 	}
-	{ HE_PROFILE_SCOPE_N("Extract::meshes"); extractMeshes(reg, out, m_contentManager, m_sectionMaterialMissing, cooked, memo); }
+	{ HE_PROFILE_SCOPE_N("Extract::meshes"); extractMeshes(reg, out, m_contentManager, m_sectionMaterialMissing, memo ? nullptr : cooked, memo); }
 	if (m_verify) m_verifyMismatches += verifyMeshObjects(reg, out, m_contentManager, m_sectionMaterialMissing);
 	extractLandscapeGiHeightfield(world, out);
 	out.worldOrigin = world.origin();
@@ -2687,6 +2697,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 		                     m_frameShadowBox, m_frameShadowBoxKnown);
 		assignLocalShadowLayers(out);
 	}
+	++out.walkSerial;
 	if (memo)
 	{
 		// Where the kept prefix now sits, after everything appended behind it may have moved the storage.

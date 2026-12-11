@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/GpuScene.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/LODComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
@@ -146,7 +147,8 @@ TEST_CASE("Extract delta: 1000 frames of moves, spawns, destroys and material ch
 	inc.setCookStatic(true);   // superseded by the incremental walk: must change nothing
 	RenderExtractor full; full.setContentManager(&s.cm); full.setIncremental(false);
 	RenderWorld rw;
-	size_t kept = 0, rebuilt = 0;
+	HE::GpuSceneMirror gpu;   // the GPU tables follow the same dirty lists
+	size_t kept = 0, rebuilt = 0, gpuBad = 0;
 	for (int frame = 0; frame < 1000; ++frame)
 	{
 		auto& reg = s.world.registry();
@@ -191,8 +193,11 @@ TEST_CASE("Extract delta: 1000 frames of moves, spawns, destroys and material ch
 		const long diff = firstDifference(rw, ref);
 		if (diff >= 0) { FAIL_CHECK("frame " << frame << " differs at object " << diff); break; }
 		if (rw.objectsAllDirty) ++rebuilt; else ++kept;
+		gpu.update(rw);
+		if (!gpu.matchesRebuild(rw)) ++gpuBad;
 	}
 	CHECK(inc.verifyMismatchCount() == 0);
+	CHECK(gpuBad == 0);
 	CHECK(kept > 500);   // most frames kept their objects; spawns and destroys rebuild
 	MESSAGE("frames kept " << kept << ", rebuilt " << rebuilt);
 }

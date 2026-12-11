@@ -60,8 +60,13 @@ namespace HE
 		struct Range { size_t offset = 0, bytes = 0; };
 		enum Table { Instances, Params, Sections, TableCount };
 
-		// After the frame's walk (and the backend's bound refine): the tables follow the world.
+		// After the frame's walk (and the backend's bound refine): the tables follow the world. The dirty list
+		// only covers one walk (RenderWorld::walkSerial): a walk this mirror did not see means a full rebuild,
+		// a second call for the same walk changes nothing.
 		HE_RENDERING_API void update(const RenderWorld& world);
+		// HE_EXTRACT_VERIFY: the tables equal a fresh build from `world` (previous matrices aside). Logs the first
+		// difference.
+		HE_RENDERING_API bool matchesRebuild(const RenderWorld& world) const;
 
 		HE_RENDERING_API const void* data(Table t) const;
 		HE_RENDERING_API size_t      bytes(Table t) const;
@@ -83,6 +88,8 @@ namespace HE
 		void rebuildAll(const RenderWorld& world);
 		void writeSlot(uint32_t slot, const RenderObject& o, bool keepPrev);
 
+		uint64_t                 m_serial = 0;
+		bool                     m_built  = false;
 		std::vector<GpuInstance> m_inst;
 		std::vector<uint32_t>    m_entity;          // per slot: which entity it was written for
 		std::vector<float>       m_params;          // kGpuParamFloats per entry
