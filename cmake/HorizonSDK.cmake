@@ -412,3 +412,29 @@ if(HE_SDK_RELEASE_SET AND HE_BUILD_PROFILE STREQUAL "dev" AND TARGET HorizonEdit
                        "-j${HE_SDK_RELEASE_JOBS}); HE_SDK_RELEASE_SET=OFF skips it")
     endif()
 endif()
+
+# ── The iOS SDK, from two more trees (Hive #364) ────────────────────────────
+# An iOS export compiles the whole app on this Mac against EngineSDK-iphoneos
+# beside the editor's EngineSDK: static libraries for the device, one lib set per
+# profile (dev, and release for Shipping). A Mac editor tree builds both on every
+# editor build through scripts/build_engine_sdk.py --ios (in <tree>/sdk-ios-dev
+# and <tree>/sdk-ios-release, one after the other: they share include/). The
+# script skips itself without Xcode's iOS SDK. Off in CI like the release set.
+if(APPLE AND NOT HE_IOS AND TARGET HorizonEditor)
+    option(HE_SDK_IOS_SET
+        "A Mac editor tree also builds the iOS engine SDK (EngineSDK-iphoneos) for iOS exports"
+        ${_he_sdk_release_default})
+    if(HE_SDK_IOS_SET AND Python3_Interpreter_FOUND)
+        cmake_host_system_information(RESULT _he_cores QUERY NUMBER_OF_LOGICAL_CORES)
+        math(EXPR _he_ios_jobs "${_he_cores} / 2")
+        set(_he_sdk_ios_cmd "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/build_engine_sdk.py"
+            --editor-tree "${CMAKE_BINARY_DIR}" --ios --jobs ${_he_ios_jobs} --cmake "${CMAKE_COMMAND}")
+        add_custom_target(HorizonSDKiOS
+            COMMAND ${_he_sdk_ios_cmd} --profile dev --build-dir "${CMAKE_BINARY_DIR}/sdk-ios-dev"
+            COMMAND ${_he_sdk_ios_cmd} --profile release --build-dir "${CMAKE_BINARY_DIR}/sdk-ios-release"
+            COMMENT "Building the iOS engine SDK (dev + release lib sets)"
+            USES_TERMINAL VERBATIM)
+        add_dependencies(HorizonEditor HorizonSDKiOS)
+        message(STATUS "HorizonEngine: iOS engine SDK built with the editor; HE_SDK_IOS_SET=OFF skips it")
+    endif()
+endif()

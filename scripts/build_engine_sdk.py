@@ -12,7 +12,16 @@ the engine libraries are #if'd. This script is that second tree.
                                 [--build-dir DIR] [--jobs N] [--config CFG]
                                 [--stage all|build|install]
                                 [--define NAME=VALUE ...] [--configure-only]
+    scripts/build_engine_sdk.py --editor-tree build --ios [--profile dev|release]
     scripts/build_engine_sdk.py --verify <EngineSDK> [--require dev --require release]
+
+--ios (Hive #364) builds a lib set of the iOS engine SDK instead, for the
+device: an iOS tree (static libraries) installed into EngineSDK-iphoneos beside
+the editor's EngineSDK, where an iOS export looks for it. Both profiles go
+there, the editor tree's own one too. It compiles with Xcode's toolchain (the
+iOS SDK is not in the Command Line Tools), takes neither the editor tree's
+compilers nor its SDL3 checkout (iOS needs a newer SDL), and is skipped with
+exit 0 on a Mac without the iOS SDK.
 
 The release tree is the editor tree with another profile and nothing else, read
 from the editor tree's CMakeCache.txt:
@@ -197,7 +206,7 @@ def generator(cache):
     return args
 
 
-def configure_if_needed(cmake, configure, build_dir):
+def configure_if_needed(cmake, configure, build_dir, env=None):
     """Run the configure step unless the tree was configured with exactly this command."""
     record = os.path.join(build_dir, CONFIGURE_RECORD)
     wanted = "\n".join(configure) + "\n"
@@ -207,11 +216,31 @@ def configure_if_needed(cmake, configure, build_dir):
                 return True
     except OSError:
         pass
-    if subprocess.call([cmake] + configure) != 0:
+    if subprocess.call([cmake] + configure, env=env) != 0:
         return False
     with open(record, "w", encoding="utf-8") as f:
         f.write(wanted)
     return True
+
+
+IOS_SDK_DIR_NAME = "EngineSDK-iphoneos"
+# The editor tree's entries an iOS tree must not take: the host's architecture
+# and macOS deployment target, and its compilers (maybe the Command Line Tools').
+IOS_NOT_MIRRORED = {"CMAKE_OSX_ARCHITECTURES", "CMAKE_OSX_DEPLOYMENT_TARGET",
+                    "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"}
+
+
+def xcode_env():
+    """The environment for an iOS build: Xcode's toolchain, whatever DEVELOPER_DIR says."""
+    env = dict(os.environ)
+    if "CommandLineTools" in env.get("DEVELOPER_DIR", ""):
+        del env["DEVELOPER_DIR"]
+    return env
+
+
+def has_ios_sdk(env):
+    return subprocess.call(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
 
 
 def main(argv):
@@ -227,6 +256,7 @@ def main(argv):
     p.add_argument("--cmake", default="cmake", help="the cmake executable (the editor build passes its own)")
     p.add_argument("--define", action="append", default=[], help="extra -D for the second tree")
     p.add_argument("--configure-only", action="store_true")
+    p.add_argument("--ios", action="store_true", help="a lib set of the iOS (device) engine SDK")
     p.add_argument("--verify", metavar="SDK", help="only check an installed EngineSDK folder")
     p.add_argument("--require", action="append", default=[], choices=["dev", "release"],
                    help="with --verify: a lib set that must be present")
@@ -240,7 +270,11 @@ def main(argv):
     editor_tree = os.path.abspath(args.editor_tree)
     cache = read_cache(editor_tree)
     editor_profile = cache.get("HE_BUILD_PROFILE", ("", "dev"))[1]
-    if editor_profile == args.profile:
+    env = xcode_env() if args.ios else None
+    if args.ios and (sys.platform != "darwin" or not has_ios_sdk(env)):
+        print("build_engine_sdk: no iOS SDK on this machine (Xcode) — iOS lib set skipped")
+        return 0
+    if editor_profile == args.profile and not args.ios:
         sys.exit(f"build_engine_sdk: {editor_tree} already is a '{args.profile}' tree; "
                  "building it installs that set")
     sdk = cache.get("HE_ENGINE_SDK_DIR", ("", ""))[1]
@@ -248,11 +282,14 @@ def main(argv):
         sys.exit(f"build_engine_sdk: {editor_tree} has no HE_ENGINE_SDK_DIR (an engine before topic 211?)")
     # The build stage runs beside the editor tree's own compile, before its
     # HorizonSDK target has installed anything.
-    if args.stage != "build" and not os.path.isdir(os.path.join(sdk, PKG)):
+    if args.ios:
+        sdk = os.path.join(os.path.dirname(os.path.normpath(sdk)), IOS_SDK_DIR_NAME)
+    elif args.stage != "build" and not os.path.isdir(os.path.join(sdk, PKG)):
         sys.exit(f"build_engine_sdk: {sdk} holds no SDK yet — build the editor tree first, "
                  "it installs its own lib set there")
 
-    build_dir = os.path.abspath(args.build_dir or os.path.join(REPO, "out", "build", f"sdk-{args.profile}"))
+    build_dir = os.path.abspath(args.build_dir or os.path.join(
+        REPO, "out", "build", f"sdk-{'ios-' if args.ios else ''}{args.profile}"))
     print(f"=== engine SDK '{args.profile}' lib set ({args.stage}) → {sdk}\n    build dir {build_dir}\n"
           f"    editor tree {editor_tree} ('{editor_profile}')", flush=True)
 
@@ -263,7 +300,12 @@ def main(argv):
                  "-DHE_SDK_RELEASE_SET=OFF",
                  f"-DDEPLOY_DIR={os.path.join(build_dir, 'deploy')}",
                  f"-DHE_ENGINE_SDK_DIR={sdk}"]
+    if args.ios:
+        configure += ["-DCMAKE_SYSTEM_NAME=iOS", "-DCMAKE_OSX_SYSROOT=iphoneos",
+                      "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=17.0"]
     for key in MIRRORED:
+        if args.ios and key in IOS_NOT_MIRRORED:
+            continue
         if key in cache and cache[key][1]:
             typ, value = cache[key]
             configure.append(f"-D{key}:{typ if typ != 'UNINITIALIZED' else 'STRING'}={value}")
@@ -276,9 +318,12 @@ def main(argv):
         build_type = "Release"
         configure.append(f"-DCMAKE_BUILD_TYPE:STRING={build_type}")
     configure += [f"-D{d}" for d in args.define]
-    configure += generator(cache) + shared_sources(editor_tree, cache)
+    sources = shared_sources(editor_tree, cache)
+    if args.ios:
+        sources = [d for d in sources if not d.startswith("-DFETCHCONTENT_SOURCE_DIR_SDL3=")]
+    configure += generator(cache) + sources
     if args.stage != "install" or not os.path.isfile(os.path.join(build_dir, "CMakeCache.txt")):
-        if not configure_if_needed(args.cmake, configure, build_dir):
+        if not configure_if_needed(args.cmake, configure, build_dir, env):
             print("build_engine_sdk: configure failed", file=sys.stderr)
             return 1
     if args.configure_only:
@@ -294,13 +339,13 @@ def main(argv):
         cmd += ["--config", config]
     if args.jobs:
         cmd += ["--parallel", str(args.jobs)]
-    if subprocess.call(cmd) != 0:
+    if subprocess.call(cmd, env=env) != 0:
         print("build_engine_sdk: build failed", file=sys.stderr)
         return 1
     if args.stage == "build":
         return 0
 
-    return 0 if verify(sdk, [editor_profile, args.profile]) else 1
+    return 0 if verify(sdk, [args.profile] if args.ios else [editor_profile, args.profile]) else 1
 
 
 if __name__ == "__main__":
