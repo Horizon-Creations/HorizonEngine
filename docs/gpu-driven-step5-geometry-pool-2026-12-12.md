@@ -39,12 +39,15 @@ pool hands out. Before, each `GpuMesh` had two buffers of its own.
 | Check | Result |
 |---|---|
 | `test_geometry_pool` (+ `test_vulkan_upload_alloc`) | green; churn capacity flat after warm-up |
-| Full ctest | 423/423 (one earlier full run had `test_gpu_scene` fail once under `-j 8`; five lone runs and the next full run green, not reproduced) |
+| Full ctest | 423/423 (one early full run had `test_gpu_scene` fail once under `-j 8` without output; not reproduced in 10 parallel repeats and four more full runs) |
 | Metal pixel A/B (`he_shot`, `HE_SKY_TIME=30`): sections, instances, GI, tile world, tile world + GI, preview | 0 to 59k px at max 4, the same as base against base (8k to 54k px at max 3 to 4); tile/preview 0 px |
 | Vulkan (MoltenVK) pixel A/B: sections, instances, GI, tile world | with sky base against base already 128k px (clouds); `NOSKY=1` sections: 532 px at max 1 |
 | Grow path, `HE_GEO_POOL_KB=4`, sections `NOSKY=1` | Vulkan 164 px max 1, Metal 2745 px max 3 against base; real Präsi scene grows 12 times on both, 0 errors |
 | Perf A/B Metal, 2 runs each (`he_perf_capture`, 300 frames) | Präsi 8.2 ms CPU / 5.7 to 6.1 ms GPU both; scene b 8.3 to 8.8 / 17.4 to 18.0 both; scene d 363 to 377 ms both (draw-bound); VRAM equal (1291 / 1130 / 1320 MB) |
 | Präsi on Vulkan | 7.4 against 7.6 ms GPU p50, 0 errors |
+| Many meshes, NOSKY, `HE_GEO_POOL_KB=4` (forced grows) against base: scene b (350 draws, 813 visible) and Präsi, Metal forward, Metal deferred, Vulkan | 0 px differ on all six |
+| Same with GI + GI reflections on (Metal; the hit-normal table reads `gpuAddress + offset`) | 220 / 397 px (GI temporal noise, max 1 / 7); mirror spheres show the scene |
+| `ctest -j 8 --repeat until-fail:10 -R "gpu_scene|extract_delta|geometry_pool"` + three more full runs | all green |
 
 Expected: the pool alone moves no draw count. It is what the indirect draws of the next steps need (one buffer
 pair, a mesh = offsets).

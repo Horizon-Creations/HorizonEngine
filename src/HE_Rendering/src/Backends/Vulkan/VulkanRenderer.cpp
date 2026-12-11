@@ -464,7 +464,6 @@ void VulkanRenderer::Shutdown()
     destroyPooledBuffer(m_geoV.buf, m_geoV.alloc);
     destroyPooledBuffer(m_geoI.buf, m_geoI.alloc);
     m_geoV = m_geoI = GpuSceneBuf{};
-    m_geoPool = HE::GeometryPool{};
     releaseGpuScene();
     destroyPooledBuffer(m_cube.vbuf, m_cube.valloc);
     destroyPooledBuffer(m_cube.ibuf, m_cube.ialloc);
@@ -496,6 +495,7 @@ void VulkanRenderer::Shutdown()
     m_retiredViewports.clear();
     for (auto& r : m_retiredMeshes) destroyGpuMesh(r.mesh);   // flush pending retired meshes
     m_retiredMeshes.clear();
+    m_geoPool = HE::GeometryPool{};   // after the retired meshes handed their ranges back, so a re-Initialize starts clean
     destroyShadowResources();
     destroyUploadResources(); // after every pooled mesh buffer is gone, before the device
     if (m_cmdPool)     vkDestroyCommandPool(m_device,   m_cmdPool,     nullptr);
