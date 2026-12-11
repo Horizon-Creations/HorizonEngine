@@ -294,6 +294,9 @@ private:
 	// Instanced twin (scene_shadow_instanced.vert): one draw per run of
 	// same-mesh casters, clip * model per caster from the instance buffer.
 	VkPipeline     m_shadowInstancedPipeline = VK_NULL_HANDLE;
+	// The same depth-only pipelines for a CAMERA depth (EncodeDecalDepth): reversed-Z, GREATER.
+	VkPipeline     m_camDepthPipeline          = VK_NULL_HANDLE;
+	VkPipeline     m_camDepthInstancedPipeline = VK_NULL_HANDLE;
 	uint32_t       m_shadowSize     = HE::kShadowMapResolution;
 	// Project ShadowSettings (IRenderer::SetShadowSettings): distance /
 	// cascade count / split lambda go to the extractor, the bias pair to the
@@ -1249,7 +1252,7 @@ private:
 	VkFramebuffer         m_mbVelFB = VK_NULL_HANDLE, m_mbFB = VK_NULL_HANDLE;
 	bool                  m_mbReady = false, m_mbEnabled = false, m_mbHasPrev = false, m_mbRealFrame = false;
 	float                 m_mbIntensity = 0.5f, m_mbMaxBlur = 24.0f;
-	glm::mat4             m_mbPrevViewProj{ 1.0f };
+	glm::mat4             m_mbPrevViewProj{ 1.0f };   // the previous real frame's CameraRasterViewProj (motion blur, DLSS)
 
 	// ── Underwater caustics (Thema 185 Schritt 3) ───────────────────────────
 	// The refracted-light net (postfx_underwatercaustics.frag, GLSL twin of
@@ -1287,6 +1290,11 @@ private:
 	// The rasterisation matrix: `clipViewProj` (already Vulkan clip) with this
 	// frame's jitter, or unchanged when the frame is not a TAA frame.
 	glm::mat4 taaJittered(const glm::mat4& clipViewProj) const;
+	// The camera's raster matrices: reversed-Z (near 1, far 0) in Vulkan clip space
+	// (HE::vulkanReversedZProjection). Every camera pass draws with these and tests
+	// GREATER; the shadow maps keep kVulkanClipFix's standard 0..1 and LESS.
+	glm::mat4 CameraRasterProj() const;
+	glm::mat4 CameraRasterViewProj() const;
 	bool taaReady() const
 	{
 		return m_postFxReady && m_taaVelocityRP && m_taaVelocityPipe && m_taaResolvePipe

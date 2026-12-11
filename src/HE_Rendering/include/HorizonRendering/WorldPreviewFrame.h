@@ -26,6 +26,7 @@ struct WorldPreviewFrame
 	RenderWorld                    snapshot;
 	IRenderer::EnvironmentSettings sky{};           // the preview sky (only set with env.sky)
 	glm::mat4                      viewProj{1.0f};  // GL clip, depth -1..1 — the caller's space
+	glm::mat4                      proj{1.0f};      // its projection alone (GL clip), for a reversed-Z backend's raster matrix
 	glm::vec3                      camPos{0.0f};
 	glm::vec4                      sun{0.0f};       // xyz toward the light, w > 0 = armed
 	glm::vec3                      sunColor{1.0f};
@@ -69,8 +70,8 @@ inline void buildWorldPreviewFrame(ContentManager* cm, HorizonWorld& world,
 	// extractor does not, so neither convention may be assumed. Each backend
 	// applies its own clip fix to this exactly once.
 	const float nearViewZ = camera.orthographic ? camera.farPlane : -camera.nearPlane;
-	out.viewProj = toNegOneToOneDepth(out.snapshot.camera.projection, nearViewZ)
-	             * out.snapshot.camera.view;
+	out.proj     = toNegOneToOneDepth(out.snapshot.camera.projection, nearViewZ);
+	out.viewProj = out.proj * out.snapshot.camera.view;
 	out.camPos   = camera.position;
 
 	// Lighting from the extracted sun: dominantDirectionalLight, NOT

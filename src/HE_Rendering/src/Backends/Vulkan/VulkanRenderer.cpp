@@ -814,7 +814,7 @@ void VulkanRenderer::Render()
 
     VkClearValue clears[2]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    clears[1].depthStencil = { 1.0f, 0 };
+    clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
 
     if (useViewport || gameFrame)
     {
@@ -825,7 +825,7 @@ void VulkanRenderer::Render()
         // Motion blur runs in, and its previous camera moves with, these real frames only (not a still or an RVT page).
         m_mbRealFrame = true;
         DrawViewportFrame(cmd);
-        m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;   // whether it ran or not (GL's rule)
+        m_mbPrevViewProj = CameraRasterViewProj();   // whether it ran or not (GL's rule)
         m_mbHasPrev      = true;
         m_mbRealFrame    = false;
         if (gameFrame)
@@ -1212,7 +1212,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 
     VkClearValue clears[2]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    clears[1].depthStencil = { 1.0f, 0 };
+    clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
 
     if (useHDR)
     {
@@ -1301,13 +1301,13 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         if ((uwCam.density > 0.0f || uwCam.causticsIntensity > 0.0f)
             && m_underwaterFogReady && m_underwaterFogFB && m_viewportDepthImage)
         {
-            // The matrix the scene was RASTERISED with (kVulkanClipFix: NDC y down, depth 0..1,
+            // The matrix the scene was RASTERISED with (CameraRasterViewProj: NDC y down, reversed-Z,
             // line ~7842), inverted — what the decal, SSR and deferred-resolve passes reconstruct
             // with, and what makes depthParams 1 / 1 / 0 below a valid Vulkan NDC point. The plain
             // projection * view (GL clip) put every reconstructed position metres off (Thema 185
             // Schritt 4: numeric check on three points, 8 to 14 m), so the fog's segment lengths
             // were wrong on any Vulkan frame under water.
-            const glm::mat4 viewProjUw = HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+            const glm::mat4 viewProjUw = CameraRasterViewProj();
             const glm::mat4 invViewProjUw = glm::inverse(viewProjUw);
             struct UnderwaterFogPC
             {
@@ -1378,13 +1378,13 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 static const char* s_ucTimeOv = std::getenv("HE_SKY_TIME");   // pins the wave clock for captures
                 const float ucSeconds = (s_ucTimeOv && *s_ucTimeOv) ? static_cast<float>(std::atof(s_ucTimeOv))
                                                                     : static_cast<float>(SDL_GetTicks()) / 1000.0f;
-                // The matrix the scene was rasterised with (kVulkanClipFix: NDC y down, depth
-                // 0..1), inverted — the same reconstruction the decal, SSR and deferred-resolve
+                // The matrix the scene was rasterised with (CameraRasterViewProj: NDC y down,
+                // reversed-Z), inverted — the same reconstruction the decal, SSR and deferred-resolve
                 // passes use, so the shader's (uv * 2 - 1, depth) with the constants 1 / 1 / 0
                 // baked in is a valid Vulkan NDC point. The clean matrix, not the jittered one:
                 // a TAA frame's sub-pixel offset moves P by less than a pixel.
                 const glm::mat4 invViewProjUc = glm::inverse(
-                    HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+                    CameraRasterViewProj());
                 struct UnderwaterCausticsPC
                 {
                     float invViewProj[16];
@@ -1461,9 +1461,9 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             };
             struct { float reproject[16]; glm::vec4 params; float texel[4]; } mbpc{};
             static_assert(sizeof(mbpc) == 96, "must match the push-constant block of motionblur_velocity/_blur.frag");
-            // The matrices the scene was rasterised with (kVulkanClipFix), so the shader's (uv * 2 - 1, depth) is a Vulkan ndc point.
-            const glm::mat4 reproject = HE::motionBlurReproject(HE::kVulkanClipFix * m_mbPrevViewProj,
-                                                                HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            // The matrices the scene was rasterised with (CameraRasterViewProj), so the shader's (uv * 2 - 1, depth) is a Vulkan ndc point.
+            const glm::mat4 reproject = HE::motionBlurReproject(m_mbPrevViewProj,
+                                                                CameraRasterViewProj());
             std::memcpy(mbpc.reproject, &reproject[0][0], sizeof(mbpc.reproject));
             mbpc.params = HE::motionBlurParams(m_mbIntensity, m_mbMaxBlur, int(tW), int(tH));
             mbpc.texel[0] = 1.0f / float(tW); mbpc.texel[1] = 1.0f / float(tH);
@@ -3906,7 +3906,7 @@ void VulkanRenderer::createScenePipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
@@ -4027,15 +4027,24 @@ void VulkanRenderer::createScenePipeline()
             sdyn.dynamicStateCount = 3;
             sdyn.pDynamicStates    = sdynStates;
 
-            VkGraphicsPipelineCreateInfo spci = pci; // reuse vertex input / depth state
+            // Shadow maps keep the standard depth (kVulkanClipFix, clear 1, LESS); the camera
+            // depth pre-pass (EncodeDecalDepth) gets the same pipeline with the scene's GREATER.
+            VkPipelineDepthStencilStateCreateInfo sds = ds;
+            sds.depthCompareOp = VK_COMPARE_OP_LESS;
+            VkGraphicsPipelineCreateInfo spci = pci; // reuse vertex input
             spci.stageCount      = 1;            // vertex only — depth-only pass
             spci.pStages         = &sstage;
             spci.pColorBlendState = nullptr;     // no color attachment
             spci.pRasterizationState = &srs;
+            spci.pDepthStencilState  = &sds;
             spci.pDynamicState   = &sdyn;
             spci.renderPass      = m_shadowPass;
             if (createGraphicsPipelines(1, &spci, nullptr, &m_shadowPipeline) != VK_SUCCESS)
                 HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: shadow pipeline creation failed");
+            VkGraphicsPipelineCreateInfo cpci = spci;
+            cpci.pDepthStencilState = &ds;
+            if (createGraphicsPipelines(1, &cpci, nullptr, &m_camDepthPipeline) != VK_SUCCESS)
+                HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: camera depth pipeline creation failed");
             vkDestroyShaderModule(m_device, svs, nullptr);
 
             // Instanced twin: same states, the same dynamic depth bias (set once
@@ -4053,6 +4062,10 @@ void VulkanRenderer::createScenePipeline()
                 if (createGraphicsPipelines(1, &sipci, nullptr,
                                               &m_shadowInstancedPipeline) != VK_SUCCESS)
                     HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: instanced shadow pipeline creation failed");
+                VkGraphicsPipelineCreateInfo cipci = sipci;
+                cipci.pDepthStencilState = &ds;
+                if (createGraphicsPipelines(1, &cipci, nullptr, &m_camDepthInstancedPipeline) != VK_SUCCESS)
+                    HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: instanced camera depth pipeline creation failed");
                 vkDestroyShaderModule(m_device, sivs, nullptr);
             }
         }
@@ -4107,6 +4120,8 @@ void VulkanRenderer::destroyScenePipeline()
     if (m_emptySetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_emptySetLayout, nullptr);  m_emptySetLayout = VK_NULL_HANDLE; }
     if (m_shadowPipeline)                { vkDestroyPipeline(m_device, m_shadowPipeline, nullptr);                m_shadowPipeline = VK_NULL_HANDLE; }
     if (m_shadowInstancedPipeline)       { vkDestroyPipeline(m_device, m_shadowInstancedPipeline, nullptr);       m_shadowInstancedPipeline = VK_NULL_HANDLE; }
+    if (m_camDepthPipeline)              { vkDestroyPipeline(m_device, m_camDepthPipeline, nullptr);              m_camDepthPipeline = VK_NULL_HANDLE; }
+    if (m_camDepthInstancedPipeline)     { vkDestroyPipeline(m_device, m_camDepthInstancedPipeline, nullptr);     m_camDepthInstancedPipeline = VK_NULL_HANDLE; }
     if (m_sceneTransparentPipelineHDR)  { vkDestroyPipeline(m_device, m_sceneTransparentPipelineHDR, nullptr);   m_sceneTransparentPipelineHDR = VK_NULL_HANDLE; }
     if (m_sceneInstancedPipelineHDR)     { vkDestroyPipeline(m_device, m_sceneInstancedPipelineHDR, nullptr);     m_sceneInstancedPipelineHDR = VK_NULL_HANDLE; }
     if (m_sceneInstancedPipeline)        { vkDestroyPipeline(m_device, m_sceneInstancedPipeline, nullptr);        m_sceneInstancedPipeline = VK_NULL_HANDLE; }
@@ -4966,7 +4981,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     // Transparent graph materials: depth-test but no depth-write + alpha blend, matching the
     // built-in transparent pipeline (m_sceneTransparentPipeline).
     ds.depthWriteEnable = transparent ? VK_FALSE : VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                        | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -5099,7 +5114,7 @@ VkPipeline VulkanRenderer::GetOrBuildLandscapeMaterialPipeline(uint64_t hash, co
         VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-        ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+        ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendAttachmentState cba{};
         cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -5700,7 +5715,7 @@ void VulkanRenderer::destroyDecalPipelines()
 
 void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
 {
-    if (!m_world || m_shadowPipeline == VK_NULL_HANDLE || d.image == VK_NULL_HANDLE) return;
+    if (!m_world || m_camDepthPipeline == VK_NULL_HANDLE || d.image == VK_NULL_HANDLE) return;
 
     // Cheapest possible exit for the overwhelmingly common decal-free frame:
     // EncodeShadowMap ran two lines earlier and left a freshly extracted
@@ -5743,10 +5758,10 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     // Jittered on a TAA frame: the decals reconstruct against this depth and
     // rasterise with the scene's (jittered) matrix — both must agree.
     const glm::mat4 camClip =
-        taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+        taaJittered(CameraRasterViewProj());
 
     VkClearValue clear{};
-    clear.depthStencil = { 1.0f, 0 };
+    clear.depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     rpbi.renderPass        = m_shadowPass;
     rpbi.framebuffer       = d.fb;
@@ -5755,7 +5770,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     rpbi.pClearValues      = &clear;
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_camDepthPipeline);   // reversed-Z, GREATER
     VkViewport vp{ 0.0f, 0.0f, static_cast<float>(d.w), static_cast<float>(d.h), 0.0f, 1.0f };
     VkRect2D   sc{ { 0, 0 }, { d.w, d.h } };
     vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -5782,7 +5797,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
             vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
             vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
             const InstanceRun run = m_renderWorld.instanceRun(obj);
-            if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
+            if (drawDepthInstanced(cmd, m_camDepthInstancedPipeline, m_camDepthPipeline, m.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
                         pair[0] = camClip * model;
                         pair[1] = model;
@@ -5831,7 +5846,7 @@ void VulkanRenderer::EncodeDecals(VkCommandBuffer cmd, VkImageView depthView,
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     const glm::mat4 viewProj =
-        taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+        taaJittered(CameraRasterViewProj());
     const glm::mat4 invViewProj = glm::inverse(viewProj);
 
     // The forward variant shades the decal itself. Same source as the material
@@ -6179,7 +6194,7 @@ bool VulkanRenderer::createDeferredPipelines()
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = VK_TRUE;
         ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendAttachmentState gbBlend[k_gbTargets] = { noBlend, noBlend, noBlend, noBlend };
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = k_gbTargets;
@@ -6942,7 +6957,7 @@ void VulkanRenderer::createPostFXPipelines()
             VkPipelineMultisampleStateCreateInfo ms2{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             ms2.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo ds2{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            ds2.depthTestEnable=VK_TRUE; ds2.depthWriteEnable=VK_TRUE; ds2.depthCompareOp=VK_COMPARE_OP_LESS;
+            ds2.depthTestEnable=VK_TRUE; ds2.depthWriteEnable=VK_TRUE; ds2.depthCompareOp=VK_COMPARE_OP_GREATER;   // reversed-Z
             VkPipelineColorBlendAttachmentState cba2{};
             cba2.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
             VkPipelineColorBlendStateCreateInfo cb2{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -7278,7 +7293,7 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
         static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
         constexpr uint32_t kRT = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        const glm::mat4 vp = P * m_renderWorld.camera.view;
+        const glm::mat4 vp = CameraRasterViewProj();   // the raster matrices: DLSS reads the reversed-Z depth with them
         const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
         HE::StreamlineDlss::Eval ev;
         ev.cmd = cmd;
@@ -7297,7 +7312,8 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         ev.jitter = glm::vec2(m_taaJitter.x, s_jflip ? -m_taaJitter.y : m_taaJitter.y);
         // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
         ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-        ev.viewToClip = P;
+        ev.viewToClip = CameraRasterProj();
+        ev.depthInverted = true;
         ev.clipToPrevClip = m_mbHasPrev ? m_mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
         ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
         ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
@@ -7766,7 +7782,7 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = VK_TRUE;
         ds.depthWriteEnable = VK_FALSE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
         VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
         pci.stageCount = 2; pci.pStages = st;
         pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
@@ -8112,6 +8128,16 @@ void VulkanRenderer::syncTaaTargets()
     deviceWaitIdle();
     if (want) createTaaTargets(m_sceneW, m_sceneH);
     else      { destroyTaaTargets(); m_taaJitter = glm::vec2(0.0f); }
+}
+
+glm::mat4 VulkanRenderer::CameraRasterProj() const
+{
+    return HE::vulkanReversedZProjection(m_renderWorld.camera.projection);
+}
+
+glm::mat4 VulkanRenderer::CameraRasterViewProj() const
+{
+    return CameraRasterProj() * m_renderWorld.camera.view;
 }
 
 glm::mat4 VulkanRenderer::taaJittered(const glm::mat4& clipViewProj) const
@@ -10243,7 +10269,7 @@ bool VulkanRenderer::ensureWorldPreviewPipeline()
             VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+            ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
             VkPipelineColorBlendAttachmentState cba{};
             cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                                | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -10459,13 +10485,13 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
         if (!ensureWorldPreviewTarget(wp, W, H)) return nullptr;
 
         // Camera, snapshot, sky and light — shared with D3D11/D3D12. viewProj
-        // is GL clip (what the caller rebuilds); the draws get kVulkanClipFix
-        // (depth 0..1 and the y flip) exactly once.
+        // is GL clip (what the caller rebuilds); the draws get the reversed-Z
+        // Vulkan matrix built from its projection, the sky kVulkanClipFix.
         HE::WorldPreviewFrame frame;
         HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                    static_cast<float>(W) / static_cast<float>(H), frame);
         const RenderWorld& snapshot = frame.snapshot;
-        const glm::mat4    drawVP   = HE::kVulkanClipFix * frame.viewProj;
+        const glm::mat4    drawVP   = HE::vulkanReversedZProjection(frame.proj) * snapshot.camera.view;   // reversed-Z, like the scene
         if (outViewProj) *outViewProj = frame.viewProj;
 
         // Resolve (and upload — resolveMesh submits its own one-shot copies)
@@ -10555,7 +10581,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
             // Studio background, LINEAR — the tonemap lifts it (kPreviewBackground).
             clears[0].color = { { HE::kPreviewBackground[0], HE::kPreviewBackground[1],
                                   HE::kPreviewBackground[2], 1.0f } };
-            clears[1].depthStencil = { 1.0f, 0 };
+            clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
             VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             rpbi.renderPass = m_postFxSceneRP; rpbi.framebuffer = wp.sceneFB;
             rpbi.renderArea = sc; rpbi.clearValueCount = 2; rpbi.pClearValues = clears;
@@ -10572,7 +10598,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
             float skyClock = 0.0f;
             if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov)
                 skyClock = static_cast<float>(std::atof(ov));
-            drawSkyFrom(cmd, /*hdr=*/true, drawVP, snapshot.sunDirection, frame.camPos, skyClock, frame.sky);
+            drawSkyFrom(cmd, /*hdr=*/true, HE::kVulkanClipFix * frame.viewProj /*the sky's rays: standard depth*/, snapshot.sunDirection, frame.camPos, skyClock, frame.sky);
         }
         // Grid + origin marker through the debug-line pipeline (no depth write).
         if (env.grid)
@@ -12461,9 +12487,9 @@ void VulkanRenderer::landscapeBegin(uint32_t /*width*/, uint32_t /*height*/)
     m_landscapeFrameLive = false;
     if (!m_landscapeProvider || m_landscapeFailed) return;
     m_landscapeFrame = HE::LandscapeRenderFrame{};
-    // The matrix the scene draws are rasterised with: Vulkan clip space (y down, depth 0..1), jittered on a TAA frame. Unlike D3D and Metal, whose scene
-    // passes rasterise the plain GL matrix, this backend's depth is the real 0..1 depth, so the landscape needs no near-plane caveat.
-    m_landscapeViewProj = taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+    // The matrix the scene draws are rasterised with: Vulkan clip space (y down, reversed-Z 0..1), jittered on a TAA frame. This backend's
+    // depth is a real 0..1 depth, so the landscape needs no near-plane caveat.
+    m_landscapeViewProj = taaJittered(CameraRasterViewProj());
     m_landscapeProvider(glm::dmat4(m_landscapeViewProj), /*zeroToOne=*/true, m_landscapeFrame);
     if (!m_landscapeFrame.active || !landscapeEnsure()) return;
     m_landscape->upload(m_landscapeFrame);
@@ -12623,11 +12649,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         m_renderGraph.addPass(std::move(geometry));
     }
 
-    // GL-convention projection from the extractor → Vulkan clip space. On a TAA
+    // GL-convention projection from the extractor → Vulkan reversed-Z clip space. On a TAA
     // frame the scene rasterises with the jittered matrix (taaJittered); the
     // clean one is kept for the velocity pass, which measures with it.
     const glm::mat4 viewProjClean =
-        HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+        CameraRasterViewProj();
     const glm::mat4 viewProj = taaJittered(viewProjClean);
     if (m_taaFrame)
     {
@@ -13807,8 +13833,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             // the resolve discards untouched pixels).
             VkClearValue gbClears[k_gbTargets + 1]{};
             gbClears[1].color        = { { 0.5f, 0.5f, 1.0f, 0.5f } };
-            gbClears[3].color        = { { 1.0f, 0.0f, 0.0f, 0.0f } };
-            gbClears[4].depthStencil = { 1.0f, 0 };
+            gbClears[3].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } };   // the far plane, reversed-Z
+            gbClears[4].depthStencil = { 0.0f, 0 };   // reversed-Z far
             VkRenderPassBeginInfo gbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             gbi.renderPass        = m_gbufferRP;
             gbi.framebuffer       = m_gbFB;
@@ -13891,7 +13917,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 rl.specAA[1] = 0.0f;
                 MSL::ResolveUniforms ru;
                 // World-pos reconstruction from the depth this frame rasterised
-                // with: the JITTERED viewProj (§10.7 #3) — kVulkanClipFix included,
+                // with: the JITTERED viewProj (§10.7 #3), the reversed-Z raster matrix,
                 // so its inverse maps Vulkan NDC straight back. The decal pass's
                 // convention: gl_FragCoord.y counts down and so does Vulkan's NDC
                 // y (+1), depth already 0..1 (scale 1, bias 0).
@@ -14772,7 +14798,7 @@ void VulkanRenderer::createSkyPipeline()
         makeCloudRP(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, m_cloudResumeRP);
 
         VkShaderModule gfs = VK_NULL_HANDLE;
-        const he::shaderc::Result gspv = he::shaderc::compile(HE::glsl::BuildSkyFragmentGLSL450(true),
+        const he::shaderc::Result gspv = he::shaderc::compile(HE::withReversedZDefine(HE::glsl::BuildSkyFragmentGLSL450(true)),   // reversed-Z scene depth
                                                               he::shaderc::Stage::Fragment,
                                                               he::shaderc::Target::SpirvBinary);
         if (gspv.ok && !gspv.spirv.empty())
@@ -15327,7 +15353,7 @@ void VulkanRenderer::createDebugLinePipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_FALSE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -16746,7 +16772,7 @@ void VulkanRenderer::createGiPipelines()
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
     VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vps.viewportCount = 1; vps.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
@@ -17357,7 +17383,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     cullCameraObjects();
     if (m_sortedIndices.empty()) return;
 
-    const glm::mat4 vp = HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+    const glm::mat4 vp = CameraRasterViewProj();
     const uint32_t  fi = m_currentFrame;
     const int curIdx = m_giHistIdx, prevIdx = 1 - curIdx;
 
@@ -17524,7 +17550,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     VkClearValue clears[3]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } }; // a=0 = background
     clears[1].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } };
-    clears[2].depthStencil = { 1.0f, 0 };
+    clears[2].depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo gRPBI{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     gRPBI.renderPass        = m_giGBufRP;
     gRPBI.framebuffer       = m_giGBufFB;
@@ -19026,7 +19052,7 @@ void VulkanRenderer::createSSAOPipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vps.viewportCount = 1; vps.scissorCount = 1;
@@ -19285,7 +19311,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     const glm::mat4 view     = m_renderWorld.camera.view;
     const glm::mat4 proj     = m_renderWorld.camera.projection;
     const glm::mat4 clipProj = HE::kVulkanClipFix * proj; // clip-space proj (no view)
-    const glm::mat4 vp       = HE::kVulkanClipFix * proj * view;
+    const glm::mat4 vp       = CameraRasterViewProj();   // the position pre-pass tests the reversed-Z depth
 
     // ── Update SSAO UBO (proj, noiseScale, params) ───────────────────────────
     if (m_ssaoUBOPtr)
@@ -19316,14 +19342,14 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     if (reflMrt)
     {
         // Per-attachment clears, not one colour: attachment 2 is NDC depth and its
-        // background is 1.0 (the far plane). Zero-cleared it would read as geometry
-        // sitting on the near plane and the trace would hit it everywhere.
+        // background is the far plane, 0 under reversed-Z. Cleared to the near value (1)
+        // it would read as geometry on the near plane and the trace would hit it everywhere.
         posClear[1].color        = { { 0.5f, 0.5f, 0.0f, 0.0f } }; // oct(0,0,·) encoded
-        posClear[2].color        = { { 1.0f, 1.0f, 1.0f, 1.0f } }; // far plane
-        posClear[3].depthStencil = { 1.0f, 0 };
+        posClear[2].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } }; // far plane (reversed-Z)
+        posClear[3].depthStencil = { 0.0f, 0 };   // reversed-Z far
     }
     else
-        posClear[1].depthStencil = { 1.0f, 0 };
+        posClear[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo posRPBI{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     posRPBI.renderPass        = reflMrt ? m_reflPrepassRP : m_ssaoPosRenderPass;
     posRPBI.framebuffer       = reflMrt ? m_reflPrepassFB : m_ssaoPosRT.fb;
@@ -19965,7 +19991,7 @@ bool VulkanRenderer::EnsureSSRPipelines()
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = geometry ? VK_TRUE : VK_FALSE;
         ds.depthWriteEnable = geometry ? VK_TRUE : VK_FALSE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = colorCount; cb.pAttachments = cba;
         VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
@@ -20265,7 +20291,7 @@ VkImageView VulkanRenderer::RenderForwardSSR(VkCommandBuffer cmd, uint32_t w, ui
     const int curIdx  = m_ssrHistIdx;
     const int prevIdx = 1 - curIdx;
     const glm::mat4 viewProj =
-        HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+        CameraRasterViewProj();
     const glm::vec3 camFwd =
         -glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -20609,7 +20635,7 @@ void VulkanRenderer::createSkinnedPipeline()
             VkPipelineMultisampleStateCreateInfo vms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             vms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo vds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            vds.depthTestEnable = VK_TRUE; vds.depthWriteEnable = VK_FALSE; vds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            vds.depthTestEnable = VK_TRUE; vds.depthWriteEnable = VK_FALSE; vds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
             VkPipelineColorBlendAttachmentState vcba{};
             vcba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
             VkPipelineColorBlendStateCreateInfo vcb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -20696,7 +20722,7 @@ void VulkanRenderer::createSkinnedPipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
@@ -22512,7 +22538,8 @@ void VulkanRenderer::encodeFogVolume(VkCommandBuffer cmd)
     // The Vulkan clip the scene rasterised with (unjittered), and its y-up twin the kernels
     // want (see the block comment above): kZeroToOneDepthClipFix = flipY * kVulkanClipFix.
     const glm::mat4 viewProjVk = HE::kVulkanClipFix * cam.projection * cam.view;
-    const glm::mat4 viewProjUp = HE::kZeroToOneDepthClipFix * cam.projection * cam.view;
+    // Reversed-Z like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same).
+    const glm::mat4 viewProjUp = HE::reversedZProjection(cam.projection) * cam.view;
     const glm::mat4 invViewProj = glm::inverse(viewProjUp);
     const glm::vec3 camFwd = -glm::normalize(glm::vec3(glm::inverse(cam.view)[2]));
     const float focal = cam.projection[1][1];

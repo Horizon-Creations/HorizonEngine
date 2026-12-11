@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <Math/Math.h>
 
 // ─── Clip-space remaps ────────────────────────────────────────────────────────
@@ -92,6 +93,24 @@ inline glm::mat4 reversedZProjection(const glm::mat4& glProj)
 		r[2][2] = static_cast<float>(-0.5 * a);
 		r[3][2] = static_cast<float>(0.5 - 0.5 * b);
 	}
+	return r;
+}
+
+// A GLSL source with HE_REVERSED_Z defined right after its #version: the shared shaders that test the
+// scene depth for "far" (HE_IS_FAR and friends) switch on it, for the backends whose camera depth is reversed.
+inline std::string withReversedZDefine(std::string src)
+{
+	const size_t eol = src.find('\n');
+	src.insert(eol == std::string::npos ? 0 : eol + 1, "#define HE_REVERSED_Z 1\n");
+	return src;
+}
+
+// Vulkan's reversed-Z camera matrix: reversedZProjection with NDC y pointing down
+// (kVulkanClipFix's flip without its depth remap).
+inline glm::mat4 vulkanReversedZProjection(const glm::mat4& glProj)
+{
+	glm::mat4 r = reversedZProjection(glProj);
+	for (int c = 0; c < 4; ++c) r[c][1] = -r[c][1];
 	return r;
 }
 

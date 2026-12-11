@@ -74,6 +74,7 @@ uniform float     uCloudGeoPass; // 1 = this draw outputs (L, T) of the clouds I
 // Opaque depth value -> clip-space z for uInvViewProj. GL clip z is -1..1, the Vulkan/D3D
 // prelude redefines this for their 0..1.
 #define heSceneDepthToNdc(d) ((d) * 2.0 - 1.0)
+#define heSceneDepthIsFar(d) ((d) >= 1.0)
 uniform float     uRainAmount;   // rain (0..1) → rainbow arc when the sun is up + low
 uniform float     uGodRays;      // crepuscular sun-shaft strength (0 = off)
 uniform float     uShootingStars; // meteor frequency (0 = none) — night only
@@ -2433,7 +2434,7 @@ void main()
 		// and output (L, T); the blend (ONE, SRC_ALPHA) lays it over the lit scene. Sky pixels
 		// (depth == 1) were already handled, with the whole slab, by the sky pass.
 		float sd = texelFetch(uSceneDepth, ivec2(gl_FragCoord.xy), 0).r;
-		if (sd >= 1.0) discard;
+		if (heSceneDepthIsFar(sd)) discard;
 		// uInvViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj) on the scene's jitter
 		// grid, so the unprojected point is already relative to the camera.
 		vec4 ws = uInvViewProj * vec4(vNDC, heSceneDepthToNdc(sd), 1.0);
@@ -2842,8 +2843,15 @@ vec4 heSkyTexture(sampler3D s, vec3 p)  { return textureLod(s, p, 0.0); }
 // composite — the (L, T) of the cloud slab marched up to each opaque surface, which the
 // renderer blends over the lit scene (rgb = L + dst * T) — and reads the opaque depth from
 // binding 3. The normal sky variant never touches the depth, so it keeps its three bindings.
-// Vulkan/D3D depth is 0..1 clip z already; GL's is remapped to -1..1 in kSkyFS.
+// Vulkan/D3D depth is 0..1 clip z already; GL's is remapped to -1..1 in kSkyFS. Vulkan's camera depth
+// is reversed (HE_REVERSED_Z, near 1, far 0) while uInvViewProj is the sky's standard 0..1 matrix: z = 1 - d.
+#ifdef HE_REVERSED_Z
+#define heSceneDepthToNdc(d) (1.0 - (d))
+#define heSceneDepthIsFar(d) ((d) <= 0.0)
+#else
 #define heSceneDepthToNdc(d) (d)
+#define heSceneDepthIsFar(d) ((d) >= 1.0)
+#endif
 #ifdef HE_SKY_GEO_PASS
 layout(set = 0, binding = 3) uniform sampler2D uSceneDepth;
 #define uCloudGeoPass       1.0
