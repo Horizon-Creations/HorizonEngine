@@ -288,6 +288,9 @@ public:
     // it paused this one.
     void pauseSound(uint64_t handle);
     void resumeSound(uint64_t handle);
+    // Stops / restarts the output device with every voice where it is (the app
+    // going to the background and back). No-op without an engine or a device.
+    void setDeviceRunning(bool running);
     // True between pauseSound() and resumeSound()/stop(). A script needs this to
     // tell a paused voice from one that has finished — isPlaying() says false
     // for both, and only one of them should be reaped.

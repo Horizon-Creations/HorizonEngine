@@ -2759,6 +2759,12 @@ void GameApplication::updateUIInput()
 	}
 }
 
+void GameApplication::OnSuspend(bool suspended)
+{
+	// The loop no longer ticks, so the mixer would hold the last voices forever.
+	m_audioEngine.setDeviceRunning(!suspended);
+}
+
 void GameApplication::setMouseCaptured(bool captured)
 {
 	m_mouseCaptured = captured;
@@ -2766,7 +2772,11 @@ void GameApplication::setMouseCaptured(bool captured)
 	if (!w) return;
 	// Relative mode alone doesn't reliably hide the OS cursor on SDL3/macOS,
 	// so drive the cursor visibility explicitly (mirrors the editor's fly-look).
-	SDL_SetWindowRelativeMouseMode(w, captured);
+	// A touch device (one with an on-screen keyboard) without a real mouse: touches
+	// arrive as emulated mouse events, and relative mode would pin their position,
+	// so every UI tap would land in the same spot.
+	const bool touchOnly = SDL_HasScreenKeyboardSupport() && !SDL_HasMouse();
+	SDL_SetWindowRelativeMouseMode(w, captured && !touchOnly);
 	if (captured)
 	{
 		SDL_HideCursor();

@@ -514,6 +514,32 @@ namespace HE
 			HE_LOG_INFO(Core, "Primary window %s as the main loop starts",
 			            (SDL_GetWindowFlags(sw) & SDL_WINDOW_HIDDEN) ? "hidden" : "shown");
 
+		// App life cycle (iOS): an event watch, not the queue, because the OS
+		// only waits for WILL_ENTER_BACKGROUND's handler, not for our next poll.
+		// GPU work submitted after that point is refused, so the loop parks
+		// until the app is in the foreground again.
+		const SDL_EventFilter lifecycleWatch = [](void* self, SDL_Event* e) -> bool
+		{
+			Application& app = *static_cast<Application*>(self);
+			switch (e->type)
+			{
+			case SDL_EVENT_WILL_ENTER_BACKGROUND:
+				if (!app.m_suspended) { app.m_suspended = true; app.OnSuspend(true); }
+				HE_LOG_INFO(Core, "%s", "App going to the background: ticking and drawing stop");
+				break;
+			case SDL_EVENT_DID_ENTER_FOREGROUND:
+				if (app.m_suspended) { app.m_suspended = false; app.OnSuspend(false); }
+				HE_LOG_INFO(Core, "%s", "App back in the foreground");
+				break;
+			case SDL_EVENT_LOW_MEMORY:
+				HE_LOG_WARN(Core, "%s", "The OS reports low memory: the app may be terminated");
+				break;
+			default: break;
+			}
+			return true;
+		};
+		SDL_AddEventWatch(lifecycleWatch, this);
+
 		m_running = true;
 		m_vsyncEnabled = cfg.windowprops.vsync;
 		m_savedVsync   = m_vsyncEnabled;
@@ -533,6 +559,16 @@ namespace HE
 
 		while (m_running && !m_window->ShouldClose())
 		{
+			if (m_suspended)
+			{
+				// Parked in the background: only pump events until the
+				// foreground event clears the flag, then restart the clock so
+				// the first frame back does not carry the whole pause.
+				Window::WaitForEvent(250);
+				m_window->PollEvents();
+				lastTick = lastDrawTick = SDL_GetTicksNS();
+				continue;
+			}
 			// Event-driven idle: sleep inside SDL until something arrives instead
 			// of spinning a full frame to discover that nothing did. The event is
 			// left queued, so the PollEvents() below dispatches it as usual. A
@@ -1136,6 +1172,7 @@ namespace HE
 		g_inputLatency.report("final");
 #endif
 		HE_LOG_INFO(Core, "%s", "Main loop exited — shutting down");
+		SDL_RemoveEventWatch(lifecycleWatch, this);
 		OnShutdown();
 		// Detach and destroy secondary windows first — each through the same
 		// door a user's click takes, so the host gets its OnWindowClosing for

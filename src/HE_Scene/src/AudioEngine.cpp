@@ -668,6 +668,13 @@ bool AudioEngine::init(bool noDevice)
     return true;
 }
 
+void AudioEngine::setDeviceRunning(bool running)
+{
+    if (!m_initialized || !ma_engine_get_device(&m_impl->engine)) return;
+    if (running) ma_engine_start(&m_impl->engine);
+    else         ma_engine_stop(&m_impl->engine);
+}
+
 void AudioEngine::shutdown()
 {
     if (!m_initialized) return;
