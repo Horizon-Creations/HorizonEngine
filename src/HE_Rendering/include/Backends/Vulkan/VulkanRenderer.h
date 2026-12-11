@@ -1,4 +1,5 @@
 #pragma once
+#include <HorizonRendering/GeometryPool.h>
 #include <cstdint>
 #include <cstdlib>
 #include <Renderer/IRenderer.h>
@@ -1082,6 +1083,10 @@ private:
 
 	struct GpuMesh
 	{
+		// A static mesh lives in the geometry pool (gpu-driven step 5): `geo` is its range in m_geoV / m_geoI, and
+		// vbuf/ibuf stay null. Only the motion trails bring buffers of their own (borrowed, null valloc). Draw through
+		// bindMesh(), which picks the right pair.
+		HE::GeometryPool::Range geo;
 		VkBuffer       vbuf       = VK_NULL_HANDLE;
 		PoolAlloc      valloc;                     // null mem → borrowed handles (ribbons)
 		VkBuffer       ibuf       = VK_NULL_HANDLE;
@@ -1095,6 +1100,15 @@ private:
 		VkDescriptorSet albedoSet   = VK_NULL_HANDLE; // set=2, owned by m_albedoPool
 	};
 	GpuMesh                               m_cube;
+	bool drawable(const GpuMesh& m) const { return m.indexCount && (m.geo.valid() || (m.vbuf && m.ibuf)); }
+	void bindMesh(VkCommandBuffer cmd, const GpuMesh& m) const
+	{
+		const bool pooled = m.geo.valid();
+		const VkBuffer     vb = pooled ? m_geoV.buf : m.vbuf;
+		const VkDeviceSize vo = m.geo.vbOffset;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vo);
+		vkCmdBindIndexBuffer(cmd, pooled ? m_geoI.buf : m.ibuf, m.geo.ibOffset, VK_INDEX_TYPE_UINT32);
+	}
 	std::unordered_map<HE::UUID, GpuMesh> m_meshCache;
 	// A mesh the terrain/sculpt tools replaced: its buffers are freed once no frame in
 	// flight can still read them, instead of a vkDeviceWaitIdle per invalidation drain
@@ -2086,6 +2100,11 @@ private:
 	// The GPU scene tables' buffers (uploadGpuScene); a grown table's old buffer waits in m_retiredGpuScene.
 	struct GpuSceneBuf { VkBuffer buf = VK_NULL_HANDLE; PoolAlloc alloc; VkDeviceSize cap = 0; };
 	GpuSceneBuf m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+	// The geometry pool (gpu-driven step 5): every static mesh's vertices and indices in two device-local buffers.
+	// A pool that grew gets bigger buffers, the old bytes copied over on the GPU; the old ones retire like the tables.
+	HE::GeometryPool m_geoPool;
+	GpuSceneBuf      m_geoV, m_geoI;
+	bool             growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage);
 	struct RetiredGpuSceneBuf { GpuSceneBuf b; int frames = 0; };
 	std::vector<RetiredGpuSceneBuf> m_retiredGpuScene;
 	void         destroyGiBuffer(GiBuffer& b);

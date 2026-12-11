@@ -1,0 +1,69 @@
+# GPU-driven step 5: the geometry pool (Mac backends)
+
+Hive topic 384, step 5. Plan: `docs/gpu-driven-analyse-2026-12-08.md` (step 3, item 3 "Globaler Mesh-Pool").
+Since 2026-12-11 the topic is built on the Mac only (Metal, Vulkan through MoltenVK, GL 4.1); the PC gaps go to
+Hive step 2239 and the section "Open on Windows" below.
+
+## 1. What changed
+
+Every static mesh's vertices and indices now live in ONE vertex and ONE index buffer per backend, at offsets the
+pool hands out. Before, each `GpuMesh` had two buffers of its own.
+
+- `src/HE_Rendering/include/HorizonRendering/GeometryPool.h`: backend-free. `allocate(vbBytes, ibBytes)` returns a
+  `Range` (vertex offset 32-byte aligned = one interleaved pos3+normal3+uv2 vertex, index offset 4-byte aligned).
+  A full pool grows (doubling) instead of failing; the backend then makes bigger buffers with the old bytes.
+  `release(range, frames)` + `tick()` per real frame: a range comes back only after the frames in flight.
+  It sits on `HE::vkup::RangeAllocator` (coalescing first fit, already tested), which got `grow()`.
+- `tests/test_geometry_pool.cpp`: disjoint aligned ranges across growth; release only after the frames in flight
+  and neighbours merge; 60 s of sculpt-like churn (3 replacements per frame, 3600 frames) keeps the capacity flat
+  after the warm-up.
+- **Metal** (`MetalRenderer.mm`, `GeoUpload` / `GeoRelease` next to `RetireGIObject`): `GpuMesh` holds `geo`
+  (its range) instead of `vertexBuf`/`indexBuf`, so every unconverted site failed to compile and was moved to
+  `m_geoVB`/`m_geoIB` + offsets: shadow pass, depth prepass, GI G-buffer, forward and deferred geometry passes,
+  translucent tail (`TPDraw::vbOffset`), water reflection pre-pass, outline/preview loops, material and mesh
+  previews (`EncodeMeshPreview` takes the offsets), HW-RT BLAS (`vertexBufferOffset`/`indexBufferOffset`), the GI
+  hit-normal table (`gpuAddress + offset`), the GI ground meshes, and sculpt invalidation (`GeoRelease`).
+  Storage stays Shared: the M-series memory is unified, a private copy would cost a blit and buy nothing.
+  A grown buffer retires the old one through `RetireGIObject` (frames in flight still read it).
+- **Vulkan** (`VulkanRenderer.cpp`, `createMeshBuffers` + `growGeoBuffer`): the same pool in two device-local
+  buffers; a grow copies the old bytes on the GPU between two transfer barriers in the upload batch and retires the
+  old buffer like a grown GPU-scene table. All eleven bind sites go through `bindMesh()`; the motion trails keep
+  their own host-visible buffers (`geo` empty). HW-RT BLAS inputs are CPU copies already, untouched.
+- **GL 4.1**: no change. Without base-vertex-free multi-draw and SSBOs a shared buffer buys nothing there; it stays
+  on its own buffers (the plan's CPU fallback).
+
+`HE_GEO_POOL_KB=<n>` starts both buffers at n KB, so any scene walks the grow path (the witness below).
+
+## 2. Verified (M5, 2026-12-12, baseline = deploy of 8df814826)
+
+| Check | Result |
+|---|---|
+| `test_geometry_pool` (+ `test_vulkan_upload_alloc`) | green; churn capacity flat after warm-up |
+| Full ctest | 423/423 (one earlier full run had `test_gpu_scene` fail once under `-j 8`; five lone runs and the next full run green, not reproduced) |
+| Metal pixel A/B (`he_shot`, `HE_SKY_TIME=30`): sections, instances, GI, tile world, tile world + GI, preview | 0 to 59k px at max 4, the same as base against base (8k to 54k px at max 3 to 4); tile/preview 0 px |
+| Vulkan (MoltenVK) pixel A/B: sections, instances, GI, tile world | with sky base against base already 128k px (clouds); `NOSKY=1` sections: 532 px at max 1 |
+| Grow path, `HE_GEO_POOL_KB=4`, sections `NOSKY=1` | Vulkan 164 px max 1, Metal 2745 px max 3 against base; real Präsi scene grows 12 times on both, 0 errors |
+| Perf A/B Metal, 2 runs each (`he_perf_capture`, 300 frames) | Präsi 8.2 ms CPU / 5.7 to 6.1 ms GPU both; scene b 8.3 to 8.8 / 17.4 to 18.0 both; scene d 363 to 377 ms both (draw-bound); VRAM equal (1291 / 1130 / 1320 MB) |
+| Präsi on Vulkan | 7.4 against 7.6 ms GPU p50, 0 errors |
+
+Expected: the pool alone moves no draw count. It is what the indirect draws of the next steps need (one buffer
+pair, a mesh = offsets).
+
+Not verified: a sculpt drag in the live editor (the churn test covers the allocator, the release path is the same
+as an invalidated mesh's); GL is unchanged.
+
+## 3. Open on Windows
+
+- D3D12 and D3D11 still give every mesh its own buffers; GL 4.5 likewise. To do on the PC: the same `GeometryPool`
+  in a DEFAULT heap (D3D12, `CopyBufferRegion` for a grow) and a default buffer (D3D11), bind with offsets.
+  Recorded in Hive step 2239.
+
+## Handoff
+
+- **Done:** pool + test, Metal and Vulkan converted, A/B above. GL 4.1 deliberately unchanged.
+- **Where:** `GeometryPool.h`; Metal `GeoUpload`/`GeoRelease` (next to `RetireGIObject`), tick in the real-frame
+  ageing block; Vulkan `growGeoBuffer`/`createMeshBuffers`, `bindMesh()`/`drawable()` in the header, tick after the
+  retired meshes.
+- **Next:** a mesh table (mesh id → range, index count, bounds) on the GPU next to the GPU scene tables, so the
+  culling kernel can write indexed-indirect arguments (`firstIndex = geo.firstIndex()`, `baseVertex`). Cell unload
+  freeing meshes (`collectAssetRefs`) and `vramUsedMB` are the lifecycle half of the plan's item 3/4.

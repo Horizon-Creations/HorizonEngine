@@ -22,6 +22,7 @@ add_executable(he_tests
     test_cooked_static.cpp
     test_extract_delta.cpp
     test_gpu_scene.cpp
+    test_geometry_pool.cpp
     test_collab_docsync.cpp
     test_scene_entity_ids.cpp
     test_level_script.cpp

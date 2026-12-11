@@ -6945,6 +6945,7 @@ struct TPDraw { UnlitUniforms u; void* vbuf; void* ibuf; NSUInteger indexCount; 
                 // start, which is every whole-mesh draw). Trailing + defaulted so
                 // the positional initialisers stay as they are.
                 NSUInteger indexOffset = 0;
+                NSUInteger vbOffset = 0;   // the mesh's place in the geometry pool's vertex buffer (step 5)
                 // Wholly behind the 3D cloud deck (HE::transparentBehindClouds): drawn before the clouds over the geometry.
                 bool behindClouds = false; };
 
@@ -7363,12 +7364,13 @@ void MetalRenderer::Shutdown()
 
 	for (auto& [id, mesh] : m_meshCache)
 	{
-		if (mesh.vertexBuf) CFBridgingRelease(mesh.vertexBuf);
-		if (mesh.indexBuf)  CFBridgingRelease(mesh.indexBuf);
 		if (mesh.texture)   CFBridgingRelease(mesh.texture);
 		if (mesh.blas)      CFBridgingRelease(mesh.blas);
 	}
 	m_meshCache.clear();
+	if (m_geoVB) { CFBridgingRelease(m_geoVB); m_geoVB = nullptr; }
+	if (m_geoIB) { CFBridgingRelease(m_geoIB); m_geoIB = nullptr; }
+	m_geoPool = HE::GeometryPool{};
 
 	for (auto& [id, smesh] : m_skeletalMeshCache)
 	{
@@ -7536,13 +7538,9 @@ void MetalRenderer::Shutdown()
 		m_landscapePassTried[k] = false;
 	}
 	if (m_giLandMesh.blas)      CFBridgingRelease(m_giLandMesh.blas);
-	if (m_giLandMesh.vertexBuf) CFBridgingRelease(m_giLandMesh.vertexBuf);
-	if (m_giLandMesh.indexBuf)  CFBridgingRelease(m_giLandMesh.indexBuf);
 	m_giLandMesh = GpuMesh{};
 	m_giLandMeshVersion = 0;
 	if (m_giLandFarMesh.blas)      CFBridgingRelease(m_giLandFarMesh.blas);
-	if (m_giLandFarMesh.vertexBuf) CFBridgingRelease(m_giLandFarMesh.vertexBuf);
-	if (m_giLandFarMesh.indexBuf)  CFBridgingRelease(m_giLandFarMesh.indexBuf);
 	m_giLandFarMesh = GpuMesh{};
 	m_giLandFarVersion = m_giLandFarHole = 0;
 	if (m_uiBackdrop) { CFBridgingRelease(m_uiBackdrop); m_uiBackdrop = nullptr; }
@@ -9048,10 +9046,11 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				const RenderSorter::DepthBatch& b = sv.batches.batches[i];
 				const ShadowView::Draw&         d = sv.draws[i];
 				if (!d.mesh) continue;
-				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)d.mesh->vertexBuf;
-				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)d.mesh->indexBuf;
+				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+				const NSUInteger iOff = (NSUInteger)d.mesh->geo.ibOffset;
 				NSUInteger    ic   = (NSUInteger)d.mesh->indexCount;
-				[enc setVertexBuffer:vbuf offset:0 atIndex:0];
+				[enc setVertexBuffer:vbuf offset:(NSUInteger)d.mesh->geo.vbOffset atIndex:0];
 
 				if (d.mvp)
 				{
@@ -9075,7 +9074,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					                indexCount:ic
 					                 indexType:MTLIndexTypeUInt32
 					               indexBuffer:ibuf
-					         indexBufferOffset:0
+					         indexBufferOffset:iOff
 					             instanceCount:(NSUInteger)b.count];
 					continue;
 				}
@@ -9094,7 +9093,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					                indexCount:ic
 					                 indexType:MTLIndexTypeUInt32
 					               indexBuffer:ibuf
-					         indexBufferOffset:0];
+					         indexBufferOffset:iOff];
 				}, "ShadowLoop", /*serial=*/true);
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
@@ -9166,7 +9165,7 @@ void MetalRenderer::EnsureRaytracingSupport()
 
 void* MetalRenderer::BuildBLAS(const GpuMesh& mesh)
 {
-	if (!mesh.vertexBuf || !mesh.indexBuf || mesh.indexCount <= 0) return nullptr;
+	if (!mesh.geo.valid() || !m_geoVB || mesh.indexCount <= 0) return nullptr;
 
 	void* result = nullptr;
 	if (@available(macOS 12.0, *))
@@ -9175,12 +9174,12 @@ void* MetalRenderer::BuildBLAS(const GpuMesh& mesh)
 
 		MTLAccelerationStructureTriangleGeometryDescriptor* geom =
 			[MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-		geom.vertexBuffer       = (__bridge id<MTLBuffer>)mesh.vertexBuf;
-		geom.vertexBufferOffset = 0;
+		geom.vertexBuffer       = (__bridge id<MTLBuffer>)m_geoVB;
+		geom.vertexBufferOffset = (NSUInteger)mesh.geo.vbOffset;
 		geom.vertexStride       = sizeof(float) * 8; // interleaved pos3+normal3+uv2, position at offset 0
 		geom.vertexFormat       = MTLAttributeFormatFloat3;
-		geom.indexBuffer        = (__bridge id<MTLBuffer>)mesh.indexBuf;
-		geom.indexBufferOffset  = 0;
+		geom.indexBuffer        = (__bridge id<MTLBuffer>)m_geoIB;
+		geom.indexBufferOffset  = (NSUInteger)mesh.geo.ibOffset;
 		geom.indexType          = MTLIndexTypeUInt32;
 		geom.triangleCount      = (NSUInteger)(mesh.indexCount / 3);
 		geom.opaque              = YES; // casters are opaque occluders for shadow/GI rays (no alpha test yet)
@@ -9454,7 +9453,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		// Per-unique-BLAS vertex/index buffers, same order as uniqueBlas — the
 		// reflection kernel's true-hit-normal fetch (P4) reads them through a
 		// tier-2 argument buffer of raw GPU addresses.
-		std::vector<std::pair<id<MTLBuffer>, id<MTLBuffer>>> uniqueMeshBufs;
+		// Offsets into the geometry pool's two buffers (m_geoVB / m_geoIB).
+		std::vector<std::pair<uint64_t, uint64_t>> uniqueMeshBufs;
 		std::vector<uint32_t> instanceBlasIndex;
 		std::vector<glm::mat4> instanceTransform;
 		// Bounce tint + reflection shading: TWO float4 per instance
@@ -9493,8 +9493,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			{
 				idx = (int)uniqueBlas.size();
 				uniqueBlas.push_back(blas);
-				uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf,
-				                            (__bridge id<MTLBuffer>)mesh.indexBuf);
+				uniqueMeshBufs.emplace_back(mesh.geo.vbOffset, mesh.geo.ibOffset);
 			}
 
 			instanceBlasIndex.push_back((uint32_t)idx);
@@ -9542,19 +9541,16 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 					idx.insert(idx.end(), { a, c, b, b, c, d });
 				}
 			RetireGIObject(mesh.blas);        // frames in flight still trace the old one
-			RetireGIObject(mesh.vertexBuf);
-			RetireGIObject(mesh.indexBuf);
+			GeoRelease(mesh);                 // the pool keeps the range for the frames in flight
 			mesh = GpuMesh{};
 			if (idx.empty()) return;
-			mesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
-			mesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
-			mesh.indexCount = static_cast<int>(idx.size());
+			GeoUpload(mesh, v.data(), v.size() * sizeof(float), idx.data(), idx.size());
 			mesh.blas = BuildBLAS(mesh);
 		};
 		const auto groundInstance = [&](const GpuMesh& mesh, const GiHeightfield& hf) {
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
 			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)mesh.blas);
-			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf, (__bridge id<MTLBuffer>)mesh.indexBuf);
+			uniqueMeshBufs.emplace_back(mesh.geo.vbOffset, mesh.geo.ibOffset);
 			instanceTransform.push_back(glm::inverse(hf.worldToLocal));
 			// What a hit shows: with an Auto Landscape material the kernels colour it per hit from slope and height, as on a
 			// TerrainComponent's chunk (RenderWorld::tileLandscapeIndex); this flat colour is for any other material.
@@ -9574,7 +9570,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		{
 			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
 			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
-			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
+			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.geo.valid())
 			{
 				groundMesh(m_giLandMesh, hf, glm::vec4(0.0f));
 				m_giLandMeshVersion = hf.version;
@@ -9592,7 +9588,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			const bool camInside = std::abs(camLocal.x) <= 0.5f * hf.size.x && std::abs(camLocal.z) <= 0.5f * hf.size.y;
 			if (camInside && far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
 			{
-				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.vertexBuf)
+				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.geo.valid())
 				{
 					const glm::vec3 c = glm::vec3(glm::inverse(hf.worldToLocal)[3]) - glm::vec3(glm::inverse(far.worldToLocal)[3]);
 					groundMesh(m_giLandFarMesh, far, glm::vec4(c.x - 0.5f * hf.size.x, c.z - 0.5f * hf.size.y, c.x + 0.5f * hf.size.x, c.z + 0.5f * hf.size.y));
@@ -9693,11 +9689,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			std::vector<MeshPtrGPU> ptrs;
 			ptrs.reserve(uniqueMeshBufs.size());
 			bool complete = true;
-			for (const auto& [vb, ib] : uniqueMeshBufs)
-			{
-				if (!vb || !ib) { complete = false; break; }
-				ptrs.push_back({ vb.gpuAddress, ib.gpuAddress });
-			}
+			id<MTLBuffer> vb = (__bridge id<MTLBuffer>)m_geoVB, ib = (__bridge id<MTLBuffer>)m_geoIB;
+			if (!vb || !ib) complete = false;
+			else
+				for (const auto& [vOff, iOff] : uniqueMeshBufs) ptrs.push_back({ vb.gpuAddress + vOff, ib.gpuAddress + iOff });
 			if (complete && !ptrs.empty())
 			{
 				id<MTLBuffer> pb = [device newBufferWithBytes:ptrs.data()
@@ -9710,12 +9705,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 				{
 					m_giMeshPtrBuf      = (void*)CFBridgingRetain(pb);
 					m_giInstanceMeshBuf = (void*)CFBridgingRetain(imb);
-					m_giMeshResources.reserve(uniqueMeshBufs.size() * 2);
-					for (const auto& [vb, ib] : uniqueMeshBufs)
-					{
-						m_giMeshResources.push_back((__bridge void*)vb);
-						m_giMeshResources.push_back((__bridge void*)ib);
-					}
+					m_giMeshResources.push_back((__bridge void*)vb);
+					m_giMeshResources.push_back((__bridge void*)ib);
 				}
 			}
 		}
@@ -9953,11 +9944,12 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
-			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
+			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger iOff = (NSUInteger)drawMesh->geo.ibOffset;
 			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
 			const glm::mat4* models = m_prepassBatches.transforms.data() + b.first;
-			[genc setVertexBuffer:vbuf offset:0 atIndex:0];
+			[genc setVertexBuffer:vbuf offset:(NSUInteger)drawMesh->geo.vbOffset atIndex:0];
 
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
@@ -9988,7 +9980,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 					continue;
 				[genc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff
 				              instanceCount:(NSUInteger)b.count];
 				continue;
 			}
@@ -10005,7 +9997,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				u.model = models[k];
 				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}
 		}
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
@@ -10409,14 +10401,7 @@ const MetalRenderer::GpuMesh* MetalRenderer::ResolveMesh(const HE::UUID& assetId
 	meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
 	meshStreamCounters().meshUploadBytes.fetch_add(
 		interleaved.size() * sizeof(float) + asset->indices.size() * sizeof(uint32_t), std::memory_order_relaxed);
-	mesh.vertexBuf  = (void*)CFBridgingRetain(
-		[device newBufferWithBytes:interleaved.data()
-		                    length:interleaved.size() * sizeof(float)
-		                   options:MTLResourceStorageModeShared]);
-	mesh.indexBuf   = (void*)CFBridgingRetain(
-		[device newBufferWithBytes:asset->indices.data()
-		                    length:asset->indices.size() * sizeof(uint32_t)
-		                   options:MTLResourceStorageModeShared]);
+	GeoUpload(mesh, interleaved.data(), interleaved.size() * sizeof(float), asset->indices.data(), asset->indices.size());
 
 	// Base color texture via the mesh's material — baked UUID (packed builds)
 	// with the editor path as fallback (loose content).
@@ -10873,11 +10858,13 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 	// first render after picking a preview mesh is exactly when it happens.
 	if (ma) ma = m_contentManager->getMaterial(materialId);
 	void* vertBuf = nullptr; void* idxBuf = nullptr; int idxCount = 0;
+	NSUInteger vertOff = 0, idxOff = 0;   // a GpuMesh's place in the geometry pool
 	glm::vec3 center(0.0f);
 	float     radius = 1.0f; // what `dist` is measured in, so it frames alike
-	if (gm && gm->vertexBuf && gm->indexBuf && gm->indexCount > 0)
+	if (gm && gm->geo.valid() && gm->indexCount > 0)
 	{
-		vertBuf = gm->vertexBuf; idxBuf = gm->indexBuf; idxCount = gm->indexCount;
+		vertBuf = m_geoVB; idxBuf = m_geoIB; idxCount = gm->indexCount;
+		vertOff = (NSUInteger)gm->geo.vbOffset; idxOff = (NSUInteger)gm->geo.ibOffset;
 		if (gm->localBounds.isValid())
 		{
 			center = (gm->localBounds.min + gm->localBounds.max) * 0.5f;
@@ -10924,7 +10911,7 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 	ui.color = glm::vec4(ma ? glm::vec3(ma->baseColor[0], ma->baseColor[1], ma->baseColor[2]) : glm::vec3(1.0f), 1.0f);
 	ui.flags = glm::vec4(0.0f);
 	ui.pbr   = glm::vec4(ma ? ma->metallic : 0.0f, ma ? ma->roughness : 0.5f, ma ? ma->opacity : 1.0f, 0.0f);
-	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertBuf offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertBuf offset:vertOff atIndex:0];
 	[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 
 	HE::MaterialShaderLibrary::Lighting lit{};
@@ -11008,7 +10995,7 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 	}
 	[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:(NSUInteger)idxCount
 	                 indexType:MTLIndexTypeUInt32 indexBuffer:(__bridge id<MTLBuffer>)idxBuf
-	         indexBufferOffset:0];
+	         indexBufferOffset:idxOff];
 	return true;
 }
 
@@ -11097,7 +11084,8 @@ fragment float4 meshPreviewFragment(VOut in [[stage_in]],
 void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void* indexBuf,
                                       int indexCount, void* texture, const glm::vec3& center,
                                       float extent, const glm::vec3& baseColor, float metallic,
-                                      float roughness, float yaw, float pitch, float dist)
+                                      float roughness, float yaw, float pitch, float dist,
+                                      size_t vbOffset, size_t ibOffset)
 {
 	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 	if (!enc || !vertexBuf || !indexBuf || indexCount <= 0) return;
@@ -11123,7 +11111,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_meshPreviewPipeline];
 	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
-	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertexBuf offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertexBuf offset:vbOffset atIndex:0];
 	[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	[enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
 	[enc setFragmentTexture:(__bridge id<MTLTexture>)(texture ? texture : m_dummyTexture) atIndex:0];
@@ -11132,7 +11120,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 	                indexCount:(NSUInteger)indexCount
 	                 indexType:MTLIndexTypeUInt32
 	               indexBuffer:(__bridge id<MTLBuffer>)indexBuf
-	         indexBufferOffset:0];
+	         indexBufferOffset:ibOffset];
 }
 
 void* MetalRenderer::RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
@@ -11711,8 +11699,9 @@ bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
 			const HE::AABB& b = mesh->localBounds;
 			const glm::vec3 c = b.isValid() ? (b.min + b.max) * 0.5f : glm::vec3(0.0f);
 			const float e = b.isValid() ? glm::length(b.max - b.min) * 0.5f : 1.0f;
-			EncodeMeshPreview((__bridge void*)enc, mesh->vertexBuf, mesh->indexBuf, mesh->indexCount,
-				mesh->texture, c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist);
+			EncodeMeshPreview((__bridge void*)enc, m_geoVB, m_geoIB, mesh->indexCount,
+				mesh->texture, c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist,
+				mesh->geo.vbOffset, mesh->geo.ibOffset);
 			drew = true;
 		}
 	}
@@ -12198,7 +12187,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	for (const RenderObject& obj : snapshot.objects)
 	{
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
-		if (!mesh || !mesh->vertexBuf || !mesh->indexBuf || mesh->indexCount <= 0) continue;
+		if (!mesh || !mesh->geo.valid() || mesh->indexCount <= 0) continue;
 		// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no
 		// camera slot of its own, matching EncodeMeshPreview.
 		UnlitUniforms u;
@@ -12210,15 +12199,15 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		u.sun        = sunUniform;
 		u.sunColor   = glm::vec4(sunColor, 1.0f);
 		u.skyAmbient = glm::vec4(ambient, 1.0f);
-		[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
 		[enc setFragmentTexture:(__bridge id<MTLTexture>)(mesh->texture ? mesh->texture : m_dummyTexture) atIndex:0];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                indexCount:(NSUInteger)mesh->indexCount
 		                 indexType:MTLIndexTypeUInt32
-		               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-		         indexBufferOffset:0];
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 	}
 
 	// ── Skinned meshes (the pose the AnimatorHost last wrote, or the bind pose).
@@ -13849,6 +13838,38 @@ void MetalRenderer::DrainRetiredTextures()
 // reference the object this frame's build just replaced), generalised to any
 // retained Objective-C object — used for the GI TLAS/instance buffer, which are
 // reallocated fresh every GI-active frame rather than mutated in place.
+bool MetalRenderer::GeoUpload(GpuMesh& mesh, const void* vertices, size_t vertexBytes, const uint32_t* indices, size_t indexCount)
+{
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	if (!device || vertexBytes == 0 || indexCount == 0) return false;
+	const size_t indexBytes = indexCount * sizeof(uint32_t);
+	mesh.geo        = m_geoPool.allocate(vertexBytes, indexBytes);
+	mesh.indexCount = static_cast<int>(indexCount);
+	// A pool that grew gets a bigger buffer with the old bytes. Shared storage: the M-series memory is unified, a
+	// private copy would cost a blit and buy nothing here.
+	const auto fit = [&](void*& buf, uint64_t cap) {
+		id<MTLBuffer> old = (__bridge id<MTLBuffer>)buf;
+		if (old && old.length >= cap) return;
+		id<MTLBuffer> b = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+		if (old) { std::memcpy(b.contents, old.contents, old.length); RetireGIObject(buf); }   // frames in flight still read it
+		buf = (void*)CFBridgingRetain(b);
+		HE_LOG_INFO(RHI, "MetalRenderer: geometry pool %s buffer now %llu KB", &buf == &m_geoVB ? "vertex" : "index",
+		            static_cast<unsigned long long>(cap / 1024));
+	};
+	fit(m_geoVB, m_geoPool.vertexCapacity());
+	fit(m_geoIB, m_geoPool.indexCapacity());
+	std::memcpy(static_cast<uint8_t*>(((__bridge id<MTLBuffer>)m_geoVB).contents) + mesh.geo.vbOffset, vertices, vertexBytes);
+	std::memcpy(static_cast<uint8_t*>(((__bridge id<MTLBuffer>)m_geoIB).contents) + mesh.geo.ibOffset, indices, indexBytes);
+	return true;
+}
+
+void MetalRenderer::GeoRelease(GpuMesh& mesh)
+{
+	m_geoPool.release(mesh.geo, 3);
+	mesh.geo = HE::GeometryPool::Range{};
+	mesh.indexCount = 0;
+}
+
 void MetalRenderer::RetireGIObject(void* obj)
 {
 	if (!obj) return;
@@ -15299,7 +15320,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 			u.model     = d.u.model;
 			u.modelView = view * d.u.model;
 			u.mvp       = viewProj * d.u.model;
-			[enc setVertexBuffer:(__bridge id<MTLBuffer>)d.vbuf offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)d.vbuf offset:d.vbOffset atIndex:0];
 			[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d.indexCount
 			                 indexType:MTLIndexTypeUInt32
@@ -15426,10 +15447,11 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
-			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
+			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger iOff = (NSUInteger)drawMesh->geo.ibOffset;
 			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
-			[enc setVertexBuffer:vbuf offset:0 atIndex:0];
+			[enc setVertexBuffer:vbuf offset:(NSUInteger)drawMesh->geo.vbOffset atIndex:0];
 
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
@@ -15471,7 +15493,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 					}, "PrepassInstanceMvp");
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff
 				             instanceCount:(NSUInteger)b.count];
 				continue;
 			}
@@ -15489,7 +15511,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				u.model     = m;
 				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}, "PrepassLoop", /*serial=*/true);
 		}
 		// The tile landscape's ground: occludes and is occluded like the meshes (and feeds the forward reflections' targets).
@@ -16152,7 +16174,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	{
 		const RenderObject& obj = m_renderWorld.objects[idx];
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
-		if (!mesh || !mesh->vertexBuf || !mesh->indexBuf) continue;
+		if (!mesh || !mesh->geo.valid()) continue;
 
 		// A foliage cluster stands for a bucket of plants: draw every one of them,
 		// static (previous pose = this pose, so the velocity is the camera's own
@@ -16160,7 +16182,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		// is all a cluster must not use: every plant of a layer shares the terrain's id.
 		if (obj.isCluster())
 		{
-			[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 			m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model)
 			{
 				VelocityUniformsCPU u;
@@ -16171,8 +16193,8 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                indexCount:mesh->indexCount
 				                 indexType:MTLIndexTypeUInt32
-				               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-				         indexBufferOffset:0];
+				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 			});
 			continue;
 		}
@@ -16188,13 +16210,13 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		u.mvpJitter = viewProjJit   * obj.transform;
 		u.mvpNow    = viewProjClean * obj.transform;
 		u.mvpPrev   = m_taaPrevViewProj * prevModel;
-		[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                indexCount:mesh->indexCount
 		                 indexType:MTLIndexTypeUInt32
-		               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-		         indexBufferOffset:0];
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 	}
 	// The tile landscape's ground stands still; the camera's own motion is its velocity.
 	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, m_taaPrevViewProj);
@@ -18139,7 +18161,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 						[encoder setVertexBytes:padded length:sizeof(padded) atIndex:3];
 					}
 				}
-				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:t.vbOffset atIndex:0];
 				[encoder setVertexBytes:&t.u length:sizeof(t.u) atIndex:1];
 				[encoder setFragmentTexture:(__bridge id<MTLTexture>)t.tex atIndex:0];
 				[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -18301,12 +18323,13 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
 				cMaterialParams = (ma && !ma->shaderParamData.empty()) ? &ma->shaderParamData : nullptr;
 			}
-			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			// Section draw → its own slice of the index buffer; whole mesh → all of it.
+			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger vbOff = (NSUInteger)drawMesh->geo.vbOffset;
+			// Section draw → its own slice of the mesh's indices; whole mesh → all of them.
 			const MtlIndexRange range = DrawIndexRange(dc, drawMesh->indexCount);
 			const NSUInteger indexCount  = range.count;
-			const NSUInteger indexOffset = range.offset; // bytes
+			const NSUInteger indexOffset = (NSUInteger)drawMesh->geo.ibOffset + range.offset; // bytes
 			void*         meshTex = drawMesh->texture;
 
 			void* effectiveTex = cHasOverride ? cOverrideTex : meshTex;
@@ -18353,6 +18376,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
 					if (cMaterialPipelineBlend)
@@ -18418,7 +18442,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					}
 				}
 				BindRvtForDraw((__bridge void*)encoder, dc.materialAssetId);
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 				// WPO materials read HeLighting (time) + HeParams in the VERTEX stage too
 				// (custom vertex pins them to buffers 2/3).
@@ -18524,7 +18548,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 				size_t instOff = 0;
 				if (!UploadMvpModel(dc, viewProj, instBuf, instOff))
 					continue;
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
 				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[encoder setFragmentTexture:texture atIndex:0];
@@ -18636,7 +18660,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					[encoder setVertexBytes:padded length:sizeof(padded) atIndex:3];
 				}
 			}
-			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:0 atIndex:0];
+			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:t.vbOffset atIndex:0];
 			[encoder setVertexBytes:&t.u length:sizeof(t.u) atIndex:1];
 			[encoder setFragmentTexture:(__bridge id<MTLTexture>)t.tex atIndex:0];
 			[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -20251,12 +20275,13 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
 				cMaterialParams = (ma && !ma->shaderParamData.empty()) ? &ma->shaderParamData : nullptr;
 			}
-			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			// Section draw → its own slice of the index buffer; whole mesh → all of it.
+			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger vbOff = (NSUInteger)drawMesh->geo.vbOffset;
+			// Section draw → its own slice of the mesh's indices; whole mesh → all of them.
 			const MtlIndexRange range = DrawIndexRange(dc, drawMesh->indexCount);
 			const NSUInteger indexCount  = range.count;
-			const NSUInteger indexOffset = range.offset; // bytes
+			const NSUInteger indexOffset = (NSUInteger)drawMesh->geo.ibOffset + range.offset; // bytes
 			void*         meshTex = drawMesh->texture;
 
 			void* effectiveTex = cHasOverride ? cOverrideTex : meshTex;
@@ -20290,6 +20315,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)
 					{
@@ -20311,6 +20337,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, 0.0f };
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					t.pipeline = cMaterialPipeline; // may be null → built-in forward PBR
 					t.wpo      = cMaterialWpo;
@@ -20358,7 +20385,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					}
 				}
 				BindRvtForDraw((__bridge void*)encoder, dc.materialAssetId);
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 #if defined(HE_HAVE_SHADERC)
 				if (cMaterialPipelineGB && cMaterialWpo)
@@ -20454,7 +20481,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				size_t instOff = 0;
 				if (!UploadMvpModel(dc, viewProj, instBuf, instOff))
 					continue;
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
 				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[encoder setFragmentTexture:texture atIndex:0];
@@ -20510,6 +20537,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			{
 				AgeRetiredTextures();
 				AgeRetiredGIObjects();
+				m_geoPool.tick();   // mesh ranges released 3 real frames ago go back to the pool
 				EvictIdleGraphArrays();
 			}
 			{
@@ -20540,17 +20568,16 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				m_shadowSizeDirty = false;
 			}
 
-			// Release cached GPU buffers for any mesh invalidated since last frame
-			// (e.g. sculpted terrain). In-flight GPU work may reference them, so
-			// release via CFBridgingRelease (ARC autoreleasepool handles safety here).
+			// Release the cached GPU data of any mesh invalidated since last frame
+			// (e.g. sculpted terrain). In-flight GPU work may still read its pool range,
+			// which GeoRelease therefore hands back only after the frames in flight.
 			meshStreamCounters().meshInvalidations.fetch_add(
 				static_cast<uint32_t>(m_pendingMeshInvalidations.size()), std::memory_order_relaxed);
 			for (const HE::UUID& id : m_pendingMeshInvalidations)
 			{
 				if (auto it = m_meshCache.find(id); it != m_meshCache.end())
 				{
-					if (it->second.vertexBuf) CFBridgingRelease(it->second.vertexBuf);
-					if (it->second.indexBuf)  CFBridgingRelease(it->second.indexBuf);
+					GeoRelease(it->second);   // its pool range comes back after the frames in flight
 					if (it->second.blas)      CFBridgingRelease(it->second.blas);
 					m_meshCache.erase(it);
 				}

@@ -461,6 +461,10 @@ void VulkanRenderer::Shutdown()
         if (mesh.albedoMem)   vkFreeMemory      (m_device, mesh.albedoMem,   nullptr);
     }
     m_meshCache.clear();
+    destroyPooledBuffer(m_geoV.buf, m_geoV.alloc);
+    destroyPooledBuffer(m_geoI.buf, m_geoI.alloc);
+    m_geoV = m_geoI = GpuSceneBuf{};
+    m_geoPool = HE::GeometryPool{};
     releaseGpuScene();
     destroyPooledBuffer(m_cube.vbuf, m_cube.valloc);
     destroyPooledBuffer(m_cube.ibuf, m_cube.ialloc);
@@ -569,6 +573,7 @@ void VulkanRenderer::Render()
         if (--it->frames <= 0) { destroyGpuMesh(it->mesh); it = m_retiredMeshes.erase(it); }
         else ++it;
     }
+    m_geoPool.tick();   // mesh ranges whose frames in flight are done go back to the pool
     for (auto it = m_retiredGiBufs.begin(); it != m_retiredGiBufs.end(); )
     {
         if (--it->frames <= 0) { destroyGiBuffer(it->buf); it = m_retiredGiBufs.erase(it); }
@@ -5800,8 +5805,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         if (obj.isCluster())
         {
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             const InstanceRun run = m_renderWorld.instanceRun(obj);
             if (drawDepthInstanced(cmd, m_camDepthInstancedPipeline, m_camDepthPipeline, m.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
@@ -5820,8 +5824,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         PushConstants pc{ camClip * obj.transform, obj.transform };
         vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
         VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-        vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        bindMesh(cmd, m);
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
     }
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
@@ -8254,7 +8257,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         {
             const RenderObject& obj = m_renderWorld.objects[idx];
             const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
-            if (!mesh || !mesh->vbuf || !mesh->ibuf || mesh->indexCount == 0) continue;
+            if (!mesh || !drawable(*mesh)) continue;
 
             // A foliage cluster stands for a bucket of plants: draw every one of them,
             // static (previous pose = this pose, so the velocity is the camera's own
@@ -8266,8 +8269,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             {
                 if (staticVel) continue;
                 VkDeviceSize offset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
-                vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
+                bindMesh(cmd, *mesh);
                 m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model) {
                     const PushConstants pc{ m_taaViewProjJit * model, prevJitHere * model };
                     vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
@@ -8288,8 +8290,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             const PushConstants pc{ m_taaViewProjJit * obj.transform, known ? prevJit * it->second : prevJitHere * obj.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, *mesh);
             vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
         }
         // Skinned meshes: each one the skinned pass drew, with this frame's palette (its bones-ring slot) and the one
@@ -10510,7 +10511,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
         std::vector<MeshDraw>    meshes;
         std::vector<SkinnedDraw> skinned;
         for (const RenderObject& obj : snapshot.objects)
-            if (const GpuMesh* m = resolveMesh(obj.meshAssetId); m && m->vbuf && m->ibuf && m->indexCount)
+            if (const GpuMesh* m = resolveMesh(obj.meshAssetId); m && drawable(*m))
                 meshes.push_back({ &obj, m });
         for (const SkinnedRenderObject& obj : snapshot.skinnedObjects)
             if (const GpuSkeletalMesh* m = resolveSkeletalMesh(obj.meshAssetId); m && m->vb && m->ib && m->indexCount > 0)
@@ -10639,8 +10640,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
                 const GpuMesh& m = *meshes[i].mesh;
                 bindDraw(i, 0, m.albedoSet);
                 const VkDeviceSize off = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &off);
-                vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+                bindMesh(cmd, m);
                 vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             }
         }
@@ -11063,8 +11063,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             const GpuMesh& m    = mesh ? *mesh : m_cube;
             if (!m.indexCount) continue;
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             const InstanceRun run = view.batches.run(b);
             if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
@@ -11767,6 +11766,39 @@ void VulkanRenderer::savePipelineCache()
                 m_pipelineCacheInBytes / 1024, blob.size() / 1024, what);
 }
 
+bool VulkanRenderer::growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage)
+{
+    if (b.buf && b.cap >= cap) return true;
+    GpuSceneBuf nb;
+    VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size  = cap;
+    bci.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (vkCreateBuffer(m_device, &bci, nullptr, &nb.buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(m_device, nb.buf, &req);
+    if (!allocPooled(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, nb.alloc))
+    { vkDestroyBuffer(m_device, nb.buf, nullptr); return false; }
+    vkBindBufferMemory(m_device, nb.buf, nb.alloc.mem, nb.alloc.offset);
+    nb.cap = cap;
+    if (b.buf)
+    {
+        // The old bytes over on the GPU, between barriers: earlier copies of this batch into the old buffer land
+        // first, and the new mesh's copy (which may fall into the copied span's free tail) lands after.
+        VkCommandBuffer cmd = uploadCmd();
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        const VkBufferCopy all{ 0, 0, b.cap };
+        vkCmdCopyBuffer(cmd, b.buf, nb.buf, 1, &all);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        m_retiredGpuScene.push_back({ b, static_cast<int>(k_maxFramesInFlight) + 2 });   // frames in flight still draw from it
+    }
+    HE_LOG_INFO(RHI, "VulkanRenderer: geometry pool %s buffer now %llu KB", (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ? "vertex" : "index",
+                static_cast<unsigned long long>(cap / 1024));
+    b = nb;
+    return true;
+}
+
 bool VulkanRenderer::createMeshBuffers(GpuMesh& mesh, const std::vector<float>& interleaved,
                                        const std::vector<uint32_t>& indices)
 {
@@ -11775,18 +11807,26 @@ bool VulkanRenderer::createMeshBuffers(GpuMesh& mesh, const std::vector<float>& 
     const VkDeviceSize isize = indices.size() * sizeof(uint32_t);
     meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
     meshStreamCounters().meshUploadBytes.fetch_add(vsize + isize, std::memory_order_relaxed);
-    if (!createDeviceLocalBuffer(vsize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, interleaved.data(),
-                                 mesh.vbuf, mesh.valloc))
-        return false;
-    if (!createDeviceLocalBuffer(isize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.data(),
-                                 mesh.ibuf, mesh.ialloc))
+    if (vsize == 0 || isize == 0) return false;
+    const HE::GeometryPool::Range r = m_geoPool.allocate(vsize, isize);
+    if (!growGeoBuffer(m_geoV, m_geoPool.vertexCapacity(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        || !growGeoBuffer(m_geoI, m_geoPool.indexCapacity(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
     {
-        // The vertex copy is already recorded: the buffer must outlive the batch.
-        // Rare enough (out of device memory) to settle with a wait.
-        deviceWaitIdle();
-        destroyPooledBuffer(mesh.vbuf, mesh.valloc);
+        m_geoPool.release(r, 1);
         return false;
     }
+    VkBuffer src = VK_NULL_HANDLE; VkDeviceSize srcOff = 0;
+    if (!stageUpload(interleaved.data(), vsize, src, srcOff)) { m_geoPool.release(r, 1); return false; }
+    VkBufferCopy region{ srcOff, r.vbOffset, vsize };
+    vkCmdCopyBuffer(uploadCmd(), src, m_geoV.buf, 1, &region);
+    if (!stageUpload(indices.data(), isize, src, srcOff))
+    {
+        m_geoPool.release(r, static_cast<int>(k_maxFramesInFlight) + 2);   // the vertex copy is recorded
+        return false;
+    }
+    region = { srcOff, r.ibOffset, isize };
+    vkCmdCopyBuffer(uploadCmd(), src, m_geoI.buf, 1, &region);
+    mesh.geo        = r;
     mesh.indexCount = static_cast<uint32_t>(indices.size());
     noteUpload(true, vsize + isize, t0);
     return true;
@@ -12301,6 +12341,8 @@ bool VulkanRenderer::resolveMaterialOverride(const HE::UUID& materialId, const M
 
 void VulkanRenderer::destroyGpuMesh(GpuMesh& m)
 {
+    m_geoPool.release(m.geo, static_cast<int>(k_maxFramesInFlight) + 1);
+    m.geo = HE::GeometryPool::Range{};
     destroyPooledBuffer(m.vbuf, m.valloc);
     destroyPooledBuffer(m.ibuf, m.ialloc);
     if (m.albedoSet)  vkFreeDescriptorSets(m_device, m_albedoPool, 1, &m.albedoSet);
@@ -13324,8 +13366,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             : (ma && !ma->shaderParamData.empty() ? &ma->shaderParamData : nullptr);
 
                         VkDeviceSize voff = 0;
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &voff);
-                        vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+                        bindMesh(cmd, m);
 
                         // One U/HeParams ring slot and its descriptor set, bound with
                         // `pipe`: the per-draw half of every material draw. false =
@@ -13752,8 +13793,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     2, 1, &albedoSet, 0, nullptr);
 
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             auto drawOne = [&](const glm::mat4& model) {
                 PushConstants pc2{ viewProj * model, model };
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
@@ -17640,8 +17680,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         const GpuMesh& gm   = mesh ? *mesh : m_cube;
         if (!gm.indexCount) continue;
         VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-        vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        bindMesh(cmd, gm);
         const InstanceRun run = m_preBatches.run(b);
         if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
                 [&](const glm::mat4& model, glm::mat4* pair) {
@@ -19451,8 +19490,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             const GpuMesh& gm   = mesh ? *mesh : m_cube;
             if (!gm.indexCount) continue;
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, gm);
             const InstanceRun run = m_preBatches.run(b);
             if (drawDepthInstanced(cmd, m_ssaoPosInstancedPipeline, m_ssaoPosGfxPipeline, gm.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
@@ -19497,8 +19535,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
                 break;
             }
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, gm);
 
             // One slot of the pre-pass ring, the descriptor set re-aimed at it through
             // a DYNAMIC offset — the shader sees a plain uniform block either way.

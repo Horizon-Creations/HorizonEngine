@@ -8,6 +8,7 @@
 #include "MetalShaderManager.h"
 #include "MetalLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -216,8 +217,9 @@ private:
 	// All void* are retained Objective-C objects.
 	struct GpuMesh
 	{
-		void* vertexBuf  = nullptr; // id<MTLBuffer>, interleaved pos3+normal3+uv2
-		void* indexBuf   = nullptr; // id<MTLBuffer>, uint32
+		// Where the mesh sits in the geometry pool (m_geoVB / m_geoIB, gpu-driven step 5): interleaved pos3+normal3+uv2
+		// at geo.vbOffset, uint32 indices at geo.ibOffset. Bind with those offsets; the indices are the mesh's own.
+		HE::GeometryPool::Range geo;
 		int   indexCount = 0;
 		void* texture    = nullptr; // id<MTLTexture>, base color (nullptr = none)
 		HE::AABB localBounds;       // object-space bounds for culling
@@ -1039,7 +1041,8 @@ private:
 	void EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void* indexBuf, int indexCount,
 	                       void* texture, const glm::vec3& center, float extent,
 	                       const glm::vec3& baseColor, float metallic, float roughness,
-	                       float yaw, float pitch, float dist);
+	                       float yaw, float pitch, float dist,
+	                       size_t vbOffset = 0, size_t ibOffset = 0);   // a pooled GpuMesh's offsets
 
 	// GPU-instanced ParticleGraph particle rendering (the real scene draw path, see
 	// RenderWorld::particleBatches) — one compiled pipeline per unique color/alpha-
@@ -1666,6 +1669,15 @@ private:
 
 	// Uploaded asset meshes, keyed by asset UUID
 	std::unordered_map<HE::UUID, GpuMesh>         m_meshCache;
+	// The geometry pool (gpu-driven step 5): every GpuMesh's vertices and indices, in two shared buffers that grow
+	// with the pool (a grown buffer is a new one with the old bytes; encoders that hold the old one keep it alive).
+	HE::GeometryPool m_geoPool;
+	void*            m_geoVB = nullptr;   // id<MTLBuffer> (retained), m_geoPool.vertexCapacity() bytes
+	void*            m_geoIB = nullptr;   // id<MTLBuffer> (retained), m_geoPool.indexCapacity() bytes
+	// A mesh's bytes into the pool: allocates, grows the buffers if the pool grew, copies. False = no device.
+	bool             GeoUpload(GpuMesh& mesh, const void* vertices, size_t vertexBytes, const uint32_t* indices, size_t indexCount);
+	// The mesh's range back to the pool once the frames in flight are done with it.
+	void             GeoRelease(GpuMesh& mesh);
 	std::unordered_map<HE::UUID, GpuSkeletalMesh> m_skeletalMeshCache;
 	std::vector<HE::UUID>                 m_pendingMeshInvalidations;
 	std::vector<HE::UUID>                 m_pendingTexInvalidations;
