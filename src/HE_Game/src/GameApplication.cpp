@@ -1698,6 +1698,28 @@ void GameApplication::cellUnloading(HorizonWorld& world, entt::entity root)
 	HE::stopCellScripts(cellScriptHosts(), world, root);
 }
 
+void GameApplication::releaseCellAssets(const std::vector<HE::UUID>& unused)
+{
+	// The kinds the renderer keeps a copy of; sounds, clips and the rest stay (one may still be playing).
+	ContentManager& cm = contentManager();
+	size_t released = 0;
+	for (const HE::UUID& id : unused)
+	{
+		const bool mesh = cm.getStaticMesh(id) != nullptr;
+		const bool mat  = !mesh && cm.getMaterial(id) != nullptr;
+		const bool tex  = !mesh && !mat && cm.getTexture(id) != nullptr;
+		if (!(mesh || mat || tex) || !cm.unloadAsset(id)) continue;   // pinned ones refuse
+		if (renderer())
+		{
+			if (mesh)     renderer()->InvalidateMesh(id);
+			else if (mat) renderer()->InvalidateMaterial(id);
+			else          renderer()->InvalidateTexture(id);
+		}
+		++released;
+	}
+	if (released) HE_LOG_INFO(Core, "GameApplication: %zu asset(s) of unloaded cells released", released);
+}
+
 void GameApplication::updateLandscape(float dt)
 {
 	HE_PROFILE_SCOPE_N("Landscape");

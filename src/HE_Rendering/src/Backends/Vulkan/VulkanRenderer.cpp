@@ -22195,6 +22195,30 @@ IRenderer::FrameGpuStats VulkanRenderer::GetFrameGpuStats() const
     s.triangles      = m_statTris;
     s.visibleObjects = m_statVisible;
     s.totalObjects   = m_statTotal;
+    // What the process holds in device-local memory against the budget the driver gives it (VK_EXT_memory_budget;
+    // MoltenVK offers it). Without the extension both stay 0: unknown.
+    if (m_physDevice && m_memBudgetExt < 0)
+    {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, exts.data());
+        m_memBudgetExt = std::any_of(exts.begin(), exts.end(), [](const VkExtensionProperties& x) {
+            return std::strcmp(x.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0; }) ? 1 : 0;
+    }
+    if (m_memBudgetExt == 1)
+    {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+        VkPhysicalDeviceMemoryProperties2 mp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+        mp.pNext = &budget;
+        vkGetPhysicalDeviceMemoryProperties2(m_physDevice, &mp);
+        VkDeviceSize used = 0, total = 0;
+        for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h)
+            if (mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            { used += budget.heapUsage[h]; total += budget.heapBudget[h]; }
+        s.vramUsedMB   = double(used) / (1024.0 * 1024.0);
+        s.vramBudgetMB = double(total) / (1024.0 * 1024.0);
+    }
     return s;
 }
 

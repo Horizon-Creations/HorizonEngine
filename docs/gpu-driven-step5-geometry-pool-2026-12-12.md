@@ -51,6 +51,10 @@ pool hands out. Before, each `GpuMesh` had two buffers of its own.
 
 | Mesh table (`GpuMeshEntry`, 16 B per mesh id: first index, index count, base vertex, resident) with `HE_EXTRACT_VERIFY=1` + `HE_GEO_POOL_KB=4`, Präsi and scene b, Metal and Vulkan, 300 frames | 0 table and 0 scene-table mismatches; tile world with camera pan likewise |
 
+| Cell unload release (`test_cell_runtime`, new case): cells 0 and 2 share a mesh, 1 and 3 have their own | leaving cell 0 releases nothing (cell 2 still names it); leaving cell 1 releases exactly its mesh, once |
+| `vramUsedMB` on Vulkan (VK_EXT_memory_budget, MoltenVK offers it) | Präsi 2222 of 18186 MB device-local (was 0 = unknown); Metal already reported it |
+| Load spike as the teleport stand-in (warmup 0, 240 frames, one run each; the first frames upload every mesh) | worst frame Präsi Metal 841 / 872 / 909 ms (base / pool / pool forced to grow), Vulkan 458 / 480 / 475; scene b Metal 514 / 537 / 542, Vulkan 776 / 535 / 520; p99 and frame sums alike. The spike is the load itself (shaders, parsing), the pool moves it within run noise |
+
 Expected: the pool alone moves no draw count. It is what the indirect draws of the next steps need (one buffer
 pair, a mesh = offsets).
 
@@ -73,5 +77,12 @@ as an invalidated mesh's); GL is unchanged.
   from the backend's mesh cache (never loads), `invalidateMesh()` on a sculpt eviction, `meshesMatch()` in verify
   mode. Uploaded like the other tables. Step 7's culling kernel writes indexed-indirect args from it. The
   invalidation path is covered by `test_gpu_scene` only; no live witness triggered a mesh eviction.
-- **Next:** cell unload
+- **Lifecycle:** `CellRuntime` collects what an unloading cell's tree names (`collectAssetRefs`) and, once
+  streaming is quiet, hands what nothing in the world names any more to `ICellHost::releaseCellAssets`. The game
+  (`GameApplication::releaseCellAssets`) unloads meshes, materials and textures (pinned ones refuse) and tells the
+  renderer (`InvalidateMesh` → pool range back after the frames in flight). The editor's Play keeps them (default):
+  its edited scene shares the assets. A camera that never stops streaming defers the release (by design: no churn
+  while moving). Vulkan fills `vramUsedMB`/`vramBudgetMB` from VK_EXT_memory_budget.
+- **Next (step 6):** bindless + GPU material table; then step 7 draws indirect from the instance + mesh tables.
+- **Old note:** cell unload
   freeing meshes (`collectAssetRefs`) and `vramUsedMB` are the lifecycle half of the plan's item 3/4.

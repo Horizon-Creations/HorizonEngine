@@ -387,6 +387,8 @@ private:
     // helper the editor's Play calls too (HE::startCellScripts / stopCellScripts).
     void cellLoaded(HorizonWorld& world, entt::entity root, const std::vector<entt::entity>& created) override;
     void cellUnloading(HorizonWorld& world, entt::entity root) override;
+    // Meshes, materials and textures only cells that went used: unloaded, the renderer's copies dropped.
+    void releaseCellAssets(const std::vector<HE::UUID>& unused) override;
     // Hosting a session, every player's character is an anchor, not only the one
     // the camera follows (HE::sessionPlayers; a client gets none).
     void cellPlayers(HorizonWorld& world, std::vector<HE::CellPlayer>& out) override
