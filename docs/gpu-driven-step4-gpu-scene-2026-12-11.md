@@ -109,8 +109,13 @@ reports 0 mismatches in those scenes.
 - **Verified:** `test_extract_delta` (1000 frames of moves/spawns/destroys/visibility/material and param edits,
   every frame equal to the full walk; a deliberately broken compare is caught), `test_gpu_scene`, full ctest,
   scene d capture above, verify mode in 9 witnesses, pixel A/B.
-- **Not verified:** how often the water, rope and tile witnesses fall back to a full rebuild (scope
-  `Extract::allDirty` counts it; their scenes are not in the perf capture). D3D11/D3D12/Vulkan/GL do not upload the tables yet (their drawing is unchanged and uses the
+- **Full-rebuild frequency (verified after the reversed-Z merge):** the real Präsi startup scene (tiles, water,
+  107 objects), 300 frames: 0 full rebuilds, 0 bytes uploaded, extract 0.055 ms. Scene d: 1 in 300 (end of
+  streaming). Witness dumps with `HE_EXTRACT_VERIFY=1` and `HE_SHOT_LOG` (new: editor output to a file): each
+  RenderWorld rebuilds fully once at start (the second viewport its own), every later frame keeps; 0 mismatches
+  in base, water, rope, tile, skin, inst, secondary, preview, taa.
+- **Not verified:** the editor with 4 live viewports for many frames (the secondary witness is 2 viewports,
+  8 frames). D3D11/D3D12/Vulkan/GL do not upload the tables yet (their drawing is unchanged and uses the
   kept objects like Metal). Editor with 4 live viewports only via the SECONDARY and PREVIEW witnesses.
 - **Decisions taken:** compare inputs instead of entt signals (plan doc `perf-audit/extract-incremental-plan`,
   variant B); incremental supersedes the cooked block; pool order for `out.objects`.

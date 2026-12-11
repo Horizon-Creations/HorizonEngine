@@ -2666,6 +2666,8 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	}
 	{ HE_PROFILE_SCOPE_N("Extract::meshes"); extractMeshes(reg, out, m_contentManager, m_sectionMaterialMissing, memo ? nullptr : cooked, memo); }
 	if (m_verify) m_verifyMismatches += verifyMeshObjects(reg, out, m_contentManager, m_sectionMaterialMissing);
+	if (m_verify && out.objectsAllDirty)
+		HE_LOG_INFO(RHI, "Extract verify: full rebuild of %zu objects (walk %llu)", out.objects.size(), static_cast<unsigned long long>(out.walkSerial));
 	extractLandscapeGiHeightfield(world, out);
 	out.worldOrigin = world.origin();
 	extractParticleBatches(reg, out, m_particleSpritesCapable);
