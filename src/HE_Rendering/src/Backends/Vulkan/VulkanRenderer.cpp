@@ -11275,6 +11275,18 @@ void VulkanRenderer::uploadGpuScene()
     if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
         HE_LOG_ERROR(RHI, "VulkanRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
                      static_cast<unsigned long long>(m_renderWorld.walkSerial));
+    // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
+    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e) {
+        const auto it = m_meshCache.find(id);
+        if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
+        e.firstIndex = it->second.geo.firstIndex();
+        e.indexCount = it->second.indexCount;
+        e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+        return true;
+    };
+    m_gpuScene.resolveMeshes(cached);
+    if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+        HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: the GPU mesh table differs from the mesh cache");
     size_t moved = 0;
     for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
     {
@@ -12396,6 +12408,7 @@ void VulkanRenderer::processPendingInvalidations()
         {
             if (needIdle) destroyGpuMesh(it->second);
             else          m_retiredMeshes.push_back({ std::move(it->second), static_cast<int>(k_maxFramesInFlight) + 2 });
+            m_gpuScene.invalidateMesh(id);
             m_meshCache.erase(it);
         }
         // Just this mesh's SW BLAS: its range turns into dead space and it

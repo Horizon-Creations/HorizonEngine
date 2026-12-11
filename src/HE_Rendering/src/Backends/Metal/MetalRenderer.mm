@@ -7900,6 +7900,19 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 	if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
 		HE_LOG_ERROR(RHI, "MetalRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
 		             static_cast<unsigned long long>(m_renderWorld.walkSerial));
+	// The mesh table: where each mesh the scene names sits in the geometry pool. Only what is cached (uploaded), so
+	// this never loads a mesh; the rest stays pending until a draw has uploaded it.
+	const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e) {
+		const auto it = m_meshCache.find(id);
+		if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
+		e.firstIndex = it->second.geo.firstIndex();
+		e.indexCount = static_cast<uint32_t>(it->second.indexCount);
+		e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+		return true;
+	};
+	m_gpuScene.resolveMeshes(cached);
+	if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+		HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU mesh table differs from the mesh cache");
 	id<MTLBlitCommandEncoder> blit = nil;
 	size_t moved = 0;
 	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
@@ -7917,7 +7930,7 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 			m_gpuSceneBufs[t] = b ? (void*)CFBridgingRetain(b) : nullptr;
 			m_gpuSceneCap[t]  = b ? cap : 0;
 			if (!b) continue;
-			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : @"HE GPU scene extras";
+			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : t == 3 ? @"HE GPU scene extras" : @"HE GPU scene meshes";
 			whole = true;
 		}
 		id<MTLBuffer>  dst = (__bridge id<MTLBuffer>)m_gpuSceneBufs[t];
@@ -20578,6 +20591,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				if (auto it = m_meshCache.find(id); it != m_meshCache.end())
 				{
 					GeoRelease(it->second);   // its pool range comes back after the frames in flight
+					m_gpuScene.invalidateMesh(id);
 					if (it->second.blas)      CFBridgingRelease(it->second.blas);
 					m_meshCache.erase(it);
 				}

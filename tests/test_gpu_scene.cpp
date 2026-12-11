@@ -188,3 +188,46 @@ TEST_CASE("GpuScene: a tint or landscape weight change reaches the extras table 
 	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance) + sizeof(HE::GpuInstanceExtra));
 	CHECK(m.matchesRebuild(w));
 }
+
+TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for unloaded meshes, follows a sculpt")
+{
+	RenderWorld w = makeWorld(30);   // three meshes {1,1} {1,2} {1,3}
+	HE::GpuSceneMirror m;
+	m.update(w);
+	std::unordered_map<HE::UUID, HE::GpuMeshEntry> cache{ { HE::UUID{ 1, 1 }, { 0, 36, 0, 0 } },
+	                                                     { HE::UUID{ 1, 2 }, { 36, 6, 24, 0 } } };   // {1,3} not uploaded yet
+	const HE::GpuSceneMirror::MeshLookup lookup = [&](const HE::UUID& id, HE::GpuMeshEntry& e) {
+		const auto it = cache.find(id);
+		if (it == cache.end()) return false;
+		e = it->second;
+		return true;
+	};
+	m.resolveMeshes(lookup);
+	REQUIRE(m.meshes().size() == 4);   // [0] = none
+	const uint32_t a = m.instances()[0].meshId, b = m.instances()[1].meshId, c = m.instances()[2].meshId;
+	CHECK(m.meshes()[a].resident == 1);
+	CHECK(m.meshes()[b].firstIndex == 36);
+	CHECK(m.meshes()[b].baseVertex == 24);
+	CHECK(m.meshes()[c].resident == 0);
+	CHECK(m.meshesMatch(lookup));
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);   // ids 1 and 2, one range
+
+	m.resolveMeshes(lookup);   // nothing new
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).empty());
+
+	cache[HE::UUID{ 1, 3 }] = { 42, 3, 30, 0 };   // a draw uploaded it
+	CHECK_FALSE(m.meshesMatch(lookup));         // verify would catch a missed resolve
+	m.resolveMeshes(lookup);
+	CHECK(m.meshes()[c].firstIndex == 42);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);
+
+	m.invalidateMesh(HE::UUID{ 1, 2 });   // sculpt: dropped, then uploaded at a new place
+	cache.erase(HE::UUID{ 1, 2 });
+	m.resolveMeshes(lookup);
+	CHECK(m.meshes()[b].resident == 0);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);   // the zeroed entry goes up too
+	cache[HE::UUID{ 1, 2 }] = { 100, 6, 50, 0 };
+	m.resolveMeshes(lookup);
+	CHECK(m.meshes()[b].firstIndex == 100);
+	CHECK(m.meshesMatch(lookup));
+}

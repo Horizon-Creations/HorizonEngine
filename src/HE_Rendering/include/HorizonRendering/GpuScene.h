@@ -4,6 +4,7 @@
 #include <Types/UUID.h>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +62,18 @@ namespace HE
 	};
 	static_assert(sizeof(GpuInstanceExtra) == 48, "GpuInstanceExtra is mirrored by shader structs");
 
+	// Per mesh id (GpuSceneMirror::meshIdOf), where its geometry sits in the backend's geometry pool (step 5):
+	// what an indexed indirect draw needs. resident 0 = not uploaded yet (or replaced by a sculpt): nothing to draw.
+	struct GpuMeshEntry
+	{
+		uint32_t firstIndex = 0;   // in uint32 indices from the start of the pool's index buffer
+		uint32_t indexCount = 0;
+		int32_t  baseVertex = 0;   // in vertices from the start of the pool's vertex buffer
+		uint32_t resident   = 0;
+		bool operator==(const GpuMeshEntry&) const = default;
+	};
+	static_assert(sizeof(GpuMeshEntry) == 16, "GpuMeshEntry is mirrored by shader structs");
+
 	constexpr size_t kGpuParamFloats = 64;   // one HeParams block, RenderObject::paramOverride
 
 	// Exported per member, like RenderWorld's: the backend static libraries include this header.
@@ -68,7 +81,7 @@ namespace HE
 	{
 	public:
 		struct Range { size_t offset = 0, bytes = 0; };
-		enum Table { Instances, Params, Sections, Extras, TableCount };
+		enum Table { Instances, Params, Sections, Extras, Meshes, TableCount };
 
 		// After the frame's walk (and the backend's bound refine): the tables follow the world. The dirty list
 		// only covers one walk (RenderWorld::walkSerial): a walk this mirror did not see means a full rebuild,
@@ -90,8 +103,18 @@ namespace HE
 		const std::vector<GpuSection>&  sections() const  { return m_sections; }
 		const std::vector<GpuInstanceExtra>& extras() const { return m_extra; }
 
-		// Dense ids, stable for the mirror's lifetime (grow only). The geometry pool (step 5) and the
-		// material table (step 6) replace them with their own.
+		// The mesh table (step 5). After update(): every mesh id not yet resident is asked of `lookup` (the backend's
+		// mesh cache, which must not load anything); what it knows becomes resident and goes into dirtyRanges(Meshes).
+		using MeshLookup = std::function<bool(const HE::UUID&, GpuMeshEntry&)>;
+		HE_RENDERING_API void resolveMeshes(const MeshLookup& lookup);
+		// A mesh the backend dropped (sculpt): not resident until resolveMeshes() finds it again.
+		HE_RENDERING_API void invalidateMesh(const HE::UUID& id);
+		// HE_EXTRACT_VERIFY, right after resolveMeshes(): the table says what the cache says. Logs the first difference.
+		HE_RENDERING_API bool meshesMatch(const MeshLookup& lookup) const;
+		const std::vector<GpuMeshEntry>& meshes() const { return m_meshes; }
+
+		// Dense ids, stable for the mirror's lifetime (grow only). The material table (step 6) replaces the
+		// material ids with its own.
 		HE_RENDERING_API uint32_t meshIdOf(const HE::UUID& id);
 		HE_RENDERING_API uint32_t materialIdOf(const HE::UUID& id);
 		HE_RENDERING_API uint32_t textureIdOf(const HE::UUID& id);
@@ -114,5 +137,9 @@ namespace HE
 		std::vector<uint32_t>    m_touchedInst, m_touchedParams, m_touchedSections, m_touchedExtra;
 		std::vector<Range>       m_dirty[TableCount];
 		std::unordered_map<HE::UUID, uint32_t> m_meshIds, m_materialIds, m_textureIds;
+		std::vector<GpuMeshEntry> m_meshes;       // index = mesh id; [0] = none
+		std::vector<HE::UUID>     m_meshUuid;     // index = mesh id
+		std::vector<uint32_t>     m_meshPending;  // ids not resident yet
+		std::vector<uint32_t>     m_touchedMeshes;
 	};
 }

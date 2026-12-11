@@ -31,7 +31,58 @@ namespace
 uint32_t GpuSceneMirror::meshIdOf(const HE::UUID& id)
 {
 	if (id == HE::UUID{}) return 0;
-	return m_meshIds.try_emplace(id, static_cast<uint32_t>(m_meshIds.size() + 1)).first->second;
+	const auto [it, added] = m_meshIds.try_emplace(id, static_cast<uint32_t>(m_meshIds.size() + 1));
+	if (added)
+	{
+		if (m_meshes.empty()) { m_meshes.emplace_back(); m_meshUuid.emplace_back(); }   // id 0 = none
+		m_meshes.emplace_back();
+		m_meshUuid.push_back(id);
+		m_meshPending.push_back(it->second);
+	}
+	return it->second;
+}
+
+void GpuSceneMirror::resolveMeshes(const MeshLookup& lookup)
+{
+	size_t keep = 0;
+	for (const uint32_t m : m_meshPending)
+	{
+		GpuMeshEntry e;
+		if (lookup(m_meshUuid[m], e))
+		{
+			e.resident  = 1;
+			m_meshes[m] = e;
+			m_touchedMeshes.push_back(m);
+		}
+		else m_meshPending[keep++] = m;
+	}
+	m_meshPending.resize(keep);
+	rangesOf(m_touchedMeshes, sizeof(GpuMeshEntry), m_dirty[Meshes]);
+}
+
+void GpuSceneMirror::invalidateMesh(const HE::UUID& id)
+{
+	const auto it = m_meshIds.find(id);
+	if (it == m_meshIds.end() || !m_meshes[it->second].resident) return;
+	m_meshes[it->second] = GpuMeshEntry{};   // uploaded with the next resolveMeshes(), resident or not
+	m_meshPending.push_back(it->second);
+	m_touchedMeshes.push_back(it->second);
+}
+
+bool GpuSceneMirror::meshesMatch(const MeshLookup& lookup) const
+{
+	for (size_t m = 1; m < m_meshes.size(); ++m)
+	{
+		GpuMeshEntry e;
+		const bool known = lookup(m_meshUuid[m], e);
+		if (known) e.resident = 1;
+		if (known ? m_meshes[m] == e : !m_meshes[m].resident) continue;
+		HE_LOG_ERROR(RHI, "GpuScene verify: mesh %zu is %s in the table, %s in the cache (first index %u / %u)", m,
+		             m_meshes[m].resident ? "resident" : "missing", known ? "resident" : "missing",
+		             m_meshes[m].firstIndex, e.firstIndex);
+		return false;
+	}
+	return true;
 }
 
 uint32_t GpuSceneMirror::materialIdOf(const HE::UUID& id)
@@ -232,6 +283,7 @@ const void* GpuSceneMirror::data(Table t) const
 	case Params:    return m_params.data();
 	case Sections:  return m_sections.data();
 	case Extras:    return m_extra.data();
+	case Meshes:    return m_meshes.data();
 	default:        return nullptr;
 	}
 }
@@ -244,6 +296,7 @@ size_t GpuSceneMirror::bytes(Table t) const
 	case Params:    return m_params.size() * sizeof(float);
 	case Sections:  return m_sections.size() * sizeof(GpuSection);
 	case Extras:    return m_extra.size() * sizeof(GpuInstanceExtra);
+	case Meshes:    return m_meshes.size() * sizeof(GpuMeshEntry);
 	default:        return 0;
 	}
 }

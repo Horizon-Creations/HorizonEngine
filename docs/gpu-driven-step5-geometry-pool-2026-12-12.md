@@ -49,6 +49,8 @@ pool hands out. Before, each `GpuMesh` had two buffers of its own.
 | Same with GI + GI reflections on (Metal; the hit-normal table reads `gpuAddress + offset`) | 220 / 397 px (GI temporal noise, max 1 / 7); mirror spheres show the scene |
 | `ctest -j 8 --repeat until-fail:10 -R "gpu_scene|extract_delta|geometry_pool"` + three more full runs | all green |
 
+| Mesh table (`GpuMeshEntry`, 16 B per mesh id: first index, index count, base vertex, resident) with `HE_EXTRACT_VERIFY=1` + `HE_GEO_POOL_KB=4`, Präsi and scene b, Metal and Vulkan, 300 frames | 0 table and 0 scene-table mismatches; tile world with camera pan likewise |
+
 Expected: the pool alone moves no draw count. It is what the indirect draws of the next steps need (one buffer
 pair, a mesh = offsets).
 
@@ -67,6 +69,9 @@ as an invalidated mesh's); GL is unchanged.
 - **Where:** `GeometryPool.h`; Metal `GeoUpload`/`GeoRelease` (next to `RetireGIObject`), tick in the real-frame
   ageing block; Vulkan `growGeoBuffer`/`createMeshBuffers`, `bindMesh()`/`drawable()` in the header, tick after the
   retired meshes.
-- **Next:** a mesh table (mesh id → range, index count, bounds) on the GPU next to the GPU scene tables, so the
-  culling kernel can write indexed-indirect arguments (`firstIndex = geo.firstIndex()`, `baseVertex`). Cell unload
+- **Mesh table:** `GpuSceneMirror` table `Meshes` (`GpuMeshEntry`), filled after `update()` by `resolveMeshes()`
+  from the backend's mesh cache (never loads), `invalidateMesh()` on a sculpt eviction, `meshesMatch()` in verify
+  mode. Uploaded like the other tables. Step 7's culling kernel writes indexed-indirect args from it. The
+  invalidation path is covered by `test_gpu_scene` only; no live witness triggered a mesh eviction.
+- **Next:** cell unload
   freeing meshes (`collectAssetRefs`) and `vramUsedMB` are the lifecycle half of the plan's item 3/4.
