@@ -110,7 +110,11 @@ same build (44k px) as between the builds. Verify mode: 0 mismatches in those si
 It uses the incremental walk like every backend.
 
 **Bug found on the way:** a virtual texture page overwrote the kept objects' materials after the walk (Metal,
-Vulkan, D3D11). The next normal walk would have kept them. Those sites now drop the memo (`meshMemo.reset()`).
+Vulkan, D3D11). The next normal walk would have kept them. Metal now saves the material and sections before the overwrite and puts them back after the page (`RenderSceneImage`),
+with the memo moved aside meanwhile, so a page costs no full rebuild; a walk during the page starts over. Checked in the
+real Präsi scene with `HE_RVT=1` (pool up, pages painted in the warmup) and `HE_EXTRACT_VERIFY=1`: 0 mismatches,
+5 full rebuilds in 600 frames, all at load. Vulkan and D3D11 drop the memo instead (MoltenVK has no RVT here; D3D11
+cannot be run on the Mac).
 
 ## 6. Extras table and view slots
 

@@ -12817,6 +12817,24 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	}
 
 	EncodeFrame(m_primarySdlWindow, m_primaryTarget, /*isPrimary=*/true);
+	if (m_rvtSavedValid)
+	{
+		// ApplyRvtPageMaterial's overwrite undone: the objects are again what the walk built.
+		// A walk after the overwrite built new objects: nothing to put back, and the walk that kept the overwritten ones
+		// must not be kept from.
+		const bool sameWalk = m_renderWorld.walkSerial == m_rvtSavedWalk;
+		const size_t n = sameWalk ? std::min(m_rvtSaved.size(), m_renderWorld.objects.size()) : 0;
+		for (size_t i = 0; i < n; ++i)
+		{
+			m_renderWorld.objects[i].materialAssetId = m_rvtSaved[i].first;
+			m_renderWorld.objects[i].sections.swap(m_rvtSaved[i].second);
+		}
+		if (sameWalk && n == m_rvtSaved.size() && n == m_renderWorld.objects.size()) m_renderWorld.meshMemo = std::move(m_rvtSavedMemo);
+		else m_renderWorld.meshMemo.reset();
+		m_rvtSavedMemo.reset();
+		m_rvtSaved.clear();
+		m_rvtSavedValid = false;
+	}
 	const bool stored = m_rvtStoreDone;
 	m_rvtStoreDst = nullptr;
 	m_rvtStoreDone = false;
@@ -13737,7 +13755,19 @@ void MetalRenderer::BindRvtForDraw(void* renderEncoder, const HE::UUID& material
 void MetalRenderer::ApplyRvtPageMaterial()
 {
 	if (m_editorCamera.rvtMaterial == HE::UUID{}) return;
-	m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
+	// What the walk built is put back after the page (RenderSceneImage), so the next walk keeps its objects (gpu-driven step 4).
+	if (!m_rvtSavedValid)
+	{
+		m_rvtSaved.resize(m_renderWorld.objects.size());
+		for (size_t i = 0; i < m_renderWorld.objects.size(); ++i)
+		{
+			m_rvtSaved[i].first = m_renderWorld.objects[i].materialAssetId;
+			m_rvtSaved[i].second.swap(m_renderWorld.objects[i].sections);
+		}
+		m_rvtSavedValid = true;
+		m_rvtSavedWalk  = m_renderWorld.walkSerial;
+		m_rvtSavedMemo  = std::move(m_renderWorld.meshMemo);   // a walk during the page starts over; the memo comes back with the objects
+	}
 	for (RenderObject& o : m_renderWorld.objects)
 	{
 		o.materialAssetId = m_editorCamera.rvtMaterial;

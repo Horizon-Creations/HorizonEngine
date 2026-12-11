@@ -953,6 +953,11 @@ private:
 	// Two colour targets, mirroring the scene: the pass renders HDR, the tonemap
 	// resolves into the LDR one ImGui shows. Handing ImGui raw HDR is what made
 	// the first sky-lit preview a white mesh under a blown-out sky.
+	// ApplyRvtPageMaterial's overwrite of the walk's objects, undone after the page (RenderSceneImage).
+	std::vector<std::pair<HE::UUID, std::vector<RenderSection>>> m_rvtSaved;
+	bool m_rvtSavedValid = false;
+	uint64_t m_rvtSavedWalk = 0;
+	std::shared_ptr<HE::MeshExtractMemo> m_rvtSavedMemo;
 	struct WorldPreviewTarget
 	{
 		RenderWorld snapshot;     // kept per slot: the walk's objects stay from one preview to the next (gpu-driven step 4)
