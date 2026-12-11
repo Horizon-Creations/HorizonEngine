@@ -1298,6 +1298,7 @@ TEST_CASE("ProjectExporter exports an iOS app from the runtime's HorizonGame.app
     settings.iosRuntimeApp = runtimeApp;
     settings.bundleId      = "com.example.mygame";
     settings.displayName   = "My Game";
+    settings.gameConfigJson = R"({"CustomConfig":[{"Key":"RenderScale","Value":1.0},{"Key":"AntiAliasing","Value":1}]})";
     const auto result = ProjectExporter::exportProject(contentDir, "MyGame", "", outputDir, settings);
 
     REQUIRE_MESSAGE(result.success, result.errorMessage);
@@ -1310,6 +1311,14 @@ TEST_CASE("ProjectExporter exports an iOS app from the runtime's HorizonGame.app
     const std::string text((std::istreambuf_iterator<char>(plist)), std::istreambuf_iterator<char>());
     CHECK(text.find("com.example.mygame") != std::string::npos);
     CHECK(text.find("My Game") != std::string::npos);
+    // The mobile profile: half resolution, MetalFX.
+    std::ifstream cfgFile(app / "data" / "config.json");
+    const auto cfg = nlohmann::json::parse(cfgFile);
+    for (const auto& e : cfg["CustomConfig"])
+    {
+        if (e["Key"] == "RenderScale")  CHECK(e["Value"].get<double>() == doctest::Approx(0.5));
+        if (e["Key"] == "AntiAliasing") CHECK(e["Value"].get<int>() == 4);
+    }
     CHECK(std::system(("/usr/bin/codesign --verify '" + app.string() + "' 2>/dev/null").c_str()) == 0);
 
     he_test::removeAllQuiet(runtimeApp.parent_path());

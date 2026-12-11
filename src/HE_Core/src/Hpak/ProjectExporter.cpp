@@ -1717,6 +1717,31 @@ static ExportResult exportIosApp(
     inner.gameRuntimeDir.clear();
     inner.appBundle   = false;
     inner.incremental = false;
+    // The mobile profile (Hive #364, step 1986), measured on an iPhone 16: at
+    // full resolution a 24-triangle scene took 25 ms of GPU (45-53 FPS), at half
+    // resolution it holds 60 FPS with or without MetalFX. So a game ships at most
+    // half resolution, upscaled by MetalFX; a lower scale the project chose stays.
+    if (!settings.appProject && !inner.gameConfigJson.empty())
+    {
+        auto cfg = nlohmann::json::parse(inner.gameConfigJson, nullptr, false);
+        if (cfg.is_object() && cfg["CustomConfig"].is_array())
+        {
+            auto& entries = cfg["CustomConfig"];
+            const auto set = [&entries](const char* key, const nlohmann::json& value, bool onlyIfLower) {
+                for (auto& e : entries)
+                    if (e.is_object() && e.value("Key", "") == key)
+                    {
+                        if (!onlyIfLower || !e["Value"].is_number() || e["Value"].get<double>() > value.get<double>())
+                            e["Value"] = value;
+                        return;
+                    }
+                entries.push_back({ { "Key", key }, { "Value", value } });
+            };
+            set("RenderScale", 0.5, true);
+            set("AntiAliasing", 4, false);   // AAMethod::MetalFX
+            inner.gameConfigJson = cfg.dump(4);
+        }
+    }
     ExportResult r = ProjectExporter::exportProject(contentDir, projectName, startupSceneName,
                                                     app / HE::GameLayout::kDataDirName, inner,
                                                     startupSceneBinary, extraScenes, gameInstanceJson);
