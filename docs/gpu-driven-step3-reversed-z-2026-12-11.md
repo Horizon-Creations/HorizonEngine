@@ -1,4 +1,4 @@
-# GPU-driven rendering, step 3: reversed-Z (Metal first)
+# GPU-driven rendering, step 3: reversed-Z (Metal and Vulkan)
 
 Topic 384, step 3 of 18. Plan: `docs/gpu-driven-analyse-2026-12-08.md`. Previous step:
 `docs/gpu-driven-step2-baseline-2026-12-11.md`.
@@ -72,9 +72,54 @@ again agree (83.3 vs 81.1 fps, GPU 16.7 vs 17.0 ms, same 256 clusters, at the co
 OpenGL and Vulkan (MoltenVK) SECTIONTEST frame before vs after: GL identical (max 0), Vulkan max
 6/255 (its own run-to-run noise); neither backend is converted yet.
 
+## Vulkan (commits 59a810c14, b7dd6ea79)
+
+Same scheme as Metal, verified through MoltenVK on the M5:
+
+- `HE::vulkanReversedZProjection(P)` (`ClipSpace.h`) = `reversedZProjection` with y flipped;
+  `VulkanRenderer::CameraRasterProj()/CameraRasterViewProj()` replace every
+  `kVulkanClipFix * P * V` of a camera pass (scene, landscape, decals, GI and SSAO pre-passes, SSR,
+  underwater fog/caustics readers, deferred resolve, motion blur). Cascades and local shadows keep
+  `kVulkanClipFix`, LESS, clear 1.
+- All 13 camera compare ops are GREATER / GREATER_OR_EQUAL (`VulkanLandscape.cpp` too, except its
+  shadow depth-only pipeline); camera depth clears and the G-buffer depth/NDC targets clear to 0.
+- `EncodeDecalDepth` used the shadow pipelines for a camera depth: it now has its own GREATER
+  twins (`m_camDepthPipeline`, `m_camDepthInstancedPipeline`).
+- The SPIR-V compiles of the shared sources (resolve, SSR, decals, fog apply) and the sky's
+  clouds-over-geometry variant get `HE_REVERSED_Z` (`reversedZFor`, `HE::withReversedZDefine`);
+  the sky's own matrix stays standard, so its geo pass reads `1 - d` (`heSceneDepthToNdc`).
+- Hand-written shaders: `postfx_underwaterfog.frag` (near point z = 1),
+  `postfx_underwatercaustics.frag` and `taa_static_velocity.frag` (far is 0).
+- Fog kernels take `reversedZProjection(P) * V` (y up). World preview: `WorldPreviewFrame::proj`
+  is new so the preview draws reversed-Z; its sky keeps `kVulkanClipFix * viewProj`.
+- Upscalers: FSR (`FFX_UPSCALE_ENABLE_DEPTH_INVERTED`, frame gen too), DLSS (`Eval::depthInverted`,
+  raster matrices for `viewToClip`/`clipToPrevClip`), XeSS (`XESS_INIT_FLAG_INVERTED_DEPTH`, Vulkan
+  only). These compile and run only on the PC.
+
+Verification (M5, MoltenVK): pixel A/B over 25 scenarios, each before (step-2 deploy), control
+(before again) and after, sky pinned. Identical or at control level: base, forward, decal, SSR,
+GI reflections, gizmo, selection box, local shadows, many lights, skinned, tile world (two views),
+secondary view, motion blur (18 px vs control 2526), ortho (23 vs 36045), instancing (376 vs
+70491), fog (4379 vs 86648), water (68163 vs 66916), waterfar, preview, clouds, TAA (4683 vs
+1029, max 78 vs 80, jittered silhouettes). Outside the control: DoF scene 1564 px and shadow scene
+373 px, all on edges where two faces of one cube meet (images compared side by side); Vulkan has no
+DoF pass. GL and Metal unchanged by this commit (GL clouds/preview at control level, Metal max 2).
+`ctest` 419/419.
+
+Frametime, Vulkan/MoltenVK, before vs after, alternating:
+
+| Scene | fps before | fps after | GPU ms p50 before | GPU ms p50 after |
+|---|---|---|---|---|
+| (b) 3000 props | 36.6 / 35.3 | 37.2 / 35.1 | 26.9 / 27.8 | 26.6 / 28.0 |
+| (a) 1 M foliage | 49.2 / 47.9 | 48.0 / 47.7 | 20.2 / 20.5 | 20.7 / 20.4 |
+| (d) 100k entities | 5.87 / 6.00 | 6.02 / 5.93 | 171 / 168 | 168 / 170 |
+
+Scene (d) needs `--warmup 300`: with 60 the after build began counting before the scene had
+loaded (0 draws, 120 fps) in two runs; with 300 both builds load it.
+
 ## Handoff
 
-- **Topic / step:** 384, step 3 of 18 (Hive id 2173), Metal part done; Vulkan, D3D11/12, GL open.
+- **Topic / step:** 384, step 3 of 18 (Hive id 2173), Metal and Vulkan done; D3D11/12, GL 4.5 open.
 - **Branch / commit:** `claude/project-thread-m36wtj` (pushed with this doc).
 - **Done:** Metal renders every camera pass with reversed-Z; shadows unchanged; other backends
   unchanged (the shared shaders only switch under `HE_REVERSED_Z`).
@@ -89,12 +134,16 @@ OpenGL and Vulkan (MoltenVK) SECTIONTEST frame before vs after: GL identical (ma
   frame proves nothing either way. The unit test covers the math (10000 m vs 10001 m); MetalFX frame interpolation (needs a display, `depthReversed` set by docs).
 - **Decisions taken:** convert in the projection, not with `kMetalClipFix` + a depth flip, so one
   matrix per pass; xy-only matrices stay GL to keep the diff small; shadows stay standard depth.
-- **Pending:** Vulkan (MoltenVK can verify on the Mac), then D3D11/D3D12 and GL 4.5
+- **Vulkan not verified on the Mac:** RTX/Linux hardware, FSR/DLSS/XeSS with inverted depth
+  (Windows-only builds). A Claude on NN-WS03 (Hive job 16182, step 2) measures the PC baseline and
+  does the Vulkan A/B plus the three upscalers there: `docs/gpu-driven-pc-measurements-2026-12-11.md`.
+- **Pending:** D3D11/D3D12 and GL 4.5
   (`glClipControl`), each with the same `HE_REVERSED_Z` define for the shared shaders; GL 4.1 on
   the Mac has no clip control and stays standard.
 - **Traps:** scene (a) loses its foliage after the first capture with the copied Präsi project
   (both builds), see the perf note: delete `Saved/EditorView.json` before every capture;
   `HE_DUMP_*` shots of animated skies differ run to run, always take a control pair;
   `he_perf_capture.py --project` wants the `.heproj` file, not the folder.
-- **Next steps:** 1. Vulkan: depth clears/compare ops in `VulkanRenderer.cpp`, raster matrices,
-  readers, define `HE_REVERSED_Z` in its GLSL compiles. 2. D3D/GL on the PC. 3. Step 4.
+- **Next steps:** 1. Read the NN-WS03 results. 2. D3D11/D3D12 (same pattern: `kD3DClipFix`
+  sites, compare ops, `HE_REVERSED_Z` in the HLSL cross-compiles, DLSS/FSR/XeSS flags per API) and
+  GL 4.5 via `glClipControl`, measured on the PC. 3. Step 4.
