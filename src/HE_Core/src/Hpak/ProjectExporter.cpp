@@ -1747,8 +1747,9 @@ static ExportResult exportIosApp(
 
     // Simulator apps run ad hoc signed; a device needs a development identity and
     // a profile naming this bundle id, embedded with its entitlements.
-    const bool device = shellLine("/usr/bin/plutil -extract CFBundleSupportedPlatforms.0 raw -o - "
-                                  + shellQuote(plist)) == "iPhoneOS";
+    // The executable's own build platform; a plist key would depend on the generator.
+    const bool device = runShell("/usr/bin/vtool -show-build " + shellQuote(exe)
+                                 + " 2>/dev/null | /usr/bin/grep -Eq 'platform IOS *$'") == 0;
     std::string sign = "/usr/bin/codesign --force --sign - " + shellQuote(app);
     if (device)
     {
