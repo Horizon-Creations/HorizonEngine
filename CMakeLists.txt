@@ -1190,9 +1190,7 @@ endif()
 
 # ─── Engine SDK (install component HorizonSDK, target HorizonSDK) ─────────────
 # After every library: it reads their final interface definitions.
-if(NOT HE_IOS)
-    include("${CMAKE_SOURCE_DIR}/cmake/HorizonSDK.cmake")
-endif()
+include("${CMAKE_SOURCE_DIR}/cmake/HorizonSDK.cmake")
 
 # ─── Tests ─────────────────────────────────────────────────────────────────────
 option(HE_BUILD_TESTS "Build the doctest unit tests" ON)

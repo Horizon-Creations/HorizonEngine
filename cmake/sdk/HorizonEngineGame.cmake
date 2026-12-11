@@ -33,7 +33,7 @@ function(horizon_add_game target)
         message(FATAL_ERROR "horizon_add_game(${target}): unexpected arguments "
                             "'${_hag_UNPARSED_ARGUMENTS}'")
     endif()
-    if(APPLE AND NOT CMAKE_OBJCXX_COMPILER_LOADED)
+    if(APPLE AND NOT IOS AND NOT CMAKE_OBJCXX_COMPILER_LOADED)
         message(FATAL_ERROR "horizon_add_game(${target}): enable Objective-C++ in the "
                             "project first: project(<name> LANGUAGES CXX OBJCXX)")
     endif()
@@ -74,6 +74,44 @@ function(horizon_add_game target)
             INCLUDE_DIRECTORIES "${_bc_dir}"
             COMPILE_DEFINITIONS HE_GAME_BUILD_CONFIG=1
             OBJECT_DEPENDS "${_bc}")
+    endif()
+
+    # iOS (an SDK from an iOS engine tree, configured with -DCMAKE_SYSTEM_NAME=iOS):
+    # an app bundle, everything static, no menu bar, no rpath. Mirrors the HE_IOS
+    # branch of src/HE_Game/CMakeLists.txt. SOURCES (the game's C++ and generated
+    # HorizonCode) are compiled into the app, which loads no libraries; the bundle
+    # keeps the executable name HorizonGame, the exporter renames the .app.
+    if(IOS)
+        add_executable(${target} MACOSX_BUNDLE
+            "${_src}/main.cpp"
+            "${_src}/GameApplication.cpp"
+            "${_src}/EmbeddedPakKey.cpp"
+            "${_src}/AppIosStubs.cpp"
+            "${_config_cpp}"
+            ${_hag_SOURCES})
+        target_include_directories(${target} PRIVATE "${_src}")
+        target_link_libraries(${target} PRIVATE HorizonEngine::HorizonEngine SDL3::SDL3)
+        if(_hag_SOURCES)
+            target_compile_definitions(${target} PRIVATE HCGEN_BUILD_DYLIB)
+        endif()
+        if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+            set(HE_IOS_PLATFORM "iPhoneSimulator")
+        else()
+            set(HE_IOS_PLATFORM "iPhoneOS")
+        endif()
+        set_target_properties(${target} PROPERTIES
+            CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON
+            OUTPUT_NAME "HorizonGame"
+            MACOSX_BUNDLE_INFO_PLIST "${_src}/ios/Info.plist.in"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "dev.horizoncreations.horizongame"
+            MACOSX_BUNDLE_BUNDLE_NAME "HorizonGame"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${HorizonEngine_VERSION}"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${HorizonEngine_VERSION}")
+        if(HorizonEngine_BUILD_PROFILE STREQUAL "dev")
+            target_compile_definitions(${target} PRIVATE
+                $<$<CONFIG:Debug,RelWithDebInfo>:HE_GAME_DEV_HOTKEYS>)
+        endif()
+        return()
     endif()
 
     add_executable(${target} WIN32

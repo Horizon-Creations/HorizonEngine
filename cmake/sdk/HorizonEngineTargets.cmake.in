@@ -20,6 +20,29 @@ set(HorizonEngine_PROFILING       @HE_PROFILING@)
 set(HorizonEngine_LIBRARY_DIR     "${_HE_PREFIX}/lib/@HE_BUILD_PROFILE@")
 set(HorizonEngine_RUNTIME_DIR     "${_HE_PREFIX}/@HE_SDK_RUNTIME_SUBDIR@/@HE_BUILD_PROFILE@")
 
+# iOS (static lib set): the engine archive is force-loaded, since an archive drops
+# every object nothing references and that would lose the self-registering
+# components, API rows and nodes; libHorizonEngineDeps.a holds the third-party
+# archives it links, merged into one (cmake/HorizonSDK.cmake).
+if(@HE_SDK_STATIC@ AND NOT TARGET HorizonEngine::Core)
+    add_library(SDL3::SDL3 STATIC IMPORTED)
+    set_target_properties(SDL3::SDL3 PROPERTIES
+        IMPORTED_LOCATION "${HorizonEngine_LIBRARY_DIR}/$<TARGET_FILE_NAME:@HE_SDK_SDL_TARGET@>"
+        INTERFACE_INCLUDE_DIRECTORIES "${_HE_PREFIX}/include")
+    add_library(HorizonEngine::HorizonEngine INTERFACE IMPORTED)
+    set_target_properties(HorizonEngine::HorizonEngine PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_HE_PREFIX}/include"
+        INTERFACE_COMPILE_DEFINITIONS "@HE_SDK_DEFS_HorizonEngine@;@HE_SDK_GLOBAL_DEFINITIONS@"
+        INTERFACE_COMPILE_FEATURES cxx_std_20
+        INTERFACE_LINK_LIBRARIES "-Wl,-force_load,${HorizonEngine_LIBRARY_DIR}/libHorizonEngine.a;${HorizonEngine_LIBRARY_DIR}/libHorizonEngineDeps.a;SDL3::SDL3;@HE_SDK_IOS_FLAGS@")
+    foreach(_he_part Core Net Scene Rendering)
+        add_library(HorizonEngine::${_he_part} INTERFACE IMPORTED)
+        set_property(TARGET HorizonEngine::${_he_part}
+            PROPERTY INTERFACE_LINK_LIBRARIES HorizonEngine::HorizonEngine)
+    endforeach()
+    unset(_he_part)
+endif()
+
 if(NOT TARGET HorizonEngine::Core)
     set(_he_rt "${HorizonEngine_RUNTIME_DIR}")
     set(_he_lib "${HorizonEngine_LIBRARY_DIR}")
