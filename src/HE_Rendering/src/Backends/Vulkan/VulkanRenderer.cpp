@@ -10495,7 +10495,8 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
         // Camera, snapshot, sky and light — shared with D3D11/D3D12. viewProj
         // is GL clip (what the caller rebuilds); the draws get the reversed-Z
         // Vulkan matrix built from its projection, the sky kVulkanClipFix.
-        HE::WorldPreviewFrame frame;
+        if (!wp.frame) wp.frame = std::make_shared<HE::WorldPreviewFrame>();
+        HE::WorldPreviewFrame& frame = *wp.frame;
         HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                    static_cast<float>(W) / static_cast<float>(H), frame);
         const RenderWorld& snapshot = frame.snapshot;

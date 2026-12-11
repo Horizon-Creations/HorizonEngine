@@ -51,6 +51,16 @@ namespace HE
 	};
 	static_assert(sizeof(GpuSection) == 16, "GpuSection is mirrored by shader structs");
 
+	// Per instance, parallel to the instances (same index): what only some objects set and the draw still reads.
+	struct GpuInstanceExtra
+	{
+		glm::vec4 tint{ 1.0f };                          // RenderObject::instanceTint
+		glm::vec4 layerWeights{ 1.0f, 0.0f, 0.0f, 0.0f }; // RenderObject::landscapeLayerWeights
+		uint32_t  weightmapId = 0;                       // dense texture id of RenderObject::weightmapTextureId, 0 = none
+		uint32_t  pad[3]{};
+	};
+	static_assert(sizeof(GpuInstanceExtra) == 48, "GpuInstanceExtra is mirrored by shader structs");
+
 	constexpr size_t kGpuParamFloats = 64;   // one HeParams block, RenderObject::paramOverride
 
 	// Exported per member, like RenderWorld's: the backend static libraries include this header.
@@ -58,7 +68,7 @@ namespace HE
 	{
 	public:
 		struct Range { size_t offset = 0, bytes = 0; };
-		enum Table { Instances, Params, Sections, TableCount };
+		enum Table { Instances, Params, Sections, Extras, TableCount };
 
 		// After the frame's walk (and the backend's bound refine): the tables follow the world. The dirty list
 		// only covers one walk (RenderWorld::walkSerial): a walk this mirror did not see means a full rebuild,
@@ -78,11 +88,13 @@ namespace HE
 		const std::vector<GpuInstance>& instances() const { return m_inst; }
 		const std::vector<float>&       params() const    { return m_params; }
 		const std::vector<GpuSection>&  sections() const  { return m_sections; }
+		const std::vector<GpuInstanceExtra>& extras() const { return m_extra; }
 
 		// Dense ids, stable for the mirror's lifetime (grow only). The geometry pool (step 5) and the
 		// material table (step 6) replace them with their own.
 		HE_RENDERING_API uint32_t meshIdOf(const HE::UUID& id);
 		HE_RENDERING_API uint32_t materialIdOf(const HE::UUID& id);
+		HE_RENDERING_API uint32_t textureIdOf(const HE::UUID& id);
 
 	private:
 		void rebuildAll(const RenderWorld& world);
@@ -91,6 +103,7 @@ namespace HE
 		uint64_t                 m_serial = 0;
 		bool                     m_built  = false;
 		std::vector<GpuInstance> m_inst;
+		std::vector<GpuInstanceExtra> m_extra;
 		std::vector<uint32_t>    m_entity;          // per slot: which entity it was written for
 		std::vector<float>       m_params;          // kGpuParamFloats per entry
 		std::vector<int32_t>     m_freeParams;
@@ -98,8 +111,8 @@ namespace HE
 		size_t                   m_sectionGarbage = 0;
 		std::vector<uint32_t>    m_prevPending;     // moved last update: prevWorld catches up this one
 		std::vector<uint32_t>    m_boundsPending;   // written with an invalid bound: re-read until a refine fills it
-		std::vector<uint32_t>    m_touchedInst, m_touchedParams, m_touchedSections;
+		std::vector<uint32_t>    m_touchedInst, m_touchedParams, m_touchedSections, m_touchedExtra;
 		std::vector<Range>       m_dirty[TableCount];
-		std::unordered_map<HE::UUID, uint32_t> m_meshIds, m_materialIds;
+		std::unordered_map<HE::UUID, uint32_t> m_meshIds, m_materialIds, m_textureIds;
 	};
 }

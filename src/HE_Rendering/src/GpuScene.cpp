@@ -40,6 +40,12 @@ uint32_t GpuSceneMirror::materialIdOf(const HE::UUID& id)
 	return m_materialIds.try_emplace(id, static_cast<uint32_t>(m_materialIds.size() + 1)).first->second;
 }
 
+uint32_t GpuSceneMirror::textureIdOf(const HE::UUID& id)
+{
+	if (id == HE::UUID{}) return 0;
+	return m_textureIds.try_emplace(id, static_cast<uint32_t>(m_textureIds.size() + 1)).first->second;
+}
+
 void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPrev)
 {
 	GpuInstance& g = m_inst[slot];
@@ -95,12 +101,20 @@ void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPr
 		m_touchedSections.push_back(static_cast<uint32_t>(g.sectionFirst + k));
 	}
 	m_touchedInst.push_back(slot);
+
+	GpuInstanceExtra& x = m_extra[slot];
+	const GpuInstanceExtra was = x;
+	x.tint         = o.instanceTint;
+	x.layerWeights = o.landscapeLayerWeights;
+	x.weightmapId  = textureIdOf(o.weightmapTextureId);
+	if (std::memcmp(&was, &x, sizeof x) != 0 || !keepPrev) m_touchedExtra.push_back(slot);
 }
 
 void GpuSceneMirror::rebuildAll(const RenderWorld& world)
 {
 	const uint32_t n = world.meshObjectCount;
 	m_inst.assign(n, GpuInstance{});
+	m_extra.assign(n, GpuInstanceExtra{});
 	m_entity.assign(n, 0u);
 	m_params.clear(); m_freeParams.clear();
 	m_sections.clear(); m_sectionGarbage = 0;
@@ -108,7 +122,8 @@ void GpuSceneMirror::rebuildAll(const RenderWorld& world)
 	// shortcut: a full rebuild (a spawn, a destroy, an asset change) restarts every previous matrix at the
 	// current one, so motion vectors of that one frame are zero; key prev by entity when step 7 reads them.
 	for (uint32_t i = 0; i < n; ++i) writeSlot(i, world.objects[i], false);
-	m_touchedInst.clear(); m_touchedParams.clear(); m_touchedSections.clear();
+	m_touchedInst.clear(); m_touchedParams.clear(); m_touchedSections.clear(); m_touchedExtra.clear();
+	m_dirty[Extras]    = n ? std::vector<Range>{ { 0, m_extra.size() * sizeof(GpuInstanceExtra) } } : std::vector<Range>{};
 	m_dirty[Instances] = n ? std::vector<Range>{ { 0, m_inst.size() * sizeof(GpuInstance) } } : std::vector<Range>{};
 	m_dirty[Params]    = m_params.empty() ? std::vector<Range>{} : std::vector<Range>{ { 0, m_params.size() * sizeof(float) } };
 	m_dirty[Sections]  = m_sections.empty() ? std::vector<Range>{} : std::vector<Range>{ { 0, m_sections.size() * sizeof(GpuSection) } };
@@ -138,6 +153,7 @@ void GpuSceneMirror::update(const RenderWorld& world)
 		m_sectionGarbage += m_inst[s].sectionCount;
 	}
 	m_inst.resize(n);
+	m_extra.resize(n);
 	m_entity.resize(n, 0u);
 	const auto gone = [n](uint32_t s) { return s >= n; };
 	m_prevPending.erase(std::remove_if(m_prevPending.begin(), m_prevPending.end(), gone), m_prevPending.end());
@@ -166,6 +182,7 @@ void GpuSceneMirror::update(const RenderWorld& world)
 	rangesOf(m_touchedInst, sizeof(GpuInstance), m_dirty[Instances]);
 	rangesOf(m_touchedParams, kGpuParamFloats * sizeof(float), m_dirty[Params]);
 	rangesOf(m_touchedSections, sizeof(GpuSection), m_dirty[Sections]);
+	rangesOf(m_touchedExtra, sizeof(GpuInstanceExtra), m_dirty[Extras]);
 }
 
 bool GpuSceneMirror::matchesRebuild(const RenderWorld& world) const
@@ -173,6 +190,7 @@ bool GpuSceneMirror::matchesRebuild(const RenderWorld& world) const
 	GpuSceneMirror fresh;
 	fresh.m_meshIds     = m_meshIds;       // the same dense ids for the same assets
 	fresh.m_materialIds = m_materialIds;
+	fresh.m_textureIds  = m_textureIds;
 	fresh.rebuildAll(world);
 	if (fresh.m_inst.size() != m_inst.size())
 	{
@@ -192,6 +210,7 @@ bool GpuSceneMirror::matchesRebuild(const RenderWorld& world) const
 		                                          &fresh.m_params[size_t(b.paramIndex) * kGpuParamFloats],
 		                                          kGpuParamFloats * sizeof(float)) != 0) field = "params";
 		else if (a.sectionCount != b.sectionCount) field = "section count";
+		else if (std::memcmp(&m_extra[i], &fresh.m_extra[i], sizeof(GpuInstanceExtra)) != 0) field = "extras";
 		else
 			for (uint32_t k = 0; k < a.sectionCount && !field; ++k)
 				if (std::memcmp(&m_sections[a.sectionFirst + k], &fresh.m_sections[b.sectionFirst + k], sizeof(GpuSection)) != 0)
@@ -212,6 +231,7 @@ const void* GpuSceneMirror::data(Table t) const
 	case Instances: return m_inst.data();
 	case Params:    return m_params.data();
 	case Sections:  return m_sections.data();
+	case Extras:    return m_extra.data();
 	default:        return nullptr;
 	}
 }
@@ -223,6 +243,7 @@ size_t GpuSceneMirror::bytes(Table t) const
 	case Instances: return m_inst.size() * sizeof(GpuInstance);
 	case Params:    return m_params.size() * sizeof(float);
 	case Sections:  return m_sections.size() * sizeof(GpuSection);
+	case Extras:    return m_extra.size() * sizeof(GpuInstanceExtra);
 	default:        return 0;
 	}
 }

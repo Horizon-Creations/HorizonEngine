@@ -38,7 +38,7 @@ TEST_CASE("GpuScene: full build, then an unchanged frame uploads nothing")
 	m.update(w);
 	CHECK(m.instances().size() == 1000);
 	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Instances).size() == 1);
-	CHECK(m.uploadBytes() == 1000 * sizeof(HE::GpuInstance) + 250 * 64 * sizeof(float) + 200 * 2 * sizeof(HE::GpuSection));
+	CHECK(m.uploadBytes() == 1000 * (sizeof(HE::GpuInstance) + sizeof(HE::GpuInstanceExtra)) + 250 * 64 * sizeof(float) + 200 * 2 * sizeof(HE::GpuSection));
 	CHECK(m.instances()[4].paramIndex >= 0);
 	CHECK(m.instances()[5].sectionCount == 2);
 	CHECK(m.instances()[1].meshId != m.instances()[0].meshId);
@@ -163,9 +163,28 @@ TEST_CASE("GpuScene: a walk the mirror did not see rebuilds it whole, the same w
 	w.walkSerial += 2;   // one walk in between went to another consumer: its dirty list is lost
 	m.update(w);
 	CHECK(m.uploadBytes() == m.bytes(HE::GpuSceneMirror::Instances) + m.bytes(HE::GpuSceneMirror::Params)
-	                       + m.bytes(HE::GpuSceneMirror::Sections));
+	                       + m.bytes(HE::GpuSceneMirror::Sections) + m.bytes(HE::GpuSceneMirror::Extras));
 	CHECK(m.matchesRebuild(w));
 	m.update(w);         // the same walk again
 	CHECK(m.uploadBytes() == 0);
+	CHECK(m.matchesRebuild(w));
+}
+
+TEST_CASE("GpuScene: a tint or landscape weight change reaches the extras table and nothing else of the instance")
+{
+	RenderWorld w = makeWorld(12);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	w.objectsAllDirty = false;
+	w.objects[3].instanceTint = glm::vec4(0.5f, 0.25f, 1.0f, 0.75f);
+	w.objects[3].weightmapTextureId = HE::UUID{ 9, 9 };
+	w.dirtyObjects = { 3 };
+	++w.walkSerial; m.update(w);
+	CHECK(m.extras()[3].tint == glm::vec4(0.5f, 0.25f, 1.0f, 0.75f));
+	CHECK(m.extras()[3].weightmapId == m.textureIdOf(HE::UUID{ 9, 9 }));
+	CHECK(m.extras()[2].weightmapId == 0u);
+	REQUIRE(m.dirtyRanges(HE::GpuSceneMirror::Extras).size() == 1);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Extras)[0].offset == 3 * sizeof(HE::GpuInstanceExtra));
+	CHECK(m.uploadBytes() == sizeof(HE::GpuInstance) + sizeof(HE::GpuInstanceExtra));
 	CHECK(m.matchesRebuild(w));
 }

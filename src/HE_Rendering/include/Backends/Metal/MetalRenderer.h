@@ -955,6 +955,7 @@ private:
 	// the first sky-lit preview a white mesh under a blown-out sky.
 	struct WorldPreviewTarget
 	{
+		RenderWorld snapshot;     // kept per slot: the walk's objects stay from one preview to the next (gpu-driven step 4)
 		void* hdrTex   = nullptr; // id<MTLTexture> (retained), kSceneColorFormat
 		void* colorTex = nullptr; // id<MTLTexture> (retained), kSwapchainFormat
 		void* depthTex = nullptr; // id<MTLTexture> (retained)

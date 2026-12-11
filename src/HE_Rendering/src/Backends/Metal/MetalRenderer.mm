@@ -7919,7 +7919,7 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 			m_gpuSceneBufs[t] = b ? (void*)CFBridgingRetain(b) : nullptr;
 			m_gpuSceneCap[t]  = b ? cap : 0;
 			if (!b) continue;
-			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : @"HE GPU scene sections";
+			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : @"HE GPU scene extras";
 			whole = true;
 		}
 		id<MTLBuffer>  dst = (__bridge id<MTLBuffer>)m_gpuSceneBufs[t];
@@ -12073,7 +12073,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	}
 	EditorCameraOverride previewCam = camera;
 	previewCam.active = true;
-	RenderWorld snapshot;
+	RenderWorld& snapshot = wp.snapshot;
 	previewExtractor.extract(world, snapshot, aspect, &previewCam);
 
 	// Lighting from the extracted sun. dominantDirectionalLight, NOT

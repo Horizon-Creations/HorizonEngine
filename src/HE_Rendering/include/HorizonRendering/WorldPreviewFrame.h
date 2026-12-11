@@ -62,7 +62,8 @@ inline void buildWorldPreviewFrame(ContentManager* cm, HorizonWorld& world,
 		                      out.sky.moonColor, out.sky.moonIntensity,
 		                      out.sky.cloudCoverage);
 	}
-	out.snapshot = RenderWorld{};
+	// out.snapshot is not reset: a frame the caller keeps per view slot keeps its objects from one preview to the next
+	// (the extract clears the rest, gpu-driven step 4).
 	extractor.extract(world, out.snapshot, aspect, &previewCam);
 
 	// The projection comes out of the snapshot, brought to GL depth explicitly:

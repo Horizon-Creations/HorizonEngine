@@ -7961,9 +7961,12 @@ void EditorApplication::dumpFrameHeadless()
 		env.cloudCoverage = r->GetEnvironment().cloudCoverage;
 		env.grid          = true;
 		glm::mat4 vp(1.0f);
-		void* tex = r->RenderWorldPreview(contentManager(), *m_editorWorld, 640, 360,
-		                                  m_editorCamera.makeOverride(), glm::vec3(0.0f), env, &vp,
-		                                  /*slot=*/1);
+		// Slot 1 twice, slots 2 and 3 between: the editor's four viewports, and the second preview of a slot keeps the
+		// objects of its first (gpu-driven step 4). The last call is the one the backend writes.
+		void* tex = nullptr;
+		for (const uint32_t slot : { 1u, 2u, 3u, 1u })
+			tex = r->RenderWorldPreview(contentManager(), *m_editorWorld, 640, 360,
+			                            m_editorCamera.makeOverride(), glm::vec3(0.0f), env, &vp, slot);
 		HE_LOG_INFO(Editor, "%s", tex ? "EditorApplication: secondary-viewport witness rendered (slot 1)"
 		                              : "EditorApplication: secondary-viewport witness: backend has no world preview");
 	}

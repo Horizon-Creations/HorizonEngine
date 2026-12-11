@@ -36,7 +36,7 @@
 #include <unordered_map>
 
 struct SDL_Window;
-namespace HE { class VulkanLandscape; }
+namespace HE { class VulkanLandscape; struct WorldPreviewFrame; }
 struct TextureAsset; // ContentManager/Assets.h (full def included in the .cpp)
 
 class VulkanRenderer : public IRenderer
@@ -1686,6 +1686,7 @@ private:
 	// buffers, the rings and the descriptor sets below are then free to touch.
 	struct WorldPreviewTargetVk
 	{
+		std::shared_ptr<HE::WorldPreviewFrame> frame;   // kept per slot: its snapshot keeps the walk's objects between previews
 		VkImage         hdrImage = VK_NULL_HANDLE, ldrImage = VK_NULL_HANDLE, depthImage = VK_NULL_HANDLE;
 		VkDeviceMemory  hdrMem   = VK_NULL_HANDLE, ldrMem   = VK_NULL_HANDLE, depthMem   = VK_NULL_HANDLE;
 		VkImageView     hdrView  = VK_NULL_HANDLE, ldrView  = VK_NULL_HANDLE, depthView  = VK_NULL_HANDLE;

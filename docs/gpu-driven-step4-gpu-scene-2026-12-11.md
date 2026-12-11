@@ -112,6 +112,19 @@ It uses the incremental walk like every backend.
 **Bug found on the way:** a virtual texture page overwrote the kept objects' materials after the walk (Metal,
 Vulkan, D3D11). The next normal walk would have kept them. Those sites now drop the memo (`meshMemo.reset()`).
 
+## 6. Extras table and view slots
+
+* **Extras** (`GpuInstanceExtra`, 48 B, parallel to the instances): instance tint, landscape layer weights, dense
+  weightmap texture id. Written only when they change. The spec's `shadowMeshAssetId` does not exist in the
+  engine (no separate shadow mesh per object), so it has no column.
+* **View slots:** the world previews (secondary editor viewports, slots 1 to 3, Metal and Vulkan) keep their
+  snapshot RenderWorld per slot, so a viewport's second preview keeps the objects of its first (it was a fresh
+  full walk per preview before). The main view keeps its own. The `HE_DUMP_SECONDARY` witness now renders slots 1,
+  2, 3 and then 1 again, like the editor's four viewports. Its image equals the build before on Metal, Vulkan and
+  GL 4.1 (0 differing pixels, control 0). Verify mode reports 0 mismatches.
+* **One walk per frame:** `RenderExtractor::extract` runs 6 times per frame in the Präsi scene, but `Extract::meshes`
+  only once (300 of 300 frames): the frame-reuse key already folds the cascade/SSAO/GI/decal walks into one.
+
 ## Open on Windows and the PC backends
 
 D3D12, D3D11 and GL 4.3+ do not upload the GPU tables yet (copy `uploadGpuScene`); scene d not measured on the PC.
