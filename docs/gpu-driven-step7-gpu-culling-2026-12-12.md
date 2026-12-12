@@ -46,13 +46,25 @@ Verified:
   With masks on (24 firs on the CPU list, the rest on the GPU): bit-identical to the 6e frame.
 - `test_culling` "objects below first", `test_foliage_cluster` source rule, culling and render-graph tests green.
 
-Measured (contaminated GPU, two simulator games at 92-99 %; redo on a free GPU):
-- CPU: the cascades' cull and sort of the prefix are gone; `Metal::ShadowGpuBuckets` 1.3 ms on a rebuild, 0 on a kept
-  frame; `Metal::ShadowGpuCull` (encode) 0.04 ms. `Metal::ShadowPrepare` stays about 4 ms because the camera cull of
-  the 100k prefix runs in the same parallel block (7b removes it).
-- GPU, detailed counters: Shadow 2.4 ms (CPU path) vs 3.6 ms (kernel included), total 29.9 vs 28.4 ms. The
-  whole-frame timestamp reads 22 vs 80 ms but fps does not follow (44 vs 41, run spread 44-55): the command buffer's
-  GPU start moves with the compute encoder at its head. Not trusted until measured on a free GPU.
+- Bucket cache: with `HE_GPU_CULL_VERIFY=1` every kept frame also builds the list fresh and compares it (logs
+  "stale bucket list (MISMATCH)"); none in scene d or the fir witness. Not exercised: a runtime mesh swap or
+  `castsShadow` toggle (no witness scene changes one); the cache keys on the extractor's dirty list, which carries both.
+- Scene d pixels: GPU vs CPU path 12686 px differ (max 114), CPU vs CPU control 12210 (max 110), same spread over
+  the image. The editor frame is not repeatable run to run, so on scene d this only shows "no worse than noise";
+  the bit-level check is the fir witness above.
+
+Measured (scene d, editor, 3 alternating pairs, GPU shared with two simulator games; redo on a free GPU):
+- fps 43.2 / 43.9 / 41.4 (CPU path) vs 47.0 / 47.9 / 47.3 (`HE_GPU_CULL=1`), +9 %.
+- `Metal::EncodeShadowMap` 5.4 vs 5.2 ms; `Metal::ShadowGpuBuckets` 1.3 ms on a rebuild only, `ShadowGpuCull`
+  (encode) 0.04 ms. `Metal::ShadowPrepare` stays about 4.7 ms: the camera cull of the 100k prefix runs in the
+  same parallel block, 7b removes it.
+- The whole-frame GPU timestamp reads about 85 vs 26 ms. It is a timing artefact: an empty one-thread compute
+  encoder at the head of the CPU path's command buffer gives the same 94 ms at unchanged fps (43.2 vs 43.4), and
+  the dispatch size does not move it (1, 10k, 100k, 300k threads all 82-84 ms). Per pass (detailed counters)
+  the shadow pass is 2.4 ms (CPU path) vs 3.6 ms (kernel included). Whole-frame GPU numbers with `HE_GPU_CULL=1`
+  are not comparable until the frame timer takes the first render encoder's start.
+- Kernel output: own private buffers (three in turn). In the shared upload ring a GPU write made every later
+  pass reading the same chunk wait on the kernel.
 
 ## Handoff
 

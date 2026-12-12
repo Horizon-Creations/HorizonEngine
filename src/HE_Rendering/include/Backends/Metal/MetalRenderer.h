@@ -838,6 +838,10 @@ private:
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
 		bool     masked  = false;             // built with Masked casters apart
 		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
+		void*    outBuf[3] = {};              // id<MTLBuffer> (retained, private), the kernel's mvp lists, used in turn
+		size_t   outCap[3] = {};
+		uint32_t outSlot   = 0;
+		void     release();                   // drops the buffers, back to an empty state
 	};
 	ShadowGpuCull m_shadowGpu;
 	uint64_t      m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (UploadGpuScene)

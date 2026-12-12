@@ -8048,6 +8048,13 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 	meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
 }
 
+void MetalRenderer::ShadowGpuCull::release()
+{
+	if (gpuBucketOf) CFBridgingRelease(gpuBucketOf);
+	for (void* b : outBuf) if (b) CFBridgingRelease(b);
+	*this = ShadowGpuCull{};
+}
+
 void MetalRenderer::ReleaseGpuScene()
 {
 	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
@@ -8057,8 +8064,7 @@ void MetalRenderer::ReleaseGpuScene()
 		m_gpuSceneCap[t]  = 0;
 	}
 	m_gpuScene = HE::GpuSceneMirror{};
-	if (m_shadowGpu.gpuBucketOf) CFBridgingRelease(m_shadowGpu.gpuBucketOf);
-	m_shadowGpu = ShadowGpuCull{};
+	m_shadowGpu.release();
 	if (m_bindlessMaterials)
 		HE_LOG_INFO(RHI, "MetalRenderer: %llu draws took the bindless material variant", static_cast<unsigned long long>(m_bindlessDraws));
 	if (m_bindlessArgBuf) CFBridgingRelease(m_bindlessArgBuf);
@@ -9160,15 +9166,14 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
 		                  || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size());
-		if (!gpuCull && gc.gpuBucketOf) { CFBridgingRelease(gc.gpuBucketOf); gc.gpuBucketOf = nullptr; gc.buckets = 0; }   // next use rebuilds
-		if (rebuild)
+		if (!gpuCull && gc.gpuBucketOf) gc.release();   // next use rebuilds
+		auto buildBuckets = [&](ShadowGpuCull& out)
 		{
-			HE_PROFILE_SCOPE_N("Metal::ShadowGpuBuckets");
-			gc.resident = resident; gc.masked = maskedApart; gc.buckets = 0;
 			const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
-			gc.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
-			gc.bucketOfMesh.assign(meshes.size(), 0xFFFFFFFFu);
-			gc.bucketMesh.clear(); gc.bucketCount.clear(); gc.cpuPrefix.clear();
+			out.buckets = 0;
+			out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+			out.bucketOfMesh.assign(meshes.size(), 0xFFFFFFFFu);
+			out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
 			for (uint32_t i = 0; i < nPrefix; ++i)
 			{
 				const RenderObject& obj = m_renderWorld.objects[i];
@@ -9176,14 +9181,29 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				const uint32_t m = ginst[i].meshId;
 				if ((maskedApart && obj.maskedShadow) || m == 0 || m >= meshes.size() || !meshes[m].resident)
 				{
-					gc.cpuPrefix.push_back(i);
+					out.cpuPrefix.push_back(i);
 					continue;
 				}
-				uint32_t& b = gc.bucketOfMesh[m];
-				if (b == 0xFFFFFFFFu) { b = gc.buckets++; gc.bucketMesh.push_back(m); gc.bucketCount.push_back(0); }
-				gc.bucketOf[i] = b;
-				++gc.bucketCount[b];
+				uint32_t& b = out.bucketOfMesh[m];
+				if (b == 0xFFFFFFFFu) { b = out.buckets++; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); }
+				out.bucketOf[i] = b;
+				++out.bucketCount[b];
 			}
+		};
+		// HE_GPU_CULL_VERIFY: a kept bucket list must equal a fresh one, or the cache missed a change.
+		static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+		if (gpuCull && !rebuild && verifyBuckets)
+		{
+			ShadowGpuCull fresh;
+			buildBuckets(fresh);
+			if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh)
+				HE_LOG_ERROR(RHI, "MetalRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
+		}
+		if (rebuild)
+		{
+			HE_PROFILE_SCOPE_N("Metal::ShadowGpuBuckets");
+			gc.resident = resident; gc.masked = maskedApart;
+			buildBuckets(gc);
 			id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 			if (gc.gpuBucketOf) CFBridgingRelease(gc.gpuBucketOf);   // a frame in flight holds its own reference
 			id<MTLBuffer> bb = [device newBufferWithBytes:gc.bucketOf.data() length:std::max<size_t>(size_t(nPrefix) * 4, 4)
@@ -9303,9 +9323,20 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			void* clipBuf   = nullptr; size_t clipOff   = 0;
 			const bool up = gc.gpuBucketOf
 			             && UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
-			             && UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff)
-			             && UploadTransient(size_t(V) * nPrefix * sizeof(glm::mat4), gpuIdxBuf, gpuIdxOff);
-			if (!up) gpuArgs = nil;
+			             && UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff);
+			// The kernel's output lives in buffers of its own, GPU-only, three in turn: a GPU write into the shared upload
+			// ring would make every later pass of the frame that reads any slice of that chunk wait for the kernel.
+			const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * sizeof(glm::mat4), 64);
+			void*& ob = gc.outBuf[gc.outSlot];
+			if (ob && gc.outCap[gc.outSlot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
+			if (!ob)
+			{
+				id<MTLBuffer> nb = [device newBufferWithLength:outLen options:MTLResourceStorageModePrivate];
+				if (nb) { nb.label = @"HE shadow cull mvp"; ob = (void*)CFBridgingRetain(nb); gc.outCap[gc.outSlot] = outLen; }
+			}
+			gpuIdxBuf = ob; gpuIdxOff = 0;
+			gc.outSlot = (gc.outSlot + 1) % 3;
+			if (!up || !gpuIdxBuf) gpuArgs = nil;
 			else
 			{
 				struct { uint32_t instances, buckets, views, pad; } dims{ nPrefix, B, V, 0 };
