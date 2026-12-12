@@ -16,7 +16,8 @@ layout(std430, set = 0, binding = 1) readonly buffer Layers { FolLayer layers[];
 layout(std430, set = 0, binding = 2) readonly buffer Mask   { uint viewMask[]; };
 layout(std430, set = 0, binding = 3) buffer Args            { uint args[]; };
 layout(std430, set = 0, binding = 4) writeonly buffer Out   { uvec4 outPose[]; };
-// The layer's store: its poses, and per plant the level it was drawn at (0xFF: none yet), one uint each (no byte stores).
+// The layer's store: its poses, and per plant the level it was drawn at (0xFF: none yet), one byte each, four to a uint
+// (17 B per plant, as on Metal; a plant's byte is written by its own invocation only, the atomics keep its neighbours').
 layout(std430, set = 1, binding = 0) readonly buffer Pose   { uvec4 pose[]; };
 layout(std430, set = 1, binding = 1) buffer Levels          { uint was[]; };
 
@@ -51,14 +52,17 @@ void main()
                 for (int k = 1; k < levels; ++k)
                     if (fromOf(L, k) <= seen) level = k;
                 // The level the plant had stays while it is within the hysteresis of the boundary between the two.
-                const uint prev = J.had == 0xFDu ? was[J.first + j] : J.had;
+                const uint i = J.first + j;
+                const uint prev = J.had == 0xFDu ? (was[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu : J.had;
                 if (prev < uint(levels) && int(prev) != level && abs(int(prev) - level) == 1)
                 {
                     const int hi = max(int(prev), level);
                     if (abs(seen - fromOf(L, hi)) <= L.lod.w) level = int(prev);
                 }
             }
-            was[J.first + j] = ok ? uint(level) : 0xFFu;
+            const uint i = J.first + j, sh = (i & 3u) * 8u;
+            atomicAnd(was[i >> 2], ~(0xFFu << sh));
+            atomicOr(was[i >> 2], (ok ? uint(level) : 0xFFu) << sh);
         }
         if (!ok || j >= J.keep[level]) continue;
         for (uint v = 0u; v < d.views; ++v)

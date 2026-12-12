@@ -119,6 +119,10 @@ TEST_CASE("The foliage material vertex (plant pose per instance) cross-compiles 
 	CHECK_MESSAGE(rv.ok, rv.log);
 	CHECK(!rv.spirv.empty());
 	CHECK(&rv != &lib.reflPrepassVertexInstanced(B::SpirV));
+	// The pose input is in it (its debug name; the plain twin has none).
+	auto names = [](const std::vector<uint32_t>& w) { return std::string(reinterpret_cast<const char*>(w.data()), w.size() * 4); };
+	CHECK(names(rv.spirv).find("aFolPose") != std::string::npos);
+	CHECK(names(lib.reflPrepassVertex(B::SpirV).spirv).find("aFolPose") == std::string::npos);
 }
 
 TEST_CASE("The instanced material vertex cross-compiles on every backend, Wind Sway included")

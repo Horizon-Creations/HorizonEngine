@@ -8006,6 +8006,12 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
             FoliageDepthInput fin;
             VkGraphicsPipelineCreateInfo fpci = pci;
             fpci.pStages = fst; fpci.pVertexInputState = &fin.info;
+            // The G-buffer twin multiplies (u.mvp * L) in another program than this one, which a compiler may contract
+            // differently: a hair of depth bias towards the camera keeps the test from missing plant pixels (measured:
+            // 1.7k missed edge pixels in a TAA flight without the static velocity, none with the bias).
+            VkPipelineRasterizationStateCreateInfo frs = rs;
+            frs.depthBiasEnable = VK_TRUE; frs.depthBiasConstantFactor = 2.0f; frs.depthBiasSlopeFactor = 1.0f;
+            fpci.pRasterizationState = &frs;
             if (createGraphicsPipelines(1, &fpci, nullptr, &m_folVelocityPipeline) != VK_SUCCESS)
                 m_folVelocityPipeline = VK_NULL_HANDLE;
             vkDestroyShaderModule(m_device, fvs, nullptr);
@@ -12377,7 +12383,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
             if (!rec.pose || rec.pose->empty()) continue;
             FoliageGpu::Store ns;
             ns.store = rec.store; ns.local = rec.local; ns.usedFrame = F.frame;
-            const std::vector<uint32_t> none(rec.pose->size(), 0xFFu);
+            const std::vector<uint32_t> none((rec.pose->size() + 3) / 4, 0xFFFFFFFFu);   // a byte per plant, 0xFF = none
             VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
             dsai.descriptorPool = m_folPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_folDSL[1];
             if (!uploadGiBuffer(ns.pose, rec.pose->data(), rec.pose->size() * 16)
@@ -19742,11 +19748,12 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         });
     }
     if (giGpu) drawCameraBuckets(cmd, 1, m_giGBufInstancedPipe);
-    // The GPU foliage (step 8): {clip * parent, parent} per slot, the plant's matrix from its pose.
+    // The GPU foliage (step 8): {clip * parent, parent} per slot, the plant's matrix from its pose; the AO contributors,
+    // as the batches above.
     if (m_fol.active && m_folGiPipeline)
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_folGiPipeline);
-        drawFoliageCamera(cmd, /*aoOnly=*/false, [&](const glm::mat4& parent) {
+        drawFoliageCamera(cmd, /*aoOnly=*/true, [&](const glm::mat4& parent) {
             const PushConstants pc{ vp * parent, parent };
             vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             return true;

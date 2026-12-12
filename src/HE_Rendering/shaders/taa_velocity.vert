@@ -28,12 +28,15 @@ layout(location = 1) out vec4 vClipPrev;
 
 void main()
 {
-#ifdef HE_FOLIAGE
-    vec4 p = heFolLocal(aFolPose) * vec4(aPos, 1.0);
-#else
     vec4 p = vec4(aPos, 1.0);
-#endif
+#ifdef HE_FOLIAGE
+    // (mvp * L) * p, the material foliage twin's order: the depth test against the G-buffer needs its depth bit for bit.
+    const mat4 L = heFolLocal(aFolPose);
+    gl_Position = (pc.mvpJitter * L) * p;
+    vClipPrev   = (pc.mvpPrevJitter * L) * p;
+#else
     gl_Position = pc.mvpJitter * p;
-    vClipNow    = gl_Position;
     vClipPrev   = pc.mvpPrevJitter * p;
+#endif
+    vClipNow    = gl_Position;
 }

@@ -2223,7 +2223,7 @@ private:
 		{
 			std::shared_ptr<const FoliageStore> store;
 			const std::vector<glm::mat4>* local = nullptr;   // HE_GPU_CULL_VERIFY's CPU side
-			GiBuffer pose, levels;                            // levels: one uint per plant, the level it was drawn at
+			GiBuffer pose, levels;                            // levels: one byte per plant (four to a uint), the level it was drawn at
 			VkDescriptorSet set = VK_NULL_HANDLE;             // set 1 of the cull
 			uint64_t usedFrame = 0;
 		};

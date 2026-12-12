@@ -77,7 +77,7 @@ the CPU path has none either, this is its exact behaviour.
 ## 8d: the same on Vulkan (MoltenVK)
 
 `VulkanRenderer::prepareFoliageGpu` / `encodeFoliageCull` / `shaders/foliage_cull.comp` port the Metal path one to one
-(stores = pose + one uint level per plant, set 1 per store; jobs/layers/mask/args/list per site and frame slot, set 0;
+(stores = pose + one level byte per plant, 17 B as on Metal, set 1 per store; jobs/layers/mask/args/list per site and frame slot, set 0;
 one workgroup per job, append via `atomicAdd`). The plant's matrix comes from its 16 B pose in every pass: material
 G-buffer and shadow cut-out twins (`GetOrBuildMaterialPipeline(..., foliage)`, attribute 4), built-in twins
 `{scene_shadow,ssao_pos,gi_gbuf,taa_velocity}_foliage.vert` (`-DHE_FOLIAGE`, `foliage_pose.glsl`, attribute 3) and
@@ -88,12 +88,19 @@ all views once (site 1) and draws per layer view. The GI probe grid takes the jo
 
 - Verify (`HE_GPU_CULL_VERIFY=1`, `ab10.sh Vulkan`, all 20 configs): GPU = CPU recount for camera and every shadow
   view, no MISMATCH; flight 271 plants off by level within the hysteresis band (as on Metal).
-- Image vs CPU clusters: the ground equals the control; what is left sits in the cloud band at the top of the image
-  (wind 19788 of 19803 px, lods 1079 of 1102 over 3/255, nothing over 40), which two CPU runs show as well on Vulkan
-  (wind control 10739 px). Second viewport, `RenderSceneImage`, wireframe, normals/unlit, GI/SSAO/SSR/shadow off: same.
-- Perf (Präsi x20, Vulkan, same pin/warmup/frames, replay off): `ExtractFoliage` 7.08 → 0.089 ms
-  (`FoliageGpuJobs` 0.014), fps 11.2 → 11.3, GPU p50 88.6 → 88.2 ms (G-buffer 27.5 → 25.2, shadow 35.7 → 35.9,
-  SSAO 16.8 → 17.1).
+- Image vs CPU clusters, below the cloud band (rows 300+, where two CPU runs differ by 0 px in every config): 7-35 px
+  over 3/255 (graph 7, lods 23, dist 29, normals 35, flight 30), the Masked field 216 px in 48 specks of at most 9 px
+  on the cut-out edges; the same as Metal's 35/210. Above, the clouds differ between any two runs (wind control 10739 px).
+  Second viewport, `RenderSceneImage`, wireframe, normals/unlit, GI/SSAO/SSR/shadow off: same ranges.
+- GI pre-pass: the AO contributors only, as Vulkan's batches there (Metal's pass draws everything, so it does too).
+- Velocity: with the static velocity (default) the foliage needs no draw. Without it (`HE_TAA_STATICVEL=0`, `taaflight`:
+  TAA on a moving camera) the foliage twin draws every plant static; skipping it gives 15480 px, drawing it 665 (455 on
+  the ground, 27 over 16/255). The rest is edge coverage: the G-buffer computes `u.mvp * L` in another program than the
+  velocity twin, so a silhouette pixel can fall on one side in one and not the other; the twin has a small depth bias
+  (constant 2, slope 1) against the depth misses (1.7k px without it). The CPU clusters share one CPU-made mvp.
+- Perf (Präsi x20, Vulkan, same pin/warmup/frames, replay off, one run per side): `ExtractFoliage` 7.08 → 0.089 ms
+  (`FoliageGpuJobs` 0.014). fps (11.2/11.3), GPU p50 (88.6/88.2 ms) and the passes are within one run's noise; the frame
+  stays GPU-bound.
 
 ### Not done yet
 
