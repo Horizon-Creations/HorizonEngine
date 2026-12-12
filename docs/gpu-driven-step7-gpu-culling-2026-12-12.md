@@ -237,6 +237,33 @@ Vulkan's shadow views were already culled side by side and its camera passes sti
 Limits: one cull per recording (`m_instCullSerial`); a second window recording in the same frame shares the
 per-frame buffers and takes the CPU path.
 
+## 7e: Vulkan camera passes (MoltenVK)
+
+Every camera pass of the HDR viewport frame draws the bucketed static meshes from a GPU cull of its own (`CullRing`,
+`GpuCullBuckets::ring[kCullRings]`: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth; per frame in
+flight, descriptor sets allocated lazily). Buckets as on Metal (`updateCameraGpuBuckets`: mesh, material, tint, shadow
+opt-out; built-in opaque materials only, `drawDCVk`'s own test, AO contributors; the rest is `cpuPrefix`). The CPU
+camera cull leaves them out (`FrameCull::cullCamera(..., first, extra)`, variant 1). Routes:
+* scene/G-buffer: ring 0 is culled before the HDR pass opens (after the fog compute) with the jittered matrix;
+  `DrawScene` checks the matrix and the pipeline, then `drawGpuBuckets` sends each bucket through `drawDCVk` with its
+  representative's draw call, which binds the material and draws `vkCmdDrawIndexedIndirect` with the built-in instanced
+  pipeline (`m_sceneInstancedPipeline[HDR]` / `m_gbufInstancedPipeline`), before the opaque list.
+* GI pre-pass `{vp, model}` (`m_giGBufInstancedPipe`); SSAO pre-pass `{vp, view}` (`m_ssaoPosInstancedPipeline`) or the
+  reflection MRT twin (model second, one ring slot of `{viewProj, view}`; past `k_ssrMaxPrepassDraws` it is skipped like
+  the CPU loop's draws); decal depth `{camClip, model}` (`m_camDepthInstancedPipeline`, buckets with opacity 1 only, the
+  loop's rule).
+* velocity: with the static velocity (default) only what moved needs a draw: the bucketed meshes in `dirtyObjects`
+  whose GPU-scene `prevWorld` differs from `world` (a new entity in the slot starts at rest, the loop's "first seen");
+  without it (`HE_TAA_STATICVEL=0`) the pass hands the prefix back.
+A pass that cannot take its route calls `cameraPrefixToCpu()`. Non-HDR frames, previews and captures keep the CPU path.
+Verified (game witness, Vulkan, `HE_GPU_CULL_VERIFY=1`): camera and SSAO counts equal the CPU's (463 of 600), no
+MISMATCH; GPU vs CPU deferred 1102 px, max 35; forward 1303 px, max 45; GPU vs GPU 4 px, max 1 and CPU vs CPU 0 px.
+The pixels over 8 are single silhouette pixels (crops looked at): the GPU makes clip * model in its own float order.
+Measured scene d (cpu/gpu p50 ms, two runs each): `HE_GPU_CULL=0` 15.23 / 15.18, `=1` 15.97 / 15.97. The CPU work
+drops (detailed: Scene 13.9 -> 3.5, SSAO 7.8 -> 0.07, GBuffer 1.7 -> 0, record 1.5 -> 0, cull 0.28 -> 0.005) but
+the frame is GPU-bound and waits (WaitFrame 10.8 ms); GPU +0.8 ms: Shadow 0.02 -> 0.28 (100k x 3 views culled
+every frame for few casters), GBuffer +0.22, Scene +0.26, SSAO +0.01. Not done on Vulkan: 7d (Hi-Z).
+
 ## Acceptance: CPU cull + sort + draw-list (Metal)
 
 The plan names scene (a) (1M plants on the old single landscape). On this branch scene (a) draws nothing: the old
@@ -264,8 +291,8 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 ## Handoff
 
 Next steps in order:
-1. Vulkan camera passes (G-buffer/forward, velocity, GI and SSAO pre-passes) on the GPU cull, then 7c/7d there;
-   until then Vulkan's CPU gate does not hold. Metal is done (7a-7d, gate 6.2 -> 0.15 ms).
+1. 7d (Hi-Z) on Vulkan. Vulkan 7a-7c are done (shadow incl. local layers, every camera pass); its GPU cost
+   (+0.8 ms in scene d, mostly the shadow cull of 100k instances) is the thing to cut next. Metal is done (7a-7d).
 2. GL 4.1 stays on the CPU path by plan (`docs/gpu-driven-analyse-2026-12-08.md` line 168: macOS-GL 4.1 and Software
    keep RenderSorter/GeometryPass; no compute in 4.1).
 3. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after the backends match pixels and the CPU gate holds.

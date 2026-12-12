@@ -121,7 +121,10 @@ public:
 	// may still change within the walk nothing is kept).
 	void cullCamera(FrustumCuller& culler, RenderSorter& sorter, const RenderWorld& world, uint64_t walk,
 	                uint64_t frame, uint32_t variant, std::vector<uint8_t>& visible,
-	                std::vector<uint32_t>& sorted);
+	                std::vector<uint32_t>& sorted, size_t first = 0, const std::vector<uint32_t>* extra = nullptr);
+	// cull() from `first` on, and of the objects before it only `extra` (each tested with the frustum and its bounds).
+	void cullPast(FrustumCuller& culler, const RenderWorld& world, uint64_t walk, const glm::mat4& viewProj,
+	              std::vector<uint8_t>& visible, size_t first, const std::vector<uint32_t>* extra) const;
 
 private:
 	uint64_t              m_walk    = ~0ull;

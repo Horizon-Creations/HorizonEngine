@@ -540,6 +540,7 @@ void VulkanRenderer::Render()
     instanceWorldCacheNextFrame();   // frees the unfolded foliage blocks nothing read for a while
     m_ssaoRanThisFrame = false;  // cleared each frame; set true only inside runSSAO()
     m_giRanThisFrame   = false;  // cleared each frame; set true only inside runGi()
+    m_cameraPrefixOnGpu = false; // set by the HDR viewport frame below, for its own passes only
     m_ssrRanThisFrame  = false;  // cleared each frame; set true only by RenderForwardSSR()
     m_ssrResultView    = VK_NULL_HANDLE;
     m_statDraws = m_statTris = m_statVisible = m_statTotal = 0;  // rebuilt by DrawScene
@@ -1212,6 +1213,9 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     extractFrame(shadowAspect);
     if (m_world) refineObjectBounds();
     EncodeShadowMap(cmd, shadowAspect);
+    // Step 7e: on the HDR frame every camera pass draws the bucketed static meshes from a GPU cull of its own (a ring
+    // each); one that cannot hands them back to the CPU list (cameraPrefixToCpu).
+    m_cameraPrefixOnGpu = useHDR && updateCameraGpuBuckets();
 
     // Camera-depth pre-pass for screen-space decals. It must run before the scene
     // pass opens, because the decal draw sits INSIDE that pass and samples this
@@ -1272,6 +1276,10 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // any render pass, once the shadow maps / local atlas / sky cube of this frame are done.
         // Sets m_fogFrameActive for DrawScene (Apply split, material fill); nothing at fogMode 0.
         encodeFogVolume(cmd);
+        // The scene's (or G-buffer's) cull: a compute dispatch, so before the pass opens. DrawScene checks the matrix.
+        m_cameraGpuSceneClip = taaJittered(CameraRasterViewProj());
+        if (m_cameraPrefixOnGpu && !cullCameraRing(cmd, 0, m_cameraGpuSceneClip, glm::mat4(1.0f), "camera"))
+            cameraPrefixToCpu();
         VkRenderPassBeginInfo hdrpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         hdrpbi.renderPass  = m_postFxSceneRP;
         hdrpbi.framebuffer = m_hdrFB;
@@ -1290,6 +1298,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // one — the pass's clear is what keeps last frame's motion out of the
         // resolve.
         if (m_taaFrame) encodeTaaVelocity(cmd);
+        m_cameraPrefixOnGpu = false;   // what draws after this frame's camera passes (previews, captures) culls it all
 
         // Forward SSR: keep a full-res copy of the finished HDR frame
         // (opaque + sky + transparency) — NEXT frame's trace reprojects its
@@ -5882,7 +5891,15 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     // — depth where the scene writes none, and the decal lands on the glass.
     { HE_PROFILE_SCOPE_N("MaterialScalars"); HE::resolveWorldMaterialScalars(m_renderWorld, m_contentManager); }
     cullCameraObjects();
-    if (m_sortedIndices.empty()) return;
+    // Jittered on a TAA frame: the decals reconstruct against this depth and
+    // rasterise with the scene's (jittered) matrix — both must agree.
+    const glm::mat4 camClip =
+        taaJittered(CameraRasterViewProj());
+    // Step 7e: the bucketed static meshes from ring 3's cull, through the shadow pipeline's instanced twin.
+    const bool depthGpu = m_cameraPrefixOnGpu && m_camDepthInstancedPipeline
+                       && cullCameraRing(cmd, 3, camClip, glm::mat4(1.0f), "decal depth");
+    if (!depthGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !depthGpu) return;
 
     if (d.fb == VK_NULL_HANDLE)
     {
@@ -5895,11 +5912,6 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         fci.layers          = 1;
         if (vkCreateFramebuffer(m_device, &fci, nullptr, &d.fb) != VK_SUCCESS) { d.fb = VK_NULL_HANDLE; return; }
     }
-
-    // Jittered on a TAA frame: the decals reconstruct against this depth and
-    // rasterise with the scene's (jittered) matrix — both must agree.
-    const glm::mat4 camClip =
-        taaJittered(CameraRasterViewProj());
 
     VkClearValue clear{};
     clear.depthStencil = { 0.0f, 0 };   // reversed-Z far
@@ -5957,6 +5969,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         bindMesh(cmd, m);
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
     }
+    if (depthGpu) drawCameraBuckets(cmd, 3, m_camDepthInstancedPipeline, /*fullOpacityOnly=*/true);   // the loop's opacity rule
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
 }
 
@@ -8316,6 +8329,9 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
     static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
     const bool staticVel = s_staticVel && m_taaSceneSorted && m_taaStaticVelPipe && m_taaStaticVelFB && m_taaVelocityLoadRP
                         && m_underwaterFogDS && m_viewportDepthImage;
+    // Step 7e: with the static velocity the bucketed static meshes need a draw only when they moved (below, from the GPU
+    // scene's previous matrix); without it the loop draws them all again from the CPU list.
+    if (!staticVel) cameraPrefixToCpu();
     if (staticVel)
     {
         auto depthBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
@@ -8422,6 +8438,37 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             VkDeviceSize offset = 0;
             bindMesh(cmd, *mesh);
             vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
+        }
+        // The bucketed static meshes that moved since last frame (the static velocity measured the rest): the GPU scene
+        // keeps their previous matrix, and a slot that changed entity starts at rest (the loop's "first seen").
+        if (m_cameraPrefixOnGpu && staticVel)
+        {
+            const Frustum fr = Frustum::fromViewProj(m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const std::vector<HE::GpuInstance>& gi = m_gpuScene.instances();
+            const std::vector<uint32_t>& bucketOf = m_cameraGpu.bucketOf;
+            auto drawMoved = [&](uint32_t idx)
+            {
+                if (idx >= bucketOf.size() || bucketOf[idx] == 0xFFFFFFFFu || idx >= gi.size()) return;
+                const HE::GpuInstance& g = gi[idx];
+                if (std::memcmp(g.prevWorld, g.world, sizeof g.world) == 0) return;
+                const RenderObject& obj = m_renderWorld.objects[idx];
+                if (obj.worldBounds.isValid() && !fr.intersects(obj.worldBounds)) return;
+                const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
+                if (!mesh || !drawable(*mesh)) return;
+                glm::mat4 prev(1.0f);
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 4; ++c) prev[c][r] = g.prevWorld[r][c];
+                m_taaCurTransforms[obj.entityId] = obj.transform;
+                const PushConstants pc{ m_taaViewProjJit * obj.transform, prevJit * prev };
+                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                VkDeviceSize offset = 0;
+                bindMesh(cmd, *mesh);
+                vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
+            };
+            if (m_renderWorld.objectsAllDirty)
+                for (uint32_t i = 0; i < bucketOf.size(); ++i) drawMoved(i);
+            else
+                for (const uint32_t i : m_renderWorld.dirtyObjects) drawMoved(i);
         }
         // Skinned meshes: each one the skinned pass drew, with this frame's palette (its bones-ring slot) and the one
         // its entity had last frame — the limbs' own motion on top of the camera's. Same rules as the rigid objects:
@@ -11046,8 +11093,12 @@ void VulkanRenderer::refineObjectBounds()
 
 void VulkanRenderer::cullCameraObjects()
 {
+    // Step 7e: the bucketed static meshes are the GPU's this frame; of the prefix the CPU tests only what stays its own.
+    const bool gpu = m_cameraPrefixOnGpu && m_cameraGpu.keptWalk == m_renderWorld.walkSerial
+                  && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount;
     m_frameCull.cullCamera(m_culler, m_sorter, m_renderWorld, m_extractor.fullExtractCount(), m_frameStamp,
-                           /*variant=*/0, m_visible, m_sortedIndices);
+                           /*variant=*/gpu ? 1u : 0u, m_visible, m_sortedIndices,
+                           gpu ? m_renderWorld.meshObjectCount : 0, gpu ? &m_cameraGpu.cpuPrefix : nullptr);
 }
 
 void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
@@ -11187,7 +11238,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     GpuCullBuckets& gc = m_shadowGpu;
     const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && nViews > 0 && nPrefix > 0 && ginst.size() == nPrefix
                       && m_gpuSceneWalk == m_renderWorld.walkSerial && m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf
-                      && m_instCullSerial != m_submitSerial && ensureInstanceCull();
+                      && gc.ring[0].serial != m_submitSerial && ensureInstanceCull();
     std::vector<int> gpuViewOf(static_cast<size_t>(nViews), -1);
     int gpuViews = 0;
     if (gpuCull)
@@ -11504,10 +11555,10 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
             const VkDeviceSize vo = 0, io = VkDeviceSize(g) * nPrefix * k_instStride;
             vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &vo);
-            vkCmdBindVertexBuffers(cmd, 1, 1, &m_shadowGpu.out[f].buf, &io);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &m_shadowGpu.ring[0].out[f].buf, &io);
             vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
             for (uint32_t b = 0; b < B; ++b)
-                vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+                vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
         }
         bool maskedDrawn = false;
         layerSlots.clear();
@@ -11792,9 +11843,10 @@ bool VulkanRenderer::ensureInstanceCull()
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_instCullDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
-    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * k_maxFramesInFlight };
+    constexpr uint32_t kSets = 2 * kCullRings * k_maxFramesInFlight;   // shadow + camera, each ring per frame (lazily)
+    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kSets };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = k_maxFramesInFlight; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+    dpci.maxSets = kSets; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
     VkShaderModule cs = VK_NULL_HANDLE;
     bool ok = m_drawIndirectFirstInstance
            && vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_instCullDSL) == VK_SUCCESS
@@ -11810,17 +11862,11 @@ bool VulkanRenderer::ensureInstanceCull()
         ok = createComputePipelines(1, &cpi, nullptr, &m_instCullPipe) == VK_SUCCESS;
         vkDestroyShaderModule(m_device, cs, nullptr);
     }
-    for (uint32_t i = 0; ok && i < k_maxFramesInFlight; ++i)
-    {
-        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-        dsai.descriptorPool = m_instCullPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_instCullDSL;
-        ok = vkAllocateDescriptorSets(m_device, &dsai, &m_instCullSet[i]) == VK_SUCCESS;
-    }
     if (ok) return true;
     s_failed = true;
     HE_LOG_WARN(RHI, "%s", m_drawIndirectFirstInstance
-        ? "VulkanRenderer: GPU cull pipeline failed (inst_cull.comp.spv), the shadow pass culls on the CPU"
-        : "VulkanRenderer: no drawIndirectFirstInstance, the shadow pass culls on the CPU");
+        ? "VulkanRenderer: GPU cull pipeline failed (inst_cull.comp.spv), every pass culls on the CPU"
+        : "VulkanRenderer: no drawIndirectFirstInstance, every pass culls on the CPU");
     destroyInstanceCull();
     return false;
 }
@@ -11831,42 +11877,48 @@ void VulkanRenderer::destroyInstanceCull()
     if (m_instCullPL)   { vkDestroyPipelineLayout(m_device, m_instCullPL, nullptr); m_instCullPL = VK_NULL_HANDLE; }
     if (m_instCullPool) { vkDestroyDescriptorPool(m_device, m_instCullPool, nullptr); m_instCullPool = VK_NULL_HANDLE; }
     if (m_instCullDSL)  { vkDestroyDescriptorSetLayout(m_device, m_instCullDSL, nullptr); m_instCullDSL = VK_NULL_HANDLE; }
-    for (VkDescriptorSet& set : m_instCullSet) set = VK_NULL_HANDLE;
-    for (GpuCullBuckets* gc : { &m_shadowGpu })
+    for (GpuCullBuckets* gc : { &m_shadowGpu, &m_cameraGpu })   // the sets went with the pool
     {
         destroyGiBuffer(gc->bucketBuf);
-        for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
-            for (GiBuffer* x : { &gc->args[f], &gc->planes[f], &gc->clips[f], &gc->out[f] }) destroyGiBuffer(*x);
+        for (CullRing& r : gc->ring)
+            for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
+                for (GiBuffer* x : { &r.args[f], &r.planes[f], &r.clips[f], &r.out[f] }) destroyGiBuffer(*x);
         *gc = GpuCullBuckets{};
     }
+    m_cameraPrefixOnGpu = false;
 }
 
 bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
-                                        const std::vector<glm::mat4>& clips, const char* what)
+                                        const std::vector<glm::mat4>& clips, const char* what, int ring)
 {
     const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
     const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
     const uint32_t f = m_currentFrame;
+    if (ring < 0 || ring >= kCullRings) return false;
+    CullRing& rg = gc.ring[ring];
     if (!ensureInstanceCull() || !gc.bucketBuf.buf || B == 0 || V == 0 || nPrefix == 0 || clips.size() != size_t(V) * 2
-        || m_instCullSerial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf)
+        || rg.serial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf)
         return false;
-    m_instCullSerial = m_submitSerial;   // the host writes below go to this frame's buffers: one cull per recording
+    if (!rg.set[f])
+    {
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_instCullPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_instCullDSL;
+        if (vkAllocateDescriptorSets(m_device, &dsai, &rg.set[f]) != VK_SUCCESS) { rg.set[f] = VK_NULL_HANDLE; return false; }
+    }
+    rg.serial = m_submitSerial;   // the host writes below go to this frame's buffers: one cull per ring and recording
     // HE_GPU_CULL_VERIFY: this frame slot's last counts (its fence has been waited for) against what the CPU culled then.
     static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
-    struct Expect { std::vector<uint32_t> perView; uint32_t B = 0; uint64_t frame = 0; };
-    static Expect s_expect[k_maxFramesInFlight];
-    if (verify && !s_expect[f].perView.empty() && gc.args[f].mapped)
+    if (verify && !rg.expect[f].empty() && rg.args[f].mapped)
     {
-        const uint32_t* r = static_cast<const uint32_t*>(gc.args[f].mapped);
-        const Expect& e = s_expect[f];
-        for (uint32_t v = 0; v < e.perView.size(); ++v)
+        const uint32_t* r = static_cast<const uint32_t*>(rg.args[f].mapped);
+        for (uint32_t v = 0; v < rg.expect[f].size(); ++v)
         {
             uint32_t got = 0;
-            for (uint32_t b = 0; b < e.B; ++b) got += r[(size_t(v) * e.B + b) * 5 + 1];
-            if (got != e.perView[v] || e.frame % 120 < 2)
+            for (uint32_t b = 0; b < rg.expectB[f]; ++b) got += r[(size_t(v) * rg.expectB[f] + b) * 5 + 1];
+            if (got != rg.expect[f][v] || rg.expectFrame[f] % 120 < 2)
                 HE_LOG_INFO(RHI, "VulkanRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
-                            static_cast<unsigned long long>(e.frame), what, v, got, e.perView[v],
-                            got == e.perView[v] ? "" : "  MISMATCH");
+                            static_cast<unsigned long long>(rg.expectFrame[f]), what, v, got, rg.expect[f][v],
+                            got == rg.expect[f][v] ? "" : "  MISMATCH");
         }
     }
     const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
@@ -11889,32 +11941,32 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
         for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
     }
     const VkDeviceSize outLen = std::max<VkDeviceSize>(VkDeviceSize(V) * nPrefix * k_instStride, 256);
-    if (gc.out[f].size < outLen)
+    if (rg.out[f].size < outLen)
     {
         const std::vector<uint8_t> zero(static_cast<size_t>(outLen), 0);
-        if (!uploadGiBuffer(gc.out[f], zero.data(), outLen, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+        if (!uploadGiBuffer(rg.out[f], zero.data(), outLen, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
             return false;
     }
-    if (!uploadGiBuffer(gc.args[f], args.data(), args.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
-        || !uploadGiBuffer(gc.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
-        || !uploadGiBuffer(gc.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
+    if (!uploadGiBuffer(rg.args[f], args.data(), args.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+        || !uploadGiBuffer(rg.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
+        || !uploadGiBuffer(rg.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
         return false;
     const VkDescriptorBufferInfo bi[6] = {
         { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE },
-        { gc.bucketBuf.buf, 0, VK_WHOLE_SIZE }, { gc.planes[f].buf, 0, VK_WHOLE_SIZE },
-        { gc.args[f].buf, 0, VK_WHOLE_SIZE },   { gc.out[f].buf, 0, VK_WHOLE_SIZE },
-        { gc.clips[f].buf, 0, VK_WHOLE_SIZE } };
+        { gc.bucketBuf.buf, 0, VK_WHOLE_SIZE }, { rg.planes[f].buf, 0, VK_WHOLE_SIZE },
+        { rg.args[f].buf, 0, VK_WHOLE_SIZE },   { rg.out[f].buf, 0, VK_WHOLE_SIZE },
+        { rg.clips[f].buf, 0, VK_WHOLE_SIZE } };
     VkWriteDescriptorSet w[6]{};
     for (uint32_t i = 0; i < 6; ++i)
     {
         w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-        w[i].dstSet = m_instCullSet[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
+        w[i].dstSet = rg.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
     }
     vkUpdateDescriptorSets(m_device, 6, w, 0, nullptr);
     const uint32_t dims[3] = { nPrefix, B, V };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPipe);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &m_instCullSet[f], 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &rg.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_instCullPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
     vkCmdDispatch(cmd, (nPrefix + 63) / 64, 1, 1);
     // The lists and counts feed the indirect draws and their instance-rate attributes.
@@ -11925,15 +11977,136 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     if (verify)
     {
-        Expect& e = s_expect[f];
-        e.perView.assign(V, 0); e.B = B; e.frame = gc.verifyFrame++;
+        rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++;
         std::vector<uint8_t> vis;
         for (uint32_t v = 0; v < V; ++v)
         {
             m_culler.cull(m_renderWorld, cullViewProj[v], vis);
-            for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++e.perView[v];
+            for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++rg.expect[f][v];
         }
     }
+    return true;
+}
+
+// Step 7e camera: buckets of the static meshes one instanced built-in draw of the CPU path shares (mesh, material,
+// tint, shadow opt-out), opaque, without a material shader of their own, contributing to AO (so the pre-passes draw
+// every bucket). Everything else of the prefix stays on the CPU list (cpuPrefix). Kept until something changes.
+bool VulkanRenderer::updateCameraGpuBuckets()
+{
+    static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    GpuCullBuckets& gc = m_cameraGpu;
+    const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+    const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+    if (!wanted || !m_world || !m_extractor.incremental() || nPrefix == 0 || ginst.size() != nPrefix
+        || m_gpuSceneWalk != m_renderWorld.walkSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf
+        || !ensureInstanceCull())
+        return false;
+    if (gc.bucketBuf.buf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;
+    { HE_PROFILE_SCOPE_N("MaterialScalars"); HE::resolveWorldMaterialScalars(m_renderWorld, m_contentManager); }
+    // drawDCVk's own test: a material the library resolves draws through its graph pipeline, not the built-in one.
+    std::unordered_map<HE::UUID, bool> builtinMemo;
+    auto builtinOpaque = [&](const RenderObject& obj)
+    {
+        DrawCall dc; dc.opacity = obj.opacity; dc.instanceTint = obj.instanceTint;
+        if (RenderSorter::isTransparent(dc)) return false;
+        auto [it, fresh] = builtinMemo.try_emplace(obj.materialAssetId, true);
+        if (fresh && m_matReady && m_contentManager)
+        {
+            uint64_t h = 0; std::string frag, vert;
+            it->second = !m_matShaderLib.resolveShaders(*m_contentManager, obj.materialAssetId, h, frag, vert);
+        }
+        return it->second;
+    };
+    auto buildBuckets = [&](GpuCullBuckets& out)
+    {
+        const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+        out.buckets = 0;
+        out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+        out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear();
+        std::unordered_map<std::string, uint32_t> keyOf;
+        std::string key(sizeof(uint32_t) + sizeof(HE::UUID) + sizeof(glm::vec4) + 1, '\0');
+        for (uint32_t i = 0; i < nPrefix; ++i)
+        {
+            const RenderObject& obj = m_renderWorld.objects[i];
+            const uint32_t m = ginst[i].meshId;
+            if (obj.isCluster() || !obj.sections.empty() || !obj.paramOverride.empty() || obj.landscapeIndex >= 0
+                || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO || m == 0 || m >= meshes.size()
+                || !meshes[m].resident || !builtinOpaque(obj))
+            {
+                out.cpuPrefix.push_back(i);
+                continue;
+            }
+            char* k = key.data();
+            std::memcpy(k, &m, sizeof(m));                                        k += sizeof(m);
+            std::memcpy(k, &obj.materialAssetId, sizeof(HE::UUID));               k += sizeof(HE::UUID);
+            std::memcpy(k, &obj.instanceTint[0], sizeof(glm::vec4));            k += sizeof(glm::vec4);
+            *k = obj.receivesShadow ? 1 : 0;
+            auto [it, fresh] = keyOf.try_emplace(key, out.buckets);
+            if (fresh) { ++out.buckets; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i); }
+            out.bucketOf[i] = it->second;
+            ++out.bucketCount[it->second];
+        }
+    };
+    uint32_t resident = 0;
+    for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+    bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+                || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+                || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+                || resident != gc.resident || nPrefix != gc.bucketOf.size();
+    // A material that loaded since with a shader of its own, or a new opacity, leaves its bucket.
+    for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b) rebuild = !builtinOpaque(m_renderWorld.objects[gc.bucketRep[b]]);
+    static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+    if (!rebuild && verifyBuckets)
+    {
+        GpuCullBuckets fresh;
+        buildBuckets(fresh);
+        if (fresh.bucketOf != gc.bucketOf || fresh.bucketMesh != gc.bucketMesh || fresh.bucketRep != gc.bucketRep
+            || fresh.cpuPrefix != gc.cpuPrefix)
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: GPU camera cull kept a stale bucket list (MISMATCH)");
+    }
+    if (rebuild)
+    {
+        HE_PROFILE_SCOPE_N("Vk::CameraGpuBuckets");
+        gc.resident = resident;
+        buildBuckets(gc);
+        uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
+    }
+    gc.keptWalk = m_renderWorld.walkSerial;
+    return gc.bucketBuf.buf && gc.buckets > 0;
+}
+
+void VulkanRenderer::cameraPrefixToCpu()
+{
+    if (!m_cameraPrefixOnGpu) return;
+    m_cameraPrefixOnGpu = false;   // the cull's variant changes with it: it runs again over every object
+    cullCameraObjects();
+}
+
+bool VulkanRenderer::cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what)
+{
+    if (!m_cameraPrefixOnGpu || m_cameraGpu.keptWalk != m_renderWorld.walkSerial
+        || m_cameraGpu.bucketOf.size() != m_renderWorld.meshObjectCount)
+        return false;
+    HE_PROFILE_SCOPE_N("Vk::CameraGpuCull");
+    // The CPU culls the camera with projection * view (cullCameraObjects); the pass rasterises with its own matrices.
+    return encodeInstanceCull(cmd, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+                              { c0, c1 }, what, ring);
+}
+
+bool VulkanRenderer::drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly)
+{
+    const CullRing& rg = m_cameraGpu.ring[ring];
+    const uint32_t f = m_currentFrame;
+    if (!pipe || rg.serial != m_submitSerial || !rg.args[f].buf) return false;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    const VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+    vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[f].buf, &zero);
+    vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+    for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+        if (!fullOpacityOnly || m_renderWorld.objects[m_cameraGpu.bucketRep[b]].opacity >= 1.0f)
+            vkCmdDrawIndexedIndirect(cmd, rg.args[f].buf, VkDeviceSize(b) * 20, 1, 20);
     return true;
 }
 
@@ -13479,7 +13652,14 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     cullCameraObjects();
     m_statTotal   = static_cast<uint32_t>(m_renderWorld.objects.size());
     m_statVisible = static_cast<uint32_t>(m_sortedIndices.size());
-    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
+    if (m_cameraPrefixOnGpu && m_cameraGpu.ring[0].args[m_currentFrame].mapped)
+    {
+        // The GPU's survivors from this frame slot's last use (a frame or two late, as on Metal).
+        const uint32_t* r = static_cast<const uint32_t*>(m_cameraGpu.ring[0].args[m_currentFrame].mapped);
+        for (uint32_t b = 0; b < m_cameraGpu.buckets && VkDeviceSize(b + 1) * 20 <= m_cameraGpu.ring[0].args[m_currentFrame].size; ++b)
+            m_statVisible += r[size_t(b) * 5 + 1];
+    }
+    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive && !m_cameraPrefixOnGpu) return;
 
     if (m_renderGraph.empty())
     {
@@ -13494,6 +13674,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     const glm::mat4 viewProjClean =
         CameraRasterViewProj();
     const glm::mat4 viewProj = taaJittered(viewProjClean);
+    // Step 7e: the bucketed static meshes from ring 0's cull (made before this pass opened, with this matrix), one
+    // indirect draw per bucket through the built-in instanced pipeline of the pass; without it they go back to the list.
+    VkPipeline gpuScenePipe = (m_deferredFrame && hdr) ? m_gbufInstancedPipeline
+                            : (hdr && m_scenePipelineHDR) ? m_sceneInstancedPipelineHDR : m_sceneInstancedPipeline;
+    const bool sceneGpu = m_cameraPrefixOnGpu && gpuScenePipe && viewProj == m_cameraGpuSceneClip
+                       && m_cameraGpu.ring[0].serial == m_submitSerial;
+    if (!sceneGpu) cameraPrefixToCpu();
     if (m_taaFrame)
     {
         m_taaViewProjClean = viewProjClean;
@@ -13927,6 +14114,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         HE::VulkanLandscape::MaterialImages lsImages;
         bool lsDrawn = false;
+        int gpuBucket = -1;   // >= 0: drawDCVk draws that bucket of the GPU cull (drawGpuBuckets)
         auto drawDCVk = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in this frame's
             // ribbon pool, looked up by the DrawCall that was synthesised for it.
@@ -14570,7 +14758,23 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 ++m_statDraws;
                 m_statTris += range.count / 3;
             };
-            if (dc.instanceTotal())
+            if (gpuBucket >= 0)
+            {
+                // One bucket of the GPU cull: its survivors' {mvp, model} in ring 0's list, the draw's arguments
+                // written by the kernel; the geometry from the pool. The material bound above is the bucket's.
+                VkPipeline instPipe = gbufferPass ? m_gbufInstancedPipeline
+                                    : (hdr && m_scenePipelineHDR) ? m_sceneInstancedPipelineHDR : m_sceneInstancedPipeline;
+                const CullRing& rg = m_cameraGpu.ring[0];
+                const VkDeviceSize zero = 0;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe);
+                vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+                vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[m_currentFrame].buf, &zero);
+                vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexedIndirect(cmd, rg.args[m_currentFrame].buf, VkDeviceSize(gpuBucket) * 20, 1, 20);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
+                ++m_statDraws;
+            }
+            else if (dc.instanceTotal())
             {
                 // A3: real instancing — fill the per-frame instance buffer with every
                 // instance's {mvp,model}, bind the instanced pipeline + binding 1, ONE draw.
@@ -14677,6 +14881,30 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             return any;
         };
 
+        // The GPU-culled buckets, each a draw call of its representative (what GeometryPass would record for its run).
+        auto drawGpuBuckets = [&]()
+        {
+            if (!sceneGpu) return;
+            for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+            {
+                const RenderObject& o = m_renderWorld.objects[m_cameraGpu.bucketRep[b]];
+                DrawCall dc;
+                dc.meshAssetId     = o.meshAssetId;
+                dc.materialAssetId = o.materialAssetId;
+                dc.transform       = o.transform;
+                dc.entityId        = o.entityId;
+                dc.receivesShadow  = o.receivesShadow;
+                dc.baseColor       = o.baseColor;
+                dc.metallic        = o.metallic;
+                dc.roughness       = o.roughness;
+                dc.opacity         = o.opacity;
+                dc.instanceTint    = o.instanceTint;
+                gpuBucket = static_cast<int>(b);
+                drawDCVk(dc);
+            }
+            gpuBucket = -1;
+        };
+
         // Decals into GB0 when this frame is deferred and the variant built;
         // otherwise the forward decal over the lit colour, as before.
         const bool gbDecals = deferred && !m_renderWorld.decals.empty() && EnsureDecalPipelines()
@@ -14686,6 +14914,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             GpuPassScope _opaqueTimer(this, "Opaque");
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 hdr && m_scenePipelineHDR ? m_scenePipelineHDR : m_scenePipeline);
+            drawGpuBuckets();
             for (const DrawCall* dc : opaqueDCs) drawDCVk(*dc);
         }
         else
@@ -14719,6 +14948,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_gbufPipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout,
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
+            drawGpuBuckets();
             for (const DrawCall* dc : opaqueDCs) drawDCVk(*dc);
             // The tile landscape's ground into the G-buffer with its material's G-buffer tail (Thema 326), so the resolve lights
             // it with everything else; without a variant it is drawn forward after the resolve, as before.
@@ -18250,9 +18480,12 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     if (m_giProbeGridBuilt) ensureGiProbeAtlas();
 
     cullCameraObjects();
-    if (m_sortedIndices.empty()) return;
-
     const glm::mat4 vp = CameraRasterViewProj();
+    // Step 7e: ring 1's cull for the pre-pass below (a dispatch, before its render pass opens).
+    const bool giGpu = m_cameraPrefixOnGpu && m_giGBufInstancedPipe && cullCameraRing(cmd, 1, vp, glm::mat4(1.0f), "GI pre-pass");
+    if (!giGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !giGpu) return;
+
     const uint32_t  fi = m_currentFrame;
     const int curIdx = m_giHistIdx, prevIdx = 1 - curIdx;
 
@@ -18472,6 +18705,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
         });
     }
+    if (giGpu) drawCameraBuckets(cmd, 1, m_giGBufInstancedPipe);
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);
     vkCmdEndRenderPass(cmd); // colors → SHADER_READ_ONLY (dep covers COMPUTE too)
@@ -20174,12 +20408,17 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     refineObjectBounds();
 
     cullCameraObjects();
-    if (m_sortedIndices.empty() && !groundScene) return;
 
     const glm::mat4 view     = m_renderWorld.camera.view;
     const glm::mat4 proj     = m_renderWorld.camera.projection;
     const glm::mat4 clipProj = HE::kVulkanClipFix * proj; // clip-space proj (no view)
     const glm::mat4 vp       = CameraRasterViewProj();   // the position pre-pass tests the reversed-Z depth
+    // Step 7e: ring 2's cull for the pre-pass ({mvp, modelView} for the AO vertex; the model second for the MRT twin,
+    // which multiplies its uniforms in itself). A dispatch, so before the pass opens.
+    const bool aoGpu = m_cameraPrefixOnGpu && (reflMrt ? m_reflPrepassInstPipeline : m_ssaoPosInstancedPipeline)
+                    && cullCameraRing(cmd, 2, vp, reflMrt ? glm::mat4(1.0f) : view, "SSAO pre-pass");
+    if (!aoGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !groundScene && !aoGpu) return;
 
     // ── Update SSAO UBO (proj, noiseScale, params) ───────────────────────────
     if (m_ssaoUBOPtr)
@@ -20363,7 +20602,20 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             }
             drawOne(obj.transform);
         }
+        // The GPU-culled buckets: one slot of the ring holds {viewProj, view} for all of them (the cluster twin's block).
+        if (aoGpu && prepassSlot < k_ssrMaxPrepassDraws)
+        {
+            HE::MaterialShaderLibrary::ReflPrepassInstUniforms iu;
+            std::memcpy(iu.viewProj, &vp[0][0],   16 * sizeof(float));
+            std::memcpy(iu.view,     &view[0][0], 16 * sizeof(float));
+            const uint32_t off = prepassSlot++ * k_ssrPrepassStride;
+            std::memcpy(static_cast<uint8_t*>(m_reflPrepassUBO[prepassFrame].mapped) + off, &iu, sizeof(iu));
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeLayout, 0, 1,
+                                    &m_reflPrepassSet[prepassFrame], 1, &off);
+            drawCameraBuckets(cmd, 2, m_reflPrepassInstPipeline);
+        }
     }
+    if (aoGpu && !reflMrt) drawCameraBuckets(cmd, 2, m_ssaoPosInstancedPipeline);
     // The tile landscape's ground: its view-space position into the same target, so occlusion sees it (and what stands on it
     // is occluded by it). With reflections on the pass is the three-target reflection pre-pass and the ground brings its
     // three-target stage.

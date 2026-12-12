@@ -1,6 +1,20 @@
 #include "HorizonRendering/FrameCull.h"
 #include <Diagnostics/Profiler.h>
 
+void FrameCull::cullPast(FrustumCuller& culler, const RenderWorld& world, uint64_t walk, const glm::mat4& viewProj,
+                         std::vector<uint8_t>& visible, size_t first, const std::vector<uint32_t>* extra) const
+{
+	cull(culler, world, walk, viewProj, visible, first);
+	if (first == 0 || !extra) return;
+	const Frustum fr = Frustum::fromViewProj(viewProj);
+	const bool refined = holds(world, walk);
+	for (const uint32_t idx : *extra)
+	{
+		const HE::AABB& bb = refined ? m_bounds[idx] : world.objects[idx].worldBounds;
+		visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
+	}
+}
+
 void FrameCull::prepareShadowViews(FrustumCuller& culler, const RenderWorld& world, uint64_t walk,
                                    ShadowViewCpu* views, size_t n, const char* label) const
 {
@@ -10,17 +24,7 @@ void FrameCull::prepareShadowViews(FrustumCuller& culler, const RenderWorld& wor
 	auto prepare = [&](size_t v)
 	{
 		ShadowViewCpu& sv = views[v];
-		cull(culler, world, walk, sv.viewProj, sv.visible, sv.first);
-		if (sv.first > 0 && sv.extra)
-		{
-			const Frustum fr = Frustum::fromViewProj(sv.viewProj);
-			const bool refined = holds(world, walk);
-			for (const uint32_t idx : *sv.extra)
-			{
-				const HE::AABB& bb = refined ? m_bounds[idx] : world.objects[idx].worldBounds;
-				sv.visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
-			}
-		}
+		cullPast(culler, world, walk, sv.viewProj, sv.visible, sv.first, sv.extra);
 		sv.sorter.sortByMesh(world, sv.visible, sv.sorted);
 		RenderSorter::batchDepthCasters(world, sv.sorted, sv.skip, sv.batches);
 	};
@@ -47,7 +51,7 @@ HE::AABB FrameCull::sceneBox(const RenderWorld& world, uint64_t walk)
 
 void FrameCull::cullCamera(FrustumCuller& culler, RenderSorter& sorter, const RenderWorld& world,
                            uint64_t walk, uint64_t frame, uint32_t variant, std::vector<uint8_t>& visible,
-                           std::vector<uint32_t>& sorted)
+                           std::vector<uint32_t>& sorted, size_t first, const std::vector<uint32_t>* extra)
 {
 	const glm::mat4 vp = world.camera.projection * world.camera.view;
 	const bool refined = holds(world, walk);
@@ -59,7 +63,7 @@ void FrameCull::cullCamera(FrustumCuller& culler, RenderSorter& sorter, const Re
 		sorted  = c.sorted;
 		return;
 	}
-	cull(culler, world, walk, vp, visible);
+	cullPast(culler, world, walk, vp, visible, first, extra);
 	sorter.sort(world, visible, sorted);
 	if (!refined) { c.stamp = ~0ull; return; }
 	c.stamp = frame; c.variant = variant; c.viewProj = vp; c.camPos = world.camera.position;

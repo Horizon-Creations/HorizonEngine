@@ -2133,30 +2133,51 @@ private:
 	// static mesh entities (objects[0, meshObjectCount), the GPU scene table) per view and bucket, and the pass draws one
 	// vkCmdDrawIndexedIndirect per (view, bucket) (MoltenVK has no indirect count). Buckets are built on the CPU and kept
 	// until an object, a mesh's residency, a material or the masked switch changes.
+	// One cull's buffers: each pass that culls in the same recording has its own ring (the draws of an earlier pass
+	// still read theirs when the queue runs), each per frame in flight.
+	struct CullRing
+	{
+		GiBuffer        args[2], planes[2], clips[2], out[2];   // out: 128 bytes per (view, instance)
+		VkDescriptorSet set[2]   = {};
+		uint64_t        serial   = ~0ull;   // the recording (m_submitSerial) that used this ring's buffers
+		uint64_t        verifyFrame = 0;
+		std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: the CPU's count per view when the slot was recorded
+		uint32_t        expectB[2] = {};
+		uint64_t        expectFrame[2] = {};
+	};
+	static constexpr int kCullRings = 4;   // camera: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth
 	struct GpuCullBuckets
 	{
-		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, cpuPrefix;
+		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, bucketRep, cpuPrefix;
 		uint32_t buckets = 0, resident = 0;
 		bool     masked  = false;
+		uint64_t keptWalk = ~0ull;            // the walk the buckets were last checked for
 		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
-		GiBuffer args[2], planes[2], clips[2], out[2];   // per frame in flight; out: 128 bytes per (view, instance)
-		uint64_t verifyFrame = 0;
+		CullRing ring[kCullRings];
 	};
-	GpuCullBuckets        m_shadowGpu;
+	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
+	// Step 7e camera: the bucketed static meshes are drawn from the GPU cull by every camera pass this frame; the CPU
+	// camera cull leaves them out. A pass that cannot take its route hands them back (cameraPrefixToCpu).
+	bool                  m_cameraPrefixOnGpu = false;
+	glm::mat4             m_cameraGpuSceneClip{ 1.0f };   // what ring 0 was culled with (the scene's jittered view-projection)
 	VkDescriptorSetLayout m_instCullDSL  = VK_NULL_HANDLE;
 	VkPipelineLayout      m_instCullPL   = VK_NULL_HANDLE;
 	VkPipeline            m_instCullPipe = VK_NULL_HANDLE;
 	VkDescriptorPool      m_instCullPool = VK_NULL_HANDLE;
-	VkDescriptorSet       m_instCullSet[2] = {};   // per frame in flight (one cull per frame: the shadow views)
-	uint64_t              m_instCullSerial = ~0ull;   // the recording (m_submitSerial) that used this frame's buffers
 	bool                  m_drawIndirectFirstInstance = false;   // the device feature, enabled when present
 	bool ensureInstanceCull();
 	void destroyInstanceCull();
 	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
-	// clips[2v+1] * model} into gc.out[frame] (view v's slice at v * instances). Records the dispatch and the barrier
-	// to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
+	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
+	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
 	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
-	                        const std::vector<glm::mat4>& clips, const char* what);
+	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0);
+	bool updateCameraGpuBuckets();
+	void cameraPrefixToCpu();
+	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.
+	bool drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly = false);
+	// A ring's cull for the camera with clips {c0, c1} (one view); false: the pass hands the prefix back.
+	bool cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what);
 	void         destroyGiBuffer(GiBuffer& b);
 	HE::GiBlasStore m_giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
 	GiBuffer m_giNodeBuf;
