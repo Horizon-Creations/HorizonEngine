@@ -206,4 +206,10 @@ bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out)
 	return true;
 }
 
+std::atomic<bool>& clusterLodActive()
+{
+	static std::atomic<bool> active{ false };
+	return active;
+}
+
 } // namespace HE

@@ -7448,7 +7448,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid, default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7456,7 +7456,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 	{
 		auto& reg = m_editorWorld->registry();
 		// "grid": 20 x 20 of them 8 m apart (59M triangles whole), the load for HE_DUMP_GPUTIME.
-		const bool grid = std::string(ct) == "grid";
+		const bool grid = std::string(ct).rfind("grid", 0) == 0;
 		const int n = grid ? 400 : std::clamp(std::atoi(ct) > 0 ? std::atoi(ct) : 6, 1, 10);
 		StaticMeshAsset sphere;
 		sphere.type = HE::AssetType::StaticMesh;
@@ -7480,15 +7480,38 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				const uint32_t a = y * (segU + 1) + x, b = a + segU + 1;
 				sphere.indices.insert(sphere.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
 			}
+		auto flat = [&](const char* name, float r, float g, float b) {
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = name;
+			m.baseColor[0] = r; m.baseColor[1] = g; m.baseColor[2] = b;
+			m.roughness = 0.6f;
+			return contentManager().registerMaterial(std::move(m));
+		};
+		const HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		// ",sections": every second sphere is a second mesh of three material slots (latitude bands red, green, blue;
+		// their own bucket, one cluster slot per section). ",override" gives those the grey material over all slots.
+		const std::string mode(ct);
+		const bool sections = mode.find("sections") != std::string::npos, overrideAll = mode.find("override") != std::string::npos;
+		HE::UUID secMeshId;
+		if (sections || overrideAll)
+		{
+			StaticMeshAsset banded = sphere;
+			banded.name = "ClusterTestBands";
+			const uint32_t band = static_cast<uint32_t>(segU * 6 * (segV / 3));
+			MeshSection a, b, c;
+			a.indexOffset = 0;        a.indexCount = band;     a.materialId = flat("ClusterTestRed", 0.8f, 0.15f, 0.1f);
+			b.indexOffset = band;     b.indexCount = band;     b.materialId = flat("ClusterTestGreen", 0.15f, 0.7f, 0.2f);
+			c.indexOffset = band * 2; c.indexCount = static_cast<uint32_t>(banded.indices.size()) - band * 2;
+			c.materialId = flat("ClusterTestBlue", 0.15f, 0.25f, 0.85f);
+			banded.sections = { a, b, c };
+			banded.materialId = a.materialId;
+			banded.clusters = HE::encodeClusterMesh(ClusterBuild::build(banded));
+			secMeshId = contentManager().registerStaticMesh(std::move(banded));
+		}
 		sphere.clusters = HE::encodeClusterMesh(ClusterBuild::build(sphere));
 		const size_t dagBytes = sphere.clusters.size();
 		const HE::UUID meshId = contentManager().registerStaticMesh(std::move(sphere));
-		MaterialAsset m;
-		m.type = HE::AssetType::Material;
-		m.name = "ClusterTestGrey";
-		m.baseColor[0] = 0.7f; m.baseColor[1] = 0.65f; m.baseColor[2] = 0.6f;
-		m.roughness = 0.6f;
-		const HE::UUID matId = contentManager().registerMaterial(std::move(m));
 		for (int i = 0; i < n; ++i)
 		{
 			auto e = m_editorWorld->createEntity("ClusterSphere" + std::to_string(i));
@@ -7497,8 +7520,9 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			tc.position = grid ? glm::vec3(-76.0f + 8.0f * float(i % 20), 1.5f, -z)
 			                   : glm::vec3((i % 2 ? 1.0f : -1.0f) * 0.25f * z, 1.5f, -z);
 			reg.emplace<TransformComponent>(e, tc);
-			reg.emplace<MeshComponent>(e, MeshComponent{ meshId });
-			reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
+			const bool banded = secMeshId != HE::UUID{} && (i % 2) == 1;
+			reg.emplace<MeshComponent>(e, MeshComponent{ banded ? secMeshId : meshId });
+			if (!banded || overrideAll) reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
 		}
 		auto floorE = m_editorWorld->createEntity("ClusterFloor");
 		TransformComponent ftc;

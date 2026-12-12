@@ -883,6 +883,7 @@ private:
 		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
 		uint64_t verifyFrame[kRings] = {};
 		uint64_t keptWalk    = ~0ull;         // camera: the walk the buckets were last checked for
+		uint64_t serial      = 0;             // camera: counts the rebuilds (what the cluster tables were made for)
 		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
 		// Camera buckets: the G-buffer's draws of each bucket, GeometryPass on its representative (a section mesh gives
 		// one per section), DrawCall::gpuArgs set. A section draw reads arguments of its own (secArgs).
@@ -951,9 +952,14 @@ private:
 		std::vector<uint8_t>  records;               // 80 bytes per cluster (MSL HeCluster)
 		bool  dirty = false;
 		void* vb = nullptr; void* ib = nullptr; void* cb = nullptr;   // id<MTLBuffer> (retained), the arena on the GPU
-		// This frame's camera selection: draw slot = (cluster bucket, section); slotBase per camera bucket (~0 = none).
+		// The camera selection: draw slot = (cluster bucket, section); slotBase per camera bucket (~0 = none).
 		std::vector<uint32_t> slotBase, slotCount;
 		uint32_t slots = 0;
+		uint64_t tablesFor = ~0ull;                  // GpuCullBuckets::serial the tables below were made for
+		std::vector<uint32_t> argsTemplate;          // the arguments before the kernel runs
+		size_t   listTotal = 0;                      // list entries over all slots
+		uint32_t workCount = 0;                      // instances of cluster buckets: the kernel's threadgroups
+		void*    workBuf = nullptr; void* capsBuf = nullptr;   // retained id<MTLBuffer>
 		void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per slot, then the triangle count
 		void*    list = nullptr;                     // borrowed: listBuf[listSlot]
 		void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
@@ -968,9 +974,11 @@ private:
 	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
 	const ClusterGpu::Mesh* EnsureClusterMesh(const HE::UUID& mesh);
 	// After the camera cull (EncodeCameraGpuCull): picks the clusters of the cluster buckets for the G-buffer.
-	void EncodeClusterSelect(void* cmdBuf, int width, int height);
-	// The G-buffer slot of a camera bucket draw, -1 when the bucket is not drawn as clusters this frame.
-	int32_t ClusterSlotOf(const DrawCall& dc) const;
+	// hiz: the camera cull ran against the Hi-Z pyramid, its per-instance answer (GpuCullBuckets::visBuf) is this frame's.
+	void EncodeClusterSelect(void* cmdBuf, int width, int height, bool hiz);
+	// The slots of a camera bucket draw (one section's, or all for a whole-mesh draw); false when the bucket is not
+	// drawn as clusters this frame.
+	bool ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t& count) const;
 	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
 	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage

@@ -7,6 +7,7 @@
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/TransformHierarchy.h"   // worldPositionOf — see update()
 #include "HorizonScene/AutoLodApply.h"        // fillLodComponent — the asset's levels as a chain
+#include <ContentManager/ClusterMesh.h>     // clusterLodActive
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/EngineProfiler.h>
 #include <glm/glm.hpp>
@@ -181,6 +182,12 @@ struct BindGate
 };
 } // namespace
 
+// The asset's own levels, unless its cluster DAG draws every distance (HE::clusterLodActive).
+static bool assetLevels(const StaticMeshAsset& m)
+{
+    return !m.lods.empty() && (m.clusters.empty() || !HE::clusterLodActive().load(std::memory_order_relaxed));
+}
+
 void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
 {
     auto& reg = world.registry();
@@ -202,7 +209,7 @@ void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
         if (!lod.fromAsset || lod.levels.empty()) continue;
         const HE::UUID base = lod.levels[0].meshId;
         const StaticMeshAsset* m = cm.getStaticMesh(base);
-        if (!m || m->lods.empty()) { mc.meshAssetId = base; mc.dirty = true; unbind.push_back(e); continue; }
+        if (!m || !assetLevels(*m)) { mc.meshAssetId = base; mc.dirty = true; unbind.push_back(e); continue; }
         if (sameLevels(lod, *m) || !levelsResident(cm, *m)) continue;
         const auto chain = chainOf(*m);
         HE::AutoLodApply::fillLodComponent(lod, base, chain, screen, largestScale(reg, e));
@@ -217,7 +224,7 @@ void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
     for (auto [e, mc] : reg.view<MeshComponent>(entt::exclude<LODComponent>).each())
     {
         const StaticMeshAsset* m = cm.getStaticMesh(mc.meshAssetId);
-        if (m && !m->lods.empty() && levelsResident(cm, *m)) bind.emplace_back(e, mc.meshAssetId);
+        if (m && assetLevels(*m) && levelsResident(cm, *m)) bind.emplace_back(e, mc.meshAssetId);
     }
     for (const auto& [e, base] : bind)
     {

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <vector>
 #include "Types/Defines.h"
@@ -91,6 +92,10 @@ HE_API std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm);
 HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out);
 // The source triangle/vertex counts from the chunk's head, without decoding the rest.
 HE_API bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices);
+
+// Set by a renderer whose cluster LOD path runs (gpu-driven step 12): a mesh with a DAG then draws its cut at every
+// distance, so LODSystem::bindAssetLevels gives it no discrete levels (they would swap the mesh for one without a DAG).
+HE_API std::atomic<bool>& clusterLodActive();
 
 // Octahedral normal to/from two unsigned kClusterNormalBits values.
 HE_API void octEncode(const float n[3], uint32_t out[2]);
