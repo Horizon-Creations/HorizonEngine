@@ -812,7 +812,7 @@ private:
 	void* m_shadowInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
 	// GPU-driven casters (gpu-driven step 7, HE_GPU_CULL=1): the cull kernel over the GPU scene table, which writes the
 	// instanced pipeline's mvp lists per mesh bucket and their indirect arguments. Null = the CPU cull for everything.
-	void* m_shadowCullPso     = nullptr; // id<MTLComputePipelineState>, shadowCullKernel
+	void* m_instanceCullPso     = nullptr; // id<MTLComputePipelineState>, shadowCullKernel
 	// One depth layer of the shadow pass (a cascade or a local light's view), prepared
 	// before any layer is encoded (EncodeShadowMap): its own cull, sort and runs, so the
 	// layers prepare side by side, then per run the mesh and the ring slice its products
@@ -834,7 +834,7 @@ private:
 	std::vector<ShadowView> m_shadowViews;
 	// The GPU cull's per-frame bucket list (step 7): bucket of each static mesh instance (~0 = not the GPU's), one bucket per
 	// mesh, and the instances the CPU still culls and draws (Masked casters, meshes not resident).
-	struct ShadowGpuCull
+	struct GpuCullBuckets
 	{
 		std::vector<uint32_t> bucketOf, bucketOfMesh, bucketMesh, bucketCount, cpuPrefix;
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
@@ -843,11 +843,18 @@ private:
 		void*    outBuf[3] = {};              // id<MTLBuffer> (retained, private), the kernel's mvp lists, used in turn
 		size_t   outCap[3] = {};
 		uint32_t outSlot   = 0;
+		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
+		uint64_t verifyFrame = 0;
+		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
 		void     release();                   // drops the buffers, back to an empty state
 	};
-	ShadowGpuCull m_shadowGpu;
+	GpuCullBuckets m_shadowGpu;
+	// Culls gc's buckets for every view (planes of cullViewProj[v]) and writes per visible instance `stride` matrices,
+	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
+	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.
+	void* EncodeInstanceCull(void* cmdBuf, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+	                         const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName, const char* what);
 	uint64_t      m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (UploadGpuScene)
-	uint64_t      m_frameIndexForVerify = 0;
 	int   m_shadowSize     = HE::kShadowMapResolution;
 	// The project's directional-shadow settings (SetShadowSettings). Distance /
 	// count / lambda go to m_extractor as they arrive; a resolution change

@@ -472,11 +472,12 @@ vertex float4 vertexShadowInstanced(uint vid [[vertex_id]],
 	return mvps[iid] * float4(float3(verts[vid].position), 1.0);
 }
 
-// GPU-driven shadow casters (gpu-driven step 7): the static mesh entities straight from the GPU scene table
-// (HE::GpuInstance, 144 bytes). shadowCullKernel tests every (instance, view) against the view's six planes, the
-// test of Frustum::intersects, and appends a visible instance's lightClip * model to its mesh bucket's slice of the
-// view's list, counting it into the bucket's indexed-indirect arguments. vertexShadowInstanced draws that list as it
-// draws a CPU run: [[instance_id]] runs from the bucket's base instance (the slice start).
+// GPU-driven culling (gpu-driven step 7): the static mesh entities straight from the GPU scene table (HE::GpuInstance,
+// 144 bytes). instanceCullKernel tests every (instance, view) against the view's six planes, the test of
+// Frustum::intersects, and appends a visible instance to its bucket's slice of the view's list, counting it into the
+// bucket's indexed-indirect arguments. A slot is what the instanced pipeline of the pass reads per instance: stride 1,
+// clip * model (vertexShadowInstanced); stride 2, {clip * model, model} (vertexMainInstanced, the G-buffer's). The
+// draw reads it as it reads a CPU run: [[instance_id]] runs from the bucket's base instance (the slice start).
 struct HeGpuInstance {
 	float4 world[3];
 	float4 prevWorld[3];
@@ -484,9 +485,9 @@ struct HeGpuInstance {
 	packed_float3 boundsMax; uint materialId;
 	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
 };
-struct HeCullDims { uint instances; uint buckets; uint views; uint pad; };
+struct HeCullDims { uint instances; uint buckets; uint views; uint stride; };
 
-kernel void shadowCullKernel(const device HeGpuInstance* inst    [[buffer(0)]],
+kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]],
                              const device uint*          bucketOf [[buffer(1)]],
                              const device float4*        planes  [[buffer(2)]],
                              device atomic_uint*         args    [[buffer(3)]],
@@ -535,7 +536,9 @@ kernel void shadowCullKernel(const device HeGpuInstance* inst    [[buffer(0)]],
 		{
 			const uint base = atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed);
 			const float4x4 model = transpose(float4x4(inst[i].world[0], inst[i].world[1], inst[i].world[2], float4(0.0, 0.0, 0.0, 1.0)));
-			outMvp[v * dims.instances + base + first + rank] = clips[v] * model;
+			const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
+			outMvp[slot] = clips[v] * model;
+			if (dims.stride == 2u) outMvp[slot + 1u] = model;
 			pending = false;
 		}
 	}
@@ -7674,7 +7677,7 @@ void MetalRenderer::Shutdown()
 	if (m_shadowDepthState) { CFBridgingRelease(m_shadowDepthState); m_shadowDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
-	if (m_shadowCullPso)     { CFBridgingRelease(m_shadowCullPso);     m_shadowCullPso     = nullptr; }
+	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
 	if (m_shadowDepthTex)  { CFBridgingRelease(m_shadowDepthTex);  m_shadowDepthTex = nullptr; }
 	if (m_localShadowTex)  { CFBridgingRelease(m_localShadowTex);  m_localShadowTex = nullptr; }
 	if (m_noDepthState)    { CFBridgingRelease(m_noDepthState);    m_noDepthState = nullptr; }
@@ -8048,11 +8051,119 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 	meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
 }
 
-void MetalRenderer::ShadowGpuCull::release()
+void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+                                        const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName,
+                                        const char* what)
+{
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+	const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
+	gc.curOut = nullptr;
+	if (!m_instanceCullPso || !gc.gpuBucketOf || B == 0 || V == 0 || nPrefix == 0) return nullptr;
+	const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+	// A fresh shared buffer per frame for the arguments (V*B*20 bytes: the counts start at 0 each frame).
+	id<MTLBuffer> gpuArgs = [device newBufferWithLength:std::max<size_t>(size_t(V) * B * 20, 20) options:MTLResourceStorageModeShared];
+	if (!gpuArgs) return nullptr;
+	uint32_t* a = static_cast<uint32_t*>(gpuArgs.contents);
+	uint32_t base = 0;
+	for (uint32_t b = 0; b < B; ++b)
+	{
+		const HE::GpuMeshEntry& me = meshes[gc.bucketMesh[b]];
+		for (uint32_t v = 0; v < V; ++v)
+		{
+			uint32_t* x = a + (size_t(v) * B + b) * 5;
+			x[0] = me.indexCount; x[1] = 0; x[2] = me.firstIndex; x[3] = static_cast<uint32_t>(me.baseVertex); x[4] = base;
+		}
+		base += gc.bucketCount[b];
+	}
+	std::vector<glm::vec4> planes(size_t(V) * 6);
+	for (uint32_t v = 0; v < V; ++v)
+	{
+		const Frustum fr = Frustum::fromViewProj(cullViewProj[v]);
+		for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
+	}
+	void* planeBuf = nullptr; size_t planeOff = 0;
+	void* clipBuf  = nullptr; size_t clipOff  = 0;
+	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
+	    || !UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff))
+		return nullptr;
+	// The kernel's output lives in buffers of its own, GPU-only, three in turn: a GPU write into the shared upload ring
+	// would make every later pass of the frame that reads any slice of that chunk wait for the kernel.
+	const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * stride * sizeof(glm::mat4), 64);
+	void*& ob = gc.outBuf[gc.outSlot];
+	if (ob && gc.outCap[gc.outSlot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
+	if (!ob)
+	{
+		id<MTLBuffer> nb = [device newBufferWithLength:outLen options:MTLResourceStorageModePrivate];
+		if (nb) { nb.label = @"HE instance cull list"; ob = (void*)CFBridgingRetain(nb); gc.outCap[gc.outSlot] = outLen; }
+	}
+	if (!ob) return nullptr;
+	gc.curOut  = ob;
+	gc.outSlot = (gc.outSlot + 1) % 3;
+
+	struct { uint32_t instances, buckets, views, stride; } dims{ nPrefix, B, V, stride };
+	// Its own GPU timer bucket in a detailed capture, like the fog's compute passes.
+	MTLComputePassDescriptor* cpd = [MTLComputePassDescriptor computePassDescriptor];
+	if (m_ft.stage && m_ft.sampleBuf)
+		if (@available(macOS 11.0, *))
+		{
+			const uint32_t t = ftBeginMulti(timerName);
+			if (t != kInvalidSlot)
+			{
+				MTLComputePassSampleBufferAttachmentDescriptor* sa = cpd.sampleBufferAttachments[0];
+				sa.sampleBuffer              = (__bridge id<MTLCounterSampleBuffer>)m_ft.sampleBuf;
+				sa.startOfEncoderSampleIndex = t;
+				sa.endOfEncoderSampleIndex   = t + 1;
+			}
+		}
+	id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoderWithDescriptor:cpd];
+	id<MTLComputePipelineState> pso = (__bridge id<MTLComputePipelineState>)m_instanceCullPso;
+	[ce setComputePipelineState:pso];
+	[ce setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:0];
+	[ce setBuffer:(__bridge id<MTLBuffer>)gc.gpuBucketOf offset:0 atIndex:1];
+	[ce setBuffer:(__bridge id<MTLBuffer>)planeBuf offset:planeOff atIndex:2];
+	[ce setBuffer:gpuArgs offset:0 atIndex:3];
+	[ce setBuffer:(__bridge id<MTLBuffer>)ob offset:0 atIndex:4];
+	[ce setBytes:&dims length:sizeof(dims) atIndex:5];
+	[ce setBuffer:(__bridge id<MTLBuffer>)clipBuf offset:clipOff atIndex:6];
+	const NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
+	[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+	[ce endEncoding];
+	// HE_GPU_CULL_VERIFY: the kernel's visible count per view against the CPU culler's, once the frame is done.
+	static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+	if (verify)
+	{
+		std::vector<uint32_t> expect(V, 0);
+		for (uint32_t v = 0; v < V; ++v)
+		{
+			std::vector<uint8_t> vis;
+			CullObjects(cullViewProj[v], vis);
+			for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++expect[v];
+		}
+		const uint64_t frame = gc.verifyFrame++;
+		const std::string label = what;
+		[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer>) {
+			const uint32_t* r = static_cast<const uint32_t*>(gpuArgs.contents);
+			for (uint32_t v = 0; v < V; ++v)
+			{
+				uint32_t got = 0;
+				for (uint32_t b = 0; b < B; ++b) got += r[(size_t(v) * B + b) * 5 + 1];
+				if (got != expect[v] || frame % 120 == 0)
+					HE_LOG_INFO(RHI, "MetalRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
+					            static_cast<unsigned long long>(frame), label.c_str(), v, got, expect[v],
+					            got == expect[v] ? "" : "  MISMATCH");
+			}
+		}];
+	}
+	return (void*)CFBridgingRetain(gpuArgs);
+}
+
+void MetalRenderer::GpuCullBuckets::release()
 {
 	if (gpuBucketOf) CFBridgingRelease(gpuBucketOf);
 	for (void* b : outBuf) if (b) CFBridgingRelease(b);
-	*this = ShadowGpuCull{};
+	*this = GpuCullBuckets{};
 }
 
 void MetalRenderer::ReleaseGpuScene()
@@ -8961,9 +9072,9 @@ void MetalRenderer::EnsureShadowResources()
 		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced shadow pipeline creation failed");
 
 		// GPU-driven casters (step 7): the cull kernel; the instanced pipeline above draws its lists. Optional.
-		id<MTLFunction> cullFn = [lib newFunctionWithName:@"shadowCullKernel"];
+		id<MTLFunction> cullFn = [lib newFunctionWithName:@"instanceCullKernel"];
 		id<MTLComputePipelineState> cpso = cullFn ? [device newComputePipelineStateWithFunction:cullFn error:&error] : nil;
-		if (cpso) m_shadowCullPso = (void*)CFBridgingRetain(cpso);
+		if (cpso) m_instanceCullPso = (void*)CFBridgingRetain(cpso);
 		else HE_LOG_WARN(RHI, "%s", "MetalRenderer: GPU shadow cull pipelines unavailable, the shadow pass culls on the CPU");
 	}
 }
@@ -9154,10 +9265,10 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
 		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 		const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
-		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_shadowCullPso && cascades > 0 && nPrefix > 0
+		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_instanceCullPso && cascades > 0 && nPrefix > 0
 		                  && ginst.size() == nPrefix && m_gpuSceneWalk == m_renderWorld.walkSerial
 		                  && m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
-		ShadowGpuCull& gc = m_shadowGpu;
+		GpuCullBuckets& gc = m_shadowGpu;
 		// The buckets follow the tables: rebuilt when an object, a mesh's residency, a material or the masked switch
 		// changed, else kept with their GPU copy (a kept frame costs nothing here).
 		uint32_t resident = 0;
@@ -9167,7 +9278,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
 		                  || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size());
 		if (!gpuCull && gc.gpuBucketOf) gc.release();   // next use rebuilds
-		auto buildBuckets = [&](ShadowGpuCull& out)
+		auto buildBuckets = [&](GpuCullBuckets& out)
 		{
 			const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
 			out.buckets = 0;
@@ -9194,7 +9305,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
 		if (gpuCull && !rebuild && verifyBuckets)
 		{
-			ShadowGpuCull fresh;
+			GpuCullBuckets fresh;
 			buildBuckets(fresh);
 			if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh)
 				HE_LOG_ERROR(RHI, "MetalRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
@@ -9294,110 +9405,23 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		if (gpuCull && gc.buckets > 0)
 		{
 			HE_PROFILE_SCOPE_N("Metal::ShadowGpuCull");
-			id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
-			const uint32_t V = static_cast<uint32_t>(cascades), B = gc.buckets;
-			const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
-			// A fresh shared buffer per frame for the arguments (V*B*20 bytes: the counts start at 0 each frame).
-			gpuArgs = [device newBufferWithLength:std::max<size_t>(size_t(V) * B * 20, 20) options:MTLResourceStorageModeShared];
-			uint32_t* a = static_cast<uint32_t*>(gpuArgs.contents);
-			uint32_t base = 0;
-			for (uint32_t b = 0; b < B; ++b)
+			std::vector<glm::mat4> cullVp(static_cast<size_t>(cascades)), clips(static_cast<size_t>(cascades));
+			for (int v = 0; v < cascades; ++v)
 			{
-				const HE::GpuMeshEntry& me = meshes[gc.bucketMesh[b]];
-				for (uint32_t v = 0; v < V; ++v)
-				{
-					uint32_t* x = a + (size_t(v) * B + b) * 5;
-					x[0] = me.indexCount; x[1] = 0; x[2] = me.firstIndex; x[3] = static_cast<uint32_t>(me.baseVertex); x[4] = base;
-				}
-				base += gc.bucketCount[b];
+				cullVp[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+				clips[static_cast<size_t>(v)]  = m_shadowViews[static_cast<size_t>(v)].lightClip;
 			}
-			std::vector<glm::vec4> planes(size_t(V) * 6);
-			std::vector<glm::mat4> clips(V);
-			for (uint32_t v = 0; v < V; ++v)
+			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, 1, "ShadowCull", "shadow cascade"))
 			{
-				const Frustum fr = Frustum::fromViewProj(m_shadowViews[v].viewProj);
-				for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
-				clips[v] = m_shadowViews[v].lightClip;
+				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
+				gpuIdxBuf = gc.curOut;
 			}
-			void* planeBuf  = nullptr; size_t planeOff  = 0;
-			void* clipBuf   = nullptr; size_t clipOff   = 0;
-			const bool up = gc.gpuBucketOf
-			             && UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
-			             && UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff);
-			// The kernel's output lives in buffers of its own, GPU-only, three in turn: a GPU write into the shared upload
-			// ring would make every later pass of the frame that reads any slice of that chunk wait for the kernel.
-			const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * sizeof(glm::mat4), 64);
-			void*& ob = gc.outBuf[gc.outSlot];
-			if (ob && gc.outCap[gc.outSlot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
-			if (!ob)
+			static bool loggedOnce = false;
+			if (gpuArgs && !loggedOnce)
 			{
-				id<MTLBuffer> nb = [device newBufferWithLength:outLen options:MTLResourceStorageModePrivate];
-				if (nb) { nb.label = @"HE shadow cull mvp"; ob = (void*)CFBridgingRetain(nb); gc.outCap[gc.outSlot] = outLen; }
-			}
-			gpuIdxBuf = ob; gpuIdxOff = 0;
-			gc.outSlot = (gc.outSlot + 1) % 3;
-			if (!up || !gpuIdxBuf) gpuArgs = nil;
-			else
-			{
-				struct { uint32_t instances, buckets, views, pad; } dims{ nPrefix, B, V, 0 };
-				// Its own GPU timer bucket in a detailed capture ("ShadowCull"), like the fog's compute passes.
-				MTLComputePassDescriptor* cpd = [MTLComputePassDescriptor computePassDescriptor];
-				if (m_ft.stage && m_ft.sampleBuf)
-					if (@available(macOS 11.0, *))
-					{
-						const uint32_t t = ftBeginMulti("ShadowCull");
-						if (t != kInvalidSlot)
-						{
-							MTLComputePassSampleBufferAttachmentDescriptor* sa = cpd.sampleBufferAttachments[0];
-							sa.sampleBuffer              = (__bridge id<MTLCounterSampleBuffer>)m_ft.sampleBuf;
-							sa.startOfEncoderSampleIndex = t;
-							sa.endOfEncoderSampleIndex   = t + 1;
-						}
-					}
-				id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoderWithDescriptor:cpd];
-				id<MTLComputePipelineState> pso = (__bridge id<MTLComputePipelineState>)m_shadowCullPso;
-				[ce setComputePipelineState:pso];
-				[ce setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:0];
-				[ce setBuffer:(__bridge id<MTLBuffer>)gc.gpuBucketOf offset:0 atIndex:1];
-				[ce setBuffer:(__bridge id<MTLBuffer>)planeBuf offset:planeOff atIndex:2];
-				[ce setBuffer:gpuArgs offset:0 atIndex:3];
-				[ce setBuffer:(__bridge id<MTLBuffer>)gpuIdxBuf offset:gpuIdxOff atIndex:4];
-				[ce setBytes:&dims length:sizeof(dims) atIndex:5];
-				[ce setBuffer:(__bridge id<MTLBuffer>)clipBuf offset:clipOff atIndex:6];
-				const NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
-				[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-				[ce endEncoding];
-				// HE_GPU_CULL_VERIFY: the kernel's visible count per cascade against the CPU culler's, once the frame is done.
-				static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
-				if (verify)
-				{
-					std::vector<uint32_t> expect(V, 0);
-					for (uint32_t v = 0; v < V; ++v)
-					{
-						std::vector<uint8_t> vis;
-						CullObjects(m_shadowViews[v].viewProj, vis);
-						for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++expect[v];
-					}
-					const uint64_t frame = m_frameIndexForVerify++;
-					[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer>) {
-						const uint32_t* r = static_cast<const uint32_t*>(gpuArgs.contents);
-						for (uint32_t v = 0; v < V; ++v)
-						{
-							uint32_t got = 0;
-							for (uint32_t b = 0; b < B; ++b) got += r[(size_t(v) * B + b) * 5 + 1];
-							if (got != expect[v] || frame % 120 == 0)
-								HE_LOG_INFO(RHI, "MetalRenderer: GPU shadow cull frame %llu cascade %u: GPU %u, CPU %u%s",
-								            static_cast<unsigned long long>(frame), v, got, expect[v], got == expect[v] ? "" : "  MISMATCH");
-						}
-					}];
-				}
-				static bool loggedOnce = false;
-				if (!loggedOnce)
-				{
-					loggedOnce = true;
-					HE_LOG_INFO(RHI, "MetalRenderer: shadow cascades cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
-					            nPrefix, B, gc.cpuPrefix.size());
-				}
+				loggedOnce = true;
+				HE_LOG_INFO(RHI, "MetalRenderer: shadow cascades cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+				            nPrefix, gc.buckets, gc.cpuPrefix.size());
 			}
 		}
 
