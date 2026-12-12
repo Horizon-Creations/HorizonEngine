@@ -848,8 +848,8 @@ private:
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
 		bool     masked  = false;             // built with Masked casters apart
 		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
-		static constexpr uint32_t kRings = 4;  // passes that may cull one bucket set per frame (camera: G-buffer, velocity,
-		                                       // GI pre-pass, Hi-Z phase 1), each with three lists for the frames in flight
+		static constexpr uint32_t kRings = 5;  // passes that may cull one bucket set per frame (camera: G-buffer, velocity,
+		                                       // GI pre-pass, Hi-Z phase 1, SSAO pre-pass), three lists each (frames in flight)
 		void*    outBuf[kRings * 3] = {};     // id<MTLBuffer> (retained, private), the kernel's lists
 		size_t   outCap[kRings * 3] = {};
 		uint32_t outSlot[kRings]    = {};

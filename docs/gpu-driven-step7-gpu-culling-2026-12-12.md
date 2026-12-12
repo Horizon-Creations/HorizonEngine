@@ -174,14 +174,34 @@ Velocity and the GI pre-pass stay frustum-only (their depth test hides the extra
 current-frame depth). Shadows stay frustum-only. The kernel lists rotate per ring now (4 rings x 3).
 Verify: mode 1/2 report GPU <= CPU frustum count (MISMATCH only when more).
 
-Verified: occluder witness (`W.hescene.occ`, a 10 x 8 m slab over the built-in field): 33 of 464 culled, 55
-occluders in phase 1. Hi-Z on vs off (both GPU, occlusion setting on vs off): the only pixels > 8 are those the CPU
-`OcclusionCuller` changes on the fir trees by itself (same 7 pixels with `HE_GPU_CULL=0`) plus one of the GPU run
-noise; verify on and off alike. First frame (no history): counts 0 = 0 during load. Not tested: a moving camera
-(the witness camera is fixed; the frame-to-frame logic is history-independent by construction).
-Measured, scene d (nothing occluded, free GPU): without the occluder size rule the depth pass cost +6.9 ms (a second
-geometry pass of 100k meshes); with it gpu_p50 14.41 -> 14.70 ms. cpu_p50 9.9 -> 11.3 ms comes with the occlusion
-setting itself (the camera cull no longer runs on a worker beside the shadow views).
+The box rectangle keeps one pixel of margin on each side (as `OcclusionCuller` does): without it one pixel of
+the witness lost an object seen at its very edge.
+
+**SSAO pre-pass gap (found while checking 7d).** In the tile mode SSAO runs before the single pass with its own
+geometry pre-pass, which drew the CPU list and so handed the prefix back to the CPU every frame
+(`CameraPrefixToCpu`): the CPU camera cull drop of 7c was never active there. The pre-pass now culls the buckets
+itself (ring 4, `{mvp, modelView}` plain or the model for the MRT reflection variant) and draws them indirect. The 7
+pixels that "occlusion on" changed in the occluder witness were this: the CPU `OcclusionCuller`'s list in the AO
+pre-pass (same 7 with `HE_GPU_CULL=0`).
+
+Verified (game witness, `W.hescene.occ` = built-in field + a 10 x 8 m slab, and `W.hescene.builtin`):
+* Hi-Z on vs off: 60 px differ, max 5 (slab); 102 px, max 6 (no slab): GPU noise level, nothing > 8.
+  30 of 464 culled by Hi-Z with the slab; verify: no MISMATCH, SSAO pre-pass counts equal the CPU's.
+* Hand-back per frame gone (temporary log, removed); `HE_GPU_CULL=0` occlusion on vs off: 0 px.
+* Worst-case stale history (a temporary hook filled `visBuf` with ones every frame, removed): same image as fresh
+  history. The history only picks occluders, which are real geometry of this frame.
+* Raster state: the G-buffer sets no cull mode, nor does the depth pass; `vertexShadowInstanced` is a plain mvp.
+Not tested: a moving camera on hardware (history-independent by construction, see above).
+
+Measured, scene d (free GPU, nothing occluded there; cpu/gpu p50 ms):
+| | occlusion off | occlusion on |
+|---|---|---|
+| `HE_GPU_CULL=0` | 11.72 / 14.74 | 13.68 / 14.74 |
+| `HE_GPU_CULL=1` | 8.68 / 14.51 | 8.89 / 14.76 |
+Without the occluder size rule (1/20 of the screen) the depth pass cost +6.9 ms GPU (a second geometry pass of
+100k small meshes). Only the cost is measured: scene d hides nothing, so the gain is untested beyond the witness count.
+Limits: a field of only small objects gets no occluders; the editor's viewport and game view at different sizes
+would recreate the Hi-Z textures per call (one view per frame today).
 
 ## Handoff
 

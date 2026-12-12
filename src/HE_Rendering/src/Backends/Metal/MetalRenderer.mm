@@ -519,9 +519,9 @@ static bool heHizVisible(float3 bmin, float3 bmax, float4x4 vp, texture2d<float,
 		lo = min(lo, n.xy); hi = max(hi, n.xy); zNear = max(zNear, n.z);
 	}
 	const float2 size = float2(float(d.hizW), float(d.hizH));
-	// NDC y up, texture rows down.
-	const float2 p0 = clamp(float2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5), 0.0, 1.0) * size;
-	const float2 p1 = clamp(float2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5), 0.0, 1.0) * size;
+	// NDC y up, texture rows down; one pixel of margin on each side, as OcclusionCuller keeps.
+	const float2 p0 = clamp(float2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5) * size - 1.0, 0.0, size);
+	const float2 p1 = clamp(float2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5) * size + 1.0, 0.0, size);
 	const float ext = max(p1.x - p0.x, p1.y - p0.y);
 	const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), d.hizLevels - 1u);
 	const uint2 dim = uint2(max(d.hizW >> L, 1u), max(d.hizH >> L, 1u));
@@ -16164,11 +16164,31 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 		}
 		else
 		{
-		CameraPrefixToCpu();   // this pre-pass rasterizes the CPU list
 		// Forward reflections extend the pre-pass to MRT (oct normal + NDC
 		// depth alongside the view position) — see reflPosFragment.
 		const bool mrt = m_fwdReflPrepassWanted && m_reflPosPipeline
 		              && m_reflNormTex && m_reflDepthTex;
+		void* const instPipeline = mrt ? m_reflPosInstancedPipeline : m_ssaoPosInstancedPipeline;
+		// The camera's GPU buckets (step 7), culled before the pass opens: per instance {mvp, modelView} (plain) or the
+		// model (MRT), what the instanced pipeline reads. Their objects (static meshes, all AO contributors) leave the
+		// CPU list. The tile mode runs this pre-pass every frame before its single pass.
+		id<MTLBuffer> aoArgs = nil;
+		void*         aoOut  = nullptr;
+		const std::vector<uint32_t>* aoList = &m_sortedIndices;
+		if (instPipeline && metalInstancingEnabled() && UpdateCameraGpuBuckets())
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * view },
+			                                 mrt ? std::vector<glm::mat4>{ glm::mat4(1.0f) } : std::vector<glm::mat4>{ viewProj, view },
+			                                 mrt ? 1 : 2, "SSAOPrepassCull", "SSAO pre-pass", /*ring=*/4))
+			{
+				aoArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				aoOut  = m_cameraGpu.curOut;
+				const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+				m_gbSorted.clear();
+				for (const uint32_t idx : m_sortedIndices)
+					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+				aoList = &m_gbSorted;
+			}
+		if (!aoArgs) CameraPrefixToCpu();   // this pre-pass rasterizes the CPU list
 		MTLRenderPassDescriptor* pp = [MTLRenderPassDescriptor renderPassDescriptor];
 		pp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ssaoPosTex;
 		pp.colorAttachments[0].loadAction  = MTLLoadActionClear;
@@ -16192,17 +16212,16 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 		ftAttachStart((__bridge void*)pp, ssaoBase);
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 		void* const plainPipeline = mrt ? m_reflPosPipeline : m_ssaoPosPipeline;
-		// The instanced twin of whichever pre-pass runs. Plain: {mvp, modelView}
+		// instPipeline: the instanced twin of whichever pre-pass runs. Plain: {mvp, modelView}
 		// per instance — the loop's own CPU products, so the frame is bit-
 		// identical. MRT (library variant): the model alone per instance, the
 		// camera pair as the uniform block, products in the shader.
-		void* const instPipeline  = mrt ? m_reflPosInstancedPipeline : m_ssaoPosInstancedPipeline;
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plainPipeline];
 		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
 		// Same-mesh runs → one instanced draw each; a run of one stays on the
 		// plain pipeline. HE_MTL_INSTANCING=0 is the A/B switch, as everywhere.
-		m_prepassBatches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
-		RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
+		m_prepassBatches.useSpans = aoArgs ? false : RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
+		RenderSorter::batchDepthRuns(m_renderWorld, *aoList,
 		                             RenderSorter::DepthFilter::AoContributors,
 		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = instPipeline && metalInstancingEnabled();
@@ -16278,6 +16297,26 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
 				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}, "PrepassLoop", /*serial=*/true);
+		}
+		if (aoArgs)
+		{
+			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)instPipeline];
+			if (mrt)
+			{
+				HE::MaterialShaderLibrary::ReflPrepassInstUniforms cu;
+				std::memcpy(cu.viewProj, glm::value_ptr(viewProj), sizeof(cu.viewProj));
+				std::memcpy(cu.view,     glm::value_ptr(view),     sizeof(cu.view));
+				[enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+			}
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)aoOut offset:0 atIndex:5];
+			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+				                 indexType:MTLIndexTypeUInt32
+				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				         indexBufferOffset:0
+				            indirectBuffer:aoArgs
+				      indirectBufferOffset:size_t(b) * 20];
 		}
 		// The tile landscape's ground: occludes and is occluded like the meshes (and feeds the forward reflections' targets).
 		EncodeLandscapePass((__bridge void*)enc, viewProj, mrt ? 3 : 2, view);
