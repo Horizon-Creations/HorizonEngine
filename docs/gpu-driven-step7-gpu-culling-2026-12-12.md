@@ -148,11 +148,18 @@ and the GI pass returns early: a test-setup trap, not a bug. All scene d numbers
 Measured (scene d, 2 alternating pairs, contaminated GPU): cpu_p50 23.1 / 22.3 -> 20.1 / 16.1 ms, gpu_p50
 23.3 / 22.6 -> 21.0 / 20.4 ms, fps 44 / 35 -> 50 / 49.
 
+## Clean-GPU measurement (step 7 as of 5d0f06827)
+
+Scene d (100k static meshes, the auto-framed camera, whole field in view), editor, 3 alternating pairs, nothing else on
+the GPU: cpu_p50 11.80 / 12.05 / 11.83 -> 9.84 / 9.85 / 9.79 ms, gpu_p50 14.75 / 14.75 / 14.73 -> 14.40 / 14.41 /
+14.39 ms, fps 67.6 / 67.8 / 68.1 -> 69.3 / 69.1 / 68.9. The CPU gain is the culling and the per-object draws gone;
+the frame is now GPU-bound, so fps moves little.
+
 ## Handoff
 
 Next steps in order:
 1. 7d on Metal: two-pass Hi-Z occlusion in `instanceCullKernel` (last frame's depth pyramid, then the newly visible).
-   Then 7e Vulkan. Clean-GPU measurement of 6e/7 once the simulator games are gone.
+   Then 7e Vulkan. (Clean-GPU measurements of 6e and 7 are done, see above and the step 6 doc.)
    7c is done: every camera consumer of `m_sortedIndices` (G-buffer, velocity, GI pre-pass) has its GPU route, the
    others (SSAO forward pre-pass, forward scene) hand the prefix back via `CameraPrefixToCpu`.
 2. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after 7b-7d match pixels and the CPU gate holds.

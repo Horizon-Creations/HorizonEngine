@@ -123,9 +123,12 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   outputs, a warning per output; they are stripped now). `test_material_graph` "Shadow mask variant",
   `test_rendergraph` "batchDepthCasters with maskedApart".
   Ring full forced (temporary `HE_DBG_MASKFULL`, removed): Vulkan frame identical to the solid one.
-- 6e cost, NOT measured cleanly yet: two iOS-simulator games held the GPU at 92 to 99 % during the runs. Contaminated
-  Metal numbers: GPU 59.1 ms solid, 80.1 ms masked, 60.0 ms with the cut pipeline but no discard, so the cost is the
-  alpha test (early-Z off for those fragments), not the pipelines. Redo on a free GPU before calling it done.
+- 6e cost on a free GPU (fir witness, game, Metal, 2 alternating pairs, HE_PROFILE_DETAILED): Shadow pass 2.64 ms
+  solid vs 10.6 ms masked, whole frame 20.1 vs 28.0 ms GPU. The cost is the discard itself: the same cut pipeline
+  with the discard removed (temporary hook) measures 2.66 ms, as solid. Drawing the masked casters front-to-back or
+  back-to-front in light space (temporary hook) changes nothing (10.57 to 10.59 ms). The mask fragment is one
+  texture read and the test, nothing else. Kept as it is: a cheaper look (far cascades solid, a blurrier mip) would be
+  a visible change. `HE_SHADOW_MASKED=0` remains the switch for a project that wants the 8 ms back.
 
 ## Open on Windows and the PC backends
 
@@ -149,9 +152,8 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 ## Handoff
 
 Next steps in order:
-1. 6e cost on a free GPU (`HE_SHADOW_MASKED=0/1`, `scratchpad/pm.py`): if the alpha test costs much, draw only
-   cascades 0-1 masked and the far ones solid is NOT allowed (visible pop); look at a cheaper mask (mip-biased
-   sample) instead.
+1. 6e cost: measured (see above, +8 ms Shadow on the fir witness, the discard itself). A project-level switch next
+   to the env var would let a game choose; not built (nobody asked).
 2. Vulkan material pipelines off the frame (the classic and the bindless twin both build in the frame there; no
    witness frame shows it yet, a scene with many new materials would).
 3. Bake the bindless twin into the pak with the others (`MaterialShaderBake`) once the switch becomes the default.
