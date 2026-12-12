@@ -9260,7 +9260,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			}
 			// Masked casters (step 6e), one object at a time: per slot, a Masked material through its mask pipeline with
 			// {mvp, model} per instance (the material's instanced vertex, WPO included), an opaque slot through the plain
-			// instanced depth pipeline. A slot whose mask pipeline is still compiling is not drawn yet, like its G-buffer draw.
+			// instanced depth pipeline. A slot whose mask pipeline is still compiling casts solid meanwhile (never nothing).
 			bool maskBindsDone = false;
 			for (const uint32_t idx : sv.batches.masked)
 			{
@@ -9288,7 +9288,6 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					for (size_t p = 0; p < nParts; ++p)
 					{
 						const MaskMat& mat = maskMat(parts[p].mat);
-						if (mat.pending) continue;
 						const NSUInteger iOff = (NSUInteger)mesh->geo.ibOffset + parts[p].range.offset;
 						if (!mat.pso)
 						{

@@ -65,7 +65,9 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   G-buffer draw), an opaque slot through the plain instanced depth pipeline. Metal: `GetOrBuildMaterialPipeline(...,
   shadow)` (depth-only descriptor, own key). Vulkan: same flag (`m_shadowPass`, LESS, dynamic depth bias, no colour);
   its material descriptor sets come from this frame's pool and ring, which the shadow pass now starts when it runs
-  first (DrawScene then leaves them). GL: the instanced G-buffer program form of the cut source, own key.
+  first (DrawScene then leaves them); one ring slot per layer and (material, params), since U holds only the layer's
+  matrix; a full ring or a pipeline still building casts the slot solid, never nothing (Metal likewise while pending).
+  GL: the instanced G-buffer program form of the cut source, own key.
 
 - `test_gpu_scene`: class function, table fill (section-only material, params padded with 0, texture id ↔ uuid,
   non-resident material = 0), no upload on an unchanged frame, one entry on a param edit, late material arrival.
@@ -118,6 +120,8 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   700 frames and a 1800-frame travel: only MoltenVK's usual feature note (the cut source first declared the G-buffer
   outputs, a warning per output; they are stripped now). `test_material_graph` "Shadow mask variant",
   `test_rendergraph` "batchDepthCasters with maskedApart".
+  Ring full forced (temporary `HE_DBG_MASKFULL`, removed): Vulkan frame identical to the solid one. Known difference:
+  the mask's `U.color` (Vertex Color node) is white in the shadow, the G-buffer passes base colour times instance tint.
 - 6e cost, NOT measured cleanly yet: two iOS-simulator games held the GPU at 92 to 99 % during the runs. Contaminated
   Metal numbers: GPU 59.1 ms solid, 80.1 ms masked, 60.0 ms with the cut pipeline but no discard, so the cost is the
   alpha test (early-Z off for those fragments), not the pipelines. Redo on a free GPU before calling it done.

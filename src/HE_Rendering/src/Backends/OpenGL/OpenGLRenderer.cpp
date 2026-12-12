@@ -13756,7 +13756,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			// twig card casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
 			static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
 #if defined(HE_HAVE_SHADERC)
-			const bool maskedApart = maskedWanted && m_contentManager && m_instanceVBO;
+			const bool maskedApart = maskedWanted && m_contentManager && m_instanceVBO && m_depthInstancedProgram;
 #else
 			const bool maskedApart = false;
 #endif
@@ -13862,7 +13862,6 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						const MaskMatGL& mm = maskMat(p.mat);
 						if (!mm.prog)
 						{
-							if (!m_depthInstancedProgram) continue;
 							glUseProgram(m_depthInstancedProgram);
 							glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(vp));
 							glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.count), GL_UNSIGNED_INT, off,

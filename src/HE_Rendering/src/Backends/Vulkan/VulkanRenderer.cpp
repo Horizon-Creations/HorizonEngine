@@ -11160,7 +11160,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a twig card
     // casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
     static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
-    const bool maskedApart = maskedWanted && m_matReady && m_contentManager && m_instCur.mapped;
+    const bool maskedApart = maskedWanted && m_matReady && m_contentManager && m_instCur.mapped
+                           && m_shadowInstancedPipeline != VK_NULL_HANDLE;
     if (maskedApart) { HE_PROFILE_SCOPE_N("Vk::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
     for (int v = 0; v < nCascades + nLocalViews; ++v)
     {
@@ -11229,6 +11230,9 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // instanced vertex, WPO included: U.mvp = the layer's clip, the model per instance), an opaque slot through the plain
     // instanced depth pipeline. The material set is the G-buffer draw's binding for binding (0..9; the cut fragment uses
     // nothing else), its U/HeParams in this frame's ring.
+    // The ring slot a layer's material draws share: U holds only the layer's matrix (the model comes per instance), so
+    // one slot per (material, params) and layer, not per draw. Cleared per layer.
+    std::unordered_map<uint64_t, uint32_t> layerSlots;
     auto drawMasked = [&](const RenderObject& obj, const glm::mat4& clip) -> bool
     {
         const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
@@ -11266,24 +11270,32 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             for (const Part& p : parts)
             {
                 const MaskMatVk& mm = maskMat(p.mat);
-                if (mm.pipe == VK_NULL_HANDLE)
+                const std::vector<float>& params = !obj.paramOverride.empty() ? obj.paramOverride : mm.params;
+                const uint64_t slotKey = std::hash<HE::UUID>{}(p.mat) * 31u ^ reinterpret_cast<uint64_t>(params.data());
+                uint32_t i = ~0u;
+                if (mm.pipe != VK_NULL_HANDLE)
                 {
-                    if (m_shadowInstancedPipeline == VK_NULL_HANDLE) continue;
+                    if (auto hit = layerSlots.find(slotKey); hit != layerSlots.end()) i = hit->second;
+                    else if (m_matDrawCursor[m_currentFrame] < k_matMaxDraws)
+                    {
+                        i = m_matDrawCursor[m_currentFrame]++;
+                        layerSlots.emplace(slotKey, i);
+                        struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; };
+                        static_assert(sizeof(UBlock) == 176, "U block must be std140 176 B");
+                        const UBlock ub{ clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+                        std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, &ub, sizeof(ub));
+                        float padded[HE::kMatParamFloats] = { 0.0f };
+                        std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+                        std::memcpy(static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, padded, sizeof(padded));
+                    }
+                }
+                if (i == ~0u)
+                {
+                    // No mask pipeline (opaque slot, or not built), or the ring is full: the slot casts solid, never nothing.
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
                     vkCmdDrawIndexed(cmd, p.count, take, p.start, 0, 0);
                     continue;
                 }
-                uint32_t& cursor = m_matDrawCursor[m_currentFrame];
-                if (cursor >= k_matMaxDraws) continue;
-                const uint32_t i = cursor++;
-                struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; };
-                static_assert(sizeof(UBlock) == 176, "U block must be std140 176 B");
-                const UBlock ub{ clip, obj.transform, glm::vec4(1.0f), glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
-                std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, &ub, sizeof(ub));
-                float padded[HE::kMatParamFloats] = { 0.0f };
-                const std::vector<float>& params = !obj.paramOverride.empty() ? obj.paramOverride : mm.params;
-                std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-                std::memcpy(static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, padded, sizeof(padded));
                 // heTex0 as in the G-buffer draw: an override material's own texture (white without one), else the mesh's.
                 VkImageView tex0 = m_whiteAlbedoView;
                 if (mm.ovr) { if (mm.ovr->view) tex0 = mm.ovr->view; }
@@ -11371,6 +11383,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             });
         }
         bool maskedDrawn = false;
+        layerSlots.clear();
         for (const uint32_t idx : view.batches.masked) maskedDrawn |= drawMasked(m_renderWorld.objects[idx], clip);
         if (maskedDrawn)
         {
