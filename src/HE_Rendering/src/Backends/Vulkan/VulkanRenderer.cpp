@@ -5303,7 +5303,13 @@ VkPipeline VulkanRenderer::GetOrBuildLandscapeMaterialPipeline(uint64_t hash, co
         stages[0].sType = stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module = vs; stages[0].pName = "main";
         stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fs; stages[1].pName = "main";
-        VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };   // none: gl_VertexIndex
+        // The grid from gl_VertexIndex; the patch per instance at binding 1 (gpu-driven 8e).
+        VkVertexInputBindingDescription patchBind{};
+        VkVertexInputAttributeDescription patchAttr[3]{};
+        HE::VulkanLandscape::patchInstanceInput(patchBind, patchAttr);
+        VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+        vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &patchBind;
+        vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = patchAttr;
         VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
         VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -15660,7 +15666,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             // back as after every material draw (see below).
                             if (bindMatSlot(matPipe, viewProj, glm::mat4(1.0f)))
                             {
-                                m_landscape->drawPatches(cmd, m_lsMatPipelineLayout, *lsDraw);
+                                m_landscape->drawPatches(cmd, *lsDraw);
                                 lsDrawn = true;
                             }
                             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);

@@ -35,14 +35,8 @@ struct alignas(16) Globals
 	float   aux0[16];
 	float   aux1[16];
 };
-struct alignas(16) PatchData
-{
-	int32_t patch[4];
-	float   patchPos[4];
-	float   morph[4];
-};
 static_assert(sizeof(Globals) == 64 + 4 * 16 + 16 + 8 * 16 + 16 * 16 + 12 * 16 + 5 * 16 + 2 * 64, "LsGlobals: the MSL struct and this one have to be the same size");
-static_assert(sizeof(PatchData) == 48, "LsPatch: the MSL struct and this one have to be the same size");
+static_assert(sizeof(LandscapePatchInstance) == 48, "LsPatch: the MSL struct and the instance data have to be the same size");
 
 constexpr NSUInteger kBuf = 20, kPatchBuf = 21;      // constant buffers (vertex: 20, 21; fragment: 20)
 constexpr NSUInteger kTex = 20;                       // first texture index (vertex: 20-22; fragment: 20-30, 27-29 = the albedo, normal and mask arrays, 30 = the baked far image)
@@ -60,6 +54,12 @@ struct MetalLandscape::Impl
 	id<MTLTexture> farAlbedo = nil;   // the baked far image (sRGB8 + A, mipped), fragment texture 30; nil = the world has none
 	id<MTLTexture> noArray = nil;   // bound at 27 when there is no albedo array: the shader does not read it, Metal wants something there
 	std::shared_ptr<const LandscapeRenderStatic> world;
+	// The patches' instance data (buildLandscapePatchDraws), appended per encode. shortcut: no fence, the ring is far larger than
+	// the frames in flight write (~10 passes x ~200 patches x 48 B = ~100 KB a frame); a world with ~40x that many patches needs one.
+	id<MTLBuffer> patchRing = nil;
+	NSUInteger patchRingAt = 0;
+	std::vector<LandscapePatchInstance> patchInst;
+	std::vector<LandscapePatchDraw> patchDraws;
 	uint64_t coarseRevision = 0;   // the coarse world's state the images hold
 	Stats stats;
 	bool ok = false;
@@ -362,43 +362,25 @@ void MetalLandscape::encode(void* renderEncoder, const LandscapeRenderFrame& f, 
 		[enc setFragmentTexture:m.farAlbedo ? m.farAlbedo : m.coarseWeights[0] atIndex:kTex + 10];   // no far image: any 2D texture, the shader does not read it
 		}
 
-		const uint32_t total = w.quadrantFirst[3] + w.quadrantCount[3];
-		// HE_LANDSCAPE_SKIRTS=0: landscape_gpu_check's control (read each call: the check switches it between two frames).
-		const char* skirtEnv = std::getenv("HE_LANDSCAPE_SKIRTS");
-		const bool skirts = !(skirtEnv && *skirtEnv == '0');
-		for (const LandscapeRenderPatch& p : f.patches)
+		// One instanced draw per index range (gpu-driven step 8e): the patches' 48 bytes per instance from the ring, base instance
+		// = the range's first (instance_id counts from it).
+		buildLandscapePatchDraws(w, f.patches, m.patchInst, m.patchDraws);
+		const NSUInteger bytes = m.patchInst.size() * sizeof(LandscapePatchInstance);
+		constexpr NSUInteger kRing = 4u << 20;
+		if (bytes == 0 || bytes > kRing) return;
+		if (!m.patchRing) m.patchRing = [m.device newBufferWithLength:kRing options:MTLResourceStorageModeShared];
+		if (m.patchRingAt + bytes > kRing) m.patchRingAt = 0;
+		std::memcpy(static_cast<uint8_t*>(m.patchRing.contents) + m.patchRingAt, m.patchInst.data(), bytes);
+		[enc setVertexBuffer:m.patchRing offset:m.patchRingAt atIndex:kPatchBuf];
+		m.patchRingAt = (m.patchRingAt + bytes + 255) & ~NSUInteger(255);
+		for (const LandscapePatchDraw& d : m.patchDraws)
 		{
-			PatchData pd{};
-			pd.patch[0] = p.level; pd.patch[1] = p.cornerX; pd.patch[2] = p.cornerZ; pd.patch[3] = p.coarse ? 1 : 0;
-			pd.patchPos[0] = p.x0; pd.patchPos[1] = p.z0; pd.patchPos[2] = p.size; pd.patchPos[3] = static_cast<float>(p.gridIndex);
-			pd.morph[0] = p.morphStart; pd.morph[1] = p.morphEnd;
-			[enc setVertexBytes:&pd length:sizeof(pd) atIndex:kPatchBuf];
-			if ((p.quadrants & 15) == 15)
-			{
-				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:total indexType:MTLIndexTypeUInt16 indexBuffer:m.indices indexBufferOffset:0];
-				++m.stats.drawCalls;
-			}
-			else
-			{
-				for (int q = 0; q < 4; ++q)
-				{
-					if (!(p.quadrants & (1 << q)) || w.quadrantCount[q] == 0) continue;
-					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:w.quadrantCount[q] indexType:MTLIndexTypeUInt16 indexBuffer:m.indices
-					         indexBufferOffset:static_cast<NSUInteger>(w.quadrantFirst[q]) * sizeof(uint16_t)];
-					++m.stats.drawCalls;
-				}
-			}
-			// The skirts of a patch that meets a neighbour of another level without the morph (LandscapePatchMesh.h): same
-			// quadrants, the index buffer of its own.
-			if (p.skirt && m.skirtIndices && skirts)
-				for (int q = 0; q < 4; ++q)
-				{
-					if (!(p.quadrants & (1 << q)) || w.skirtCount[q] == 0) continue;
-					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:w.skirtCount[q] indexType:MTLIndexTypeUInt16 indexBuffer:m.skirtIndices
-					         indexBufferOffset:static_cast<NSUInteger>(w.skirtFirst[q]) * sizeof(uint16_t)];
-					++m.stats.drawCalls;
-				}
-			++m.stats.patches;
+			if (d.skirt && !m.skirtIndices) continue;
+			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d.indexCount indexType:MTLIndexTypeUInt16
+			               indexBuffer:d.skirt ? m.skirtIndices : m.indices indexBufferOffset:static_cast<NSUInteger>(d.firstIndex) * sizeof(uint16_t)
+			             instanceCount:d.instanceCount baseVertex:0 baseInstance:d.firstInstance];
+			++m.stats.drawCalls;
 		}
+		m.stats.patches += static_cast<uint32_t>(f.patches.size());
 	}
 }

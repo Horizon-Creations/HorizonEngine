@@ -2085,6 +2085,7 @@ TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragm
 	const std::string& vmsl = lib.landscapeVertex(B::Metal).source;
 	CHECK(vmsl.find("[[buffer(20)]]") != std::string::npos);
 	CHECK(vmsl.find("[[buffer(21)]]") != std::string::npos);
+	CHECK(vmsl.find("[[instance_id]]") != std::string::npos);
 	CHECK(vmsl.find("[[texture(22)]]") != std::string::npos);
 	CHECK(vmsl.find("[[sampler(") == std::string::npos);
 
@@ -2103,12 +2104,15 @@ TEST_CASE("tile landscape variant: the patch vertex and the Auto Landscape fragm
 	// no discard at the world's edge (a material fragment that can discard loses hidden-surface removal): the vertex stage clamps
 	CHECK(ls.find("discard;") == gen.glsl.find("discard;"));
 	CHECK(vs.find("clamp(xz + uOrigin.xz, vec2(0.0), uWorld.xy)") != std::string::npos);
-	// the SPIR-V form: images without a sampler, the patch as a push constant; the Metal form reads the pages filtered
+	// the SPIR-V form: images without a sampler; the Metal form reads the pages filtered
 	const std::string spvFs = HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, /*separateImages=*/true);
 	CHECK(spvFs.find("uniform utexture2D") != std::string::npos);
 	CHECK(spvFs.find("uniform usampler2D     heLsSlotTable") == std::string::npos);
 	CHECK(spvFs.find("GL_EXT_samplerless_texture_functions") != std::string::npos);
-	CHECK(HE::MaterialShaderLibrary::landscapeVertexSource(true).find("layout(push_constant) uniform LsPatch") != std::string::npos);
+	// the patch per instance (gpu-driven 8e): attributes on Vulkan, an array read at the instance on Metal, the block elsewhere
+	CHECK(HE::MaterialShaderLibrary::landscapeVertexSource(true).find("layout(location = 1) in ivec4 uPatch") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeVertexSource(false, true).find("lsPatches[gl_InstanceIndex]") != std::string::npos);
+	CHECK(HE::MaterialShaderLibrary::landscapeVertexSource().find("uniform LsPatch") != std::string::npos);
 	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl, false, /*filtered=*/true).find("#define HE_LS_FILTERED 1") != std::string::npos);
 	// a read in a form the rewrite does not know is refused, not passed on half rewritten
 	CHECK(HE::MaterialShaderLibrary::landscapeFragmentSource(gen.glsl + "\n// texelFetch(heLandscapeWeights, ivec2(0), 0)\n").empty());

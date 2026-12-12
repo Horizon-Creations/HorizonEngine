@@ -651,9 +651,10 @@ public:
     // weight pages, 55-57 coarse weight pages; on Metal fragment buffer 20 and textures 13 (the weightmap's, which this variant does
     // not have) and 25-30, none of them with a sampler slot.
     const Compiled& landscapeFragment(uint64_t sourceHash, const std::string& glsl, Backend backend, bool clustered);
-    // `patchAsPushConstant`: LsPatch as a push-constant block instead of the uniform block at 58 (the SPIR-V form: Vulkan pushes it).
-    // clipCameraRelative: the backend hands uViewProj with uCameraRel.xyz folded in (HE_LS_CLIP_CAMERA_RELATIVE, see the main()).
-    static std::string landscapeVertexSource(bool patchAsPushConstant = false, bool clipCameraRelative = false);
+    // `vulkan`: the SPIR-V form, sampler-less images and LsPatch as instance-rate attributes (binding 1, locations 1-3).
+    // `metal`: LsPatch as an array at binding 58 (buffer 21) read at gl_InstanceIndex, and uViewProj with uCameraRel.xyz folded in
+    // (HE_LS_CLIP_CAMERA_RELATIVE, see the main()). Neither: the uniform block at 58, one per patch (GL, D3D).
+    static std::string landscapeVertexSource(bool vulkan = false, bool metal = false);
     // `separateImages`: the landscape's images as textures without a sampler (the SPIR-V form; the vertex source's push-constant
     // form has them too). A Vulkan set then holds them as SAMPLED_IMAGE descriptors, which do not count as samplers.
     // `filtered`: the weight pages are read with one linear sample where the footprint is the fragment's own tile's (the

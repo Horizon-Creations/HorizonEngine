@@ -102,12 +102,37 @@ all views once (site 1) and draws per layer view. The GI probe grid takes the jo
   (`FoliageGpuJobs` 0.014). fps (11.2/11.3), GPU p50 (88.6/88.2 ms) and the passes are within one run's noise; the frame
   stays GPU-bound.
 
+## 8e: landscape patches in a few instanced draws (Metal, Vulkan)
+
+Before: one draw per patch quadrant and skirt (180 patches = 203 draws in the check's ramp, 235 in the hills, per pass).
+Now `HE::buildLandscapePatchDraws` (`LandscapeRenderFrame.h`) sorts the frame's patches into at most nine index ranges
+(whole grid, four quadrants, four skirts) and writes one 48-byte `LandscapePatchInstance` per patch and range; each range
+is one instanced draw. The patch choice stays on the CPU (the quadtree is ~200 patches, well under 0.1 ms); a GPU
+patch cull would not cut a draw any more.
+
+- Metal: instances in a 4 MB shared ring (`MetalLandscape.mm`), `[[instance_id]]` + buffer 21 in `kLandscapeMSL`; the
+  material variant reads the same buffer (`kLandscapePatchInstances`, binding 58; `patch` is a GLSL keyword, hence `cell`).
+- Vulkan: the push-constant block `LsPatch` is gone; uPatch/uPatchPos/uMorph are instance-rate attributes at binding 1,
+  locations 1-3 (`VulkanLandscape::patchInstanceInput`, used by the fixed blend and the material pipeline). Ring as on Metal.
+- GL 4.1 and D3D11/12 keep their per-patch draws (D3D still uses `vkls::PatchPush`).
+
+### Verified (M5)
+
+- `landscape_gpu_check`: draws 203/196/235 → 5/5/5. Metal exit 0, GL exit 0 (unchanged). Vulkan exits 1 as before on
+  the same single line (first "relief level" run, 12001 px, deferred), every other number within run noise (the GI
+  shadow count moves 4634-5469 between runs on both builds).
+- Editor A/B (graph, taa, gi, distn; old vs new build, ground rows): Vulkan 0 px ≥3, Metal at most 2 px ≥3 (max 15/255).
+  These scenes hold no tile landscape; the check above is the landscape witness.
+- he_tests landscape/material/reversed-z/foliage/instancing: 482 cases green, new case for the draw builder.
+- Not measured: frame time. The saving is ~200 draw calls per landscape pass on the CPU side.
+
 ### Not done yet
 
-- 8e landscape indirect. GL 4.1 keeps the CPU clusters (no compute). D3D11/12, GL 4.5: not built
-  here, listed in Hive step 20 / PR #261.
+- GL 4.1 keeps the CPU foliage clusters and per-patch landscape draws (no compute / no base instance in 4.1).
+  D3D11/12, GL 4.5: not built here, listed in Hive step 20 / PR #261.
 
 ## Handoff
 
-8a-8d done (Metal, Vulkan/MoltenVK). Next: 8e (landscape indirect + pass bits, RVT check). Scripts:
-`$S/ab10.sh Metal|Vulkan "<configs>"` for the A/B (compare the ground, the cloud band is noise), `pin_run.sh` for perf.
+8a-8e done (Metal, Vulkan/MoltenVK). Next: step 9. Scripts:
+`$S/ab10.sh Metal|Vulkan "<configs>"` for the A/B (compare the ground, the cloud band is noise), `pin_run.sh` for perf,
+`landscape_gpu_check --only metal|vulkan|gl` for the ground (Vulkan's one remaining fail predates 8e).

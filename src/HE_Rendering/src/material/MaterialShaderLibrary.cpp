@@ -1801,19 +1801,24 @@ constexpr const char* kLandscapeGlobalsBlock = R"(layout(std140, set = 0, bindin
 };
 )";
 
-// The per-patch numbers: a uniform block (Metal's vertex buffer 21, a GL block), or on Vulkan the push constant VulkanLandscape
-// pushes per patch for its own pipeline as well (one layout of the data, no ring of per-patch buffers).
+// The per-patch numbers: a uniform block per patch (GL, D3D), or per instance (gpu-driven step 8e, buildLandscapePatchDraws): on
+// Metal an array in vertex buffer 21 read at the instance, on Vulkan three instance-rate attributes (binding 1, locations 1-3),
+// the same 48 bytes either way.
 constexpr const char* kLandscapePatchBlock = R"(layout(std140, set = 0, binding = 58) uniform LsPatch {
     ivec4 uPatch;
     vec4  uPatchPos;
     vec4  uMorph;
 };
 )";
-constexpr const char* kLandscapePatchPush = R"(layout(push_constant) uniform LsPatch {
-    ivec4 uPatch;
-    vec4  uPatchPos;
-    vec4  uMorph;
-};
+constexpr const char* kLandscapePatchInstances = R"(struct LsPatchData { ivec4 cell; vec4 pos; vec4 morph; };   // `patch` is a GLSL keyword
+layout(std430, set = 0, binding = 58) readonly buffer LsPatches { LsPatchData lsPatches[]; };
+#define uPatch    lsPatches[gl_InstanceIndex].cell
+#define uPatchPos lsPatches[gl_InstanceIndex].pos
+#define uMorph    lsPatches[gl_InstanceIndex].morph
+)";
+constexpr const char* kLandscapePatchAttributes = R"(layout(location = 1) in ivec4 uPatch;
+layout(location = 2) in vec4  uPatchPos;
+layout(location = 3) in vec4  uMorph;
 )";
 
 constexpr const char* kLandscapeMaterialVertexHead = R"(layout(set = 0, binding = 59) uniform usampler2DArray uTileHeights;
@@ -2057,17 +2062,17 @@ std::string landscapeSeparateImages(std::string head)
 }
 } // namespace
 
-std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant, bool clipCameraRelative)
+std::string MaterialShaderLibrary::landscapeVertexSource(bool vulkan, bool metal)
 {
     const std::string_view vs = HE::glsl::kLandscapeVS, marker = "//#LANDSCAPE_BODY#";
     const size_t at = vs.find(marker), mainAt = vs.find("void main()");
     if (at == std::string_view::npos || mainAt == std::string_view::npos || mainAt < at) return {};
     // the height functions of the landscape's own vertex stage, as they are
-    // The push-constant form is Vulkan's, and so are the sampler-less images.
-    return std::string("#version 450\n") + (patchAsPushConstant ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
-         + (clipCameraRelative ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
-         + kLandscapeGlobalsBlock + (patchAsPushConstant ? kLandscapePatchPush : kLandscapePatchBlock)
-         + (patchAsPushConstant ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
+    // The sampler-less images are Vulkan's; Metal's landscape hands a camera-relative matrix.
+    return std::string("#version 450\n") + (vulkan ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
+         + (metal ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
+         + kLandscapeGlobalsBlock + (vulkan ? kLandscapePatchAttributes : metal ? kLandscapePatchInstances : kLandscapePatchBlock)
+         + (vulkan ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
          + std::string(vs.substr(at + marker.size(), mainAt - at - marker.size())) + kLandscapeMaterialVertexMain;
 }
 
@@ -2177,7 +2182,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::landscapeVertex(Ba
     using namespace he::shaderc;
     Compiled out;
     // Metal's landscape hands a camera-relative matrix (MetalLandscape::encode); the other backends the origin-relative one.
-    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV, /*clipCameraRelative=*/backend == Backend::Metal);
+    const std::string src = landscapeVertexSource(/*vulkan=*/backend == Backend::SpirV, /*metal=*/backend == Backend::Metal);
     if (src.empty()) out.log = "landscapeVertex: kLandscapeVS has no body marker";
     else if (backend == Backend::Metal)
     {
