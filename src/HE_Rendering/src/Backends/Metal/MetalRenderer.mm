@@ -9659,10 +9659,11 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					[blit endEncoding];
 				}
 			}
-			static bool loggedOnce = false;
-			if (gpuArgs && !loggedOnce)
+			// Logged whenever the split changes (meshes arriving move casters off the CPU list), not only on the first frame.
+			static uint64_t loggedSplit = ~0ull;
+			if (gpuArgs && loggedSplit != ((uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size()))
 			{
-				loggedOnce = true;
+				loggedSplit = (uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size();
 				HE_LOG_INFO(RHI, "MetalRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
 				            gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
 			}

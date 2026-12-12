@@ -11397,10 +11397,11 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                     sv.first = 0; sv.extra = nullptr;
                     gpuViewOf[static_cast<size_t>(v)] = -1;
                 }
-        static bool loggedOnce = false;
-        if (gpuDrawn && !loggedOnce)
+        // Logged whenever the split changes (meshes arriving move casters off the CPU list), not only on the first frame.
+        static uint64_t loggedSplit = ~0ull;
+        if (gpuDrawn && loggedSplit != ((uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size()))
         {
-            loggedOnce = true;
+            loggedSplit = (uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size();
             HE_LOG_INFO(RHI, "VulkanRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
                         gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
         }
