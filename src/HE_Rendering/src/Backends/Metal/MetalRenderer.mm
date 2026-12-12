@@ -20592,7 +20592,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				{
 					GeoRelease(it->second);   // its pool range comes back after the frames in flight
 					m_gpuScene.invalidateMesh(id);
-					if (it->second.blas)      CFBridgingRelease(it->second.blas);
+					RetireGIObject(it->second.blas);      // frames in flight may still trace it
+					RetireTexture(it->second.texture);    // the mesh's own texture went with it (was leaked)
 					m_meshCache.erase(it);
 				}
 				// SW-RT BLAS ranges live in concatenated arrays — a single mesh

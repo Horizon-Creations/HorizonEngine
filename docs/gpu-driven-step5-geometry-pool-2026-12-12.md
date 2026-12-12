@@ -23,7 +23,9 @@ pool hands out. Before, each `GpuMesh` had two buffers of its own.
   translucent tail (`TPDraw::vbOffset`), water reflection pre-pass, outline/preview loops, material and mesh
   previews (`EncodeMeshPreview` takes the offsets), HW-RT BLAS (`vertexBufferOffset`/`indexBufferOffset`), the GI
   hit-normal table (`gpuAddress + offset`), the GI ground meshes, and sculpt invalidation (`GeoRelease`).
-  Storage stays Shared: the M-series memory is unified, a private copy would cost a blit and buy nothing.
+  Storage stays Shared, a deliberate deviation from the plan's "MTLHeap Private + Blit": the M-series memory is
+  unified, a private copy would cost a staging blit per upload and buy nothing measurable (draw-time A/B and the
+  load spike below are unchanged against per-mesh buffers).
   A grown buffer retires the old one through `RetireGIObject` (frames in flight still read it).
 - **Vulkan** (`VulkanRenderer.cpp`, `createMeshBuffers` + `growGeoBuffer`): the same pool in two device-local
   buffers; a grow copies the old bytes on the GPU between two transfer barriers in the upload batch and retires the
@@ -78,10 +80,25 @@ as an invalidated mesh's); GL is unchanged.
   from the backend's mesh cache (never loads), `invalidateMesh()` on a sculpt eviction, `meshesMatch()` in verify
   mode. Uploaded like the other tables. Step 7's culling kernel writes indexed-indirect args from it. The
   invalidation path is covered by `test_gpu_scene` only; no live witness triggered a mesh eviction.
-- **Lifecycle:** `CellRuntime` collects what an unloading cell's tree names (`collectAssetRefs`) and, once
-  streaming is quiet, hands what nothing in the world names any more to `ICellHost::releaseCellAssets`. The game
-  (`GameApplication::releaseCellAssets`) unloads meshes, materials and textures (pinned ones refuse) and tells the
-  renderer (`InvalidateMesh` → pool range back after the frames in flight). The editor's Play keeps them (default):
-  its edited scene shares the assets. A camera that never stops streaming defers the release (by design: no churn
-  while moving). Vulkan fills `vramUsedMB`/`vramBudgetMB` from VK_EXT_memory_budget.
+- **Lifecycle:** `CellRuntime` collects what an unloading cell's tree names (`collectAssetRefs`, LOD levels
+  included) and, once streaming is quiet, hands what nothing in the world names any more to
+  `ICellHost::releaseCellAssets`. The game (`GameApplication::releaseCellAssets`) unloads static meshes only, and
+  only those that can come back (`ContentManager::canReload`: a mounted pak or the content walk has them; not engine
+  built-ins, not runtime-generated ones); pinned ones refuse. It invalidates the mesh and its detail levels in the
+  renderer: pool range back after the frames in flight, HW BLAS retired, GI `GiBlasStore::erase` (Vulkan/GL). Materials
+  and textures stay: a staying mesh's own sections may name them, which the reference walk does not see. The
+  editor's Play keeps everything (default): its edited scene shares the assets. A camera that never stops streaming
+  defers the release (no churn while moving). Metal's mesh eviction now retires the BLAS and the mesh's own texture
+  (the texture leaked before). Vulkan fills `vramUsedMB`/`vramBudgetMB` from VK_EXT_memory_budget.
+- **LOD0 pins:** no CPU consumer (physics, navigation, picking, CPU occlusion) keeps a mesh pointer across frames
+  without an entity naming it; they all read through the world, so the reference check is the residency rule.
+  `acquireStaticMesh` stays for a future holder.
+- **Game witness** (`HE_GAME_CAMTRAVEL=<m>`: the scene camera goes that far along +X and back in 40 s and logs
+  VRAM, draws and cells every 5 s): four 100 m cells of Präsi props, cells 0 and 2 sharing a mesh. Metal and
+  Vulkan alike: leaving cell 0 releases nothing, leaving cell 1 releases its 2 meshes, VRAM falls 12 MB
+  (Metal 407.7 → 395.6) and comes back when the cell returns, every way out and back, no new error. Not verified:
+  a picture. In this hand-made loose game folder no mesh draws (`visible=0/48`) with the pre-branch runtime
+  (`deploy-before`) as well, so it is the folder's setup, not this change; the release itself is in the counts.
+- **Still open in step 5:** mesh parse and GPU upload off the main thread (the editor's first frames show 30-37 ms
+  `ContentManager::load` calls inside `EncodeScene`).
 - **Next (step 6):** bindless + GPU material table; then step 7 draws indirect from the instance + mesh tables.

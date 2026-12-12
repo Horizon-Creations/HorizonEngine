@@ -110,6 +110,33 @@ TEST_CASE("ContentManager static mesh save/load round-trip preserves UUID")
 	}
 }
 
+TEST_CASE("ContentManager::canReload: a mesh on disk can come back after an unload, a runtime one cannot")
+{
+	TempContentDir dir;
+	StaticMeshAsset onDisk;
+	onDisk.type     = HE::AssetType::StaticMesh;
+	onDisk.name     = "tri";
+	onDisk.path     = "tri.hasset";
+	onDisk.vertices = { 0,0,0,  1,0,0,  0,1,0 };
+	onDisk.indices  = { 0, 1, 2 };
+	{
+		ContentManager cm(dir.path.string());
+		REQUIRE(cm.saveAsset(onDisk));
+	}
+	ContentManager cm(dir.path.string());
+	cm.scanContentDirectory();
+	const HE::UUID disk = cm.loadAsset("tri.hasset");
+	StaticMeshAsset gen = onDisk;
+	gen.id = HE::UUID{};
+	gen.path.clear();
+	const HE::UUID runtime = cm.registerStaticMesh(gen);
+	CHECK(cm.canReload(disk));
+	CHECK_FALSE(cm.canReload(runtime));
+	REQUIRE(cm.unloadAsset(disk));
+	CHECK(cm.canReload(disk));
+	CHECK(cm.ensureResident(disk));
+}
+
 TEST_CASE("Struct/Enum assets register under their FILE name, not the stored one")
 {
 	TempContentDir dir;

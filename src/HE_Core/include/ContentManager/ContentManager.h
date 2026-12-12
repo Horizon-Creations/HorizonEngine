@@ -70,6 +70,9 @@ public:
 	// path index holds. Also a pure lookup; a linear scan over the loaded ones,
 	// so a caller asking every frame caches the answer. For the editor's
 	// task-board chips, which address an asset by UUID and jump to its file.
+	// Whether an unloaded `id` can come back: a mounted pak supplies it, or the content walk found its file. False for
+	// a runtime-registered asset (registerStaticMesh…), which exists in memory and nowhere else.
+	bool canReload(HE::UUID id) const { return m_pakResidency.count(id) != 0 || m_diskRegistry.count(id) != 0; }
 	std::string pathForId(HE::UUID id) const
 	{
 		if (id == HE::UUID{}) return {};

@@ -728,7 +728,7 @@ TEST_CASE("CellRuntime: the assets only unloaded cells named are released once s
 	// Cells 0 and 2 share a mesh; 1 and 3 have their own.
 	const auto root = std::filesystem::temp_directory_path() / "he_cell_runtime_release";
 	he_test::removeAllQuiet(root);
-	const HE::UUID meshOf[4] = { HE::UUID{ 7, 0 }, HE::UUID{ 7, 1 }, HE::UUID{ 7, 0 }, HE::UUID{ 7, 3 } };
+	const HE::UUID meshOf[4] = { HE::UUID{ 0x7000000000ULL, 0 }, HE::UUID{ 0x7000000000ULL, 1 }, HE::UUID{ 0x7000000000ULL, 0 }, HE::UUID{ 0x7000000000ULL, 3 } };
 	for (int x = 0; x < 4; ++x)
 		writeBoxCell(root / "W.cells" / ("cell_" + std::to_string(x) + "_0.hescene"), x * 100.0f, 6, meshOf[x]);
 	FakeHost host;
@@ -752,6 +752,6 @@ TEST_CASE("CellRuntime: the assets only unloaded cells named are released once s
 	rt.update(world, 0.0f);
 	rt.update(world, 0.0f);
 	REQUIRE(host.released.size() == 1);
-	CHECK(host.released[0] == std::vector<HE::UUID>{ HE::UUID{ 7, 1 } });
+	CHECK(host.released[0] == std::vector<HE::UUID>{ HE::UUID{ 0x7000000000ULL, 1 } });
 	he_test::removeAllQuiet(root);
 }

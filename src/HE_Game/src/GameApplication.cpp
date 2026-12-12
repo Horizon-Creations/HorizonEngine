@@ -1436,6 +1436,7 @@ void GameApplication::OnInit()
 	// found no world, returned false and the animation never started.
 	m_world = std::make_unique<HorizonWorld>();
 	m_camSweep = {};
+	m_camTravel = {};
 	// Widgets + the level script join the app-wide runtime (shared with the
 	// GameInstance), so any scene script can Get Game Instance / bind its events.
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
@@ -1700,24 +1701,23 @@ void GameApplication::cellUnloading(HorizonWorld& world, entt::entity root)
 
 void GameApplication::releaseCellAssets(const std::vector<HE::UUID>& unused)
 {
-	// The kinds the renderer keeps a copy of; sounds, clips and the rest stay (one may still be playing).
+	// Static meshes only: a material or texture may still be named by a staying mesh's own sections, which the
+	// reference walk does not see. Engine built-ins (small hi word, DefaultAssets.h) are what the renderer falls back
+	// to, and a runtime-generated mesh could not come back with its cell: both stay.
 	ContentManager& cm = contentManager();
 	size_t released = 0;
 	for (const HE::UUID& id : unused)
 	{
-		const bool mesh = cm.getStaticMesh(id) != nullptr;
-		const bool mat  = !mesh && cm.getMaterial(id) != nullptr;
-		const bool tex  = !mesh && !mat && cm.getTexture(id) != nullptr;
-		if (!(mesh || mat || tex) || !cm.unloadAsset(id)) continue;   // pinned ones refuse
+		const StaticMeshAsset* mesh = id.hi >= 0x100000000ULL ? cm.getStaticMesh(id) : nullptr;
+		if (!mesh || !cm.canReload(id)) continue;
+		std::vector<HE::UUID> gone{ id };   // its detail levels have ids of their own in the renderer's cache
+		for (const StaticMeshAsset::Lod& l : mesh->lods) gone.push_back(l.id);
+		if (!cm.unloadAsset(id)) continue;   // pinned (physics, navigation, a script's handle) refuses
 		if (renderer())
-		{
-			if (mesh)     renderer()->InvalidateMesh(id);
-			else if (mat) renderer()->InvalidateMaterial(id);
-			else          renderer()->InvalidateTexture(id);
-		}
+			for (const HE::UUID& g : gone) renderer()->InvalidateMesh(g);
 		++released;
 	}
-	if (released) HE_LOG_INFO(Core, "GameApplication: %zu asset(s) of unloaded cells released", released);
+	if (released) HE_LOG_INFO(Core, "GameApplication: %zu mesh(es) of unloaded cells released", released);
 }
 
 void GameApplication::updateLandscape(float dt)
@@ -2064,6 +2064,7 @@ void GameApplication::swapToWorld(std::unique_ptr<HorizonWorld> newWorld, const 
 	// Swap + bring the new scene up exactly like OnInit does for the startup scene.
 	m_world = std::move(newWorld);
 	m_camSweep = {};
+	m_camTravel = {};
 	m_world->setWidgetManager(&m_widgets);   // keep the app-level UI on the new world
 	m_world->setScriptRuntime(&m_gameInstance.runtime());
 	setWorld(m_world.get());
@@ -3554,6 +3555,28 @@ void GameApplication::OnRender(float deltaTime)
 			m_camSweep.t += deltaTime;
 			tc.rotation.y = m_camSweep.baseYaw + s_camSweep * float(std::sin(m_camSweep.t * 6.283185307 / 4.0));
 			tc.dirty = true;
+			break;
+		}
+	// HE_GAME_CAMTRAVEL=<metres>: a witness trip — the scene camera goes that far along +X and back (a 40 s period),
+	// so cells stream out and in again with nobody at the controls; the GPU memory is logged every 5 s.
+	static const float s_camTravel = [] { const char* e = std::getenv("HE_GAME_CAMTRAVEL"); return e ? float(std::atof(e)) : 0.0f; }();
+	if (s_camTravel > 0.0f && m_world && !m_appMode)
+		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
+		{
+			auto& tc = m_world->registry().get<TransformComponent>(e);
+			if (m_camTravel.cam != e)
+				m_camTravel = {e, tc.position.x, 0.0, -1};
+			m_camTravel.t += deltaTime;
+			tc.position.x = m_camTravel.baseX + s_camTravel * float(0.5 - 0.5 * std::cos(m_camTravel.t * 6.283185307 / 40.0));
+			tc.dirty = true;
+			if (const int tick = int(m_camTravel.t / 5.0); tick != m_camTravel.logged && renderer())
+			{
+				m_camTravel.logged = tick;
+				const auto& cs = m_cellRuntime.streamer().stats();
+				const auto gs = renderer()->GetFrameGpuStats();
+				HE_LOG_INFO(Core, "GameApplication: camtravel t=%.0fs x=%.0f vram=%.1f MB draws=%u visible=%u/%u cells loaded=%zu unloads=%zu",
+				            m_camTravel.t, tc.position.x, gs.vramUsedMB, gs.drawCalls, gs.visibleObjects, gs.totalObjects, cs.loaded, cs.unloads);
+			}
 			break;
 		}
 

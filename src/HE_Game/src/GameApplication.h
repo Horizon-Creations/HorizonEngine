@@ -358,6 +358,8 @@ private:
     // HE_GAME_CAMSWEEP witness pan: the camera it sweeps and that camera's base yaw. Cleared wherever m_world is
     // replaced, so a new world never inherits the old base (a reused address or entity id cannot hide the switch).
     struct CamSweep { entt::entity cam = entt::null; float baseYaw = 0.0f; double t = 0.0; } m_camSweep;
+    // HE_GAME_CAMTRAVEL witness trip: its camera, that camera's base X, its clock and the last 5 s log tick.
+    struct CamTravel { entt::entity cam = entt::null; float baseX = 0.0f; double t = 0.0; int logged = -1; } m_camTravel;
 
     // Streaming ownership (Thema 153, step 2). Each owner cancels its token when
     // it goes away, so loads queued for something that no longer exists are
@@ -387,7 +389,7 @@ private:
     // helper the editor's Play calls too (HE::startCellScripts / stopCellScripts).
     void cellLoaded(HorizonWorld& world, entt::entity root, const std::vector<entt::entity>& created) override;
     void cellUnloading(HorizonWorld& world, entt::entity root) override;
-    // Meshes, materials and textures only cells that went used: unloaded, the renderer's copies dropped.
+    // Static meshes only cells that went used: unloaded, the renderer's copies (pool ranges) dropped.
     void releaseCellAssets(const std::vector<HE::UUID>& unused) override;
     // Hosting a session, every player's character is an anchor, not only the one
     // the camera follows (HE::sessionPlayers; a client gets none).
