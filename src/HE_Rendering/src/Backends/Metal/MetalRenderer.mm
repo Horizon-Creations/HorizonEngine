@@ -10544,7 +10544,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		id<MTLBuffer> giArgs = nil;
 		void*         giOut  = nullptr;
 		const std::vector<uint32_t>* giList = &m_sortedIndices;
-		if (m_giGBufInstancedPipeline && UpdateCameraGpuBuckets(width, height))
+		if (m_giGBufInstancedPipeline && UpdateCameraGpuBuckets())
 			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { viewProj }, { viewProjRaster, glm::mat4(1.0f) }, 2,
 			                                 "GIPrepassCull", "GI pre-pass"))
 			{
@@ -20849,17 +20849,17 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 // convention EncodeSSAO already relies on). Translucent draws and custom
 // materials without a G-buffer variant are collected into `out` and replayed
 // forward in the lighting pass.
-bool MetalRenderer::UpdateCameraGpuBuckets(int width, int height)
+bool MetalRenderer::UpdateCameraGpuBuckets()
 {
 	static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
 	GpuCullBuckets& gc = m_cameraGpu;
-	if (!wanted || !m_world || width <= 0 || height <= 0 || !m_instanceCullPso || !m_gbufferInstancedPipeline
-	    || !metalInstancingEnabled())
+	if (!wanted || !m_world || !m_instanceCullPso || !m_gbufferInstancedPipeline || !metalInstancingEnabled())
 	{
 		if (gc.gpuBucketOf) gc.release();
 		return false;
 	}
-	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // the frame's walk (reused)
+	// No extract here: the caller's walk is the frame's (a pass at another aspect would start a new walk the GPU
+	// scene did not upload, and the next frame would rebuild it whole).
 	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 	const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
 	if (nPrefix == 0 || ginst.size() != nPrefix || m_gpuSceneWalk != m_renderWorld.walkSerial
@@ -20957,7 +20957,9 @@ bool MetalRenderer::UpdateCameraGpuBuckets(int width, int height)
 void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 {
 	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
-	if (!UpdateCameraGpuBuckets(width, height)) return;
+	if (width <= 0 || height <= 0) return;
+	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // EncodeGBuffer's walk (the frame's, reused)
+	if (!UpdateCameraGpuBuckets()) return;
 	GpuCullBuckets& gc = m_cameraGpu;
 	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 	HE_PROFILE_SCOPE_N("Metal::CameraGpuCull");
@@ -21759,7 +21761,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				// The forward path still draws them from the CPU list.
 				// A pass that cannot take its GPU route after all hands the objects back (CameraPrefixToCpu).
 				m_cameraPrefixOnGpu = m_world && m_renderPath == HE::RenderPath::Deferred && EnsureDeferredPipelines()
-				                   && UpdateCameraGpuBuckets(shW, shH);
+				                   && UpdateCameraGpuBuckets();
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver
@@ -23250,6 +23252,7 @@ void MetalRenderer::CameraPrefixToCpu()
 {
 	if (!m_cameraPrefixOnGpu) return;
 	m_cameraPrefixOnGpu = false;   // the cache key changes with it: the cull runs again over every object
+	m_occlusionCacheStamp = ~0ull; // and the occlusion answer of the dropped cull holds no prefix object
 	CullCameraObjects();
 }
 

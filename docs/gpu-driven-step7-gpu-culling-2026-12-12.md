@@ -134,14 +134,22 @@ Measured (scene d, TAA, 2 alternating pairs, contaminated GPU): gpu_p50 38.1 / 3
 
 Verified: built-in witness (600 meshes left to the GPU, log line), GPU-drop vs GPU-keep 91 px max 6 (the GPU-vs-GPU
 noise is 95 px max 8); camera and velocity counts equal on scene d with TAA; tests green.
-Trap: `HE_GPU_CULL_VERIFY=1` costs CPU time, the sky advances with real time, so a verify run differs from a
-non-verify run by ~16k px of cloud reflections. Only compare witness runs with the same verify setting.
+Fixed after review: `UpdateCameraGpuBuckets` extracted again with its caller's aspect (the GI pass asked with the
+half-res size): a new walk the GPU scene had not uploaded. Under `HE_GPU_CULL_VERIFY` this moved the witness by
+~16k px; it no longer extracts (verify on vs off now 82 px, max 16). `CameraPrefixToCpu` also drops the occlusion
+cache, which held no prefix object. With occlusion culling on, the bucketed meshes are neither occluders nor
+occlusion-culled until 7d.
+Not verified at runtime: the GI pre-pass route past frame 0. In the editor runs GI builds no TLAS after the first
+frame (all casters outside `GiCasterRangeMeters` from the GI extract's camera, also on the CPU path), so the pass
+returns early; frame 0 counts were equal (26460).
 Measured (scene d, 2 alternating pairs, contaminated GPU): cpu_p50 23.1 / 22.3 -> 20.1 / 16.1 ms, gpu_p50
 23.3 / 22.6 -> 21.0 / 20.4 ms, fps 44 / 35 -> 50 / 49.
 
 ## Handoff
 
 Next steps in order:
-1. 7c on Metal: the remaining camera consumers, then drop the CPU camera cull of the bucketed prefix.
-   Clean-GPU measurement of 6e/7a/7b once the simulator games are gone.
+1. 7d on Metal: two-pass Hi-Z occlusion in `instanceCullKernel` (last frame's depth pyramid, then the newly visible).
+   Then 7e Vulkan. Clean-GPU measurement of 6e/7 once the simulator games are gone.
+   7c is done: every camera consumer of `m_sortedIndices` (G-buffer, velocity, GI pre-pass) has its GPU route, the
+   others (SSAO forward pre-pass, forward scene) hand the prefix back via `CameraPrefixToCpu`.
 2. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after 7b-7d match pixels and the CPU gate holds.

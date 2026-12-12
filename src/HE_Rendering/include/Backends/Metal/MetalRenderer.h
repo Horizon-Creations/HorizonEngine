@@ -494,7 +494,7 @@ private:
 	// the GPU. Encoded on the command buffer before the G-buffer pass opens; EncodeGBuffer draws the buckets.
 	void  EncodeCameraGpuCull(void* cmdBuf, int width, int height);
 	// The camera's buckets for this walk (built, kept, or already asked this walk); false = no GPU path this frame.
-	bool  UpdateCameraGpuBuckets(int width, int height);
+	bool  UpdateCameraGpuBuckets();
 	// A camera pass without its GPU route this frame: the CPU cull takes the bucketed static meshes back.
 	void  CameraPrefixToCpu();
 	// The heLitP lighting-ABI fill for custom-material draws AND the deferred
