@@ -134,14 +134,17 @@ Measured (scene d, TAA, 2 alternating pairs, contaminated GPU): gpu_p50 38.1 / 3
 
 Verified: built-in witness (600 meshes left to the GPU, log line), GPU-drop vs GPU-keep 91 px max 6 (the GPU-vs-GPU
 noise is 95 px max 8); camera and velocity counts equal on scene d with TAA; tests green.
-Fixed after review: `UpdateCameraGpuBuckets` extracted again with its caller's aspect (the GI pass asked with the
-half-res size): a new walk the GPU scene had not uploaded. Under `HE_GPU_CULL_VERIFY` this moved the witness by
-~16k px; it no longer extracts (verify on vs off now 82 px, max 16). `CameraPrefixToCpu` also drops the occlusion
-cache, which held no prefix object. With occlusion culling on, the bucketed meshes are neither occluders nor
-occlusion-culled until 7d.
-Not verified at runtime: the GI pre-pass route past frame 0. In the editor runs GI builds no TLAS after the first
-frame (all casters outside `GiCasterRangeMeters` from the GI extract's camera, also on the CPU path), so the pass
-returns early; frame 0 counts were equal (26460).
+Fixed after review: `UpdateCameraGpuBuckets` no longer extracts (a pass asking at another aspect would start a walk
+the GPU scene had not uploaded); `CameraPrefixToCpu` also drops the occlusion cache, which held no prefix object.
+With occlusion culling on, the bucketed meshes are neither occluders nor occlusion-culled until 7d.
+Open finding: at cc4206bc4 a witness run with `HE_GPU_CULL_VERIFY=1` differed from one without by ~16k px (cloud
+reflections on the spheres); at f0ea0c363 verify on vs off is 82 px, max 16. Cause not found (GI was off there, so
+the extract change is not proven to be it).
+GI pre-pass verified in steady state: scene d with `HE_GI_CASTER_RANGE=100000`, GPU = CPU = 100000 at frames
+120/240/360, no MISMATCH. Without it the editor's camera sits ~3.7 km from the field after the scene opens (the
+`--cam` of he_perf_capture does not hold for this scene), every caster is past the 500 m GI range, no TLAS is built
+and the GI pass returns early: a test-setup trap, not a bug. All scene d numbers in this doc are from that camera
+(the whole field in view).
 Measured (scene d, 2 alternating pairs, contaminated GPU): cpu_p50 23.1 / 22.3 -> 20.1 / 16.1 ms, gpu_p50
 23.3 / 22.6 -> 21.0 / 20.4 ms, fps 44 / 35 -> 50 / 49.
 
