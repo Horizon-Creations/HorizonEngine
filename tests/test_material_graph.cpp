@@ -10013,4 +10013,50 @@ TEST_CASE("Bindless variant: heTex0 and project textures read through the materi
 	// A texture array slot stays classic.
 	CHECK(HE::MaterialShaderLibrary::bindlessSource("#version 450\nlayout(set = 0, binding = 4) uniform sampler2DArray heTexP0;\n").empty());
 }
+
+TEST_CASE("Shadow mask variant: a masked material's fragment up to its mask test, bindless, for Metal and Vulkan")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	MaterialGraph g;
+	const int out = g.addNode(MatNodeType::Output);
+	g.findNode(out)->p[1] = 1.0f;    // Masked
+	g.findNode(out)->p[2] = 0.4f;
+	const int tex = g.addNode(MatNodeType::TextureSample);   // heTex0
+	REQUIRE(g.connect(tex, 0, out, 0));
+	REQUIRE(g.connect(tex, 1, out, HE::kMatOutputOpacityPin));   // alpha as the mask
+	const HE::MatShaderGen gen = HE::generateFragment(g);
+	const std::string sm = HE::MaterialShaderLibrary::shadowMaskSource(gen.glslGBuffer);
+	REQUIRE_FALSE(sm.empty());
+	CHECK(sm.find("< 0.400000) discard;\n}\n") != std::string::npos);   // ends right after the test
+	CHECK(sm.find("oGB0") == std::string::npos);                        // no colour output declared either
+	CHECK(sm.find("heOrgS") == std::string::npos);                      // the origin prologue went
+	CHECK(HE::MaterialShaderLibrary::shadowMaskSource("#version 450\nvoid main() {\n}\n").empty());   // opaque: none
+	{   // A mask that reads World Position keeps the origin prologue it needs.
+		MaterialGraph w;
+		const int wo = w.addNode(MatNodeType::Output);
+		w.findNode(wo)->p[1] = 1.0f;
+		const int wp = w.addNode(MatNodeType::WorldPos);
+		const int sx = w.addNode(MatNodeType::SplitRGBA);
+		REQUIRE(w.connect(wp, 0, sx, 0));
+		REQUIRE(w.connect(sx, 1, wo, HE::kMatOutputOpacityPin));
+		const std::string ws = HE::MaterialShaderLibrary::shadowMaskSource(HE::generateFragment(w).glslGBuffer);
+		REQUIRE_FALSE(ws.empty());
+		CHECK(ws.find("vec3 heRel = ") != std::string::npos);
+		HE::MaterialShaderLibrary wl;
+		CHECK(wl.fragment(std::hash<std::string>{}(ws), ws, HE::MaterialShaderLibrary::Backend::Metal).ok);
+	}
+	HE::MaterialShaderLibrary lib;
+	// The classic form (every backend's default): heTex0 on texture 0 like the G-buffer draw.
+	const auto& cls = lib.fragment(std::hash<std::string>{}(sm), sm, B::Metal);
+	REQUIRE_MESSAGE(cls.ok, cls.log);
+	CHECK(cls.source.find("discard_fragment") != std::string::npos);
+	CHECK(cls.source.find("[[texture(0)]]") != std::string::npos);
+	const std::string mtl = HE::MaterialShaderLibrary::bindlessSource(sm);
+	const auto& msl = lib.fragment(std::hash<std::string>{}(mtl), mtl, B::Metal);
+	REQUIRE_MESSAGE(msl.ok, msl.log);
+	CHECK(msl.source.find("discard_fragment") != std::string::npos);
+	const std::string vk = HE::MaterialShaderLibrary::bindlessSource(sm, true);
+	const auto& spv = lib.fragment(std::hash<std::string>{}(vk), vk, B::SpirV);
+	CHECK_MESSAGE(spv.ok, spv.log);
+}
 #endif

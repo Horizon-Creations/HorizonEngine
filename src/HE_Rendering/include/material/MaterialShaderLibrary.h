@@ -319,6 +319,11 @@ public:
     // count needs), so the material set 0 stays as it is. Otherwise Metal's: the array alone in set 1 (its argument buffer),
     // samplers and table in set 0 at 64..66.
     static std::string bindlessSource(const std::string& glsl, bool vulkan = false);
+    // GPU-driven step 6e: a masked material's fragment (its G-buffer GLSL) cut right after the mask test, for the depth-only
+    // shadow pass: what decides the cutout runs, nothing after it, no output written (the pass has no colour target). The
+    // camera-relative origin lines go too when the mask does not read them (they are what would pull HeLighting in).
+    // Empty = the source has no mask test (not masked).
+    static std::string shadowMaskSource(const std::string& glsl);
     static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
     static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
     static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table

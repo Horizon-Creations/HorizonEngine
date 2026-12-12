@@ -917,7 +917,7 @@ private:
 	                                                std::string& fragMSL, std::string& log, std::string& warn)>;
 	void StartMaterialPipelineBuild(uint64_t key, const std::string& vertMSL, const std::string& fragMSL,
 	                                const std::string& fragFallbackMSL, bool precompiled, bool bakedClustered,
-	                                bool blend, bool gbuffer, MaterialCrossCompile cross = {});
+	                                bool blend, bool gbuffer, MaterialCrossCompile cross = {}, bool depthOnly = false);
 	std::shared_ptr<HE::MaterialShaderLibrary> m_bgShaderLib;   // the cross-compile queue's own library
 	void* m_matCrossQueue = nullptr;                            // dispatch_queue_t (retained), serial
 	HE::MaterialShaderLibrary           m_matShaderLib;          // shared GLSL→MSL cross-compile + cache
@@ -1104,7 +1104,8 @@ private:
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
 	                                 bool instanced = false, bool* pending = nullptr,
-	                                 bool bindless = false);
+	                                 bool bindless = false, bool shadow = false);
+	void  FillGBufferMaterialLight(HE::MaterialShaderLibrary::Lighting& matLight, int width, int height);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);

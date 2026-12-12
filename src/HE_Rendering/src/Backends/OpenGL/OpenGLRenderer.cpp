@@ -8,6 +8,7 @@
 #include <MaterialGraph/RvtLookup.h>           // kRvtTableBinding (the RVT units)
 #include <HorizonRendering/ParticleShaderTemplates.h>
 #include <HorizonRendering/GiCasterRange.h>
+#include <HorizonRendering/MaterialScalars.h> // HE::flagMaskedCasters
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>
 #include <HorizonRendering/RvtTableMirror.h>   // forEachRvtRootRect
@@ -13751,6 +13752,15 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			const int    nLoc   = localShadows ? nLocalLayers : 0;
 			const size_t nViews = static_cast<size_t>(nCasc + nLoc);
 			if (m_shadowViews.size() < nViews) m_shadowViews.resize(nViews);
+			// Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a
+			// twig card casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
+			static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
+#if defined(HE_HAVE_SHADERC)
+			const bool maskedApart = maskedWanted && m_contentManager && m_instanceVBO;
+#else
+			const bool maskedApart = false;
+#endif
+			if (maskedApart) { HE_PROFILE_SCOPE_N("GL::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
 			for (size_t v = 0; v < nViews; ++v)
 			{
 				ShadowViewCpu& sv = m_shadowViews[v];
@@ -13758,8 +13768,132 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				const int  l   = csm ? static_cast<int>(v) : static_cast<int>(v) - nCasc;
 				sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[l] : m_renderWorld.shadow.localViewProj[l];
 				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
+				sv.batches.maskedApart = maskedApart;
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
+#if defined(HE_HAVE_SHADERC)
+			// A Masked caster's material, resolved once per frame: its instanced mask program (0 = draw the slot solid, like an
+			// opaque one), the G-buffer draw's texture units and its params.
+			struct MaskMatGL { unsigned int prog = 0; unsigned int tex0 = 0; bool hasOverride = false;
+			                   unsigned int gtex[4] = { 0, 0, 0, 0 }; int gtexCount = 0; std::vector<float> params; };
+			std::unordered_map<HE::UUID, MaskMatGL> maskMats;
+			bool maskLightDone = false;
+			auto maskMat = [&](const HE::UUID& id) -> const MaskMatGL&
+			{
+				auto [it, fresh] = maskMats.try_emplace(id);
+				MaskMatGL& mm = it->second;
+				if (!fresh || id == HE::UUID{}) return mm;
+				uint64_t key; std::string frag, vert;
+				if (resolveMaterialShaderGB(id, key, frag, vert))
+				{
+					const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
+					if (!cut.empty())
+						mm.prog = GetOrBuildMaterialProgram(key ^ 0x5AD03A5C5AD03A5CULL, cut, vert, nullptr,
+						                                    /*gbuffer=*/true, /*instanced=*/true);
+				}
+				if (!mm.prog) return mm;
+				mm.hasOverride = ResolveMaterialTexture(id, mm.tex0);
+				if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+				{
+					mm.params = ma->shaderParamData;
+					const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+					const size_t nTex = std::min<size_t>(4, std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+					std::vector<std::pair<HE::UUID, std::string>> slots;
+					for (size_t i = 0; i < nTex; ++i)
+						slots.emplace_back(i < ma->graphTextureIds.size() ? ma->graphTextureIds[i] : HE::UUID{},
+						                   i < ma->graphTexturePaths.size() ? ma->graphTexturePaths[i] : std::string{});
+					for (size_t i = 0; i < slots.size(); ++i)   // a resolve may load and move `ma`: slots were copied first
+						mm.gtex[mm.gtexCount++] = ResolveGraphTexture(slots[i].first, slots[i].second, (arrMask >> i) & 1u);
+				}
+				return mm;
+			};
+			// One Masked caster into the bound layer, per slot: a Masked material through its mask program (the material's
+			// instanced vertex, WPO included, U.mvp = the layer's matrix), an opaque slot through the instanced depth program.
+			auto drawMasked = [&](const RenderObject& obj, const glm::mat4& vp)
+			{
+				const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
+				if (!mesh) return;
+				if (!maskLightDone)
+				{
+					// Time, wind, weather and the origin for the mask's graph and its WPO vertex; the geometry pass uploads its
+					// own block afterwards.
+					maskLightDone = true;
+					HE::MaterialShaderLibrary::Lighting lit{};
+					static const char* s_timeOv = std::getenv("HE_SKY_TIME");
+					lit.sunDir[3] = s_timeOv && *s_timeOv ? static_cast<float>(std::atof(s_timeOv))
+					                                     : static_cast<float>(SDL_GetTicks()) / 1000.0f;
+					lit.camPos[0] = m_renderWorld.camera.position.x;
+					lit.camPos[1] = m_renderWorld.camera.position.y;
+					lit.camPos[2] = m_renderWorld.camera.position.z;
+					lit.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
+					lit.worldOrigin[1] = static_cast<float>(m_renderWorld.worldOrigin.y);
+					lit.worldOrigin[2] = static_cast<float>(m_renderWorld.worldOrigin.z);
+					HE::FillMaterialWind(GetEnvironment(), lit);
+					HE::FillMaterialWeather(GetEnvironment(), lit);
+					HE::FillMaterialWater(GetWaterRipples(), lit);
+					glBindBuffer(GL_UNIFORM_BUFFER, m_matLightUBO);
+					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
+					glBindBuffer(GL_UNIFORM_BUFFER, 0);
+					static bool loggedOnce = false;
+					if (!loggedOnce) { loggedOnce = true; HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: shadow pass draws Masked casters through their mask"); }
+				}
+				struct Part { HE::UUID mat; uint32_t start, count; };
+				std::vector<Part> parts;
+				const uint32_t ic = static_cast<uint32_t>(mesh->indexCount);
+				if (obj.sections.empty()) parts.push_back({ obj.materialAssetId, 0, ic });
+				for (const RenderSection& sec : obj.sections)
+				{
+					const uint32_t start = std::min(sec.indexOffset, ic);
+					parts.push_back({ sec.materialAssetId, start, sec.indexCount ? std::min(sec.indexCount, ic - start) : ic - start });
+				}
+				const uint32_t total = m_renderWorld.instanceCountOf(obj);
+				glBindVertexArray(mesh->vao);
+				for (uint32_t done = 0; done < total; )
+				{
+					const uint32_t take = std::min<uint32_t>(total - done, HE::kMaxInstancesPerDraw);
+					const InstanceSpan sp = m_renderWorld.instanceSpan(obj, done, take);
+					done += take;
+					glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+					BufferInstanceSpans(&sp, 1, take);
+					glBindBuffer(GL_ARRAY_BUFFER, 0);
+					for (const Part& p : parts)
+					{
+						const void* off = reinterpret_cast<const void*>(static_cast<uintptr_t>(p.start) * sizeof(uint32_t));
+						const MaskMatGL& mm = maskMat(p.mat);
+						if (!mm.prog)
+						{
+							if (!m_depthInstancedProgram) continue;
+							glUseProgram(m_depthInstancedProgram);
+							glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(vp));
+							glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.count), GL_UNSIGNED_INT, off,
+							                        static_cast<GLsizei>(take));
+							continue;
+						}
+						glUseProgram(mm.prog);
+						struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{ vp, obj.transform, glm::vec4(1.0f),
+						                                                                glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(u), &u);
+						float padded[HE::kMatParamFloats] = { 0 };
+						const std::vector<float>& params = !obj.paramOverride.empty() ? obj.paramOverride : mm.params;
+						std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
+						glBindBuffer(GL_UNIFORM_BUFFER, 0);
+						m_haveMatParams = false;   // the geometry pass's memo no longer names what the block holds
+						glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+						for (int i = 0; i < mm.gtexCount; ++i) { glActiveTexture(GL_TEXTURE1 + (GLenum)i); BindGraphTexture(mm.gtex[i]); }
+						glActiveTexture(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, mm.hasOverride ? mm.tex0 : mesh->texture);
+						glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.count), GL_UNSIGNED_INT, off,
+						                        static_cast<GLsizei>(take));
+					}
+				}
+				glUseProgram(m_depthProgram);   // what the layer loop assumes is bound
+			};
+#endif
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
@@ -13818,6 +13952,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.
 				if (boundProgram != m_depthProgram) glUseProgram(m_depthProgram);
+#if defined(HE_HAVE_SHADERC)
+				for (const uint32_t idx : batches.masked) drawMasked(m_renderWorld.objects[idx], vp);
+#endif
 				// The tile landscape's ground casts into the same layer. In the sun's cascades it takes its own constant bias, as on
 				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
 				// light's layer is a perspective depth and keeps the plain offset.

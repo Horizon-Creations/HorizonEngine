@@ -175,6 +175,7 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
 			if (filter == DepthFilter::ShadowCasters  && !obj.castsShadow)   continue;
 			if (filter == DepthFilter::AoContributors && !obj.contributesAO) continue;
 			if (obj.entityId == skipEntity) continue;
+			if (out.maskedApart && obj.maskedShadow) { out.masked.push_back(idx); continue; }
 			const uint32_t total = world.instanceCountOf(obj);
 			uint32_t done = 0;
 			while (done < total)
@@ -214,6 +215,7 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
 		if (filter == DepthFilter::ShadowCasters  && !obj.castsShadow)   continue;
 		if (filter == DepthFilter::AoContributors && !obj.contributesAO) continue;
 		if (obj.entityId == skipEntity) continue; // the light's own mesh
+		if (out.maskedApart && obj.maskedShadow) { out.masked.push_back(idx); continue; }
 
 		// What the object stands for: itself, or — a foliage cluster — every plant of
 		// its bucket. A depth-only pass has no per-instance state, so a cluster joins

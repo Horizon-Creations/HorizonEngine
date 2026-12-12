@@ -55,7 +55,17 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   exactly as the classic bind does. The draw-id rule moved into `GpuSceneMirror::bindlessDrawIds` (Metal uses it too).
   Wired into the G-buffer pass, plain and instanced; the bindless twin builds in the frame like Vulkan's classic one.
 
-## Verified
+- **Step 6e: Masked casters cast through their mask** (Metal, Vulkan, GL 4.1; `HE_SHADOW_MASKED=0` draws them solid
+  again). `MaterialShaderLibrary::shadowMaskSource` cuts a G-buffer fragment right after its first `) discard;`
+  (colour outputs dropped, origin prologue only when the mask reads it; empty without a mask test).
+  `flagMaskedCasters` (MaterialScalars) marks a caster whose material or any section's is `blendMode == 1`;
+  `batchDepthRuns` with `maskedApart` hands those over in `DepthBatchList::masked` instead of their runs. Each backend
+  draws them after the runs of a layer, instanced, per slot: a Masked material through a depth-only twin of its
+  instanced material pipeline (WPO vertex included, `U.mvp` = the layer's matrix, same textures and params as the
+  G-buffer draw), an opaque slot through the plain instanced depth pipeline. Metal: `GetOrBuildMaterialPipeline(...,
+  shadow)` (depth-only descriptor, own key). Vulkan: same flag (`m_shadowPass`, LESS, dynamic depth bias, no colour);
+  its material descriptor sets come from this frame's pool and ring, which the shadow pass now starts when it runs
+  first (DrawScene then leaves them). GL: the instanced G-buffer program form of the cut source, own key.
 
 - `test_gpu_scene`: class function, table fill (section-only material, params padded with 0, texture id ↔ uuid,
   non-resident material = 0), no upload on an unchanged frame, one entry on a param edit, late material arrival.
@@ -101,6 +111,17 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   VRAM at 30 s +64 MB with the switch on (textures upload when the cell arrives).
 - ctest 423/423 (test_material_graph checks the Vulkan form's set 1 layout and that it compiles to SPIR-V).
 
+- 6e, fir witness (top-down onto the canopy, `W.hescene` camera [126,25,60] pitch -55), frame 650, mask vs solid:
+  Metal 37.4 %, Vulkan 32.0 %, GL 4.1 38.9 % of pixels differ (>8). Negative check, mask test forced off (temporary
+  `HE_DBG_MASKCUT0` hook, removed): 0.0 % against solid on all three, so the difference is the cutout only. 24 masked
+  objects in the first view. Metal validation (`MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1`): clean. Vulkan layer,
+  700 frames and a 1800-frame travel: only MoltenVK's usual feature note (the cut source first declared the G-buffer
+  outputs, a warning per output; they are stripped now). `test_material_graph` "Shadow mask variant",
+  `test_rendergraph` "batchDepthCasters with maskedApart".
+- 6e cost, NOT measured cleanly yet: two iOS-simulator games held the GPU at 92 to 99 % during the runs. Contaminated
+  Metal numbers: GPU 59.1 ms solid, 80.1 ms masked, 60.0 ms with the cut pipeline but no discard, so the cost is the
+  alpha test (early-Z off for those fragments), not the pipelines. Redo on a free GPU before calling it done.
+
 ## Open on Windows and the PC backends
 
 - D3D12/D3D11/GL 4.5: upload the material table (the mirror is shared code), bindless textures (D3D12 descriptor
@@ -111,13 +132,18 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   RTX 4070 and on Linux (lavapipe CI has no bindless witness yet).
 - `VK_EXT_descriptor_heap` (spec: use it where the driver has it): MoltenVK does not offer it, so it is not wired;
   evaluate on the PC drivers.
+- 6e on D3D11/D3D12/GL 4.5: the masked shadow draw (the cut source is backend-neutral GLSL; HLSL needs the same
+  cut through the material HLSL path, and their shadow passes their own masked list). Pak: the shadow twin is not
+  baked (`MaterialShaderBake`), a packaged game cross-compiles it at runtime (Vulkan builds it in the frame).
 - GL 4.1 (macOS) stays classic for this step: no SSBOs, no bindless, and it is the CPU tier that never takes the GPU
   path. GL 4.3+ with `GL_ARB_bindless_texture` (NVIDIA/AMD) or texture arrays is PC work.
 
 ## Handoff
 
 Next steps in order:
-1. Masked fragment path in the Metal shadow pass.
+1. 6e cost on a free GPU (`HE_SHADOW_MASKED=0/1`, `scratchpad/pm.py`): if the alpha test costs much, draw only
+   cascades 0-1 masked and the far ones solid is NOT allowed (visible pop); look at a cheaper mask (mip-biased
+   sample) instead.
 2. Vulkan material pipelines off the frame (the classic and the bindless twin both build in the frame there; no
    witness frame shows it yet, a scene with many new materials would).
 3. Bake the bindless twin into the pak with the others (`MaterialShaderBake`) once the switch becomes the default.

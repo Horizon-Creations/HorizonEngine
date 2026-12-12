@@ -8,6 +8,7 @@
 #include <HorizonRendering/LandscapeShaderSource.h>
 #include <HorizonRendering/ClipSpace.h> // withReversedZDefine
 #include <HorizonRendering/GpuScene.h> // GpuMaterialEntry (bindlessSource)
+#include <algorithm>
 #include <cstddef>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
 #include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
@@ -3681,6 +3682,39 @@ std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl, bool 
                 "heBindlessDraw.material, " + std::to_string(1 + i) + "u))], heBindlessRepeat)\n";
     out.insert(eol + 1, decl);
     return out;
+}
+
+std::string MaterialShaderLibrary::shadowMaskSource(const std::string& glsl)
+{
+    // generateFragment emits the mask test as the first discard of main(): "    if (<mask> < <cutoff>) discard;\n".
+    const size_t mainAt = glsl.find("void main() {\n");
+    if (mainAt == std::string::npos) return {};
+    const size_t disc = glsl.find(") discard;\n", mainAt);
+    if (disc == std::string::npos) return {};
+    std::string head = glsl.substr(0, mainAt);
+    // No colour outputs: the shadow pass has no colour target (a declared output with no attachment is a validation warning).
+    for (size_t at; (at = head.find(") out vec4 ")) != std::string::npos; )
+    {
+        const size_t from = head.rfind('\n', at), to = head.find('\n', at);
+        head.erase(from == std::string::npos ? 0 : from + 1, to == std::string::npos ? std::string::npos : to - from);
+    }
+    std::string body = glsl.substr(mainAt, disc + std::string(") discard;\n").size() - mainAt);
+    // The origin prologue (generateFragment: heOrgS, heRel, heOrg) only when the mask reads heRel or heOrg.
+    const size_t pro = body.find("    vec3 heOrgS = ");
+    if (pro != std::string::npos)
+    {
+        const size_t proEnd = body.find("    vec3 heOrg = ", pro);
+        const size_t lineEnd = proEnd == std::string::npos ? std::string::npos : body.find('\n', proEnd);
+        if (lineEnd != std::string::npos)
+        {
+            const std::string rest = body.substr(lineEnd + 1);
+            if (rest.find("heRel") == std::string::npos && rest.find("heOrg") == std::string::npos)
+                body.erase(pro, lineEnd + 1 - pro);
+        }
+    }
+    // The test sits at main()'s top level, so main's own brace is the only one left open; anything else is not a cut we know.
+    if (std::count(body.begin(), body.end(), '{') != std::count(body.begin(), body.end(), '}') + 1) return {};
+    return head + body + "}\n";
 }
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
