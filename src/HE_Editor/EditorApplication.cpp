@@ -7448,7 +7448,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7461,7 +7461,9 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		StaticMeshAsset sphere;
 		sphere.type = HE::AssetType::StaticMesh;
 		sphere.name = "ClusterTestSphere";
-		const int segU = 384, segV = 192;
+		// HE_DUMP_CLUSTERSEG: the sphere's segments around (default 384; a small one is the floor of a GPU-time A/B).
+		const char* seg = std::getenv("HE_DUMP_CLUSTERSEG");
+		const int segU = seg && std::atoi(seg) >= 12 ? (std::atoi(seg) / 6) * 6 : 384, segV = segU / 2;
 		const float kPi = glm::pi<float>();
 		for (int y = 0; y <= segV; ++y)
 			for (int x = 0; x <= segU; ++x)
@@ -7530,6 +7532,17 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		ftc.scale    = glm::vec3(400.0f, 0.2f, 400.0f);
 		reg.emplace<TransformComponent>(floorE, ftc);
 		reg.emplace<MeshComponent>(floorE, MeshComponent{ HE::kDefaultCubeMeshId });
+		// ",wall": a wall 4 m in front of the camera hides most of them, the Hi-Z witness (HE_DUMP_OCCLUSION=1 must draw
+		// the same image for less).
+		if (mode.find("wall") != std::string::npos)
+		{
+			auto wallE = m_editorWorld->createEntity("ClusterWall");
+			TransformComponent wtc;
+			wtc.position = glm::vec3(0.0f, 4.0f, -4.0f);
+			wtc.scale    = glm::vec3(4.0f, 10.0f, 0.5f);
+			reg.emplace<TransformComponent>(wallE, wtc);
+			reg.emplace<MeshComponent>(wallE, MeshComponent{ HE::kDefaultCubeMeshId });
+		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_CLUSTERTEST %d spheres, DAG %zu bytes", n, dagBytes);
 	}
 
@@ -10298,12 +10311,32 @@ void EditorApplication::dumpFrameHeadless()
 		std::vector<double> ms;
 		ms.reserve(static_cast<size_t>(frames));
 		const int skip = 16;
+		// HE_DUMP_GPUPASSES=1: every frame a detailed single-frame capture (one command buffer per pass, serialised),
+		// and the median of each pass logged after the whole-frame line. Serialising costs time: the frame line of such
+		// a run is not the one without it.
+		const bool passes = [] { const char* v = std::getenv("HE_DUMP_GPUPASSES"); return v && *v == '1'; }();
+		std::vector<std::pair<std::string, std::vector<double>>> passMs;
 		for (int i = 0; i < frames + skip; ++i)
 		{
+			if (passes) { prof.requestSingleFrameCapture(true); prof.beginFrame(16.0); }
 			r->Render();
-			const double g = r->GetFrameGpuStats().gpuFrameMs;
+			if (passes) prof.endFrame();
+			const IRenderer::FrameGpuStats st = r->GetFrameGpuStats();
+			const double g = st.gpuFrameMs;
 			if (i >= skip && g > 0.0)
 				ms.push_back(g);
+			if (passes && i >= skip && std::strcmp(st.gpuTimingMode, "detailed") == 0)
+				for (const IRenderer::GpuPassTime& p : st.passes)
+				{
+					auto it = std::find_if(passMs.begin(), passMs.end(), [&](const auto& e) { return e.first == p.name; });
+					if (it == passMs.end()) { passMs.push_back({ p.name, {} }); it = passMs.end() - 1; }
+					it->second.push_back(p.ms);
+				}
+		}
+		for (auto& [name, v] : passMs)
+		{
+			std::sort(v.begin(), v.end());
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GPUPASSES %s median=%.4f ms (%zu frames)", name.c_str(), v[v.size() / 2], v.size());
 		}
 		prof.setLiveEnabled(liveBefore);
 		r->SetViewportSize(1280, 720);

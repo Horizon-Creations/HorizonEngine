@@ -952,30 +952,47 @@ private:
 		std::vector<uint8_t>  records;               // 80 bytes per cluster (MSL HeCluster)
 		bool  dirty = false;
 		void* vb = nullptr; void* ib = nullptr; void* cb = nullptr;   // id<MTLBuffer> (retained), the arena on the GPU
-		// The camera selection: draw slot = (cluster bucket, section); slotBase per camera bucket (~0 = none).
-		std::vector<uint32_t> slotBase, slotCount;
-		uint32_t slots = 0;
-		uint64_t tablesFor = ~0ull;                  // GpuCullBuckets::serial the tables below were made for
-		std::vector<uint32_t> argsTemplate;          // the arguments before the kernel runs
-		size_t   listTotal = 0;                      // list entries over all slots
-		uint32_t workCount = 0;                      // instances of cluster buckets: the kernel's threadgroups
-		void*    workBuf = nullptr; void* capsBuf = nullptr;   // retained id<MTLBuffer>
-		void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per slot, then the triangle count
-		void*    list = nullptr;                     // borrowed: listBuf[listSlot]
-		void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
-		uint64_t walk = ~0ull;                       // the walk `slotBase` was made for
-		std::shared_ptr<std::atomic<uint32_t>> triangles = std::make_shared<std::atomic<uint32_t>>(0u);
+		// One selection site (the camera's, the shadow views'), over its own GpuCullBuckets: draw slot = (cluster bucket,
+		// section), per view; slotBase per bucket (~0 = none). The arena above is shared.
+		struct Sel
+		{
+			std::vector<uint32_t> slotBase, slotCount;
+			uint32_t slots = 0;                          // per view
+			uint32_t views = 0;
+			uint64_t tablesFor = ~0ull;                  // GpuCullBuckets::serial the tables below were made for
+			std::vector<uint32_t> argsTemplate;          // the arguments before the kernel runs
+			size_t   listTotal = 0;                      // list entries over all slots of one view
+			uint32_t workCount = 0;                      // instances of cluster buckets (per view: the kernel's threadgroups)
+			void*    workBuf = nullptr; void* capsBuf = nullptr;   // retained id<MTLBuffer>
+			void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per (view, slot), then the totals
+			void*    list = nullptr;                     // borrowed: listBuf[listSlot]
+			void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
+			uint64_t walk = ~0ull;                       // the walk this frame's `args` were made for
+			uint32_t useVis = 0;                         // camera: its cull tested Hi-Z this frame, drawing passes skip what it hid
+			std::shared_ptr<std::atomic<uint32_t>> triangles = std::make_shared<std::atomic<uint32_t>>(0u);
+			bool ready(uint64_t walkSerial) const { return args && walk == walkSerial; }
+			bool drawsBucket(uint32_t b) const { return b < slotBase.size() && slotBase[b] != ~0u; }
+			void release();
+		};
+		Sel cam, shadow;
 		void release();
 	};
 	ClusterGpu m_clu;
 	void* m_cluSelectPso       = nullptr;   // id<MTLComputePipelineState>, clusterSelectKernel
 	void* m_gbufferClusterPipeline = nullptr;   // vertexMainCluster + gbufferMain
 	void* m_velocityClusterPipeline = nullptr;  // velocityVertexCluster
+	void* m_depthClusterPipeline    = nullptr;  // vertexDepthCluster, the Hi-Z occluders
+	void* m_ssaoPosClusterPipeline  = nullptr;  // ssaoPosVertexCluster, the AO pre-pass
+	int   m_cluSceneW = 0, m_cluSceneH = 0;    // the frame's scene size: the selection's pixels, whichever pass asks first
 	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
 	const ClusterGpu::Mesh* EnsureClusterMesh(const HE::UUID& mesh);
-	// After the camera cull (EncodeCameraGpuCull): picks the clusters of the cluster buckets for the G-buffer.
-	// hiz: the camera cull ran against the Hi-Z pyramid, its per-instance answer (GpuCullBuckets::visBuf) is this frame's.
-	void EncodeClusterSelect(void* cmdBuf, int width, int height, bool hiz);
+	// The camera's selection, once a walk (the first camera pass that draws clusters asks): the camera's frustum.
+	void EncodeClusterSelect(void* cmdBuf);
+	// One dispatch for every view of `S` over the buckets of `gc`: each view's frustum, the camera's error metric (so a
+	// shadow caster is the surface the camera sees). shadow: a Masked bucket stays whole (its cut-out); camera: a bucket
+	// with a graph material does.
+	void SelectClusters(void* cmdBuf, ClusterGpu::Sel& S, const GpuCullBuckets& gc, const std::vector<glm::mat4>& cullVps,
+	                    bool shadow);
 	// The slots of a camera bucket draw (one section's, or all for a whole-mesh draw); false when the bucket is not
 	// drawn as clusters this frame.
 	bool ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t& count) const;

@@ -276,6 +276,30 @@ static bool underwaterPostWanted(const UnderwaterCameraData& uc)
 
 // ─── Embedded unlit shader ────────────────────────────────────────────────────
 // Mirrors the OpenGL backend's GLSL unlit shader (same light dir / ambient).
+// gpu-driven step 12: what every library that draws a cluster LOD selection reads, spliced into each (kUnlitMSL, kTaaMSL)
+// rather than mirrored by hand. HeGpuInstance mirrors HE::GpuInstance (144 bytes); HeCluster is the arena's 80-byte record
+// (EnsureClusterMesh): its culling sphere, its own group's and the refined group's simplified spheres and errors (object
+// space), its triangles in the arena's index buffer.
+#define HE_CLUSTER_MSL \
+"struct HeGpuInstance {\n" \
+"	float4 world[3];\n" \
+"	float4 prevWorld[3];\n" \
+"	packed_float3 boundsMin; uint meshId;\n" \
+"	packed_float3 boundsMax; uint materialId;\n" \
+"	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;\n" \
+"};\n" \
+"struct HeCluster {\n" \
+"	float4 cull; float4 self; float4 parent;\n" \
+"	float selfError; float parentError; uint firstIndex; uint triangles;\n" \
+"	uint section; uint pad0; uint pad1; uint pad2;\n" \
+"};\n" \
+"static float4x4 heInstModel(const device HeGpuInstance& o)\n" \
+"{ return transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0))); }\n" \
+"static float4x4 heInstPrevModel(const device HeGpuInstance& o)\n" \
+"{ return transpose(float4x4(o.prevWorld[0], o.prevWorld[1], o.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0))); }\n"
+static_assert(sizeof(HE::GpuInstance) == 144, "HE_CLUSTER_MSL's HeGpuInstance");
+constexpr size_t kClusterRecordBytes = 80;   // HE_CLUSTER_MSL's HeCluster, written by EnsureClusterMesh
+
 static const char* kUnlitMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -509,13 +533,7 @@ vertex float4 vertexShadowFoliage(uint vid [[vertex_id]],
 // (vertexShadowInstanced); G-buffer: {raster, identity} = {mvp, model} (vertexMainInstanced); velocity: {jittered,
 // clean, previous viewProj} (velocityVertexInstanced). The draw reads it as it reads a CPU run: [[instance_id]] runs
 // from the bucket's base instance (the slice start).
-struct HeGpuInstance {
-	float4 world[3];
-	float4 prevWorld[3];
-	packed_float3 boundsMin; uint meshId;
-	packed_float3 boundsMax; uint materialId;
-	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
-};
+)MSL" HE_CLUSTER_MSL R"MSL(
 struct HeCullDims { uint instances; uint buckets; uint views; uint stride; uint mode; uint hizW; uint hizH; uint hizLevels; };
 
 // Step 7d: is the world box possibly visible in front of the Hi-Z pyramid (reversed-Z depth, each texel the farthest
@@ -751,18 +769,9 @@ kernel void hizReduceKernel(texture2d<float, access::read>  src [[texture(0)]],
 	dst.write(float4(m), gid);
 }
 
-// gpu-driven step 12: cluster LOD. One cluster of a mesh's DAG (HE::ClusterMesh, decoded into the arena at upload): its
-// culling sphere, its own group's and the refined group's simplified spheres and errors (object space), its triangles
-// in the arena's index buffer. A cluster is drawn when its own group's error projects over the threshold and the group
-// it was simplified from projects at or under it (ClusterMesh::selected); both are pure functions of the group, so every
-// cluster sees one answer per group and the cut is crack-free.
-struct HeCluster {
-	float4 cull;         // center, radius
-	float4 self;         // own group: center, radius
-	float4 parent;       // refined group: center, radius (< 0: source triangles, no parent)
-	float  selfError; float parentError; uint firstIndex; uint triangles;
-	uint   section; uint pad0; uint pad1; uint pad2;
-};
+// gpu-driven step 12: cluster LOD (HeCluster in HE_CLUSTER_MSL). A cluster is drawn when its own group's error projects
+// over the threshold and the group it was simplified from projects at or under it (ClusterMesh::selected); both are pure
+// functions of the group, so every cluster sees one answer per group and the cut is crack-free.
 struct HeClusterWork { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; };
 // lod: x pixels per unit at distance 1, y threshold in pixels, z nearest distance
 struct HeClusterView { float4 planes[6]; float4 camPos; float4 lod; };
@@ -773,28 +782,29 @@ static float heClusterErr(float3 c, float r, float e, float scale, constant HeCl
 	return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
 }
 
-// One threadgroup per (instance of a cluster bucket): the instance's box against the frustum (and the Hi-Z answer of
-// the camera cull), then its clusters.
-// args: four uints per slot {vertexCount, instanceCount, vertexStart, baseInstance} (drawPrimitives indirect), then the
-// selected triangles' total and the overflow count (clusters a full slot of the fixed-size list could not take).
+// One threadgroup per (view, instance of a cluster bucket): the instance's box against the view's frustum, then its
+// clusters (MetalRenderer::SelectClusters: the camera once a walk, the shadow views in one dispatch). Occlusion is the
+// drawing passes' business (vertexMainCluster, vertexDepthCluster read the camera cull's Hi-Z answer).
+// args: four uints per (view, slot) {vertexCount, instanceCount, vertexStart, baseInstance} (drawPrimitives indirect),
+// then the selected triangles' total and the overflow count (clusters a full slot of the fixed-size list could not take).
 kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
                                 const device HeClusterWork* work  [[buffer(1)]],
                                 const device HeCluster*     cl    [[buffer(2)]],
                                 device atomic_uint*         args  [[buffer(3)]],
                                 device uint2*               list  [[buffer(4)]],
-                                constant HeClusterView&     view  [[buffer(5)]],
+                                constant HeClusterView*     views [[buffer(5)]],
                                 constant uint&              slots [[buffer(6)]],
                                 const device uint*          cap   [[buffer(7)]],
-                                const device uint*          vis   [[buffer(8)]],
-                                constant uint&              useVis [[buffer(9)]],
+                                constant uint&              works [[buffer(8)]],
+                                constant uint&              total [[buffer(9)]],
                                 uint tg   [[threadgroup_position_in_grid]],
                                 uint lane [[thread_position_in_threadgroup]],
                                 uint size [[threads_per_threadgroup]])
 {
-	const HeClusterWork w = work[tg];
+	const uint vi = tg / works;
+	constant HeClusterView& view = views[vi];
+	const HeClusterWork w = work[tg - vi * works];
 	const HeGpuInstance o = inst[w.instance];
-	// The camera cull's answer when it ran against the Hi-Z pyramid this frame (mode 2: frustum and occlusion).
-	if (useVis != 0u && vis[w.instance] == 0u) return;
 	if ((o.flags & 4u) != 0u)
 	{
 		const float3 c = (float3(o.boundsMin) + float3(o.boundsMax)) * 0.5f;
@@ -819,23 +829,24 @@ kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
 		bool in = true;
 		for (uint p = 0; p < 6u && in; ++p) in = dot(view.planes[p].xyz, cc) + view.planes[p].w >= -cr;
 		if (!in) continue;
-		const uint slot = w.slotBase + c.section;
-		const uint at   = atomic_fetch_add_explicit(&args[slot * 4u + 1u], 1u, memory_order_relaxed);
+		const uint slot = w.slotBase + c.section, a = vi * slots + slot;
+		const uint at   = atomic_fetch_add_explicit(&args[a * 4u + 1u], 1u, memory_order_relaxed);
 		if (at >= cap[slot])
 		{
 			// The slot's share of the fixed list is full: the cluster is not drawn, and the overflow counter says so.
-			atomic_fetch_sub_explicit(&args[slot * 4u + 1u], 1u, memory_order_relaxed);
-			atomic_fetch_add_explicit(&args[slots * 4u + 1u], 1u, memory_order_relaxed);
+			atomic_fetch_sub_explicit(&args[a * 4u + 1u], 1u, memory_order_relaxed);
+			atomic_fetch_add_explicit(&args[total * 4u + 1u], 1u, memory_order_relaxed);
 			continue;
 		}
-		list[atomic_load_explicit(&args[slot * 4u + 3u], memory_order_relaxed) + at] = uint2(w.instance, w.clusterFirst + k);
-		atomic_fetch_add_explicit(&args[slots * 4u], c.triangles, memory_order_relaxed);
+		list[atomic_load_explicit(&args[a * 4u + 3u], memory_order_relaxed) + at] = uint2(w.instance, w.clusterFirst + k);
+		atomic_fetch_add_explicit(&args[total * 4u], c.triangles, memory_order_relaxed);
 	}
 }
 
 // vertexMainInstanced for a selected cluster: instance iid is a list entry {GPU scene instance, cluster}, vertex vid
 // corner vid % 3 of the cluster's triangle vid / 3 (a draw of 128 triangles; the cluster's unused ones collapse to a
 // point). The arena's vertices are at buffer 0, its records at 7, its indices at 8; vp is the raster view-projection.
+// useVis: an instance the camera cull's Hi-Z test hid this frame (vis[instance] 0) collapses as well.
 vertex VSOut vertexMainCluster(uint vid [[vertex_id]],
                                uint iid [[instance_id]],
                                const device VertexIn*      verts [[buffer(0)]],
@@ -844,12 +855,14 @@ vertex VSOut vertexMainCluster(uint vid [[vertex_id]],
                                const device uint2*         list  [[buffer(6)]],
                                const device HeCluster*     cl    [[buffer(7)]],
                                const device uint*          idx   [[buffer(8)]],
-                               constant float4x4&          vp    [[buffer(9)]])
+                               constant float4x4&          vp    [[buffer(9)]],
+                               const device uint*          vis   [[buffer(10)]],
+                               constant uint&              useVis [[buffer(11)]])
 {
 	VSOut out;
 	const uint2 e = list[iid];
 	const HeCluster c = cl[e.y];
-	if (vid / 3u >= c.triangles)
+	if (vid / 3u >= c.triangles || (useVis != 0u && vis[e.x] == 0u))
 	{
 		out.position = float4(2.0, 2.0, 2.0, 1.0);
 		out.normal = float3(0.0); out.uv = float2(0.0); out.worldPos = float3(0.0); out.color = float3(0.0);
@@ -871,6 +884,24 @@ vertex VSOut vertexMainCluster(uint vid [[vertex_id]],
 	out.opacity    = u.pbr.z;
 	out.noShadow   = u.flags.y;
 	return out;
+}
+// Its depth-only twin (the Hi-Z occluders): useVis 1 draws what the camera cull saw last frame (vis before this frame's
+// test overwrites it), the occluders of the pyramid.
+vertex float4 vertexDepthCluster(uint vid [[vertex_id]],
+                                 uint iid [[instance_id]],
+                                 const device VertexIn*      verts [[buffer(0)]],
+                                 const device HeGpuInstance* inst  [[buffer(5)]],
+                                 const device uint2*         list  [[buffer(6)]],
+                                 const device HeCluster*     cl    [[buffer(7)]],
+                                 const device uint*          idx   [[buffer(8)]],
+                                 constant float4x4&          vp    [[buffer(9)]],
+                                 const device uint*          vis   [[buffer(10)]],
+                                 constant uint&              useVis [[buffer(11)]])
+{
+	const uint2 e = list[iid];
+	const HeCluster c = cl[e.y];
+	if (vid / 3u >= c.triangles || (useVis != 0u && vis[e.x] == 0u)) return float4(2.0, 2.0, 2.0, 1.0);
+	return vp * (heInstModel(inst[e.x]) * float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0));
 }
 
 // gpu-driven step 9: skinnedVertex's blend once a frame, written in the VertexIn layout every depth-only pass reads
@@ -1758,32 +1789,23 @@ vertex VelOut velocityVertex(uint vid [[vertex_id]],
 }
 
 // The cluster twin (gpu-driven step 12): kUnlitMSL's vertexMainCluster for velocity. u holds the three view-projections
-// {jittered, clean, previous}; the model and last frame's model come from the GPU scene instance (mirrors of kUnlitMSL's
-// HeGpuInstance and HeCluster).
-struct HeGpuInstanceV {
-	float4 world[3];
-	float4 prevWorld[3];
-	packed_float3 boundsMin; uint meshId;
-	packed_float3 boundsMax; uint materialId;
-	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
-};
-struct HeClusterV { float4 cull; float4 self; float4 parent; float selfError; float parentError; uint firstIndex; uint triangles; uint4 pad; };
+// {jittered, clean, previous}; the model and last frame's model come from the GPU scene instance (HE_CLUSTER_MSL).
+)MSL" HE_CLUSTER_MSL R"MSL(
 vertex VelOut velocityVertexCluster(uint vid [[vertex_id]], uint iid [[instance_id]],
                                     const device VertexIn* verts [[buffer(0)]],
                                     constant VelocityUniforms& u [[buffer(1)]],
-                                    const device HeGpuInstanceV* inst [[buffer(5)]],
+                                    const device HeGpuInstance* inst [[buffer(5)]],
                                     const device uint2* list [[buffer(6)]],
-                                    const device HeClusterV* cl [[buffer(7)]],
+                                    const device HeCluster* cl [[buffer(7)]],
                                     const device uint* idx [[buffer(8)]])
 {
 	VelOut o;
 	const uint2 e = list[iid];
-	const HeClusterV c = cl[e.y];
+	const HeCluster c = cl[e.y];
 	if (vid / 3u >= c.triangles) { o.position = float4(2.0, 2.0, 2.0, 1.0); o.clipNow = o.clipPrev = float4(0.0, 0.0, 0.0, 1.0); return o; }
-	const HeGpuInstanceV g = inst[e.x];
 	const float4 p = float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0);
-	const float4 w = transpose(float4x4(g.world[0], g.world[1], g.world[2], float4(0.0, 0.0, 0.0, 1.0))) * p;
-	const float4 q = transpose(float4x4(g.prevWorld[0], g.prevWorld[1], g.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0))) * p;
+	const float4 w = heInstModel(inst[e.x]) * p;
+	const float4 q = heInstPrevModel(inst[e.x]) * p;
 	o.position = u.mvpJitter * w;
 	o.clipNow  = u.mvpNow * w;
 	o.clipPrev = u.mvpPrev * q;
@@ -2540,6 +2562,27 @@ vertex SSAOPosOut ssaoPosVertex(uint vid [[vertex_id]],
 // is bit-identical to the loop's — the same two products, just from an array.
 // 128-byte stride like the scene pass (plan §3); buffer 1 goes unused here.
 struct SSAOPosInst { float4x4 mvp; float4x4 modelView; };
+)MSL" HE_CLUSTER_MSL R"MSL(
+// A cluster LOD selection (gpu-driven step 12, vertexMainCluster's list): {viewProj, view} at buffer 1.
+struct SSAOPosView { float4x4 viewProj; float4x4 view; };
+vertex SSAOPosOut ssaoPosVertexCluster(uint vid [[vertex_id]],
+                                       uint iid [[instance_id]],
+                                       const device VertexIn*      verts [[buffer(0)]],
+                                       constant SSAOPosView&       v     [[buffer(1)]],
+                                       const device HeGpuInstance* inst  [[buffer(5)]],
+                                       const device uint2*         list  [[buffer(6)]],
+                                       const device HeCluster*     cl    [[buffer(7)]],
+                                       const device uint*          idx   [[buffer(8)]])
+{
+	SSAOPosOut o;
+	const uint2 e = list[iid];
+	const HeCluster c = cl[e.y];
+	if (vid / 3u >= c.triangles) { o.position = float4(2.0, 2.0, 2.0, 1.0); o.viewPos = 0.0; return o; }
+	const float4 w = heInstModel(inst[e.x]) * float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0);
+	o.position = v.viewProj * w;
+	o.viewPos  = (v.view * w).xyz;
+	return o;
+}
 vertex SSAOPosOut ssaoPosVertexInstanced(uint vid [[vertex_id]],
                                          uint iid [[instance_id]],
                                          const device VertexIn*    verts [[buffer(0)]],
@@ -8096,6 +8139,7 @@ void MetalRenderer::Shutdown()
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_velocityInstPipeline) { CFBridgingRelease(m_velocityInstPipeline); m_velocityInstPipeline = nullptr; }
 	if (m_velocityClusterPipeline) { CFBridgingRelease(m_velocityClusterPipeline); m_velocityClusterPipeline = nullptr; }
+	if (m_depthClusterPipeline)    { CFBridgingRelease(m_depthClusterPipeline);    m_depthClusterPipeline = nullptr; }
 	if (m_folVelocityPipeline) { CFBridgingRelease(m_folVelocityPipeline); m_folVelocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
@@ -8188,6 +8232,7 @@ void MetalRenderer::Shutdown()
 	if (m_skyDepthState)   { CFBridgingRelease(m_skyDepthState);   m_skyDepthState = nullptr; }
 	if (m_ssaoPosPipeline)  { CFBridgingRelease(m_ssaoPosPipeline);  m_ssaoPosPipeline = nullptr; }
 	if (m_ssaoPosInstancedPipeline) { CFBridgingRelease(m_ssaoPosInstancedPipeline); m_ssaoPosInstancedPipeline = nullptr; }
+	if (m_ssaoPosClusterPipeline)   { CFBridgingRelease(m_ssaoPosClusterPipeline);   m_ssaoPosClusterPipeline = nullptr; }
 	if (m_folSsaoPipeline) { CFBridgingRelease(m_folSsaoPipeline); m_folSsaoPipeline = nullptr; }
 	if (m_reflPosPipeline)  { CFBridgingRelease(m_reflPosPipeline);  m_reflPosPipeline = nullptr; }
 	if (m_reflPosInstancedPipeline) { CFBridgingRelease(m_reflPosInstancedPipeline); m_reflPosInstancedPipeline = nullptr; }
@@ -9403,6 +9448,9 @@ void MetalRenderer::CreateScenePipeline()
 			NSError* ipErr = nil;
 			id<MTLRenderPipelineState> ipPso = [device newRenderPipelineStateWithDescriptor:ipDesc error:&ipErr];
 			if (ipPso) m_ssaoPosInstancedPipeline = (void*)CFBridgingRetain(ipPso);
+			ipDesc.vertexFunction = [ssLib newFunctionWithName:@"ssaoPosVertexCluster"];
+			if (id<MTLRenderPipelineState> cp = [device newRenderPipelineStateWithDescriptor:ipDesc error:&ipErr])
+				m_ssaoPosClusterPipeline = (void*)CFBridgingRetain(cp);   // cluster LOD (step 12)
 			ipDesc.vertexFunction = [ssLib newFunctionWithName:@"ssaoPosVertexFoliage"];
 			if (id<MTLRenderPipelineState> fp = [device newRenderPipelineStateWithDescriptor:ipDesc error:&ipErr])
 				m_folSsaoPipeline = (void*)CFBridgingRetain(fp);   // GPU foliage (step 8)
@@ -9605,6 +9653,9 @@ void MetalRenderer::EnsureShadowResources()
 		idesc.depthAttachmentPixelFormat = kDepthFormat;
 		id<MTLRenderPipelineState> ipso = [device newRenderPipelineStateWithDescriptor:idesc error:&error];
 		if (ipso) m_shadowInstancedPipeline = (void*)CFBridgingRetain(ipso);
+		idesc.vertexFunction = [lib newFunctionWithName:@"vertexDepthCluster"];   // the Hi-Z occluders of a cluster bucket (step 12)
+		if (id<MTLRenderPipelineState> dc = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
+			m_depthClusterPipeline = (void*)CFBridgingRetain(dc);
 		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced shadow pipeline creation failed");
 		idesc.vertexFunction = [lib newFunctionWithName:@"vertexShadowInstanced2"];
 		if (id<MTLRenderPipelineState> p2 = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
@@ -10055,6 +10106,10 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			{
 				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
 				gpuIdxBuf = gc.curOut;
+				// The cluster buckets' casters (step 12): every view's frustum, the camera's cut, so a surface shadows
+				// itself exactly where the camera sees it. shortcut: the camera's pixels are last frame's scene size
+				// (the shadows run before the frame sizes its scene); the first frame casts whole meshes.
+				if (m_depthClusterPipeline) SelectClusters((__bridge void*)cmdBuf, m_clu.shadow, gc, cullVp, true);
 			}
 			// A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
 			if (gpuArgs && !gc.secArgs.empty())
@@ -10369,8 +10424,31 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					            indirectBuffer:buf
 					      indirectBufferOffset:off];
 				};
+				const ClusterGpu::Sel& cs = m_clu.shadow;
+				const bool clusters = cs.ready(m_renderWorld.walkSerial) && cs.views == uint32_t(gpuViews) && cs.slots;
 				for (uint32_t b = 0; b < B; ++b)
-					if (!gc.bucketMasked[b]) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+					if (!gc.bucketMasked[b] && !(clusters && cs.drawsBucket(b))) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+				if (clusters)
+				{
+					const uint32_t zero = 0;
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_depthClusterPipeline];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)cs.list offset:0 atIndex:6];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:7];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:8];
+					[enc setVertexBytes:&sv.lightClip length:sizeof(glm::mat4) atIndex:9];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:10];
+					[enc setVertexBytes:&zero length:4 atIndex:11];
+					for (uint32_t k = 0; k < cs.slots; ++k)
+						[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)cs.args
+						   indirectBufferOffset:(size_t(sv.gpuView) * cs.slots + k) * 16];
+					// The plain pipeline back for what follows; vertex buffers 0 and 5 likewise.
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plain];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)gpuIdxBuf
+					              offset:gpuIdxOff + size_t(sv.gpuView) * nPrefix * gpuStride * sizeof(glm::mat4) atIndex:5];
+				}
 				// Masked buckets: per part, its material's mask pipeline (the CPU masked path's binds), or the plain depth
 				// twin for a part whose material has no mask (or whose mask is still compiling: solid meanwhile).
 				for (uint32_t b = 0; b < B && anyMaskedBucket; ++b)
@@ -16977,6 +17055,10 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
 				aoList = &m_gbSorted;
 			}
+		// The cluster buckets draw the camera's cluster selection (made here when this pass comes first).
+		if (aoArgs && !mrt && m_ssaoPosClusterPipeline) EncodeClusterSelect(cmdBufPtr);
+		const ClusterGpu& clu = m_clu;
+		const bool aoClusters = aoArgs && !mrt && m_ssaoPosClusterPipeline && clu.cam.ready(m_renderWorld.walkSerial);
 		if (!aoArgs) CameraPrefixToCpu();   // this pre-pass rasterizes the CPU list
 		MTLRenderPassDescriptor* pp = [MTLRenderPassDescriptor renderPassDescriptor];
 		pp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ssaoPosTex;
@@ -17100,12 +17182,27 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)aoOut offset:0 atIndex:5];
 			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				if (!(aoClusters && clu.cam.drawsBucket(b)))
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                 indexType:MTLIndexTypeUInt32
 				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
 				         indexBufferOffset:0
 				            indirectBuffer:aoArgs
 				      indirectBufferOffset:size_t(b) * 20];
+			if (aoClusters && clu.cam.slots)
+			{
+				const glm::mat4 pv[2] = { viewProj, view };
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_ssaoPosClusterPipeline];
+				[enc setVertexBytes:pv length:sizeof(pv) atIndex:1];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)clu.vb offset:0 atIndex:0];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)clu.cam.list offset:0 atIndex:6];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)clu.cb offset:0 atIndex:7];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)clu.ib offset:0 atIndex:8];
+				for (uint32_t k = 0; k < clu.cam.slots; ++k)
+					[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)clu.cam.args
+					   indirectBufferOffset:size_t(k) * 16];
+			}
 		}
 		// Skinned meshes (step 9): their posed vertices through the plain pre-pass pipeline, so a character occludes and
 		// is occluded like the meshes.
@@ -17889,9 +17986,9 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
 		[enc setVertexBuffer:(__bridge id<MTLBuffer>)velOut offset:0 atIndex:5];
 		const ClusterGpu& C = m_clu;
-		const bool clu = C.args && C.walk == m_renderWorld.walkSerial;
+		const bool clu = C.cam.ready(m_renderWorld.walkSerial);
 		for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
-			if (!clu || C.slotBase[b] == ~0u)
+			if (!clu || !C.cam.drawsBucket(b))
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                 indexType:MTLIndexTypeUInt32
 				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
@@ -17907,11 +18004,11 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 			[enc setVertexBytes:vu length:sizeof(vu) atIndex:1];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:0];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
-			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.list offset:0 atIndex:6];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cam.list offset:0 atIndex:6];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:7];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.ib offset:0 atIndex:8];
-			for (uint32_t s = 0; s < C.slots; ++s)
-				[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)C.args indirectBufferOffset:size_t(s) * 16];
+			for (uint32_t s = 0; s < C.cam.slots; ++s)
+				[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)C.cam.args indirectBufferOffset:size_t(s) * 16];
 		}
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
 	}
@@ -22125,13 +22222,33 @@ bool MetalRenderer::EncodeCameraHiZ(void* cmdBufPtr, int width, int height, cons
 	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
 	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
 	[enc setVertexBuffer:(__bridge id<MTLBuffer>)out1 offset:0 atIndex:5];
+	const ClusterGpu& C = m_clu;
+	const bool clusters = C.cam.ready(m_renderWorld.walkSerial) && m_depthClusterPipeline;
 	for (uint32_t b = 0; b < gc.buckets; ++b)
+		if (!(clusters && C.cam.drawsBucket(b)))   // a cluster bucket draws its selection below
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                 indexType:MTLIndexTypeUInt32
 		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
 		         indexBufferOffset:0
 		            indirectBuffer:args1
 		      indirectBufferOffset:size_t(b) * 20];
+	if (clusters && C.cam.slots)
+	{
+		// Every selected cluster of an instance the camera saw last frame (vis, not yet overwritten by this frame's test).
+		// shortcut: no screen-size filter as the whole-mesh occluders have; the selection already bounds their triangles.
+		const uint32_t one = 1;
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_depthClusterPipeline];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cam.list offset:0 atIndex:6];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:7];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.ib offset:0 atIndex:8];
+		[enc setVertexBytes:&raster length:sizeof(raster) atIndex:9];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)gc.visBuf offset:0 atIndex:10];
+		[enc setVertexBytes:&one length:4 atIndex:11];
+		for (uint32_t k = 0; k < C.cam.slots; ++k)
+			[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)C.cam.args indirectBufferOffset:size_t(k) * 16];
+	}
 	[enc endEncoding];
 
 	// The pyramid. A serial compute encoder: each level reads the one written before it.
@@ -22162,7 +22279,10 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	HE_PROFILE_SCOPE_N("Metal::CameraGpuCull");
 	// The CPU culls the camera with projection * view (CullCameraObjects), the G-buffer rasterises the jittered matrix.
 	const glm::mat4 raster = JitteredViewProj(CameraRasterViewProj(), width, height);
+	// The clusters first (frustum only): the Hi-Z occluders draw last frame's visible from this selection.
+	EncodeClusterSelect(cmdBufPtr);
 	const bool hiz = EncodeCameraHiZ(cmdBufPtr, width, height, raster);
+	m_clu.cam.useVis = hiz ? 1u : 0u;
 	m_cameraGpuArgs = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
 	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", hiz ? "camera (Hi-Z)" : "camera",
 	                                     /*ring=*/0, hiz ? 2u : 0u);
@@ -22203,7 +22323,6 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	}
 	m_cameraGpuViewProj = raster;
 	m_cameraGpuWalk     = m_renderWorld.walkSerial;
-	EncodeClusterSelect(cmdBufPtr, width, height, hiz);
 	static bool loggedOnce = false;
 	if (m_cameraGpuArgs && !loggedOnce)
 	{
@@ -22216,10 +22335,16 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 
 // ── Cluster LOD (gpu-driven step 12) ─────────────────────────────────────────────────────────────────────────────────
 
+void MetalRenderer::ClusterGpu::Sel::release()
+{
+	for (void* b : { args, workBuf, capsBuf }) if (b) CFBridgingRelease(b);
+	for (void* b : listBuf) if (b) CFBridgingRelease(b);
+	*this = Sel{};
+}
 void MetalRenderer::ClusterGpu::release()
 {
-	for (void* b : { vb, ib, cb, args, workBuf, capsBuf }) if (b) CFBridgingRelease(b);
-	for (void* b : listBuf) if (b) CFBridgingRelease(b);
+	for (void* b : { vb, ib, cb }) if (b) CFBridgingRelease(b);
+	cam.release(); shadow.release();
 	*this = ClusterGpu{};
 }
 
@@ -22232,7 +22357,7 @@ const MetalRenderer::ClusterGpu::Mesh* MetalRenderer::EnsureClusterMesh(const HE
 	HE::ClusterMesh dag;
 	if (!asset || asset->clusters.empty() || !HE::decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
 	HE_PROFILE_SCOPE_N("Metal::ClusterDecode");
-	m.clusterFirst = static_cast<uint32_t>(C.records.size() / 80);
+	m.clusterFirst = static_cast<uint32_t>(C.records.size() / kClusterRecordBytes);
 	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
 	for (const HE::ClusterMesh::Cluster& c : dag.clusters)
 	{
@@ -22261,6 +22386,7 @@ const MetalRenderer::ClusterGpu::Mesh* MetalRenderer::EnsureClusterMesh(const HE
 		                  self.error, parent ? parent->error : 0.0f };
 		uint32_t* u = reinterpret_cast<uint32_t*>(rec);
 		u[14] = firstIndex; u[15] = c.triangleCount; u[16] = c.section; u[17] = u[18] = u[19] = 0;
+		static_assert(sizeof(rec) == kClusterRecordBytes, "HeCluster");
 		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
 		C.records.insert(C.records.end(), b, b + sizeof(rec));
 	}
@@ -22272,8 +22398,8 @@ const MetalRenderer::ClusterGpu::Mesh* MetalRenderer::EnsureClusterMesh(const HE
 
 bool MetalRenderer::ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t& count) const
 {
-	const ClusterGpu& C = m_clu;
-	if (!C.args || C.walk != m_renderWorld.walkSerial || dc.gpuArgs < 0 || dc.gpuArgs >= kFoliageGpuArgs) return false;
+	const ClusterGpu::Sel& C = m_clu.cam;
+	if (!C.ready(m_renderWorld.walkSerial) || dc.gpuArgs < 0 || dc.gpuArgs >= kFoliageGpuArgs) return false;
 	const uint32_t B = m_cameraGpu.buckets, n = static_cast<uint32_t>(dc.gpuArgs);
 	const uint32_t b = n < B ? n : (n - B < m_cameraGpu.secArgs.size() ? m_cameraGpu.secArgs[n - B].bucket : ~0u);
 	if (b >= C.slotBase.size() || C.slotBase[b] == ~0u) return false;
@@ -22284,47 +22410,62 @@ bool MetalRenderer::ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t
 	return true;
 }
 
-void MetalRenderer::EncodeClusterSelect(void* cmdBufPtr, int width, int height, bool hiz)
+void MetalRenderer::EncodeClusterSelect(void* cmdBufPtr)
+{
+	// Once a walk: the first camera pass that draws clusters selects (the AO pre-pass or the G-buffer's cull), the rest
+	// draw that list. The velocity pass must draw the surface the G-buffer drew (it tests GreaterEqual against that depth).
+	if (m_clu.cam.ready(m_renderWorld.walkSerial)) return;
+	if (!m_gbufferClusterPipeline || !m_velocityClusterPipeline) return;
+	SelectClusters(cmdBufPtr, m_clu.cam, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, false);
+}
+
+void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const GpuCullBuckets& gc,
+                                   const std::vector<glm::mat4>& cullVps, bool shadow)
 {
 	static const bool wanted = [] { const char* e = std::getenv("HE_CLUSTER_LOD"); return e && *e == '1'; }();
 	static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+	static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
 	ClusterGpu& C = m_clu;
-	if (C.args) { CFBridgingRelease(C.args); C.args = nullptr; }
-	const GpuCullBuckets& gc = m_cameraGpu;
-	// The velocity pass must draw the same surface the G-buffer drew (it tests GreaterEqual against that depth).
-	if (!wanted || !m_cluSelectPso || !m_gbufferClusterPipeline || !m_velocityClusterPipeline || !m_cameraGpuArgs || gc.buckets == 0)
-		return;
+	if (S.args) { CFBridgingRelease(S.args); S.args = nullptr; }
+	const uint32_t V = static_cast<uint32_t>(cullVps.size());
+	if (!wanted || !m_cluSelectPso || gc.buckets == 0 || V == 0 || m_cluSceneH <= 0) return;
 	HE_PROFILE_SCOPE_N("Metal::ClusterSelect");
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
-	// The tables follow the buckets (rebuilt with them, GpuCullBuckets::serial) and the arena; a frame only fills the
-	// arguments from their template.
-	if (C.tablesFor != gc.serial)
+	// The tables follow the buckets (rebuilt with them, GpuCullBuckets::serial), the arena and the view count; a frame
+	// only fills the arguments from their template.
+	if (S.tablesFor != gc.serial || S.views != V)
 	{
 		HE_PROFILE_SCOPE_N("Metal::ClusterTables");
-		C.tablesFor = gc.serial;
-		// Which buckets draw clusters: a mesh with a usable DAG and a built-in material (no graph shader) on every section.
-		C.slotBase.assign(gc.buckets, ~0u);
-		C.slotCount.assign(gc.buckets, 0);
-		C.slots = 0;
+		S.tablesFor = gc.serial;
+		S.views = V;
+		S.slotBase.assign(gc.buckets, ~0u);
+		S.slotCount.assign(gc.buckets, 0);
+		S.slots = 0;
 		std::vector<uint32_t> slotCap;
 		std::vector<const ClusterGpu::Mesh*> meshOf(gc.buckets, nullptr);
 		for (uint32_t b = 0; b < gc.buckets; ++b)
 		{
 			const RenderObject& rep = m_renderWorld.objects[gc.bucketRep[b]];
-			bool builtIn = true;
+			// Camera: a built-in material (no graph shader) on every section. Shadow: anything but a Masked bucket (the
+			// depth passes draw every other material plain).
+			bool usable = true;
+			if (shadow) usable = b >= gc.bucketMasked.size() || !gc.bucketMasked[b];
 #if defined(HE_HAVE_SHADERC)
-			uint64_t key; std::string frag, vert;
-			builtIn = !ResolveMaterialShader(rep.materialAssetId, key, frag, vert);
-			for (const RenderSection& sec : rep.sections)
-				builtIn = builtIn && !(sec.indexCount && ResolveMaterialShader(sec.materialAssetId, key, frag, vert));
+			else
+			{
+				uint64_t key; std::string frag, vert;
+				usable = !ResolveMaterialShader(rep.materialAssetId, key, frag, vert);
+				for (const RenderSection& sec : rep.sections)
+					usable = usable && !(sec.indexCount && ResolveMaterialShader(sec.materialAssetId, key, frag, vert));
+			}
 #endif
-			const ClusterGpu::Mesh* m = builtIn ? EnsureClusterMesh(rep.meshAssetId) : nullptr;
+			const ClusterGpu::Mesh* m = usable ? EnsureClusterMesh(rep.meshAssetId) : nullptr;
 			if (!m) continue;
 			meshOf[b] = m;
-			C.slotBase[b] = C.slots;
-			C.slotCount[b] = static_cast<uint32_t>(m->sectionClusters.size());
-			C.slots += C.slotCount[b];
-			slotCap.resize(C.slots, 0);
+			S.slotBase[b] = S.slots;
+			S.slotCount[b] = static_cast<uint32_t>(m->sectionClusters.size());
+			S.slots += S.slotCount[b];
+			slotCap.resize(S.slots, 0);
 		}
 		// Work: every instance of a cluster bucket. A slot's list holds at most (instances x clusters of its section).
 		struct Work { uint32_t instance, clusterFirst, clusterCount, slotBase; };
@@ -22333,37 +22474,43 @@ void MetalRenderer::EncodeClusterSelect(void* cmdBufPtr, int width, int height, 
 		{
 			const uint32_t b = gc.bucketOf[i];
 			if (b >= gc.buckets || !meshOf[b]) continue;
-			work.push_back({ i, meshOf[b]->clusterFirst, meshOf[b]->clusterCount, C.slotBase[b] });
-			for (size_t k = 0; k < meshOf[b]->sectionClusters.size(); ++k) slotCap[C.slotBase[b] + k] += meshOf[b]->sectionClusters[k];
+			work.push_back({ i, meshOf[b]->clusterFirst, meshOf[b]->clusterCount, S.slotBase[b] });
+			for (size_t k = 0; k < meshOf[b]->sectionClusters.size(); ++k) slotCap[S.slotBase[b] + k] += meshOf[b]->sectionClusters[k];
 		}
-		C.workCount = static_cast<uint32_t>(work.size());
-		// The list has a fixed size (kListEntries, 8 MB by default): a slot gets what it can need at most, scaled down
-		// evenly when the sum is larger. The selection is far below the worst case (every cluster of every instance) in
-		// any real view. HE_CLUSTER_LIST_ENTRIES shrinks it (the overflow witness).
+		S.workCount = static_cast<uint32_t>(work.size());
+		// The list has a fixed size per view (kListEntries, 8 MB by default): a slot gets what it can need at most, scaled
+		// down evenly when the sum is larger. The selection is far below the worst case (every cluster of every instance)
+		// in any real view. HE_CLUSTER_LIST_ENTRIES shrinks it (the overflow witness).
 		static const size_t kListEntries = [] { const char* e = std::getenv("HE_CLUSTER_LIST_ENTRIES");
 		                                        return e && std::atoll(e) > 0 ? size_t(std::atoll(e)) : size_t(1) << 20; }();
 		size_t need = 0;
 		for (uint32_t c : slotCap) need += c;
 		if (need > kListEntries)
 			for (uint32_t& c : slotCap) c = std::max<uint32_t>(1, static_cast<uint32_t>(uint64_t(c) * kListEntries / need));
-		C.argsTemplate.assign(size_t(C.slots) * 4 + 2, 0);
-		C.listTotal = 0;
-		for (uint32_t k = 0; k < C.slots; ++k)
+		S.listTotal = 0;
+		for (uint32_t c : slotCap) S.listTotal += c;
+		S.argsTemplate.assign(size_t(V) * S.slots * 4 + 2, 0);
+		for (uint32_t v = 0; v < V; ++v)
 		{
-			C.argsTemplate[k * 4 + 0] = 128 * 3; C.argsTemplate[k * 4 + 3] = static_cast<uint32_t>(C.listTotal);
-			C.listTotal += slotCap[k];
+			size_t at = size_t(v) * S.listTotal;
+			for (uint32_t k = 0; k < S.slots; ++k)
+			{
+				uint32_t* a = &S.argsTemplate[(size_t(v) * S.slots + k) * 4];
+				a[0] = 128 * 3; a[3] = static_cast<uint32_t>(at);
+				at += slotCap[k];
+			}
 		}
-		for (void* b : { C.workBuf, C.capsBuf }) if (b) RetireGIObject(b);
-		C.workBuf = C.capsBuf = nullptr;
-		if (C.slots)
+		for (void* b : { S.workBuf, S.capsBuf }) if (b) RetireGIObject(b);
+		S.workBuf = S.capsBuf = nullptr;
+		if (S.slots)
 		{
-			C.workBuf = (void*)CFBridgingRetain([device newBufferWithBytes:work.data() length:work.size() * sizeof(Work)
+			S.workBuf = (void*)CFBridgingRetain([device newBufferWithBytes:work.data() length:work.size() * sizeof(Work)
 			                                                       options:MTLResourceStorageModeShared]);
-			C.capsBuf = (void*)CFBridgingRetain([device newBufferWithBytes:slotCap.data() length:slotCap.size() * 4
+			S.capsBuf = (void*)CFBridgingRetain([device newBufferWithBytes:slotCap.data() length:slotCap.size() * 4
 			                                                       options:MTLResourceStorageModeShared]);
 		}
 	}
-	if (C.slots == 0 || !C.workBuf || !C.capsBuf) return;
+	if (S.slots == 0 || !S.workBuf || !S.capsBuf) return;
 	if (C.dirty)
 	{
 		for (void* b : { C.vb, C.ib, C.cb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
@@ -22372,47 +22519,53 @@ void MetalRenderer::EncodeClusterSelect(void* cmdBufPtr, int width, int height, 
 		C.cb = (void*)CFBridgingRetain([device newBufferWithBytes:C.records.data() length:C.records.size() options:MTLResourceStorageModeShared]);
 		C.dirty = false;
 		HE_LOG_INFO(RHI, "MetalRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", C.verts.size() / 8,
-		            C.indices.size() / 3, C.records.size() / 80, double(C.verts.size() * 4 + C.indices.size() * 4 + C.records.size()) / 1048576.0);
+		            C.indices.size() / 3, C.records.size() / kClusterRecordBytes, double(C.verts.size() * 4 + C.indices.size() * 4 + C.records.size()) / 1048576.0);
 	}
-	id<MTLBuffer> args = [device newBufferWithBytes:C.argsTemplate.data() length:C.argsTemplate.size() * 4
+	id<MTLBuffer> args = [device newBufferWithBytes:S.argsTemplate.data() length:S.argsTemplate.size() * 4
 	                                        options:MTLResourceStorageModeShared];
-	id<MTLBuffer> caps = (__bridge id<MTLBuffer>)C.capsBuf;
 	if (!args) return;
-	const size_t total = C.listTotal;
-	C.listSlot = (C.listSlot + 1) % 3;
-	const size_t bytes = std::max<size_t>(total * 8, 8);
-	if (C.listCap[C.listSlot] < bytes)
+	// Each site its own ring of three: a frame's list stays untouched while the frames in flight still draw it.
+	S.listSlot = (S.listSlot + 1) % 3;
+	const size_t bytes = std::max<size_t>(S.listTotal * V * 8, 8);
+	if (S.listCap[S.listSlot] < bytes)
 	{
-		if (C.listBuf[C.listSlot]) RetireGIObject(C.listBuf[C.listSlot]);
-		C.listBuf[C.listSlot] = (void*)CFBridgingRetain([device newBufferWithLength:bytes options:MTLResourceStorageModePrivate]);
-		C.listCap[C.listSlot] = bytes;
+		if (S.listBuf[S.listSlot]) RetireGIObject(S.listBuf[S.listSlot]);
+		S.listBuf[S.listSlot] = (void*)CFBridgingRetain([device newBufferWithLength:bytes options:MTLResourceStorageModePrivate]);
+		S.listCap[S.listSlot] = bytes;
 	}
-	C.list = C.listBuf[C.listSlot];
-	struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; } view{};
-	const Frustum f = Frustum::fromViewProj(m_renderWorld.camera.projection * m_renderWorld.camera.view);
-	for (int p = 0; p < 6; ++p) view.planes[p] = f.planes[p];
-	view.camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
-	view.lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(height), threshold, 1e-3f, 0.0f);
+	S.list = S.listBuf[S.listSlot];
+	// Every view culls with its own frustum and selects with the camera's metric.
+	struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
+	std::vector<View> views(V);
+	for (uint32_t v = 0; v < V; ++v)
+	{
+		const Frustum f = Frustum::fromViewProj(cullVps[v]);
+		for (int p = 0; p < 6; ++p) views[v].planes[p] = f.planes[p];
+		views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
+		views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH),
+		                            shadow ? shadowThreshold : threshold, 1e-3f, 0.0f);
+	}
+	const uint32_t total = V * S.slots;
 	id<MTLComputeCommandEncoder> ce = [(__bridge id<MTLCommandBuffer>)cmdBufPtr computeCommandEncoder];
-	ce.label = @"HE cluster select";
+	ce.label = shadow ? @"HE cluster select (shadow)" : @"HE cluster select";
 	[ce setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_cluSelectPso];
 	[ce setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:0];
-	[ce setBuffer:(__bridge id<MTLBuffer>)C.workBuf offset:0 atIndex:1];
+	[ce setBuffer:(__bridge id<MTLBuffer>)S.workBuf offset:0 atIndex:1];
 	[ce setBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:2];
 	[ce setBuffer:args offset:0 atIndex:3];
-	[ce setBuffer:(__bridge id<MTLBuffer>)C.list offset:0 atIndex:4];
-	[ce setBytes:&view length:sizeof(view) atIndex:5];
-	[ce setBytes:&C.slots length:4 atIndex:6];
-	[ce setBuffer:caps offset:0 atIndex:7];
-	const uint32_t useVis = hiz && gc.visBuf && gc.visCount == gc.bucketOf.size() ? 1u : 0u;
-	[ce setBuffer:useVis ? (__bridge id<MTLBuffer>)gc.visBuf : caps offset:0 atIndex:8];
-	[ce setBytes:&useVis length:4 atIndex:9];
-	[ce dispatchThreadgroups:MTLSizeMake(C.workCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+	[ce setBuffer:(__bridge id<MTLBuffer>)S.list offset:0 atIndex:4];
+	[ce setBytes:views.data() length:views.size() * sizeof(View) atIndex:5];
+	[ce setBytes:&S.slots length:4 atIndex:6];
+	[ce setBuffer:(__bridge id<MTLBuffer>)S.capsBuf offset:0 atIndex:7];
+	[ce setBytes:&S.workCount length:4 atIndex:8];
+	[ce setBytes:&total length:4 atIndex:9];
+	[ce dispatchThreadgroups:MTLSizeMake(size_t(S.workCount) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
 	[ce endEncoding];
-	C.args = (void*)CFBridgingRetain(args);
-	C.walk = m_renderWorld.walkSerial;
-	std::shared_ptr<std::atomic<uint32_t>> sink = C.triangles;
-	const uint32_t at = C.slots * 4, instances = C.workCount;
+	S.args = (void*)CFBridgingRetain(args);
+	S.walk = m_renderWorld.walkSerial;
+	std::shared_ptr<std::atomic<uint32_t>> sink = S.triangles;
+	const uint32_t at = total * 4, instances = S.workCount;
+	std::shared_ptr<std::atomic<uint32_t>> visible = m_cameraGpuVisible;   // last frame's camera cull (the stats line)
 	static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
 	[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) {
 		const uint32_t* r = static_cast<const uint32_t*>(args.contents);
@@ -22423,8 +22576,8 @@ void MetalRenderer::EncodeClusterSelect(void* cmdBufPtr, int width, int height, 
 		if (!stats) return;
 		uint32_t clusters = 0;
 		for (uint32_t k = 0; k < at; k += 4) clusters += r[k + 1];
-		HE_LOG_INFO(RHI, "MetalRenderer: cluster LOD %u instances, %u clusters, %u triangles selected, overflow %u",
-		            instances, clusters, r[at], r[at + 1]);
+		HE_LOG_INFO(RHI, "MetalRenderer: cluster LOD (%s, %u views) %u instances, %u clusters, %u triangles selected, overflow %u; camera cull: %u visible",
+		            shadow ? "shadow" : "camera", V, instances, clusters, r[at], r[at + 1], visible->load(std::memory_order_relaxed));
 	}];
 }
 
@@ -23351,13 +23504,15 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
-					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.list offset:0 atIndex:6];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cam.list offset:0 atIndex:6];
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:7];
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:8];
 					[encoder setVertexBytes:&viewProj length:sizeof(viewProj) atIndex:9];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)(m_clu.cam.useVis ? m_cameraGpu.visBuf : m_clu.cb) offset:0 atIndex:10];
+					[encoder setVertexBytes:&m_clu.cam.useVis length:4 atIndex:11];
 					[encoder setFragmentTexture:texture atIndex:0];
 					for (uint32_t k = slot; k < slot + slots; ++k)
-						[encoder drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)m_clu.args
+						[encoder drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)m_clu.cam.args
 						   indirectBufferOffset:size_t(k) * 16];
 					m_counters.draws += slots;
 					continue;
@@ -23503,7 +23658,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				if (m_clu.meshes.count(id))
 				{
 					m_clu.meshes.clear(); m_clu.verts.clear(); m_clu.indices.clear(); m_clu.records.clear();
-					m_clu.dirty = true; m_clu.tablesFor = ~0ull;
+					m_clu.dirty = true; m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;
 				}
 				// SW-RT BLAS ranges live in concatenated arrays — a single mesh
 				// can't be spliced out, so an edited mesh drops the whole SW cache;
@@ -23809,6 +23964,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			const float rscale = std::clamp(m_renderScale, 0.25f, 2.0f);
 			const int sceneW = std::max(1, (int)std::lround(outW * rscale));
 			const int sceneH = std::max(1, (int)std::lround(outH * rscale));
+			m_cluSceneW = sceneW; m_cluSceneH = sceneH;
 			EnsureHDRTarget(sceneW, sceneH);
 			// The resolution the scene is actually shaded at, logged when it
 			// changes: the window size says nothing about it (the editor draws
