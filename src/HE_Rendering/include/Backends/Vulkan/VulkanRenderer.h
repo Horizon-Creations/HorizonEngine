@@ -14,6 +14,7 @@
 #include <HorizonRendering/InstanceArena.h>
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -2160,6 +2161,13 @@ private:
 		GiBuffer vis;                         // step 7d: per prefix object, visible after the last Hi-Z test
 		VkBuffer visFor = VK_NULL_HANDLE;     // the bucketBuf vis was reset for (a rebuilt list starts without history)
 		CullRing ring[kCullRings];
+		// Camera buckets: the scene/G-buffer draws of each bucket, GeometryPass on its representative (a section mesh gives
+		// one per section), DrawCall::gpuArgs set: < buckets ring 0's arguments, else secArgs. A section draw has arguments
+		// of its own (secBuf), its count copied over from its bucket's once the cull wrote it.
+		CommandBuffer draws;
+		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
+		std::vector<SecArgs> secArgs;
+		GiBuffer secBuf[2];
 	};
 	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
 	// Step 7e camera: the bucketed static meshes are drawn from the GPU cull by every camera pass this frame; the CPU

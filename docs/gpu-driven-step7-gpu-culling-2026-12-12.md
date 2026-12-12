@@ -288,6 +288,44 @@ culled by Hi-Z, 14 px differ, max 1; `W.hescene.builtin` none culled, 54 px, max
 Measured scene d (nothing occluded, cpu/gpu p50 ms, two interleaved runs each): off 15.97 / 15.97, on 16.19 / 16.19:
 +0.22 ms GPU for the occluder depth pass and the pyramid at 2560 x 1440.
 
+## Real materials in the camera buckets (Metal and Vulkan)
+
+Until here the camera buckets took built-in opaque materials only: Präsi bucketed 0 of 81 static meshes, scene d
+with the Präsi palette (`scene_d_100k.hescene`) 0 of 100000. Now a bucket is what one set of draws of the CPU loop
+shares: mesh, material, tint, shadow opt-out, section table, per-entity params (`paramOverride`). A material qualifies
+when it is built-in or a graph material with a G-buffer variant (Masked and WPO included), opaque with the tint, the
+twin switch on (`HE_GRAPH_INSTANCING`). Translucent, no G-buffer variant, landscape pieces and `!contributesAO` stay CPU.
+
+* Draws: at a rebuild `GeometryPass` runs on each bucket's representative (`GpuCullBuckets::draws`); each draw carries
+  `DrawCall::gpuArgs`. The G-buffer/scene loop draws them like any draw of their material (all binds the CPU's), only
+  the instances and the count come from the cull: Metal `drawGBuffer` + `drawGpuArgs`, Vulkan `drawDCVk` +
+  `drawGpuIndirect`. The depth-only passes keep one whole-mesh indirect draw per bucket: their CPU loops draw every
+  object plain, whatever its material.
+* Sections: one argument entry per section draw (`secArgs`), its index range over the bucket's list; the count is
+  copied from the bucket's entry after the cull (Metal one blit per section, Vulkan one `vkCmdCopyBuffer`).
+* Guard: a bucket draw that finds no instanced pipeline is skipped with one error log, never drawn per instance from a
+  list it does not have (the rules keep it from happening; a failed twin build is the case).
+
+Counts (`HE_GPU_CULL_VERIFY=1`): Präsi 75 of 79 static meshes in 40 buckets, scene d 100000 in 48 buckets, on both
+backends, no MISMATCH. Pixel A/B: 16 editor witnesses (`he_shot`: sections, section override, graph sphere, noise-graph
+cube, matte graph sphere on the SSR floor, instancing, shadow casters, decals, SSR, GI reflections, TAA, motion blur,
+tile world), CPU twice as the control vs `HE_GPU_CULL=1`, both backends: on the objects equal (noise cube 0 px, matte
+cube 0 px) or within the control (the time-driven graph sphere, the reflecting matte sphere); the rest of the diff is
+in the animated sky, as in the control. A Präsi pixel A/B was not possible: an editor view placed at the static meshes
+renders a black sky and no meshes on the CPU path as well (not followed further).
+
+Scene d, Präsi palette, pinned view, Metal detailed (150 frames, the scopes of the acceptance table below):
+ShadowPrepare 2.11 -> 0.11, RenderGraph::record 1.73 -> 0, EncodeSSAO 0.63 -> 0.04, FrustumCuller 0.21 -> 0,
+RefineBounds 0.93 / 0.91, ShadowMaskedFlags 0.35 / 0.35, GPU culls + bucket draws 0 -> 0.10: **sum 5.97 -> 1.52 ms**.
+GPU equal (G-buffer 52.5 / 51.5, SSAO 49.5 / 49.6, shadow 41.6 / 41.9); the frame is GPU-bound at 140 ms, three
+alternating pairs 140.9 / 140.9 / 140.8 -> 140.3 / 140.3 / 140.2 ms. Vulkan (MoltenVK): Scene 11.7 -> 3.4, Submit
+3.3 -> 0.5, GBuffer 2.8 -> 0.1, SSAO 2.5 -> 0.04, record 1.7 -> 0 ms CPU; GPU G-buffer / SSAO / shadow equal, the
+Scene timer +1.5 ms (the cull dispatches), frame 144.2 -> 144.5 ms.
+
+Measuring trap: the Präsi copy's `Saved/EditorView.json` wins over `--cam`, and every editor start shifted the saved
+view by 50 m (156 -> 206 -> ... -> 606). Runs on the Präsi copy before this section looked from wherever the last run
+left the camera, so their pairs are not comparable. Now the view is written before and after every run.
+
 ## Acceptance: CPU cull + sort + draw-list (Metal)
 
 The plan names scene (a) (1M plants on the old single landscape). On this branch scene (a) draws nothing: the old
@@ -314,38 +352,32 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 
 ## Handoff
 
-**Not done: the camera route takes built-in materials only.** Metal 7a-7d and Vulkan 7a-7e incl. Hi-Z run, but the
-camera buckets (`UpdateCameraGpuBuckets` / `updateCameraGpuBuckets`) only take built-in opaque materials. With
-`HE_GPU_CULL_VERIFY=1` the rebuild logs the split: Präsi 0 of 81 static meshes bucketed, scene d with the Präsi
-palette (`scene_d_100k.hescene`) 0 of 100000, on both backends. Every measurement above used built-in scenes
-(`d_builtin`, `W.hescene.builtin`), so the CPU gate (14.0 -> 1.3 ms) holds for those only. The shadow route takes
-opaque graph materials (masked casters stay CPU). GL 4.1 keeps the CPU path by plan
+**Done (Mac):** Metal 7a-7d, Vulkan/MoltenVK 7a-7e incl. Hi-Z, and real materials in the camera buckets (graph,
+masked, WPO, sections, per-entity params; section above). GL 4.1 keeps the CPU path by plan
 (`docs/gpu-driven-analyse-2026-12-08.md` line 168: no compute in 4.1). Default stays `HE_GPU_CULL=0`.
 
 Where:
-* Metal: `instanceCullKernel` `MetalRenderer.mm:537`, `EncodeCameraHiZ` :21140, `EncodeCameraGpuCull` :21231.
-* Vulkan: `shaders/inst_cull.comp`, `shaders/hiz_reduce.comp`; `VulkanRenderer.cpp` `EncodeShadowMap` :11104,
-  `encodeInstanceCull` :11894, `updateCameraGpuBuckets` :12007, `cullCameraRing` :12099, `encodeCameraHiZ` :12132;
-  rings in `VulkanRenderer.h` (`CullRing`, `kCullRings = 5`, `HiZ`).
-* Shared: `FrameCull::cullCamera(..., first, extra)` / `cullPast` (`FrameCull.h:122`, :126).
+* Metal: `instanceCullKernel` `MetalRenderer.mm:537`; `UpdateCameraGpuBuckets` (bucket rules, `draws`, `secArgs`),
+  `EncodeCameraGpuCull` (section blits), `EncodeGBuffer` (`drawGBuffer` runs the graph's list, then the buckets').
+* Vulkan: `shaders/inst_cull.comp`, `shaders/hiz_reduce.comp`; `VulkanRenderer.cpp` `updateCameraGpuBuckets`,
+  `cullCameraRing` (section copies), `drawDCVk`/`drawGpuIndirect`/`drawGpuBuckets` in the scene recording; rings in
+  `VulkanRenderer.h` (`CullRing`, `kCullRings = 5`, `HiZ`, `GpuCullBuckets::draws/secArgs/secBuf`).
+* Shared: `DrawCall::gpuArgs` (`CommandBuffer.h`), `FrameCull::cullCamera(..., first, extra)` / `cullPast`.
 
-Verified: game witness on both backends with `HE_GPU_CULL_VERIFY=1` (counts equal, no MISMATCH), pixel A/B as
-listed above, `he_tests` cull/rendergraph/gpu/foliage/instancing filter green (178 cases), perf on scene d (above).
-Not verified: a moving camera on hardware with Hi-Z (history-independent by construction); the cause of Vulkan's
-GPU-vs-CPU pixel diffs (isolated to SSAO pre-pass + scene pass, cause likely rounding/order, not proven); anything
-on Windows, D3D11, D3D12, GL 4.5 or a non-Apple Vulkan driver.
+Verified: counts with `HE_GPU_CULL_VERIFY=1` (Präsi, scene d, both backends, no MISMATCH), the 16 editor witnesses on
+both backends, perf on scene d with a pinned view, `he_tests` cull/rendergraph/gpu/foliage/instancing/section filter
+(178 cases) plus the source-guard files green.
+Not verified: a Präsi pixel A/B (see above); a moving camera on hardware with Hi-Z; the cause of Vulkan's GPU-vs-CPU
+pixel diffs on the game witness (SSAO pre-pass + scene pass, likely rounding/order); anything on Windows, D3D11,
+D3D12, GL 4.5 or a non-Apple Vulkan driver.
 
 PC gaps (Hive step 20): D3D11, D3D12 and GL 4.5 have no GPU cull at all (CPU path); Vulkan's routes have only run on
-MoltenVK; `drawIndirectFirstInstance` missing means CPU path (logged once). The Vulkan route is a net GPU loss in
-scene d on MoltenVK; on a desktop GPU it needs its own measurement.
+MoltenVK; `drawIndirectFirstInstance` missing means CPU path (logged once). Vulkan's cull dispatches cost the GPU
+1.5 ms in scene d on MoltenVK; on a desktop GPU it needs its own measurement.
 
 Next steps in order:
-1. Graph, masked and section materials (and `paramOverride`) in the camera buckets on Metal, then Vulkan: the
-   material's instanced twin reads the cull's `{mvp, model}` unchanged; a section mesh needs one argument entry per
-   section sharing one culled list. Measure on Präsi and `scene_d_100k`, then step 7 is done.
-2. Step 8 (foliage and landscape in the GPU path): clusters and landscape are CPU today. Witness: Präsi copy (50k
-   plants) and Präsi with every layer's density x20 (1M plants: Metal 6.6 fps, the shadow pass 115 of 142 ms GPU,
-   ~375M caster triangles a frame, a third of the cascade plants outside their cascade).
-3. Cut Vulkan's +0.8 ms GPU (0.2 shadow cull, the rest the camera passes' indirect draws) before `HE_GPU_CULL=1`
-   becomes Vulkan's default.
-4. Flip the default only after the backends match pixels and the CPU gate holds on each.
+1. Step 8 (foliage and landscape in the GPU path): clusters and landscape are CPU today. Witness: Präsi copy (50k
+   plants) and Präsi with every layer's density x20 (1M plants). Its first baseline (Metal 6.6 fps, shadow pass 115 of
+   142 ms GPU) was taken before the view was pinned: measure again with `pin_run`-style fixed `EditorView.json`.
+2. Cut Vulkan's cull cost (+1.5 ms GPU in scene d) before `HE_GPU_CULL=1` becomes Vulkan's default.
+3. Flip the default only after the backends match pixels and the CPU gate holds on each.

@@ -265,12 +265,14 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	// still compiling is skipped (`if (instPending) continue;`), asked for again with the next one.
 	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 2);
 	CHECK(countOf(mtl, "if (instPending) continue;") == 2);
-	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 2);
+	// Two loops, and the GPU camera buckets (HE_GPU_CULL=1), which take a graph material only with the twin on.
+	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 3);
 	CHECK(mtl.find("if (precompiled && instanced && precompiled->vertexInstanced.empty()) return nullptr;") != std::string::npos);
 	// The forward PSO may come from the pak (no twin); the G-buffer PSO never does.
 	CHECK(mtl.find("cShBaked ? bakedMetalVariant(m_contentManager, dc.materialAssetId) : nullptr") != std::string::npos);
 	// Both loops hand the batch to drawInstance, which binds buffer 5 and draws instanceCount.
-	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), ") == 2);   // the G-buffer one may pass the bindless twin
+	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), ") == 1);   // forward
+	CHECK(countOf(mtl, "drawInstance(gpuDraw ? dc.transform : dc.firstInstance(), ") == 1);   // G-buffer: a GPU bucket too
 	CHECK(countOf(mtl, "instanceCount:instCount];") == 2);
 }
 
@@ -309,7 +311,8 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 		REQUIRE(!src.empty());
 		// Forward and G-buffer pass: one twin build each, behind the switch.
 		CHECK(countOf(src, "/*instanced=*/true);") == 2);
-		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == 1);
+		// Vulkan once more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the twin on.
+		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == (std::string(s.name) == "Vulkan" ? 2 : 1));
 		// The pak bakes no instanced vertex: a precompiled material gets no twin.
 		CHECK(src.find("if (instanced && precompiled) return") != std::string::npos);
 		// The twin has its own cache key, salted BEFORE the first cache lookup: the plain

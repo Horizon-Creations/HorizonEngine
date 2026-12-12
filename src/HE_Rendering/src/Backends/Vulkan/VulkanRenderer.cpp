@@ -11886,6 +11886,7 @@ void VulkanRenderer::destroyInstanceCull()
         for (CullRing& r : gc->ring)
             for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
                 for (GiBuffer* x : { &r.args[f], &r.planes[f], &r.clips[f], &r.out[f] }) destroyGiBuffer(*x);
+        for (GiBuffer& x : gc->secBuf) destroyGiBuffer(x);
         *gc = GpuCullBuckets{};
     }
     m_cameraPrefixOnGpu = false;
@@ -11953,7 +11954,8 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
         if (!uploadGiBuffer(rg.out[f], zero.data(), outLen, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
             return false;
     }
-    if (!uploadGiBuffer(rg.args[f], args.data(), args.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+    if (!uploadGiBuffer(rg.args[f], args.data(), args.size() * 4,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
         || !uploadGiBuffer(rg.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
         || !uploadGiBuffer(rg.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
         return false;
@@ -11980,14 +11982,15 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &rg.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_instCullPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
     vkCmdDispatch(cmd, (nPrefix + 63) / 64, 1, 1);
-    // The lists and counts feed the indirect draws and their instance-rate attributes; the Hi-Z history the next cull.
+    // The lists and counts feed the indirect draws and their instance-rate attributes, the section draws' copies; the Hi-Z
+    // history the next cull.
     VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
-                     | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                     | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
-                         | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+                         | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     if (verify)
     {
         rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++; rg.expectMode[f] = mode;
@@ -12016,49 +12019,96 @@ bool VulkanRenderer::updateCameraGpuBuckets()
         return false;
     if (gc.bucketBuf.buf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;
     { HE_PROFILE_SCOPE_N("MaterialScalars"); HE::resolveWorldMaterialScalars(m_renderWorld, m_contentManager); }
-    // drawDCVk's own test: a material the library resolves draws through its graph pipeline, not the built-in one.
-    std::unordered_map<HE::UUID, bool> builtinMemo;
-    auto builtinOpaque = [&](const RenderObject& obj)
+    // What drawDCVk draws instanced from the bucket's list (gpuBucket): a built-in material, or a graph material with a
+    // G-buffer variant (its instanced twin; Masked and WPO included), opaque with the entity's tint. A translucent one goes
+    // to the blended pass, one without a G-buffer variant forward: CPU. The depth-only passes draw every object plain.
+    std::unordered_map<HE::UUID, bool> matMemo;
+    auto matDrawable = [&](const HE::UUID& mat)
     {
-        DrawCall dc; dc.opacity = obj.opacity; dc.instanceTint = obj.instanceTint;
-        if (RenderSorter::isTransparent(dc)) return false;
-        auto [it, fresh] = builtinMemo.try_emplace(obj.materialAssetId, true);
+        auto [it, fresh] = matMemo.try_emplace(mat, true);
         if (fresh && m_matReady && m_contentManager)
         {
             uint64_t h = 0; std::string frag, vert;
-            it->second = !m_matShaderLib.resolveShaders(*m_contentManager, obj.materialAssetId, h, frag, vert);
+            if (m_matShaderLib.resolveShaders(*m_contentManager, mat, h, frag, vert))
+                it->second = RenderSorter::graphInstancingEnabled()
+                          && m_matShaderLib.resolveGBufferShaders(*m_contentManager, mat, h, frag, vert);
+            if (const MaterialAsset* ma = m_contentManager->getMaterial(mat))
+                it->second = it->second && ma->blendMode != static_cast<uint8_t>(HE::MatBlendMode::Translucent);
         }
         return it->second;
+    };
+    auto objDrawable = [&](const RenderObject& obj)
+    {
+        DrawCall dc; dc.opacity = obj.opacity; dc.instanceTint = obj.instanceTint;
+        if (RenderSorter::isTransparent(dc) || !matDrawable(obj.materialAssetId)) return false;
+        for (const RenderSection& sec : obj.sections)
+        {
+            dc.opacity = sec.opacity;
+            if (sec.indexCount && (RenderSorter::isTransparent(dc) || !matDrawable(sec.materialAssetId))) return false;
+        }
+        return true;
     };
     auto buildBuckets = [&](GpuCullBuckets& out)
     {
         const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
         out.buckets = 0;
         out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
-        out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear();
+        out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear(); out.secArgs.clear();
         std::unordered_map<std::string, uint32_t> keyOf;
-        std::string key(sizeof(uint32_t) + sizeof(HE::UUID) + sizeof(glm::vec4) + 1, '\0');
+        std::string key;
         for (uint32_t i = 0; i < nPrefix; ++i)
         {
             const RenderObject& obj = m_renderWorld.objects[i];
             const uint32_t m = ginst[i].meshId;
-            if (obj.isCluster() || !obj.sections.empty() || !obj.paramOverride.empty() || obj.landscapeIndex >= 0
-                || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO || m == 0 || m >= meshes.size()
-                || !meshes[m].resident || !builtinOpaque(obj))
+            if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
+                || m == 0 || m >= meshes.size() || !meshes[m].resident || !objDrawable(obj))
             {
                 out.cpuPrefix.push_back(i);
                 continue;
             }
-            char* k = key.data();
-            std::memcpy(k, &m, sizeof(m));                                        k += sizeof(m);
-            std::memcpy(k, &obj.materialAssetId, sizeof(HE::UUID));               k += sizeof(HE::UUID);
-            std::memcpy(k, &obj.instanceTint[0], sizeof(glm::vec4));            k += sizeof(glm::vec4);
-            *k = obj.receivesShadow ? 1 : 0;
+            // Everything the bucket's one set of draws shares (what GeometryPass batches by).
+            auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+            key.clear();
+            put(&m, sizeof(m));
+            put(&obj.materialAssetId, sizeof(HE::UUID));
+            put(&obj.instanceTint[0], sizeof(glm::vec4));
+            key.push_back(obj.receivesShadow ? 1 : 0);
+            for (const RenderSection& sec : obj.sections)
+            {
+                put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+                put(&sec.materialAssetId, sizeof(HE::UUID));
+            }
+            key.push_back('|');
+            put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
             auto [it, fresh] = keyOf.try_emplace(key, out.buckets);
             if (fresh) { ++out.buckets; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i); }
             out.bucketOf[i] = it->second;
             ++out.bucketCount[it->second];
         }
+        // The scene/G-buffer draws of each bucket: the CPU path's own, from GeometryPass on the representative.
+        std::vector<DrawCall> draws;
+        GeometryPass gp;
+        for (uint32_t b = 0; b < out.buckets; ++b)
+        {
+            CommandBuffer one;
+            gp.execute(m_renderWorld, { out.bucketRep[b] }, one);
+            const HE::GpuMeshEntry& me = meshes[out.bucketMesh[b]];
+            for (DrawCall d : one.drawCalls())
+            {
+                d.gpuArgs = static_cast<int32_t>(b);
+                if (d.sectionIndex >= 0)
+                {
+                    const uint32_t off = std::min(d.indexOffset, me.indexCount);
+                    d.gpuArgs = static_cast<int32_t>(out.buckets + out.secArgs.size());
+                    out.secArgs.push_back({ b, std::min(d.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+                }
+                draws.push_back(std::move(d));
+            }
+        }
+        std::stable_sort(draws.begin(), draws.end(), [](const DrawCall& x, const DrawCall& y)
+        { return std::memcmp(&x.materialAssetId, &y.materialAssetId, sizeof(HE::UUID)) < 0; });
+        out.draws.reset();
+        for (DrawCall& d : draws) out.draws.recordDraw(std::move(d));
     };
     uint32_t resident = 0;
     for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
@@ -12066,8 +12116,8 @@ bool VulkanRenderer::updateCameraGpuBuckets()
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
                 || resident != gc.resident || nPrefix != gc.bucketOf.size();
-    // A material that loaded since with a shader of its own, or a new opacity, leaves its bucket.
-    for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b) rebuild = !builtinOpaque(m_renderWorld.objects[gc.bucketRep[b]]);
+    // A material that loaded since without a G-buffer variant, translucent, or with a new opacity, leaves its bucket.
+    for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b) rebuild = !objDrawable(m_renderWorld.objects[gc.bucketRep[b]]);
     static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
     if (!rebuild && verifyBuckets)
     {
@@ -12112,8 +12162,32 @@ bool VulkanRenderer::cullCameraRing(VkCommandBuffer cmd, int ring, const glm::ma
     // Step 7d on the scene ring only: velocity, GI and the pre-passes stay frustum-only (their depth test hides the extras).
     const bool hiz = ring == 0 && encodeCameraHiZ(cmd, c0);
     // The CPU culls the camera with projection * view (cullCameraObjects); the pass rasterises with its own matrices.
-    return encodeInstanceCull(cmd, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-                              { c0, c1 }, hiz ? "camera (Hi-Z)" : what, ring, hiz ? 2u : 0u);
+    GpuCullBuckets& gc = m_cameraGpu;
+    if (!encodeInstanceCull(cmd, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+                            { c0, c1 }, hiz ? "camera (Hi-Z)" : what, ring, hiz ? 2u : 0u))
+        return false;
+    if (ring != 0 || gc.secArgs.empty()) return true;
+    // A section draw: its own index range over its bucket's list, the count copied over from the bucket's arguments.
+    const uint32_t f = m_currentFrame;
+    std::vector<uint32_t> base(gc.buckets, 0), sa(gc.secArgs.size() * 5);
+    for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+    std::vector<VkBufferCopy> copies(gc.secArgs.size());
+    for (size_t i = 0; i < gc.secArgs.size(); ++i)
+    {
+        const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+        uint32_t* x = sa.data() + i * 5;
+        x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+        copies[i] = { VkDeviceSize(e.bucket) * 20 + 4, VkDeviceSize(i) * 20 + 4, 4 };
+    }
+    if (!uploadGiBuffer(gc.secBuf[f], sa.data(), sa.size() * 4,
+                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+        return false;
+    vkCmdCopyBuffer(cmd, gc.ring[0].args[f].buf, gc.secBuf[f].buf, static_cast<uint32_t>(copies.size()), copies.data());
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    return true;
 }
 
 void VulkanRenderer::destroyHiZ(bool pipeline)
@@ -14328,7 +14402,20 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         HE::VulkanLandscape::MaterialImages lsImages;
         bool lsDrawn = false;
-        int gpuBucket = -1;   // >= 0: drawDCVk draws that bucket of the GPU cull (drawGpuBuckets)
+        int gpuBucket = -1;   // >= 0: drawDCVk draws that bucket of the GPU cull (drawGpuBuckets): DrawCall::gpuArgs
+        // A bucket draw: ring 0's list as the instance attributes, the pool's geometry, the cull's (or the section's) arguments.
+        auto drawGpuIndirect = [&]()
+        {
+            const CullRing& rg = m_cameraGpu.ring[0];
+            const uint32_t B = m_cameraGpu.buckets, n = static_cast<uint32_t>(gpuBucket);
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[m_currentFrame].buf, &zero);
+            vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(cmd, n < B ? rg.args[m_currentFrame].buf : m_cameraGpu.secBuf[m_currentFrame].buf,
+                                     VkDeviceSize(n < B ? n : n - B) * 20, 1, 20);
+            ++m_statDraws;
+        };
         auto drawDCVk = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in this frame's
             // ribbon pool, looked up by the DrawCall that was synthesised for it.
@@ -14386,9 +14473,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     // the material's instanced twin (Thema 182, 2f; GL's and Metal's 2e):
                     // built only for batches, null (baked pak, HE_GRAPH_INSTANCING=0,
                     // build failed) sends it back to the per-instance loop.
-                    const bool wantTwin = dc.instanceTotal() > 1 && allowInstancing && !matTransp
-                                       && m_instCur.mapped
-                                       && RenderSorter::graphInstancingEnabled();
+                    const bool wantTwin = (gpuBucket >= 0 || (dc.instanceTotal() > 1 && allowInstancing && m_instCur.mapped))
+                                       && !matTransp && RenderSorter::graphInstancingEnabled();
                     VkPipeline matInstPipe = VK_NULL_HANDLE;
                     // The bindless twins (step 6c) and the draw's {material, meshMaterial} for their push constant.
                     VkPipeline blPipe = VK_NULL_HANDLE, blInstPipe = VK_NULL_HANDLE;
@@ -14421,6 +14507,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         if (matPipe == VK_NULL_HANDLE)
                         {
                             if (lsDraw) return;   // the ground is drawn forward after the resolve then, never a mesh
+                            if (gpuBucket >= 0)
+                            {
+                                // A G-buffer variant that did not build: the forward replay draws one transform, not a list.
+                                static bool loggedOnce = false;
+                                if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: a GPU bucket's G-buffer pipeline did not build (skipped)"); }
+                                return;
+                            }
                             deferredForwardDCs.push_back(&dc);
                             return;
                         }
@@ -14878,7 +14971,19 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         };
                         const uint32_t instCount = static_cast<uint32_t>(dc.instanceTotal());
                         VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize instOff = 0; uint8_t* dst = nullptr;
-                        if (matInstPipe != VK_NULL_HANDLE && allocInstances(instCount, ibuf, instOff, dst))
+                        if (gpuBucket >= 0)
+                        {
+                            // The twin reads the model half of each {mvp, model} the cull wrote, U.mvp = viewProj as for a batch.
+                            if (matInstPipe != VK_NULL_HANDLE && bindMatSlot(matInstPipe, viewProj, glm::mat4(1.0f)))
+                                drawGpuIndirect();
+                            else
+                            {
+                                // The bucket rules keep this from happening (a failed twin build, a full ring): never per instance.
+                                static bool loggedOnce = false;
+                                if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: a GPU bucket draw had no instanced pipeline (skipped)"); }
+                            }
+                        }
+                        else if (matInstPipe != VK_NULL_HANDLE && allocInstances(instCount, ibuf, instOff, dst))
                         {
                             // The batch: every model into the model half of its slot in the
                             // frame's instance arena, ONE U slot + descriptor set with the
@@ -14978,15 +15083,9 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 // written by the kernel; the geometry from the pool. The material bound above is the bucket's.
                 VkPipeline instPipe = gbufferPass ? m_gbufInstancedPipeline
                                     : (hdr && m_scenePipelineHDR) ? m_sceneInstancedPipelineHDR : m_sceneInstancedPipeline;
-                const CullRing& rg = m_cameraGpu.ring[0];
-                const VkDeviceSize zero = 0;
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe);
-                vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
-                vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[m_currentFrame].buf, &zero);
-                vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexedIndirect(cmd, rg.args[m_currentFrame].buf, VkDeviceSize(gpuBucket) * 20, 1, 20);
+                drawGpuIndirect();
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
-                ++m_statDraws;
             }
             else if (dc.instanceTotal())
             {
@@ -15095,25 +15194,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             return any;
         };
 
-        // The GPU-culled buckets, each a draw call of its representative (what GeometryPass would record for its run).
+        // The GPU-culled buckets: the draws GeometryPass records for each bucket's representative (built with the buckets).
         auto drawGpuBuckets = [&]()
         {
             if (!sceneGpu) return;
-            for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+            for (const DrawCall& dc : m_cameraGpu.draws.drawCalls())
             {
-                const RenderObject& o = m_renderWorld.objects[m_cameraGpu.bucketRep[b]];
-                DrawCall dc;
-                dc.meshAssetId     = o.meshAssetId;
-                dc.materialAssetId = o.materialAssetId;
-                dc.transform       = o.transform;
-                dc.entityId        = o.entityId;
-                dc.receivesShadow  = o.receivesShadow;
-                dc.baseColor       = o.baseColor;
-                dc.metallic        = o.metallic;
-                dc.roughness       = o.roughness;
-                dc.opacity         = o.opacity;
-                dc.instanceTint    = o.instanceTint;
-                gpuBucket = static_cast<int>(b);
+                gpuBucket = dc.gpuArgs;
                 drawDCVk(dc);
             }
             gpuBucket = -1;
