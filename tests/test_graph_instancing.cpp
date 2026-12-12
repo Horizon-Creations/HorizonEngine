@@ -248,8 +248,9 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 
 	const std::string gl = readFile(dir / "OpenGL" / "OpenGLRenderer.cpp");
 	REQUIRE(!gl.empty());
-	// G-buffer and forward pass: one instanced build each, both behind the switch.
-	CHECK(countOf(gl, "/*instanced=*/true)") == 2);
+	// G-buffer and forward pass: one instanced build each, both behind the switch. The third
+	// is the shadow pass's Masked-caster twin (step 6e), which never draws colour.
+	CHECK(countOf(gl, "/*instanced=*/true)") == 3);
 	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 2);
 	CHECK(countOf(gl, "DrawGraphBatchInstanced(dc,") == 2);
 	// No baked instanced vertex: a precompiled material must get 0 back, never its
