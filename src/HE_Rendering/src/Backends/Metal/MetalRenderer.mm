@@ -9395,7 +9395,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
 		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 		const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
-		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_instanceCullPso && cascades > 0 && nPrefix > 0
+		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_instanceCullPso && nViews > 0 && nPrefix > 0
 		                  && ginst.size() == nPrefix && m_gpuSceneWalk == m_renderWorld.walkSerial
 		                  && m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
 		GpuCullBuckets& gc = m_shadowGpu;
@@ -9451,8 +9451,28 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			                                      options:MTLResourceStorageModeShared];
 			gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
 		}
+		// Every view culls the buckets on the GPU, except a local layer whose light sits on a bucketed mesh: the kernel
+		// knows no skip entity (batchDepthCasters keeps that mesh out of the light's own map), so such a layer stays CPU.
+		std::vector<uint32_t> gpuSkipBlocked;   // skip entities with a bucketed prefix object
+		if (gpuCull)
+		{
+			std::vector<uint32_t> skips;
+			for (int v = 0; v < nViews; ++v)
+				if (m_shadowViews[static_cast<size_t>(v)].skip != kNoOwnerEntity) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
+			if (!skips.empty())
+				for (uint32_t i = 0; i < nPrefix; ++i)
+					if (gc.bucketOf[i] != 0xFFFFFFFFu
+					    && std::find(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId) != skips.end())
+						gpuSkipBlocked.push_back(m_renderWorld.objects[i].entityId);
+		}
+		int gpuViews = 0;
 		for (int v = 0; v < nViews; ++v)
-			m_shadowViews[static_cast<size_t>(v)].gpuView = gpuCull && v < cascades ? v : -1;   // cascades come first
+		{
+			ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
+			const bool ok = gpuCull && (sv.skip == kNoOwnerEntity
+			                || std::find(gpuSkipBlocked.begin(), gpuSkipBlocked.end(), sv.skip) == gpuSkipBlocked.end());
+			sv.gpuView = ok ? gpuViews++ : -1;
+		}
 		auto prepareView = [this, nPrefix](size_t v)
 		{
 			ShadowView& sv = m_shadowViews[v];
@@ -9532,16 +9552,17 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		// The GPU cull for every cascade at once, before the first depth layer: one thread per (instance, cascade).
 		id<MTLBuffer> gpuArgs = nil;
 		void* gpuIdxBuf = nullptr; size_t gpuIdxOff = 0;   // the cascades' mvp lists
-		if (gpuCull && gc.buckets > 0)
+		if (gpuCull && gc.buckets > 0 && gpuViews > 0)
 		{
 			HE_PROFILE_SCOPE_N("Metal::ShadowGpuCull");
-			std::vector<glm::mat4> cullVp(static_cast<size_t>(cascades)), clips(static_cast<size_t>(cascades));
-			for (int v = 0; v < cascades; ++v)
-			{
-				cullVp[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
-				clips[static_cast<size_t>(v)]  = m_shadowViews[static_cast<size_t>(v)].lightClip;
-			}
-			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, 1, "ShadowCull", "shadow cascade"))
+			std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews));
+			for (int v = 0; v < nViews; ++v)
+				if (const int g = m_shadowViews[static_cast<size_t>(v)].gpuView; g >= 0)
+				{
+					cullVp[static_cast<size_t>(g)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+					clips[static_cast<size_t>(g)]  = m_shadowViews[static_cast<size_t>(v)].lightClip;
+				}
+			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, 1, "ShadowCull", "shadow view"))
 			{
 				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
 				gpuIdxBuf = gc.curOut;
@@ -9550,8 +9571,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			if (gpuArgs && !loggedOnce)
 			{
 				loggedOnce = true;
-				HE_LOG_INFO(RHI, "MetalRenderer: shadow cascades cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
-				            nPrefix, gc.buckets, gc.cpuPrefix.size());
+				HE_LOG_INFO(RHI, "MetalRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+				            gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
 			}
 		}
 

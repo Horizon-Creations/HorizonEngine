@@ -203,6 +203,15 @@ Without the occluder size rule (1/20 of the screen) the depth pass cost +6.9 ms 
 Limits: a field of only small objects gets no occluders; the editor's viewport and game view at different sizes
 would recreate the Hi-Z textures per call (one view per frame today).
 
+## 7c: local shadow layers (Metal)
+
+The point/spot layers join the cascades' dispatch (`gpuView` numbers the GPU views; one `EncodeInstanceCull` for all).
+A layer whose light sits on a bucketed mesh stays on the CPU path: the kernel has no skip entity, and
+`batchDepthCasters` keeps the light's own mesh out of its map. Witness `W.hescene.lights` (built-in field + a shadowed
+spot and point light): 10 views on the GPU, every count equal to the CPU's (verify); GPU vs CPU 545 px, max 17, the
+same noise as without the lights (523 px). Not converted: the decal depth pre-pass (Metal has none; deferred decals are
+still open) and the forward opaque pass (Metal's forward path is the fallback; it hands the prefix back).
+
 ## Handoff
 
 Next steps in order:
