@@ -848,11 +848,15 @@ private:
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
 		bool     masked  = false;             // built with Masked casters apart
 		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
-		void*    outBuf[6] = {};              // id<MTLBuffer> (retained, private), the kernel's lists, used in turn (two passes
-		size_t   outCap[6] = {};              // may cull the same buckets per frame, three frames in flight)
-		uint32_t outSlot   = 0;
+		static constexpr uint32_t kRings = 4;  // passes that may cull one bucket set per frame (camera: G-buffer, velocity,
+		                                       // GI pre-pass, Hi-Z phase 1), each with three lists for the frames in flight
+		void*    outBuf[kRings * 3] = {};     // id<MTLBuffer> (retained, private), the kernel's lists
+		size_t   outCap[kRings * 3] = {};
+		uint32_t outSlot[kRings]    = {};
+		void*    visBuf = nullptr;            // camera, step 7d: id<MTLBuffer> (retained, private) a uint per instance,
+		uint32_t visCount = 0;                // visible after last frame's Hi-Z test (0 = not drawn as an occluder)
 		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
-		uint64_t verifyFrame = 0;
+		uint64_t verifyFrame[kRings] = {};
 		uint64_t keptWalk    = ~0ull;         // camera: the walk the buckets were last checked for
 		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
 		void     release();                   // drops the buffers, back to an empty state
@@ -872,7 +876,19 @@ private:
 	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
 	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.
 	void* EncodeInstanceCull(void* cmdBuf, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
-	                         const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName, const char* what);
+	                         const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName, const char* what,
+	                         uint32_t ring = 0, uint32_t mode = 0);
+	// Step 7d: the camera's two-phase occlusion (last frame's visible drawn depth-only into m_hizDepth, the pyramid, then
+	// everything in the frustum against it). False = not this frame (the caller culls frustum-only).
+	bool  EncodeCameraHiZ(void* cmdBuf, int width, int height, const glm::mat4& raster);
+	void* m_hizCopyPso   = nullptr;   // id<MTLComputePipelineState>, hizCopyKernel
+	void* m_hizReducePso = nullptr;   // id<MTLComputePipelineState>, hizReduceKernel
+	void* m_hizDepth     = nullptr;   // id<MTLTexture> Depth32Float, the phase-1 occluders
+	void* m_hizTex       = nullptr;   // id<MTLTexture> R32Float with mips, the pyramid
+	void* m_hizDummy     = nullptr;   // id<MTLTexture> 1x1 R32Float, bound when no pyramid exists
+	std::vector<void*> m_hizViews;    // id<MTLTexture>, one view per mip of m_hizTex (the reduce writes one level)
+	uint32_t m_hizW = 0, m_hizH = 0, m_hizLevels = 1;
+	void  ReleaseHiZ();
 	uint64_t      m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (UploadGpuScene)
 	int   m_shadowSize     = HE::kShadowMapResolution;
 	// The project's directional-shadow settings (SetShadowSettings). Distance /

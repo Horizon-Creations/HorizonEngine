@@ -487,7 +487,51 @@ struct HeGpuInstance {
 	packed_float3 boundsMax; uint materialId;
 	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
 };
-struct HeCullDims { uint instances; uint buckets; uint views; uint stride; };
+struct HeCullDims { uint instances; uint buckets; uint views; uint stride; uint mode; uint hizW; uint hizH; uint hizLevels; };
+
+// Step 7d: is the world box possibly visible in front of the Hi-Z pyramid (reversed-Z depth, each texel the farthest
+// = smallest depth under it)? The box's nearest depth against the pyramid's farthest over the box's screen rectangle, at
+// the level where the rectangle spans at most 2 x 2 texels. A box crossing the near plane is visible.
+// The larger side of the box's screen rectangle in pixels; a box crossing the near plane counts as the whole screen.
+static float heScreenExtent(float3 bmin, float3 bmax, float4x4 vp, float2 size)
+{
+	float2 lo = float2(1e30), hi = float2(-1e30);
+	for (uint k = 0; k < 8u; ++k)
+	{
+		const float4 p = vp * float4((k & 1u) ? bmax.x : bmin.x, (k & 2u) ? bmax.y : bmin.y, (k & 4u) ? bmax.z : bmin.z, 1.0);
+		if (p.w <= 1e-5) return max(size.x, size.y);
+		lo = min(lo, p.xy / p.w); hi = max(hi, p.xy / p.w);
+	}
+	const float2 e = (clamp(hi, -1.0, 1.0) - clamp(lo, -1.0, 1.0)) * 0.5 * size;
+	return max(e.x, e.y);
+}
+
+static bool heHizVisible(float3 bmin, float3 bmax, float4x4 vp, texture2d<float, access::read> hiz, constant HeCullDims& d)
+{
+	float2 lo = float2(1e30), hi = float2(-1e30);
+	float  zNear = 0.0;
+	for (uint k = 0; k < 8u; ++k)
+	{
+		const float3 c = float3((k & 1u) ? bmax.x : bmin.x, (k & 2u) ? bmax.y : bmin.y, (k & 4u) ? bmax.z : bmin.z);
+		const float4 p = vp * float4(c, 1.0);
+		if (p.w <= 1e-5) return true;
+		const float3 n = p.xyz / p.w;
+		lo = min(lo, n.xy); hi = max(hi, n.xy); zNear = max(zNear, n.z);
+	}
+	const float2 size = float2(float(d.hizW), float(d.hizH));
+	// NDC y up, texture rows down.
+	const float2 p0 = clamp(float2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5), 0.0, 1.0) * size;
+	const float2 p1 = clamp(float2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5), 0.0, 1.0) * size;
+	const float ext = max(p1.x - p0.x, p1.y - p0.y);
+	const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), d.hizLevels - 1u);
+	const uint2 dim = uint2(max(d.hizW >> L, 1u), max(d.hizH >> L, 1u));
+	const uint2 t0  = min(uint2(p0) >> L, dim - 1u);
+	const uint2 t1  = min(uint2(min(p1, size - 1.0)) >> L, dim - 1u);
+	float farthest = 1.0;
+	for (uint y = t0.y; y <= t1.y; ++y)
+		for (uint x = t0.x; x <= t1.x; ++x) farthest = min(farthest, hiz.read(uint2(x, y), L).r);
+	return zNear >= farthest;
+}
 
 kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]],
                              const device uint*          bucketOf [[buffer(1)]],
@@ -496,6 +540,8 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
                              device float4x4*            outMvp  [[buffer(4)]],
                              constant HeCullDims&        dims    [[buffer(5)]],
                              const device float4x4*      clips   [[buffer(6)]],
+                             device uint*                vis     [[buffer(7)]],
+                             texture2d<float, access::read> hiz  [[texture(0)]],
                              uint gid [[thread_position_in_grid]])
 {
 	// No early return: the SIMD group appends together below (one atomic per bucket and group, not per instance; a scene
@@ -516,6 +562,22 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 				const float  r  = e.x * fabs(pl.x) + e.y * fabs(pl.y) + e.z * fabs(pl.z);
 				if (dot(pl.xyz, c) + pl.w < -r) { b = 0xFFFFFFFFu; break; }
 			}
+		}
+		// Step 7d, one view. Mode 1: what was visible last frame (drawn depth-only, the occluders of the pyramid).
+		// Mode 2: everything in the frustum against the pyramid; the answer is next frame's mode 1.
+		// Only boxes of at least a twentieth of the screen are worth a depth draw as occluders: the pyramid of a field of
+		// small objects costs a second geometry pass and hides little. Phase 2 tests everything all the same.
+		if (dims.mode == 1u && b != 0xFFFFFFFFu
+		    && (vis[i] == 0u || (o.flags & 4u) == 0u
+		        || heScreenExtent(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride],
+		                          float2(float(dims.hizW), float(dims.hizH))) < 0.05 * float(max(dims.hizW, dims.hizH))))
+			b = 0xFFFFFFFFu;
+		if (dims.mode == 2u)
+		{
+			if (b != 0xFFFFFFFFu && (o.flags & 4u) != 0u
+			    && !heHizVisible(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride], hiz, dims))
+				b = 0xFFFFFFFFu;
+			vis[i] = b != 0xFFFFFFFFu ? 1u : 0u;
 		}
 	}
 	// Key = (view, bucket) of a visible instance. Each round takes the first remaining key of the group: its lanes count
@@ -545,6 +607,29 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 			pending = false;
 		}
 	}
+}
+
+// The Hi-Z pyramid (step 7d): level 0 is the depth as it is, each further level the farthest (smallest, reversed-Z)
+// of the 2 x 2 under it, and of the extra row/column a level of odd size leaves at its edge.
+kernel void hizCopyKernel(depth2d<float, access::read>   src [[texture(0)]],
+                          texture2d<float, access::write> dst [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]])
+{
+	if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+	dst.write(float4(src.read(gid)), gid);
+}
+kernel void hizReduceKernel(texture2d<float, access::read>  src [[texture(0)]],
+                            texture2d<float, access::write> dst [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+	const uint2 dd = uint2(dst.get_width(), dst.get_height()), sd = uint2(src.get_width(), src.get_height());
+	if (gid.x >= dd.x || gid.y >= dd.y) return;
+	const uint2 b = gid * 2u;
+	const uint  nx = (gid.x == dd.x - 1u && (sd.x & 1u)) ? 3u : 2u, ny = (gid.y == dd.y - 1u && (sd.y & 1u)) ? 3u : 2u;
+	float m = 1.0;
+	for (uint y = 0; y < ny; ++y)
+		for (uint x = 0; x < nx; ++x) m = min(m, src.read(min(b + uint2(x, y), sd - 1u)).r);
+	dst.write(float4(m), gid);
 }
 
 // Linear blend-skinning vertex shader. Bone matrices arrive in a dedicated buffer
@@ -7695,6 +7780,10 @@ void MetalRenderer::Shutdown()
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
+	ReleaseHiZ();
+	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
+	if (m_hizReducePso) { CFBridgingRelease(m_hizReducePso); m_hizReducePso = nullptr; }
+	if (m_hizDummy)     { CFBridgingRelease(m_hizDummy);     m_hizDummy     = nullptr; }
 	if (m_shadowDepthTex)  { CFBridgingRelease(m_shadowDepthTex);  m_shadowDepthTex = nullptr; }
 	if (m_localShadowTex)  { CFBridgingRelease(m_localShadowTex);  m_localShadowTex = nullptr; }
 	if (m_noDepthState)    { CFBridgingRelease(m_noDepthState);    m_noDepthState = nullptr; }
@@ -8070,14 +8159,15 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 
 void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
                                         const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName,
-                                        const char* what)
+                                        const char* what, uint32_t ring, uint32_t mode)
 {
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
 	const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
 	gc.curOut = nullptr;
-	if (!m_instanceCullPso || !gc.gpuBucketOf || B == 0 || V == 0 || nPrefix == 0) return nullptr;
+	if (!m_instanceCullPso || !gc.gpuBucketOf || B == 0 || V == 0 || nPrefix == 0 || ring >= GpuCullBuckets::kRings) return nullptr;
+	if (mode != 0 && (V != 1 || !gc.visBuf || !m_hizTex)) return nullptr;
 	const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
 	// A fresh shared buffer per frame for the arguments (V*B*20 bytes: the counts start at 0 each frame).
 	id<MTLBuffer> gpuArgs = [device newBufferWithLength:std::max<size_t>(size_t(V) * B * 20, 20) options:MTLResourceStorageModeShared];
@@ -8105,21 +8195,24 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
 	    || !UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff))
 		return nullptr;
-	// The kernel's output lives in buffers of its own, GPU-only, six in turn: a GPU write into the shared upload ring
-	// would make every later pass of the frame that reads any slice of that chunk wait for the kernel.
+	// The kernel's output lives in buffers of its own, GPU-only, three in turn per ring (one ring per pass that culls
+	// these buckets, three frames in flight): a GPU write into the shared upload ring would make every later pass of the
+	// frame that reads any slice of that chunk wait for the kernel.
 	const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * stride * sizeof(glm::mat4), 64);
-	void*& ob = gc.outBuf[gc.outSlot];
-	if (ob && gc.outCap[gc.outSlot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
+	const uint32_t slot = ring * 3 + gc.outSlot[ring];
+	void*& ob = gc.outBuf[slot];
+	if (ob && gc.outCap[slot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
 	if (!ob)
 	{
 		id<MTLBuffer> nb = [device newBufferWithLength:outLen options:MTLResourceStorageModePrivate];
-		if (nb) { nb.label = @"HE instance cull list"; ob = (void*)CFBridgingRetain(nb); gc.outCap[gc.outSlot] = outLen; }
+		if (nb) { nb.label = @"HE instance cull list"; ob = (void*)CFBridgingRetain(nb); gc.outCap[slot] = outLen; }
 	}
 	if (!ob) return nullptr;
 	gc.curOut  = ob;
-	gc.outSlot = (gc.outSlot + 1) % 6;
+	gc.outSlot[ring] = (gc.outSlot[ring] + 1) % 3;
 
-	struct { uint32_t instances, buckets, views, stride; } dims{ nPrefix, B, V, stride };
+	struct { uint32_t instances, buckets, views, stride, mode, hizW, hizH, hizLevels; } dims{
+		nPrefix, B, V, stride, mode, m_hizW, m_hizH, m_hizLevels };
 	// Its own GPU timer bucket in a detailed capture, like the fog's compute passes.
 	MTLComputePassDescriptor* cpd = [MTLComputePassDescriptor computePassDescriptor];
 	if (m_ft.stage && m_ft.sampleBuf)
@@ -8144,6 +8237,9 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 	[ce setBuffer:(__bridge id<MTLBuffer>)ob offset:0 atIndex:4];
 	[ce setBytes:&dims length:sizeof(dims) atIndex:5];
 	[ce setBuffer:(__bridge id<MTLBuffer>)clipBuf offset:clipOff atIndex:6];
+	// Mode 0 reads neither: bound to something valid all the same.
+	[ce setBuffer:gc.visBuf ? (__bridge id<MTLBuffer>)gc.visBuf : gpuArgs offset:0 atIndex:7];
+	[ce setTexture:(__bridge id<MTLTexture>)(m_hizTex ? m_hizTex : m_hizDummy) atIndex:0];
 	const NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
 	[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
 	[ce endEncoding];
@@ -8158,7 +8254,7 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 			CullObjects(cullViewProj[v], vis);
 			for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++expect[v];
 		}
-		const uint64_t frame = gc.verifyFrame++;
+		const uint64_t frame = gc.verifyFrame[ring]++;
 		const std::string label = what;
 		[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer>) {
 			const uint32_t* r = static_cast<const uint32_t*>(gpuArgs.contents);
@@ -8166,10 +8262,12 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 			{
 				uint32_t got = 0;
 				for (uint32_t b = 0; b < B; ++b) got += r[(size_t(v) * B + b) * 5 + 1];
-				if (got != expect[v] || frame % 120 < 2)   // two passes may share one bucket set
-					HE_LOG_INFO(RHI, "MetalRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
+				// Mode 1 draws a subset, mode 2 removes the occluded: at most the frustum's count, never more.
+				const bool bad = mode == 0 ? got != expect[v] : got > expect[v];
+				if (bad || frame % 120 == 0)
+					HE_LOG_INFO(RHI, "MetalRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s%s",
 					            static_cast<unsigned long long>(frame), label.c_str(), v, got, expect[v],
-					            got == expect[v] ? "" : "  MISMATCH");
+					            mode == 0 ? "" : " (frustum; Hi-Z culls the rest)", bad ? "  MISMATCH" : "");
 			}
 		}];
 	}
@@ -8180,6 +8278,7 @@ void MetalRenderer::GpuCullBuckets::release()
 {
 	if (gpuBucketOf) CFBridgingRelease(gpuBucketOf);
 	for (void* b : outBuf) if (b) CFBridgingRelease(b);
+	if (visBuf) CFBridgingRelease(visBuf);
 	*this = GpuCullBuckets{};
 }
 
@@ -9098,6 +9197,15 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLComputePipelineState> cpso = cullFn ? [device newComputePipelineStateWithFunction:cullFn error:&error] : nil;
 		if (cpso) m_instanceCullPso = (void*)CFBridgingRetain(cpso);
 		else HE_LOG_WARN(RHI, "%s", "MetalRenderer: GPU shadow cull pipelines unavailable, the shadow pass culls on the CPU");
+		for (int k = 0; k < 2; ++k)   // the Hi-Z pyramid (step 7d); without them the camera cull stays frustum-only
+		{
+			id<MTLFunction> fn = [lib newFunctionWithName:k == 0 ? @"hizCopyKernel" : @"hizReduceKernel"];
+			id<MTLComputePipelineState> p = fn ? [device newComputePipelineStateWithFunction:fn error:&error] : nil;
+			if (p) (k == 0 ? m_hizCopyPso : m_hizReducePso) = (void*)CFBridgingRetain(p);
+		}
+		MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:1 height:1 mipmapped:NO];
+		dd.usage = MTLTextureUsageShaderRead; dd.storageMode = MTLStorageModePrivate;
+		if (id<MTLTexture> t = [device newTextureWithDescriptor:dd]) m_hizDummy = (void*)CFBridgingRetain(t);
 	}
 }
 
@@ -10546,7 +10654,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		const std::vector<uint32_t>* giList = &m_sortedIndices;
 		if (m_giGBufInstancedPipeline && UpdateCameraGpuBuckets())
 			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { viewProj }, { viewProjRaster, glm::mat4(1.0f) }, 2,
-			                                 "GIPrepassCull", "GI pre-pass"))
+			                                 "GIPrepassCull", "GI pre-pass", /*ring=*/2))
 			{
 				giArgs = (id<MTLBuffer>)CFBridgingRelease(a);
 				giOut  = m_cameraGpu.curOut;
@@ -16879,7 +16987,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		if (m_cameraGpuArgs && m_velocityInstPipeline && m_cameraGpuWalk == m_renderWorld.walkSerial
 		    && m_cameraGpuViewProj == jit && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount)
 			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-			                                 { jit, clean, m_taaPrevViewProj }, 3, "VelocityCull", "velocity"))
+			                                 { jit, clean, m_taaPrevViewProj }, 3, "VelocityCull", "velocity", /*ring=*/1))
 			{
 				velArgs = (id<MTLBuffer>)CFBridgingRelease(a);
 				velOut  = m_cameraGpu.curOut;
@@ -20949,9 +21057,110 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 		id<MTLBuffer> bb = [device newBufferWithBytes:gc.bucketOf.data() length:std::max<size_t>(size_t(nPrefix) * 4, 4)
 		                                      options:MTLResourceStorageModeShared];
 		gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
+		gc.visCount = 0;   // the Hi-Z history starts over (EncodeCameraHiZ clears it): everything is tested again
 	}
 	gc.keptWalk = m_renderWorld.walkSerial;
 	return gc.gpuBucketOf && gc.buckets > 0;
+}
+
+void MetalRenderer::ReleaseHiZ()
+{
+	for (void* v : m_hizViews) if (v) CFBridgingRelease(v);
+	m_hizViews.clear();
+	if (m_hizTex)   { CFBridgingRelease(m_hizTex);   m_hizTex   = nullptr; }
+	if (m_hizDepth) { CFBridgingRelease(m_hizDepth); m_hizDepth = nullptr; }
+	m_hizW = m_hizH = 0; m_hizLevels = 1;
+}
+
+bool MetalRenderer::EncodeCameraHiZ(void* cmdBufPtr, int width, int height, const glm::mat4& raster)
+{
+	GpuCullBuckets& gc = m_cameraGpu;
+	// The project's occlusion culling switch; the CPU culler (OcclusionCuller) keeps the objects past the prefix.
+	if (!m_occlusionCuller.settings().enabled || !m_hizCopyPso || !m_hizReducePso || !m_shadowInstancedPipeline)
+	{
+		if (m_hizTex) ReleaseHiZ();
+		if (gc.visBuf) { CFBridgingRelease(gc.visBuf); gc.visBuf = nullptr; gc.visCount = 0; }
+		return false;
+	}
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+	if (!m_hizTex || m_hizW != uint32_t(width) || m_hizH != uint32_t(height))
+	{
+		ReleaseHiZ();
+		MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kDepthFormat
+		                                                                               width:width height:height mipmapped:NO];
+		dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; dd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> depth = [device newTextureWithDescriptor:dd];
+		MTLTextureDescriptor* hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+		                                                                               width:width height:height mipmapped:YES];
+		hd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView;
+		hd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> pyr = [device newTextureWithDescriptor:hd];
+		if (!depth || !pyr) return false;
+		depth.label = @"HE Hi-Z occluders"; pyr.label = @"HE Hi-Z pyramid";
+		m_hizDepth = (void*)CFBridgingRetain(depth);
+		m_hizTex   = (void*)CFBridgingRetain(pyr);
+		m_hizW = uint32_t(width); m_hizH = uint32_t(height); m_hizLevels = uint32_t(pyr.mipmapLevelCount);
+		for (uint32_t l = 0; l < m_hizLevels; ++l)
+			m_hizViews.push_back((void*)CFBridgingRetain([pyr newTextureViewWithPixelFormat:MTLPixelFormatR32Float
+			                                                                    textureType:MTLTextureType2D
+			                                                                         levels:NSMakeRange(l, 1)
+			                                                                         slices:NSMakeRange(0, 1)]));
+	}
+	if (!gc.visBuf || gc.visCount != nPrefix)
+	{
+		if (gc.visBuf) CFBridgingRelease(gc.visBuf);
+		id<MTLBuffer> vb = [device newBufferWithLength:std::max<size_t>(size_t(nPrefix) * 4, 4) options:MTLResourceStorageModePrivate];
+		if (!vb) { gc.visBuf = nullptr; gc.visCount = 0; return false; }
+		id<MTLBlitCommandEncoder> bl = [cmdBuf blitCommandEncoder];
+		[bl fillBuffer:vb range:NSMakeRange(0, vb.length) value:0];   // no history: phase 1 draws nothing, phase 2 tests all
+		[bl endEncoding];
+		gc.visBuf = (void*)CFBridgingRetain(vb); gc.visCount = nPrefix;
+	}
+
+	// Phase 1: last frame's visible, depth only. Their depth is this frame's occluders (current transforms, so an object
+	// that moved occludes where it is now).
+	id<MTLBuffer> args1 = nil;
+	if (void* a = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, { raster },
+	                                 1, "HiZPhase1Cull", "Hi-Z phase 1", /*ring=*/3, /*mode=*/1))
+		args1 = (id<MTLBuffer>)CFBridgingRelease(a);
+	if (!args1) return false;
+	void* out1 = gc.curOut;
+	MTLRenderPassDescriptor* dp = [MTLRenderPassDescriptor renderPassDescriptor];
+	dp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hizDepth;
+	dp.depthAttachment.loadAction  = MTLLoadActionClear;
+	dp.depthAttachment.storeAction = MTLStoreActionStore;
+	dp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
+	ftAttachPass((__bridge void*)dp, "HiZDepth");
+	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:dp];
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowInstancedPipeline];
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)out1 offset:0 atIndex:5];
+	for (uint32_t b = 0; b < gc.buckets; ++b)
+		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		                 indexType:MTLIndexTypeUInt32
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:0
+		            indirectBuffer:args1
+		      indirectBufferOffset:size_t(b) * 20];
+	[enc endEncoding];
+
+	// The pyramid. A serial compute encoder: each level reads the one written before it.
+	id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoder];
+	const auto run = [&](void* pso, id<MTLTexture> src, id<MTLTexture> dst) {
+		id<MTLComputePipelineState> p = (__bridge id<MTLComputePipelineState>)pso;
+		[ce setComputePipelineState:p];
+		[ce setTexture:src atIndex:0];
+		[ce setTexture:dst atIndex:1];
+		[ce dispatchThreads:MTLSizeMake(dst.width, dst.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+	};
+	run(m_hizCopyPso, (__bridge id<MTLTexture>)m_hizDepth, (__bridge id<MTLTexture>)m_hizViews[0]);
+	for (uint32_t l = 1; l < m_hizLevels; ++l)
+		run(m_hizReducePso, (__bridge id<MTLTexture>)m_hizViews[l - 1], (__bridge id<MTLTexture>)m_hizViews[l]);
+	[ce endEncoding];
+	return true;
 }
 
 void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
@@ -20965,8 +21174,10 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	HE_PROFILE_SCOPE_N("Metal::CameraGpuCull");
 	// The CPU culls the camera with projection * view (CullCameraObjects), the G-buffer rasterises the jittered matrix.
 	const glm::mat4 raster = JitteredViewProj(CameraRasterViewProj(), width, height);
+	const bool hiz = EncodeCameraHiZ(cmdBufPtr, width, height, raster);
 	m_cameraGpuArgs = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", "camera");
+	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", hiz ? "camera (Hi-Z)" : "camera",
+	                                     /*ring=*/0, hiz ? 2u : 0u);
 	m_cameraGpuOut = gc.curOut;
 	if (m_cameraGpuArgs)
 	{

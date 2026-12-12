@@ -155,11 +155,39 @@ the GPU: cpu_p50 11.80 / 12.05 / 11.83 -> 9.84 / 9.85 / 9.79 ms, gpu_p50 14.75 /
 14.39 ms, fps 67.6 / 67.8 / 68.1 -> 69.3 / 69.1 / 68.9. The CPU gain is the culling and the per-object draws gone;
 the frame is now GPU-bound, so fps moves little.
 
+## 7d: two-phase Hi-Z occlusion (Metal)
+
+Switch: the project's occlusion culling setting (`OcclusionCulling`, the one `OcclusionCuller` uses for the objects past
+the prefix), with `HE_GPU_CULL=1`. All of it runs before the G-buffer pass opens, so the tile-mode single pass stays
+as it is (`EncodeCameraHiZ`, called from `EncodeCameraGpuCull`):
+1. Phase 1 (`instanceCullKernel` mode 1, ring 3): in the frustum, visible after last frame's test (`visBuf`, a uint
+   per instance), and at least 1/20 of the screen on its larger side. Drawn depth-only (`m_shadowInstancedPipeline`)
+   into `m_hizDepth` with this frame's transforms and jittered raster matrix.
+2. The pyramid `m_hizTex` (R32Float, full mip chain): level 0 the depth, each level the min (reversed-Z farthest) of
+   2 x 2 plus the odd edge row/column (`hizCopyKernel`, `hizReduceKernel`).
+3. Phase 2 (mode 2, the G-buffer's list): everything in the frustum against the pyramid (`heHizVisible`: nearest
+   box depth >= farthest pyramid depth over the box's rectangle at the level where it spans <= 2 x 2 texels; a box
+   crossing the near plane is visible); writes `visBuf` for the next frame.
+Correctness never depends on the history: phase 2 tests every object, the history only picks the occluders, so a
+camera cut, a resize or a rebuilt bucket list (all reset `visBuf` to 0) cost occlusion for a frame, never an object.
+Velocity and the GI pre-pass stay frustum-only (their depth test hides the extras; the GI pass runs before any
+current-frame depth). Shadows stay frustum-only. The kernel lists rotate per ring now (4 rings x 3).
+Verify: mode 1/2 report GPU <= CPU frustum count (MISMATCH only when more).
+
+Verified: occluder witness (`W.hescene.occ`, a 10 x 8 m slab over the built-in field): 33 of 464 culled, 55
+occluders in phase 1. Hi-Z on vs off (both GPU, occlusion setting on vs off): the only pixels > 8 are those the CPU
+`OcclusionCuller` changes on the fir trees by itself (same 7 pixels with `HE_GPU_CULL=0`) plus one of the GPU run
+noise; verify on and off alike. First frame (no history): counts 0 = 0 during load. Not tested: a moving camera
+(the witness camera is fixed; the frame-to-frame logic is history-independent by construction).
+Measured, scene d (nothing occluded, free GPU): without the occluder size rule the depth pass cost +6.9 ms (a second
+geometry pass of 100k meshes); with it gpu_p50 14.41 -> 14.70 ms. cpu_p50 9.9 -> 11.3 ms comes with the occlusion
+setting itself (the camera cull no longer runs on a worker beside the shadow views).
+
 ## Handoff
 
 Next steps in order:
-1. 7d on Metal: two-pass Hi-Z occlusion in `instanceCullKernel` (last frame's depth pyramid, then the newly visible).
-   Then 7e Vulkan. (Clean-GPU measurements of 6e and 7 are done, see above and the step 6 doc.)
+1. 7e on Vulkan (MoltenVK): the cull kernel as a compute shader, one `vkCmdDrawIndexedIndirect` per bucket (no
+   indirect count on MoltenVK), then 7c/7d there. 7d is done on Metal. (Clean-GPU measurements of 6e and 7 are done, see above and the step 6 doc.)
    7c is done: every camera consumer of `m_sortedIndices` (G-buffer, velocity, GI pre-pass) has its GPU route, the
    others (SSAO forward pre-pass, forward scene) hand the prefix back via `CameraPrefixToCpu`.
 2. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after 7b-7d match pixels and the CPU gate holds.
