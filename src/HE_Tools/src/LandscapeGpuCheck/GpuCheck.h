@@ -22,6 +22,7 @@ struct RenderIn
 {
 	int       width = 0, height = 0;
 	glm::mat4 viewProj{ 1.0f };           // origin-relative world to the backend's clip space
+	glm::mat4 proj{ 1.0f }, view{ 1.0f }; // its two halves (GL convention): Metal and Vulkan rasterise reversed-Z like their scene passes
 	glm::dvec3 origin{ 0.0 };
 	bool      depthIsNdc = false;         // the depth buffer holds the GL ndc z (-1..1) rather than window depth 0..1 (the Metal scene pass's convention)
 	glm::vec3 sunDir{ 0.45f, 0.80f, 0.55f };
@@ -34,6 +35,16 @@ struct RenderIn
 	const TexArray* albedo = nullptr;     // given: the frame's world-UV ground uses it (when the frame names an array); null: flat colours
 	HE::LandscapeProvider provider;
 };
+
+// A reversed-Z depth (near 1, far 0; ClipSpace.h's reversedZProjection of `proj`) as the GL ndc z the checks read (-1..1);
+// nothing drawn (0) becomes 1, the far plane.
+inline float glNdcFromReversedZ(const glm::mat4& proj, float d)
+{
+	if (d <= 0.0f) return 1.0f;
+	const double a = proj[2][2], b = proj[3][2], n = b / (a - 1.0), f = n * (a - 1.0) / (a + 1.0);
+	const double negZ = f * n / (static_cast<double>(d) * (f - n) + n);   // the eye distance along -z
+	return static_cast<float>((a * -negZ + b) / negZ);
+}
 
 struct RenderOut
 {

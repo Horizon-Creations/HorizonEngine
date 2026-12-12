@@ -17,8 +17,8 @@ namespace
 {
 // Vulkan offscreen: RGBA8 colour + a 32-bit float depth buffer, read back through host-visible buffers. No window and no swapchain: an instance, a device
 // with one graphics queue, and VulkanLandscape (the renderer's class, the one the engine draws the landscape with) lent what VulkanRenderer lends it. The
-// scene pass of VulkanRenderer rasterises HE::kVulkanClipFix * the GL matrix (y down, depth 0..1), and so does this: what lands in the depth buffer is the
-// plain window depth, the same as OpenGL's (depthIsNdc() stays false), and row 0 of the image is the top.
+// scene pass of VulkanRenderer rasterises the reversed-Z camera matrix (y down, near 1, far 0; gpu-driven step 3), and so does this; the read-back
+// turns the depth into the plain window depth the checks read, the same as OpenGL's (depthIsNdc() stays false), and row 0 of the image is the top.
 class VulkanBackend final : public Backend
 {
 public:
@@ -178,12 +178,13 @@ public:
 		if (m_queryPool) { vkCmdResetQueryPool(cb, m_queryPool, 0, 2); vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m_queryPool, 0); }
 		VkClearValue clears[2]{};
 		clears[0].color = { { in.clear.r, in.clear.g, in.clear.b, in.clear.a } };
-		clears[1].depthStencil = { 1.0f, 0 };
+		clears[1].depthStencil = { 0.0f, 0 };
 		VkRenderPassBeginInfo rp{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
 		rp.renderPass = m_rp; rp.framebuffer = m_fb; rp.renderArea.extent = { static_cast<uint32_t>(m_w), static_cast<uint32_t>(m_h) };
 		rp.clearValueCount = 2; rp.pClearValues = clears;
 		vkCmdBeginRenderPass(cb, &rp, VK_SUBPASS_CONTENTS_INLINE);
-		m_landscape.draw(cb, m_rp, rp.renderArea.extent, 0, frame, vp, sh);
+		// The raster matrix is the scene pass's reversed-Z one (VulkanLandscape tests GREATER against a depth cleared to 0).
+		m_landscape.draw(cb, m_rp, rp.renderArea.extent, 0, frame, HE::vulkanReversedZProjection(in.proj) * in.view, sh);
 		vkCmdEndRenderPass(cb);   // final layouts: TRANSFER_SRC
 		if (m_queryPool) vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_queryPool, 1);
 		if (!in.timing)
@@ -231,6 +232,7 @@ public:
 		if (vkMapMemory(m_device, m_depthBufMem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) { out.error = "map depth"; return false; }
 		std::memcpy(out.depth.data(), p, out.depth.size() * 4);
 		vkUnmapMemory(m_device, m_depthBufMem);
+		for (float& z : out.depth) z = gpucheck::glNdcFromReversedZ(in.proj, z) * 0.5f + 0.5f;   // the window depth the checks read
 		return true;
 	}
 
