@@ -28,6 +28,11 @@ local layer in `renderDepthLayer`.
 palette entry (≤128) plus identity, times the transform. The skinned depth draws are culled per view with it; an
 unknown bind box never culls. Test: `tests/test_skin_bounds.cpp`.
 
+**Streaming.** A streamed skeletal mesh now registers only once its materials and their textures are resident, as
+static meshes do since step 5 (`ContentManager::meshDepsReady` reads its MREF/MRFU/MSEC chunks; it is parsed on the
+main thread). The backends' upload therefore finds them resident and loads nothing on the frame. Test: the skeletal
+half of "an async mesh arrives parsed and with its materials" in `test_contentmanager.cpp` (fails with the gate off).
+
 **Witness** (`EditorApplication.cpp`): `HE_DUMP_SKINTEST` column, `SKINFLOOR=1` floor + static control box,
 `SKINCOUNT=N` columns (every other one bends the other way), `SKINLAMP=1` shadow-casting point light (shoot with
 `DAYNIGHT=1 TOD=0`).

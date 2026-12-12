@@ -222,6 +222,25 @@ TEST_CASE("ContentManager: an async mesh arrives parsed and with its materials a
 	CHECK(peek.peekTextureRef(HE::UUID{}, "gone.hasset", &pending) == nullptr);
 	CHECK_FALSE(pending);                         // its load failed: not asked again
 	CHECK_FALSE(peek.isAsyncPending("gone.hasset"));
+
+	// gpu-driven step 9: a streamed skeletal mesh waits for its material and texture the same way (it is parsed on the
+	// main thread, the refs are read from its chunks).
+	SkeletalMeshAsset skin; skin.type = HE::AssetType::SkeletalMesh; skin.name = "skin"; skin.path = "skin.hasset";
+	skin.materialPath = "m.hasset";
+	skin.vertices = mesh.vertices; skin.indices = mesh.indices;
+	skin.boneIDs = std::vector<uint32_t>(16, 0u); skin.boneWeights = { 1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0 };
+	{
+		ContentManager w(dir.path.string());
+		REQUIRE(w.saveAsset(skin));
+	}
+	ContentManager sk(dir.path.string());
+	sk.scanContentDirectory();
+	HE::UUID gotSkin{};
+	sk.loadAssetAsync("skin.hasset", [&](HE::UUID u) { gotSkin = u; });
+	REQUIRE(pump(sk, [&] { return gotSkin != HE::UUID{}; }));
+	CHECK(sk.isLoaded("m.hasset"));
+	CHECK(sk.isLoaded("t.hasset"));
+	CHECK(sk.getSkeletalMesh(gotSkin) != nullptr);
 }
 
 TEST_CASE("Struct/Enum assets register under their FILE name, not the stored one")

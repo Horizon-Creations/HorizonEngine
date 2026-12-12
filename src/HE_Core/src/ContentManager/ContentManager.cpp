@@ -1719,10 +1719,11 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 			continue;
 		}
 
-		// A streamed static mesh arrives together with its material and that material's base texture: a renderer
+		// A streamed static or skeletal mesh arrives together with its material and that material's base texture: a renderer
 		// that met it first would load them on the frame's path, or draw it grey for a few frames. Its load stays
 		// pending (isAsyncPending, coalescing) while it waits.
-		if (r.mesh && !meshDepsReady(r))
+		const bool skeletal = r.asset && static_cast<HE::AssetType>(r.asset->assetType()) == HE::AssetType::SkeletalMesh;
+		if ((r.mesh || skeletal) && !meshDepsReady(r))
 		{
 			m_meshesWaiting.push_back(std::move(r));
 			continue;
@@ -1796,7 +1797,17 @@ bool ContentManager::meshDepsReady(const AsyncResult& r)
 	const auto it = m_loadInterest.find(r.relativePath);
 	if (it != m_loadInterest.end() && it->second->stale()) return true;
 	const LoadRequester who = it != m_loadInterest.end() ? it->second->snapshot() : LoadRequester::from({});
-	const StaticMeshAsset& mesh = *r.mesh;
+	// A static mesh's refs come from its worker-parsed body; a skeletal mesh is parsed here on the main thread, so its
+	// material refs and section table are read from the chunks (gpu-driven step 9: no load on the frame's path either).
+	HE::UUID materialId; std::string materialPath; std::vector<MeshSection> sections;
+	if (r.mesh) { materialId = r.mesh->materialId; materialPath = r.mesh->materialPath; sections = r.mesh->sections; }
+	else if (r.asset)
+	{
+		const HAsset::Reader& reader = *r.asset;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_MREF)) { size_t o=0; HAsset::Reader::readString(c->data,o,materialPath); }
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_MRFU)) { size_t o=0; HAsset::Reader::readPOD(c->data,o,materialId.hi); HAsset::Reader::readPOD(c->data,o,materialId.lo); }
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_MSEC)) HE::decodeMeshSections(c->data, sections);
+	}
 	// Every material the mesh draws with (its own and each section's) and every texture those sample: the base
 	// texture and the graph's project textures. Each is resident, or loading (wait), or never coming (go anyway).
 	bool ready = true;
@@ -1815,8 +1826,8 @@ bool ContentManager::meshDepsReady(const AsyncResult& r)
 			need(i < mat->graphTextureIds.size() ? mat->graphTextureIds[i] : HE::UUID{},
 			     i < mat->graphTexturePaths.size() ? mat->graphTexturePaths[i] : std::string{});
 	};
-	material(mesh.materialId, mesh.materialPath);
-	for (const MeshSection& sec : mesh.sections)
+	material(materialId, materialPath);
+	for (const MeshSection& sec : sections)
 		if (!sec.materialPath.empty() || sec.materialId != HE::UUID{}) material(sec.materialId, sec.materialPath);
 	return ready;
 }
