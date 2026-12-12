@@ -79,8 +79,20 @@ struct WpoBody
 // The U block stays as it is (the fragment stage declares the same block, and
 // GL links both stages into one program); u.model is unused in this form.
 // The non-instanced text is unchanged, byte for byte.
-std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false)
+// `foliage` (gpu-driven step 8): an instanced form whose instance is a plant pose (FoliageStore::pose, 16 bytes), see
+// MaterialShaderLibrary::standardVertexFoliage.
+const char* kFoliagePoseGlsl =
+    "mat4 heFolLocal(uvec4 p) {\n"
+    "    float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);\n"
+    "    float s = unpackHalf2x16(p.w).y;\n"
+    "    float c = cos(a), n = sin(a);\n"
+    "    return mat4(vec4(c * s, 0.0, -n * s, 0.0), vec4(0.0, s, 0.0, 0.0), vec4(n * s, 0.0, c * s, 0.0),\n"
+    "                vec4(uintBitsToFloat(p.xyz), 1.0));\n"
+    "}\n";
+
+std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false, bool foliage = false)
 {
+    if (foliage) instanced = true;
     const bool ssbo = (input == VertexInput::Ssbo);
     const char* M   = instanced ? "heModel" : "u.model";
     const char* MVP = instanced ? "heMvp" : "u.mvp";
@@ -100,7 +112,13 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
         src += "layout(location = 0) in vec3 aPos;\n"
                "layout(location = 1) in vec3 aNormal;\n"
                "layout(location = 2) in vec2 aUV;\n";
-    if (instanced)
+    if (foliage)
+    {
+        src += ssbo ? "layout(std430, set = 0, binding = 2) readonly buffer Inst { uvec4 p[]; } inst;\n"
+                    : "layout(location = 4) in uvec4 aFolPose;\n";
+        src += kFoliagePoseGlsl;
+    }
+    else if (instanced)
         src += ssbo ? "layout(std430, set = 0, binding = 2) readonly buffer Inst { mat4 m[]; } inst;\n"
                     : "layout(location = 4) in vec4 aInstCol0;\n"
                       "layout(location = 5) in vec4 aInstCol1;\n"
@@ -120,7 +138,11 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
            "layout(location = 4) out vec3 vWorldLo;\n"
            "layout(location = 5) flat out vec3 vWorldHi;\n"
            "void main() {\n";
-    if (instanced)
+    if (foliage)
+        src += std::string("    mat4 heFolL  = heFolLocal(") + (ssbo ? "inst.p[gl_InstanceIndex]" : "aFolPose") + ");\n"
+               "    mat4 heModel = u.model * heFolL;\n"
+               "    mat4 heMvp   = u.mvp * heFolL;\n";
+    else if (instanced)
         src += ssbo ? "    mat4 heMvp   = inst.m[gl_InstanceIndex * 2];\n"
                       "    mat4 heModel = inst.m[gl_InstanceIndex * 2 + 1];\n"
                     : "    mat4 heModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);\n"
@@ -1165,11 +1187,12 @@ const char* wpoDeclarations()
 // Assemble the full canonical custom vertex around the graph body — see
 // assembleVertex at the top of this file, which emits this and the two standard
 // variants from one description.
-std::string buildCustomVertex(const std::string& body, bool ssbo, bool instanced = false)
+std::string buildCustomVertex(const std::string& body, bool ssbo, bool instanced = false, bool foliage = false)
 {
     const WpoBody wpo{ wpoDeclarations(), body };
-    return assembleVertex(ssbo ? VertexInput::Ssbo : VertexInput::Attributes, &wpo, instanced);
+    return assembleVertex(ssbo ? VertexInput::Ssbo : VertexInput::Attributes, &wpo, instanced, foliage);
 }
+constexpr uint64_t kFoliageKeySalt = 0xF011A6E5F011A6E5ULL;
 
 // customVertexInstanced shares m_cvertCache with customVertex; the salt keeps
 // the two forms of one body apart.
@@ -1643,6 +1666,43 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertex(Bac
                                  toTarget(backend)));
     }
     return m_vertCache.emplace(key, std::move(out)).first->second;
+}
+
+const char* MaterialShaderLibrary::foliagePoseGlsl() { return kFoliagePoseGlsl; }
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexFoliage(Backend backend)
+{
+    const int key = 0x200 + static_cast<int>(backend);
+    if (auto it = m_vertCache.find(key); it != m_vertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(assembleVertex(VertexInput::Ssbo, nullptr, true, true), Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 },
+              { Stage::Vertex, 0, 2, 5 } }));  // Inst pose array → vertex buffer 5
+    else
+        out = toCompiled(compile(assembleVertex(VertexInput::Attributes, nullptr, true, true), Stage::Vertex,
+                                 toTarget(backend)));
+    return m_vertCache.emplace(key, std::move(out)).first->second;
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::customVertexFoliage(
+    uint64_t bodyHash, const std::string& body, Backend backend)
+{
+    const uint64_t key = (bodyHash ^ kFoliageKeySalt) ^ (0xC2B2AE3D27D4EB4FULL * (static_cast<uint64_t>(backend) + 1));
+    if (auto it = m_cvertCache.find(key); it != m_cvertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(buildCustomVertex(body, /*ssbo=*/true, true, /*foliage=*/true),
+            Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 },
+              { Stage::Vertex, 0, 8, 2 }, { Stage::Vertex, 0, 9, 3 },
+              { Stage::Vertex, 0, 2, 5 } }));
+    else
+        out = toCompiled(compile(buildCustomVertex(body, /*ssbo=*/false, true, /*foliage=*/true),
+                                 Stage::Vertex, toTarget(backend)));
+    return m_cvertCache.emplace(key, std::move(out)).first->second;
 }
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexInstanced(Backend backend)

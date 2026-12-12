@@ -92,6 +92,30 @@ namespace
 }
 
 #if defined(HE_TESTS_HAVE_SHADERC)
+TEST_CASE("The foliage material vertex (plant pose per instance) cross-compiles for Metal and Vulkan, Wind Sway included")
+{
+	const MatShaderGen gen = windGraph();
+	using B = MaterialShaderLibrary::Backend;
+	MaterialShaderLibrary lib;
+	const uint64_t vh = std::hash<std::string>{}(gen.vertexBody);
+	for (B b : { B::Metal, B::SpirV })
+	{
+		INFO("backend ", (int)b);
+		const auto& sv = lib.standardVertexFoliage(b);
+		const auto& cv = lib.customVertexFoliage(vh, gen.vertexBody, b);
+		CHECK_MESSAGE(sv.ok, sv.log);
+		CHECK_MESSAGE(cv.ok, cv.log);
+		if (b == B::Metal)
+		{
+			CHECK(sv.source.find("[[buffer(5)]]") != std::string::npos);
+			CHECK(cv.source.find("[[buffer(5)]]") != std::string::npos);
+			CHECK(cv.source.find("uint4") != std::string::npos);
+		}
+	}
+	// Its own cache slot: the matrix twin is not handed out for it.
+	CHECK(lib.standardVertexFoliage(B::Metal).source != lib.standardVertexInstanced(B::Metal).source);
+}
+
 TEST_CASE("The instanced material vertex cross-compiles on every backend, Wind Sway included")
 {
 	const MatShaderGen gen = windGraph();

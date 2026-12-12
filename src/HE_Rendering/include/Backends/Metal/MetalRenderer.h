@@ -1180,7 +1180,7 @@ private:
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
 	                                 bool instanced = false, bool* pending = nullptr,
-	                                 bool bindless = false, bool shadow = false);
+	                                 bool bindless = false, bool shadow = false, bool foliage = false);
 	void  FillGBufferMaterialLight(HE::MaterialShaderLibrary::Lighting& matLight, int width, int height);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,

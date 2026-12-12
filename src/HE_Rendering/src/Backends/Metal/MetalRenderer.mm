@@ -16733,12 +16733,15 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 // so). Any thread, as long as each thread brings its own `lib` (its caches are not shared).
 static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKey, const std::string& fragGlsl,
                                  const std::string& vertBody, bool instanced, bool clustered,
-                                 std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn)
+                                 std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn,
+                                 bool foliage = false)
 {
 	HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
 	using Backend = HE::MaterialShaderLibrary::Backend;
 	const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-	const auto& v = instanced
+	const auto& v = foliage
+		? (vertBody.empty() ? lib.standardVertexFoliage(Backend::Metal) : lib.customVertexFoliage(vh, vertBody, Backend::Metal))
+		: instanced
 		? (vertBody.empty() ? lib.standardVertexInstanced(Backend::Metal) : lib.customVertexInstanced(vh, vertBody, Backend::Metal))
 		: (vertBody.empty() ? lib.standardVertex(Backend::Metal) : lib.customVertex(vh, vertBody, Backend::Metal));
 	const auto* f = &lib.fragment(fragKey, fragGlsl, Backend::Metal);
@@ -16757,9 +16760,12 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool blend, bool gbuffer, bool instanced, bool* pending,
-                                               bool bindless, bool shadow)
+                                               bool bindless, bool shadow, bool foliage)
 {
 	if (pending) *pending = false;
+	// The foliage twin (gpu-driven step 8): the instanced form over plant poses. Never baked (shortcut: a packaged game
+	// without the translator draws its foliage through the CPU clusters; bake it with the others for a shipped GPU path).
+	if (foliage) { instanced = true; precompiled = nullptr; }
 	// The shadow form (step 6e): `fragGlsl` is already the cut mask source (shadowMaskSource), never baked, no colour.
 	if (shadow) { key ^= 0x5AD0'3A5C'5AD0'3A5CULL; precompiled = nullptr; blend = gbuffer = false; }
 	// The bindless variant: the same material with its textures read through the table, under its own key. Never baked
@@ -16769,7 +16775,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		const std::string src = HE::MaterialShaderLibrary::bindlessSource(fragGlsl);
 		if (src.empty()) return nullptr;
 		return GetOrBuildMaterialPipeline(key ^ 0xB1D1E55B1D1E5500ULL, src, vertBody, nullptr, blend, gbuffer, instanced,
-		                                  pending, false);
+		                                  pending, false, false, foliage);
 	}
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
 	// not cross-compiled next to a baked plain pair (a packaged build may have no
@@ -16783,6 +16789,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 	// own PSO slot but shares the plain form's fragment.
 	const uint64_t fragKey = key;
 	if (instanced) key ^= 0x1D57A9CEDB0B1E55ULL;
+	if (foliage)   key ^= 0xF011A6E5F011A6E5ULL;
 	if (auto it = m_materialPipelineCache.find(key); it != m_materialPipelineCache.end())
 		return it->second;
 	const bool background = pending && materialPipelineAsyncEnabled();
@@ -16825,15 +16832,15 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 			const bool clustered = m_forwardClustered && !gbuffer && !shadow;
 			std::string frag = fragGlsl, vert = vertBody;
 			StartMaterialPipelineBuild(key, {}, {}, {}, false, false, blend, gbuffer,
-				[fragKey, frag, vert, instanced, clustered](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
+				[fragKey, frag, vert, instanced, clustered, foliage](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
 				                                           std::string& log, std::string& warn)
-				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn); }, shadow);
+				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn, foliage); }, shadow);
 			*pending = true;
 			return nullptr;
 		}
 		std::string warn;
 		ok = CrossCompileMaterial(m_matShaderLib, fragKey, fragGlsl, vertBody, instanced, m_forwardClustered && !gbuffer && !shadow,
-		                          vertMSL, fragMSL, log, warn);
+		                          vertMSL, fragMSL, log, warn, foliage);
 		if (!warn.empty()) HE_LOG_WARN(RHI, "%s", warn.c_str());
 	}
 

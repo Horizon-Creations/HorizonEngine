@@ -588,6 +588,15 @@ public:
     // pairs with either form unchanged.
     const Compiled& standardVertexInstanced(Backend backend);
     const Compiled& customVertexInstanced(uint64_t bodyHash, const std::string& body, Backend backend);
+    // Foliage twins (gpu-driven step 8): the instance is a 16-byte plant pose (FoliageStore::pose) instead of matrices,
+    // the plant's matrix is built in the shader. u.model holds the layer's parent matrix, u.mvp viewProj * parent.
+    //   Metal  a uvec4 array at vertex buffer 5 (the culled list of the pass).
+    //   others a uvec4 attribute at location 4 (divisor 1).
+    const Compiled& standardVertexFoliage(Backend backend);
+    const Compiled& customVertexFoliage(uint64_t bodyHash, const std::string& body, Backend backend);
+    // The GLSL that builds a plant's terrain-local matrix from its pose (mat4 heFolLocal(uvec4)), for the backends'
+    // own foliage shaders (shadow, SSAO pre-pass, velocity).
+    static const char* foliagePoseGlsl();
 
     // ── Tessellation for the Displacement pin (Thema 207) ─────────────────────
     // `disp` is MaterialAsset::customShaderDispGlsl (settings line, declarations,
