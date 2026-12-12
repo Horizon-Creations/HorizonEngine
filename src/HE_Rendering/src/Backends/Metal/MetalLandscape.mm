@@ -3,6 +3,7 @@
 #include <HorizonRendering/LandscapeShaderSource.h>
 
 #import <Metal/Metal.h>
+#include <TargetConditionals.h>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -72,7 +73,14 @@ struct MetalLandscape::Impl
 		world.reset();
 	}
 
-	MTLStorageMode storage() const { return device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged; }
+	MTLStorageMode storage() const
+	{
+#if TARGET_OS_IPHONE   // no Managed mode on iOS, and the memory is unified anyway
+		return MTLStorageModeShared;
+#else
+		return device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+#endif
+	}
 
 	id<MTLTexture> make2D(MTLPixelFormat fmt, int w, int h, int layers)
 	{

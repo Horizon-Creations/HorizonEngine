@@ -21,7 +21,16 @@
   #include <ifaddrs.h>
   #include <net/if.h>
   #include <sys/ioctl.h>
-  #if defined(__APPLE__) || defined(__FreeBSD__)
+  #if defined(__APPLE__)
+    #include <TargetConditionals.h>
+  #endif
+  // The BSD routing socket and the IPv6 address-flag ioctl. iOS ships neither
+  // header (Hive #364): there the gateway lookups find nothing and the IPv6
+  // pick takes the first global address, as on a platform without the probe.
+  #if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(__FreeBSD__)
+    #define HE_NET_BSD_ROUTES 1
+  #endif
+  #if defined(HE_NET_BSD_ROUTES)
     #include <net/route.h>
     #include <netinet6/in6_var.h>
     #include <sys/sysctl.h>
@@ -1379,7 +1388,7 @@ static std::string defaultGatewayImpl() {
     if (!::inet_ntop(AF_INET, &addr, buf, sizeof(buf))) return {};
     return buf;
 
-#elif defined(__APPLE__) || defined(__FreeBSD__)
+#elif defined(HE_NET_BSD_ROUTES)
     // BSD keeps no /proc, so the routing table comes from sysctl as a stream of
     // variable-length rt_msghdr records that have to be walked by hand.
     int mib[6] = { CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_FLAGS, RTF_GATEWAY };
@@ -1581,7 +1590,7 @@ std::string stableIPv6Address() {
         char text[INET6_ADDRSTRLEN] = {};
         if (!::inet_ntop(AF_INET6, &sa->sin6_addr, text, sizeof(text))) continue;
 
-  #if defined(__APPLE__)
+  #if defined(HE_NET_BSD_ROUTES) && defined(__APPLE__)
         // macOS reports the per-address flags through an ioctl rather than in
         // ifaddrs. IN6_IFF_TEMPORARY is the privacy address; IN6_IFF_DEPRECATED
         // is one that still works but is being retired.
@@ -1786,7 +1795,7 @@ std::string socketDefaultGatewayIPv6() {
         out += "%" + std::to_string(row.InterfaceIndex);
     return out;
 
-#elif defined(__APPLE__) || defined(__FreeBSD__)
+#elif defined(HE_NET_BSD_ROUTES)
     int mib[6] = { CTL_NET, PF_ROUTE, 0, AF_INET6, NET_RT_FLAGS, RTF_GATEWAY };
     std::size_t needed = 0;
     if (::sysctl(mib, 6, nullptr, &needed, nullptr, 0) < 0 || needed == 0) return {};

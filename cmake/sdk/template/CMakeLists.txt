@@ -21,6 +21,9 @@ set(HE_BUILD_PROFILE "" CACHE STRING
 set(HE_GAME_BUILD_CONFIG "" CACHE FILEPATH
     "HEGameBuildConfig.h to compile in (empty = read project.hcfg at runtime)")
 option(HE_GAME_PORTABLE "Relative rpath only (the game runs from an export folder)" OFF)
+set(HE_GAME_SOURCES "" CACHE STRING
+    "More sources compiled into the game (iOS: the game's C++ and generated HorizonCode)")
+set(HE_GAME_INCLUDE_DIRS "" CACHE STRING "Include directories for HE_GAME_SOURCES")
 
 if(APPLE)
     project(HorizonGameProject LANGUAGES CXX OBJCXX)
@@ -41,4 +44,10 @@ endif()
 if(HE_GAME_PORTABLE)
     list(APPEND _he_game_args PORTABLE)
 endif()
+if(HE_GAME_SOURCES)
+    list(APPEND _he_game_args SOURCES ${HE_GAME_SOURCES})
+endif()
 horizon_add_game(${HE_GAME_NAME} ${_he_game_args})
+if(HE_GAME_INCLUDE_DIRS)
+    target_include_directories(${HE_GAME_NAME} PRIVATE ${HE_GAME_INCLUDE_DIRS})
+endif()

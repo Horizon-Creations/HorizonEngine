@@ -9,7 +9,7 @@
 # Deliberately dependency-light: every transport is built on the platform
 # sockets in Socket.cpp and the STL, so this builds and tests everywhere
 # without a third-party networking library.
-add_library(HorizonNet SHARED
+add_library(HorizonNet ${HE_ENGINE_LIB_TYPE}
 	src/Socket.cpp
 	src/LoopbackTransport.cpp
 	src/TcpTransport.cpp

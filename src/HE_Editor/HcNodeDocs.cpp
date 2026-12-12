@@ -1705,6 +1705,15 @@ namespace
 	{ "Input.Mouse.scrollDelta",
 	  "How far the wheel turned this frame: X sideways (a tilting wheel or a "
 	  "trackpad), Y up and down, positive away from the user." },
+	{ "Input.Touch.count",
+	  "How many fingers are on the touch screen right now. A tap also arrives as a "
+	  "left mouse click, so this is only needed for several fingers at once." },
+	{ "Input.Touch.position",
+	  "Where this finger is, from 0,0 at the window's top-left to 1,1 at its "
+	  "bottom-right. Index runs from 0 to Touch Count minus one." },
+	{ "Input.Touch.id",
+	  "A number that stays with one finger until it lifts. Follow a finger by its "
+	  "id, not its index: the index shifts when an earlier finger lifts." },
 	{ "Input.Gamepad.isConnected",
 	  "Is a gamepad plugged in? Worth checking before showing button prompts." },
 	{ "Input.Gamepad.isDown",

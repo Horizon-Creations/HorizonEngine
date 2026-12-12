@@ -38,6 +38,9 @@ struct GameSdk
 // ${DEPLOY_DIR}/EngineSDK). Not "SDK": that one is the HorizonCode codegen SDK
 // the editor stages into its own folder.
 inline constexpr const char* kGameSdkDirName = "EngineSDK";
+// The iOS SDK an iOS engine tree installs beside it (cmake/HorizonSDK.cmake):
+// static libraries for the device. An iOS export compiles the whole app from it.
+inline constexpr const char* kIosGameSdkDirName = "EngineSDK-iphoneos";
 
 // Looks for an SDK holding the lib set of `profile` ("dev" or "release"), first
 // match wins:
@@ -50,7 +53,8 @@ inline constexpr const char* kGameSdkDirName = "EngineSDK";
 // Complete = package config, that profile's HorizonEngineTargets-<profile>.cmake
 // AND the template present.
 GameSdk findGameSdk(const std::filesystem::path& editorBase, const std::string& profile,
-                    const std::filesystem::path& overrideRoot = {});
+                    const std::filesystem::path& overrideRoot = {},
+                    const char* dirName = kGameSdkDirName);
 
 // Why the SDK compile cannot run, in one sentence for the dialog and the build log;
 // empty when it can. `profile` names the SDK that was looked for.
@@ -123,8 +127,18 @@ inline const char* sdkProfileFor(bool devTools) { return devTools ? "dev" : "rel
 // installBuiltGame copies it over the export's, whatever that is called), linked
 // with the relative rpath only (HE_GAME_PORTABLE), so no path of this machine's
 // SDK ships in the game.
+// An iOS game (Hive #364): the app is compiled for the device or the simulator
+// (the SDK's folder name says which) with the game's own C++ and its generated
+// HorizonCode IN it, since iOS loads no libraries. The artifact is the bundle's
+// executable, HorizonGame.app/HorizonGame.
+struct IosGameSources
+{
+    std::vector<std::filesystem::path> sources;
+    std::vector<std::filesystem::path> includeDirs;
+};
 HE::hccg::DylibBuildSpec makeBuildSpec(const GameSdk& sdk, const std::filesystem::path& workDir,
-                                       const std::filesystem::path& header);
+                                       const std::filesystem::path& header,
+                                       const IosGameSources* ios = nullptr);
 
 // ── Compiled HorizonCode (topic 211 step 13) ────────────────────────────────
 // The HorizonCodeGen library is built against the same SDK and lib set as the

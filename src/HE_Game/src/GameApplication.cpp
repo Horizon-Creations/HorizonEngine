@@ -2,6 +2,10 @@
 #include <Diagnostics/HardwareInfo.h>   // the player's graphics-card choice (Thema 337)
 #include <chrono>
 #include <cstdint>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <dlfcn.h>   // iOS: the game's code is linked in, its exports are looked up in the app
+#endif
 #include "EmbeddedPakKey.h"
 #include "CompiledBuildConfig.h"   // HEGameBuildConfig.h when the export compiled one in
 #include <fstream>
@@ -459,7 +463,13 @@ GameApplication::GameApplication(std::string startupPath)
 {
 	applyShippedConfig();
 	// The audio device opens while SDL, the window and the renderer come up (see m_audioInit).
-	m_audioInit = std::async(std::launch::async, [this] { return m_audioEngine.init(); });
+	// HE_AUDIO_NO_DEVICE (dev trees): mix without opening a device. The iOS simulator's
+	// remote-IO unit times out and aborts the process on a Mac whose audio it cannot reach.
+	bool audioNoDevice = false;
+#if HE_FEATURE_ENV_OVERRIDES
+	audioNoDevice = std::getenv("HE_AUDIO_NO_DEVICE") != nullptr;
+#endif
+	m_audioInit = std::async(std::launch::async, [this, audioNoDevice] { return m_audioEngine.init(audioNoDevice); });
 	// So does the 256³ sky/cloud noise every backend bakes at renderer start (61 ms on the job
 	// pool): the renderer takes the finished volume instead of baking it on the frame's path.
 	// The software rasteriser has no sky; it would only hold 33 MB.
@@ -695,9 +705,12 @@ void GameApplication::OnInit()
 
 	// Enable SDL text-input so focused in-game TextInput widgets receive
 	// SDL_EVENT_TEXT_INPUT. Harmless when no field is focused (OnEvent only
-	// routes text while a widget field has focus).
+	// routes text while a widget field has focus). Not where the keyboard is on
+	// screen (iOS): there it would cover half the game from the first frame on;
+	// a focused field has to ask for it instead (Hive #364, step 5).
 	if (SDL_Window* w = window() ? window()->GetNativeWindow() : nullptr)
-		SDL_StartTextInput(w);
+		if (!SDL_HasScreenKeyboardSupport())
+			SDL_StartTextInput(w);
 
 	// The shipped data: <exe dir>/data, or the base path itself (.app, old flat
 	// exports). Named exeDir from the time both were the same folder.
@@ -927,10 +940,16 @@ void GameApplication::OnInit()
 	// interpreter on a miss. A misconfiguration (hcfg says compiled, library
 	// missing/rejected) is loud, not a silent slowdown.
 	{
+#if TARGET_OS_IPHONE
+		// iOS loads no libraries: the export links the generated classes into the app.
+		if (dlsym(RTLD_MAIN_ONLY, "HE_HorizonCodeGenClasses"))
+			HorizonCode::compiledClasses().load({}, HE_VERSION_STRING);
+#else
 		const std::filesystem::path engineDir = HE::GameLayout::engineDir();
 		HorizonCode::compiledClasses().load(
 			(engineDir.empty() ? exeDir : engineDir) / HorizonCode::compiledLibraryName(),
 			HE_VERSION_STRING);
+#endif
 		if (m_config.horizonCodeCompiled && !HorizonCode::compiledClasses().loaded())
 			HE_LOG_WARN(Core, "%s",
 				"GameApplication: project.hcfg says HorizonCode is compiled, but the "
@@ -1574,6 +1593,11 @@ void GameApplication::OnInit()
 	// (built from the game's C++ project). Its native classes join the
 	// compiled-class table and hear the engine's events like every other class.
 	// Absent library = pure script game, no warning needed.
+#if TARGET_OS_IPHONE
+	// The same classes, linked into the app (HE_IOS_GAME_SOURCES) instead of loaded.
+	if (dlsym(RTLD_MAIN_ONLY, "HE_NativeClasses"))
+		logicLoader().load({});
+#else
 #ifdef _WIN32
 	const auto logicPath = exeDir / "GameLogic.dll";
 #elif defined(__APPLE__)
@@ -1583,6 +1607,7 @@ void GameApplication::OnInit()
 #endif
 	if (std::filesystem::exists(logicPath))
 		logicLoader().load(logicPath);
+#endif
 
 	// Engine.UI.Cursor.setVisible: scripts release/re-grab the mouse.
 	ScriptApi::setCursorHook([this](bool show){ setMouseCaptured(!show); });
@@ -2750,6 +2775,12 @@ void GameApplication::updateUIInput()
 	}
 }
 
+void GameApplication::OnSuspend(bool suspended)
+{
+	// The loop no longer ticks, so the mixer would hold the last voices forever.
+	m_audioEngine.setDeviceRunning(!suspended);
+}
+
 void GameApplication::setMouseCaptured(bool captured)
 {
 	m_mouseCaptured = captured;
@@ -2757,7 +2788,11 @@ void GameApplication::setMouseCaptured(bool captured)
 	if (!w) return;
 	// Relative mode alone doesn't reliably hide the OS cursor on SDL3/macOS,
 	// so drive the cursor visibility explicitly (mirrors the editor's fly-look).
-	SDL_SetWindowRelativeMouseMode(w, captured);
+	// A touch device (one with an on-screen keyboard) without a real mouse: touches
+	// arrive as emulated mouse events, and relative mode would pin their position,
+	// so every UI tap would land in the same spot.
+	const bool touchOnly = SDL_HasScreenKeyboardSupport() && !SDL_HasMouse();
+	SDL_SetWindowRelativeMouseMode(w, captured && !touchOnly);
 	if (captured)
 	{
 		SDL_HideCursor();
@@ -2798,6 +2833,9 @@ void GameApplication::updateCameraController(float dt)
 	// another app.
 	SDL_Window* warpWin = window() ? window()->GetNativeWindow() : nullptr;
 	if (warpWin && !(SDL_GetWindowFlags(warpWin) & SDL_WINDOW_INPUT_FOCUS)) warpWin = nullptr;
+	// Touch-only (a phone): the warp would move the touch-emulated mouse to the
+	// centre, and the finger's next motion would then read as one huge jump.
+	if (SDL_HasScreenKeyboardSupport() && !SDL_HasMouse()) warpWin = nullptr;
 
 	// A camera rig wins when the scene has one it can actually drive. Only when
 	// it cannot — no rig camera, or a target that does not resolve — does the

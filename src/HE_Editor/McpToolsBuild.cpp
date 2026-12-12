@@ -134,7 +134,7 @@ void addPackage(McpToolRegistry& registry, const McpBuildHooks& h)
 			"profile. settings_get with scope 'project' lists them.") },
 		{ "targetPlatform", json{
 			{ "type", "string" },
-			{ "enum", json::array({ "Host", "Windows", "macOS", "Linux" }) },
+			{ "enum", json::array({ "Host", "Windows", "macOS", "Linux", "iOS" }) },
 			{ "description",
 			  "Host = this machine (runtime from ../Game). The three named ones "
 			  "need a prebuilt runtime bundle in ../GameRuntimes/<name>." } } },
@@ -261,13 +261,14 @@ void addPackage(McpToolRegistry& registry, const McpBuildHooks& h)
 			for (const ::ExportPlatform e : { ::ExportPlatform::Host,
 			                                  ::ExportPlatform::Windows,
 			                                  ::ExportPlatform::MacOS,
-			                                  ::ExportPlatform::Linux })
+			                                  ::ExportPlatform::Linux,
+			                                  ::ExportPlatform::iOS })
 				if (lowered(::exportPlatformName(e)) == lowered(raw))
 				{ canon = ::exportPlatformName(e); break; }
 			if (canon.empty())
 				return ToolResult::fail("invalid_argument",
 					"unknown targetPlatform '" + raw + "' — expected Host, Windows, "
-					"macOS or Linux");
+					"macOS, Linux or iOS");
 			p.targetPlatform = canon;
 		}
 		if (hasArg(args, "outputDir"))          p.outputDir          = strArg(args, "outputDir");

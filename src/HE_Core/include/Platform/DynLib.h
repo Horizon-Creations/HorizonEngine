@@ -21,7 +21,8 @@ public:
     DynLib(DynLib&& other) noexcept;
     DynLib& operator=(DynLib&& other) noexcept;
 
-    // Load a shared library from disk. Returns false on failure.
+    // Load a shared library from disk. Returns false on failure. An empty path
+    // (not on Windows) opens the running program, for code linked into it.
     bool load(const std::filesystem::path& path);
 
     // Free the library if currently loaded.

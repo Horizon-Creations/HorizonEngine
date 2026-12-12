@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 #include <cstring>
+#include <cstdlib>
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -1267,6 +1268,64 @@ TEST_CASE("ProjectExporter copies game runtime binaries when gameRuntimeDir is s
     he_test::removeAllQuiet(contentDir);
     he_test::removeAllQuiet(outputDir);
 }
+
+#if defined(__APPLE__)
+// iOS (Hive #364): the runtime app is copied, its dev data replaced by the
+// export's, renamed, its Info.plist rewritten and the whole bundle signed. A
+// simulator runtime is signed ad hoc, which is what this fake one claims to be.
+TEST_CASE("ProjectExporter exports an iOS app from the runtime's HorizonGame.app")
+{
+    const auto tmp        = std::filesystem::temp_directory_path();
+    const auto runtimeApp = tmp / "he_test_ios_runtime" / "HorizonGame.app";
+    const auto contentDir = tmp / "he_test_ios_content";
+    const auto outputDir  = tmp / "he_test_ios_out";
+    he_test::removeAllQuiet(runtimeApp.parent_path());
+    he_test::removeAllQuiet(outputDir);
+    std::filesystem::create_directories(runtimeApp / "data");
+    std::filesystem::create_directories(contentDir);
+    std::filesystem::copy_file("/usr/bin/true", runtimeApp / "HorizonGame");   // any Mach-O signs
+    { std::ofstream f(runtimeApp / "data" / "stale.txt"); f << "dev data"; }
+    { std::ofstream f(runtimeApp / "Info.plist"); f <<
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>"
+        "<key>CFBundleExecutable</key><string>HorizonGame</string>"
+        "<key>CFBundleIdentifier</key><string>dev.horizoncreations.horizongame</string>"
+        "<key>CFBundleName</key><string>HorizonGame</string>"
+        "<key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>"
+        "</dict></plist>\n"; }
+
+    ExportSettings settings;
+    settings.compress      = false;
+    settings.iosRuntimeApp = runtimeApp;
+    settings.bundleId      = "com.example.mygame";
+    settings.displayName   = "My Game";
+    settings.gameConfigJson = R"({"CustomConfig":[{"Key":"RenderScale","Value":1.0},{"Key":"AntiAliasing","Value":1}]})";
+    const auto result = ProjectExporter::exportProject(contentDir, "MyGame", "", outputDir, settings);
+
+    REQUIRE_MESSAGE(result.success, result.errorMessage);
+    const auto app = outputDir / "MyGame.app";
+    CHECK(result.executablePath == app / "HorizonGame");
+    CHECK(std::filesystem::exists(app / "data" / "project.hcfg"));
+    CHECK(std::filesystem::exists(app / "data" / "MyGame.hpak"));
+    CHECK_FALSE(std::filesystem::exists(app / "data" / "stale.txt"));
+    std::ifstream plist(app / "Info.plist");
+    const std::string text((std::istreambuf_iterator<char>(plist)), std::istreambuf_iterator<char>());
+    CHECK(text.find("com.example.mygame") != std::string::npos);
+    CHECK(text.find("My Game") != std::string::npos);
+    // The mobile profile: half resolution, MetalFX.
+    std::ifstream cfgFile(app / "data" / "config.json");
+    const auto cfg = nlohmann::json::parse(cfgFile);
+    for (const auto& e : cfg["CustomConfig"])
+    {
+        if (e["Key"] == "RenderScale")  CHECK(e["Value"].get<double>() == doctest::Approx(0.5));
+        if (e["Key"] == "AntiAliasing") CHECK(e["Value"].get<int>() == 4);
+    }
+    CHECK(std::system(("/usr/bin/codesign --verify '" + app.string() + "' 2>/dev/null").c_str()) == 0);
+
+    he_test::removeAllQuiet(runtimeApp.parent_path());
+    he_test::removeAllQuiet(contentDir);
+    he_test::removeAllQuiet(outputDir);
+}
+#endif
 
 TEST_CASE("ProjectExporter skips binary copy when gameRuntimeDir is empty")
 {

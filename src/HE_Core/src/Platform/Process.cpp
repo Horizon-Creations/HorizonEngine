@@ -15,6 +15,9 @@
   #include <spawn.h>
   #include <sys/wait.h>
   #include <unistd.h>
+  #ifdef __APPLE__
+    #include <TargetConditionals.h>   // TARGET_OS_IPHONE: no addchdir_np on iOS
+  #endif
   extern char** environ;
 #endif
 
@@ -488,7 +491,7 @@ Result run(const Options& o)
 	::posix_spawn_file_actions_addclose(&actions, inWrite.v);
 	if (!o.cwd.empty())
 	{
-#if defined(__APPLE__) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L)
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L)
 		::posix_spawn_file_actions_addchdir_np(&actions, o.cwd.c_str());
 #else
 		// No way to chdir the child: running it in the wrong directory would be worse.

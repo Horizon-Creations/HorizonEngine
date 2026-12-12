@@ -19,7 +19,8 @@
 // cross-targets are served from <base>/../GameRuntimes/<Name>/ — a prebuilt
 // runtime bundle the user drops there (built on that platform / CI).
 // Declared up here because ExportSettings names one.
-enum class ExportPlatform : uint8_t { Host = 0, Windows, MacOS, Linux };
+// iOS (Hive #364) exports from a Mac only: ExportSettings::iosRuntimeApp.
+enum class ExportPlatform : uint8_t { Host = 0, Windows, MacOS, Linux, iOS };
 
 // Which of the three runtimes an export ships (docs/he-apps-plan.md A3b). They
 // differ in the two things that cost megabytes: how many renderers are linked,
@@ -234,6 +235,17 @@ struct HE_API ExportSettings {
     // generated Info.plist, and an ad-hoc codesign of the whole bundle. Only
     // honoured when the runtime binaries are macOS binaries; ignored otherwise.
     bool appBundle = false;
+    // iOS (Hive #364): the runtime's HorizonGame.app. Set = an iOS export: the app
+    // is copied to <outputDir>/<name>.app, the data goes into its data/ folder, the
+    // bundle id (bundleId, else derived from the name) and display name are set,
+    // and the app is signed. A simulator runtime is signed ad hoc; a device runtime
+    // with iosSigningIdentity / iosProvisioningProfile, each looked up when empty
+    // (the first "Apple Development" identity, a profile whose app id matches).
+    // The runtime carries no game code: a project with C++ or compiled HorizonCode
+    // needs the app built with HE_IOS_GAME_SOURCES (docs/ios-port-2026-12-11.md).
+    std::filesystem::path iosRuntimeApp;
+    std::string           iosSigningIdentity;
+    std::filesystem::path iosProvisioningProfile;
     // Optional progress callback: (assetsDone, assetsTotal, currentFile). Invoked
     // from whatever thread runs exportProject — the caller must make it
     // thread-safe when exporting on a worker thread.

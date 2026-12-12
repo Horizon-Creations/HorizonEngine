@@ -6444,6 +6444,7 @@ struct Snapshot
     bool  padConnected = false;
     float padAxes[SDL_GAMEPAD_AXIS_COUNT] = {};
     bool  padButtons[SDL_GAMEPAD_BUTTON_COUNT] = {};
+    std::vector<TouchPoint> touches;
 };
 Snapshot& snap() { static Snapshot s; return s; }
 }
@@ -6457,6 +6458,8 @@ bool      mouseButton(int i)            { return i >= 0 && i < 32 && (snap().but
 glm::vec2 mousePosition()               { return snap().pos; }
 glm::vec2 mouseDelta()                  { return snap().delta; }
 glm::vec2 scrollDelta()                 { return snap().scroll; }
+void setTouches(const std::vector<TouchPoint>& t) { snap().touches = t; }
+const std::vector<TouchPoint>& touches() { return snap().touches; }
 void pushSdlSnapshot(float dx, float dy, const glm::vec2& wheel)
 {
     int n = 0;
@@ -6475,6 +6478,26 @@ void pushSdlSnapshot(float dx, float dy, const glm::vec2& wheel)
     if (mb & SDL_BUTTON_MASK(SDL_BUTTON_X2))     buttons |= 1u << 4;
     setMouse({ mx, my }, { dx, dy }, buttons, wheel);
     setKeysDown(down);
+    // Touch screens only: a Mac trackpad is an "indirect" touch device, and its
+    // fingers are the pointer the mouse already reports.
+    std::vector<TouchPoint> touches;
+    int devCount = 0;
+    if (SDL_TouchID* devs = SDL_GetTouchDevices(&devCount))
+    {
+        for (int d = 0; d < devCount; ++d)
+        {
+            if (SDL_GetTouchDeviceType(devs[d]) != SDL_TOUCH_DEVICE_DIRECT) continue;
+            int n = 0;
+            if (SDL_Finger** fingers = SDL_GetTouchFingers(devs[d], &n))
+            {
+                for (int f = 0; f < n; ++f)
+                    touches.push_back({ static_cast<int>(fingers[f]->id), { fingers[f]->x, fingers[f]->y } });
+                SDL_free(fingers);
+            }
+        }
+        SDL_free(devs);
+    }
+    setTouches(touches);
 }
 void setGamepad(bool connected,
                 const float* axes, size_t axisCount,
@@ -8027,6 +8050,13 @@ const std::vector<ApiFn>& registry()
             row("Input.Mouse.scrollDelta", "Mouse", false, {}, {{"scroll", P::Vec2}},
                 [](Ctx&, const VV&){ return VV{ Value::ofVec2(In::Mouse::scrollDelta()) }; });
 
+            row("Input.Touch.count", "Touch", false, {}, {{"count", P::Int}},
+                [](Ctx&, const VV&){ return VV{ Value::ofInt(In::Touch::count()) }; });
+            row("Input.Touch.position", "Touch", false, {{"index", P::Int}}, {{"position", P::Vec2}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofVec2(In::Touch::position(static_cast<int>(aI(a, 0)))) }; });
+            row("Input.Touch.id", "Touch", false, {{"index", P::Int}}, {{"id", P::Int}},
+                [](Ctx&, const VV& a){ return VV{ Value::ofInt(In::Touch::id(static_cast<int>(aI(a, 0)))) }; });
+
             row("Input.Gamepad.isConnected", "Gamepad", false, {}, {{"connected", P::Bool}},
                 [](Ctx&, const VV&){ return VV{ Value::ofBool(In::Gamepad::isConnected()) }; });
             row("Input.Gamepad.isDown", "Gamepad", false, { engineEnumP<In::GamepadButton>("button") }, {{"down", P::Bool}},
@@ -9538,6 +9568,8 @@ const std::vector<ApiFn>& registry()
             { "Input.Keyboard.isDown", "Key Down" },    { "Input.Mouse.isDown", "Mouse Button" },
             { "Input.Mouse.position", "Mouse Position" }, { "Input.Mouse.delta", "Mouse Delta" },
             { "Input.Mouse.scrollDelta", "Scroll Delta" },
+            { "Input.Touch.count", "Touch Count" }, { "Input.Touch.position", "Touch Position" },
+            { "Input.Touch.id", "Touch Id" },
             { "Input.Gamepad.isConnected", "Gamepad Connected" },
             { "Input.Gamepad.isDown", "Gamepad Button" },
             { "Input.Gamepad.axis", "Gamepad Axis" },

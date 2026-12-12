@@ -173,6 +173,30 @@ TEST_CASE("writeBuildConfigFromPlan compiles in the planned configuration, key a
                                                         header).empty());
 }
 
+TEST_CASE("makeBuildSpec: an iOS game is an app bundle for the SDK's platform with its sources in it")
+{
+    HE::ExportSdk::GameSdk sdk;
+    sdk.root        = "/editor/EngineSDK-iphonesimulator";
+    sdk.packageDir  = "/editor/EngineSDK-iphonesimulator/lib/cmake/HorizonEngine";
+    sdk.templateDir = "/editor/EngineSDK-iphonesimulator/share/HorizonEngine/template";
+    sdk.profile     = "dev";
+    HE::ExportSdk::IosGameSources ios;
+    ios.sources     = { "/p/Source/A.cpp", "/out/_hcgen/HcGen_B.cpp" };
+    ios.includeDirs = { "/p/Source" };
+    const auto spec = HE::ExportSdk::makeBuildSpec(sdk, "/work", "/work/HEGameBuildConfig.h", &ios);
+    const auto has = [&](const std::string& d)
+    { return std::find(spec.defines.begin(), spec.defines.end(), d) != spec.defines.end(); };
+    CHECK(has("CMAKE_SYSTEM_NAME=iOS"));
+    CHECK(has("CMAKE_OSX_SYSROOT=iphonesimulator"));
+    CHECK(has("HE_GAME_SOURCES=/p/Source/A.cpp;/out/_hcgen/HcGen_B.cpp"));
+    CHECK(has("HE_GAME_INCLUDE_DIRS=/p/Source"));
+    CHECK(spec.artifactNames == std::vector<std::string>{ "HorizonGame.app/HorizonGame" });
+    sdk.root = "/editor/EngineSDK-iphoneos";
+    const auto device = HE::ExportSdk::makeBuildSpec(sdk, "/work", "/h", &ios);
+    CHECK(std::count(device.defines.begin(), device.defines.end(),
+                     std::string("CMAKE_OSX_SYSROOT=iphoneos")) == 1);
+}
+
 TEST_CASE("makeBuildSpec: SDK template, private build dir, header compiled in")
 {
     HE::ExportSdk::GameSdk sdk;

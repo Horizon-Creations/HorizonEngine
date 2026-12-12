@@ -3119,6 +3119,11 @@ namespace input {
     glm::vec2 mousePosition();
     glm::vec2 mouseDelta();
     glm::vec2 scrollDelta();
+    // Fingers on a touch screen (pushSdlSnapshot polls them): a stable id per
+    // finger and its position normalised to the window, 0..1 from the top-left.
+    struct TouchPoint { int id = 0; glm::vec2 pos{0.0f}; };
+    void setTouches(const std::vector<TouchPoint>& touches);
+    const std::vector<TouchPoint>& touches();
     // Gamepad queries. Names are SDL's mapping-string tables, Xbox layout:
     // buttons "a"/"b"/"x"/"y"/"leftshoulder"/"dpup"/…, axes "leftx"/"lefty"/
     // "rightx"/"righty"/"lefttrigger"/"righttrigger". Sticks read -1..+1

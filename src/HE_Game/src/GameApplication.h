@@ -61,6 +61,7 @@ protected:
     // the widget layer, which is where an app's picture lives.
     bool            WantsPresent()         override;
     void            OnShutdown()           override;
+    void            OnSuspend(bool suspended) override;
     // A second window is going (A5, docs/he-apps-plan.md §13.3): its widgets go
     // with it and the graph is told, while the window still exists.
     void            OnWindowClosing(HE::WindowHandle handle) override;

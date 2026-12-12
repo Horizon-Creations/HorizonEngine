@@ -69,6 +69,8 @@ file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
     "AMD FidelityFX Super Resolution 1 (ffx_a.h, ffx_fsr1.h)\n\n${_amd_fsr1_lic}\n\nAMD Anti-Lag 2 SDK (ffx_antilag2_dx11.h, ffx_antilag2_dx12.h)\n\n${_amd_al2_lic}\n" @ONLY)
 
 # ─── OpenGL Backend ────────────────────────────────────────────────────────────
+# Desktop GL only: iOS has no desktop OpenGL (and no backend of ours speaks GLES).
+if(NOT HE_IOS)
 find_package(OpenGL REQUIRED)
 
 add_library(RendererOpenGL STATIC
@@ -91,6 +93,7 @@ if(TARGET he_materialshader)
     target_link_libraries(RendererOpenGL PRIVATE he_materialshader he_shadercompiler)
 endif()
 target_compile_definitions(RendererOpenGL PRIVATE HE_RENDERING_BUILD_DLL)
+endif() # NOT HE_IOS
 
 # ─── Software Backend (UI only, no GPU) ────────────────────────────────────────
 # docs/he-apps-plan.md Block G: the renderer an application with "Advanced Shader
@@ -291,9 +294,17 @@ if(APPLE)
     # MetalFX (docs/anti-aliasing-plan.md A5): the OS temporal scaler. Weak-linked
     # so a build still runs on a system whose SDK predates it — the backend asks
     # MTLFXTemporalScalerDescriptor at runtime and falls back to its own TAA.
+    # The iOS simulator SDK has no MetalFX at all (the header check in
+    # MetalRenderer.mm then compiles the TAA fallback), so link it only where it exists.
+    find_library(HE_METALFX_FRAMEWORK MetalFX)
+    if(HE_METALFX_FRAMEWORK)
+        set(_he_metalfx_link "-weak_framework MetalFX")
+    else()
+        set(_he_metalfx_link "")
+    endif()
     target_link_libraries(RendererMetal
         PUBLIC  "-framework Metal" "-framework QuartzCore" "-framework Foundation"
-                "-weak_framework MetalFX"
+                ${_he_metalfx_link}
         PRIVATE glm::glm HorizonCore SDL3::SDL3 he_fsr1)   # FSR 1 for render scale < 1 without MetalFX
     target_compile_definitions(RendererMetal PRIVATE HE_RENDERING_BUILD_DLL)
     # Cross-backend shader codegen (material system M1). The shared material shader
@@ -427,7 +438,7 @@ if(WIN32)
 endif()
 
 # ─── HorizonRendering DLL ──────────────────────────────────────────────────────
-add_library(HorizonRendering SHARED
+add_library(HorizonRendering ${HE_ENGINE_LIB_TYPE}
     src/RenderExtractor.cpp
     src/WorldWidgetPlates.cpp
     src/FoliageExtract.cpp
@@ -488,6 +499,10 @@ elseif(HE_RUNTIME_FLAVOR STREQUAL "app-advanced")
         set(HR_BACKENDS RendererOpenGL)
         set(HR_BACKEND_DEFS HE_BACKEND_OPENGL)
     endif()
+elseif(HE_IOS)
+    # The game renderer as on a Mac, Metal alone (Hive #364).
+    set(HR_BACKENDS RendererMetal)
+    set(HR_BACKEND_DEFS HE_BACKEND_METAL)
 else()
     set(HR_BACKENDS RendererOpenGL RendererSoftware)
     set(HR_BACKEND_DEFS HE_BACKEND_OPENGL HE_BACKEND_SOFTWARE)

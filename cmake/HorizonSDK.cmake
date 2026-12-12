@@ -54,7 +54,18 @@ include(CMakePackageConfigHelpers)
 # that (the HorizonCode codegen SDK). The editor's POST_BUILD touches only Game/ and
 # SDK/, so EngineSDK/ survives an editor rebuild. An existing build tree keeps the
 # old sibling path in its cache: reconfigure with -UHE_ENGINE_SDK_DIR to move.
-set(HE_ENGINE_SDK_DIR "${DEPLOY_EDITOR}/EngineSDK" CACHE PATH
+# An iOS tree installs beside the Mac SDK, one folder per platform (the device and
+# the simulator are different binaries): EngineSDK-iphoneos, EngineSDK-iphonesimulator.
+if(HE_IOS)
+    if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+        set(_he_sdk_default "${DEPLOY_DIR}/Editor/EngineSDK-iphonesimulator")
+    else()
+        set(_he_sdk_default "${DEPLOY_DIR}/Editor/EngineSDK-iphoneos")
+    endif()
+else()
+    set(_he_sdk_default "${DEPLOY_EDITOR}/EngineSDK")
+endif()
+set(HE_ENGINE_SDK_DIR "${_he_sdk_default}" CACHE PATH
     "Where the HorizonSDK target installs this tree's lib set of the engine SDK (inside the editor deploy folder; never <editor>/SDK: the editor's POST_BUILD wipes that)")
 # A tree configured before the move still caches the sibling path, and a CACHE set()
 # never overwrites it: the SDK kept going to <deploy>/EngineSDK while the editor (and
@@ -111,6 +122,69 @@ install(TARGETS ${_he_sdk_libs} ${_he_sdk_runtime_only} ${_he_sdl}
     RUNTIME DESTINATION bin/${_he_sdk_profile}
     LIBRARY DESTINATION lib/${_he_sdk_profile} NAMELINK_SKIP
     ARCHIVE DESTINATION lib/${_he_sdk_profile})
+
+# iOS: everything is static. HorizonEngine is an archive of the engine's objects
+# (force-loaded by the game, see HorizonEngineTargets.cmake.in); what it links
+# (Jolt, glslang, lz4, ...) is merged into ONE more archive, libHorizonEngineDeps.a,
+# so the package needs no target per third-party library. The frameworks they
+# ask for become plain link flags of the imported target.
+set(HE_SDK_STATIC FALSE)
+set(HE_SDK_IOS_FLAGS "")
+if(HE_IOS)
+    set(HE_SDK_STATIC TRUE)
+    set(_he_ios_queue ${_he_link} ${_he_sdl})   # HorizonEngineBundle.cmake: what the bundle links
+    set(_he_ios_seen "")
+    set(_he_ios_archives "")
+    set(_he_ios_deps "")
+    while(_he_ios_queue)
+        list(POP_FRONT _he_ios_queue _l)
+        if(_l MATCHES "^\\$<LINK_ONLY:(.*)>$")
+            set(_l "${CMAKE_MATCH_1}")
+        endif()
+        if(_l IN_LIST _he_ios_seen OR _l MATCHES "^\\$<")
+            continue()
+        endif()
+        list(APPEND _he_ios_seen "${_l}")
+        if(TARGET ${_l})
+            get_target_property(_alias ${_l} ALIASED_TARGET)
+            if(_alias)
+                list(APPEND _he_ios_queue ${_alias})
+                continue()
+            endif()
+            get_target_property(_type ${_l} TYPE)
+            if(_type STREQUAL "STATIC_LIBRARY" AND NOT _l STREQUAL _he_sdl
+               AND NOT _l IN_LIST _he_bundle_absorbed AND NOT _l IN_LIST HE_ENGINE_BUNDLE_PARTS)
+                list(APPEND _he_ios_archives "$<TARGET_FILE:${_l}>")
+                list(APPEND _he_ios_deps ${_l})
+            endif()
+            get_target_property(_next ${_l} INTERFACE_LINK_LIBRARIES)
+            if(_next)
+                list(APPEND _he_ios_queue ${_next})
+            endif()
+        elseif(_l MATCHES "^-framework |^-weak_framework |^-l|^-Wl,")
+            list(APPEND HE_SDK_IOS_FLAGS "${_l}")
+        endif()
+    endwhile()
+    # SDL3's static target hides its frameworks from this walk; the list is the one
+    # its in-tree link line carries (build.ninja of HorizonGame).
+    # shortcut: written by hand, check it when SDL is upgraded.
+    list(APPEND HE_SDK_IOS_FLAGS "-framework UIKit" "-framework Metal" "-framework QuartzCore"
+        "-framework CoreMedia" "-framework CoreVideo" "-framework CoreBluetooth" "-framework CoreGraphics"
+        "-framework CoreMotion" "-framework GameController" "-framework OpenGLES" "-Wl,-weak_framework,CoreHaptics")
+    list(REMOVE_DUPLICATES HE_SDK_IOS_FLAGS)
+    message(STATUS "HorizonSDK (iOS): merged dependencies: ${_he_ios_deps}")
+    message(STATUS "HorizonSDK (iOS): link flags: ${HE_SDK_IOS_FLAGS}")
+    set(_he_ios_deps_lib "${CMAKE_BINARY_DIR}/HorizonSDK/libHorizonEngineDeps.a")
+    add_custom_command(OUTPUT "${_he_ios_deps_lib}"
+        COMMAND libtool -static -no_warning_for_no_symbols -o "${_he_ios_deps_lib}" ${_he_ios_archives}
+        DEPENDS ${_he_ios_deps}
+        COMMENT "Merging the engine's static dependencies into libHorizonEngineDeps.a"
+        VERBATIM)
+    add_custom_target(HorizonEngineDeps DEPENDS "${_he_ios_deps_lib}")
+    install(FILES "${_he_ios_deps_lib}" DESTINATION lib/${_he_sdk_profile} COMPONENT ${_he_sdk_component})
+    install(FILES "${CMAKE_SOURCE_DIR}/src/HE_Game/ios/Info.plist.in"
+        DESTINATION share/HorizonEngine/game/ios COMPONENT ${_he_sdk_component})
+endif()
 
 # ── Headers ──────────────────────────────────────────────────────────────────
 # The include dirs the libraries publish, flattened (no two of them share a
@@ -264,6 +338,9 @@ add_custom_target(HorizonSDK
 # editor tree's own build (below) before it may install.
 add_custom_target(HorizonSDKLibs)
 add_dependencies(HorizonSDKLibs ${_he_sdk_libs} ${_he_sdk_runtime_only} ${_he_sdl})
+if(TARGET HorizonEngineDeps)
+    add_dependencies(HorizonSDKLibs HorizonEngineDeps)
+endif()
 add_dependencies(HorizonSDK HorizonSDKLibs)
 # The editor pays for it on every build (topic 222), for the reason it already
 # depends on HorizonGame: every export compiles its game against this tree's lib
@@ -333,5 +410,31 @@ if(HE_SDK_RELEASE_SET AND HE_BUILD_PROFILE STREQUAL "dev" AND TARGET HorizonEdit
         add_dependencies(HorizonEditor HorizonSDKRelease)
         message(STATUS "HorizonEngine: release lib set built with the editor (${HE_SDK_RELEASE_DIR}, "
                        "-j${HE_SDK_RELEASE_JOBS}); HE_SDK_RELEASE_SET=OFF skips it")
+    endif()
+endif()
+
+# ── The iOS SDK, from two more trees (Hive #364) ────────────────────────────
+# An iOS export compiles the whole app on this Mac against EngineSDK-iphoneos
+# beside the editor's EngineSDK: static libraries for the device, one lib set per
+# profile (dev, and release for Shipping). A Mac editor tree builds both on every
+# editor build through scripts/build_engine_sdk.py --ios (in <tree>/sdk-ios-dev
+# and <tree>/sdk-ios-release, one after the other: they share include/). The
+# script skips itself without Xcode's iOS SDK. Off in CI like the release set.
+if(APPLE AND NOT HE_IOS AND TARGET HorizonEditor)
+    option(HE_SDK_IOS_SET
+        "A Mac editor tree also builds the iOS engine SDK (EngineSDK-iphoneos) for iOS exports"
+        ${_he_sdk_release_default})
+    if(HE_SDK_IOS_SET AND Python3_Interpreter_FOUND)
+        cmake_host_system_information(RESULT _he_cores QUERY NUMBER_OF_LOGICAL_CORES)
+        math(EXPR _he_ios_jobs "${_he_cores} / 2")
+        set(_he_sdk_ios_cmd "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/build_engine_sdk.py"
+            --editor-tree "${CMAKE_BINARY_DIR}" --ios --jobs ${_he_ios_jobs} --cmake "${CMAKE_COMMAND}")
+        add_custom_target(HorizonSDKiOS
+            COMMAND ${_he_sdk_ios_cmd} --profile dev --build-dir "${CMAKE_BINARY_DIR}/sdk-ios-dev"
+            COMMAND ${_he_sdk_ios_cmd} --profile release --build-dir "${CMAKE_BINARY_DIR}/sdk-ios-release"
+            COMMENT "Building the iOS engine SDK (dev + release lib sets)"
+            USES_TERMINAL VERBATIM)
+        add_dependencies(HorizonEditor HorizonSDKiOS)
+        message(STATUS "HorizonEngine: iOS engine SDK built with the editor; HE_SDK_IOS_SET=OFF skips it")
     endif()
 endif()
