@@ -10,7 +10,17 @@ void FrameCull::prepareShadowViews(FrustumCuller& culler, const RenderWorld& wor
 	auto prepare = [&](size_t v)
 	{
 		ShadowViewCpu& sv = views[v];
-		cull(culler, world, walk, sv.viewProj, sv.visible);
+		cull(culler, world, walk, sv.viewProj, sv.visible, sv.first);
+		if (sv.first > 0 && sv.extra)
+		{
+			const Frustum fr = Frustum::fromViewProj(sv.viewProj);
+			const bool refined = holds(world, walk);
+			for (const uint32_t idx : *sv.extra)
+			{
+				const HE::AABB& bb = refined ? m_bounds[idx] : world.objects[idx].worldBounds;
+				sv.visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
+			}
+		}
 		sv.sorter.sortByMesh(world, sv.visible, sv.sorted);
 		RenderSorter::batchDepthCasters(world, sv.sorted, sv.skip, sv.batches);
 	};

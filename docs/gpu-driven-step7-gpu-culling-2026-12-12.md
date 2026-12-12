@@ -212,11 +212,41 @@ spot and point light): 10 views on the GPU, every count equal to the CPU's (veri
 same noise as without the lights (523 px). Not converted: the decal depth pre-pass (Metal has none; deferred decals are
 still open) and the forward opaque pass (Metal's forward path is the fallback; it hands the prefix back).
 
+## Kernel: one thread per instance (Metal and Vulkan)
+
+The cull kernel ran one thread per (instance, view); it now runs one per instance and loops over the views, so the
+instance record and its model matrix are read once (`instanceCullKernel` in `MetalRenderer.mm`, `inst_cull.comp`).
+Metal Shadow pass GPU with the GPU cull 0.69 -> 0.43 ms (CPU cull: 0.04 ms, the draws are the same; the rest is
+the indirect draws' and the compute pass' fixed cost). Images: lights witness 520 px, max 17 vs CPU (before 545/17).
+The occluder witness has one pixel (751,246) that reads 16 in some runs and 0 in others with the same setting
+(bisecting the culled range gave 0 for the full range and 16 for a sub-range); no object Hi-Z drops covers it
+(temporary hook listed every frustum-visible box around it: all visible, removed). Run-to-run noise at a fir edge.
+
+## 7e: Vulkan shadow pass (MoltenVK)
+
+`inst_cull.comp` (bindings: instances, bucketOf, planes, args, out, clips; push `{instances, buckets, views}`) writes
+`{clip*model, model}` per (view, survivor) into the per-frame out buffer; `drawDepthLayer` binds
+`m_shadowInstancedPipeline` with that buffer at binding 1 and draws one `vkCmdDrawIndexedIndirect` per bucket
+(no indirect count on MoltenVK; `drawIndirectFirstInstance` is enabled for the bucket's slice start).
+Buckets, rebuild rules and skip-blocked local layers as on Metal (`GpuCullBuckets m_shadowGpu`). The CPU side keeps
+the rest: `ShadowViewCpu::first` skips the prefix, `extra` lists prefix objects the GPU does not take (masked, not
+resident). `uploadGpuScene` runs once per walk (`m_gpuSceneWalk`) and is called in `EncodeShadowMap`.
+Verified: `W.hescene.lights` with `HE_GPU_CULL_VERIFY=1`: 10 views, every count equal, GPU vs CPU 198 px, max 4.
+Measured scene d: Shadow pass GPU 0.16 ms; frame cpu p50 15.16 (`HE_GPU_CULL=0`) vs 15.33 ms: no CPU gain yet,
+Vulkan's shadow views were already culled side by side and its camera passes still cull on the CPU.
+Limits: one cull per recording (`m_instCullSerial`); a second window recording in the same frame shares the
+per-frame buffers and takes the CPU path.
+
+## Acceptance: CPU cull + sort + draw-list (Metal)
+
+Scene d, detailed profile, median ms per frame, `HE_GPU_CULL=0` vs `=1`: ShadowPrepare 4.30 / 0.07, EncodeSSAO
+1.71 / 0.03, FrustumCuller::cull 0.13 / 0.002, CullCameraObjects::reuse 0.03 / 0.005, plus the two GPU cull
+encodes 0 / 0.036. Together 6.2 vs 0.15 ms: the 5x gate holds on Metal. Vulkan: not yet (see 7e).
+
 ## Handoff
 
 Next steps in order:
-1. 7e on Vulkan (MoltenVK): the cull kernel as a compute shader, one `vkCmdDrawIndexedIndirect` per bucket (no
-   indirect count on MoltenVK), then 7c/7d there. 7d is done on Metal. (Clean-GPU measurements of 6e and 7 are done, see above and the step 6 doc.)
-   7c is done: every camera consumer of `m_sortedIndices` (G-buffer, velocity, GI pre-pass) has its GPU route, the
-   others (SSAO forward pre-pass, forward scene) hand the prefix back via `CameraPrefixToCpu`.
-2. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after 7b-7d match pixels and the CPU gate holds.
+1. Vulkan camera passes (G-buffer/forward, velocity, GI and SSAO pre-passes) on the GPU cull, then 7c/7d there;
+   until then Vulkan's CPU gate does not hold. Metal is done (7a-7d, gate 6.2 -> 0.15 ms).
+2. GL 4.1: no compute and no indirect draws with base instance; stays on the CPU path (document in the PC gaps).
+3. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after the backends match pixels and the CPU gate holds.

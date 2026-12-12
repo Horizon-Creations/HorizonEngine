@@ -508,6 +508,7 @@ static float heScreenExtent(float3 bmin, float3 bmax, float4x4 vp, float2 size)
 
 static bool heHizVisible(float3 bmin, float3 bmax, float4x4 vp, texture2d<float, access::read> hiz, constant HeCullDims& d)
 {
+
 	float2 lo = float2(1e30), hi = float2(-1e30);
 	float  zNear = 0.0;
 	for (uint k = 0; k < 8u; ++k)
@@ -544,67 +545,71 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
                              texture2d<float, access::read> hiz  [[texture(0)]],
                              uint gid [[thread_position_in_grid]])
 {
-	// No early return: the SIMD group appends together below (one atomic per bucket and group, not per instance; a scene
-	// of a few meshes otherwise sends every thread at the same two counters).
-	const bool inRange = gid < dims.instances * dims.views;
-	const uint i = inRange ? gid % dims.instances : 0u, v = inRange ? gid / dims.instances : 0u;
-	uint b = inRange ? bucketOf[i] : 0xFFFFFFFFu;
-	if (b != 0xFFFFFFFFu)
+	// One thread per instance, every view in turn (the instance is read once, not once per view). No early return: the
+	// SIMD group appends together below (one atomic per bucket and group, not per instance; a scene of a few meshes
+	// otherwise sends every thread at the same two counters).
+	const bool inRange = gid < dims.instances;
+	const uint i = inRange ? gid : 0u;
+	const uint bucket = inRange ? bucketOf[i] : 0xFFFFFFFFu;
+	const HeGpuInstance o = inst[i];
+	const float4x4 model = transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0)));
+	const float4x4 prevModel = transpose(float4x4(o.prevWorld[0], o.prevWorld[1], o.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0)));
+	for (uint v = 0; v < dims.views; ++v)
 	{
-		const HeGpuInstance o = inst[i];
-		if ((o.flags & 4u) != 0u)   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
+		uint b = bucket;
+		if (b != 0xFFFFFFFFu)
 		{
-			const float3 c = (float3(o.boundsMin) + float3(o.boundsMax)) * 0.5f;
-			const float3 e = (float3(o.boundsMax) - float3(o.boundsMin)) * 0.5f;
-			for (uint p = 0; p < 6u; ++p)
+			if ((o.flags & 4u) != 0u)   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
 			{
-				const float4 pl = planes[v * 6u + p];
-				const float  r  = e.x * fabs(pl.x) + e.y * fabs(pl.y) + e.z * fabs(pl.z);
-				if (dot(pl.xyz, c) + pl.w < -r) { b = 0xFFFFFFFFu; break; }
+				const float3 c = (float3(o.boundsMin) + float3(o.boundsMax)) * 0.5f;
+				const float3 e = (float3(o.boundsMax) - float3(o.boundsMin)) * 0.5f;
+				for (uint p = 0; p < 6u; ++p)
+				{
+					const float4 pl = planes[v * 6u + p];
+					const float  r  = e.x * fabs(pl.x) + e.y * fabs(pl.y) + e.z * fabs(pl.z);
+					if (dot(pl.xyz, c) + pl.w < -r) { b = 0xFFFFFFFFu; break; }
+				}
+			}
+			// Step 7d, one view. Mode 1: what was visible last frame (drawn depth-only, the occluders of the pyramid).
+			// Mode 2: everything in the frustum against the pyramid; the answer is next frame's mode 1.
+			// Only boxes of at least a twentieth of the screen are worth a depth draw as occluders: the pyramid of a field of
+			// small objects costs a second geometry pass and hides little. Phase 2 tests everything all the same.
+			if (dims.mode == 1u && b != 0xFFFFFFFFu
+			    && (vis[i] == 0u || (o.flags & 4u) == 0u
+			        || heScreenExtent(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride],
+			                          float2(float(dims.hizW), float(dims.hizH))) < 0.05 * float(max(dims.hizW, dims.hizH))))
+				b = 0xFFFFFFFFu;
+			if (dims.mode == 2u)
+			{
+				if (b != 0xFFFFFFFFu && (o.flags & 4u) != 0u
+				    && !heHizVisible(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride], hiz, dims))
+					b = 0xFFFFFFFFu;
+				vis[i] = b != 0xFFFFFFFFu ? 1u : 0u;
 			}
 		}
-		// Step 7d, one view. Mode 1: what was visible last frame (drawn depth-only, the occluders of the pyramid).
-		// Mode 2: everything in the frustum against the pyramid; the answer is next frame's mode 1.
-		// Only boxes of at least a twentieth of the screen are worth a depth draw as occluders: the pyramid of a field of
-		// small objects costs a second geometry pass and hides little. Phase 2 tests everything all the same.
-		if (dims.mode == 1u && b != 0xFFFFFFFFu
-		    && (vis[i] == 0u || (o.flags & 4u) == 0u
-		        || heScreenExtent(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride],
-		                          float2(float(dims.hizW), float(dims.hizH))) < 0.05 * float(max(dims.hizW, dims.hizH))))
-			b = 0xFFFFFFFFu;
-		if (dims.mode == 2u)
+		// Key = (view, bucket) of a visible instance. Each round takes the first remaining key of the group: its lanes count
+		// themselves, one lane adds the total to the bucket's instanceCount, everyone writes at base + its rank.
+		// args: five uints per (view, bucket), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}.
+		const uint key = b == 0xFFFFFFFFu ? 0xFFFFFFFFu : v * dims.buckets + b;
+		bool pending = key != 0xFFFFFFFFu;
+		while (simd_any(pending))
 		{
-			if (b != 0xFFFFFFFFu && (o.flags & 4u) != 0u
-			    && !heHizVisible(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride], hiz, dims))
-				b = 0xFFFFFFFFu;
-			vis[i] = b != 0xFFFFFFFFu ? 1u : 0u;
-		}
-	}
-	// Key = (view, bucket) of a visible instance. Each round takes the first remaining key of the group: its lanes count
-	// themselves, one lane adds the total to the bucket's instanceCount, everyone writes at base + its rank.
-	// args: five uints per (view, bucket), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}.
-	const uint key = b == 0xFFFFFFFFu ? 0xFFFFFFFFu : v * dims.buckets + b;
-	bool pending = key != 0xFFFFFFFFu;
-	while (simd_any(pending))
-	{
-		// Every lane runs every round (the loop condition is uniform), so the shuffles see all lanes.
-		const ushort leadLane = ushort(ctz(uint64_t(simd_ballot(pending))));
-		const uint   lead     = simd_shuffle(key, leadLane);
-		const bool   mine     = pending && key == lead;
-		const uint   rank     = simd_prefix_exclusive_sum(mine ? 1u : 0u);
-		const uint   n        = simd_sum(mine ? 1u : 0u);
-		uint first = 0u;
-		if (mine && rank == 0u) first = atomic_fetch_add_explicit(&args[lead * 5u + 1u], n, memory_order_relaxed);
-		first = simd_shuffle(first, leadLane);   // the leader is the lowest pending lane, so it also holds rank 0
-		if (mine)
-		{
-			const uint base = atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed);
-			const float4x4 model = transpose(float4x4(inst[i].world[0], inst[i].world[1], inst[i].world[2], float4(0.0, 0.0, 0.0, 1.0)));
-			const float4x4 prevModel = transpose(float4x4(inst[i].prevWorld[0], inst[i].prevWorld[1], inst[i].prevWorld[2],
-			                                              float4(0.0, 0.0, 0.0, 1.0)));
-			const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
-			for (uint j = 0; j < dims.stride; ++j) outMvp[slot + j] = clips[v * dims.stride + j] * (j == 2u ? prevModel : model);
-			pending = false;
+			// Every lane runs every round (the loop condition is uniform), so the shuffles see all lanes.
+			const ushort leadLane = ushort(ctz(uint64_t(simd_ballot(pending))));
+			const uint   lead     = simd_shuffle(key, leadLane);
+			const bool   mine     = pending && key == lead;
+			const uint   rank     = simd_prefix_exclusive_sum(mine ? 1u : 0u);
+			const uint   n        = simd_sum(mine ? 1u : 0u);
+			uint first = 0u;
+			if (mine && rank == 0u) first = atomic_fetch_add_explicit(&args[lead * 5u + 1u], n, memory_order_relaxed);
+			first = simd_shuffle(first, leadLane);   // the leader is the lowest pending lane, so it also holds rank 0
+			if (mine)
+			{
+				const uint base = atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed);
+				const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
+				for (uint j = 0; j < dims.stride; ++j) outMvp[slot + j] = clips[v * dims.stride + j] * (j == 2u ? prevModel : model);
+				pending = false;
+			}
 		}
 	}
 }
@@ -8241,7 +8246,7 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 	[ce setBuffer:gc.visBuf ? (__bridge id<MTLBuffer>)gc.visBuf : gpuArgs offset:0 atIndex:7];
 	[ce setTexture:(__bridge id<MTLTexture>)(m_hizTex ? m_hizTex : m_hizDummy) atIndex:0];
 	const NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
-	[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+	[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix), 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
 	[ce endEncoding];
 	// HE_GPU_CULL_VERIFY: the kernel's visible count per view against the CPU culler's, once the frame is done.
 	static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;

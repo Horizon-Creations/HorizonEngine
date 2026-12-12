@@ -30,6 +30,10 @@ struct ShadowViewCpu
 {
 	glm::mat4                    viewProj{ 1.0f };
 	uint32_t                     skip = kNoOwnerEntity;   // the light's own entity: its mesh casts nothing here
+	// gpu-driven step 7: objects below `first` are the GPU cull's, 0 and not tested, except `extra` (indices below
+	// `first` the GPU cannot draw), tested one by one. 0 / null: the CPU culls everything.
+	size_t                       first = 0;
+	const std::vector<uint32_t>* extra = nullptr;
 	std::vector<uint8_t>         visible;
 	std::vector<uint32_t>        sorted;
 	RenderSorter                 sorter;
@@ -91,12 +95,12 @@ public:
 
 	// outVisible[i] for world.objects[i] against `viewProj`, over the compact bounds when they hold.
 	void cull(FrustumCuller& culler, const RenderWorld& world, uint64_t walk, const glm::mat4& viewProj,
-	          std::vector<uint8_t>& outVisible) const
+	          std::vector<uint8_t>& outVisible, size_t first = 0) const
 	{
 		if (holds(world, walk))
-			culler.cull(m_bounds, viewProj, outVisible);
+			culler.cull(m_bounds, viewProj, outVisible, first);
 		else
-			culler.cull(world, viewProj, outVisible);
+			culler.cull(world, viewProj, outVisible, first);
 	}
 
 	// Union of every object's bound (invalid when there is none).

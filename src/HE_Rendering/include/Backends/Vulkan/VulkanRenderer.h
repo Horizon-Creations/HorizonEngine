@@ -2128,6 +2128,35 @@ private:
 	bool             growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage);
 	struct RetiredGpuSceneBuf { GpuSceneBuf b; int frames = 0; };
 	std::vector<RetiredGpuSceneBuf> m_retiredGpuScene;
+	uint64_t m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (uploadGpuScene)
+	// GPU-driven culling (gpu-driven step 7e, HE_GPU_CULL=1; the CPU path stays the reference): inst_cull.comp culls the
+	// static mesh entities (objects[0, meshObjectCount), the GPU scene table) per view and bucket, and the pass draws one
+	// vkCmdDrawIndexedIndirect per (view, bucket) (MoltenVK has no indirect count). Buckets are built on the CPU and kept
+	// until an object, a mesh's residency, a material or the masked switch changes.
+	struct GpuCullBuckets
+	{
+		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, cpuPrefix;
+		uint32_t buckets = 0, resident = 0;
+		bool     masked  = false;
+		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
+		GiBuffer args[2], planes[2], clips[2], out[2];   // per frame in flight; out: 128 bytes per (view, instance)
+		uint64_t verifyFrame = 0;
+	};
+	GpuCullBuckets        m_shadowGpu;
+	VkDescriptorSetLayout m_instCullDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_instCullPL   = VK_NULL_HANDLE;
+	VkPipeline            m_instCullPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_instCullPool = VK_NULL_HANDLE;
+	VkDescriptorSet       m_instCullSet[2] = {};   // per frame in flight (one cull per frame: the shadow views)
+	uint64_t              m_instCullSerial = ~0ull;   // the recording (m_submitSerial) that used this frame's buffers
+	bool                  m_drawIndirectFirstInstance = false;   // the device feature, enabled when present
+	bool ensureInstanceCull();
+	void destroyInstanceCull();
+	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
+	// clips[2v+1] * model} into gc.out[frame] (view v's slice at v * instances). Records the dispatch and the barrier
+	// to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
+	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+	                        const std::vector<glm::mat4>& clips, const char* what);
 	void         destroyGiBuffer(GiBuffer& b);
 	HE::GiBlasStore m_giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
 	GiBuffer m_giNodeBuf;

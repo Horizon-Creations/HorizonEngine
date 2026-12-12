@@ -408,6 +408,7 @@ void VulkanRenderer::Shutdown()
     if (m_fsrRxPL)   { vkDestroyPipelineLayout(m_device, m_fsrRxPL, nullptr); m_fsrRxPL = VK_NULL_HANDLE; }
     if (m_fsrRxPool) { vkDestroyDescriptorPool(m_device, m_fsrRxPool, nullptr); m_fsrRxPool = VK_NULL_HANDLE; }
     if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
+    destroyInstanceCull();
     if (m_skinVelPipe)         { vkDestroyPipeline      (m_device, m_skinVelPipe,        nullptr);  m_skinVelPipe         = VK_NULL_HANDLE; }
     if (m_skinVelPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinVelPipeLayout,  nullptr);  m_skinVelPipeLayout   = VK_NULL_HANDLE; }
     if (m_skinnedPipelineHDR)  { vkDestroyPipeline      (m_device, m_skinnedPipelineHDR, nullptr);  m_skinnedPipelineHDR  = VK_NULL_HANDLE; }
@@ -2571,6 +2572,9 @@ void VulkanRenderer::createDevice()
         coreEnable.tessellationShader = m_tessSupported ? VK_TRUE : VK_FALSE;
         HE::setWaterTessellationAvailable(m_tessSupported);
         coreEnable.shaderInt16 = have.shaderInt16;   // AMD FSR's shaders declare Int16 (VulkanFsr)
+        // The GPU cull's indirect draws start each bucket at its slice of the instance list (gpu-driven step 7e).
+        coreEnable.drawIndirectFirstInstance = have.drawIndirectFirstInstance;
+        m_drawIndirectFirstInstance = have.drawIndirectFirstInstance == VK_TRUE;
         // ... and its frame generation's read and write storage images without a format.
         coreEnable.shaderStorageImageReadWithoutFormat  = have.shaderStorageImageReadWithoutFormat;
         coreEnable.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
@@ -11114,6 +11118,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     const bool ground = m_landscapeProvider && !m_landscapeFailed;
     if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !ground)) { ensureSampledLayout(); return; }
     refineObjectBounds();
+    if (m_extractor.incremental()) uploadGpuScene();   // the GPU cull below reads this walk's table (DrawScene's call then keeps it)
 
     // ── Cascade frame constants (mirrors GL's shadowFrame / D3D11) ─────────
     // The extractor's cascade matrices are GL clip (y up, z∈[-1,1]);
@@ -11169,6 +11174,112 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         sv.viewProj = v < nCascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - nCascades];
         sv.skip     = v < nCascades ? kNoOwnerEntity : csm.localOwnerEntity[v - nCascades];
         sv.batches.maskedApart = maskedApart;
+        sv.first = 0; sv.extra = nullptr;
+    }
+    // GPU-driven casters (step 7e, HE_GPU_CULL=1; the CPU path stays the reference): every view takes the static mesh
+    // entities, objects[0, meshObjectCount), from the GPU scene table, one bucket per mesh, culled by inst_cull.comp and
+    // drawn indirect. What the GPU cannot draw yet stays on the CPU list (cpuPrefix: Masked casters, meshes not in the
+    // geometry pool). A local layer whose light sits on a bucketed mesh stays on the CPU (the kernel knows no skip entity).
+    static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    const int nViews = nCascades + nLocalViews;
+    const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+    const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+    GpuCullBuckets& gc = m_shadowGpu;
+    const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && nViews > 0 && nPrefix > 0 && ginst.size() == nPrefix
+                      && m_gpuSceneWalk == m_renderWorld.walkSerial && m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf
+                      && m_instCullSerial != m_submitSerial && ensureInstanceCull();
+    std::vector<int> gpuViewOf(static_cast<size_t>(nViews), -1);
+    int gpuViews = 0;
+    if (gpuCull)
+    {
+        uint32_t resident = 0;
+        for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+        const bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+                          || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+                          || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+                          || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size();
+        auto buildBuckets = [&](GpuCullBuckets& out)
+        {
+            const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+            std::vector<uint32_t> bucketOfMesh(meshes.size(), 0xFFFFFFFFu);
+            out.buckets = 0;
+            out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+            out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
+            for (uint32_t i = 0; i < nPrefix; ++i)
+            {
+                const RenderObject& obj = m_renderWorld.objects[i];
+                if (!obj.castsShadow || obj.isCluster()) continue;   // the rule of every caster loop
+                const uint32_t m = ginst[i].meshId;
+                if ((maskedApart && obj.maskedShadow) || m == 0 || m >= meshes.size() || !meshes[m].resident)
+                {
+                    out.cpuPrefix.push_back(i);
+                    continue;
+                }
+                uint32_t& b = bucketOfMesh[m];
+                if (b == 0xFFFFFFFFu) { b = out.buckets++; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); }
+                out.bucketOf[i] = b;
+                ++out.bucketCount[b];
+            }
+        };
+        static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+        if (!rebuild && verifyBuckets)
+        {
+            GpuCullBuckets fresh;
+            buildBuckets(fresh);
+            if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh)
+                HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
+        }
+        if (rebuild)
+        {
+            HE_PROFILE_SCOPE_N("Vk::ShadowGpuBuckets");
+            gc.resident = resident; gc.masked = maskedApart;
+            buildBuckets(gc);
+            uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
+        }
+        std::vector<uint32_t> skips, blocked;
+        for (int v = nCascades; v < nViews; ++v) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
+        if (!skips.empty())
+            for (uint32_t i = 0; i < nPrefix; ++i)
+                if (gc.bucketOf[i] != 0xFFFFFFFFu
+                    && std::find(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId) != skips.end())
+                    blocked.push_back(m_renderWorld.objects[i].entityId);
+        for (int v = 0; v < nViews && gc.buckets > 0; ++v)
+        {
+            ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
+            if (sv.skip != kNoOwnerEntity && std::find(blocked.begin(), blocked.end(), sv.skip) != blocked.end()) continue;
+            gpuViewOf[static_cast<size_t>(v)] = gpuViews++;
+            sv.first = nPrefix; sv.extra = &gc.cpuPrefix;
+        }
+    }
+    // The GPU cull for every GPU view at once, before the first layer's render pass.
+    bool gpuDrawn = false;
+    if (gpuViews > 0)
+    {
+        HE_PROFILE_SCOPE_N("Vk::ShadowGpuCull");
+        std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * 2, glm::mat4(1.0f));
+        for (int v = 0; v < nViews; ++v)
+            if (const int g = gpuViewOf[static_cast<size_t>(v)]; g >= 0)
+            {
+                cullVp[static_cast<size_t>(g)]    = m_shadowViews[static_cast<size_t>(v)].viewProj;
+                clips[static_cast<size_t>(g) * 2] = HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj;
+            }
+        gpuDrawn = encodeInstanceCull(cmd, gc, cullVp, clips, "shadow view");
+        if (!gpuDrawn)   // not this frame after all: the views cull their prefix on the CPU
+            for (int v = 0; v < nViews; ++v)
+                if (gpuViewOf[static_cast<size_t>(v)] >= 0)
+                {
+                    ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
+                    sv.first = 0; sv.extra = nullptr;
+                    gpuViewOf[static_cast<size_t>(v)] = -1;
+                }
+        static bool loggedOnce = false;
+        if (gpuDrawn && !loggedOnce)
+        {
+            loggedOnce = true;
+            HE_LOG_INFO(RHI, "VulkanRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+                        gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
+        }
     }
     m_frameCull.prepareShadowViews(m_culler, m_renderWorld, m_extractor.fullExtractCount(),
                                    m_shadowViews.data(), static_cast<size_t>(nCascades + nLocalViews),
@@ -11385,6 +11496,19 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             });
         }
+        // The GPU-culled casters of the view: one indirect draw per mesh bucket (an empty bucket draws nothing).
+        const size_t gvi = static_cast<size_t>(&view - m_shadowViews.data());
+        if (gpuDrawn && gvi < gpuViewOf.size() && gpuViewOf[gvi] >= 0)
+        {
+            const uint32_t B = m_shadowGpu.buckets, f = m_currentFrame, g = static_cast<uint32_t>(gpuViewOf[gvi]);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
+            const VkDeviceSize vo = 0, io = VkDeviceSize(g) * nPrefix * k_instStride;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &vo);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &m_shadowGpu.out[f].buf, &io);
+            vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+            for (uint32_t b = 0; b < B; ++b)
+                vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+        }
         bool maskedDrawn = false;
         layerSlots.clear();
         for (const uint32_t idx : view.batches.masked) maskedDrawn |= drawMasked(m_renderWorld.objects[idx], clip);
@@ -11582,6 +11706,9 @@ bool VulkanRenderer::createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFla
 
 void VulkanRenderer::uploadGpuScene()
 {
+    // Once per walk: the shadow pass (GPU cull) asks before DrawScene does.
+    if (m_gpuSceneWalk == m_renderWorld.walkSerial) return;
+    m_gpuSceneWalk = m_renderWorld.walkSerial;
     HE_PROFILE_SCOPE_N("Vulkan::GpuScene");
     m_gpuScene.update(m_renderWorld);
     if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
@@ -11647,6 +11774,168 @@ void VulkanRenderer::uploadGpuScene()
 }
 
 static_assert(k_maxFramesInFlight == 2, "m_bindlessSets and friends hold one entry per frame in flight");
+
+bool VulkanRenderer::ensureInstanceCull()
+{
+    if (m_instCullPipe) return true;
+    static bool s_failed = false;   // a missing shader or feature logs once, not per frame
+    if (s_failed) return false;
+    VkDescriptorSetLayoutBinding b[6]{};
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+    VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    slci.bindingCount = 6; slci.pBindings = b;
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(uint32_t) };
+    VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    plci.setLayoutCount = 1; plci.pSetLayouts = &m_instCullDSL;
+    plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * k_maxFramesInFlight };
+    VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dpci.maxSets = k_maxFramesInFlight; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+    VkShaderModule cs = VK_NULL_HANDLE;
+    bool ok = m_drawIndirectFirstInstance
+           && vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_instCullDSL) == VK_SUCCESS
+           && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_instCullPL) == VK_SUCCESS
+           && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_instCullPool) == VK_SUCCESS
+           && (cs = loadShaderModule("inst_cull.comp.spv")) != VK_NULL_HANDLE;
+    if (ok)
+    {
+        VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+        cpi.layout = m_instCullPL;
+        ok = createComputePipelines(1, &cpi, nullptr, &m_instCullPipe) == VK_SUCCESS;
+        vkDestroyShaderModule(m_device, cs, nullptr);
+    }
+    for (uint32_t i = 0; ok && i < k_maxFramesInFlight; ++i)
+    {
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_instCullPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_instCullDSL;
+        ok = vkAllocateDescriptorSets(m_device, &dsai, &m_instCullSet[i]) == VK_SUCCESS;
+    }
+    if (ok) return true;
+    s_failed = true;
+    HE_LOG_WARN(RHI, "%s", m_drawIndirectFirstInstance
+        ? "VulkanRenderer: GPU cull pipeline failed (inst_cull.comp.spv), the shadow pass culls on the CPU"
+        : "VulkanRenderer: no drawIndirectFirstInstance, the shadow pass culls on the CPU");
+    destroyInstanceCull();
+    return false;
+}
+
+void VulkanRenderer::destroyInstanceCull()
+{
+    if (m_instCullPipe) { vkDestroyPipeline(m_device, m_instCullPipe, nullptr); m_instCullPipe = VK_NULL_HANDLE; }
+    if (m_instCullPL)   { vkDestroyPipelineLayout(m_device, m_instCullPL, nullptr); m_instCullPL = VK_NULL_HANDLE; }
+    if (m_instCullPool) { vkDestroyDescriptorPool(m_device, m_instCullPool, nullptr); m_instCullPool = VK_NULL_HANDLE; }
+    if (m_instCullDSL)  { vkDestroyDescriptorSetLayout(m_device, m_instCullDSL, nullptr); m_instCullDSL = VK_NULL_HANDLE; }
+    for (VkDescriptorSet& set : m_instCullSet) set = VK_NULL_HANDLE;
+    for (GpuCullBuckets* gc : { &m_shadowGpu })
+    {
+        destroyGiBuffer(gc->bucketBuf);
+        for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
+            for (GiBuffer* x : { &gc->args[f], &gc->planes[f], &gc->clips[f], &gc->out[f] }) destroyGiBuffer(*x);
+        *gc = GpuCullBuckets{};
+    }
+}
+
+bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+                                        const std::vector<glm::mat4>& clips, const char* what)
+{
+    const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+    const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
+    const uint32_t f = m_currentFrame;
+    if (!ensureInstanceCull() || !gc.bucketBuf.buf || B == 0 || V == 0 || nPrefix == 0 || clips.size() != size_t(V) * 2
+        || m_instCullSerial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf)
+        return false;
+    m_instCullSerial = m_submitSerial;   // the host writes below go to this frame's buffers: one cull per recording
+    // HE_GPU_CULL_VERIFY: this frame slot's last counts (its fence has been waited for) against what the CPU culled then.
+    static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+    struct Expect { std::vector<uint32_t> perView; uint32_t B = 0; uint64_t frame = 0; };
+    static Expect s_expect[k_maxFramesInFlight];
+    if (verify && !s_expect[f].perView.empty() && gc.args[f].mapped)
+    {
+        const uint32_t* r = static_cast<const uint32_t*>(gc.args[f].mapped);
+        const Expect& e = s_expect[f];
+        for (uint32_t v = 0; v < e.perView.size(); ++v)
+        {
+            uint32_t got = 0;
+            for (uint32_t b = 0; b < e.B; ++b) got += r[(size_t(v) * e.B + b) * 5 + 1];
+            if (got != e.perView[v] || e.frame % 120 < 2)
+                HE_LOG_INFO(RHI, "VulkanRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
+                            static_cast<unsigned long long>(e.frame), what, v, got, e.perView[v],
+                            got == e.perView[v] ? "" : "  MISMATCH");
+        }
+    }
+    const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+    std::vector<uint32_t> args(size_t(V) * B * 5);
+    uint32_t base = 0;
+    for (uint32_t b = 0; b < B; ++b)
+    {
+        const HE::GpuMeshEntry& me = meshes[gc.bucketMesh[b]];
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            uint32_t* x = args.data() + (size_t(v) * B + b) * 5;
+            x[0] = me.indexCount; x[1] = 0; x[2] = me.firstIndex; x[3] = static_cast<uint32_t>(me.baseVertex); x[4] = base;
+        }
+        base += gc.bucketCount[b];
+    }
+    std::vector<glm::vec4> planes(size_t(V) * 6);
+    for (uint32_t v = 0; v < V; ++v)
+    {
+        const Frustum fr = Frustum::fromViewProj(cullViewProj[v]);
+        for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
+    }
+    const VkDeviceSize outLen = std::max<VkDeviceSize>(VkDeviceSize(V) * nPrefix * k_instStride, 256);
+    if (gc.out[f].size < outLen)
+    {
+        const std::vector<uint8_t> zero(static_cast<size_t>(outLen), 0);
+        if (!uploadGiBuffer(gc.out[f], zero.data(), outLen, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+            return false;
+    }
+    if (!uploadGiBuffer(gc.args[f], args.data(), args.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+        || !uploadGiBuffer(gc.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
+        || !uploadGiBuffer(gc.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
+        return false;
+    const VkDescriptorBufferInfo bi[6] = {
+        { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE },
+        { gc.bucketBuf.buf, 0, VK_WHOLE_SIZE }, { gc.planes[f].buf, 0, VK_WHOLE_SIZE },
+        { gc.args[f].buf, 0, VK_WHOLE_SIZE },   { gc.out[f].buf, 0, VK_WHOLE_SIZE },
+        { gc.clips[f].buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        w[i].dstSet = m_instCullSet[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(m_device, 6, w, 0, nullptr);
+    const uint32_t dims[3] = { nPrefix, B, V };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &m_instCullSet[f], 0, nullptr);
+    vkCmdPushConstants(cmd, m_instCullPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
+    vkCmdDispatch(cmd, (nPrefix + 63) / 64, 1, 1);
+    // The lists and counts feed the indirect draws and their instance-rate attributes.
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (verify)
+    {
+        Expect& e = s_expect[f];
+        e.perView.assign(V, 0); e.B = B; e.frame = gc.verifyFrame++;
+        std::vector<uint8_t> vis;
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            m_culler.cull(m_renderWorld, cullViewProj[v], vis);
+            for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++e.perView[v];
+        }
+    }
+    return true;
+}
 
 void VulkanRenderer::updateBindlessSet()
 {

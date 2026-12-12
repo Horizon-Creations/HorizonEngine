@@ -1,0 +1,61 @@
+#version 450
+// GPU-driven culling on Vulkan (gpu-driven step 7e), the twin of Metal's instanceCullKernel: one invocation per
+// instance of the static mesh entities (the GPU scene table, HE::GpuInstance, 144 bytes), every view in turn, the
+// frustum test of Frustum::intersects, and per visible (instance, view) an append to its bucket's slice of the view's
+// list with the bucket's indexed-indirect instanceCount counted up. A slot is what the instanced pipelines read per instance (binding 1,
+// 128 bytes): {clips[2v] * model, clips[2v+1] * model}; the shadow pass passes {lightClip, identity} = {mvp, model}.
+// The draw's firstInstance is the bucket's slice start, so the instance-rate attributes read the slice in place.
+layout(local_size_x = 64) in;
+
+struct GpuInstance
+{
+    vec4  world[3];      // rows of the model matrix (glm column c is (world[0][c], world[1][c], world[2][c], w))
+    vec4  prevWorld[3];
+    float boundsMin[3]; uint meshId;
+    float boundsMax[3]; uint materialId;
+    uint  flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Instances { GpuInstance inst[]; };
+layout(std430, set = 0, binding = 1) readonly buffer BucketOf  { uint bucketOf[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Planes    { vec4 planes[]; };   // six per view
+// Five uints per (view, bucket): {indexCount, instanceCount, firstIndex, vertexOffset, firstInstance}.
+layout(std430, set = 0, binding = 3) buffer Args               { uint args[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Out      { mat4 outMat[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Clips     { mat4 clips[]; };    // two per view
+
+layout(push_constant) uniform Dims { uint instances; uint buckets; uint views; } dims;
+
+void main()
+{
+    // One invocation per instance, every view in turn: the instance's bounds are read once, not once per view.
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= dims.instances) return;
+    const uint b = bucketOf[i];
+    if (b == 0xFFFFFFFFu) return;
+    const bool tested = (inst[i].flags & 4u) != 0u;   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
+    const vec3 lo = vec3(inst[i].boundsMin[0], inst[i].boundsMin[1], inst[i].boundsMin[2]);
+    const vec3 hi = vec3(inst[i].boundsMax[0], inst[i].boundsMax[1], inst[i].boundsMax[2]);
+    const vec3 c = (lo + hi) * 0.5, e = (hi - lo) * 0.5;
+    bool haveModel = false;
+    mat4 model = mat4(1.0);
+    for (uint v = 0u; v < dims.views; ++v)
+    {
+        bool inside = true;
+        for (uint p = 0u; tested && p < 6u; ++p)
+        {
+            const vec4 pl = planes[v * 6u + p];
+            if (dot(pl.xyz, c) + pl.w < -dot(e, abs(pl.xyz))) { inside = false; break; }
+        }
+        if (!inside) continue;
+        if (!haveModel)
+        {
+            model = transpose(mat4(inst[i].world[0], inst[i].world[1], inst[i].world[2], vec4(0.0, 0.0, 0.0, 1.0)));
+            haveModel = true;
+        }
+        const uint a = (v * dims.buckets + b) * 5u;
+        const uint slot = v * dims.instances + args[a + 4u] + atomicAdd(args[a + 1u], 1u);
+        outMat[slot * 2u]      = clips[v * 2u] * model;
+        outMat[slot * 2u + 1u] = clips[v * 2u + 1u] * model;
+    }
+}
