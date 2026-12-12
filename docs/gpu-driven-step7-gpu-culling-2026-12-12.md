@@ -98,6 +98,22 @@ Not converted yet (7c): the CPU camera cull itself (every other pass reads `m_so
 velocity, decal depth, GI pre-pass, forward opaque. Until they are, the frame's CPU gain is the G-buffer's instance
 upload and the cascades' cull, not the camera cull.
 
+## 7c: velocity done (Metal)
+
+- `instanceCullKernel` writes `stride` matrices `clips[v * stride + j] * model`, the third with `prevWorld`; the
+  G-buffer passes {raster, identity} (identity * model is exact, frame unchanged).
+- `EncodeVelocity` (TAA / MetalFX): this frame's G-buffer buckets are culled again with {jittered, clean, previous
+  viewProj} before the pass opens and drawn indirect with `velocityVertexInstanced`; their objects leave the CPU
+  loop. `prevWorld` is last frame's model; the CPU map holds the model of the last frame the object was drawn, so an
+  object that moved while off screen streaks on the CPU path and not here.
+- The kernel lists rotate over six buffers now (two passes per frame can cull the same buckets).
+
+Verified: scene d with `AntiAliasing=3`, velocity count GPU = CPU (100000) every compared frame, no MISMATCH.
+Not verified at pixel level: Metal has no velocity dump (Vulkan/D3D12 have `HE_TAA_VELOCITY_RAW`), the game witness
+cannot switch to TAA without a pak, the editor frame is not repeatable.
+Measured (scene d, TAA, 2 alternating pairs, contaminated GPU): gpu_p50 38.1 / 38.2 vs 31.0 / 32.0 ms, cpu_p50
+36.4 / 36.2 vs 30.7 / 31.5 ms (the CPU path drew the velocity of 100k objects one draw each).
+
 ## Handoff
 
 Next steps in order:

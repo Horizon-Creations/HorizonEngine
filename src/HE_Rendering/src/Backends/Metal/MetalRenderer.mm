@@ -475,9 +475,11 @@ vertex float4 vertexShadowInstanced(uint vid [[vertex_id]],
 // GPU-driven culling (gpu-driven step 7): the static mesh entities straight from the GPU scene table (HE::GpuInstance,
 // 144 bytes). instanceCullKernel tests every (instance, view) against the view's six planes, the test of
 // Frustum::intersects, and appends a visible instance to its bucket's slice of the view's list, counting it into the
-// bucket's indexed-indirect arguments. A slot is what the instanced pipeline of the pass reads per instance: stride 1,
-// clip * model (vertexShadowInstanced); stride 2, {clip * model, model} (vertexMainInstanced, the G-buffer's). The
-// draw reads it as it reads a CPU run: [[instance_id]] runs from the bucket's base instance (the slice start).
+// bucket's indexed-indirect arguments. A slot is what the instanced pipeline of the pass reads per instance: `stride`
+// matrices clips[v * stride + j] * model, the third one with last frame's model (prevWorld). Shadow: {lightClip}
+// (vertexShadowInstanced); G-buffer: {raster, identity} = {mvp, model} (vertexMainInstanced); velocity: {jittered,
+// clean, previous viewProj} (velocityVertexInstanced). The draw reads it as it reads a CPU run: [[instance_id]] runs
+// from the bucket's base instance (the slice start).
 struct HeGpuInstance {
 	float4 world[3];
 	float4 prevWorld[3];
@@ -536,9 +538,10 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 		{
 			const uint base = atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed);
 			const float4x4 model = transpose(float4x4(inst[i].world[0], inst[i].world[1], inst[i].world[2], float4(0.0, 0.0, 0.0, 1.0)));
+			const float4x4 prevModel = transpose(float4x4(inst[i].prevWorld[0], inst[i].prevWorld[1], inst[i].prevWorld[2],
+			                                              float4(0.0, 0.0, 0.0, 1.0)));
 			const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
-			outMvp[slot] = clips[v] * model;
-			if (dims.stride == 2u) outMvp[slot + 1u] = model;
+			for (uint j = 0; j < dims.stride; ++j) outMvp[slot + j] = clips[v * dims.stride + j] * (j == 2u ? prevModel : model);
 			pending = false;
 		}
 	}
@@ -1400,6 +1403,19 @@ vertex VelOut velocityVertex(uint vid [[vertex_id]],
 	o.position = u.mvpJitter * p;
 	o.clipNow  = u.mvpNow  * p;
 	o.clipPrev = u.mvpPrev * p;
+	return o;
+}
+
+// The GPU-culled twin (gpu-driven step 7c): the three matrices per instance at buffer 5, written by instanceCullKernel.
+vertex VelOut velocityVertexInstanced(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                      const device VertexIn* verts [[buffer(0)]],
+                                      const device VelocityUniforms* inst [[buffer(5)]])
+{
+	const float4 p = float4(float3(verts[vid].position), 1.0);
+	VelOut o;
+	o.position = inst[iid].mvpJitter * p;
+	o.clipNow  = inst[iid].mvpNow  * p;
+	o.clipPrev = inst[iid].mvpPrev * p;
 	return o;
 }
 
@@ -7603,6 +7619,7 @@ void MetalRenderer::Shutdown()
 	m_fsr1Tried = false;   // a later init may build them again
 	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
+	if (m_velocityInstPipeline) { CFBridgingRelease(m_velocityInstPipeline); m_velocityInstPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
 	DestroyTaaTargets();
@@ -8088,7 +8105,7 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
 	    || !UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff))
 		return nullptr;
-	// The kernel's output lives in buffers of its own, GPU-only, three in turn: a GPU write into the shared upload ring
+	// The kernel's output lives in buffers of its own, GPU-only, six in turn: a GPU write into the shared upload ring
 	// would make every later pass of the frame that reads any slice of that chunk wait for the kernel.
 	const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * stride * sizeof(glm::mat4), 64);
 	void*& ob = gc.outBuf[gc.outSlot];
@@ -8100,7 +8117,7 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 	}
 	if (!ob) return nullptr;
 	gc.curOut  = ob;
-	gc.outSlot = (gc.outSlot + 1) % 3;
+	gc.outSlot = (gc.outSlot + 1) % 6;
 
 	struct { uint32_t instances, buckets, views, stride; } dims{ nPrefix, B, V, stride };
 	// Its own GPU timer bucket in a detailed capture, like the fog's compute passes.
@@ -8149,7 +8166,7 @@ void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, con
 			{
 				uint32_t got = 0;
 				for (uint32_t b = 0; b < B; ++b) got += r[(size_t(v) * B + b) * 5 + 1];
-				if (got != expect[v] || frame % 120 == 0)
+				if (got != expect[v] || frame % 120 < 2)   // two passes may share one bucket set
 					HE_LOG_INFO(RHI, "MetalRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
 					            static_cast<unsigned long long>(frame), label.c_str(), v, got, expect[v],
 					            got == expect[v] ? "" : "  MISMATCH");
@@ -8493,6 +8510,9 @@ void MetalRenderer::CreateScenePipeline()
 				throw std::runtime_error(std::string("MetalRenderer: velocity pipeline creation failed: ")
 					+ (taaError ? [[taaError localizedDescription] UTF8String] : "unknown"));
 			m_velocityPipeline = (void*)CFBridgingRetain(velPso);
+			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexInstanced"];
+			if (id<MTLRenderPipelineState> vi = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
+				m_velocityInstPipeline = (void*)CFBridgingRetain(vi);   // optional: without it velocity stays on the CPU list
 
 			// Temporal resolve: LDR in, LDR out, no depth (its own pass).
 			MTLRenderPipelineDescriptor* taaDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -16818,6 +16838,22 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	pass.depthAttachment.loadAction  = MTLLoadActionLoad;
 	pass.depthAttachment.storeAction = MTLStoreActionStore;
 
+	// This frame's G-buffer buckets (EncodeCameraGpuCull, same walk and matrix), culled again for the three velocity
+	// matrices; a compute encoder, so before the pass opens.
+	id<MTLBuffer> velArgs = nil;
+	void*         velOut  = nullptr;
+	{
+		const glm::mat4 clean = CameraRasterViewProj(), jit = JitteredViewProj(clean, width, height);
+		if (m_cameraGpuArgs && m_velocityInstPipeline && m_cameraGpuWalk == m_renderWorld.walkSerial
+		    && m_cameraGpuViewProj == jit && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount)
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+			                                 { jit, clean, m_taaPrevViewProj }, 3, "VelocityCull", "velocity"))
+			{
+				velArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				velOut  = m_cameraGpu.curOut;
+			}
+	}
+
 	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
 	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
@@ -16828,7 +16864,30 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 
 	struct VelocityUniformsCPU { glm::mat4 mvpJitter, mvpNow, mvpPrev; };
 	m_taaCurTransforms.clear();
-	for (const uint32_t idx : m_sortedIndices)
+	// The G-buffer's GPU-culled buckets (step 7c) draw here from the same buckets, culled again for the three velocity
+	// matrices (the cull was encoded before this pass opened); their objects leave the CPU list. The table's prevWorld is
+	// last frame's model, what m_taaPrevTransforms holds for an object drawn last frame.
+	const std::vector<uint32_t>* velList = &m_sortedIndices;
+	if (velArgs)
+	{
+		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+		m_gbSorted.clear();
+		for (const uint32_t idx : m_sortedIndices)
+			if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+		velList = &m_gbSorted;
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityInstPipeline];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)velOut offset:0 atIndex:5];
+		for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+			                 indexType:MTLIndexTypeUInt32
+			               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+			         indexBufferOffset:0
+			            indirectBuffer:velArgs
+			      indirectBufferOffset:size_t(b) * 20];
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
+	}
+	for (const uint32_t idx : *velList)
 	{
 		const RenderObject& obj = m_renderWorld.objects[idx];
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
@@ -20857,7 +20916,8 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	// The CPU culls the camera with projection * view (CullCameraObjects), the G-buffer rasterises the jittered matrix.
 	const glm::mat4 raster = JitteredViewProj(CameraRasterViewProj(), width, height);
 	m_cameraGpuArgs = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-	                                     { raster }, 2, "CameraCull", "camera");
+	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", "camera");
+	m_cameraGpuOut = gc.curOut;
 	m_cameraGpuViewProj = raster;
 	m_cameraGpuWalk     = m_renderWorld.walkSerial;
 	static bool loggedOnce = false;
@@ -20936,7 +20996,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	if (wire) [encoder setTriangleFillMode:MTLTriangleFillModeLines];
 	// The GPU-culled buckets (EncodeCameraGpuCull, this walk and this matrix): their objects leave the CPU list.
 	const GpuCullBuckets& camGpu = m_cameraGpu;
-	const bool gpuCam = m_cameraGpuArgs && camGpu.curOut && m_cameraGpuWalk == m_renderWorld.walkSerial
+	const bool gpuCam = m_cameraGpuArgs && m_cameraGpuOut && m_cameraGpuWalk == m_renderWorld.walkSerial
 	                 && m_cameraGpuViewProj == viewProj && camGpu.bucketOf.size() == m_renderWorld.meshObjectCount;
 	const std::vector<uint32_t>* drawList = &m_sortedIndices;
 	if (gpuCam)
@@ -21327,7 +21387,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		id<MTLBuffer> args = (__bridge id<MTLBuffer>)m_cameraGpuArgs;
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_gbufferInstancedPipeline];
 		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)camGpu.curOut offset:0 atIndex:5];
+		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_cameraGpuOut offset:0 atIndex:5];
 		for (uint32_t b = 0; b < camGpu.buckets; ++b)
 		{
 			const RenderObject& o = m_renderWorld.objects[camGpu.bucketRep[b]];

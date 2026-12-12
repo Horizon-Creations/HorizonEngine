@@ -843,8 +843,8 @@ private:
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
 		bool     masked  = false;             // built with Masked casters apart
 		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
-		void*    outBuf[3] = {};              // id<MTLBuffer> (retained, private), the kernel's mvp lists, used in turn
-		size_t   outCap[3] = {};
+		void*    outBuf[6] = {};              // id<MTLBuffer> (retained, private), the kernel's lists, used in turn (two passes
+		size_t   outCap[6] = {};              // may cull the same buckets per frame, three frames in flight)
 		uint32_t outSlot   = 0;
 		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
 		uint64_t verifyFrame = 0;
@@ -854,6 +854,7 @@ private:
 	GpuCullBuckets m_shadowGpu;
 	GpuCullBuckets m_cameraGpu;                 // buckets per (mesh, material, tint, receives shadow)
 	void*          m_cameraGpuArgs  = nullptr;  // retained id<MTLBuffer>: this frame's indirect arguments, null = CPU path
+	void*          m_cameraGpuOut   = nullptr;  // borrowed: the G-buffer's {mvp, model} list (m_cameraGpu.outBuf)
 	glm::mat4      m_cameraGpuViewProj{ 1.0f }; // the raster matrix the list was written with
 	uint64_t       m_cameraGpuWalk  = ~0ull;
 	std::vector<uint32_t> m_gbSorted;           // the G-buffer's CPU list with the GPU buckets' objects taken out
@@ -1199,6 +1200,7 @@ private:
 	std::unordered_map<uint32_t, glm::mat4> m_taaPrevTransforms;
 	std::unordered_map<uint32_t, glm::mat4> m_taaCurTransforms;
 	void* m_velocityPipeline = nullptr; // id<MTLRenderPipelineState>
+	void* m_velocityInstPipeline = nullptr; // id<MTLRenderPipelineState>, velocityVertexInstanced (GPU-culled buckets)
 	void* m_taaPipeline      = nullptr; // id<MTLRenderPipelineState> — resolve+history blend
 	void* m_taaSharpenPipeline = nullptr; // id<MTLRenderPipelineState> — TAA output → final target
 	void  EnsureTaaTargets(int width, int height);
