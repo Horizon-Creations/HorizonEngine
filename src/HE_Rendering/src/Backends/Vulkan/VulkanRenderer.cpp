@@ -254,6 +254,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     m_fsr.load();   // AMD FSR's loader DLL beside the engine, if it is there (supportsFSR)
     createSkyPipeline();         HE_LOG_INFO(RHI, "%s", "VulkanRenderer: sky pipeline created");
     createDebugLinePipeline();   HE_LOG_INFO(RHI, "%s", "VulkanRenderer: debug line pipeline created");
+    createParticlePipeline();
     createSSAOPipeline();        HE_LOG_INFO(RHI, "%s", "VulkanRenderer: SSAO pipeline created");
     createSkinnedPipeline();     HE_LOG_INFO(RHI, "%s", "VulkanRenderer: skinned pipeline created");
     createUIPipeline();          HE_LOG_INFO(RHI, "%s", "VulkanRenderer: UI pipeline created");
@@ -266,6 +267,9 @@ void VulkanRenderer::Initialize(HE::Window* window)
     // Eager, because the extractor only sets fogVolume.enabled once told the backend can.
     createFogPipelines();
     m_extractor.setVolumetricFogCapable(m_fogReady);
+    // drawParticleBatches; HE_PARTICLE_SPRITES=0 keeps the billboard-object path (the A/B control of step 10).
+    m_extractor.setParticleSpritesCapable(m_particlePipe != VK_NULL_HANDLE
+                                          && !(std::getenv("HE_PARTICLE_SPRITES") && *std::getenv("HE_PARTICLE_SPRITES") == '0'));
     // Deferred-path debug/headless knobs, GL's, Metal's and D3D's:
     // HE_RENDER_PATH=1/deferred forces the path without touching config,
     // HE_DUMP_GBUFFER=1..4 seeds a raw G-buffer view (the editor pushes its own
@@ -316,6 +320,7 @@ void VulkanRenderer::Shutdown()
     m_landscapeFrameLive = false;
     destroySkyPipeline();
     destroyDebugLinePipeline();
+    destroyParticlePipeline();
     destroyRibbonMeshes();
     destroyPostFXResources();      // the G-buffer targets with them
     m_fsr.destroy();               // its resources live on the device (the GPU is idle above)
@@ -14976,11 +14981,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     // (below), or right here on the two paths that leave before it.
     landscapeBegin(width, height);
 
-    // Trails live in their own per-frame band list, not in `objects`, so a scene
-    // that has nothing BUT a trail still has something to draw past here.
+    // Trails, ParticleGraph sprites and skinned meshes live in their own lists, not in `objects`, so a scene
+    // that has nothing BUT one of them still has something to draw past here.
     // (With a tile landscape the frame goes on without objects: its ground is drawn by the material path further down, which needs
     // this frame's lighting block and descriptor pool, both made below.)
-    if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive && !m_fol.active) return;
+    const bool ownLists = !m_renderWorld.ribbonBatches.empty() || !m_renderWorld.particleBatches.empty()
+                       || !m_renderWorld.skinnedObjects.empty();
+    if (m_renderWorld.objects.empty() && !ownLists && !m_landscapeFrameLive && !m_fol.active) return;
 
     refineObjectBounds();
     if (m_extractor.incremental()) { uploadGpuScene(); updateBindlessSet(); }   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
@@ -14999,7 +15006,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         for (uint32_t b = 0; b < m_cameraGpu.buckets && VkDeviceSize(b + 1) * 20 <= m_cameraGpu.ring[0].args[m_currentFrame].size; ++b)
             m_statVisible += r[size_t(b) * 5 + 1];
     }
-    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive && !m_cameraPrefixOnGpu
+    if (m_sortedIndices.empty() && !ownLists && !m_landscapeFrameLive && !m_cameraPrefixOnGpu
         && !m_fol.active)
         return;
 
@@ -16798,6 +16805,9 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             for (size_t i = behindDeckCount; i < transparentDCs.size(); ++i) drawDCVk(*transparentDCs[i]);
         }
 
+        // ParticleGraph sprites over the blended tail, as on GL and Metal.
+        drawParticleBatches(cmd, viewProj, hdr);
+
         // Debug lines on top of opaque+transparent geometry, before post-process.
         drawDebugLines(cmd, viewProj, hdr);
     });
@@ -17893,6 +17903,131 @@ void VulkanRenderer::destroyDebugLinePipeline()
     if (m_debugPipelineHDR)   { vkDestroyPipeline(m_device, m_debugPipelineHDR, nullptr); m_debugPipelineHDR = VK_NULL_HANDLE; }
     if (m_debugPipeline)      { vkDestroyPipeline(m_device, m_debugPipeline, nullptr); m_debugPipeline = VK_NULL_HANDLE; }
     if (m_debugPipelineLayout){ vkDestroyPipelineLayout(m_device, m_debugPipelineLayout, nullptr); m_debugPipelineLayout = VK_NULL_HANDLE; }
+}
+
+// ─── ParticleGraph sprites (gpu-driven step 10) ─────────────────────────────
+namespace { struct ParticlePush { glm::mat4 viewProj; glm::vec4 camRight, camUp, c0, c1; }; }
+
+void VulkanRenderer::createParticlePipeline()
+{
+    VkShaderModule vs = loadShaderModule("particle_sprite.vert.spv");
+    VkShaderModule fs = loadShaderModule("particle_sprite.frag.spv");
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ParticlePush) };
+    VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    plci.setLayoutCount = 1; plci.pSetLayouts = &m_albedoSetLayout;
+    plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+    if (!vs || !fs || !m_albedoSetLayout || vkCreatePipelineLayout(m_device, &plci, nullptr, &m_particlePL) != VK_SUCCESS)
+    {
+        if (vs) vkDestroyShaderModule(m_device, vs, nullptr);
+        if (fs) vkDestroyShaderModule(m_device, fs, nullptr);
+        HE_LOG_WARN(RHI, "%s", "VulkanRenderer: particle sprite shaders not found, particles fall back to billboard meshes");
+        return;
+    }
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    for (int i = 0; i < 2; ++i) { stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; stages[i].pName = "main"; }
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;   stages[0].module = vs;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = fs;
+    const VkVertexInputBindingDescription vbd{ 0, sizeof(ParticleInstance), VK_VERTEX_INPUT_RATE_INSTANCE };
+    const VkVertexInputAttributeDescription attrs[3] = {
+        { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ParticleInstance, position) },
+        { 1, 0, VK_FORMAT_R32_SFLOAT,       offsetof(ParticleInstance, size) },
+        { 2, 0, VK_FORMAT_R32_SFLOAT,       offsetof(ParticleInstance, t01) } };
+    VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+    vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &vbd;
+    vi.vertexAttributeDescriptionCount = 3; vi.pVertexAttributeDescriptions = attrs;
+    VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+    vps.viewportCount = 1; vps.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    // Blended over the scene: occluded by it (reversed-Z), writing no depth.
+    VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_FALSE; ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState cba{};
+    // Colour only: GL's glBlendFunc(SRC_ALPHA, ONE_MINUS_SRC_ALPHA). The scene target's alpha stays the scene's: with GI
+    // on, a sprite-blended alpha left a NaN that bloom spread into a black square for a few frames (step 10 witness).
+    cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+    cba.blendEnable = VK_TRUE;
+    cba.srcColorBlendFactor = cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    cba.dstColorBlendFactor = cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    cba.colorBlendOp = cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+    cb.attachmentCount = 1; cb.pAttachments = &cba;
+    const VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo dy{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+    dy.dynamicStateCount = 2; dy.pDynamicStates = dyn;
+    auto make = [&](VkRenderPass rp, VkPipeline& out) {
+        VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+        pci.stageCount = 2; pci.pStages = stages; pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
+        pci.pViewportState = &vps; pci.pRasterizationState = &rs; pci.pMultisampleState = &ms; pci.pDepthStencilState = &ds;
+        pci.pColorBlendState = &cb; pci.pDynamicState = &dy; pci.layout = m_particlePL; pci.renderPass = rp;
+        if (createGraphicsPipelines(1, &pci, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+    };
+    make(m_renderPass, m_particlePipe);
+    if (m_postFxSceneRP) make(m_postFxSceneRP, m_particlePipeHDR);
+    vkDestroyShaderModule(m_device, vs, nullptr);
+    vkDestroyShaderModule(m_device, fs, nullptr);
+    if (!m_particlePipe) HE_LOG_WARN(RHI, "%s", "VulkanRenderer: particle sprite pipeline failed, particles fall back to billboard meshes");
+}
+
+void VulkanRenderer::destroyParticlePipeline()
+{
+    for (GiBuffer& b : m_particleInst) destroyGiBuffer(b);
+    if (m_particlePipeHDR) vkDestroyPipeline(m_device, m_particlePipeHDR, nullptr);
+    if (m_particlePipe)    vkDestroyPipeline(m_device, m_particlePipe, nullptr);
+    if (m_particlePL)      vkDestroyPipelineLayout(m_device, m_particlePL, nullptr);
+    m_particlePipeHDR = m_particlePipe = VK_NULL_HANDLE;
+    m_particlePL = VK_NULL_HANDLE;
+}
+
+void VulkanRenderer::drawParticleBatches(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr)
+{
+    const VkPipeline pipe = hdr && m_particlePipeHDR ? m_particlePipeHDR : m_particlePipe;
+    if (!pipe || m_renderWorld.particleBatches.empty()) return;
+    size_t total = 0;
+    for (const ParticleBatch& b : m_renderWorld.particleBatches) total += b.instances.size();
+    if (total == 0) return;
+    // Every batch's instances into this frame's buffer up front (it may grow, which must not happen between draws).
+    GiBuffer& ib = m_particleInst[m_currentFrame];
+    const VkDeviceSize bytes = VkDeviceSize(total) * sizeof(ParticleInstance);
+    if (ib.size < bytes)
+    {
+        std::vector<ParticleInstance> none(1);
+        if (!uploadGiBuffer(ib, none.data(), sizeof(ParticleInstance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0, bytes + bytes / 2)) return;
+    }
+    auto* dst = static_cast<ParticleInstance*>(ib.mapped);
+    for (const ParticleBatch& b : m_renderWorld.particleBatches)
+        dst = std::copy(b.instances.begin(), b.instances.end(), dst);
+    // Camera-facing basis: view rows 0 and 1, as GL's DrawParticleGraphBatches.
+    const glm::mat4& view = m_renderWorld.camera.view;
+    ParticlePush pc;
+    pc.viewProj = viewProj;
+    const glm::vec3 right(view[0][0], view[1][0], view[2][0]), up(view[0][1], view[1][1], view[2][1]);
+    pc.camUp = glm::vec4(up, 0.0f);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    uint32_t first = 0;
+    for (const ParticleBatch& b : m_renderWorld.particleBatches)
+    {
+        const uint32_t n = static_cast<uint32_t>(b.instances.size());
+        if (n == 0) continue;
+        const MaterialTexVk* mt = nullptr;
+        const bool hasTex = b.materialAssetId != HE::UUID{} && resolveMaterialOverride(b.materialAssetId, mt) && mt && mt->set;
+        const VkDescriptorSet set = hasTex ? mt->set : m_whiteAlbedoSet;
+        const HE::ParticleEmitterConfig& c = b.config;
+        pc.camRight = glm::vec4(right, hasTex ? 1.0f : 0.0f);
+        pc.c0 = glm::vec4(c.startColor[0], c.startColor[1], c.startColor[2], c.startAlpha);
+        pc.c1 = glm::vec4(c.endColor[0], c.endColor[1], c.endColor[2], c.endAlpha);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_particlePL, 0, 1, &set, 0, nullptr);
+        vkCmdPushConstants(cmd, m_particlePL, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+        const VkDeviceSize off = VkDeviceSize(first) * sizeof(ParticleInstance);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &ib.buf, &off);
+        vkCmdDraw(cmd, 6, n, 0, 0);
+        ++m_statDraws;
+        first += n;
+    }
 }
 
 void VulkanRenderer::drawDebugLines(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr)

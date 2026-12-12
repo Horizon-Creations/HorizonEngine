@@ -389,7 +389,7 @@ public:
     void setVolumetricFogCapable(bool capable) { m_fogCapable = capable; }
 
     // Whether the backend draws RenderWorld::particleBatches (the instanced round sprite of a
-    // ParticleGraph, GL and Metal). A backend that never calls this (default false) gets every
+    // ParticleGraph, GL, Metal and Vulkan). A backend that never calls this (default false) gets every
     // particle as a billboard RenderObject instead, which its mesh path already draws.
     void setParticleSpritesCapable(bool capable) { m_particleSpritesCapable = capable; }
 

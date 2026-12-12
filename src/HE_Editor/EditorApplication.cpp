@@ -7265,6 +7265,40 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
 	}
 
+	// HE_DUMP_PARTICLETEST=N: a still emitter (playing off) holding N sprites in a grid in front of the default camera,
+	// their age stepping across it (orange and opaque young, blue and faint old): the witness of the instanced sprite
+	// pass (RenderWorld::particleBatches) on every backend that draws it; no material, so the soft round default.
+	if (const char* pt = std::getenv("HE_DUMP_PARTICLETEST"); pt && std::atoi(pt) > 0 && m_editorWorld)
+	{
+		const int n = std::atoi(pt);
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpParticles");
+		TransformComponent tc;
+		tc.position = glm::vec3(0.0f, 1.5f, -6.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		ParticleSystemComponent ps;
+		ps.playing     = false;
+		ps.configDirty = false;   // the config below stays (resolveConfig only re-resolves a dirty or re-pointed one)
+		HE::ParticleEmitterConfig& c = ps.resolvedConfig;
+		c.startSize = 0.45f; c.endSize = 0.2f;
+		c.startColor[0] = 1.0f; c.startColor[1] = 0.55f; c.startColor[2] = 0.1f;
+		c.endColor[0]   = 0.1f; c.endColor[1]   = 0.35f; c.endColor[2]   = 1.0f;
+		c.startAlpha = 1.0f; c.endAlpha = 0.25f;
+		const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<float>(n) * 2.0f))));
+		for (int i = 0; i < n; ++i)
+		{
+			Particle p;
+			const int cx = i % cols, cy = i / cols;
+			p.position    = tc.position + glm::vec3((static_cast<float>(cx) - 0.5f * static_cast<float>(cols - 1)) * 0.35f,
+			                                        static_cast<float>(cy) * 0.35f, 0.0f);
+			p.maxLifetime = 1.0f;
+			p.lifetime    = 1.0f - 0.98f * (static_cast<float>(cx) / static_cast<float>(std::max(1, cols - 1)));
+			ps.particles.push_back(p);
+		}
+		reg.emplace<ParticleSystemComponent>(e, std::move(ps));
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_PARTICLETEST %d sprites added", n);
+	}
+
 	// ── GI-reflections witness (HE_DUMP_GIREFLTEST=1): a mirror floor with a
 	// GRAPH-material cube (ConstColor → BaseColor) and an emissive graph cube
 	// (ConstColor → Emissive) standing on it. The ray-traced reflection must

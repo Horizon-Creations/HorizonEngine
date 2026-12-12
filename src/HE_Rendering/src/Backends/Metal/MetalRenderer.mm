@@ -19456,7 +19456,8 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// scene without a landscape gets an inactive frame and the sky-only exits below stay as they were.
 	HE::LandscapeRenderFrame landscapeFrame;
 	if (m_landscapeProvider && !m_landscapeFailed) m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, landscapeFrame);   // reversed-Z: 0..1
-	const bool onlySky = m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !landscapeFrame.active;
+	const bool onlySky = m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !landscapeFrame.active
+	                  && m_renderWorld.particleBatches.empty();   // a scene of nothing but sprites draws them too
 	if (m_renderWorld.objects.empty() && onlySky)
 	{
 		SamplePoint(renderEncoder, "(scene)");   // anchor

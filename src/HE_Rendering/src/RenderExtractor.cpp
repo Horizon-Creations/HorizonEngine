@@ -1095,7 +1095,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	// ── ParticleGraph particles ────────────────────────────────────────────────
 	// Three ways out, by ParticleEmitterConfig::billboard and the backend:
 	//
-	//  * Sprite on a backend with the instanced sprite pass (GL, Metal): one
+	//  * Sprite on a backend with the instanced sprite pass (GL, Metal, Vulkan): one
 	//    ParticleBatch per emitter, raw position/size/t01 per particle, GPU-instanced
 	//    (HorizonRendering::ParticleShaderTemplates) with a shader baked from `config`'s
 	//    color/alpha-over-life endpoints. Size stays CPU-lerped (one scalar).
@@ -1111,7 +1111,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 	//    as floor(uv.y) / kParticleBandLevels, a fixed per-particle seed as
 	//    floor(uv.x) / kParticleBandLevels. The colour is the material's.
 	//
-	//  * Sprite on a backend without the sprite pass (D3D11, D3D12, Vulkan, Software):
+	//  * Sprite on a backend without the sprite pass (D3D11, D3D12, Software):
 	//    one camera-facing RenderObject per particle with the emitter's material, its
 	//    colour/alpha over life in instanceTint (rgb colour, a alpha), as the engine drew
 	//    particles before the sprite pass existed.

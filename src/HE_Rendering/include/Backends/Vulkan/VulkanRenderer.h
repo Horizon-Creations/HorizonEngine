@@ -1681,6 +1681,11 @@ private:
 
 	// ── Debug line rendering ─────────────────────────────────────────────────
 	void createDebugLinePipeline();
+	// ParticleGraph sprites (RenderWorld::particleBatches, gpu-driven step 10): one instanced draw per emitter in the
+	// blended tail, the twin of GL's DrawParticleGraphBatches. Set 0 = an albedo set (m_whiteAlbedoSet: no texture).
+	void createParticlePipeline();
+	void destroyParticlePipeline();
+	void drawParticleBatches(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr);
 	void destroyDebugLinePipeline();
 	void drawDebugLines(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr = false);
 	// Any line list through the debug-line pipeline (depth test, no depth
@@ -2093,6 +2098,10 @@ private:
 	GiBuffer m_giShadowUBO[3];
 	GiBuffer m_giProbeUBO[3];
 	GiBuffer m_giTemporalUBO[3];
+	VkPipelineLayout m_particlePL      = VK_NULL_HANDLE;
+	VkPipeline       m_particlePipe    = VK_NULL_HANDLE;   // m_renderPass
+	VkPipeline       m_particlePipeHDR = VK_NULL_HANDLE;   // m_postFxSceneRP
+	GiBuffer         m_particleInst[3];                    // per frame in flight: pos3 size t01, every batch back to back
 	VkSampler m_giPointSampler = VK_NULL_HANDLE; // NEAREST clamp (G-buffer/raw/history reads)
 	// (Re)creates a host-visible STORAGE_BUFFER of at least `size` bytes and
 	// memcpys `data` into it. Grows by recreation (to `reserve` bytes when that
