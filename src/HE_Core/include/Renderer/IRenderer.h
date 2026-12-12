@@ -1000,6 +1000,10 @@ public:
     // game). Materials without a custom shader are skipped; already-built
     // pipelines are a cheap cache hit. No-op on backends that build eagerly.
     virtual void WarmupMaterials(const std::vector<HE::UUID>& /*materialIds*/) {}
+    // Upload these static meshes (and their detail levels) ahead of their first draw.
+    // Scene open only, behind the splash: the streaming polls keep their time budget and
+    // leave meshes to their first draw. Ids that are not resident meshes are skipped.
+    virtual void WarmupMeshes(const std::vector<HE::UUID>& /*meshIds*/) {}
 
     // ── Background shader builds ───────────────────────────────────────────
     // A backend that compiles material pipelines off the render thread (Metal)

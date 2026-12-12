@@ -11552,22 +11552,13 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 	// doesn't stall on cross-compile + PSO creation inside the encoder loop. The
 	// Metal device is always available; cache hits are cheap; built-in-PBR
 	// materials resolve no shader and are skipped.
-	int built = 0, meshes = 0;
+	int built = 0;
 	const bool twins = metalInstancingEnabled() && RenderSorter::graphInstancingEnabled();
 	for (const HE::UUID& id : materialIds)
 	{
-		// A mesh (and its detail levels): uploaded now, not inside the first frame's encoder.
-		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
-		{
-			meshes += ResolveMesh(id) != nullptr;
-			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
-			continue;
-		}
 		uint64_t shKey; std::string shFrag;
 		std::string shVert;
 		if (!ResolveMaterialShader(id, shKey, shFrag, shVert)) continue;
-		if (m_materialPipelineCache.find(shKey) != m_materialPipelineCache.end()) continue; // warm
-		if (m_materialPipelinePending.count(shKey)) continue;                               // already building
 		const MaterialShaderVariant* pre = nullptr;
 		if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(id) : nullptr)
 			for (const auto& var : ma->precompiledShaders)
@@ -11611,11 +11602,23 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 #endif
 		}
 	}
-	if (built > 0 || meshes > 0)
+	if (built > 0)
 		HE_LOG_INFO(RHI, "%s",
-			("MetalRenderer: warmed up " + std::to_string(built) + " material pipeline(s), "
-			 + std::to_string(meshes) + " mesh(es)"
-			 + (m_materialPipelinePending.empty() ? "" : ", pipelines building in the background")).c_str());
+			("MetalRenderer: warmed up " + std::to_string(built) + " material pipeline(s)"
+			 + (m_materialPipelinePending.empty() ? "" : ", building in the background")).c_str());
+}
+
+void MetalRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
+{
+	HE_PROFILE_SCOPE_N("Metal::WarmupMeshes");
+	int meshes = 0;
+	for (const HE::UUID& id : meshIds)
+		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			meshes += ResolveMesh(id) != nullptr;
+			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
+		}
+	if (meshes > 0) HE_LOG_INFO(RHI, "MetalRenderer: warmed up %d mesh(es)", meshes);
 }
 
 // Encode one material-graph preview primitive into an already-open encoder. Split

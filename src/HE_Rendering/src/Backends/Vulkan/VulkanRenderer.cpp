@@ -13635,21 +13635,25 @@ void VulkanRenderer::processPendingInvalidations()
 // per frame). Built-in-PBR materials resolve no shader and are skipped.
 void VulkanRenderer::drainMaterialWarmup(bool hdr)
 {
+    // WarmupMeshes (scene open): the meshes before the pipelines, both ahead of every draw below.
+    int meshes = 0;
+    if (!m_pendingMeshWarmup.empty() && m_contentManager)
+        for (const HE::UUID& id : m_pendingMeshWarmup)
+            if (const StaticMeshAsset* sm = m_contentManager->getStaticMesh(id))
+            {
+                meshes += resolveMesh(id) != nullptr;
+                for (const StaticMeshAsset::Lod& l : sm->lods) meshes += resolveMesh(l.id) != nullptr;
+            }
+    m_pendingMeshWarmup.clear();
+    if (meshes > 0) HE_LOG_INFO(RHI, "VulkanRenderer: warmed up %d mesh(es)", meshes);
     if (m_pendingMatWarmup.empty()) return;
     if (!m_matReady || !m_contentManager) { m_pendingMatWarmup.clear(); return; }
     std::vector<HE::UUID> ids;
     ids.swap(m_pendingMatWarmup);
-    int built = 0, meshes = 0;
+    int built = 0;
     const bool twins = RenderSorter::graphInstancingEnabled();
     for (const HE::UUID& id : ids)
     {
-        // A mesh (and its detail levels): uploaded now, before the first draw that needs it.
-        if (const StaticMeshAsset* sm = m_contentManager->getStaticMesh(id))
-        {
-            meshes += resolveMesh(id) != nullptr;
-            for (const StaticMeshAsset::Lod& l : sm->lods) meshes += resolveMesh(l.id) != nullptr;
-            continue;
-        }
         uint64_t hash = 0; std::string frag, vertBody;
         if (!m_matShaderLib.resolveShaders(*m_contentManager, id, hash, frag, vertBody)) continue;
         foldDisplacement(id, hash);
@@ -13685,18 +13689,18 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
                                         || ma->opacity < RenderSorter::kOpaqueOpacityThreshold);
         const uint64_t key = hash ^ (hdr ? 0x9E3779B97F4A7C15ULL : 0ULL)
                                   ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
-        if (m_materialPipelines.count(key)) continue; // already warm (or a cached miss)
         const MaterialShaderVariant* pre =
             HE::MaterialShaderLibrary::precompiledFor(ma, HE::RendererBackend::Vulkan);
-        if (GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, transparent) != VK_NULL_HANDLE)
-            ++built;
+        // The instanced twin first: the forward pipeline below may already be warm (or a cached miss).
         if (twins && !transparent && GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, false, false, /*instanced=*/true))
             ++built;
+        if (m_materialPipelines.count(key)) continue; // already warm (or a cached miss)
+        if (GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, transparent) != VK_NULL_HANDLE)
+            ++built;
     }
-    if (built > 0 || meshes > 0)
+    if (built > 0)
         HE_LOG_INFO(RHI, "%s",
-            ("VulkanRenderer: warmed up " + std::to_string(built) + " material pipeline(s), "
-             + std::to_string(meshes) + " mesh(es)").c_str());
+            ("VulkanRenderer: warmed up " + std::to_string(built) + " material pipeline(s)").c_str());
 }
 
 void VulkanRenderer::createCube()
@@ -19938,6 +19942,12 @@ void VulkanRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
     // the drain and cost a map lookup each.
     for (const HE::UUID& id : materialIds)
         if (id != HE::UUID{}) m_pendingMatWarmup.push_back(id);
+}
+
+void VulkanRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
+{
+    // Queued like the materials: uploaded at the top of the next DrawScene.
+    m_pendingMeshWarmup.insert(m_pendingMeshWarmup.end(), meshIds.begin(), meshIds.end());
 }
 
 void VulkanRenderer::InvalidateMesh(const HE::UUID& meshId)

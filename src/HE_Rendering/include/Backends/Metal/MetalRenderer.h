@@ -129,6 +129,7 @@ public:
 	bool  ReadRvtFeedback(std::vector<uint32_t>& keys) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
 	void  WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void  WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	ShaderBuildStatus PumpShaderBuilds() override;
 	void* RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
 	                            uint32_t size, float yaw, float pitch, float dist,

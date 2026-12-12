@@ -14609,6 +14609,7 @@ void EditorApplication::warmupWorldMaterials(bool waitForBuilds)
 	                              HE::kEditorIconAudioSourceMaterialId })
 		ids.push_back(icon);
 	renderer()->WarmupMaterials(ids);
+	renderer()->WarmupMeshes(ids);   // the meshes too, behind the splash (only here: the streaming polls keep their budget)
 	// HE_SHADER_BUILD_NOWAIT=1 opens the window without waiting: the scene then fills in
 	// as its pipelines land, which is what a scene opened mid-session does.
 	if (!waitForBuilds || std::getenv("HE_SHADER_BUILD_NOWAIT")) return;

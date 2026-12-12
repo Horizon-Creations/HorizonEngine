@@ -328,15 +328,19 @@ left the camera, so their pairs are not comparable. Now the view is written befo
 
 ## Scene-open warmup: meshes, twins, shadow cut-outs (Metal, Vulkan, GL 4.1)
 
-Asked for by Connor: prepare materials, meshes and shaders when a scene opens. `WarmupMaterials` already built
-each graph material's forward, blended and G-buffer pipeline behind the splash (`warmupWorldMaterials`), but not
-the instanced twins (Metal skips a batch whose twin is still compiling, so a plant layer was missing for frames),
-the bindless G-buffer variants, nor a Masked caster's shadow cut-out; meshes uploaded on their first draw. Now the
-same id list also uploads every referenced mesh and its detail levels and builds those pipelines. Präsi copy:
-Metal 60 -> 106 pipelines and 152 meshes before the first frame (one later upload: the built-in quad), Vulkan 226
-pipelines and 152 meshes, GL 4.1 86 programs and 152 meshes. Vulkan still builds them in the first `DrawScene`
-(its pipelines need that frame's pass): that frame took 289 ms. A visible-window GL run while the display sleeps
-hangs in `Cocoa_GL_SwapWindow` (vsync); GL runs need `HE_HIDDEN_WINDOW=1` then.
+Asked for by Connor: prepare materials, meshes and shaders when a scene opens. `WarmupMaterials` already built each
+graph material's forward, blended and G-buffer pipeline behind the splash (`warmupWorldMaterials`), not the
+instanced twins (Metal skips a batch whose twin is still compiling: read from the draw loops, not observed in a
+capture), the bindless G-buffer variants, nor a Masked caster's shadow cut-out. Those are built there now, also for a
+material whose forward pipeline is already warm. Meshes get their own `IRenderer::WarmupMeshes`, called from the
+scene open only: the streaming polls (`pollAsyncResults` in editor and game) hand `WarmupMaterials` every id that
+arrived, and uploading all of those meshes there would break their time budget.
+
+Präsi copy, hidden window: 152 meshes uploaded behind the splash on all three (one later upload, the built-in quad).
+Splash cost: Metal warmup 549 -> 587 ms; GL 4.1 1161 ms (no earlier GL number: that run hung, see below). Vulkan's
+warmup is queued into the first `DrawScene` (its pipelines need that frame's pass), so its splash does not wait; its
+first two frames 474 + 420 ms before, 418 + 352 ms now. No measured win in steady frames (none was expected).
+A visible-window GL run while the display sleeps hangs in `Cocoa_GL_SwapWindow` (vsync): `HE_HIDDEN_WINDOW=1`.
 
 ## Acceptance: CPU cull + sort + draw-list (Metal)
 

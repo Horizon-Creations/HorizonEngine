@@ -94,6 +94,7 @@ public:
 	// the top of the next DrawScene: render thread, material resources up, and the pass
 	// this frame renders into — HDR offscreen or swapchain — known) — mirrors GL/Metal.
 	void WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	bool SupportsTessellation() const override { return m_tessSupported; }
 	// The 3D clouds need the full cross-compiled sky AND the clouds-over-geometry pass (its pipeline and the two
 	// render passes around it); without them the sky dome is all this backend draws. A frame that goes straight to
@@ -952,6 +953,7 @@ private:
 	// WarmupMaterials queue, drained by drainMaterialWarmup() at DrawScene top with the
 	// frame's `hdr` — the pass a pipeline is built against must be the one it draws in.
 	std::vector<HE::UUID> m_pendingMatWarmup;
+	std::vector<HE::UUID> m_pendingMeshWarmup;   // WarmupMeshes: uploaded by the next drainMaterialWarmup
 	void drainMaterialWarmup(bool hdr);
 	// One-time notice when a frame asks for more graph-material draws than the U/HeParams
 	// rings hold (k_matMaxDraws): a DrawCall arriving at a full ring falls through to the
