@@ -859,12 +859,18 @@ private:
 		uint64_t verifyFrame[kRings] = {};
 		uint64_t keptWalk    = ~0ull;         // camera: the walk the buckets were last checked for
 		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
+		// Camera buckets: the G-buffer's draws of each bucket, GeometryPass on its representative (a section mesh gives
+		// one per section), DrawCall::gpuArgs set. A section draw reads arguments of its own (secArgs).
+		CommandBuffer draws;
+		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
+		std::vector<SecArgs> secArgs;
 		void     release();                   // drops the buffers, back to an empty state
 	};
 	GpuCullBuckets m_shadowGpu;
 	GpuCullBuckets m_cameraGpu;                 // buckets per (mesh, material, tint, receives shadow)
 	void*          m_cameraGpuArgs  = nullptr;  // retained id<MTLBuffer>: this frame's indirect arguments, null = CPU path
 	void*          m_cameraGpuOut   = nullptr;  // borrowed: the G-buffer's {mvp, model} list (m_cameraGpu.outBuf)
+	void*          m_cameraGpuSecArgs = nullptr; // retained id<MTLBuffer>: the section draws' arguments, null = none
 	glm::mat4      m_cameraGpuViewProj{ 1.0f }; // the raster matrix the list was written with
 	uint64_t       m_cameraGpuWalk  = ~0ull;
 	std::vector<uint32_t> m_gbSorted;           // the G-buffer's CPU list with the GPU buckets' objects taken out

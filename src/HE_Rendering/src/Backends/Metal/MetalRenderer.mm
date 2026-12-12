@@ -8299,6 +8299,7 @@ void MetalRenderer::ReleaseGpuScene()
 	m_shadowGpu.release();
 	m_cameraGpu.release();
 	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
+	if (m_cameraGpuSecArgs) { CFBridgingRelease(m_cameraGpuSecArgs); m_cameraGpuSecArgs = nullptr; }
 	if (m_bindlessMaterials)
 		HE_LOG_INFO(RHI, "MetalRenderer: %llu draws took the bindless material variant", static_cast<unsigned long long>(m_bindlessDraws));
 	if (m_bindlessArgBuf) CFBridgingRelease(m_bindlessArgBuf);
@@ -21041,55 +21042,99 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 	RefineObjectBounds();
 	if (gc.gpuBucketOf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;   // a pass before asked already
 
-	// What one instanced built-in draw of the CPU loop shares: a material without a shader of its own, opaque with the
-	// entity's tint (the loop routes a translucent draw to the blend replay). Asked once per material and tint alpha.
-	std::unordered_map<HE::UUID, std::pair<bool, float>> matMemo;   // built-in?, opacity
-	auto builtinOpaque = [&](const HE::UUID& mat, float tintA)
+	// What the G-buffer loop draws instanced from the bucket's list (EncodeGBuffer, DrawCall::gpuArgs): a built-in
+	// material, or a graph material with a G-buffer variant (Masked included: it discards there; WPO included), opaque
+	// with the entity's tint. A translucent one goes to the blend replay, one without a G-buffer variant forward: CPU.
+	// The depth-only passes draw every object plain, whatever its material, as their CPU loops do. Asked once per material.
+	std::unordered_map<HE::UUID, std::pair<bool, float>> matMemo;   // drawable?, opacity
+	auto gpuDrawable = [&](const HE::UUID& mat, float tintA)
 	{
 		auto [it, fresh] = matMemo.try_emplace(mat);
 		if (fresh)
 		{
-			bool custom = false;
+			bool ok = true;
 #if defined(HE_HAVE_SHADERC)
 			uint64_t key; std::string frag, vert;
-			custom = ResolveMaterialShader(mat, key, frag, vert);
+			if (ResolveMaterialShader(mat, key, frag, vert))
+				ok = RenderSorter::graphInstancingEnabled() && ResolveMaterialShaderGB(mat, key, frag, vert);
 #endif
+			if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(mat) : nullptr)
+				ok = ok && ma->blendMode != static_cast<uint8_t>(HE::MatBlendMode::Translucent);
 			glm::vec3 c(1.0f); float m = 0.0f, r = 0.5f, op = 1.0f;
 			ResolveMaterialParams(mat, c, m, r, op);
-			it->second = { !custom, op };
+			it->second = { ok, op };
 		}
 		return it->second.first && it->second.second * tintA >= RenderSorter::kOpaqueOpacityThreshold;
+	};
+	auto objDrawable = [&](const RenderObject& o)
+	{
+		if (!gpuDrawable(o.materialAssetId, o.instanceTint.a)) return false;
+		for (const RenderSection& sec : o.sections)
+			if (sec.indexCount && !gpuDrawable(sec.materialAssetId, o.instanceTint.a)) return false;
+		return true;
 	};
 	auto buildBuckets = [&](GpuCullBuckets& out)
 	{
 		const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
 		out.buckets = 0;
 		out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
-		out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear();
+		out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear(); out.secArgs.clear();
 		std::unordered_map<std::string, uint32_t> keyOf;
-		std::string key(sizeof(uint32_t) + sizeof(HE::UUID) + sizeof(glm::vec4) + 1, '\0');
+		std::string key;
 		for (uint32_t i = 0; i < nPrefix; ++i)
 		{
 			const RenderObject& obj = m_renderWorld.objects[i];
 			const uint32_t m = ginst[i].meshId;
-			// Sections, per-entity params and landscape pieces draw through other binds: the CPU's.
-			if (obj.isCluster() || !obj.sections.empty() || !obj.paramOverride.empty() || obj.landscapeIndex >= 0
-			    || obj.weightmapTextureId != HE::UUID{} || m == 0 || m >= meshes.size() || !meshes[m].resident
-			    || !builtinOpaque(obj.materialAssetId, obj.instanceTint.a))
+			// Landscape pieces draw through other binds: the CPU's. So does what the SSAO pre-pass leaves out.
+			if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
+			    || m == 0 || m >= meshes.size() || !meshes[m].resident || !objDrawable(obj))
 			{
 				if (!obj.isCluster()) out.cpuPrefix.push_back(i);
 				continue;
 			}
-			char* k = key.data();
-			std::memcpy(k, &m, sizeof(m));                                          k += sizeof(m);
-			std::memcpy(k, &obj.materialAssetId, sizeof(HE::UUID));                 k += sizeof(HE::UUID);
-			std::memcpy(k, glm::value_ptr(obj.instanceTint), sizeof(glm::vec4));    k += sizeof(glm::vec4);
-			*k = obj.receivesShadow ? 1 : 0;
+			// Everything the bucket's one set of draws shares (what GeometryPass batches by).
+			auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+			key.clear();
+			put(&m, sizeof(m));
+			put(&obj.materialAssetId, sizeof(HE::UUID));
+			put(glm::value_ptr(obj.instanceTint), sizeof(glm::vec4));
+			key.push_back(obj.receivesShadow ? 1 : 0);
+			for (const RenderSection& sec : obj.sections)
+			{
+				put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+				put(&sec.materialAssetId, sizeof(HE::UUID));
+			}
+			key.push_back('|');
+			put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
 			auto [it, fresh] = keyOf.try_emplace(key, out.buckets);
 			if (fresh) { ++out.buckets; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i); }
 			out.bucketOf[i] = it->second;
 			++out.bucketCount[it->second];
 		}
+		// The G-buffer's draws of each bucket: the CPU loop's own, from GeometryPass on the representative, material order.
+		std::vector<DrawCall> draws;
+		GeometryPass gp;
+		for (uint32_t b = 0; b < out.buckets; ++b)
+		{
+			CommandBuffer one;
+			gp.execute(m_renderWorld, { out.bucketRep[b] }, one);
+			const HE::GpuMeshEntry& me = meshes[out.bucketMesh[b]];
+			for (DrawCall d : one.drawCalls())
+			{
+				d.gpuArgs = static_cast<int32_t>(b);
+				if (d.sectionIndex >= 0)
+				{
+					const uint32_t off = std::min(d.indexOffset, me.indexCount);
+					d.gpuArgs = static_cast<int32_t>(out.buckets + out.secArgs.size());
+					out.secArgs.push_back({ b, std::min(d.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+				}
+				draws.push_back(std::move(d));
+			}
+		}
+		std::stable_sort(draws.begin(), draws.end(), [](const DrawCall& x, const DrawCall& y)
+		{ return std::memcmp(&x.materialAssetId, &y.materialAssetId, sizeof(HE::UUID)) < 0; });
+		out.draws.reset();
+		for (DrawCall& d : draws) out.draws.recordDraw(std::move(d));
 	};
 	uint32_t resident = 0;
 	for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
@@ -21097,11 +21142,11 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
 	            || resident != gc.resident || nPrefix != gc.bucketOf.size();
-	// A material that loaded since with a shader of its own, or a new opacity, leaves its bucket.
+	// A material that loaded since without a G-buffer variant, translucent, or with a new opacity, leaves its bucket.
 	for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b)
 	{
 		const RenderObject& o = m_renderWorld.objects[gc.bucketRep[b]];
-		rebuild = !builtinOpaque(o.materialAssetId, o.instanceTint.a);
+		rebuild = !objDrawable(o);
 	}
 	static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
 	if (!rebuild && verifyBuckets)
@@ -21238,6 +21283,7 @@ bool MetalRenderer::EncodeCameraHiZ(void* cmdBufPtr, int width, int height, cons
 void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 {
 	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
+	if (m_cameraGpuSecArgs) { CFBridgingRelease(m_cameraGpuSecArgs); m_cameraGpuSecArgs = nullptr; }
 	if (width <= 0 || height <= 0) return;
 	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // EncodeGBuffer's walk (the frame's, reused)
 	if (!UpdateCameraGpuBuckets()) return;
@@ -21251,6 +21297,28 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", hiz ? "camera (Hi-Z)" : "camera",
 	                                     /*ring=*/0, hiz ? 2u : 0u);
 	m_cameraGpuOut = gc.curOut;
+	// A section draw: its own index range over its bucket's list, the count copied over once the cull wrote it.
+	if (m_cameraGpuArgs && !gc.secArgs.empty())
+	{
+		std::vector<uint32_t> base(gc.buckets, 0);
+		for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+		id<MTLBuffer> sa = [(__bridge id<MTLDevice>)m_device newBufferWithLength:gc.secArgs.size() * 20
+		                                                                 options:MTLResourceStorageModeShared];
+		if (sa)
+		{
+			uint32_t* x = static_cast<uint32_t*>(sa.contents);
+			id<MTLBlitCommandEncoder> blit = [(__bridge id<MTLCommandBuffer>)cmdBufPtr blitCommandEncoder];
+			for (size_t i = 0; i < gc.secArgs.size(); ++i, x += 5)
+			{
+				const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+				x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+				[blit copyFromBuffer:(__bridge id<MTLBuffer>)m_cameraGpuArgs sourceOffset:size_t(e.bucket) * 20 + 4
+				            toBuffer:sa destinationOffset:i * 20 + 4 size:4];
+			}
+			[blit endEncoding];
+			m_cameraGpuSecArgs = (void*)CFBridgingRetain(sa);
+		}
+	}
 	if (m_cameraGpuArgs)
 	{
 		id<MTLBuffer> args = (__bridge id<MTLBuffer>)m_cameraGpuArgs;
@@ -21342,7 +21410,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// The GPU-culled buckets (EncodeCameraGpuCull, this walk and this matrix): their objects leave the CPU list.
 	const GpuCullBuckets& camGpu = m_cameraGpu;
 	const bool gpuCam = m_cameraGpuArgs && m_cameraGpuOut && m_cameraGpuWalk == m_renderWorld.walkSerial
-	                 && m_cameraGpuViewProj == viewProj && camGpu.bucketOf.size() == m_renderWorld.meshObjectCount;
+	                 && m_cameraGpuViewProj == viewProj && camGpu.bucketOf.size() == m_renderWorld.meshObjectCount
+	                 && (camGpu.secArgs.empty() || m_cameraGpuSecArgs);
 	if (!gpuCam) CameraPrefixToCpu();
 	const std::vector<uint32_t>* drawList = &m_sortedIndices;
 	if (gpuCam)
@@ -21354,10 +21423,24 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			if (idx >= nPrefix || camGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
 		drawList = &m_gbSorted;
 	}
-	m_renderGraph.execute(m_renderWorld, *drawList,
-		[&](const RenderPass&, const RenderPassIO& io, const CommandBuffer& cmds)
+	// The loop over one list of draws: the render graph's, then the GPU buckets' (DrawCall::gpuArgs: their instances and
+	// counts in the camera cull's list and arguments, everything else bound as for any draw of their material).
+	auto drawGpuArgs = [&](const DrawCall& dc)
 	{
-		if (io.output.id != kBackbufferTarget) return;
+		id<MTLRenderCommandEncoder> e = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
+		const uint32_t B = camGpu.buckets, n = static_cast<uint32_t>(dc.gpuArgs);
+		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];   // the arguments carry the base vertex
+		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_cameraGpuOut offset:0 atIndex:5];
+		[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		               indexType:MTLIndexTypeUInt32
+		             indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		       indexBufferOffset:0
+		          indirectBuffer:(__bridge id<MTLBuffer>)(n < B ? m_cameraGpuArgs : m_cameraGpuSecArgs)
+		    indirectBufferOffset:size_t(n < B ? n : n - B) * 20];
+		++m_counters.draws;
+	};
+	auto drawGBuffer = [&](const CommandBuffer& cmds)
+	{
 		// Same memoisation as the forward loop (draws arrive mesh/material-sorted).
 		HE::UUID  lastMeshId{};       const GpuMesh* cMesh = nullptr; bool meshValid = false;
 		HE::UUID  lastMatId{};        bool matValid = false;
@@ -21617,6 +21700,11 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				}
 #endif
 				[encoder setFragmentTexture:texture atIndex:0];
+				if (instPso && dc.gpuArgs >= 0)
+				{
+					drawGpuArgs(dc);
+					return;
+				}
 				if (instPso)
 				{
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
@@ -21648,9 +21736,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			// a G-buffer PSO draws once through drawInstance's binds. Built on the
 			// first batch; null (failed build, HE_GRAPH_INSTANCING=0) keeps the loop.
 			// A pak that baked no G-buffer / instanced twin builds none here (null keeps the loop).
-			const bool graphBatch = instCount > 0 && cMaterialPipelineGB
+			const bool gpuDraw = dc.gpuArgs >= 0;
+			const bool graphBatch = (gpuDraw || (instCount > 0 && instCount <= k_maxInstances)) && cMaterialPipelineGB
 			               && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled()
-			               && instCount <= k_maxInstances
 			               && u.pbr.z >= RenderSorter::kOpaqueOpacityThreshold;
 			bool instPending = false;
 			if (graphBatch && !cMaterialGBInstTried)
@@ -21676,22 +21764,20 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			{
 				void*  instBuf = nullptr;
 				size_t instOff = 0;
-				if (UploadMvpModel(dc, viewProj, instBuf, instOff))
+				if (gpuDraw || UploadMvpModel(dc, viewProj, instBuf, instOff))
 				{
 					uint32_t ids[2];
 					void* pso = cMaterialPipelineGBInstBl && BindlessDrawIds(dc.materialAssetId, dc.meshAssetId, ids)
 					          ? cMaterialPipelineGBInstBl : cMaterialPipelineGBInst;
-					drawInstance(dc.firstInstance(), pso, instBuf, instOff, (NSUInteger)instCount);
+					drawInstance(gpuDraw ? dc.transform : dc.firstInstance(), pso, instBuf, instOff, (NSUInteger)instCount);
 					continue;
 				}
 			}
-			const bool fits = instCount > 0
+			const bool fits = (gpuDraw || (instCount > 0 && instCount <= k_maxInstances && dc.paramOverride.empty()))
 			               && metalInstancingEnabled()
 			               && m_gbufferInstancedPipeline
-			               && instCount <= k_maxInstances
 			               && !cMaterialCustom
 			               && cMaterialPipelineGB == nullptr
-			               && dc.paramOverride.empty()
 			               && u.pbr.z >= RenderSorter::kOpaqueOpacityThreshold;
 			if (fits)
 			{
@@ -21700,6 +21786,13 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					[encoder setRenderPipelineState:
 						(__bridge id<MTLRenderPipelineState>)m_gbufferInstancedPipeline];
 					boundPipeline = m_gbufferInstancedPipeline;
+				}
+				if (gpuDraw)
+				{
+					[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
+					[encoder setFragmentTexture:texture atIndex:0];
+					drawGpuArgs(dc);
+					continue;
 				}
 				void*  instBuf = nullptr;   // a slice of the frame's upload ring
 				size_t instOff = 0;
@@ -21719,47 +21812,28 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				m_counters.tris += static_cast<uint32_t>(indexCount / 3)
 				                 * static_cast<uint32_t>(instCount);
 			}
+			else if (gpuDraw)
+			{
+				// The bucket rules keep this from happening (a material that loses its instanced G-buffer pipeline, or whose
+				// build failed, leaves the buckets at the next rebuild); never drawn per instance from a list it does not have.
+				static bool loggedOnce = false;
+				if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "MetalRenderer: a GPU bucket draw had no instanced pipeline (skipped)"); }
+			}
 			else if (instCount == 0)
 				drawInstance(dc.transform);
 			else
 				dc.forEachInstance([&](const glm::mat4& t) { drawInstance(t); });
 		}
+	};
+	m_renderGraph.execute(m_renderWorld, *drawList,
+		[&](const RenderPass&, const RenderPassIO& io, const CommandBuffer& cmds)
+	{
+		if (io.output.id == kBackbufferTarget) drawGBuffer(cmds);
 	});
-	// The GPU-culled buckets: one indirect built-in draw each, the binds of the CPU loop's instanced draw (an empty
-	// bucket draws nothing). The material state comes from one object of the bucket: the key holds what it depends on.
 	if (gpuCam)
 	{
 		HE_PROFILE_SCOPE_N("Metal::GBufferGpuBuckets");
-		id<MTLBuffer> args = (__bridge id<MTLBuffer>)m_cameraGpuArgs;
-		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_gbufferInstancedPipeline];
-		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-		[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_cameraGpuOut offset:0 atIndex:5];
-		for (uint32_t b = 0; b < camGpu.buckets; ++b)
-		{
-			const RenderObject& o = m_renderWorld.objects[camGpu.bucketRep[b]];
-			void* overrideTex = nullptr;
-			const bool hasOverride = ResolveMaterialTexture(o.materialAssetId, overrideTex);
-			glm::vec3 baseColor(1.0f); float metallic = 0.0f, roughness = 0.5f, opacity = 1.0f;
-			const bool hasMat = ResolveMaterialParams(o.materialAssetId, baseColor, metallic, roughness, opacity);
-			const GpuMesh* gm = ResolveMesh(o.meshAssetId);
-			void* effectiveTex = hasOverride ? overrideTex : (gm ? gm->texture : nullptr);
-			UnlitUniforms u;
-			u.mvp   = viewProj;   // unused by the instanced vertex function
-			u.model = glm::mat4(1.0f);
-			u.pbr   = glm::vec4(metallic, roughness, opacity * o.instanceTint.a, 0.0f);
-			u.flags = glm::vec4(effectiveTex ? 1.0f : 0.0f, o.receivesShadow ? 0.0f : 1.0f, 0, 0);
-			if (!hasMat) baseColor = effectiveTex ? glm::vec3(1.0f) : glm::vec3(0.55f, 0.55f, 0.55f);
-			u.color = glm::vec4(baseColor * glm::vec3(o.instanceTint), 1.0f);
-			[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
-			[encoder setFragmentTexture:(__bridge id<MTLTexture>)(effectiveTex ? effectiveTex : m_dummyTexture) atIndex:0];
-			[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-			                     indexType:MTLIndexTypeUInt32
-			                   indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
-			             indexBufferOffset:0
-			                indirectBuffer:args
-			          indirectBufferOffset:size_t(b) * 20];
-			++m_counters.draws;
-		}
+		drawGBuffer(camGpu.draws);
 	}
 	// The tile landscape's ground, last (its own pipeline and depth state; nothing of this pass draws after it).
 	if (land && m_editorCamera.rvtSlot < 0) m_landscapeInGBuffer = EncodeLandscapeGBuffer(renderEncoder, viewProj);
