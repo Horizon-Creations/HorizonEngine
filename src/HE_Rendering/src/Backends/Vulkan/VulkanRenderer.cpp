@@ -11233,14 +11233,17 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // The ring slot a layer's material draws share: U holds only the layer's matrix (the model comes per instance), so
     // one slot per (material, params) and layer, not per draw. Cleared per layer.
     std::unordered_map<uint64_t, uint32_t> layerSlots;
+    bool maskRingStarted = false;   // once per EncodeShadowMap: each call is its own recording's first material user
     auto drawMasked = [&](const RenderObject& obj, const glm::mat4& clip) -> bool
     {
         const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
         if (!mesh || !mesh->indexCount) return false;
         const GpuMesh& m = *mesh;
-        if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1)
+        if (!maskRingStarted)
         {
-            // This submit's pool and ring, started here instead of in DrawScene (which then leaves them).
+            // This recording's pool and ring, started here instead of in DrawScene (which then leaves them).
+            maskRingStarted = true;
+            m_matStartedByShadow[m_currentFrame] = true;
             vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
             m_matDrawCursor[m_currentFrame] = 0;
             m_matSetCache[m_currentFrame].clear();
@@ -13355,9 +13358,10 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     HE::MaterialShaderLibrary::Lighting frameMatLight{};
     if (m_matReady)
     {
-        // Not when the shadow pass already started this submit's pool and ring (its Masked casters, step 6e): its sets are
-        // recorded in this command buffer.
-        if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1)
+        // Not when this recording's shadow pass already started the pool and ring (its Masked casters, step 6e): its sets
+        // are in this command buffer. A flag, not the submit serial: an RVT page records and submits without one.
+        if (m_matStartedByShadow[m_currentFrame]) m_matStartedByShadow[m_currentFrame] = false;
+        else
         {
             vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
             m_matDrawCursor[m_currentFrame] = 0;

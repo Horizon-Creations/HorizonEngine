@@ -67,6 +67,8 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   its material descriptor sets come from this frame's pool and ring, which the shadow pass now starts when it runs
   first (DrawScene then leaves them); one ring slot per layer and (material, params), since U holds only the layer's
   matrix; a full ring or a pipeline still building casts the slot solid, never nothing (Metal likewise while pending).
+  The hand-over is a flag per recording (`m_matStartedByShadow`), not the submit serial: an RVT page records and
+  submits without bumping it, and DrawScene must still reset per page.
   GL: the instanced G-buffer program form of the cut source, own key.
 
 - `test_gpu_scene`: class function, table fill (section-only material, params padded with 0, texture id ↔ uuid,
@@ -120,8 +122,7 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   700 frames and a 1800-frame travel: only MoltenVK's usual feature note (the cut source first declared the G-buffer
   outputs, a warning per output; they are stripped now). `test_material_graph` "Shadow mask variant",
   `test_rendergraph` "batchDepthCasters with maskedApart".
-  Ring full forced (temporary `HE_DBG_MASKFULL`, removed): Vulkan frame identical to the solid one. Known difference:
-  the mask's `U.color` (Vertex Color node) is white in the shadow, the G-buffer passes base colour times instance tint.
+  Ring full forced (temporary `HE_DBG_MASKFULL`, removed): Vulkan frame identical to the solid one.
 - 6e cost, NOT measured cleanly yet: two iOS-simulator games held the GPU at 92 to 99 % during the runs. Contaminated
   Metal numbers: GPU 59.1 ms solid, 80.1 ms masked, 60.0 ms with the cut pipeline but no discard, so the cost is the
   alpha test (early-Z off for those fragments), not the pipelines. Redo on a free GPU before calling it done.
@@ -139,6 +140,9 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 - 6e on D3D11/D3D12/GL 4.5: the masked shadow draw (the cut source is backend-neutral GLSL; HLSL needs the same
   cut through the material HLSL path, and their shadow passes their own masked list). Pak: the shadow twin is not
   baked (`MaterialShaderBake`), a packaged game cross-compiles it at runtime (Vulkan builds it in the frame).
+- 6e, all backends: a mask that reads the Vertex Color node (`U.color`) sees white in the shadow; the G-buffer passes
+  base colour times instance tint. Goes away when the GPU path draws the shadow from the tables (step 7 reads tint
+  from `GpuInstanceExtra`); until then such a mask casts as if untinted.
 - GL 4.1 (macOS) stays classic for this step: no SSBOs, no bindless, and it is the CPU tier that never takes the GPU
   path. GL 4.3+ with `GL_ARB_bindless_texture` (NVIDIA/AMD) or texture arrays is PC work.
 

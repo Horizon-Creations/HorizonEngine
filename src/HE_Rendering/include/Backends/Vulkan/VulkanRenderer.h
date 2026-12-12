@@ -580,6 +580,7 @@ private:
 	// does both for a scene with objects and returns before either in an empty one, which is every world-less app.
 	MatFrameBuf m_uiMatLightBuf[2];
 	uint64_t    m_matResetSerial[2] = {};
+	bool        m_matStartedByShadow[2] = {};   // this recording's shadow pass reset the pool and ring (step 6e): DrawScene leaves them
 	uint32_t    m_matDrawCursor[2]  = {};    // per-frame ring/descriptor-set cursor
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
