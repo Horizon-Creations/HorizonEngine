@@ -10,6 +10,7 @@
 #include <JobSystem/JobSystem.h>
 #include <cstdlib>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 #include <cstdint>
 
@@ -362,6 +363,36 @@ HE_RENDERING_API void instanceWorldCacheNextFrame();
 // Entries and matrices held (tests, diagnostics).
 HE_RENDERING_API size_t instanceWorldCacheEntries();
 
+struct FoliageStore;
+
+// A foliage layer the backend draws from its GPU store (gpu-driven step 8, FoliageExtract): instead of cluster objects
+// with matrices, the layer's levels and one job per bucket in range. The backend's kernel tests the job's plants
+// (draw distance, level, thinning) and writes each pass's list; the CPU writes no matrix for them. A record without
+// jobs is a candidate: the layer still drew through clusters, and the backend may make it eligible
+// (RenderWorld::foliageGpuEligible) once its meshes and pipelines are ready.
+struct FoliageGpuJob {
+    uint32_t first = 0, count = 0;   // FoliageStore::pose[first, first + count): one bucket
+    int8_t   level = -1;             // the whole bucket's level, or -1: a straddler, tested plant by plant
+    uint8_t  levelMask = 0;          // the levels its plants may take
+    bool     fresh = true;           // no remembered plant levels (the bucket was out of range): plain levels
+    bool     castsShadow = false;    // within the layer's shadow distance (and the layer casts)
+    HE::AABB bounds;                 // world box of its plants with the levels' reach; invalid = never culled
+};
+
+struct FoliageGpuLayer {
+    static constexpr int kLevels = 8;
+    std::shared_ptr<const FoliageStore> store;
+    glm::mat4 parent = glm::mat4(1.0f);   // world = parent * plant
+    uint32_t  entityId = 0;
+    bool      castsShadow = false, contributesAO = true;
+    int       levels = 1;
+    HE::UUID  mesh[kLevels], material[kLevels];
+    float     from[kLevels] = {}, density[kLevels] = {};
+    float     refScale = 1.0f, parentYScale = 1.0f, hysteresis = 0.0f, drawDistanceSq = 0.0f;
+    glm::vec3 camera = glm::vec3(0.0f);   // the camera the levels are chosen from (the extract's)
+    std::vector<FoliageGpuJob> jobs;
+};
+
 class RenderWorld {
 public:
     void clear();
@@ -533,6 +564,11 @@ public:
     std::vector<SkinnedRenderObject> skinnedObjects;
     // Storage behind RenderObject::instanceBlock (foliage clusters); empty without foliage.
     std::vector<InstanceBlock>       instanceBlocks;
+    // Foliage the backend draws on the GPU (see FoliageGpuLayer). foliageGpuWanted and foliageGpuEligible are the
+    // backend's: they survive clear() (the stores it can draw, by identity; FoliageExtract asks with the address).
+    std::vector<FoliageGpuLayer>     foliageGpu;
+    bool                             foliageGpuWanted = false;
+    std::unordered_set<const FoliageStore*> foliageGpuEligible;
     std::vector<LightData>           lights;
     std::vector<DecalData>           decals;
     std::vector<UIRenderObject>      uiObjects;

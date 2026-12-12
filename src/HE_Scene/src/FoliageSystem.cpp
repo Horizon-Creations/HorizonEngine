@@ -43,7 +43,7 @@ namespace
     // `local` is the scatter in generation order, terrain-local. Counting sort by
     // grid cell, stable, so inside a bucket the scatter's own order survives. O(N)
     // time, one transient array of cell ids; the result is the only copy kept.
-    std::shared_ptr<const FoliageStore> sortIntoBuckets(const std::vector<glm::mat4>& local,
+    std::shared_ptr<const FoliageStore> sortIntoBuckets(const std::vector<glm::mat4>& local, const std::vector<glm::uvec4>& pose,
                                                         float sizeX, float sizeZ, float bucketSize)
     {
         auto store = std::make_shared<FoliageStore>();
@@ -79,9 +79,14 @@ namespace
         for (size_t c = 0; c < cellCount; ++c) start[c + 1] += start[c];
 
         store->local.resize(n);
+        store->pose.resize(n);
         std::vector<uint32_t> cursor(start.begin(), start.end() - 1);
         for (size_t i = 0; i < n; ++i)
-            store->local[cursor[cellOf[i]]++] = local[i];
+        {
+            const uint32_t to = cursor[cellOf[i]]++;
+            store->local[to] = local[i];
+            store->pose[to]  = pose[i];
+        }
 
         for (size_t c = 0; c < cellCount; ++c)
         {
@@ -154,6 +159,8 @@ namespace
         // bucket sort below. Transient — only the sorted copy lives on in the store.
         std::vector<glm::mat4> local;
         local.reserve(static_cast<size_t>(count));
+        std::vector<glm::uvec4> pose;
+        pose.reserve(static_cast<size_t>(count));
 
         const float halfX = sizeX * 0.5f;
         const float halfZ = sizeZ * 0.5f;
@@ -220,17 +227,21 @@ namespace
             // translate, rotate about Y, scale. Rotating and scaling never touch the
             // translation column, so the world matrix is this one with its position
             // moved by `origin` — bit for bit what `translate(origin + local)` gave.
+            // Yaw and scale as the store keeps them (16 bytes per plant, FoliagePose): the matrix is built from the
+            // quantized values, so the GPU path, which rebuilds it from the 16 bytes, draws the same plant.
+            const uint32_t yawQ = FoliagePose::yawBits(rotY), scaleQ = FoliagePose::scaleBits(scale);
             glm::mat4 m = glm::translate(glm::mat4(1.f), glm::vec3(lx, ly, lz));
-            m = glm::rotate(m, rotY, glm::vec3(0.f, 1.f, 0.f));
-            m = glm::scale(m, glm::vec3(scale));
+            m = glm::rotate(m, FoliagePose::yawOf(yawQ), glm::vec3(0.f, 1.f, 0.f));
+            m = glm::scale(m, glm::vec3(FoliagePose::scaleOf(scaleQ)));
             local.push_back(m);
+            pose.push_back({ glm::floatBitsToUint(lx), glm::floatBitsToUint(ly), glm::floatBitsToUint(lz), yawQ | (scaleQ << 16) });
 
             const glm::vec3 worldPos = origin + glm::vec3(lx, ly, lz);
             m[3] = glm::vec4(worldPos, 1.0f);
             layer.cachedInstances.push_back(m);
         }
 
-        layer.store = sortIntoBuckets(local, sizeX, sizeZ, layer.bucketSize);
+        layer.store = sortIntoBuckets(local, pose, sizeX, sizeZ, layer.bucketSize);
     }
 }
 
