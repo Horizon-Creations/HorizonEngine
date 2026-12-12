@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "doctest.h"
 #include <HorizonRendering/GpuScene.h>
 #include <HorizonRendering/RenderWorld.h>
@@ -196,11 +197,13 @@ TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for un
 	m.update(w);
 	std::unordered_map<HE::UUID, HE::GpuMeshEntry> cache{ { HE::UUID{ 1, 1 }, { 0, 36, 0, 0 } },
 	                                                     { HE::UUID{ 1, 2 }, { 36, 6, 24, 0 } } };   // {1,3} not uploaded yet
-	const HE::GpuSceneMirror::MeshLookup lookup = [&](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material) {
+	std::unordered_set<uint64_t> materialLate{ 3 };   // mesh {1,3}'s material is not resident when the mesh is
+	const HE::GpuSceneMirror::MeshLookup lookup = [&](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
 		const auto it = cache.find(id);
 		if (it == cache.end()) return false;
 		e = it->second;
-		material = HE::UUID{ 7, id.lo };   // each mesh its own material
+		coming   = materialLate.count(id.lo) > 0;
+		material = coming ? HE::UUID{} : HE::UUID{ 7, id.lo };   // each mesh its own material
 		return true;
 	};
 	m.resolveMeshes(lookup);
@@ -223,6 +226,14 @@ TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for un
 	m.resolveMeshes(lookup);
 	CHECK(m.meshes()[c].firstIndex == 42);
 	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);
+	CHECK(m.meshes()[c].materialId == 0u);   // its material still loading
+	m.resolveMeshes(lookup);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).empty());
+	materialLate.clear();                     // the material arrives
+	m.resolveMeshes(lookup);
+	CHECK(m.meshes()[c].materialId != 0u);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);
+	CHECK(m.meshesMatch(lookup));
 
 	m.invalidateMesh(HE::UUID{ 1, 2 });   // sculpt: dropped, then uploaded at a new place
 	cache.erase(HE::UUID{ 1, 2 });

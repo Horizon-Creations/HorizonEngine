@@ -139,22 +139,28 @@ TEST_CASE("ContentManager::canReload: a mesh on disk can come back after an unlo
 
 // gpu-driven step 5: a streamed mesh is parsed on the load worker and registers only once its material and that
 // material's base texture are in; the peek a renderer uses never loads, and asks for a missing file once.
-TEST_CASE("ContentManager: an async mesh arrives parsed and with its material and texture")
+TEST_CASE("ContentManager: an async mesh arrives parsed and with its materials and their textures")
 {
 	TempContentDir dir;
 	TextureAsset tex; tex.type = HE::AssetType::Texture; tex.name = "t"; tex.path = "t.hasset";
 	tex.width = 2; tex.height = 2; tex.channels = 4; tex.data = std::vector<uint8_t>(16, 0x55);
 	MaterialAsset mat; mat.type = HE::AssetType::Material; mat.name = "m"; mat.path = "m.hasset";
 	mat.texturePaths = { "t.hasset" };
+	TextureAsset gtex = tex; gtex.name = "g"; gtex.path = "g.hasset";
+	MaterialAsset smat = mat; smat.name = "s"; smat.path = "s.hasset";   // a section's own, with a graph texture
+	smat.texturePaths.clear();
+	smat.graphTexturePaths = { "g.hasset" };
 	StaticMeshAsset mesh; mesh.type = HE::AssetType::StaticMesh; mesh.name = "quad"; mesh.path = "quad.hasset";
 	mesh.materialPath = "m.hasset";
 	mesh.vertices = { 0,0,0, 1,0,0, 1,1,0, 0,1,0 };
 	mesh.indices  = { 0,1,2, 0,2,3 };
-	mesh.sections = { { 0, 3, "", {} }, { 3, 3, "m.hasset", {} } };
+	mesh.sections = { { 0, 3, "", {} }, { 3, 3, "s.hasset", {} } };
 	{
 		ContentManager w(dir.path.string());
 		REQUIRE(w.saveAsset(tex));
 		REQUIRE(w.saveAsset(mat));
+		REQUIRE(w.saveAsset(gtex));
+		REQUIRE(w.saveAsset(smat));
 		REQUIRE(w.saveAsset(mesh));
 	}
 	auto pump = [](ContentManager& cm, auto done) {
@@ -174,6 +180,8 @@ TEST_CASE("ContentManager: an async mesh arrives parsed and with its material an
 	// Registered together with what it draws with.
 	CHECK(cm.isLoaded("m.hasset"));
 	CHECK(cm.isLoaded("t.hasset"));
+	CHECK(cm.isLoaded("s.hasset"));
+	CHECK(cm.isLoaded("g.hasset"));
 	const StaticMeshAsset* a = cm.getStaticMesh(got);
 	REQUIRE(a);
 

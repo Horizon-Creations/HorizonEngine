@@ -1797,12 +1797,28 @@ bool ContentManager::meshDepsReady(const AsyncResult& r)
 	if (it != m_loadInterest.end() && it->second->stale()) return true;
 	const LoadRequester who = it != m_loadInterest.end() ? it->second->snapshot() : LoadRequester::from({});
 	const StaticMeshAsset& mesh = *r.mesh;
-	bool pending = false;
-	const MaterialAsset* mat = getMaterial(residentOrRequest(mesh.materialId, mesh.materialPath, &pending, who));
-	if (!mat) return !pending;
-	const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
-	const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-	return getTexture(residentOrRequest(texId0, texPath0, &pending, who)) || !pending;
+	// Every material the mesh draws with (its own and each section's) and every texture those sample: the base
+	// texture and the graph's project textures. Each is resident, or loading (wait), or never coming (go anyway).
+	bool ready = true;
+	const auto need = [&](HE::UUID id, const std::string& path) {
+		bool pending = false;
+		const HE::UUID got = residentOrRequest(id, path, &pending, who);
+		if (got == HE::UUID{} && pending) ready = false;
+		return got;
+	};
+	const auto material = [&](HE::UUID id, const std::string& path) {
+		const MaterialAsset* mat = getMaterial(need(id, path));
+		if (!mat) return;
+		need(mat->textureIds.empty() ? HE::UUID{} : mat->textureIds[0], mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0]);
+		const size_t n = std::max(mat->graphTextureIds.size(), mat->graphTexturePaths.size());
+		for (size_t i = 0; i < n; ++i)
+			need(i < mat->graphTextureIds.size() ? mat->graphTextureIds[i] : HE::UUID{},
+			     i < mat->graphTexturePaths.size() ? mat->graphTexturePaths[i] : std::string{});
+	};
+	material(mesh.materialId, mesh.materialPath);
+	for (const MeshSection& sec : mesh.sections)
+		if (!sec.materialPath.empty() || sec.materialId != HE::UUID{}) material(sec.materialId, sec.materialPath);
+	return ready;
 }
 
 // ─── isAsyncPending ───────────────────────────────────────────────────────────

@@ -51,16 +51,35 @@ void GpuSceneMirror::resolveMeshes(const MeshLookup& lookup)
 	{
 		GpuMeshEntry e;
 		HE::UUID material;
-		if (lookup(m_meshUuid[m], e, material))
+		bool coming = false;
+		if (lookup(m_meshUuid[m], e, material, coming))
 		{
 			e.resident   = 1;
 			e.materialId = materialIdOf(material);
-			m_meshes[m] = e;
+			m_meshes[m]  = e;
 			m_touchedMeshes.push_back(m);
+			if (coming) m_meshMaterialPending.push_back(m);
 		}
 		else m_meshPending[keep++] = m;
 	}
 	m_meshPending.resize(keep);
+	// shortcut: a mesh whose material never comes (missing file) is asked every frame, one cache lookup; drop it after
+	// the ContentManager's failed-load answer if a scene has many.
+	keep = 0;
+	for (const uint32_t m : m_meshMaterialPending)
+	{
+		if (!m_meshes[m].resident) continue;   // dropped (sculpt): back in m_meshPending
+		GpuMeshEntry e;
+		HE::UUID material;
+		bool coming = false;
+		if (lookup(m_meshUuid[m], e, material, coming) && material != HE::UUID{})
+		{
+			m_meshes[m].materialId = materialIdOf(material);
+			m_touchedMeshes.push_back(m);
+		}
+		else if (coming) m_meshMaterialPending[keep++] = m;
+	}
+	m_meshMaterialPending.resize(keep);
 	rangesOf(m_touchedMeshes, sizeof(GpuMeshEntry), m_dirty[Meshes]);
 }
 
@@ -79,7 +98,8 @@ bool GpuSceneMirror::meshesMatch(const MeshLookup& lookup) const
 	{
 		GpuMeshEntry e;
 		HE::UUID material;
-		const bool known = lookup(m_meshUuid[m], e, material);
+		bool coming = false;
+		const bool known = lookup(m_meshUuid[m], e, material, coming);
 		if (known) { e.resident = 1; e.materialId = m_materialIds.count(material) ? m_materialIds.at(material) : 0u; }
 		if (known ? m_meshes[m] == e : !m_meshes[m].resident) continue;
 		HE_LOG_ERROR(RHI, "GpuScene verify: mesh %zu is %s in the table, %s in the cache (first index %u / %u)", m,

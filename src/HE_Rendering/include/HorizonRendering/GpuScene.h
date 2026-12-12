@@ -158,8 +158,9 @@ namespace HE
 
 		// The mesh table (step 5). After update(): every mesh id not yet resident is asked of `lookup` (the backend's
 		// mesh cache, which must not load anything); what it knows becomes resident and goes into dirtyRanges(Meshes).
-		// `material` = the mesh's own material asset ({} = none known).
-		using MeshLookup = std::function<bool(const HE::UUID&, GpuMeshEntry&, HE::UUID& material)>;
+		// `material` = the mesh's own material asset when resident; `materialComing` = it names one that is not resident
+		// yet (the mesh is asked again each frame until it is).
+		using MeshLookup = std::function<bool(const HE::UUID&, GpuMeshEntry&, HE::UUID& material, bool& materialComing)>;
 		HE_RENDERING_API void resolveMeshes(const MeshLookup& lookup);
 		// A mesh the backend dropped (sculpt): not resident until resolveMeshes() finds it again.
 		HE_RENDERING_API void invalidateMesh(const HE::UUID& id);
@@ -206,6 +207,7 @@ namespace HE
 		std::vector<GpuMeshEntry> m_meshes;       // index = mesh id; [0] = none
 		std::vector<HE::UUID>     m_meshUuid;     // index = mesh id
 		std::vector<uint32_t>     m_meshPending;  // ids not resident yet
+		std::vector<uint32_t>     m_meshMaterialPending;   // resident, own material not yet
 		std::vector<uint32_t>     m_touchedMeshes;
 		std::vector<GpuMaterialEntry> m_materials;   // index = material id; [0] = none
 		std::vector<HE::UUID>     m_materialUuid;

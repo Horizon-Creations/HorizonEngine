@@ -11292,14 +11292,18 @@ void VulkanRenderer::uploadGpuScene()
         HE_LOG_ERROR(RHI, "VulkanRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
                      static_cast<unsigned long long>(m_renderWorld.walkSerial));
     // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
-    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material) {
+    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
         const auto it = m_meshCache.find(id);
         if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
         e.firstIndex = it->second.geo.firstIndex();
         e.indexCount = it->second.indexCount;
         e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
         if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+        {
             material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
+            if (material != HE::UUID{} && !m_contentManager->isLoaded(material)) material = HE::UUID{};
+            coming = material == HE::UUID{} && (m->materialId != HE::UUID{} || !m->materialPath.empty());
+        }
         return true;
     };
     m_gpuScene.resolveMeshes(cached);
