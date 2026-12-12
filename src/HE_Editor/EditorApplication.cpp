@@ -7220,6 +7220,22 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		smc.meshAssetId  = s_dumpSkinMesh;
 		smc.boneMatrices = { glm::mat4(1.0f), glm::mat4(1.0f) };
 		reg.emplace<SkeletalMeshComponent>(e, smc);
+		// HE_DUMP_SKINFLOOR=1: a floor under the column and a static box beside it, the witness of the skinned shadow
+		// (the box's shadow is the control, the column's has to follow its pose).
+		if (const char* sf = std::getenv("HE_DUMP_SKINFLOOR"); sf && std::atoi(sf) > 0)
+		{
+			auto addBox = [&](const char* name, glm::vec3 pos, glm::vec3 scale)
+			{
+				auto b = m_editorWorld->createEntity(name);
+				TransformComponent btc;
+				btc.position = pos;
+				btc.scale    = scale;
+				reg.emplace<TransformComponent>(b, btc);
+				reg.emplace<MeshComponent>(b, MeshComponent{ HE::kDefaultCubeMeshId });
+			};
+			addBox("DumpSkinFloor", glm::vec3(4.0f, -0.25f, -6.0f), glm::vec3(16.0f, 0.5f, 16.0f));
+			addBox("DumpSkinControl", glm::vec3(1.0f, 0.75f, -6.0f), glm::vec3(0.8f, 1.5f, 0.8f));
+		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
 	}
 

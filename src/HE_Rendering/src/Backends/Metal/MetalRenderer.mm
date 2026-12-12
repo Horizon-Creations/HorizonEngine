@@ -750,6 +750,31 @@ kernel void hizReduceKernel(texture2d<float, access::read>  src [[texture(0)]],
 	dst.write(float4(m), gid);
 }
 
+// gpu-driven step 9: skinnedVertex's blend once a frame, written in the VertexIn layout every depth-only pass reads
+// (shadow views, SSAO pre-pass, velocity). One thread per vertex; the palette holds 128 matrices like skinnedVertex's.
+kernel void skinVertices(uint vid [[thread_position_in_grid]],
+                         const device VertexIn* verts       [[buffer(0)]],
+                         const device uint4*    boneIds     [[buffer(1)]],
+                         const device float4*   boneWeights [[buffer(2)]],
+                         const device float4x4* boneMats    [[buffer(3)]],
+                         device VertexIn*       outVerts    [[buffer(4)]],
+                         constant uint&         count       [[buffer(5)]])
+{
+    if (vid >= count) return;
+    const uint4  ids  = min(boneIds[vid], uint4(127));
+    const float4 wgts = boneWeights[vid];
+    const float4x4 skin = wgts.x * boneMats[ids.x] + wgts.y * boneMats[ids.y]
+                        + wgts.z * boneMats[ids.z] + wgts.w * boneMats[ids.w];
+    const float3x3 s3 = float3x3(skin[0].xyz, skin[1].xyz, skin[2].xyz);
+    const float3 n = s3 * float3(verts[vid].normal);
+    const float  l = length(n);
+    VertexIn o;
+    o.position = packed_float3((skin * float4(float3(verts[vid].position), 1.0)).xyz);
+    o.normal   = packed_float3(l > 0.0 ? n / l : n);
+    o.uv       = verts[vid].uv;
+    outVerts[vid] = o;
+}
+
 // Linear blend-skinning vertex shader. Bone matrices arrive in a dedicated buffer
 // (buffer 4) so they are not limited by the 4 KB setVertexBytes ceiling.
 // Outputs the same VSOut as vertexMain so fragmentMain is reused unchanged.
@@ -1644,6 +1669,20 @@ vertex VelOut velocityVertexFoliage(uint vid [[vertex_id]], uint iid [[instance_
 	o.position = u.mvpJitter * p;
 	o.clipNow  = u.mvpNow  * p;
 	o.clipPrev = u.mvpPrev * p;
+	return o;
+}
+
+// A skinned mesh (gpu-driven step 9): this frame's posed vertices at buffer 0, last frame's at buffer 6 (skinVertices).
+vertex VelOut velocityVertexSkinned(uint vid [[vertex_id]],
+                                    const device VertexIn* verts     [[buffer(0)]],
+                                    constant VelocityUniforms& u     [[buffer(1)]],
+                                    const device VertexIn* prevVerts [[buffer(6)]])
+{
+	VelOut o;
+	const float4 p = float4(float3(verts[vid].position), 1.0);
+	o.position = u.mvpJitter * p;
+	o.clipNow  = u.mvpNow  * p;
+	o.clipPrev = u.mvpPrev * float4(float3(prevVerts[vid].position), 1.0);
 	return o;
 }
 
@@ -7976,6 +8015,9 @@ void MetalRenderer::Shutdown()
 	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
 	if (m_folCullPso) { CFBridgingRelease(m_folCullPso); m_folCullPso = nullptr; }
+	if (m_skinPso) { CFBridgingRelease(m_skinPso); m_skinPso = nullptr; }
+	if (m_skinVelocityPipeline) { CFBridgingRelease(m_skinVelocityPipeline); m_skinVelocityPipeline = nullptr; }
+	m_skin.release();
 	if (m_folShadowPipeline) { CFBridgingRelease(m_folShadowPipeline); m_folShadowPipeline = nullptr; }
 	ReleaseHiZ();
 	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
@@ -8816,6 +8858,9 @@ void MetalRenderer::CreateScenePipeline()
 			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexFoliage"];
 			if (id<MTLRenderPipelineState> vf = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
 				m_folVelocityPipeline = (void*)CFBridgingRetain(vf);   // GPU foliage (step 8); optional as the one above
+			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexSkinned"];
+			if (id<MTLRenderPipelineState> vs = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
+				m_skinVelocityPipeline = (void*)CFBridgingRetain(vs);  // skinned (step 9); without it they report the camera's motion
 
 			// Temporal resolve: LDR in, LDR out, no depth (its own pass).
 			MTLRenderPipelineDescriptor* taaDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -9411,6 +9456,10 @@ void MetalRenderer::EnsureShadowResources()
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageCullKernel"])
 			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
 				m_folCullPso = (void*)CFBridgingRetain(p);
+		// Skinned meshes posed once a frame (step 9). Optional: without it they cast no shadow, as before.
+		if (id<MTLFunction> fn = [lib newFunctionWithName:@"skinVertices"])
+			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
+				m_skinPso = (void*)CFBridgingRetain(p);
 		idesc.vertexFunction = [lib newFunctionWithName:@"vertexShadowFoliage"];
 		if (id<MTLRenderPipelineState> p = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
 			m_folShadowPipeline = (void*)CFBridgingRetain(p);
@@ -9535,7 +9584,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	const bool wantCsm   = m_renderWorld.shadow.enabled && !giOwnsSun;
 	const bool wantLocal = m_renderWorld.shadow.localLayerCount > 0 && m_localShadowTex;
 	// Nothing to cast: no objects, and no tile landscape either (its ground casts into every layer, below).
-	if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active)) return;
+	if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active && m_skin.items.empty())) return;
 	RefineObjectBounds();
 	const int cascades    = wantCsm ? std::clamp(m_renderWorld.shadow.cascadeCount, 1, kCsmCascades) : 0;
 	const int localLayers = wantLocal
@@ -10218,6 +10267,36 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					      indirectBufferOffset:(v * S + s) * 20];
 				}
 			}
+			// Skinned meshes (step 9): their posed vertices (PrepareSkinGpu) through the plain depth pipeline. Not culled per
+			// view: the mesh's bounds do not hold the pose, and a pose-blind cull would drop a limb's shadow. A local light's
+			// own entity casts nothing into its layers, as for the meshes above.
+			if (!m_skin.items.empty())
+			{
+				if (boundPipeline != m_shadowPipeline)
+				{
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowPipeline];
+					boundPipeline = m_shadowPipeline;
+				}
+				id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
+				for (const SkinGpu::Item& it : m_skin.items)
+				{
+					const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+					if (!obj.castsShadow || (sv.skip != kNoOwnerEntity && obj.entityId == sv.skip)) continue;
+					UnlitUniforms u;
+					u.mvp = lightClip * obj.transform;
+					[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
+					[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+					static const RenderSection kWhole;
+					const size_t nSec = obj.sections.empty() ? 1 : obj.sections.size();
+					for (size_t si = 0; si < nSec; ++si)
+					{
+						const MtlIndexRange range = SectionIndexRange(obj.sections.empty() ? kWhole : obj.sections[si], it.mesh->indexCount);
+						if (range.count == 0) continue;
+						[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:range.count indexType:MTLIndexTypeUInt32
+						               indexBuffer:(__bridge id<MTLBuffer>)it.mesh->indexBuf indexBufferOffset:range.offset];
+					}
+				}
+			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
 			// depth in the G-buffer, wrong by metres far from the origin, and that is right now (MetalLandscape::encode, the
@@ -10520,6 +10599,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		RetireGIObject(m_giInstanceMeshBuf);   m_giInstanceMeshBuf    = nullptr;
 		m_giMeshResources.clear();
 		m_giUniqueBlas.clear();
+		for (void* b : m_skin.blas) RetireGIObject(b);
+		m_skin.blas.clear();
 		RetireGIObject(m_giSwNodeBuf);     m_giSwNodeBuf     = nullptr;
 		RetireGIObject(m_giSwTriBuf);      m_giSwTriBuf      = nullptr;
 		RetireGIObject(m_giSwInstanceBuf); m_giSwInstanceBuf = nullptr;
@@ -10551,8 +10632,11 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	RetireGIObject(m_giInstanceMeshBuf);     m_giInstanceMeshBuf      = nullptr;
 	m_giMeshResources.clear();
 	m_giUniqueBlas.clear();
+	// Last frame's skinned BLAS go once the frames in flight are done with them (step 9).
+	for (void* b : m_skin.blas) RetireGIObject(b);
+	m_skin.blas.clear();
 	// A tile landscape with no mesh on it is still a scene: its height clipmap is the one instance.
-	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;
+	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid() && m_skin.items.empty()) return;
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -10725,6 +10809,45 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			}
 			break;
 		}
+		// Skinned meshes (step 9): a BLAS per object from its posed vertices (PrepareSkinGpu), built this frame in the
+		// encoder below, before the TLAS (a pose is another one every frame; a refit would save the allocation, not the
+		// work). Their vertex address in the mesh-pointer table is absolute: bit 63 of the offset marks the item's index.
+		struct SkinBuild { id<MTLAccelerationStructure> blas; MTLPrimitiveAccelerationStructureDescriptor* desc; id<MTLBuffer> scratch; };
+		std::vector<SkinBuild> skinBuilds;
+		constexpr uint64_t kSkinMark = 1ull << 63;
+		for (size_t k = 0; k < m_skin.items.size(); ++k)
+		{
+			const SkinGpu::Item& it = m_skin.items[k];
+			SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+			if (!obj.castsShadow || !casterFilter.keeps(obj) || it.mesh->indexCount < 3) continue;
+			MTLAccelerationStructureTriangleGeometryDescriptor* geom = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
+			geom.vertexBuffer       = (__bridge id<MTLBuffer>)SkinOut();
+			geom.vertexBufferOffset = (NSUInteger)it.outOff;
+			geom.vertexStride       = sizeof(float) * 8;
+			geom.vertexFormat       = MTLAttributeFormatFloat3;
+			geom.indexBuffer        = (__bridge id<MTLBuffer>)it.mesh->indexBuf;
+			geom.indexType          = MTLIndexTypeUInt32;
+			geom.triangleCount      = (NSUInteger)(it.mesh->indexCount / 3);
+			geom.opaque             = YES;
+			MTLPrimitiveAccelerationStructureDescriptor* desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+			desc.geometryDescriptors = @[ geom ];
+			const MTLAccelerationStructureSizes sz = [device accelerationStructureSizesWithDescriptor:desc];
+			id<MTLAccelerationStructure> blas = [device newAccelerationStructureWithSize:sz.accelerationStructureSize];
+			id<MTLBuffer> scratch = [device newBufferWithLength:std::max((NSUInteger)1, sz.buildScratchBufferSize) options:MTLResourceStorageModePrivate];
+			if (!blas || !scratch) continue;
+			skinBuilds.push_back({ blas, desc, scratch });
+			m_skin.blas.push_back((void*)CFBridgingRetain(blas));
+			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
+			uniqueBlas.push_back(blas);
+			uniqueMeshBufs.emplace_back(kSkinMark | k, 0);
+			instanceTransform.push_back(obj.transform);
+			glm::vec3 albedo, emissive;
+			float metallic, roughness;
+			giInstanceShading(obj, m_contentManager, albedo, emissive, metallic, roughness);
+			instanceBaseColor.push_back(glm::vec4(albedo, metallic));
+			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
+			instanceLandIndex.push_back(-1);
+		}
 		if (uniqueBlas.empty()) return;
 
 		const NSUInteger count = (NSUInteger)instanceBlasIndex.size();
@@ -10778,6 +10901,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		                                              options:MTLResourceStorageModePrivate];
 		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 		id<MTLAccelerationStructureCommandEncoder> enc = [cmdBuf accelerationStructureCommandEncoder];
+		for (const SkinBuild& b : skinBuilds)
+			[enc buildAccelerationStructure:b.blas descriptor:b.desc scratchBuffer:b.scratch scratchBufferOffset:0];
 		// The TLAS build reads every referenced BLAS; Metal does not auto-track
 		// residency through acceleration structures the way it does for directly
 		// bound buffers, so each one must be explicitly declared used.
@@ -10814,7 +10939,16 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			id<MTLBuffer> vb = (__bridge id<MTLBuffer>)m_geoVB, ib = (__bridge id<MTLBuffer>)m_geoIB;
 			if (!vb || !ib) complete = false;
 			else
-				for (const auto& [vOff, iOff] : uniqueMeshBufs) ptrs.push_back({ vb.gpuAddress + vOff, ib.gpuAddress + iOff });
+				for (const auto& [vOff, iOff] : uniqueMeshBufs)
+				{
+					if (vOff & kSkinMark)
+					{
+						const SkinGpu::Item& it = m_skin.items[static_cast<size_t>(vOff & ~kSkinMark)];
+						ptrs.push_back({ ((__bridge id<MTLBuffer>)SkinOut()).gpuAddress + it.outOff,
+						                 ((__bridge id<MTLBuffer>)it.mesh->indexBuf).gpuAddress });
+					}
+					else ptrs.push_back({ vb.gpuAddress + vOff, ib.gpuAddress + iOff });
+				}
 			if (complete && !ptrs.empty())
 			{
 				id<MTLBuffer> pb = [device newBufferWithBytes:ptrs.data()
@@ -10829,6 +10963,11 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 					m_giInstanceMeshBuf = (void*)CFBridgingRetain(imb);
 					m_giMeshResources.push_back((__bridge void*)vb);
 					m_giMeshResources.push_back((__bridge void*)ib);
+					if (!skinBuilds.empty())
+					{
+						m_giMeshResources.push_back(SkinOut());
+						for (const SkinGpu::Item& it : m_skin.items) m_giMeshResources.push_back(it.mesh->indexBuf);
+					}
 				}
 			}
 		}
@@ -11025,7 +11164,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	// raster pass, and covers ALL objects, not just casters, since every shaded
 	// pixel needs a shadow value, not just occluders).
 	CullCameraObjects();
-	if (!CameraHasGeometry() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
+	if (!CameraHasGeometry() && !m_renderWorld.tileLandscapeBounds.isValid() && m_skin.items.empty()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 	// Raster matrix is the camera's reversed-Z one (near 1, far 0, like every
@@ -11162,6 +11301,29 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			const GIPosUniformsCPU u{ viewProjRaster * parent, parent };
 			[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		});
+		// Skinned meshes (step 9): their posed vertices, so a character's pixels get its own shadow value, not the one of
+		// whatever stands behind it.
+		if (!m_skin.items.empty())
+		{
+			[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
+			id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
+			static const RenderSection kWhole;
+			for (const SkinGpu::Item& it : m_skin.items)
+			{
+				const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+				const GIPosUniformsCPU u{ viewProjRaster * obj.transform, obj.transform };
+				[genc setVertexBuffer:posed offset:it.outOff atIndex:0];
+				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
+				const size_t nSec = obj.sections.empty() ? 1 : obj.sections.size();
+				for (size_t si = 0; si < nSec; ++si)
+				{
+					const MtlIndexRange range = SectionIndexRange(obj.sections.empty() ? kWhole : obj.sections[si], it.mesh->indexCount);
+					if (range.count == 0) continue;
+					[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:range.count indexType:MTLIndexTypeUInt32
+					                indexBuffer:(__bridge id<MTLBuffer>)it.mesh->indexBuf indexBufferOffset:range.offset];
+				}
+			}
+		}
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
 		[genc endEncoding];
@@ -11631,6 +11793,7 @@ MetalRenderer::ResolveSkeletalMesh(const HE::UUID& assetId)
 
 	GpuSkeletalMesh mesh;
 	mesh.indexCount  = static_cast<int>(asset->indices.size());
+	mesh.vertexCount = static_cast<int>(vertexCount);
 	mesh.localBounds = HE::AABB::fromPositions(asset->vertices.data(), vertexCount);
 	mesh.vertexBuf  = (void*)CFBridgingRetain(
 		[device newBufferWithBytes:interleaved.data()
@@ -16567,10 +16730,10 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height), &m_editorCamera);
 	// (a tile landscape is geometry too: with one, the pass runs for the ground alone)
-	if (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active) return;
+	if (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active && m_skin.items.empty()) return;
 	RefineObjectBounds();
 	CullCameraObjects();
-	if (!CameraHasGeometry() && !m_landscapeProvider) return;
+	if (!CameraHasGeometry() && !m_landscapeProvider && m_skin.items.empty()) return;
 	}
 
 	EnsureSSAOTargets(width, height);
@@ -16765,6 +16928,33 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				         indexBufferOffset:0
 				            indirectBuffer:aoArgs
 				      indirectBufferOffset:size_t(b) * 20];
+		}
+		// Skinned meshes (step 9): their posed vertices through the plain pre-pass pipeline, so a character occludes and
+		// is occluded like the meshes.
+		if (!m_skin.items.empty())
+		{
+			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plainPipeline];
+			id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
+			static const RenderSection kWhole;
+			for (const SkinGpu::Item& it : m_skin.items)
+			{
+				const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+				if (!obj.contributesAO) continue;
+				SSAOPosUniforms u;
+				u.mvp       = viewProj * obj.transform;
+				u.modelView = view * obj.transform;
+				u.model     = obj.transform;
+				[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
+				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+				const size_t nSec = obj.sections.empty() ? 1 : obj.sections.size();
+				for (size_t si = 0; si < nSec; ++si)
+				{
+					const MtlIndexRange range = SectionIndexRange(obj.sections.empty() ? kWhole : obj.sections[si], it.mesh->indexCount);
+					if (range.count == 0) continue;
+					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:range.count indexType:MTLIndexTypeUInt32
+					               indexBuffer:(__bridge id<MTLBuffer>)it.mesh->indexBuf indexBufferOffset:range.offset];
+				}
+			}
 		}
 		// The GPU foliage (step 8); the MRT form has no twin (PrepareFoliageGpu keeps foliage on the CPU with it).
 		if (!mrt)
@@ -17461,7 +17651,7 @@ void MetalRenderer::DestroyLdrTarget()
 // construction: it only ever reads positions.
 void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 {
-	if (!TemporalActive() || !m_velocityTex || (!CameraHasGeometry() && !m_landscapeProvider)) return;
+	if (!TemporalActive() || !m_velocityTex || (!CameraHasGeometry() && !m_landscapeProvider && m_skin.items.empty())) return;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 
 	MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -17583,6 +17773,35 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		const VelocityUniformsCPU u{ viewProjJit * parent, viewProjClean * parent, m_taaPrevViewProj * parent };
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	});
+	// Skinned meshes (step 9): this frame's posed vertices against last frame's, and last frame's model, so a limb's own
+	// motion is in the velocity as well as the camera's. First seen (or a mesh of another size) = the pose of now.
+	// HE_TAA_SKINVEL=0 leaves them out (the negative control of the HE_DUMP_SKINTEST witness, as on Vulkan).
+	static const bool s_noSkinVel = [] { const char* e = std::getenv("HE_TAA_SKINVEL"); return e && *e == '0'; }();
+	if (m_skinVelocityPipeline && !m_skin.items.empty() && !s_noSkinVel)
+	{
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_skinVelocityPipeline];
+		id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
+		static const RenderSection kWhole;
+		for (const SkinGpu::Item& it : m_skin.items)
+		{
+			const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+			const auto pv = m_skin.prev.find(obj.entityId);
+			const bool known = pv != m_skin.prev.end() && pv->second.verts == it.mesh->vertexCount && pv->second.buf;
+			const VelocityUniformsCPU u{ viewProjJit * obj.transform, viewProjClean * obj.transform,
+			                             m_taaPrevViewProj * (known ? pv->second.transform : obj.transform) };
+			[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
+			[enc setVertexBuffer:(known ? (__bridge id<MTLBuffer>)pv->second.buf : posed) offset:(known ? pv->second.off : it.outOff) atIndex:6];
+			[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+			const size_t nSec = obj.sections.empty() ? 1 : obj.sections.size();
+			for (size_t si = 0; si < nSec; ++si)
+			{
+				const MtlIndexRange range = SectionIndexRange(obj.sections.empty() ? kWhole : obj.sections[si], it.mesh->indexCount);
+				if (range.count == 0) continue;
+				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:range.count indexType:MTLIndexTypeUInt32
+				               indexBuffer:(__bridge id<MTLBuffer>)it.mesh->indexBuf indexBufferOffset:range.offset];
+			}
+		}
+	}
 	// The tile landscape's ground stands still; the camera's own motion is its velocity.
 	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, m_taaPrevViewProj);
 	[enc endEncoding];
@@ -18780,18 +18999,29 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 		const GpuSkeletalMesh* smesh = ResolveSkeletalMesh(obj.meshAssetId);
 		if (!smesh) continue;
 
-		// Upload bone matrices for this object — allocate a temporary buffer so
-		// each object gets its own range (the encoder retains it until GPU
-		// completion). One buffer serves every section of the object.
-		const int boneCount = static_cast<int>(
-		    std::min(obj.boneMatrices.size(), static_cast<size_t>(kMaxBones)));
-		std::fill(boneScratch.begin(), boneScratch.end(), glm::mat4(1.0f));
-		if (boneCount > 0)
-			std::copy_n(obj.boneMatrices.begin(), boneCount, boneScratch.begin());
-
-		id<MTLBuffer> boneBuf = [device newBufferWithBytes:boneScratch.data()
-		                                            length:kMaxBones * sizeof(glm::mat4)
-		                                           options:MTLResourceStorageModeShared];
+		// The palette PrepareSkinGpu uploaded for this object (step 9), else one of its own: a buffer per object so each
+		// gets its own range (the encoder retains it until GPU completion). One buffer serves every section of the object.
+		const size_t objIdx = static_cast<size_t>(&obj - m_renderWorld.skinnedObjects.data());
+		const auto item = std::find_if(m_skin.items.begin(), m_skin.items.end(),
+		                               [&](const SkinGpu::Item& it) { return it.obj == objIdx; });
+		id<MTLBuffer> boneBuf = nil;
+		NSUInteger    boneOff = 0;
+		if (item != m_skin.items.end())
+		{
+			boneBuf = (__bridge id<MTLBuffer>)item->bones;
+			boneOff = item->bonesOff;
+		}
+		else
+		{
+			const int boneCount = static_cast<int>(
+			    std::min(obj.boneMatrices.size(), static_cast<size_t>(kMaxBones)));
+			std::fill(boneScratch.begin(), boneScratch.end(), glm::mat4(1.0f));
+			if (boneCount > 0)
+				std::copy_n(obj.boneMatrices.begin(), boneCount, boneScratch.begin());
+			boneBuf = [device newBufferWithBytes:boneScratch.data()
+			                              length:kMaxBones * sizeof(glm::mat4)
+			                             options:MTLResourceStorageModeShared];
+		}
 
 		// One draw per material slot — or one over the whole mesh when the
 		// extractor left no table (a one-section asset, a whole-mesh override).
@@ -18826,7 +19056,7 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 			[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->boneIdBuf  offset:0 atIndex:2];
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->boneWgtBuf offset:0 atIndex:3];
-			[encoder setVertexBuffer:boneBuf                                   offset:0 atIndex:4];
+			[encoder setVertexBuffer:boneBuf                                   offset:boneOff atIndex:4];
 			[encoder setFragmentTexture:(__bridge id<MTLTexture>)texPtr atIndex:0];
 			[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 			                    indexCount:range.count
@@ -21811,6 +22041,75 @@ void MetalRenderer::DrawFoliageCamera(void* encPtr, void* pipeline, bool aoOnly,
 	}
 }
 
+void MetalRenderer::SkinGpu::release()
+{
+	for (void* b : out) if (b) CFBridgingRelease(b);
+	for (void* b : blas) if (b) CFBridgingRelease(b);
+	*this = SkinGpu{};
+}
+
+void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
+{
+	SkinGpu& K = m_skin;
+	K.items.clear();
+	// Last frame's posed copies stay where they are (another out[] slot) for the velocity pass.
+	K.prev.swap(K.cur);
+	K.cur.clear();
+	if (!m_skinPso || m_renderWorld.skinnedObjects.empty()) { K.prev.clear(); return; }
+	++K.frame;
+	const uint32_t slot = static_cast<uint32_t>(K.frame % 3);
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+
+	constexpr size_t kMaxBones = 128;
+	size_t total = 0;
+	for (size_t i = 0; i < m_renderWorld.skinnedObjects.size(); ++i)
+	{
+		const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[i];
+		const GpuSkeletalMesh* m = ResolveSkeletalMesh(obj.meshAssetId);
+		if (!m || m->vertexCount <= 0 || !m->vertexBuf) continue;
+		SkinGpu::Item it;
+		it.obj = i; it.mesh = m; it.outOff = total;
+		total += (size_t(m->vertexCount) * 32 + 255) & ~size_t(255);
+		// The palette padded to 128 with identity, as skinnedVertex has always read it.
+		auto* dst = static_cast<glm::mat4*>(UploadTransient(kMaxBones * sizeof(glm::mat4), it.bones, it.bonesOff));
+		if (!dst) continue;
+		const size_t n = std::min(obj.boneMatrices.size(), kMaxBones);
+		for (size_t b = 0; b < kMaxBones; ++b) dst[b] = b < n ? obj.boneMatrices[b] : glm::mat4(1.0f);
+		K.items.push_back(it);
+	}
+	if (K.items.empty() || total == 0) return;
+	if (K.cap[slot] < total)
+	{
+		if (K.out[slot]) CFBridgingRelease(K.out[slot]);
+		const size_t cap = total + total / 2;
+		id<MTLBuffer> b = [device newBufferWithLength:cap options:MTLResourceStorageModePrivate];
+		if (!b) { K.out[slot] = nullptr; K.cap[slot] = 0; K.items.clear(); return; }
+		b.label = @"HE skinned vertices";
+		K.out[slot] = (void*)CFBridgingRetain(b);
+		K.cap[slot] = cap;
+	}
+
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
+	enc.label = @"SkinVertices";
+	[enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_skinPso];
+	id<MTLBuffer> out = (__bridge id<MTLBuffer>)K.out[slot];
+	for (const SkinGpu::Item& it : K.items)
+	{
+		const uint32_t count = static_cast<uint32_t>(it.mesh->vertexCount);
+		[enc setBuffer:(__bridge id<MTLBuffer>)it.mesh->vertexBuf  offset:0 atIndex:0];
+		[enc setBuffer:(__bridge id<MTLBuffer>)it.mesh->boneIdBuf  offset:0 atIndex:1];
+		[enc setBuffer:(__bridge id<MTLBuffer>)it.mesh->boneWgtBuf offset:0 atIndex:2];
+		[enc setBuffer:(__bridge id<MTLBuffer>)it.bones offset:it.bonesOff atIndex:3];
+		[enc setBuffer:out offset:it.outOff atIndex:4];
+		[enc setBytes:&count length:sizeof(count) atIndex:5];
+		[enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+		const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+		K.cur[obj.entityId] = SkinGpu::Prev{ K.out[slot], it.outOff, it.mesh->vertexCount, obj.transform };
+	}
+	[enc endEncoding];
+}
+
 void MetalRenderer::FoliageGpu::release()
 {
 	if (camera.args) CFBridgingRelease(camera.args);
@@ -22943,6 +23242,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		const bool sceneWork = isPrimary && (m_captureOnly || !(m_sceneHidden && m_viewportReqW > 0 && m_viewportReqH > 0));
 		m_cameraPrefixOnGpu = false;   // set below for this frame's scene work only
 		m_fol.active = false;          // likewise the GPU foliage (PrepareFoliageGpu)
+		m_skin.items.clear();          // and the posed skinned meshes (PrepareSkinGpu)
 		if (sceneWork)
 		{
 			// Shadow cascades MUST be fit with the SAME aspect the scene pass uses
@@ -22973,6 +23273,8 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				// Step 8: the foliage layers the walk handed to the GPU, and their camera cull (a compute encoder, before
 				// every pass that draws them).
 				if (m_world) PrepareFoliageGpu((__bridge void*)cmdBuf);
+				// Step 9: the skinned meshes posed once for every pass after this one.
+				if (m_world) PrepareSkinGpu((__bridge void*)cmdBuf);
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver

@@ -243,9 +243,31 @@ private:
 		void* boneWgtBuf = nullptr; // id<MTLBuffer>, float4 per vertex (blend weights)
 		void* indexBuf   = nullptr; // id<MTLBuffer>, uint32 triangle indices
 		int   indexCount = 0;
+		int   vertexCount = 0;
 		void* texture    = nullptr; // id<MTLTexture>, base color (nullptr = none)
 		HE::AABB localBounds;
 	};
+	// Skinned meshes posed once a frame (gpu-driven step 9): skinVertices writes each one's vertices in the VertexIn
+	// layout into out[slot], which the depth-only passes draw through their static pipelines (shadow views, the SSAO
+	// pre-pass) and the velocity pass reads together with last frame's copy. The scene pass keeps skinnedVertex and
+	// reads the same bone upload. PrepareSkinGpu, right after the frame's walk.
+	struct SkinGpu
+	{
+		struct Item { size_t obj = 0; const GpuSkeletalMesh* mesh = nullptr; size_t outOff = 0;
+		              void* bones = nullptr; size_t bonesOff = 0; };
+		struct Prev { void* buf = nullptr; size_t off = 0; int verts = 0; glm::mat4 transform{ 1.0f }; };
+		std::vector<Item> items;                          // this frame's, obj = index into skinnedObjects
+		std::unordered_map<uint32_t, Prev> prev, cur;     // by entity: last frame's posed copy (velocity)
+		void*    out[3] = {}; size_t cap[3] = {};         // id<MTLBuffer> (private), one per frame in flight
+		std::vector<void*> blas;                          // retained: this frame's GI BLAS per posed mesh (EncodeGIAccelBuild)
+		uint64_t frame = 0;
+		void release();
+	};
+	SkinGpu m_skin;
+	void* m_skinPso             = nullptr;   // id<MTLComputePipelineState>, skinVertices
+	void* m_skinVelocityPipeline = nullptr;  // velocityVertexSkinned
+	void PrepareSkinGpu(void* cmdBuf);
+	void* SkinOut() const { return m_skin.out[m_skin.frame % 3]; }
 
 	void CreateTarget(SDL_Window* sdlWin, WindowTarget& out);
 	void DestroyTarget(WindowTarget& target);
