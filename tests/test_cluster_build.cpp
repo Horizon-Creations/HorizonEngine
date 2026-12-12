@@ -268,12 +268,30 @@ TEST_CASE("ClusterBuild: written into the mesh file, kept by a re-save; a mesh w
 }
 
 // Size and speed on a mesh of about a million triangles (step 11's acceptance: <= 20 B per source triangle before
-// compression; the 10M build target is measured with HE_CLUSTER_BENCH=7, see the step doc).
+// compression; the 10M build target is measured with HE_CLUSTER_BENCH=9 HE_CLUSTER_BENCH_COPIES=2, see the step doc).
 TEST_CASE("ClusterBuild: bytes per source triangle on a 1.3M-triangle mesh")
 {
 	const char* env = std::getenv("HE_CLUSTER_BENCH");
+#ifdef NDEBUG
 	const int level = env ? std::atoi(env) : 8;   // 8: 1.31M triangles
-	const StaticMeshAsset mesh = icosphere(level);
+#else
+	const int level = env ? std::atoi(env) : 7;   // a Debug build: 328k triangles, the same layout costs
+#endif
+	StaticMeshAsset mesh = icosphere(level);
+	// HE_CLUSTER_BENCH_COPIES=n: n spheres side by side in one mesh (two level-9 spheres = 10.5M triangles).
+	if (const char* copies = std::getenv("HE_CLUSTER_BENCH_COPIES"))
+	{
+		const StaticMeshAsset one = mesh;
+		for (int k = 1; k < std::atoi(copies); ++k)
+		{
+			const uint32_t base = static_cast<uint32_t>(mesh.vertices.size() / 3);
+			for (size_t i = 0; i < one.vertices.size(); i += 3)
+				mesh.vertices.insert(mesh.vertices.end(), { one.vertices[i] + 3.0f * float(k), one.vertices[i + 1], one.vertices[i + 2] });
+			mesh.normals.insert(mesh.normals.end(), one.normals.begin(), one.normals.end());
+			mesh.uvs.insert(mesh.uvs.end(), one.uvs.begin(), one.uvs.end());
+			for (uint32_t i : one.indices) mesh.indices.push_back(i + base);
+		}
+	}
 	const auto t0 = std::chrono::steady_clock::now();
 	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
 	const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

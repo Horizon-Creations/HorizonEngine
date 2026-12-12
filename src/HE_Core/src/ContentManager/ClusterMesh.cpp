@@ -11,7 +11,8 @@ namespace
 	// f32 posOrigin[3], f32 posStep, u32 groupCount, Group[groupCount], u32 clusterCount, Cluster[clusterCount],
 	// u32 pageCount, then per page u32 size + bytes. Group and Cluster are written field by field (no padding;
 	// a cluster's section is a u16 and its vertex and triangle counts are u8, as clusterlod's 128 caps allow).
-	constexpr uint32_t kVersion = 1;
+	// Version 2: local indices packed to 7 bits.
+	constexpr uint32_t kVersion = 2;
 
 	template<typename T> void put(std::vector<uint8_t>& b, const T& v)
 	{
@@ -97,8 +98,8 @@ void ClusterMesh::vertex(const Cluster& c, uint32_t v, float pos[3], float norma
 
 void ClusterMesh::triangle(const Cluster& c, uint32_t t, uint32_t out[3]) const
 {
-	const uint8_t* p = pages[c.page].data() + c.offset + vertexBytes(c) + t * 3;
-	out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+	const uint8_t* p = pages[c.page].data() + c.offset + vertexBytes(c);
+	for (uint32_t k = 0; k < 3; ++k) out[k] = readBits(p, uint64_t(t * 3 + k) * 7u, 7u);
 }
 
 std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm)
@@ -191,11 +192,15 @@ bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out)
 		if (c.group >= groupCount || c.page >= pageCount) return false;
 		if (c.refined >= static_cast<int32_t>(groupCount) || c.refined < -1) return false;
 		for (uint8_t w : c.bits) if (w > 24) return false;
-		const uint64_t end = uint64_t(c.offset) + ClusterMesh::vertexBytes(c) + uint64_t(c.triangleCount) * 3;
+		if (c.vertexCount > 128) return false;
+		const uint64_t end = uint64_t(c.offset) + ClusterMesh::vertexBytes(c) + ClusterMesh::triangleBytes(c);
 		if (end > cm.pages[c.page].size()) return false;
-		const uint8_t* t = cm.pages[c.page].data() + c.offset + ClusterMesh::vertexBytes(c);
-		for (uint32_t i = 0; i < c.triangleCount * 3; ++i)
-			if (t[i] >= c.vertexCount) return false;
+		for (uint32_t t = 0; t < c.triangleCount; ++t)
+		{
+			uint32_t idx[3];
+			cm.triangle(c, t, idx);
+			if (idx[0] >= c.vertexCount || idx[1] >= c.vertexCount || idx[2] >= c.vertexCount) return false;
+		}
 	}
 	out = std::move(cm);
 	return true;

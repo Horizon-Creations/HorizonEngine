@@ -21,7 +21,8 @@
 //     position x, y, z   bits[0..2] each, grid units from the cluster's origin
 //     u, v               bits[3..4] each, UV grid units from the cluster's uvOrigin
 //     normal             2 x kClusterNormalBits, octahedral
-//   padding to 4 B, then triangleCount x 3 B local vertex indices, padding to 4 B.
+//   padding to 4 B, then triangleCount x 3 local vertex indices of 7 bits each (a cluster has
+//   at most 128 vertices), LSB first, padding to 4 B.
 // Positions and UVs sit on ONE grid per mesh (posOrigin + q * posStep, uv = q * uvStep),
 // and each cluster stores only as many bits as its own extent on that grid needs. A
 // vertex two clusters share decodes to the same floats in both, so a cut has no cracks.
@@ -72,6 +73,7 @@ struct ClusterMesh
 	}
 	// Bytes of the vertex stream (padded to 4); the triangles follow it.
 	static uint32_t vertexBytes(const Cluster& c) { return ((c.vertexCount * vertexBits(c) + 31u) / 32u) * 4u; }
+	static uint32_t triangleBytes(const Cluster& c) { return ((c.triangleCount * 21u + 31u) / 32u) * 4u; }
 
 	// Cluster c's vertex v (object space) and triangle t (local indices).
 	HE_API void vertex(const Cluster& c, uint32_t v, float pos[3], float normal[3], float uv[2]) const;

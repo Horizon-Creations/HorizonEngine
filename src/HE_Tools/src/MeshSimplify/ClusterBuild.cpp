@@ -188,7 +188,7 @@ HE::ClusterMesh build(const StaticMeshAsset& mesh)
 		for (uint32_t c : groupClusters[gi])
 		{
 			layout(c);
-			groupBytes += HE::ClusterMesh::vertexBytes(out.clusters[c]) + ((raw[c].indices.size() + 3) & ~size_t(3));
+			groupBytes += HE::ClusterMesh::vertexBytes(out.clusters[c]) + HE::ClusterMesh::triangleBytes(out.clusters[c]);
 		}
 		if (!out.pages.back().empty() && out.pages.back().size() + groupBytes > HE::kClusterPageBytes) out.pages.emplace_back();
 		const uint32_t page = static_cast<uint32_t>(out.pages.size() - 1);
@@ -212,8 +212,10 @@ HE::ClusterMesh build(const StaticMeshAsset& mesh)
 				put(bytes, bit, o[0], HE::kClusterNormalBits);
 				put(bytes, bit, o[1], HE::kClusterNormalBits);
 			}
-			bytes.insert(bytes.end(), localTris.begin(), localTris.begin() + static_cast<std::ptrdiff_t>(raw[c].indices.size()));
-			bytes.resize((bytes.size() + 3) & ~size_t(3), 0);
+			const size_t triStart = bytes.size();
+			bytes.resize(triStart + HE::ClusterMesh::triangleBytes(dst), 0);
+			bit = uint64_t(triStart) * 8;
+			for (size_t i = 0; i < raw[c].indices.size(); ++i) put(bytes, bit, localTris[i], 7u);
 		}
 	}
 	if (sections.size() > 65535) tooWide = true;   // the record's section index is a u16

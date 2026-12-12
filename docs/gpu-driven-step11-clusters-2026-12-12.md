@@ -10,7 +10,7 @@ Mac. Nothing renders clusters yet: that is step 12.
   section, page + offset, counts) and pages of at most 128 KB. A group never straddles a page; pages are ordered
   coarsest level first, so every section's roots are in page 0. Per vertex: position on one mesh-wide grid
   (2^18 steps over the largest extent, 0.04 mm at 10 m), UV on one mesh-wide grid (1/16384), each stored with only the
-  bits the cluster's own extent needs; octahedral normal 2 x 10 bits. Local indices 8 bit. Shared vertices decode to
+  bits the cluster's own extent needs; octahedral normal 2 x 10 bits. Local indices 7 bit (at most 128 vertices). Shared vertices decode to
   identical floats in every cluster, so a cut has no cracks. `encode/decodeClusterMesh` (decode bounds-checks every
   index and range), `clusterMeshSource`, `ClusterMesh::selected` (the cut rule).
 - **Chunk** `HAsset::CHUNK_CLOD`, optional tail chunk, no version bump. `StaticMeshAsset::clusters` holds it verbatim;
@@ -35,10 +35,11 @@ Mac. Nothing renders clusters yet: that is step 12.
 
 | Source triangles | DAG triangles | Clusters | Pages | Bytes | B / source triangle | Build |
 |---|---|---|---|---|---|---|
-| 1.31M | 2.62M | 21429 | 205 | 26.1 MB | **19.93** (target <= 20) | 1.6 s |
-| 5.24M | 10.48M | 85833 | 777 | 100 MB | 19.08 | 6.3 s, 1.19 GB peak |
+| 1.31M | 2.62M | 21429 | 196 | 25.1 MB | **19.19** (target <= 20) | 1.6 s |
+| 10.49M (two level-9 spheres, `HE_CLUSTER_BENCH=9 HE_CLUSTER_BENCH_COPIES=2`) | 20.96M | 171701 | 1427 | 186 MB | 17.70 | **13.1 s** (target < 60 s), 2.3 GB peak |
 
-  10M source triangles extrapolate to about 13 s (target < 60 s); not run (the generator's edge map is the limit).
+  A Debug build runs the size case on 328k triangles (the 1.3M generator is slow there); not timed, no Debug build here.
+  The 20 B check is float-heavy third-party output: other compilers may land elsewhere (headroom 0.8 B).
 - Real seamed meshes (Präsi foliage, disconnected leaf cards): FirA 70.6k triangles 36.6 B, island_tree_01_a 42.5k
   45.8 B, tree_small_02_a 42.7k 43.1 B per triangle (still smaller than their raw geometry chunks: 2.6 vs 4.3 MB). Cards
   simplify poorly (small clusters, sloppy fallback); foliage keeps its own path (step 8).
