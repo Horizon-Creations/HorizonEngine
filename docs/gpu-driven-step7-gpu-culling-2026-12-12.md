@@ -314,10 +314,28 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 
 ## Handoff
 
+**Done (Mac):** Metal 7a-7d, Vulkan/MoltenVK 7a-7e incl. Hi-Z. GL 4.1 keeps the CPU path by plan
+(`docs/gpu-driven-analyse-2026-12-08.md` line 168: no compute in 4.1). Default stays `HE_GPU_CULL=0`.
+
+Where:
+* Metal: `instanceCullKernel` `MetalRenderer.mm:537`, `EncodeCameraHiZ` :21140, `EncodeCameraGpuCull` :21231.
+* Vulkan: `shaders/inst_cull.comp`, `shaders/hiz_reduce.comp`; `VulkanRenderer.cpp` `EncodeShadowMap` :11104,
+  `encodeInstanceCull` :11894, `updateCameraGpuBuckets` :12007, `cullCameraRing` :12099, `encodeCameraHiZ` :12132;
+  rings in `VulkanRenderer.h` (`CullRing`, `kCullRings = 5`, `HiZ`).
+* Shared: `FrameCull::cullCamera(..., first, extra)` / `cullPast` (`FrameCull.h:122`, :126).
+
+Verified: game witness on both backends with `HE_GPU_CULL_VERIFY=1` (counts equal, no MISMATCH), pixel A/B as
+listed above, `he_tests` cull/rendergraph/gpu/foliage/instancing filter green (178 cases), perf on scene d (above).
+Not verified: a moving camera on hardware with Hi-Z (history-independent by construction); the cause of Vulkan's
+GPU-vs-CPU pixel diffs (isolated to SSAO pre-pass + scene pass, cause likely rounding/order, not proven); anything
+on Windows, D3D11, D3D12, GL 4.5 or a non-Apple Vulkan driver.
+
+PC gaps (Hive step 20): D3D11, D3D12 and GL 4.5 have no GPU cull at all (CPU path); Vulkan's routes have only run on
+MoltenVK; `drawIndirectFirstInstance` missing means CPU path (logged once). The Vulkan route is a net GPU loss in
+scene d on MoltenVK; on a desktop GPU it needs its own measurement.
+
 Next steps in order:
-1. Vulkan 7a-7d are done (shadow incl. local layers, every camera pass, Hi-Z); Metal is done (7a-7d). On Vulkan the
-   GPU route costs +0.8 ms GPU in scene d (about 0.2 the shadow cull, the rest the camera passes' indirect draws) and
-   is a net loss there while the frame is GPU-bound: cut that before `HE_GPU_CULL=1` becomes Vulkan's default.
-2. GL 4.1 stays on the CPU path by plan (`docs/gpu-driven-analyse-2026-12-08.md` line 168: macOS-GL 4.1 and Software
-   keep RenderSorter/GeometryPass; no compute in 4.1).
-3. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after the backends match pixels and the CPU gate holds.
+1. Step 8 (foliage and landscape in the GPU path): clusters, sections and landscape are `cpuPrefix` today.
+2. Cut Vulkan's +0.8 ms GPU (0.2 shadow cull, the rest the camera passes' indirect draws) before `HE_GPU_CULL=1`
+   becomes Vulkan's default.
+3. Flip the default only after the backends match pixels and the CPU gate holds on each.

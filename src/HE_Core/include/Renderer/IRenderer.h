@@ -677,7 +677,8 @@ public:
     // construction: the image with it on is identical to the image with it
     // off, only the draw/visible counts drop (FrameGpuStats::occlusionCulled).
     // Implemented by the OpenGL and Metal backends (HorizonRendering::
-    // OcclusionCuller); the others ignore it for now. Off by default.
+    // OcclusionCuller); Vulkan uses it for the GPU Hi-Z of HE_GPU_CULL=1 only;
+    // the others ignore it for now. Off by default.
     struct OcclusionCullingSettings
     {
         bool enabled = false;
