@@ -310,6 +310,19 @@ public:
     // the caller then treats the variant as absent and cross-compiles.
     static bool spirvFromBytes(const std::string& bytes, std::vector<uint32_t>& out);
 
+    // GPU-driven step 6: the material's fragment (forward or G-buffer GLSL) with heTex0/heTexP0..3 read from the bindless
+    // texture array through the material table (GpuMaterialEntry::textures) instead of bound per draw. The draw passes
+    // its material id and its mesh's material id as a push constant (HeBindlessDraw). Empty = the material reads
+    // something that is not one of its own 2D textures (texture arrays, landscape weights, RVT, UI backdrop): classic.
+    // The result goes through fragment()/fragmentClustered() like any source, under its own hash.
+    static std::string bindlessSource(const std::string& glsl);
+    static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
+    static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
+    static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table
+    static constexpr int kMetalBindlessArgBufferIndex  = 8;   // fragment buffer: the texture array's argument buffer
+    static constexpr int kMetalBindlessTableBufferIndex = 9;
+    static constexpr int kMetalBindlessDrawBufferIndex  = 10; // HeBindlessDraw { material, meshMaterial }
+
     // Deferred lighting-resolve fragment: built from the SAME kLightingPreamble as every
     // material fragment and shades by calling heLitP on the G-buffer attributes — there
     // is deliberately no second shading implementation (docs/deferred-renderer-plan.md

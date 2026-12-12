@@ -7305,6 +7305,11 @@ void MetalRenderer::Initialize(HE::Window* window)
 #endif
 		g.bindless           = [device argumentBuffersSupport] == MTLArgumentBuffersTier2;
 		g.bindlessTextures   = g.bindless ? 500000u : 0u;   // tier 2: 500 000 textures per argument buffer (Apple's limits table)
+		{
+			const char* e = std::getenv("HE_BINDLESS_MATERIALS");
+			m_bindlessMaterials = g.bindless && e && *e == '1';
+			if (m_bindlessMaterials) HE_LOG_INFO(RHI, "%s", "MetalRenderer: bindless material textures on (HE_BINDLESS_MATERIALS=1)");
+		}
 		g.meshShader         = metal3;
 		g.unifiedMemory      = [device hasUnifiedMemory];
 		g.cpuVisibleVram     = g.unifiedMemory;
@@ -7478,6 +7483,9 @@ void MetalRenderer::Shutdown()
 	}
 	m_matMailbox.reset();
 	m_materialPipelinePending.clear();
+	// The cross-compile queue: a job still on it holds its own library and the closed box, so it ends harmlessly.
+	if (m_matCrossQueue) { CFBridgingRelease(m_matCrossQueue); m_matCrossQueue = nullptr; }
+	m_bgShaderLib.reset();
 	m_matBuildScheduled = m_matBuildFinished = 0;
 	for (auto& [k, pso] : m_materialPipelineCache) if (pso) CFBridgingRelease(pso);
 	m_materialPipelineCache.clear();
@@ -7927,6 +7935,7 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 		m_gpuScene.resolveMaterials(mats);
 		if (m_extractor.verify() && !m_gpuScene.materialsMatch(mats))
 			HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU material table differs from the material assets");
+		if (m_bindlessMaterials) UpdateBindlessTextures();
 	}
 	id<MTLBlitCommandEncoder> blit = nil;
 	size_t moved = 0;
@@ -7976,6 +7985,84 @@ void MetalRenderer::ReleaseGpuScene()
 		m_gpuSceneCap[t]  = 0;
 	}
 	m_gpuScene = HE::GpuSceneMirror{};
+	if (m_bindlessMaterials)
+		HE_LOG_INFO(RHI, "MetalRenderer: %llu draws took the bindless material variant", static_cast<unsigned long long>(m_bindlessDraws));
+	if (m_bindlessArgBuf) CFBridgingRelease(m_bindlessArgBuf);
+	m_bindlessArgBuf = nullptr;
+	m_bindlessArgCap = 0;
+	m_bindlessTex.clear();
+	for (auto& [b, n] : m_bindlessRetired) CFBridgingRelease(b);
+	m_bindlessRetired.clear();
+}
+
+void MetalRenderer::UpdateBindlessTextures()
+{
+	HE_PROFILE_SCOPE_N("Metal::BindlessTextures");
+	for (auto it = m_bindlessRetired.begin(); it != m_bindlessRetired.end();)
+		if (--it->second <= 0) { CFBridgingRelease(it->first); it = m_bindlessRetired.erase(it); }
+		else ++it;
+	const std::vector<HE::UUID>& uuids = m_gpuScene.textureUuids();
+	const size_t need = std::max<size_t>(uuids.size(), 1);
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	if (need > m_bindlessArgCap || !m_bindlessArgBuf)
+	{
+		// Grown by doubling; the old buffer stays alive for the frames that may still read it.
+		const size_t cap = std::max<size_t>(need * 2, 1024);
+		id<MTLBuffer> b = [device newBufferWithLength:cap * sizeof(MTLResourceID) options:MTLResourceStorageModeShared];
+		if (!b) return;
+		b.label = @"HE bindless material textures";
+		if (m_bindlessArgBuf) m_bindlessRetired.push_back({ m_bindlessArgBuf, 4 });   // frames: more than a drawable pool can keep in flight
+		m_bindlessArgBuf = (void*)CFBridgingRetain(b);
+		m_bindlessArgCap = cap;
+		m_bindlessTex.assign(cap, nullptr);   // every slot written again below
+	}
+	auto* ids = static_cast<MTLResourceID*>([(__bridge id<MTLBuffer>)m_bindlessArgBuf contents]);
+	// shortcut: every slot is looked up each frame (one cache find per texture the scene names); keep a dirty list
+	// from resolveMaterials if a scene names tens of thousands.
+	for (size_t i = 0; i < need; ++i)
+	{
+		// Only what is resident: a texture of an unloaded cell is not brought back for a slot nobody draws with.
+		void* t = i == 0 || !m_contentManager->isLoaded(uuids[i]) ? nullptr : ResolveGraphTexture(uuids[i], {});
+		if (!t) t = m_dummyTexture;   // white, as an empty classic slot
+		if (t == m_bindlessTex[i]) continue;
+		ids[i] = ((__bridge id<MTLTexture>)t).gpuResourceID;
+		m_bindlessTex[i] = t;
+	}
+}
+
+void MetalRenderer::BindBindlessForEncoder(void* encoderPtr)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encoderPtr;
+	using MSL = HE::MaterialShaderLibrary;
+	const size_t n = std::min(m_gpuScene.textureUuids().size(), m_bindlessTex.size());
+	std::vector<id<MTLResource>> used;
+	used.reserve(n + 1);
+	for (size_t i = 0; i < std::max<size_t>(n, 1); ++i)
+		if (m_bindlessTex[i]) used.push_back((__bridge id<MTLTexture>)m_bindlessTex[i]);
+	if (!used.empty())
+		[enc useResources:used.data() count:used.size() usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+	[enc setFragmentBuffer:(__bridge id<MTLBuffer>)m_bindlessArgBuf offset:0 atIndex:MSL::kMetalBindlessArgBufferIndex];
+	[enc setFragmentBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Materials] offset:0
+	               atIndex:MSL::kMetalBindlessTableBufferIndex];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:1];
+}
+
+bool MetalRenderer::BindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
+{
+	if (!m_bindlessMaterials || !m_bindlessArgBuf || !m_gpuSceneBufs[HE::GpuSceneMirror::Materials]) return false;
+	const auto& mats   = m_gpuScene.materials();
+	const auto& meshes = m_gpuScene.meshes();
+	const uint32_t meshId  = m_gpuScene.meshIdFind(mesh);
+	const uint32_t meshMat = meshId < meshes.size() ? meshes[meshId].materialId : 0u;
+	const uint32_t mat     = material != HE::UUID{} ? m_gpuScene.materialIdFind(material) : meshMat;
+	if (mat == 0 || mat >= mats.size()) return false;
+	const uint32_t f = mats[mat].flags;
+	const auto cls = static_cast<HE::GpuMaterialClass>(f & HE::kMatClassMask);
+	if (!(f & HE::kMatResident) || (cls != HE::GpuMaterialClass::Opaque && cls != HE::GpuMaterialClass::Masked)) return false;
+	ids[0] = mat;
+	ids[1] = meshMat;
+	return true;
 }
 
 void MetalRenderer::ReleaseRibbonBuffers()
@@ -10634,8 +10721,11 @@ bool MetalRenderer::ResolveMaterialTexture(const HE::UUID& materialId, void*& ou
 
 	const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
 	const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-	void* retained = uploadMetalTextureReleasing(m_contentManager, (__bridge id<MTLDevice>)m_device,
-		m_contentManager->resolveTextureRef(texId0, texPath0));
+	// The texture as the graph cache holds it (the same upload, keyed by the asset's id once resident), with a retain of
+	// this cache's own: a material's base texture and a graph or bindless slot naming the same asset share one GPU copy.
+	const HE::UUID tid = texId0 != HE::UUID{} ? texId0 : m_contentManager->idForPath(texPath0);
+	void* retained = tid != HE::UUID{} ? ResolveGraphTexture(tid, {}) : ResolveGraphTexture({}, texPath0);
+	if (retained) CFRetain(retained);
 
 	m_materialTexCache.emplace(materialId, retained);
 	outTex = retained;
@@ -15737,13 +15827,47 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 }
 
 // With `pending` the Metal half runs in the background (see the header): null with
+// GLSL → MSL for a material pipeline: the shared vertex (or the graph's WPO one, the instanced form of either) and the
+// fragment, the clustered heLitP variant for forward PSOs (`clustered`) with the plain one as its fallback (`warn` says
+// so). Any thread, as long as each thread brings its own `lib` (its caches are not shared).
+static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKey, const std::string& fragGlsl,
+                                 const std::string& vertBody, bool instanced, bool clustered,
+                                 std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn)
+{
+	HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
+	using Backend = HE::MaterialShaderLibrary::Backend;
+	const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
+	const auto& v = instanced
+		? (vertBody.empty() ? lib.standardVertexInstanced(Backend::Metal) : lib.customVertexInstanced(vh, vertBody, Backend::Metal))
+		: (vertBody.empty() ? lib.standardVertex(Backend::Metal) : lib.customVertex(vh, vertBody, Backend::Metal));
+	const auto* f = &lib.fragment(fragKey, fragGlsl, Backend::Metal);
+	if (clustered)
+	{
+		const auto& fc = lib.fragmentClustered(fragKey, fragGlsl, Backend::Metal);
+		if (fc.ok) f = &fc;
+		else warn = "MetalRenderer: clustered material variant failed, using the 8-light window\n" + fc.log;
+	}
+	vertMSL = v.source; fragMSL = f->source; log = v.log + f->log;
+	return v.ok && f->ok;
+}
+
 // *pending = true means "not yet", null with *pending = false means "failed".
 void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string& fragGlsl,
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
-                                               bool blend, bool gbuffer, bool instanced, bool* pending)
+                                               bool blend, bool gbuffer, bool instanced, bool* pending,
+                                               bool bindless)
 {
 	if (pending) *pending = false;
+	// The bindless variant: the same material with its textures read through the table, under its own key. Never baked
+	// (shortcut: a packaged game cross-compiles it at runtime; bake it with the others once the switch is the default).
+	if (bindless)
+	{
+		const std::string src = HE::MaterialShaderLibrary::bindlessSource(fragGlsl);
+		if (src.empty()) return nullptr;
+		return GetOrBuildMaterialPipeline(key ^ 0xB1D1E55B1D1E5500ULL, src, vertBody, nullptr, blend, gbuffer, instanced,
+		                                  pending, false);
+	}
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
 	// not cross-compiled next to a baked plain pair (a packaged build may have no
 	// translator): the G-buffer twin simply cross-compiles, as the deferred path always
@@ -15791,30 +15915,23 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 	}
 	else
 	{
-		HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
-		// WPO materials get the graph-generated vertex; everything else the shared one.
-		// The instanced twin takes the instanced form of either.
-		const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-		const auto& v = instanced
-			? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::Metal)
-			                    : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::Metal))
-			: (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::Metal)
-			                    : m_matShaderLib.customVertex(vh, vertBody, Backend::Metal));
-		// Forward PSOs (opaque + blended) take the clustered heLitP variant —
-		// EncodeScene binds its lists on fragment buffers 4/5/6 and sets the gate;
-		// the material preview binds empty lists with the gate at 0. The G-buffer
-		// variant never shades lights. A variant that fails to compile falls back
-		// to the plain fragment (8-light window), not to a missing material.
-		const auto* f = &m_matShaderLib.fragment(fragKey, fragGlsl, Backend::Metal); // shared, cached MSL
-		if (m_forwardClustered && !gbuffer)
+		if (background)
 		{
-			const auto& fc = m_matShaderLib.fragmentClustered(fragKey, fragGlsl, Backend::Metal);
-			if (fc.ok) f = &fc;
-			else HE_LOG_WARN(RHI, "%s", ("MetalRenderer: clustered material variant failed, "
-			                             "using the 8-light window\n" + fc.log).c_str());
+			// Off the frame: the cross-compile (GLSL → SPIR-V → MSL, 3-25 ms a material) runs on the build queue with
+			// the queue's own library, then the Metal build as for a baked variant.
+			const bool clustered = m_forwardClustered && !gbuffer;
+			std::string frag = fragGlsl, vert = vertBody;
+			StartMaterialPipelineBuild(key, {}, {}, {}, false, false, blend, gbuffer,
+				[fragKey, frag, vert, instanced, clustered](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
+				                                           std::string& log, std::string& warn)
+				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn); });
+			*pending = true;
+			return nullptr;
 		}
-		vertMSL = v.source; fragMSL = f->source; log = v.log + f->log;
-		ok = v.ok && f->ok;
+		std::string warn;
+		ok = CrossCompileMaterial(m_matShaderLib, fragKey, fragGlsl, vertBody, instanced, m_forwardClustered && !gbuffer,
+		                          vertMSL, fragMSL, log, warn);
+		if (!warn.empty()) HE_LOG_WARN(RHI, "%s", warn.c_str());
 	}
 
 	if (ok && background)
@@ -15912,7 +16029,8 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 // into the mailbox, which DrainMaterialPipelines empties on the main thread.
 void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& vertMSL,
                                                const std::string& fragMSL, const std::string& fragFallbackMSL,
-                                               bool precompiled, bool bakedClustered, bool blend, bool gbuffer)
+                                               bool precompiled, bool bakedClustered, bool blend, bool gbuffer,
+                                               MaterialCrossCompile cross)
 {
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	if (!m_matMailbox) m_matMailbox = std::make_shared<MatPipelineMailbox>();
@@ -15920,8 +16038,8 @@ void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& 
 	const bool tileMode = m_deferredTileMode;
 	id<MTLBinaryArchive> arch = nil;
 	if (@available(macOS 11.0, *)) arch = (__bridge id<MTLBinaryArchive>)EnsureMaterialArchive();
-	NSString* vSrc  = [NSString stringWithUTF8String:vertMSL.c_str()];
-	NSString* fSrc  = [NSString stringWithUTF8String:fragMSL.c_str()];
+	NSString* vSrcIn = [NSString stringWithUTF8String:vertMSL.c_str()];
+	NSString* fSrcIn = [NSString stringWithUTF8String:fragMSL.c_str()];
 	NSString* fbSrc = fragFallbackMSL.empty() ? nil : [NSString stringWithUTF8String:fragFallbackMSL.c_str()];
 	m_materialPipelinePending.insert(key);
 	++m_matBuildScheduled;
@@ -15968,26 +16086,43 @@ void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& 
 		}];
 	};
 
-	[device newLibraryWithSource:vSrc options:nil completionHandler:^(id<MTLLibrary> vLib, NSError* e1)
+	void (^launch)(NSString*, NSString*, std::string) = ^(NSString* vSrc, NSString* fSrc, std::string note)
 	{
-		if (!vLib) { makePso(nil, nil, e1, {}, false); return; }
-		[device newLibraryWithSource:fSrc options:nil completionHandler:^(id<MTLLibrary> fLib, NSError* e2)
+		[device newLibraryWithSource:vSrc options:nil completionHandler:^(id<MTLLibrary> vLib, NSError* e1)
 		{
-			if (!fLib && fbSrc)
+			if (!vLib) { makePso(nil, nil, e1, {}, false); return; }
+			[device newLibraryWithSource:fSrc options:nil completionHandler:^(id<MTLLibrary> fLib, NSError* e2)
 			{
-				// The baked clustered fragment did not compile: the baked plain one
-				// still draws the material (8-light window, which stays full).
-				std::string warn = "MetalRenderer: baked clustered material variant rejected, "
-				                   "using the 8-light window: " + describe(e2);
-				[device newLibraryWithSource:fbSrc options:nil completionHandler:^(id<MTLLibrary> fLib2, NSError* e3)
+				if (!fLib && fbSrc)
 				{
-					makePso(vLib, fLib2, e3, warn, false);
-				}];
-				return;
-			}
-			makePso(vLib, fLib, e2, {}, bakedClustered);
+					// The baked clustered fragment did not compile: the baked plain one
+					// still draws the material (8-light window, which stays full).
+					std::string warn = "MetalRenderer: baked clustered material variant rejected, "
+					                   "using the 8-light window: " + describe(e2);
+					[device newLibraryWithSource:fbSrc options:nil completionHandler:^(id<MTLLibrary> fLib2, NSError* e3)
+					{
+						makePso(vLib, fLib2, e3, warn, false);
+					}];
+					return;
+				}
+				makePso(vLib, fLib, e2, note, bakedClustered);
+			}];
 		}];
-	}];
+	};
+	if (!cross) { launch(vSrcIn, fSrcIn, {}); return; }
+	if (!m_bgShaderLib) m_bgShaderLib = std::make_shared<HE::MaterialShaderLibrary>();
+	if (!m_matCrossQueue)
+		m_matCrossQueue = (void*)CFBridgingRetain(dispatch_queue_create("he.material.crosscompile", DISPATCH_QUEUE_SERIAL));
+	const std::shared_ptr<HE::MaterialShaderLibrary> lib = m_bgShaderLib;   // the queue's own: serial, never the main one
+	dispatch_async((__bridge dispatch_queue_t)m_matCrossQueue, ^{
+		std::string v, f, log, warn;
+		if (!cross(*lib, v, f, log, warn))
+		{
+			post(nil, nil, "MetalRenderer: material cross-compile failed: " + log, std::move(warn), {});
+			return;
+		}
+		launch([NSString stringWithUTF8String:v.c_str()], [NSString stringWithUTF8String:f.c_str()], warn);
+	});
 }
 
 // Main thread. Moves what Metal's compiler threads finished into the pipeline cache.
@@ -20208,6 +20343,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		void*     cMaterialPipeline      = nullptr; // forward PSO (forward-routed replay)
 		void*     cMaterialPipelineBlend = nullptr; // blended forward PSO (transparency)
 		void*     cMaterialPipelineGB    = nullptr; // G-buffer PSO (this pass)
+		void*     cMaterialPipelineGBBl  = nullptr; // its bindless variant (HE_BINDLESS_MATERIALS), null = classic
+		void*     cMaterialPipelineGBInstBl = nullptr; // the instanced one's
+		bool      bindlessBound          = false;   // BindBindlessForEncoder done on this encoder
 		// Instanced twin of the G-buffer PSO (2e), built on the first batch.
 		void*     cMaterialPipelineGBInst = nullptr; bool cMaterialGBInstTried = false;
 		bool      cMaterialPending       = false;   // a pipeline of this material is compiling: skip the draw
@@ -20234,6 +20372,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				cMaterialPipeline = nullptr;
 				cMaterialPipelineBlend = nullptr;
 				cMaterialPipelineGB = nullptr;
+				cMaterialPipelineGBBl = nullptr;
+				cMaterialPipelineGBInstBl = nullptr;
 				cMaterialPipelineGBInst = nullptr; cMaterialGBInstTried = false;
 				cMaterialPending  = false;
 				cMaterialWpo      = false;
@@ -20268,6 +20408,12 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 						{
 							cMaterialPipelineGB = GetOrBuildMaterialPipeline(
 								gbKey, gbFrag, gbVert, pre, /*blend=*/false, /*gbuffer=*/true, false, &pendGB);
+							if (m_bindlessMaterials && cMaterialPipelineGB)
+							{
+								bool pendBl = false;
+								cMaterialPipelineGBBl = GetOrBuildMaterialPipeline(
+									gbKey, gbFrag, gbVert, pre, false, /*gbuffer=*/true, false, &pendBl, /*bindless=*/true);
+							}
 							cGbKey = gbKey; cGbFrag = std::move(gbFrag); cGbVert = std::move(gbVert);
 						}
 						cMaterialPending = pendFwd || pendBlend || pendGB;
@@ -20384,8 +20530,18 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					out.forwardOpaque.push_back(std::move(t));
 					return;
 				}
+				uint32_t blIds[2] = { 0, 0 };
+				const bool bindlessDraw = (instPso ? instPso == cMaterialPipelineGBInstBl : cMaterialPipelineGBBl != nullptr)
+				                       && BindlessDrawIds(dc.materialAssetId, dc.meshAssetId, blIds);
 				void* wantPipeline = instPso ? instPso
+				                   : bindlessDraw ? cMaterialPipelineGBBl
 				                   : cMaterialPipelineGB ? cMaterialPipelineGB : defaultPipeline;
+				if (bindlessDraw)
+				{
+					if (!bindlessBound) { BindBindlessForEncoder((__bridge void*)encoder); bindlessBound = true; }
+					[encoder setFragmentBytes:blIds length:sizeof(blIds) atIndex:HE::MaterialShaderLibrary::kMetalBindlessDrawBufferIndex];
+					++m_bindlessDraws;
+				}
 				if (wantPipeline != boundPipeline)
 				{
 					[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)wantPipeline];
@@ -20483,6 +20639,12 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				                                                     /*instanced=*/true, &instPending);
 				// Still compiling: this batch is not drawn, the next one asks again.
 				if (instPending) cMaterialGBInstTried = false;
+				if (m_bindlessMaterials && cMaterialPipelineGBInst)
+				{
+					bool pendBl = false;
+					cMaterialPipelineGBInstBl = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert, nullptr, false, true,
+					                                                       /*instanced=*/true, &pendBl, /*bindless=*/true);
+				}
 #endif
 			}
 			if (instPending) continue;
@@ -20492,8 +20654,10 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				size_t instOff = 0;
 				if (UploadMvpModel(dc, viewProj, instBuf, instOff))
 				{
-					drawInstance(dc.firstInstance(), cMaterialPipelineGBInst, instBuf, instOff,
-					             (NSUInteger)instCount);
+					uint32_t ids[2];
+					void* pso = cMaterialPipelineGBInstBl && BindlessDrawIds(dc.materialAssetId, dc.meshAssetId, ids)
+					          ? cMaterialPipelineGBInstBl : cMaterialPipelineGBInst;
+					drawInstance(dc.firstInstance(), pso, instBuf, instOff, (NSUInteger)instCount);
 					continue;
 				}
 			}

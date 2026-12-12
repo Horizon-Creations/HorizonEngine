@@ -266,7 +266,32 @@ Result compileMslPinned(const std::string& glsl, Stage stage,
             // subpassInput → [[color(n)]] framebuffer fetch (tile memory on
             // Apple GPUs) instead of an input-attachment texture bind.
             o.use_framebuffer_fetch_subpasses = opts.framebufferFetchSubpasses;
+            if (opts.bindlessArgBuffer >= 0)
+            {
+                o.argument_buffers      = true;
+                o.argument_buffers_tier = spirv_cross::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
+            }
             c.set_msl_options(o);
+            if (opts.bindlessArgBuffer >= 0)
+            {
+                c.add_discrete_descriptor_set(0);
+                c.set_argument_buffer_device_address_space(1, true);
+                spirv_cross::MSLResourceBinding b{};
+                b.stage      = toExecutionModel(stage);
+                b.desc_set   = 1;
+                b.binding    = spirv_cross::kArgumentBufferBinding;
+                b.msl_buffer = static_cast<uint32_t>(opts.bindlessArgBuffer);
+                c.add_msl_resource_binding(b);
+            }
+            if (opts.pushConstantBuffer >= 0)
+            {
+                spirv_cross::MSLResourceBinding b{};
+                b.stage      = toExecutionModel(stage);
+                b.desc_set   = spirv_cross::kPushConstDescSet;
+                b.binding    = spirv_cross::kPushConstBinding;
+                b.msl_buffer = static_cast<uint32_t>(opts.pushConstantBuffer);
+                c.add_msl_resource_binding(b);
+            }
             for (const auto& [set, binding] : opts.constexprLinearSamplers)
             {
                 spirv_cross::MSLConstexprSampler s;

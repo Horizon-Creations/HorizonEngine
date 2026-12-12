@@ -9970,3 +9970,42 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 	CHECK(float((q >> 10) & 1023u) / 1023.0f == doctest::Approx(0.42f).epsilon(0.002));
 	CHECK(float(q & 1023u) / 1023.0f == doctest::Approx(0.07f).epsilon(0.01));
 }
+
+#if defined(HE_TESTS_HAVE_SHADERC)
+TEST_CASE("Bindless variant: heTex0 and project textures read through the material table, forward and G-buffer")
+{
+	// GPU-driven step 6: the rewrite drops the per-draw sampler declarations and still cross-compiles; Metal gets set 1
+	// as the argument buffer at buffer 8, the table at 9, the draw ids at 10.
+	using B = HE::MaterialShaderLibrary::Backend;
+	MaterialGraph g;
+	const int out  = g.addNode(MatNodeType::Output);
+	const int base = g.addNode(MatNodeType::TextureSample);   // heTex0
+	const int proj = g.addNode(MatNodeType::TextureSample);   // heTexP0
+	for (auto& n : g.nodes)
+		if (n.id == proj) n.s = "Textures/rock.hasset";
+	const int mul = g.addNode(MatNodeType::Multiply);
+	CHECK(g.connect(base, 0, mul, 0));
+	CHECK(g.connect(proj, 0, mul, 1));
+	CHECK(g.connect(mul, 0, out, 0));
+	const HE::MatShaderGen gen = HE::generateFragment(g);
+	REQUIRE(gen.textures.size() == 1);
+	HE::MaterialShaderLibrary lib;
+	for (const std::string* src : { &gen.glsl, &gen.glslGBuffer })
+	{
+		REQUIRE(src->find("uniform sampler2D heTex0;") != std::string::npos);
+		const std::string bl = HE::MaterialShaderLibrary::bindlessSource(*src);
+		REQUIRE_FALSE(bl.empty());
+		CHECK(bl.find("uniform sampler2D heTex") == std::string::npos);
+		const uint64_t hash = std::hash<std::string>{}(bl);
+		const auto& msl = lib.fragment(hash, bl, B::Metal);
+		REQUIRE_MESSAGE(msl.ok, msl.log);
+		CHECK(msl.source.find("[[buffer(8)]]") != std::string::npos);
+		CHECK(msl.source.find("[[buffer(9)]]") != std::string::npos);
+		CHECK(msl.source.find("[[buffer(10)]]") != std::string::npos);
+		const auto& spv = lib.fragment(hash, bl, B::SpirV);
+		CHECK_MESSAGE(spv.ok, spv.log);
+	}
+	// A texture array slot stays classic.
+	CHECK(HE::MaterialShaderLibrary::bindlessSource("#version 450\nlayout(set = 0, binding = 4) uniform sampler2DArray heTexP0;\n").empty());
+}
+#endif

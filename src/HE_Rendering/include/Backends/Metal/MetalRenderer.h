@@ -911,10 +911,15 @@ private:
 	// Moves finished async builds into m_materialPipelineCache. Main thread, top of every
 	// frame and before anything that reads or clears the cache.
 	void DrainMaterialPipelines();
-	// Starts the Metal-side build of already cross-compiled MSL. Main thread.
+	// Starts the Metal-side build of already cross-compiled MSL. Main thread. With `cross`, the MSL is made first on
+	// the serial cross-compile queue (vertMSL/fragMSL unused): a material seen for the first time costs the frame nothing.
+	using MaterialCrossCompile = std::function<bool(HE::MaterialShaderLibrary& lib, std::string& vertMSL,
+	                                                std::string& fragMSL, std::string& log, std::string& warn)>;
 	void StartMaterialPipelineBuild(uint64_t key, const std::string& vertMSL, const std::string& fragMSL,
 	                                const std::string& fragFallbackMSL, bool precompiled, bool bakedClustered,
-	                                bool blend, bool gbuffer);
+	                                bool blend, bool gbuffer, MaterialCrossCompile cross = {});
+	std::shared_ptr<HE::MaterialShaderLibrary> m_bgShaderLib;   // the cross-compile queue's own library
+	void* m_matCrossQueue = nullptr;                            // dispatch_queue_t (retained), serial
 	HE::MaterialShaderLibrary           m_matShaderLib;          // shared GLSL→MSL cross-compile + cache
 	// On-disk pipeline cache (MTLBinaryArchive): persists compiled material pipeline
 	// functions across launches so the Metal compiler doesn't re-run every start.
@@ -1098,7 +1103,8 @@ private:
 	                                 const std::string& vertBody = {},
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
-	                                 bool instanced = false, bool* pending = nullptr);
+	                                 bool instanced = false, bool* pending = nullptr,
+	                                 bool bindless = false);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);
@@ -1786,6 +1792,24 @@ private:
 	size_t m_gpuSceneCap[HE::GpuSceneMirror::TableCount]  = {};
 	void  UploadGpuScene(void* cmdBuf);
 	void  ReleaseGpuScene();
+
+	// ── Bindless material textures (gpu-driven step 6, HE_BINDLESS_MATERIALS=1) ───────────
+	// The argument buffer of the material shaders' bindless variant (MaterialShaderLibrary::bindlessSource): one
+	// MTLResourceID per dense texture id of the GPU scene (GpuSceneMirror::textureUuids), slot 0 the white default.
+	// Filled after the material table; a slot follows its texture when it is uploaded or replaced.
+	bool   m_bindlessMaterials = false;   // the switch AND tier-2 argument buffers
+	uint64_t m_bindlessDraws   = 0;       // draws that took the bindless variant (logged at shutdown)
+	void*  m_bindlessArgBuf    = nullptr; // id<MTLBuffer>, shared
+	size_t m_bindlessArgCap    = 0;       // slots
+	std::vector<void*> m_bindlessTex;     // the id<MTLTexture> each slot holds now (unretained; the caches own them)
+	std::vector<std::pair<void*, int>> m_bindlessRetired;   // grown-out buffers, released after the frames in flight
+	void  UpdateBindlessTextures();
+	// Before a bindless draw on `encoder`: the textures made resident, the argument buffer, the table and the two
+	// samplers bound. Once per encoder (the caller keeps the flag).
+	void  BindBindlessForEncoder(void* encoder);
+	// The draw's ids for a bindless pipeline: its material and its mesh's own material (fragment buffer 10).
+	// False = the material is not in the table as GPU-path (not resident, translucent or classic): draw classic.
+	bool  BindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
 
 	// ── GPU weather particles (compute simulation + vertex-pull billboards) ──
 	// A fixed camera-following rain/snow pool lives in one MTLBuffer (interleaved

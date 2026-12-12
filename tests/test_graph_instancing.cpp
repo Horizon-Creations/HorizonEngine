@@ -269,7 +269,7 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	// The forward PSO may come from the pak (no twin); the G-buffer PSO never does.
 	CHECK(mtl.find("cShBaked ? bakedMetalVariant(m_contentManager, dc.materialAssetId) : nullptr") != std::string::npos);
 	// Both loops hand the batch to drawInstance, which binds buffer 5 and draws instanceCount.
-	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), cMaterialPipeline") == 2);
+	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), ") == 2);   // the G-buffer one may pass the bindless twin
 	CHECK(countOf(mtl, "instanceCount:instCount];") == 2);
 }
 

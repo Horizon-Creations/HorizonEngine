@@ -179,6 +179,9 @@ namespace HE
 		// The texture asset behind a dense texture id ({} for 0 or unknown): what the backend's bindless table
 		// puts in that slot.
 		const std::vector<HE::UUID>& textureUuids() const { return m_textureUuid; }
+		// The dense id of an asset the tables already name, 0 if none (never adds one).
+		uint32_t materialIdFind(const HE::UUID& id) const { const auto it = m_materialIds.find(id); return it == m_materialIds.end() ? 0u : it->second; }
+		uint32_t meshIdFind(const HE::UUID& id) const     { const auto it = m_meshIds.find(id);     return it == m_meshIds.end()     ? 0u : it->second; }
 
 		// Dense ids, stable for the mirror's lifetime (grow only). The material table (step 6) replaces the
 		// material ids with its own.

@@ -23,6 +23,26 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   UI domain stay classic (Classic). Pure function, tested.
 - Metal and Vulkan upload the table with the other tables (`Metal::GpuScene`, `VulkanRenderer` GPU scene upload).
 
+- **Bindless material variant on Metal** (`HE_BINDLESS_MATERIALS=1`, default off; needs tier-2 argument buffers):
+  `MaterialShaderLibrary::bindlessSource` rewrites a material's forward or G-buffer GLSL. It drops the
+  `heTex0`/`heTexP0..3` sampler declarations and defines them as reads from `heBindlessTextures[]` (set 1, the
+  argument buffer at fragment buffer 8) indexed through the material table (binding 66 → buffer 9). The draw's
+  `{material, meshMaterial}` comes in a push constant (buffer 10). heTex0 falls back to the mesh material's base
+  texture like the classic bind. Two shared samplers sit on slots 0/1, which the variant frees: clamp for heTex0,
+  repeat for heTexP, as Metal binds them today. Materials with texture arrays, landscape weights, RVT or the UI
+  backdrop get no variant (classic). `ShaderCompiler` `MslOptions::bindlessArgBuffer/pushConstantBuffer`.
+  MetalRenderer: `UpdateBindlessTextures` (one `MTLResourceID` per dense texture id, resident textures only, white in
+  slot 0 and for anything missing; the buffer grows by doubling and the old one lives 4 more frames),
+  `BindBindlessForEncoder` (`useResources` + buffers + samplers, once per G-buffer encoder), `BindlessDrawIds`
+  (only Opaque/Masked resident materials). Wired into the deferred G-buffer pass, plain and instanced draws.
+  Forward opaque, blended and shadow draws stay classic (step 7 draws from the tables anyway).
+- **Material pipelines cross-compile off the frame** (Metal): an async build now runs GLSL → SPIR-V → MSL on a serial
+  queue with its own `MaterialShaderLibrary` (`CrossCompileMaterial`, `StartMaterialPipelineBuild(..., cross)`),
+  then the Metal build as before. A new cell's materials cost a frame 23 ms (`WarmupMaterials`) before, 0 now,
+  whether the switch is on or off. Blocking callers (material preview) still compile in place.
+- **Base texture shares the graph cache's upload** (`ResolveMaterialTexture` → `ResolveGraphTexture` by asset id, plus
+  its own retain): one GPU copy per texture asset. Witness: 446 → 443 MB.
+
 ## Verified
 
 - `test_gpu_scene`: class function, table fill (section-only material, params padded with 0, texture id ↔ uuid,
@@ -38,6 +58,21 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   `materialsMatch` passing is no evidence (it runs the same lookup right after the resolve); it catches a missed
   resolve only.
 
+- Bindless on Metal (fir witness, 700 frames, frame 650): switch on vs off pixel-identical, and off identical to the
+  step-5 shot. 2080 draws took the variant. Negative check: every slot forced to white turned the firs white (18.3 %
+  of pixels), so the textures really come through the table. Metal API validation (`MTL_DEBUG_LAYER=1`): no
+  message. Travel with two unloads and reloads, switch on: no error, 5.3k to 6.6k bindless draws.
+  `test_material_graph` "Bindless variant": forward and G-buffer GLSL rewritten and cross-compiled to MSL (buffers
+  8/9/10 present) and SPIR-V; a texture-array slot gets no variant. ctest 423/423.
+- Profile, travel 4200 frames: switch off median 8.72 ms, worst 25.7 ms; on 8.60 / 26.1 ms. All worst frames are the
+  vsync wait, and no `WarmupMaterials` or `CrossCompile` shows in any frame. `Metal::BindlessTextures` median
+  0.006 ms, 4.3 ms once when a cell's textures upload. That is the classic path's draw-time upload, moved earlier.
+- VRAM with the switch on: +36 MB at 10 s, +52 MB peak. Bindless uploads a resident material's textures when it
+  arrives, the classic path on first draw (here, loaded but not yet visible cells). Intended for a GPU-driven
+  path. Textures of unloaded cells are not brought back (resident-only slots).
+- Not verified: the editor's material preview and thumbnails after the shared base-texture cache (same upload, new
+  key); a packaged game with the switch on (it cross-compiles the variant at runtime, no baked twin yet).
+
 ## Open on Windows and the PC backends
 
 - D3D12/D3D11/GL 4.5: upload the material table (the mirror is shared code), bindless textures (D3D12 descriptor
@@ -46,11 +81,9 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 ## Handoff
 
 Next steps in order:
-1. Bindless texture table: Vulkan one update-after-bind set of `texture2D[]` sized from `GpuDrivenCaps::bindlessTextures`
-   plus shared samplers (device creation must enable the descriptor-indexing features); Metal an argument buffer
-   of textures with `useResource`. Filled from `textureUuids()` as textures become resident.
-2. Graph compiler: indexed texture access (`heTex0`/`heTexP{k}` read through the material entry) behind a switch;
-   pixel A/B switch on and off in the witness.
-3. Material pipeline builds off the frame: with the wider gate they no longer show in the travel's worst frames,
-   check again with a cell whose material is new to the run (cross-compile 11 ms each on Metal).
-4. Masked fragment path in the Metal shadow pass.
+1. Vulkan: the same variant (`bindlessSource` is shared GLSL). One update-after-bind set of `texture2D[]` sized from
+   `GpuDrivenCaps::bindlessTextures` (set 1), the two samplers and the table in a set the material pipeline layout
+   adds, push constant `{material, meshMaterial}`, the descriptor-indexing features enabled at device creation.
+   Pixel A/B on MoltenVK.
+2. Masked fragment path in the Metal shadow pass.
+3. Bake the bindless twin into the pak with the others (`MaterialShaderBake`) once the switch becomes the default.

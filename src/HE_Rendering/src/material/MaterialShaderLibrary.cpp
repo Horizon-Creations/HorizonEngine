@@ -7,6 +7,8 @@
 #include "FogVolumeShaderSource.h"
 #include <HorizonRendering/LandscapeShaderSource.h>
 #include <HorizonRendering/ClipSpace.h> // withReversedZDefine
+#include <HorizonRendering/GpuScene.h> // GpuMaterialEntry (bindlessSource)
+#include <cstddef>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
 #include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
 
@@ -3638,6 +3640,45 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragment(
     return fragmentVariant(sourceHash, glsl, backend, /*clustered=*/false);
 }
 
+std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl)
+{
+    // What reads more than a material's own 2D textures stays classic: texture arrays (their slot is a sampler2DArray),
+    // the landscape weightmap and the RVT (bound per draw from the terrain), the UI backdrop.
+    if (glsl.find("sampler2DArray heTexP") != std::string::npos || glsl.find("heLandscapeWeights") != std::string::npos
+        || glsl.find("heRvtSample(") != std::string::npos || glsl.find("heBackdrop") != std::string::npos)
+        return {};
+    std::string out = glsl;
+    const auto drop = [&out](const std::string& line) {
+        if (const size_t at = out.find(line); at != std::string::npos) out.erase(at, line.size());
+    };
+    drop("layout(set = 0, binding = 2) uniform sampler2D heTex0;\n");
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        drop("layout(set = 0, binding = " + std::to_string(4 + i) + ") uniform sampler2D heTexP" + std::to_string(i) + ";\n");
+    const size_t vpos = out.find("#version");
+    const size_t eol  = vpos == std::string::npos ? std::string::npos : out.find('\n', vpos);
+    if (eol == std::string::npos) return {};
+    static_assert(offsetof(HE::GpuMaterialEntry, textures) == 8 * sizeof(uint32_t), "heBindlessSlot reads textures at word 8");
+    static_assert(sizeof(HE::GpuMaterialEntry) == 80 * sizeof(uint32_t), "heBindlessSlot strides 80 words");
+    // heTex0 is the draw material's base texture, else its mesh's material's (what the classic draw binds at slot 0);
+    // heTexP{k} the material's graph texture k. Slot 0 of the array is white, as an empty classic slot.
+    std::string decl =
+        "#extension GL_EXT_nonuniform_qualifier : require\n"
+        "layout(set = 1, binding = 0) uniform texture2D heBindlessTextures[];\n"
+        "layout(set = 0, binding = " + std::to_string(kBindlessClampSamplerBinding) + ") uniform sampler heBindlessClamp;\n"
+        "layout(set = 0, binding = " + std::to_string(kBindlessRepeatSamplerBinding) + ") uniform sampler heBindlessRepeat;\n"
+        "layout(std430, set = 0, binding = " + std::to_string(kBindlessTableBinding) + ") readonly buffer HeMaterialTable { uint w[]; } heMaterialTable;\n"
+        "layout(push_constant) uniform HeBindlessDraw { uint material; uint meshMaterial; } heBindlessDraw;\n"
+        "uint heBindlessSlot(uint m, uint k) { return heMaterialTable.w[m * 80u + 8u + k]; }\n"
+        "uint heBindlessTex0() { uint t = heBindlessSlot(heBindlessDraw.material, 0u);\n"
+        "    return t != 0u ? t : heBindlessSlot(heBindlessDraw.meshMaterial, 0u); }\n"
+        "#define heTex0 sampler2D(heBindlessTextures[nonuniformEXT(heBindlessTex0())], heBindlessClamp)\n";
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        decl += "#define heTexP" + std::to_string(i) + " sampler2D(heBindlessTextures[nonuniformEXT(heBindlessSlot("
+                "heBindlessDraw.material, " + std::to_string(1 + i) + "u))], heBindlessRepeat)\n";
+    out.insert(eol + 1, decl);
+    return out;
+}
+
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
     uint64_t sourceHash, const std::string& glsl, Backend backend)
 {
@@ -3852,6 +3893,17 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             // family take 128 textures a stage (31 was the old argument table's end, which "25-30, the last free ones" above meant).
             pins.push_back({ Stage::Fragment, 0, 62, 31 });
             mslOpts.constexprMipLinearSamplers.push_back({ 0u, 62u });
+        }
+        // Bindless variant (bindlessSource): the two shared samplers take heTex0's and heTexP0's sampler slots 0/1 (the variant
+        // declares neither), the material table fragment buffer 9, the draw's ids (push constant) buffer 10, and set 1, the
+        // texture array, becomes the argument buffer at buffer 8.
+        if (glsl.find("heBindlessTextures") != std::string::npos)
+        {
+            pins.push_back({ Stage::Fragment, 0, kBindlessClampSamplerBinding, 0 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessRepeatSamplerBinding, 1 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessTableBinding, static_cast<uint32_t>(kMetalBindlessTableBufferIndex) });
+            mslOpts.bindlessArgBuffer  = kMetalBindlessArgBufferIndex;
+            mslOpts.pushConstantBuffer = kMetalBindlessDrawBufferIndex;
         }
         // The RVT lookup may read cold (block-compressed) pages on Metal: HE_RVT_COLD declares the three cold arrays and the branch
         // (RvtLookup.h). HE_RVT_COLD=0 leaves it out of the shader (the hot-only A/B, and a Mac without ASTC sampling).
