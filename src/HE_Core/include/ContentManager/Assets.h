@@ -210,6 +210,10 @@ struct StaticMeshAsset : public RuntimeAsset
 	};
 	std::vector<Lod>                  lods;
 	std::vector<std::vector<uint8_t>> lodBlobs;
+
+	// The cluster LOD DAG (chunk CLOD), verbatim; HE::decodeClusterMesh reads it. Empty
+	// for a mesh nobody built clusters for. Kept through a re-save like lodBlobs.
+	std::vector<uint8_t> clusters;
 };
 
 // One joint in the skeleton hierarchy.

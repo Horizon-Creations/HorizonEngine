@@ -1,0 +1,288 @@
+#include "doctest.h"
+#include "TestFsUtil.h"
+#include "ClusterBuild.h"
+#include <ContentManager/ClusterMesh.h>
+#include <ContentManager/ContentManager.h>
+#include <ContentManager/HAsset.h>
+#include <Hpak/HpakWriter.h>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <tuple>
+#include <vector>
+
+// gpu-driven step 11: the offline cluster LOD build and its chunk.
+namespace
+{
+	// An icosphere of 20 * 4^level triangles; `bumps` dents it so the simplifier has error to measure.
+	StaticMeshAsset icosphere(int level, bool bumps = true)
+	{
+		const float t = (1.0f + std::sqrt(5.0f)) / 2.0f;
+		std::vector<float> v = { -1,t,0, 1,t,0, -1,-t,0, 1,-t,0, 0,-1,t, 0,1,t, 0,-1,-t, 0,1,-t, t,0,-1, t,0,1, -t,0,-1, -t,0,1 };
+		std::vector<uint32_t> f = { 0,11,5, 0,5,1, 0,1,7, 0,7,10, 0,10,11, 1,5,9, 5,11,4, 11,10,2, 10,7,6, 7,1,8,
+			3,9,4, 3,4,2, 3,2,6, 3,6,8, 3,8,9, 4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1 };
+		for (int l = 0; l < level; ++l)
+		{
+			std::map<std::pair<uint32_t, uint32_t>, uint32_t> mid;
+			auto m = [&](uint32_t a, uint32_t b) {
+				auto key = std::minmax(a, b);
+				if (auto it = mid.find(key); it != mid.end()) return it->second;
+				const uint32_t id = static_cast<uint32_t>(v.size() / 3);
+				for (int k = 0; k < 3; ++k) v.push_back((v[a * 3 + k] + v[b * 3 + k]) * 0.5f);
+				return mid[key] = id;
+			};
+			std::vector<uint32_t> nf;
+			for (size_t i = 0; i < f.size(); i += 3)
+			{
+				const uint32_t a = f[i], b = f[i + 1], c = f[i + 2], ab = m(a, b), bc = m(b, c), ca = m(c, a);
+				nf.insert(nf.end(), { a,ab,ca, b,bc,ab, c,ca,bc, ab,bc,ca });
+			}
+			f.swap(nf);
+		}
+		StaticMeshAsset mesh;
+		mesh.type = HE::AssetType::StaticMesh; mesh.name = "ico"; mesh.path = "ico.hasset";
+		for (size_t i = 0; i < v.size(); i += 3)
+		{
+			const float l = std::sqrt(v[i] * v[i] + v[i + 1] * v[i + 1] + v[i + 2] * v[i + 2]);
+			const float nx = v[i] / l, ny = v[i + 1] / l, nz = v[i + 2] / l;
+			const float r = bumps ? 1.0f + 0.05f * std::sin(9.0f * nx) * std::cos(7.0f * ny + 3.0f * nz) : 1.0f;
+			mesh.vertices.insert(mesh.vertices.end(), { nx * r, ny * r, nz * r });
+			mesh.normals.insert(mesh.normals.end(), { nx, ny, nz });
+			mesh.uvs.insert(mesh.uvs.end(), { nx * 0.5f + 0.5f, ny * 0.5f + 0.5f });
+		}
+		mesh.indices = f;
+		return mesh;
+	}
+
+	using Pos = std::tuple<float, float, float>;
+	using Tri = std::array<Pos, 3>;
+
+	std::vector<Tri> cut(const HE::ClusterMesh& cm, float threshold)
+	{
+		std::vector<Tri> tris;
+		for (const auto& c : cm.clusters)
+		{
+			if (!cm.selected(c, threshold)) continue;
+			for (uint32_t t = 0; t < c.triangleCount; ++t)
+			{
+				uint32_t idx[3];
+				cm.triangle(c, t, idx);
+				Tri tri;
+				for (int k = 0; k < 3; ++k)
+				{
+					float p[3], n[3], uv[2];
+					cm.vertex(c, idx[k], p, n, uv);
+					tri[k] = { p[0], p[1], p[2] };
+				}
+				tris.push_back(tri);
+			}
+		}
+		return tris;
+	}
+
+	// Edges used by exactly one triangle (by decoded position): a closed surface has none.
+	size_t openEdges(const std::vector<Tri>& tris)
+	{
+		std::map<std::pair<Pos, Pos>, int> use;
+		for (const Tri& t : tris)
+			for (int e = 0; e < 3; ++e)
+			{
+				const Pos a = t[e], b = t[(e + 1) % 3];
+				if (a == b) continue;
+				++use[std::minmax(a, b)];
+			}
+		size_t open = 0;
+		for (const auto& [e, n] : use) open += n == 1;
+		return open;
+	}
+}
+
+TEST_CASE("ClusterBuild: the source cut is the mesh, the DAG is monotonic, cuts of a closed mesh stay closed")
+{
+	const StaticMeshAsset mesh = icosphere(5);   // 20480 triangles
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	REQUIRE(!cm.clusters.empty());
+	CHECK(cm.sourceTriangles == 20480);
+
+	// Below every error: exactly the source triangles, at their positions within the grid.
+	const std::vector<Tri> source = cut(cm, -1.0f);
+	CHECK(source.size() == 20480);
+	const float tol = cm.posStep;   // half a step per axis, rounded up
+	std::set<std::array<long long, 3>> want;
+	auto key = [&](float x, float y, float z) {
+		return std::array<long long, 3>{ std::llround(x / tol), std::llround(y / tol), std::llround(z / tol) };
+	};
+	for (size_t i = 0; i < mesh.vertices.size(); i += 3) want.insert(key(mesh.vertices[i], mesh.vertices[i + 1], mesh.vertices[i + 2]));
+	size_t off = 0;
+	for (const Tri& t : source)
+		for (const Pos& p : t)
+		{
+			bool near = false;
+			for (int dx = -1; dx <= 1 && !near; ++dx) for (int dy = -1; dy <= 1 && !near; ++dy) for (int dz = -1; dz <= 1 && !near; ++dz)
+			{
+				auto k = key(std::get<0>(p), std::get<1>(p), std::get<2>(p));
+				k[0] += dx; k[1] += dy; k[2] += dz;
+				near = want.count(k) > 0;
+			}
+			off += !near;
+		}
+	CHECK(off == 0);
+	CHECK(openEdges(source) == 0);
+	CHECK(openEdges(std::vector<Tri>(source.begin() + 1, source.end())) == 3);   // the checker sees a hole
+
+	// Monotonic along `refined`: the coarser group's error and sphere contain the finer one's.
+	size_t bad = 0;
+	int maxDepth = 0;
+	for (const auto& c : cm.clusters)
+	{
+		maxDepth = std::max(maxDepth, cm.groups[c.group].depth);
+		if (c.refined < 0) continue;
+		const auto& fine = cm.groups[c.refined];
+		const auto& coarse = cm.groups[c.group];
+		if (coarse.error < fine.error) ++bad;
+		const float d = std::sqrt(std::pow(coarse.center[0] - fine.center[0], 2.0f) + std::pow(coarse.center[1] - fine.center[1], 2.0f)
+		                          + std::pow(coarse.center[2] - fine.center[2], 2.0f));
+		if (d + fine.radius > coarse.radius * 1.0001f + 1e-5f) ++bad;
+	}
+	CHECK(bad == 0);
+	CHECK(maxDepth >= 4);
+
+	// Every cut is closed and gets coarser as the threshold grows.
+	size_t last = source.size();
+	for (float t : { 0.0005f, 0.002f, 0.01f, 0.05f, 1.0f })
+	{
+		const std::vector<Tri> tris = cut(cm, t);
+		INFO("threshold " << t << ": " << tris.size() << " triangles");
+		CHECK(openEdges(tris) == 0);
+		CHECK(tris.size() <= last);
+		last = tris.size();
+	}
+	CHECK(last < 1000);
+
+	// Pages: none over the limit, every group's clusters in its page.
+	for (const auto& p : cm.pages) CHECK(p.size() <= HE::kClusterPageBytes);
+	for (const auto& c : cm.clusters) CHECK(c.page == cm.groups[c.group].page);
+}
+
+TEST_CASE("ClusterBuild: two builds are byte-identical, the chunk round-trips and a truncated one is refused")
+{
+	const StaticMeshAsset mesh = icosphere(4);
+	const std::vector<uint8_t> a = HE::encodeClusterMesh(ClusterBuild::build(mesh));
+	const std::vector<uint8_t> b = HE::encodeClusterMesh(ClusterBuild::build(mesh));
+	CHECK(a == b);
+	HE::ClusterMesh back;
+	REQUIRE(HE::decodeClusterMesh(a, back));
+	CHECK(HE::encodeClusterMesh(back) == a);
+	std::vector<uint8_t> cutShort(a.begin(), a.end() - 7);
+	CHECK_FALSE(HE::decodeClusterMesh(cutShort, back));
+}
+
+TEST_CASE("ClusterBuild: sections meet without a crack at every cut")
+{
+	StaticMeshAsset mesh = icosphere(4);   // 5120 triangles; two material slots, split by triangle order
+	const uint32_t half = static_cast<uint32_t>(mesh.indices.size() / 6) * 3;
+	mesh.sections = { { 0, half, "a.hasset", {} }, { half, static_cast<uint32_t>(mesh.indices.size()) - half, "b.hasset", {} } };
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	bool both[2] = {};
+	for (const auto& c : cm.clusters) both[c.section] = true;
+	CHECK(both[0]);
+	CHECK(both[1]);
+	// Coarsest groups first: a later page never holds a coarser group (every section's roots are in page 0).
+	for (const auto& a : cm.groups)
+		for (const auto& b : cm.groups)
+			if (a.page < b.page) CHECK(a.depth >= b.depth);
+	for (float t : { -1.0f, 0.002f, 0.02f, 1.0f })
+	{
+		INFO("threshold " << t);
+		CHECK(openEdges(cut(cm, t)) == 0);
+	}
+}
+
+TEST_CASE("ClusterBuild: written into the mesh file, kept by a re-save; a mesh without it loads as before")
+{
+	struct Dir { std::filesystem::path path = std::filesystem::temp_directory_path() / "he_cluster_build";
+		Dir() { he_test::removeAllQuiet(path); std::filesystem::create_directories(path); } ~Dir() { he_test::removeAllQuiet(path); } } dir;
+	{
+		ContentManager w(dir.path.string());
+		StaticMeshAsset mesh = icosphere(3);
+		REQUIRE(w.saveAsset(mesh));
+		StaticMeshAsset plain = icosphere(1); plain.name = "plain"; plain.path = "plain.hasset";
+		REQUIRE(w.saveAsset(plain));
+	}
+	std::string err;
+	REQUIRE(ClusterBuild::writeToFile(dir.path, "ico.hasset", &err));
+	HE::UUID icoId{};
+	{
+		ContentManager cm(dir.path.string());
+		const StaticMeshAsset* m = cm.getStaticMesh(cm.loadAsset("ico.hasset"));
+		REQUIRE(m);
+		CHECK(m->indices.size() == 1280 * 3);
+		icoId = m->id;
+		HE::ClusterMesh dag;
+		REQUIRE(HE::decodeClusterMesh(m->clusters, dag));
+		CHECK(dag.sourceTriangles == 1280);
+		StaticMeshAsset copy = *m;   // a re-save (the inspector) keeps the chunk
+		REQUIRE(cm.saveAsset(copy));
+		const StaticMeshAsset* plain = cm.getStaticMesh(cm.loadAsset("plain.hasset"));
+		REQUIRE(plain);
+		CHECK(plain->clusters.empty());
+		CHECK(plain->indices.size() == 80 * 3);
+	}
+	HAsset::Reader r;
+	REQUIRE(r.open((dir.path / "ico.hasset").string()));
+	CHECK(r.findChunk(HAsset::CHUNK_CLOD) != nullptr);
+
+	// A cooked pack (interleaved vertices) carries the DAG and still matches its source.
+	Hpak::PackSettings ps; ps.codec = Hpak::Codec::Store; ps.cook = true;
+	HpakWriter packer; packer.addDirectory(dir.path, ps);
+	const auto pak = std::filesystem::temp_directory_path() / "he_cluster_build.hpak";
+	REQUIRE(packer.write(pak.string()));
+	{
+		// Geometry edited after the build (a triangle less): the stale DAG is not handed out.
+		ContentManager ed(dir.path.string());
+		StaticMeshAsset edited = *ed.getStaticMesh(ed.loadAsset("ico.hasset"));
+		edited.path = "edited.hasset"; edited.id = HE::UUID{};
+		edited.indices.resize(edited.indices.size() - 3);
+		edited.sections.clear();
+		REQUIRE(ed.saveAsset(edited));
+		ContentManager re(dir.path.string());
+		const StaticMeshAsset* e = re.getStaticMesh(re.loadAsset("edited.hasset"));
+		REQUIRE(e);
+		CHECK(e->clusters.empty());
+		he_test::removeQuiet(dir.path / "edited.hasset");
+	}
+	ContentManager pc;
+	REQUIRE(pc.loadPak(pak.string()));
+	const StaticMeshAsset* packed = pc.getStaticMesh(icoId);
+	REQUIRE(packed);
+	CHECK(packed->cooked);
+	HE::ClusterMesh fromPak;
+	CHECK(HE::decodeClusterMesh(packed->clusters, fromPak));
+	he_test::removeQuiet(pak);
+}
+
+// Size and speed on a mesh of about a million triangles (step 11's acceptance: <= 20 B per source triangle before
+// compression; the 10M build target is measured with HE_CLUSTER_BENCH=7, see the step doc).
+TEST_CASE("ClusterBuild: bytes per source triangle on a 1.3M-triangle mesh")
+{
+	const char* env = std::getenv("HE_CLUSTER_BENCH");
+	const int level = env ? std::atoi(env) : 8;   // 8: 1.31M triangles
+	const StaticMeshAsset mesh = icosphere(level);
+	const auto t0 = std::chrono::steady_clock::now();
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	const size_t bytes = HE::encodeClusterMesh(cm).size();
+	const double perTri = double(bytes) / double(cm.sourceTriangles);
+	size_t dagTris = 0;
+	for (const auto& c : cm.clusters) dagTris += c.triangleCount;
+	MESSAGE("cluster build: " << cm.sourceTriangles << " triangles, " << cm.clusters.size() << " clusters, "
+	        << cm.pages.size() << " pages, DAG " << dagTris << " triangles, " << bytes << " B = " << perTri
+	        << " B/triangle, " << secs << " s");
+	CHECK(perTri <= 20.0);
+}

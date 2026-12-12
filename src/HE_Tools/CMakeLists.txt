@@ -38,6 +38,7 @@ add_library(HorizonImporters STATIC
     src/MeshSimplify/AutoLod.cpp
     src/MeshSimplify/Impostor.cpp
     src/MeshSimplify/MeshletCull.cpp
+    src/MeshSimplify/ClusterBuild.cpp
 )
 set_target_properties(HorizonImporters PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(HorizonImporters
@@ -53,6 +54,8 @@ target_include_directories(HorizonImporters
     # stb_vorbis.c is vendored once, beside miniaudio, and AudioImporter.cpp
     # compiles its own copy to validate .ogg sources (see the note there).
     PRIVATE ${CMAKE_SOURCE_DIR}/src/HE_Scene/vendor
+    # clusterlod.h (cluster LOD DAG build, ClusterBuild.cpp) ships in meshoptimizer's demo folder.
+    PRIVATE ${meshoptimizer_SOURCE_DIR}/demo
 )
 # FBX / OBJ / COLLADA come in through Assimp (root CMakeLists, HE_ENABLE_ASSIMP).
 # The library is PRIVATE — Assimp headers are included from .cpp files only, so

@@ -22,6 +22,7 @@
 #include "../AssetImporter/MeshImporter.h"
 #include "../AssetImporter/SkeletalMeshImporter.h"
 #include "../AssetImporter/TextureImporter.h"
+#include "ClusterBuild.h"
 
 #include <algorithm>
 #include <cctype>
@@ -90,6 +91,25 @@ namespace
 
 int main(int argc, char** argv)
 {
+	// Cluster LOD DAG (gpu-driven step 11) for meshes already in a content folder:
+	//   asset_compiler --clusters <content_root> <mesh.hasset>...
+	if (argc >= 2 && std::string(argv[1]) == "--clusters")
+	{
+		if (argc < 4)
+		{
+			std::cerr << "Usage: asset_compiler --clusters <content_root> <mesh.hasset>...\n";
+			return 1;
+		}
+		int failures = 0;
+		for (int i = 3; i < argc; ++i)
+		{
+			std::string err;
+			if (ClusterBuild::writeToFile(argv[2], argv[i], &err)) std::cout << "clusters: " << argv[i] << "\n";
+			else { std::cerr << "asset_compiler: " << err << "\n"; ++failures; }
+		}
+		return failures ? 1 : 0;
+	}
+
 	bool force = false;
 	std::vector<std::string> args;
 	for (int i = 1; i < argc; ++i)

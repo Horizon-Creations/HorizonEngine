@@ -130,6 +130,14 @@ inline constexpr uint32_t CHUNK_MBKE = makeChunkId('M','B','K','E');
 inline constexpr uint32_t CHUNK_MLDI = makeChunkId('M','L','D','I');
 inline constexpr uint32_t CHUNK_MLOD = makeChunkId('M','L','O','D');
 
+// Static mesh cluster LOD DAG (gpu-driven step 11): clusters, groups and fixed-size
+// geometry pages, layout in HE::encodeClusterMesh (ClusterMesh.h). OPTIONAL tail chunk
+// written by the offline cluster build (HorizonImporters' ClusterBuild); ABSENT on every
+// other mesh, which draws as before (no version bump, see k_version). It names the LOD0
+// triangle and vertex counts it was built from: a reader ignores a chunk that no longer
+// matches the mesh's geometry. A pack carries it verbatim.
+inline constexpr uint32_t CHUNK_CLOD = makeChunkId('C','L','O','D');
+
 // Texture
 inline constexpr uint32_t CHUNK_TXMI = makeChunkId('T','X','M','I'); // texture meta
 inline constexpr uint32_t CHUNK_PIXL = makeChunkId('P','I','X','L'); // pixel data

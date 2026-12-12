@@ -1,0 +1,97 @@
+#pragma once
+#include <cstdint>
+#include <vector>
+#include "Types/Defines.h"
+
+// A static mesh as a cluster LOD DAG (gpu-driven step 11, Nanite-style). Built offline by
+// HorizonImporters' ClusterBuild (meshoptimizer's clusterlod) and kept in the mesh's own
+// file as the optional tail chunk HAsset::CHUNK_CLOD; this is its decoded form and the
+// single source of its byte layout. Nothing here needs meshoptimizer.
+//
+// The DAG: every cluster (<= 128 triangles) belongs to one group; a group of the next
+// coarser level was simplified from the clusters of the group its clusters name in
+// `refined`. A cut for an error threshold t draws cluster c when
+//     groups[c.group].error > t   and   (c.refined < 0 or groups[c.refined].error <= t)
+// Both errors and spheres are monotonic along `refined` (the coarser group's are never
+// smaller), which is what makes a per-cluster test pick a crack-free cut.
+//
+// Geometry lives in pages of at most kClusterPageBytes; a group never straddles a page,
+// so a page is the unit step 16 streams. Per cluster, at its page offset:
+//   vertexCount records of a bit stream (LSB first), each
+//     position x, y, z   bits[0..2] each, grid units from the cluster's origin
+//     u, v               bits[3..4] each, UV grid units from the cluster's uvOrigin
+//     normal             2 x kClusterNormalBits, octahedral
+//   padding to 4 B, then triangleCount x 3 B local vertex indices, padding to 4 B.
+// Positions and UVs sit on ONE grid per mesh (posOrigin + q * posStep, uv = q * uvStep),
+// and each cluster stores only as many bits as its own extent on that grid needs. A
+// vertex two clusters share decodes to the same floats in both, so a cut has no cracks.
+namespace HE
+{
+
+inline constexpr uint32_t kClusterPageBytes   = 128u * 1024u;
+inline constexpr uint32_t kClusterNormalBits  = 10u;
+
+struct ClusterMesh
+{
+	struct Group
+	{
+		float    center[3] = {};   // simplified bounds, object space
+		float    radius    = 0.0f;
+		float    error     = 0.0f; // object-space metres; FLT_MAX for a group that is never replaced
+		int32_t  depth     = 0;    // DAG level (0 = source triangles)
+		uint32_t page      = 0;
+	};
+	struct Cluster
+	{
+		uint32_t group   = 0;
+		int32_t  refined = -1;     // group it was simplified from; -1 = source triangles
+		float    center[3] = {};   // culling sphere, object space
+		float    radius  = 0.0f;
+		int32_t  origin[3]   = {}; // grid units
+		int32_t  uvOrigin[2] = {}; // UV grid units
+		uint8_t  bits[5]     = {}; // x, y, z, u, v bit widths (0..24)
+		uint32_t section = 0;      // the mesh's material slot
+		uint32_t page    = 0;
+		uint32_t offset  = 0;      // bytes into the page
+		uint32_t vertexCount   = 0;
+		uint32_t triangleCount = 0;
+	};
+
+	uint32_t sourceTriangles = 0;  // the LOD0 mesh it was built from; a mismatch = stale
+	uint32_t sourceVertices  = 0;
+	float    posOrigin[3] = {};
+	float    posStep      = 1.0f;
+	float    uvStep       = 1.0f;
+	std::vector<Group>                groups;
+	std::vector<Cluster>              clusters;
+	std::vector<std::vector<uint8_t>> pages;
+
+	static uint32_t vertexBits(const Cluster& c)
+	{
+		return c.bits[0] + c.bits[1] + c.bits[2] + c.bits[3] + c.bits[4] + 2u * kClusterNormalBits;
+	}
+	// Bytes of the vertex stream (padded to 4); the triangles follow it.
+	static uint32_t vertexBytes(const Cluster& c) { return ((c.vertexCount * vertexBits(c) + 31u) / 32u) * 4u; }
+
+	// Cluster c's vertex v (object space) and triangle t (local indices).
+	HE_API void vertex(const Cluster& c, uint32_t v, float pos[3], float normal[3], float uv[2]) const;
+	HE_API void triangle(const Cluster& c, uint32_t t, uint32_t out[3]) const;
+
+	bool selected(const Cluster& c, float threshold) const
+	{
+		return groups[c.group].error > threshold && (c.refined < 0 || groups[c.refined].error <= threshold);
+	}
+};
+
+// CHUNK_CLOD (de)serialization. decode is bounds-checked (false for a truncated or
+// inconsistent chunk: a cluster past its page, a group or refined index out of range).
+HE_API std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm);
+HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out);
+// The source triangle/vertex counts from the chunk's head, without decoding the rest.
+HE_API bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices);
+
+// Octahedral normal to/from two unsigned kClusterNormalBits values.
+HE_API void octEncode(const float n[3], uint32_t out[2]);
+HE_API void octDecode(const uint32_t in[2], float n[3]);
+
+} // namespace HE

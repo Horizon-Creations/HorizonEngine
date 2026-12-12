@@ -80,6 +80,7 @@ add_library(HorizonCore SHARED
 	src/Types/TypeRegistry.cpp
 	src/ContentManager/AssetRefRetarget.cpp
 	src/ContentManager/AssetRefScan.cpp
+	src/ContentManager/ClusterMesh.cpp
 	src/ContentManager/EngineDependencies.cpp
 	src/ContentManager/TextureArrayBuild.cpp
 	src/ContentManager/TextureBlockDecode.cpp

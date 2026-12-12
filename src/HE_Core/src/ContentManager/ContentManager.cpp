@@ -1,4 +1,5 @@
 #include "ContentManager/ContentManager.h"
+#include "ContentManager/ClusterMesh.h"
 #include "ContentManager/AssetFile.h"
 #include <Platform/ProjectWriteGate.h>
 #include <Platform/BuildProfile.h>   // HE_FEATURE_ENV_OVERRIDES: HE_ENGINE_CONTENT_EDITABLE
@@ -231,6 +232,14 @@ static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a,
 	// own bytes. They are registered under their own UUIDs once this one is.
 	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLDI)) HE::decodeMeshLodIndex(c->data, a.lods);
 	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
+	// A DAG built from other geometry (the mesh was edited or reimported since) is dropped, not drawn.
+	uint32_t tris = 0, verts = 0;
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_CLOD); c && HE::clusterMeshSource(c->data, tris, verts))
+	{
+		const uint32_t haveVerts = a.cooked ? a.vertexCount : static_cast<uint32_t>(a.vertices.size() / 3);
+		if (tris == a.indices.size() / 3 && verts == haveVerts) a.clusters = c->data;
+		else HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of other geometry; ignored", relativePath.c_str());
+	}
 }
 
 // ─── sniffAssetTypeFromFile ───────────────────────────────────────────────────
@@ -2432,6 +2441,7 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		}
 		if (!a.lods.empty() && a.lodBlobs.size() == a.lods.size())
 		{ auto b = HE::encodeMeshLodBlobs(a.lodBlobs); w.addChunk(HAsset::CHUNK_MLOD,b.data(),b.size()); }
+		if (!a.clusters.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
 		break;
 	}
 	case HE::AssetType::SkeletalMesh:
