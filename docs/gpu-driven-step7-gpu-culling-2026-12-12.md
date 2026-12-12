@@ -122,6 +122,23 @@ Measured (scene d, TAA, 2 alternating pairs, contaminated GPU): gpu_p50 38.1 / 3
 - Verified: scene d with `GlobalIlluminationEnabled=true`, GI pre-pass count GPU = CPU (26460), no MISMATCH. Not at
   pixel level (the game witness cannot turn GI on without a pak; editor frames are not repeatable).
 
+## 7c: CPU camera cull drops the bucketed meshes (Metal)
+
+- `m_cameraPrefixOnGpu` (set per frame after the GPU scene upload): deferred path and camera buckets ready. Then
+  `CullCameraObjectsFresh` culls only past the prefix plus the prefix objects that stay on the CPU (`cpuPrefix`,
+  frustum test with the same bounds); the cull cache keys on the flag.
+- A camera pass that cannot take its GPU route this frame calls `CameraPrefixToCpu()`: the flag drops and the cull
+  runs again over everything. Callers: G-buffer gate, velocity, GI pre-pass, SSAO forward pre-pass, forward scene.
+  So a missing pipeline or a failed upload costs a re-cull, never a missing object.
+- Emptiness checks use `CameraHasGeometry()`; `visible` in the stats adds the GPU's count of a completed frame.
+
+Verified: built-in witness (600 meshes left to the GPU, log line), GPU-drop vs GPU-keep 91 px max 6 (the GPU-vs-GPU
+noise is 95 px max 8); camera and velocity counts equal on scene d with TAA; tests green.
+Trap: `HE_GPU_CULL_VERIFY=1` costs CPU time, the sky advances with real time, so a verify run differs from a
+non-verify run by ~16k px of cloud reflections. Only compare witness runs with the same verify setting.
+Measured (scene d, 2 alternating pairs, contaminated GPU): cpu_p50 23.1 / 22.3 -> 20.1 / 16.1 ms, gpu_p50
+23.3 / 22.6 -> 21.0 / 20.4 ms, fps 44 / 35 -> 50 / 49.
+
 ## Handoff
 
 Next steps in order:

@@ -10514,7 +10514,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	// raster pass, and covers ALL objects, not just casters, since every shaded
 	// pixel needs a shadow value, not just occluders).
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
+	if (!CameraHasGeometry() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
 	// Raster matrix is the camera's reversed-Z one (near 1, far 0, like every
@@ -10556,6 +10556,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
 				giList = &m_gbSorted;
 			}
+		if (!giArgs) CameraPrefixToCpu();
 		id<MTLRenderCommandEncoder> genc = [cmdBuf renderCommandEncoderWithDescriptor:gp];
 		[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 		[genc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
@@ -16013,7 +16014,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	if (m_renderWorld.objects.empty() && !m_landscapeProvider) return;
 	RefineObjectBounds();
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !m_landscapeProvider) return;
+	if (!CameraHasGeometry() && !m_landscapeProvider) return;
 	}
 
 	EnsureSSAOTargets(width, height);
@@ -16055,6 +16056,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 		}
 		else
 		{
+		CameraPrefixToCpu();   // this pre-pass rasterizes the CPU list
 		// Forward reflections extend the pre-pass to MRT (oct normal + NDC
 		// depth alongside the view position) — see reflPosFragment.
 		const bool mrt = m_fwdReflPrepassWanted && m_reflPosPipeline
@@ -16850,7 +16852,7 @@ void MetalRenderer::DestroyLdrTarget()
 // construction: it only ever reads positions.
 void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 {
-	if (!TemporalActive() || !m_velocityTex || (m_sortedIndices.empty() && !m_landscapeProvider)) return;
+	if (!TemporalActive() || !m_velocityTex || (!CameraHasGeometry() && !m_landscapeProvider)) return;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 
 	MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -16882,6 +16884,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 				velArgs = (id<MTLBuffer>)CFBridgingRelease(a);
 				velOut  = m_cameraGpu.curOut;
 			}
+		if (!velArgs) CameraPrefixToCpu();
 	}
 
 	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
@@ -18620,8 +18623,9 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 
 	// ── Cull → sort → submit ────────────────────────────────────────────────
 	CullCameraObjects();
-	m_counters.visible = static_cast<uint32_t>(m_sortedIndices.size());
-	if (m_sortedIndices.empty() && onlySky)
+	m_counters.visible = static_cast<uint32_t>(m_sortedIndices.size())
+	                   + (m_cameraPrefixOnGpu ? m_cameraGpuVisible->load(std::memory_order_relaxed) : 0u);   // GPU: a frame or two late
+	if (!CameraHasGeometry() && onlySky)
 	{
 		SamplePoint(renderEncoder, "(scene)");   // anchor
 		drawSky(); // nothing visible — fill the whole background with sky
@@ -18825,7 +18829,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		// no G-buffer to resolve — the sky fills the frame and a trail (the only
 		// reason we got past the early returns above) draws over it. Before ribbons
 		// this case simply returned early, so the gate reproduces that exactly.
-		if (!deferred->resolveDone && !m_sortedIndices.empty())
+		if (!deferred->resolveDone && CameraHasGeometry())
 		{
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_deferredResolvePipeline];
 		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
@@ -18930,6 +18934,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// GeometryPass turns the sorted visible objects into DrawCalls; the encoder
 	// state (pipeline, lights, camera) is set up above and the meshes are
 	// resolved by UUID here, exactly as the immediate loop used to.
+	if (!deferred) CameraPrefixToCpu();   // the forward loop draws the CPU list
 	if (!deferred && m_renderGraph.empty())
 		m_renderGraph.addPass(MakeMetalGeometryPass());
 
@@ -20898,7 +20903,10 @@ bool MetalRenderer::UpdateCameraGpuBuckets(int width, int height)
 			if (obj.isCluster() || !obj.sections.empty() || !obj.paramOverride.empty() || obj.landscapeIndex >= 0
 			    || obj.weightmapTextureId != HE::UUID{} || m == 0 || m >= meshes.size() || !meshes[m].resident
 			    || !builtinOpaque(obj.materialAssetId, obj.instanceTint.a))
+			{
+				if (!obj.isCluster()) out.cpuPrefix.push_back(i);
 				continue;
+			}
 			char* k = key.data();
 			std::memcpy(k, &m, sizeof(m));                                          k += sizeof(m);
 			std::memcpy(k, &obj.materialAssetId, sizeof(HE::UUID));                 k += sizeof(HE::UUID);
@@ -20927,7 +20935,8 @@ bool MetalRenderer::UpdateCameraGpuBuckets(int width, int height)
 	{
 		GpuCullBuckets fresh;
 		buildBuckets(fresh);
-		if (fresh.bucketOf != gc.bucketOf || fresh.bucketMesh != gc.bucketMesh || fresh.bucketRep != gc.bucketRep)
+		if (fresh.bucketOf != gc.bucketOf || fresh.bucketMesh != gc.bucketMesh || fresh.bucketRep != gc.bucketRep
+		    || fresh.cpuPrefix != gc.cpuPrefix)
 			HE_LOG_ERROR(RHI, "MetalRenderer: GPU camera cull kept a stale bucket list (MISMATCH)");
 	}
 	if (rebuild)
@@ -20957,6 +20966,18 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	m_cameraGpuArgs = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
 	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", "camera");
 	m_cameraGpuOut = gc.curOut;
+	if (m_cameraGpuArgs)
+	{
+		id<MTLBuffer> args = (__bridge id<MTLBuffer>)m_cameraGpuArgs;
+		std::shared_ptr<std::atomic<uint32_t>> sink = m_cameraGpuVisible;
+		const uint32_t B = gc.buckets;
+		[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) {
+			const uint32_t* r = static_cast<const uint32_t*>(args.contents);
+			uint32_t n = 0;
+			for (uint32_t b = 0; b < B; ++b) n += r[size_t(b) * 5 + 1];
+			sink->store(n, std::memory_order_relaxed);
+		}];
+	}
 	m_cameraGpuViewProj = raster;
 	m_cameraGpuWalk     = m_renderWorld.walkSerial;
 	static bool loggedOnce = false;
@@ -20998,7 +21019,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	RefineObjectBounds();
 
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !land) return;
+	if (!CameraHasGeometry() && !land) return;
 
 	void* const defaultPipeline = m_gbufferPipeline;
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)defaultPipeline];
@@ -21037,6 +21058,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	const GpuCullBuckets& camGpu = m_cameraGpu;
 	const bool gpuCam = m_cameraGpuArgs && m_cameraGpuOut && m_cameraGpuWalk == m_renderWorld.walkSerial
 	                 && m_cameraGpuViewProj == viewProj && camGpu.bucketOf.size() == m_renderWorld.meshObjectCount;
+	if (!gpuCam) CameraPrefixToCpu();
 	const std::vector<uint32_t>* drawList = &m_sortedIndices;
 	if (gpuCam)
 	{
@@ -21711,6 +21733,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// image, and the swapchain below still draws the UI. Direct-to-window (the game) always renders, and so does a capture
 		// (RenderSceneImage: screenshots, thumbnails, RVT pages), which is asked for exactly because somebody wants the picture.
 		const bool sceneWork = isPrimary && (m_captureOnly || !(m_sceneHidden && m_viewportReqW > 0 && m_viewportReqH > 0));
+		m_cameraPrefixOnGpu = false;   // set below for this frame's scene work only
 		if (sceneWork)
 		{
 			// Shadow cascades MUST be fit with the SAME aspect the scene pass uses
@@ -21731,6 +21754,12 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				ExtractFrame(shadowAspect);
 				if (m_world) RefineObjectBounds();
 				if (m_world && m_extractor.incremental()) UploadGpuScene((__bridge void*)cmdBuf);   // =0: the path before step 4
+				// Step 7c: on the deferred path every pass that draws the camera's objects (G-buffer, velocity, GI pre-pass)
+				// takes the bucketed static meshes from the GPU cull, so the CPU camera cull leaves them out this frame.
+				// The forward path still draws them from the CPU list.
+				// A pass that cannot take its GPU route after all hands the objects back (CameraPrefixToCpu).
+				m_cameraPrefixOnGpu = m_world && m_renderPath == HE::RenderPath::Deferred && EnsureDeferredPipelines()
+				                   && UpdateCameraGpuBuckets(shW, shH);
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver
@@ -23200,7 +23229,7 @@ void MetalRenderer::CullCameraObjects()
 	                  && m_refinedCount == m_renderWorld.objects.size();
 	if (refined && c.stamp == m_frameStamp && c.walk == walk && c.objects == m_renderWorld.objects.data()
 	    && c.count == m_renderWorld.objects.size() && c.viewProj == vp
-	    && c.camPos == m_renderWorld.camera.position && c.occlusion == occlusion)
+	    && c.camPos == m_renderWorld.camera.position && c.occlusion == occlusion && c.prefixOnGpu == m_cameraPrefixOnGpu)
 	{
 		HE_PROFILE_SCOPE_N("Metal::CullCameraObjects::reuse");
 		m_visible       = c.visible;
@@ -23212,14 +23241,44 @@ void MetalRenderer::CullCameraObjects()
 	if (!refined) { c.stamp = ~0ull; return; }   // bounds may still change this walk: keep nothing
 	c.stamp = m_frameStamp; c.walk = walk; c.objects = m_renderWorld.objects.data();
 	c.count = m_renderWorld.objects.size(); c.viewProj = vp; c.camPos = m_renderWorld.camera.position;
-	c.occlusion = occlusion; c.occlusionCulled = m_counters.occlusionCulled;
+	c.occlusion = occlusion; c.occlusionCulled = m_counters.occlusionCulled; c.prefixOnGpu = m_cameraPrefixOnGpu;
 	c.visible = m_visible;
 	c.sorted  = m_sortedIndices;
 }
 
+void MetalRenderer::CameraPrefixToCpu()
+{
+	if (!m_cameraPrefixOnGpu) return;
+	m_cameraPrefixOnGpu = false;   // the cache key changes with it: the cull runs again over every object
+	CullCameraObjects();
+}
+
 void MetalRenderer::CullCameraObjectsFresh()
 {
-	CullObjects(m_renderWorld.camera.projection * m_renderWorld.camera.view, m_visible);
+	const GpuCullBuckets& gc = m_cameraGpu;
+	if (m_cameraPrefixOnGpu && gc.keptWalk == m_renderWorld.walkSerial && gc.bucketOf.size() == m_renderWorld.meshObjectCount)
+	{
+		// The bucketed static meshes are the GPU's: the culler tests what lies past the prefix, the prefix objects that
+		// stay on the CPU are tested here with the culler's frustum and bounds.
+		const glm::mat4 vp = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		CullObjects(vp, m_visible, m_renderWorld.meshObjectCount);
+		const Frustum fr = Frustum::fromViewProj(vp);
+		const bool refined = m_refinedWalk == m_extractor.fullExtractCount() && m_refinedObjects == m_renderWorld.objects.data()
+		                  && m_refinedCount == m_renderWorld.objects.size();
+		for (const uint32_t idx : gc.cpuPrefix)
+		{
+			const HE::AABB& bb = refined ? m_refinedBounds[idx] : m_renderWorld.objects[idx].worldBounds;
+			m_visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
+		}
+		static bool logged = false;
+		if (!logged)
+		{
+			logged = true;
+			HE_LOG_INFO(RHI, "MetalRenderer: the CPU camera cull leaves %zu static meshes to the GPU",
+			            static_cast<size_t>(m_renderWorld.meshObjectCount) - gc.cpuPrefix.size());
+		}
+	}
+	else CullObjects(m_renderWorld.camera.projection * m_renderWorld.camera.view, m_visible);
 	if (m_occlusionCuller.settings().enabled)
 	{
 		const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;

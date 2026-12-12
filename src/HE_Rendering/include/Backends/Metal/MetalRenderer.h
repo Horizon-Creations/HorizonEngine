@@ -495,6 +495,8 @@ private:
 	void  EncodeCameraGpuCull(void* cmdBuf, int width, int height);
 	// The camera's buckets for this walk (built, kept, or already asked this walk); false = no GPU path this frame.
 	bool  UpdateCameraGpuBuckets(int width, int height);
+	// A camera pass without its GPU route this frame: the CPU cull takes the bucketed static meshes back.
+	void  CameraPrefixToCpu();
 	// The heLitP lighting-ABI fill for custom-material draws AND the deferred
 	// resolve — one implementation, so the two can never drift (extracted from
 	// EncodeScene when the tile resolve needed it outside that function).
@@ -691,6 +693,7 @@ private:
 		glm::mat4             viewProj{ 1.0f };
 		glm::vec3             camPos{ 0.0f };
 		bool                  occlusion = false;
+		bool                  prefixOnGpu = false;   // the bucketed static meshes left out (step 7c)
 		uint32_t              occlusionCulled = 0;
 		std::vector<uint8_t>  visible;
 		std::vector<uint32_t> sorted;
@@ -861,6 +864,10 @@ private:
 	glm::mat4      m_cameraGpuViewProj{ 1.0f }; // the raster matrix the list was written with
 	uint64_t       m_cameraGpuWalk  = ~0ull;
 	std::vector<uint32_t> m_gbSorted;           // the G-buffer's CPU list with the GPU buckets' objects taken out
+	bool           m_cameraPrefixOnGpu = false; // this frame: the CPU camera cull leaves the bucketed static meshes out
+	std::shared_ptr<std::atomic<uint32_t>> m_cameraGpuVisible = std::make_shared<std::atomic<uint32_t>>(0u);
+	// Something for the camera passes to draw: the CPU list, or the GPU's buckets this frame.
+	bool CameraHasGeometry() const { return !m_sortedIndices.empty() || m_cameraPrefixOnGpu; }
 	// Culls gc's buckets for every view (planes of cullViewProj[v]) and writes per visible instance `stride` matrices,
 	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
 	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.
