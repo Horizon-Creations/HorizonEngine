@@ -2864,7 +2864,7 @@ void VulkanRenderer::createDevice()
                 dci.pEnabledFeatures = nullptr;
                 // XeSS 3 appends VkPhysicalDeviceVulkan12Features (where ours is not there: no Streamline) and
                 // VkPhysicalDeviceVulkan13Features. Beside them no struct of a feature promoted into them may be: ours
-                // (timeline, buffer device address; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
+                // (timeline, buffer device address, descriptor indexing; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
                 // private data slots without asking for the feature (validation: privateData not enabled) — set where
                 // the device has it.
                 VkPhysicalDeviceVulkan12Features* v12x = nullptr;
@@ -2890,6 +2890,17 @@ void VulkanRenderer::createDevice()
                         v12x->bufferDeviceAddress |= b->bufferDeviceAddress;
                         v12x->bufferDeviceAddressCaptureReplay |= b->bufferDeviceAddressCaptureReplay;
                         v12x->bufferDeviceAddressMultiDevice |= b->bufferDeviceAddressMultiDevice;
+                        folded = true;
+                    }
+                    else if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES)
+                    {
+                        // The bindless material set's (diEnable); every flag it can carry is one v12 also has.
+                        const auto* d = reinterpret_cast<VkPhysicalDeviceDescriptorIndexingFeatures*>(s);
+                        v12x->runtimeDescriptorArray                       |= d->runtimeDescriptorArray;
+                        v12x->shaderSampledImageArrayNonUniformIndexing    |= d->shaderSampledImageArrayNonUniformIndexing;
+                        v12x->descriptorBindingPartiallyBound              |= d->descriptorBindingPartiallyBound;
+                        v12x->descriptorBindingVariableDescriptorCount     |= d->descriptorBindingVariableDescriptorCount;
+                        v12x->descriptorBindingSampledImageUpdateAfterBind |= d->descriptorBindingSampledImageUpdateAfterBind;
                         folded = true;
                     }
                     else if (v13 && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)

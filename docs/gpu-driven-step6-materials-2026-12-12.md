@@ -90,8 +90,12 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
   `docs/moltenvk-macos-2026-11-06.md`, plus `install_name_tool` on the copy's engine dylib, which names MoltenVK by
   absolute path), frame 700 and a travel with three unloads and reloads: only MoltenVK's primitive-restart note and
   one "layout not supported" for the bindless set. That one is MoltenVK's `vkGetDescriptorSetLayoutSupport`, which
-  refuses anything above 16 textures regardless of its argument buffers; the layout creates and draws correctly, so
-  on a portability device the query is skipped (other drivers halve the array until it is supported).
+  refuses anything above 16 textures (maximum 30) regardless of its argument buffers, so on a portability device the
+  query is skipped (other drivers halve the array until it is supported). Measured against the query: with 40 fake
+  textures registered before the first frame (the witness's real ones then sit at slots 41 to 52) and 1500 more at
+  frame 300 (the array grows from 1024 to 3106 mid-run, old pool/buffer retired), frame 650 is pixel-identical to
+  the switch-off frame on Vulkan and on Metal, and a 2000-frame travel with both under validation (Vulkan layer,
+  `MTL_DEBUG_LAYER=1`) shows nothing new. (Temporary `HE_DBG_BLSEED` hook, removed again.)
 - Profile, travel 4200 frames on Vulkan: off median 15.48 ms, worst 33.5 ms; on 15.26 / 33.8 ms, all worst frames
   `WaitFrame`. `Vulkan::BindlessTextures` median 0.001 ms, 3.9 ms once (a cell's textures upload, as on Metal).
   VRAM at 30 s +64 MB with the switch on (textures upload when the cell arrives).
@@ -101,6 +105,14 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 
 - D3D12/D3D11/GL 4.5: upload the material table (the mirror is shared code), bindless textures (D3D12 descriptor
   heap, D3D11 none: stays classic), indexed texture access in the HLSL/GLSL 4.5 material shaders.
+- Vulkan on a native driver: the bindless variant has only run on MoltenVK. Never executed: the layout-support
+  halving loop (skipped on portability devices), the descriptor-indexing flags in DLSS's `v12` and their fold into
+  XeSS's `VkPhysicalDeviceVulkan12Features` (both PC-only chains). Needs the pixel A/B and a validation run on the
+  RTX 4070 and on Linux (lavapipe CI has no bindless witness yet).
+- `VK_EXT_descriptor_heap` (spec: use it where the driver has it): MoltenVK does not offer it, so it is not wired;
+  evaluate on the PC drivers.
+- GL 4.1 (macOS) stays classic for this step: no SSBOs, no bindless, and it is the CPU tier that never takes the GPU
+  path. GL 4.3+ with `GL_ARB_bindless_texture` (NVIDIA/AMD) or texture arrays is PC work.
 
 ## Handoff
 
