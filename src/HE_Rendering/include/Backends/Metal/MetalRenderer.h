@@ -808,6 +808,9 @@ private:
 	// Instanced twin (vertexShadowInstanced: one lightVP*model per instance at
 	// buffer 5). Optional — null sends every same-mesh run through the loop.
 	void* m_shadowInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
+	// GPU-driven casters (gpu-driven step 7, HE_GPU_CULL=1): the cull kernel over the GPU scene table, which writes the
+	// instanced pipeline's mvp lists per mesh bucket and their indirect arguments. Null = the CPU cull for everything.
+	void* m_shadowCullPso     = nullptr; // id<MTLComputePipelineState>, shadowCullKernel
 	// One depth layer of the shadow pass (a cascade or a local light's view), prepared
 	// before any layer is encoded (EncodeShadowMap): its own cull, sort and runs, so the
 	// layers prepare side by side, then per run the mesh and the ring slice its products
@@ -824,8 +827,21 @@ private:
 		RenderSorter::DepthBatchList batches;
 		struct Draw { const GpuMesh* mesh = nullptr; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
 		std::vector<Draw>            draws;
+		int                          gpuView = -1;   // >= 0: a cascade whose static meshes the GPU culls (step 7)
 	};
 	std::vector<ShadowView> m_shadowViews;
+	// The GPU cull's per-frame bucket list (step 7): bucket of each static mesh instance (~0 = not the GPU's), one bucket per
+	// mesh, and the instances the CPU still culls and draws (Masked casters, meshes not resident).
+	struct ShadowGpuCull
+	{
+		std::vector<uint32_t> bucketOf, bucketOfMesh, bucketMesh, bucketCount, cpuPrefix;
+		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
+		bool     masked  = false;             // built with Masked casters apart
+		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
+	};
+	ShadowGpuCull m_shadowGpu;
+	uint64_t      m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (UploadGpuScene)
+	uint64_t      m_frameIndexForVerify = 0;
 	int   m_shadowSize     = HE::kShadowMapResolution;
 	// The project's directional-shadow settings (SetShadowSettings). Distance /
 	// count / lambda go to m_extractor as they arrive; a resolution change
@@ -867,7 +883,7 @@ private:
 	std::vector<HE::AABB> m_refinedBounds;
 	// The frustum cull of every pass (cascades, local layers, the camera): over m_refinedBounds
 	// when they belong to the walk in m_renderWorld, otherwise over the objects themselves.
-	void  CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible);
+	void CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible, size_t first = 0);
 	// The scene box of the walk m_renderWorld holds: the one RefineObjectBounds gathered when it
 	// ran for this walk, otherwise a loop of its own (a frame whose passes never refined).
 	HE::AABB FrameSceneBox() const;

@@ -5058,3 +5058,20 @@ TEST_CASE("GI auto landscape: a season material's arrays bounce the season's col
 	CHECK(near3(glm::vec3(L.layerColor[1]), meanOf(f, 3) * tintOf(2)));
 	CHECK(near3(glm::vec3(L.layerColor[2]), meanOf(f, 6)));
 }
+
+TEST_CASE("FrustumCuller: objects below `first` belong to the GPU cull, the rest are tested as before")
+{
+	// Three boxes in front of a camera looking down -Z, one far off to the side, one with no bound.
+	const glm::mat4 vp = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f)
+	                   * glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	auto box = [](glm::vec3 c) { HE::AABB b; b.expand(c - glm::vec3(0.5f)); b.expand(c + glm::vec3(0.5f)); return b; };
+	const std::vector<HE::AABB> bounds = { box({ 0, 0, -5 }), box({ 0, 0, -6 }), box({ 0, 0, -7 }), box({ 500, 0, -5 }), HE::AABB{} };
+	FrustumCuller culler;
+	std::vector<uint8_t> all, rest;
+	culler.cull(bounds, vp, all);
+	culler.cull(bounds, vp, rest, 2);
+	CHECK(all == std::vector<uint8_t>{ 1, 1, 1, 0, 1 });
+	CHECK(rest == std::vector<uint8_t>{ 0, 0, 1, 0, 1 });   // [0, 2) untested and 0, the rest unchanged
+	culler.cull(bounds, vp, rest, 99);                        // past the end: nothing is the CPU's
+	CHECK(rest == std::vector<uint8_t>(5, 0));
+}
