@@ -58,15 +58,28 @@ per pass at 1M plants, at most 16 B per plant on the GPU. The per-pass matrix pr
   shadow 40.9 → 41.2, SSAO equal). The capture lists no compute encoders (step 7's cull is not listed either); the
   passes sum to the frame time (`detailedSumOverGpu` 1.0), so the kernels are inside the frame total above.
 
+## 8c: the detail-level hysteresis on the GPU (Metal)
+
+The CPU path keeps a plant on its level while it is within `lodHysteresis` (default 2 m) of the boundary, from per-plant
+memory. The GPU path now does the same: one byte per plant next to the poses (`FoliageGpu::Store::levels`, 0xFF = none;
+17 B per plant in all). A straddler job carries `had`: the level the whole bucket had, 0xFF, or 0xFD = the GPU's bytes
+hold it (the extractor marks such buckets 0xFD, which the CPU path reads as "no level", so a layer that falls back to
+clusters starts plain). `foliageCullKernel` applies `Levels::choose` and writes the byte; the shadow cull reads what
+the camera cull wrote and chooses the same. Whole buckets need no bytes (the bucket memory holds their level). No fade:
+the CPU path has none either, this is its exact behaviour.
+
+- Camera flight (`flight` in `ab10.sh`: 150 frames, 1.5 m and 0.3 deg per frame, two detail levels, draw distance
+  200, GI off): GPU vs CPU clusters 29 px. The test is sensitive: the CPU flight against a still at the same final pose
+  differs by 5766 px (the held levels). Verify during the flight: no MISMATCH (it allows plants within a band, since
+  the CPU recount has no memory).
+- Test: a straddler's job reads the GPU's bytes after the first walk (`had == kFoliageGpuLevels`).
+
 ### Not done yet
 
-- 8c: hysteresis. The GPU takes plain levels, the CPU path holds a level within `lodHysteresis` of a boundary
-  (memory per plant). Wanted: a stateless band plus a dither fade in the shader, checked with a camera flight.
 - 8d Vulkan/MoltenVK, 8e landscape indirect. GL 4.1 keeps the CPU clusters (no compute). D3D11/12, GL 4.5: not built
   here, listed in Hive step 20 / PR #261.
 
 ## Handoff
 
-Next steps, in order: 8c (`foliageCullKernel` level choice + fade, CPU twin in `EncodeFoliageCull` verify and in the
-parity test), 8d (port `PrepareFoliageGpu`/`EncodeFoliageCull`/kernel to `VulkanRenderer`, SPIR-V foliage twins exist
+Next steps, in order: 8d (port `PrepareFoliageGpu`/`EncodeFoliageCull`/kernel to `VulkanRenderer`, SPIR-V foliage twins exist
 since 8804b40d2), 8e. Scripts: `$S/ab10.sh Metal "<configs>"` for the A/B, `pin_run.sh` for perf.

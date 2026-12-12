@@ -649,7 +649,7 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 // view the job is visible in (viewMask, the CPU's box test), at (view, slot = layer's first + level): args are five uints
 // per (view, slot), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}, baseInstance the slot's place.
 struct HeFolLayer { float4x4 parent; float4 cam; float4 lod; float4 from0; float4 from1; uint slot0, pad0, pad1, pad2; };
-struct HeFolJob   { uint first; uint count; int level; uint pad; uint keep[8]; };
+struct HeFolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
 struct HeFolDims  { uint views; uint slots; uint jobBase; uint pad; };
 kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
                               const device HeFolJob* jobs     [[buffer(1)]],
@@ -658,6 +658,7 @@ kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
                               device atomic_uint*    args     [[buffer(4)]],
                               device uint4*          out      [[buffer(5)]],
                               constant HeFolDims&    d        [[buffer(6)]],
+                              device uchar*          was      [[buffer(7)]],
                               uint tg     [[threadgroup_position_in_grid]],
                               uint tid    [[thread_index_in_threadgroup]],
                               uint tgSize [[threads_per_threadgroup]])
@@ -689,7 +690,16 @@ kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
 					level = 0;
 					for (int k = 1; k < levels; ++k)
 						if ((k < 4 ? L.from0[k] : L.from1[k - 4]) <= seen) level = k;
+					// Levels::choose: the level the plant had stays while it is within the hysteresis of the boundary
+					// between the two. Its byte keeps what was chosen (the camera and shadow culls choose the same).
+					const uint prev = J.had == 0xFDu ? uint(was[J.first + j]) : J.had;
+					if (prev < uint(levels) && int(prev) != level && abs(int(prev) - level) == 1)
+					{
+						const int hi = max(int(prev), level);
+						if (fabs(seen - (hi < 4 ? L.from0[hi] : L.from1[hi - 4])) <= L.lod.w) level = int(prev);
+					}
 				}
+				was[J.first + j] = ok ? uchar(level) : uchar(0xFF);
 			}
 			if (ok && j >= J.keep[level]) ok = false;
 		}
@@ -21806,7 +21816,11 @@ void MetalRenderer::FoliageGpu::release()
 	if (camera.args) CFBridgingRelease(camera.args);
 	if (shadow.args) CFBridgingRelease(shadow.args);
 	for (void* b : listBuf) if (b) CFBridgingRelease(b);
-	for (Store& st : stores) if (st.buf) CFBridgingRelease(st.buf);
+	for (Store& st : stores)
+	{
+		if (st.buf) CFBridgingRelease(st.buf);
+		if (st.levels) CFBridgingRelease(st.levels);
+	}
 	*this = FoliageGpu{};
 }
 
@@ -21909,20 +21923,24 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 			id<MTLBuffer> b = [(__bridge id<MTLDevice>)m_device newBufferWithBytes:rec.pose->data()
 			                                                                length:rec.pose->size() * 16
 			                                                               options:MTLResourceStorageModeShared];
-			if (!b) continue;
-			b.label = @"HE foliage poses";
-			F.stores.push_back({ rec.store, rec.local, (void*)CFBridgingRetain(b), F.frame });
+			id<MTLBuffer> lv = [(__bridge id<MTLDevice>)m_device newBufferWithLength:rec.pose->size()
+			                                                                 options:MTLResourceStorageModeShared];
+			if (!b || !lv) continue;
+			std::memset(lv.contents, 0xFF, rec.pose->size());
+			b.label = @"HE foliage poses"; lv.label = @"HE foliage levels";
+			F.stores.push_back({ rec.store, rec.local, (void*)CFBridgingRetain(b), (void*)CFBridgingRetain(lv), F.frame });
 			st = F.stores.end() - 1;
 		}
 		FoliageGpu::Layer L;
 		L.pose     = st->buf;
+		L.levels   = st->levels;
 		L.parent   = rec.parent;
 		L.slot0    = static_cast<uint32_t>(F.slots.size());
 		L.jobFirst = static_cast<uint32_t>(F.jobs.size());
 		L.jobCount = static_cast<uint32_t>(rec.jobs.size());
 		L.contributesAO = rec.contributesAO;
 		L.cam   = glm::vec4(rec.camera, rec.drawDistanceSq);
-		L.lod   = glm::vec4(rec.refScale, rec.parentYScale, float(rec.levels), 0.0f);
+		L.lod   = glm::vec4(rec.refScale, rec.parentYScale, float(rec.levels), rec.hysteresis);
 		L.from0 = glm::vec4(rec.from[0], rec.from[1], rec.from[2], rec.from[3]);
 		L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
 		for (int k = 0; k < rec.levels; ++k)
@@ -21952,19 +21970,20 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 		{
 			eligible.erase(F.stores[i].store.get());
 			if (F.stores[i].buf) CFBridgingRelease(F.stores[i].buf);
+			if (F.stores[i].levels) CFBridgingRelease(F.stores[i].levels);
 			F.stores.erase(F.stores.begin() + static_cast<std::ptrdiff_t>(i));
 		}
 		else ++i;
 	if (F.jobs.empty()) return;
 
 	// The job table, once for the frame's culls: HeFolJob.
-	struct GJob { uint32_t first, count; int32_t level; uint32_t pad; uint32_t keep[8]; };
+	struct GJob { uint32_t first, count; int32_t level; uint32_t had; uint32_t keep[8]; };
 	static_assert(sizeof(GJob) == 48, "HeFolJob is 48 bytes");
 	std::vector<GJob> gj(F.jobs.size());
 	for (size_t i = 0; i < F.jobs.size(); ++i)
 	{
 		const FoliageGpuJob& j = F.jobs[i];
-		gj[i] = { j.first, j.count, j.level, 0u, {} };
+		gj[i] = { j.first, j.count, j.level, j.had, {} };
 		std::memcpy(gj[i].keep, j.keep, sizeof(gj[i].keep));
 	}
 	if (!UploadTransientBytes(gj.data(), gj.size() * sizeof(GJob), F.jobBuf, F.jobOff)) return;
@@ -22073,6 +22092,7 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 		gl.slot0 = L.slot0; gl.pad[0] = gl.pad[1] = gl.pad[2] = 0;
 		const struct { uint32_t views, slots, jobBase, pad; } dims{ V, S, L.jobFirst, 0 };
 		[ce setBuffer:(__bridge id<MTLBuffer>)L.pose offset:0 atIndex:0];
+		[ce setBuffer:(__bridge id<MTLBuffer>)L.levels offset:0 atIndex:7];
 		[ce setBytes:&gl length:sizeof(gl) atIndex:2];
 		[ce setBytes:&dims length:sizeof(dims) atIndex:6];
 		[ce dispatchThreadgroups:MTLSizeMake(L.jobCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
@@ -22084,6 +22104,7 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	if (verify)
 	{
 		std::vector<uint32_t> expect(size_t(V) * S, 0);
+		uint32_t held = 0;   // plants within a boundary's hysteresis: the GPU's level bytes may keep them on the other side
 		for (const FoliageGpu::Layer& L : F.layers)
 		{
 			const std::vector<glm::mat4>* local = nullptr;
@@ -22105,7 +22126,12 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 						if (d2 > L.cam.w) continue;
 						const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
 						int level = 0;
-						for (int k = 1; k < levels; ++k) if ((k < 4 ? L.from0[k] : L.from1[k - 4]) <= seen) level = k;
+						for (int k = 1; k < levels; ++k)
+						{
+							const float from = k < 4 ? L.from0[k] : L.from1[k - 4];
+							if (from <= seen) level = k;
+							if (std::abs(seen - from) <= L.lod.w) ++held;
+						}
 						kept[level] += p < j.keep[level] ? 1u : 0u;
 					}
 				for (uint32_t v = 0; v < V; ++v)
@@ -22128,10 +22154,10 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 					got += g; want += e; off += g > e ? g - e : e - g;
 				}
 				// The GPU's sqrt and matrix product may put a plant sitting on a boundary on the other side.
-				const bool bad = off > std::max<uint32_t>(4u, want / 10000u);
+				const bool bad = off > std::max<uint32_t>(4u, want / 10000u) + 2u * held;
 				if (bad || frame % 120 == 0)
-					HE_LOG_INFO(RHI, "MetalRenderer: foliage cull frame %llu %s view %u: GPU %u, CPU %u, %u off by level%s",
-					            static_cast<unsigned long long>(frame), label.c_str(), v, got, want, off, bad ? "  MISMATCH" : "");
+					HE_LOG_INFO(RHI, "MetalRenderer: foliage cull frame %llu %s view %u: GPU %u, CPU %u, %u off by level (%u in a hysteresis band)%s",
+					            static_cast<unsigned long long>(frame), label.c_str(), v, got, want, off, held, bad ? "  MISMATCH" : "");
 			}
 		}];
 	}

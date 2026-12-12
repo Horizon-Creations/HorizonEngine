@@ -1481,6 +1481,10 @@ TEST_CASE("GPU foliage records: one per layer and frame, and their jobs pick exa
 	{
 		INFO("draw distance ", dd);
 		Field f(200.0f, 0.25f, dd, glm::vec3(30.0f, 12.0f, -45.0f), glm::vec3(0.0f, 20.0f, 0.0f), glm::vec3(1.0f), 4.0f);
+		FoliageLod far;   // a second level that only thins: buckets the boundary cuts through are straddlers too
+		far.distance = 45.0f;
+		far.density  = 0.5f;
+		f.fol().layers[0].lods.push_back(far);
 		const EditorCameraOverride cam = camAt(glm::vec3(20.0f, 30.0f, -40.0f), glm::vec3(30.0f, 12.0f, -45.0f));
 		const RenderWorld clustered = extractField(f, cam, true);
 		std::vector<glm::vec3> expected;
@@ -1506,6 +1510,9 @@ TEST_CASE("GPU foliage records: one per layer and frame, and their jobs pick exa
 		}
 		const FoliageGpuLayer& r = rw.foliageGpu[0];
 		CHECK(!r.jobs.empty());
+		// A straddler's plants were chosen on the GPU last walk: the kernel reads their levels from its own bytes.
+		for (const FoliageGpuJob& j : r.jobs)
+			if (j.level < 0) CHECK(j.had == FoliageGpuJob::kFoliageGpuLevels);
 		const std::vector<glm::vec3> got = byPos(kernelPlants(r)), want = byPos(expected);
 		REQUIRE(got.size() == want.size());
 		float worst = 0.0f;

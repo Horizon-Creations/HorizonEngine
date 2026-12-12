@@ -375,6 +375,10 @@ struct FoliageGpuJob {
     int8_t   level = -1;             // the whole bucket's level, or -1: a straddler, tested plant by plant
     uint8_t  levelMask = 0;          // the levels its plants may take
     bool     castsShadow = false;    // within the layer's shadow distance (and the layer casts)
+    // A straddler's plants' previous levels (Levels::choose's hysteresis): a level the whole bucket had, 0xFF none,
+    // or kFoliageGpuLevels: the backend's level bytes of the plants hold them (it chose them last frame).
+    uint8_t  had = 0xFF;
+    static constexpr uint8_t kFoliageGpuLevels = 0xFD;
     HE::AABB bounds;                 // world box of its plants with the levels' reach; invalid = never culled
     uint32_t keep[8] = {};           // per level: how many of the bucket's plants it draws (the first ones, keptOf)
 };

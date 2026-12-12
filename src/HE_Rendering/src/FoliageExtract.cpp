@@ -780,9 +780,14 @@ namespace
             j.first = b.first; j.count = b.count;
             j.levelMask = static_cast<uint8_t>((1u << P.L.n) - 1u);
             for (int k = 0; k < P.L.n; ++k) j.keep[k] = keptOf(P.L.lv[k].density, b.count);
-            // shortcut: the GPU chooses plain levels (no hysteresis) until step 8c's stateless band; the bucket's memory
-            // says only that it was mixed.
-            if (P.mem) P.mem->bucket[bi] = kMixed;
+            // The plants' previous levels: the bucket's (it was whole), or the GPU's own bytes (it was a straddler there).
+            // The CPU reads 0xFD as no level, so a layer that falls back to clusters starts plain.
+            if (P.mem)
+            {
+                const uint8_t was = P.mem->bucket[bi];
+                j.had = was == kMixed ? kUnknown : was;   // kMixed: CPU bytes from before the layer moved, stale
+                P.mem->bucket[bi] = FoliageGpuJob::kFoliageGpuLevels;
+            }
             j.castsShadow = casts && nearSq <= P.sd2 * (1.0f + kRangeMargin);
             for (int k = 0; k < P.L.n; ++k)
             {

@@ -891,11 +891,12 @@ private:
 	// the camera; EncodeShadowMap culls its views itself.
 	struct FoliageGpu
 	{
+		// buf: the poses; levels: one byte per plant, the level the kernel chose last (0xFF none), its hysteresis memory.
 		struct Store { std::shared_ptr<const FoliageStore> store; const std::vector<glm::mat4>* local = nullptr;
-		               void* buf = nullptr; uint64_t usedFrame = 0; };
+		               void* buf = nullptr; void* levels = nullptr; uint64_t usedFrame = 0; };
 		// A (layer, level): one indirect draw per view.
 		struct Slot  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
-		struct Layer { void* pose = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
+		struct Layer { void* pose = nullptr; void* levels = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
 		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f }; };
 		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf).
 		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; };
