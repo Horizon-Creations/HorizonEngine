@@ -2225,6 +2225,22 @@ static HE::GpuDrivenCaps queryGpuDrivenCaps(VkPhysicalDevice dev, const VkPhysic
     g.bindless           = v12.descriptorIndexing == VK_TRUE && v12.runtimeDescriptorArray == VK_TRUE
                         && v12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE
                         && v12.descriptorBindingPartiallyBound == VK_TRUE;
+    if (g.bindless)
+    {
+        // The update-after-bind limits: a table that grows while frames using it are in flight needs them.
+        VkPhysicalDeviceVulkan12Properties p12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+        VkPhysicalDeviceProperties2 pp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        pp.pNext = &p12;
+        vkGetPhysicalDeviceProperties2(dev, &pp);
+        g.bindlessTextures = v12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE
+            ? std::min(p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages)
+            : 0u;
+        HE_LOG_INFO(RHI, "Vulkan bindless: %u textures per stage after bind (set %u), partially bound %d, variable count %d, "
+                    "non-uniform %d, samplers %u",
+                    p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages,
+                    v12.descriptorBindingPartiallyBound, v12.descriptorBindingVariableDescriptorCount,
+                    v12.shaderSampledImageArrayNonUniformIndexing, p12.maxPerStageDescriptorUpdateAfterBindSamplers);
+    }
     g.meshShader         = mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
     g.unifiedMemory      = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     // ReBAR: a device-local, host-visible memory type in a heap larger than the classic 256 MiB window.
@@ -12284,21 +12300,17 @@ bool VulkanRenderer::ensureGiHeightfield(const GiHeightfield& hf)
 
 bool VulkanRenderer::resolveAndUploadAlbedo(const HE::UUID& materialId, const std::string& materialPath,
                                             VkImage& image, VkDeviceMemory& memory, VkImageView& view,
-                                            VkDescriptorSet& set, bool* pending)
+                                            VkDescriptorSet& set)
 {
     HE_PROFILE_SCOPE_N("Vk::AlbedoUpload");
     image = VK_NULL_HANDLE; memory = VK_NULL_HANDLE; view = VK_NULL_HANDLE; set = VK_NULL_HANDLE;
-    if (pending) *pending = false;
     if (!m_contentManager || !m_albedoPool || !m_albedoSetLayout) return false;
-    // With `pending` nothing loads here: what is not resident yet is requested and the caller asks again.
-    const MaterialAsset* mat = pending ? m_contentManager->peekMaterialRef(materialId, materialPath)
-                                       : m_contentManager->resolveMaterialRef(materialId, materialPath);
-    if (!mat) { if (pending) *pending = materialId != HE::UUID{} || !materialPath.empty(); return false; }
+    const MaterialAsset* mat = m_contentManager->resolveMaterialRef(materialId, materialPath);
+    if (!mat) return false;
     const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
     const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-    const TextureAsset* tex = pending ? m_contentManager->peekTextureRef(texId0, texPath0)
-                                      : m_contentManager->resolveTextureRef(texId0, texPath0);
-    if (!tex) { if (pending) *pending = texId0 != HE::UUID{} || !texPath0.empty(); return false; }
+    const TextureAsset* tex = m_contentManager->resolveTextureRef(texId0, texPath0);
+    if (!tex) return false;
 
     // The set first: the upload only records into the open upload batch, so an
     // image dropped after it (pool full) would be one a pending copy still writes.
@@ -12521,15 +12533,7 @@ void VulkanRenderer::createCube()
 const VulkanRenderer::GpuMesh* VulkanRenderer::resolveMesh(const HE::UUID& assetId)
 {
     if (assetId == HE::UUID{} || !m_contentManager) return nullptr;
-    if (auto it = m_meshCache.find(assetId); it != m_meshCache.end())
-    {
-        GpuMesh& m = it->second;
-        if (m.albedoPending)
-            if (const StaticMeshAsset* a = m_contentManager->getStaticMesh(assetId))
-                resolveAndUploadAlbedo(a->materialId, a->materialPath, m.albedoImage, m.albedoMem, m.albedoView,
-                                       m.albedoSet, &m.albedoPending);
-        return &m;
-    }
+    if (auto it = m_meshCache.find(assetId); it != m_meshCache.end()) return &it->second;
 
     const StaticMeshAsset* asset = m_contentManager->getStaticMesh(assetId);
     if (!asset || asset->indices.empty() || (asset->vertices.empty() && !asset->cooked)) return nullptr;
@@ -12568,11 +12572,11 @@ const VulkanRenderer::GpuMesh* VulkanRenderer::resolveMesh(const HE::UUID& asset
     }
     const std::vector<float>& interleaved = *vtx;
     if (!createMeshBuffers(mesh, interleaved, asset->indices)) return nullptr;
-    // The mesh's baked base-color texture (if any), when its material and texture are resident; else they are
-    // requested and resolveMesh tries again on a later frame. The upload only records into the open upload batch
+    // Upload the mesh's baked base-color texture (if any) up front, so the cache entry is
+    // fully resolved on insert. Both uploads only record into the open upload batch
     // (no stall); it is submitted ahead of the command buffer that draws the mesh.
     resolveAndUploadAlbedo(asset->materialId, asset->materialPath,
-                           mesh.albedoImage, mesh.albedoMem, mesh.albedoView, mesh.albedoSet, &mesh.albedoPending);
+                           mesh.albedoImage, mesh.albedoMem, mesh.albedoView, mesh.albedoSet);
     return &m_meshCache.emplace(assetId, mesh).first->second;
 }
 

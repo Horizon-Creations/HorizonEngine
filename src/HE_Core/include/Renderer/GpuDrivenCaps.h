@@ -20,6 +20,7 @@ struct GpuDrivenCaps
 	bool     int64AtomicsBuffer = false;  // 64-bit atomics on buffers
 	bool     int64AtomicsImage  = false;  // 64-bit atomic min/max on an image: the software raster's visibility buffer
 	bool     bindless           = false;  // descriptor indexing / argument buffers tier 2 / SM 6.6 descriptor heap
+	uint32_t bindlessTextures   = 0;      // how many textures one bindless table may hold for a fragment shader (0 = none)
 	bool     meshShader         = false;
 	bool     unifiedMemory      = false;  // CPU and GPU share one memory (Apple silicon, integrated GPUs)
 	bool     cpuVisibleVram     = false;  // the CPU can write device-local memory directly (ReBAR / unified)

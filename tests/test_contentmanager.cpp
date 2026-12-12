@@ -137,6 +137,85 @@ TEST_CASE("ContentManager::canReload: a mesh on disk can come back after an unlo
 	CHECK(cm.ensureResident(disk));
 }
 
+// gpu-driven step 5: a streamed mesh is parsed on the load worker and registers only once its material and that
+// material's base texture are in; the peek a renderer uses never loads, and asks for a missing file once.
+TEST_CASE("ContentManager: an async mesh arrives parsed and with its material and texture")
+{
+	TempContentDir dir;
+	TextureAsset tex; tex.type = HE::AssetType::Texture; tex.name = "t"; tex.path = "t.hasset";
+	tex.width = 2; tex.height = 2; tex.channels = 4; tex.data = std::vector<uint8_t>(16, 0x55);
+	MaterialAsset mat; mat.type = HE::AssetType::Material; mat.name = "m"; mat.path = "m.hasset";
+	mat.texturePaths = { "t.hasset" };
+	StaticMeshAsset mesh; mesh.type = HE::AssetType::StaticMesh; mesh.name = "quad"; mesh.path = "quad.hasset";
+	mesh.materialPath = "m.hasset";
+	mesh.vertices = { 0,0,0, 1,0,0, 1,1,0, 0,1,0 };
+	mesh.indices  = { 0,1,2, 0,2,3 };
+	mesh.sections = { { 0, 3, "", {} }, { 3, 3, "m.hasset", {} } };
+	{
+		ContentManager w(dir.path.string());
+		REQUIRE(w.saveAsset(tex));
+		REQUIRE(w.saveAsset(mat));
+		REQUIRE(w.saveAsset(mesh));
+	}
+	auto pump = [](ContentManager& cm, auto done) {
+		for (int i = 0; i < 400 && !done(); ++i)
+		{
+			cm.pollAsyncResults(64);
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return done();
+	};
+
+	ContentManager cm(dir.path.string());
+	cm.scanContentDirectory();
+	HE::UUID got{};
+	cm.loadAssetAsync("quad.hasset", [&](HE::UUID u) { got = u; });
+	REQUIRE(pump(cm, [&] { return got != HE::UUID{}; }));
+	// Registered together with what it draws with.
+	CHECK(cm.isLoaded("m.hasset"));
+	CHECK(cm.isLoaded("t.hasset"));
+	const StaticMeshAsset* a = cm.getStaticMesh(got);
+	REQUIRE(a);
+
+	// The same file loaded on this thread parses to the same mesh.
+	ContentManager sync(dir.path.string());
+	sync.scanContentDirectory();
+	const StaticMeshAsset* b = sync.getStaticMesh(sync.loadAsset("quad.hasset"));
+	REQUIRE(b);
+	CHECK(a->id == b->id);
+	CHECK(a->vertices == b->vertices);
+	CHECK(a->normals == b->normals);
+	CHECK(a->uvs == b->uvs);
+	CHECK(a->indices == b->indices);
+	REQUIRE(a->sections.size() == b->sections.size());
+	for (size_t i = 0; i < a->sections.size(); ++i)
+	{
+		CHECK(a->sections[i].indexOffset == b->sections[i].indexOffset);
+		CHECK(a->sections[i].indexCount == b->sections[i].indexCount);
+		CHECK(a->sections[i].materialPath == b->sections[i].materialPath);
+	}
+	CHECK(a->lods.size() == b->lods.size());
+	for (int k = 0; k < 3; ++k)
+	{
+		CHECK(a->boundsMin[k] == b->boundsMin[k]);
+		CHECK(a->boundsMax[k] == b->boundsMax[k]);
+	}
+
+	// Peek: null and a load on its way, then the asset; a missing file is asked for once.
+	ContentManager peek(dir.path.string());
+	peek.scanContentDirectory();
+	bool pending = false;
+	CHECK(peek.peekTextureRef(HE::UUID{}, "t.hasset", &pending) == nullptr);
+	CHECK(pending);
+	CHECK(peek.isAsyncPending("t.hasset"));
+	REQUIRE(pump(peek, [&] { return peek.peekTextureRef(HE::UUID{}, "t.hasset") != nullptr; }));
+	CHECK(peek.peekTextureRef(HE::UUID{}, "gone.hasset", &pending) == nullptr);
+	REQUIRE(pump(peek, [&] { return peek.asyncInFlightCount() == 0; }));
+	CHECK(peek.peekTextureRef(HE::UUID{}, "gone.hasset", &pending) == nullptr);
+	CHECK_FALSE(pending);                         // its load failed: not asked again
+	CHECK_FALSE(peek.isAsyncPending("gone.hasset"));
+}
+
 TEST_CASE("Struct/Enum assets register under their FILE name, not the stored one")
 {
 	TempContentDir dir;

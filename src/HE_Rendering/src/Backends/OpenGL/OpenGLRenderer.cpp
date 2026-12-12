@@ -10199,31 +10199,13 @@ unsigned int uploadGlTextureReleasing(ContentManager* cm, const TextureAsset* te
 } // namespace
 
 // ─── Asset mesh upload ────────────────────────────────────────────────────────
-void OpenGLRenderer::MeshBaseTexture(const StaticMeshAsset& asset, GpuMesh& mesh)
-{
-	// Base color via the mesh's material — baked UUID (packed builds) with the editor path as fallback (loose content).
-	mesh.texturePending = false;
-	const MaterialAsset* mat = m_contentManager->peekMaterialRef(asset.materialId, asset.materialPath);
-	if (!mat) { mesh.texturePending = asset.materialId != HE::UUID{} || !asset.materialPath.empty(); return; }
-	const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
-	const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-	const TextureAsset* tex = m_contentManager->peekTextureRef(texId0, texPath0);
-	if (!tex) { mesh.texturePending = texId0 != HE::UUID{} || !texPath0.empty(); return; }
-	// Handles RGBA8 + cooked BC7/BC3 (skips a block format this GL can't sample).
-	mesh.texture = uploadGlTextureReleasing(m_contentManager, tex);
-}
-
 const OpenGLRenderer::GpuMesh* OpenGLRenderer::ResolveMesh(const HE::UUID& assetId)
 {
 	if (assetId == HE::UUID{} || !m_contentManager)
 		return nullptr;
 
 	if (auto it = m_meshCache.find(assetId); it != m_meshCache.end())
-	{
-		if (it->second.texturePending)
-			if (const StaticMeshAsset* a = m_contentManager->getStaticMesh(assetId)) MeshBaseTexture(*a, it->second);
 		return &it->second;
-	}
 
 	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(assetId);
 	if (!asset || asset->indices.empty() || (asset->vertices.empty() && !asset->cooked))
@@ -10321,7 +10303,17 @@ const OpenGLRenderer::GpuMesh* OpenGLRenderer::ResolveMesh(const HE::UUID& asset
 	}
 	glBindVertexArray(0);
 
-	MeshBaseTexture(*asset, mesh);
+	// Base color texture via the mesh's material — baked UUID (packed builds)
+	// with the editor path as fallback (loose content).
+	if (const MaterialAsset* mat =
+	        m_contentManager->resolveMaterialRef(asset->materialId, asset->materialPath))
+	{
+		const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
+		const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
+		// Handles RGBA8 + cooked BC7/BC3 (skips a block format this GL can't sample).
+		mesh.texture = uploadGlTextureReleasing(m_contentManager,
+			m_contentManager->resolveTextureRef(texId0, texPath0));
+	}
 
 	HE_LOG_INFO(RHI, "%s",
 		("OpenGLRenderer: uploaded mesh '" + asset->name + "' ("

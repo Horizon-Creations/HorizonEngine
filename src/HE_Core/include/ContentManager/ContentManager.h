@@ -73,12 +73,13 @@ public:
 	// Whether an unloaded `id` can come back: a mounted pak supplies it, or the content walk found its file. False for
 	// a runtime-registered asset (registerStaticMesh…), which exists in memory and nowhere else.
 	// The non-blocking twins of resolveMaterialRef / resolveTextureRef: the asset when it is resident, else null with
-	// an async load started (nothing when no pak or file knows it). For callers on the frame's path that can wait a frame.
-	const MaterialAsset* peekMaterialRef(HE::UUID bakedId, const std::string& path)
-	{ return getMaterial(residentOrRequest(bakedId, path)); }
-	const TextureAsset*  peekTextureRef(HE::UUID bakedId, const std::string& path)
-	{ return getTexture(residentOrRequest(bakedId, path)); }
-	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path);
+	// an async load started. `pending` says whether it is on its way (false: no pak or file knows it, or its load
+	// failed once; it is not asked again). For callers on the frame's path that can wait a frame.
+	const MaterialAsset* peekMaterialRef(HE::UUID bakedId, const std::string& path, bool* pending = nullptr)
+	{ return getMaterial(residentOrRequest(bakedId, path, pending)); }
+	const TextureAsset*  peekTextureRef(HE::UUID bakedId, const std::string& path, bool* pending = nullptr)
+	{ return getTexture(residentOrRequest(bakedId, path, pending)); }
+	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending = nullptr);
 	bool canReload(HE::UUID id) const { return m_pakResidency.count(id) != 0 || m_diskRegistry.count(id) != 0; }
 	std::string pathForId(HE::UUID id) const
 	{
@@ -999,6 +1000,10 @@ private:
 	bool                                          m_releaseCpuPixels = false;   // see releaseCpuPixels
 	std::unordered_set<HE::UUID>                  m_pixelsReleased;             // textures whose `data` was freed
 	std::unordered_set<std::string>               m_peekMissing;   // residentOrRequest: paths whose load failed
+	std::unordered_set<HE::UUID>                  m_peekMissingIds;
+	std::vector<AsyncResult>                      m_meshesWaiting;   // pollAsyncResults: meshes whose material/texture are on their way
+	bool meshDepsReady(const AsyncResult& r);
+	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending, const LoadRequester& who);
 	std::unordered_map<HE::UUID, std::string>     m_diskRegistry;  // UUID → relative path (loose content)
 	// Content-relative path → UUID for assets that live ONLY in a mounted pak,
 	// loaded from each pak's __asset_index__ at mount. Lets loadAsset("<path>")

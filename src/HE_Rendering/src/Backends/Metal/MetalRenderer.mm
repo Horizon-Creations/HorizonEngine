@@ -7304,6 +7304,7 @@ void MetalRenderer::Initialize(HE::Window* window)
 		g.int64AtomicsImage  = g.int64AtomicsBuffer;
 #endif
 		g.bindless           = [device argumentBuffersSupport] == MTLArgumentBuffersTier2;
+		g.bindlessTextures   = g.bindless ? 500000u : 0u;   // tier 2: 500 000 textures per argument buffer (Apple's limits table)
 		g.meshShader         = metal3;
 		g.unifiedMemory      = [device hasUnifiedMemory];
 		g.cpuVisibleVram     = g.unifiedMemory;

@@ -66,6 +66,9 @@ as an invalidated mesh's); GL is unchanged.
 ## 3. Open on Windows
 
 - The game's cell release is backend-free and runs there too; D3D12/D3D11/GL `vramUsedMB` stays the PC's (step 2 gate).
+- D3D11, D3D12 and GL 4.5 still resolve the mesh's material and texture in their mesh upload; with the
+  ContentManager holding a streamed mesh until both are resident that is a lookup there too (shared code), so
+  nothing to change for it. To check on the PC: no grey frame on a streamed cell (frame captures as above).
 - D3D12 and D3D11 still give every mesh its own buffers; GL 4.5 likewise. To do on the PC: the same `GeometryPool`
   in a DEFAULT heap (D3D12, `CopyBufferRegion` for a grow) and a default buffer (D3D11), bind with offsets.
   Recorded in Hive step 2239.
@@ -99,15 +102,28 @@ as an invalidated mesh's); GL is unchanged.
   (Metal 407.7 → 395.6) and comes back when the cell returns, every way out and back, no new error. Not verified:
   a picture. In this hand-made loose game folder no mesh draws (`visible=0/48`) with the pre-branch runtime
   (`deploy-before`) as well, so it is the folder's setup, not this change; the release itself is in the counts.
-- **Arrival off the main thread:** a load worker now parses a static mesh's body too (`readStaticMeshBody` via
-  `preparseMesh` beside `splitChunks`, `AsyncResult::mesh`); `parseAndRegisterAsset` only registers it. The mesh
-  upload no longer loads its material and texture: Metal makes the base-color texture on the first editor preview
-  (`MeshPreviewTexture`, no scene pass samples it), Vulkan and GL ask `ContentManager::peekMaterialRef`/
-  `peekTextureRef` (resident or an async request, never a load; a path that failed once is not asked again) and
-  try again in `resolveMesh` while `albedoPending`/`texturePending`. Witness, heavy cells (7 MB fir, island tree),
-  camera out and back, Metal: worst frame 17.4 → 11.2 ms, median 8.4 ms, no `ContentManager::load` in a frame any
-  more (before: 9.2 ms of it inside `RefineBounds`). Vulkan: `Vk::MeshUpload` ≤ 3.3 ms, `Vk::AlbedoUpload` ≤ 1.4 ms.
-  What is left on arrival is not mesh work: Vulkan warms 2 material pipelines on first sight (7.4 ms, step 6) and
-  the shadow cache re-renders when cells change (`ShadowPrepare` 4.8-10 ms on both; step 9/10's GPU-culled
-  shadows). Not verified: a picture of the editor's mesh thumbnails after the lazy texture (same code, moved).
+- **Arrival off the main thread:** a load worker parses a static mesh's body too (`readStaticMeshBody` via
+  `preparseMesh` beside `splitChunks`, `AsyncResult::mesh`); `parseAndRegisterAsset` only registers it. And a streamed
+  mesh arrives together with its material and that material's base texture: `pollAsyncResults` holds it
+  (`m_meshesWaiting`, its load still pending) until `meshDepsReady` finds both resident or never coming; their loads
+  inherit the mesh's requesters (`residentOrRequest(..., who)`), a mesh nobody wants any more waits for nothing.
+  So the backends' mesh upload, which still resolves the base texture synchronously (Vulkan/GL draw with it), finds
+  it resident: no load and no grey frame. Metal draws no scene pass with the mesh's own texture and makes it on
+  the first editor preview only (`MeshPreviewTexture`). `ContentManager::peekMaterialRef`/`peekTextureRef`: resident or
+  an async request, never a load; a path or id that failed once is not asked again until a rescan or its registration.
+  Test: `test_contentmanager` "an async mesh arrives parsed and with its material and texture" (worker parse equals
+  the sync parse, deps resident at registration, peek, missing path asked once).
+- **Witness that draws** (the loose game folder above drew nothing: its start scene had no root entity, so the cell
+  roots were parented to the first entity, the camera; moving the camera after the sky fixed it, not an engine bug):
+  camera 20 m from the cell-1 firs. Metal and Vulkan show the firs textured; on Vulkan frame 8 equals frame 650 pixel
+  for pixel, no grey frame between. Before the meshes arrive (frame 4) every backend draws its placeholder cube, as
+  before this step: cells become visible before their meshes are resident. That is the streaming step's to fix
+  (16, residency feedback), recorded there. Heavy-cell travel: Metal median 8.7 ms, worst 37.3 ms; Vulkan median
+  15.1 ms (GPU-bound). The worst frames are no mesh work any more: Metal builds a material's pipeline synchronously
+  the first time it is seen (`MaterialPipelineBuild::CrossCompile` 11 ms each, `WarmupMaterials` 32 ms) and loads the
+  draw materials' textures on the frame (8 x `ContentManager::load` 0.9 ms). Both are step 6's (material table,
+  texture residency, async pipeline builds). My earlier "17.4 → 11.2 ms" was measured in the folder that drew nothing.
+- **Not here:** skeletal meshes still load their material and texture on upload (Metal `ResolveSkeletalMesh`, GL,
+  Vulkan): step 9 (skinned meshes in the GPU path). Not verified: the editor's mesh thumbnails on Metal after the lazy
+  texture (same code, moved).
 - **Next (step 6):** bindless + GPU material table; then step 7 draws indirect from the instance + mesh tables.

@@ -797,6 +797,8 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 	m_handleToUUID[id]         = handle;
 	m_assetTypeIndex[id]       = type;
 	m_pathToUUID[relativePath] = id;
+	m_peekMissing.erase(relativePath);   // an asset written after a failed peek (an import) is asked for again
+	m_peekMissingIds.erase(id);
 	if (type == HE::AssetType::StaticMesh || type == HE::AssetType::Material) ++m_meshMaterialRevision;
 	if (type == HE::AssetType::StaticMesh) registerMeshLods(id);
 	if (!fullPath.empty())
@@ -1601,7 +1603,21 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 	// test_landscape_reload), and "the next call" would silently become "this one".
 	size_t available = 0;
 	{
+		// Meshes held back for their material and texture (below) queue again once those are in. Checked outside
+		// the sink's lock: the check may start loads.
+		std::vector<AsyncResult> again;
+		for (size_t i = 0; i < m_meshesWaiting.size();)
+		{
+			if (!meshDepsReady(m_meshesWaiting[i])) { ++i; continue; }
+			again.push_back(std::move(m_meshesWaiting[i]));
+			m_meshesWaiting.erase(m_meshesWaiting.begin() + static_cast<std::ptrdiff_t>(i));
+		}
 		std::unique_lock<std::mutex> lock(m_asyncSink->mutex);
+		for (AsyncResult& r : again)
+		{
+			m_asyncSink->backlogBytes.fetch_add(r.bytes, std::memory_order_relaxed);
+			m_asyncSink->results.push(std::move(r));
+		}
 		available = m_asyncSink->results.size();
 	}
 	{
@@ -1703,6 +1719,15 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 			continue;
 		}
 
+		// A streamed static mesh arrives together with its material and that material's base texture: a renderer
+		// that met it first would load them on the frame's path, or draw it grey for a few frames. Its load stays
+		// pending (isAsyncPending, coalescing) while it waits.
+		if (r.mesh && !meshDepsReady(r))
+		{
+			m_meshesWaiting.push_back(std::move(r));
+			continue;
+		}
+
 		{
 			std::unique_lock<std::mutex> lock(m_pendingMutex);
 			m_pendingPaths.erase(r.relativePath);
@@ -1761,6 +1786,23 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 	m_asyncPollStats.lastPollHandled = handled;
 	m_asyncPollStats.lastPollLeft    = available;
 	return registered;
+}
+
+// Resident, or never coming (no pak or file knows it, its load failed): either way the mesh need not wait. Asks
+// for what is missing (residentOrRequest).
+// Their loads are wanted by whoever wanted the mesh, like the frontier's; a mesh nobody wants any more waits for nothing.
+bool ContentManager::meshDepsReady(const AsyncResult& r)
+{
+	const auto it = m_loadInterest.find(r.relativePath);
+	if (it != m_loadInterest.end() && it->second->stale()) return true;
+	const LoadRequester who = it != m_loadInterest.end() ? it->second->snapshot() : LoadRequester::from({});
+	const StaticMeshAsset& mesh = *r.mesh;
+	bool pending = false;
+	const MaterialAsset* mat = getMaterial(residentOrRequest(mesh.materialId, mesh.materialPath, &pending, who));
+	if (!mat) return !pending;
+	const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
+	const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
+	return getTexture(residentOrRequest(texId0, texPath0, &pending, who)) || !pending;
 }
 
 // ─── isAsyncPending ───────────────────────────────────────────────────────────
@@ -2164,20 +2206,33 @@ const MaterialAsset* ContentManager::resolveMaterialRef(HE::UUID bakedId, const 
 	return nullptr;
 }
 
-HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path)
+HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending)
 {
+	return residentOrRequest(bakedId, path, pending, LoadRequester::from({}));
+}
+
+HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending,
+                                           const LoadRequester& who)
+{
+	if (pending) *pending = false;
 	if (bakedId != HE::UUID{})
 	{
 		if (isLoaded(bakedId)) return bakedId;
-		if (m_pakResidency.count(bakedId)) loadAssetAsync(bakedId);
-		else if (const std::string p = pathForId(bakedId); !p.empty()) loadAssetAsync(p);
+		// An id whose load failed once is not asked again: it would start a job every frame.
+		if (m_peekMissingIds.count(bakedId)) return HE::UUID{};
+		auto failed = [this, bakedId](HE::UUID got) { if (got == HE::UUID{}) m_peekMissingIds.insert(bakedId); };
+		if (m_pakResidency.count(bakedId))                                    loadUuidAsync(bakedId, failed, who);
+		else if (const std::string p = pathForId(bakedId); !p.empty())       { if (!isAsyncPending(p)) loadPathAsync(p, failed, who); }
+		else                                                                  return HE::UUID{};   // nothing knows it
+		if (pending) *pending = true;
 		return HE::UUID{};
 	}
 	if (path.empty()) return HE::UUID{};
 	if (const auto it = m_pathToUUID.find(path); it != m_pathToUUID.end()) return it->second;
-	// A path that failed once is not asked again: a missing file would start a job every frame.
-	if (!m_peekMissing.count(path) && !isAsyncPending(path))
-		loadAssetAsync(path, [this, path](HE::UUID id) { if (id == HE::UUID{}) m_peekMissing.insert(path); });
+	if (m_peekMissing.count(path)) return HE::UUID{};
+	if (!isAsyncPending(path))
+		loadPathAsync(path, [this, path](HE::UUID id) { if (id == HE::UUID{}) m_peekMissing.insert(path); }, who);
+	if (pending) *pending = true;
 	return HE::UUID{};
 }
 
@@ -3988,6 +4043,8 @@ void ContentManager::forgetProjectContent()
 	m_pinCounts.clear();
 	m_diskRegistry.clear();
 	m_lodBase.clear();
+	m_peekMissing.clear();
+	m_peekMissingIds.clear();
 
 	// Mounted archives belong to a build of a project, so they go too. In
 	// practice this is a no-op both ways round: the editor mounts none, and the
@@ -4007,6 +4064,8 @@ void ContentManager::forgetProjectContent()
 size_t ContentManager::scanContentDirectory()
 {
 	m_diskRegistry.clear();
+	m_peekMissing.clear();     // a rescan may have found what a peek missed
+	m_peekMissingIds.clear();
 	// Project content first, then engine defaults. A project override
 	// (Content/Engine/...) is picked up by the FIRST scan as "Engine/<rest>"
 	// (its content-relative path already carries the prefix), and the engine

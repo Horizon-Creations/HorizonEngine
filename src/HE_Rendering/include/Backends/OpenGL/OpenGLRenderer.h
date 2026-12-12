@@ -28,7 +28,6 @@
 struct SDL_Window;
 struct MaterialShaderVariant; // ContentManager/Assets.h — baked per-backend material shader
 struct ParticleShaderVariant; // ContentManager/Assets.h — baked per-backend particle shader
-struct StaticMeshAsset;       // ContentManager/Assets.h
 namespace HE { struct ClusterLightBuild; } // HorizonRendering/LightPacking.h
 
 class OpenGLRenderer : public IRenderer
@@ -223,7 +222,6 @@ private:
 		unsigned int ebo        = 0;
 		int          indexCount = 0;
 		unsigned int texture    = 0;   // base color, 0 = none
-		bool         texturePending = false;   // its material or texture still on its way: ResolveMesh asks again
 		HE::AABB     localBounds;      // object-space bounds for culling
 	};
 
@@ -331,9 +329,6 @@ private:
 	// Returns the GPU mesh for the asset, uploading it on first use.
 	// nullptr when the UUID is invalid or the asset is not loaded.
 	const GpuMesh*         ResolveMesh        (const HE::UUID& assetId);
-	// The base color of a static mesh's own material, when it and its texture are resident; else they are requested
-	// and texturePending says to ask again (no load on the frame's path).
-	void                   MeshBaseTexture    (const StaticMeshAsset& asset, GpuMesh& mesh);
 	const GpuSkeletalMesh* ResolveSkeletalMesh(const HE::UUID& assetId);
 
 	// Resolves the base-color texture of an explicit MaterialComponent override,
