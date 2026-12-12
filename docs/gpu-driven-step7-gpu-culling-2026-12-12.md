@@ -314,7 +314,12 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 
 ## Handoff
 
-**Done (Mac):** Metal 7a-7d, Vulkan/MoltenVK 7a-7e incl. Hi-Z. GL 4.1 keeps the CPU path by plan
+**Not done: the camera route takes built-in materials only.** Metal 7a-7d and Vulkan 7a-7e incl. Hi-Z run, but the
+camera buckets (`UpdateCameraGpuBuckets` / `updateCameraGpuBuckets`) only take built-in opaque materials. With
+`HE_GPU_CULL_VERIFY=1` the rebuild logs the split: Präsi 0 of 81 static meshes bucketed, scene d with the Präsi
+palette (`scene_d_100k.hescene`) 0 of 100000, on both backends. Every measurement above used built-in scenes
+(`d_builtin`, `W.hescene.builtin`), so the CPU gate (14.0 -> 1.3 ms) holds for those only. The shadow route takes
+opaque graph materials (masked casters stay CPU). GL 4.1 keeps the CPU path by plan
 (`docs/gpu-driven-analyse-2026-12-08.md` line 168: no compute in 4.1). Default stays `HE_GPU_CULL=0`.
 
 Where:
@@ -335,7 +340,12 @@ MoltenVK; `drawIndirectFirstInstance` missing means CPU path (logged once). The 
 scene d on MoltenVK; on a desktop GPU it needs its own measurement.
 
 Next steps in order:
-1. Step 8 (foliage and landscape in the GPU path): clusters, sections and landscape are `cpuPrefix` today.
-2. Cut Vulkan's +0.8 ms GPU (0.2 shadow cull, the rest the camera passes' indirect draws) before `HE_GPU_CULL=1`
+1. Graph, masked and section materials (and `paramOverride`) in the camera buckets on Metal, then Vulkan: the
+   material's instanced twin reads the cull's `{mvp, model}` unchanged; a section mesh needs one argument entry per
+   section sharing one culled list. Measure on Präsi and `scene_d_100k`, then step 7 is done.
+2. Step 8 (foliage and landscape in the GPU path): clusters and landscape are CPU today. Witness: Präsi copy (50k
+   plants) and Präsi with every layer's density x20 (1M plants: Metal 6.6 fps, the shadow pass 115 of 142 ms GPU,
+   ~375M caster triangles a frame, a third of the cascade plants outside their cascade).
+3. Cut Vulkan's +0.8 ms GPU (0.2 shadow cull, the rest the camera passes' indirect draws) before `HE_GPU_CULL=1`
    becomes Vulkan's default.
-3. Flip the default only after the backends match pixels and the CPU gate holds on each.
+4. Flip the default only after the backends match pixels and the CPU gate holds on each.

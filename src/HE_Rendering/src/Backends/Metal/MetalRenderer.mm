@@ -21123,6 +21123,13 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 		                                      options:MTLResourceStorageModeShared];
 		gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
 		gc.visCount = 0;   // the Hi-Z history starts over (EncodeCameraHiZ clears it): everything is tested again
+		if (verifyBuckets)
+		{
+			uint32_t bucketed = 0;
+			for (uint32_t c : gc.bucketCount) bucketed += c;
+			HE_LOG_INFO(RHI, "MetalRenderer: GPU camera cull buckets %u objects in %u buckets, %zu static meshes on the CPU",
+			            bucketed, gc.buckets, gc.cpuPrefix.size());
+		}
 	}
 	gc.keptWalk = m_renderWorld.walkSerial;
 	return gc.gpuBucketOf && gc.buckets > 0;

@@ -12084,6 +12084,13 @@ bool VulkanRenderer::updateCameraGpuBuckets()
         buildBuckets(gc);
         uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                        0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
+        if (std::getenv("HE_GPU_CULL_VERIFY"))
+        {
+            uint32_t bucketed = 0;
+            for (uint32_t c : gc.bucketCount) bucketed += c;
+            HE_LOG_INFO(RHI, "VulkanRenderer: GPU camera cull buckets %u objects in %u buckets, %zu static meshes on the CPU",
+                        bucketed, gc.buckets, gc.cpuPrefix.size());
+        }
     }
     gc.keptWalk = m_renderWorld.walkSerial;
     return gc.bucketBuf.buf && gc.buckets > 0;
