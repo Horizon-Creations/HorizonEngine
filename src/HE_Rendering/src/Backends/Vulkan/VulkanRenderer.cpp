@@ -13639,9 +13639,17 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
     if (!m_matReady || !m_contentManager) { m_pendingMatWarmup.clear(); return; }
     std::vector<HE::UUID> ids;
     ids.swap(m_pendingMatWarmup);
-    int built = 0;
+    int built = 0, meshes = 0;
+    const bool twins = RenderSorter::graphInstancingEnabled();
     for (const HE::UUID& id : ids)
     {
+        // A mesh (and its detail levels): uploaded now, before the first draw that needs it.
+        if (const StaticMeshAsset* sm = m_contentManager->getStaticMesh(id))
+        {
+            meshes += resolveMesh(id) != nullptr;
+            for (const StaticMeshAsset::Lod& l : sm->lods) meshes += resolveMesh(l.id) != nullptr;
+            continue;
+        }
         uint64_t hash = 0; std::string frag, vertBody;
         if (!m_matShaderLib.resolveShaders(*m_contentManager, id, hash, frag, vertBody)) continue;
         foldDisplacement(id, hash);
@@ -13656,6 +13664,20 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
                 foldDisplacement(id, gbHash);
                 if (GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, /*gbuffer=*/true))
                     ++built;
+                // drawDCVk's instanced twin of a batch (and of a GPU cull bucket).
+                if (twins && GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, true, /*instanced=*/true))
+                    ++built;
+            }
+        }
+        // A Masked caster's shadow cut-out (EncodeShadowMap's maskMat), built once per frame there otherwise.
+        {
+            uint64_t gbHash = 0; std::string gbFrag, gbVert;
+            if (m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, gbHash, gbFrag, gbVert))
+            {
+                const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(gbFrag);
+                if (!cut.empty() && GetOrBuildMaterialPipeline(gbHash, cut, gbVert, nullptr, false, false, false,
+                                                               /*instanced=*/true, false, /*shadow=*/true))
+                    ++built;
             }
         }
         const MaterialAsset* ma = m_contentManager->getMaterial(id);
@@ -13668,10 +13690,13 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
             HE::MaterialShaderLibrary::precompiledFor(ma, HE::RendererBackend::Vulkan);
         if (GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, transparent) != VK_NULL_HANDLE)
             ++built;
+        if (twins && !transparent && GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, false, false, /*instanced=*/true))
+            ++built;
     }
-    if (built > 0)
+    if (built > 0 || meshes > 0)
         HE_LOG_INFO(RHI, "%s",
-            ("VulkanRenderer: warmed up " + std::to_string(built) + " material pipeline(s)").c_str());
+            ("VulkanRenderer: warmed up " + std::to_string(built) + " material pipeline(s), "
+             + std::to_string(meshes) + " mesh(es)").c_str());
 }
 
 void VulkanRenderer::createCube()

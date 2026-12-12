@@ -11552,9 +11552,17 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 	// doesn't stall on cross-compile + PSO creation inside the encoder loop. The
 	// Metal device is always available; cache hits are cheap; built-in-PBR
 	// materials resolve no shader and are skipped.
-	int built = 0;
+	int built = 0, meshes = 0;
+	const bool twins = metalInstancingEnabled() && RenderSorter::graphInstancingEnabled();
 	for (const HE::UUID& id : materialIds)
 	{
+		// A mesh (and its detail levels): uploaded now, not inside the first frame's encoder.
+		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			meshes += ResolveMesh(id) != nullptr;
+			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
+			continue;
+		}
 		uint64_t shKey; std::string shFrag;
 		std::string shVert;
 		if (!ResolveMaterialShader(id, shKey, shFrag, shVert)) continue;
@@ -11573,21 +11581,41 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 		// two frames after a scene open stalled in Metal::EncodeScene even with
 		// every material warmed (Thema 153 Schritt 5: the editor light icons).
 		if (GetOrBuildMaterialPipeline(shKey, shFrag, shVert, pre, /*blend=*/true, false, false, &pend) || pend) ++built;
-		// Deferred path active → also warm the G-buffer variant so the first
-		// deferred frame doesn't hitch on its cross-compile.
-		if (m_renderPath == HE::RenderPath::Deferred)
+		// The instanced twin: a batch whose twin is still compiling is not drawn at all (the
+		// draw loops skip it), so a twin built on sight is a plant layer missing for frames.
+		if (twins && (GetOrBuildMaterialPipeline(shKey, shFrag, shVert, pre, false, false, /*instanced=*/true, &pend) || pend))
+			++built;
+		uint64_t gbKey; std::string gbFrag, gbVert;
+		if (ResolveMaterialShaderGB(id, gbKey, gbFrag, gbVert))
 		{
-			uint64_t gbKey; std::string gbFrag, gbVert;
-			if (ResolveMaterialShaderGB(id, gbKey, gbFrag, gbVert)
-			    && (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre,
-			                                   /*blend=*/false, /*gbuffer=*/true, false, &pend) || pend))
+			// Deferred path active → also warm the G-buffer variant (and its twins, the bindless
+			// ones the G-buffer loop picks) so the first deferred frame doesn't hitch on them.
+			if (m_renderPath == HE::RenderPath::Deferred)
+			{
+				if (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, /*gbuffer=*/true, false, &pend) || pend) ++built;
+				if (m_bindlessMaterials)
+					GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, false, &pend, /*bindless=*/true);
+				if (twins && (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, /*instanced=*/true, &pend) || pend))
+				{
+					++built;
+					if (m_bindlessMaterials)
+						GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, true, &pend, /*bindless=*/true);
+				}
+			}
+#if defined(HE_HAVE_SHADERC)
+			// A Masked caster's shadow cut-out (EncodeShadowMap's maskMat), whatever the render path.
+			const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(gbFrag);
+			if (!cut.empty() && (GetOrBuildMaterialPipeline(gbKey, cut, gbVert, nullptr, false, false, /*instanced=*/true,
+			                                                &pend, false, /*shadow=*/true) || pend))
 				++built;
+#endif
 		}
 	}
-	if (built > 0)
+	if (built > 0 || meshes > 0)
 		HE_LOG_INFO(RHI, "%s",
-			("MetalRenderer: warmed up " + std::to_string(built) + " material pipeline(s)"
-			 + (m_materialPipelinePending.empty() ? "" : ", building in the background")).c_str());
+			("MetalRenderer: warmed up " + std::to_string(built) + " material pipeline(s), "
+			 + std::to_string(meshes) + " mesh(es)"
+			 + (m_materialPipelinePending.empty() ? "" : ", pipelines building in the background")).c_str());
 }
 
 // Encode one material-graph preview primitive into an already-open encoder. Split

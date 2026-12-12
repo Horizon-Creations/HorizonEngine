@@ -10588,9 +10588,17 @@ void OpenGLRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 	// stall on compile+link. Caller guarantees the GL context is current (called
 	// on the render thread after a scene load). Cache hits are cheap; built-in-PBR
 	// materials resolve no shader and are skipped.
-	int built = 0;
+	int built = 0, meshes = 0;
+	const bool twins = m_instanceVBO && RenderSorter::graphInstancingEnabled();
 	for (const HE::UUID& id : materialIds)
 	{
+		// A mesh (and its detail levels): uploaded now, not inside the first frame's draw loop.
+		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			meshes += ResolveMesh(id) != nullptr;
+			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
+			continue;
+		}
 		uint64_t shKey; std::string shFrag;
 		std::string shVert;
 		if (!resolveMaterialShader(id, shKey, shFrag, shVert)) continue;
@@ -10600,6 +10608,8 @@ void OpenGLRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 			for (const auto& var : ma->precompiledShaders)
 				if (var.backend == static_cast<uint8_t>(HE::RendererBackend::OpenGL)) { pre = &var; break; }
 		if (GetOrBuildMaterialProgram(shKey, shFrag, shVert, pre)) ++built;
+		// The instanced twin a batch draws with (2e).
+		if (twins && GetOrBuildMaterialProgram(shKey, shFrag, shVert, pre, false, /*instanced=*/true)) ++built;
 		// Deferred path active → also warm the G-buffer variant so the first
 		// deferred frame doesn't hitch on its cross-compile.
 		if (m_renderPath == HE::RenderPath::Deferred)
@@ -10608,12 +10618,24 @@ void OpenGLRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 			if (resolveMaterialShaderGB(id, gbKey, gbFrag, gbVert)
 			    && !m_materialPrograms.count(gbKey)
 			    && GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre, /*gbuffer=*/true))
+			{
+				++built;
+				if (twins && GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre, true, /*instanced=*/true)) ++built;
+			}
+		}
+		// A Masked caster's shadow cut-out (the shadow pass's mask program).
+		uint64_t mkKey; std::string mkFrag, mkVert;
+		if (resolveMaterialShaderGB(id, mkKey, mkFrag, mkVert))
+		{
+			const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(mkFrag);
+			if (!cut.empty() && GetOrBuildMaterialProgram(mkKey ^ 0x5AD03A5C5AD03A5CULL, cut, mkVert, nullptr, true, true))
 				++built;
 		}
 	}
-	if (built > 0)
+	if (built > 0 || meshes > 0)
 		HE_LOG_INFO(RHI, "%s",
-			("OpenGLRenderer: warmed up " + std::to_string(built) + " material program(s)").c_str());
+			("OpenGLRenderer: warmed up " + std::to_string(built) + " material program(s), "
+			 + std::to_string(meshes) + " mesh(es)").c_str());
 }
 
 // Draw one material-graph preview primitive into whatever target is bound. Split

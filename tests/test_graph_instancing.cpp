@@ -249,9 +249,10 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	const std::string gl = readFile(dir / "OpenGL" / "OpenGLRenderer.cpp");
 	REQUIRE(!gl.empty());
 	// G-buffer and forward pass: one instanced build each, both behind the switch. The third
-	// is the shadow pass's Masked-caster twin (step 6e), which never draws colour.
-	CHECK(countOf(gl, "/*instanced=*/true)") == 3);
-	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 2);
+	// is the shadow pass's Masked-caster twin (step 6e), which never draws colour. WarmupMaterials
+	// builds the two colour twins ahead (a third switch read) at scene open.
+	CHECK(countOf(gl, "/*instanced=*/true)") == 5);
+	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 3);
 	CHECK(countOf(gl, "DrawGraphBatchInstanced(dc,") == 2);
 	// No baked instanced vertex: a precompiled material must get 0 back, never its
 	// plain vertex under an instanced draw (that would stack every plant on u.model).
@@ -265,8 +266,9 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	// still compiling is skipped (`if (instPending) continue;`), asked for again with the next one.
 	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 2);
 	CHECK(countOf(mtl, "if (instPending) continue;") == 2);
-	// Two loops, and the GPU camera buckets (HE_GPU_CULL=1), which take a graph material only with the twin on.
-	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 3);
+	// Two loops, the GPU camera buckets (HE_GPU_CULL=1), which take a graph material only with the twin on,
+	// and WarmupMaterials, which builds the twins at scene open.
+	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 4);
 	CHECK(mtl.find("if (precompiled && instanced && precompiled->vertexInstanced.empty()) return nullptr;") != std::string::npos);
 	// The forward PSO may come from the pak (no twin); the G-buffer PSO never does.
 	CHECK(mtl.find("cShBaked ? bakedMetalVariant(m_contentManager, dc.materialAssetId) : nullptr") != std::string::npos);
@@ -311,8 +313,9 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 		REQUIRE(!src.empty());
 		// Forward and G-buffer pass: one twin build each, behind the switch.
 		CHECK(countOf(src, "/*instanced=*/true);") == 2);
-		// Vulkan once more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the twin on.
-		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == (std::string(s.name) == "Vulkan" ? 2 : 1));
+		// Vulkan twice more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the twin on,
+		// and the material warmup builds the twins at scene open.
+		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == (std::string(s.name) == "Vulkan" ? 3 : 1));
 		// The pak bakes no instanced vertex: a precompiled material gets no twin.
 		CHECK(src.find("if (instanced && precompiled) return") != std::string::npos);
 		// The twin has its own cache key, salted BEFORE the first cache lookup: the plain
