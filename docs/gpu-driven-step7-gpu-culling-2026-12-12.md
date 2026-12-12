@@ -399,6 +399,10 @@ Where:
 Verified: counts with `HE_GPU_CULL_VERIFY=1` (Präsi, scene d, fir witness, both backends, no MISMATCH), the 16 editor
 witnesses and the masked fir witness on both backends, perf on scene d with a pinned view, `he_tests` cull/rendergraph/gpu/foliage/instancing/section filter
 (178 cases) plus the source-guard files green.
+Gate (factor 5 on CPU cull + sort + draw lists): measured against the step-2 baseline on built-in scene d (14.0 ->
+1.3 ms, 10.6x). On the Präsi palette the same scopes, CPU path vs GPU path in one build, go 5.97 -> 1.52 ms (3.9x);
+what remains is `RefineBounds` (0.91) and `ShadowMaskedFlags` (0.35), which both paths run (the GPU scene's bounds
+and the masked flags feed the buckets); since the masked buckets `EncodeShadowMap` adds 2.62 -> 0.57 ms on top.
 Not verified: a Präsi pixel A/B (see above); a moving camera on hardware with Hi-Z; the cause of Vulkan's GPU-vs-CPU
 pixel diffs on the game witness (SSAO pre-pass + scene pass, likely rounding/order); anything on Windows, D3D11,
 D3D12, GL 4.5 or a non-Apple Vulkan driver.
