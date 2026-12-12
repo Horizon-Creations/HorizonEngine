@@ -196,10 +196,11 @@ TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for un
 	m.update(w);
 	std::unordered_map<HE::UUID, HE::GpuMeshEntry> cache{ { HE::UUID{ 1, 1 }, { 0, 36, 0, 0 } },
 	                                                     { HE::UUID{ 1, 2 }, { 36, 6, 24, 0 } } };   // {1,3} not uploaded yet
-	const HE::GpuSceneMirror::MeshLookup lookup = [&](const HE::UUID& id, HE::GpuMeshEntry& e) {
+	const HE::GpuSceneMirror::MeshLookup lookup = [&](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material) {
 		const auto it = cache.find(id);
 		if (it == cache.end()) return false;
 		e = it->second;
+		material = HE::UUID{ 7, id.lo };   // each mesh its own material
 		return true;
 	};
 	m.resolveMeshes(lookup);
@@ -209,6 +210,8 @@ TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for un
 	CHECK(m.meshes()[b].firstIndex == 36);
 	CHECK(m.meshes()[b].baseVertex == 24);
 	CHECK(m.meshes()[c].resident == 0);
+	CHECK(m.meshes()[a].materialId != 0u);
+	CHECK(m.meshes()[a].materialId != m.meshes()[b].materialId);
 	CHECK(m.meshesMatch(lookup));
 	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Meshes).size() == 1);   // ids 1 and 2, one range
 
@@ -230,4 +233,76 @@ TEST_CASE("GpuScene: the mesh table fills from the backend's cache, waits for un
 	m.resolveMeshes(lookup);
 	CHECK(m.meshes()[b].firstIndex == 100);
 	CHECK(m.meshesMatch(lookup));
+}
+
+TEST_CASE("GpuScene: material class: opaque and masked go GPU, the rest stays where it draws today")
+{
+	using C = HE::GpuMaterialClass;
+	CHECK(HE::gpuMaterialClass(0, 1.0f, false, false, 0) == C::Opaque);
+	CHECK(HE::gpuMaterialClass(1, 1.0f, false, false, 0) == C::Masked);
+	CHECK(HE::gpuMaterialClass(2, 1.0f, false, false, 0) == C::Translucent);
+	CHECK(HE::gpuMaterialClass(0, 0.5f, false, false, 0) == C::Translucent);   // scalar opacity routes to the blend pass
+	CHECK(HE::gpuMaterialClass(0, 1.0f, true, false, 0) == C::Classic);        // world position offset
+	CHECK(HE::gpuMaterialClass(1, 1.0f, false, true, 0) == C::Classic);        // displacement
+	CHECK(HE::gpuMaterialClass(2, 0.5f, true, false, 0) == C::Classic);
+	CHECK(HE::gpuMaterialClass(0, 1.0f, false, false, 1) == C::Classic);       // UI domain
+}
+
+TEST_CASE("GpuScene: the material table fills from resident materials and follows edits and arriving textures")
+{
+	RenderWorld w = makeWorld(6);
+	for (uint32_t i = 0; i < 6; ++i) w.objects[i].materialAssetId = HE::UUID{ 9, 1 + (i % 2) };
+	w.objects[0].sections = { RenderSection{ 0, 3 }, RenderSection{ 3, 3 } };
+	w.objects[0].sections[1].materialAssetId = HE::UUID{ 9, 3 };   // only a section names it
+	HE::GpuSceneMirror m;
+	m.update(w);
+
+	std::vector<float> params{ 1, 2, 3, 4, 5 };
+	std::unordered_map<HE::UUID, HE::GpuMaterialFacts> assets;
+	HE::GpuMaterialFacts opaque;
+	opaque.baseColor[0] = 0.25f;
+	opaque.textures[0]  = HE::UUID{ 5, 1 };
+	opaque.params = params.data(); opaque.paramFloats = params.size();
+	assets[HE::UUID{ 9, 1 }] = opaque;
+	HE::GpuMaterialFacts masked;
+	masked.blendMode = 1; masked.doubleSided = true;
+	assets[HE::UUID{ 9, 3 }] = masked;   // {9,2} not resident yet
+	const HE::GpuSceneMirror::MaterialLookup lookup = [&](const HE::UUID& id, HE::GpuMaterialFacts& f) {
+		const auto it = assets.find(id);
+		if (it == assets.end()) return false;
+		f = it->second;
+		return true;
+	};
+	m.resolveMaterials(lookup);
+	REQUIRE(m.materials().size() == 4);   // [0] = none, three named
+	const HE::GpuMaterialEntry& a = m.materials()[m.instances()[0].materialId];
+	CHECK(a.flags == (uint32_t(HE::GpuMaterialClass::Opaque) | HE::kMatResident));
+	CHECK(a.baseColorOpacity.x == 0.25f);
+	CHECK(a.paramCount == 2u);
+	CHECK(a.params[4] == 5.0f);
+	CHECK(a.params[5] == 0.0f);
+	CHECK(a.textures[0] != 0u);
+	CHECK(m.textureUuids()[a.textures[0]] == HE::UUID{ 5, 1 });
+	CHECK(a.textures[1] == 0u);
+	CHECK(m.materials()[m.instances()[1].materialId].flags == 0u);   // not resident: classic draw
+	const HE::GpuMaterialEntry& s = m.materials()[m.sections()[m.instances()[0].sectionFirst + 1].materialId];
+	CHECK(s.flags == (uint32_t(HE::GpuMaterialClass::Masked) | HE::kMatDoubleSided | HE::kMatResident));
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Materials).size() == 1);   // ids 1 and 2 (the section's), adjacent
+	CHECK(m.materialsMatch(lookup));
+
+	m.resolveMaterials(lookup);   // nothing changed
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Materials).empty());
+
+	params[0] = 9.0f;   // a param edit in the material editor
+	assets[HE::UUID{ 9, 1 }].params = params.data();
+	CHECK_FALSE(m.materialsMatch(lookup));
+	m.resolveMaterials(lookup);
+	CHECK(m.materials()[m.instances()[0].materialId].params[0] == 9.0f);
+	REQUIRE(m.dirtyRanges(HE::GpuSceneMirror::Materials).size() == 1);
+	CHECK(m.dirtyRanges(HE::GpuSceneMirror::Materials)[0].bytes == sizeof(HE::GpuMaterialEntry));
+
+	assets[HE::UUID{ 9, 2 }] = opaque;   // arrives
+	m.resolveMaterials(lookup);
+	CHECK((m.materials()[m.instances()[1].materialId].flags & HE::kMatResident) != 0u);
+	CHECK(m.materialsMatch(lookup));
 }

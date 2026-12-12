@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cstring>
 #include <Diagnostics/Log.h>
+#include <ContentManager/Assets.h>
+#include <ContentManager/ContentManager.h>
 
 namespace HE
 {
@@ -48,9 +50,11 @@ void GpuSceneMirror::resolveMeshes(const MeshLookup& lookup)
 	for (const uint32_t m : m_meshPending)
 	{
 		GpuMeshEntry e;
-		if (lookup(m_meshUuid[m], e))
+		HE::UUID material;
+		if (lookup(m_meshUuid[m], e, material))
 		{
-			e.resident  = 1;
+			e.resident   = 1;
+			e.materialId = materialIdOf(material);
 			m_meshes[m] = e;
 			m_touchedMeshes.push_back(m);
 		}
@@ -74,8 +78,9 @@ bool GpuSceneMirror::meshesMatch(const MeshLookup& lookup) const
 	for (size_t m = 1; m < m_meshes.size(); ++m)
 	{
 		GpuMeshEntry e;
-		const bool known = lookup(m_meshUuid[m], e);
-		if (known) e.resident = 1;
+		HE::UUID material;
+		const bool known = lookup(m_meshUuid[m], e, material);
+		if (known) { e.resident = 1; e.materialId = m_materialIds.count(material) ? m_materialIds.at(material) : 0u; }
 		if (known ? m_meshes[m] == e : !m_meshes[m].resident) continue;
 		HE_LOG_ERROR(RHI, "GpuScene verify: mesh %zu is %s in the table, %s in the cache (first index %u / %u)", m,
 		             m_meshes[m].resident ? "resident" : "missing", known ? "resident" : "missing",
@@ -88,13 +93,107 @@ bool GpuSceneMirror::meshesMatch(const MeshLookup& lookup) const
 uint32_t GpuSceneMirror::materialIdOf(const HE::UUID& id)
 {
 	if (id == HE::UUID{}) return 0;
-	return m_materialIds.try_emplace(id, static_cast<uint32_t>(m_materialIds.size() + 1)).first->second;
+	const auto [it, added] = m_materialIds.try_emplace(id, static_cast<uint32_t>(m_materialIds.size() + 1));
+	if (added)
+	{
+		if (m_materials.empty()) { m_materials.emplace_back(); m_materialUuid.emplace_back(); }   // id 0 = none
+		m_materials.emplace_back();
+		m_materialUuid.push_back(id);
+	}
+	return it->second;
 }
 
 uint32_t GpuSceneMirror::textureIdOf(const HE::UUID& id)
 {
 	if (id == HE::UUID{}) return 0;
-	return m_textureIds.try_emplace(id, static_cast<uint32_t>(m_textureIds.size() + 1)).first->second;
+	const auto [it, added] = m_textureIds.try_emplace(id, static_cast<uint32_t>(m_textureIds.size() + 1));
+	if (added)
+	{
+		if (m_textureUuid.empty()) m_textureUuid.emplace_back();
+		m_textureUuid.push_back(id);
+	}
+	return it->second;
+}
+
+GpuMaterialClass gpuMaterialClass(uint8_t blendMode, float opacity, bool vertexOffset, bool displacement, uint8_t domain)
+{
+	if (domain != 0 || vertexOffset || displacement) return GpuMaterialClass::Classic;
+	if (blendMode == 2 || opacity < 1.0f)             return GpuMaterialClass::Translucent;
+	return blendMode == 1 ? GpuMaterialClass::Masked : GpuMaterialClass::Opaque;
+}
+
+GpuMaterialEntry GpuSceneMirror::entryOf(const GpuMaterialFacts& f)
+{
+	GpuMaterialEntry e;
+	e.baseColorOpacity = glm::vec4(f.baseColor[0], f.baseColor[1], f.baseColor[2], f.opacity);
+	e.metallic  = f.metallic;
+	e.roughness = f.roughness;
+	e.flags = static_cast<uint32_t>(gpuMaterialClass(f.blendMode, f.opacity, f.vertexOffset, f.displacement, f.domain))
+	        | (f.doubleSided ? kMatDoubleSided : 0u) | kMatResident;
+	for (size_t t = 0; t < kGpuMaterialTextures; ++t) e.textures[t] = textureIdOf(f.textures[t]);
+	const size_t n = f.params ? std::min(f.paramFloats, kGpuParamFloats) : 0;
+	if (n) std::copy(f.params, f.params + n, e.params);
+	e.paramCount = static_cast<uint32_t>((n + 3) / 4);
+	return e;
+}
+
+void GpuSceneMirror::resolveMaterials(const MaterialLookup& lookup)
+{
+	// shortcut: every known material is asked each frame (a compare per material); fine for the hundreds a scene
+	// names, replace with ContentManager change events if a scene names tens of thousands.
+	std::vector<uint32_t> touched;
+	for (size_t m = 1; m < m_materials.size(); ++m)
+	{
+		GpuMaterialFacts f;
+		const GpuMaterialEntry e = lookup(m_materialUuid[m], f) ? entryOf(f) : GpuMaterialEntry{};
+		if (e == m_materials[m]) continue;
+		m_materials[m] = e;
+		touched.push_back(static_cast<uint32_t>(m));
+	}
+	rangesOf(touched, sizeof(GpuMaterialEntry), m_dirty[Materials]);
+}
+
+bool GpuSceneMirror::materialsMatch(const MaterialLookup& lookup)
+{
+	for (size_t m = 1; m < m_materials.size(); ++m)
+	{
+		GpuMaterialFacts f;
+		const GpuMaterialEntry e = lookup(m_materialUuid[m], f) ? entryOf(f) : GpuMaterialEntry{};
+		if (e == m_materials[m]) continue;
+		HE_LOG_ERROR(RHI, "GpuScene verify: material %zu differs from its asset (flags %08x / %08x)", m,
+		             m_materials[m].flags, e.flags);
+		return false;
+	}
+	return true;
+}
+
+GpuSceneMirror::MaterialLookup contentMaterialLookup(::ContentManager& cm)
+{
+	return [&cm](const HE::UUID& id, GpuMaterialFacts& f) {
+		const MaterialAsset* m = cm.getMaterial(id);
+		if (!m) return false;
+		for (int k = 0; k < 3; ++k) f.baseColor[k] = m->baseColor[k];
+		f.opacity      = m->opacity;
+		f.metallic     = m->metallic;
+		f.roughness    = m->roughness;
+		f.blendMode    = m->blendMode;
+		f.domain       = m->domain;
+		f.doubleSided  = m->doubleSided;
+		f.vertexOffset = !m->customShaderVertGlsl.empty();
+		f.displacement = !m->customShaderDispGlsl.empty();
+		// A texture by its baked id (packed) or the id its path is resident under (loose); not resident = none yet.
+		auto texOf = [&cm](const std::vector<HE::UUID>& ids, const std::vector<std::string>& paths, size_t i) {
+			const HE::UUID id = i < ids.size() ? ids[i] : HE::UUID{};
+			if (id != HE::UUID{}) return cm.isLoaded(id) ? id : HE::UUID{};
+			return i < paths.size() && !paths[i].empty() ? cm.idForPath(paths[i]) : HE::UUID{};
+		};
+		f.textures[0] = texOf(m->textureIds, m->texturePaths, 0);
+		for (size_t t = 0; t + 1 < kGpuMaterialTextures; ++t)
+			f.textures[t + 1] = texOf(m->graphTextureIds, m->graphTexturePaths, t);
+		f.params      = m->shaderParamData.data();
+		f.paramFloats = m->shaderParamData.size();
+		return true;
+	};
 }
 
 void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPrev)
@@ -284,6 +383,7 @@ const void* GpuSceneMirror::data(Table t) const
 	case Sections:  return m_sections.data();
 	case Extras:    return m_extra.data();
 	case Meshes:    return m_meshes.data();
+	case Materials: return m_materials.data();
 	default:        return nullptr;
 	}
 }
@@ -297,6 +397,7 @@ size_t GpuSceneMirror::bytes(Table t) const
 	case Sections:  return m_sections.size() * sizeof(GpuSection);
 	case Extras:    return m_extra.size() * sizeof(GpuInstanceExtra);
 	case Meshes:    return m_meshes.size() * sizeof(GpuMeshEntry);
+	case Materials: return m_materials.size() * sizeof(GpuMaterialEntry);
 	default:        return 0;
 	}
 }

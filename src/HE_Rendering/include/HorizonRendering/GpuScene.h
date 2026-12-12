@@ -19,6 +19,8 @@
 // Backend-free bookkeeping, like FrameUploadRing: the backend owns the GPU buffers
 // and copies dirtyRanges() of each table into them. Nothing draws from the tables
 // before GPU culling (step 7); until then they are the data that step builds on.
+class ContentManager;
+
 namespace HE
 {
 	// 144 bytes. Rows of the affine model matrix (3x4) so the w row never travels.
@@ -70,18 +72,69 @@ namespace HE
 		uint32_t indexCount = 0;
 		int32_t  baseVertex = 0;   // in vertices from the start of the pool's vertex buffer
 		uint32_t resident   = 0;
+		uint32_t materialId = 0;   // the mesh's own material (an instance's materialId 0 draws with it)
+		uint32_t pad[3]{};
 		bool operator==(const GpuMeshEntry&) const = default;
 	};
-	static_assert(sizeof(GpuMeshEntry) == 16, "GpuMeshEntry is mirrored by shader structs");
+	static_assert(sizeof(GpuMeshEntry) == 32, "GpuMeshEntry is mirrored by shader structs");
 
 	constexpr size_t kGpuParamFloats = 64;   // one HeParams block, RenderObject::paramOverride
+
+	// ── Materials (step 6) ────────────────────────────────────────────────────
+	// Which path a material draws in. Opaque and Masked: the GPU path (culled and drawn indirect from the tables,
+	// textures from the bindless table). Translucent: sorted back to front on the CPU, drawn forward. Classic:
+	// what moves or grows its vertices (world position offset, tessellation displacement) and the UI domain keep
+	// the per-draw path, their bounds padded where they move.
+	enum class GpuMaterialClass : uint8_t { Opaque = 0, Masked = 1, Translucent = 2, Classic = 3 };
+	// blendMode as MaterialAsset::blendMode (0 opaque, 1 masked, 2 translucent), domain as MaterialAsset::domain.
+	HE_RENDERING_API GpuMaterialClass gpuMaterialClass(uint8_t blendMode, float opacity, bool vertexOffset,
+	                                                   bool displacement, uint8_t domain);
+
+	// The texture slots of a material, in the order its shaders name them: 0 = heTex0 (the material's base color),
+	// 1..4 = heTexP0..3 (the node graph's project textures).
+	constexpr size_t kGpuMaterialTextures = 8;
+
+	// One per material id. Texture slots hold dense texture ids (GpuSceneMirror::textureIdOf): the index into the
+	// backend's bindless texture table, 0 = none (the shader samples its default).
+	struct GpuMaterialEntry
+	{
+		glm::vec4 baseColorOpacity{ 1.0f };
+		float     metallic   = 0.0f;
+		float     roughness  = 0.5f;
+		uint32_t  flags      = 0;    // class in kMatClassMask, kMat* below
+		uint32_t  paramCount = 0;    // vec4 slots of params that the material set (the rest are 0)
+		uint32_t  textures[kGpuMaterialTextures]{};
+		float     params[kGpuParamFloats]{};   // the material's own HeParams block (an instance's override wins)
+		bool operator==(const GpuMaterialEntry&) const = default;
+	};
+	static_assert(sizeof(GpuMaterialEntry) == 320, "GpuMaterialEntry is mirrored by shader structs");
+	constexpr uint32_t kMatClassMask   = 3u;
+	constexpr uint32_t kMatDoubleSided = 1u << 2;
+	constexpr uint32_t kMatResident    = 1u << 31;
+
+	// What a backend's lookup tells the mirror about a material (read from the ContentManager, never loading).
+	struct GpuMaterialFacts
+	{
+		float    baseColor[3] = { 1.0f, 1.0f, 1.0f };
+		float    opacity      = 1.0f;
+		float    metallic     = 0.0f;
+		float    roughness    = 0.5f;
+		uint8_t  blendMode    = 0;
+		uint8_t  domain       = 0;
+		bool     doubleSided  = false;
+		bool     vertexOffset = false;
+		bool     displacement = false;
+		HE::UUID textures[kGpuMaterialTextures];   // resident texture assets, {} = none
+		const float* params = nullptr;              // the material's shaderParamData
+		size_t   paramFloats = 0;
+	};
 
 	// Exported per member, like RenderWorld's: the backend static libraries include this header.
 	class GpuSceneMirror
 	{
 	public:
 		struct Range { size_t offset = 0, bytes = 0; };
-		enum Table { Instances, Params, Sections, Extras, Meshes, TableCount };
+		enum Table { Instances, Params, Sections, Extras, Meshes, Materials, TableCount };
 
 		// After the frame's walk (and the backend's bound refine): the tables follow the world. The dirty list
 		// only covers one walk (RenderWorld::walkSerial): a walk this mirror did not see means a full rebuild,
@@ -105,13 +158,26 @@ namespace HE
 
 		// The mesh table (step 5). After update(): every mesh id not yet resident is asked of `lookup` (the backend's
 		// mesh cache, which must not load anything); what it knows becomes resident and goes into dirtyRanges(Meshes).
-		using MeshLookup = std::function<bool(const HE::UUID&, GpuMeshEntry&)>;
+		// `material` = the mesh's own material asset ({} = none known).
+		using MeshLookup = std::function<bool(const HE::UUID&, GpuMeshEntry&, HE::UUID& material)>;
 		HE_RENDERING_API void resolveMeshes(const MeshLookup& lookup);
 		// A mesh the backend dropped (sculpt): not resident until resolveMeshes() finds it again.
 		HE_RENDERING_API void invalidateMesh(const HE::UUID& id);
 		// HE_EXTRACT_VERIFY, right after resolveMeshes(): the table says what the cache says. Logs the first difference.
 		HE_RENDERING_API bool meshesMatch(const MeshLookup& lookup) const;
 		const std::vector<GpuMeshEntry>& meshes() const { return m_meshes; }
+
+		// The material table (step 6), every frame after resolveMeshes(): each material id the tables name is
+		// asked of `lookup` (resident materials only); an entry that changed (a param edit, a texture that came)
+		// goes into dirtyRanges(Materials). Not resident: the entry is 0 and the draw stays classic.
+		using MaterialLookup = std::function<bool(const HE::UUID&, GpuMaterialFacts&)>;
+		HE_RENDERING_API void resolveMaterials(const MaterialLookup& lookup);
+		// HE_EXTRACT_VERIFY: the table says what the lookup says now. Logs the first difference.
+		HE_RENDERING_API bool materialsMatch(const MaterialLookup& lookup);
+		const std::vector<GpuMaterialEntry>& materials() const { return m_materials; }
+		// The texture asset behind a dense texture id ({} for 0 or unknown): what the backend's bindless table
+		// puts in that slot.
+		const std::vector<HE::UUID>& textureUuids() const { return m_textureUuid; }
 
 		// Dense ids, stable for the mirror's lifetime (grow only). The material table (step 6) replaces the
 		// material ids with its own.
@@ -141,5 +207,13 @@ namespace HE
 		std::vector<HE::UUID>     m_meshUuid;     // index = mesh id
 		std::vector<uint32_t>     m_meshPending;  // ids not resident yet
 		std::vector<uint32_t>     m_touchedMeshes;
+		std::vector<GpuMaterialEntry> m_materials;   // index = material id; [0] = none
+		std::vector<HE::UUID>     m_materialUuid;
+		std::vector<HE::UUID>     m_textureUuid;     // index = texture id; [0] = none
+		GpuMaterialEntry entryOf(const GpuMaterialFacts& f);
 	};
+
+	// The lookups every backend hands the mirror, from the ContentManager alone (nothing loads): a material's facts,
+	// its textures by asset (baked UUID, else the resident path's id).
+	HE_RENDERING_API GpuSceneMirror::MaterialLookup contentMaterialLookup(::ContentManager& cm);
 }

@@ -7903,17 +7903,27 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 		             static_cast<unsigned long long>(m_renderWorld.walkSerial));
 	// The mesh table: where each mesh the scene names sits in the geometry pool. Only what is cached (uploaded), so
 	// this never loads a mesh; the rest stays pending until a draw has uploaded it.
-	const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e) {
+	const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material) {
 		const auto it = m_meshCache.find(id);
 		if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
 		e.firstIndex = it->second.geo.firstIndex();
 		e.indexCount = static_cast<uint32_t>(it->second.indexCount);
 		e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+		if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+			material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
 		return true;
 	};
 	m_gpuScene.resolveMeshes(cached);
 	if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
 		HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU mesh table differs from the mesh cache");
+	// The material table: what each material the tables name is, from the resident assets (nothing loads).
+	if (m_contentManager)
+	{
+		const HE::GpuSceneMirror::MaterialLookup mats = HE::contentMaterialLookup(*m_contentManager);
+		m_gpuScene.resolveMaterials(mats);
+		if (m_extractor.verify() && !m_gpuScene.materialsMatch(mats))
+			HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU material table differs from the material assets");
+	}
 	id<MTLBlitCommandEncoder> blit = nil;
 	size_t moved = 0;
 	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
@@ -7931,7 +7941,7 @@ void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
 			m_gpuSceneBufs[t] = b ? (void*)CFBridgingRetain(b) : nullptr;
 			m_gpuSceneCap[t]  = b ? cap : 0;
 			if (!b) continue;
-			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : t == 3 ? @"HE GPU scene extras" : @"HE GPU scene meshes";
+			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : t == 3 ? @"HE GPU scene extras" : t == 4 ? @"HE GPU scene meshes" : @"HE GPU scene materials";
 			whole = true;
 		}
 		id<MTLBuffer>  dst = (__bridge id<MTLBuffer>)m_gpuSceneBufs[t];

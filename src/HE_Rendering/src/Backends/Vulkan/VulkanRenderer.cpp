@@ -11292,17 +11292,27 @@ void VulkanRenderer::uploadGpuScene()
         HE_LOG_ERROR(RHI, "VulkanRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
                      static_cast<unsigned long long>(m_renderWorld.walkSerial));
     // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
-    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e) {
+    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material) {
         const auto it = m_meshCache.find(id);
         if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
         e.firstIndex = it->second.geo.firstIndex();
         e.indexCount = it->second.indexCount;
         e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+        if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+            material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
         return true;
     };
     m_gpuScene.resolveMeshes(cached);
     if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
         HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: the GPU mesh table differs from the mesh cache");
+    // The material table: what each material the tables name is, from the resident assets (nothing loads).
+    if (m_contentManager)
+    {
+        const HE::GpuSceneMirror::MaterialLookup mats = HE::contentMaterialLookup(*m_contentManager);
+        m_gpuScene.resolveMaterials(mats);
+        if (m_extractor.verify() && !m_gpuScene.materialsMatch(mats))
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: the GPU material table differs from the material assets");
+    }
     size_t moved = 0;
     for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
     {
