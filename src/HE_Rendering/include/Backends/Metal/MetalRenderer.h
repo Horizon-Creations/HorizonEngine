@@ -937,6 +937,40 @@ private:
 	};
 	static constexpr int32_t kFoliageGpuArgs = 1 << 30;
 	FoliageGpu m_fol;
+	// Cluster LOD (gpu-driven step 12, HE_GPU_CULL=1 HE_CLUSTER_LOD=1): a camera bucket whose mesh carries a cluster
+	// DAG (StaticMeshAsset::clusters) and draws with a built-in material is drawn by the G-buffer as the clusters
+	// clusterSelectKernel picks per instance (projected error under HE_CLUSTER_ERROR_PX, default 1 px, and in the
+	// frustum) instead of its whole mesh. The passes without a cluster twin draw the bucket's mesh as before.
+	// The DAGs are decoded into one arena (VertexIn vertices, absolute indices, an 80-byte record per cluster).
+	struct ClusterGpu
+	{
+		struct Mesh { uint32_t clusterFirst = 0, clusterCount = 0; std::vector<uint32_t> sectionClusters; };
+		std::unordered_map<HE::UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
+		std::vector<float>    verts;                 // 8 floats per vertex (VertexIn)
+		std::vector<uint32_t> indices;               // into verts
+		std::vector<uint8_t>  records;               // 80 bytes per cluster (MSL HeCluster)
+		bool  dirty = false;
+		void* vb = nullptr; void* ib = nullptr; void* cb = nullptr;   // id<MTLBuffer> (retained), the arena on the GPU
+		// This frame's camera selection: draw slot = (cluster bucket, section); slotBase per camera bucket (~0 = none).
+		std::vector<uint32_t> slotBase, slotCount;
+		uint32_t slots = 0;
+		void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per slot, then the triangle count
+		void*    list = nullptr;                     // borrowed: listBuf[listSlot]
+		void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
+		uint64_t walk = ~0ull;                       // the walk `slotBase` was made for
+		std::shared_ptr<std::atomic<uint32_t>> triangles = std::make_shared<std::atomic<uint32_t>>(0u);
+		void release();
+	};
+	ClusterGpu m_clu;
+	void* m_cluSelectPso       = nullptr;   // id<MTLComputePipelineState>, clusterSelectKernel
+	void* m_gbufferClusterPipeline = nullptr;   // vertexMainCluster + gbufferMain
+	void* m_velocityClusterPipeline = nullptr;  // velocityVertexCluster
+	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
+	const ClusterGpu::Mesh* EnsureClusterMesh(const HE::UUID& mesh);
+	// After the camera cull (EncodeCameraGpuCull): picks the clusters of the cluster buckets for the G-buffer.
+	void EncodeClusterSelect(void* cmdBuf, int width, int height);
+	// The G-buffer slot of a camera bucket draw, -1 when the bucket is not drawn as clusters this frame.
+	int32_t ClusterSlotOf(const DrawCall& dc) const;
 	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
 	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage

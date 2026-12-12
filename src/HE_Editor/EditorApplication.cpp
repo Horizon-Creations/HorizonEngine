@@ -98,6 +98,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
+#include "ClusterBuild.h"
 #include <ContentManager/DefaultAssets.h>
 #include <Types/TypeRegistry.h>    // project-open refresh of struct/enum defs
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
@@ -7445,6 +7446,67 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: HE_DUMP_INSTANCETEST witness scene added ("
 			 + std::to_string(n) + " cubes)").c_str());
+	}
+
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid, default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
+	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
+	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
+	if (const char* ct = std::getenv("HE_DUMP_CLUSTERTEST"); ct && *ct && m_editorWorld)
+	{
+		auto& reg = m_editorWorld->registry();
+		// "grid": 20 x 20 of them 8 m apart (59M triangles whole), the load for HE_DUMP_GPUTIME.
+		const bool grid = std::string(ct) == "grid";
+		const int n = grid ? 400 : std::clamp(std::atoi(ct) > 0 ? std::atoi(ct) : 6, 1, 10);
+		StaticMeshAsset sphere;
+		sphere.type = HE::AssetType::StaticMesh;
+		sphere.name = "ClusterTestSphere";
+		const int segU = 384, segV = 192;
+		const float kPi = glm::pi<float>();
+		for (int y = 0; y <= segV; ++y)
+			for (int x = 0; x <= segU; ++x)
+			{
+				const float u = float(x) / segU, v = float(y) / segV, th = u * 2.0f * kPi, phi = v * kPi;
+				const glm::vec3 d(std::sin(phi) * std::cos(th), std::cos(phi), std::sin(phi) * std::sin(th));
+				const float r = 2.5f + 0.08f * std::sin(23.0f * th) * std::sin(17.0f * phi) + 0.03f * std::sin(71.0f * th + 5.0f * phi);
+				const glm::vec3 p = d * r;
+				sphere.vertices.insert(sphere.vertices.end(), { p.x, p.y, p.z });
+				sphere.normals.insert(sphere.normals.end(), { d.x, d.y, d.z });
+				sphere.uvs.insert(sphere.uvs.end(), { u, v });
+			}
+		for (int y = 0; y < segV; ++y)
+			for (int x = 0; x < segU; ++x)
+			{
+				const uint32_t a = y * (segU + 1) + x, b = a + segU + 1;
+				sphere.indices.insert(sphere.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+			}
+		sphere.clusters = HE::encodeClusterMesh(ClusterBuild::build(sphere));
+		const size_t dagBytes = sphere.clusters.size();
+		const HE::UUID meshId = contentManager().registerStaticMesh(std::move(sphere));
+		MaterialAsset m;
+		m.type = HE::AssetType::Material;
+		m.name = "ClusterTestGrey";
+		m.baseColor[0] = 0.7f; m.baseColor[1] = 0.65f; m.baseColor[2] = 0.6f;
+		m.roughness = 0.6f;
+		const HE::UUID matId = contentManager().registerMaterial(std::move(m));
+		for (int i = 0; i < n; ++i)
+		{
+			auto e = m_editorWorld->createEntity("ClusterSphere" + std::to_string(i));
+			TransformComponent tc;
+			const float z = grid ? 8.0f + 8.0f * float(i / 20) : 6.0f * float(1 << i);
+			tc.position = grid ? glm::vec3(-76.0f + 8.0f * float(i % 20), 1.5f, -z)
+			                   : glm::vec3((i % 2 ? 1.0f : -1.0f) * 0.25f * z, 1.5f, -z);
+			reg.emplace<TransformComponent>(e, tc);
+			reg.emplace<MeshComponent>(e, MeshComponent{ meshId });
+			reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
+		}
+		auto floorE = m_editorWorld->createEntity("ClusterFloor");
+		TransformComponent ftc;
+		ftc.position = glm::vec3(0.0f, -1.2f, -100.0f);
+		ftc.scale    = glm::vec3(400.0f, 0.2f, 400.0f);
+		reg.emplace<TransformComponent>(floorE, ftc);
+		reg.emplace<MeshComponent>(floorE, MeshComponent{ HE::kDefaultCubeMeshId });
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_CLUSTERTEST %d spheres, DAG %zu bytes", n, dagBytes);
 	}
 
 	// ── Local-light shadow witness (HE_DUMP_LOCALSHADOW=point|spot): a floor
