@@ -33,7 +33,10 @@ blended pass.
 
 - A textured particle material (the descriptor is the material's albedo set, same as the mesh path); the witness has
   no material.
-- Which pass reads the scene target's alpha and makes the NaN; only avoided here, not found.
+- Which pass reads the scene target's alpha and makes the NaN; only avoided here, not found. Not older than this step
+  as far as checked: a translucent glass cube (the transparent pipeline writes alpha = source alpha) in the same scene
+  with GI on and `FRAMES=10` shows no black pixel.
+- Other views: the world preview builds its own snapshot (its own extractor, billboard path), unaffected.
 
 ## PC gaps (Hive step 20)
 
