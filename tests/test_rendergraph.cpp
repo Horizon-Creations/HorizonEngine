@@ -869,6 +869,29 @@ TEST_CASE("batchDepthCasters drops non-casters and the skipped entity without sp
 	CHECK(out.batches[0].count == 4);
 }
 
+TEST_CASE("batchDepthCasters with maskedApart hands Masked casters over in order and keeps the rest's runs")
+{
+	const HE::UUID mesh = meshId(9);
+	RenderWorld world;
+	for (int i = 0; i < 5; ++i) world.objects.push_back(depthObj(mesh, 20 + i, float(i)));
+	world.objects[1].maskedShadow = world.objects[3].maskedShadow = true;
+	const std::vector<uint32_t> sorted = { 4, 3, 2, 1, 0 };
+	for (const bool spans : { false, true })
+	{
+		RenderSorter::DepthBatchList out;
+		out.useSpans    = spans;
+		RenderSorter::batchDepthCasters(world, sorted, kNoOwnerEntity, out);   // off: the flag means nothing
+		REQUIRE(out.batches.size() == 1);
+		CHECK(out.batches[0].count == 5);
+		CHECK(out.masked.empty());
+		out.maskedApart = true;
+		RenderSorter::batchDepthCasters(world, sorted, kNoOwnerEntity, out);
+		REQUIRE(out.batches.size() == 1);   // 4, 2, 0 still one run: the masked ones in between do not split it
+		CHECK(out.batches[0].count == 3);
+		CHECK(out.masked == std::vector<uint32_t>{ 3, 1 });
+	}
+}
+
 TEST_CASE("batchDepthRuns honours the pass's own opt-out flag and nothing else")
 {
 	// The SSAO / GI pre-passes on Metal feed the same batcher as the shadow

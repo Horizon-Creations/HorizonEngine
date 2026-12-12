@@ -1,0 +1,192 @@
+# GPU-driven rendering: PC measurements for steps 2 and 3 (2026-12-11)
+
+Hive topic 384. Machine NN-WS03 (Ryzen 9 9950X, RTX 4070 12 GB, driver 32.0.16.2101 / GL "NVIDIA 621.01",
+Windows 11). Branch `claude/project-thread-m36wtj`. **Measurement only, no engine code changed.**
+Earlier docs: `gpu-driven-step2-baseline-2026-12-11.md` (Mac baseline), `gpu-driven-step3-reversed-z-2026-12-11.md`.
+
+## Builds
+
+| Name | Commit | Tree / deploy |
+|---|---|---|
+| after (tip) | `b7dd6ea79` | `F:\hw384t` / `F:\hw384t\deploy\Editor` (Release, `HorizonEditor`) |
+| before (step 2) | `06f6be699` | worktree `F:\hw384o`, build `F:\hw384ob`, own deploy |
+
+Both with `-DDEPLOY_DIR` inside the build tree (the user's editor deploy was not touched).
+Part B runs on the tip build only (the step-2 baseline is "what step 2 + 3 deliver today").
+
+## Tier line each backend logs at start (`GpuDrivenCaps`)
+
+| Backend (RTX 4070) | Tier | Flags |
+|---|---|---|
+| D3D12 | **Full** | compute indirect multi-draw indirect-count int64-atomics-buffer int64-atomics-image bindless mesh-shader budget=12010MB |
+| D3D11 | **Compute+Indirect** | compute indirect budget=12010MB |
+| Vulkan (device reports 1.4.357) | **Full** | compute indirect multi-draw indirect-count int64-atomics-buffer int64-atomics-image bindless mesh-shader cpu-visible-vram budget=12010MB |
+| OpenGL 4.6.0 NVIDIA 621.01 | **Full** | compute indirect multi-draw indirect-count int64-atomics-buffer bindless mesh-shader budget=12282MB |
+| D3D12 on the Radeon iGPU (`HE_D3D_ADAPTER=amd`, RDNA2, 485 MB dedicated) | **Full** | same as D3D12 + unified-memory cpu-visible-vram, **budget=485MB** |
+
+Lines: `docs/perf-audit/raw-gpu-driven-pc/start-<backend>.txt`.
+Findings: (1) on the iGPU the budget is only the 485 MB *dedicated* part although the device is UMA and can
+use system RAM: a budget-driven streaming step reading this number would starve. (2) **Vulkan on the Radeon iGPU
+(`HE_VK_DEVICE=amd`, Vulkan 1.4.315) does not start**: `Vulkan: sky descriptor set (VkResult -1000069000)`
+(`VK_ERROR_FRAGMENTATION`, `vkAllocateDescriptorSets`, `VulkanRenderer.cpp:14534`), "Renderer Init Failed".
+The 06f6be699 build fails identically, so it is not from step 3; not compared against a pre-step-2 build
+(its tier line is therefore not logged). D3D12 on the iGPU runs (scene b: 41 fps, GPU 24 ms).
+
+## B: step-2 baseline (stress scenes a, b, d) on the PC
+
+Project: **no Praesi project exists on this PC.** Used the tiny `Test` project (`Downloads\Test\Test.heproj`,
+one cube asset, copied to `F:\hw384x\proj`), **without `--palette`**: props are the built-in cube and sphere,
+so draw counts are not comparable to the Mac's (which dealt 28 real meshes x 43 materials). Scenes from
+`gen_reference_world.py` exactly as in the step-2 doc (template `landscape_noclouds.hescene`):
+a = `--count 0 --foliage 1000000 --foliage-extent 1000`, b = `--count 3000 --extent 300`,
+d = `--count 100000 --extent 1500 --groups 100 --override-share 0.25`.
+Capture: `he_perf_capture.py --cam 0,25,90,0,-0.25 --frames 300 (d: 100) --no-counters --editor <tip deploy>`,
+vsync forced off by the tool, hidden window (`HE_HIDDEN_WINDOW=1 HE_BACKGROUND_FPS=0`), 2000x1125, normal GPU
+timing (per-pass timestamps: d3d12-ts / d3d11-ts / vk-ts / gl-timer), `Saved/EditorView.json` deleted before every run.
+Two runs per backend and scene (r1 / r2); each run is a fresh editor start.
+
+**Deviation from the brief:** warmup 600 frames (a, b) and **1500 (d) instead of 300 / 60**. At 60 frames the first
+pass (discarded, not in the raw folder) had *not loaded scene d yet* on D3D12 and
+Vulkan (700+ fps, 0 draws, total 0), and D3D12 a r2 / Vulkan d likewise: the load is wall-clock, not frame-counted. `runall.py` now rejects a run whose
+`total` counter is not the scene's (1024 clusters / 3000 / 100000) and retries.
+
+Values are p50 per frame (ms) unless noted; `fps` is the capture's mean (hitches pull it down, p50 is the
+steadier number). Draws / tris / visible are median counters.
+
+| Scene | Backend | r1 CPU / GPU ms | r2 CPU / GPU ms | fps r1 / r2 | draws | tris | visible of total |
+|---|---|---|---|---|---|---|---|
+| a 1 M foliage | D3D12 | 9.22 / 8.43 | 8.47 / 8.40 | 107 / 116 | 15 | 9.75 M | 256 of 1024 clusters |
+| | D3D11 | 10.81 / 7.16 | 10.90 / 7.53 | 90 / 83 | 5 | 3.15 M | 256 / 1024 |
+| | Vulkan | 8.98 / 8.78 | 11.01 / 11.04 (r3 10.61 / 10.71) | 108 / 89 (r3 93) | 55 | 3.15 M | 256 / 1024 |
+| | OpenGL | 9.04 / 8.16 | 8.47 / 7.83 | 110 / 152 | 5 | 3.15 M | 256 / 1024 |
+| b 3000 props | D3D12 | 1.14 / 0.97 | 1.14 / 0.93 | 731 / 492 | 9 | 1.70 M | 834 / 3000 |
+| | D3D11 | 2.43 / 1.81 | 2.12 / 1.22 | 365 / 496 | 3 | 0.22 M | 834 / 3000 |
+| | Vulkan | 1.27 / 1.06 | 2.49 / 0.91 | 437 / 359 | 53 | 0.22 M | 834 / 3000 |
+| | OpenGL | 2.20 / 0.82 | 2.25 / 0.82 | 452 / 429 | 3 | 0.22 M | 834 / 3000 |
+| d 100k entities | D3D12 | 12.46 / 4.42 | 11.18 / 5.74 | 79 / 87 | 9 | 13.6 M | 25 054 / 100 000 |
+| | D3D11 | 12.16 / 3.52 | 11.82 / 7.74 | 81 / 84 | 3 | 6.64 M | 25 054 / 100 000 |
+| | Vulkan | 10.97 / 3.56 | 11.87 / 4.26 | 87 / 80 | 53 | 6.64 M | 25 054 / 100 000 |
+| | OpenGL | 15.12 / 7.59 | 16.08 / 7.22 | 66 / 62 | 3 | 6.64 M | 25 054 / 100 000 |
+
+CPU ms per extraction phase (p50, same on all backends within noise, `Extract::transforms / meshes / foliage /
+lights / shadowFit`, `ExtractFoliage`): **d** 0.31-0.35 / 3.3-3.7 / 0.003 / 0.001 / 0.32-0.37 / 0.002;
+**b** 0.009-0.010 / 0.10-0.17 / 0.001 / 0.001 / 0.007 / 0.001; **a** 0.003-0.005 / 0.002-0.003 / 0.057-0.070 /
+0.001 / 0.004 / 0.057-0.069. Per-pass GPU ms, scene d r1 (D3D12): SSAO 1.40, Scene 1.28, Shadow 1.33, Bloom 0.07;
+(D3D11) 1.15 / 1.03 / 1.02 / 0.06; (Vulkan) SSAO 1.20, GBuffer 0.96, Shadow 1.02, Sky 0.16, Resolve 0.07;
+(GL) Shadow 5.04, Opaque 2.43. All columns: `raw-gpu-driven-pc/runs.csv` (one row per run).
+Resident memory (max, MB, scene d): D3D12 1161-1269, D3D11 1207-1250, Vulkan 1249-1292, GL 778-955.
+
+What the numbers say: scene d is **CPU-bound on the PC** (CPU p50 11-16 ms vs GPU 3.5-7.7 ms, 25 % of the entities
+visible, 3-53 draws because the built-in cube/sphere instance); the five extraction walks sum to ~4.4 ms of it,
+the rest is outside `Extract::*` (submission / ECS, not broken down here). On the Mac the same scene was GPU-bound
+(381 ms), so the two machines will rank the later steps differently.
+
+**Repeatability (done-when "two runs differ < 5 %"): NOT met.** CPU p50, r1 vs r2: inside 5 % in 4 of 12 cells
+(D3D11 a 0.8 %, D3D12 b 0 %, OpenGL b 2 %, D3D11 d 2.8 %); outside: D3D12 a 8.5 %, OpenGL a 6.5 %, Vulkan a 20 %
+(r1 8.98 / r2 11.01 / r3 10.61 ms), D3D11 b 13 %, Vulkan b 96 % (1.27 vs 2.49), D3D12 d 10 %, Vulkan d 8 %, OpenGL d 6 %.
+GPU p50 swings more: D3D11 b 1.81 vs 1.22, D3D12 d 4.42 vs 5.74, D3D11 d 3.52 vs 7.74, Vulkan a 8.78 vs 11.04.
+I found no single cause (display awake, nothing else started by this work, but it is the user's workstation).
+The acceptance should become "3+ interleaved paired reps" (memory note on Vulkan drift), not 2 runs. The first
+Vulkan a r2 was an outlier (50 fps, GPU 20.3 ms) and was rerun; the first-pass values are in
+`raw-gpu-driven-pc/runs_first_pass.csv` (D3D11 a r2 there is a not-loaded run, OpenGL a r1 a run with a stale
+`EditorView.json` camera: 1004 clusters visible; both rerun).
+
+Gaps in the measuring tool on the PC (not fixed, out of scope): **`vramUsedMB` / `vramBudgetMB` are 0 on all four
+PC backends** (only Metal fills them), `meshUploadBytes` is 0 in steady state (total over the capture window), D3D11 has
+timestamp queries but no "whole-frame" mode. Scene (c) (world trip) is not built (needs a camera path).
+Scene a: with the converted landscape the camera sees 256 of 1024 clusters (same as the Mac after conversion).
+
+## C: step 3 (reversed-Z on Vulkan), pixel A/B on the RTX 4070
+
+`he_shot.py` with `HE_SHOT_EDITOR`, `RHI=Vulkan`, sky pinned (`TOD=0.5 DAYNIGHT=0 COVERAGE=0 CLOUDMODE=0 STARDENS=0
+NEBULA=0 MILKYWAY=0 AURORA=0`) **plus `HE_SKY_TIME=30`** (pins the water clock; see below), `HE_HIDDEN_WINDOW=1`,
+fresh `HE_CONFIG_DIR` per shot, 1280x720. Per configuration three shots: before (06f6be699) x2 = control, after (tip) x1.
+Numbers: **pixels with max-channel difference > 2/255, and max difference**; "control" = before vs before.
+Images and JSON: `raw-gpu-driven-pc/ab/`. Script: `raw-gpu-driven-pc/ab.py`.
+
+**Three of the listed configurations were not witnesses as specified, I changed them** (I looked at the pictures):
+`SKINTEST=1`, `TILEWORLD=1`, `PREVIEW=1` and `DECALTEST=1` alone give a bare-sky frame (or a floor sliver):
+SKINTEST needs the cube row (`SHADOWINSTTEST=1`) in view, TILEWORLD needs a pack file path, PREVIEW needs
+`MATERIALTEST`, DECAL needs a camera. And `WATERTEST` without `HE_SKY_TIME` is animated: the first pass had the
+control itself at 53 244 px (max 87) and 268 887 px (max 66), unusable. Final set (sheet: `ab/sheet_main.png`,
+`ab/sheet_fix.png`):
+
+| Configuration (Vulkan) | control px>2 / max | after px>2 / max |
+|---|---|---|
+| SECTIONTEST=1 PITCH=0 | 0 / 0 | 0 / 0 |
+| SSRTEST=1 SSR=1 | 0 / 0 | 0 / 1 |
+| GIREFLTEST=1 | 0 / 0 | 0 / 0 |
+| FOGTEST=1 | 0 / 0 | 3 / 4 |
+| SECTIONTEST=1 ORTHO=1 | 0 / 0 | 0 / 1 |
+| SECTIONTEST=1 MOTIONBLUR=1 MBYAWSTEP=2 | 0 / 0 | 0 / 0 |
+| SECTIONTEST=1 AA=3 FRAMES=8 (TAA) | 0 / 0 | 0 / 0 |
+| DECALTEST=1 RENDERPATH=1 CAMY=5 CAMZ=2 PITCH=-30 (deferred) | 0 / 0 | 0 / 0 |
+| same, RENDERPATH=0 (forward) | 0 / 0 | 1 / 3 |
+| WATERTEST=1 CAMY=3.5 CAMZ=6 PITCH=-25 | 0 / 0 | 0 / 1 |
+| WATERTEST=1 PITCH=-1 CAMY=2 (horizon) | 0 / 0 | 0 / 0 |
+| SHADOWINSTTEST=1 SKINTEST=4 RENDERPATH=0 CAMY=5 PITCH=-18 FRAMES=8 | 0 / 0 | **9 / 12** |
+| TILEWORLDGEN=8,300,20 TILEWORLD=pack,1 CAMX=2000 CAMY=400 CAMZ=2000 PITCH=-25 FRAMES=60 | 0 / 0 | 0 / 2 |
+| MATERIALTEST=matte PREVIEW=1 CAMY=3.5 CAMZ=6 PITCH=-12 | 0 / 0 | 0 / 0 |
+
+Reading: Vulkan is deterministic enough here that old-vs-old is **exactly 0**, so every non-zero "after" is the
+change. They are 1-12 px on silhouettes (skin: the bent column's edge, 9 px), i.e. depth values that moved at
+edges, in line with the Mac result; nothing structural (no missing pass, no flipped depth test, no black/white
+frame, water and tile world identical). The tile-world frame is white (texture group 1 is bright; same before/after).
+
+**Upscalers on Vulkan** (inverted depth now): `SECTIONTEST=1 FRAMES=8 AA=n RENDERSCALE=r`, 1280x720,
+rerun with `HE_SKY_TIME` pinned:
+
+| Mode | Render scale | control px>2 / max | after px>2 / max |
+|---|---|---|---|
+| FSR (AA=5) | 1 | 0 / 1 | **648 / 28** |
+| FSR | 0.67 | 992 / 43 | 126 / 21 |
+| DLSS (AA=6) | 1 | 0 / 0 | 0 / 1 |
+| DLSS | 0.67 | 0 / 0 | 0 / 1 |
+| XeSS (AA=7) | 1 | 0 / 0 | 0 / 0 |
+| XeSS | 0.67 | 0 / 0 | 0 / 0 |
+
+The three modes really ran (they differ from each other by 3.6-5.5 k px > 2; Vulkan log: `XeSS 2.0.2 Quality
+(output 1280x720)`; DLSS/XeSS/FSR contexts available). **FSR is the only one outside its control at scale 1:**
+648 px, max 28, all on the sphere silhouette and the red/green/blue band edges (`ab/diff_fsr_rs1.png`), nowhere else.
+That is the expected effect: `59a810c14` set `FFX_UPSCALE_ENABLE_DEPTH_INVERTED` / `FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED`
+in `VulkanFsr.cpp` (the 06f6be699 build had no such flag), so FSR now reads the depth the right way round and
+resolves edges differently. At 0.67 FSR is noisy between two *before* runs (992 px, max 43), the after pair is inside
+that. Eyes on crops of all three at 0.67, before | after (`ab/crop_up_vk.png`): no ghosting, smearing or soft edges
+that differ between the columns. **Limit: stills with a settled static camera (8 frames).** Ghosting from a wrong
+depth sign shows in motion; only the TAA/motion-blur still with `MBYAWSTEP` covers motion here, DLSS/XeSS/FSR under
+camera movement were not run.
+
+**D3D12 control (unchanged by the step):** same six upscaler shots (without the `HE_SKY_TIME` pin, which did not
+matter here): FSR 1 / 0.67: control 0 / 1, after 0 / 1; DLSS 1 / 0.67 and XeSS 1 / 0.67: 0 / 0 for both. Unchanged.
+D3D11 and OpenGL were not A/B'd in this job (not asked; they are not converted).
+
+## Not possible / not done
+
+- Praesi project: absent; `Test` project with built-in cube/sphere used, no palette (draw counts differ from the Mac).
+- Warmup 600/1500 instead of 300/60 (see above). Scene (c) (world trip), Linux (no device here).
+- 2-run repeatability < 5 % is not met (table above); a step needs 3+ interleaved paired reps.
+- No precision witness for reversed-Z on Vulkan (same open item as on Metal).
+- No VRAM numbers (0 on the PC backends).
+- No motion test of the three upscalers; the FSR scale-1 difference is explained by the flag, not measured against a
+  moving camera.
+- Vulkan on the Radeon iGPU does not start (see above). Not compared with a pre-step-2 build.
+
+## Handoff
+
+- **Topic / step:** 384, measurement job for steps 2 and 3 (queen's PC request); no step marked done.
+- **Branch / commit:** `claude/project-thread-m36wtj`, this doc + `docs/perf-audit/raw-gpu-driven-pc/` (pushed).
+- **Done:** tier lines on all four RTX backends (+ D3D12 on the iGPU); scenes a/b/d x 4 backends x 2 runs
+  (`runs.csv`); Vulkan pixel A/B with control (14 witnesses), upscalers on Vulkan and D3D12.
+- **Files:** `docs/gpu-driven-pc-measurements-2026-12-11.md`, `docs/perf-audit/raw-gpu-driven-pc/*` (`runs.csv`, per-run
+  `*.summary.json`, `start-*.txt`, `ab/`, `runall.py`, `ab.py`). Builds and scratch on `F:\hw384t`, `F:\hw384ob`,
+  `F:\hw384o` (worktree), `F:\hw384x` (scenes, project, shots).
+- **Verified:** by seeing the pictures (sheets, crops, diff) and `runs.csv` totals (scene loaded check in `runall.py`).
+  **Not verified:** motion behaviour of the upscalers; Vulkan on the iGPU; D3D11/GL image parity vs before.
+- **Decisions taken (mine, say if wrong):** warmup raised; four witnesses re-specified with a camera/params; `HE_SKY_TIME=30`
+  added to the A/B; Test project instead of Praesi.
+- **Pending:** Vulkan AMD-iGPU init failure (`VK_ERROR_FRAGMENTATION` in the sky descriptor set, pre-exists step 3, check on
+  `release/0.9.0`); iGPU budget reports 485 MB; PC `vramUsedMB` zero; `he_perf_capture.py` should wait for scene load
+  (counter check) instead of a fixed frame count; a repeatability rule of 3+ paired reps.
+- **Traps:** `EditorView.json` is rewritten by every run, also by a retry; he_shot keys `SKINTEST/TILEWORLD/PREVIEW/DECALTEST`
+  need companions (above); the Write tool cannot create `F:\` root files (use a subfolder); `rd` on a build tree is blocked.
+- **Next steps:** 1. queen ticks steps 2/3 PC parts. 2. Reversed-Z for D3D12/D3D11/GL (they must stay as they are until then).

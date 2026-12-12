@@ -1,0 +1,2 @@
+[18:05:56.308] [ INFO] [RHI        ] [Main    ] [f      0] D3D12Renderer: adapter NVIDIA GeForce RTX 4070 (vendor 0x10de, device 0x2786, 12010 MB dedicated, driver 32.0.16.2101)
+[18:05:59.485] [ INFO] [Core       ] [Main    ] [f      0] GPU-driven tier Full: compute indirect multi-draw indirect-count int64-atomics-buffer int64-atomics-image bindless mesh-shader budget=12010MB

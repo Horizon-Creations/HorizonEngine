@@ -32,6 +32,16 @@ foliage alone.
       --template docs/perf-audit/scenes/landscape_noclouds.hescene \
       --out /tmp/fol/fol_100k.hescene [--foliage-extent 400] [--foliage-distance 1e6] \
       [--foliage-mesh cube|sphere] [--foliage-scale 0.5,1.0]
+
+--palette SCENE (Thema 384, stress scene d) takes the mesh entities' (mesh, material)
+pairs of another scene and deals them out round-robin instead of cube/sphere, so the
+props use a project's real meshes and materials (capture with that project).
+--override-share F gives that fraction of the props a per-entity paramOverride
+("Tint"), the per-object material state a GPU instance table has to carry.
+
+  python3 scripts/perf/gen_reference_world.py --count 100000 --extent 2000 --groups 100 \
+      --palette ~/HorizonEngineProjects/Präsi/Content/StartupScene.hescene --override-share 0.25 \
+      --template docs/perf-audit/scenes/landscape_noclouds.hescene --out /tmp/d_100k.hescene
 """
 import argparse
 import json
@@ -74,6 +84,9 @@ def main():
     ap.add_argument("--foliage-mesh", choices=["cube", "sphere"], default="cube")
     ap.add_argument("--foliage-scale", default="0.5,1.0", help="min,max instance scale")
     ap.add_argument("--foliage-seed", type=int, default=42)
+    ap.add_argument("--palette", help="scene whose mesh entities' (mesh, material) pairs the props use")
+    ap.add_argument("--override-share", type=float, default=0.0,
+                    help="fraction of props with a per-entity paramOverride")
     ap.add_argument("--template", required=True, help="scene providing World root + environment")
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=1)
@@ -101,6 +114,20 @@ def main():
         parents.append(grp)
     mesh_parents = parents[1:] or parents
 
+    palette = [(list(BUILTIN_SPHERE), list(NO_ASSET))] + [(list(BUILTIN_CUBE), list(NO_ASSET))] * 3
+    if a.palette:
+        seen = []
+        for e in json.loads(Path(a.palette).read_text(encoding="utf-8"))["entities"]:
+            c = e.get("components", {})
+            if "mesh" in c:
+                pair = (c["mesh"]["asset"], c.get("material", {}).get("asset", NO_ASSET))
+                if pair not in seen:
+                    seen.append(pair)
+        if not seen:
+            raise SystemExit(f"--palette {a.palette} has no mesh entities")
+        palette = seen
+    n_override = int(round(a.count * a.override_share))
+
     # Jittered grid instead of pure random: an even density makes "objects in
     # view" comparable between runs with different counts.
     side = max(1, math.ceil(math.sqrt(a.count)))
@@ -114,12 +141,15 @@ def main():
         s = rng.uniform(0.5, 3.0)
         y = s * 0.5 + off[1]
         parent = mesh_parents[i % len(mesh_parents)]
+        mesh, mat = palette[i % len(palette)]
         comps = {
-            "material": {"asset": NO_ASSET},
-            "mesh": {"asset": BUILTIN_CUBE if i % 4 else BUILTIN_SPHERE, "castsShadow": True,
+            "material": {"asset": mat},
+            "mesh": {"asset": mesh, "castsShadow": True,
                      "lodBias": 0, "receivesShadow": True, "visible": True},
             "transform": transform((x, y, z), (0.0, rng.uniform(0.0, 360.0), 0.0), (s, s, s)),
         }
+        if i % max(1, a.count // max(1, n_override)) == 0 and n_override:
+            comps["material"]["paramOverrides"] = [{"name": "Tint", "value": [rng.random(), rng.random(), rng.random(), 1.0]}]
         if i < n_phys:
             comps["collider"] = {"halfEx": [0.5, 0.5, 0.5], "height": 2.0, "isTrigger": False,
                                  "radius": 0.5, "shape": 0}

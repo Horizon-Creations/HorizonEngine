@@ -371,6 +371,18 @@ public:
     // epoch and the content epoch the key already holds, and a reused walk reads no row.
     void setCookStatic(bool on) { m_cookStatic = on; }
 
+    // The static mesh objects are kept in the RenderWorld across frames and only the entities whose
+    // inputs changed are rebuilt (RenderWorld::dirtyObjects). Inputs are compared, not signalled: the
+    // transform, the mesh, material and LOD components, and ContentManager::meshMaterialRevision for
+    // the assets. HE_EXTRACT_INCREMENTAL=0 turns it off (every walk rebuilds all), HE_EXTRACT_VERIFY=1
+    // runs the full walk beside it every frame and logs every object that differs.
+    void setIncremental(bool on) { m_incremental = on; }
+    bool incremental() const     { return m_incremental; }
+    bool verify() const          { return m_verify; }
+    void setVerify(bool on)      { m_verify = on; }
+    // Objects the verify walk found different from the kept ones, since construction.
+    uint64_t verifyMismatchCount() const { return m_verifyMismatches; }
+
     // Whether the backend implements the volumetric fog passes (IRenderer::Capabilities::
     // supportsVolumetricFog). The walk's RenderWorld::fogVolume.enabled is gated on it, so a
     // backend that never calls this (default false) keeps the analytic fog everywhere.
@@ -383,6 +395,9 @@ public:
 
 private:
     bool m_cookStatic = false;
+    bool m_incremental = true;
+    bool m_verify      = false;
+    uint64_t m_verifyMismatches = 0;
 
     // Overwrites the extracted sun/moon directional lights (and out.ambient /
     // out.sunDirection) from the day-night state pushed via setDayNight.

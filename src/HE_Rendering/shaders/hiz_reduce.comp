@@ -1,0 +1,21 @@
+#version 450
+// The Hi-Z pyramid on Vulkan (gpu-driven step 7d), Metal's hizCopyKernel / hizReduceKernel in one: `copy` 1 writes
+// level 0 from the depth pass, else each texel is the farthest (smallest, reversed-Z) of the 2 x 2 under it in the
+// level above, and of the extra row/column a level of odd size leaves at its edge.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D dst;
+layout(push_constant) uniform P { uint copy; } pc;
+
+void main()
+{
+    const ivec2 dd = imageSize(dst), g = ivec2(gl_GlobalInvocationID.xy);
+    if (g.x >= dd.x || g.y >= dd.y) return;
+    if (pc.copy != 0u) { imageStore(dst, g, vec4(texelFetch(src, g, 0).r)); return; }
+    const ivec2 sd = textureSize(src, 0), b = g * 2;
+    const int nx = (g.x == dd.x - 1 && (sd.x & 1) != 0) ? 3 : 2, ny = (g.y == dd.y - 1 && (sd.y & 1) != 0) ? 3 : 2;
+    float m = 1.0;
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) m = min(m, texelFetch(src, min(b + ivec2(x, y), sd - 1), 0).r);
+    imageStore(dst, g, vec4(m));
+}

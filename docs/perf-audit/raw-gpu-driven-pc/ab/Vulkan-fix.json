@@ -1,0 +1,93 @@
+[
+ {
+  "name": "decal_def",
+  "kv": "DECALTEST=1 RENDERPATH=1 CAMY=5 CAMZ=2 PITCH=-30",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "decal_fwd",
+  "kv": "DECALTEST=1 RENDERPATH=0 CAMY=5 CAMZ=2 PITCH=-30",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   1,
+   3
+  ],
+  "missing": []
+ },
+ {
+  "name": "water",
+  "kv": "WATERTEST=1 CAMY=3.5 CAMZ=6 PITCH=-25",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   1
+  ],
+  "missing": []
+ },
+ {
+  "name": "water_h",
+  "kv": "WATERTEST=1 PITCH=-1 CAMY=2",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "skin",
+  "kv": "SHADOWINSTTEST=1 SKINTEST=4 RENDERPATH=0 CAMY=5 PITCH=-18 FRAMES=8",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   9,
+   12
+  ],
+  "missing": []
+ },
+ {
+  "name": "tileworld",
+  "kv": "TILEWORLDGEN=8,300,20 TILEWORLD=F:/hw384x/tw.pack,1 CAMX=2000 CAMY=400 CAMZ=2000 PITCH=-25 FRAMES=60",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   2
+  ],
+  "missing": []
+ },
+ {
+  "name": "preview",
+  "kv": "MATERIALTEST=matte PREVIEW=1 CAMY=3.5 CAMZ=6 PITCH=-12",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ }
+]

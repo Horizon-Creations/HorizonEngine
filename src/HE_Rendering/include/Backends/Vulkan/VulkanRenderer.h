@@ -1,4 +1,5 @@
 #pragma once
+#include <HorizonRendering/GeometryPool.h>
 #include <cstdint>
 #include <cstdlib>
 #include <Renderer/IRenderer.h>
@@ -12,6 +13,8 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
 #include <HorizonRendering/RvtTableMirror.h>
+#include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
@@ -35,7 +38,7 @@
 #include <unordered_map>
 
 struct SDL_Window;
-namespace HE { class VulkanLandscape; }
+namespace HE { class VulkanLandscape; struct WorldPreviewFrame; }
 struct TextureAsset; // ContentManager/Assets.h (full def included in the .cpp)
 
 class VulkanRenderer : public IRenderer
@@ -79,6 +82,8 @@ public:
 	// Cascaded shadow maps (project ShadowSettings) + the per-cascade debug
 	// tint — the same contract GL, Metal, D3D11 and D3D12 honour.
 	void SetShadowSettings(const ShadowSettings& s) override;
+	// Vulkan has no CPU OcclusionCuller: the switch drives the GPU Hi-Z test of the bucketed static meshes (step 7d).
+	void SetOcclusionCullingSettings(const OcclusionCullingSettings& s) override { m_occlusionGpu = s.enabled; }
 	void SetShadowDebug(bool on) override;
 
 	// Editor material/mesh hot-reload: drop the cached override-material texture / mesh GPU
@@ -89,6 +94,7 @@ public:
 	// the top of the next DrawScene: render thread, material resources up, and the pass
 	// this frame renders into — HDR offscreen or swapchain — known) — mirrors GL/Metal.
 	void WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	bool SupportsTessellation() const override { return m_tessSupported; }
 	// The 3D clouds need the full cross-compiled sky AND the clouds-over-geometry pass (its pipeline and the two
 	// render passes around it); without them the sky dome is all this backend draws. A frame that goes straight to
@@ -227,7 +233,7 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false);
+	                                           bool instanced = false, bool bindless = false, bool shadow = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -264,6 +270,11 @@ private:
 	// after the walk, and every pass calls this again as its guarantee that the bounds are real
 	// and finds it done. A new walk or a different object array starts over (Thema 162, step 4).
 	void refineObjectBounds();
+	// The GPU scene tables (HorizonRendering/GpuScene.h, gpu-driven step 4) follow the walk: only the dirty byte ranges go
+	// up, through the staging ring into device-local storage buffers. Nothing reads them yet (step 7).
+	void uploadGpuScene();
+	void releaseGpuScene();
+	HE::GpuSceneMirror m_gpuScene;
 	FrameCull m_frameCull;   // the walk's refined bounds, the culls over them and the camera cull of the frame
 	uint64_t  m_frameStamp = 0;   // bumped once per Render()
 	// Camera cull + draw order of m_renderWorld into m_visible / m_sortedIndices, shared by the
@@ -294,6 +305,9 @@ private:
 	// Instanced twin (scene_shadow_instanced.vert): one draw per run of
 	// same-mesh casters, clip * model per caster from the instance buffer.
 	VkPipeline     m_shadowInstancedPipeline = VK_NULL_HANDLE;
+	// The same depth-only pipelines for a CAMERA depth (EncodeDecalDepth): reversed-Z, GREATER.
+	VkPipeline     m_camDepthPipeline          = VK_NULL_HANDLE;
+	VkPipeline     m_camDepthInstancedPipeline = VK_NULL_HANDLE;
 	uint32_t       m_shadowSize     = HE::kShadowMapResolution;
 	// Project ShadowSettings (IRenderer::SetShadowSettings): distance /
 	// cascade count / split lambda go to the extractor, the bias pair to the
@@ -407,6 +421,7 @@ private:
 	PFN_vkSetDebugUtilsObjectNameEXT m_setObjectName = nullptr;
 	void nameImage(VkImage img, const char* name) const;
 	VkPhysicalDevice         m_physDevice     = VK_NULL_HANDLE;
+	mutable int              m_memBudgetExt   = -1;   // VK_EXT_memory_budget offered: -1 not asked yet (GetFrameGpuStats)
 	VkPhysicalDeviceMemoryProperties m_memoryProperties{}; // cached once in createDevice(); static for the device's lifetime
 	VkDevice                 m_device         = VK_NULL_HANDLE;
 	VkQueue                  m_graphicsQueue  = VK_NULL_HANDLE;
@@ -569,6 +584,7 @@ private:
 	// does both for a scene with objects and returns before either in an empty one, which is every world-less app.
 	MatFrameBuf m_uiMatLightBuf[2];
 	uint64_t    m_matResetSerial[2] = {};
+	bool        m_matStartedByShadow[2] = {};   // this recording's shadow pass reset the pool and ring (step 6e): DrawScene leaves them
 	uint32_t    m_matDrawCursor[2]  = {};    // per-frame ring/descriptor-set cursor
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
@@ -937,6 +953,7 @@ private:
 	// WarmupMaterials queue, drained by drainMaterialWarmup() at DrawScene top with the
 	// frame's `hdr` — the pass a pipeline is built against must be the one it draws in.
 	std::vector<HE::UUID> m_pendingMatWarmup;
+	std::vector<HE::UUID> m_pendingMeshWarmup;   // WarmupMeshes: uploaded by the next drainMaterialWarmup
 	void drainMaterialWarmup(bool hdr);
 	// One-time notice when a frame asks for more graph-material draws than the U/HeParams
 	// rings hold (k_matMaxDraws): a DrawCall arriving at a full ring falls through to the
@@ -1073,6 +1090,10 @@ private:
 
 	struct GpuMesh
 	{
+		// A static mesh lives in the geometry pool (gpu-driven step 5): `geo` is its range in m_geoV / m_geoI, and
+		// vbuf/ibuf stay null. Only the motion trails bring buffers of their own (borrowed, null valloc). Draw through
+		// bindMesh(), which picks the right pair.
+		HE::GeometryPool::Range geo;
 		VkBuffer       vbuf       = VK_NULL_HANDLE;
 		PoolAlloc      valloc;                     // null mem → borrowed handles (ribbons)
 		VkBuffer       ibuf       = VK_NULL_HANDLE;
@@ -1086,6 +1107,15 @@ private:
 		VkDescriptorSet albedoSet   = VK_NULL_HANDLE; // set=2, owned by m_albedoPool
 	};
 	GpuMesh                               m_cube;
+	bool drawable(const GpuMesh& m) const { return m.indexCount && (m.geo.valid() || (m.vbuf && m.ibuf)); }
+	void bindMesh(VkCommandBuffer cmd, const GpuMesh& m) const
+	{
+		const bool pooled = m.geo.valid();
+		const VkBuffer     vb = pooled ? m_geoV.buf : m.vbuf;
+		const VkDeviceSize vo = m.geo.vbOffset;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vo);
+		vkCmdBindIndexBuffer(cmd, pooled ? m_geoI.buf : m.ibuf, m.geo.ibOffset, VK_INDEX_TYPE_UINT32);
+	}
 	std::unordered_map<HE::UUID, GpuMesh> m_meshCache;
 	// A mesh the terrain/sculpt tools replaced: its buffers are freed once no frame in
 	// flight can still read them, instead of a vkDeviceWaitIdle per invalidation drain
@@ -1249,7 +1279,7 @@ private:
 	VkFramebuffer         m_mbVelFB = VK_NULL_HANDLE, m_mbFB = VK_NULL_HANDLE;
 	bool                  m_mbReady = false, m_mbEnabled = false, m_mbHasPrev = false, m_mbRealFrame = false;
 	float                 m_mbIntensity = 0.5f, m_mbMaxBlur = 24.0f;
-	glm::mat4             m_mbPrevViewProj{ 1.0f };
+	glm::mat4             m_mbPrevViewProj{ 1.0f };   // the previous real frame's CameraRasterViewProj (motion blur, DLSS)
 
 	// ── Underwater caustics (Thema 185 Schritt 3) ───────────────────────────
 	// The refracted-light net (postfx_underwatercaustics.frag, GLSL twin of
@@ -1287,6 +1317,11 @@ private:
 	// The rasterisation matrix: `clipViewProj` (already Vulkan clip) with this
 	// frame's jitter, or unchanged when the frame is not a TAA frame.
 	glm::mat4 taaJittered(const glm::mat4& clipViewProj) const;
+	// The camera's raster matrices: reversed-Z (near 1, far 0) in Vulkan clip space
+	// (HE::vulkanReversedZProjection). Every camera pass draws with these and tests
+	// GREATER; the shadow maps keep kVulkanClipFix's standard 0..1 and LESS.
+	glm::mat4 CameraRasterProj() const;
+	glm::mat4 CameraRasterViewProj() const;
 	bool taaReady() const
 	{
 		return m_postFxReady && m_taaVelocityRP && m_taaVelocityPipe && m_taaResolvePipe
@@ -1672,6 +1707,7 @@ private:
 	// buffers, the rings and the descriptor sets below are then free to touch.
 	struct WorldPreviewTargetVk
 	{
+		std::shared_ptr<HE::WorldPreviewFrame> frame;   // kept per slot: its snapshot keeps the walk's objects between previews
 		VkImage         hdrImage = VK_NULL_HANDLE, ldrImage = VK_NULL_HANDLE, depthImage = VK_NULL_HANDLE;
 		VkDeviceMemory  hdrMem   = VK_NULL_HANDLE, ldrMem   = VK_NULL_HANDLE, depthMem   = VK_NULL_HANDLE;
 		VkImageView     hdrView  = VK_NULL_HANDLE, ldrView  = VK_NULL_HANDLE, depthView  = VK_NULL_HANDLE;
@@ -2068,6 +2104,120 @@ private:
 	                            VkDeviceSize from = 0, VkDeviceSize reserve = 0, bool fresh = false);
 	struct RetiredGiBuf { GiBuffer buf; int frames = 0; };
 	std::vector<RetiredGiBuf> m_retiredGiBufs;
+	// The GPU scene tables' buffers (uploadGpuScene); a grown table's old buffer waits in m_retiredGpuScene.
+	struct GpuSceneBuf { VkBuffer buf = VK_NULL_HANDLE; PoolAlloc alloc; VkDeviceSize cap = 0; };
+	GpuSceneBuf m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+	// Bindless material textures (gpu-driven step 6c, HE_BINDLESS_MATERIALS=1): set 1 of the material pipeline layout holds
+	// the two samplers, the material table and every texture the GPU scene names (MaterialShaderLibrary::bindlessSource,
+	// Vulkan form). One set per frame in flight, written before the frame's draws only where a slot changed; a grown
+	// array gets a new pool, the old one waits for the frames in flight.
+	bool                  m_bindlessMaterials = false;
+	bool                  m_portability       = false;   // MoltenVK (VK_KHR_portability_subset)
+	uint32_t              m_bindlessMax       = 0;   // the layout's array size (variable count up to this)
+	VkDescriptorSetLayout m_bindlessSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool      m_bindlessPool      = VK_NULL_HANDLE;
+	uint32_t              m_bindlessCap       = 0;   // the sets' allocated array size
+	VkDescriptorSet       m_bindlessSets[2]{};       // per frame in flight (k_maxFramesInFlight)
+	std::vector<VkImageView> m_bindlessViews[2];     // what each set holds; cleared when the texture cache drops views
+	VkBuffer              m_bindlessTableOf[2]{};
+	VkSampler             m_bindlessSamplerOf[2]{};
+	std::vector<std::pair<VkDescriptorPool, int>> m_bindlessRetired;
+	std::unordered_map<uint64_t, std::string> m_bindlessSrc;   // material hash -> its bindless fragment ("" = none)
+	uint64_t              m_bindlessDraws = 0;
+	void updateBindlessSet();
+	bool bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
+	// The geometry pool (gpu-driven step 5): every static mesh's vertices and indices in two device-local buffers.
+	// A pool that grew gets bigger buffers, the old bytes copied over on the GPU; the old ones retire like the tables.
+	HE::GeometryPool m_geoPool;
+	GpuSceneBuf      m_geoV, m_geoI;
+	bool             growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage);
+	struct RetiredGpuSceneBuf { GpuSceneBuf b; int frames = 0; };
+	std::vector<RetiredGpuSceneBuf> m_retiredGpuScene;
+	uint64_t m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (uploadGpuScene)
+	// GPU-driven culling (gpu-driven step 7e, HE_GPU_CULL=1; the CPU path stays the reference): inst_cull.comp culls the
+	// static mesh entities (objects[0, meshObjectCount), the GPU scene table) per view and bucket, and the pass draws one
+	// vkCmdDrawIndexedIndirect per (view, bucket) (MoltenVK has no indirect count). Buckets are built on the CPU and kept
+	// until an object, a mesh's residency, a material or the masked switch changes.
+	// One cull's buffers: each pass that culls in the same recording has its own ring (the draws of an earlier pass
+	// still read theirs when the queue runs), each per frame in flight.
+	struct CullRing
+	{
+		GiBuffer        args[2], planes[2], clips[2], out[2];   // out: 128 bytes per (view, instance)
+		VkDescriptorSet set[2]   = {};
+		uint64_t        serial   = ~0ull;   // the recording (m_submitSerial) that used this ring's buffers
+		uint64_t        verifyFrame = 0;
+		std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: the CPU's count per view when the slot was recorded
+		uint32_t        expectB[2] = {};
+		uint64_t        expectFrame[2] = {};
+		uint32_t        expectMode[2] = {};  // a Hi-Z cull (mode 1/2) may count fewer than the CPU frustum, never more
+	};
+	// camera: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth, 4 Hi-Z occluders (step 7d)
+	static constexpr int kCullRings = 5;
+	struct GpuCullBuckets
+	{
+		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, bucketRep, cpuPrefix;
+		uint32_t buckets = 0, resident = 0;
+		bool     masked  = false;
+		uint64_t keptWalk = ~0ull;            // the walk the buckets were last checked for
+		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
+		GiBuffer vis;                         // step 7d: per prefix object, visible after the last Hi-Z test
+		VkBuffer visFor = VK_NULL_HANDLE;     // the bucketBuf vis was reset for (a rebuilt list starts without history)
+		CullRing ring[kCullRings];
+		// Camera buckets: the scene/G-buffer draws of each bucket, GeometryPass on its representative (a section mesh gives
+		// one per section), DrawCall::gpuArgs set: < buckets ring 0's arguments, else secArgs. A section draw has arguments
+		// of its own (secBuf), its count copied over from its bucket's once the cull wrote it.
+		CommandBuffer draws;
+		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
+		std::vector<SecArgs> secArgs;
+		GiBuffer secBuf[2];
+		// Shadow buckets: a Masked caster's bucket (mesh, materials, params; bucketRep its object) draws through its
+		// material's mask pipeline over the same {mvp, model} list; a masked section mesh reads secArgs from bucketSecFirst.
+		std::vector<uint8_t>  bucketMasked;
+		std::vector<uint32_t> bucketSecFirst;
+	};
+	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
+	// Step 7e camera: the bucketed static meshes are drawn from the GPU cull by every camera pass this frame; the CPU
+	// camera cull leaves them out. A pass that cannot take its route hands them back (cameraPrefixToCpu).
+	bool                  m_cameraPrefixOnGpu = false;
+	glm::mat4             m_cameraGpuSceneClip{ 1.0f };   // what ring 0 was culled with (the scene's jittered view-projection)
+	VkDescriptorSetLayout m_instCullDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_instCullPL   = VK_NULL_HANDLE;
+	VkPipeline            m_instCullPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_instCullPool = VK_NULL_HANDLE;
+	bool                  m_drawIndirectFirstInstance = false;   // the device feature, enabled when present
+	bool ensureInstanceCull();
+	void destroyInstanceCull();
+	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
+	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
+	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
+	// mode (inst_cull.comp): 0 frustum, 1 the Hi-Z occluders, 2 frustum and the pyramid (m_hiz).
+	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0, uint32_t mode = 0);
+	// Step 7d: two-phase Hi-Z for the scene ring (Metal's EncodeCameraHiZ): last frame's visible big boxes drawn
+	// depth-only into m_hiz.depth (ring 4), the pyramid built from it; true: ring 0 may cull with mode 2.
+	struct HiZ
+	{
+		GiImage       depth, pyr;
+		VkImageView   mips[16] = {};
+		VkDescriptorSet sets[16] = {};        // level l: source (depth / level l-1), destination level l
+		VkFramebuffer fb = VK_NULL_HANDLE;
+		uint32_t      w = 0, h = 0, levels = 0;
+		bool          general = false;        // the pyramid has left UNDEFINED
+	};
+	HiZ                   m_hiz;
+	bool                  m_occlusionGpu = false;
+	VkDescriptorSetLayout m_hizDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_hizPL   = VK_NULL_HANDLE;
+	VkPipeline            m_hizPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_hizPool = VK_NULL_HANDLE;
+	bool encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster);
+	void destroyHiZ(bool pipeline);
+	bool updateCameraGpuBuckets();
+	void cameraPrefixToCpu();
+	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.
+	bool drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly = false);
+	// A ring's cull for the camera with clips {c0, c1} (one view); false: the pass hands the prefix back.
+	bool cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what);
 	void         destroyGiBuffer(GiBuffer& b);
 	HE::GiBlasStore m_giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
 	GiBuffer m_giNodeBuf;

@@ -70,6 +70,17 @@ public:
 	// path index holds. Also a pure lookup; a linear scan over the loaded ones,
 	// so a caller asking every frame caches the answer. For the editor's
 	// task-board chips, which address an asset by UUID and jump to its file.
+	// Whether an unloaded `id` can come back: a mounted pak supplies it, or the content walk found its file. False for
+	// a runtime-registered asset (registerStaticMesh…), which exists in memory and nowhere else.
+	// The non-blocking twins of resolveMaterialRef / resolveTextureRef: the asset when it is resident, else null with
+	// an async load started. `pending` says whether it is on its way (false: no pak or file knows it, or its load
+	// failed once; it is not asked again). For callers on the frame's path that can wait a frame.
+	const MaterialAsset* peekMaterialRef(HE::UUID bakedId, const std::string& path, bool* pending = nullptr)
+	{ return getMaterial(residentOrRequest(bakedId, path, pending)); }
+	const TextureAsset*  peekTextureRef(HE::UUID bakedId, const std::string& path, bool* pending = nullptr)
+	{ return getTexture(residentOrRequest(bakedId, path, pending)); }
+	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending = nullptr);
+	bool canReload(HE::UUID id) const { return m_pakResidency.count(id) != 0 || m_diskRegistry.count(id) != 0; }
 	std::string pathForId(HE::UUID id) const
 	{
 		if (id == HE::UUID{}) return {};
@@ -128,6 +139,10 @@ public:
 	// it moved, they forget and look once more. Never goes back, starts at 0.
 	uint64_t contentEpoch() const { return m_contentEpoch; }
 	void     noteContentChanged() { ++m_contentEpoch; }
+	// A counter that moves whenever a static mesh or a material may have changed in memory: loaded,
+	// registered, replaced, unloaded, or handed out writable (getStaticMeshMutable / getMaterialMutable).
+	// RenderExtractor keeps the objects it built while this stands still (gpu-driven step 4).
+	uint64_t meshMaterialRevision() const { return m_meshMaterialRevision; }
 
 	// ── Loose-file index (the editor's asset pickers) ─────────────────────
 	// One file on disk: its stem (what a picker shows), the path a reference
@@ -744,7 +759,8 @@ private:
 	// drain). reader must already be opened; fullPath is only used for mtime.
 	HE::UUID parseAndRegisterAsset(const std::string& relativePath,
 	                                const std::string& fullPath,
-	                                HAsset::Reader&    reader);
+	                                HAsset::Reader&    reader,
+	                                StaticMeshAsset*   preParsedMesh = nullptr);   // a load worker's parse of the body
 
 	// Reference-graph frontier: enqueue a just-registered asset's baked UUID
 	// dependencies (mesh→material, material→textures) for async streaming. Called
@@ -761,6 +777,8 @@ private:
 		// then empty): the split is a full copy of the asset, and the main thread
 		// that pollAsyncResults runs on should not pay it.
 		std::shared_ptr<HAsset::Reader> asset;
+		// A static mesh's body, parsed on the worker from `asset` (null for other types).
+		std::shared_ptr<StaticMeshAsset> mesh;
 		std::function<void(HE::UUID)>  callback;
 		bool                           failed = false;
 		// Dropped because nobody wanted it any more — either before the job
@@ -981,6 +999,11 @@ private:
 	std::unordered_map<HE::UUID, size_t>          m_pakResidency;  // UUID → index into m_mounts
 	bool                                          m_releaseCpuPixels = false;   // see releaseCpuPixels
 	std::unordered_set<HE::UUID>                  m_pixelsReleased;             // textures whose `data` was freed
+	std::unordered_set<std::string>               m_peekMissing;   // residentOrRequest: paths whose load failed
+	std::unordered_set<HE::UUID>                  m_peekMissingIds;
+	std::vector<AsyncResult>                      m_meshesWaiting;   // pollAsyncResults: meshes whose material/texture are on their way
+	bool meshDepsReady(const AsyncResult& r);
+	HE::UUID residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending, const LoadRequester& who);
 	std::unordered_map<HE::UUID, std::string>     m_diskRegistry;  // UUID → relative path (loose content)
 	// Content-relative path → UUID for assets that live ONLY in a mounted pak,
 	// loaded from each pak's __asset_index__ at mount. Lets loadAsset("<path>")
@@ -1012,6 +1035,7 @@ private:
 	std::unordered_map<std::string, HE::UUID>                            m_pathToUUID;
 	std::unordered_map<std::string, std::filesystem::file_time_type>     m_pathMtime;      // disk mtime at last load
 	uint64_t                                                             m_contentEpoch = 0; // see contentEpoch()
+	uint64_t                                                             m_meshMaterialRevision = 0; // see meshMaterialRevision()
 	// assetFiles()/sceneFiles() caches, built lazily by const queries. A fresh
 	// manager starts at epoch 0, so "never built" has to be a different value.
 	struct FileIndex

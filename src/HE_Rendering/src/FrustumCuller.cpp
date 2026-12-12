@@ -1,4 +1,5 @@
 #include "HorizonRendering/FrustumCuller.h"
+#include <algorithm>
 #include <cstdint>
 #include <Diagnostics/Profiler.h>
 #include <JobSystem/JobSystem.h>
@@ -51,14 +52,17 @@ void FrustumCuller::cull(const RenderWorld& world, std::vector<uint8_t>& outVisi
 }
 
 void FrustumCuller::cull(const RenderWorld& world, const glm::mat4& viewProj,
-                         std::vector<uint8_t>& outVisible)
+                         std::vector<uint8_t>& outVisible, size_t first)
 {
 	HE_PROFILE_SCOPE_N("FrustumCuller::cull");
 	const Frustum frustum = Frustum::fromViewProj(viewProj);
 	const size_t  count   = world.objects.size();
+	first = std::min(first, count);
 
 	outVisible.assign(count, 1u);
-	parallel_for(count, [&](size_t i) {
+	std::fill(outVisible.begin(), outVisible.begin() + first, uint8_t(0));
+	parallel_for(count - first, [&](size_t k) {
+		const size_t i = first + k;
 		const HE::AABB& bounds = world.objects[i].worldBounds;
 		if (bounds.isValid())
 			outVisible[i] = frustum.intersects(bounds) ? 1u : 0u;
@@ -66,14 +70,17 @@ void FrustumCuller::cull(const RenderWorld& world, const glm::mat4& viewProj,
 }
 
 void FrustumCuller::cull(const std::vector<HE::AABB>& bounds, const glm::mat4& viewProj,
-                         std::vector<uint8_t>& outVisible)
+                         std::vector<uint8_t>& outVisible, size_t first)
 {
 	HE_PROFILE_SCOPE_N("FrustumCuller::cull");
 	const Frustum frustum = Frustum::fromViewProj(viewProj);
 	const size_t  count   = bounds.size();
+	first = std::min(first, count);
 
 	outVisible.assign(count, 1u);
-	parallel_for(count, [&](size_t i) {
+	std::fill(outVisible.begin(), outVisible.begin() + first, uint8_t(0));
+	parallel_for(count - first, [&](size_t k) {
+		const size_t i = first + k;
 		if (bounds[i].isValid())
 			outVisible[i] = frustum.intersects(bounds[i]) ? 1u : 0u;
 	}, "FrustumCull");

@@ -8,11 +8,13 @@
 #include <MaterialGraph/RvtLookup.h>           // kRvtTableBinding (the RVT units)
 #include <HorizonRendering/ParticleShaderTemplates.h>
 #include <HorizonRendering/GiCasterRange.h>
+#include <HorizonRendering/MaterialScalars.h> // HE::flagMaskedCasters
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RvtTilePatches.h>
 #include <HorizonRendering/RvtTableMirror.h>   // forEachRvtRootRect
 #include "Backends/Vulkan/VulkanLandscapeLayout.h"   // HE::vkls::velocityClip, shared by every backend's ground
 #include <HorizonRendering/TemporalAA.h>              // HE::taaPrevViewProjAt
+#include <HorizonRendering/ClipSpace.h>               // HE::reversedZProjection (Thema 384 Schritt 3)
 #include <HorizonRendering/FarOriginPrecision.h>      // HE::setResolveCameraRelative
 #include <HorizonRendering/SsaoKernel.h>     // shared SSAO kernel + rotation noise
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
@@ -35,6 +37,7 @@
 #include <SDL3/SDL.h>
 #include <stdexcept>
 #include <cstring>
+#include <string_view>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -1609,7 +1612,7 @@ uniform sampler2D uDepth;     // full-res scene depth (window z, 0..1)
 uniform vec4 uDofParams;
 uniform vec2 uDofProj;
 out vec2 FragColor;           // RG16F: signed radius, linear depth
-float dofLinearDepth(float d) { float ndc = d * 2.0 - 1.0; return uDofProj.y / (ndc + uDofProj.x); }
+float dofLinearDepth(float d) { float ndc = heGlNdcZ(d); return uDofProj.y / (ndc + uDofProj.x); }   // uDofProj: the raster projection's z terms
 float dofSignedRadius(float linearDepth)
 {
 	float band  = max(uDofParams.y * 0.5, 1e-3);
@@ -1686,7 +1689,7 @@ uniform sampler2D uDepth;     // full-res scene depth
 uniform vec4 uDofParams;
 uniform vec2 uDofProj;
 out vec4 FragColor;
-float dofLinearDepth(float d) { float ndc = d * 2.0 - 1.0; return uDofProj.y / (ndc + uDofProj.x); }
+float dofLinearDepth(float d) { float ndc = heGlNdcZ(d); return uDofProj.y / (ndc + uDofProj.x); }
 float dofSignedRadius(float linearDepth)
 {
 	float band  = max(uDofParams.y * 0.5, 1e-3);
@@ -1736,7 +1739,7 @@ out vec2 FragColor;            // RG16F: velocity in pixels (+x right, +y up in 
 void main()
 {
 	float d    = texture(uDepth, vUV).r;
-	vec4  ndc  = vec4(vUV * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	vec4  ndc  = vec4(vUV * 2.0 - 1.0, heGlNdcZ(d), 1.0);
 	vec4  prev = uReproject * ndc;
 	if (prev.w <= 1e-5) { FragColor = vec2(0.0); return; }   // behind the previous camera
 	vec2  prevUV = (prev.xy / prev.w) * 0.5 + 0.5;
@@ -3121,13 +3124,13 @@ static const char* kSSAODepthPosFS = R"GLSL(
 #version 410 core
 in vec2 vUV;
 uniform sampler2D uDepth;    // G-buffer depth texture
-uniform mat4      uInvProj;  // inverse camera projection (GL convention)
+uniform mat4      uInvProj;  // inverse camera projection (the raster's: GL convention, reversed-Z under HE_REVERSED_Z)
 out vec4 FragColor;
 void main()
 {
 	float d = texture(uDepth, vUV).r;
-	if (d >= 1.0) { FragColor = vec4(0.0); return; } // background → a = 0
-	vec4 clip = vec4(vUV * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	if (heGlIsFar(d)) { FragColor = vec4(0.0); return; } // background → a = 0
+	vec4 clip = vec4(vUV * 2.0 - 1.0, heGlNdcZ(d), 1.0);
 	vec4 v = uInvProj * clip;
 	FragColor = vec4(v.xyz / max(v.w, 1e-8), 1.0);   // a = 1 → valid geometry
 }
@@ -3579,6 +3582,38 @@ static void APIENTRY HeGLDebugMessage(GLenum source, GLenum type, GLuint id, GLe
 OpenGLRenderer::OpenGLRenderer()  = default;
 OpenGLRenderer::~OpenGLRenderer() = default;
 
+namespace { bool glHasExtension(const char* name); }   // defined below, with the texture-format probes
+
+// ── Reversed-Z (Thema 384 Schritt 3): the camera passes' depth convention, see OpenGLRenderer.h ───────────────
+void OpenGLRenderer::SetCameraDepth(bool camera)
+{
+	if (!m_reversedZ) return;
+	m_cameraDepth = camera;
+	glClipControl(GL_LOWER_LEFT, camera ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
+	glClearDepth(camera ? 0.0 : 1.0);
+	glDepthFunc(DepthLess());
+}
+unsigned int OpenGLRenderer::DepthLess() const   { return m_cameraDepth ? GL_GREATER : GL_LESS; }
+unsigned int OpenGLRenderer::DepthLequal() const { return m_cameraDepth ? GL_GEQUAL  : GL_LEQUAL; }
+unsigned int OpenGLRenderer::DepthFormat() const { return m_reversedZ ? GL_DEPTH_COMPONENT32F : GL_DEPTH_COMPONENT24; }
+glm::mat4 OpenGLRenderer::CameraRasterProj() const
+{
+	return m_reversedZ ? HE::reversedZProjection(m_renderWorld.camera.projection) : m_renderWorld.camera.projection;
+}
+glm::mat4 OpenGLRenderer::CameraRasterViewProj() const { return CameraRasterProj() * m_renderWorld.camera.view; }
+std::string OpenGLRenderer::ReversedZSource(const char* src) const
+{
+	// The standard path stores window z (GL's -1..1 as 0..1); with clip control ZERO_TO_ONE the depth buffer IS the NDC z
+	// and its far plane is 0.
+	static const char* kStandard = "#define heGlNdcZ(d) ((d) * 2.0 - 1.0)\n#define heGlIsFar(d) ((d) >= 1.0)\n#define HE_GL_NEAR_NDC_Z (-1.0)\n";
+	static const char* kReversed = "#define HE_REVERSED_Z 1\n#define heGlNdcZ(d) (d)\n#define heGlIsFar(d) ((d) <= 0.0)\n#define HE_GL_NEAR_NDC_Z 1.0\n";
+	std::string s(src);
+	const size_t ver = s.find("#version");
+	const size_t eol = ver == std::string::npos ? std::string::npos : s.find('\n', ver);
+	s.insert(eol == std::string::npos ? 0 : eol + 1, m_reversedZ ? kReversed : kStandard);
+	return s;
+}
+
 void OpenGLRenderer::Initialize(HE::Window* window)
 {
 	HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: initializing");
@@ -3597,6 +3632,25 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	HE_LOG_INFO(RHI, "%s",
 	            m_giSupported ? "OpenGLRenderer: GL 4.3+ — GI (compute) supported"
 	                          : "OpenGLRenderer: GL < 4.3 — GI unavailable (CSM/AO fallback)");
+
+	// ── Reversed-Z (Thema 384 Schritt 3): needs glClipControl — core in 4.5, ARB_clip_control before (glad only loads
+	// it with 4.5, an older context that lists the extension gets the entry point here). macOS GL 4.1 has neither and keeps
+	// the standard depth; HE_GL_NO_CLIP_CONTROL=1 forces that path (the A/B control). Settled before anything compiles a
+	// shader or creates a depth target: the shared GLSL (resolve, SSR, decals, fog) and the depth formats follow it.
+	{
+		bool clip = GLAD_GL_VERSION_4_5 != 0 && glClipControl != nullptr;
+		if (!clip && glHasExtension("GL_ARB_clip_control"))
+		{
+			glad_glClipControl = reinterpret_cast<PFNGLCLIPCONTROLPROC>(SDL_GL_GetProcAddress("glClipControl"));
+			clip = glClipControl != nullptr;
+		}
+		const char* off = std::getenv("HE_GL_NO_CLIP_CONTROL");
+		const bool  forcedOff = off && *off == '1';
+		m_reversedZ = clip && !forcedOff;
+		HE::MaterialShaderLibrary::SetGlReversedZ(m_reversedZ);
+		HE_LOG_INFO(RHI, "OpenGLRenderer: reversed-Z %s (%s)", m_reversedZ ? "on" : "off",
+		            !clip ? "no glClipControl" : forcedOff ? "HE_GL_NO_CLIP_CONTROL=1" : "glClipControl, D32F depth, GREATER");
+	}
 
 	// ── HE_GL_DEBUG=1: driver-reported GL errors, named at the offending call ──
 	// GL errors are otherwise silent until the one-shot glGetError at the end of
@@ -3675,19 +3729,33 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 		}
 		m_adapterInfo.api    = "OpenGL";
 		m_adapterInfo.vramMB = 0;   // GL has no portable query; NVIDIA answers through GL_NVX_gpu_memory_info
+		// What the context offers a GPU-driven frame (Thema 384): compute and multi-draw indirect from 4.3, the GPU's own
+		// draw count from 4.6 (or ARB_indirect_parameters); 64-bit atomics, bindless textures and mesh shaders only as
+		// NVIDIA extensions. macOS (4.1) has none of it and stays on the CPU-fed path.
+		HE::GpuDrivenCaps& g = m_gpuDriven;
+		g.compute           = GLAD_GL_VERSION_4_3 != 0;
+		g.drawIndirect      = GLAD_GL_VERSION_4_3 != 0;   // 4.0 has single indirect draws; the path needs 4.3's compute anyway
+		g.multiDrawIndirect = GLAD_GL_VERSION_4_3 != 0;
+		g.drawIndirectCount = GLAD_GL_VERSION_4_6 != 0;
 		GLint extCount = 0;
 		glGetIntegerv(GL_NUM_EXTENSIONS, &extCount);
 		for (GLint i = 0; i < extCount; ++i)
 		{
-			const GLubyte* e = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
-			if (e && std::strcmp(reinterpret_cast<const char*>(e), "GL_NVX_gpu_memory_info") == 0)
+			const GLubyte* raw = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
+			if (!raw) continue;
+			const std::string_view e(reinterpret_cast<const char*>(raw));
+			if (e == "GL_NVX_gpu_memory_info")
 			{
 				GLint kb = 0;
 				glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &kb);
 				if (kb > 0) m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u;
-				break;
 			}
+			else if (e == "GL_ARB_indirect_parameters") g.drawIndirectCount = g.drawIndirectCount || g.multiDrawIndirect;
+			else if (e == "GL_NV_shader_atomic_int64")  g.int64AtomicsBuffer = true;
+			else if (e == "GL_ARB_bindless_texture")    g.bindless = true;
+			else if (e == "GL_NV_mesh_shader")          g.meshShader = true;
 		}
+		g.memoryBudgetMB = static_cast<uint32_t>(m_adapterInfo.vramMB);
 	}
 	// Displacement tessellation (Thema 207): core since GL 4.0, so macOS (4.1)
 	// has it too. HE_TESSELLATION=0 turns it off for an A/B against the fallback,
@@ -4912,7 +4980,10 @@ void OpenGLRenderer::CreateShadowResources()
 void OpenGLRenderer::CreateSkyPipeline()
 {
 	GLuint vs = CompileStage(GL_VERTEX_SHADER,   kSkyVS);
-	GLuint fs = CompileStage(GL_FRAGMENT_SHADER, injectSkyFunc(kSkyFS).c_str());
+	// Reversed-Z: only the clouds-over-geometry draw reads a depth (heSceneDepthToNdc); it runs in the camera convention.
+	// (kSkyFS starts with a blank line before its #version, which is why this is not HE::withReversedZDefine.)
+	const std::string skyFs = m_reversedZ ? ReversedZSource(injectSkyFunc(kSkyFS).c_str()) : injectSkyFunc(kSkyFS);
+	GLuint fs = CompileStage(GL_FRAGMENT_SHADER, skyFs.c_str());
 	m_skyProgram = glCreateProgram();
 	glAttachShader(m_skyProgram, vs);
 	glAttachShader(m_skyProgram, fs);
@@ -5409,7 +5480,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glEnable(GL_DEPTH_TEST);
-	glDepthFunc(GL_LEQUAL);
+	glDepthFunc(DepthLequal());
 	glDepthMask(GL_FALSE);
 	glDisable(GL_BLEND);
 	// Last frame's matrix for what this frame places (the ground, a cluster's plants, a first-seen object): across a
@@ -5469,7 +5540,7 @@ void OpenGLRenderer::RenderVelocity(int pw, int ph, const glm::mat4& viewProjCle
 
 	// Back to what the opaque pass had set, for the sky + transparent tail.
 	glBindVertexArray(0);
-	glDepthFunc(GL_LESS);
+	glDepthFunc(DepthLess());
 	glDepthMask(GL_TRUE);
 	glUseProgram(m_unlitProgram);
 	glBindFramebuffer(GL_FRAMEBUFFER, m_hdrFBO);
@@ -5825,7 +5896,7 @@ void OpenGLRenderer::CreateDepthOfFieldPipeline()
 	auto link = [&](const char* fsSrc, const char* what) -> GLuint
 	{
 		GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
-		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, fsSrc);
+		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, ReversedZSource(fsSrc).c_str());   // CoC and composite read the scene depth
 		GLuint prog = glCreateProgram();
 		glAttachShader(prog, vs);
 		glAttachShader(prog, fs);
@@ -6003,7 +6074,7 @@ void OpenGLRenderer::CreateMotionBlurPipeline()
 	auto link = [&](const char* fsSrc, const char* what) -> GLuint
 	{
 		GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
-		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, fsSrc);
+		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, ReversedZSource(fsSrc).c_str());   // the velocity pass reads the scene depth
 		GLuint prog = glCreateProgram();
 		glAttachShader(prog, vs);
 		glAttachShader(prog, fs);
@@ -6305,11 +6376,11 @@ void main()
 {
 	vec3 scene = texture(uScene, vUV).rgb;
 	float d = texture(uDepth, vUV).r;
-	vec4 wp = uInvViewProj * vec4(vUV * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+	vec4 wp = uInvViewProj * vec4(vUV * 2.0 - 1.0, heGlNdcZ(d), 1.0);
 	vec3 P = wp.xyz / max(wp.w, 1e-8);
 	vec3 dPx = dFdx(P);                                     // before any early-out: derivatives are
 	vec3 dPy = dFdy(P);                                     // undefined after divergent flow
-	vec4 net = causticLight(P, dPx, dPy, d < 1.0);               // the sky has no floor to catch the net
+	vec4 net = causticLight(P, dPx, dPy, !heGlIsFar(d));         // the sky has no floor to catch the net
 	vec3 lit = scene * (1.0 - net.a) + net.rgb;                  // the D3D/Vulkan blend, ONE / INV_SRC_ALPHA
 
 	// The fog (twin of the D3D/Vulkan underwater fog pass, HlslSources.h kUnderwaterFogHLSL):
@@ -6328,10 +6399,10 @@ void main()
 	float sP      = level + heSurfaceH(P.xz, gDepth, uSurfWave, uSurfParams);
 	bool  camBelow = camPos.y < surfaceY;
 	bool  pBelow   = P.y < sP;
-	// This pixel's point on the near plane (d = 0 through the same mapping): a DRY camera (the
+	// This pixel's point on the near plane (d = 0 through the same mapping, 1 under reversed-Z): a DRY camera (the
 	// waterline band, Thema 185 Schritt 5) fogs only where the near plane sliced the water sheet
 	// off, never what lies under the translucent surface (see kUnderwaterFogHLSL).
-	vec4 wn = uInvViewProj * vec4(vUV * 2.0 - 1.0, -1.0, 1.0);
+	vec4 wn = uInvViewProj * vec4(vUV * 2.0 - 1.0, HE_GL_NEAR_NDC_Z, 1.0);
 	vec3 nearPt = wn.xyz / max(wn.w, 1e-8);
 	bool nearBelow = nearPt.y < level + heSurfaceH(nearPt.xz, 1000.0, uSurfWave, uSurfParams);
 	float segment;
@@ -6366,7 +6437,7 @@ bool OpenGLRenderer::EnsureUnderwaterCausticsPipeline()
 	fsSrc.replace(fsSrc.find("@TRAINS@"), 8, trains);
 	fsSrc.replace(fsSrc.find("@SURF@"), 6, HE::underwaterSurfaceFunctions(HE::SurfaceLang::GLSL));
 	GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
-	GLuint fs = CompileStage(GL_FRAGMENT_SHADER, fsSrc.c_str());
+	GLuint fs = CompileStage(GL_FRAGMENT_SHADER, ReversedZSource(fsSrc.c_str()).c_str());
 	GLuint prog = glCreateProgram();
 	glAttachShader(prog, vs);
 	glAttachShader(prog, fs);
@@ -6517,7 +6588,7 @@ void OpenGLRenderer::CreateSSAOPipeline()
 	// Deferred P5 pre-pass variant: view-pos from the G-buffer depth (fullscreen).
 	{
 		GLuint vs = CompileStage(GL_VERTEX_SHADER,   kTonemapVS);
-		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, kSSAODepthPosFS);
+		GLuint fs = CompileStage(GL_FRAGMENT_SHADER, ReversedZSource(kSSAODepthPosFS).c_str());
 		m_ssaoDepthPosProgram = glCreateProgram();
 		glAttachShader(m_ssaoDepthPosProgram, vs);
 		glAttachShader(m_ssaoDepthPosProgram, fs);
@@ -7129,7 +7200,7 @@ void OpenGLRenderer::EnsureGIShadowTargets(int width, int height)
 	m_giGBufMatTex  = makeTex(GL_RGBA16F, GL_NEAREST); // r = roughness, g = metallic
 	glGenTextures(1, &m_giGBufDepth);
 	glBindTexture(GL_TEXTURE_2D, m_giGBufDepth);
-	glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, width, height);
+	glTexStorage2D(GL_TEXTURE_2D, 1, DepthFormat(), width, height);   // reversed-Z: D32F
 	glGenFramebuffers(1, &m_giGBufFBO);
 	glBindFramebuffer(GL_FRAMEBUFFER, m_giGBufFBO);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_giGBufPosTex, 0);
@@ -7354,10 +7425,10 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 	glBindFramebuffer(GL_FRAMEBUFFER, m_giGBufFBO);
 	glViewport(0, 0, width, height);
 	glEnable(GL_DEPTH_TEST);
-	glDepthFunc(GL_LESS);
+	glDepthFunc(DepthLess());
 	glDepthMask(GL_TRUE);
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f); // a = 0 → background
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);   // depth clears to the camera's far (glClearDepth)
 	glUseProgram(m_giGBufProgram);
 	const GLint uMVP        = glGetUniformLocation(m_giGBufProgram, "uMVP");
 	const GLint uModel      = glGetUniformLocation(m_giGBufProgram, "uModel");
@@ -8063,7 +8134,7 @@ void OpenGLRenderer::EnsureSSAOTargets(int width, int height, bool withRefl)
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_ssaoPosTex, 0);
 	glGenRenderbuffers(1, &m_ssaoPosDepth);
 	glBindRenderbuffer(GL_RENDERBUFFER, m_ssaoPosDepth);
-	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+	glRenderbufferStorage(GL_RENDERBUFFER, DepthFormat(), width, height);   // reversed-Z: D32F
 	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_ssaoPosDepth);
 
 	// Raw + blurred occlusion (single-channel R8, LINEAR for the scene-shader read).
@@ -8179,7 +8250,7 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 	glBindFramebuffer(GL_FRAMEBUFFER, m_ssaoPosFBO);
 	glViewport(0, 0, pw, ph);
 	glEnable(GL_DEPTH_TEST);
-	glDepthFunc(GL_LESS);
+	glDepthFunc(DepthLess());
 	glDepthMask(GL_TRUE);
 	// Draw-buffer state lives on the FBO, so it is set on EVERY entry: an
 	// AO-only frame after an SSR frame would otherwise still be pointed at the
@@ -8187,18 +8258,18 @@ unsigned int OpenGLRenderer::RenderSSAO(const CommandBuffer& cmds, int pw, int p
 	const GLenum mrt[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
 	glDrawBuffers(reflMrt ? 3 : 1, mrt);
 	// Per-attachment clears, not one glClearColor: attachment 2 is NDC depth and
-	// its background value is 1.0 (the far plane). Zero-cleared it would read as
+	// its background value is the far plane (1.0, 0 under reversed-Z). Cleared to the near value it would read as
 	// geometry sitting on the near plane and the trace would hit it everywhere.
 	const float cPos[4]  = { 0.0f, 0.0f, 0.0f, 0.0f }; // a = 0 → background
 	const float cAttr[4] = { 0.5f, 0.5f, 0.0f, 0.0f }; // oct(0,0,·) encoded
-	const float cNdc[4]  = { 1.0f, 1.0f, 1.0f, 1.0f }; // far plane → trace early-outs
+	const float cNdc[4]  = { FarDepth(), FarDepth(), FarDepth(), FarDepth() }; // far plane → trace early-outs
 	glClearBufferfv(GL_COLOR, 0, cPos);
 	if (reflMrt)
 	{
 		glClearBufferfv(GL_COLOR, 1, cAttr);
 		glClearBufferfv(GL_COLOR, 2, cNdc);
 	}
-	const float d1 = 1.0f;
+	const float d1 = FarDepth();
 	glClearBufferfv(GL_DEPTH, 0, &d1);
 	if (reflMrt)
 	{
@@ -8619,9 +8690,10 @@ unsigned int OpenGLRenderer::RenderForwardSSR(int pw, int ph, const glm::mat4& v
 		// GL conventions (docs/ssr-cross-backend-plan.md §1.4, inherited from the
 		// decal port): NDC y points UP, and the sampled depth is [0,1] while NDC z
 		// is [-1,1] — hence scale 2 / bias -1. Metal reads (-1, 1, 0) here.
+		// Reversed-Z (glClipControl ZERO_TO_ONE: the depth IS the NDC z) reads Metal's (1, 0) as well.
 		tu.conv[0] =  1.0f;
-		tu.conv[1] =  2.0f;
-		tu.conv[2] = -1.0f;
+		tu.conv[1] =  m_cameraDepth ? 1.0f : 2.0f;
+		tu.conv[2] =  m_cameraDepth ? 0.0f : -1.0f;
 		tu.conv[3] =  0.1f;
 		tu.vp[0] = static_cast<float>(tw);
 		tu.vp[1] = static_cast<float>(th);
@@ -9020,7 +9092,7 @@ void OpenGLRenderer::EnsureHDRTarget(int width, int height)
 	// the deferred path's depth blit into it stays legal.
 	glGenTextures(1, &m_hdrDepth);
 	glBindTexture(GL_TEXTURE_2D, m_hdrDepth);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0,
+	glTexImage2D(GL_TEXTURE_2D, 0, DepthFormat(), width, height, 0,   // reversed-Z: D32F
 	             GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -9340,9 +9412,11 @@ void OpenGLRenderer::RenderFogVolume(int pw, int ph, bool shadows, bool localSha
 	// fixed (ndc.x, ndc.y), every ndc.z maps to a point on the SAME camera ray, so
 	// remapping the probe depth still gives a point on the right ray, just not at
 	// the same distance along it (direction-only use, as heFogRayDir takes it).
+	// Reversed-Z: the buffer holds the reversed raster's NDC z (near 1, far 0), so the standard GL z that this matrix
+	// (built from the unreversed projection) takes is 1 - 2*d.
 	glm::mat4 depthRemap(1.0f);
-	depthRemap[2][2] = 2.0f;
-	depthRemap[3][2] = -1.0f;
+	depthRemap[2][2] = m_cameraDepth ? -2.0f : 2.0f;
+	depthRemap[3][2] = m_cameraDepth ?  1.0f : -1.0f;
 	const glm::mat4   invViewProj = glm::inverse(flipY * viewProj) * depthRemap; // see the function comment
 	const float focal = cam.projection[1][1];
 	const bool historyOk = m_fogHistValid && dt > 0.0f && dt < 0.5f
@@ -9556,7 +9630,7 @@ void OpenGLRenderer::EnsureGBufferTargets(int width, int height)
 	// same internal format as m_hdrDepth so the depth blit between them is legal.
 	glGenTextures(1, &m_gbDepthTex);
 	glBindTexture(GL_TEXTURE_2D, m_gbDepthTex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0,
+	glTexImage2D(GL_TEXTURE_2D, 0, DepthFormat(), width, height, 0,   // reversed-Z: D32F
 	             GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -10515,31 +10589,56 @@ void OpenGLRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 	// on the render thread after a scene load). Cache hits are cheap; built-in-PBR
 	// materials resolve no shader and are skipped.
 	int built = 0;
+	const bool twins = m_instanceVBO && RenderSorter::graphInstancingEnabled();
 	for (const HE::UUID& id : materialIds)
 	{
 		uint64_t shKey; std::string shFrag;
 		std::string shVert;
 		if (!resolveMaterialShader(id, shKey, shFrag, shVert)) continue;
-		if (m_materialPrograms.count(shKey)) continue; // already warm
 		const MaterialShaderVariant* pre = nullptr;
 		if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(id) : nullptr)
 			for (const auto& var : ma->precompiledShaders)
 				if (var.backend == static_cast<uint8_t>(HE::RendererBackend::OpenGL)) { pre = &var; break; }
 		if (GetOrBuildMaterialProgram(shKey, shFrag, shVert, pre)) ++built;
+		// The instanced twin a batch draws with (2e).
+		if (twins && GetOrBuildMaterialProgram(shKey, shFrag, shVert, pre, false, /*instanced=*/true)) ++built;
 		// Deferred path active → also warm the G-buffer variant so the first
 		// deferred frame doesn't hitch on its cross-compile.
 		if (m_renderPath == HE::RenderPath::Deferred)
 		{
 			uint64_t gbKey; std::string gbFrag, gbVert;
 			if (resolveMaterialShaderGB(id, gbKey, gbFrag, gbVert)
-			    && !m_materialPrograms.count(gbKey)
 			    && GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre, /*gbuffer=*/true))
+			{
+				++built;
+				if (twins && GetOrBuildMaterialProgram(gbKey, gbFrag, gbVert, pre, true, /*instanced=*/true)) ++built;
+			}
+		}
+		// A Masked caster's shadow cut-out (the shadow pass's mask program).
+		uint64_t mkKey; std::string mkFrag, mkVert;
+		if (resolveMaterialShaderGB(id, mkKey, mkFrag, mkVert))
+		{
+			const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(mkFrag);
+			if (!cut.empty() && GetOrBuildMaterialProgram(mkKey ^ 0x5AD03A5C5AD03A5CULL, cut, mkVert, nullptr, true, true))
 				++built;
 		}
 	}
 	if (built > 0)
 		HE_LOG_INFO(RHI, "%s",
 			("OpenGLRenderer: warmed up " + std::to_string(built) + " material program(s)").c_str());
+}
+
+void OpenGLRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
+{
+	// Same context rule as WarmupMaterials (render thread, after a scene load).
+	int meshes = 0;
+	for (const HE::UUID& id : meshIds)
+		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			meshes += ResolveMesh(id) != nullptr;
+			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
+		}
+	if (meshes > 0) HE_LOG_INFO(RHI, "OpenGLRenderer: warmed up %d mesh(es)", meshes);
 }
 
 // Draw one material-graph preview primitive into whatever target is bound. Split
@@ -12926,13 +13025,14 @@ void OpenGLRenderer::DrawLandscapeViewPos(const glm::mat4& viewProj, const glm::
 	}
 	if (!m_landscapePosProgram) return;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/m_cameraDepth, frame);   // reversed-Z: the raster matrix is 0..1
 	if (!frame.active) return;
 	if (!HE::landscapePassesOn()) frame.patches.clear();   // the uploads are executed either way
 	glUseProgram(m_landscapePosProgram);
 	glUniformMatrix4fv(glGetUniformLocation(m_landscapePosProgram, "uView"), 1, GL_FALSE, glm::value_ptr(view));
 	OpenGLLandscape::Shading sh;
 	sh.materialProgram = m_landscapePosProgram;
+	sh.reversedZ = m_cameraDepth;
 	m_landscape.draw(frame, viewProj, sh);
 #else
 	(void)viewProj; (void)view;
@@ -12982,11 +13082,12 @@ void OpenGLRenderer::DrawLandscapeGiGBuf(const glm::mat4& viewProj)
 	}
 	if (!m_landscapeGiProgram) return;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/m_cameraDepth, frame);   // reversed-Z: the raster matrix is 0..1
 	if (!frame.active) return;
 	if (!HE::landscapePassesOn()) frame.patches.clear();   // the uploads are executed either way
 	OpenGLLandscape::Shading sh;
 	sh.materialProgram = m_landscapeGiProgram;
+	sh.reversedZ = m_cameraDepth;
 	m_landscape.draw(frame, viewProj, sh);
 #else
 	(void)viewProj;
@@ -13037,7 +13138,7 @@ void OpenGLRenderer::DrawLandscapeVelocity(const glm::mat4& viewProjJit, const g
 	}
 	if (!m_landscapeVelProgram) return;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProjJit), /*zeroToOne=*/false, frame);
+	m_landscapeProvider(glm::dmat4(viewProjJit), /*zeroToOne=*/m_cameraDepth, frame);   // reversed-Z: the raster matrix is 0..1
 	if (!frame.active) return;
 	const GLboolean cull = glIsEnabled(GL_CULL_FACE);
 	glUseProgram(m_landscapeVelProgram);
@@ -13046,7 +13147,8 @@ void OpenGLRenderer::DrawLandscapeVelocity(const glm::mat4& viewProjJit, const g
 	OpenGLLandscape::Shading sh;
 	sh.materialProgram = m_landscapeVelProgram;
 	sh.depthReadOnly = true;
-	m_landscape.draw(frame, HE::vkls::velocityClip(viewProjJit), sh);
+	sh.reversedZ = m_cameraDepth;
+	m_landscape.draw(frame, HE::vkls::velocityClip(viewProjJit, m_reversedZ), sh);   // reversed-Z: pulled the other way (GEQUAL)
 	if (cull) glEnable(GL_CULL_FACE);
 #else
 	(void)viewProjJit; (void)viewProjNow; (void)viewProjPrev;
@@ -13060,7 +13162,7 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 	bool csmBound = false;
 	if (!m_landscapeProvider || m_landscapeFailed) return false;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);   // viewProj is origin-relative, in GL clip space (-1..1)
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/m_cameraDepth, frame);   // viewProj is origin-relative, in GL clip space (-1..1); reversed-Z: 0..1
 	if (!frame.active) return false;                                          // no landscape in this scene: nothing is compiled, nothing drawn
 	if (!m_landscape.ready())
 	{
@@ -13076,6 +13178,7 @@ bool OpenGLRenderer::DrawLandscape(const glm::mat4& viewProj, unsigned int csmLi
 	// The sun the lit shaders use: the scene's dominant directional light (colour x intensity), else a neutral one.
 	OpenGLLandscape::Shading sh;
 	sh.noFarImage = m_editorCamera.rvtTileGround;
+	sh.reversedZ = m_cameraDepth;
 	sh.sunDir = glm::normalize(m_renderWorld.sunDirection);
 	sh.ambient = m_renderWorld.ambient;
 	for (const LightData& l : m_renderWorld.lights)
@@ -13222,7 +13325,10 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	if (!m_skyProgram || !env.skyEnabled) return;
 
 	glUseProgram(m_skyProgram);
-	glDepthFunc(GL_LEQUAL);
+	glDepthFunc(DepthLequal());
+	// Reversed-Z (camera convention): the triangle stays at clip z = 1, kSkyVS is shared with the previews' standard depth;
+	// glDepthRange(1, 0) maps it to window z 0, the camera's far plane, so the test is the same "== far" as ever.
+	if (m_cameraDepth) glDepthRange(1.0, 0.0);
 	glDepthMask(GL_FALSE);
 	glUniformMatrix4fv(m_uSkyInvVP, 1, GL_FALSE, glm::value_ptr(invViewProj));
 	glUniform3fv(m_uSkySunDir, 1, glm::value_ptr(sunDir));
@@ -13329,7 +13435,8 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	glUniform1f(m_uSkyCloudGeoPass, 0.0f);
 	glUniform1i(m_uSkySceneDepth, 4);       // never sampled outside the geometry draw; keep it off the moon's unit
 	glDrawArrays(GL_TRIANGLES, 0, 3);
-	glDepthFunc(GL_LESS);   // restore default for the next pass
+	glDepthFunc(DepthLess());   // restore default for the next pass
+	if (m_cameraDepth) glDepthRange(0.0, 1.0);
 	glDepthMask(GL_TRUE);
 }
 
@@ -13389,6 +13496,14 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	m_counters = FrameCounters{};
 	if (!m_world) return;
 	if (pw <= 0 || ph <= 0) return;
+	// Reversed-Z (Thema 384 Schritt 3): the whole frame draws with the camera's depth convention; the shadow passes switch
+	// back to the standard one around themselves, and every return below hands the context back as it was found.
+	struct CameraDepthScope
+	{
+		OpenGLRenderer* r;
+		explicit CameraDepthScope(OpenGLRenderer* p) : r(p) { r->SetCameraDepth(true); }
+		~CameraDepthScope() { r->SetCameraDepth(false); }
+	} cameraDepthScope(this);
 	// FSR 1 (Render(), render scale < 1): pw x ph is the render size of the scene and the whole post chain; the camera's
 	// aspect, the UI layout and the final target are the display's. Otherwise both are pw x ph, as before.
 	const bool fsr1 = dispW > 0 && dispH > 0 && (dispW != pw || dispH != ph) && m_fsr1EasuProgram && m_fsr1RcasProgram;
@@ -13526,7 +13641,10 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	// lands in the image: geometry, G-buffer, decals, the deferred resolve's
 	// reconstruction, sky, transparency, particles, debug lines. With TAA off
 	// the two are the same matrix.
-	const glm::mat4 viewProjClean = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	// Both are the RASTER matrices (reversed-Z under m_reversedZ): every pass that draws with them or inverts them against the
+	// stored depth then agrees. The extractor's GL clip matrix stays for what only reads x/y/w: culling.
+	const glm::mat4 viewProjGL    = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProjClean = CameraRasterViewProj();
 	const glm::mat4 viewProj      = JitteredViewProj(viewProjClean, pw, ph);
 	const glm::mat4 invViewProj   = glm::inverse(viewProj);
 
@@ -13541,7 +13659,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	const uint64_t walk = m_extractor.fullExtractCount();
 
 	// ── Cull → sort → submit ────────────────────────────────────────────────
-	m_frameCull.cull(m_culler, m_renderWorld, walk, viewProjClean, m_visible);
+	m_frameCull.cull(m_culler, m_renderWorld, walk, viewProjGL, m_visible);
 	// Occlusion (off by default): drops what the frustum kept but a nearer
 	// opaque surface hides — the same m_visible the sort and every camera pass
 	// consume, so the SSAO/GI pre-passes and the deferred G-buffer follow suit.
@@ -13630,6 +13748,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		{
 			if (!shadows && !localShadows) return;
 			GpuPassScope _shadowTimer(this, "Shadow"); // ends (glEndQuery) at this branch's return
+			SetCameraDepth(false);   // reversed-Z: the shadow maps keep the standard depth (GL clip, clear 1, LESS)
 			glBindFramebuffer(GL_FRAMEBUFFER, m_shadowFBO);
 			glViewport(0, 0, m_shadowSize, m_shadowSize);
 			glUseProgram(m_depthProgram);
@@ -13658,6 +13777,15 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			const int    nLoc   = localShadows ? nLocalLayers : 0;
 			const size_t nViews = static_cast<size_t>(nCasc + nLoc);
 			if (m_shadowViews.size() < nViews) m_shadowViews.resize(nViews);
+			// Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a
+			// twig card casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
+			static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
+#if defined(HE_HAVE_SHADERC)
+			const bool maskedApart = maskedWanted && m_contentManager && m_instanceVBO && m_depthInstancedProgram;
+#else
+			const bool maskedApart = false;
+#endif
+			if (maskedApart) { HE_PROFILE_SCOPE_N("GL::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
 			for (size_t v = 0; v < nViews; ++v)
 			{
 				ShadowViewCpu& sv = m_shadowViews[v];
@@ -13665,8 +13793,131 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				const int  l   = csm ? static_cast<int>(v) : static_cast<int>(v) - nCasc;
 				sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[l] : m_renderWorld.shadow.localViewProj[l];
 				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
+				sv.batches.maskedApart = maskedApart;
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
+#if defined(HE_HAVE_SHADERC)
+			// A Masked caster's material, resolved once per frame: its instanced mask program (0 = draw the slot solid, like an
+			// opaque one), the G-buffer draw's texture units and its params.
+			struct MaskMatGL { unsigned int prog = 0; unsigned int tex0 = 0; bool hasOverride = false;
+			                   unsigned int gtex[4] = { 0, 0, 0, 0 }; int gtexCount = 0; std::vector<float> params; };
+			std::unordered_map<HE::UUID, MaskMatGL> maskMats;
+			bool maskLightDone = false;
+			auto maskMat = [&](const HE::UUID& id) -> const MaskMatGL&
+			{
+				auto [it, fresh] = maskMats.try_emplace(id);
+				MaskMatGL& mm = it->second;
+				if (!fresh || id == HE::UUID{}) return mm;
+				uint64_t key; std::string frag, vert;
+				if (resolveMaterialShaderGB(id, key, frag, vert))
+				{
+					const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
+					if (!cut.empty())
+						mm.prog = GetOrBuildMaterialProgram(key ^ 0x5AD03A5C5AD03A5CULL, cut, vert, nullptr,
+						                                    /*gbuffer=*/true, /*instanced=*/true);
+				}
+				if (!mm.prog) return mm;
+				mm.hasOverride = ResolveMaterialTexture(id, mm.tex0);
+				if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+				{
+					mm.params = ma->shaderParamData;
+					const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+					const size_t nTex = std::min<size_t>(4, std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+					std::vector<std::pair<HE::UUID, std::string>> slots;
+					for (size_t i = 0; i < nTex; ++i)
+						slots.emplace_back(i < ma->graphTextureIds.size() ? ma->graphTextureIds[i] : HE::UUID{},
+						                   i < ma->graphTexturePaths.size() ? ma->graphTexturePaths[i] : std::string{});
+					for (size_t i = 0; i < slots.size(); ++i)   // a resolve may load and move `ma`: slots were copied first
+						mm.gtex[mm.gtexCount++] = ResolveGraphTexture(slots[i].first, slots[i].second, (arrMask >> i) & 1u);
+				}
+				return mm;
+			};
+			// One Masked caster into the bound layer, per slot: a Masked material through its mask program (the material's
+			// instanced vertex, WPO included, U.mvp = the layer's matrix), an opaque slot through the instanced depth program.
+			auto drawMasked = [&](const RenderObject& obj, const glm::mat4& vp)
+			{
+				const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
+				if (!mesh) return;
+				if (!maskLightDone)
+				{
+					// Time, wind, weather and the origin for the mask's graph and its WPO vertex; the geometry pass uploads its
+					// own block afterwards.
+					maskLightDone = true;
+					HE::MaterialShaderLibrary::Lighting lit{};
+					static const char* s_timeOv = std::getenv("HE_SKY_TIME");
+					lit.sunDir[3] = s_timeOv && *s_timeOv ? static_cast<float>(std::atof(s_timeOv))
+					                                     : static_cast<float>(SDL_GetTicks()) / 1000.0f;
+					lit.camPos[0] = m_renderWorld.camera.position.x;
+					lit.camPos[1] = m_renderWorld.camera.position.y;
+					lit.camPos[2] = m_renderWorld.camera.position.z;
+					lit.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
+					lit.worldOrigin[1] = static_cast<float>(m_renderWorld.worldOrigin.y);
+					lit.worldOrigin[2] = static_cast<float>(m_renderWorld.worldOrigin.z);
+					HE::FillMaterialWind(GetEnvironment(), lit);
+					HE::FillMaterialWeather(GetEnvironment(), lit);
+					HE::FillMaterialWater(GetWaterRipples(), lit);
+					glBindBuffer(GL_UNIFORM_BUFFER, m_matLightUBO);
+					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
+					glBindBuffer(GL_UNIFORM_BUFFER, 0);
+					static bool loggedOnce = false;
+					if (!loggedOnce) { loggedOnce = true; HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: shadow pass draws Masked casters through their mask"); }
+				}
+				struct Part { HE::UUID mat; uint32_t start, count; };
+				std::vector<Part> parts;
+				const uint32_t ic = static_cast<uint32_t>(mesh->indexCount);
+				if (obj.sections.empty()) parts.push_back({ obj.materialAssetId, 0, ic });
+				for (const RenderSection& sec : obj.sections)
+				{
+					const uint32_t start = std::min(sec.indexOffset, ic);
+					parts.push_back({ sec.materialAssetId, start, sec.indexCount ? std::min(sec.indexCount, ic - start) : ic - start });
+				}
+				const uint32_t total = m_renderWorld.instanceCountOf(obj);
+				glBindVertexArray(mesh->vao);
+				for (uint32_t done = 0; done < total; )
+				{
+					const uint32_t take = std::min<uint32_t>(total - done, HE::kMaxInstancesPerDraw);
+					const InstanceSpan sp = m_renderWorld.instanceSpan(obj, done, take);
+					done += take;
+					glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+					BufferInstanceSpans(&sp, 1, take);
+					glBindBuffer(GL_ARRAY_BUFFER, 0);
+					for (const Part& p : parts)
+					{
+						const void* off = reinterpret_cast<const void*>(static_cast<uintptr_t>(p.start) * sizeof(uint32_t));
+						const MaskMatGL& mm = maskMat(p.mat);
+						if (!mm.prog)
+						{
+							glUseProgram(m_depthInstancedProgram);
+							glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(vp));
+							glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.count), GL_UNSIGNED_INT, off,
+							                        static_cast<GLsizei>(take));
+							continue;
+						}
+						glUseProgram(mm.prog);
+						struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{ vp, obj.transform, glm::vec4(1.0f),
+						                                                                glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(u), &u);
+						float padded[HE::kMatParamFloats] = { 0 };
+						const std::vector<float>& params = !obj.paramOverride.empty() ? obj.paramOverride : mm.params;
+						std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
+						glBindBuffer(GL_UNIFORM_BUFFER, 0);
+						m_haveMatParams = false;   // the geometry pass's memo no longer names what the block holds
+						glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+						for (int i = 0; i < mm.gtexCount; ++i) { glActiveTexture(GL_TEXTURE1 + (GLenum)i); BindGraphTexture(mm.gtex[i]); }
+						glActiveTexture(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, mm.hasOverride ? mm.tex0 : mesh->texture);
+						glDrawElementsInstanced(GL_TRIANGLES, static_cast<GLsizei>(p.count), GL_UNSIGNED_INT, off,
+						                        static_cast<GLsizei>(take));
+					}
+				}
+				glUseProgram(m_depthProgram);   // what the layer loop assumes is bound
+			};
+#endif
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
@@ -13725,6 +13976,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.
 				if (boundProgram != m_depthProgram) glUseProgram(m_depthProgram);
+#if defined(HE_HAVE_SHADERC)
+				for (const uint32_t idx : batches.masked) drawMasked(m_renderWorld.objects[idx], vp);
+#endif
 				// The tile landscape's ground casts into the same layer. In the sun's cascades it takes its own constant bias, as on
 				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
 				// light's layer is a perspective depth and keeps the plain offset.
@@ -13749,6 +14003,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			glDisable(GL_POLYGON_OFFSET_FILL);
 			glBindFramebuffer(GL_FRAMEBUFFER, prevFBO);
 			glViewport(0, 0, pw, ph);
+			SetCameraDepth(true);
 			return;
 		}
 
@@ -13767,7 +14022,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			if (m_dofEnabled)
 			{
 				GpuPassScope _dofTimer(this, "DoF");
-				if (const unsigned int dofTex = RenderDepthOfField(pw, ph, m_renderWorld.camera.projection))
+				if (const unsigned int dofTex = RenderDepthOfField(pw, ph, CameraRasterProj()))   // reversed-Z: the raster's z terms
 					sceneHdr = dofTex;
 			}
 
@@ -13799,7 +14054,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				GpuPassScope _mbTimer(this, "MotionBlur");
 				if (const unsigned int mbTex = RenderMotionBlur(sceneHdr, pw, ph,
 				                                                m_renderWorld.camera.view,
-				                                                m_renderWorld.camera.projection))
+				                                                CameraRasterProj()))   // reversed-Z: inverts the stored depth
 					sceneHdr = mbTex;
 			}
 
@@ -14046,7 +14301,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		{
 			GpuPassScope _ssaoTimer(this, "SSAO");
 			aoTex = RenderSSAO(cmds, pw, ph, viewProjClean, m_renderWorld.camera.view,
-			                   m_renderWorld.camera.projection, /*fromGBufferDepth=*/false,
+			                   CameraRasterProj(), /*fromGBufferDepth=*/false,
 			                   /*reflMrt=*/ssrFrameActive, aoWanted);
 		}
 		unsigned int ssrTex = 0u;
@@ -14077,12 +14332,12 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			glBindFramebuffer(GL_FRAMEBUFFER, m_gbFBO);
 			glViewport(0, 0, pw, ph);
 			glEnable(GL_DEPTH_TEST);
-			glDepthFunc(GL_LESS);
+			glDepthFunc(DepthLess());   // reversed-Z: GREATER
 			glDepthMask(GL_TRUE);
 			const float c0[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 			const float c1[4] = { 0.5f, 0.5f, 1.0f, 0.5f }; // encoded +Z normal, mid rough/spec
 			const float c2[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-			const float d1    = 1.0f;
+			const float d1    = FarDepth();   // 1, 0 under reversed-Z
 			glClearBufferfv(GL_COLOR, 0, c0);
 			glClearBufferfv(GL_COLOR, 1, c1);
 			glClearBufferfv(GL_COLOR, 2, c2);
@@ -14099,10 +14354,10 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		// Explicit depth state for the opaque geometry: test on, write on, LESS, so
 		// the depth clear takes and the sky (drawn last) can test against it.
 		glEnable(GL_DEPTH_TEST);
-		glDepthFunc(GL_LESS);
+		glDepthFunc(DepthLess());
 		glDepthMask(GL_TRUE);
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);   // reversed-Z: the depth clears to 0 (glClearDepth)
 		}
 
 		// Clustered point/spot lights (Thema 117, GL 4.3+): ONE cluster build per
@@ -15090,10 +15345,11 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				du.params[0] = dtex ? 1.0f : 0.0f;
 				// GL depth conventions, copied from the resolve's depthParams
 				// (ndc-y sign +1, depth [0,1] → ndc z = d*2-1) rather than
-				// re-derived. Metal's are (-1, 1, 0).
+				// re-derived. Metal's are (-1, 1, 0), and so are reversed-Z's here
+				// (the depth buffer holds the NDC z itself).
 				du.params[1] =  1.0f;
-				du.params[2] =  2.0f;
-				du.params[3] = -1.0f;
+				du.params[2] =  m_cameraDepth ? 1.0f : 2.0f;
+				du.params[3] =  m_cameraDepth ? 0.0f : -1.0f;
 				du.vp[0] = static_cast<float>(pw);
 				du.vp[1] = static_cast<float>(ph);
 				glBindBuffer(GL_UNIFORM_BUFFER, m_decalUBO);
@@ -15113,7 +15369,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			glDisable(GL_BLEND);
 			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 			glEnable(GL_DEPTH_TEST);
-			glDepthFunc(GL_LESS);
+			glDepthFunc(DepthLess());
 			glDepthMask(GL_TRUE);
 			glActiveTexture(GL_TEXTURE3);
 			glBindTexture(GL_TEXTURE_2D, 0);
@@ -15130,7 +15386,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		{
 			glBindFramebuffer(GL_FRAMEBUFFER, m_gbFBO);
 			glEnable(GL_DEPTH_TEST);
-			glDepthFunc(GL_LESS);
+			glDepthFunc(DepthLess());
 			glDepthMask(GL_TRUE);
 			glDisable(GL_BLEND);
 			m_landscapeInGBuffer = DrawLandscape(viewProj, 0, /*gbuffer=*/true);
@@ -15151,7 +15407,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Clean projection against the jittered G-buffer depth: <= half
 				// a pixel off, as on Metal's deferred path (see forward above).
 				aoTex = RenderSSAO(cmds, pw, ph, viewProjClean, m_renderWorld.camera.view,
-				                   m_renderWorld.camera.projection, /*fromGBufferDepth=*/true);
+				                   CameraRasterProj(), /*fromGBufferDepth=*/true);
 				aoActive = m_ssaoEnabled && aoTex != 0;
 				// Refresh the AO binds the per-frame setup made while aoTex was
 				// still 0: built-in unit 4 (uAO) + its enable flag on the unlit
@@ -15225,13 +15481,13 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
 
 				// HeResolve: world-pos reconstruction (GL: ndc.y sign +1, depth
-				// [0,1] → ndc z = d*2-1) + the G-buffer view (SetViewMode /
-				// HE_DUMP_GBUFFER).
+				// [0,1] → ndc z = d*2-1; reversed-Z: the depth is the ndc z, (1, 0))
+				// + the G-buffer view (SetViewMode / HE_DUMP_GBUFFER).
 				HE::MaterialShaderLibrary::ResolveUniforms ru;
 				HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // see FarOriginPrecision.h
 				ru.depthParams[0] = 1.0f;
-				ru.depthParams[1] = 2.0f;
-				ru.depthParams[2] = -1.0f;
+				ru.depthParams[1] = m_cameraDepth ? 1.0f : 2.0f;
+				ru.depthParams[2] = m_cameraDepth ? 0.0f : -1.0f;
 				ru.depthParams[3] = static_cast<float>(HE::viewModeGBufferIndex(m_viewMode));
 				glBindBuffer(GL_UNIFORM_BUFFER, m_resolveUBO);
 				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(ru), &ru);
@@ -15267,7 +15523,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				++m_counters.draws;
 				glEnable(GL_DEPTH_TEST);
 				glDepthMask(GL_TRUE);
-				glDepthFunc(GL_LESS);
+				glDepthFunc(DepthLess());
 				// Restore the material-programs' state: their lighting UBO on
 				// binding 0 and the local atlas back on unit 11.
 				glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);
@@ -15770,7 +16026,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	// unconditionally, so the first frame after the pass is switched on
 	// measures against last frame's camera, not against whatever was stored
 	// when it was last on.
-	m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	m_mbPrevViewProj = CameraRasterViewProj();   // the raster matrix, like the one the next frame inverts
 	m_mbHasPrev      = true;
 
 	// One-time sanity check — GL errors are silent otherwise and a broken

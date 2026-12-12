@@ -48,6 +48,7 @@ void bindRuntimeTextureIds(ContentManager& cm, MaterialAsset& m)
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <type_traits>
 #include <optional>
 #include <unordered_set>
 
@@ -221,6 +222,17 @@ static void readStaticMeshChunks(const HAsset::Reader& reader, StaticMeshAsset& 
 		if (!c->data.empty()) a.bake = MeshBakeSettings::fromByte(c->data[0]);
 }
 
+// A static mesh's body (everything but META): the geometry, sections and detail levels. Touches nothing of the
+// ContentManager, so a load worker runs it (gpu-driven step 5: the parse off the main thread).
+static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a, const std::string& relativePath)
+{
+	readStaticMeshChunks(reader, a, relativePath);
+	// The detail levels inside the file: the index, and in a loose file the levels'
+	// own bytes. They are registered under their own UUIDs once this one is.
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLDI)) HE::decodeMeshLodIndex(c->data, a.lods);
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
+}
+
 // ─── sniffAssetTypeFromFile ───────────────────────────────────────────────────
 HE::AssetType ContentManager::sniffAssetTypeFromFile(const std::string& path) const
 {
@@ -235,7 +247,8 @@ HE::AssetType ContentManager::sniffAssetTypeFromFile(const std::string& path) co
 // fullPath is only used for mtime (empty string → skip mtime).
 HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
                                                 const std::string& fullPath,
-                                                HAsset::Reader&    reader)
+                                                HAsset::Reader&    reader,
+                                                StaticMeshAsset*   preParsedMesh)
 {
 	// The main-thread half of every async load (pollAsyncResults) and of every loose load:
 	// name it, so the timeline shows what a finished read still costs the frame.
@@ -269,13 +282,12 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 	{
 	case HE::AssetType::StaticMesh:
 	{
-		StaticMeshAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
+		// The body parsed on the load worker when it came that way, else here.
+		StaticMeshAsset a{};
+		if (preParsedMesh) a = std::move(*preParsedMesh);
+		else               readStaticMeshBody(reader, a, relativePath);
+		a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
 		a.sourcePath = assetSource;
-		readStaticMeshChunks(reader, a, relativePath);
-		// The detail levels inside the file: the index, and in a loose file the levels'
-		// own bytes. They are registered under their own UUIDs once this one is (below).
-		if (const auto* c = reader.findChunk(HAsset::CHUNK_MLDI)) HE::decodeMeshLodIndex(c->data, a.lods);
-		if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
 		if (!a.lodBlobs.empty() && a.lodBlobs.size() != a.lods.size())
 		{
 			HE_LOG_WARN(Asset, "ContentManager: '%s' carries %zu level index entries for %zu levels — the levels are ignored",
@@ -785,6 +797,9 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 	m_handleToUUID[id]         = handle;
 	m_assetTypeIndex[id]       = type;
 	m_pathToUUID[relativePath] = id;
+	m_peekMissing.erase(relativePath);   // an asset written after a failed peek (an import) is asked for again
+	m_peekMissingIds.erase(id);
+	if (type == HE::AssetType::StaticMesh || type == HE::AssetType::Material) ++m_meshMaterialRevision;
 	if (type == HE::AssetType::StaticMesh) registerMeshLods(id);
 	if (!fullPath.empty())
 	{
@@ -1405,6 +1420,16 @@ std::shared_ptr<HAsset::Reader> splitChunks(std::vector<uint8_t>& bytes)
 	return reader;
 }
 
+// …and a static mesh's body parsed there too, the bulk of what registering one costs (vertex arrays, sections,
+// detail levels). Null for every other type.
+std::shared_ptr<StaticMeshAsset> preparseMesh(const HAsset::Reader* reader, const std::string& relativePath)
+{
+	if (!reader || static_cast<HE::AssetType>(reader->assetType()) != HE::AssetType::StaticMesh) return nullptr;
+	auto mesh = std::make_shared<StaticMeshAsset>();
+	readStaticMeshBody(*reader, *mesh, relativePath);
+	return mesh;
+}
+
 // Above this many decoded-but-unregistered bytes a background (Low) load does not
 // start: it waits for the main thread to take results. 256 MB holds a few hundred
 // typical assets, far more than the 16-per-frame poll drains in a second, and is
@@ -1505,6 +1530,7 @@ void ContentManager::launchPathLoad(const std::string& relativePath, const std::
 			progress->bytesRead.store(result.fileBytes.size(), std::memory_order_relaxed);
 			result.bytes = result.fileBytes.size();
 			result.asset = splitChunks(result.fileBytes);
+			result.mesh  = preparseMesh(result.asset.get(), relativePath);
 		}
 		else if (f)
 		{
@@ -1542,6 +1568,7 @@ void ContentManager::launchPathLoad(const std::string& relativePath, const std::
 			if (result.fileBytes.empty() && !result.cancelled) result.failed = true;
 			result.bytes = result.fileBytes.size();   // before the split empties it
 			if (!result.failed && !result.cancelled) result.asset = splitChunks(result.fileBytes);
+			result.mesh = preparseMesh(result.asset.get(), relativePath);
 		}
 		else
 		{
@@ -1576,7 +1603,21 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 	// test_landscape_reload), and "the next call" would silently become "this one".
 	size_t available = 0;
 	{
+		// Meshes held back for their material and texture (below) queue again once those are in. Checked outside
+		// the sink's lock: the check may start loads.
+		std::vector<AsyncResult> again;
+		for (size_t i = 0; i < m_meshesWaiting.size();)
+		{
+			if (!meshDepsReady(m_meshesWaiting[i])) { ++i; continue; }
+			again.push_back(std::move(m_meshesWaiting[i]));
+			m_meshesWaiting.erase(m_meshesWaiting.begin() + static_cast<std::ptrdiff_t>(i));
+		}
 		std::unique_lock<std::mutex> lock(m_asyncSink->mutex);
+		for (AsyncResult& r : again)
+		{
+			m_asyncSink->backlogBytes.fetch_add(r.bytes, std::memory_order_relaxed);
+			m_asyncSink->results.push(std::move(r));
+		}
 		available = m_asyncSink->results.size();
 	}
 	{
@@ -1678,6 +1719,15 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 			continue;
 		}
 
+		// A streamed static mesh arrives together with its material and that material's base texture: a renderer
+		// that met it first would load them on the frame's path, or draw it grey for a few frames. Its load stays
+		// pending (isAsyncPending, coalescing) while it waits.
+		if (r.mesh && !meshDepsReady(r))
+		{
+			m_meshesWaiting.push_back(std::move(r));
+			continue;
+		}
+
 		{
 			std::unique_lock<std::mutex> lock(m_pendingMutex);
 			m_pendingPaths.erase(r.relativePath);
@@ -1710,7 +1760,7 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 							registerPath = mpath;
 					}
 				}
-				id = parseAndRegisterAsset(registerPath, r.fullPath, reader);
+				id = parseAndRegisterAsset(registerPath, r.fullPath, reader, r.mesh.get());
 			}
 		}
 
@@ -1736,6 +1786,39 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 	m_asyncPollStats.lastPollHandled = handled;
 	m_asyncPollStats.lastPollLeft    = available;
 	return registered;
+}
+
+// Resident, or never coming (no pak or file knows it, its load failed): either way the mesh need not wait. Asks
+// for what is missing (residentOrRequest).
+// Their loads are wanted by whoever wanted the mesh, like the frontier's; a mesh nobody wants any more waits for nothing.
+bool ContentManager::meshDepsReady(const AsyncResult& r)
+{
+	const auto it = m_loadInterest.find(r.relativePath);
+	if (it != m_loadInterest.end() && it->second->stale()) return true;
+	const LoadRequester who = it != m_loadInterest.end() ? it->second->snapshot() : LoadRequester::from({});
+	const StaticMeshAsset& mesh = *r.mesh;
+	// Every material the mesh draws with (its own and each section's) and every texture those sample: the base
+	// texture and the graph's project textures. Each is resident, or loading (wait), or never coming (go anyway).
+	bool ready = true;
+	const auto need = [&](HE::UUID id, const std::string& path) {
+		bool pending = false;
+		const HE::UUID got = residentOrRequest(id, path, &pending, who);
+		if (got == HE::UUID{} && pending) ready = false;
+		return got;
+	};
+	const auto material = [&](HE::UUID id, const std::string& path) {
+		const MaterialAsset* mat = getMaterial(need(id, path));
+		if (!mat) return;
+		need(mat->textureIds.empty() ? HE::UUID{} : mat->textureIds[0], mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0]);
+		const size_t n = std::max(mat->graphTextureIds.size(), mat->graphTexturePaths.size());
+		for (size_t i = 0; i < n; ++i)
+			need(i < mat->graphTextureIds.size() ? mat->graphTextureIds[i] : HE::UUID{},
+			     i < mat->graphTexturePaths.size() ? mat->graphTexturePaths[i] : std::string{});
+	};
+	material(mesh.materialId, mesh.materialPath);
+	for (const MeshSection& sec : mesh.sections)
+		if (!sec.materialPath.empty() || sec.materialId != HE::UUID{}) material(sec.materialId, sec.materialPath);
+	return ready;
 }
 
 // ─── isAsyncPending ───────────────────────────────────────────────────────────
@@ -1976,6 +2059,7 @@ bool ContentManager::launchPakLoad(HE::UUID id, const std::string& coalesceKey,
 				result.fileBytes = std::move(data); // decoded .hasset
 				result.bytes     = result.fileBytes.size();
 				result.asset     = splitChunks(result.fileBytes);
+				result.mesh      = preparseMesh(result.asset.get(), result.relativePath);
 			}
 			else if (stopped) result.cancelled = true;
 			else              result.failed    = true;
@@ -2136,6 +2220,36 @@ const MaterialAsset* ContentManager::resolveMaterialRef(HE::UUID bakedId, const 
 	if (!path.empty())
 		return getMaterial(loadAsset(path)); // editor / loose-content fallback
 	return nullptr;
+}
+
+HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending)
+{
+	return residentOrRequest(bakedId, path, pending, LoadRequester::from({}));
+}
+
+HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path, bool* pending,
+                                           const LoadRequester& who)
+{
+	if (pending) *pending = false;
+	if (bakedId != HE::UUID{})
+	{
+		if (isLoaded(bakedId)) return bakedId;
+		// An id whose load failed once is not asked again: it would start a job every frame.
+		if (m_peekMissingIds.count(bakedId)) return HE::UUID{};
+		auto failed = [this, bakedId](HE::UUID got) { if (got == HE::UUID{}) m_peekMissingIds.insert(bakedId); };
+		if (m_pakResidency.count(bakedId))                                    loadUuidAsync(bakedId, failed, who);
+		else if (const std::string p = pathForId(bakedId); !p.empty())       { if (!isAsyncPending(p)) loadPathAsync(p, failed, who); }
+		else                                                                  return HE::UUID{};   // nothing knows it
+		if (pending) *pending = true;
+		return HE::UUID{};
+	}
+	if (path.empty()) return HE::UUID{};
+	if (const auto it = m_pathToUUID.find(path); it != m_pathToUUID.end()) return it->second;
+	if (m_peekMissing.count(path)) return HE::UUID{};
+	if (!isAsyncPending(path))
+		loadPathAsync(path, [this, path](HE::UUID id) { if (id == HE::UUID{}) m_peekMissing.insert(path); }, who);
+	if (pending) *pending = true;
+	return HE::UUID{};
 }
 
 // The three auto landscape arrays must be exactly as deep: the material takes V = depth / 4 from
@@ -3076,7 +3190,7 @@ static T* lookupAssetMutable(const std::unordered_map<HE::UUID, SlotHandle>& ind
 
 const StaticMeshAsset*    ContentManager::getStaticMesh(HE::UUID id) const    { return lookupAsset(m_handleToUUID, m_staticMeshAssets, id); }
 const SkeletalMeshAsset*  ContentManager::getSkeletalMesh(HE::UUID id) const  { return lookupAsset(m_handleToUUID, m_skeletalMeshAssets, id); }
-StaticMeshAsset*          ContentManager::getStaticMeshMutable(HE::UUID id)   { return lookupAssetMutable(m_handleToUUID, m_staticMeshAssets, id); }
+StaticMeshAsset*          ContentManager::getStaticMeshMutable(HE::UUID id)   { ++m_meshMaterialRevision; return lookupAssetMutable(m_handleToUUID, m_staticMeshAssets, id); }
 TextureAsset*             ContentManager::getTextureMutable(HE::UUID id)      { return lookupAssetMutable(m_handleToUUID, m_textureAssets, id); }
 SkeletalMeshAsset*        ContentManager::getSkeletalMeshMutable(HE::UUID id) { return lookupAssetMutable(m_handleToUUID, m_skeletalMeshAssets, id); }
 const TextureAsset*       ContentManager::getTexture(HE::UUID id) const       { return lookupAsset(m_handleToUUID, m_textureAssets, id); }
@@ -3123,7 +3237,7 @@ const StructTypeAsset*    ContentManager::getStructType(HE::UUID id) const    { 
 StructTypeAsset*          ContentManager::getStructTypeMutable(HE::UUID id)   { return lookupAssetMutable(m_handleToUUID, m_structTypeAssets, id); }
 const EnumTypeAsset*      ContentManager::getEnumType(HE::UUID id) const      { return lookupAsset(m_handleToUUID, m_enumTypeAssets, id); }
 EnumTypeAsset*            ContentManager::getEnumTypeMutable(HE::UUID id)     { return lookupAssetMutable(m_handleToUUID, m_enumTypeAssets, id); }
-MaterialAsset*            ContentManager::getMaterialMutable(HE::UUID id)     { return lookupAssetMutable(m_handleToUUID, m_materialAssets, id); }
+MaterialAsset*            ContentManager::getMaterialMutable(HE::UUID id)     { ++m_meshMaterialRevision; return lookupAssetMutable(m_handleToUUID, m_materialAssets, id); }
 
 // The parameter slot named `name` (graphParamNames is in slot order), -1 when the
 // material has no such parameter.
@@ -3174,6 +3288,7 @@ HE::UUID ContentManager::registerRuntimeAsset(SlotMap<T>& map, T asset, HE::Asse
 
 	SlotHandle handle = map.insert(std::move(asset));
 	m_handleToUUID[id]   = handle;
+	if (type == HE::AssetType::StaticMesh || type == HE::AssetType::Material) ++m_meshMaterialRevision;
 	m_assetTypeIndex[id] = type;
 	if (!path.empty())
 		m_pathToUUID[path] = id; // virtual path, optional
@@ -3198,6 +3313,7 @@ bool ContentManager::replaceRuntimeAsset(SlotMap<T>& map, HE::UUID id, T asset)
 	asset.name = existing->name;
 	asset.path = existing->path;
 	*existing  = std::move(asset);
+	if constexpr (std::is_same_v<T, StaticMeshAsset> || std::is_same_v<T, MaterialAsset>) ++m_meshMaterialRevision;
 	return true;
 }
 
@@ -3351,6 +3467,7 @@ bool ContentManager::unloadAsset(HE::UUID id)
 	});
 	if (!removed)
 		return false;
+	++m_meshMaterialRevision;   // any type: cheaper than asking which pool it was
 
 	for (auto pit = m_pathToUUID.begin(); pit != m_pathToUUID.end(); ++pit)
 		if (pit->second == id) { m_pathMtime.erase(pit->first); m_pathToUUID.erase(pit); break; }
@@ -3942,6 +4059,8 @@ void ContentManager::forgetProjectContent()
 	m_pinCounts.clear();
 	m_diskRegistry.clear();
 	m_lodBase.clear();
+	m_peekMissing.clear();
+	m_peekMissingIds.clear();
 
 	// Mounted archives belong to a build of a project, so they go too. In
 	// practice this is a no-op both ways round: the editor mounts none, and the
@@ -3961,6 +4080,8 @@ void ContentManager::forgetProjectContent()
 size_t ContentManager::scanContentDirectory()
 {
 	m_diskRegistry.clear();
+	m_peekMissing.clear();     // a rescan may have found what a peek missed
+	m_peekMissingIds.clear();
 	// Project content first, then engine defaults. A project override
 	// (Content/Engine/...) is picked up by the FIRST scan as "Engine/<rest>"
 	// (its content-relative path already carries the prefix), and the engine

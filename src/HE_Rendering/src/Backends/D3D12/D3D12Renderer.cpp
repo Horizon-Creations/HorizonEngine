@@ -1802,7 +1802,7 @@ struct D3D12RendererImpl
         dd.SampleDesc.Count = 1;
         dd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         D3D12_CLEAR_VALUE dcv{};
-        dcv.Format = DXGI_FORMAT_D32_FLOAT; dcv.DepthStencil.Depth = 1.0f;
+        dcv.Format = DXGI_FORMAT_D32_FLOAT; dcv.DepthStencil.Depth = 0.0f;   // reversed-Z far (Thema 384 Schritt 3)
         device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd,
             D3D12_RESOURCE_STATE_DEPTH_WRITE, &dcv, IID_PPV_ARGS(&viewportDepth));
 
@@ -2701,7 +2701,7 @@ struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float2 main(In i) : SV_Target
 {
     float d = uDepth.Load(int3(int2(i.pos.xy), 0)).r;
-    if (d >= 1.0) discard;
+    if (d <= 0.0) discard;   // reversed-Z: far is 0
     float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
     float4 now  = mul(uNow, ndc);
     float4 prev = mul(uPrev, ndc);
@@ -2935,7 +2935,7 @@ float2 main(In i) : SV_Target
                 pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
                 pd.DepthStencilState.DepthEnable    = TRUE;
                 pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-                pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
                 if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaVelocitySkinnedPSO))))
                 {
                     HE_LOG_WARN(RHI, "%s", "D3D12Renderer: skinned TAA velocity PSO failed — skinned meshes keep zero motion");
@@ -3003,7 +3003,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaVelocityPSO))))
             {
                 HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: TAA velocity PSO failed");
@@ -3088,8 +3088,7 @@ float2 main(In i) : SV_Target
         const UnderwaterCameraData& ucCam = m_renderWorld.underwaterCamera;
         if (ucCam.wet && ucCam.causticsIntensity > 0.0f && underwaterCausticsReady && viewportDepth)
         {
-            const glm::mat4 invViewProjUc =
-                glm::inverse(m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const glm::mat4 invViewProjUc = glm::inverse(CameraRasterViewProj());   // inverts the reversed-Z depth
             glm::vec3 ucSunDir, ucSunColor;
             m_renderWorld.dominantDirectionalLight(ucSunDir, ucSunColor);   // colour is 0 at night
             const glm::vec3 towardSun = glm::normalize(m_renderWorld.sunDirection);
@@ -3154,7 +3153,7 @@ float2 main(In i) : SV_Target
         const UnderwaterCameraData& uwCam = m_renderWorld.underwaterCamera;
         if (uwCam.density > 0.0f && underwaterFogReady && viewportDepth)
         {
-            const glm::mat4 viewProjUw = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+            const glm::mat4 viewProjUw = CameraRasterViewProj();   // what the scene was rasterised with (reversed-Z)
             const glm::mat4 invViewProjUw = glm::inverse(viewProjUw);
             struct UnderwaterFogConstants
             {
@@ -3237,9 +3236,8 @@ float2 main(In i) : SV_Target
                 taaVelocityState = kRead;
                 barrier12(cl, fsrOut.Get(), fsrOutState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-                // The depth holds GL ndc z, the half D3D keeps: a 0..1 depth whose near plane is where GL's z is 0,
-                // 2fn / (f + n), not n. FSR linearises it with that plane.
-                const glm::mat4& P = m_renderWorld.camera.projection;
+                // The depth is reversed-Z (CameraRasterProj): its planes are the camera's own, near 1 / far 0 (the upscalers are told).
+                const glm::mat4& P = m_renderWorld.camera.projection;   // GL: its near / far are the raster's too
                 const float A = P[2][2], B = P[3][2];
                 const float n = B / (A - 1.0f), f = B / (A + 1.0f);
                 const uint64_t nowNs = SDL_GetTicksNS();
@@ -3249,7 +3247,7 @@ float2 main(In i) : SV_Target
                     // Streamline is told each image's state at the dispatch (manual hooking): the barriers above.
                     static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
                     static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
-                    const glm::mat4 vp = P * m_renderWorld.camera.view;
+                    const glm::mat4 vp = CameraRasterViewProj();   // DLSS reads the reversed-Z depth with the raster matrices
                     const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
                     HE::StreamlineDlss::Eval ev;
                     ev.cmd = cl;
@@ -3264,11 +3262,12 @@ float2 main(In i) : SV_Target
                     ev.jitter = taaFrame ? glm::vec2(taaJitter.x, s_jflip ? taaJitter.y : -taaJitter.y) : glm::vec2(0.0f);
                     // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
                     ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-                    ev.viewToClip = P;
+                    ev.viewToClip = CameraRasterProj();
                     ev.clipToPrevClip = mbHasPrev ? mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
                     ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
                     ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
-                    ev.nearZ = 2.0f * f * n / (f + n); ev.farZ = f;
+                    ev.nearZ = n; ev.farZ = f;
+                    ev.depthInverted = true;
                     ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                     ev.aspect = float(w) / float(std::max(1u, h));
                     ev.reset = fsrReset || !taaFrame;
@@ -3301,7 +3300,7 @@ float2 main(In i) : SV_Target
                     fd.output = fsrOut.Get();
                     fd.renderW = sw; fd.renderH = sh; fd.displayW = w; fd.displayH = h;
                     fd.jitter = taaFrame ? fsrJitter : glm::vec2(0.0f);
-                    fd.nearZ = 2.0f * f * n / (f + n); fd.farZ = f;
+                    fd.nearZ = n; fd.farZ = f;
                     fd.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                     fd.frameMs = fsrLastNs ? float(double(nowNs - fsrLastNs) * 1e-6) : 16.6f;
                     fd.sharpness = aaSharpness;
@@ -3344,7 +3343,7 @@ float2 main(In i) : SV_Target
             _post.next("MotionBlur");
             struct { float reproject[16]; glm::vec4 params; float texel[4]; } mb{};
             static_assert(sizeof(mb) == 96, "24 root constants: must match the cbuffer of kMbVelocityHLSL / kMbBlurHLSL");
-            const glm::mat4 reproject = HE::motionBlurReproject(mbPrevViewProj, m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const glm::mat4 reproject = HE::motionBlurReproject(mbPrevViewProj, CameraRasterViewProj());   // both raster matrices: the depth is reversed-Z
             std::memcpy(mb.reproject, &reproject[0][0], sizeof(mb.reproject));
             mb.params = HE::motionBlurParams(mbIntensity, mbMaxBlur, int(tailW), int(tailH));
             mb.texel[0] = 1.0f / float(tailW); mb.texel[1] = 1.0f / float(tailH);
@@ -3703,7 +3702,7 @@ float2 main(In i) : SV_Target
             using he::shaderc::Stage;
             using namespace HE::glsl;
             return he::shaderc::compileHlslPinned(
-                BuildSkyFragmentGLSL450(true), Stage::Fragment, {
+                HE::withReversedZDefine(BuildSkyFragmentGLSL450(true)), Stage::Fragment, {   // the scene depth it reads is reversed-Z
                     { Stage::Fragment, 0, kSkySlotEnv.binding,        kSkySlotEnv.hlslReg        },
                     { Stage::Fragment, 0, kSkySlotMoon.binding,       kSkySlotMoon.hlslReg       },
                     { Stage::Fragment, 0, kSkySlotNoise.binding,      kSkySlotNoise.hlslReg      },
@@ -4034,7 +4033,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;  // read-only depth
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
             pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
             pd.NumRenderTargets = 1; pd.RTVFormats[0] = fmt;
@@ -4309,7 +4308,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.DepthClipEnable = TRUE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
             pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -4384,7 +4383,7 @@ float2 main(In i) : SV_Target
         hdrClear.Color[3] = 1.0f;
         D3D12_CLEAR_VALUE depClear{};
         depClear.Format             = DXGI_FORMAT_D32_FLOAT;
-        depClear.DepthStencil.Depth = 1.0f;
+        depClear.DepthStencil.Depth = 0.0f;   // reversed-Z far
         bool ok = SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hdrD,
                       D3D12_RESOURCE_STATE_RENDER_TARGET, &hdrClear, IID_PPV_ARGS(&wp.hdr)))
                && SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ldrD,
@@ -5066,7 +5065,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.DepthClipEnable = TRUE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             if (gbuffer)   // the three G-buffer targets, as GetOrBuildMaterialPSO describes them
             {
@@ -5454,7 +5453,8 @@ float2 main(In i) : SV_Target
         if (pinned && fogFrameIndex == 0) dt = 0.0f;
         fogLastTime = now;
         const CameraData& cam = m_renderWorld.camera;
-        const glm::mat4 viewProj    = cam.projection * cam.view;
+        // Reversed-Z like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same either way).
+        const glm::mat4 viewProj    = HE::reversedZProjection(cam.projection) * cam.view;
         const glm::mat4 invViewProj = glm::inverse(viewProj);
         const float focal = cam.projection[1][1];
         const bool historyOk = fogHistValid && dt > 0.0f && dt < 0.5f
@@ -5837,6 +5837,11 @@ float2 main(In i) : SV_Target
 
     RenderExtractor m_extractor;
     RenderWorld     m_renderWorld;
+    // The camera's raster matrices (Thema 384 Schritt 3): reversed-Z, near 1 / far 0, D3D clip (y up, 0..1). Every camera pass
+    // draws with these and tests GREATER; whatever rebuilds a position from the depth inverts them. The shadow maps keep
+    // kD3DClipFix's standard depth, xy-only users (culling, sky rays) the GL matrices.
+    glm::mat4 CameraRasterProj() const { return HE::reversedZProjection(m_renderWorld.camera.projection); }
+    glm::mat4 CameraRasterViewProj() const { return CameraRasterProj() * m_renderWorld.camera.view; }
     FrustumCuller   m_culler;
     RenderSorter    m_sorter;
     RenderGraph     m_renderGraph;
@@ -6898,7 +6903,7 @@ float2 main(In i) : SV_Target
         rd.Format           = DXGI_FORMAT_R32_TYPELESS; // C2: DSV *and* SRV
         rd.SampleDesc.Count = 1;
         rd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        D3D12_CLEAR_VALUE cv{}; cv.Format = DXGI_FORMAT_D32_FLOAT; cv.DepthStencil.Depth = 1.0f;
+        D3D12_CLEAR_VALUE cv{}; cv.Format = DXGI_FORMAT_D32_FLOAT; cv.DepthStencil.Depth = 0.0f;   // reversed-Z far
         device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
             D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&depthBuffer));
         // A typeless resource REJECTS a null view desc — the DSV desc is explicit now.
@@ -7588,10 +7593,11 @@ float2 main(In i) : SV_Target
         pd.RasterizerState.DepthClipEnable       = TRUE;
         // Blend: opaque.
         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        // Depth: on, less.
+        // Depth: on, greater — reversed-Z (Thema 384 Schritt 3): every camera pass rasterises near = 1, far = 0 and
+        // clears to 0 (HE::reversedZProjection); only the shadow maps keep the standard depth (kD3DClipFix, LESS, clear 1).
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;
 
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
         {
@@ -7645,6 +7651,7 @@ float2 main(In i) : SV_Target
                 dp.RasterizerState.DepthBias            = 4;
                 dp.RasterizerState.SlopeScaledDepthBias = 2.0f;
                 dp.RasterizerState.DepthBiasClamp       = 0.0f;
+                dp.DepthStencilState.DepthFunc          = D3D12_COMPARISON_FUNC_LESS;   // shadow maps keep the standard depth
                 device->CreateGraphicsPipelineState(&dp, IID_PPV_ARGS(&depthPSO));
                 // Instanced twin: same states and root signature (t3 is its
                 // root SRV, param 4), VS swapped. Optional — without it every
@@ -7870,7 +7877,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&ssaoPosPSO))))
             { HE_LOG_ERROR(RHI, "%s", "D3D12 SSAO pos PSO failed"); return false; }
             // Instanced twin for GeometryPass batches, VS swapped. Optional: a
@@ -8204,7 +8211,7 @@ float2 main(In i) : SV_Target
                                           : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             D3D12_CLEAR_VALUE cv{};
             cv.Format = fmt;
-            if (isDepth) { cv.DepthStencil.Depth = 1.0f; }
+            if (isDepth) { cv.DepthStencil.Depth = 0.0f; }   // reversed-Z far
             else         { cv.Color[0]=cv.Color[1]=cv.Color[2]=cv.Color[3]=1.0f; }
             return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
                 initState, &cv, IID_PPV_ARGS(&res)));
@@ -8509,7 +8516,7 @@ float2 main(In i) : SV_Target
         pd.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&reflPrepassPSO))))
         {
             HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: refl pre-pass PSO creation failed");
@@ -8945,7 +8952,7 @@ float2 main(In i) : SV_Target
         const float clearBlack[4] = { 0,0,0,0 };
         const float clearWhite[4] = { 1,1,1,1 };
         cl->ClearRenderTargetView(ssaoPosRtvCpu, clearBlack, 0, nullptr);
-        cl->ClearDepthStencilView(ssaoDsvCpu, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        cl->ClearDepthStencilView(ssaoDsvCpu, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
         if (reflMrt)
         {
             // Attachment 0 is still ssaoPosRT and the shared pre-pass fragment
@@ -10018,7 +10025,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             ok = SUCCEEDED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&giGBufPSO)));
             // Instanced twin for GeometryPass batches, VS swapped. Kept out of
             // `ok` on purpose: a failure here must not take GI down with it —
@@ -10215,7 +10222,7 @@ float2 main(In i) : SV_Target
             D3D12_CLEAR_VALUE cv{}; cv.Format = fmt;
             const bool wantClear = (rflags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
                                               D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
-            if (rflags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) cv.DepthStencil.Depth = 1.0f;
+            if (rflags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) cv.DepthStencil.Depth = 0.0f;   // reversed-Z far
             (void)clearColor; // RT clear value stays 0 (background)
             return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td,
                              initState, wantClear ? &cv : nullptr, IID_PPV_ARGS(&t)));
@@ -11067,7 +11074,7 @@ float2 main(In i) : SV_Target
             const float clear[4] = { 0, 0, 0, 0 }; // a = 0 → background
             cl->ClearRenderTargetView(rtvs[0], clear, 0, nullptr);
             cl->ClearRenderTargetView(rtvs[1], clear, 0, nullptr);
-            cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+            cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
             cl->RSSetViewports(1, &vp);
             cl->RSSetScissorRects(1, &sc);
             cl->SetPipelineState(giGBufPSO.Get());
@@ -11980,7 +11987,7 @@ float2 main(In i) : SV_Target
         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
 
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m_skinnedPSO))))
         {
@@ -12629,7 +12636,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     // Transparent graph materials: depth-test but no depth-write + alpha blend, matching the
     // built-in transparentPSO.
     pd.DepthStencilState.DepthWriteMask = transparent ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
-    pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+    pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
     auto& rt = pd.BlendState.RenderTarget[0];
     rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     if (transparent)
@@ -13377,7 +13384,7 @@ bool D3D12RendererImpl::createDeferredPipelines()
     gp.RasterizerState.DepthClipEnable = TRUE;
     gp.DepthStencilState.DepthEnable    = TRUE;
     gp.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    gp.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+    gp.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
     if (FAILED(device->CreateGraphicsPipelineState(&gp, IID_PPV_ARGS(&gbufPso))))
     {
         HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: deferred G-buffer PSO creation failed — the deferred path stays off");
@@ -13647,6 +13654,37 @@ void D3D12Renderer::Initialize(HE::Window* window)
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
         m_adapterInfo = HE::d3d::logAdapter("D3D12Renderer", adapter.Get(), "D3D12");
+        {   // What the device offers a GPU-driven frame (Thema 384). ExecuteIndirect (with a GPU count) is core; bindless and
+            // 64-bit atomics need shader model 6.6, which a driver that does not know 6.6 refuses to be asked about.
+            ID3D12Device* dev = m_impl->device.Get();
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+            const bool sm66 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm))
+                           && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+            D3D12_FEATURE_DATA_D3D12_OPTIONS  o0{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS9 o9{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 o11{};
+            D3D12_FEATURE_DATA_ARCHITECTURE arch{};
+            const bool has0  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o0, sizeof o0));
+            const bool has7  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof o7));
+            const bool has9  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &o9, sizeof o9));
+            const bool has11 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &o11, sizeof o11));
+            const bool hasA  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch));
+            HE::GpuDrivenCaps& g = m_gpuDriven;
+            g.compute            = true;
+            g.drawIndirect       = true;
+            g.multiDrawIndirect  = true;
+            g.drawIndirectCount  = true;
+            g.int64AtomicsBuffer = sm66 && has9 && o9.AtomicInt64OnTypedResourceSupported;
+            g.int64AtomicsImage  = g.int64AtomicsBuffer && has11 && o11.AtomicInt64OnDescriptorHeapResourceSupported;
+            g.bindless           = sm66 && has0 && o0.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+            g.meshShader         = has7 && o7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
+            g.unifiedMemory      = hasA && arch.UMA;
+            // shortcut: ReBAR on a discrete GPU (OPTIONS16 GPUUploadHeapSupported) is not asked, the Windows SDK of CI may
+            // not know it; only a UMA device counts as CPU-visible until the D3D12 geometry pool (step 5) needs the answer.
+            g.cpuVisibleVram     = g.unifiedMemory;
+            g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);
+        }
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only: after the device, before the command queue and the
         // swapchain (both are made through its proxies below, so it sees the queue and every present).
         DXGI_ADAPTER_DESC ad{};
@@ -14202,7 +14240,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     }
     else if (p.taaFrame)
         p.taaJitter = HE::taaJitter(p.taaFrameIndex++);
-    const glm::mat4 viewProjClean = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+    // The raster matrix (reversed-Z, Thema 384 Schritt 3): the scene, G-buffer, pre-passes and landscape draw with it, whatever
+    // inverts the stored depth inverts it; the xy-only users (TAA / velocity measures) are the same in either convention.
+    const glm::mat4 viewProjClean = p.CameraRasterViewProj();
     const glm::mat4 viewProj      = p.taaFrame
         ? HE::taaJitteredViewProj(viewProjClean, p.taaJitter, width, height)
         : viewProjClean;
@@ -14234,7 +14274,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     if (m_landscapeProvider && !p.landscapeFailed)
     {
         p.landscapeFrame = HE::LandscapeRenderFrame{};
-        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, p.landscapeFrame);   // viewProj is origin-relative, GL clip (the scene pass does not fix the depth)
+        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, p.landscapeFrame);   // viewProj is origin-relative, reversed-Z: 0..1
         if (p.landscapeFrame.active)
         {
             if (!p.landscape.ready())
@@ -14773,7 +14813,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                 pair[1] = model;
                             }))
                     {
-                        ++p.statDraws; p.statTris += (m.indexCount / 3) * b.count;
+                        // Not counted in statDraws/statTris: those are the scene draws (D3D11, GL and Vulkan count them that way);
+                        // counting every shadow layer's casters here made D3D12 report 2-8x their triangles.
                         static bool loggedOnce = false; // the runtime witness on Windows
                         if (!loggedOnce)
                         {
@@ -14794,7 +14835,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                             std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
                         cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
                         cl->DrawIndexedInstanced(m.indexCount, 1, 0, 0, 0);
-                        ++p.statDraws; p.statTris += m.indexCount / 3;
                         ++drawIdx;
                     });
                 }
@@ -14915,7 +14955,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                                   // tiles that arrived, which are uploaded whether or not the ground is drawn.
                                                   if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                                                   HE::LandscapeRenderFrame lf;
-                                                  m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                                                  m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: 0..1
                                                   if (!lf.active) return;
                                                   p.landscape.upload(cl, lf);
                                                   if (HE::landscapePassesOn()) p.landscape.drawGiGBuf(cl, lf, viewProjClean);
@@ -14996,7 +15036,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                           // uploaded whether or not the ground is drawn.
                           if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                           HE::LandscapeRenderFrame lf;
-                          m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                          m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: 0..1
                           if (!lf.active) return;
                           p.landscape.upload(cl, lf);
                           if (HE::landscapePassesOn()) p.landscape.drawViewPos(cl, lf, viewProjClean, p.m_renderWorld.camera.view, mrt);
@@ -16260,7 +16300,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         // The sky draw's matrix: the camera's rotation alone (HE::SkyViewProj), on the frame's jitter grid.
         const glm::mat4 cloudVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
         const glm::mat4 cloudVP = p.taaFrame ? HE::taaJitteredViewProj(cloudVPClean, p.taaJitter, width, height) : cloudVPClean;
-        if (cloudsOn && p.EncodeSkyClouds(cl, glm::inverse(cloudVP), p.m_renderWorld.sunDirection, m_environment,
+        // Standard 0..1 depth for the clouds' own unprojection: the shader reads the scene's reversed depth as z = 1 - d (HE_REVERSED_Z).
+        if (cloudsOn && p.EncodeSkyClouds(cl, glm::inverse(HE::kD3DClipFix * cloudVP), p.m_renderWorld.sunDirection, m_environment,
                                           p.m_renderWorld.camera.position, p.m_wallTime))
             restoreSceneRootAfterPass();
 
@@ -16400,7 +16441,7 @@ void D3D12Renderer::DrawViewportFrame()
 
         p.cmdList->OMSetRenderTargets(1, &hrtv, FALSE, &vdsv);
         p.cmdList->ClearRenderTargetView(hrtv, bgColor, 0, nullptr);
-        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         // The scene at its own size (smaller than the viewport while FSR upscales; runPostFX brings it up).
         D3D12_VIEWPORT vvp{ 0, 0, (float)p.sceneW, (float)p.sceneH, 0.0f, 1.0f };
@@ -16475,7 +16516,7 @@ void D3D12Renderer::DrawViewportFrame()
         auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
         p.cmdList->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
         p.cmdList->ClearRenderTargetView(vrtv, bgColor, 0, nullptr);
-        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         D3D12_VIEWPORT vvp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
         D3D12_RECT     vsc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
@@ -16815,7 +16856,7 @@ void D3D12Renderer::Render()
                 fg.depth = p.viewportDepth.Get(); fg.velocity = p.taaVelocityRT.Get();
                 fg.renderW = p.sceneW; fg.renderH = p.sceneH; fg.displayW = bbW; fg.displayH = bbH;
                 fg.jitter = p.fsrJitter;
-                fg.nearZ = 2.0f * f * n / (f + n); fg.farZ = f;   // the depth's own near plane, as the upscaler's
+                fg.nearZ = n; fg.farZ = f;   // the reversed-Z depth's planes are the camera's, as the upscaler's
                 fg.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                 fg.frameMs = p.fgLastNs ? float(double(nowNs - p.fgLastNs) * 1e-6) : 16.6f;
                 fg.reset = !p.fgWasOn;
@@ -16881,7 +16922,7 @@ void D3D12Renderer::Render()
                 if (p.fgUi && p.fgUiState == kRead)
                     f.ui = { p.fgUi.Get(), uint32_t(kRead), bbW, bbH };
                 f.view = p.m_renderWorld.camera.view;
-                f.proj = p.m_renderWorld.camera.projection;
+                f.proj = p.CameraRasterProj();   // reversed-Z, as the depth (XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH)
                 f.jitter = p.fsrJitter;
                 // Velocity is uvNow - uvPrev at the scene size; XeSS-FG wants pixels back to the previous frame.
                 f.mvecScale = glm::vec2(-float(p.sceneW), -float(p.sceneH));
@@ -16918,7 +16959,7 @@ void D3D12Renderer::Render()
         p.cmdList->OMSetRenderTargets(1, &rtv, FALSE, p.dsvHeap ? &dsv : nullptr);
         p.cmdList->ClearRenderTargetView(rtv, bgColor, 0, nullptr);
         if (p.dsvHeap)
-            p.cmdList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+            p.cmdList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         if (!useViewport)
         {
@@ -16945,7 +16986,7 @@ void D3D12Renderer::Render()
     // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
     if (p.mbRealFrame)
     {
-        p.mbPrevViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        p.mbPrevViewProj = p.CameraRasterViewProj();   // the raster matrix: the depth the next frame's blur reads is reversed-Z
         p.mbHasPrev      = true;
         p.mbRealFrame    = false;   // a still taken before the next Render() is not one
     }
@@ -18535,13 +18576,13 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     if (!p.ensureWorldPreviewTarget(wp, slot, W, H, m_imguiTexRegistrar)) return nullptr;
 
     // Camera, snapshot, sky and light — shared with D3D11/Vulkan. viewProj is
-    // GL clip (what the caller rebuilds); the draws get the D3D depth fix once.
+    // GL clip (what the caller rebuilds); the draws take the reversed-Z matrix built from its projection.
     HE::WorldPreviewFrame frame;
     HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                static_cast<float>(W) / static_cast<float>(H), frame);
     const RenderWorld& snapshot = frame.snapshot;
     const glm::mat4    viewProj = frame.viewProj;
-    const glm::mat4    drawVP   = HE::kD3DClipFix * viewProj;
+    const glm::mat4    drawVP   = HE::reversedZProjection(frame.proj) * snapshot.camera.view;   // reversed-Z, like the scene
     const glm::vec3    camPos   = frame.camPos;
     if (outViewProj) *outViewProj = viewProj;
 
@@ -18577,7 +18618,7 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     const float clear[4] = { HE::kPreviewBackground[0], HE::kPreviewBackground[1],
                              HE::kPreviewBackground[2], 1.0f };
     cl->ClearRenderTargetView(hdrRtv, clear, 0, nullptr);
-    cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
     const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H), 0.0f, 1.0f };
     const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(W), static_cast<LONG>(H) };
     cl->RSSetViewports(1, &vp);

@@ -262,6 +262,12 @@ public:
     // are never gated by this: it only ever narrows the Vulkan path.
     static void SetRvtColdVulkanFits(bool fits) { s_rvtColdVulkanFits = fits; }
 
+    // Reversed-Z on OpenGL (Thema 384 Schritt 3): Vulkan, D3D11/D3D12 and Metal always have a reversed camera depth, GL only
+    // where glClipControl exists (4.5 / ARB_clip_control; macOS 4.1 keeps the standard depth). OpenGLRenderer decides once at
+    // init, before the first GLSL410 compile; the shared sources that read the scene depth then get HE_REVERSED_Z.
+    static void SetGlReversedZ(bool on) { s_glReversedZ = on; }
+    static bool GlReversedZ() { return s_glReversedZ; }
+
     struct Compiled
     {
         bool                  ok = false;
@@ -303,6 +309,29 @@ public:
     // false when the byte count is not a whole number of words or the module is empty —
     // the caller then treats the variant as absent and cross-compiles.
     static bool spirvFromBytes(const std::string& bytes, std::vector<uint32_t>& out);
+
+    // GPU-driven step 6: the material's fragment (forward or G-buffer GLSL) with heTex0/heTexP0..3 read from the bindless
+    // texture array through the material table (GpuMaterialEntry::textures) instead of bound per draw. The draw passes
+    // its material id and its mesh's material id as a push constant (HeBindlessDraw). Empty = the material reads
+    // something that is not one of its own 2D textures (texture arrays, landscape weights, RVT, UI backdrop): classic.
+    // The result goes through fragment()/fragmentClustered() like any source, under its own hash.
+    // `vulkan`: everything of the variant in set 1 (samplers 0/1, table 2, the texture array last at 3, as its variable
+    // count needs), so the material set 0 stays as it is. Otherwise Metal's: the array alone in set 1 (its argument buffer),
+    // samplers and table in set 0 at 64..66.
+    static std::string bindlessSource(const std::string& glsl, bool vulkan = false);
+    // GPU-driven step 6e: a masked material's fragment (its G-buffer GLSL) cut right after the mask test, for the depth-only
+    // shadow pass: what decides the cutout runs, nothing after it, no output written (the pass has no colour target). The
+    // camera-relative origin lines go too when the mask does not read them (they are what would pull HeLighting in).
+    // Empty = the source has no mask test (not masked).
+    static std::string shadowMaskSource(const std::string& glsl);
+    static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
+    static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
+    static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table
+    static constexpr int kMetalBindlessArgBufferIndex  = 8;   // fragment buffer: the texture array's argument buffer
+    static constexpr int kMetalBindlessTableBufferIndex = 9;
+    static constexpr int kMetalBindlessDrawBufferIndex  = 10; // HeBindlessDraw { material, meshMaterial }
+    static constexpr uint32_t kVkBindlessSet = 1, kVkBindlessClampBinding = 0, kVkBindlessRepeatBinding = 1,
+                              kVkBindlessTableBinding = 2, kVkBindlessTexturesBinding = 3;
 
     // Deferred lighting-resolve fragment: built from the SAME kLightingPreamble as every
     // material fragment and shades by calling heLitP on the G-buffer attributes — there
@@ -681,6 +710,7 @@ private:
     // only narrows the Vulkan SpirV path) never risks compiling a shader that statically references a binding its
     // descriptor layout lacks.
     static inline bool s_rvtColdVulkanFits = false;
+    static inline bool s_glReversedZ       = false;   // SetGlReversedZ
 
     std::unordered_map<int, Compiled>      m_vertCache;  // key = (int)backend (+0x100 instanced)
     std::unordered_map<uint64_t, Compiled> m_fragCache;  // key = mix(sourceHash, backend, clustered)

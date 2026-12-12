@@ -9970,3 +9970,93 @@ TEST_CASE("Far image follows the season: summer bake, live ground colour from we
 	CHECK(float((q >> 10) & 1023u) / 1023.0f == doctest::Approx(0.42f).epsilon(0.002));
 	CHECK(float(q & 1023u) / 1023.0f == doctest::Approx(0.07f).epsilon(0.01));
 }
+
+#if defined(HE_TESTS_HAVE_SHADERC)
+TEST_CASE("Bindless variant: heTex0 and project textures read through the material table, forward and G-buffer")
+{
+	// GPU-driven step 6: the rewrite drops the per-draw sampler declarations and still cross-compiles; Metal gets set 1
+	// as the argument buffer at buffer 8, the table at 9, the draw ids at 10.
+	using B = HE::MaterialShaderLibrary::Backend;
+	MaterialGraph g;
+	const int out  = g.addNode(MatNodeType::Output);
+	const int base = g.addNode(MatNodeType::TextureSample);   // heTex0
+	const int proj = g.addNode(MatNodeType::TextureSample);   // heTexP0
+	for (auto& n : g.nodes)
+		if (n.id == proj) n.s = "Textures/rock.hasset";
+	const int mul = g.addNode(MatNodeType::Multiply);
+	CHECK(g.connect(base, 0, mul, 0));
+	CHECK(g.connect(proj, 0, mul, 1));
+	CHECK(g.connect(mul, 0, out, 0));
+	const HE::MatShaderGen gen = HE::generateFragment(g);
+	REQUIRE(gen.textures.size() == 1);
+	HE::MaterialShaderLibrary lib;
+	for (const std::string* src : { &gen.glsl, &gen.glslGBuffer })
+	{
+		REQUIRE(src->find("uniform sampler2D heTex0;") != std::string::npos);
+		const std::string bl = HE::MaterialShaderLibrary::bindlessSource(*src);
+		REQUIRE_FALSE(bl.empty());
+		CHECK(bl.find("uniform sampler2D heTex") == std::string::npos);
+		const uint64_t hash = std::hash<std::string>{}(bl);
+		const auto& msl = lib.fragment(hash, bl, B::Metal);
+		REQUIRE_MESSAGE(msl.ok, msl.log);
+		CHECK(msl.source.find("[[buffer(8)]]") != std::string::npos);
+		CHECK(msl.source.find("[[buffer(9)]]") != std::string::npos);
+		CHECK(msl.source.find("[[buffer(10)]]") != std::string::npos);
+		// Vulkan's form: the whole variant in set 1, the variable-count array last.
+		const std::string vk = HE::MaterialShaderLibrary::bindlessSource(*src, /*vulkan=*/true);
+		CHECK(vk.find("layout(set = 1, binding = 3) uniform texture2D heBindlessTextures[];") != std::string::npos);
+		CHECK(vk.find("std430, set = 1, binding = 2") != std::string::npos);
+		CHECK(vk.find("set = 0, binding = 6") == std::string::npos);
+		const auto& spv = lib.fragment(std::hash<std::string>{}(vk), vk, B::SpirV);
+		CHECK_MESSAGE(spv.ok, spv.log);
+	}
+	// A texture array slot stays classic.
+	CHECK(HE::MaterialShaderLibrary::bindlessSource("#version 450\nlayout(set = 0, binding = 4) uniform sampler2DArray heTexP0;\n").empty());
+}
+
+TEST_CASE("Shadow mask variant: a masked material's fragment up to its mask test, bindless, for Metal and Vulkan")
+{
+	using B = HE::MaterialShaderLibrary::Backend;
+	MaterialGraph g;
+	const int out = g.addNode(MatNodeType::Output);
+	g.findNode(out)->p[1] = 1.0f;    // Masked
+	g.findNode(out)->p[2] = 0.4f;
+	const int tex = g.addNode(MatNodeType::TextureSample);   // heTex0
+	REQUIRE(g.connect(tex, 0, out, 0));
+	REQUIRE(g.connect(tex, 1, out, HE::kMatOutputOpacityPin));   // alpha as the mask
+	const HE::MatShaderGen gen = HE::generateFragment(g);
+	const std::string sm = HE::MaterialShaderLibrary::shadowMaskSource(gen.glslGBuffer);
+	REQUIRE_FALSE(sm.empty());
+	CHECK(sm.find("< 0.400000) discard;\n}\n") != std::string::npos);   // ends right after the test
+	CHECK(sm.find("oGB0") == std::string::npos);                        // no colour output declared either
+	CHECK(sm.find("heOrgS") == std::string::npos);                      // the origin prologue went
+	CHECK(HE::MaterialShaderLibrary::shadowMaskSource("#version 450\nvoid main() {\n}\n").empty());   // opaque: none
+	{   // A mask that reads World Position keeps the origin prologue it needs.
+		MaterialGraph w;
+		const int wo = w.addNode(MatNodeType::Output);
+		w.findNode(wo)->p[1] = 1.0f;
+		const int wp = w.addNode(MatNodeType::WorldPos);
+		const int sx = w.addNode(MatNodeType::SplitRGBA);
+		REQUIRE(w.connect(wp, 0, sx, 0));
+		REQUIRE(w.connect(sx, 1, wo, HE::kMatOutputOpacityPin));
+		const std::string ws = HE::MaterialShaderLibrary::shadowMaskSource(HE::generateFragment(w).glslGBuffer);
+		REQUIRE_FALSE(ws.empty());
+		CHECK(ws.find("vec3 heRel = ") != std::string::npos);
+		HE::MaterialShaderLibrary wl;
+		CHECK(wl.fragment(std::hash<std::string>{}(ws), ws, HE::MaterialShaderLibrary::Backend::Metal).ok);
+	}
+	HE::MaterialShaderLibrary lib;
+	// The classic form (every backend's default): heTex0 on texture 0 like the G-buffer draw.
+	const auto& cls = lib.fragment(std::hash<std::string>{}(sm), sm, B::Metal);
+	REQUIRE_MESSAGE(cls.ok, cls.log);
+	CHECK(cls.source.find("discard_fragment") != std::string::npos);
+	CHECK(cls.source.find("[[texture(0)]]") != std::string::npos);
+	const std::string mtl = HE::MaterialShaderLibrary::bindlessSource(sm);
+	const auto& msl = lib.fragment(std::hash<std::string>{}(mtl), mtl, B::Metal);
+	REQUIRE_MESSAGE(msl.ok, msl.log);
+	CHECK(msl.source.find("discard_fragment") != std::string::npos);
+	const std::string vk = HE::MaterialShaderLibrary::bindlessSource(sm, true);
+	const auto& spv = lib.fragment(std::hash<std::string>{}(vk), vk, B::SpirV);
+	CHECK_MESSAGE(spv.ok, spv.log);
+}
+#endif

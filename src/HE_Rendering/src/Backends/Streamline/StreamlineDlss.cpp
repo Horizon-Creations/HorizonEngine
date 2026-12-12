@@ -720,7 +720,7 @@ bool StreamlineDlss::evaluate(const Eval& e)
     c.cameraRight = { e.camRight.x, e.camRight.y, e.camRight.z };
     c.cameraFwd = { e.camFwd.x, e.camFwd.y, e.camFwd.z };
     c.cameraNear = e.nearZ; c.cameraFar = e.farZ; c.cameraFOV = e.fovY; c.cameraAspectRatio = e.aspect;
-    c.depthInverted = sl::Boolean::eFalse;
+    c.depthInverted = e.depthInverted ? sl::Boolean::eTrue : sl::Boolean::eFalse;
     c.cameraMotionIncluded = sl::Boolean::eTrue;
     c.motionVectors3D = sl::Boolean::eFalse;
     c.reset = e.reset ? sl::Boolean::eTrue : sl::Boolean::eFalse;

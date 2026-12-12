@@ -19,7 +19,7 @@ layout(location = 0) out vec2 outVelocity;   // RG16F, uv units
 void main()
 {
     float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy), 0).r;
-    if (d >= 1.0) discard;
+    if (d <= 0.0) discard;   // reversed-Z: far is 0
     vec4 ndc  = vec4(gl_FragCoord.xy / vec2(textureSize(uDepth, 0)) * 2.0 - 1.0, d, 1.0);
     vec4 now  = pc.now * ndc;
     vec4 prev = pc.prev * ndc;

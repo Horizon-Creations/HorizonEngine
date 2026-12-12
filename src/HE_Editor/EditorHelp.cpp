@@ -5462,7 +5462,9 @@ namespace
 	  "An entity that a script or the engine API changes afterwards, or that gets a "
 	  "script, an animator or a body, falls back to normal handling on its own. "
 	  "Saved to Config/ProjectSettings.json as game.cookStaticEntities. The editor "
-	  "viewport is not affected; HE_COOK_STATIC=1 is the editor's switch.",
+	  "viewport is not affected; HE_COOK_STATIC=1 is the editor's switch. Both only "
+	  "act with HE_EXTRACT_INCREMENTAL=0: the default extraction keeps every static "
+	  "object between frames anyway and rebuilds only what changed.",
 	  "", "export#overview" },
 	{ "Project General/Splash image", "Splash image",
 	  "A PNG the splash shows, project-relative (Content/Splash.png). The export "

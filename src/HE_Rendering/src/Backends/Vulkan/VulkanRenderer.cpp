@@ -408,6 +408,7 @@ void VulkanRenderer::Shutdown()
     if (m_fsrRxPL)   { vkDestroyPipelineLayout(m_device, m_fsrRxPL, nullptr); m_fsrRxPL = VK_NULL_HANDLE; }
     if (m_fsrRxPool) { vkDestroyDescriptorPool(m_device, m_fsrRxPool, nullptr); m_fsrRxPool = VK_NULL_HANDLE; }
     if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
+    destroyInstanceCull();
     if (m_skinVelPipe)         { vkDestroyPipeline      (m_device, m_skinVelPipe,        nullptr);  m_skinVelPipe         = VK_NULL_HANDLE; }
     if (m_skinVelPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinVelPipeLayout,  nullptr);  m_skinVelPipeLayout   = VK_NULL_HANDLE; }
     if (m_skinnedPipelineHDR)  { vkDestroyPipeline      (m_device, m_skinnedPipelineHDR, nullptr);  m_skinnedPipelineHDR  = VK_NULL_HANDLE; }
@@ -461,6 +462,10 @@ void VulkanRenderer::Shutdown()
         if (mesh.albedoMem)   vkFreeMemory      (m_device, mesh.albedoMem,   nullptr);
     }
     m_meshCache.clear();
+    destroyPooledBuffer(m_geoV.buf, m_geoV.alloc);
+    destroyPooledBuffer(m_geoI.buf, m_geoI.alloc);
+    m_geoV = m_geoI = GpuSceneBuf{};
+    releaseGpuScene();
     destroyPooledBuffer(m_cube.vbuf, m_cube.valloc);
     destroyPooledBuffer(m_cube.ibuf, m_cube.ialloc);
     m_cube = {};
@@ -491,6 +496,7 @@ void VulkanRenderer::Shutdown()
     m_retiredViewports.clear();
     for (auto& r : m_retiredMeshes) destroyGpuMesh(r.mesh);   // flush pending retired meshes
     m_retiredMeshes.clear();
+    m_geoPool = HE::GeometryPool{};   // after the retired meshes handed their ranges back, so a re-Initialize starts clean
     destroyShadowResources();
     destroyUploadResources(); // after every pooled mesh buffer is gone, before the device
     if (m_cmdPool)     vkDestroyCommandPool(m_device,   m_cmdPool,     nullptr);
@@ -534,6 +540,7 @@ void VulkanRenderer::Render()
     instanceWorldCacheNextFrame();   // frees the unfolded foliage blocks nothing read for a while
     m_ssaoRanThisFrame = false;  // cleared each frame; set true only inside runSSAO()
     m_giRanThisFrame   = false;  // cleared each frame; set true only inside runGi()
+    m_cameraPrefixOnGpu = false; // set by the HDR viewport frame below, for its own passes only
     m_ssrRanThisFrame  = false;  // cleared each frame; set true only by RenderForwardSSR()
     m_ssrResultView    = VK_NULL_HANDLE;
     m_statDraws = m_statTris = m_statVisible = m_statTotal = 0;  // rebuilt by DrawScene
@@ -568,9 +575,15 @@ void VulkanRenderer::Render()
         if (--it->frames <= 0) { destroyGpuMesh(it->mesh); it = m_retiredMeshes.erase(it); }
         else ++it;
     }
+    m_geoPool.tick();   // mesh ranges whose frames in flight are done go back to the pool
     for (auto it = m_retiredGiBufs.begin(); it != m_retiredGiBufs.end(); )
     {
         if (--it->frames <= 0) { destroyGiBuffer(it->buf); it = m_retiredGiBufs.erase(it); }
+        else ++it;
+    }
+    for (auto it = m_retiredGpuScene.begin(); it != m_retiredGpuScene.end(); )
+    {
+        if (--it->frames <= 0) { destroyPooledBuffer(it->b.buf, it->b.alloc); it = m_retiredGpuScene.erase(it); }
         else ++it;
     }
     // ... and so do replaced hardware BLAS and the input/scratch of builds the GPU has finished.
@@ -814,7 +827,7 @@ void VulkanRenderer::Render()
 
     VkClearValue clears[2]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    clears[1].depthStencil = { 1.0f, 0 };
+    clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
 
     if (useViewport || gameFrame)
     {
@@ -825,7 +838,7 @@ void VulkanRenderer::Render()
         // Motion blur runs in, and its previous camera moves with, these real frames only (not a still or an RVT page).
         m_mbRealFrame = true;
         DrawViewportFrame(cmd);
-        m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;   // whether it ran or not (GL's rule)
+        m_mbPrevViewProj = CameraRasterViewProj();   // whether it ran or not (GL's rule)
         m_mbHasPrev      = true;
         m_mbRealFrame    = false;
         if (gameFrame)
@@ -1200,6 +1213,9 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     extractFrame(shadowAspect);
     if (m_world) refineObjectBounds();
     EncodeShadowMap(cmd, shadowAspect);
+    // Step 7e: on the HDR frame every camera pass draws the bucketed static meshes from a GPU cull of its own (a ring
+    // each); one that cannot hands them back to the CPU list (cameraPrefixToCpu).
+    m_cameraPrefixOnGpu = useHDR && updateCameraGpuBuckets();
 
     // Camera-depth pre-pass for screen-space decals. It must run before the scene
     // pass opens, because the decal draw sits INSIDE that pass and samples this
@@ -1212,7 +1228,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
 
     VkClearValue clears[2]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-    clears[1].depthStencil = { 1.0f, 0 };
+    clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
 
     if (useHDR)
     {
@@ -1260,6 +1276,10 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // any render pass, once the shadow maps / local atlas / sky cube of this frame are done.
         // Sets m_fogFrameActive for DrawScene (Apply split, material fill); nothing at fogMode 0.
         encodeFogVolume(cmd);
+        // The scene's (or G-buffer's) cull: a compute dispatch, so before the pass opens. DrawScene checks the matrix.
+        m_cameraGpuSceneClip = taaJittered(CameraRasterViewProj());
+        if (m_cameraPrefixOnGpu && !cullCameraRing(cmd, 0, m_cameraGpuSceneClip, glm::mat4(1.0f), "camera"))
+            cameraPrefixToCpu();
         VkRenderPassBeginInfo hdrpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
         hdrpbi.renderPass  = m_postFxSceneRP;
         hdrpbi.framebuffer = m_hdrFB;
@@ -1278,6 +1298,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         // one — the pass's clear is what keeps last frame's motion out of the
         // resolve.
         if (m_taaFrame) encodeTaaVelocity(cmd);
+        m_cameraPrefixOnGpu = false;   // what draws after this frame's camera passes (previews, captures) culls it all
 
         // Forward SSR: keep a full-res copy of the finished HDR frame
         // (opaque + sky + transparency) — NEXT frame's trace reprojects its
@@ -1301,13 +1322,13 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
         if ((uwCam.density > 0.0f || uwCam.causticsIntensity > 0.0f)
             && m_underwaterFogReady && m_underwaterFogFB && m_viewportDepthImage)
         {
-            // The matrix the scene was RASTERISED with (kVulkanClipFix: NDC y down, depth 0..1,
+            // The matrix the scene was RASTERISED with (CameraRasterViewProj: NDC y down, reversed-Z,
             // line ~7842), inverted — what the decal, SSR and deferred-resolve passes reconstruct
             // with, and what makes depthParams 1 / 1 / 0 below a valid Vulkan NDC point. The plain
             // projection * view (GL clip) put every reconstructed position metres off (Thema 185
             // Schritt 4: numeric check on three points, 8 to 14 m), so the fog's segment lengths
             // were wrong on any Vulkan frame under water.
-            const glm::mat4 viewProjUw = HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+            const glm::mat4 viewProjUw = CameraRasterViewProj();
             const glm::mat4 invViewProjUw = glm::inverse(viewProjUw);
             struct UnderwaterFogPC
             {
@@ -1378,13 +1399,13 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
                 static const char* s_ucTimeOv = std::getenv("HE_SKY_TIME");   // pins the wave clock for captures
                 const float ucSeconds = (s_ucTimeOv && *s_ucTimeOv) ? static_cast<float>(std::atof(s_ucTimeOv))
                                                                     : static_cast<float>(SDL_GetTicks()) / 1000.0f;
-                // The matrix the scene was rasterised with (kVulkanClipFix: NDC y down, depth
-                // 0..1), inverted — the same reconstruction the decal, SSR and deferred-resolve
+                // The matrix the scene was rasterised with (CameraRasterViewProj: NDC y down,
+                // reversed-Z), inverted — the same reconstruction the decal, SSR and deferred-resolve
                 // passes use, so the shader's (uv * 2 - 1, depth) with the constants 1 / 1 / 0
                 // baked in is a valid Vulkan NDC point. The clean matrix, not the jittered one:
                 // a TAA frame's sub-pixel offset moves P by less than a pixel.
                 const glm::mat4 invViewProjUc = glm::inverse(
-                    HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+                    CameraRasterViewProj());
                 struct UnderwaterCausticsPC
                 {
                     float invViewProj[16];
@@ -1461,9 +1482,9 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
             };
             struct { float reproject[16]; glm::vec4 params; float texel[4]; } mbpc{};
             static_assert(sizeof(mbpc) == 96, "must match the push-constant block of motionblur_velocity/_blur.frag");
-            // The matrices the scene was rasterised with (kVulkanClipFix), so the shader's (uv * 2 - 1, depth) is a Vulkan ndc point.
-            const glm::mat4 reproject = HE::motionBlurReproject(HE::kVulkanClipFix * m_mbPrevViewProj,
-                                                                HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            // The matrices the scene was rasterised with (CameraRasterViewProj), so the shader's (uv * 2 - 1, depth) is a Vulkan ndc point.
+            const glm::mat4 reproject = HE::motionBlurReproject(m_mbPrevViewProj,
+                                                                CameraRasterViewProj());
             std::memcpy(mbpc.reproject, &reproject[0][0], sizeof(mbpc.reproject));
             mbpc.params = HE::motionBlurParams(m_mbIntensity, m_mbMaxBlur, int(tW), int(tH));
             mbpc.texel[0] = 1.0f / float(tW); mbpc.texel[1] = 1.0f / float(tH);
@@ -2061,17 +2082,18 @@ void VulkanRenderer::createInstance()
         }
     }
 
-    // Vulkan 1.2 is required for the HW ray-query GI path (SPIR-V 1.4+,
-    // buffer-device-address core). A 1.0 loader has no
-    // vkEnumerateInstanceVersion — fetch it dynamically; if the loader can't
-    // do 1.2 we fall back to 1.0 (everything else in this backend is 1.0-
-    // compatible) and the HW-RT gate in createDevice() stays off.
+    // Vulkan 1.3 is required (decision of 2026-12-08, Thema 384): the GPU-driven path builds on its core
+    // (indirect count, descriptor indexing, buffer device address, synchronization2). A loader without it
+    // stops the backend here, the way a machine without any Vulkan driver does. A 1.0 loader has no
+    // vkEnumerateInstanceVersion — fetch it dynamically.
     uint32_t loaderVersion = VK_API_VERSION_1_0;
     if (auto enumVer = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
             vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion")))
         enumVer(&loaderVersion);
-    m_instanceApiVersion = loaderVersion >= VK_API_VERSION_1_2 ? VK_API_VERSION_1_2
-                                                               : VK_API_VERSION_1_0;
+    if (loaderVersion < VK_API_VERSION_1_3)
+        throw std::runtime_error("Vulkan: the Vulkan loader is " + std::to_string(VK_API_VERSION_MAJOR(loaderVersion)) + "."
+                                 + std::to_string(VK_API_VERSION_MINOR(loaderVersion)) + ", Vulkan 1.3 is required");
+    m_instanceApiVersion = VK_API_VERSION_1_3;
 
 #ifdef _WIN32
     // NVIDIA DLSS through Streamline (StreamlineDlss.h): its Vulkan rule is slInit before the instance, and the instance
@@ -2106,10 +2128,6 @@ void VulkanRenderer::createInstance()
         uint32_t minApi = 0;
         if (HE::XessSr::instance().vkInstanceExtensions(want, minApi))
         {
-            // XeSS 3 wants a Vulkan 1.3 instance: taken where the loader has it (the device is asked again in createDevice).
-            if (minApi > m_instanceApiVersion && minApi <= VK_API_VERSION_1_3 && loaderVersion >= minApi
-                && m_instanceApiVersion >= VK_API_VERSION_1_2)
-                m_instanceApiVersion = minApi;
             uint32_t en = 0;
             vkEnumerateInstanceExtensionProperties(nullptr, &en, nullptr);
             std::vector<VkExtensionProperties> eprops(en);
@@ -2183,6 +2201,72 @@ void VulkanRenderer::createSurface()
 {
     if (!SDL_Vulkan_CreateSurface(m_sdlWindow, m_instance, nullptr, &m_surface))
         throw std::runtime_error("Vulkan: SDL_Vulkan_CreateSurface failed");
+}
+
+// What the device offers a GPU-driven frame (Thema 384): core 1.0/1.2 features and the extensions for image
+// 64-bit atomics and mesh shaders. Only asked here; createDevice enables none of it yet.
+static HE::GpuDrivenCaps queryGpuDrivenCaps(VkPhysicalDevice dev, const VkPhysicalDeviceProperties& props)
+{
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(dev, nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> exts(n);
+    if (n) vkEnumerateDeviceExtensionProperties(dev, nullptr, &n, exts.data());
+    auto has = [&](const char* e) { return std::any_of(exts.begin(), exts.end(), [&](const VkExtensionProperties& x) { return std::strcmp(x.extensionName, e) == 0; }); };
+
+    VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+    VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT img64{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT };
+    VkPhysicalDeviceMeshShaderFeaturesEXT mesh{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT };
+    VkPhysicalDeviceFeatures2 f2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    f2.pNext = &v12;
+    void** tail = &v12.pNext;
+    if (has(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME)) { *tail = &img64; tail = &img64.pNext; }
+    if (has(VK_EXT_MESH_SHADER_EXTENSION_NAME))               { *tail = &mesh;  tail = &mesh.pNext; }
+    vkGetPhysicalDeviceFeatures2(dev, &f2);
+
+    VkPhysicalDeviceMemoryProperties mem{};
+    vkGetPhysicalDeviceMemoryProperties(dev, &mem);
+    HE::GpuDrivenCaps g;
+    g.compute            = true;   // every Vulkan graphics queue family this backend picks also computes
+    g.drawIndirect       = true;
+    g.multiDrawIndirect  = f2.features.multiDrawIndirect == VK_TRUE && f2.features.drawIndirectFirstInstance == VK_TRUE;
+    g.drawIndirectCount  = v12.drawIndirectCount == VK_TRUE;
+    g.int64AtomicsBuffer = v12.shaderBufferInt64Atomics == VK_TRUE;
+    g.int64AtomicsImage  = img64.shaderImageInt64Atomics == VK_TRUE;
+    g.bindless           = v12.descriptorIndexing == VK_TRUE && v12.runtimeDescriptorArray == VK_TRUE
+                        && v12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE
+                        && v12.descriptorBindingPartiallyBound == VK_TRUE;
+    if (g.bindless)
+    {
+        // The update-after-bind limits: a table that grows while frames using it are in flight needs them.
+        VkPhysicalDeviceVulkan12Properties p12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+        VkPhysicalDeviceProperties2 pp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        pp.pNext = &p12;
+        vkGetPhysicalDeviceProperties2(dev, &pp);
+        g.bindlessTextures = v12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE
+                          && v12.descriptorBindingVariableDescriptorCount == VK_TRUE
+            ? std::min(p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages)
+            : 0u;
+        HE_LOG_INFO(RHI, "Vulkan bindless: %u textures per stage after bind (set %u), partially bound %d, variable count %d, "
+                    "non-uniform %d, samplers %u",
+                    p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages,
+                    v12.descriptorBindingPartiallyBound, v12.descriptorBindingVariableDescriptorCount,
+                    v12.shaderSampledImageArrayNonUniformIndexing, p12.maxPerStageDescriptorUpdateAfterBindSamplers);
+    }
+    g.meshShader         = mesh.meshShader == VK_TRUE && mesh.taskShader == VK_TRUE;
+    g.unifiedMemory      = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    // ReBAR: a device-local, host-visible memory type in a heap larger than the classic 256 MiB window.
+    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i)
+    {
+        const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+        if ((mem.memoryTypes[i].propertyFlags & want) == want && mem.memoryHeaps[mem.memoryTypes[i].heapIndex].size > (256ull << 20))
+            g.cpuVisibleVram = true;
+    }
+    VkDeviceSize best = 0;
+    for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
+        if ((mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mem.memoryHeaps[i].size > best)
+            best = mem.memoryHeaps[i].size;
+    g.memoryBudgetMB = static_cast<uint32_t>(best / (1024ull * 1024ull));
+    return g;
 }
 
 void VulkanRenderer::pickPhysicalDevice()
@@ -2309,6 +2393,17 @@ void VulkanRenderer::pickPhysicalDevice()
                 best = mem.memoryHeaps[i].size;
         m_adapterInfo.vramMB = best / (1024ull * 1024ull);
     }
+    if (props.apiVersion < VK_API_VERSION_1_3)
+        throw std::runtime_error(std::string("Vulkan: ") + props.deviceName + " has Vulkan "
+                                 + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "."
+                                 + std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + ", Vulkan 1.3 is required");
+    m_gpuDriven = queryGpuDrivenCaps(m_physDevice, props);
+    {
+        const char* e = std::getenv("HE_BINDLESS_MATERIALS");
+        m_bindlessMaterials = e && *e == '1' && m_gpuDriven.bindless && m_gpuDriven.bindlessTextures > 0;
+        m_bindlessMax = std::min<uint32_t>(m_gpuDriven.bindlessTextures, 1u << 18);
+        if (m_bindlessMaterials) HE_LOG_INFO(RHI, "VulkanRenderer: bindless material textures on (up to %u)", m_bindlessMax);
+    }
 
     // The whole device list, for platforms whose own detection cannot list adapters (Linux; Windows lists
     // through DXGI and ignores this). Same order Vulkan numbers them in, ordinals among identical ids.
@@ -2399,6 +2494,7 @@ void VulkanRenderer::createDevice()
             if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
             {
                 devExts.push_back("VK_KHR_portability_subset");
+                m_portability = true;
                 HE_LOG_INFO(RHI, "%s", "VulkanRenderer: portability device (MoltenVK), VK_KHR_portability_subset enabled");
                 break;
             }
@@ -2485,6 +2581,9 @@ void VulkanRenderer::createDevice()
         coreEnable.tessellationShader = m_tessSupported ? VK_TRUE : VK_FALSE;
         HE::setWaterTessellationAvailable(m_tessSupported);
         coreEnable.shaderInt16 = have.shaderInt16;   // AMD FSR's shaders declare Int16 (VulkanFsr)
+        // The GPU cull's indirect draws start each bucket at its slice of the instance list (gpu-driven step 7e).
+        coreEnable.drawIndirectFirstInstance = have.drawIndirectFirstInstance;
+        m_drawIndirectFirstInstance = have.drawIndirectFirstInstance == VK_TRUE;
         // ... and its frame generation's read and write storage images without a format.
         coreEnable.shaderStorageImageReadWithoutFormat  = have.shaderStorageImageReadWithoutFormat;
         coreEnable.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
@@ -2566,8 +2665,8 @@ void VulkanRenderer::createDevice()
     // NVIDIA device that has them all; otherwise Streamline is shut down again here. Its features come as names of
     // VkPhysicalDeviceVulkan12Features members, and with that struct in the chain the separate 1.2 structs (timeline,
     // buffer address) must not be: it then carries all of them. DLSS Frame Generation (with Reflex + PC Latency) asks for
-    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (a 1.3 feature:
-    // VK_KHR_synchronization2 on this 1.2 device) and queues of its own after the host's; a device without all of that
+    // more on top — extensions (optical flow, low latency, external memory / semaphores), synchronization2 (core on the
+    // 1.3 device) and queues of its own after the host's; a device without all of that
     // keeps DLSS and loses only the frame generation.
     VkPhysicalDeviceVulkan12Features v12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceSynchronization2FeaturesKHR sync2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR };
@@ -2612,7 +2711,7 @@ void VulkanRenderer::createDevice()
             {
                 const std::string_view f(req.features13[i]);
                 if (f != "synchronization2") return "Vulkan 1.3 feature " + std::string(f) + " asked for";
-                if (!has("VK_KHR_synchronization2") || !haveSync2.synchronization2) return "synchronization2 missing";
+                if (!haveSync2.synchronization2) return "synchronization2 missing";   // core on the 1.3 device
                 wantSync2 = true;
             }
             for (uint32_t i = 0; i < req.numDeviceExtensions; ++i)
@@ -2657,10 +2756,7 @@ void VulkanRenderer::createDevice()
                 dlssgDevice = true;
                 slExts = fgExts;
                 v12 = fg12;
-                if (fgSync2) { slExts.push_back("VK_KHR_synchronization2"); sync2.synchronization2 = VK_TRUE; }
-                // VK_NV_optical_flow's own dependency on this 1.2 device (core in 1.3; Streamline does not list it).
-                const bool opticalFlow = std::any_of(slExts.begin(), slExts.end(), [](const char* e) { return std::strcmp(e, "VK_NV_optical_flow") == 0; });
-                if (opticalFlow && has("VK_KHR_format_feature_flags2")) slExts.push_back("VK_KHR_format_feature_flags2");
+                if (fgSync2) sync2.synchronization2 = VK_TRUE;   // a Vulkan 1.3 core feature, no extension
                 slGraphicsQueues = reqFg.graphicsQueues;
                 slComputeQueues = reqFg.computeQueues;
             }
@@ -2692,6 +2788,24 @@ void VulkanRenderer::createDevice()
     else if (timeline)
     {
         timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
+    }
+    // Bindless material textures: the descriptor-indexing features of their set (in v12 when that struct is in the chain).
+    VkPhysicalDeviceDescriptorIndexingFeatures diEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES };
+    if (m_bindlessMaterials)
+    {
+        if (dlssDevice)
+        {
+            v12.runtimeDescriptorArray = v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            v12.descriptorBindingPartiallyBound = v12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+            v12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        }
+        else
+        {
+            diEnable.runtimeDescriptorArray = diEnable.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            diEnable.descriptorBindingPartiallyBound = diEnable.descriptorBindingVariableDescriptorCount = VK_TRUE;
+            diEnable.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            diEnable.pNext = chain; chain = &diEnable;
+        }
     }
 #ifdef VK_AMD_anti_lag
     if (wantAntiLag)
@@ -2763,7 +2877,7 @@ void VulkanRenderer::createDevice()
                 dci.pEnabledFeatures = nullptr;
                 // XeSS 3 appends VkPhysicalDeviceVulkan12Features (where ours is not there: no Streamline) and
                 // VkPhysicalDeviceVulkan13Features. Beside them no struct of a feature promoted into them may be: ours
-                // (timeline, buffer device address; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
+                // (timeline, buffer device address, descriptor indexing; DLSS-G's synchronization2) are folded in and unlinked. And XeSS makes
                 // private data slots without asking for the feature (validation: privateData not enabled) — set where
                 // the device has it.
                 VkPhysicalDeviceVulkan12Features* v12x = nullptr;
@@ -2789,6 +2903,17 @@ void VulkanRenderer::createDevice()
                         v12x->bufferDeviceAddress |= b->bufferDeviceAddress;
                         v12x->bufferDeviceAddressCaptureReplay |= b->bufferDeviceAddressCaptureReplay;
                         v12x->bufferDeviceAddressMultiDevice |= b->bufferDeviceAddressMultiDevice;
+                        folded = true;
+                    }
+                    else if (v12x && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES)
+                    {
+                        // The bindless material set's (diEnable); every flag it can carry is one v12 also has.
+                        const auto* d = reinterpret_cast<VkPhysicalDeviceDescriptorIndexingFeatures*>(s);
+                        v12x->runtimeDescriptorArray                       |= d->runtimeDescriptorArray;
+                        v12x->shaderSampledImageArrayNonUniformIndexing    |= d->shaderSampledImageArrayNonUniformIndexing;
+                        v12x->descriptorBindingPartiallyBound              |= d->descriptorBindingPartiallyBound;
+                        v12x->descriptorBindingVariableDescriptorCount     |= d->descriptorBindingVariableDescriptorCount;
+                        v12x->descriptorBindingSampledImageUpdateAfterBind |= d->descriptorBindingSampledImageUpdateAfterBind;
                         folded = true;
                     }
                     else if (v13 && s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES)
@@ -3858,7 +3983,7 @@ void VulkanRenderer::createScenePipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
@@ -3979,15 +4104,24 @@ void VulkanRenderer::createScenePipeline()
             sdyn.dynamicStateCount = 3;
             sdyn.pDynamicStates    = sdynStates;
 
-            VkGraphicsPipelineCreateInfo spci = pci; // reuse vertex input / depth state
+            // Shadow maps keep the standard depth (kVulkanClipFix, clear 1, LESS); the camera
+            // depth pre-pass (EncodeDecalDepth) gets the same pipeline with the scene's GREATER.
+            VkPipelineDepthStencilStateCreateInfo sds = ds;
+            sds.depthCompareOp = VK_COMPARE_OP_LESS;
+            VkGraphicsPipelineCreateInfo spci = pci; // reuse vertex input
             spci.stageCount      = 1;            // vertex only — depth-only pass
             spci.pStages         = &sstage;
             spci.pColorBlendState = nullptr;     // no color attachment
             spci.pRasterizationState = &srs;
+            spci.pDepthStencilState  = &sds;
             spci.pDynamicState   = &sdyn;
             spci.renderPass      = m_shadowPass;
             if (createGraphicsPipelines(1, &spci, nullptr, &m_shadowPipeline) != VK_SUCCESS)
                 HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: shadow pipeline creation failed");
+            VkGraphicsPipelineCreateInfo cpci = spci;
+            cpci.pDepthStencilState = &ds;
+            if (createGraphicsPipelines(1, &cpci, nullptr, &m_camDepthPipeline) != VK_SUCCESS)
+                HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: camera depth pipeline creation failed");
             vkDestroyShaderModule(m_device, svs, nullptr);
 
             // Instanced twin: same states, the same dynamic depth bias (set once
@@ -4005,6 +4139,10 @@ void VulkanRenderer::createScenePipeline()
                 if (createGraphicsPipelines(1, &sipci, nullptr,
                                               &m_shadowInstancedPipeline) != VK_SUCCESS)
                     HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: instanced shadow pipeline creation failed");
+                VkGraphicsPipelineCreateInfo cipci = sipci;
+                cipci.pDepthStencilState = &ds;
+                if (createGraphicsPipelines(1, &cipci, nullptr, &m_camDepthInstancedPipeline) != VK_SUCCESS)
+                    HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: instanced camera depth pipeline creation failed");
                 vkDestroyShaderModule(m_device, sivs, nullptr);
             }
         }
@@ -4059,6 +4197,8 @@ void VulkanRenderer::destroyScenePipeline()
     if (m_emptySetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_emptySetLayout, nullptr);  m_emptySetLayout = VK_NULL_HANDLE; }
     if (m_shadowPipeline)                { vkDestroyPipeline(m_device, m_shadowPipeline, nullptr);                m_shadowPipeline = VK_NULL_HANDLE; }
     if (m_shadowInstancedPipeline)       { vkDestroyPipeline(m_device, m_shadowInstancedPipeline, nullptr);       m_shadowInstancedPipeline = VK_NULL_HANDLE; }
+    if (m_camDepthPipeline)              { vkDestroyPipeline(m_device, m_camDepthPipeline, nullptr);              m_camDepthPipeline = VK_NULL_HANDLE; }
+    if (m_camDepthInstancedPipeline)     { vkDestroyPipeline(m_device, m_camDepthInstancedPipeline, nullptr);     m_camDepthInstancedPipeline = VK_NULL_HANDLE; }
     if (m_sceneTransparentPipelineHDR)  { vkDestroyPipeline(m_device, m_sceneTransparentPipelineHDR, nullptr);   m_sceneTransparentPipelineHDR = VK_NULL_HANDLE; }
     if (m_sceneInstancedPipelineHDR)     { vkDestroyPipeline(m_device, m_sceneInstancedPipelineHDR, nullptr);     m_sceneInstancedPipelineHDR = VK_NULL_HANDLE; }
     if (m_sceneInstancedPipeline)        { vkDestroyPipeline(m_device, m_sceneInstancedPipeline, nullptr);        m_sceneInstancedPipeline = VK_NULL_HANDLE; }
@@ -4284,10 +4424,55 @@ void VulkanRenderer::createMaterialResources()
         return;
     }
 
-    // Pipeline layout: one set, no push constants (per-object data goes through the U UBO).
+    // Pipeline layout: one set, no push constants (per-object data goes through the U UBO). With bindless material
+    // textures, set 1 (samplers, table, the texture array) and the draw's {material, meshMaterial} as a push constant:
+    // in the one layout every material pipeline shares, so classic and bindless draws never disturb each other's sets.
+    if (m_bindlessMaterials && !m_bindlessSetLayout)
+    {
+        using MSL = HE::MaterialShaderLibrary;
+        VkDescriptorSetLayoutBinding bb[4]{};
+        bb[0] = { MSL::kVkBindlessClampBinding,    VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[1] = { MSL::kVkBindlessRepeatBinding,   VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[2] = { MSL::kVkBindlessTableBinding,    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[3] = { MSL::kVkBindlessTexturesBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  m_bindlessMax, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        const VkDescriptorBindingFlags bf[4] = { 0, 0, 0,
+            VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
+            | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
+        VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
+        bfi.bindingCount = 4; bfi.pBindingFlags = bf;
+        VkDescriptorSetLayoutCreateInfo bci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        bci.pNext = &bfi;
+        bci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+        bci.bindingCount = 4; bci.pBindings = bb;
+        // The per-stage limit is not the whole answer on every driver: halve the array until the device says it supports
+        // the layout. MoltenVK's answer ignores its argument buffers (it refuses anything above 16 textures although
+        // 256k create, bind and draw correctly, the step 6c A/B), so there the update-after-bind limit stands.
+        while (!m_portability)
+        {
+            VkDescriptorSetVariableDescriptorCountLayoutSupport vcs{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT };
+            VkDescriptorSetLayoutSupport sup{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT };
+            sup.pNext = &vcs;
+            vkGetDescriptorSetLayoutSupport(m_device, &bci, &sup);
+            if (sup.supported && vcs.maxVariableDescriptorCount >= bb[3].descriptorCount) break;
+            if (bb[3].descriptorCount <= 1024) { m_bindlessMaterials = false; break; }
+            bb[3].descriptorCount /= 2;
+        }
+        m_bindlessMax = bb[3].descriptorCount;
+        if (m_bindlessMaterials) HE_LOG_INFO(RHI, "VulkanRenderer: bindless material set holds up to %u textures", m_bindlessMax);
+        if (!m_bindlessMaterials || vkCreateDescriptorSetLayout(m_device, &bci, nullptr, &m_bindlessSetLayout) != VK_SUCCESS)
+        {
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: bindless material set layout failed, materials stay classic");
+            m_bindlessSetLayout = VK_NULL_HANDLE;
+            m_bindlessMaterials = false;
+        }
+    }
+    const VkDescriptorSetLayout matSets[2] = { m_matSetLayout, m_bindlessSetLayout };
+    const VkPushConstantRange blPush{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    plci.setLayoutCount = 1;
-    plci.pSetLayouts    = &m_matSetLayout;
+    plci.setLayoutCount = m_bindlessMaterials ? 2u : 1u;
+    plci.pSetLayouts    = matSets;
+    plci.pushConstantRangeCount = m_bindlessMaterials ? 1u : 0u;
+    plci.pPushConstantRanges    = &blPush;
     if (vkCreatePipelineLayout(m_device, &plci, nullptr, &m_matPipelineLayout) != VK_SUCCESS)
     {
         HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: A4 material pipeline layout failed");
@@ -4514,6 +4699,12 @@ void VulkanRenderer::destroyMaterialResources()
     if (m_lsMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_lsMatPipelineLayout, nullptr); m_lsMatPipelineLayout = VK_NULL_HANDLE; }
     if (m_lsMatSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_lsMatSetLayout, nullptr); m_lsMatSetLayout = VK_NULL_HANDLE; }
     if (m_matPipelineLayout) { vkDestroyPipelineLayout(m_device, m_matPipelineLayout, nullptr); m_matPipelineLayout = VK_NULL_HANDLE; }
+    for (auto& [pool, frames] : m_bindlessRetired) vkDestroyDescriptorPool(m_device, pool, nullptr);
+    m_bindlessRetired.clear();
+    if (m_bindlessPool)      { vkDestroyDescriptorPool(m_device, m_bindlessPool, nullptr); m_bindlessPool = VK_NULL_HANDLE; }
+    if (m_bindlessSetLayout) { vkDestroyDescriptorSetLayout(m_device, m_bindlessSetLayout, nullptr); m_bindlessSetLayout = VK_NULL_HANDLE; }
+    m_bindlessCap = 0;
+    for (uint32_t f = 0; f < 2; ++f) { m_bindlessSets[f] = VK_NULL_HANDLE; m_bindlessViews[f].clear(); m_bindlessTableOf[f] = VK_NULL_HANDLE; m_bindlessSamplerOf[f] = VK_NULL_HANDLE; }
     if (m_matSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_matSetLayout, nullptr); m_matSetLayout = VK_NULL_HANDLE; }
     if (m_whiteArrayView)    { vkDestroyImageView(m_device, m_whiteArrayView, nullptr);         m_whiteArrayView = VK_NULL_HANDLE; }
     if (m_whiteCubeView)     { vkDestroyImageView(m_device, m_whiteCubeView, nullptr);          m_whiteCubeView  = VK_NULL_HANDLE; }
@@ -4686,8 +4877,20 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced)
+                                                      bool instanced, bool bindless, bool shadow)
 {
+    // The bindless twin (gpu-driven step 6c): the same material with its textures read through set 1 (bindlessSource),
+    // under its own hash; the rewrite is remembered per material, a draw pays one map find.
+    if (bindless)
+    {
+        if (!m_bindlessMaterials) return VK_NULL_HANDLE;
+        auto it = m_bindlessSrc.find(hash);
+        if (it == m_bindlessSrc.end())
+            it = m_bindlessSrc.emplace(hash, HE::MaterialShaderLibrary::bindlessSource(frag, /*vulkan=*/true)).first;
+        if (it->second.empty()) return VK_NULL_HANDLE;
+        return GetOrBuildMaterialPipeline(hash ^ 0xB1D1E55B1D1E5500ULL, it->second, vertBody, nullptr, hdr, transparent,
+                                          gbuffer, instanced);
+    }
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -4703,6 +4906,14 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     // 14 out (see below) would make the pipeline invalid: draw it untessellated.
     if (disp && !m_matLandscapeWeights && disp->find("heLandscapeWeights") != std::string::npos)
         disp = nullptr;
+    // `shadow` (gpu-driven step 6e): `frag` is a Masked material's cut mask source (shadowMaskSource), drawn into
+    // m_shadowPass with m_shadowPipeline's states (standard depth LESS, dynamic depth bias, no colour). Never baked.
+    if (shadow)
+    {
+        if (m_shadowPass == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+        precompiled = nullptr; transparent = false; gbuffer = false; hdr = false; disp = nullptr;
+        hash ^= 0x5AD03A5C5AD03A5CULL;
+    }
     if (gbuffer)
     {
         if (m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
@@ -4738,7 +4949,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPipelines.find(key); it != m_materialPipelines.end()) return it->second;
 
-    VkRenderPass rp = gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    VkRenderPass rp = shadow ? m_shadowPass : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE; // target pass not ready yet — retry next frame (not cached)
 
@@ -4812,7 +5023,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         // which is exactly what rendered before (the window stays full, §2.1/1).
         // Decided once in createScenePipeline, so the cache key needs no bit.
         const HE::MaterialShaderLibrary::Compiled* fcp = nullptr;
-        if (!gbuffer && m_forwardClustered && m_clusterReady)
+        if (!gbuffer && !shadow && m_forwardClustered && m_clusterReady)
         {
             const HE::MaterialShaderLibrary::Compiled& cc = m_matShaderLib.fragmentClustered(libHash, frag, Backend::SpirV);
             if (cc.ok && !cc.spirv.empty())
@@ -4911,6 +5122,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     rs.cullMode    = VK_CULL_MODE_NONE;
     rs.frontFace   = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth   = 1.0f;
+    rs.depthBiasEnable = shadow ? VK_TRUE : VK_FALSE;   // the caster bias, dynamic like m_shadowPipeline's
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
@@ -4918,7 +5130,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     // Transparent graph materials: depth-test but no depth-write + alpha blend, matching the
     // built-in transparent pipeline (m_sceneTransparentPipeline).
     ds.depthWriteEnable = transparent ? VK_FALSE : VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = shadow ? VK_COMPARE_OP_LESS : VK_COMPARE_OP_GREATER;   // shadow maps: standard depth; else reversed-Z
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                        | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -4945,9 +5157,10 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         cb.attachmentCount = k_gbTargets;
         cb.pAttachments    = gbBlend;
     }
-    VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    if (shadow) cb.attachmentCount = 0;   // depth only
+    VkDynamicState dynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dyn.dynamicStateCount = 2;
+    dyn.dynamicStateCount = shadow ? 3u : 2u;
     dyn.pDynamicStates    = dynStates;
 
     VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
@@ -5051,7 +5264,7 @@ VkPipeline VulkanRenderer::GetOrBuildLandscapeMaterialPipeline(uint64_t hash, co
         VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
         ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-        ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+        ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendAttachmentState cba{};
         cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -5652,7 +5865,7 @@ void VulkanRenderer::destroyDecalPipelines()
 
 void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
 {
-    if (!m_world || m_shadowPipeline == VK_NULL_HANDLE || d.image == VK_NULL_HANDLE) return;
+    if (!m_world || m_camDepthPipeline == VK_NULL_HANDLE || d.image == VK_NULL_HANDLE) return;
 
     // Cheapest possible exit for the overwhelmingly common decal-free frame:
     // EncodeShadowMap ran two lines earlier and left a freshly extracted
@@ -5678,7 +5891,15 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     // — depth where the scene writes none, and the decal lands on the glass.
     { HE_PROFILE_SCOPE_N("MaterialScalars"); HE::resolveWorldMaterialScalars(m_renderWorld, m_contentManager); }
     cullCameraObjects();
-    if (m_sortedIndices.empty()) return;
+    // Jittered on a TAA frame: the decals reconstruct against this depth and
+    // rasterise with the scene's (jittered) matrix — both must agree.
+    const glm::mat4 camClip =
+        taaJittered(CameraRasterViewProj());
+    // Step 7e: the bucketed static meshes from ring 3's cull, through the shadow pipeline's instanced twin.
+    const bool depthGpu = m_cameraPrefixOnGpu && m_camDepthInstancedPipeline
+                       && cullCameraRing(cmd, 3, camClip, glm::mat4(1.0f), "decal depth");
+    if (!depthGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !depthGpu) return;
 
     if (d.fb == VK_NULL_HANDLE)
     {
@@ -5692,13 +5913,8 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         if (vkCreateFramebuffer(m_device, &fci, nullptr, &d.fb) != VK_SUCCESS) { d.fb = VK_NULL_HANDLE; return; }
     }
 
-    // Jittered on a TAA frame: the decals reconstruct against this depth and
-    // rasterise with the scene's (jittered) matrix — both must agree.
-    const glm::mat4 camClip =
-        taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
-
     VkClearValue clear{};
-    clear.depthStencil = { 1.0f, 0 };
+    clear.depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     rpbi.renderPass        = m_shadowPass;
     rpbi.framebuffer       = d.fb;
@@ -5707,7 +5923,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     rpbi.pClearValues      = &clear;
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_camDepthPipeline);   // reversed-Z, GREATER
     VkViewport vp{ 0.0f, 0.0f, static_cast<float>(d.w), static_cast<float>(d.h), 0.0f, 1.0f };
     VkRect2D   sc{ { 0, 0 }, { d.w, d.h } };
     vkCmdSetViewport(cmd, 0, 1, &vp);
@@ -5731,10 +5947,9 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         if (obj.isCluster())
         {
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             const InstanceRun run = m_renderWorld.instanceRun(obj);
-            if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
+            if (drawDepthInstanced(cmd, m_camDepthInstancedPipeline, m_camDepthPipeline, m.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
                         pair[0] = camClip * model;
                         pair[1] = model;
@@ -5751,10 +5966,10 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         PushConstants pc{ camClip * obj.transform, obj.transform };
         vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
         VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-        vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        bindMesh(cmd, m);
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
     }
+    if (depthGpu) drawCameraBuckets(cmd, 3, m_camDepthInstancedPipeline, /*fullOpacityOnly=*/true);   // the loop's opacity rule
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
 }
 
@@ -5783,7 +5998,7 @@ void VulkanRenderer::EncodeDecals(VkCommandBuffer cmd, VkImageView depthView,
     vkCmdSetScissor(cmd, 0, 1, &sc);
 
     const glm::mat4 viewProj =
-        taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+        taaJittered(CameraRasterViewProj());
     const glm::mat4 invViewProj = glm::inverse(viewProj);
 
     // The forward variant shades the decal itself. Same source as the material
@@ -6131,7 +6346,7 @@ bool VulkanRenderer::createDeferredPipelines()
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = VK_TRUE;
         ds.depthWriteEnable = VK_TRUE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendAttachmentState gbBlend[k_gbTargets] = { noBlend, noBlend, noBlend, noBlend };
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = k_gbTargets;
@@ -6894,7 +7109,7 @@ void VulkanRenderer::createPostFXPipelines()
             VkPipelineMultisampleStateCreateInfo ms2{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             ms2.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo ds2{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            ds2.depthTestEnable=VK_TRUE; ds2.depthWriteEnable=VK_TRUE; ds2.depthCompareOp=VK_COMPARE_OP_LESS;
+            ds2.depthTestEnable=VK_TRUE; ds2.depthWriteEnable=VK_TRUE; ds2.depthCompareOp=VK_COMPARE_OP_GREATER;   // reversed-Z
             VkPipelineColorBlendAttachmentState cba2{};
             cba2.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
             VkPipelineColorBlendStateCreateInfo cb2{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -7230,7 +7445,7 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
         static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
         constexpr uint32_t kRT = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        const glm::mat4 vp = P * m_renderWorld.camera.view;
+        const glm::mat4 vp = CameraRasterViewProj();   // the raster matrices: DLSS reads the reversed-Z depth with them
         const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
         HE::StreamlineDlss::Eval ev;
         ev.cmd = cmd;
@@ -7249,8 +7464,11 @@ bool VulkanRenderer::encodeFsr(VkCommandBuffer cmd)
         ev.jitter = glm::vec2(m_taaJitter.x, s_jflip ? -m_taaJitter.y : m_taaJitter.y);
         // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
         ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-        ev.viewToClip = P;
-        ev.clipToPrevClip = m_mbHasPrev ? m_mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
+        // Reversed-Z like the depth it reads, but y up as before (the raster matrices are y down).
+        ev.viewToClip = HE::reversedZProjection(P);
+        ev.depthInverted = true;
+        const glm::mat4 yUp = glm::scale(glm::mat4(1.0f), glm::vec3(1.0f, -1.0f, 1.0f));
+        ev.clipToPrevClip = m_mbHasPrev ? yUp * m_mbPrevViewProj * glm::inverse(vp) * yUp : glm::mat4(1.0f);
         ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
         ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
         ev.nearZ = B / (A - 1.0f); ev.farZ = B / (A + 1.0f);   // kVulkanClipFix: the projection's own planes
@@ -7718,7 +7936,7 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = VK_TRUE;
         ds.depthWriteEnable = VK_FALSE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
         VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
         pci.stageCount = 2; pci.pStages = st;
         pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
@@ -8066,6 +8284,16 @@ void VulkanRenderer::syncTaaTargets()
     else      { destroyTaaTargets(); m_taaJitter = glm::vec2(0.0f); }
 }
 
+glm::mat4 VulkanRenderer::CameraRasterProj() const
+{
+    return HE::vulkanReversedZProjection(m_renderWorld.camera.projection);
+}
+
+glm::mat4 VulkanRenderer::CameraRasterViewProj() const
+{
+    return CameraRasterProj() * m_renderWorld.camera.view;
+}
+
 glm::mat4 VulkanRenderer::taaJittered(const glm::mat4& clipViewProj) const
 {
     return m_taaFrame
@@ -8101,6 +8329,9 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
     static const bool s_staticVel = [] { const char* e = std::getenv("HE_TAA_STATICVEL"); return !(e && *e == '0'); }();
     const bool staticVel = s_staticVel && m_taaSceneSorted && m_taaStaticVelPipe && m_taaStaticVelFB && m_taaVelocityLoadRP
                         && m_underwaterFogDS && m_viewportDepthImage;
+    // Step 7e: with the static velocity the bucketed static meshes need a draw only when they moved (below, from the GPU
+    // scene's previous matrix); without it the loop draws them all again from the CPU list.
+    if (!staticVel) cameraPrefixToCpu();
     if (staticVel)
     {
         auto depthBarrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags sa, VkAccessFlags da,
@@ -8172,7 +8403,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
         {
             const RenderObject& obj = m_renderWorld.objects[idx];
             const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
-            if (!mesh || !mesh->vbuf || !mesh->ibuf || mesh->indexCount == 0) continue;
+            if (!mesh || !drawable(*mesh)) continue;
 
             // A foliage cluster stands for a bucket of plants: draw every one of them,
             // static (previous pose = this pose, so the velocity is the camera's own
@@ -8184,8 +8415,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             {
                 if (staticVel) continue;
                 VkDeviceSize offset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
-                vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
+                bindMesh(cmd, *mesh);
                 m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model) {
                     const PushConstants pc{ m_taaViewProjJit * model, prevJitHere * model };
                     vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
@@ -8206,9 +8436,39 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
             const PushConstants pc{ m_taaViewProjJit * obj.transform, known ? prevJit * it->second : prevJitHere * obj.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &mesh->vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, mesh->ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, *mesh);
             vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
+        }
+        // The bucketed static meshes that moved since last frame (the static velocity measured the rest): the GPU scene
+        // keeps their previous matrix, and a slot that changed entity starts at rest (the loop's "first seen").
+        if (m_cameraPrefixOnGpu && staticVel)
+        {
+            const Frustum fr = Frustum::fromViewProj(m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const std::vector<HE::GpuInstance>& gi = m_gpuScene.instances();
+            const std::vector<uint32_t>& bucketOf = m_cameraGpu.bucketOf;
+            auto drawMoved = [&](uint32_t idx)
+            {
+                if (idx >= bucketOf.size() || bucketOf[idx] == 0xFFFFFFFFu || idx >= gi.size()) return;
+                const HE::GpuInstance& g = gi[idx];
+                if (std::memcmp(g.prevWorld, g.world, sizeof g.world) == 0) return;
+                const RenderObject& obj = m_renderWorld.objects[idx];
+                if (obj.worldBounds.isValid() && !fr.intersects(obj.worldBounds)) return;
+                const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
+                if (!mesh || !drawable(*mesh)) return;
+                glm::mat4 prev(1.0f);
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 4; ++c) prev[c][r] = g.prevWorld[r][c];
+                m_taaCurTransforms[obj.entityId] = obj.transform;
+                const PushConstants pc{ m_taaViewProjJit * obj.transform, prevJit * prev };
+                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                VkDeviceSize offset = 0;
+                bindMesh(cmd, *mesh);
+                vkCmdDrawIndexed(cmd, mesh->indexCount, 1, 0, 0, 0);
+            };
+            if (m_renderWorld.objectsAllDirty)
+                for (uint32_t i = 0; i < bucketOf.size(); ++i) drawMoved(i);
+            else
+                for (const uint32_t i : m_renderWorld.dirtyObjects) drawMoved(i);
         }
         // Skinned meshes: each one the skinned pass drew, with this frame's palette (its bones-ring slot) and the one
         // its entity had last frame — the limbs' own motion on top of the camera's. Same rules as the rigid objects:
@@ -10195,7 +10455,7 @@ bool VulkanRenderer::ensureWorldPreviewPipeline()
             VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+            ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
             VkPipelineColorBlendAttachmentState cba{};
             cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
                                | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -10411,13 +10671,14 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
         if (!ensureWorldPreviewTarget(wp, W, H)) return nullptr;
 
         // Camera, snapshot, sky and light — shared with D3D11/D3D12. viewProj
-        // is GL clip (what the caller rebuilds); the draws get kVulkanClipFix
-        // (depth 0..1 and the y flip) exactly once.
-        HE::WorldPreviewFrame frame;
+        // is GL clip (what the caller rebuilds); the draws get the reversed-Z
+        // Vulkan matrix built from its projection, the sky kVulkanClipFix.
+        if (!wp.frame) wp.frame = std::make_shared<HE::WorldPreviewFrame>();
+        HE::WorldPreviewFrame& frame = *wp.frame;
         HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                    static_cast<float>(W) / static_cast<float>(H), frame);
         const RenderWorld& snapshot = frame.snapshot;
-        const glm::mat4    drawVP   = HE::kVulkanClipFix * frame.viewProj;
+        const glm::mat4    drawVP   = HE::vulkanReversedZProjection(frame.proj) * snapshot.camera.view;   // reversed-Z, like the scene
         if (outViewProj) *outViewProj = frame.viewProj;
 
         // Resolve (and upload — resolveMesh submits its own one-shot copies)
@@ -10427,7 +10688,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
         std::vector<MeshDraw>    meshes;
         std::vector<SkinnedDraw> skinned;
         for (const RenderObject& obj : snapshot.objects)
-            if (const GpuMesh* m = resolveMesh(obj.meshAssetId); m && m->vbuf && m->ibuf && m->indexCount)
+            if (const GpuMesh* m = resolveMesh(obj.meshAssetId); m && drawable(*m))
                 meshes.push_back({ &obj, m });
         for (const SkinnedRenderObject& obj : snapshot.skinnedObjects)
             if (const GpuSkeletalMesh* m = resolveSkeletalMesh(obj.meshAssetId); m && m->vb && m->ib && m->indexCount > 0)
@@ -10507,7 +10768,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
             // Studio background, LINEAR — the tonemap lifts it (kPreviewBackground).
             clears[0].color = { { HE::kPreviewBackground[0], HE::kPreviewBackground[1],
                                   HE::kPreviewBackground[2], 1.0f } };
-            clears[1].depthStencil = { 1.0f, 0 };
+            clears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
             VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             rpbi.renderPass = m_postFxSceneRP; rpbi.framebuffer = wp.sceneFB;
             rpbi.renderArea = sc; rpbi.clearValueCount = 2; rpbi.pClearValues = clears;
@@ -10524,7 +10785,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
             float skyClock = 0.0f;
             if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov)
                 skyClock = static_cast<float>(std::atof(ov));
-            drawSkyFrom(cmd, /*hdr=*/true, drawVP, snapshot.sunDirection, frame.camPos, skyClock, frame.sky);
+            drawSkyFrom(cmd, /*hdr=*/true, HE::kVulkanClipFix * frame.viewProj /*the sky's rays: standard depth*/, snapshot.sunDirection, frame.camPos, skyClock, frame.sky);
         }
         // Grid + origin marker through the debug-line pipeline (no depth write).
         if (env.grid)
@@ -10556,8 +10817,7 @@ void* VulkanRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world
                 const GpuMesh& m = *meshes[i].mesh;
                 bindDraw(i, 0, m.albedoSet);
                 const VkDeviceSize off = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &off);
-                vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+                bindMesh(cmd, m);
                 vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             }
         }
@@ -10833,8 +11093,12 @@ void VulkanRenderer::refineObjectBounds()
 
 void VulkanRenderer::cullCameraObjects()
 {
+    // Step 7e: the bucketed static meshes are the GPU's this frame; of the prefix the CPU tests only what stays its own.
+    const bool gpu = m_cameraPrefixOnGpu && m_cameraGpu.keptWalk == m_renderWorld.walkSerial
+                  && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount;
     m_frameCull.cullCamera(m_culler, m_sorter, m_renderWorld, m_extractor.fullExtractCount(), m_frameStamp,
-                           /*variant=*/0, m_visible, m_sortedIndices);
+                           /*variant=*/gpu ? 1u : 0u, m_visible, m_sortedIndices,
+                           gpu ? m_renderWorld.meshObjectCount : 0, gpu ? &m_cameraGpu.cpuPrefix : nullptr);
 }
 
 void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
@@ -10905,6 +11169,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     const bool ground = m_landscapeProvider && !m_landscapeFailed;
     if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !ground)) { ensureSampledLayout(); return; }
     refineObjectBounds();
+    if (m_extractor.incremental()) uploadGpuScene();   // the GPU cull below reads this walk's table (DrawScene's call then keeps it)
 
     // ── Cascade frame constants (mirrors GL's shadowFrame / D3D11) ─────────
     // The extractor's cascade matrices are GL clip (y up, z∈[-1,1]);
@@ -10948,11 +11213,198 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     const int nLocalViews = wantLocal ? std::clamp(csm.localLayerCount, 0, kLocalShadowLayers) : 0;
     if (m_shadowViews.size() < static_cast<size_t>(nCascades + nLocalViews))
         m_shadowViews.resize(static_cast<size_t>(nCascades + nLocalViews));
+    // Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a twig card
+    // casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
+    static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
+    const bool maskedApart = maskedWanted && m_matReady && m_contentManager && m_instCur.mapped
+                           && m_shadowInstancedPipeline != VK_NULL_HANDLE;
+    if (maskedApart) { HE_PROFILE_SCOPE_N("Vk::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
     for (int v = 0; v < nCascades + nLocalViews; ++v)
     {
         ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
         sv.viewProj = v < nCascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - nCascades];
         sv.skip     = v < nCascades ? kNoOwnerEntity : csm.localOwnerEntity[v - nCascades];
+        sv.batches.maskedApart = maskedApart;
+        sv.first = 0; sv.extra = nullptr;
+    }
+    // GPU-driven casters (step 7e, HE_GPU_CULL=1; the CPU path stays the reference): every view takes the static mesh
+    // entities, objects[0, meshObjectCount), from the GPU scene table, one bucket per mesh (a Masked caster's per mesh,
+    // materials and params: its mask pipeline's binds), culled by inst_cull.comp and drawn indirect. A mesh not in the
+    // geometry pool stays on the CPU list (cpuPrefix). A local layer whose light sits on a bucketed mesh stays on the CPU
+    // (the kernel knows no skip entity).
+    static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    const int nViews = nCascades + nLocalViews;
+    const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+    const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+    GpuCullBuckets& gc = m_shadowGpu;
+    const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && nViews > 0 && nPrefix > 0 && ginst.size() == nPrefix
+                      && m_gpuSceneWalk == m_renderWorld.walkSerial && m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf
+                      && gc.ring[0].serial != m_submitSerial && ensureInstanceCull();
+    std::vector<int> gpuViewOf(static_cast<size_t>(nViews), -1);
+    int gpuViews = 0;
+    if (gpuCull)
+    {
+        uint32_t resident = 0;
+        for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+        const bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+                          || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+                          || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+                          || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size();
+        auto buildBuckets = [&](GpuCullBuckets& out)
+        {
+            const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+            std::vector<uint32_t> bucketOfMesh(meshes.size(), 0xFFFFFFFFu);
+            out.buckets = 0;
+            out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+            out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
+            out.bucketMasked.clear(); out.bucketRep.clear(); out.bucketSecFirst.clear(); out.secArgs.clear();
+            std::unordered_map<std::string, uint32_t> keyOf;
+            std::string key;
+            auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+            auto newBucket = [&out](uint32_t m, uint32_t i, bool masked)
+            {
+                out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i);
+                out.bucketMasked.push_back(masked ? 1 : 0); out.bucketSecFirst.push_back(0xFFFFFFFFu);
+                return out.buckets++;
+            };
+            for (uint32_t i = 0; i < nPrefix; ++i)
+            {
+                const RenderObject& obj = m_renderWorld.objects[i];
+                if (!obj.castsShadow || obj.isCluster()) continue;   // the rule of every caster loop
+                const uint32_t m = ginst[i].meshId;
+                if (m == 0 || m >= meshes.size() || !meshes[m].resident)
+                {
+                    out.cpuPrefix.push_back(i);
+                    continue;
+                }
+                uint32_t b;
+                if (maskedApart && obj.maskedShadow)
+                {
+                    key.clear();
+                    put(&m, sizeof(m)); put(&obj.materialAssetId, sizeof(HE::UUID));
+                    for (const RenderSection& sec : obj.sections)
+                    {
+                        put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+                        put(&sec.materialAssetId, sizeof(HE::UUID));
+                    }
+                    key.push_back('|');
+                    put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+                    auto [it, fresh] = keyOf.try_emplace(key, 0u);
+                    if (fresh)
+                    {
+                        it->second = newBucket(m, i, true);
+                        // A section mesh: an argument entry per section over the bucket's list (count copied after the cull).
+                        if (!obj.sections.empty())
+                        {
+                            const HE::GpuMeshEntry& me = meshes[m];
+                            out.bucketSecFirst.back() = static_cast<uint32_t>(out.secArgs.size());
+                            for (const RenderSection& sec : obj.sections)
+                            {
+                                const uint32_t off = std::min(sec.indexOffset, me.indexCount);
+                                const uint32_t cnt = sec.indexCount ? std::min(sec.indexCount, me.indexCount - off) : me.indexCount - off;
+                                out.secArgs.push_back({ it->second, cnt, me.firstIndex + off, me.baseVertex });
+                            }
+                        }
+                    }
+                    b = it->second;
+                }
+                else
+                {
+                    uint32_t& bm = bucketOfMesh[m];
+                    if (bm == 0xFFFFFFFFu) bm = newBucket(m, i, false);
+                    b = bm;
+                }
+                out.bucketOf[i] = b;
+                ++out.bucketCount[b];
+            }
+        };
+        static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+        if (!rebuild && verifyBuckets)
+        {
+            GpuCullBuckets fresh;
+            buildBuckets(fresh);
+            if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh
+                || fresh.bucketMasked != gc.bucketMasked)
+                HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
+        }
+        if (rebuild)
+        {
+            HE_PROFILE_SCOPE_N("Vk::ShadowGpuBuckets");
+            gc.resident = resident; gc.masked = maskedApart;
+            buildBuckets(gc);
+            uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                           0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
+        }
+        std::vector<uint32_t> skips, blocked;
+        for (int v = nCascades; v < nViews; ++v) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
+        if (!skips.empty())
+            for (uint32_t i = 0; i < nPrefix; ++i)
+                if (gc.bucketOf[i] != 0xFFFFFFFFu
+                    && std::find(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId) != skips.end())
+                    blocked.push_back(m_renderWorld.objects[i].entityId);
+        for (int v = 0; v < nViews && gc.buckets > 0; ++v)
+        {
+            ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
+            if (sv.skip != kNoOwnerEntity && std::find(blocked.begin(), blocked.end(), sv.skip) != blocked.end()) continue;
+            gpuViewOf[static_cast<size_t>(v)] = gpuViews++;
+            sv.first = nPrefix; sv.extra = &gc.cpuPrefix;
+        }
+    }
+    // The GPU cull for every GPU view at once, before the first layer's render pass.
+    bool gpuDrawn = false, gpuSecOk = false;
+    if (gpuViews > 0)
+    {
+        HE_PROFILE_SCOPE_N("Vk::ShadowGpuCull");
+        std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * 2, glm::mat4(1.0f));
+        for (int v = 0; v < nViews; ++v)
+            if (const int g = gpuViewOf[static_cast<size_t>(v)]; g >= 0)
+            {
+                cullVp[static_cast<size_t>(g)]    = m_shadowViews[static_cast<size_t>(v)].viewProj;
+                clips[static_cast<size_t>(g) * 2] = HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj;
+            }
+        gpuDrawn = encodeInstanceCull(cmd, gc, cullVp, clips, "shadow view");
+        // A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
+        if (gpuDrawn && !gc.secArgs.empty())
+        {
+            const uint32_t f = m_currentFrame, nSec = static_cast<uint32_t>(gc.secArgs.size());
+            std::vector<uint32_t> base(gc.buckets, 0), sa(size_t(gpuViews) * nSec * 5);
+            for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+            std::vector<VkBufferCopy> copies(size_t(gpuViews) * nSec);
+            for (uint32_t g = 0; g < static_cast<uint32_t>(gpuViews); ++g)
+                for (uint32_t i = 0; i < nSec; ++i)
+                {
+                    const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+                    const size_t k = size_t(g) * nSec + i;
+                    uint32_t* x = sa.data() + k * 5;
+                    x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+                    copies[k] = { (VkDeviceSize(g) * gc.buckets + e.bucket) * 20 + 4, VkDeviceSize(k) * 20 + 4, 4 };
+                }
+            gpuSecOk = uploadGiBuffer(gc.secBuf[f], sa.data(), sa.size() * 4, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (gpuSecOk)   // without it the masked section meshes skip this frame's shadow (an allocation failure)
+            {
+                vkCmdCopyBuffer(cmd, gc.ring[0].args[f].buf, gc.secBuf[f].buf, static_cast<uint32_t>(copies.size()), copies.data());
+                VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            }
+        }
+        if (!gpuDrawn)   // not this frame after all: the views cull their prefix on the CPU
+            for (int v = 0; v < nViews; ++v)
+                if (gpuViewOf[static_cast<size_t>(v)] >= 0)
+                {
+                    ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
+                    sv.first = 0; sv.extra = nullptr;
+                    gpuViewOf[static_cast<size_t>(v)] = -1;
+                }
+        // Logged whenever the split changes (meshes arriving move casters off the CPU list), not only on the first frame.
+        static uint64_t loggedSplit = ~0ull;
+        if (gpuDrawn && loggedSplit != ((uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size()))
+        {
+            loggedSplit = (uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size();
+            HE_LOG_INFO(RHI, "VulkanRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+                        gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
+        }
     }
     m_frameCull.prepareShadowViews(m_culler, m_renderWorld, m_extractor.fullExtractCount(),
                                    m_shadowViews.data(), static_cast<size_t>(nCascades + nLocalViews),
@@ -10966,6 +11418,177 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         for (int v = 0; v < nCascades + nLocalViews; ++v)
             landscapePassFrame(HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj, m_landscapeShadowFrames[static_cast<size_t>(v)]);
     }
+    // A Masked caster's material, resolved once per frame: the instanced mask pipeline (null = draw the slot solid, like
+    // an opaque one) and what its descriptor set needs. Copied out of the asset: a later resolve may move it.
+    struct MaskMatVk
+    {
+        VkPipeline pipe = VK_NULL_HANDLE;
+        const MaterialTexVk* ovr = nullptr;
+        VkImageView texP[HE::kMatMaxGraphTextures] = {};
+        std::vector<float> params;
+    };
+    std::unordered_map<HE::UUID, MaskMatVk> maskMats;
+    auto maskMat = [&](const HE::UUID& id) -> const MaskMatVk&
+    {
+        auto [it, fresh] = maskMats.try_emplace(id);
+        MaskMatVk& mm = it->second;
+        if (!fresh || id == HE::UUID{}) return mm;
+        uint64_t hash = 0; std::string frag, vert;
+        if (m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, hash, frag, vert))
+        {
+            const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
+            if (!cut.empty())
+                mm.pipe = GetOrBuildMaterialPipeline(hash, cut, vert, nullptr, false, false, false, /*instanced=*/true,
+                                                     false, /*shadow=*/true);
+        }
+        if (!mm.pipe) return mm;
+        resolveMaterialOverride(id, mm.ovr);
+        HE::UUID gIds[HE::kMatMaxGraphTextures]{}; std::string gPaths[HE::kMatMaxGraphTextures];
+        size_t nTex = 0; uint32_t arrMask = 0;
+        for (int k = 0; k < HE::kMatMaxGraphTextures; ++k) mm.texP[k] = m_whiteAlbedoView;
+        if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+        {
+            arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+            for (int k = 0; k < HE::kMatMaxGraphTextures; ++k) if ((arrMask >> k) & 1u) mm.texP[k] = m_whiteArrayView;
+            nTex = std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+            for (size_t k = 0; k < nTex; ++k)
+            {
+                if (k < ma->graphTextureIds.size())   gIds[k]   = ma->graphTextureIds[k];
+                if (k < ma->graphTexturePaths.size()) gPaths[k] = ma->graphTexturePaths[k];
+            }
+        }
+        for (size_t k = 0; k < nTex; ++k)
+            if (VkImageView v = resolveGraphTexture(gIds[k], gPaths[k], (arrMask >> k) & 1u)) mm.texP[k] = v;
+        if (const MaterialAsset* ma = m_contentManager->getMaterial(id)) mm.params = ma->shaderParamData;
+        return mm;
+    };
+    // One Masked caster into the open layer, per slot: a Masked material through its mask pipeline (the material's
+    // instanced vertex, WPO included: U.mvp = the layer's clip, the model per instance), an opaque slot through the plain
+    // instanced depth pipeline. The material set is the G-buffer draw's binding for binding (0..9; the cut fragment uses
+    // nothing else), its U/HeParams in this frame's ring.
+    // The ring slot a layer's material draws share: U holds only the layer's matrix (the model comes per instance), so
+    // one slot per (material, params) and layer, not per draw. Cleared per layer.
+    std::unordered_map<uint64_t, uint32_t> layerSlots;
+    bool maskRingStarted = false;   // once per EncodeShadowMap: each call is its own recording's first material user
+    // One part's binds in the open layer: its material's mask pipeline and set (the G-buffer draw's binding for binding),
+    // or the plain instanced depth pipeline for a part without a mask (or a full ring). False: nothing to draw with.
+    auto bindMaskPart = [&](const HE::UUID& mat, const std::vector<float>& override, const GpuMesh& m, const glm::mat4& clip) -> bool
+    {
+        const MaskMatVk& mm = maskMat(mat);
+        const std::vector<float>& params = !override.empty() ? override : mm.params;
+        const uint64_t slotKey = std::hash<HE::UUID>{}(mat) * 31u ^ reinterpret_cast<uint64_t>(params.data());
+        uint32_t i = ~0u;
+        if (mm.pipe != VK_NULL_HANDLE)
+        {
+            if (auto hit = layerSlots.find(slotKey); hit != layerSlots.end()) i = hit->second;
+            else if (m_matDrawCursor[m_currentFrame] < k_matMaxDraws)
+            {
+                i = m_matDrawCursor[m_currentFrame]++;
+                layerSlots.emplace(slotKey, i);
+                struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; };
+                static_assert(sizeof(UBlock) == 176, "U block must be std140 176 B");
+                const UBlock ub{ clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+                std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, &ub, sizeof(ub));
+                float padded[HE::kMatParamFloats] = { 0.0f };
+                std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+                std::memcpy(static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, padded, sizeof(padded));
+            }
+        }
+        if (i == ~0u)
+        {
+            // No mask pipeline (opaque slot, or not built), or the ring is full: the slot casts solid, never nothing.
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
+            return true;
+        }
+        // heTex0 as in the G-buffer draw: an override material's own texture (white without one), else the mesh's.
+        VkImageView tex0 = m_whiteAlbedoView;
+        if (mm.ovr) { if (mm.ovr->view) tex0 = mm.ovr->view; }
+        else if (m.albedoView) tex0 = m.albedoView;
+        const uint64_t setKey = std::hash<HE::UUID>{}(mat) * 31u ^ reinterpret_cast<uint64_t>(tex0) ^ 0x5AD0ULL;
+        auto& setCache = m_matSetCache[m_currentFrame];
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (auto hit = setCache.find(setKey); hit != setCache.end()) set = hit->second;
+        else
+        {
+            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool     = m_matPool[m_currentFrame];
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts        = &m_matSetLayout;
+            if (vkAllocateDescriptorSets(m_device, &dsai, &set) != VK_SUCCESS) return false;
+            const VkDescriptorBufferInfo lightBI{ m_matLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
+            const VkDescriptorBufferInfo objBI  { m_matObjBuf[m_currentFrame].buf, 0, 176 };
+            const VkDescriptorBufferInfo parBI  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
+            const VkDescriptorImageInfo  tex0II { worldSampler(), tex0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
+            for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
+                texPII[k] = { worldSampler(), mm.texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkWriteDescriptorSet w[10]{};
+            auto wr = [&](int idx, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
+            {
+                w[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                w[idx].dstSet = set; w[idx].dstBinding = uint32_t(idx); w[idx].descriptorCount = 1;
+                w[idx].descriptorType = type; w[idx].pBufferInfo = bi; w[idx].pImageInfo = ii;
+            };
+            wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);
+            wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &objBI,   nullptr);
+            wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &tex0II);
+            wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);
+            for (int k = 0; k < HE::kMatMaxGraphTextures; ++k) wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);
+            wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);   // WPO VS
+            wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);   // WPO VS
+            vkUpdateDescriptorSets(m_device, 10, w, 0, nullptr);
+            setCache.emplace(setKey, set);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mm.pipe);
+        const uint32_t slot = i * k_matSlotStride;
+        const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { slot, slot, slot };
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &set,
+                                HE::vkmat::kDynamicOffsetCount, dynOffsets);
+        return true;
+    };
+    auto startMaskRing = [&]()
+    {
+        if (maskRingStarted) return;
+        // This recording's pool and ring, started here instead of in DrawScene (which then leaves them).
+        maskRingStarted = true;
+        m_matStartedByShadow[m_currentFrame] = true;
+        vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+        m_matDrawCursor[m_currentFrame] = 0;
+        m_matSetCache[m_currentFrame].clear();
+        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
+    };
+    auto drawMasked = [&](const RenderObject& obj, const glm::mat4& clip) -> bool
+    {
+        const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
+        if (!mesh || !mesh->indexCount) return false;
+        const GpuMesh& m = *mesh;
+        startMaskRing();
+        struct Part { HE::UUID mat; uint32_t start, count; };
+        std::vector<Part> parts;
+        if (obj.sections.empty()) parts.push_back({ obj.materialAssetId, 0, m.indexCount });
+        for (const RenderSection& sec : obj.sections)
+        {
+            const uint32_t start = std::min(sec.indexOffset, m.indexCount);
+            const uint32_t count = sec.indexCount ? std::min(sec.indexCount, m.indexCount - start) : m.indexCount - start;
+            parts.push_back({ sec.materialAssetId, start, count });
+        }
+        bindMesh(cmd, m);
+        const uint32_t total = m_renderWorld.instanceCountOf(obj);
+        for (uint32_t done = 0; done < total; )
+        {
+            const uint32_t take = std::min<uint32_t>(total - done, HE::kMaxInstancesPerDraw);
+            const InstanceSpan sp = m_renderWorld.instanceSpan(obj, done, take);
+            done += take;
+            VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize instOff = 0; uint8_t* dst = nullptr;
+            if (!allocInstances(take, ibuf, instOff, dst)) return false;
+            glm::mat4* pair = reinterpret_cast<glm::mat4*>(dst);
+            for (uint32_t k = 0; k < sp.n; ++k) { pair[2 * k] = clip * sp.src[k]; pair[2 * k + 1] = sp.src[k]; }
+            vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &instOff);
+            for (const Part& p : parts)
+                if (bindMaskPart(p.mat, obj.paramOverride, m, clip)) vkCmdDrawIndexed(cmd, p.count, take, p.start, 0, 0);
+        }
+        return true;
+    };
     auto drawDepthLayer = [&](uint32_t size, const ShadowViewCpu& view, const glm::mat4& clip)
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);   // the ground's draw below leaves its own bound
@@ -10980,8 +11603,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             const GpuMesh& m    = mesh ? *mesh : m_cube;
             if (!m.indexCount) continue;
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             const InstanceRun run = view.batches.run(b);
             if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
@@ -11003,6 +11625,60 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                 vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             });
+        }
+        // The GPU-culled casters of the view: one indirect draw per mesh bucket (an empty bucket draws nothing).
+        const size_t gvi = static_cast<size_t>(&view - m_shadowViews.data());
+        if (gpuDrawn && gvi < gpuViewOf.size() && gpuViewOf[gvi] >= 0)
+        {
+            const uint32_t B = m_shadowGpu.buckets, f = m_currentFrame, g = static_cast<uint32_t>(gpuViewOf[gvi]);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
+            const VkDeviceSize vo = 0, io = VkDeviceSize(g) * nPrefix * k_instStride;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &vo);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &m_shadowGpu.ring[0].out[f].buf, &io);
+            vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+            for (uint32_t b = 0; b < B; ++b)
+                if (!m_shadowGpu.bucketMasked[b])
+                    vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+        }
+        bool maskedDrawn = false;
+        layerSlots.clear();
+        // Masked buckets: per part, its material's mask pipeline over the same {mvp, model} list (bound above), or the
+        // plain twin for a part without a mask. Vertex buffers stay the pool's and the list's (the binds touch neither).
+        if (gpuDrawn && gvi < gpuViewOf.size() && gpuViewOf[gvi] >= 0)
+        {
+            const GpuCullBuckets& sg = m_shadowGpu;
+            const uint32_t B = sg.buckets, f = m_currentFrame, g = static_cast<uint32_t>(gpuViewOf[gvi]);
+            const uint32_t nSec = static_cast<uint32_t>(sg.secArgs.size());
+            for (uint32_t b = 0; b < B; ++b)
+            {
+                if (!sg.bucketMasked[b]) continue;
+                const RenderObject& obj = m_renderWorld.objects[sg.bucketRep[b]];
+                const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
+                if (!mesh || (!obj.sections.empty() && !gpuSecOk)) continue;
+                startMaskRing();
+                if (obj.sections.empty())
+                {
+                    if (bindMaskPart(obj.materialAssetId, obj.paramOverride, *mesh, clip))
+                        vkCmdDrawIndexedIndirect(cmd, sg.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+                }
+                else
+                    for (size_t p = 0; p < obj.sections.size(); ++p)
+                        if (bindMaskPart(obj.sections[p].materialAssetId, obj.paramOverride, *mesh, clip))
+                            vkCmdDrawIndexedIndirect(cmd, sg.secBuf[f].buf,
+                                                     (VkDeviceSize(g) * nSec + sg.bucketSecFirst[b] + p) * 20, 1, 20);
+                maskedDrawn = true;
+            }
+        }
+        for (const uint32_t idx : view.batches.masked) maskedDrawn |= drawMasked(m_renderWorld.objects[idx], clip);
+        if (maskedDrawn)
+        {
+            static bool loggedOnce = false;
+            if (!loggedOnce)
+            {
+                loggedOnce = true;
+                HE_LOG_INFO(RHI, "VulkanRenderer: shadow pass draws Masked casters through their mask (first view: %zu objects)",
+                            view.batches.masked.size());
+            }
         }
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
@@ -11184,6 +11860,758 @@ bool VulkanRenderer::createDeviceLocalBuffer(VkDeviceSize size, VkBufferUsageFla
     const VkBufferCopy region{ srcOff, 0, size };
     vkCmdCopyBuffer(uploadCmd(), src, buf, 1, &region);
     return true;
+}
+
+void VulkanRenderer::uploadGpuScene()
+{
+    // Once per walk: the shadow pass (GPU cull) asks before DrawScene does.
+    if (m_gpuSceneWalk == m_renderWorld.walkSerial) return;
+    m_gpuSceneWalk = m_renderWorld.walkSerial;
+    HE_PROFILE_SCOPE_N("Vulkan::GpuScene");
+    m_gpuScene.update(m_renderWorld);
+    if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+        HE_LOG_ERROR(RHI, "VulkanRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
+                     static_cast<unsigned long long>(m_renderWorld.walkSerial));
+    // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
+    const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
+        const auto it = m_meshCache.find(id);
+        if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
+        e.firstIndex = it->second.geo.firstIndex();
+        e.indexCount = it->second.indexCount;
+        e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+        if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+        {
+            material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
+            if (material != HE::UUID{} && !m_contentManager->isLoaded(material)) material = HE::UUID{};
+            coming = material == HE::UUID{} && (m->materialId != HE::UUID{} || !m->materialPath.empty());
+        }
+        return true;
+    };
+    m_gpuScene.resolveMeshes(cached);
+    if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+        HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: the GPU mesh table differs from the mesh cache");
+    // The material table: what each material the tables name is, from the resident assets (nothing loads).
+    if (m_contentManager)
+    {
+        const HE::GpuSceneMirror::MaterialLookup mats = HE::contentMaterialLookup(*m_contentManager);
+        m_gpuScene.resolveMaterials(mats);
+        if (m_extractor.verify() && !m_gpuScene.materialsMatch(mats))
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: the GPU material table differs from the material assets");
+    }
+    size_t moved = 0;
+    for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+    {
+        const auto     table = static_cast<HE::GpuSceneMirror::Table>(t);
+        const size_t   need  = m_gpuScene.bytes(table);
+        const uint8_t* src   = static_cast<const uint8_t*>(m_gpuScene.data(table));
+        if (need == 0) continue;
+        GpuSceneBuf& b = m_gpuSceneBufs[t];
+        if (need > b.cap || !b.buf)
+        {
+            // A table that outgrew its buffer gets a bigger one, filled whole; the old one waits for the frames in flight.
+            if (b.buf) m_retiredGpuScene.push_back({ b, static_cast<int>(k_maxFramesInFlight) + 2 });
+            b = GpuSceneBuf{};
+            const size_t cap = std::max<size_t>(need + need / 2, 64 * 1024);
+            std::vector<uint8_t> init(cap, 0);
+            std::memcpy(init.data(), src, need);
+            if (!createDeviceLocalBuffer(cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, init.data(), b.buf, b.alloc)) continue;
+            b.cap = cap;
+            moved += need;
+            continue;
+        }
+        for (const HE::GpuSceneMirror::Range& r : m_gpuScene.dirtyRanges(table))
+        {
+            VkBuffer stage = VK_NULL_HANDLE; VkDeviceSize stageOff = 0;
+            if (!stageUpload(src + r.offset, r.bytes, stage, stageOff)) continue;
+            const VkBufferCopy region{ stageOff, r.offset, r.bytes };
+            vkCmdCopyBuffer(uploadCmd(), stage, b.buf, 1, &region);
+            moved += r.bytes;
+        }
+    }
+    meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+}
+
+static_assert(k_maxFramesInFlight == 2, "m_bindlessSets and friends hold one entry per frame in flight");
+
+bool VulkanRenderer::ensureInstanceCull()
+{
+    if (m_instCullPipe) return true;
+    static bool s_failed = false;   // a missing shader or feature logs once, not per frame
+    if (s_failed) return false;
+    VkDescriptorSetLayoutBinding b[8]{};   // 0-6 storage buffers (6: Hi-Z history), 7 the Hi-Z pyramid
+    for (uint32_t i = 0; i < 8; ++i)
+    {
+        b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        b[i].descriptorType = i == 7 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+    VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    slci.bindingCount = 8; slci.pBindings = b;
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * sizeof(uint32_t) };
+    VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+    plci.setLayoutCount = 1; plci.pSetLayouts = &m_instCullDSL;
+    plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+    constexpr uint32_t kSets = 2 * kCullRings * k_maxFramesInFlight;   // shadow + camera, each ring per frame (lazily)
+    const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets },
+                                         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets } };
+    VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dpci.maxSets = kSets; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
+    VkShaderModule cs = VK_NULL_HANDLE;
+    bool ok = m_drawIndirectFirstInstance
+           && vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_instCullDSL) == VK_SUCCESS
+           && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_instCullPL) == VK_SUCCESS
+           && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_instCullPool) == VK_SUCCESS
+           && (cs = loadShaderModule("inst_cull.comp.spv")) != VK_NULL_HANDLE;
+    if (ok)
+    {
+        VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+        cpi.layout = m_instCullPL;
+        ok = createComputePipelines(1, &cpi, nullptr, &m_instCullPipe) == VK_SUCCESS;
+        vkDestroyShaderModule(m_device, cs, nullptr);
+    }
+    if (ok) return true;
+    s_failed = true;
+    HE_LOG_WARN(RHI, "%s", m_drawIndirectFirstInstance
+        ? "VulkanRenderer: GPU cull pipeline failed (inst_cull.comp.spv), every pass culls on the CPU"
+        : "VulkanRenderer: no drawIndirectFirstInstance, every pass culls on the CPU");
+    destroyInstanceCull();
+    return false;
+}
+
+void VulkanRenderer::destroyInstanceCull()
+{
+    if (m_instCullPipe) { vkDestroyPipeline(m_device, m_instCullPipe, nullptr); m_instCullPipe = VK_NULL_HANDLE; }
+    if (m_instCullPL)   { vkDestroyPipelineLayout(m_device, m_instCullPL, nullptr); m_instCullPL = VK_NULL_HANDLE; }
+    if (m_instCullPool) { vkDestroyDescriptorPool(m_device, m_instCullPool, nullptr); m_instCullPool = VK_NULL_HANDLE; }
+    if (m_instCullDSL)  { vkDestroyDescriptorSetLayout(m_device, m_instCullDSL, nullptr); m_instCullDSL = VK_NULL_HANDLE; }
+    destroyHiZ(/*pipeline=*/true);
+    for (GpuCullBuckets* gc : { &m_shadowGpu, &m_cameraGpu })   // the sets went with the pool
+    {
+        destroyGiBuffer(gc->bucketBuf);
+        destroyGiBuffer(gc->vis);
+        for (CullRing& r : gc->ring)
+            for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
+                for (GiBuffer* x : { &r.args[f], &r.planes[f], &r.clips[f], &r.out[f] }) destroyGiBuffer(*x);
+        for (GiBuffer& x : gc->secBuf) destroyGiBuffer(x);
+        *gc = GpuCullBuckets{};
+    }
+    m_cameraPrefixOnGpu = false;
+}
+
+bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+                                        const std::vector<glm::mat4>& clips, const char* what, int ring, uint32_t mode)
+{
+    const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+    const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
+    const uint32_t f = m_currentFrame;
+    if (ring < 0 || ring >= kCullRings) return false;
+    CullRing& rg = gc.ring[ring];
+    if (!ensureInstanceCull() || !gc.bucketBuf.buf || B == 0 || V == 0 || nPrefix == 0 || clips.size() != size_t(V) * 2
+        || rg.serial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf
+        || (mode != 0 && (V != 1 || !gc.vis.buf)) || (mode == 2 && !m_hiz.pyr.view) || !m_whiteAlbedoView)
+        return false;
+    if (!rg.set[f])
+    {
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_instCullPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_instCullDSL;
+        if (vkAllocateDescriptorSets(m_device, &dsai, &rg.set[f]) != VK_SUCCESS) { rg.set[f] = VK_NULL_HANDLE; return false; }
+    }
+    rg.serial = m_submitSerial;   // the host writes below go to this frame's buffers: one cull per ring and recording
+    // HE_GPU_CULL_VERIFY: this frame slot's last counts (its fence has been waited for) against what the CPU culled then.
+    static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+    if (verify && !rg.expect[f].empty() && rg.args[f].mapped)
+    {
+        const uint32_t* r = static_cast<const uint32_t*>(rg.args[f].mapped);
+        for (uint32_t v = 0; v < rg.expect[f].size(); ++v)
+        {
+            uint32_t got = 0;
+            for (uint32_t b = 0; b < rg.expectB[f]; ++b) got += r[(size_t(v) * rg.expectB[f] + b) * 5 + 1];
+            // A Hi-Z cull drops what is hidden: fewer than the CPU's frustum count is right, more is wrong.
+            const bool bad = rg.expectMode[f] != 0 ? got > rg.expect[f][v] : got != rg.expect[f][v];
+            if (bad || rg.expectFrame[f] % 120 < 2)
+                HE_LOG_INFO(RHI, "VulkanRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
+                            static_cast<unsigned long long>(rg.expectFrame[f]), what, v, got, rg.expect[f][v],
+                            bad ? "  MISMATCH" : "");
+        }
+    }
+    const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+    std::vector<uint32_t> args(size_t(V) * B * 5);
+    uint32_t base = 0;
+    for (uint32_t b = 0; b < B; ++b)
+    {
+        const HE::GpuMeshEntry& me = meshes[gc.bucketMesh[b]];
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            uint32_t* x = args.data() + (size_t(v) * B + b) * 5;
+            x[0] = me.indexCount; x[1] = 0; x[2] = me.firstIndex; x[3] = static_cast<uint32_t>(me.baseVertex); x[4] = base;
+        }
+        base += gc.bucketCount[b];
+    }
+    std::vector<glm::vec4> planes(size_t(V) * 6);
+    for (uint32_t v = 0; v < V; ++v)
+    {
+        const Frustum fr = Frustum::fromViewProj(cullViewProj[v]);
+        for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
+    }
+    const VkDeviceSize outLen = std::max<VkDeviceSize>(VkDeviceSize(V) * nPrefix * k_instStride, 256);
+    if (rg.out[f].size < outLen)
+    {
+        const std::vector<uint8_t> zero(static_cast<size_t>(outLen), 0);
+        if (!uploadGiBuffer(rg.out[f], zero.data(), outLen, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))
+            return false;
+    }
+    if (!uploadGiBuffer(rg.args[f], args.data(), args.size() * 4,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+        || !uploadGiBuffer(rg.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
+        || !uploadGiBuffer(rg.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
+        return false;
+    // Mode 0 never touches bindings 6/7; they still need something valid (the bucket list, the white texture).
+    const VkDescriptorBufferInfo bi[7] = {
+        { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE },
+        { gc.bucketBuf.buf, 0, VK_WHOLE_SIZE }, { rg.planes[f].buf, 0, VK_WHOLE_SIZE },
+        { rg.args[f].buf, 0, VK_WHOLE_SIZE },   { rg.out[f].buf, 0, VK_WHOLE_SIZE },
+        { rg.clips[f].buf, 0, VK_WHOLE_SIZE },  { mode != 0 ? gc.vis.buf : gc.bucketBuf.buf, 0, VK_WHOLE_SIZE } };
+    const VkDescriptorImageInfo ii = mode == 2
+        ? VkDescriptorImageInfo{ m_shadowSampler, m_hiz.pyr.view, VK_IMAGE_LAYOUT_GENERAL }
+        : VkDescriptorImageInfo{ m_shadowSampler, m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w[8]{};
+    for (uint32_t i = 0; i < 8; ++i)
+    {
+        w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        w[i].dstSet = rg.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
+        w[i].descriptorType = i == 7 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (i == 7) w[i].pImageInfo = &ii; else w[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(m_device, 8, w, 0, nullptr);
+    const uint32_t dims[7] = { nPrefix, B, V, mode, m_hiz.w, m_hiz.h, std::max(m_hiz.levels, 1u) };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &rg.set[f], 0, nullptr);
+    vkCmdPushConstants(cmd, m_instCullPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
+    vkCmdDispatch(cmd, (nPrefix + 63) / 64, 1, 1);
+    // The lists and counts feed the indirect draws and their instance-rate attributes, the section draws' copies; the Hi-Z
+    // history the next cull.
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+                     | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+                         | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    if (verify)
+    {
+        rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++; rg.expectMode[f] = mode;
+        std::vector<uint8_t> vis;
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            m_culler.cull(m_renderWorld, cullViewProj[v], vis);
+            for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++rg.expect[f][v];
+        }
+    }
+    return true;
+}
+
+// Step 7e camera: buckets of the static meshes one instanced built-in draw of the CPU path shares (mesh, material,
+// tint, shadow opt-out), opaque, without a material shader of their own, contributing to AO (so the pre-passes draw
+// every bucket). Everything else of the prefix stays on the CPU list (cpuPrefix). Kept until something changes.
+bool VulkanRenderer::updateCameraGpuBuckets()
+{
+    static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    GpuCullBuckets& gc = m_cameraGpu;
+    const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+    const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+    if (!wanted || !m_world || !m_extractor.incremental() || nPrefix == 0 || ginst.size() != nPrefix
+        || m_gpuSceneWalk != m_renderWorld.walkSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf
+        || !ensureInstanceCull())
+        return false;
+    if (gc.bucketBuf.buf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;
+    { HE_PROFILE_SCOPE_N("MaterialScalars"); HE::resolveWorldMaterialScalars(m_renderWorld, m_contentManager); }
+    // What drawDCVk draws instanced from the bucket's list (gpuBucket): a built-in material, or a graph material with a
+    // G-buffer variant (its instanced twin; Masked and WPO included), opaque with the entity's tint. A translucent one goes
+    // to the blended pass, one without a G-buffer variant forward: CPU. The depth-only passes draw every object plain.
+    std::unordered_map<HE::UUID, bool> matMemo;
+    auto matDrawable = [&](const HE::UUID& mat)
+    {
+        auto [it, fresh] = matMemo.try_emplace(mat, true);
+        if (fresh && m_matReady && m_contentManager)
+        {
+            uint64_t h = 0; std::string frag, vert;
+            if (m_matShaderLib.resolveShaders(*m_contentManager, mat, h, frag, vert))
+                it->second = RenderSorter::graphInstancingEnabled()
+                          && m_matShaderLib.resolveGBufferShaders(*m_contentManager, mat, h, frag, vert);
+            if (const MaterialAsset* ma = m_contentManager->getMaterial(mat))
+                it->second = it->second && ma->blendMode != static_cast<uint8_t>(HE::MatBlendMode::Translucent);
+        }
+        return it->second;
+    };
+    auto objDrawable = [&](const RenderObject& obj)
+    {
+        DrawCall dc; dc.opacity = obj.opacity; dc.instanceTint = obj.instanceTint;
+        if (RenderSorter::isTransparent(dc) || !matDrawable(obj.materialAssetId)) return false;
+        for (const RenderSection& sec : obj.sections)
+        {
+            dc.opacity = sec.opacity;
+            if (sec.indexCount && (RenderSorter::isTransparent(dc) || !matDrawable(sec.materialAssetId))) return false;
+        }
+        return true;
+    };
+    auto buildBuckets = [&](GpuCullBuckets& out)
+    {
+        const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+        out.buckets = 0;
+        out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+        out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear(); out.secArgs.clear();
+        std::unordered_map<std::string, uint32_t> keyOf;
+        std::string key;
+        for (uint32_t i = 0; i < nPrefix; ++i)
+        {
+            const RenderObject& obj = m_renderWorld.objects[i];
+            const uint32_t m = ginst[i].meshId;
+            if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
+                || m == 0 || m >= meshes.size() || !meshes[m].resident || !objDrawable(obj))
+            {
+                out.cpuPrefix.push_back(i);
+                continue;
+            }
+            // Everything the bucket's one set of draws shares (what GeometryPass batches by).
+            auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+            key.clear();
+            put(&m, sizeof(m));
+            put(&obj.materialAssetId, sizeof(HE::UUID));
+            put(&obj.instanceTint[0], sizeof(glm::vec4));
+            key.push_back(obj.receivesShadow ? 1 : 0);
+            for (const RenderSection& sec : obj.sections)
+            {
+                put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+                put(&sec.materialAssetId, sizeof(HE::UUID));
+            }
+            key.push_back('|');
+            put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+            auto [it, fresh] = keyOf.try_emplace(key, out.buckets);
+            if (fresh) { ++out.buckets; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i); }
+            out.bucketOf[i] = it->second;
+            ++out.bucketCount[it->second];
+        }
+        // The scene/G-buffer draws of each bucket: the CPU path's own, from GeometryPass on the representative.
+        std::vector<DrawCall> draws;
+        GeometryPass gp;
+        for (uint32_t b = 0; b < out.buckets; ++b)
+        {
+            CommandBuffer one;
+            gp.execute(m_renderWorld, { out.bucketRep[b] }, one);
+            const HE::GpuMeshEntry& me = meshes[out.bucketMesh[b]];
+            for (DrawCall d : one.drawCalls())
+            {
+                d.gpuArgs = static_cast<int32_t>(b);
+                if (d.sectionIndex >= 0)
+                {
+                    const uint32_t off = std::min(d.indexOffset, me.indexCount);
+                    d.gpuArgs = static_cast<int32_t>(out.buckets + out.secArgs.size());
+                    out.secArgs.push_back({ b, std::min(d.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+                }
+                draws.push_back(std::move(d));
+            }
+        }
+        std::stable_sort(draws.begin(), draws.end(), [](const DrawCall& x, const DrawCall& y)
+        { return std::memcmp(&x.materialAssetId, &y.materialAssetId, sizeof(HE::UUID)) < 0; });
+        out.draws.reset();
+        for (DrawCall& d : draws) out.draws.recordDraw(std::move(d));
+    };
+    uint32_t resident = 0;
+    for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+    bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+                || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+                || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+                || resident != gc.resident || nPrefix != gc.bucketOf.size();
+    // A material that loaded since without a G-buffer variant, translucent, or with a new opacity, leaves its bucket.
+    for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b) rebuild = !objDrawable(m_renderWorld.objects[gc.bucketRep[b]]);
+    static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+    if (!rebuild && verifyBuckets)
+    {
+        GpuCullBuckets fresh;
+        buildBuckets(fresh);
+        if (fresh.bucketOf != gc.bucketOf || fresh.bucketMesh != gc.bucketMesh || fresh.bucketRep != gc.bucketRep
+            || fresh.cpuPrefix != gc.cpuPrefix)
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: GPU camera cull kept a stale bucket list (MISMATCH)");
+    }
+    if (rebuild)
+    {
+        HE_PROFILE_SCOPE_N("Vk::CameraGpuBuckets");
+        gc.resident = resident;
+        buildBuckets(gc);
+        uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                       0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
+        if (std::getenv("HE_GPU_CULL_VERIFY"))
+        {
+            uint32_t bucketed = 0;
+            for (uint32_t c : gc.bucketCount) bucketed += c;
+            HE_LOG_INFO(RHI, "VulkanRenderer: GPU camera cull buckets %u objects in %u buckets, %zu static meshes on the CPU",
+                        bucketed, gc.buckets, gc.cpuPrefix.size());
+        }
+    }
+    gc.keptWalk = m_renderWorld.walkSerial;
+    return gc.bucketBuf.buf && gc.buckets > 0;
+}
+
+void VulkanRenderer::cameraPrefixToCpu()
+{
+    if (!m_cameraPrefixOnGpu) return;
+    m_cameraPrefixOnGpu = false;   // the cull's variant changes with it: it runs again over every object
+    cullCameraObjects();
+}
+
+bool VulkanRenderer::cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what)
+{
+    if (!m_cameraPrefixOnGpu || m_cameraGpu.keptWalk != m_renderWorld.walkSerial
+        || m_cameraGpu.bucketOf.size() != m_renderWorld.meshObjectCount)
+        return false;
+    HE_PROFILE_SCOPE_N("Vk::CameraGpuCull");
+    // Step 7d on the scene ring only: velocity, GI and the pre-passes stay frustum-only (their depth test hides the extras).
+    const bool hiz = ring == 0 && encodeCameraHiZ(cmd, c0);
+    // The CPU culls the camera with projection * view (cullCameraObjects); the pass rasterises with its own matrices.
+    GpuCullBuckets& gc = m_cameraGpu;
+    if (!encodeInstanceCull(cmd, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+                            { c0, c1 }, hiz ? "camera (Hi-Z)" : what, ring, hiz ? 2u : 0u))
+        return false;
+    if (ring != 0 || gc.secArgs.empty()) return true;
+    // A section draw: its own index range over its bucket's list, the count copied over from the bucket's arguments.
+    const uint32_t f = m_currentFrame;
+    std::vector<uint32_t> base(gc.buckets, 0), sa(gc.secArgs.size() * 5);
+    for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+    std::vector<VkBufferCopy> copies(gc.secArgs.size());
+    for (size_t i = 0; i < gc.secArgs.size(); ++i)
+    {
+        const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+        uint32_t* x = sa.data() + i * 5;
+        x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+        copies[i] = { VkDeviceSize(e.bucket) * 20 + 4, VkDeviceSize(i) * 20 + 4, 4 };
+    }
+    if (!uploadGiBuffer(gc.secBuf[f], sa.data(), sa.size() * 4,
+                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT))
+        return false;
+    vkCmdCopyBuffer(cmd, gc.ring[0].args[f].buf, gc.secBuf[f].buf, static_cast<uint32_t>(copies.size()), copies.data());
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    return true;
+}
+
+void VulkanRenderer::destroyHiZ(bool pipeline)
+{
+    if (m_hiz.w || m_hiz.pyr.img) vkDeviceWaitIdle(m_device);   // a resize or the switch off: rare, the frames in flight read it
+    for (VkImageView& v : m_hiz.mips) if (v) { vkDestroyImageView(m_device, v, nullptr); v = VK_NULL_HANDLE; }
+    if (m_hiz.fb) vkDestroyFramebuffer(m_device, m_hiz.fb, nullptr);
+    for (GiImage* g : { &m_hiz.depth, &m_hiz.pyr })
+    {
+        if (g->view) vkDestroyImageView(m_device, g->view, nullptr);
+        if (g->img)  vkDestroyImage(m_device, g->img, nullptr);
+        if (g->mem)  vkFreeMemory(m_device, g->mem, nullptr);
+    }
+    if (m_hizPool) vkResetDescriptorPool(m_device, m_hizPool, 0);
+    m_hiz = HiZ{};
+    if (!pipeline) return;
+    if (m_hizPipe) { vkDestroyPipeline(m_device, m_hizPipe, nullptr); m_hizPipe = VK_NULL_HANDLE; }
+    if (m_hizPL)   { vkDestroyPipelineLayout(m_device, m_hizPL, nullptr); m_hizPL = VK_NULL_HANDLE; }
+    if (m_hizPool) { vkDestroyDescriptorPool(m_device, m_hizPool, nullptr); m_hizPool = VK_NULL_HANDLE; }
+    if (m_hizDSL)  { vkDestroyDescriptorSetLayout(m_device, m_hizDSL, nullptr); m_hizDSL = VK_NULL_HANDLE; }
+}
+
+bool VulkanRenderer::encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster)
+{
+    GpuCullBuckets& gc = m_cameraGpu;
+    const uint32_t w = m_sceneW, h = m_sceneH;
+    if (!m_occlusionGpu || !m_camDepthInstancedPipeline || !m_shadowPass || !m_shadowSampler || w == 0 || h == 0)
+    {
+        if (m_hiz.w) destroyHiZ(false);
+        return false;
+    }
+    if (!m_hizPipe)
+    {
+        static bool s_failed = false;
+        if (s_failed) return false;
+        VkDescriptorSetLayoutBinding b[2]{};
+        b[0] = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        b[1] = { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        slci.bindingCount = 2; slci.pBindings = b;
+        const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t) };
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_hizDSL; plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 } };
+        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        dpci.maxSets = 16; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
+        VkShaderModule cs = VK_NULL_HANDLE;
+        bool ok = vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_hizDSL) == VK_SUCCESS
+               && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_hizPL) == VK_SUCCESS
+               && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_hizPool) == VK_SUCCESS
+               && (cs = loadShaderModule("hiz_reduce.comp.spv")) != VK_NULL_HANDLE;
+        if (ok)
+        {
+            VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+            cpi.layout = m_hizPL;
+            ok = createComputePipelines(1, &cpi, nullptr, &m_hizPipe) == VK_SUCCESS;
+            vkDestroyShaderModule(m_device, cs, nullptr);
+        }
+        if (!ok)
+        {
+            s_failed = true;
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: Hi-Z pipeline failed (hiz_reduce.comp.spv), occlusion stays off on the GPU path");
+            destroyHiZ(true);
+            return false;
+        }
+    }
+    if (m_hiz.w != w || m_hiz.h != h)
+    {
+        destroyHiZ(false);
+        uint32_t levels = 1;
+        while ((std::max(w, h) >> levels) > 0 && levels < 16) ++levels;
+        auto makeImg = [&](VkFormat fmt, uint32_t mips, VkImageUsageFlags usage, VkImageAspectFlags aspect, GiImage& out) {
+            VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt; ici.extent = { w, h, 1 }; ici.mipLevels = mips;
+            ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = usage; ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vkCreateImage(m_device, &ici, nullptr, &out.img) != VK_SUCCESS) return false;
+            VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, out.img, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (vkAllocateMemory(m_device, &mai, nullptr, &out.mem) != VK_SUCCESS) return false;
+            vkBindImageMemory(m_device, out.img, out.mem, 0);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = out.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = fmt;
+            vci.subresourceRange = { aspect, 0, mips, 0, 1 };
+            return vkCreateImageView(m_device, &vci, nullptr, &out.view) == VK_SUCCESS;
+        };
+        bool ok = makeImg(m_depthFormat, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_DEPTH_BIT, m_hiz.depth)
+               && makeImg(VK_FORMAT_R32_SFLOAT, levels, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, m_hiz.pyr);
+        for (uint32_t l = 0; ok && l < levels; ++l)
+        {
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = m_hiz.pyr.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = VK_FORMAT_R32_SFLOAT;
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, l, 1, 0, 1 };
+            ok = vkCreateImageView(m_device, &vci, nullptr, &m_hiz.mips[l]) == VK_SUCCESS;
+        }
+        if (ok)
+        {
+            VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+            fci.renderPass = m_shadowPass;   // depth-only, m_depthFormat, final layout SHADER_READ_ONLY (as the decal depth)
+            fci.attachmentCount = 1; fci.pAttachments = &m_hiz.depth.view; fci.width = w; fci.height = h; fci.layers = 1;
+            ok = vkCreateFramebuffer(m_device, &fci, nullptr, &m_hiz.fb) == VK_SUCCESS;
+        }
+        // One set per level, fixed for the pyramid's life: level 0 reads the depth, level l the level above.
+        std::vector<VkDescriptorSetLayout> layouts(levels, m_hizDSL);
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_hizPool; dsai.descriptorSetCount = levels; dsai.pSetLayouts = layouts.data();
+        ok = ok && vkAllocateDescriptorSets(m_device, &dsai, m_hiz.sets) == VK_SUCCESS;
+        for (uint32_t l = 0; ok && l < levels; ++l)
+        {
+            const VkDescriptorImageInfo src = l == 0
+                ? VkDescriptorImageInfo{ m_shadowSampler, m_hiz.depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
+                : VkDescriptorImageInfo{ m_shadowSampler, m_hiz.mips[l - 1], VK_IMAGE_LAYOUT_GENERAL };
+            const VkDescriptorImageInfo dst{ VK_NULL_HANDLE, m_hiz.mips[l], VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet wr[2]{ { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }, { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET } };
+            wr[0].dstSet = m_hiz.sets[l]; wr[0].dstBinding = 0; wr[0].descriptorCount = 1;
+            wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[0].pImageInfo = &src;
+            wr[1].dstSet = m_hiz.sets[l]; wr[1].dstBinding = 1; wr[1].descriptorCount = 1;
+            wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[1].pImageInfo = &dst;
+            vkUpdateDescriptorSets(m_device, 2, wr, 0, nullptr);
+        }
+        if (!ok)
+        {
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: Hi-Z target creation failed");
+            destroyHiZ(false);
+            return false;
+        }
+        m_hiz.w = w; m_hiz.h = h; m_hiz.levels = levels;
+    }
+    const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+    if (gc.visFor != gc.bucketBuf.buf || gc.vis.size < VkDeviceSize(nPrefix) * 4)
+    {
+        // No history: phase 1 draws nothing, phase 2 tests everything. The frames in flight keep the old buffer.
+        const std::vector<uint32_t> zero(std::max<uint32_t>(nPrefix, 1), 0u);
+        if (!uploadGiBuffer(gc.vis, zero.data(), zero.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, /*fresh=*/true))
+            return false;
+        gc.visFor = gc.bucketBuf.buf;
+    }
+
+    // Phase 1: last frame's visible, depth only, with this frame's transforms (an object that moved occludes where it is).
+    if (!encodeInstanceCull(cmd, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, { raster, glm::mat4(1.0f) },
+                            "Hi-Z phase 1", /*ring=*/4, /*mode=*/1))
+        return false;
+    // The previous frame's pyramid build may still read the depth image (write after read).
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0,
+                         0, nullptr, 0, nullptr, 0, nullptr);
+    VkClearValue clear{};
+    clear.depthStencil = { 0.0f, 0 };   // reversed-Z far
+    VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rpbi.renderPass = m_shadowPass; rpbi.framebuffer = m_hiz.fb; rpbi.renderArea.extent = { w, h };
+    rpbi.clearValueCount = 1; rpbi.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport vp{ 0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f };
+    const VkRect2D   sc{ { 0, 0 }, { w, h } };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_camDepthInstancedPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);   // the shadow twin's bias is dynamic; occluders are exact
+    drawCameraBuckets(cmd, 4, m_camDepthInstancedPipeline);
+    vkCmdEndRenderPass(cmd);
+
+    // The pyramid: level 0 the depth, each level the farthest of the 2 x 2 above it; serial, each reads the one before.
+    VkImageMemoryBarrier ib{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = m_hiz.pyr.img; ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, m_hiz.levels, 0, 1 };
+    ib.oldLayout = m_hiz.general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcAccessMask = VK_ACCESS_SHADER_READ_BIT; ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    VkMemoryBarrier depthDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    depthDone.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; depthDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &depthDone, 0, nullptr, 1, &ib);
+    m_hiz.general = true;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hizPipe);
+    VkMemoryBarrier lvl{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    lvl.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; lvl.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    for (uint32_t l = 0; l < m_hiz.levels; ++l)
+    {
+        const uint32_t copy = l == 0 ? 1u : 0u;
+        const uint32_t lw = std::max(w >> l, 1u), lh = std::max(h >> l, 1u);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hizPL, 0, 1, &m_hiz.sets[l], 0, nullptr);
+        vkCmdPushConstants(cmd, m_hizPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(copy), &copy);
+        vkCmdDispatch(cmd, (lw + 7) / 8, (lh + 7) / 8, 1);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             1, &lvl, 0, nullptr, 0, nullptr);
+    }
+    return true;
+}
+
+bool VulkanRenderer::drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly)
+{
+    const CullRing& rg = m_cameraGpu.ring[ring];
+    const uint32_t f = m_currentFrame;
+    if (!pipe || rg.serial != m_submitSerial || !rg.args[f].buf) return false;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    const VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+    vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[f].buf, &zero);
+    vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+    for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+        if (!fullOpacityOnly || m_renderWorld.objects[m_cameraGpu.bucketRep[b]].opacity >= 1.0f)
+            vkCmdDrawIndexedIndirect(cmd, rg.args[f].buf, VkDeviceSize(b) * 20, 1, 20);
+    return true;
+}
+
+void VulkanRenderer::updateBindlessSet()
+{
+    if (!m_bindlessMaterials || !m_bindlessSetLayout || !m_contentManager) return;
+    HE_PROFILE_SCOPE_N("Vulkan::BindlessTextures");
+    using MSL = HE::MaterialShaderLibrary;
+    for (auto it = m_bindlessRetired.begin(); it != m_bindlessRetired.end();)
+        if (--it->second <= 0) { vkDestroyDescriptorPool(m_device, it->first, nullptr); it = m_bindlessRetired.erase(it); }
+        else ++it;
+    const std::vector<HE::UUID>& uuids = m_gpuScene.textureUuids();
+    const uint32_t need = static_cast<uint32_t>(std::max<size_t>(uuids.size(), 1));
+    if (need > m_bindlessMax)
+    {
+        HE_LOG_ERROR(RHI, "VulkanRenderer: %u textures exceed the bindless table (%u), materials stay classic", need, m_bindlessMax);
+        m_bindlessMaterials = false;
+        return;
+    }
+    if (need > m_bindlessCap || !m_bindlessPool)
+    {
+        // Grown by doubling into a new pool; the old one lives on for the frames that may still use its sets.
+        const uint32_t cap = std::min(std::max(need * 2, 1024u), m_bindlessMax);
+        const VkDescriptorPoolSize sizes[3] = {
+            { VK_DESCRIPTOR_TYPE_SAMPLER,        2 * k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  cap * k_maxFramesInFlight } };
+        VkDescriptorPoolCreateInfo pci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+        pci.maxSets = k_maxFramesInFlight; pci.poolSizeCount = 3; pci.pPoolSizes = sizes;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        if (vkCreateDescriptorPool(m_device, &pci, nullptr, &pool) != VK_SUCCESS) return;
+        const VkDescriptorSetLayout layouts[k_maxFramesInFlight] = { m_bindlessSetLayout, m_bindlessSetLayout };
+        const uint32_t counts[k_maxFramesInFlight] = { cap, cap };
+        VkDescriptorSetVariableDescriptorCountAllocateInfo vc{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO };
+        vc.descriptorSetCount = k_maxFramesInFlight; vc.pDescriptorCounts = counts;
+        VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.pNext = &vc; ai.descriptorPool = pool; ai.descriptorSetCount = k_maxFramesInFlight; ai.pSetLayouts = layouts;
+        VkDescriptorSet sets[k_maxFramesInFlight]{};
+        if (vkAllocateDescriptorSets(m_device, &ai, sets) != VK_SUCCESS) { vkDestroyDescriptorPool(m_device, pool, nullptr); return; }
+        if (m_bindlessPool) m_bindlessRetired.push_back({ m_bindlessPool, static_cast<int>(k_maxFramesInFlight) + 1 });
+        m_bindlessPool = pool;
+        m_bindlessCap  = cap;
+        for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
+        {
+            m_bindlessSets[f] = sets[f];
+            m_bindlessViews[f].clear();
+            m_bindlessTableOf[f] = VK_NULL_HANDLE;
+            m_bindlessSamplerOf[f] = VK_NULL_HANDLE;
+        }
+    }
+    // The frame's own set: its last use finished with the fence this frame waited on, so it is rewritten in place.
+    const uint32_t f = m_currentFrame;
+    std::vector<VkImageView>& views = m_bindlessViews[f];
+    views.resize(m_bindlessCap, VK_NULL_HANDLE);
+    std::vector<VkDescriptorImageInfo> infos;
+    std::vector<VkWriteDescriptorSet>  writes;
+    infos.reserve(need + 1);
+    writes.reserve(need + 3);
+    auto write = [&](uint32_t binding, uint32_t element, VkDescriptorType type) -> VkWriteDescriptorSet& {
+        VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        w.dstSet = m_bindlessSets[f]; w.dstBinding = binding; w.dstArrayElement = element;
+        w.descriptorCount = 1; w.descriptorType = type;
+        return writes.emplace_back(w);
+    };
+    // shortcut: every slot is looked up each frame (one cache find per texture the scene names); keep a dirty list
+    // from resolveMaterials if a scene names tens of thousands.
+    for (uint32_t i = 0; i < need; ++i)
+    {
+        // Only what is resident: a texture of an unloaded cell is not brought back for a slot nobody draws with.
+        VkImageView v = i == 0 || !m_contentManager->isLoaded(uuids[i]) ? VK_NULL_HANDLE : resolveGraphTexture(uuids[i], {});
+        if (!v) v = m_whiteAlbedoView;   // white, as an empty classic slot
+        if (v == views[i]) continue;
+        views[i] = v;
+        infos.push_back({ VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+        write(MSL::kVkBindlessTexturesBinding, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).pImageInfo = &infos.back();
+    }
+    // Both slots sample as the classic heTex0/heTexP bind does on this backend: the world sampler.
+    const VkDescriptorImageInfo samp{ worldSampler(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+    if (m_bindlessSamplerOf[f] != samp.sampler)
+    {
+        m_bindlessSamplerOf[f] = samp.sampler;
+        write(MSL::kVkBindlessClampBinding, 0, VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo = &samp;
+        write(MSL::kVkBindlessRepeatBinding, 0, VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo = &samp;
+    }
+    const VkDescriptorBufferInfo table{ m_gpuSceneBufs[HE::GpuSceneMirror::Materials].buf, 0, VK_WHOLE_SIZE };
+    if (table.buffer && m_bindlessTableOf[f] != table.buffer)
+    {
+        m_bindlessTableOf[f] = table.buffer;
+        write(MSL::kVkBindlessTableBinding, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &table;
+    }
+    if (!writes.empty()) vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
+bool VulkanRenderer::bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
+{
+    return m_bindlessMaterials && m_bindlessSets[m_currentFrame] && m_bindlessTableOf[m_currentFrame]
+        && m_bindlessViews[m_currentFrame].size() >= m_gpuScene.textureUuids().size()
+        && m_gpuScene.bindlessDrawIds(material, mesh, ids);
+}
+
+void VulkanRenderer::releaseGpuScene()
+{
+    if (m_bindlessDraws)
+        HE_LOG_INFO(RHI, "VulkanRenderer: %llu draws took the bindless material variant",
+                    static_cast<unsigned long long>(m_bindlessDraws));
+    for (GpuSceneBuf& b : m_gpuSceneBufs) { destroyPooledBuffer(b.buf, b.alloc); b = GpuSceneBuf{}; }
+    for (RetiredGpuSceneBuf& r : m_retiredGpuScene) destroyPooledBuffer(r.b.buf, r.b.alloc);
+    m_retiredGpuScene.clear();
+    m_gpuScene = HE::GpuSceneMirror{};
 }
 
 void VulkanRenderer::destroyPooledBuffer(VkBuffer& buf, PoolAlloc& alloc)
@@ -11636,6 +13064,39 @@ void VulkanRenderer::savePipelineCache()
                 m_pipelineCacheInBytes / 1024, blob.size() / 1024, what);
 }
 
+bool VulkanRenderer::growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage)
+{
+    if (b.buf && b.cap >= cap) return true;
+    GpuSceneBuf nb;
+    VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    bci.size  = cap;
+    bci.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    if (vkCreateBuffer(m_device, &bci, nullptr, &nb.buf) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(m_device, nb.buf, &req);
+    if (!allocPooled(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, nb.alloc))
+    { vkDestroyBuffer(m_device, nb.buf, nullptr); return false; }
+    vkBindBufferMemory(m_device, nb.buf, nb.alloc.mem, nb.alloc.offset);
+    nb.cap = cap;
+    if (b.buf)
+    {
+        // The old bytes over on the GPU, between barriers: earlier copies of this batch into the old buffer land
+        // first, and the new mesh's copy (which may fall into the copied span's free tail) lands after.
+        VkCommandBuffer cmd = uploadCmd();
+        VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        const VkBufferCopy all{ 0, 0, b.cap };
+        vkCmdCopyBuffer(cmd, b.buf, nb.buf, 1, &all);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        m_retiredGpuScene.push_back({ b, static_cast<int>(k_maxFramesInFlight) + 2 });   // frames in flight still draw from it
+    }
+    HE_LOG_INFO(RHI, "VulkanRenderer: geometry pool %s buffer now %llu KB", (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ? "vertex" : "index",
+                static_cast<unsigned long long>(cap / 1024));
+    b = nb;
+    return true;
+}
+
 bool VulkanRenderer::createMeshBuffers(GpuMesh& mesh, const std::vector<float>& interleaved,
                                        const std::vector<uint32_t>& indices)
 {
@@ -11644,18 +13105,26 @@ bool VulkanRenderer::createMeshBuffers(GpuMesh& mesh, const std::vector<float>& 
     const VkDeviceSize isize = indices.size() * sizeof(uint32_t);
     meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
     meshStreamCounters().meshUploadBytes.fetch_add(vsize + isize, std::memory_order_relaxed);
-    if (!createDeviceLocalBuffer(vsize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, interleaved.data(),
-                                 mesh.vbuf, mesh.valloc))
-        return false;
-    if (!createDeviceLocalBuffer(isize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, indices.data(),
-                                 mesh.ibuf, mesh.ialloc))
+    if (vsize == 0 || isize == 0) return false;
+    const HE::GeometryPool::Range r = m_geoPool.allocate(vsize, isize);
+    if (!growGeoBuffer(m_geoV, m_geoPool.vertexCapacity(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+        || !growGeoBuffer(m_geoI, m_geoPool.indexCapacity(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT))
     {
-        // The vertex copy is already recorded: the buffer must outlive the batch.
-        // Rare enough (out of device memory) to settle with a wait.
-        deviceWaitIdle();
-        destroyPooledBuffer(mesh.vbuf, mesh.valloc);
+        m_geoPool.release(r, 1);
         return false;
     }
+    VkBuffer src = VK_NULL_HANDLE; VkDeviceSize srcOff = 0;
+    if (!stageUpload(interleaved.data(), vsize, src, srcOff)) { m_geoPool.release(r, 1); return false; }
+    VkBufferCopy region{ srcOff, r.vbOffset, vsize };
+    vkCmdCopyBuffer(uploadCmd(), src, m_geoV.buf, 1, &region);
+    if (!stageUpload(indices.data(), isize, src, srcOff))
+    {
+        m_geoPool.release(r, static_cast<int>(k_maxFramesInFlight) + 2);   // the vertex copy is recorded
+        return false;
+    }
+    region = { srcOff, r.ibOffset, isize };
+    vkCmdCopyBuffer(uploadCmd(), src, m_geoI.buf, 1, &region);
+    mesh.geo        = r;
     mesh.indexCount = static_cast<uint32_t>(indices.size());
     noteUpload(true, vsize + isize, t0);
     return true;
@@ -12103,6 +13572,7 @@ bool VulkanRenderer::resolveAndUploadAlbedo(const HE::UUID& materialId, const st
                                             VkImage& image, VkDeviceMemory& memory, VkImageView& view,
                                             VkDescriptorSet& set)
 {
+    HE_PROFILE_SCOPE_N("Vk::AlbedoUpload");
     image = VK_NULL_HANDLE; memory = VK_NULL_HANDLE; view = VK_NULL_HANDLE; set = VK_NULL_HANDLE;
     if (!m_contentManager || !m_albedoPool || !m_albedoSetLayout) return false;
     const MaterialAsset* mat = m_contentManager->resolveMaterialRef(materialId, materialPath);
@@ -12170,6 +13640,8 @@ bool VulkanRenderer::resolveMaterialOverride(const HE::UUID& materialId, const M
 
 void VulkanRenderer::destroyGpuMesh(GpuMesh& m)
 {
+    m_geoPool.release(m.geo, static_cast<int>(k_maxFramesInFlight) + 1);
+    m.geo = HE::GeometryPool::Range{};
     destroyPooledBuffer(m.vbuf, m.valloc);
     destroyPooledBuffer(m.ibuf, m.ialloc);
     if (m.albedoSet)  vkFreeDescriptorSets(m_device, m_albedoPool, 1, &m.albedoSet);
@@ -12211,7 +13683,10 @@ void VulkanRenderer::processPendingInvalidations()
         // The texture-array upload of the same asset lives under "#arr" (Thema 158).
         for (const std::string& key : { graphTexKey(id, {}), graphTexKey(id, {}) + "#arr" })
             if (auto it = m_graphTexCache.find(key); it != m_graphTexCache.end())
-            { destroyMaterialTex(it->second); m_graphTexCache.erase(it); }
+            {
+                destroyMaterialTex(it->second); m_graphTexCache.erase(it);
+                for (auto& v : m_bindlessViews) v.clear();   // a freed view's handle may come back for another image
+            }
         if (auto it = m_uiImageCache.find(graphTexKey(id, {})); it != m_uiImageCache.end())
         { destroyUIImage(it->second); m_uiImageCache.erase(it); }
     }
@@ -12223,6 +13698,7 @@ void VulkanRenderer::processPendingInvalidations()
         {
             if (needIdle) destroyGpuMesh(it->second);
             else          m_retiredMeshes.push_back({ std::move(it->second), static_cast<int>(k_maxFramesInFlight) + 2 });
+            m_gpuScene.invalidateMesh(id);
             m_meshCache.erase(it);
         }
         // Just this mesh's SW BLAS: its range turns into dead space and it
@@ -12266,11 +13742,23 @@ void VulkanRenderer::processPendingInvalidations()
 // per frame). Built-in-PBR materials resolve no shader and are skipped.
 void VulkanRenderer::drainMaterialWarmup(bool hdr)
 {
+    // WarmupMeshes (scene open): the meshes before the pipelines, both ahead of every draw below.
+    int meshes = 0;
+    if (!m_pendingMeshWarmup.empty() && m_contentManager)
+        for (const HE::UUID& id : m_pendingMeshWarmup)
+            if (const StaticMeshAsset* sm = m_contentManager->getStaticMesh(id))
+            {
+                meshes += resolveMesh(id) != nullptr;
+                for (const StaticMeshAsset::Lod& l : sm->lods) meshes += resolveMesh(l.id) != nullptr;
+            }
+    m_pendingMeshWarmup.clear();
+    if (meshes > 0) HE_LOG_INFO(RHI, "VulkanRenderer: warmed up %d mesh(es)", meshes);
     if (m_pendingMatWarmup.empty()) return;
     if (!m_matReady || !m_contentManager) { m_pendingMatWarmup.clear(); return; }
     std::vector<HE::UUID> ids;
     ids.swap(m_pendingMatWarmup);
     int built = 0;
+    const bool twins = RenderSorter::graphInstancingEnabled();
     for (const HE::UUID& id : ids)
     {
         uint64_t hash = 0; std::string frag, vertBody;
@@ -12287,6 +13775,20 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
                 foldDisplacement(id, gbHash);
                 if (GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, /*gbuffer=*/true))
                     ++built;
+                // drawDCVk's instanced twin of a batch (and of a GPU cull bucket).
+                if (twins && GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVert, nullptr, true, false, true, /*instanced=*/true))
+                    ++built;
+            }
+        }
+        // A Masked caster's shadow cut-out (EncodeShadowMap's maskMat), built once per frame there otherwise.
+        {
+            uint64_t gbHash = 0; std::string gbFrag, gbVert;
+            if (m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, gbHash, gbFrag, gbVert))
+            {
+                const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(gbFrag);
+                if (!cut.empty() && GetOrBuildMaterialPipeline(gbHash, cut, gbVert, nullptr, false, false, false,
+                                                               /*instanced=*/true, false, /*shadow=*/true))
+                    ++built;
             }
         }
         const MaterialAsset* ma = m_contentManager->getMaterial(id);
@@ -12294,9 +13796,12 @@ void VulkanRenderer::drainMaterialWarmup(bool hdr)
                                         || ma->opacity < RenderSorter::kOpaqueOpacityThreshold);
         const uint64_t key = hash ^ (hdr ? 0x9E3779B97F4A7C15ULL : 0ULL)
                                   ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
-        if (m_materialPipelines.count(key)) continue; // already warm (or a cached miss)
         const MaterialShaderVariant* pre =
             HE::MaterialShaderLibrary::precompiledFor(ma, HE::RendererBackend::Vulkan);
+        // The instanced twin first: the forward pipeline below may already be warm (or a cached miss).
+        if (twins && !transparent && GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, false, false, /*instanced=*/true))
+            ++built;
+        if (m_materialPipelines.count(key)) continue; // already warm (or a cached miss)
         if (GetOrBuildMaterialPipeline(hash, frag, vertBody, pre, hdr, transparent) != VK_NULL_HANDLE)
             ++built;
     }
@@ -12334,6 +13839,7 @@ const VulkanRenderer::GpuMesh* VulkanRenderer::resolveMesh(const HE::UUID& asset
 
     const StaticMeshAsset* asset = m_contentManager->getStaticMesh(assetId);
     if (!asset || asset->indices.empty() || (asset->vertices.empty() && !asset->cooked)) return nullptr;
+    HE_PROFILE_SCOPE_N("Vk::MeshUpload");
 
     // Cooked (packaged) assets ship the interleaved pos+norm+uv buffer + baked
     // AABB, built once at pack time. Loose/editor assets interleave on first draw.
@@ -12413,9 +13919,9 @@ void VulkanRenderer::landscapeBegin(uint32_t /*width*/, uint32_t /*height*/)
     m_landscapeFrameLive = false;
     if (!m_landscapeProvider || m_landscapeFailed) return;
     m_landscapeFrame = HE::LandscapeRenderFrame{};
-    // The matrix the scene draws are rasterised with: Vulkan clip space (y down, depth 0..1), jittered on a TAA frame. Unlike D3D and Metal, whose scene
-    // passes rasterise the plain GL matrix, this backend's depth is the real 0..1 depth, so the landscape needs no near-plane caveat.
-    m_landscapeViewProj = taaJittered(HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view);
+    // The matrix the scene draws are rasterised with: Vulkan clip space (y down, reversed-Z 0..1), jittered on a TAA frame. This backend's
+    // depth is a real 0..1 depth, so the landscape needs no near-plane caveat.
+    m_landscapeViewProj = taaJittered(CameraRasterViewProj());
     m_landscapeProvider(glm::dmat4(m_landscapeViewProj), /*zeroToOne=*/true, m_landscapeFrame);
     if (!m_landscapeFrame.active || !landscapeEnsure()) return;
     m_landscape->upload(m_landscapeFrame);
@@ -12528,11 +14034,14 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // Sky is independent of scene geometry — draw it before any early returns so it
     // always renders even when the scene is empty or fully culled (otherwise the
@@ -12558,6 +14067,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
 
     refineObjectBounds();
+    if (m_extractor.incremental()) { uploadGpuScene(); updateBindlessSet(); }   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
     // PBR scalars per object, per material slot and per skinned object, each from
     // its own material (+ the Translucent clamp) — what GL/Metal's per-draw
     // ResolveMaterialParams gives them, in time for partitionByOpacity.
@@ -12566,7 +14076,14 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     cullCameraObjects();
     m_statTotal   = static_cast<uint32_t>(m_renderWorld.objects.size());
     m_statVisible = static_cast<uint32_t>(m_sortedIndices.size());
-    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
+    if (m_cameraPrefixOnGpu && m_cameraGpu.ring[0].args[m_currentFrame].mapped)
+    {
+        // The GPU's survivors from this frame slot's last use (a frame or two late, as on Metal).
+        const uint32_t* r = static_cast<const uint32_t*>(m_cameraGpu.ring[0].args[m_currentFrame].mapped);
+        for (uint32_t b = 0; b < m_cameraGpu.buckets && VkDeviceSize(b + 1) * 20 <= m_cameraGpu.ring[0].args[m_currentFrame].size; ++b)
+            m_statVisible += r[size_t(b) * 5 + 1];
+    }
+    if (m_sortedIndices.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive && !m_cameraPrefixOnGpu) return;
 
     if (m_renderGraph.empty())
     {
@@ -12575,12 +14092,19 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         m_renderGraph.addPass(std::move(geometry));
     }
 
-    // GL-convention projection from the extractor → Vulkan clip space. On a TAA
+    // GL-convention projection from the extractor → Vulkan reversed-Z clip space. On a TAA
     // frame the scene rasterises with the jittered matrix (taaJittered); the
     // clean one is kept for the velocity pass, which measures with it.
     const glm::mat4 viewProjClean =
-        HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+        CameraRasterViewProj();
     const glm::mat4 viewProj = taaJittered(viewProjClean);
+    // Step 7e: the bucketed static meshes from ring 0's cull (made before this pass opened, with this matrix), one
+    // indirect draw per bucket through the built-in instanced pipeline of the pass; without it they go back to the list.
+    VkPipeline gpuScenePipe = (m_deferredFrame && hdr) ? m_gbufInstancedPipeline
+                            : (hdr && m_scenePipelineHDR) ? m_sceneInstancedPipelineHDR : m_sceneInstancedPipeline;
+    const bool sceneGpu = m_cameraPrefixOnGpu && gpuScenePipe && viewProj == m_cameraGpuSceneClip
+                       && m_cameraGpu.ring[0].serial == m_submitSerial;
+    if (!sceneGpu) cameraPrefixToCpu();
     if (m_taaFrame)
     {
         m_taaViewProjClean = viewProjClean;
@@ -12734,10 +14258,16 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     HE::MaterialShaderLibrary::Lighting frameMatLight{};
     if (m_matReady)
     {
-        vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-        m_matDrawCursor[m_currentFrame] = 0;
-        m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
-        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+        // Not when this recording's shadow pass already started the pool and ring (its Masked casters, step 6e): its sets
+        // are in this command buffer. A flag, not the submit serial: an RVT page records and submits without one.
+        if (m_matStartedByShadow[m_currentFrame]) m_matStartedByShadow[m_currentFrame] = false;
+        else
+        {
+            vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+            m_matDrawCursor[m_currentFrame] = 0;
+            m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
+            m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+        }
 
         HE::MaterialShaderLibrary::Lighting lit{};
         // Dominant directional (NOT the sky-dome sun/raw env colour — the
@@ -13008,6 +14538,20 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         const HE::LandscapeRenderFrame* lsDraw = nullptr;
         HE::VulkanLandscape::MaterialImages lsImages;
         bool lsDrawn = false;
+        int gpuBucket = -1;   // >= 0: drawDCVk draws that bucket of the GPU cull (drawGpuBuckets): DrawCall::gpuArgs
+        // A bucket draw: ring 0's list as the instance attributes, the pool's geometry, the cull's (or the section's) arguments.
+        auto drawGpuIndirect = [&]()
+        {
+            const CullRing& rg = m_cameraGpu.ring[0];
+            const uint32_t B = m_cameraGpu.buckets, n = static_cast<uint32_t>(gpuBucket);
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &rg.out[m_currentFrame].buf, &zero);
+            vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(cmd, n < B ? rg.args[m_currentFrame].buf : m_cameraGpu.secBuf[m_currentFrame].buf,
+                                     VkDeviceSize(n < B ? n : n - B) * 20, 1, 20);
+            ++m_statDraws;
+        };
         auto drawDCVk = [&](const DrawCall& dc) {
             // A trail carries no mesh asset — its geometry sits in this frame's
             // ribbon pool, looked up by the DrawCall that was synthesised for it.
@@ -13065,10 +14609,12 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     // the material's instanced twin (Thema 182, 2f; GL's and Metal's 2e):
                     // built only for batches, null (baked pak, HE_GRAPH_INSTANCING=0,
                     // build failed) sends it back to the per-instance loop.
-                    const bool wantTwin = dc.instanceTotal() > 1 && allowInstancing && !matTransp
-                                       && m_instCur.mapped
-                                       && RenderSorter::graphInstancingEnabled();
+                    const bool wantTwin = (gpuBucket >= 0 || (dc.instanceTotal() > 1 && allowInstancing && m_instCur.mapped))
+                                       && !matTransp && RenderSorter::graphInstancingEnabled();
                     VkPipeline matInstPipe = VK_NULL_HANDLE;
+                    // The bindless twins (step 6c) and the draw's {material, meshMaterial} for their push constant.
+                    VkPipeline blPipe = VK_NULL_HANDLE, blInstPipe = VK_NULL_HANDLE;
+                    uint32_t   blIds[2] = { 0, 0 };
                     if (gbufferPass)
                     {
                         // The G-buffer tail of the same graph (same expressions,
@@ -13097,6 +14643,13 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         if (matPipe == VK_NULL_HANDLE)
                         {
                             if (lsDraw) return;   // the ground is drawn forward after the resolve then, never a mesh
+                            if (gpuBucket >= 0)
+                            {
+                                // A G-buffer variant that did not build: the forward replay draws one transform, not a list.
+                                static bool loggedOnce = false;
+                                if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: a GPU bucket's G-buffer pipeline did not build (skipped)"); }
+                                return;
+                            }
                             deferredForwardDCs.push_back(&dc);
                             return;
                         }
@@ -13104,6 +14657,18 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             matInstPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr,
                                                                      true, false, /*gbuffer=*/true,
                                                                      /*instanced=*/true);
+                        if (!lsDraw && bindlessDrawIds(dc.materialAssetId, dc.meshAssetId, blIds))
+                        {
+                            blPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr, true, false,
+                                                                /*gbuffer=*/true, false, /*bindless=*/true);
+                            if (blPipe != VK_NULL_HANDLE) matPipe = blPipe;
+                            if (matInstPipe != VK_NULL_HANDLE)
+                            {
+                                blInstPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr, true, false,
+                                                                        /*gbuffer=*/true, /*instanced=*/true, /*bindless=*/true);
+                                if (blInstPipe != VK_NULL_HANDLE) matInstPipe = blInstPipe;
+                            }
+                        }
                     }
                     else if (lsDraw)
                         matPipe = GetOrBuildLandscapeMaterialPipeline(matHash, matFrag, hdr);
@@ -13135,6 +14700,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         const MaterialTexVk* matOvr = nullptr;
                         if (resolveMaterialOverride(dc.materialAssetId, matOvr))
                             matTextured = (matOvr->set != VK_NULL_HANDLE);
+                        // heTex0 as bound below: an override material's own texture (white without one), never the mesh's.
+                        if (matOvr) blIds[1] = blIds[0];
 
                         // heTexP0..3 = the graph's project textures (Texture Sample nodes),
                         // the white default where a slot is empty or unloadable. The slot
@@ -13189,8 +14756,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             : (ma && !ma->shaderParamData.empty() ? &ma->shaderParamData : nullptr);
 
                         VkDeviceSize voff = 0;
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &voff);
-                        vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+                        bindMesh(cmd, m);
 
                         // One U/HeParams ring slot and its descriptor set, bound with
                         // `pipe`: the per-draw half of every material draw. false =
@@ -13508,6 +15074,15 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                                     lsDraw ? m_lsMatPipelineLayout : m_matPipelineLayout, 0, 1, &set,
                                                     HE::vkmat::kDynamicOffsetCount, dynOffsets);
+                            if (pipe != VK_NULL_HANDLE && (pipe == blPipe || pipe == blInstPipe))
+                            {
+                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout,
+                                                        HE::MaterialShaderLibrary::kVkBindlessSet, 1,
+                                                        &m_bindlessSets[m_currentFrame], 0, nullptr);
+                                vkCmdPushConstants(cmd, m_matPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                                   sizeof(blIds), blIds);
+                                ++m_bindlessDraws;
+                            }
                             return true;
                         };
                         if (lsDraw)
@@ -13532,7 +15107,19 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         };
                         const uint32_t instCount = static_cast<uint32_t>(dc.instanceTotal());
                         VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize instOff = 0; uint8_t* dst = nullptr;
-                        if (matInstPipe != VK_NULL_HANDLE && allocInstances(instCount, ibuf, instOff, dst))
+                        if (gpuBucket >= 0)
+                        {
+                            // The twin reads the model half of each {mvp, model} the cull wrote, U.mvp = viewProj as for a batch.
+                            if (matInstPipe != VK_NULL_HANDLE && bindMatSlot(matInstPipe, viewProj, glm::mat4(1.0f)))
+                                drawGpuIndirect();
+                            else
+                            {
+                                // The bucket rules keep this from happening (a failed twin build, a full ring): never per instance.
+                                static bool loggedOnce = false;
+                                if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: a GPU bucket draw had no instanced pipeline (skipped)"); }
+                            }
+                        }
+                        else if (matInstPipe != VK_NULL_HANDLE && allocInstances(instCount, ibuf, instOff, dst))
                         {
                             // The batch: every model into the model half of its slot in the
                             // frame's instance arena, ONE U slot + descriptor set with the
@@ -13617,8 +15204,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                     2, 1, &albedoSet, 0, nullptr);
 
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, m);
             auto drawOne = [&](const glm::mat4& model) {
                 PushConstants pc2{ viewProj * model, model };
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT,
@@ -13627,7 +15213,17 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 ++m_statDraws;
                 m_statTris += range.count / 3;
             };
-            if (dc.instanceTotal())
+            if (gpuBucket >= 0)
+            {
+                // One bucket of the GPU cull: its survivors' {mvp, model} in ring 0's list, the draw's arguments
+                // written by the kernel; the geometry from the pool. The material bound above is the bucket's.
+                VkPipeline instPipe = gbufferPass ? m_gbufInstancedPipeline
+                                    : (hdr && m_scenePipelineHDR) ? m_sceneInstancedPipelineHDR : m_sceneInstancedPipeline;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe);
+                drawGpuIndirect();
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
+            }
+            else if (dc.instanceTotal())
             {
                 // A3: real instancing — fill the per-frame instance buffer with every
                 // instance's {mvp,model}, bind the instanced pipeline + binding 1, ONE draw.
@@ -13734,6 +15330,18 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             return any;
         };
 
+        // The GPU-culled buckets: the draws GeometryPass records for each bucket's representative (built with the buckets).
+        auto drawGpuBuckets = [&]()
+        {
+            if (!sceneGpu) return;
+            for (const DrawCall& dc : m_cameraGpu.draws.drawCalls())
+            {
+                gpuBucket = dc.gpuArgs;
+                drawDCVk(dc);
+            }
+            gpuBucket = -1;
+        };
+
         // Decals into GB0 when this frame is deferred and the variant built;
         // otherwise the forward decal over the lit colour, as before.
         const bool gbDecals = deferred && !m_renderWorld.decals.empty() && EnsureDecalPipelines()
@@ -13743,6 +15351,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             GpuPassScope _opaqueTimer(this, "Opaque");
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 hdr && m_scenePipelineHDR ? m_scenePipelineHDR : m_scenePipeline);
+            drawGpuBuckets();
             for (const DrawCall* dc : opaqueDCs) drawDCVk(*dc);
         }
         else
@@ -13759,8 +15368,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             // the resolve discards untouched pixels).
             VkClearValue gbClears[k_gbTargets + 1]{};
             gbClears[1].color        = { { 0.5f, 0.5f, 1.0f, 0.5f } };
-            gbClears[3].color        = { { 1.0f, 0.0f, 0.0f, 0.0f } };
-            gbClears[4].depthStencil = { 1.0f, 0 };
+            gbClears[3].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } };   // the far plane, reversed-Z
+            gbClears[4].depthStencil = { 0.0f, 0 };   // reversed-Z far
             VkRenderPassBeginInfo gbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
             gbi.renderPass        = m_gbufferRP;
             gbi.framebuffer       = m_gbFB;
@@ -13776,6 +15385,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_gbufPipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout,
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
+            drawGpuBuckets();
             for (const DrawCall* dc : opaqueDCs) drawDCVk(*dc);
             // The tile landscape's ground into the G-buffer with its material's G-buffer tail (Thema 326), so the resolve lights
             // it with everything else; without a variant it is drawn forward after the resolve, as before.
@@ -13843,7 +15453,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 rl.specAA[1] = 0.0f;
                 MSL::ResolveUniforms ru;
                 // World-pos reconstruction from the depth this frame rasterised
-                // with: the JITTERED viewProj (§10.7 #3) — kVulkanClipFix included,
+                // with: the JITTERED viewProj (§10.7 #3), the reversed-Z raster matrix,
                 // so its inverse maps Vulkan NDC straight back. The decal pass's
                 // convention: gl_FragCoord.y counts down and so does Vulkan's NDC
                 // y (+1), depth already 0..1 (scale 1, bias 0).
@@ -14724,7 +16334,7 @@ void VulkanRenderer::createSkyPipeline()
         makeCloudRP(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, m_cloudResumeRP);
 
         VkShaderModule gfs = VK_NULL_HANDLE;
-        const he::shaderc::Result gspv = he::shaderc::compile(HE::glsl::BuildSkyFragmentGLSL450(true),
+        const he::shaderc::Result gspv = he::shaderc::compile(HE::withReversedZDefine(HE::glsl::BuildSkyFragmentGLSL450(true)),   // reversed-Z scene depth
                                                               he::shaderc::Stage::Fragment,
                                                               he::shaderc::Target::SpirvBinary);
         if (gspv.ok && !gspv.spirv.empty())
@@ -15279,7 +16889,7 @@ void VulkanRenderer::createDebugLinePipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_FALSE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS_OR_EQUAL;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
@@ -16698,7 +18308,7 @@ void VulkanRenderer::createGiPipelines()
     VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_LESS;
+    ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_TRUE; ds.depthCompareOp = VK_COMPARE_OP_GREATER;   // reversed-Z
     VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vps.viewportCount = 1; vps.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
@@ -17307,9 +18917,12 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     if (m_giProbeGridBuilt) ensureGiProbeAtlas();
 
     cullCameraObjects();
-    if (m_sortedIndices.empty()) return;
+    const glm::mat4 vp = CameraRasterViewProj();
+    // Step 7e: ring 1's cull for the pre-pass below (a dispatch, before its render pass opens).
+    const bool giGpu = m_cameraPrefixOnGpu && m_giGBufInstancedPipe && cullCameraRing(cmd, 1, vp, glm::mat4(1.0f), "GI pre-pass");
+    if (!giGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !giGpu) return;
 
-    const glm::mat4 vp = HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
     const uint32_t  fi = m_currentFrame;
     const int curIdx = m_giHistIdx, prevIdx = 1 - curIdx;
 
@@ -17476,7 +19089,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     VkClearValue clears[3]{};
     clears[0].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } }; // a=0 = background
     clears[1].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } };
-    clears[2].depthStencil = { 1.0f, 0 };
+    clears[2].depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo gRPBI{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     gRPBI.renderPass        = m_giGBufRP;
     gRPBI.framebuffer       = m_giGBufFB;
@@ -17505,8 +19118,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         const GpuMesh& gm   = mesh ? *mesh : m_cube;
         if (!gm.indexCount) continue;
         VkDeviceSize offset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-        vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        bindMesh(cmd, gm);
         const InstanceRun run = m_preBatches.run(b);
         if (drawDepthInstanced(cmd, m_giGBufInstancedPipe, m_giGBufPipe, gm.indexCount, run,
                 [&](const glm::mat4& model, glm::mat4* pair) {
@@ -17530,6 +19142,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             vkCmdDrawIndexed(cmd, gm.indexCount, 1, 0, 0, 0);
         });
     }
+    if (giGpu) drawCameraBuckets(cmd, 1, m_giGBufInstancedPipe);
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);
     vkCmdEndRenderPass(cmd); // colors → SHADER_READ_ONLY (dep covers COMPUTE too)
@@ -18438,6 +20051,12 @@ void VulkanRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
         if (id != HE::UUID{}) m_pendingMatWarmup.push_back(id);
 }
 
+void VulkanRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
+{
+    // Queued like the materials: uploaded at the top of the next DrawScene.
+    m_pendingMeshWarmup.insert(m_pendingMeshWarmup.end(), meshIds.begin(), meshIds.end());
+}
+
 void VulkanRenderer::InvalidateMesh(const HE::UUID& meshId)
 {
     if (meshId != HE::UUID{})
@@ -18978,7 +20597,7 @@ void VulkanRenderer::createSSAOPipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
     vps.viewportCount = 1; vps.scissorCount = 1;
@@ -19232,12 +20851,17 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     refineObjectBounds();
 
     cullCameraObjects();
-    if (m_sortedIndices.empty() && !groundScene) return;
 
     const glm::mat4 view     = m_renderWorld.camera.view;
     const glm::mat4 proj     = m_renderWorld.camera.projection;
     const glm::mat4 clipProj = HE::kVulkanClipFix * proj; // clip-space proj (no view)
-    const glm::mat4 vp       = HE::kVulkanClipFix * proj * view;
+    const glm::mat4 vp       = CameraRasterViewProj();   // the position pre-pass tests the reversed-Z depth
+    // Step 7e: ring 2's cull for the pre-pass ({mvp, modelView} for the AO vertex; the model second for the MRT twin,
+    // which multiplies its uniforms in itself). A dispatch, so before the pass opens.
+    const bool aoGpu = m_cameraPrefixOnGpu && (reflMrt ? m_reflPrepassInstPipeline : m_ssaoPosInstancedPipeline)
+                    && cullCameraRing(cmd, 2, vp, reflMrt ? glm::mat4(1.0f) : view, "SSAO pre-pass");
+    if (!aoGpu) cameraPrefixToCpu();
+    if (m_sortedIndices.empty() && !groundScene && !aoGpu) return;
 
     // ── Update SSAO UBO (proj, noiseScale, params) ───────────────────────────
     if (m_ssaoUBOPtr)
@@ -19268,14 +20892,14 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     if (reflMrt)
     {
         // Per-attachment clears, not one colour: attachment 2 is NDC depth and its
-        // background is 1.0 (the far plane). Zero-cleared it would read as geometry
-        // sitting on the near plane and the trace would hit it everywhere.
+        // background is the far plane, 0 under reversed-Z. Cleared to the near value (1)
+        // it would read as geometry on the near plane and the trace would hit it everywhere.
         posClear[1].color        = { { 0.5f, 0.5f, 0.0f, 0.0f } }; // oct(0,0,·) encoded
-        posClear[2].color        = { { 1.0f, 1.0f, 1.0f, 1.0f } }; // far plane
-        posClear[3].depthStencil = { 1.0f, 0 };
+        posClear[2].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } }; // far plane (reversed-Z)
+        posClear[3].depthStencil = { 0.0f, 0 };   // reversed-Z far
     }
     else
-        posClear[1].depthStencil = { 1.0f, 0 };
+        posClear[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
     VkRenderPassBeginInfo posRPBI{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
     posRPBI.renderPass        = reflMrt ? m_reflPrepassRP : m_ssaoPosRenderPass;
     posRPBI.framebuffer       = reflMrt ? m_reflPrepassFB : m_ssaoPosRT.fb;
@@ -19316,8 +20940,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             const GpuMesh& gm   = mesh ? *mesh : m_cube;
             if (!gm.indexCount) continue;
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, gm);
             const InstanceRun run = m_preBatches.run(b);
             if (drawDepthInstanced(cmd, m_ssaoPosInstancedPipeline, m_ssaoPosGfxPipeline, gm.indexCount, run,
                     [&](const glm::mat4& model, glm::mat4* pair) {
@@ -19362,8 +20985,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
                 break;
             }
             VkDeviceSize offset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &gm.vbuf, &offset);
-            vkCmdBindIndexBuffer(cmd, gm.ibuf, 0, VK_INDEX_TYPE_UINT32);
+            bindMesh(cmd, gm);
 
             // One slot of the pre-pass ring, the descriptor set re-aimed at it through
             // a DYNAMIC offset — the shader sees a plain uniform block either way.
@@ -19423,7 +21045,20 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             }
             drawOne(obj.transform);
         }
+        // The GPU-culled buckets: one slot of the ring holds {viewProj, view} for all of them (the cluster twin's block).
+        if (aoGpu && prepassSlot < k_ssrMaxPrepassDraws)
+        {
+            HE::MaterialShaderLibrary::ReflPrepassInstUniforms iu;
+            std::memcpy(iu.viewProj, &vp[0][0],   16 * sizeof(float));
+            std::memcpy(iu.view,     &view[0][0], 16 * sizeof(float));
+            const uint32_t off = prepassSlot++ * k_ssrPrepassStride;
+            std::memcpy(static_cast<uint8_t*>(m_reflPrepassUBO[prepassFrame].mapped) + off, &iu, sizeof(iu));
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeLayout, 0, 1,
+                                    &m_reflPrepassSet[prepassFrame], 1, &off);
+            drawCameraBuckets(cmd, 2, m_reflPrepassInstPipeline);
+        }
     }
+    if (aoGpu && !reflMrt) drawCameraBuckets(cmd, 2, m_ssaoPosInstancedPipeline);
     // The tile landscape's ground: its view-space position into the same target, so occlusion sees it (and what stands on it
     // is occluded by it). With reflections on the pass is the three-target reflection pre-pass and the ground brings its
     // three-target stage.
@@ -19917,7 +21552,7 @@ bool VulkanRenderer::EnsureSSRPipelines()
         VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
         ds.depthTestEnable  = geometry ? VK_TRUE : VK_FALSE;
         ds.depthWriteEnable = geometry ? VK_TRUE : VK_FALSE;
-        ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+        ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
         VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
         cb.attachmentCount = colorCount; cb.pAttachments = cba;
         VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
@@ -20217,7 +21852,7 @@ VkImageView VulkanRenderer::RenderForwardSSR(VkCommandBuffer cmd, uint32_t w, ui
     const int curIdx  = m_ssrHistIdx;
     const int prevIdx = 1 - curIdx;
     const glm::mat4 viewProj =
-        HE::kVulkanClipFix * m_renderWorld.camera.projection * m_renderWorld.camera.view;
+        CameraRasterViewProj();
     const glm::vec3 camFwd =
         -glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -20561,7 +22196,7 @@ void VulkanRenderer::createSkinnedPipeline()
             VkPipelineMultisampleStateCreateInfo vms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
             vms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             VkPipelineDepthStencilStateCreateInfo vds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-            vds.depthTestEnable = VK_TRUE; vds.depthWriteEnable = VK_FALSE; vds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+            vds.depthTestEnable = VK_TRUE; vds.depthWriteEnable = VK_FALSE; vds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;   // reversed-Z
             VkPipelineColorBlendAttachmentState vcba{};
             vcba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
             VkPipelineColorBlendStateCreateInfo vcb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -20648,7 +22283,7 @@ void VulkanRenderer::createSkinnedPipeline()
     VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
     ds.depthTestEnable  = VK_TRUE;
     ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp   = VK_COMPARE_OP_LESS;
+    ds.depthCompareOp   = VK_COMPARE_OP_GREATER;   // reversed-Z
 
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT
@@ -22010,6 +23645,30 @@ IRenderer::FrameGpuStats VulkanRenderer::GetFrameGpuStats() const
     s.triangles      = m_statTris;
     s.visibleObjects = m_statVisible;
     s.totalObjects   = m_statTotal;
+    // What the process holds in device-local memory against the budget the driver gives it (VK_EXT_memory_budget;
+    // MoltenVK offers it). Without the extension both stay 0: unknown.
+    if (m_physDevice && m_memBudgetExt < 0)
+    {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        if (n) vkEnumerateDeviceExtensionProperties(m_physDevice, nullptr, &n, exts.data());
+        m_memBudgetExt = std::any_of(exts.begin(), exts.end(), [](const VkExtensionProperties& x) {
+            return std::strcmp(x.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0; }) ? 1 : 0;
+    }
+    if (m_memBudgetExt == 1)
+    {
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+        VkPhysicalDeviceMemoryProperties2 mp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 };
+        mp.pNext = &budget;
+        vkGetPhysicalDeviceMemoryProperties2(m_physDevice, &mp);
+        VkDeviceSize used = 0, total = 0;
+        for (uint32_t h = 0; h < mp.memoryProperties.memoryHeapCount; ++h)
+            if (mp.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            { used += budget.heapUsage[h]; total += budget.heapBudget[h]; }
+        s.vramUsedMB   = double(used) / (1024.0 * 1024.0);
+        s.vramBudgetMB = double(total) / (1024.0 * 1024.0);
+    }
     return s;
 }
 
@@ -22464,7 +24123,8 @@ void VulkanRenderer::encodeFogVolume(VkCommandBuffer cmd)
     // The Vulkan clip the scene rasterised with (unjittered), and its y-up twin the kernels
     // want (see the block comment above): kZeroToOneDepthClipFix = flipY * kVulkanClipFix.
     const glm::mat4 viewProjVk = HE::kVulkanClipFix * cam.projection * cam.view;
-    const glm::mat4 viewProjUp = HE::kZeroToOneDepthClipFix * cam.projection * cam.view;
+    // Reversed-Z like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same).
+    const glm::mat4 viewProjUp = HE::reversedZProjection(cam.projection) * cam.view;
     const glm::mat4 invViewProj = glm::inverse(viewProjUp);
     const glm::vec3 camFwd = -glm::normalize(glm::vec3(glm::inverse(cam.view)[2]));
     const float focal = cam.projection[1][1];

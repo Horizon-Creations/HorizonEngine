@@ -1,0 +1,80 @@
+[
+ {
+  "name": "fsr_rs1",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=5 RENDERSCALE=1",
+  "control": [
+   0,
+   1
+  ],
+  "after": [
+   0,
+   1
+  ],
+  "missing": []
+ },
+ {
+  "name": "fsr_rs0.67",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=5 RENDERSCALE=0.67",
+  "control": [
+   0,
+   1
+  ],
+  "after": [
+   0,
+   1
+  ],
+  "missing": []
+ },
+ {
+  "name": "dlss_rs1",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=6 RENDERSCALE=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "dlss_rs0.67",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=6 RENDERSCALE=0.67",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "xess_rs1",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=7 RENDERSCALE=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "xess_rs0.67",
+  "kv": "SECTIONTEST=1 FRAMES=8 AA=7 RENDERSCALE=0.67",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ }
+]

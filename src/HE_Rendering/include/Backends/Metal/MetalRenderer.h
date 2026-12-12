@@ -8,6 +8,7 @@
 #include "MetalShaderManager.h"
 #include "MetalLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -15,6 +16,7 @@
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/FrameUploadRing.h>
+#include <HorizonRendering/GpuScene.h>
 #include <HorizonRendering/FogVolume.h>
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/RvtTableMirror.h>
@@ -127,6 +129,7 @@ public:
 	bool  ReadRvtFeedback(std::vector<uint32_t>& keys) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
 	void  WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void  WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	ShaderBuildStatus PumpShaderBuilds() override;
 	void* RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
 	                            uint32_t size, float yaw, float pitch, float dist,
@@ -215,10 +218,15 @@ private:
 	// All void* are retained Objective-C objects.
 	struct GpuMesh
 	{
-		void* vertexBuf  = nullptr; // id<MTLBuffer>, interleaved pos3+normal3+uv2
-		void* indexBuf   = nullptr; // id<MTLBuffer>, uint32
+		// Where the mesh sits in the geometry pool (m_geoVB / m_geoIB, gpu-driven step 5): interleaved pos3+normal3+uv2
+		// at geo.vbOffset, uint32 indices at geo.ibOffset. Bind with those offsets; the indices are the mesh's own.
+		HE::GeometryPool::Range geo;
 		int   indexCount = 0;
-		void* texture    = nullptr; // id<MTLTexture>, base color (nullptr = none)
+		// id<MTLTexture>, the base color of the mesh's own material, for the editor's previews only (no scene pass
+		// samples it): made on the first preview (MeshPreviewTexture), never on upload, so a streamed mesh loads no
+		// material or texture on the main thread. textureTried: asked once (null = none).
+		void* texture      = nullptr;
+		bool  textureTried = false;
 		HE::AABB localBounds;       // object-space bounds for culling
 		// Bottom-level acceleration structure for ray-traced GI, built lazily the
 		// first time this mesh is seen while GI is active (BuildBLAS). Never
@@ -483,6 +491,13 @@ private:
 	// must run forward in the lighting pass (translucent + custom materials
 	// without a G-buffer variant).
 	void  EncodeGBuffer(void* renderEncoder, int width, int height, MetalDeferredFrame& out);
+	// GPU-driven camera (gpu-driven step 7b, HE_GPU_CULL=1): culls the G-buffer's built-in opaque static mesh entities on
+	// the GPU. Encoded on the command buffer before the G-buffer pass opens; EncodeGBuffer draws the buckets.
+	void  EncodeCameraGpuCull(void* cmdBuf, int width, int height);
+	// The camera's buckets for this walk (built, kept, or already asked this walk); false = no GPU path this frame.
+	bool  UpdateCameraGpuBuckets();
+	// A camera pass without its GPU route this frame: the CPU cull takes the bucketed static meshes back.
+	void  CameraPrefixToCpu();
 	// The heLitP lighting-ABI fill for custom-material draws AND the deferred
 	// resolve — one implementation, so the two can never drift (extracted from
 	// EncodeScene when the tile resolve needed it outside that function).
@@ -588,6 +603,8 @@ private:
 	// thread), read by GetFrameGpuStats(). -1 = not measured. Vsync-immune.
 	std::shared_ptr<std::atomic<double>> m_gpuFrameMs =
 		std::make_shared<std::atomic<double>>(-1.0);
+	// The last primary frame's GPUEndTime (s): the next frame's whole-frame span starts no earlier.
+	std::shared_ptr<std::atomic<double>> m_gpuPrevFrameEnd = std::make_shared<std::atomic<double>>(0.0);
 
 	// ── Per-pass GPU timing (MTLCounterSampleBuffer, stage-boundary) ────────
 	// Lazily probed once; null if the device/driver can't sample counters, in
@@ -677,6 +694,7 @@ private:
 		glm::mat4             viewProj{ 1.0f };
 		glm::vec3             camPos{ 0.0f };
 		bool                  occlusion = false;
+		bool                  prefixOnGpu = false;   // the bucketed static meshes left out (step 7c)
 		uint32_t              occlusionCulled = 0;
 		std::vector<uint8_t>  visible;
 		std::vector<uint32_t> sorted;
@@ -690,9 +708,10 @@ private:
 	void* m_sceneInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
 	void* m_sceneBlendPipeline   = nullptr; // id<MTLRenderPipelineState> (alpha-blended transparency)
 	void* m_skinnedPipeline      = nullptr; // id<MTLRenderPipelineState> (LBS skinning vertex shader)
-	void* m_sceneDepthState = nullptr; // id<MTLDepthStencilState> (test+write)
+	void* m_sceneDepthState = nullptr; // id<MTLDepthStencilState> (test+write, GreaterEqual: reversed-Z camera depth)
+	void* m_shadowDepthState = nullptr; // id<MTLDepthStencilState> LessEqual+write: shadow maps keep standard 0..1 depth
 	void* m_noDepthState    = nullptr; // id<MTLDepthStencilState> (overlay)
-	void* m_skyDepthState   = nullptr; // id<MTLDepthStencilState> (sky: LessEqual, no write)
+	void* m_skyDepthState   = nullptr; // id<MTLDepthStencilState> (sky: GreaterEqual vs reversed-Z far, no write)
 	void* m_dummyTexture    = nullptr; // id<MTLTexture>, 1×1 white — bound when shadow/AO/moon texture is absent
 	void* m_whiteArrayTexture = nullptr; // id<MTLTexture>, 1×1×1 white texture2d_array (empty array slot)
 	// Runtime Virtual Texture (Thema 333): the page pool (BGRA8 arrays; [0] is read through the sRGB view below), the page
@@ -800,6 +819,10 @@ private:
 	// Instanced twin (vertexShadowInstanced: one lightVP*model per instance at
 	// buffer 5). Optional — null sends every same-mesh run through the loop.
 	void* m_shadowInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
+	void* m_shadowInstancedPipeline2 = nullptr;   // the same reading {mvp, model} per instance (a cull with masked buckets)
+	// GPU-driven casters (gpu-driven step 7, HE_GPU_CULL=1): the cull kernel over the GPU scene table, which writes the
+	// instanced pipeline's mvp lists per mesh bucket and their indirect arguments. Null = the CPU cull for everything.
+	void* m_instanceCullPso     = nullptr; // id<MTLComputePipelineState>, shadowCullKernel
 	// One depth layer of the shadow pass (a cascade or a local light's view), prepared
 	// before any layer is encoded (EncodeShadowMap): its own cull, sort and runs, so the
 	// layers prepare side by side, then per run the mesh and the ring slice its products
@@ -816,8 +839,69 @@ private:
 		RenderSorter::DepthBatchList batches;
 		struct Draw { const GpuMesh* mesh = nullptr; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
 		std::vector<Draw>            draws;
+		int                          gpuView = -1;   // >= 0: a cascade whose static meshes the GPU culls (step 7)
 	};
 	std::vector<ShadowView> m_shadowViews;
+	// The GPU cull's per-frame bucket list (step 7): bucket of each static mesh instance (~0 = not the GPU's), one bucket per
+	// mesh, and the instances the CPU still culls and draws (Masked casters, meshes not resident).
+	struct GpuCullBuckets
+	{
+		std::vector<uint32_t> bucketOf, bucketOfMesh, bucketMesh, bucketCount, cpuPrefix;
+		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
+		bool     masked  = false;             // built with Masked casters apart
+		void*    gpuBucketOf = nullptr;       // id<MTLBuffer> (retained), bucketOf on the GPU
+		static constexpr uint32_t kRings = 5;  // passes that may cull one bucket set per frame (camera: G-buffer, velocity,
+		                                       // GI pre-pass, Hi-Z phase 1, SSAO pre-pass), three lists each (frames in flight)
+		void*    outBuf[kRings * 3] = {};     // id<MTLBuffer> (retained, private), the kernel's lists
+		size_t   outCap[kRings * 3] = {};
+		uint32_t outSlot[kRings]    = {};
+		void*    visBuf = nullptr;            // camera, step 7d: id<MTLBuffer> (retained, private) a uint per instance,
+		uint32_t visCount = 0;                // visible after last frame's Hi-Z test (0 = not drawn as an occluder)
+		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
+		uint64_t verifyFrame[kRings] = {};
+		uint64_t keptWalk    = ~0ull;         // camera: the walk the buckets were last checked for
+		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
+		// Camera buckets: the G-buffer's draws of each bucket, GeometryPass on its representative (a section mesh gives
+		// one per section), DrawCall::gpuArgs set. A section draw reads arguments of its own (secArgs).
+		CommandBuffer draws;
+		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
+		std::vector<SecArgs> secArgs;
+		// Shadow buckets: a Masked caster's bucket (mesh, materials, params; bucketRep its object) draws through its
+		// material's mask pipeline, which reads {mvp, model}: with one the cull writes two matrices per instance.
+		std::vector<uint8_t>  bucketMasked;
+		std::vector<uint32_t> bucketSecFirst;   // a masked section mesh: its first secArgs entry (one per section)
+		void     release();                   // drops the buffers, back to an empty state
+	};
+	GpuCullBuckets m_shadowGpu;
+	GpuCullBuckets m_cameraGpu;                 // buckets per (mesh, material, tint, receives shadow)
+	void*          m_cameraGpuArgs  = nullptr;  // retained id<MTLBuffer>: this frame's indirect arguments, null = CPU path
+	void*          m_cameraGpuOut   = nullptr;  // borrowed: the G-buffer's {mvp, model} list (m_cameraGpu.outBuf)
+	void*          m_cameraGpuSecArgs = nullptr; // retained id<MTLBuffer>: the section draws' arguments, null = none
+	glm::mat4      m_cameraGpuViewProj{ 1.0f }; // the raster matrix the list was written with
+	uint64_t       m_cameraGpuWalk  = ~0ull;
+	std::vector<uint32_t> m_gbSorted;           // the G-buffer's CPU list with the GPU buckets' objects taken out
+	bool           m_cameraPrefixOnGpu = false; // this frame: the CPU camera cull leaves the bucketed static meshes out
+	std::shared_ptr<std::atomic<uint32_t>> m_cameraGpuVisible = std::make_shared<std::atomic<uint32_t>>(0u);
+	// Something for the camera passes to draw: the CPU list, or the GPU's buckets this frame.
+	bool CameraHasGeometry() const { return !m_sortedIndices.empty() || m_cameraPrefixOnGpu; }
+	// Culls gc's buckets for every view (planes of cullViewProj[v]) and writes per visible instance `stride` matrices,
+	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
+	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.
+	void* EncodeInstanceCull(void* cmdBuf, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+	                         const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName, const char* what,
+	                         uint32_t ring = 0, uint32_t mode = 0);
+	// Step 7d: the camera's two-phase occlusion (last frame's visible drawn depth-only into m_hizDepth, the pyramid, then
+	// everything in the frustum against it). False = not this frame (the caller culls frustum-only).
+	bool  EncodeCameraHiZ(void* cmdBuf, int width, int height, const glm::mat4& raster);
+	void* m_hizCopyPso   = nullptr;   // id<MTLComputePipelineState>, hizCopyKernel
+	void* m_hizReducePso = nullptr;   // id<MTLComputePipelineState>, hizReduceKernel
+	void* m_hizDepth     = nullptr;   // id<MTLTexture> Depth32Float, the phase-1 occluders
+	void* m_hizTex       = nullptr;   // id<MTLTexture> R32Float with mips, the pyramid
+	void* m_hizDummy     = nullptr;   // id<MTLTexture> 1x1 R32Float, bound when no pyramid exists
+	std::vector<void*> m_hizViews;    // id<MTLTexture>, one view per mip of m_hizTex (the reduce writes one level)
+	uint32_t m_hizW = 0, m_hizH = 0, m_hizLevels = 1;
+	void  ReleaseHiZ();
+	uint64_t      m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (UploadGpuScene)
 	int   m_shadowSize     = HE::kShadowMapResolution;
 	// The project's directional-shadow settings (SetShadowSettings). Distance /
 	// count / lambda go to m_extractor as they arrive; a resolution change
@@ -859,7 +943,7 @@ private:
 	std::vector<HE::AABB> m_refinedBounds;
 	// The frustum cull of every pass (cascades, local layers, the camera): over m_refinedBounds
 	// when they belong to the walk in m_renderWorld, otherwise over the objects themselves.
-	void  CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible);
+	void CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible, size_t first = 0);
 	// The scene box of the walk m_renderWorld holds: the one RefineObjectBounds gathered when it
 	// ran for this walk, otherwise a loop of its own (a frame whose passes never refined).
 	HE::AABB FrameSceneBox() const;
@@ -903,10 +987,15 @@ private:
 	// Moves finished async builds into m_materialPipelineCache. Main thread, top of every
 	// frame and before anything that reads or clears the cache.
 	void DrainMaterialPipelines();
-	// Starts the Metal-side build of already cross-compiled MSL. Main thread.
+	// Starts the Metal-side build of already cross-compiled MSL. Main thread. With `cross`, the MSL is made first on
+	// the serial cross-compile queue (vertMSL/fragMSL unused): a material seen for the first time costs the frame nothing.
+	using MaterialCrossCompile = std::function<bool(HE::MaterialShaderLibrary& lib, std::string& vertMSL,
+	                                                std::string& fragMSL, std::string& log, std::string& warn)>;
 	void StartMaterialPipelineBuild(uint64_t key, const std::string& vertMSL, const std::string& fragMSL,
 	                                const std::string& fragFallbackMSL, bool precompiled, bool bakedClustered,
-	                                bool blend, bool gbuffer);
+	                                bool blend, bool gbuffer, MaterialCrossCompile cross = {}, bool depthOnly = false);
+	std::shared_ptr<HE::MaterialShaderLibrary> m_bgShaderLib;   // the cross-compile queue's own library
+	void* m_matCrossQueue = nullptr;                            // dispatch_queue_t (retained), serial
 	HE::MaterialShaderLibrary           m_matShaderLib;          // shared GLSL→MSL cross-compile + cache
 	// On-disk pipeline cache (MTLBinaryArchive): persists compiled material pipeline
 	// functions across launches so the Metal compiler doesn't re-run every start.
@@ -951,8 +1040,14 @@ private:
 	// Two colour targets, mirroring the scene: the pass renders HDR, the tonemap
 	// resolves into the LDR one ImGui shows. Handing ImGui raw HDR is what made
 	// the first sky-lit preview a white mesh under a blown-out sky.
+	// ApplyRvtPageMaterial's overwrite of the walk's objects, undone after the page (RenderSceneImage).
+	std::vector<std::pair<HE::UUID, std::vector<RenderSection>>> m_rvtSaved;
+	bool m_rvtSavedValid = false;
+	uint64_t m_rvtSavedWalk = 0;
+	std::shared_ptr<HE::MeshExtractMemo> m_rvtSavedMemo;
 	struct WorldPreviewTarget
 	{
+		RenderWorld snapshot;     // kept per slot: the walk's objects stay from one preview to the next (gpu-driven step 4)
 		void* hdrTex   = nullptr; // id<MTLTexture> (retained), kSceneColorFormat
 		void* colorTex = nullptr; // id<MTLTexture> (retained), kSwapchainFormat
 		void* depthTex = nullptr; // id<MTLTexture> (retained)
@@ -1031,7 +1126,8 @@ private:
 	void EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void* indexBuf, int indexCount,
 	                       void* texture, const glm::vec3& center, float extent,
 	                       const glm::vec3& baseColor, float metallic, float roughness,
-	                       float yaw, float pitch, float dist);
+	                       float yaw, float pitch, float dist,
+	                       size_t vbOffset = 0, size_t ibOffset = 0);   // a pooled GpuMesh's offsets
 
 	// GPU-instanced ParticleGraph particle rendering (the real scene draw path, see
 	// RenderWorld::particleBatches) — one compiled pipeline per unique color/alpha-
@@ -1083,7 +1179,9 @@ private:
 	                                 const std::string& vertBody = {},
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
-	                                 bool instanced = false, bool* pending = nullptr);
+	                                 bool instanced = false, bool* pending = nullptr,
+	                                 bool bindless = false, bool shadow = false);
+	void  FillGBufferMaterialLight(HE::MaterialShaderLibrary::Lighting& matLight, int width, int height);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);
@@ -1140,6 +1238,7 @@ private:
 	std::unordered_map<uint32_t, glm::mat4> m_taaPrevTransforms;
 	std::unordered_map<uint32_t, glm::mat4> m_taaCurTransforms;
 	void* m_velocityPipeline = nullptr; // id<MTLRenderPipelineState>
+	void* m_velocityInstPipeline = nullptr; // id<MTLRenderPipelineState>, velocityVertexInstanced (GPU-culled buckets)
 	void* m_taaPipeline      = nullptr; // id<MTLRenderPipelineState> — resolve+history blend
 	void* m_taaSharpenPipeline = nullptr; // id<MTLRenderPipelineState> — TAA output → final target
 	void  EnsureTaaTargets(int width, int height);
@@ -1153,6 +1252,11 @@ private:
 	// The rasterisation matrix: `viewProj` shifted by this frame's subpixel
 	// jitter. Identity-equivalent when TAA is off.
 	glm::mat4 JitteredViewProj(const glm::mat4& viewProj, int width, int height) const;
+	// The camera's view-projection every camera pass rasterises with and every scene-depth reader inverts: reversed-Z (near 1,
+	// far 0, HE::reversedZProjection). Culling keeps camera.projection (GL); x/y are the same in both, so a reprojection that
+	// only uses clip x/y may take either.
+	glm::mat4 CameraRasterViewProj() const;
+	glm::mat4 CameraRasterProj() const;
 	void  EncodeVelocity(void* cmdBuf, int width, int height);
 	void  EncodeTaa(void* cmdBuf, int width, int height);
 
@@ -1653,6 +1757,15 @@ private:
 
 	// Uploaded asset meshes, keyed by asset UUID
 	std::unordered_map<HE::UUID, GpuMesh>         m_meshCache;
+	// The geometry pool (gpu-driven step 5): every GpuMesh's vertices and indices, in two shared buffers that grow
+	// with the pool (a grown buffer is a new one with the old bytes; encoders that hold the old one keep it alive).
+	HE::GeometryPool m_geoPool;
+	void*            m_geoVB = nullptr;   // id<MTLBuffer> (retained), m_geoPool.vertexCapacity() bytes
+	void*            m_geoIB = nullptr;   // id<MTLBuffer> (retained), m_geoPool.indexCapacity() bytes
+	// A mesh's bytes into the pool: allocates, grows the buffers if the pool grew, copies. False = no device.
+	bool             GeoUpload(GpuMesh& mesh, const void* vertices, size_t vertexBytes, const uint32_t* indices, size_t indexCount);
+	// The mesh's range back to the pool once the frames in flight are done with it.
+	void             GeoRelease(GpuMesh& mesh);
 	std::unordered_map<HE::UUID, GpuSkeletalMesh> m_skeletalMeshCache;
 	std::vector<HE::UUID>                 m_pendingMeshInvalidations;
 	std::vector<HE::UUID>                 m_pendingTexInvalidations;
@@ -1701,7 +1814,8 @@ private:
 	// it is released a few frames later — never in the frame it was retired.
 	struct RetiredTexture { void* texture; int framesLeft; };
 	std::vector<RetiredTexture> m_retiredTextures;
-	void RetireTexture(void* texture);     // hand a retained id<MTLTexture> over
+	void RetireTexture(void* texture);
+	void* MeshPreviewTexture(const HE::UUID& meshId);   // GpuMesh::texture, made on first ask     // hand a retained id<MTLTexture> over
 	void AgeRetiredTextures();             // called once per frame
 	void DrainRetiredTextures();           // immediate release (shutdown only)
 
@@ -1746,6 +1860,34 @@ private:
 	// The same for a GeometryPass batch, read from its spans in place when it has them.
 	bool  UploadMvpModel(const DrawCall& dc, const glm::mat4& viewProj, void*& outBuf, size_t& outOffset);
 	void  ReleaseUploadRing();
+
+	// ── GPU scene tables (gpu-driven step 4) ──────────────────────────────────
+	// The static mesh objects as flat tables in private buffers (GpuSceneMirror): after the
+	// frame's walk and bound refine, only the ranges that changed are copied in, through
+	// the upload ring and a blit. Nothing reads them yet (GPU culling, step 7).
+	HE::GpuSceneMirror m_gpuScene;
+	void*  m_gpuSceneBufs[HE::GpuSceneMirror::TableCount] = {};
+	size_t m_gpuSceneCap[HE::GpuSceneMirror::TableCount]  = {};
+	void  UploadGpuScene(void* cmdBuf);
+	void  ReleaseGpuScene();
+
+	// ── Bindless material textures (gpu-driven step 6, HE_BINDLESS_MATERIALS=1) ───────────
+	// The argument buffer of the material shaders' bindless variant (MaterialShaderLibrary::bindlessSource): one
+	// MTLResourceID per dense texture id of the GPU scene (GpuSceneMirror::textureUuids), slot 0 the white default.
+	// Filled after the material table; a slot follows its texture when it is uploaded or replaced.
+	bool   m_bindlessMaterials = false;   // the switch AND tier-2 argument buffers
+	uint64_t m_bindlessDraws   = 0;       // draws that took the bindless variant (logged at shutdown)
+	void*  m_bindlessArgBuf    = nullptr; // id<MTLBuffer>, shared
+	size_t m_bindlessArgCap    = 0;       // slots
+	std::vector<void*> m_bindlessTex;     // the id<MTLTexture> each slot holds now (unretained; the caches own them)
+	std::vector<std::pair<void*, int>> m_bindlessRetired;   // grown-out buffers, released after the frames in flight
+	void  UpdateBindlessTextures();
+	// Before a bindless draw on `encoder`: the textures made resident, the argument buffer, the table and the two
+	// samplers bound. Once per encoder (the caller keeps the flag).
+	void  BindBindlessForEncoder(void* encoder);
+	// The draw's ids for a bindless pipeline: its material and its mesh's own material (fragment buffer 10).
+	// False = the material is not in the table as GPU-path (not resident, translucent or classic): draw classic.
+	bool  BindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
 
 	// ── GPU weather particles (compute simulation + vertex-pull billboards) ──
 	// A fixed camera-following rain/snow pool lives in one MTLBuffer (interleaved

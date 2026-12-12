@@ -93,6 +93,12 @@ public:
 	{
 		(void)world; (void)out;
 	}
+
+	// Assets that only cells which went used: nothing left in the world names them (gpu-driven step 5, the mesh
+	// lifecycle). Asked once streaming is quiet (nothing reading or building), so a cell on its way in that needs
+	// them has its entities in the world first. The host unloads them and lets the renderer drop its copies (the
+	// geometry pool range of a mesh). Default: keep them (the editor's Play, whose edited scene shares them).
+	virtual void releaseCellAssets(const std::vector<HE::UUID>& unused) { (void)unused; }
 };
 
 // The players of a multiplayer session as cell anchors, appended to `out`: every
@@ -186,6 +192,7 @@ private:
 		float      radius = 0.0f;     // m; not positive = the manifest's
 	};
 	std::unordered_map<int, Pin> m_pins;
+	std::vector<HE::UUID> m_releaseCandidates;   // what cells that went referenced, checked when streaming is quiet
 	int           m_nextPin = 1;
 	// clear() is under way: the cells go with the session, so their state is not
 	// written out (nothing would read it, and on the editor's Stop the script hosts

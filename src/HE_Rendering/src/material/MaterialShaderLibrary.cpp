@@ -6,6 +6,10 @@
 #include "ShaderCompiler.h" // he::shaderc
 #include "FogVolumeShaderSource.h"
 #include <HorizonRendering/LandscapeShaderSource.h>
+#include <HorizonRendering/ClipSpace.h> // withReversedZDefine
+#include <HorizonRendering/GpuScene.h> // GpuMaterialEntry (bindlessSource)
+#include <algorithm>
+#include <cstddef>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
 #include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
 
@@ -1063,6 +1067,21 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
     return heLitP(baseColor, N, metallic, roughness, worldPos, 0.5, 1.0);
 }
 )";
+
+// Reversed-Z (Thema 384 Schritt 3): the camera depth is near 1, far 0 on Metal, Vulkan, D3D11/D3D12 and on GL where
+// glClipControl exists (SetGlReversedZ); only GL 4.1 keeps far = 1. The shared sources that read the scene depth test the
+// background through HE_IS_FAR (kFarDepthGlsl, right after their #version); the compiles of a reversed backend define
+// HE_REVERSED_Z first (withReversedZ / reversedZFor). Everything else they do with the depth inverts the backend's own
+// matrix and needs no switch.
+constexpr const char* kFarDepthGlsl =
+    "#ifdef HE_REVERSED_Z\n#define HE_IS_FAR(d) ((d) <= 0.0)\n#else\n#define HE_IS_FAR(d) ((d) >= 1.0)\n#endif\n";
+std::string withReversedZ(std::string src) { return HE::withReversedZDefine(std::move(src)); }
+std::string reversedZFor(MaterialShaderLibrary::Backend b, std::string src)
+{
+    using B = MaterialShaderLibrary::Backend;
+    const bool reversed = b == B::SpirV || b == B::HLSL || (b == B::GLSL410 && MaterialShaderLibrary::GlReversedZ());
+    return reversed ? withReversedZ(std::move(src)) : src;
+}
 
 // Insert the preamble right after the material's #version directive (GLSL requires
 // #version to be the first token). If the source has none, prepend one.
@@ -2150,7 +2169,7 @@ namespace
 // between them.
 std::string buildDeferredResolveSource(bool tile, bool clustered)
 {
-    std::string src = "#version 450\n";
+    std::string src = std::string("#version 450\n") + kFarDepthGlsl;
     src.reserve(8192); // measured final size up to ~8 KB for the clustered variant
     // Output: attachment 0 (own pass) or attachment 4 (single pass, behind the
     // four G-buffer attachments).
@@ -2308,13 +2327,13 @@ vec3 heClusterLighting(vec3 P, vec3 Nin, vec3 baseColor, float metallic,
            "    vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));\n";
     if (tile)
         src += "    float d = subpassLoad(heGBDepth).r;\n"
-               "    if (d >= 1.0) discard;                          // background → the sky pass fills it\n"
+               "    if (HE_IS_FAR(d)) discard;                      // background → the sky pass fills it\n"
                "    vec4 g0 = subpassLoad(heGB0);\n"
                "    vec4 g1 = subpassLoad(heGB1);\n"
                "    vec4 g2 = subpassLoad(heGB2);\n";
     else
         src += "    float d = texture(heGBDepth, uv).r;\n"
-               "    if (d >= 1.0) discard;                          // background → the sky pass fills it\n"
+               "    if (HE_IS_FAR(d)) discard;                      // background → the sky pass fills it\n"
                "    vec4 g0 = texture(heGB0, uv);\n"
                "    vec4 g1 = texture(heGB1, uv);\n"
                "    vec4 g2 = texture(heGB2, uv);\n";
@@ -2445,13 +2464,13 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
             pins.push_back({ Stage::Fragment, 0, 25, 25 });
             pins.push_back({ Stage::Fragment, 0, 26, 26 });
         }
-        return toCompiled(compileHlslPinned(injected, Stage::Fragment, pins));
+        return toCompiled(compileHlslPinned(reversedZFor(backend, injected), Stage::Fragment, pins));
     }
     if (backend == Backend::SpirV && clustered && !tile)
     {
         // Vulkan keeps the canonical bindings (no pin needed, Thema 150 §10.4);
         // the SSBOs 24..26 exist there as for the forward clustered variant.
-        return toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+        return toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
     }
     if (backend != Backend::Metal)
     {
@@ -2459,7 +2478,7 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
         // framebuffer fetch); the tile variants are Metal-only, the clustered
         // one exists for Metal, HLSL and SPIR-V (above).
         if (tile || clustered) return {};
-        return toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+        return toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
     }
     std::vector<MslPin> pins;
     pins.reserve(20); // 13 fixed below + up to 4 G-buffer pins (!tile) + 3 clustered buffers
@@ -2502,7 +2521,7 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
     }
     MslOptions opts = kMaterialMslOptions();
     opts.framebufferFetchSubpasses = tile;
-    return toCompiled(compileMslPinned(injected, Stage::Fragment, pins, opts));
+    return toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment, pins, opts));
 }
 } // namespace
 
@@ -2579,6 +2598,11 @@ namespace
 // 2026-09-30.md). GL/Vulkan/Metal accept either form, so only a D3D run shows
 // it. None of the inputs have a mip chain, so LOD 0 is what texture() sampled.
 constexpr const char* kSSRTraceFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oSSR;     // blended radiance + confidence (= this frame's history)
 layout(location = 1) out vec4 oHistPos; // receiver world pos, w = 1 valid (temporal reprojection)
 layout(set = 0, binding = 19) uniform sampler2D heSceneColor; // resolved HDR (opaque, pre-sky)
@@ -2624,7 +2648,7 @@ void main() {
     vec2 uv = gl_FragCoord.xy / max(heSSR.vp.xy, vec2(1.0));
     oHistPos = vec4(0.0); // every early-out marks the receiver invalid
     float d = textureLod(heGBDepth, uv, 0.0).r;
-    if (d >= 1.0) { oSSR = vec4(0.0); return; }             // background
+    if (HE_IS_FAR(d)) { oSSR = vec4(0.0); return; }         // background
     vec4 g1 = textureLod(heGB1, uv, 0.0);
     float rough = clamp(g1.b, 0.0, 1.0);
     float roughFade = 1.0 - smoothstep(heSSR.cfg.z * 0.7, heSSR.cfg.z, rough);
@@ -2703,7 +2727,7 @@ void main() {
         vec2 quv = vec2(ndc.x * 0.5 + 0.5, (ndc.y * heSSR.conv.x) * 0.5 + 0.5);
         if (any(lessThan(quv, vec2(0.0))) || any(greaterThan(quv, vec2(1.0)))) break;
         float sceneD = textureLod(heGBDepth, quv, 0.0).r;
-        if (sceneD < 1.0)
+        if (!HE_IS_FAR(sceneD))
         {
             float rayZ   = zP + zR * t;
             float sceneZ = heSceneZ(rowZ, rowW, camDot, quv, sceneD);
@@ -2832,6 +2856,11 @@ void main() {
 // exact AO gating and the fog transmittance the resolve already applied to
 // everything else. Compiled WITH the lighting preamble (heLight/heSkyEnv/heAO).
 constexpr const char* kSSRCompositeFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oColor; // blended ONE/ONE onto the resolved HDR
 layout(set = 0, binding = 19) uniform sampler2D heGB0;
 layout(set = 0, binding = 20) uniform sampler2D heGB1;
@@ -2858,7 +2887,7 @@ vec3 heOctDecode(vec2 f) {
 void main() {
     vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));
     float d = texture(heGBDepth, uv).r;
-    if (d >= 1.0) discard;
+    if (HE_IS_FAR(d)) discard;
     // Unlit view: the resolve returned the bare base colour, so the specular
     // term it "skipped" must not come back through this additive pass either.
     if (heLight.viewMode.x > 0.5) discard;
@@ -3076,7 +3105,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrTrace(Backend b
         using namespace he::shaderc;
         Compiled out;
         if (backend == Backend::Metal)
-            out = toCompiled(compileMslPinned(kSSRTraceFS, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(kSSRTraceFS), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeSSRTrace UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 },    // scene colour → texture/sampler 0
                   { Stage::Fragment, 0, 20, 1 },    // GB1 → 1
@@ -3086,9 +3115,9 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrTrace(Backend b
         else if (backend == Backend::HLSL)
             // The variant D3D11 actually draws with, moved into its bindable
             // register range (see kSSRHlslPins).
-            out = toCompiled(compileHlslPinned(kSSRTraceFS, Stage::Fragment, kSSRHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, kSSRHlslPins()));
         else
-            out = toCompiled(compile(kSSRTraceFS, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3101,7 +3130,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
         const std::string injected = injectPreamble(kSSRCompositeFS, false, backend == Backend::SpirV);
         Compiled out;
         if (backend == Backend::Metal)
-            out = toCompiled(compileMslPinned(injected, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment,
                 { { Stage::Fragment, 0, 0, static_cast<uint32_t>(kMetalLightingBufferIndex) },
                   { Stage::Fragment, 0, 23, 3 },    // HeResolve UBO → fragment buffer 3
                   { Stage::Fragment, 0, 19, 0 },    // GB0 → 0
@@ -3115,7 +3144,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
                   { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
                   { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
         else
-            out = toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3386,6 +3415,11 @@ void main() {
 // target instead of into a base-colour attachment. All three are generated from
 // this one template rather than kept as constants that drift apart.
 constexpr const char* kDecalFSHead = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oGB0; // alpha-blended, writeMask RGB (metallic in .a stays)
 )";
 constexpr const char* kDecalDepthFetchDecl =
@@ -3413,7 +3447,7 @@ void main() {
     vec2 uv = gl_FragCoord.xy / max(heDecal.vp.xy, vec2(1.0));
     float d = )";
 constexpr const char* kDecalFSBodyPost = R"(;
-    if (d >= 1.0) discard;                       // background
+    if (HE_IS_FAR(d)) discard;                   // background
     vec4 clip = vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * heDecal.params.y,
                      d * heDecal.params.z + heDecal.params.w, 1.0);
     vec4 wp = heDecal.invViewProj * clip;
@@ -3529,7 +3563,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragment(Back
         {
             MslOptions opts;
             opts.framebufferFetchSubpasses = true; // heGBDepth → [[color(3)]]
-            out = toCompiled(compileMslPinned(makeDecalFS(/*sampled=*/false), Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(makeDecalFS(/*sampled=*/false)), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeDecal UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 } },  // decal texture → texture/sampler 0
                 opts));
@@ -3551,14 +3585,14 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentSampl
             // Metal's TWO-PASS fallback has no tile storage to fetch from: the depth
             // is a stored texture like everywhere else. Pinned so a hand-written
             // pipeline can bind it (UBO → buffer 0, decal tex → 0, depth → 1).
-            out = toCompiled(compileMslPinned(src, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(src), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeDecal UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 },    // decal texture → texture/sampler 0
                   { Stage::Fragment, 0, 22, 1 } })); // G-buffer depth → texture/sampler 1
         else if (backend == Backend::HLSL)
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
-            out = toCompiled(compile(src, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3573,16 +3607,16 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentForwa
         if (backend == Backend::Metal)
             // Metal never uses this variant in the engine (it has a G-buffer), but it
             // is cross-compiled anyway so the shared tail cannot rot unnoticed.
-            out = toCompiled(compileMslPinned(src, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(src), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },
                   { Stage::Fragment, 0, 19, 0 },
                   { Stage::Fragment, 0, 22, 1 } }));
         else if (backend == Backend::HLSL)
             // The variant D3D11 and D3D12 actually draw with — pinned into their
             // bindable register range (see kDecalHlslPins).
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
-            out = toCompiled(compile(src, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3605,6 +3639,82 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragment(
     uint64_t sourceHash, const std::string& glsl, Backend backend)
 {
     return fragmentVariant(sourceHash, glsl, backend, /*clustered=*/false);
+}
+
+std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl, bool vulkan)
+{
+    // What reads more than a material's own 2D textures stays classic: texture arrays (their slot is a sampler2DArray),
+    // the landscape weightmap and the RVT (bound per draw from the terrain), the UI backdrop.
+    if (glsl.find("sampler2DArray heTexP") != std::string::npos || glsl.find("heLandscapeWeights") != std::string::npos
+        || glsl.find("heRvtSample(") != std::string::npos || glsl.find("heBackdrop") != std::string::npos)
+        return {};
+    std::string out = glsl;
+    const auto drop = [&out](const std::string& line) {
+        if (const size_t at = out.find(line); at != std::string::npos) out.erase(at, line.size());
+    };
+    drop("layout(set = 0, binding = 2) uniform sampler2D heTex0;\n");
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        drop("layout(set = 0, binding = " + std::to_string(4 + i) + ") uniform sampler2D heTexP" + std::to_string(i) + ";\n");
+    const size_t vpos = out.find("#version");
+    const size_t eol  = vpos == std::string::npos ? std::string::npos : out.find('\n', vpos);
+    if (eol == std::string::npos) return {};
+    static_assert(offsetof(HE::GpuMaterialEntry, textures) == 8 * sizeof(uint32_t), "heBindlessSlot reads textures at word 8");
+    static_assert(sizeof(HE::GpuMaterialEntry) == 80 * sizeof(uint32_t), "heBindlessSlot strides 80 words");
+    // heTex0 is the draw material's base texture, else its mesh's material's (what the classic draw binds at slot 0);
+    // heTexP{k} the material's graph texture k. Slot 0 of the array is white, as an empty classic slot.
+    const auto at = [vulkan](uint32_t vkBinding, uint32_t metalSet, uint32_t metalBinding) {
+        return "set = " + std::to_string(vulkan ? kVkBindlessSet : metalSet) + ", binding = "
+             + std::to_string(vulkan ? vkBinding : metalBinding);
+    };
+    std::string decl =
+        "#extension GL_EXT_nonuniform_qualifier : require\n"
+        "layout(" + at(kVkBindlessTexturesBinding, 1, 0) + ") uniform texture2D heBindlessTextures[];\n"
+        "layout(" + at(kVkBindlessClampBinding, 0, kBindlessClampSamplerBinding) + ") uniform sampler heBindlessClamp;\n"
+        "layout(" + at(kVkBindlessRepeatBinding, 0, kBindlessRepeatSamplerBinding) + ") uniform sampler heBindlessRepeat;\n"
+        "layout(std430, " + at(kVkBindlessTableBinding, 0, kBindlessTableBinding) + ") readonly buffer HeMaterialTable { uint w[]; } heMaterialTable;\n"
+        "layout(push_constant) uniform HeBindlessDraw { uint material; uint meshMaterial; } heBindlessDraw;\n"
+        "uint heBindlessSlot(uint m, uint k) { return heMaterialTable.w[m * 80u + 8u + k]; }\n"
+        "uint heBindlessTex0() { uint t = heBindlessSlot(heBindlessDraw.material, 0u);\n"
+        "    return t != 0u ? t : heBindlessSlot(heBindlessDraw.meshMaterial, 0u); }\n"
+        "#define heTex0 sampler2D(heBindlessTextures[nonuniformEXT(heBindlessTex0())], heBindlessClamp)\n";
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        decl += "#define heTexP" + std::to_string(i) + " sampler2D(heBindlessTextures[nonuniformEXT(heBindlessSlot("
+                "heBindlessDraw.material, " + std::to_string(1 + i) + "u))], heBindlessRepeat)\n";
+    out.insert(eol + 1, decl);
+    return out;
+}
+
+std::string MaterialShaderLibrary::shadowMaskSource(const std::string& glsl)
+{
+    // generateFragment emits the mask test as the first discard of main(): "    if (<mask> < <cutoff>) discard;\n".
+    const size_t mainAt = glsl.find("void main() {\n");
+    if (mainAt == std::string::npos) return {};
+    const size_t disc = glsl.find(") discard;\n", mainAt);
+    if (disc == std::string::npos) return {};
+    std::string head = glsl.substr(0, mainAt);
+    // No colour outputs: the shadow pass has no colour target (a declared output with no attachment is a validation warning).
+    for (size_t at; (at = head.find(") out vec4 ")) != std::string::npos; )
+    {
+        const size_t from = head.rfind('\n', at), to = head.find('\n', at);
+        head.erase(from == std::string::npos ? 0 : from + 1, to == std::string::npos ? std::string::npos : to - from);
+    }
+    std::string body = glsl.substr(mainAt, disc + std::string(") discard;\n").size() - mainAt);
+    // The origin prologue (generateFragment: heOrgS, heRel, heOrg) only when the mask reads heRel or heOrg.
+    const size_t pro = body.find("    vec3 heOrgS = ");
+    if (pro != std::string::npos)
+    {
+        const size_t proEnd = body.find("    vec3 heOrg = ", pro);
+        const size_t lineEnd = proEnd == std::string::npos ? std::string::npos : body.find('\n', proEnd);
+        if (lineEnd != std::string::npos)
+        {
+            const std::string rest = body.substr(lineEnd + 1);
+            if (rest.find("heRel") == std::string::npos && rest.find("heOrg") == std::string::npos)
+                body.erase(pro, lineEnd + 1 - pro);
+        }
+    }
+    // The test sits at main()'s top level, so main's own brace is the only one left open; anything else is not a cut we know.
+    if (std::count(body.begin(), body.end(), '{') != std::count(body.begin(), body.end(), '}') + 1) return {};
+    return head + body + "}\n";
 }
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
@@ -3821,6 +3931,17 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             // family take 128 textures a stage (31 was the old argument table's end, which "25-30, the last free ones" above meant).
             pins.push_back({ Stage::Fragment, 0, 62, 31 });
             mslOpts.constexprMipLinearSamplers.push_back({ 0u, 62u });
+        }
+        // Bindless variant (bindlessSource): the two shared samplers take heTex0's and heTexP0's sampler slots 0/1 (the variant
+        // declares neither), the material table fragment buffer 9, the draw's ids (push constant) buffer 10, and set 1, the
+        // texture array, becomes the argument buffer at buffer 8.
+        if (glsl.find("heBindlessTextures") != std::string::npos)
+        {
+            pins.push_back({ Stage::Fragment, 0, kBindlessClampSamplerBinding, 0 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessRepeatSamplerBinding, 1 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessTableBinding, static_cast<uint32_t>(kMetalBindlessTableBufferIndex) });
+            mslOpts.bindlessArgBuffer  = kMetalBindlessArgBufferIndex;
+            mslOpts.pushConstantBuffer = kMetalBindlessDrawBufferIndex;
         }
         // The RVT lookup may read cold (block-compressed) pages on Metal: HE_RVT_COLD declares the three cold arrays and the branch
         // (RvtLookup.h). HE_RVT_COLD=0 leaves it out of the shader (the hot-only A/B, and a Mac without ASTC sampling).
@@ -4157,19 +4278,19 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fogApply(Backend b
     using namespace he::shaderc;
     Compiled out;
     if (backend == Backend::Metal)
-        out = toCompiled(compileMslPinned(fogApplyGlsl(), Stage::Fragment,
+        out = toCompiled(compileMslPinned(withReversedZ(fogApplyGlsl()), Stage::Fragment,
             { { Stage::Fragment, 0, 36, 0 },   // HeFogVol
               { Stage::Fragment, 0, 34, 0 },   // integrated volume (+ sampler 0)
               { Stage::Fragment, 0, 15, 1 },   // sky env cube (+ sampler 1)
               { Stage::Fragment, 0, 39, 2 } })); // scene depth (fetched)
     else if (backend == Backend::GLSL410)
-        out = toCompiled(compile(fogApplyGlslGL(), Stage::Fragment, Target::Glsl410));
+        out = toCompiled(compile(reversedZFor(backend, fogApplyGlslGL()), Stage::Fragment, Target::Glsl410));
     else if (backend == Backend::SpirV)
-        out = toCompiled(compile(fogApplyGlsl(), Stage::Fragment, Target::SpirvBinary));
+        out = toCompiled(compile(withReversedZ(fogApplyGlsl()), Stage::Fragment, Target::SpirvBinary));
     else if (backend == Backend::HLSL)
         // Fullscreen fragment pass: b0 HeFogVol, t0 integrated volume, t1 sky env
         // cube, t2 scene depth.
-        out = toCompiled(compileHlslPinned(fogApplyGlsl(), Stage::Fragment,
+        out = toCompiled(compileHlslPinned(withReversedZ(fogApplyGlsl()), Stage::Fragment,
             { { Stage::Fragment, 0, 36, 0 },   // HeFogVol
               { Stage::Fragment, 0, 34, 0 },   // integrated volume
               { Stage::Fragment, 0, 15, 1 },   // sky env cube

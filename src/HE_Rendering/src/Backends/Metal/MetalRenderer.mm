@@ -12,6 +12,7 @@
 #include <ContentManager/TextureArrayBuild.h> // texture-array payload layout (Thema 158)
 #include <HorizonRendering/ParticleShaderTemplates.h>
 #include <HorizonRendering/ClipSpace.h>       // HE::kMetalClipFix
+#include <HorizonRendering/MaterialScalars.h> // HE::flagMaskedCasters
 #include <HorizonRendering/FarOriginPrecision.h> // HE::setResolveCameraRelative, landscapeCasterDepthBias
 #include <HorizonRendering/GiCasterRange.h>   // HE::GiCasterFilter: which casters enter the GI accel
 #include <HorizonRendering/UnderwaterCausticsShared.h> // shared wave trains for the caustic pass
@@ -490,6 +491,179 @@ vertex float4 vertexShadowInstanced(uint vid [[vertex_id]],
                                     const device float4x4* mvps  [[buffer(5)]])
 {
 	return mvps[iid] * float4(float3(verts[vid].position), 1.0);
+}
+// The same over a GPU cull's {mvp, model} list (a shadow cull that also feeds Masked casters' mask pipelines).
+vertex float4 vertexShadowInstanced2(uint vid [[vertex_id]],
+                                     uint iid [[instance_id]],
+                                     const device VertexIn* verts [[buffer(0)]],
+                                     const device float4x4* mvps  [[buffer(5)]])
+{
+	return mvps[iid * 2u] * float4(float3(verts[vid].position), 1.0);
+}
+
+// GPU-driven culling (gpu-driven step 7): the static mesh entities straight from the GPU scene table (HE::GpuInstance,
+// 144 bytes). instanceCullKernel tests every (instance, view) against the view's six planes, the test of
+// Frustum::intersects, and appends a visible instance to its bucket's slice of the view's list, counting it into the
+// bucket's indexed-indirect arguments. A slot is what the instanced pipeline of the pass reads per instance: `stride`
+// matrices clips[v * stride + j] * model, the third one with last frame's model (prevWorld). Shadow: {lightClip}
+// (vertexShadowInstanced); G-buffer: {raster, identity} = {mvp, model} (vertexMainInstanced); velocity: {jittered,
+// clean, previous viewProj} (velocityVertexInstanced). The draw reads it as it reads a CPU run: [[instance_id]] runs
+// from the bucket's base instance (the slice start).
+struct HeGpuInstance {
+	float4 world[3];
+	float4 prevWorld[3];
+	packed_float3 boundsMin; uint meshId;
+	packed_float3 boundsMax; uint materialId;
+	uint flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
+};
+struct HeCullDims { uint instances; uint buckets; uint views; uint stride; uint mode; uint hizW; uint hizH; uint hizLevels; };
+
+// Step 7d: is the world box possibly visible in front of the Hi-Z pyramid (reversed-Z depth, each texel the farthest
+// = smallest depth under it)? The box's nearest depth against the pyramid's farthest over the box's screen rectangle, at
+// the level where the rectangle spans at most 2 x 2 texels. A box crossing the near plane is visible.
+// The larger side of the box's screen rectangle in pixels; a box crossing the near plane counts as the whole screen.
+static float heScreenExtent(float3 bmin, float3 bmax, float4x4 vp, float2 size)
+{
+	float2 lo = float2(1e30), hi = float2(-1e30);
+	for (uint k = 0; k < 8u; ++k)
+	{
+		const float4 p = vp * float4((k & 1u) ? bmax.x : bmin.x, (k & 2u) ? bmax.y : bmin.y, (k & 4u) ? bmax.z : bmin.z, 1.0);
+		if (p.w <= 1e-5) return max(size.x, size.y);
+		lo = min(lo, p.xy / p.w); hi = max(hi, p.xy / p.w);
+	}
+	const float2 e = (clamp(hi, -1.0, 1.0) - clamp(lo, -1.0, 1.0)) * 0.5 * size;
+	return max(e.x, e.y);
+}
+
+static bool heHizVisible(float3 bmin, float3 bmax, float4x4 vp, texture2d<float, access::read> hiz, constant HeCullDims& d)
+{
+
+	float2 lo = float2(1e30), hi = float2(-1e30);
+	float  zNear = 0.0;
+	for (uint k = 0; k < 8u; ++k)
+	{
+		const float3 c = float3((k & 1u) ? bmax.x : bmin.x, (k & 2u) ? bmax.y : bmin.y, (k & 4u) ? bmax.z : bmin.z);
+		const float4 p = vp * float4(c, 1.0);
+		if (p.w <= 1e-5) return true;
+		const float3 n = p.xyz / p.w;
+		lo = min(lo, n.xy); hi = max(hi, n.xy); zNear = max(zNear, n.z);
+	}
+	const float2 size = float2(float(d.hizW), float(d.hizH));
+	// NDC y up, texture rows down; one pixel of margin on each side, as OcclusionCuller keeps.
+	const float2 p0 = clamp(float2(lo.x * 0.5 + 0.5, 0.5 - hi.y * 0.5) * size - 1.0, 0.0, size);
+	const float2 p1 = clamp(float2(hi.x * 0.5 + 0.5, 0.5 - lo.y * 0.5) * size + 1.0, 0.0, size);
+	const float ext = max(p1.x - p0.x, p1.y - p0.y);
+	const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), d.hizLevels - 1u);
+	const uint2 dim = uint2(max(d.hizW >> L, 1u), max(d.hizH >> L, 1u));
+	const uint2 t0  = min(uint2(p0) >> L, dim - 1u);
+	const uint2 t1  = min(uint2(min(p1, size - 1.0)) >> L, dim - 1u);
+	float farthest = 1.0;
+	for (uint y = t0.y; y <= t1.y; ++y)
+		for (uint x = t0.x; x <= t1.x; ++x) farthest = min(farthest, hiz.read(uint2(x, y), L).r);
+	return zNear >= farthest;
+}
+
+kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]],
+                             const device uint*          bucketOf [[buffer(1)]],
+                             const device float4*        planes  [[buffer(2)]],
+                             device atomic_uint*         args    [[buffer(3)]],
+                             device float4x4*            outMvp  [[buffer(4)]],
+                             constant HeCullDims&        dims    [[buffer(5)]],
+                             const device float4x4*      clips   [[buffer(6)]],
+                             device uint*                vis     [[buffer(7)]],
+                             texture2d<float, access::read> hiz  [[texture(0)]],
+                             uint gid [[thread_position_in_grid]])
+{
+	// One thread per instance, every view in turn (the instance is read once, not once per view). No early return: the
+	// SIMD group appends together below (one atomic per bucket and group, not per instance; a scene of a few meshes
+	// otherwise sends every thread at the same two counters).
+	const bool inRange = gid < dims.instances;
+	const uint i = inRange ? gid : 0u;
+	const uint bucket = inRange ? bucketOf[i] : 0xFFFFFFFFu;
+	const HeGpuInstance o = inst[i];
+	const float4x4 model = transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0)));
+	const float4x4 prevModel = transpose(float4x4(o.prevWorld[0], o.prevWorld[1], o.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0)));
+	for (uint v = 0; v < dims.views; ++v)
+	{
+		uint b = bucket;
+		if (b != 0xFFFFFFFFu)
+		{
+			if ((o.flags & 4u) != 0u)   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
+			{
+				const float3 c = (float3(o.boundsMin) + float3(o.boundsMax)) * 0.5f;
+				const float3 e = (float3(o.boundsMax) - float3(o.boundsMin)) * 0.5f;
+				for (uint p = 0; p < 6u; ++p)
+				{
+					const float4 pl = planes[v * 6u + p];
+					const float  r  = e.x * fabs(pl.x) + e.y * fabs(pl.y) + e.z * fabs(pl.z);
+					if (dot(pl.xyz, c) + pl.w < -r) { b = 0xFFFFFFFFu; break; }
+				}
+			}
+			// Step 7d, one view. Mode 1: what was visible last frame (drawn depth-only, the occluders of the pyramid).
+			// Mode 2: everything in the frustum against the pyramid; the answer is next frame's mode 1.
+			// Only boxes of at least a twentieth of the screen are worth a depth draw as occluders: the pyramid of a field of
+			// small objects costs a second geometry pass and hides little. Phase 2 tests everything all the same.
+			if (dims.mode == 1u && b != 0xFFFFFFFFu
+			    && (vis[i] == 0u || (o.flags & 4u) == 0u
+			        || heScreenExtent(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride],
+			                          float2(float(dims.hizW), float(dims.hizH))) < 0.05 * float(max(dims.hizW, dims.hizH))))
+				b = 0xFFFFFFFFu;
+			if (dims.mode == 2u)
+			{
+				if (b != 0xFFFFFFFFu && (o.flags & 4u) != 0u
+				    && !heHizVisible(float3(o.boundsMin), float3(o.boundsMax), clips[v * dims.stride], hiz, dims))
+					b = 0xFFFFFFFFu;
+				vis[i] = b != 0xFFFFFFFFu ? 1u : 0u;
+			}
+		}
+		// Key = (view, bucket) of a visible instance. Each round takes the first remaining key of the group: its lanes count
+		// themselves, one lane adds the total to the bucket's instanceCount, everyone writes at base + its rank.
+		// args: five uints per (view, bucket), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}.
+		const uint key = b == 0xFFFFFFFFu ? 0xFFFFFFFFu : v * dims.buckets + b;
+		bool pending = key != 0xFFFFFFFFu;
+		while (simd_any(pending))
+		{
+			// Every lane runs every round (the loop condition is uniform), so the shuffles see all lanes.
+			const ushort leadLane = ushort(ctz(uint64_t(simd_ballot(pending))));
+			const uint   lead     = simd_shuffle(key, leadLane);
+			const bool   mine     = pending && key == lead;
+			const uint   rank     = simd_prefix_exclusive_sum(mine ? 1u : 0u);
+			const uint   n        = simd_sum(mine ? 1u : 0u);
+			uint first = 0u;
+			if (mine && rank == 0u) first = atomic_fetch_add_explicit(&args[lead * 5u + 1u], n, memory_order_relaxed);
+			first = simd_shuffle(first, leadLane);   // the leader is the lowest pending lane, so it also holds rank 0
+			if (mine)
+			{
+				const uint base = atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed);
+				const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
+				for (uint j = 0; j < dims.stride; ++j) outMvp[slot + j] = clips[v * dims.stride + j] * (j == 2u ? prevModel : model);
+				pending = false;
+			}
+		}
+	}
+}
+
+// The Hi-Z pyramid (step 7d): level 0 is the depth as it is, each further level the farthest (smallest, reversed-Z)
+// of the 2 x 2 under it, and of the extra row/column a level of odd size leaves at its edge.
+kernel void hizCopyKernel(depth2d<float, access::read>   src [[texture(0)]],
+                          texture2d<float, access::write> dst [[texture(1)]],
+                          uint2 gid [[thread_position_in_grid]])
+{
+	if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) return;
+	dst.write(float4(src.read(gid)), gid);
+}
+kernel void hizReduceKernel(texture2d<float, access::read>  src [[texture(0)]],
+                            texture2d<float, access::write> dst [[texture(1)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+	const uint2 dd = uint2(dst.get_width(), dst.get_height()), sd = uint2(src.get_width(), src.get_height());
+	if (gid.x >= dd.x || gid.y >= dd.y) return;
+	const uint2 b = gid * 2u;
+	const uint  nx = (gid.x == dd.x - 1u && (sd.x & 1u)) ? 3u : 2u, ny = (gid.y == dd.y - 1u && (sd.y & 1u)) ? 3u : 2u;
+	float m = 1.0;
+	for (uint y = 0; y < ny; ++y)
+		for (uint x = 0; x < nx; ++x) m = min(m, src.read(min(b + uint2(x, y), sd - 1u)).r);
+	dst.write(float4(m), gid);
 }
 
 // Linear blend-skinning vertex shader. Bone matrices arrive in a dedicated buffer
@@ -1351,6 +1525,19 @@ vertex VelOut velocityVertex(uint vid [[vertex_id]],
 	return o;
 }
 
+// The GPU-culled twin (gpu-driven step 7c): the three matrices per instance at buffer 5, written by instanceCullKernel.
+vertex VelOut velocityVertexInstanced(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                      const device VertexIn* verts [[buffer(0)]],
+                                      const device VelocityUniforms* inst [[buffer(5)]])
+{
+	const float4 p = float4(float3(verts[vid].position), 1.0);
+	VelOut o;
+	o.position = inst[iid].mvpJitter * p;
+	o.clipNow  = inst[iid].mvpNow  * p;
+	o.clipPrev = inst[iid].mvpPrev * p;
+	return o;
+}
+
 // Screen-space motion in TEXTURE-UV units, so the resolve can subtract it from
 // its own uv without knowing anything about clip space or the y flip.
 fragment float2 velocityFragment(VelOut in [[stage_in]])
@@ -1653,11 +1840,10 @@ fragment float4 blurFragment(FSOut in [[stage_in]],
 // Mirrors the GL kDofCocFS / kDofBlurFS / kDofCompositeFS 1:1 — see the GL
 // backend for the algorithm write-up (CoC-weighted scatter-as-gather, near
 // spills over far, far never over near, alpha = gathered blurriness). Depth is
-// the Depth32Float scene target, bound as depth2d. The scene raster uses the
-// UNFIXED GL projection (see ssaoDepthPosFragment), so the stored value already
-// IS the GL-convention ndc z — no 0..1 → -1..1 remap here, unlike the GL
-// backend, whose depth texture holds window z. (The first build remapped and
-// read every distance at half its true value.)
+// the Depth32Float scene target, bound as depth2d, holding the reversed-Z ndc z
+// (near 1, far 0). The linear depth comes from the raster projection's own
+// entries (proj.y / (d + proj.x) holds for any depth convention), so there is
+// no remap here, unlike the GL backend, whose depth texture holds window z.
 static const char* kDofMSL = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
@@ -1685,7 +1871,7 @@ struct DofParams
 
 static float dofLinearDepth(float d, float2 proj)
 {
-	return proj.y / (d + proj.x);   // d is already GL ndc z (see above)
+	return proj.y / (d + proj.x);   // d is the raster's ndc z, proj its entries (see above)
 }
 static float dofSignedRadius(float linearDepth, float4 params)
 {
@@ -1769,7 +1955,7 @@ fragment float4 dofCompositeFragment(FSOut in [[stage_in]],
 // Mirrors the GL kMbVelocityFS / kMbBlurFS 1:1 — see the GL backend for the
 // write-up (camera reprojection from depth → velocity in pixels → taps along
 // it, still taps weighted down). Two conventions differ and live here: the
-// depth is already GL ndc z (no ·2-1, same as kDofMSL), and Metal's uv origin
+// depth is the raster's reversed-Z ndc z (no ·2-1, same as kDofMSL), and Metal's uv origin
 // is top-left, so ndc.y = 1 - 2·uv.y going in and the velocity's y flips sign
 // coming out — a yaw must streak horizontally on both backends, a pitch
 // vertically.
@@ -1780,7 +1966,7 @@ fragment float4 dofCompositeFragment(FSOut in [[stage_in]],
 // @TRAINS@) give the surface's curvature there, and 1/|det| of the light's
 // surface->floor mapping is how much it is squeezed. Since Thema 205 Schritt 2 the light
 // is redistributed (scene * (1 - a) + rgb) and fades out by depth; see the GL twin.
-// Metal depth is already GL ndc z (same convention as mbVelocityFragment above).
+// Metal depth is the reversed-Z ndc z (near 1, far 0), inverted with the raster matrix (as in mbVelocityFragment above).
 //
 // The same pass carries the depth fog (Thema 185 Schritt 2: a separate alpha-blended pass
 // on the D3D/Vulkan backends, see HlslSources.h kUnderwaterFogHLSL), folded in AFTER the
@@ -1918,7 +2104,7 @@ fragment float4 ucFragment(FSOut in [[stage_in]],
 	float3 P  = wp.xyz / max(wp.w, 1e-8);
 	float3 dPx = dfdx(P);                                       // before any early-out: derivatives are
 	float3 dPy = dfdy(P);                                       // undefined after divergent flow
-	float4 net = causticLight(u, P, dPx, dPy, d < 1.0);               // the sky has no floor to catch the net
+	float4 net = causticLight(u, P, dPx, dPy, d > 0.0);               // the sky (reversed-Z far, 0) has no floor to catch the net
 	float3 lit = sc * (1.0 - net.a) + net.rgb;                         // the D3D/Vulkan blend, ONE / INV_SRC_ALPHA
 
 	// The fog (twin of kUnderwaterFogHLSL): Beer-Lambert over the part of the camera->P ray
@@ -1931,10 +2117,10 @@ fragment float4 ucFragment(FSOut in [[stage_in]],
 	float  surfaceY = u.camSurface.w;
 	bool   camBelow = camPos.y < surfaceY;
 	bool   pBelow   = P.y < surfaceY;
-	// This pixel's point on the near plane (d = 0 through the same mapping): a DRY camera (the
+	// This pixel's point on the near plane (d = 1 through the same mapping, reversed-Z): a DRY camera (the
 	// waterline band, Thema 185 Schritt 5) fogs only where the near plane sliced the water sheet
 	// off, never what lies under the translucent surface (see kUnderwaterFogHLSL).
-	float4 wn = u.invViewProj * float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, 0.0, 1.0);
+	float4 wn = u.invViewProj * float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, 1.0, 1.0);
 	bool   nearBelow = wn.y / max(wn.w, 1e-8) < surfaceY;
 	float  segment;
 	if (camBelow == pBelow)
@@ -2089,9 +2275,8 @@ vertex SSAOOut ssaoVertex(uint vid [[vertex_id]])
 // Deferred (plan P5): reconstruct the view-space position from the G-buffer
 // depth instead of re-rasterizing the scene — the whole extract/cull/sort +
 // geometry pre-pass disappears when the G-buffer exists this frame. Stored
-// depth is the GL-convention ndc z (the scene raster uses the unfixed
-// projection), so invProj is the plain inverse of the GL projection; uv origin
-// is top-left → ndc.y flips.
+// depth is the reversed-Z ndc z (near 1, far 0: CameraRasterProj), so invProj
+// is the inverse of that projection; uv origin is top-left → ndc.y flips.
 struct SSAODepthPosParams { float4x4 invProj; };
 fragment float4 ssaoDepthPosFragment(SSAOOut in [[stage_in]],
                                      texture2d<float> depthTex [[texture(0)]],
@@ -2099,7 +2284,7 @@ fragment float4 ssaoDepthPosFragment(SSAOOut in [[stage_in]],
                                      constant SSAODepthPosParams& P [[buffer(0)]])
 {
 	float d = depthTex.sample(smp, in.uv).r;
-	if (d >= 1.0) return float4(0.0);              // background → a = 0
+	if (d <= 0.0) return float4(0.0);              // background (reversed-Z far) → a = 0
 	float4 clip = float4(in.uv.x * 2.0 - 1.0, 1.0 - 2.0 * in.uv.y, d, 1.0);
 	float4 v = P.invProj * clip;
 	return float4(v.xyz / max(v.w, 1e-8), 1.0);    // a = 1 → valid geometry
@@ -3205,7 +3390,7 @@ kernel void giReflRay(uint2 gid [[thread_position_in_grid]],
 	// Same fade window as the SSR trace (cfg.z*0.7 → cfg.z), so both
 	// reflection sources agree on which surfaces reflect at all.
 	const float roughFade = 1.0 - smoothstep(P.texSize.z * 0.7, P.texSize.z, rough);
-	if (d >= 1.0 || roughFade <= 0.0) // background / above the roughness cutoff
+	if (d <= 0.0 || roughFade <= 0.0) // background (reversed-Z far) / above the roughness cutoff
 	{
 		outRefl.write(float4(0.0), gid);
 		outHistRad.write(float4(0.0), gid);
@@ -4131,7 +4316,7 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 	const float4 g1 = gbAttr.sample(smp, uv);
 	const float rough = clamp(g1.b, 0.0, 1.0);
 	const float roughFade = 1.0 - smoothstep(P.texSize.z * 0.7, P.texSize.z, rough);
-	if (d >= 1.0 || roughFade <= 0.0)
+	if (d <= 0.0 || roughFade <= 0.0)   // background (reversed-Z far)
 	{
 		outRefl.write(float4(0.0), gid);
 		outHistRad.write(float4(0.0), gid);
@@ -4341,7 +4526,7 @@ vertex SkyOut skyVertex(uint vid [[vertex_id]])
 	float x = float((vid & 1) << 2) - 1.0;
 	float y = float((vid & 2) << 1) - 1.0;
 	SkyOut o;
-	o.position = float4(x, y, 1.0, 1.0); // far plane
+	o.position = float4(x, y, 0.0, 1.0); // far plane (reversed-Z: 0)
 	o.ndc      = float2(x, y);
 	return o;
 }
@@ -6437,7 +6622,7 @@ fragment float4 cloudFragment(SkyOut in [[stage_in]],
 }
 
 // Clouds in front of the opaque geometry (MetalRenderer::EncodeFogApplyAndReopen, cloudMode 1).
-// The sky pass only fills the pixels the geometry left at depth 1, so its clouds are a backdrop.
+// The sky pass only fills the pixels the geometry left at the far depth (0, reversed-Z), so its clouds are a backdrop.
 // This draw covers the frame, discards those sky pixels, marches the slab up to each opaque
 // surface at full resolution and outputs (L, T); the blend (ONE, SRC_ALPHA) lays it over the lit
 // scene. Mirrors the uCloudGeoPass branch of kSkyFS's main().
@@ -6448,13 +6633,14 @@ fragment float4 cloudGeoFragment(SkyOut in [[stage_in]],
                                  depth2d<float> sceneDepth [[texture(2)]])
 {
 	const float sd = sceneDepth.read(uint2(in.position.xy));
-	if (sd >= 1.0) discard_fragment();
+	if (sd <= 0.0) discard_fragment();   // reversed-Z far: the sky pass's pixels
 	float4 wp1 = p.invViewProj * float4(in.ndc,  1.0, 1.0);
 	float4 wp0 = p.invViewProj * float4(in.ndc, -1.0, 1.0);
 	float3 dir = normalize(wp1.xyz / wp1.w - wp0.xyz / wp0.w);
-	// invViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj), GL clip z (the depth
-	// buffer's 0..1 is kMetalClipFix of it), so the unprojected point is relative to the camera.
-	float4 ws = p.invViewProj * float4(in.ndc, sd * 2.0 - 1.0, 1.0);
+	// invViewProj is the sky's: the camera's rotation alone (HE::SkyViewProj), GL clip z. The depth
+	// buffer holds reversed-Z (HE::reversedZProjection), whose d is exactly (1 - z_gl) / 2, so
+	// z_gl = 1 - 2d; the unprojected point is relative to the camera.
+	float4 ws = p.invViewProj * float4(in.ndc, 1.0 - 2.0 * sd, 1.0);
 	const float surfaceT = max(length(ws.xyz / ws.w), 1.0e-3);
 	return clouds3DLT(dir, p.cameraPos.xyz, p.sunDir.xyz, p.params.z, p.params.y,
 	                  p.sunColor.xyz, p.wind.xyz, float4(p.drift.xyz, p.shape.x), p.cloud.x, p.cloud.z, p.cloud.y,
@@ -6967,6 +7153,7 @@ struct TPDraw { UnlitUniforms u; void* vbuf; void* ibuf; NSUInteger indexCount; 
                 // start, which is every whole-mesh draw). Trailing + defaulted so
                 // the positional initialisers stay as they are.
                 NSUInteger indexOffset = 0;
+                NSUInteger vbOffset = 0;   // the mesh's place in the geometry pool's vertex buffer (step 5)
                 // Wholly behind the 3D cloud deck (HE::transparentBehindClouds): drawn before the clouds over the geometry.
                 bool behindClouds = false; };
 
@@ -7311,6 +7498,35 @@ void MetalRenderer::Initialize(HE::Window* window)
 	if (m_adapterInfo.vendor.empty()) m_adapterInfo.vendor = "Apple";
 	m_adapterInfo.api    = "Metal";
 	m_adapterInfo.vramMB = static_cast<uint64_t>([device recommendedMaxWorkingSetSize]) / (1024ull * 1024ull);
+	// What the device offers a GPU-driven frame (Thema 384), from Apple's feature-set tables: indirect draws on every
+	// Metal device; indirect command buffers (many draws, count from the GPU) from Apple3 and on every Metal 3 GPU;
+	// mesh shaders on every Metal 3 GPU; 64-bit atomic min/max on textures from Apple8 (macOS only), the full set from Apple9.
+	{
+		const bool metal3 = [device supportsFamily:MTLGPUFamilyMetal3];
+		const bool icb    = [device supportsFamily:MTLGPUFamilyApple3] || metal3;
+		HE::GpuDrivenCaps& g = m_gpuDriven;
+		g.compute            = true;
+		g.drawIndirect       = true;
+		g.multiDrawIndirect  = icb;
+		g.drawIndirectCount  = icb;
+		g.int64AtomicsBuffer = [device supportsFamily:MTLGPUFamilyApple9];
+#if TARGET_OS_OSX
+		g.int64AtomicsImage  = [device supportsFamily:MTLGPUFamilyApple8] || g.int64AtomicsBuffer;
+#else
+		g.int64AtomicsImage  = g.int64AtomicsBuffer;
+#endif
+		g.bindless           = [device argumentBuffersSupport] == MTLArgumentBuffersTier2;
+		g.bindlessTextures   = g.bindless ? 500000u : 0u;   // tier 2: 500 000 textures per argument buffer (Apple's limits table)
+		{
+			const char* e = std::getenv("HE_BINDLESS_MATERIALS");
+			m_bindlessMaterials = g.bindless && e && *e == '1';
+			if (m_bindlessMaterials) HE_LOG_INFO(RHI, "%s", "MetalRenderer: bindless material textures on (HE_BINDLESS_MATERIALS=1)");
+		}
+		g.meshShader         = metal3;
+		g.unifiedMemory      = [device hasUnifiedMemory];
+		g.cpuVisibleVram     = g.unifiedMemory;
+		g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);
+	}
 	{
 		// Every Metal device of this Mac (a MacBook Pro with two GPUs, an eGPU): the list a GPU choice is made from.
 		// Metal exposes no PCI ids, so the vendor's id stands in and the ordinal counts devices of that vendor.
@@ -7370,12 +7586,13 @@ void MetalRenderer::Shutdown()
 
 	for (auto& [id, mesh] : m_meshCache)
 	{
-		if (mesh.vertexBuf) CFBridgingRelease(mesh.vertexBuf);
-		if (mesh.indexBuf)  CFBridgingRelease(mesh.indexBuf);
 		if (mesh.texture)   CFBridgingRelease(mesh.texture);
 		if (mesh.blas)      CFBridgingRelease(mesh.blas);
 	}
 	m_meshCache.clear();
+	if (m_geoVB) { CFBridgingRelease(m_geoVB); m_geoVB = nullptr; }
+	if (m_geoIB) { CFBridgingRelease(m_geoIB); m_geoIB = nullptr; }
+	m_geoPool = HE::GeometryPool{};
 
 	for (auto& [id, smesh] : m_skeletalMeshCache)
 	{
@@ -7482,6 +7699,9 @@ void MetalRenderer::Shutdown()
 	}
 	m_matMailbox.reset();
 	m_materialPipelinePending.clear();
+	// The cross-compile queue: a job still on it holds its own library and the closed box, so it ends harmlessly.
+	if (m_matCrossQueue) { CFBridgingRelease(m_matCrossQueue); m_matCrossQueue = nullptr; }
+	m_bgShaderLib.reset();
 	m_matBuildScheduled = m_matBuildFinished = 0;
 	for (auto& [k, pso] : m_materialPipelineCache) if (pso) CFBridgingRelease(pso);
 	m_materialPipelineCache.clear();
@@ -7526,6 +7746,7 @@ void MetalRenderer::Shutdown()
 	m_fsr1Tried = false;   // a later init may build them again
 	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
+	if (m_velocityInstPipeline) { CFBridgingRelease(m_velocityInstPipeline); m_velocityInstPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
 	DestroyTaaTargets();
@@ -7543,13 +7764,9 @@ void MetalRenderer::Shutdown()
 		m_landscapePassTried[k] = false;
 	}
 	if (m_giLandMesh.blas)      CFBridgingRelease(m_giLandMesh.blas);
-	if (m_giLandMesh.vertexBuf) CFBridgingRelease(m_giLandMesh.vertexBuf);
-	if (m_giLandMesh.indexBuf)  CFBridgingRelease(m_giLandMesh.indexBuf);
 	m_giLandMesh = GpuMesh{};
 	m_giLandMeshVersion = 0;
 	if (m_giLandFarMesh.blas)      CFBridgingRelease(m_giLandFarMesh.blas);
-	if (m_giLandFarMesh.vertexBuf) CFBridgingRelease(m_giLandFarMesh.vertexBuf);
-	if (m_giLandFarMesh.indexBuf)  CFBridgingRelease(m_giLandFarMesh.indexBuf);
 	m_giLandFarMesh = GpuMesh{};
 	m_giLandFarVersion = m_giLandFarHole = 0;
 	if (m_uiBackdrop) { CFBridgingRelease(m_uiBackdrop); m_uiBackdrop = nullptr; }
@@ -7601,8 +7818,15 @@ void MetalRenderer::Shutdown()
 	if (m_particleDrawPipeline) { CFBridgingRelease(m_particleDrawPipeline); m_particleDrawPipeline = nullptr; }
 	if (m_particleBuffer)       { CFBridgingRelease(m_particleBuffer);       m_particleBuffer = nullptr; }
 	if (m_sceneDepthState) { CFBridgingRelease(m_sceneDepthState); m_sceneDepthState = nullptr; }
+	if (m_shadowDepthState) { CFBridgingRelease(m_shadowDepthState); m_shadowDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
+	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
+	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
+	ReleaseHiZ();
+	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
+	if (m_hizReducePso) { CFBridgingRelease(m_hizReducePso); m_hizReducePso = nullptr; }
+	if (m_hizDummy)     { CFBridgingRelease(m_hizDummy);     m_hizDummy     = nullptr; }
 	if (m_shadowDepthTex)  { CFBridgingRelease(m_shadowDepthTex);  m_shadowDepthTex = nullptr; }
 	if (m_localShadowTex)  { CFBridgingRelease(m_localShadowTex);  m_localShadowTex = nullptr; }
 	if (m_noDepthState)    { CFBridgingRelease(m_noDepthState);    m_noDepthState = nullptr; }
@@ -7620,6 +7844,7 @@ void MetalRenderer::Shutdown()
 	if (m_debugLinePipeline) { CFBridgingRelease(m_debugLinePipeline); m_debugLinePipeline = nullptr; }
 	ReleaseRibbonBuffers();
 	ReleaseUploadRing();
+	ReleaseGpuScene();
 
 	if (m_imguiPassDescriptor) { CFBridgingRelease(m_imguiPassDescriptor); m_imguiPassDescriptor = nullptr; }
 	if (m_commandQueue)        { CFBridgingRelease(m_commandQueue);        m_commandQueue = nullptr; }
@@ -7717,16 +7942,12 @@ void MetalRenderer::EncodeDebugLines(void* renderEncoderPtr, const glm::mat4& vi
 			*ptr++ = l.color.r; *ptr++ = l.color.g; *ptr++ = l.color.b;
 		}
 
-		// The SAME clip convention as the scene pass, which is the UNfixed GL
-		// projection (u.mvp = viewProj * transform; the stored depth is the GL
-		// ndc z, see the deferred resolve and ssaoDepthPosFragment). With
-		// kMetalClipFix applied here and not there, a line's depth was
-		// 0.5·z + 0.5 against geometry at z — farther than everything, so a
-		// depth-tested line only ever showed against the sky: the ground grid
-		// vanished over the floor, the MCP camera frustums and the collaboration
-		// rings in front of a mesh were simply not there (Thema 74, Schritt 4).
-		// The price is the scene's own: geometry closer than ~2× the near plane
-		// clips, and so do lines.
+		// The SAME clip convention as the scene pass (the caller hands
+		// CameraRasterViewProj, reversed-Z). A line on another convention than
+		// the depth it is tested against only ever shows against the sky: the
+		// ground grid vanished over the floor, the MCP camera frustums and the
+		// collaboration rings in front of a mesh were simply not there
+		// (Thema 74, Schritt 4).
 		glm::mat4 vp = viewProj;
 
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_debugLinePipeline];
@@ -7899,6 +8120,291 @@ void MetalRenderer::ReleaseUploadRing()
 		if (b) CFBridgingRelease(b);
 	m_uploadRingBufs.clear();
 	m_uploadRing = std::make_shared<HE::FrameUploadRing>();
+}
+
+void MetalRenderer::UploadGpuScene(void* cmdBufPtr)
+{
+	HE_PROFILE_SCOPE_N("Metal::GpuScene");
+	id<MTLDevice>        device = (__bridge id<MTLDevice>)m_device;
+	id<MTLCommandBuffer> cb     = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	if (!device || !cb) return;
+	m_gpuScene.update(m_renderWorld);
+	m_gpuSceneWalk = m_renderWorld.walkSerial;
+	if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+		HE_LOG_ERROR(RHI, "MetalRenderer: the GPU scene tables differ from a fresh build (walk %llu)",
+		             static_cast<unsigned long long>(m_renderWorld.walkSerial));
+	// The mesh table: where each mesh the scene names sits in the geometry pool. Only what is cached (uploaded), so
+	// this never loads a mesh; the rest stays pending until a draw has uploaded it.
+	const HE::GpuSceneMirror::MeshLookup cached = [this](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
+		const auto it = m_meshCache.find(id);
+		if (it == m_meshCache.end() || !it->second.geo.valid()) return false;
+		e.firstIndex = it->second.geo.firstIndex();
+		e.indexCount = static_cast<uint32_t>(it->second.indexCount);
+		e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+		if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
+			if (material != HE::UUID{} && !m_contentManager->isLoaded(material)) material = HE::UUID{};
+			coming = material == HE::UUID{} && (m->materialId != HE::UUID{} || !m->materialPath.empty());
+		}
+		return true;
+	};
+	m_gpuScene.resolveMeshes(cached);
+	if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+		HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU mesh table differs from the mesh cache");
+	// The material table: what each material the tables name is, from the resident assets (nothing loads).
+	if (m_contentManager)
+	{
+		const HE::GpuSceneMirror::MaterialLookup mats = HE::contentMaterialLookup(*m_contentManager);
+		m_gpuScene.resolveMaterials(mats);
+		if (m_extractor.verify() && !m_gpuScene.materialsMatch(mats))
+			HE_LOG_ERROR(RHI, "%s", "MetalRenderer: the GPU material table differs from the material assets");
+		if (m_bindlessMaterials) UpdateBindlessTextures();
+	}
+	id<MTLBlitCommandEncoder> blit = nil;
+	size_t moved = 0;
+	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+	{
+		const auto   table = static_cast<HE::GpuSceneMirror::Table>(t);
+		const size_t need  = m_gpuScene.bytes(table);
+		if (need == 0) continue;
+		// A table that outgrew its buffer gets a bigger one, filled whole.
+		bool whole = false;
+		if (need > m_gpuSceneCap[t] || !m_gpuSceneBufs[t])
+		{
+			if (m_gpuSceneBufs[t]) CFBridgingRelease(m_gpuSceneBufs[t]);
+			const size_t cap = std::max<size_t>(need + need / 2, 64 * 1024);
+			id<MTLBuffer> b = [device newBufferWithLength:cap options:MTLResourceStorageModePrivate];
+			m_gpuSceneBufs[t] = b ? (void*)CFBridgingRetain(b) : nullptr;
+			m_gpuSceneCap[t]  = b ? cap : 0;
+			if (!b) continue;
+			b.label = t == 0 ? @"HE GPU scene instances" : t == 1 ? @"HE GPU scene params" : t == 2 ? @"HE GPU scene sections" : t == 3 ? @"HE GPU scene extras" : t == 4 ? @"HE GPU scene meshes" : @"HE GPU scene materials";
+			whole = true;
+		}
+		id<MTLBuffer>  dst = (__bridge id<MTLBuffer>)m_gpuSceneBufs[t];
+		const uint8_t* src = static_cast<const uint8_t*>(m_gpuScene.data(table));
+		const auto copy = [&](size_t offset, size_t bytes) {
+			void*  ring = nullptr;
+			size_t ringOffset = 0;
+			if (!UploadTransientBytes(src + offset, bytes, ring, ringOffset)) return;
+			if (!blit) blit = [cb blitCommandEncoder];
+			[blit copyFromBuffer:(__bridge id<MTLBuffer>)ring sourceOffset:ringOffset
+			            toBuffer:dst destinationOffset:offset size:bytes];
+			moved += bytes;
+		};
+		if (whole) copy(0, need);
+		else
+			for (const HE::GpuSceneMirror::Range& r : m_gpuScene.dirtyRanges(table)) copy(r.offset, r.bytes);
+	}
+	if (blit) [blit endEncoding];
+	meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+}
+
+void* MetalRenderer::EncodeInstanceCull(void* cmdBufPtr, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+                                        const std::vector<glm::mat4>& clips, uint32_t stride, const char* timerName,
+                                        const char* what, uint32_t ring, uint32_t mode)
+{
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+	const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
+	gc.curOut = nullptr;
+	if (!m_instanceCullPso || !gc.gpuBucketOf || B == 0 || V == 0 || nPrefix == 0 || ring >= GpuCullBuckets::kRings) return nullptr;
+	if (mode != 0 && (V != 1 || !gc.visBuf || !m_hizTex)) return nullptr;
+	const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+	// A fresh shared buffer per frame for the arguments (V*B*20 bytes: the counts start at 0 each frame).
+	id<MTLBuffer> gpuArgs = [device newBufferWithLength:std::max<size_t>(size_t(V) * B * 20, 20) options:MTLResourceStorageModeShared];
+	if (!gpuArgs) return nullptr;
+	uint32_t* a = static_cast<uint32_t*>(gpuArgs.contents);
+	uint32_t base = 0;
+	for (uint32_t b = 0; b < B; ++b)
+	{
+		const HE::GpuMeshEntry& me = meshes[gc.bucketMesh[b]];
+		for (uint32_t v = 0; v < V; ++v)
+		{
+			uint32_t* x = a + (size_t(v) * B + b) * 5;
+			x[0] = me.indexCount; x[1] = 0; x[2] = me.firstIndex; x[3] = static_cast<uint32_t>(me.baseVertex); x[4] = base;
+		}
+		base += gc.bucketCount[b];
+	}
+	std::vector<glm::vec4> planes(size_t(V) * 6);
+	for (uint32_t v = 0; v < V; ++v)
+	{
+		const Frustum fr = Frustum::fromViewProj(cullViewProj[v]);
+		for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
+	}
+	void* planeBuf = nullptr; size_t planeOff = 0;
+	void* clipBuf  = nullptr; size_t clipOff  = 0;
+	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)
+	    || !UploadTransientBytes(clips.data(), clips.size() * sizeof(glm::mat4), clipBuf, clipOff))
+		return nullptr;
+	// The kernel's output lives in buffers of its own, GPU-only, three in turn per ring (one ring per pass that culls
+	// these buckets, three frames in flight): a GPU write into the shared upload ring would make every later pass of the
+	// frame that reads any slice of that chunk wait for the kernel.
+	const size_t outLen = std::max<size_t>(size_t(V) * nPrefix * stride * sizeof(glm::mat4), 64);
+	const uint32_t slot = ring * 3 + gc.outSlot[ring];
+	void*& ob = gc.outBuf[slot];
+	if (ob && gc.outCap[slot] < outLen) { CFBridgingRelease(ob); ob = nullptr; }
+	if (!ob)
+	{
+		id<MTLBuffer> nb = [device newBufferWithLength:outLen options:MTLResourceStorageModePrivate];
+		if (nb) { nb.label = @"HE instance cull list"; ob = (void*)CFBridgingRetain(nb); gc.outCap[slot] = outLen; }
+	}
+	if (!ob) return nullptr;
+	gc.curOut  = ob;
+	gc.outSlot[ring] = (gc.outSlot[ring] + 1) % 3;
+
+	struct { uint32_t instances, buckets, views, stride, mode, hizW, hizH, hizLevels; } dims{
+		nPrefix, B, V, stride, mode, m_hizW, m_hizH, m_hizLevels };
+	// Its own GPU timer bucket in a detailed capture, like the fog's compute passes.
+	MTLComputePassDescriptor* cpd = [MTLComputePassDescriptor computePassDescriptor];
+	if (m_ft.stage && m_ft.sampleBuf)
+		if (@available(macOS 11.0, *))
+		{
+			const uint32_t t = ftBeginMulti(timerName);
+			if (t != kInvalidSlot)
+			{
+				MTLComputePassSampleBufferAttachmentDescriptor* sa = cpd.sampleBufferAttachments[0];
+				sa.sampleBuffer              = (__bridge id<MTLCounterSampleBuffer>)m_ft.sampleBuf;
+				sa.startOfEncoderSampleIndex = t;
+				sa.endOfEncoderSampleIndex   = t + 1;
+			}
+		}
+	id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoderWithDescriptor:cpd];
+	id<MTLComputePipelineState> pso = (__bridge id<MTLComputePipelineState>)m_instanceCullPso;
+	[ce setComputePipelineState:pso];
+	[ce setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:0];
+	[ce setBuffer:(__bridge id<MTLBuffer>)gc.gpuBucketOf offset:0 atIndex:1];
+	[ce setBuffer:(__bridge id<MTLBuffer>)planeBuf offset:planeOff atIndex:2];
+	[ce setBuffer:gpuArgs offset:0 atIndex:3];
+	[ce setBuffer:(__bridge id<MTLBuffer>)ob offset:0 atIndex:4];
+	[ce setBytes:&dims length:sizeof(dims) atIndex:5];
+	[ce setBuffer:(__bridge id<MTLBuffer>)clipBuf offset:clipOff atIndex:6];
+	// Mode 0 reads neither: bound to something valid all the same.
+	[ce setBuffer:gc.visBuf ? (__bridge id<MTLBuffer>)gc.visBuf : gpuArgs offset:0 atIndex:7];
+	[ce setTexture:(__bridge id<MTLTexture>)(m_hizTex ? m_hizTex : m_hizDummy) atIndex:0];
+	const NSUInteger tg = std::min<NSUInteger>(pso.maxTotalThreadsPerThreadgroup, 256);
+	[ce dispatchThreads:MTLSizeMake(NSUInteger(nPrefix), 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+	[ce endEncoding];
+	// HE_GPU_CULL_VERIFY: the kernel's visible count per view against the CPU culler's, once the frame is done.
+	static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+	if (verify)
+	{
+		std::vector<uint32_t> expect(V, 0);
+		for (uint32_t v = 0; v < V; ++v)
+		{
+			std::vector<uint8_t> vis;
+			CullObjects(cullViewProj[v], vis);
+			for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++expect[v];
+		}
+		const uint64_t frame = gc.verifyFrame[ring]++;
+		const std::string label = what;
+		[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer>) {
+			const uint32_t* r = static_cast<const uint32_t*>(gpuArgs.contents);
+			for (uint32_t v = 0; v < V; ++v)
+			{
+				uint32_t got = 0;
+				for (uint32_t b = 0; b < B; ++b) got += r[(size_t(v) * B + b) * 5 + 1];
+				// Mode 1 draws a subset, mode 2 removes the occluded: at most the frustum's count, never more.
+				const bool bad = mode == 0 ? got != expect[v] : got > expect[v];
+				if (bad || frame % 120 == 0)
+					HE_LOG_INFO(RHI, "MetalRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s%s",
+					            static_cast<unsigned long long>(frame), label.c_str(), v, got, expect[v],
+					            mode == 0 ? "" : " (frustum; Hi-Z culls the rest)", bad ? "  MISMATCH" : "");
+			}
+		}];
+	}
+	return (void*)CFBridgingRetain(gpuArgs);
+}
+
+void MetalRenderer::GpuCullBuckets::release()
+{
+	if (gpuBucketOf) CFBridgingRelease(gpuBucketOf);
+	for (void* b : outBuf) if (b) CFBridgingRelease(b);
+	if (visBuf) CFBridgingRelease(visBuf);
+	*this = GpuCullBuckets{};
+}
+
+void MetalRenderer::ReleaseGpuScene()
+{
+	for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+	{
+		if (m_gpuSceneBufs[t]) CFBridgingRelease(m_gpuSceneBufs[t]);
+		m_gpuSceneBufs[t] = nullptr;
+		m_gpuSceneCap[t]  = 0;
+	}
+	m_gpuScene = HE::GpuSceneMirror{};
+	m_shadowGpu.release();
+	m_cameraGpu.release();
+	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
+	if (m_cameraGpuSecArgs) { CFBridgingRelease(m_cameraGpuSecArgs); m_cameraGpuSecArgs = nullptr; }
+	if (m_bindlessMaterials)
+		HE_LOG_INFO(RHI, "MetalRenderer: %llu draws took the bindless material variant", static_cast<unsigned long long>(m_bindlessDraws));
+	if (m_bindlessArgBuf) CFBridgingRelease(m_bindlessArgBuf);
+	m_bindlessArgBuf = nullptr;
+	m_bindlessArgCap = 0;
+	m_bindlessTex.clear();
+	for (auto& [b, n] : m_bindlessRetired) CFBridgingRelease(b);
+	m_bindlessRetired.clear();
+}
+
+void MetalRenderer::UpdateBindlessTextures()
+{
+	HE_PROFILE_SCOPE_N("Metal::BindlessTextures");
+	for (auto it = m_bindlessRetired.begin(); it != m_bindlessRetired.end();)
+		if (--it->second <= 0) { CFBridgingRelease(it->first); it = m_bindlessRetired.erase(it); }
+		else ++it;
+	const std::vector<HE::UUID>& uuids = m_gpuScene.textureUuids();
+	const size_t need = std::max<size_t>(uuids.size(), 1);
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	if (need > m_bindlessArgCap || !m_bindlessArgBuf)
+	{
+		// Grown by doubling; the old buffer stays alive for the frames that may still read it.
+		const size_t cap = std::max<size_t>(need * 2, 1024);
+		id<MTLBuffer> b = [device newBufferWithLength:cap * sizeof(MTLResourceID) options:MTLResourceStorageModeShared];
+		if (!b) return;
+		b.label = @"HE bindless material textures";
+		if (m_bindlessArgBuf) m_bindlessRetired.push_back({ m_bindlessArgBuf, 4 });   // frames: more than a drawable pool can keep in flight
+		m_bindlessArgBuf = (void*)CFBridgingRetain(b);
+		m_bindlessArgCap = cap;
+		m_bindlessTex.assign(cap, nullptr);   // every slot written again below
+	}
+	auto* ids = static_cast<MTLResourceID*>([(__bridge id<MTLBuffer>)m_bindlessArgBuf contents]);
+	// shortcut: every slot is looked up each frame (one cache find per texture the scene names); keep a dirty list
+	// from resolveMaterials if a scene names tens of thousands.
+	for (size_t i = 0; i < need; ++i)
+	{
+		// Only what is resident: a texture of an unloaded cell is not brought back for a slot nobody draws with.
+		void* t = i == 0 || !m_contentManager->isLoaded(uuids[i]) ? nullptr : ResolveGraphTexture(uuids[i], {});
+		if (!t) t = m_dummyTexture;   // white, as an empty classic slot
+		if (t == m_bindlessTex[i]) continue;
+		ids[i] = ((__bridge id<MTLTexture>)t).gpuResourceID;
+		m_bindlessTex[i] = t;
+	}
+}
+
+void MetalRenderer::BindBindlessForEncoder(void* encoderPtr)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encoderPtr;
+	using MSL = HE::MaterialShaderLibrary;
+	const size_t n = std::min(m_gpuScene.textureUuids().size(), m_bindlessTex.size());
+	std::vector<id<MTLResource>> used;
+	used.reserve(n + 1);
+	for (size_t i = 0; i < std::max<size_t>(n, 1); ++i)
+		if (m_bindlessTex[i]) used.push_back((__bridge id<MTLTexture>)m_bindlessTex[i]);
+	if (!used.empty())
+		[enc useResources:used.data() count:used.size() usage:MTLResourceUsageRead stages:MTLRenderStageFragment];
+	[enc setFragmentBuffer:(__bridge id<MTLBuffer>)m_bindlessArgBuf offset:0 atIndex:MSL::kMetalBindlessArgBufferIndex];
+	[enc setFragmentBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Materials] offset:0
+	               atIndex:MSL::kMetalBindlessTableBufferIndex];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+	[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:1];
+}
+
+bool MetalRenderer::BindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
+{
+	return m_bindlessMaterials && m_bindlessArgBuf && m_gpuSceneBufs[HE::GpuSceneMirror::Materials]
+	    && m_gpuScene.bindlessDrawIds(material, mesh, ids);
 }
 
 void MetalRenderer::ReleaseRibbonBuffers()
@@ -8134,7 +8640,7 @@ void MetalRenderer::CreateScenePipeline()
 					+ (taaError ? [[taaError localizedDescription] UTF8String] : "unknown"));
 
 			// Velocity: RG16F colour, depth-tested against the depth the G-buffer
-			// pass already wrote (LessEqual, no write) so only visible surfaces
+			// pass already wrote (GreaterEqual, reversed-Z, no write) so only visible surfaces
 			// report motion.
 			MTLRenderPipelineDescriptor* velDesc = [[MTLRenderPipelineDescriptor alloc] init];
 			velDesc.vertexFunction   = [taaLib newFunctionWithName:@"velocityVertex"];
@@ -8147,6 +8653,9 @@ void MetalRenderer::CreateScenePipeline()
 				throw std::runtime_error(std::string("MetalRenderer: velocity pipeline creation failed: ")
 					+ (taaError ? [[taaError localizedDescription] UTF8String] : "unknown"));
 			m_velocityPipeline = (void*)CFBridgingRetain(velPso);
+			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexInstanced"];
+			if (id<MTLRenderPipelineState> vi = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
+				m_velocityInstPipeline = (void*)CFBridgingRetain(vi);   // optional: without it velocity stays on the CPU list
 
 			// Temporal resolve: LDR in, LDR out, no depth (its own pass).
 			MTLRenderPipelineDescriptor* taaDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -8363,20 +8872,24 @@ void MetalRenderer::CreateScenePipeline()
 				+ (skyError ? [[skyError localizedDescription] UTF8String] : "unknown"));
 		m_skyLutPipeline = (void*)CFBridgingRetain(lutPso);
 
+		// Reversed-Z (Thema 384 Schritt 3): every camera pass rasterises with HE::reversedZProjection, near = 1, far = 0, cleared to
+		// 0 — so nearer is GREATER. Shadow maps keep the standard 0..1 (kMetalClipFix): an orthographic cascade gains nothing.
 		MTLDepthStencilDescriptor* depthDesc = [[MTLDepthStencilDescriptor alloc] init];
-		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		depthDesc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
 		depthDesc.depthWriteEnabled    = YES;
 		m_sceneDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
+		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		m_shadowDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
 		// Overlay (ImGui) draws on top of everything — no depth test/write.
 		depthDesc.depthCompareFunction = MTLCompareFunctionAlways;
 		depthDesc.depthWriteEnabled    = NO;
 		m_noDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
-		// Sky drawn LAST: depth-test == far (LessEqual vs the z=1 fullscreen tri),
-		// no write — the sky shader only runs on the background pixels the scene
-		// didn't cover, not behind solid geometry.
-		depthDesc.depthCompareFunction = MTLCompareFunctionLessEqual;
+		// Sky drawn LAST: depth-test == far (GreaterEqual vs the z=0 fullscreen tri,
+		// reversed-Z), no write — the sky shader only runs on the background pixels
+		// the scene didn't cover, not behind solid geometry.
+		depthDesc.depthCompareFunction = MTLCompareFunctionGreaterEqual;
 		depthDesc.depthWriteEnabled    = NO;
 		m_skyDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:depthDesc]);
 
@@ -8722,6 +9235,24 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLRenderPipelineState> ipso = [device newRenderPipelineStateWithDescriptor:idesc error:&error];
 		if (ipso) m_shadowInstancedPipeline = (void*)CFBridgingRetain(ipso);
 		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced shadow pipeline creation failed");
+		idesc.vertexFunction = [lib newFunctionWithName:@"vertexShadowInstanced2"];
+		if (id<MTLRenderPipelineState> p2 = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
+			m_shadowInstancedPipeline2 = (void*)CFBridgingRetain(p2);
+
+		// GPU-driven casters (step 7): the cull kernel; the instanced pipeline above draws its lists. Optional.
+		id<MTLFunction> cullFn = [lib newFunctionWithName:@"instanceCullKernel"];
+		id<MTLComputePipelineState> cpso = cullFn ? [device newComputePipelineStateWithFunction:cullFn error:&error] : nil;
+		if (cpso) m_instanceCullPso = (void*)CFBridgingRetain(cpso);
+		else HE_LOG_WARN(RHI, "%s", "MetalRenderer: GPU shadow cull pipelines unavailable, the shadow pass culls on the CPU");
+		for (int k = 0; k < 2; ++k)   // the Hi-Z pyramid (step 7d); without them the camera cull stays frustum-only
+		{
+			id<MTLFunction> fn = [lib newFunctionWithName:k == 0 ? @"hizCopyKernel" : @"hizReduceKernel"];
+			id<MTLComputePipelineState> p = fn ? [device newComputePipelineStateWithFunction:fn error:&error] : nil;
+			if (p) (k == 0 ? m_hizCopyPso : m_hizReducePso) = (void*)CFBridgingRetain(p);
+		}
+		MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:1 height:1 mipmapped:NO];
+		dd.usage = MTLTextureUsageShaderRead; dd.storageMode = MTLStorageModePrivate;
+		if (id<MTLTexture> t = [device newTextureWithDescriptor:dd]) m_hizDummy = (void*)CFBridgingRetain(t);
 	}
 }
 
@@ -8771,13 +9302,13 @@ void MetalRenderer::RefineObjectBounds()
 	m_refinedSceneBox = sceneBox;
 }
 
-void MetalRenderer::CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible)
+void MetalRenderer::CullObjects(const glm::mat4& viewProj, std::vector<uint8_t>& outVisible, size_t first)
 {
 	if (m_refinedWalk == m_extractor.fullExtractCount() && m_refinedObjects == m_renderWorld.objects.data()
 	    && m_refinedCount == m_renderWorld.objects.size())
-		m_culler.cull(m_refinedBounds, viewProj, outVisible);
+		m_culler.cull(m_refinedBounds, viewProj, outVisible, first);
 	else
-		m_culler.cull(m_renderWorld, viewProj, outVisible);
+		m_culler.cull(m_renderWorld, viewProj, outVisible, first);
 }
 
 HE::AABB MetalRenderer::FrameSceneBox() const
@@ -8881,6 +9412,16 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		// HE_MTL_PARALLEL_SHADOW=0 prepares the views one after the other: the A/B switch.
 		const int nViews = totalViews;
 		if (m_shadowViews.size() < static_cast<size_t>(nViews)) m_shadowViews.resize(static_cast<size_t>(nViews));
+		// Masked casters (step 6e) leave the runs and draw with their material's mask test, so a twig card casts the twig and
+		// not the card. Before the views are prepared on the workers: the flags read the ContentManager. HE_SHADOW_MASKED=0
+		// draws them solid again (the A/B).
+		static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
+#if defined(HE_HAVE_SHADERC)
+		const bool maskedApart = maskedWanted && m_shadowInstancedPipeline && metalInstancingEnabled();
+#else
+		const bool maskedApart = false;
+#endif
+		if (maskedApart) { HE_PROFILE_SCOPE_N("Metal::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
 		for (int v = 0; v < nViews; ++v)
 		{
 			ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
@@ -8892,11 +9433,158 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[l] : m_renderWorld.shadow.localViewProj[l];
 			sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
 			sv.batches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
+			sv.batches.maskedApart = maskedApart;
 		}
-		auto prepareView = [this](size_t v)
+		// GPU-driven casters (step 7, HE_GPU_CULL=1; the CPU path stays the reference): the sun's cascades take the static
+		// mesh entities, objects[0, meshObjectCount), from the GPU scene table. One bucket per mesh, a Masked caster's per
+		// mesh, materials and params (its mask pipeline's binds); instanceCullKernel culls them per cascade and fills each
+		// bucket's indirect arguments. A mesh not resident stays on the CPU list (cpuPrefix, drawn as the placeholder cube),
+		// culled here alone.
+		static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+		const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_instanceCullPso && nViews > 0 && nPrefix > 0
+		                  && ginst.size() == nPrefix && m_gpuSceneWalk == m_renderWorld.walkSerial
+		                  && m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
+		GpuCullBuckets& gc = m_shadowGpu;
+		// The buckets follow the tables: rebuilt when an object, a mesh's residency, a material or the masked switch
+		// changed, else kept with their GPU copy (a kept frame costs nothing here).
+		uint32_t resident = 0;
+		for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+		const bool rebuild = gpuCull && (!gc.gpuBucketOf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+		                  || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size());
+		if (!gpuCull && gc.gpuBucketOf) gc.release();   // next use rebuilds
+		auto buildBuckets = [&](GpuCullBuckets& out)
+		{
+			const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+			out.buckets = 0;
+			out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+			out.bucketOfMesh.assign(meshes.size(), 0xFFFFFFFFu);
+			out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
+			out.bucketMasked.clear(); out.bucketRep.clear(); out.bucketSecFirst.clear(); out.secArgs.clear();
+			std::unordered_map<std::string, uint32_t> keyOf;
+			std::string key;
+			auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+			auto newBucket = [&out](uint32_t m, uint32_t i, bool masked)
+			{
+				out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i);
+				out.bucketMasked.push_back(masked ? 1 : 0); out.bucketSecFirst.push_back(0xFFFFFFFFu);
+				return out.buckets++;
+			};
+			for (uint32_t i = 0; i < nPrefix; ++i)
+			{
+				const RenderObject& obj = m_renderWorld.objects[i];
+				if (!obj.castsShadow || obj.isCluster()) continue;   // the prefix holds no clusters; the rule of every caster loop
+				const uint32_t m = ginst[i].meshId;
+				// Masked without the {mvp, model} depth twin (its build failed): the CPU's masked path, as before step 7.
+				if (m == 0 || m >= meshes.size() || !meshes[m].resident
+				    || (maskedApart && obj.maskedShadow && !m_shadowInstancedPipeline2))
+				{
+					out.cpuPrefix.push_back(i);
+					continue;
+				}
+				uint32_t b;
+				if (maskedApart && obj.maskedShadow)
+				{
+					key.clear();
+					put(&m, sizeof(m)); put(&obj.materialAssetId, sizeof(HE::UUID));
+					for (const RenderSection& sec : obj.sections)
+					{
+						put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+						put(&sec.materialAssetId, sizeof(HE::UUID));
+					}
+					key.push_back('|');
+					put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+					auto [it, fresh] = keyOf.try_emplace(key, 0u);
+					if (fresh)
+					{
+						it->second = newBucket(m, i, true);
+						// A section mesh: an argument entry per section over the bucket's list (count copied after the cull).
+						if (!obj.sections.empty())
+						{
+							const HE::GpuMeshEntry& me = meshes[m];
+							out.bucketSecFirst.back() = static_cast<uint32_t>(out.secArgs.size());
+							for (const RenderSection& sec : obj.sections)
+							{
+								const uint32_t off = std::min(sec.indexOffset, me.indexCount);
+								out.secArgs.push_back({ it->second, std::min(sec.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+							}
+						}
+					}
+					b = it->second;
+				}
+				else
+				{
+					uint32_t& bm = out.bucketOfMesh[m];
+					if (bm == 0xFFFFFFFFu) bm = newBucket(m, i, false);
+					b = bm;
+				}
+				out.bucketOf[i] = b;
+				++out.bucketCount[b];
+			}
+		};
+		// HE_GPU_CULL_VERIFY: a kept bucket list must equal a fresh one, or the cache missed a change.
+		static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+		if (gpuCull && !rebuild && verifyBuckets)
+		{
+			GpuCullBuckets fresh;
+			buildBuckets(fresh);
+			if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh
+			    || fresh.bucketMasked != gc.bucketMasked)
+				HE_LOG_ERROR(RHI, "MetalRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
+		}
+		if (rebuild)
+		{
+			HE_PROFILE_SCOPE_N("Metal::ShadowGpuBuckets");
+			gc.resident = resident; gc.masked = maskedApart;
+			buildBuckets(gc);
+			id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+			if (gc.gpuBucketOf) CFBridgingRelease(gc.gpuBucketOf);   // a frame in flight holds its own reference
+			id<MTLBuffer> bb = [device newBufferWithBytes:gc.bucketOf.data() length:std::max<size_t>(size_t(nPrefix) * 4, 4)
+			                                      options:MTLResourceStorageModeShared];
+			gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
+		}
+		// Every view culls the buckets on the GPU, except a local layer whose light sits on a bucketed mesh: the kernel
+		// knows no skip entity (batchDepthCasters keeps that mesh out of the light's own map), so such a layer stays CPU.
+		std::vector<uint32_t> gpuSkipBlocked;   // skip entities with a bucketed prefix object
+		if (gpuCull)
+		{
+			std::vector<uint32_t> skips;
+			for (int v = 0; v < nViews; ++v)
+				if (m_shadowViews[static_cast<size_t>(v)].skip != kNoOwnerEntity) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
+			if (!skips.empty())
+				for (uint32_t i = 0; i < nPrefix; ++i)
+					if (gc.bucketOf[i] != 0xFFFFFFFFu
+					    && std::find(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId) != skips.end())
+						gpuSkipBlocked.push_back(m_renderWorld.objects[i].entityId);
+		}
+		int gpuViews = 0;
+		for (int v = 0; v < nViews; ++v)
+		{
+			ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
+			const bool ok = gpuCull && (sv.skip == kNoOwnerEntity
+			                || std::find(gpuSkipBlocked.begin(), gpuSkipBlocked.end(), sv.skip) == gpuSkipBlocked.end());
+			sv.gpuView = ok ? gpuViews++ : -1;
+		}
+		auto prepareView = [this, nPrefix](size_t v)
 		{
 			ShadowView& sv = m_shadowViews[v];
-			CullObjects(sv.viewProj, sv.visible);
+			if (sv.gpuView >= 0)
+			{
+				// The prefix is the kernel's, except the CPU list, tested here with the culler's own frustum and bounds.
+				CullObjects(sv.viewProj, sv.visible, nPrefix);
+				const Frustum fr = Frustum::fromViewProj(sv.viewProj);
+				const bool refined = m_refinedWalk == m_extractor.fullExtractCount() && m_refinedObjects == m_renderWorld.objects.data()
+				                  && m_refinedCount == m_renderWorld.objects.size();
+				for (const uint32_t idx : m_shadowGpu.cpuPrefix)
+				{
+					const HE::AABB& bb = refined ? m_refinedBounds[idx] : m_renderWorld.objects[idx].worldBounds;
+					sv.visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
+				}
+			}
+			else CullObjects(sv.viewProj, sv.visible);
 			sv.sorter.sortByMesh(m_renderWorld, sv.visible, sv.sorted);
 			RenderSorter::batchDepthCasters(m_renderWorld, sv.sorted, sv.skip, sv.batches);
 		};
@@ -8956,6 +9644,106 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			else for (size_t f = 0; f < fills.size(); ++f) fillOne(f);
 		}
 
+		// The GPU cull for every cascade at once, before the first depth layer: one thread per (instance, cascade).
+		id<MTLBuffer> gpuArgs = nil, gpuSecArgs = nil;
+		void* gpuIdxBuf = nullptr; size_t gpuIdxOff = 0;   // the cascades' mvp lists
+		// A masked bucket's mask pipeline reads {mvp, model}: then every bucket's list carries both.
+		const bool anyMaskedBucket = gpuCull && std::find(gc.bucketMasked.begin(), gc.bucketMasked.end(), 1) != gc.bucketMasked.end();
+		const uint32_t gpuStride = anyMaskedBucket ? 2u : 1u;
+		if (gpuCull && gc.buckets > 0 && gpuViews > 0)
+		{
+			HE_PROFILE_SCOPE_N("Metal::ShadowGpuCull");
+			std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * gpuStride, glm::mat4(1.0f));
+			for (int v = 0; v < nViews; ++v)
+				if (const int g = m_shadowViews[static_cast<size_t>(v)].gpuView; g >= 0)
+				{
+					cullVp[static_cast<size_t>(g)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+					clips[static_cast<size_t>(g) * gpuStride] = m_shadowViews[static_cast<size_t>(v)].lightClip;
+				}
+			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, gpuStride, "ShadowCull", "shadow view"))
+			{
+				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
+				gpuIdxBuf = gc.curOut;
+			}
+			// A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
+			if (gpuArgs && !gc.secArgs.empty())
+			{
+				const size_t nSec = gc.secArgs.size();
+				std::vector<uint32_t> base(gc.buckets, 0);
+				for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+				gpuSecArgs = [(__bridge id<MTLDevice>)m_device newBufferWithLength:size_t(gpuViews) * nSec * 20
+				                                                           options:MTLResourceStorageModeShared];
+				if (gpuSecArgs)
+				{
+					uint32_t* x = static_cast<uint32_t*>(gpuSecArgs.contents);
+					id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+					for (int g = 0; g < gpuViews; ++g)
+						for (size_t i = 0; i < nSec; ++i, x += 5)
+						{
+							const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+							x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+							[blit copyFromBuffer:gpuArgs sourceOffset:(size_t(g) * gc.buckets + e.bucket) * 20 + 4
+							            toBuffer:gpuSecArgs destinationOffset:(size_t(g) * nSec + i) * 20 + 4 size:4];
+						}
+					[blit endEncoding];
+				}
+			}
+			// Logged whenever the split changes (meshes arriving move casters off the CPU list), not only on the first frame.
+			static uint64_t loggedSplit = ~0ull;
+			if (gpuArgs && loggedSplit != ((uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size()))
+			{
+				loggedSplit = (uint64_t(gc.buckets) << 32) | gc.cpuPrefix.size();
+				HE_LOG_INFO(RHI, "MetalRenderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+				            gpuViews, nPrefix, gc.buckets, gc.cpuPrefix.size());
+			}
+		}
+
+		// A Masked caster's material in the shadow pass (step 6e), resolved once per frame: the instanced mask pipeline
+		// (null and not pending = draw solid, as an opaque slot), and the binds of the G-buffer draw it has to repeat.
+		struct MaskMat
+		{
+			void* pso = nullptr; bool pending = false; bool wpo = false;
+			void* overrideTex = nullptr; bool hasOverride = false;
+			const std::vector<float>* params = nullptr;
+			void* gtex[HE::kMatMaxGraphTextures] = { nullptr }; int gtexCount = 0;
+		};
+		std::unordered_map<HE::UUID, MaskMat> maskMats;
+		auto maskMat = [&](const HE::UUID& id) -> const MaskMat&
+		{
+			auto [it, fresh] = maskMats.try_emplace(id);
+			MaskMat& m = it->second;
+			if (!fresh) return m;
+#if defined(HE_HAVE_SHADERC)
+			uint64_t key; std::string frag, vert;
+			if (id != HE::UUID{} && ResolveMaterialShaderGB(id, key, frag, vert))
+			{
+				const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
+				if (!cut.empty())
+					m.pso = GetOrBuildMaterialPipeline(key, cut, vert, nullptr, false, false, /*instanced=*/true,
+					                                   &m.pending, false, /*shadow=*/true);
+				m.wpo = !vert.empty();
+			}
+#endif
+			if (!m.pso) return m;
+			m.hasOverride = ResolveMaterialTexture(id, m.overrideTex);
+			if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(id) : nullptr)
+			{
+				if (!ma->shaderParamData.empty()) m.params = &ma->shaderParamData;
+				const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				const size_t nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+					std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+				for (size_t i = 0; i < nTex; ++i)
+				{
+					const HE::UUID    tid = i < ma->graphTextureIds.size()   ? ma->graphTextureIds[i]   : HE::UUID{};
+					const std::string p   = i < ma->graphTexturePaths.size() ? ma->graphTexturePaths[i] : std::string{};
+					m.gtex[m.gtexCount++] = ResolveGraphTexture(tid, p, (arrMask >> i) & 1u);
+				}
+			}
+			return m;
+		};
+		HE::MaterialShaderLibrary::Lighting maskLight;   // filled on the first mask draw of the frame
+		bool maskLightFilled = false;
+
 		// Depth-only render of every shadow caster into one layer of `target`,
 		// shared by the CSM cascades and the local (point/spot) shadow views.
 		// `skipEntity` keeps ONE entity's geometry out of this layer: the entity the
@@ -8981,7 +9769,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:sp];
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowPipeline];
-			[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
+			[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_shadowDepthState];   // standard 0..1, not reversed
 			[enc setViewport:(MTLViewport){ 0.0, 0.0, (double)size, (double)size, 0.0, 1.0 }];
 
 			// Same-mesh runs → one instanced draw each; a run of one stays on the
@@ -8993,10 +9781,11 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				const RenderSorter::DepthBatch& b = sv.batches.batches[i];
 				const ShadowView::Draw&         d = sv.draws[i];
 				if (!d.mesh) continue;
-				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)d.mesh->vertexBuf;
-				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)d.mesh->indexBuf;
+				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+				const NSUInteger iOff = (NSUInteger)d.mesh->geo.ibOffset;
 				NSUInteger    ic   = (NSUInteger)d.mesh->indexCount;
-				[enc setVertexBuffer:vbuf offset:0 atIndex:0];
+				[enc setVertexBuffer:vbuf offset:(NSUInteger)d.mesh->geo.vbOffset atIndex:0];
 
 				if (d.mvp)
 				{
@@ -9020,7 +9809,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					                indexCount:ic
 					                 indexType:MTLIndexTypeUInt32
 					               indexBuffer:ibuf
-					         indexBufferOffset:0
+					         indexBufferOffset:iOff
 					             instanceCount:(NSUInteger)b.count];
 					continue;
 				}
@@ -9039,8 +9828,210 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					                indexCount:ic
 					                 indexType:MTLIndexTypeUInt32
 					               indexBuffer:ibuf
-					         indexBufferOffset:0];
+					         indexBufferOffset:iOff];
 				}, "ShadowLoop", /*serial=*/true);
+			}
+			// Masked casters (step 6e), one object at a time: per slot, a Masked material through its mask pipeline with
+			// {mvp, model} per instance (the material's instanced vertex, WPO included), an opaque slot through the plain
+			// instanced depth pipeline. A slot whose mask pipeline is still compiling casts solid meanwhile (never nothing).
+			bool maskBindsDone = false;
+			for (const uint32_t idx : sv.batches.masked)
+			{
+				const RenderObject& obj  = m_renderWorld.objects[idx];
+				const GpuMesh*      mesh = ResolveMesh(obj.meshAssetId);
+				if (!mesh) continue;
+				id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+				id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+				[enc setVertexBuffer:vbuf offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
+				struct Part { HE::UUID mat; MtlIndexRange range; };
+				Part one[1] = { { obj.materialAssetId, IndexRangeOf(0, 0, mesh->indexCount) } };
+				std::vector<Part> many;
+				for (const RenderSection& sec : obj.sections) many.push_back({ sec.materialAssetId, SectionIndexRange(sec, mesh->indexCount) });
+				const Part* parts  = obj.sections.empty() ? one : many.data();
+				const size_t nParts = obj.sections.empty() ? 1 : many.size();
+				const std::vector<float>* objParams = obj.paramOverride.empty() ? nullptr : &obj.paramOverride;
+				const uint32_t total = m_renderWorld.instanceCountOf(obj);
+				for (uint32_t done = 0; done < total; )
+				{
+					const uint32_t     take = std::min(total - done, k_maxInstances);
+					const InstanceSpan sp   = m_renderWorld.instanceSpan(obj, done, take);
+					done += take;
+					void* mmBuf = nullptr; size_t mmOff = 0; glm::mat4* mm = nullptr;   // {mvp, model}: mask pipelines
+					void* mBuf  = nullptr; size_t mOff  = 0; glm::mat4* m1 = nullptr;   // mvp only: opaque slots
+					for (size_t p = 0; p < nParts; ++p)
+					{
+						const MaskMat& mat = maskMat(parts[p].mat);
+						const NSUInteger iOff = (NSUInteger)mesh->geo.ibOffset + parts[p].range.offset;
+						if (!mat.pso)
+						{
+							if (!m1)
+							{
+								m1 = static_cast<glm::mat4*>(UploadTransient(take * sizeof(glm::mat4), mBuf, mOff));
+								if (!m1) continue;
+								forSpanInstances(&sp, 1, take, [m1, lightClip](size_t k, const glm::mat4& w) { m1[k] = lightClip * w; },
+								                 "ShadowMaskedMvp");
+							}
+							if (boundPipeline != m_shadowInstancedPipeline)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowInstancedPipeline];
+								boundPipeline = m_shadowInstancedPipeline;
+							}
+							[enc setVertexBuffer:(__bridge id<MTLBuffer>)mBuf offset:mOff atIndex:5];
+						}
+						else
+						{
+							if (!mm)
+							{
+								mm = static_cast<glm::mat4*>(UploadTransient(take * 2 * sizeof(glm::mat4), mmBuf, mmOff));
+								if (!mm) continue;
+								forSpanInstances(&sp, 1, take, [mm, lightClip](size_t k, const glm::mat4& w)
+								{
+									mm[2 * k]     = lightClip * w;
+									mm[2 * k + 1] = w;
+								}, "ShadowMaskedMvpModel");
+							}
+							if (!maskBindsDone)
+							{
+								// Once per layer: the lighting block (Time, wind, origin) and the preamble's inert defaults
+								// for whatever else the cut fragment still declares.
+								if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
+								BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
+								[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
+								              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+								[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+								maskBindsDone = true;
+								static bool loggedOnce = false;
+								if (!loggedOnce)
+								{
+									loggedOnce = true;
+									HE_LOG_INFO(RHI, "MetalRenderer: shadow pass draws Masked casters through their mask (first view: %zu objects)",
+									            sv.batches.masked.size());
+								}
+							}
+							if (boundPipeline != mat.pso)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
+								boundPipeline = mat.pso;
+							}
+							UnlitUniforms ui{};
+							ui.mvp = lightClip * obj.transform; ui.model = obj.transform;
+							ui.color = glm::vec4(1.0f);
+							[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
+							[enc setVertexBuffer:(__bridge id<MTLBuffer>)mmBuf offset:mmOff atIndex:5];
+							float padded[HE::kMatParamFloats] = { 0 };
+							if (const std::vector<float>* src = objParams ? objParams : mat.params)
+								std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+							[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
+							if (mat.wpo)
+							{
+								[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
+								[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
+							}
+							void* tex0 = mat.hasOverride ? mat.overrideTex : mesh->texture;
+							[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
+							for (int i = 0; i < mat.gtexCount; ++i)
+								if (mat.gtex[i])
+								{
+									[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
+									[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
+								}
+						}
+						[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+						                indexCount:parts[p].range.count
+						                 indexType:MTLIndexTypeUInt32
+						               indexBuffer:ibuf
+						         indexBufferOffset:iOff
+						             instanceCount:take];
+					}
+				}
+			}
+			// The GPU-culled casters of a cascade: one indirect draw per mesh bucket (an empty bucket draws nothing).
+			if (gpuArgs && sv.gpuView >= 0)
+			{
+				const uint32_t B = gc.buckets;
+				void* const plain = gpuStride == 2 ? m_shadowInstancedPipeline2 : m_shadowInstancedPipeline;
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plain];
+				boundPipeline = plain;
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)gpuIdxBuf
+				              offset:gpuIdxOff + size_t(sv.gpuView) * nPrefix * gpuStride * sizeof(glm::mat4) atIndex:5];
+				auto drawArgs = [&](id<MTLBuffer> buf, size_t off)
+				{
+					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+					                 indexType:MTLIndexTypeUInt32
+					               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+					         indexBufferOffset:0
+					            indirectBuffer:buf
+					      indirectBufferOffset:off];
+				};
+				for (uint32_t b = 0; b < B; ++b)
+					if (!gc.bucketMasked[b]) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+				// Masked buckets: per part, its material's mask pipeline (the CPU masked path's binds), or the plain depth
+				// twin for a part whose material has no mask (or whose mask is still compiling: solid meanwhile).
+				for (uint32_t b = 0; b < B && anyMaskedBucket; ++b)
+				{
+					if (!gc.bucketMasked[b]) continue;
+					const RenderObject& obj = m_renderWorld.objects[gc.bucketRep[b]];
+					const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
+					const size_t nSec = gc.secArgs.size();
+					const size_t nParts = obj.sections.empty() ? 1 : obj.sections.size();
+					if (!obj.sections.empty() && !gpuSecArgs) continue;
+					const std::vector<float>* objParams = obj.paramOverride.empty() ? nullptr : &obj.paramOverride;
+					for (size_t p = 0; p < nParts; ++p)
+					{
+						const HE::UUID matId = obj.sections.empty() ? obj.materialAssetId : obj.sections[p].materialAssetId;
+						if (!obj.sections.empty() && obj.sections[p].indexCount == 0) continue;
+						const MaskMat& mat = maskMat(matId);
+						if (!mat.pso)
+						{
+							if (boundPipeline != plain)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plain];
+								boundPipeline = plain;
+							}
+						}
+						else
+						{
+							if (!maskBindsDone)
+							{
+								if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
+								BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
+								[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
+								              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+								[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+								maskBindsDone = true;
+							}
+							if (boundPipeline != mat.pso)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
+								boundPipeline = mat.pso;
+							}
+							UnlitUniforms ui{};
+							ui.mvp = lightClip * obj.transform; ui.model = obj.transform;
+							ui.color = glm::vec4(1.0f);
+							[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
+							float padded[HE::kMatParamFloats] = { 0 };
+							if (const std::vector<float>* src = objParams ? objParams : mat.params)
+								std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+							[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
+							if (mat.wpo)
+							{
+								[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
+								[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
+							}
+							void* tex0 = mat.hasOverride ? mat.overrideTex : (mesh ? mesh->texture : nullptr);
+							[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
+							for (int i = 0; i < mat.gtexCount; ++i)
+								if (mat.gtex[i])
+								{
+									[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
+									[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
+								}
+						}
+						if (obj.sections.empty()) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+						else drawArgs(gpuSecArgs, (size_t(sv.gpuView) * nSec + gc.bucketSecFirst[b] + p) * 20);
+					}
+				}
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
@@ -9111,7 +10102,7 @@ void MetalRenderer::EnsureRaytracingSupport()
 
 void* MetalRenderer::BuildBLAS(const GpuMesh& mesh)
 {
-	if (!mesh.vertexBuf || !mesh.indexBuf || mesh.indexCount <= 0) return nullptr;
+	if (!mesh.geo.valid() || !m_geoVB || mesh.indexCount <= 0) return nullptr;
 
 	void* result = nullptr;
 	if (@available(macOS 12.0, *))
@@ -9120,12 +10111,12 @@ void* MetalRenderer::BuildBLAS(const GpuMesh& mesh)
 
 		MTLAccelerationStructureTriangleGeometryDescriptor* geom =
 			[MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
-		geom.vertexBuffer       = (__bridge id<MTLBuffer>)mesh.vertexBuf;
-		geom.vertexBufferOffset = 0;
+		geom.vertexBuffer       = (__bridge id<MTLBuffer>)m_geoVB;
+		geom.vertexBufferOffset = (NSUInteger)mesh.geo.vbOffset;
 		geom.vertexStride       = sizeof(float) * 8; // interleaved pos3+normal3+uv2, position at offset 0
 		geom.vertexFormat       = MTLAttributeFormatFloat3;
-		geom.indexBuffer        = (__bridge id<MTLBuffer>)mesh.indexBuf;
-		geom.indexBufferOffset  = 0;
+		geom.indexBuffer        = (__bridge id<MTLBuffer>)m_geoIB;
+		geom.indexBufferOffset  = (NSUInteger)mesh.geo.ibOffset;
 		geom.indexType          = MTLIndexTypeUInt32;
 		geom.triangleCount      = (NSUInteger)(mesh.indexCount / 3);
 		geom.opaque              = YES; // casters are opaque occluders for shadow/GI rays (no alpha test yet)
@@ -9399,7 +10390,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		// Per-unique-BLAS vertex/index buffers, same order as uniqueBlas — the
 		// reflection kernel's true-hit-normal fetch (P4) reads them through a
 		// tier-2 argument buffer of raw GPU addresses.
-		std::vector<std::pair<id<MTLBuffer>, id<MTLBuffer>>> uniqueMeshBufs;
+		// Offsets into the geometry pool's two buffers (m_geoVB / m_geoIB).
+		std::vector<std::pair<uint64_t, uint64_t>> uniqueMeshBufs;
 		std::vector<uint32_t> instanceBlasIndex;
 		std::vector<glm::mat4> instanceTransform;
 		// Bounce tint + reflection shading: TWO float4 per instance
@@ -9438,8 +10430,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			{
 				idx = (int)uniqueBlas.size();
 				uniqueBlas.push_back(blas);
-				uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf,
-				                            (__bridge id<MTLBuffer>)mesh.indexBuf);
+				uniqueMeshBufs.emplace_back(mesh.geo.vbOffset, mesh.geo.ibOffset);
 			}
 
 			instanceBlasIndex.push_back((uint32_t)idx);
@@ -9487,19 +10478,16 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 					idx.insert(idx.end(), { a, c, b, b, c, d });
 				}
 			RetireGIObject(mesh.blas);        // frames in flight still trace the old one
-			RetireGIObject(mesh.vertexBuf);
-			RetireGIObject(mesh.indexBuf);
+			GeoRelease(mesh);                 // the pool keeps the range for the frames in flight
 			mesh = GpuMesh{};
 			if (idx.empty()) return;
-			mesh.vertexBuf = (void*)CFBridgingRetain([device newBufferWithBytes:v.data() length:v.size() * sizeof(float) options:MTLResourceStorageModeShared]);
-			mesh.indexBuf  = (void*)CFBridgingRetain([device newBufferWithBytes:idx.data() length:idx.size() * sizeof(uint32_t) options:MTLResourceStorageModeShared]);
-			mesh.indexCount = static_cast<int>(idx.size());
+			GeoUpload(mesh, v.data(), v.size() * sizeof(float), idx.data(), idx.size());
 			mesh.blas = BuildBLAS(mesh);
 		};
 		const auto groundInstance = [&](const GpuMesh& mesh, const GiHeightfield& hf) {
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
 			uniqueBlas.push_back((__bridge id<MTLAccelerationStructure>)mesh.blas);
-			uniqueMeshBufs.emplace_back((__bridge id<MTLBuffer>)mesh.vertexBuf, (__bridge id<MTLBuffer>)mesh.indexBuf);
+			uniqueMeshBufs.emplace_back(mesh.geo.vbOffset, mesh.geo.ibOffset);
 			instanceTransform.push_back(glm::inverse(hf.worldToLocal));
 			// What a hit shows: with an Auto Landscape material the kernels colour it per hit from slope and height, as on a
 			// TerrainComponent's chunk (RenderWorld::tileLandscapeIndex); this flat colour is for any other material.
@@ -9519,7 +10507,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		{
 			if (hf.key != kLandscapeGiHeightfieldKey || !hf.data || hf.res < 2 || hf.data->size() < static_cast<size_t>(hf.res) * hf.res) continue;
 			if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') break;   // the A/B switch of EncodeLandscapePass
-			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.vertexBuf)
+			if (m_giLandMeshVersion != hf.version || !m_giLandMesh.geo.valid())
 			{
 				groundMesh(m_giLandMesh, hf, glm::vec4(0.0f));
 				m_giLandMeshVersion = hf.version;
@@ -9537,7 +10525,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			const bool camInside = std::abs(camLocal.x) <= 0.5f * hf.size.x && std::abs(camLocal.z) <= 0.5f * hf.size.y;
 			if (camInside && far.data && far.res >= 2 && far.data->size() >= static_cast<size_t>(far.res) * far.res)
 			{
-				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.vertexBuf)
+				if (m_giLandFarVersion != far.version || m_giLandFarHole != hf.version || !m_giLandFarMesh.geo.valid())
 				{
 					const glm::vec3 c = glm::vec3(glm::inverse(hf.worldToLocal)[3]) - glm::vec3(glm::inverse(far.worldToLocal)[3]);
 					groundMesh(m_giLandFarMesh, far, glm::vec4(c.x - 0.5f * hf.size.x, c.z - 0.5f * hf.size.y, c.x + 0.5f * hf.size.x, c.z + 0.5f * hf.size.y));
@@ -9638,11 +10626,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			std::vector<MeshPtrGPU> ptrs;
 			ptrs.reserve(uniqueMeshBufs.size());
 			bool complete = true;
-			for (const auto& [vb, ib] : uniqueMeshBufs)
-			{
-				if (!vb || !ib) { complete = false; break; }
-				ptrs.push_back({ vb.gpuAddress, ib.gpuAddress });
-			}
+			id<MTLBuffer> vb = (__bridge id<MTLBuffer>)m_geoVB, ib = (__bridge id<MTLBuffer>)m_geoIB;
+			if (!vb || !ib) complete = false;
+			else
+				for (const auto& [vOff, iOff] : uniqueMeshBufs) ptrs.push_back({ vb.gpuAddress + vOff, ib.gpuAddress + iOff });
 			if (complete && !ptrs.empty())
 			{
 				id<MTLBuffer> pb = [device newBufferWithBytes:ptrs.data()
@@ -9655,12 +10642,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 				{
 					m_giMeshPtrBuf      = (void*)CFBridgingRetain(pb);
 					m_giInstanceMeshBuf = (void*)CFBridgingRetain(imb);
-					m_giMeshResources.reserve(uniqueMeshBufs.size() * 2);
-					for (const auto& [vb, ib] : uniqueMeshBufs)
-					{
-						m_giMeshResources.push_back((__bridge void*)vb);
-						m_giMeshResources.push_back((__bridge void*)ib);
-					}
+					m_giMeshResources.push_back((__bridge void*)vb);
+					m_giMeshResources.push_back((__bridge void*)ib);
 				}
 			}
 		}
@@ -9854,15 +10837,13 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 	// raster pass, and covers ALL objects, not just casters, since every shaded
 	// pixel needs a shadow value, not just occluders).
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
+	if (!CameraHasGeometry() && !m_renderWorld.tileLandscapeBounds.isValid()) return;   // the tile ground needs its shadow value too
 
 	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
-	// Raster matrix needs the GL→Metal depth remap (like EncodeShadowMap's
-	// lightClip) or geometry closer than ~2× the near plane falls outside Metal's
-	// [0,w] clip range and drops out of the G-buffer. The temporal reprojection
-	// below keeps using the UNfixed viewProj: kMetalClipFix only rescales z, and
-	// giShadowTemporal's ndc math uses clip.xy/clip.w exclusively.
-	const glm::mat4 viewProjRaster = HE::kMetalClipFix * viewProj;
+	// Raster matrix is the camera's reversed-Z one (near 1, far 0, like every
+	// camera pass). The temporal reprojection below keeps the GL viewProj: only
+	// z differs, and giShadowTemporal's ndc math uses clip.xy/clip.w exclusively.
+	const glm::mat4 viewProjRaster = HE::reversedZProjection(m_renderWorld.camera.projection) * m_renderWorld.camera.view;
 
 	@autoreleasepool
 	{
@@ -9880,7 +10861,25 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		gp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_giGBufDepth;
 		gp.depthAttachment.loadAction  = MTLLoadActionClear;
 		gp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		gp.depthAttachment.clearDepth  = 1.0;
+		gp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
+		// The camera's GPU buckets (step 7c), culled for this pass's {mvp, model} before it opens; their objects leave the
+		// CPU list. The G-buffer culls the same buckets later in the frame with its jittered matrix.
+		id<MTLBuffer> giArgs = nil;
+		void*         giOut  = nullptr;
+		const std::vector<uint32_t>* giList = &m_sortedIndices;
+		if (m_giGBufInstancedPipeline && UpdateCameraGpuBuckets())
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { viewProj }, { viewProjRaster, glm::mat4(1.0f) }, 2,
+			                                 "GIPrepassCull", "GI pre-pass", /*ring=*/2))
+			{
+				giArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				giOut  = m_cameraGpu.curOut;
+				const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+				m_gbSorted.clear();
+				for (const uint32_t idx : m_sortedIndices)
+					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+				giList = &m_gbSorted;
+			}
+		if (!giArgs) CameraPrefixToCpu();
 		id<MTLRenderCommandEncoder> genc = [cmdBuf renderCommandEncoderWithDescriptor:gp];
 		[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 		[genc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
@@ -9889,7 +10888,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		// pipeline. DepthFilter::All: this pass has always drawn every visible
 		// object, billboards included. HE_MTL_INSTANCING=0 is the A/B switch.
 		m_prepassBatches.useSpans = false;   // the GI pre-pass reads the copied list (SSAO below reads spans)
-		RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
+		RenderSorter::batchDepthRuns(m_renderWorld, *giList,
 		                             RenderSorter::DepthFilter::All,
 		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = m_giGBufInstancedPipeline && metalInstancingEnabled();
@@ -9900,11 +10899,12 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
-			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
+			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger iOff = (NSUInteger)drawMesh->geo.ibOffset;
 			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
 			const glm::mat4* models = m_prepassBatches.transforms.data() + b.first;
-			[genc setVertexBuffer:vbuf offset:0 atIndex:0];
+			[genc setVertexBuffer:vbuf offset:(NSUInteger)drawMesh->geo.vbOffset atIndex:0];
 
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
@@ -9935,7 +10935,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 					continue;
 				[genc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff
 				              instanceCount:(NSUInteger)b.count];
 				continue;
 			}
@@ -9952,8 +10952,21 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				u.model = models[k];
 				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}
+		}
+		if (giArgs)
+		{
+			[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufInstancedPipeline];
+			[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+			[genc setVertexBuffer:(__bridge id<MTLBuffer>)giOut offset:0 atIndex:5];
+			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+				                  indexType:MTLIndexTypeUInt32
+				                indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				          indexBufferOffset:0
+				             indirectBuffer:giArgs
+				       indirectBufferOffset:size_t(b) * 20];
 		}
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
@@ -10356,32 +11369,10 @@ const MetalRenderer::GpuMesh* MetalRenderer::ResolveMesh(const HE::UUID& assetId
 	meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
 	meshStreamCounters().meshUploadBytes.fetch_add(
 		interleaved.size() * sizeof(float) + asset->indices.size() * sizeof(uint32_t), std::memory_order_relaxed);
-	mesh.vertexBuf  = (void*)CFBridgingRetain(
-		[device newBufferWithBytes:interleaved.data()
-		                    length:interleaved.size() * sizeof(float)
-		                   options:MTLResourceStorageModeShared]);
-	mesh.indexBuf   = (void*)CFBridgingRetain(
-		[device newBufferWithBytes:asset->indices.data()
-		                    length:asset->indices.size() * sizeof(uint32_t)
-		                   options:MTLResourceStorageModeShared]);
-
-	// Base color texture via the mesh's material — baked UUID (packed builds)
-	// with the editor path as fallback (loose content).
-	if (const MaterialAsset* mat =
-	        m_contentManager->resolveMaterialRef(asset->materialId, asset->materialPath))
-	{
-		const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
-		const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-		// RGBA8 + cooked ASTC/BC7/BC3 via the shared uploader (skips a block format
-		// this GPU can't sample — e.g. BC on Apple Silicon, ASTC on Intel).
-		mesh.texture = uploadMetalTextureReleasing(m_contentManager, device,
-			m_contentManager->resolveTextureRef(texId0, texPath0));
-	}
+	GeoUpload(mesh, interleaved.data(), interleaved.size() * sizeof(float), asset->indices.data(), asset->indices.size());
 
 	HE_LOG_INFO(RHI, "%s",
-		("MetalRenderer: uploaded mesh '" + asset->name + "' ("
-		 + std::to_string(vertexCount) + " verts"
-		 + (mesh.texture ? ", textured" : "") + ")").c_str());
+		("MetalRenderer: uploaded mesh '" + asset->name + "' (" + std::to_string(vertexCount) + " verts)").c_str());
 
 	return &m_meshCache.emplace(assetId, mesh).first->second;
 }
@@ -10583,8 +11574,11 @@ bool MetalRenderer::ResolveMaterialTexture(const HE::UUID& materialId, void*& ou
 
 	const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
 	const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-	void* retained = uploadMetalTextureReleasing(m_contentManager, (__bridge id<MTLDevice>)m_device,
-		m_contentManager->resolveTextureRef(texId0, texPath0));
+	// The texture as the graph cache holds it (the same upload, keyed by the asset's id once resident), with a retain of
+	// this cache's own: a material's base texture and a graph or bindless slot naming the same asset share one GPU copy.
+	const HE::UUID tid = texId0 != HE::UUID{} ? texId0 : m_contentManager->idForPath(texPath0);
+	void* retained = tid != HE::UUID{} ? ResolveGraphTexture(tid, {}) : ResolveGraphTexture({}, texPath0);
+	if (retained) CFRetain(retained);
 
 	m_materialTexCache.emplace(materialId, retained);
 	outTex = retained;
@@ -10747,13 +11741,12 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 	// Metal device is always available; cache hits are cheap; built-in-PBR
 	// materials resolve no shader and are skipped.
 	int built = 0;
+	const bool twins = metalInstancingEnabled() && RenderSorter::graphInstancingEnabled();
 	for (const HE::UUID& id : materialIds)
 	{
 		uint64_t shKey; std::string shFrag;
 		std::string shVert;
 		if (!ResolveMaterialShader(id, shKey, shFrag, shVert)) continue;
-		if (m_materialPipelineCache.find(shKey) != m_materialPipelineCache.end()) continue; // warm
-		if (m_materialPipelinePending.count(shKey)) continue;                               // already building
 		const MaterialShaderVariant* pre = nullptr;
 		if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(id) : nullptr)
 			for (const auto& var : ma->precompiledShaders)
@@ -10767,21 +11760,53 @@ void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
 		// two frames after a scene open stalled in Metal::EncodeScene even with
 		// every material warmed (Thema 153 Schritt 5: the editor light icons).
 		if (GetOrBuildMaterialPipeline(shKey, shFrag, shVert, pre, /*blend=*/true, false, false, &pend) || pend) ++built;
-		// Deferred path active → also warm the G-buffer variant so the first
-		// deferred frame doesn't hitch on its cross-compile.
-		if (m_renderPath == HE::RenderPath::Deferred)
+		// The instanced twin: a batch whose twin is still compiling is not drawn at all (the
+		// draw loops skip it), so a twin built on sight is a plant layer missing for frames.
+		if (twins && (GetOrBuildMaterialPipeline(shKey, shFrag, shVert, pre, false, false, /*instanced=*/true, &pend) || pend))
+			++built;
+		uint64_t gbKey; std::string gbFrag, gbVert;
+		if (ResolveMaterialShaderGB(id, gbKey, gbFrag, gbVert))
 		{
-			uint64_t gbKey; std::string gbFrag, gbVert;
-			if (ResolveMaterialShaderGB(id, gbKey, gbFrag, gbVert)
-			    && (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre,
-			                                   /*blend=*/false, /*gbuffer=*/true, false, &pend) || pend))
+			// Deferred path active → also warm the G-buffer variant (and its twins, the bindless
+			// ones the G-buffer loop picks) so the first deferred frame doesn't hitch on them.
+			if (m_renderPath == HE::RenderPath::Deferred)
+			{
+				if (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, /*gbuffer=*/true, false, &pend) || pend) ++built;
+				if (m_bindlessMaterials)
+					GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, false, &pend, /*bindless=*/true);
+				if (twins && (GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, /*instanced=*/true, &pend) || pend))
+				{
+					++built;
+					if (m_bindlessMaterials)
+						GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, true, &pend, /*bindless=*/true);
+				}
+			}
+#if defined(HE_HAVE_SHADERC)
+			// A Masked caster's shadow cut-out (EncodeShadowMap's maskMat), whatever the render path.
+			const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(gbFrag);
+			if (!cut.empty() && (GetOrBuildMaterialPipeline(gbKey, cut, gbVert, nullptr, false, false, /*instanced=*/true,
+			                                                &pend, false, /*shadow=*/true) || pend))
 				++built;
+#endif
 		}
 	}
 	if (built > 0)
 		HE_LOG_INFO(RHI, "%s",
 			("MetalRenderer: warmed up " + std::to_string(built) + " material pipeline(s)"
 			 + (m_materialPipelinePending.empty() ? "" : ", building in the background")).c_str());
+}
+
+void MetalRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
+{
+	HE_PROFILE_SCOPE_N("Metal::WarmupMeshes");
+	int meshes = 0;
+	for (const HE::UUID& id : meshIds)
+		if (const StaticMeshAsset* sm = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
+		{
+			meshes += ResolveMesh(id) != nullptr;
+			for (const StaticMeshAsset::Lod& l : sm->lods) meshes += ResolveMesh(l.id) != nullptr;
+		}
+	if (meshes > 0) HE_LOG_INFO(RHI, "MetalRenderer: warmed up %d mesh(es)", meshes);
 }
 
 // Encode one material-graph preview primitive into an already-open encoder. Split
@@ -10820,11 +11845,13 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 	// first render after picking a preview mesh is exactly when it happens.
 	if (ma) ma = m_contentManager->getMaterial(materialId);
 	void* vertBuf = nullptr; void* idxBuf = nullptr; int idxCount = 0;
+	NSUInteger vertOff = 0, idxOff = 0;   // a GpuMesh's place in the geometry pool
 	glm::vec3 center(0.0f);
 	float     radius = 1.0f; // what `dist` is measured in, so it frames alike
-	if (gm && gm->vertexBuf && gm->indexBuf && gm->indexCount > 0)
+	if (gm && gm->geo.valid() && gm->indexCount > 0)
 	{
-		vertBuf = gm->vertexBuf; idxBuf = gm->indexBuf; idxCount = gm->indexCount;
+		vertBuf = m_geoVB; idxBuf = m_geoIB; idxCount = gm->indexCount;
+		vertOff = (NSUInteger)gm->geo.vbOffset; idxOff = (NSUInteger)gm->geo.ibOffset;
 		if (gm->localBounds.isValid())
 		{
 			center = (gm->localBounds.min + gm->localBounds.max) * 0.5f;
@@ -10866,12 +11893,12 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 		std::max(0.001f, 0.02f * radius), (dist + 8.0f) * radius + 1.0f);
 	const glm::mat4 model(1.0f);
 	UnlitUniforms ui;
-	ui.mvp   = proj * view * model;
+	ui.mvp   = HE::reversedZProjection(proj) * view * model;   // reversed-Z, like every Metal camera pass
 	ui.model = model;
 	ui.color = glm::vec4(ma ? glm::vec3(ma->baseColor[0], ma->baseColor[1], ma->baseColor[2]) : glm::vec3(1.0f), 1.0f);
 	ui.flags = glm::vec4(0.0f);
 	ui.pbr   = glm::vec4(ma ? ma->metallic : 0.0f, ma ? ma->roughness : 0.5f, ma ? ma->opacity : 1.0f, 0.0f);
-	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertBuf offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertBuf offset:vertOff atIndex:0];
 	[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 
 	HE::MaterialShaderLibrary::Lighting lit{};
@@ -10955,7 +11982,7 @@ bool MetalRenderer::EncodeMaterialPreview(void* renderEncoder, const HE::UUID& m
 	}
 	[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:(NSUInteger)idxCount
 	                 indexType:MTLIndexTypeUInt32 indexBuffer:(__bridge id<MTLBuffer>)idxBuf
-	         indexBufferOffset:0];
+	         indexBufferOffset:idxOff];
 	return true;
 }
 
@@ -11044,7 +12071,8 @@ fragment float4 meshPreviewFragment(VOut in [[stage_in]],
 void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void* indexBuf,
                                       int indexCount, void* texture, const glm::vec3& center,
                                       float extent, const glm::vec3& baseColor, float metallic,
-                                      float roughness, float yaw, float pitch, float dist)
+                                      float roughness, float yaw, float pitch, float dist,
+                                      size_t vbOffset, size_t ibOffset)
 {
 	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 	if (!enc || !vertexBuf || !indexBuf || indexCount <= 0) return;
@@ -11062,7 +12090,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 	// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no camera
 	// slot of its own and the preview shader is the only consumer of these fields.
 	UnlitUniforms u;
-	u.mvp   = proj * view * model;
+	u.mvp   = HE::reversedZProjection(proj) * view * model;   // reversed-Z, like every Metal camera pass
 	u.model = model;
 	u.color = glm::vec4(baseColor, 1.0f);
 	u.flags = glm::vec4(texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
@@ -11070,7 +12098,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_meshPreviewPipeline];
 	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
-	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertexBuf offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)vertexBuf offset:vbOffset atIndex:0];
 	[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	[enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
 	[enc setFragmentTexture:(__bridge id<MTLTexture>)(texture ? texture : m_dummyTexture) atIndex:0];
@@ -11079,7 +12107,7 @@ void MetalRenderer::EncodeMeshPreview(void* renderEncoder, void* vertexBuf, void
 	                indexCount:(NSUInteger)indexCount
 	                 indexType:MTLIndexTypeUInt32
 	               indexBuffer:(__bridge id<MTLBuffer>)indexBuf
-	         indexBufferOffset:0];
+	         indexBufferOffset:ibOffset];
 }
 
 void* MetalRenderer::RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
@@ -11127,7 +12155,7 @@ void* MetalRenderer::RenderMaterialPreview(ContentManager& cm, const HE::UUID& m
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_previewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11287,7 +12315,7 @@ bool MetalRenderer::RenderParticleThumbnail(ContentManager& cm, const HE::UUID& 
 	const glm::vec3 camPos = center + glm::vec3(std::sin(0.7f) * cp, sp, std::cos(0.7f) * cp) * camDist;
 	const glm::mat4 view = glm::lookAt(camPos, center, glm::vec3(0.0f, 1.0f, 0.0f));
 	const glm::mat4 proj = glm::perspective(glm::radians(35.0f), 1.0f, 0.01f, camDist * 20.0f + 10.0f);
-	const glm::mat4 viewProj = HE::kMetalClipFix * proj * view;
+	const glm::mat4 viewProj = HE::reversedZProjection(proj) * view;   // reversed-Z, like every Metal camera pass
 	const glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
 	const glm::vec3 camUp   (view[0][1], view[1][1], view[2][1]);
 
@@ -11302,7 +12330,7 @@ bool MetalRenderer::RenderParticleThumbnail(ContentManager& cm, const HE::UUID& 
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11349,7 +12377,7 @@ bool MetalRenderer::RenderWidgetThumbnail(const std::vector<UIRenderObject>& uiO
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbUIDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11424,7 +12452,7 @@ void* MetalRenderer::RenderUIPreview(const std::vector<UIRenderObject>& uiObject
 		rp.depthAttachment.texture     = (__bridge id<MTLTexture>)t.depth;
 		rp.depthAttachment.loadAction  = MTLLoadActionClear;
 		rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		rp.depthAttachment.clearDepth  = 1.0;
+		rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 		// Committed on the same queue ahead of the frame that shows it, so the
 		// ImGui pass sampling the target runs after this — no wait, no readback.
@@ -11535,7 +12563,7 @@ bool MetalRenderer::RenderUIImage(const std::vector<UIRenderObject>& uiObjects,
 		rp.depthAttachment.texture     = depth;
 		rp.depthAttachment.loadAction  = MTLLoadActionClear;
 		rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		rp.depthAttachment.clearDepth  = 1.0;
+		rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 		// RenderUIPreview's pass on a borrowed list, cmdBuf and pass included so a
 		// Backdrop material can cut the pass and snapshot what is behind it.
@@ -11589,7 +12617,7 @@ bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_thumbDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	// Fixed three-quarter view — a thumbnail has no orbit interaction, and one
 	// shared angle makes a grid of tiles comparable at a glance.
@@ -11658,8 +12686,9 @@ bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
 			const HE::AABB& b = mesh->localBounds;
 			const glm::vec3 c = b.isValid() ? (b.min + b.max) * 0.5f : glm::vec3(0.0f);
 			const float e = b.isValid() ? glm::length(b.max - b.min) * 0.5f : 1.0f;
-			EncodeMeshPreview((__bridge void*)enc, mesh->vertexBuf, mesh->indexBuf, mesh->indexCount,
-				mesh->texture, c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist);
+			EncodeMeshPreview((__bridge void*)enc, m_geoVB, m_geoIB, mesh->indexCount,
+				MeshPreviewTexture(assetId), c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist,
+				mesh->geo.vbOffset, mesh->geo.ibOffset);
 			drew = true;
 		}
 	}
@@ -11809,7 +12838,7 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_skelPreviewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -11831,10 +12860,10 @@ void* MetalRenderer::RenderSkeletalPreview(ContentManager& cm, const HE::UUID& m
 
 	// Hand the framing out so a caller can overlay in the same space (model is
 	// identity here, so the view-projection is the whole transform).
-	if (outViewProj) *outViewProj = proj * view;
+	if (outViewProj) *outViewProj = proj * view;   // GL clip, the IRenderer contract
 
 	UnlitUniforms u;
-	u.mvp   = proj * view * model;
+	u.mvp   = HE::reversedZProjection(proj) * view * model;   // the raster: reversed-Z, like every Metal camera pass
 	u.model = model;
 	u.color = glm::vec4(0.75f, 0.75f, 0.75f, 1.0f);
 	u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
@@ -11994,8 +13023,9 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	const glm::vec3 camPos = camera.position;
 	const glm::mat4 view = camera.view;
 	const glm::mat4 proj = worldPreviewProjection(camera, aspect);
-	const glm::mat4 viewProj = proj * view;
+	const glm::mat4 viewProj = proj * view;   // GL clip: the caller's overlay space (IRenderer contract) and the sky's rays
 	if (outViewProj) *outViewProj = viewProj;
+	const glm::mat4 rasterViewProj = HE::reversedZProjection(proj) * view;   // what the meshes rasterise with (reversed-Z)
 
 	// ── Snapshot the caller's world. Its OWN extractor, not m_extractor: that
 	// one carries the main scene's day-night state (setDayNight), and a preview
@@ -12019,7 +13049,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	}
 	EditorCameraOverride previewCam = camera;
 	previewCam.active = true;
-	RenderWorld snapshot;
+	RenderWorld& snapshot = wp.snapshot;
 	previewExtractor.extract(world, snapshot, aspect, &previewCam);
 
 	// Lighting from the extracted sun. dominantDirectionalLight, NOT
@@ -12092,7 +13122,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)wp.depthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -12144,27 +13174,28 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	for (const RenderObject& obj : snapshot.objects)
 	{
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
-		if (!mesh || !mesh->vertexBuf || !mesh->indexBuf || mesh->indexCount <= 0) continue;
+		if (!mesh || !mesh->geo.valid() || mesh->indexCount <= 0) continue;
+		void* const meshTex = MeshPreviewTexture(obj.meshAssetId);
 		// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no
 		// camera slot of its own, matching EncodeMeshPreview.
 		UnlitUniforms u;
-		u.mvp   = viewProj * obj.transform;
+		u.mvp   = rasterViewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
-		u.flags = glm::vec4(mesh->texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
+		u.flags = glm::vec4(meshTex ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
 		u.pbr   = glm::vec4(obj.metallic, obj.roughness, 0.0f, 0.0f);
 		u.sun        = sunUniform;
 		u.sunColor   = glm::vec4(sunColor, 1.0f);
 		u.skyAmbient = glm::vec4(ambient, 1.0f);
-		[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
-		[enc setFragmentTexture:(__bridge id<MTLTexture>)(mesh->texture ? mesh->texture : m_dummyTexture) atIndex:0];
+		[enc setFragmentTexture:(__bridge id<MTLTexture>)(meshTex ? meshTex : m_dummyTexture) atIndex:0];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                indexCount:(NSUInteger)mesh->indexCount
 		                 indexType:MTLIndexTypeUInt32
-		               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-		         indexBufferOffset:0];
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 	}
 
 	// ── Skinned meshes (the pose the AnimatorHost last wrote, or the bind pose).
@@ -12183,7 +13214,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		                                            length:kMaxBones * sizeof(glm::mat4)
 		                                           options:MTLResourceStorageModeShared];
 		UnlitUniforms u;
-		u.mvp   = viewProj * obj.transform;
+		u.mvp   = rasterViewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
 		u.flags = glm::vec4(smesh->texture ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
@@ -12435,7 +13466,7 @@ void* MetalRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /
 	const glm::vec3 camPos = center + glm::vec3(std::sin(yaw) * cp, sp, std::cos(yaw) * cp) * camDist;
 	const glm::mat4 view = glm::lookAt(camPos, center, glm::vec3(0.0f, 1.0f, 0.0f));
 	const glm::mat4 proj = glm::perspective(glm::radians(35.0f), 1.0f, 0.01f, camDist * 20.0f + 10.0f);
-	const glm::mat4 viewProj = HE::kMetalClipFix * proj * view;
+	const glm::mat4 viewProj = HE::reversedZProjection(proj) * view;   // reversed-Z, like every Metal camera pass
 	const glm::vec3 camRight(view[0][0], view[1][0], view[2][0]);
 	const glm::vec3 camUp   (view[0][1], view[1][1], view[2][1]);
 
@@ -12447,7 +13478,7 @@ void* MetalRenderer::RenderParticlePreview(ContentManager& cm, const HE::UUID& /
 	rp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_particlePreviewDepthTex;
 	rp.depthAttachment.loadAction  = MTLLoadActionClear;
 	rp.depthAttachment.storeAction = MTLStoreActionDontCare;
-	rp.depthAttachment.clearDepth  = 1.0;
+	rp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 	id<MTLCommandBuffer> cb = [queue commandBuffer];
 	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -12765,6 +13796,24 @@ bool MetalRenderer::RenderSceneImage(const EditorCameraOverride& camera, uint32_
 	}
 
 	EncodeFrame(m_primarySdlWindow, m_primaryTarget, /*isPrimary=*/true);
+	if (m_rvtSavedValid)
+	{
+		// ApplyRvtPageMaterial's overwrite undone: the objects are again what the walk built.
+		// A walk after the overwrite built new objects: nothing to put back, and the walk that kept the overwritten ones
+		// must not be kept from.
+		const bool sameWalk = m_renderWorld.walkSerial == m_rvtSavedWalk;
+		const size_t n = sameWalk ? std::min(m_rvtSaved.size(), m_renderWorld.objects.size()) : 0;
+		for (size_t i = 0; i < n; ++i)
+		{
+			m_renderWorld.objects[i].materialAssetId = m_rvtSaved[i].first;
+			m_renderWorld.objects[i].sections.swap(m_rvtSaved[i].second);
+		}
+		if (sameWalk && n == m_rvtSaved.size() && n == m_renderWorld.objects.size()) m_renderWorld.meshMemo = std::move(m_rvtSavedMemo);
+		else m_renderWorld.meshMemo.reset();
+		m_rvtSavedMemo.reset();
+		m_rvtSaved.clear();
+		m_rvtSavedValid = false;
+	}
 	const bool stored = m_rvtStoreDone;
 	m_rvtStoreDst = nullptr;
 	m_rvtStoreDone = false;
@@ -13685,11 +14734,46 @@ void MetalRenderer::BindRvtForDraw(void* renderEncoder, const HE::UUID& material
 void MetalRenderer::ApplyRvtPageMaterial()
 {
 	if (m_editorCamera.rvtMaterial == HE::UUID{}) return;
+	// What the walk built is put back after the page (RenderSceneImage), so the next walk keeps its objects (gpu-driven step 4).
+	if (!m_rvtSavedValid)
+	{
+		m_rvtSaved.resize(m_renderWorld.objects.size());
+		for (size_t i = 0; i < m_renderWorld.objects.size(); ++i)
+		{
+			m_rvtSaved[i].first = m_renderWorld.objects[i].materialAssetId;
+			m_rvtSaved[i].second.swap(m_renderWorld.objects[i].sections);
+		}
+		m_rvtSavedValid = true;
+		m_rvtSavedWalk  = m_renderWorld.walkSerial;
+		m_rvtSavedMemo  = std::move(m_renderWorld.meshMemo);   // a walk during the page starts over; the memo comes back with the objects
+	}
 	for (RenderObject& o : m_renderWorld.objects)
 	{
 		o.materialAssetId = m_editorCamera.rvtMaterial;
 		o.sections.clear();
 	}
+}
+
+void* MetalRenderer::MeshPreviewTexture(const HE::UUID& meshId)
+{
+	const auto it = m_meshCache.find(meshId);
+	if (it == m_meshCache.end()) return nullptr;
+	GpuMesh& mesh = it->second;
+	if (mesh.textureTried || !m_contentManager) return mesh.texture;
+	mesh.textureTried = true;
+	// Base color via the mesh's material — baked UUID (packed builds) with the editor path as fallback (loose
+	// content). Loads synchronously: a preview is the editor's, not the frame's path.
+	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
+	if (const MaterialAsset* mat = asset ? m_contentManager->resolveMaterialRef(asset->materialId, asset->materialPath) : nullptr)
+	{
+		const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
+		const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
+		// RGBA8 + cooked ASTC/BC7/BC3 via the shared uploader (skips a block format
+		// this GPU can't sample — e.g. BC on Apple Silicon, ASTC on Intel).
+		mesh.texture = uploadMetalTextureReleasing(m_contentManager, (__bridge id<MTLDevice>)m_device,
+			m_contentManager->resolveTextureRef(texId0, texPath0));
+	}
+	return mesh.texture;
 }
 
 void MetalRenderer::RetireTexture(void* texture)
@@ -13766,6 +14850,38 @@ void MetalRenderer::DrainRetiredTextures()
 // reference the object this frame's build just replaced), generalised to any
 // retained Objective-C object — used for the GI TLAS/instance buffer, which are
 // reallocated fresh every GI-active frame rather than mutated in place.
+bool MetalRenderer::GeoUpload(GpuMesh& mesh, const void* vertices, size_t vertexBytes, const uint32_t* indices, size_t indexCount)
+{
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	if (!device || vertexBytes == 0 || indexCount == 0) return false;
+	const size_t indexBytes = indexCount * sizeof(uint32_t);
+	mesh.geo        = m_geoPool.allocate(vertexBytes, indexBytes);
+	mesh.indexCount = static_cast<int>(indexCount);
+	// A pool that grew gets a bigger buffer with the old bytes. Shared storage: the M-series memory is unified, a
+	// private copy would cost a blit and buy nothing here.
+	const auto fit = [&](void*& buf, uint64_t cap) {
+		id<MTLBuffer> old = (__bridge id<MTLBuffer>)buf;
+		if (old && old.length >= cap) return;
+		id<MTLBuffer> b = [device newBufferWithLength:cap options:MTLResourceStorageModeShared];
+		if (old) { std::memcpy(b.contents, old.contents, old.length); RetireGIObject(buf); }   // frames in flight still read it
+		buf = (void*)CFBridgingRetain(b);
+		HE_LOG_INFO(RHI, "MetalRenderer: geometry pool %s buffer now %llu KB", &buf == &m_geoVB ? "vertex" : "index",
+		            static_cast<unsigned long long>(cap / 1024));
+	};
+	fit(m_geoVB, m_geoPool.vertexCapacity());
+	fit(m_geoIB, m_geoPool.indexCapacity());
+	std::memcpy(static_cast<uint8_t*>(((__bridge id<MTLBuffer>)m_geoVB).contents) + mesh.geo.vbOffset, vertices, vertexBytes);
+	std::memcpy(static_cast<uint8_t*>(((__bridge id<MTLBuffer>)m_geoIB).contents) + mesh.geo.ibOffset, indices, indexBytes);
+	return true;
+}
+
+void MetalRenderer::GeoRelease(GpuMesh& mesh)
+{
+	m_geoPool.release(mesh.geo, 3);
+	mesh.geo = HE::GeometryPool::Range{};
+	mesh.indexCount = 0;
+}
+
 void MetalRenderer::RetireGIObject(void* obj)
 {
 	if (!obj) return;
@@ -14434,7 +15550,7 @@ void* MetalRenderer::EncodeDepthOfField(void* cmdBufPtr, int fullW, int fullH)
 	if (!m_dofCocPipeline || !m_dofBlurPipeline || !m_dofCompositePipeline
 	    || !m_hdrColor || !m_hdrDepth)
 		return nullptr;
-	const glm::mat4& proj = m_renderWorld.camera.projection;
+	const glm::mat4 proj = CameraRasterProj();   // the depth buffer's own (reversed-Z): linear depth comes from its entries
 	if (proj[3][3] != 0.0f) return nullptr;   // orthographic: no lens, no depth of field
 	EnsureDepthOfFieldTargets(fullW, fullH);
 	if (!m_dofColor) return nullptr;
@@ -14545,7 +15661,7 @@ void* MetalRenderer::EncodeMotionBlur(void* cmdBufPtr, void* sourceHdr, int full
 	if (!m_mbColor) return nullptr;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 
-	const glm::mat4 viewProj  = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj  = CameraRasterViewProj();   // inverts the stored (reversed-Z) depth
 	const glm::mat4 reproject = (m_mbHasPrev ? m_mbPrevViewProj : viewProj) * glm::inverse(viewProj);
 	const float maxBlurPx = std::max(m_mbMaxBlur, 0.0f) * (static_cast<float>(m_mbH) / 720.0f);
 	// Layout mirrors the MSL MbParams struct (96 bytes).
@@ -14653,7 +15769,7 @@ void* MetalRenderer::EncodeUnderwaterCaustics(void* cmdBufPtr, void* sourceHdr, 
 	float engineSeconds = static_cast<float>(SDL_GetTicks()) / 1000.0f;
 	if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov)
 		engineSeconds = static_cast<float>(std::atof(ov));   // deterministic headless captures
-	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the stored (reversed-Z) depth
 	const glm::mat4 invViewProj = glm::inverse(viewProj);
 	const glm::vec3 cam = m_renderWorld.camera.position;
 
@@ -14873,7 +15989,8 @@ void MetalRenderer::EncodeFogVolume(void* cmdBufPtr, float aspect)
 	if (pinned && m_fogFrameIndex == 0) dt = 0.0f;
 	m_fogLastTime = now;
 	const CameraData& cam = m_renderWorld.camera;
-	const glm::mat4 viewProj  = cam.projection * cam.view;
+	// Reversed-Z, like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same either way).
+	const glm::mat4 viewProj  = HE::reversedZProjection(cam.projection) * cam.view;
 	const glm::mat4 invViewProj = glm::inverse(viewProj);
 	const glm::vec3 camFwd    = -glm::normalize(glm::vec3(glm::inverse(cam.view)[2]));
 	const float     focal     = cam.projection[1][1];
@@ -15187,7 +16304,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 			[blit endEncoding];
 		}
 		const glm::mat4 view     = m_renderWorld.camera.view;
-		const glm::mat4 viewProj = m_renderWorld.camera.projection * view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // tests against the scene's reversed-Z depth
 		MTLRenderPassDescriptor* pp = [MTLRenderPassDescriptor renderPassDescriptor];
 		pp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ssaoPosTex;
 		pp.colorAttachments[0].loadAction  = MTLLoadActionClear;
@@ -15205,7 +16322,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 		pp.depthAttachment.storeAction = MTLStoreActionDontCare;
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_reflPosPipeline];
-		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 		// Back-to-front like the tail itself: nothing writes depth here, so the surface
 		// drawn LAST (the nearest) is the one the traces see.
 		for (const TPDraw& d : draws)
@@ -15215,7 +16332,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 			u.model     = d.u.model;
 			u.modelView = view * d.u.model;
 			u.mvp       = viewProj * d.u.model;
-			[enc setVertexBuffer:(__bridge id<MTLBuffer>)d.vbuf offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)d.vbuf offset:d.vbOffset atIndex:0];
 			[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d.indexCount
 			                 indexType:MTLIndexTypeUInt32
@@ -15253,7 +16370,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	if (m_renderWorld.objects.empty() && !m_landscapeProvider) return;
 	RefineObjectBounds();
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !m_landscapeProvider) return;
+	if (!CameraHasGeometry() && !m_landscapeProvider) return;
 	}
 
 	EnsureSSAOTargets(width, height);
@@ -15264,7 +16381,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	// <= half-pixel offset between the AO/reflection lookups and the jittered
 	// scene raster — invisible under the AO blur, and the temporal filter
 	// averages the per-frame wobble away.
-	const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // the pre-pass's raster: reversed-Z like the scene
 	const glm::mat4 view     = m_renderWorld.camera.view;
 	// SSAO is three encoders (pos pre-pass → occlusion → blur); time the whole
 	// feature by sampling start on the first and end on the last (capture only).
@@ -15286,7 +16403,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_ssaoDepthPosPipeline];
 			struct { glm::mat4 invProj; } dp;
-			dp.invProj = glm::inverse(m_renderWorld.camera.projection);
+			dp.invProj = glm::inverse(CameraRasterProj());   // the G-buffer depth is reversed-Z
 			[enc setFragmentBytes:&dp length:sizeof(dp) atIndex:0];
 			[enc setFragmentTexture:(__bridge id<MTLTexture>)m_gbDepth atIndex:0];
 			[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_ssaoPointSampler atIndex:0];
@@ -15299,6 +16416,27 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 		// depth alongside the view position) — see reflPosFragment.
 		const bool mrt = m_fwdReflPrepassWanted && m_reflPosPipeline
 		              && m_reflNormTex && m_reflDepthTex;
+		void* const instPipeline = mrt ? m_reflPosInstancedPipeline : m_ssaoPosInstancedPipeline;
+		// The camera's GPU buckets (step 7), culled before the pass opens: per instance {mvp, modelView} (plain) or the
+		// model (MRT), what the instanced pipeline reads. Their objects (static meshes, all AO contributors) leave the
+		// CPU list. The tile mode runs this pre-pass every frame before its single pass.
+		id<MTLBuffer> aoArgs = nil;
+		void*         aoOut  = nullptr;
+		const std::vector<uint32_t>* aoList = &m_sortedIndices;
+		if (instPipeline && metalInstancingEnabled() && UpdateCameraGpuBuckets())
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * view },
+			                                 mrt ? std::vector<glm::mat4>{ glm::mat4(1.0f) } : std::vector<glm::mat4>{ viewProj, view },
+			                                 mrt ? 1 : 2, "SSAOPrepassCull", "SSAO pre-pass", /*ring=*/4))
+			{
+				aoArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				aoOut  = m_cameraGpu.curOut;
+				const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+				m_gbSorted.clear();
+				for (const uint32_t idx : m_sortedIndices)
+					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+				aoList = &m_gbSorted;
+			}
+		if (!aoArgs) CameraPrefixToCpu();   // this pre-pass rasterizes the CPU list
 		MTLRenderPassDescriptor* pp = [MTLRenderPassDescriptor renderPassDescriptor];
 		pp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_ssaoPosTex;
 		pp.colorAttachments[0].loadAction  = MTLLoadActionClear;
@@ -15313,26 +16451,25 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			pp.colorAttachments[2].texture     = (__bridge id<MTLTexture>)m_reflDepthTex;
 			pp.colorAttachments[2].loadAction  = MTLLoadActionClear;
 			pp.colorAttachments[2].storeAction = MTLStoreActionStore;
-			pp.colorAttachments[2].clearColor  = MTLClearColorMake(1.0, 0.0, 0.0, 0.0); // depth 1 → background
+			pp.colorAttachments[2].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 0.0); // depth 0 (reversed-Z far) → background
 		}
 		pp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_ssaoPosDepth;
 		pp.depthAttachment.loadAction  = MTLLoadActionClear;
 		pp.depthAttachment.storeAction = MTLStoreActionDontCare;
-		pp.depthAttachment.clearDepth  = 1.0;
+		pp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 		ftAttachStart((__bridge void*)pp, ssaoBase);
 		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pp];
 		void* const plainPipeline = mrt ? m_reflPosPipeline : m_ssaoPosPipeline;
-		// The instanced twin of whichever pre-pass runs. Plain: {mvp, modelView}
+		// instPipeline: the instanced twin of whichever pre-pass runs. Plain: {mvp, modelView}
 		// per instance — the loop's own CPU products, so the frame is bit-
 		// identical. MRT (library variant): the model alone per instance, the
 		// camera pair as the uniform block, products in the shader.
-		void* const instPipeline  = mrt ? m_reflPosInstancedPipeline : m_ssaoPosInstancedPipeline;
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plainPipeline];
 		[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
 		// Same-mesh runs → one instanced draw each; a run of one stays on the
 		// plain pipeline. HE_MTL_INSTANCING=0 is the A/B switch, as everywhere.
-		m_prepassBatches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
-		RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
+		m_prepassBatches.useSpans = aoArgs ? false : RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
+		RenderSorter::batchDepthRuns(m_renderWorld, *aoList,
 		                             RenderSorter::DepthFilter::AoContributors,
 		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = instPipeline && metalInstancingEnabled();
@@ -15342,10 +16479,11 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			const GpuMesh* drawMesh = ResolveMesh(b.meshAssetId);
 			if (!drawMesh) drawMesh = ResolveMesh(HE::kDefaultCubeMeshId);
 			if (!drawMesh) continue;
-			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
+			id<MTLBuffer> vbuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> ibuf = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger iOff = (NSUInteger)drawMesh->geo.ibOffset;
 			NSUInteger    ic   = (NSUInteger)drawMesh->indexCount;
-			[enc setVertexBuffer:vbuf offset:0 atIndex:0];
+			[enc setVertexBuffer:vbuf offset:(NSUInteger)drawMesh->geo.vbOffset atIndex:0];
 
 			if (b.count > 1 && canInstance && b.count <= k_maxInstances)
 			{
@@ -15387,7 +16525,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 					}, "PrepassInstanceMvp");
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff
 				             instanceCount:(NSUInteger)b.count];
 				continue;
 			}
@@ -15405,8 +16543,28 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				u.model     = m;
 				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
-				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:0];
+				                 indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}, "PrepassLoop", /*serial=*/true);
+		}
+		if (aoArgs)
+		{
+			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)instPipeline];
+			if (mrt)
+			{
+				HE::MaterialShaderLibrary::ReflPrepassInstUniforms cu;
+				std::memcpy(cu.viewProj, glm::value_ptr(viewProj), sizeof(cu.viewProj));
+				std::memcpy(cu.view,     glm::value_ptr(view),     sizeof(cu.view));
+				[enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+			}
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)aoOut offset:0 atIndex:5];
+			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+				                 indexType:MTLIndexTypeUInt32
+				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				         indexBufferOffset:0
+				            indirectBuffer:aoArgs
+				      indirectBufferOffset:size_t(b) * 20];
 		}
 		// The tile landscape's ground: occludes and is occluded like the meshes (and feeds the forward reflections' targets).
 		EncodeLandscapePass((__bridge void*)enc, viewProj, mrt ? 3 : 2, view);
@@ -15535,11 +16693,17 @@ void* MetalRenderer::EnsureMaterialArchive()
 // background one. Reads no renderer state (the caller passes the deferred tile flag),
 // so it may run on one of Metal's compiler threads.
 static MTLRenderPipelineDescriptor* MakeMaterialPipelineDescriptor(id<MTLLibrary> vLib, id<MTLLibrary> fLib,
-                                                                   bool gbuffer, bool blend, bool tileMode)
+                                                                   bool gbuffer, bool blend, bool tileMode,
+                                                                   bool depthOnly = false)
 {
 	MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
 	desc.vertexFunction   = [vLib newFunctionWithName:@"main0"];
 	desc.fragmentFunction = [fLib newFunctionWithName:@"main0"];
+	if (depthOnly) // a Masked material's shadow caster (step 6e): the shadow pass's depth target, no colour
+	{
+		desc.depthAttachmentPixelFormat = kDepthFormat;
+		return desc;
+	}
 	if (gbuffer) // deferred variant: the G-buffer targets, never blended
 	{
 		desc.colorAttachments[0].pixelFormat = kGBuf0Format;
@@ -15595,13 +16759,49 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 }
 
 // With `pending` the Metal half runs in the background (see the header): null with
+// GLSL → MSL for a material pipeline: the shared vertex (or the graph's WPO one, the instanced form of either) and the
+// fragment, the clustered heLitP variant for forward PSOs (`clustered`) with the plain one as its fallback (`warn` says
+// so). Any thread, as long as each thread brings its own `lib` (its caches are not shared).
+static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKey, const std::string& fragGlsl,
+                                 const std::string& vertBody, bool instanced, bool clustered,
+                                 std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn)
+{
+	HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
+	using Backend = HE::MaterialShaderLibrary::Backend;
+	const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
+	const auto& v = instanced
+		? (vertBody.empty() ? lib.standardVertexInstanced(Backend::Metal) : lib.customVertexInstanced(vh, vertBody, Backend::Metal))
+		: (vertBody.empty() ? lib.standardVertex(Backend::Metal) : lib.customVertex(vh, vertBody, Backend::Metal));
+	const auto* f = &lib.fragment(fragKey, fragGlsl, Backend::Metal);
+	if (clustered)
+	{
+		const auto& fc = lib.fragmentClustered(fragKey, fragGlsl, Backend::Metal);
+		if (fc.ok) f = &fc;
+		else warn = "MetalRenderer: clustered material variant failed, using the 8-light window\n" + fc.log;
+	}
+	vertMSL = v.source; fragMSL = f->source; log = v.log + f->log;
+	return v.ok && f->ok;
+}
+
 // *pending = true means "not yet", null with *pending = false means "failed".
 void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string& fragGlsl,
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
-                                               bool blend, bool gbuffer, bool instanced, bool* pending)
+                                               bool blend, bool gbuffer, bool instanced, bool* pending,
+                                               bool bindless, bool shadow)
 {
 	if (pending) *pending = false;
+	// The shadow form (step 6e): `fragGlsl` is already the cut mask source (shadowMaskSource), never baked, no colour.
+	if (shadow) { key ^= 0x5AD0'3A5C'5AD0'3A5CULL; precompiled = nullptr; blend = gbuffer = false; }
+	// The bindless variant: the same material with its textures read through the table, under its own key. Never baked
+	// (shortcut: a packaged game cross-compiles it at runtime; bake it with the others once the switch is the default).
+	if (bindless)
+	{
+		const std::string src = HE::MaterialShaderLibrary::bindlessSource(fragGlsl);
+		if (src.empty()) return nullptr;
+		return GetOrBuildMaterialPipeline(key ^ 0xB1D1E55B1D1E5500ULL, src, vertBody, nullptr, blend, gbuffer, instanced,
+		                                  pending, false);
+	}
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
 	// not cross-compiled next to a baked plain pair (a packaged build may have no
 	// translator): the G-buffer twin simply cross-compiles, as the deferred path always
@@ -15649,36 +16849,29 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 	}
 	else
 	{
-		HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
-		// WPO materials get the graph-generated vertex; everything else the shared one.
-		// The instanced twin takes the instanced form of either.
-		const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-		const auto& v = instanced
-			? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(Backend::Metal)
-			                    : m_matShaderLib.customVertexInstanced(vh, vertBody, Backend::Metal))
-			: (vertBody.empty() ? m_matShaderLib.standardVertex(Backend::Metal)
-			                    : m_matShaderLib.customVertex(vh, vertBody, Backend::Metal));
-		// Forward PSOs (opaque + blended) take the clustered heLitP variant —
-		// EncodeScene binds its lists on fragment buffers 4/5/6 and sets the gate;
-		// the material preview binds empty lists with the gate at 0. The G-buffer
-		// variant never shades lights. A variant that fails to compile falls back
-		// to the plain fragment (8-light window), not to a missing material.
-		const auto* f = &m_matShaderLib.fragment(fragKey, fragGlsl, Backend::Metal); // shared, cached MSL
-		if (m_forwardClustered && !gbuffer)
+		if (background)
 		{
-			const auto& fc = m_matShaderLib.fragmentClustered(fragKey, fragGlsl, Backend::Metal);
-			if (fc.ok) f = &fc;
-			else HE_LOG_WARN(RHI, "%s", ("MetalRenderer: clustered material variant failed, "
-			                             "using the 8-light window\n" + fc.log).c_str());
+			// Off the frame: the cross-compile (GLSL → SPIR-V → MSL, 3-25 ms a material) runs on the build queue with
+			// the queue's own library, then the Metal build as for a baked variant.
+			const bool clustered = m_forwardClustered && !gbuffer && !shadow;
+			std::string frag = fragGlsl, vert = vertBody;
+			StartMaterialPipelineBuild(key, {}, {}, {}, false, false, blend, gbuffer,
+				[fragKey, frag, vert, instanced, clustered](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
+				                                           std::string& log, std::string& warn)
+				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn); }, shadow);
+			*pending = true;
+			return nullptr;
 		}
-		vertMSL = v.source; fragMSL = f->source; log = v.log + f->log;
-		ok = v.ok && f->ok;
+		std::string warn;
+		ok = CrossCompileMaterial(m_matShaderLib, fragKey, fragGlsl, vertBody, instanced, m_forwardClustered && !gbuffer && !shadow,
+		                          vertMSL, fragMSL, log, warn);
+		if (!warn.empty()) HE_LOG_WARN(RHI, "%s", warn.c_str());
 	}
 
 	if (ok && background)
 	{
 		StartMaterialPipelineBuild(key, vertMSL, fragMSL, fragFallbackMSL, precompiled != nullptr,
-		                           bakedClustered, blend, gbuffer);
+		                           bakedClustered, blend, gbuffer, {}, shadow);
 		*pending = true;
 		return nullptr;
 	}
@@ -15721,7 +16914,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		if (vLib && fLib)
 		{
 			MTLRenderPipelineDescriptor* desc =
-				MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, m_deferredTileMode);
+				MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, m_deferredTileMode, shadow);
 			// On-disk pipeline cache: point the descriptor at the binary archive so
 			// Metal reuses previously-compiled functions (fast) when present. Best-
 			// effort — if the function isn't cached, Metal compiles it as usual.
@@ -15770,7 +16963,8 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 // into the mailbox, which DrainMaterialPipelines empties on the main thread.
 void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& vertMSL,
                                                const std::string& fragMSL, const std::string& fragFallbackMSL,
-                                               bool precompiled, bool bakedClustered, bool blend, bool gbuffer)
+                                               bool precompiled, bool bakedClustered, bool blend, bool gbuffer,
+                                               MaterialCrossCompile cross, bool depthOnly)
 {
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	if (!m_matMailbox) m_matMailbox = std::make_shared<MatPipelineMailbox>();
@@ -15778,8 +16972,8 @@ void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& 
 	const bool tileMode = m_deferredTileMode;
 	id<MTLBinaryArchive> arch = nil;
 	if (@available(macOS 11.0, *)) arch = (__bridge id<MTLBinaryArchive>)EnsureMaterialArchive();
-	NSString* vSrc  = [NSString stringWithUTF8String:vertMSL.c_str()];
-	NSString* fSrc  = [NSString stringWithUTF8String:fragMSL.c_str()];
+	NSString* vSrcIn = [NSString stringWithUTF8String:vertMSL.c_str()];
+	NSString* fSrcIn = [NSString stringWithUTF8String:fragMSL.c_str()];
 	NSString* fbSrc = fragFallbackMSL.empty() ? nil : [NSString stringWithUTF8String:fragFallbackMSL.c_str()];
 	m_materialPipelinePending.insert(key);
 	++m_matBuildScheduled;
@@ -15811,7 +17005,7 @@ void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& 
 			post(nil, nil, "MetalRenderer: material pipeline build failed: " + describe(err), std::move(warn), {});
 			return;
 		}
-		MTLRenderPipelineDescriptor* desc = MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, tileMode);
+		MTLRenderPipelineDescriptor* desc = MakeMaterialPipelineDescriptor(vLib, fLib, gbuffer, blend, tileMode, depthOnly);
 		if (@available(macOS 11.0, *)) if (arch) desc.binaryArchives = @[arch];
 		[device newRenderPipelineStateWithDescriptor:desc
 		                           completionHandler:^(id<MTLRenderPipelineState> pso, NSError* perr)
@@ -15826,26 +17020,43 @@ void MetalRenderer::StartMaterialPipelineBuild(uint64_t key, const std::string& 
 		}];
 	};
 
-	[device newLibraryWithSource:vSrc options:nil completionHandler:^(id<MTLLibrary> vLib, NSError* e1)
+	void (^launch)(NSString*, NSString*, std::string) = ^(NSString* vSrc, NSString* fSrc, std::string note)
 	{
-		if (!vLib) { makePso(nil, nil, e1, {}, false); return; }
-		[device newLibraryWithSource:fSrc options:nil completionHandler:^(id<MTLLibrary> fLib, NSError* e2)
+		[device newLibraryWithSource:vSrc options:nil completionHandler:^(id<MTLLibrary> vLib, NSError* e1)
 		{
-			if (!fLib && fbSrc)
+			if (!vLib) { makePso(nil, nil, e1, {}, false); return; }
+			[device newLibraryWithSource:fSrc options:nil completionHandler:^(id<MTLLibrary> fLib, NSError* e2)
 			{
-				// The baked clustered fragment did not compile: the baked plain one
-				// still draws the material (8-light window, which stays full).
-				std::string warn = "MetalRenderer: baked clustered material variant rejected, "
-				                   "using the 8-light window: " + describe(e2);
-				[device newLibraryWithSource:fbSrc options:nil completionHandler:^(id<MTLLibrary> fLib2, NSError* e3)
+				if (!fLib && fbSrc)
 				{
-					makePso(vLib, fLib2, e3, warn, false);
-				}];
-				return;
-			}
-			makePso(vLib, fLib, e2, {}, bakedClustered);
+					// The baked clustered fragment did not compile: the baked plain one
+					// still draws the material (8-light window, which stays full).
+					std::string warn = "MetalRenderer: baked clustered material variant rejected, "
+					                   "using the 8-light window: " + describe(e2);
+					[device newLibraryWithSource:fbSrc options:nil completionHandler:^(id<MTLLibrary> fLib2, NSError* e3)
+					{
+						makePso(vLib, fLib2, e3, warn, false);
+					}];
+					return;
+				}
+				makePso(vLib, fLib, e2, note, bakedClustered);
+			}];
 		}];
-	}];
+	};
+	if (!cross) { launch(vSrcIn, fSrcIn, {}); return; }
+	if (!m_bgShaderLib) m_bgShaderLib = std::make_shared<HE::MaterialShaderLibrary>();
+	if (!m_matCrossQueue)
+		m_matCrossQueue = (void*)CFBridgingRetain(dispatch_queue_create("he.material.crosscompile", DISPATCH_QUEUE_SERIAL));
+	const std::shared_ptr<HE::MaterialShaderLibrary> lib = m_bgShaderLib;   // the queue's own: serial, never the main one
+	dispatch_async((__bridge dispatch_queue_t)m_matCrossQueue, ^{
+		std::string v, f, log, warn;
+		if (!cross(*lib, v, f, log, warn))
+		{
+			post(nil, nil, "MetalRenderer: material cross-compile failed: " + log, std::move(warn), {});
+			return;
+		}
+		launch([NSString stringWithUTF8String:v.c_str()], [NSString stringWithUTF8String:f.c_str()], warn);
+	});
 }
 
 // Main thread. Moves what Metal's compiler threads finished into the pipeline cache.
@@ -16036,7 +17247,7 @@ void MetalRenderer::DestroyLdrTarget()
 // construction: it only ever reads positions.
 void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 {
-	if (!TemporalActive() || !m_velocityTex || (m_sortedIndices.empty() && !m_landscapeProvider)) return;
+	if (!TemporalActive() || !m_velocityTex || (!CameraHasGeometry() && !m_landscapeProvider)) return;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 
 	MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -16054,20 +17265,61 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	pass.depthAttachment.loadAction  = MTLLoadActionLoad;
 	pass.depthAttachment.storeAction = MTLStoreActionStore;
 
+	// This frame's G-buffer buckets (EncodeCameraGpuCull, same walk and matrix), culled again for the three velocity
+	// matrices; a compute encoder, so before the pass opens.
+	id<MTLBuffer> velArgs = nil;
+	void*         velOut  = nullptr;
+	{
+		const glm::mat4 clean = CameraRasterViewProj(), jit = JitteredViewProj(clean, width, height);
+		if (m_cameraGpuArgs && m_velocityInstPipeline && m_cameraGpuWalk == m_renderWorld.walkSerial
+		    && m_cameraGpuViewProj == jit && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount)
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+			                                 { jit, clean, m_taaPrevViewProj }, 3, "VelocityCull", "velocity", /*ring=*/1))
+			{
+				velArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				velOut  = m_cameraGpu.curOut;
+			}
+		if (!velArgs) CameraPrefixToCpu();
+	}
+
 	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 
-	const glm::mat4 viewProjClean = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	// Reversed-Z like the depth it tests against; the velocity itself is clip x/y, the same in either convention.
+	const glm::mat4 viewProjClean = CameraRasterViewProj();
 	const glm::mat4 viewProjJit   = JitteredViewProj(viewProjClean, width, height);
 
 	struct VelocityUniformsCPU { glm::mat4 mvpJitter, mvpNow, mvpPrev; };
 	m_taaCurTransforms.clear();
-	for (const uint32_t idx : m_sortedIndices)
+	// The G-buffer's GPU-culled buckets (step 7c) draw here from the same buckets, culled again for the three velocity
+	// matrices (the cull was encoded before this pass opened); their objects leave the CPU list. The table's prevWorld is
+	// last frame's model, what m_taaPrevTransforms holds for an object drawn last frame.
+	const std::vector<uint32_t>* velList = &m_sortedIndices;
+	if (velArgs)
+	{
+		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+		m_gbSorted.clear();
+		for (const uint32_t idx : m_sortedIndices)
+			if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+		velList = &m_gbSorted;
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityInstPipeline];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)velOut offset:0 atIndex:5];
+		for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+			                 indexType:MTLIndexTypeUInt32
+			               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+			         indexBufferOffset:0
+			            indirectBuffer:velArgs
+			      indirectBufferOffset:size_t(b) * 20];
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityPipeline];
+	}
+	for (const uint32_t idx : *velList)
 	{
 		const RenderObject& obj = m_renderWorld.objects[idx];
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
-		if (!mesh || !mesh->vertexBuf || !mesh->indexBuf) continue;
+		if (!mesh || !mesh->geo.valid()) continue;
 
 		// A foliage cluster stands for a bucket of plants: draw every one of them,
 		// static (previous pose = this pose, so the velocity is the camera's own
@@ -16075,7 +17327,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		// is all a cluster must not use: every plant of a layer shares the terrain's id.
 		if (obj.isCluster())
 		{
-			[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 			m_renderWorld.forEachInstance(obj, [&](const glm::mat4& model)
 			{
 				VelocityUniformsCPU u;
@@ -16086,8 +17338,8 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                indexCount:mesh->indexCount
 				                 indexType:MTLIndexTypeUInt32
-				               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-				         indexBufferOffset:0];
+				               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 			});
 			continue;
 		}
@@ -16103,13 +17355,13 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		u.mvpJitter = viewProjJit   * obj.transform;
 		u.mvpNow    = viewProjClean * obj.transform;
 		u.mvpPrev   = m_taaPrevViewProj * prevModel;
-		[enc setVertexBuffer:(__bridge id<MTLBuffer>)mesh->vertexBuf offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                indexCount:mesh->indexCount
 		                 indexType:MTLIndexTypeUInt32
-		               indexBuffer:(__bridge id<MTLBuffer>)mesh->indexBuf
-		         indexBufferOffset:0];
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 	}
 	// The tile landscape's ground stands still; the camera's own motion is its velocity.
 	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, m_taaPrevViewProj);
@@ -16265,8 +17517,8 @@ void* MetalRenderer::EncodeMetalFX(void* cmdBufPtr, void* sourceHdr, int inW, in
 		// Which part of the input textures holds this frame: all of them.
 		scaler.inputContentWidth  = inW;
 		scaler.inputContentHeight = inH;
-		// Our depth is GL's ndc z: 0 at the near plane, not reversed.
-		scaler.depthReversed = NO;
+		// Our depth is reversed-Z (CameraRasterProj): 1 at the near plane, 0 at the far one.
+		scaler.depthReversed = YES;
 		// Our velocity texture holds "where this pixel moved TO", in UV units.
 		// MetalFX wants "where it came FROM", in input pixels — so the scale
 		// carries both the unit conversion AND the sign flip. Two constants, one
@@ -16354,12 +17606,11 @@ void* MetalRenderer::EncodeMetalFxInterpolate(void* cmdBufPtr, int inW, int inH,
 		fi.motionVectorScaleY = -static_cast<float>(inH);
 		fi.jitterOffsetX = -m_taaJitter.x;
 		fi.jitterOffsetY = -m_taaJitter.y;
-		fi.depthReversed = NO;
-		// The depth is GL's ndc z, whose kept half starts at 2fn/(f+n): that is its near plane (the upscalers' too).
-		const glm::mat4& P = m_renderWorld.camera.projection;
+		fi.depthReversed = YES;   // CameraRasterProj: near 1, far 0
+		const glm::mat4& P = m_renderWorld.camera.projection;   // GL: its near/far are the raster's too
 		const float n = P[3][2] / (P[2][2] - 1.0f), f = P[3][2] / (P[2][2] + 1.0f);
 		const bool perspective = n > 0.0f && f > n;   // an orthographic camera has no such planes: the interpolator's defaults
-		fi.nearPlane    = perspective ? 2.0f * f * n / (f + n) : 0.1f;
+		fi.nearPlane    = perspective ? n : 0.1f;
 		fi.farPlane     = perspective ? f : 1000.0f;
 		fi.fieldOfView  = perspective ? glm::degrees(2.0f * std::atan(1.0f / P[1][1])) : 60.0f;
 		fi.aspectRatio  = static_cast<float>(outW) / static_cast<float>(std::max(outH, 1));
@@ -16407,6 +17658,16 @@ glm::mat4 MetalRenderer::JitteredViewProj(const glm::mat4& viewProj, int width, 
 	j[3][0] = m_taaJitter.x * 2.0f / static_cast<float>(width);
 	j[3][1] = m_taaJitter.y * 2.0f / static_cast<float>(height);
 	return j * viewProj;
+}
+
+glm::mat4 MetalRenderer::CameraRasterProj() const
+{
+	return HE::reversedZProjection(m_renderWorld.camera.projection);
+}
+
+glm::mat4 MetalRenderer::CameraRasterViewProj() const
+{
+	return CameraRasterProj() * m_renderWorld.camera.view;
 }
 
 void MetalRenderer::EnsureTaaTargets(int width, int height)
@@ -17422,9 +18683,10 @@ bool MetalRenderer::EnsureLandscape()
 void MetalRenderer::EncodeLandscapePass(void* renderEncoder, const glm::mat4& clip, int kind, const glm::mat4& aux0, const glm::mat4& aux1)
 {
 	// kind: 0 shadow map layer (depth only), 1 GI pre-pass (position + normal), 2 SSAO position, 3 SSAO position with the forward
-	// reflections' normal and depth beside it, 4 velocity. 0 and 1 hand a matrix with depth 0..1, the others the scene's GL one.
+	// reflections' normal and depth beside it, 4 velocity. Every one hands a matrix with depth 0..1: the shadow map's standard,
+	// the camera passes' reversed (near 1, far 0 — the same six planes, the near and far ones swapped).
 	if (kind < 0 || kind >= kLandscapePassKinds) return;
-	const bool zeroToOne = kind <= 1;
+	const bool zeroToOne = true;
 	if (!m_landscapeProvider || m_landscapeFailed) return;
 	// HE_LANDSCAPE_PASSES=0: the ground in the scene pass alone, as before (the A/B of landscape_gpu_check; read per call so a
 	// running process can switch).
@@ -17456,7 +18718,8 @@ void MetalRenderer::EncodeLandscapePass(void* renderEncoder, const glm::mat4& cl
 	if (!pso) frame.patches.clear();   // nothing to draw with, but the frame's uploads are still this frame's: encode() applies them
 	MetalLandscape::Shading sh;
 	sh.passPipeline = pso;
-	sh.passKeepsDepthState = kind == 4;   // velocity tests against the scene's depth and does not write
+	// Velocity tests against the scene's depth and does not write; a shadow layer keeps the shadow pass's standard-Z state.
+	sh.passKeepsDepthState = kind == 4 || kind == 0;
 	sh.aux0 = aux0;
 	sh.aux1 = aux1;
 	m_landscape.encode(renderEncoder, frame, clip, sh);
@@ -17526,7 +18789,7 @@ bool MetalRenderer::EncodeLandscapeGBuffer(void* renderEncoder, const glm::mat4&
 	// forward over the resolved picture. Without it here the G-buffer witness compared two identical frames.
 	if (const char* e = std::getenv("HE_LANDSCAPE_PASSES"); e && *e == '0') return false;
 	HE::LandscapeRenderFrame frame;
-	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, frame);
+	m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, frame);   // reversed-Z: 0..1
 	if (!frame.active || !EnsureLandscape()) return false;
 	MetalLandscape::Shading sh;
 	sh.noFarImage = m_editorCamera.rvtTileGround;
@@ -17693,7 +18956,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// the resolve's own fullscreen draw — has to sit on the same sample grid as
 	// the G-buffer geometry, or the temporal filter sees them fighting.
 	const glm::mat4 viewProj = JitteredViewProj(
-		m_renderWorld.camera.projection * m_renderWorld.camera.view, width, height);
+		CameraRasterViewProj(), width, height);   // reversed-Z
 
 	// Direction toward the sun for sky + image-based ambient — resolved by the
 	// extractor (scene directional light, or the day-night cycle when enabled).
@@ -17740,7 +19003,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// the matrix the scene pass rasterises with (the plain GL-convention one, see MetalLandscape::encode), so the frustum is a GL one too; a
 	// scene without a landscape gets an inactive frame and the sky-only exits below stay as they were.
 	HE::LandscapeRenderFrame landscapeFrame;
-	if (m_landscapeProvider && !m_landscapeFailed) m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, landscapeFrame);
+	if (m_landscapeProvider && !m_landscapeFailed) m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, landscapeFrame);   // reversed-Z: 0..1
 	const bool onlySky = m_renderWorld.ribbonBatches.empty() && m_renderWorld.skinnedObjects.empty() && !landscapeFrame.active;
 	if (m_renderWorld.objects.empty() && onlySky)
 	{
@@ -17755,8 +19018,9 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 
 	// ── Cull → sort → submit ────────────────────────────────────────────────
 	CullCameraObjects();
-	m_counters.visible = static_cast<uint32_t>(m_sortedIndices.size());
-	if (m_sortedIndices.empty() && onlySky)
+	m_counters.visible = static_cast<uint32_t>(m_sortedIndices.size())
+	                   + (m_cameraPrefixOnGpu ? m_cameraGpuVisible->load(std::memory_order_relaxed) : 0u);   // GPU: a frame or two late
+	if (!CameraHasGeometry() && onlySky)
 	{
 		SamplePoint(renderEncoder, "(scene)");   // anchor
 		drawSky(); // nothing visible — fill the whole background with sky
@@ -17960,7 +19224,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		// no G-buffer to resolve — the sky fills the frame and a trail (the only
 		// reason we got past the early returns above) draws over it. Before ribbons
 		// this case simply returned early, so the gate reproduces that exactly.
-		if (!deferred->resolveDone && !m_sortedIndices.empty())
+		if (!deferred->resolveDone && CameraHasGeometry())
 		{
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_deferredResolvePipeline];
 		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
@@ -18043,7 +19307,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 						[encoder setVertexBytes:padded length:sizeof(padded) atIndex:3];
 					}
 				}
-				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:t.vbOffset atIndex:0];
 				[encoder setVertexBytes:&t.u length:sizeof(t.u) atIndex:1];
 				[encoder setFragmentTexture:(__bridge id<MTLTexture>)t.tex atIndex:0];
 				[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -18065,6 +19329,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	// GeometryPass turns the sorted visible objects into DrawCalls; the encoder
 	// state (pipeline, lights, camera) is set up above and the meshes are
 	// resolved by UUID here, exactly as the immediate loop used to.
+	if (!deferred) CameraPrefixToCpu();   // the forward loop draws the CPU list
 	if (!deferred && m_renderGraph.empty())
 		m_renderGraph.addPass(MakeMetalGeometryPass());
 
@@ -18205,12 +19470,13 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
 				cMaterialParams = (ma && !ma->shaderParamData.empty()) ? &ma->shaderParamData : nullptr;
 			}
-			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			// Section draw → its own slice of the index buffer; whole mesh → all of it.
+			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger vbOff = (NSUInteger)drawMesh->geo.vbOffset;
+			// Section draw → its own slice of the mesh's indices; whole mesh → all of them.
 			const MtlIndexRange range = DrawIndexRange(dc, drawMesh->indexCount);
 			const NSUInteger indexCount  = range.count;
-			const NSUInteger indexOffset = range.offset; // bytes
+			const NSUInteger indexOffset = (NSUInteger)drawMesh->geo.ibOffset + range.offset; // bytes
 			void*         meshTex = drawMesh->texture;
 
 			void* effectiveTex = cHasOverride ? cOverrideTex : meshTex;
@@ -18257,6 +19523,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					// Translucent graph materials keep their own (blended) pipeline + state.
 					if (cMaterialPipelineBlend)
@@ -18322,7 +19589,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					}
 				}
 				BindRvtForDraw((__bridge void*)encoder, dc.materialAssetId);
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 				// WPO materials read HeLighting (time) + HeParams in the VERTEX stage too
 				// (custom vertex pins them to buffers 2/3).
@@ -18428,7 +19695,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 				size_t instOff = 0;
 				if (!UploadMvpModel(dc, viewProj, instBuf, instOff))
 					continue;
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
 				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[encoder setFragmentTexture:texture atIndex:0];
@@ -18496,7 +19763,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 	{
 		if (first == last) return;
 		[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_sceneBlendPipeline];
-		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+		[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 		[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
 		[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 		[encoder setFragmentTexture:(__bridge id<MTLTexture>)m_shadowDepthTex atIndex:1]; // CSM array; sampling gated by shadowEnabled
@@ -18540,7 +19807,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 					[encoder setVertexBytes:padded length:sizeof(padded) atIndex:3];
 				}
 			}
-			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:0 atIndex:0];
+			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)t.vbuf offset:t.vbOffset atIndex:0];
 			[encoder setVertexBytes:&t.u length:sizeof(t.u) atIndex:1];
 			[encoder setFragmentTexture:(__bridge id<MTLTexture>)t.tex atIndex:0];
 			[encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -18602,6 +19869,47 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 // implementation, no drift. Filled from the DOMINANT DIRECTIONAL LIGHT (colour ×
 // intensity — the same pick CSM/GI shadow along), NOT the raw environment
 // sunColor: the raw values are never modulated by sunUp/night or cloud cover.
+// The G-buffer's reduced lighting block (also the shadow pass's, for a Masked caster's material, step 6e).
+void MetalRenderer::FillGBufferMaterialLight(HE::MaterialShaderLibrary::Lighting& matLight, int width, int height)
+{
+	// Graph bodies may read the Time input (heLight.sunDir.w) and the camera position, and WPO vertices bind the block at
+	// vertex buffer 2. Shadow/GI matrices stay zero: nothing in a G-buffer fragment samples them (the resolve owns the full fill).
+	float gbClock = static_cast<float>(SDL_GetTicks()) / 1000.0f;
+	if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov) gbClock = static_cast<float>(std::atof(ov));
+	glm::vec3 matSunDir, matSunColor;
+	m_renderWorld.dominantDirectionalLight(matSunDir, matSunColor);
+	const glm::vec3 am = m_renderWorld.ambient;
+	matLight.sunDir[0]   = matSunDir.x; matLight.sunDir[1] = matSunDir.y; matLight.sunDir[2] = matSunDir.z;
+	matLight.sunDir[3]   = gbClock;
+	matLight.camPos[0]   = m_renderWorld.camera.position.x;
+	matLight.camPos[1]   = m_renderWorld.camera.position.y;
+	matLight.camPos[2]   = m_renderWorld.camera.position.z;
+	matLight.sunColor[0] = matSunColor.r; matLight.sunColor[1] = matSunColor.g; matLight.sunColor[2] = matSunColor.b;
+	matLight.ambient[0]  = am.r;          matLight.ambient[1]  = am.g;          matLight.ambient[2]  = am.b;
+	matLight.giParams[0] = static_cast<float>(width);
+	matLight.giParams[1] = static_cast<float>(height);
+	matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
+	// The floating origin: a graph's World Position is evaluated HERE on the deferred path (FillMaterialLightWindow, which
+	// sets it for the lit passes, is not called for this reduced block).
+	matLight.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
+	matLight.worldOrigin[1] = static_cast<float>(m_renderWorld.worldOrigin.y);
+	matLight.worldOrigin[2] = static_cast<float>(m_renderWorld.worldOrigin.z);
+	// Specular AA (A6): the G-buffer IS a geometry pass, so graph materials
+	// widen the roughness they store here — the resolve could not, its normal
+	// is already an encoded texel.
+	matLight.specAA[0] = m_specularAA ? m_specularAAStrength : 0.0f;
+	matLight.specAA[1] = 1.0f;
+	matLight.viewMode[2] = float(m_rvtFbPhase);   // the feedback's pixel of each 8x8 cell (HE_RVT_FEEDBACK)
+	// The G-buffer's WPO vertex stage reads this block too: without the wind
+	// the deferred path would draw every Wind Sway material standing still.
+	HE::FillMaterialWind(GetEnvironment(), matLight);
+	HE::FillMaterialWeather(GetEnvironment(), matLight); // Weather node + the generic wet/snow response
+	HE::FillMaterialWater(GetWaterRipples(), matLight);  // Water Ripple node, same rings as the forward pass
+	// The RVT debug view (viewMode.y) is read by the lookup in THIS pass: the G-buffer's base colour is the page map, the
+	// resolve (unlit, viewMode.x) hands it to the screen.
+	matLight.viewMode[1] = RvtDebugViewActive() ? 1.0f : 0.0f;
+}
+
 void MetalRenderer::FillMaterialLighting(HE::MaterialShaderLibrary::Lighting& matLight,
                                          int width, int height, bool giActive,
                                          bool ssaoActive, bool shadows, float skyClock)
@@ -18858,8 +20166,7 @@ void MetalRenderer::EncodeDeferredResolveTile(void* renderEncoder, int width, in
 	[encoder setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_noDepthState];
 
 	HE::MaterialShaderLibrary::ResolveUniforms ru;
-	const glm::mat4 viewProj =
-		m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z G-buffer depth
 	HE::setResolveCameraRelative(ru, viewProj, m_renderWorld.camera.position);   // camera-relative: see FarOriginPrecision.h
 	ru.depthParams[0] = -1.0f; // same conventions as the two-pass resolve
 	ru.depthParams[1] = 1.0f;
@@ -18985,8 +20292,7 @@ void MetalRenderer::EncodeDecals(void* renderEncoder, int width, int height)
 	if (m_renderWorld.decals.empty() || !EnsureDecalPipeline()) return;
 	id<MTLRenderCommandEncoder> encoder = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
 
-	const glm::mat4 viewProj =
-		m_renderWorld.camera.projection * m_renderWorld.camera.view;
+	const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z G-buffer depth
 	const glm::mat4 ivp = glm::inverse(viewProj);
 
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_decalPipeline];
@@ -19173,8 +20479,7 @@ void MetalRenderer::EncodeSSRPasses(void* cmdBufPtr, int width, int height)
 		const int tw = std::max(1, width / 2), th = std::max(1, height / 2);
 		if (ssrOn) EnsureSSRTarget(tw, th);
 
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // the trace inverts the reversed-Z depth with it
 		const glm::vec3 camFwd =
 			-glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -19399,8 +20704,7 @@ void MetalRenderer::EncodeForwardSSR(void* cmdBufPtr, int width, int height)
 		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 		const int tw = std::max(1, width / 2), th = std::max(1, height / 2);
 		EnsureSSRTarget(tw, th);
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // the trace inverts the reversed-Z depth with it
 		const glm::vec3 camFwd =
 			-glm::normalize(glm::vec3(glm::inverse(m_renderWorld.camera.view)[2]));
 
@@ -19653,8 +20957,7 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 		m_giReflFrameSeed = HE::NextGIJitterSeed(m_giReflFrameSeed); // wraps: GIJitter.h
 
 		GIReflParamsCPU rp{};
-		const glm::mat4 viewProj =
-			m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		const glm::mat4 viewProj = CameraRasterViewProj();   // inverts the reversed-Z depth
 		rp.invViewProj  = glm::inverse(viewProj);
 		rp.prevViewProj = m_giReflPrevViewProj;
 		rp.camPos       = glm::vec4(m_renderWorld.camera.position, m_giReflMaxDistance);
@@ -19941,6 +21244,326 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 // convention EncodeSSAO already relies on). Translucent draws and custom
 // materials without a G-buffer variant are collected into `out` and replayed
 // forward in the lighting pass.
+bool MetalRenderer::UpdateCameraGpuBuckets()
+{
+	static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+	GpuCullBuckets& gc = m_cameraGpu;
+	if (!wanted || !m_world || !m_instanceCullPso || !m_gbufferInstancedPipeline || !metalInstancingEnabled())
+	{
+		if (gc.gpuBucketOf) gc.release();
+		return false;
+	}
+	// No extract here: the caller's walk is the frame's (a pass at another aspect would start a new walk the GPU
+	// scene did not upload, and the next frame would rebuild it whole).
+	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+	const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+	if (nPrefix == 0 || ginst.size() != nPrefix || m_gpuSceneWalk != m_renderWorld.walkSerial
+	    || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances])
+		return false;
+	RefineObjectBounds();
+	if (gc.gpuBucketOf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;   // a pass before asked already
+
+	// What the G-buffer loop draws instanced from the bucket's list (EncodeGBuffer, DrawCall::gpuArgs): a built-in
+	// material, or a graph material with a G-buffer variant (Masked included: it discards there; WPO included), opaque
+	// with the entity's tint. A translucent one goes to the blend replay, one without a G-buffer variant forward: CPU.
+	// The depth-only passes draw every object plain, whatever its material, as their CPU loops do. Asked once per material.
+	std::unordered_map<HE::UUID, std::pair<bool, float>> matMemo;   // drawable?, opacity
+	auto gpuDrawable = [&](const HE::UUID& mat, float tintA)
+	{
+		auto [it, fresh] = matMemo.try_emplace(mat);
+		if (fresh)
+		{
+			bool ok = true;
+#if defined(HE_HAVE_SHADERC)
+			uint64_t key; std::string frag, vert;
+			if (ResolveMaterialShader(mat, key, frag, vert))
+				ok = RenderSorter::graphInstancingEnabled() && ResolveMaterialShaderGB(mat, key, frag, vert);
+#endif
+			if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(mat) : nullptr)
+				ok = ok && ma->blendMode != static_cast<uint8_t>(HE::MatBlendMode::Translucent);
+			glm::vec3 c(1.0f); float m = 0.0f, r = 0.5f, op = 1.0f;
+			ResolveMaterialParams(mat, c, m, r, op);
+			it->second = { ok, op };
+		}
+		return it->second.first && it->second.second * tintA >= RenderSorter::kOpaqueOpacityThreshold;
+	};
+	auto objDrawable = [&](const RenderObject& o)
+	{
+		if (!gpuDrawable(o.materialAssetId, o.instanceTint.a)) return false;
+		for (const RenderSection& sec : o.sections)
+			if (sec.indexCount && !gpuDrawable(sec.materialAssetId, o.instanceTint.a)) return false;
+		return true;
+	};
+	auto buildBuckets = [&](GpuCullBuckets& out)
+	{
+		const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+		out.buckets = 0;
+		out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
+		out.bucketMesh.clear(); out.bucketCount.clear(); out.bucketRep.clear(); out.cpuPrefix.clear(); out.secArgs.clear();
+		std::unordered_map<std::string, uint32_t> keyOf;
+		std::string key;
+		for (uint32_t i = 0; i < nPrefix; ++i)
+		{
+			const RenderObject& obj = m_renderWorld.objects[i];
+			const uint32_t m = ginst[i].meshId;
+			// Landscape pieces draw through other binds: the CPU's. So does what the SSAO pre-pass leaves out.
+			if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
+			    || m == 0 || m >= meshes.size() || !meshes[m].resident || !objDrawable(obj))
+			{
+				if (!obj.isCluster()) out.cpuPrefix.push_back(i);
+				continue;
+			}
+			// Everything the bucket's one set of draws shares (what GeometryPass batches by).
+			auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+			key.clear();
+			put(&m, sizeof(m));
+			put(&obj.materialAssetId, sizeof(HE::UUID));
+			put(glm::value_ptr(obj.instanceTint), sizeof(glm::vec4));
+			key.push_back(obj.receivesShadow ? 1 : 0);
+			for (const RenderSection& sec : obj.sections)
+			{
+				put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+				put(&sec.materialAssetId, sizeof(HE::UUID));
+			}
+			key.push_back('|');
+			put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+			auto [it, fresh] = keyOf.try_emplace(key, out.buckets);
+			if (fresh) { ++out.buckets; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i); }
+			out.bucketOf[i] = it->second;
+			++out.bucketCount[it->second];
+		}
+		// The G-buffer's draws of each bucket: the CPU loop's own, from GeometryPass on the representative, material order.
+		std::vector<DrawCall> draws;
+		GeometryPass gp;
+		for (uint32_t b = 0; b < out.buckets; ++b)
+		{
+			CommandBuffer one;
+			gp.execute(m_renderWorld, { out.bucketRep[b] }, one);
+			const HE::GpuMeshEntry& me = meshes[out.bucketMesh[b]];
+			for (DrawCall d : one.drawCalls())
+			{
+				d.gpuArgs = static_cast<int32_t>(b);
+				if (d.sectionIndex >= 0)
+				{
+					const uint32_t off = std::min(d.indexOffset, me.indexCount);
+					d.gpuArgs = static_cast<int32_t>(out.buckets + out.secArgs.size());
+					out.secArgs.push_back({ b, std::min(d.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+				}
+				draws.push_back(std::move(d));
+			}
+		}
+		std::stable_sort(draws.begin(), draws.end(), [](const DrawCall& x, const DrawCall& y)
+		{ return std::memcmp(&x.materialAssetId, &y.materialAssetId, sizeof(HE::UUID)) < 0; });
+		out.draws.reset();
+		for (DrawCall& d : draws) out.draws.recordDraw(std::move(d));
+	};
+	uint32_t resident = 0;
+	for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+	bool rebuild = !gc.gpuBucketOf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
+	            || resident != gc.resident || nPrefix != gc.bucketOf.size();
+	// A material that loaded since without a G-buffer variant, translucent, or with a new opacity, leaves its bucket.
+	for (uint32_t b = 0; b < gc.buckets && !rebuild; ++b)
+	{
+		const RenderObject& o = m_renderWorld.objects[gc.bucketRep[b]];
+		rebuild = !objDrawable(o);
+	}
+	static const bool verifyBuckets = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+	if (!rebuild && verifyBuckets)
+	{
+		GpuCullBuckets fresh;
+		buildBuckets(fresh);
+		if (fresh.bucketOf != gc.bucketOf || fresh.bucketMesh != gc.bucketMesh || fresh.bucketRep != gc.bucketRep
+		    || fresh.cpuPrefix != gc.cpuPrefix)
+			HE_LOG_ERROR(RHI, "MetalRenderer: GPU camera cull kept a stale bucket list (MISMATCH)");
+	}
+	if (rebuild)
+	{
+		HE_PROFILE_SCOPE_N("Metal::CameraGpuBuckets");
+		gc.resident = resident;
+		buildBuckets(gc);
+		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+		if (gc.gpuBucketOf) CFBridgingRelease(gc.gpuBucketOf);   // a frame in flight holds its own reference
+		id<MTLBuffer> bb = [device newBufferWithBytes:gc.bucketOf.data() length:std::max<size_t>(size_t(nPrefix) * 4, 4)
+		                                      options:MTLResourceStorageModeShared];
+		gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
+		gc.visCount = 0;   // the Hi-Z history starts over (EncodeCameraHiZ clears it): everything is tested again
+		if (verifyBuckets)
+		{
+			uint32_t bucketed = 0;
+			for (uint32_t c : gc.bucketCount) bucketed += c;
+			HE_LOG_INFO(RHI, "MetalRenderer: GPU camera cull buckets %u objects in %u buckets, %zu static meshes on the CPU",
+			            bucketed, gc.buckets, gc.cpuPrefix.size());
+		}
+	}
+	gc.keptWalk = m_renderWorld.walkSerial;
+	return gc.gpuBucketOf && gc.buckets > 0;
+}
+
+void MetalRenderer::ReleaseHiZ()
+{
+	for (void* v : m_hizViews) if (v) CFBridgingRelease(v);
+	m_hizViews.clear();
+	if (m_hizTex)   { CFBridgingRelease(m_hizTex);   m_hizTex   = nullptr; }
+	if (m_hizDepth) { CFBridgingRelease(m_hizDepth); m_hizDepth = nullptr; }
+	m_hizW = m_hizH = 0; m_hizLevels = 1;
+}
+
+bool MetalRenderer::EncodeCameraHiZ(void* cmdBufPtr, int width, int height, const glm::mat4& raster)
+{
+	GpuCullBuckets& gc = m_cameraGpu;
+	// The project's occlusion culling switch; the CPU culler (OcclusionCuller) keeps the objects past the prefix.
+	if (!m_occlusionCuller.settings().enabled || !m_hizCopyPso || !m_hizReducePso || !m_shadowInstancedPipeline)
+	{
+		if (m_hizTex) ReleaseHiZ();
+		if (gc.visBuf) { CFBridgingRelease(gc.visBuf); gc.visBuf = nullptr; gc.visCount = 0; }
+		return false;
+	}
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+	if (!m_hizTex || m_hizW != uint32_t(width) || m_hizH != uint32_t(height))
+	{
+		ReleaseHiZ();
+		MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kDepthFormat
+		                                                                               width:width height:height mipmapped:NO];
+		dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; dd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> depth = [device newTextureWithDescriptor:dd];
+		MTLTextureDescriptor* hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float
+		                                                                               width:width height:height mipmapped:YES];
+		hd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsagePixelFormatView;
+		hd.storageMode = MTLStorageModePrivate;
+		id<MTLTexture> pyr = [device newTextureWithDescriptor:hd];
+		if (!depth || !pyr) return false;
+		depth.label = @"HE Hi-Z occluders"; pyr.label = @"HE Hi-Z pyramid";
+		m_hizDepth = (void*)CFBridgingRetain(depth);
+		m_hizTex   = (void*)CFBridgingRetain(pyr);
+		m_hizW = uint32_t(width); m_hizH = uint32_t(height); m_hizLevels = uint32_t(pyr.mipmapLevelCount);
+		for (uint32_t l = 0; l < m_hizLevels; ++l)
+			m_hizViews.push_back((void*)CFBridgingRetain([pyr newTextureViewWithPixelFormat:MTLPixelFormatR32Float
+			                                                                    textureType:MTLTextureType2D
+			                                                                         levels:NSMakeRange(l, 1)
+			                                                                         slices:NSMakeRange(0, 1)]));
+	}
+	if (!gc.visBuf || gc.visCount != nPrefix)
+	{
+		if (gc.visBuf) CFBridgingRelease(gc.visBuf);
+		id<MTLBuffer> vb = [device newBufferWithLength:std::max<size_t>(size_t(nPrefix) * 4, 4) options:MTLResourceStorageModePrivate];
+		if (!vb) { gc.visBuf = nullptr; gc.visCount = 0; return false; }
+		id<MTLBlitCommandEncoder> bl = [cmdBuf blitCommandEncoder];
+		[bl fillBuffer:vb range:NSMakeRange(0, vb.length) value:0];   // no history: phase 1 draws nothing, phase 2 tests all
+		[bl endEncoding];
+		gc.visBuf = (void*)CFBridgingRetain(vb); gc.visCount = nPrefix;
+	}
+
+	// Phase 1: last frame's visible, depth only. Their depth is this frame's occluders (current transforms, so an object
+	// that moved occludes where it is now).
+	id<MTLBuffer> args1 = nil;
+	if (void* a = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, { raster },
+	                                 1, "HiZPhase1Cull", "Hi-Z phase 1", /*ring=*/3, /*mode=*/1))
+		args1 = (id<MTLBuffer>)CFBridgingRelease(a);
+	if (!args1) return false;
+	void* out1 = gc.curOut;
+	MTLRenderPassDescriptor* dp = [MTLRenderPassDescriptor renderPassDescriptor];
+	dp.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hizDepth;
+	dp.depthAttachment.loadAction  = MTLLoadActionClear;
+	dp.depthAttachment.storeAction = MTLStoreActionStore;
+	dp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
+	ftAttachPass((__bridge void*)dp, "HiZDepth");
+	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:dp];
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowInstancedPipeline];
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)out1 offset:0 atIndex:5];
+	for (uint32_t b = 0; b < gc.buckets; ++b)
+		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		                 indexType:MTLIndexTypeUInt32
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:0
+		            indirectBuffer:args1
+		      indirectBufferOffset:size_t(b) * 20];
+	[enc endEncoding];
+
+	// The pyramid. A serial compute encoder: each level reads the one written before it.
+	id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoder];
+	const auto run = [&](void* pso, id<MTLTexture> src, id<MTLTexture> dst) {
+		id<MTLComputePipelineState> p = (__bridge id<MTLComputePipelineState>)pso;
+		[ce setComputePipelineState:p];
+		[ce setTexture:src atIndex:0];
+		[ce setTexture:dst atIndex:1];
+		[ce dispatchThreads:MTLSizeMake(dst.width, dst.height, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+	};
+	run(m_hizCopyPso, (__bridge id<MTLTexture>)m_hizDepth, (__bridge id<MTLTexture>)m_hizViews[0]);
+	for (uint32_t l = 1; l < m_hizLevels; ++l)
+		run(m_hizReducePso, (__bridge id<MTLTexture>)m_hizViews[l - 1], (__bridge id<MTLTexture>)m_hizViews[l]);
+	[ce endEncoding];
+	return true;
+}
+
+void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
+{
+	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
+	if (m_cameraGpuSecArgs) { CFBridgingRelease(m_cameraGpuSecArgs); m_cameraGpuSecArgs = nullptr; }
+	if (width <= 0 || height <= 0) return;
+	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // EncodeGBuffer's walk (the frame's, reused)
+	if (!UpdateCameraGpuBuckets()) return;
+	GpuCullBuckets& gc = m_cameraGpu;
+	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+	HE_PROFILE_SCOPE_N("Metal::CameraGpuCull");
+	// The CPU culls the camera with projection * view (CullCameraObjects), the G-buffer rasterises the jittered matrix.
+	const glm::mat4 raster = JitteredViewProj(CameraRasterViewProj(), width, height);
+	const bool hiz = EncodeCameraHiZ(cmdBufPtr, width, height, raster);
+	m_cameraGpuArgs = EncodeInstanceCull(cmdBufPtr, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
+	                                     { raster, glm::mat4(1.0f) }, 2, "CameraCull", hiz ? "camera (Hi-Z)" : "camera",
+	                                     /*ring=*/0, hiz ? 2u : 0u);
+	m_cameraGpuOut = gc.curOut;
+	// A section draw: its own index range over its bucket's list, the count copied over once the cull wrote it.
+	if (m_cameraGpuArgs && !gc.secArgs.empty())
+	{
+		std::vector<uint32_t> base(gc.buckets, 0);
+		for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+		id<MTLBuffer> sa = [(__bridge id<MTLDevice>)m_device newBufferWithLength:gc.secArgs.size() * 20
+		                                                                 options:MTLResourceStorageModeShared];
+		if (sa)
+		{
+			uint32_t* x = static_cast<uint32_t*>(sa.contents);
+			id<MTLBlitCommandEncoder> blit = [(__bridge id<MTLCommandBuffer>)cmdBufPtr blitCommandEncoder];
+			for (size_t i = 0; i < gc.secArgs.size(); ++i, x += 5)
+			{
+				const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+				x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+				[blit copyFromBuffer:(__bridge id<MTLBuffer>)m_cameraGpuArgs sourceOffset:size_t(e.bucket) * 20 + 4
+				            toBuffer:sa destinationOffset:i * 20 + 4 size:4];
+			}
+			[blit endEncoding];
+			m_cameraGpuSecArgs = (void*)CFBridgingRetain(sa);
+		}
+	}
+	if (m_cameraGpuArgs)
+	{
+		id<MTLBuffer> args = (__bridge id<MTLBuffer>)m_cameraGpuArgs;
+		std::shared_ptr<std::atomic<uint32_t>> sink = m_cameraGpuVisible;
+		const uint32_t B = gc.buckets;
+		[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) {
+			const uint32_t* r = static_cast<const uint32_t*>(args.contents);
+			uint32_t n = 0;
+			for (uint32_t b = 0; b < B; ++b) n += r[size_t(b) * 5 + 1];
+			sink->store(n, std::memory_order_relaxed);
+		}];
+	}
+	m_cameraGpuViewProj = raster;
+	m_cameraGpuWalk     = m_renderWorld.walkSerial;
+	static bool loggedOnce = false;
+	if (m_cameraGpuArgs && !loggedOnce)
+	{
+		loggedOnce = true;
+		uint32_t onGpu = 0;
+		for (uint32_t c : gc.bucketCount) onGpu += c;
+		HE_LOG_INFO(RHI, "MetalRenderer: the G-buffer culls %u of %u static meshes on the GPU (%u buckets)", onGpu, nPrefix, gc.buckets);
+	}
+}
+
 void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, MetalDeferredFrame& out)
 {
 	if (!m_world || !m_gbufferPipeline || width <= 0 || height <= 0)
@@ -19960,7 +21583,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// otherwise). The clean matrix stays available for the velocity pass, which
 	// must measure motion, not jitter.
 	const glm::mat4 viewProj = JitteredViewProj(
-		m_renderWorld.camera.projection * m_renderWorld.camera.view, width, height);
+		CameraRasterViewProj(), width, height);   // reversed-Z
 
 	// A tile landscape is geometry too: with one, the pass runs for the ground alone.
 	const bool land = m_landscapeProvider && !m_landscapeFailed;
@@ -19970,7 +21593,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	RefineObjectBounds();
 
 	CullCameraObjects();
-	if (m_sortedIndices.empty() && !land) return;
+	if (!CameraHasGeometry() && !land) return;
 
 	void* const defaultPipeline = m_gbufferPipeline;
 	[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)defaultPipeline];
@@ -19979,47 +21602,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	[encoder setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
 
 #if defined(HE_HAVE_SHADERC)
-	// Minimal lighting ABI for the G-buffer stage: graph bodies may read the
-	// Time input (heLight.sunDir.w) and camera position, and WPO vertices bind
-	// the block at vertex buffer 2. Shadow/GI matrices stay zero — nothing in a
-	// G-buffer fragment samples them (the resolve owns the full fill).
-	float gbClock = static_cast<float>(SDL_GetTicks()) / 1000.0f;
-	if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov) gbClock = static_cast<float>(std::atof(ov));
-	HE::MaterialShaderLibrary::Lighting matLight;
-	{
-		glm::vec3 matSunDir, matSunColor;
-		m_renderWorld.dominantDirectionalLight(matSunDir, matSunColor);
-		const glm::vec3 am = m_renderWorld.ambient;
-		matLight.sunDir[0]   = matSunDir.x; matLight.sunDir[1] = matSunDir.y; matLight.sunDir[2] = matSunDir.z;
-		matLight.sunDir[3]   = gbClock;
-		matLight.camPos[0]   = m_renderWorld.camera.position.x;
-		matLight.camPos[1]   = m_renderWorld.camera.position.y;
-		matLight.camPos[2]   = m_renderWorld.camera.position.z;
-		matLight.sunColor[0] = matSunColor.r; matLight.sunColor[1] = matSunColor.g; matLight.sunColor[2] = matSunColor.b;
-		matLight.ambient[0]  = am.r;          matLight.ambient[1]  = am.g;          matLight.ambient[2]  = am.b;
-		matLight.giParams[0] = static_cast<float>(width);
-		matLight.giParams[1] = static_cast<float>(height);
-		matLight.giParams[3] = TexMipBias(width);   // graph materials' texture reads (HE_TEX_BIAS)
-		// The floating origin: a graph's World Position is evaluated HERE on the deferred path (FillMaterialLightWindow, which
-		// sets it for the lit passes, is not called for this reduced block).
-		matLight.worldOrigin[0] = static_cast<float>(m_renderWorld.worldOrigin.x);
-		matLight.worldOrigin[1] = static_cast<float>(m_renderWorld.worldOrigin.y);
-		matLight.worldOrigin[2] = static_cast<float>(m_renderWorld.worldOrigin.z);
-		// Specular AA (A6): the G-buffer IS a geometry pass, so graph materials
-		// widen the roughness they store here — the resolve could not, its normal
-		// is already an encoded texel.
-		matLight.specAA[0] = m_specularAA ? m_specularAAStrength : 0.0f;
-		matLight.specAA[1] = 1.0f;
-		matLight.viewMode[2] = float(m_rvtFbPhase);   // the feedback's pixel of each 8x8 cell (HE_RVT_FEEDBACK)
-		// The G-buffer's WPO vertex stage reads this block too: without the wind
-		// the deferred path would draw every Wind Sway material standing still.
-		HE::FillMaterialWind(GetEnvironment(), matLight);
-		HE::FillMaterialWeather(GetEnvironment(), matLight); // Weather node + the generic wet/snow response
-		HE::FillMaterialWater(GetWaterRipples(), matLight);  // Water Ripple node, same rings as the forward pass
-		// The RVT debug view (viewMode.y) is read by the lookup in THIS pass: the G-buffer's base colour is the page map, the
-		// resolve (unlit, viewMode.x) hands it to the screen.
-		matLight.viewMode[1] = RvtDebugViewActive() ? 1.0f : 0.0f;
-	}
+	HE::MaterialShaderLibrary::Lighting matLight;   // the minimal lighting ABI of the G-buffer stage
+	FillGBufferMaterialLight(matLight, width, height);
 	[encoder setFragmentBytes:&matLight length:sizeof(matLight)
 	                  atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
 #endif
@@ -20044,10 +21628,40 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// at the end — decals and the tile resolve are fullscreen/box draws.
 	const bool wire = WireframeViewActive();
 	if (wire) [encoder setTriangleFillMode:MTLTriangleFillModeLines];
-	m_renderGraph.execute(m_renderWorld, m_sortedIndices,
-		[&](const RenderPass&, const RenderPassIO& io, const CommandBuffer& cmds)
+	// The GPU-culled buckets (EncodeCameraGpuCull, this walk and this matrix): their objects leave the CPU list.
+	const GpuCullBuckets& camGpu = m_cameraGpu;
+	const bool gpuCam = m_cameraGpuArgs && m_cameraGpuOut && m_cameraGpuWalk == m_renderWorld.walkSerial
+	                 && m_cameraGpuViewProj == viewProj && camGpu.bucketOf.size() == m_renderWorld.meshObjectCount
+	                 && (camGpu.secArgs.empty() || m_cameraGpuSecArgs);
+	if (!gpuCam) CameraPrefixToCpu();
+	const std::vector<uint32_t>* drawList = &m_sortedIndices;
+	if (gpuCam)
 	{
-		if (io.output.id != kBackbufferTarget) return;
+		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+		m_gbSorted.clear();
+		m_gbSorted.reserve(m_sortedIndices.size());
+		for (const uint32_t idx : m_sortedIndices)
+			if (idx >= nPrefix || camGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+		drawList = &m_gbSorted;
+	}
+	// The loop over one list of draws: the render graph's, then the GPU buckets' (DrawCall::gpuArgs: their instances and
+	// counts in the camera cull's list and arguments, everything else bound as for any draw of their material).
+	auto drawGpuArgs = [&](const DrawCall& dc)
+	{
+		id<MTLRenderCommandEncoder> e = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
+		const uint32_t B = camGpu.buckets, n = static_cast<uint32_t>(dc.gpuArgs);
+		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];   // the arguments carry the base vertex
+		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_cameraGpuOut offset:0 atIndex:5];
+		[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		               indexType:MTLIndexTypeUInt32
+		             indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		       indexBufferOffset:0
+		          indirectBuffer:(__bridge id<MTLBuffer>)(n < B ? m_cameraGpuArgs : m_cameraGpuSecArgs)
+		    indirectBufferOffset:size_t(n < B ? n : n - B) * 20];
+		++m_counters.draws;
+	};
+	auto drawGBuffer = [&](const CommandBuffer& cmds)
+	{
 		// Same memoisation as the forward loop (draws arrive mesh/material-sorted).
 		HE::UUID  lastMeshId{};       const GpuMesh* cMesh = nullptr; bool meshValid = false;
 		HE::UUID  lastMatId{};        bool matValid = false;
@@ -20057,6 +21671,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		void*     cMaterialPipeline      = nullptr; // forward PSO (forward-routed replay)
 		void*     cMaterialPipelineBlend = nullptr; // blended forward PSO (transparency)
 		void*     cMaterialPipelineGB    = nullptr; // G-buffer PSO (this pass)
+		void*     cMaterialPipelineGBBl  = nullptr; // its bindless variant (HE_BINDLESS_MATERIALS), null = classic
+		void*     cMaterialPipelineGBInstBl = nullptr; // the instanced one's
+		bool      bindlessBound          = false;   // BindBindlessForEncoder done on this encoder
 		// Instanced twin of the G-buffer PSO (2e), built on the first batch.
 		void*     cMaterialPipelineGBInst = nullptr; bool cMaterialGBInstTried = false;
 		bool      cMaterialPending       = false;   // a pipeline of this material is compiling: skip the draw
@@ -20083,6 +21700,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				cMaterialPipeline = nullptr;
 				cMaterialPipelineBlend = nullptr;
 				cMaterialPipelineGB = nullptr;
+				cMaterialPipelineGBBl = nullptr;
+				cMaterialPipelineGBInstBl = nullptr;
 				cMaterialPipelineGBInst = nullptr; cMaterialGBInstTried = false;
 				cMaterialPending  = false;
 				cMaterialWpo      = false;
@@ -20117,6 +21736,12 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 						{
 							cMaterialPipelineGB = GetOrBuildMaterialPipeline(
 								gbKey, gbFrag, gbVert, pre, /*blend=*/false, /*gbuffer=*/true, false, &pendGB);
+							if (m_bindlessMaterials && cMaterialPipelineGB)
+							{
+								bool pendBl = false;
+								cMaterialPipelineGBBl = GetOrBuildMaterialPipeline(
+									gbKey, gbFrag, gbVert, pre, false, /*gbuffer=*/true, false, &pendBl, /*bindless=*/true);
+							}
 							cGbKey = gbKey; cGbFrag = std::move(gbFrag); cGbVert = std::move(gbVert);
 						}
 						cMaterialPending = pendFwd || pendBlend || pendGB;
@@ -20160,12 +21785,13 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
 				cMaterialParams = (ma && !ma->shaderParamData.empty()) ? &ma->shaderParamData : nullptr;
 			}
-			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)drawMesh->vertexBuf;
-			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)drawMesh->indexBuf;
-			// Section draw → its own slice of the index buffer; whole mesh → all of it.
+			id<MTLBuffer> vertexBuf = (__bridge id<MTLBuffer>)m_geoVB;
+			id<MTLBuffer> indexBuf  = (__bridge id<MTLBuffer>)m_geoIB;
+			const NSUInteger vbOff = (NSUInteger)drawMesh->geo.vbOffset;
+			// Section draw → its own slice of the mesh's indices; whole mesh → all of them.
 			const MtlIndexRange range = DrawIndexRange(dc, drawMesh->indexCount);
 			const NSUInteger indexCount  = range.count;
-			const NSUInteger indexOffset = range.offset; // bytes
+			const NSUInteger indexOffset = (NSUInteger)drawMesh->geo.ibOffset + range.offset; // bytes
 			void*         meshTex = drawMesh->texture;
 
 			void* effectiveTex = cHasOverride ? cOverrideTex : meshTex;
@@ -20199,6 +21825,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					          indexCount, texPtr, RenderSorter::backToFrontKey(xform, camPos) };
 					t.prio        = RenderSorter::materialSortPriority(m_contentManager, dc.materialAssetId);
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					if (cMaterialPipelineBlend)
 					{
@@ -20220,6 +21847,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					TPDraw t{ ui, (__bridge void*)vertexBuf, (__bridge void*)indexBuf,
 					          indexCount, texPtr, 0.0f };
 					t.indexOffset = indexOffset;
+					t.vbOffset    = vbOff;
 					t.behindClouds = HE::transparentBehindClouds(GetEnvironment(), m_renderWorld.camera.position, drawMesh->localBounds, xform);
 					t.pipeline = cMaterialPipeline; // may be null → built-in forward PBR
 					t.wpo      = cMaterialWpo;
@@ -20230,8 +21858,18 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					out.forwardOpaque.push_back(std::move(t));
 					return;
 				}
+				uint32_t blIds[2] = { 0, 0 };
+				const bool bindlessDraw = (instPso ? instPso == cMaterialPipelineGBInstBl : cMaterialPipelineGBBl != nullptr)
+				                       && BindlessDrawIds(dc.materialAssetId, dc.meshAssetId, blIds);
 				void* wantPipeline = instPso ? instPso
+				                   : bindlessDraw ? cMaterialPipelineGBBl
 				                   : cMaterialPipelineGB ? cMaterialPipelineGB : defaultPipeline;
+				if (bindlessDraw)
+				{
+					if (!bindlessBound) { BindBindlessForEncoder((__bridge void*)encoder); bindlessBound = true; }
+					[encoder setFragmentBytes:blIds length:sizeof(blIds) atIndex:HE::MaterialShaderLibrary::kMetalBindlessDrawBufferIndex];
+					++m_bindlessDraws;
+				}
 				if (wantPipeline != boundPipeline)
 				{
 					[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)wantPipeline];
@@ -20267,7 +21905,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					}
 				}
 				BindRvtForDraw((__bridge void*)encoder, dc.materialAssetId);
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&ui length:sizeof(ui) atIndex:1];
 #if defined(HE_HAVE_SHADERC)
 				if (cMaterialPipelineGB && cMaterialWpo)
@@ -20283,6 +21921,11 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				}
 #endif
 				[encoder setFragmentTexture:texture atIndex:0];
+				if (instPso && dc.gpuArgs >= 0)
+				{
+					drawGpuArgs(dc);
+					return;
+				}
 				if (instPso)
 				{
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
@@ -20314,9 +21957,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			// a G-buffer PSO draws once through drawInstance's binds. Built on the
 			// first batch; null (failed build, HE_GRAPH_INSTANCING=0) keeps the loop.
 			// A pak that baked no G-buffer / instanced twin builds none here (null keeps the loop).
-			const bool graphBatch = instCount > 0 && cMaterialPipelineGB
+			const bool gpuDraw = dc.gpuArgs >= 0;
+			const bool graphBatch = (gpuDraw || (instCount > 0 && instCount <= k_maxInstances)) && cMaterialPipelineGB
 			               && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled()
-			               && instCount <= k_maxInstances
 			               && u.pbr.z >= RenderSorter::kOpaqueOpacityThreshold;
 			bool instPending = false;
 			if (graphBatch && !cMaterialGBInstTried)
@@ -20329,6 +21972,12 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				                                                     /*instanced=*/true, &instPending);
 				// Still compiling: this batch is not drawn, the next one asks again.
 				if (instPending) cMaterialGBInstTried = false;
+				if (m_bindlessMaterials && cMaterialPipelineGBInst)
+				{
+					bool pendBl = false;
+					cMaterialPipelineGBInstBl = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert, nullptr, false, true,
+					                                                       /*instanced=*/true, &pendBl, /*bindless=*/true);
+				}
 #endif
 			}
 			if (instPending) continue;
@@ -20336,20 +21985,20 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			{
 				void*  instBuf = nullptr;
 				size_t instOff = 0;
-				if (UploadMvpModel(dc, viewProj, instBuf, instOff))
+				if (gpuDraw || UploadMvpModel(dc, viewProj, instBuf, instOff))
 				{
-					drawInstance(dc.firstInstance(), cMaterialPipelineGBInst, instBuf, instOff,
-					             (NSUInteger)instCount);
+					uint32_t ids[2];
+					void* pso = cMaterialPipelineGBInstBl && BindlessDrawIds(dc.materialAssetId, dc.meshAssetId, ids)
+					          ? cMaterialPipelineGBInstBl : cMaterialPipelineGBInst;
+					drawInstance(gpuDraw ? dc.transform : dc.firstInstance(), pso, instBuf, instOff, (NSUInteger)instCount);
 					continue;
 				}
 			}
-			const bool fits = instCount > 0
+			const bool fits = (gpuDraw || (instCount > 0 && instCount <= k_maxInstances && dc.paramOverride.empty()))
 			               && metalInstancingEnabled()
 			               && m_gbufferInstancedPipeline
-			               && instCount <= k_maxInstances
 			               && !cMaterialCustom
 			               && cMaterialPipelineGB == nullptr
-			               && dc.paramOverride.empty()
 			               && u.pbr.z >= RenderSorter::kOpaqueOpacityThreshold;
 			if (fits)
 			{
@@ -20359,11 +22008,18 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 						(__bridge id<MTLRenderPipelineState>)m_gbufferInstancedPipeline];
 					boundPipeline = m_gbufferInstancedPipeline;
 				}
+				if (gpuDraw)
+				{
+					[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
+					[encoder setFragmentTexture:texture atIndex:0];
+					drawGpuArgs(dc);
+					continue;
+				}
 				void*  instBuf = nullptr;   // a slice of the frame's upload ring
 				size_t instOff = 0;
 				if (!UploadMvpModel(dc, viewProj, instBuf, instOff))
 					continue;
-				[encoder setVertexBuffer:vertexBuf offset:0 atIndex:0];
+				[encoder setVertexBuffer:vertexBuf offset:vbOff atIndex:0];
 				[encoder setVertexBytes:&u length:sizeof(u) atIndex:1]; // mvp/model unused here
 				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)instBuf offset:instOff atIndex:5];
 				[encoder setFragmentTexture:texture atIndex:0];
@@ -20377,12 +22033,29 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				m_counters.tris += static_cast<uint32_t>(indexCount / 3)
 				                 * static_cast<uint32_t>(instCount);
 			}
+			else if (gpuDraw)
+			{
+				// The bucket rules keep this from happening (a material that loses its instanced G-buffer pipeline, or whose
+				// build failed, leaves the buckets at the next rebuild); never drawn per instance from a list it does not have.
+				static bool loggedOnce = false;
+				if (!loggedOnce) { loggedOnce = true; HE_LOG_ERROR(RHI, "MetalRenderer: a GPU bucket draw had no instanced pipeline (skipped)"); }
+			}
 			else if (instCount == 0)
 				drawInstance(dc.transform);
 			else
 				dc.forEachInstance([&](const glm::mat4& t) { drawInstance(t); });
 		}
+	};
+	m_renderGraph.execute(m_renderWorld, *drawList,
+		[&](const RenderPass&, const RenderPassIO& io, const CommandBuffer& cmds)
+	{
+		if (io.output.id == kBackbufferTarget) drawGBuffer(cmds);
 	});
+	if (gpuCam)
+	{
+		HE_PROFILE_SCOPE_N("Metal::GBufferGpuBuckets");
+		drawGBuffer(camGpu.draws);
+	}
 	// The tile landscape's ground, last (its own pipeline and depth state; nothing of this pass draws after it).
 	if (land && m_editorCamera.rvtSlot < 0) m_landscapeInGBuffer = EncodeLandscapeGBuffer(renderEncoder, viewProj);
 	if (wire) [encoder setTriangleFillMode:MTLTriangleFillModeFill];
@@ -20419,6 +22092,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			{
 				AgeRetiredTextures();
 				AgeRetiredGIObjects();
+				m_geoPool.tick();   // mesh ranges released 3 real frames ago go back to the pool
 				EvictIdleGraphArrays();
 			}
 			{
@@ -20449,18 +22123,19 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				m_shadowSizeDirty = false;
 			}
 
-			// Release cached GPU buffers for any mesh invalidated since last frame
-			// (e.g. sculpted terrain). In-flight GPU work may reference them, so
-			// release via CFBridgingRelease (ARC autoreleasepool handles safety here).
+			// Release the cached GPU data of any mesh invalidated since last frame
+			// (e.g. sculpted terrain). In-flight GPU work may still read its pool range,
+			// which GeoRelease therefore hands back only after the frames in flight.
 			meshStreamCounters().meshInvalidations.fetch_add(
 				static_cast<uint32_t>(m_pendingMeshInvalidations.size()), std::memory_order_relaxed);
 			for (const HE::UUID& id : m_pendingMeshInvalidations)
 			{
 				if (auto it = m_meshCache.find(id); it != m_meshCache.end())
 				{
-					if (it->second.vertexBuf) CFBridgingRelease(it->second.vertexBuf);
-					if (it->second.indexBuf)  CFBridgingRelease(it->second.indexBuf);
-					if (it->second.blas)      CFBridgingRelease(it->second.blas);
+					GeoRelease(it->second);   // its pool range comes back after the frames in flight
+					m_gpuScene.invalidateMesh(id);
+					RetireGIObject(it->second.blas);      // frames in flight may still trace it
+					RetireTexture(it->second.texture);    // the mesh's own texture went with it (was leaked)
 					m_meshCache.erase(it);
 				}
 				// SW-RT BLAS ranges live in concatenated arrays — a single mesh
@@ -20638,6 +22313,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// image, and the swapchain below still draws the UI. Direct-to-window (the game) always renders, and so does a capture
 		// (RenderSceneImage: screenshots, thumbnails, RVT pages), which is asked for exactly because somebody wants the picture.
 		const bool sceneWork = isPrimary && (m_captureOnly || !(m_sceneHidden && m_viewportReqW > 0 && m_viewportReqH > 0));
+		m_cameraPrefixOnGpu = false;   // set below for this frame's scene work only
 		if (sceneWork)
 		{
 			// Shadow cascades MUST be fit with the SAME aspect the scene pass uses
@@ -20657,6 +22333,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				HE_PROFILE_SCOPE_N("Metal::ExtractFrame");
 				ExtractFrame(shadowAspect);
 				if (m_world) RefineObjectBounds();
+				if (m_world && m_extractor.incremental()) UploadGpuScene((__bridge void*)cmdBuf);   // =0: the path before step 4
+				// Step 7c: on the deferred path every pass that draws the camera's objects (G-buffer, velocity, GI pre-pass)
+				// takes the bucketed static meshes from the GPU cull, so the CPU camera cull leaves them out this frame.
+				// The forward path still draws them from the CPU list.
+				// A pass that cannot take its GPU route after all hands the objects back (CameraPrefixToCpu).
+				m_cameraPrefixOnGpu = m_world && m_renderPath == HE::RenderPath::Deferred && EnsureDeferredPipelines()
+				                   && UpdateCameraGpuBuckets();
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver
@@ -20922,10 +22605,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					gbPass.colorAttachments[a].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
 				}
 				// Clear GB1's normal channels to the encoded +Z so untouched pixels
-				// decode to a valid direction, and the NDC-depth attachment to 1
-				// (background — the resolve discards there).
+				// decode to a valid direction, and the NDC-depth attachment to 0
+				// (reversed-Z far: background — the resolve discards there).
 				gbPass.colorAttachments[1].clearColor = MTLClearColorMake(0.5, 0.5, 1.0, 0.5);
-				gbPass.colorAttachments[3].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
+				gbPass.colorAttachments[3].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
 				if (deferredTile)
 				{
 					// Single pass (P6): the HDR colour rides as attachment 4 and
@@ -20938,15 +22621,16 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					gbPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;
 					gbPass.depthAttachment.loadAction  = MTLLoadActionClear;
 					gbPass.depthAttachment.storeAction = MTLStoreActionStore; // pass 2 loads it
-					gbPass.depthAttachment.clearDepth  = 1.0;
+					gbPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 				}
 				else
 				{
 					gbPass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_gbDepth;
 					gbPass.depthAttachment.loadAction  = MTLLoadActionClear;
 					gbPass.depthAttachment.storeAction = MTLStoreActionStore; // sampled by the resolve
-					gbPass.depthAttachment.clearDepth  = 1.0;
+					gbPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 				}
+				EncodeCameraGpuCull((__bridge void*)cmdBuf, sceneW, sceneH);   // before the pass: a compute encoder
 				id<MTLRenderCommandEncoder> gbEncoder =
 					[cmdBuf renderCommandEncoderWithDescriptor:gbPass];
 				EncodeGBuffer((__bridge void*)gbEncoder, sceneW, sceneH, deferredFrame);
@@ -21071,7 +22755,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			                                       || m_fogFrameActive || cloudsGeo)
 			                                          ? MTLStoreActionStore
 			                                          : MTLStoreActionDontCare;
-			hdrPass.depthAttachment.clearDepth  = 1.0;
+			hdrPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			// "Scene" pass = sky + clouds + opaque + skinned + particles + debug.
 			// In an empty world this isolates the sky/cloud GPU cost from post-FX.
@@ -21148,7 +22832,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// Debug lines on top of the opaque scene, still in the HDR pass.
 			if (!m_debugLines.empty())
 			{
-				const glm::mat4 vp = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+				const glm::mat4 vp = CameraRasterViewProj();   // tested against the scene's reversed-Z depth
 				EncodeDebugLines((__bridge void*)sceneEncoder, vp);
 				SamplePoint((__bridge void*)sceneEncoder, "Debug");   // closes the Debug interval
 			}
@@ -21225,7 +22909,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// This frame's camera becomes next frame's "previous" — on or off,
 			// so switching the pass on never measures against a stale matrix.
 			// The encoder above already copied the matrix into its byte buffer.
-			m_mbPrevViewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+			m_mbPrevViewProj = CameraRasterViewProj();
 			m_mbHasPrev      = true;
 
 			// A virtual texture page ends here: its picture goes from the scene's target into its pool slice (rvtStore, by
@@ -21438,7 +23122,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			pass.depthAttachment.texture     = (__bridge id<MTLTexture>)target.depthTexture;
 			pass.depthAttachment.loadAction  = MTLLoadActionClear;
 			pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-			pass.depthAttachment.clearDepth  = 1.0;
+			pass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			// "Present" pass = direct-mode FXAA + in-game UI + ImGui overlay.
 			ftAttachPass((__bridge void*)pass, "Present");
@@ -21542,6 +23226,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// captured state is by-value / shared_ptr so it outlives the renderer if it
 		// is destroyed with a frame still in flight (no use-after-free, no GPU drain).
 		// GPUStartTime/GPUEndTime give true GPU execution time, immune to vsync.
+		// A frame's start is clamped to the previous frame's end: a compute encoder at the head of the command buffer
+		// (the GPU cull, step 7) starts while the last frame still renders, and the overlap is not this frame's cost.
+		std::shared_ptr<std::atomic<double>> prevEnd = m_gpuPrevFrameEnd;
+		auto frameGpuStart = [prevEnd](double start, double end) {
+			const double p = prevEnd->exchange(end, std::memory_order_relaxed);
+			return p > start && p < end ? p : start;
+		};
 		if (detailed)
 		{
 			// Final pass (Present): the earlier 5 command buffers were committed +
@@ -21561,7 +23252,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
 				IRenderer::FrameGpuStats fs;
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0) fs.gpuFrameMs = (s1 - s0) * 1000.0;
 				const double toMs = shared->gpuTicksToMs.load(std::memory_order_relaxed);
 				if (toMs > 0.0 && count > 0)
@@ -21604,7 +23295,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<MetalGpuTimerShared> shared = m_gpuTimer;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0)
 				{
 					IRenderer::FrameGpuStats fs;
@@ -21621,7 +23312,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<std::atomic<double>> sink = m_gpuFrameMs;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0) sink->store((s1 - s0) * 1000.0, std::memory_order_relaxed);
 			}];
 		}
@@ -21697,6 +23388,12 @@ IRenderer::FrameGpuStats MetalRenderer::GetFrameGpuStats() const
 	s.totalObjects    = m_counters.total;
 	s.occlusionCulled = m_counters.occlusionCulled;
 	s.framesShown     = m_mfxInterp ? 2 : 1;   // the interpolator exists while a generated frame goes out with every real one
+	if (m_device)   // what this process holds on the GPU against the working-set limit macOS recommends for it
+	{
+		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+		s.vramUsedMB   = double(device.currentAllocatedSize) / (1024.0 * 1024.0);
+		s.vramBudgetMB = double(device.recommendedMaxWorkingSetSize) / (1024.0 * 1024.0);
+	}
 	return s;
 }
 
@@ -21965,7 +23662,7 @@ void MetalRenderer::DrawGpuParticles(void* renderEncoder, const glm::mat4& viewP
 	u.camPos   = glm::vec4(camPos, 0.0f);
 	u.snow     = glm::vec4(p.isSnow ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_particleDrawPipeline];
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_particleBuffer offset:0 atIndex:0];
 	[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)count];
@@ -21984,7 +23681,7 @@ void MetalRenderer::DrawParticleGraphBatches(void* renderEncoder, const glm::mat
 	const glm::vec4 camRight(view[0][0], view[1][0], view[2][0], 0.0f);
 	const glm::vec4 camUp   (view[0][1], view[1][1], view[2][1], 0.0f);
 
-	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // LessEqual, no write
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState]; // GreaterEqual (reversed-Z), no write
 
 	for (const ParticleBatch& batch : m_renderWorld.particleBatches)
 	{
@@ -22114,7 +23811,7 @@ void MetalRenderer::CullCameraObjects()
 	                  && m_refinedCount == m_renderWorld.objects.size();
 	if (refined && c.stamp == m_frameStamp && c.walk == walk && c.objects == m_renderWorld.objects.data()
 	    && c.count == m_renderWorld.objects.size() && c.viewProj == vp
-	    && c.camPos == m_renderWorld.camera.position && c.occlusion == occlusion)
+	    && c.camPos == m_renderWorld.camera.position && c.occlusion == occlusion && c.prefixOnGpu == m_cameraPrefixOnGpu)
 	{
 		HE_PROFILE_SCOPE_N("Metal::CullCameraObjects::reuse");
 		m_visible       = c.visible;
@@ -22126,14 +23823,45 @@ void MetalRenderer::CullCameraObjects()
 	if (!refined) { c.stamp = ~0ull; return; }   // bounds may still change this walk: keep nothing
 	c.stamp = m_frameStamp; c.walk = walk; c.objects = m_renderWorld.objects.data();
 	c.count = m_renderWorld.objects.size(); c.viewProj = vp; c.camPos = m_renderWorld.camera.position;
-	c.occlusion = occlusion; c.occlusionCulled = m_counters.occlusionCulled;
+	c.occlusion = occlusion; c.occlusionCulled = m_counters.occlusionCulled; c.prefixOnGpu = m_cameraPrefixOnGpu;
 	c.visible = m_visible;
 	c.sorted  = m_sortedIndices;
 }
 
+void MetalRenderer::CameraPrefixToCpu()
+{
+	if (!m_cameraPrefixOnGpu) return;
+	m_cameraPrefixOnGpu = false;   // the cache key changes with it: the cull runs again over every object
+	m_occlusionCacheStamp = ~0ull; // and the occlusion answer of the dropped cull holds no prefix object
+	CullCameraObjects();
+}
+
 void MetalRenderer::CullCameraObjectsFresh()
 {
-	CullObjects(m_renderWorld.camera.projection * m_renderWorld.camera.view, m_visible);
+	const GpuCullBuckets& gc = m_cameraGpu;
+	if (m_cameraPrefixOnGpu && gc.keptWalk == m_renderWorld.walkSerial && gc.bucketOf.size() == m_renderWorld.meshObjectCount)
+	{
+		// The bucketed static meshes are the GPU's: the culler tests what lies past the prefix, the prefix objects that
+		// stay on the CPU are tested here with the culler's frustum and bounds.
+		const glm::mat4 vp = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+		CullObjects(vp, m_visible, m_renderWorld.meshObjectCount);
+		const Frustum fr = Frustum::fromViewProj(vp);
+		const bool refined = m_refinedWalk == m_extractor.fullExtractCount() && m_refinedObjects == m_renderWorld.objects.data()
+		                  && m_refinedCount == m_renderWorld.objects.size();
+		for (const uint32_t idx : gc.cpuPrefix)
+		{
+			const HE::AABB& bb = refined ? m_refinedBounds[idx] : m_renderWorld.objects[idx].worldBounds;
+			m_visible[idx] = !bb.isValid() || fr.intersects(bb) ? 1u : 0u;
+		}
+		static bool logged = false;
+		if (!logged)
+		{
+			logged = true;
+			HE_LOG_INFO(RHI, "MetalRenderer: the CPU camera cull leaves %zu static meshes to the GPU",
+			            static_cast<size_t>(m_renderWorld.meshObjectCount) - gc.cpuPrefix.size());
+		}
+	}
+	else CullObjects(m_renderWorld.camera.projection * m_renderWorld.camera.view, m_visible);
 	if (m_occlusionCuller.settings().enabled)
 	{
 		const glm::mat4 viewProj = m_renderWorld.camera.projection * m_renderWorld.camera.view;
@@ -22302,7 +24030,7 @@ void MetalRenderer::EncodeWindowUI(SDL_Window* sdlWin, WindowTarget& target, uin
 			pass.depthAttachment.texture     = (__bridge id<MTLTexture>)target.depthTexture;
 			pass.depthAttachment.loadAction  = MTLLoadActionClear;
 			pass.depthAttachment.storeAction = MTLStoreActionDontCare;
-			pass.depthAttachment.clearDepth  = 1.0;
+			pass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 			// May hand back a SECOND encoder — a Backdrop material cuts the pass

@@ -279,7 +279,8 @@ struct VulkanLandscape::Impl
 		ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 		VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 		ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = velocity ? VK_FALSE : VK_TRUE;
-		ds.depthCompareOp = velocity ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
+		// Camera passes are reversed-Z (near 1, far 0); the depth-only pipeline draws the shadow layers, standard depth.
+		ds.depthCompareOp = depthOnly ? VK_COMPARE_OP_LESS : velocity ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
 		VkPipelineColorBlendAttachmentState cba{};
 		cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 		VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -705,7 +706,7 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	const uint32_t slot = m.passNext++ % Impl::kMaxPasses;
 	const VkDeviceSize offset = Impl::kGlobalsStride * (1 + slot);
 	vkls::Globals g;
-	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
+	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip, /*reversedZ=*/true) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
 	if (viewForPosition) std::memcpy(g.aux0, &(*viewForPosition)[0][0], sizeof(g.aux0));
 	if (velocityPrev) std::memcpy(g.aux1, &(*velocityPrev)[0][0], sizeof(g.aux1));
 	std::memcpy(static_cast<uint8_t*>(m.uboMapped[frameIndex]) + offset, &g, sizeof(g));

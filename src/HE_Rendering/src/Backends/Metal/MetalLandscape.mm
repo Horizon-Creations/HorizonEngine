@@ -129,7 +129,7 @@ bool MetalLandscape::init(void* devicePtr, unsigned long colorFormat, unsigned l
 			return false;
 		}
 		MTLDepthStencilDescriptor* dd = [[MTLDepthStencilDescriptor alloc] init];
-		dd.depthCompareFunction = MTLCompareFunctionLess;
+		dd.depthCompareFunction = MTLCompareFunctionGreater;   // the camera passes' reversed-Z (shadow layers keep their own state)
 		dd.depthWriteEnabled = YES;
 		m.depth = [m.device newDepthStencilStateWithDescriptor:dd];
 		m.noArray = m.make2D(MTLPixelFormatRGBA8Unorm, 1, 1, 1);

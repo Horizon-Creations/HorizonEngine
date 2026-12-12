@@ -1,5 +1,6 @@
 #pragma once
 #include <Diagnostics/HardwareInfo.h>   // HE::GpuInfo (GetAdapterInfo)
+#include "Renderer/GpuDrivenCaps.h"   // HE::GpuDrivenCaps (GetGpuDrivenCaps)
 #include "Types/Defines.h"
 #include "Types/Enums.h" // HE::RenderPath
 #include "Types/UUID.h"
@@ -413,6 +414,9 @@ public:
     // Empty before that. The application hands it to HE::setGpuInfo so scripts and the editor's
     // Hardware page can show it (Thema 337).
     HE::GpuInfo GetAdapterInfo() const { return m_adapterInfo; }
+    // What the device offers a GPU-driven frame (indirect draws, bindless, 64-bit atomics, mesh shaders; Thema 384),
+    // from real queries in Initialize(). All false before that and on the Software backend.
+    HE::GpuDrivenCaps GetGpuDrivenCaps() const { return m_gpuDriven; }
 
     // Why GI reflections cannot run although Capabilities::supportsGIReflections says the
     // backend has them: the pipelines are built on the first GI frame, so a driver that
@@ -673,7 +677,8 @@ public:
     // construction: the image with it on is identical to the image with it
     // off, only the draw/visible counts drop (FrameGpuStats::occlusionCulled).
     // Implemented by the OpenGL and Metal backends (HorizonRendering::
-    // OcclusionCuller); the others ignore it for now. Off by default.
+    // OcclusionCuller); Vulkan uses it for the GPU Hi-Z of HE_GPU_CULL=1 only;
+    // the others ignore it for now. Off by default.
     struct OcclusionCullingSettings
     {
         bool enabled = false;
@@ -995,6 +1000,10 @@ public:
     // game). Materials without a custom shader are skipped; already-built
     // pipelines are a cheap cache hit. No-op on backends that build eagerly.
     virtual void WarmupMaterials(const std::vector<HE::UUID>& /*materialIds*/) {}
+    // Upload these static meshes (and their detail levels) ahead of their first draw.
+    // Scene open only, behind the splash: the streaming polls keep their time budget and
+    // leave meshes to their first draw. Ids that are not resident meshes are skipped.
+    virtual void WarmupMeshes(const std::vector<HE::UUID>& /*meshIds*/) {}
 
     // ── Background shader builds ───────────────────────────────────────────
     // A backend that compiles material pipelines off the render thread (Metal)
@@ -1341,6 +1350,7 @@ protected:
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
     QualitySettings      m_quality;
     HE::GpuInfo          m_adapterInfo;   // set by each backend's Initialize
+    HE::GpuDrivenCaps    m_gpuDriven;     // likewise
     HE::ViewMode         m_viewMode             = HE::ViewMode::Lit;
     HorizonWorld*        m_world                = nullptr;
     ContentManager*      m_contentManager       = nullptr;

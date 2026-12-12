@@ -97,6 +97,93 @@ namespace HE
 		uint64_t    frame = 0;
 		std::unordered_map<uint32_t, Band> bands;   // by entity (id with version)
 	};
+
+	// ── What the incremental mesh walk remembers (RenderWorld::meshMemo) ──────────
+	// Per drawn entity, in slot order, every input extractMeshes reads from the registry
+	// to build its object. The assets the object depends on are covered by the content
+	// manager's meshMaterialRevision as a whole. A slot whose inputs are all equal keeps
+	// its object; any difference rebuilds it. Compared, not signalled: components are
+	// written by reference all over the engine and fire nothing.
+	struct MeshSnap
+	{
+		glm::mat4 world{ 1.0f };
+		HE::UUID  mesh, mat, lod0Mesh, levelMat;
+		std::vector<MaterialParamOverride> params;
+		std::vector<HE::UUID>              slots;
+		uint32_t  lodLevels  = 0;
+		uint8_t   lodBias    = 0;
+		uint8_t   lodCurrent = 0;
+		bool      casts = true, receives = true, hasMat = false, hasLod = false;
+		bool      always = false;   // rebuilt every walk: its object follows the scene wind (windWaterParams)
+	};
+
+	struct MeshExtractMemo
+	{
+		// Valid only for the RenderWorld it was written for and the object storage it saw last.
+		const RenderWorld*    owner    = nullptr;
+		const RenderObject*   objects  = nullptr;
+		size_t                count    = 0;
+		const ContentManager* cm       = nullptr;
+		uint64_t              revision = ~0ull;
+		uint64_t              epoch    = ~0ull;
+		bool                      kept = false;   // this walk starts from the objects of the last one
+		std::vector<entt::entity> drawn;
+		std::vector<MeshSnap>     snap;
+	};
+
+	namespace
+	{
+		bool sameParams(const std::vector<MaterialParamOverride>& a, const std::vector<MaterialParamOverride>& b)
+		{
+			if (a.size() != b.size()) return false;
+			for (size_t i = 0; i < a.size(); ++i)
+				if (a[i].name != b[i].name || std::memcmp(a[i].value, b[i].value, sizeof a[i].value) != 0) return false;
+			return true;
+		}
+
+		HE::UUID lod0MeshOf(const LODComponent* lc) { return lc && !lc->levels.empty() ? lc->levels[0].meshId : HE::UUID{}; }
+		// The chosen level's own material: lodLevelMaterial below, for a pointer that may be null.
+		HE::UUID levelMaterialOf(const LODComponent* lc)
+		{
+			if (!lc || lc->current == LODComponent::kRefined || lc->current == 0 || lc->current >= lc->levels.size()) return {};
+			return lc->levels[lc->current].materialId;
+		}
+
+		bool snapMatches(const MeshSnap& s, const TransformComponent& t, const MeshComponent& m,
+		                 const MaterialComponent* mc, const LODComponent* lc)
+		{
+			if (s.always || std::memcmp(&s.world, &t.worldMatrix, sizeof s.world) != 0) return false;
+			if (s.mesh != m.meshAssetId || s.lodBias != static_cast<uint8_t>(m.lodBias)
+			    || s.casts != m.castsShadow || s.receives != m.receivesShadow) return false;
+			if (s.hasMat != (mc != nullptr) || s.hasLod != (lc != nullptr)) return false;
+			if (mc && (s.mat != mc->materialAssetId || s.slots != mc->slotOverrides || !sameParams(s.params, mc->paramOverrides)))
+				return false;
+			if (lc && (s.lodCurrent != lc->current || s.lodLevels != lc->levels.size() || s.lod0Mesh != lod0MeshOf(lc)
+		           || s.levelMat != levelMaterialOf(lc)))
+				return false;
+			return true;
+		}
+
+		void snapRecord(MeshSnap& s, const TransformComponent& t, const MeshComponent& m,
+		                const MaterialComponent* mc, const LODComponent* lc)
+		{
+			s.world    = t.worldMatrix;
+			s.mesh     = m.meshAssetId;
+			s.lodBias  = static_cast<uint8_t>(m.lodBias);
+			s.casts    = m.castsShadow;
+			s.receives = m.receivesShadow;
+			s.hasMat   = mc != nullptr;
+			s.hasLod   = lc != nullptr;
+			s.always   = false;
+			s.mat      = mc ? mc->materialAssetId : HE::UUID{};
+			if (mc) { s.params = mc->paramOverrides; s.slots = mc->slotOverrides; }
+			else    { s.params.clear(); s.slots.clear(); }
+			s.lodCurrent = lc ? lc->current : 0;
+			s.lodLevels  = lc ? static_cast<uint32_t>(lc->levels.size()) : 0;
+			s.lod0Mesh   = lod0MeshOf(lc);
+			s.levelMat   = levelMaterialOf(lc);
+		}
+	}
 }
 
 // extract() is split into one free function per phase (the banners this file used
@@ -495,8 +582,11 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		return cache.derived;
 	}
 
+	// `memo` null: build every object (the verify walk, HE_EXTRACT_INCREMENTAL=0). Else the objects
+	// RenderExtractor::extract kept in out.objects are patched: see HE::MeshExtractMemo.
 	void extractMeshes(entt::registry& reg, RenderWorld& out, ContentManager* contentManager,
-	                   std::unordered_set<std::string>& sectionMaterialMissing, HE::CookedStatic* cooked)
+	                   std::unordered_set<std::string>& sectionMaterialMissing, HE::CookedStatic* cooked,
+	                   HE::MeshExtractMemo* memo)
 	{
 
 		// ── Landscape table (GI reflection paint sampling) ───────────────────
@@ -573,10 +663,13 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		HE::SetLandscapeSeasonGroundTint(groundTint, rockRule.x, rockRule.y);
 
 		auto meshView = reg.view<TransformComponent, MeshComponent>();
-		// The entities in the order the view hands them out, which is the order of out.objects.
+		// The entities in pool order, which is the order of out.objects: a view hands them out newest first, so a
+		// spawn would move every slot; in pool order it appends, and a destroy refills only the hole (the
+		// incremental walk keeps the rest in place, see below).
 		std::vector<entt::entity> ents;
 		ents.reserve(meshView.size_hint());
 		for (const entt::entity e : meshView) ents.push_back(e);
+		std::reverse(ents.begin(), ents.end());
 		// Switched off (the Details panel's Active box, or an ancestor's) is a
 		// second reason not to draw, beside the per-component visible flag;
 		// the filter decides once per extract whether anything is off at all.
@@ -604,6 +697,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			std::vector<uint32_t> keep;          // indices into `ents` of the entities that draw
 			std::vector<uint32_t> needSections;  // out.objects slots of the multi-section / foreign-LOD0 ones
 			std::vector<uint32_t> settleLod;     // out.objects slots of the cooked LOD rows to settle (serial)
+			std::vector<uint32_t> dirty;         // kept walk: the slots rebuilt because an input changed
 			size_t                first = 0;     // slot of keep[0]
 		};
 		std::vector<Block> blocks(nBlocks);
@@ -621,7 +715,30 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		}, "ExtractFilter", 1);
 		size_t total = 0;
 		for (Block& blk : blocks) { blk.first = total; total += blk.keep.size(); }
+		// A kept object stays in its slot if the same entity draws there as in the walk that built it and its
+		// inputs are the same. A spawn appends, a destroy moves the pool's last entity into the hole: both leave
+		// every other slot where it was.
+		std::vector<entt::entity> drawn;
+		if (memo)
+		{
+			drawn.reserve(total);
+			for (const Block& blk : blocks)
+				for (const uint32_t i : blk.keep) drawn.push_back(ents[i]);
+		}
+		const bool   keepObjects = memo && memo->kept && out.objects.size() == memo->drawn.size();
+		if (memo && !keepObjects) { HE_PROFILE_SCOPE_N("Extract::allDirty"); }   // its count = how often the kept objects were lost
+		const size_t keptCount   = keepObjects ? out.objects.size() : 0;
+		if (!keepObjects) out.objects.clear();
 		out.objects.resize(total);
+		if (memo)
+		{
+			memo->snap.resize(total);
+			if (!keepObjects) memo->drawn.clear();
+			memo->drawn.resize(keptCount);   // what was built; compared below, replaced after the walk
+		}
+		out.meshObjectCount = static_cast<uint32_t>(total);
+		out.objectsAllDirty = !keepObjects;
+		out.dirtyObjects.clear();
 
 		// What one block learned about a one-section mesh: its validated bounds. 50k entities stand
 		// on a few hundred meshes, and each lookup in the content manager is two hash probes; a
@@ -630,12 +747,27 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 		struct MeshMemo { HE::UUID id; HE::AABB bounds; bool valid = false; };
 		parallel_for(nBlocks, [&](size_t bi) {
 			Block& blk = blocks[bi];
-			MeshMemo memo[256];
+			MeshMemo boundsMemo[256];
 			for (size_t j = 0; j < blk.keep.size(); ++j)
 			{
 				const entt::entity e    = ents[blk.keep[j]];
 				const size_t       slot = blk.first + j;
 				RenderObject&      obj  = out.objects[slot];
+				if (memo)
+				{
+					const TransformComponent& tc  = meshView.get<TransformComponent>(e);
+					const MeshComponent&      mcm = meshView.get<MeshComponent>(e);
+					const MaterialComponent*  mcp = (matPool && matPool->contains(e)) ? &matPool->get(e) : nullptr;
+					const LODComponent*       lcp = (lodPool && lodPool->contains(e)) ? &lodPool->get(e) : nullptr;
+					HE::MeshSnap&             sn  = memo->snap[slot];
+					if (keepObjects)
+					{
+						if (slot < keptCount && memo->drawn[slot] == e && HE::snapMatches(sn, tc, mcm, mcp, lcp)) continue;
+						obj = RenderObject{};
+						blk.dirty.push_back(static_cast<uint32_t>(slot));
+					}
+					HE::snapRecord(sn, tc, mcm, mcp, lcp);
+				}
 				// A settled row of the cooked block: its object is what the full path below wrote
 				// the first time, so it is copied, not rebuilt. (visible / Active were decided in phase 1.)
 				const int32_t row = cooked ? cooked->rowOf(e) : -1;
@@ -710,9 +842,12 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					// exposes the three wave-train knobs WaveA, WaveB and WaveC has them turned and scaled by
 					// the wind (an entity's own override of one is kept) — unless it tessellates, whose swell is
 					// geometry the CPU (water physics, underwater camera) evaluates from the unwound knobs.
-					if (windOn && contentManager)
+					if (contentManager)
 						if (const MaterialAsset* ma = contentManager->getMaterial(matId); ma && windDrivesWaves(*ma))
-							windWaterParams(*ma, matComp, windDir, windSpd, obj.paramOverride);
+						{
+							if (memo) memo->snap[slot].always = true;   // the wind is no input the memo holds
+							if (windOn) windWaterParams(*ma, matComp, windDir, windSpd, obj.paramOverride);
+						}
 				}
 				// A far LOD level that carries a material of its own (the baked far landscape) is drawn with it,
 				// whatever the entity's material is, while that level is the chosen one.
@@ -732,7 +867,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				// Look up the real object-space bounds (a read; the culler fills them in at the end).
 				HE::AABB local;   // invalid -> world bounds stay invalid (never culled)
 				enum class Kind { Unresolved, OneSection, Sections } kind = Kind::Unresolved;
-				MeshMemo& memoSlot = memo[std::hash<HE::UUID>{}(mesh.meshAssetId) & 255u];
+				MeshMemo& memoSlot = boundsMemo[std::hash<HE::UUID>{}(mesh.meshAssetId) & 255u];
 				if (contentManager && memoSlot.valid && memoSlot.id == mesh.meshAssetId && ownLod0)
 				{
 					local = memoSlot.bounds;   // a one-section mesh already seen by this block
@@ -793,6 +928,9 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				}
 			}
 		}, "ExtractMeshes", 1);
+		if (keepObjects)
+			for (const Block& blk : blocks) out.dirtyObjects.insert(out.dirtyObjects.end(), blk.dirty.begin(), blk.dirty.end());
+		if (memo) memo->drawn = std::move(drawn);
 
 		// Phase 3: material slots of the multi-section meshes, serial and in slot order. After the
 		// entity's overrides (see resolveEntitySlots for the precedence and for when the list stays
@@ -846,6 +984,47 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 					cooked->receivesShadow[row] = obj.receivesShadow ? 1 : 0;
 				}
 			}
+	}
+
+	// HE_EXTRACT_VERIFY=1: the full walk into a scratch world, compared object by object with the
+	// kept prefix of `out`. Only what the walk writes: the PBR scalars are the backends' (resolved
+	// again on every frame), and a box the walk left invalid is one a backend may have refined since.
+	size_t verifyMeshObjects(entt::registry& reg, const RenderWorld& out, ContentManager* cm,
+	                         std::unordered_set<std::string>& sectionMaterialMissing)
+	{
+		RenderWorld ref;
+		extractMeshes(reg, ref, cm, sectionMaterialMissing, nullptr, nullptr);
+		if (ref.objects.size() != out.meshObjectCount)
+		{
+			HE_LOG_ERROR(RHI, "Extract verify: %zu mesh objects in the full walk, %u kept", ref.objects.size(), out.meshObjectCount);
+			return 1;
+		}
+		size_t bad = 0;
+		for (size_t i = 0; i < ref.objects.size(); ++i)
+		{
+			const RenderObject& a = out.objects[i];
+			const RenderObject& b = ref.objects[i];
+			const char* field = nullptr;
+			if (a.entityId != b.entityId) field = "entity";
+			else if (a.meshAssetId != b.meshAssetId) field = "mesh";
+			else if (a.materialAssetId != b.materialAssetId) field = "material";
+			else if (std::memcmp(&a.transform, &b.transform, sizeof a.transform) != 0) field = "transform";
+			else if (b.worldBounds.isValid() && (a.worldBounds.min != b.worldBounds.min || a.worldBounds.max != b.worldBounds.max)) field = "bounds";
+			else if (a.lod != b.lod || a.castsShadow != b.castsShadow || a.receivesShadow != b.receivesShadow
+			         || a.contributesAO != b.contributesAO) field = "flags";
+			else if (a.paramOverride != b.paramOverride) field = "params";
+			else if (a.instanceTint != b.instanceTint || a.weightmapTextureId != b.weightmapTextureId
+			         || a.landscapeLayerWeights != b.landscapeLayerWeights || a.landscapeIndex != b.landscapeIndex
+			         || a.instanceBlock != b.instanceBlock) field = "landscape/tint";
+			else if (a.sections.size() != b.sections.size()) field = "sections";
+			else
+				for (size_t k = 0; k < a.sections.size() && !field; ++k)
+					if (a.sections[k].indexOffset != b.sections[k].indexOffset || a.sections[k].indexCount != b.sections[k].indexCount
+					    || a.sections[k].materialAssetId != b.sections[k].materialAssetId) field = "sections";
+			if (!field) continue;
+			if (++bad <= 8) HE_LOG_ERROR(RHI, "Extract verify: object %zu (entity %u) differs in %s", i, b.entityId, field);
+		}
+		return bad;
 	}
 
 	// ── GI height clipmap of a tile landscape (Thema 326, step 4) ─────────────
@@ -2290,6 +2469,10 @@ RenderExtractor::RenderExtractor()
 	// a cooked entity un-cooks it; today such a write would render stale).
 	const char* v = std::getenv("HE_COOK_STATIC");
 	m_cookStatic  = v && v[0] == '1';
+	const char* inc = std::getenv("HE_EXTRACT_INCREMENTAL");
+	m_incremental   = !(inc && inc[0] == '0');
+	const char* ver = std::getenv("HE_EXTRACT_VERIFY");
+	m_verify        = ver && ver[0] == '1';
 }
 RenderExtractor::~RenderExtractor() = default;
 
@@ -2432,8 +2615,31 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	m_frameCached         = false;   // `out` is about to be rewritten: it holds no walk until this one ends
 	m_frameShadowBox      = HE::AABB{};
 	m_frameShadowBoxKnown = false;
+	// The static mesh objects of the last walk survive the clear when nothing they were built from at the
+	// world level moved (the content manager, its asset revision and epoch, the storage they sit in);
+	// extractMeshes then rebuilds only the entities whose own inputs changed.
+	HE::MeshExtractMemo* memo = nullptr;
+	const uint64_t revision = m_contentManager ? m_contentManager->meshMaterialRevision() : 0;
+	std::vector<RenderObject> kept;
+	bool keptPrefix = false;
+	if (m_incremental)
+	{
+		if (!out.meshMemo || out.meshMemo->owner != &out)
+		{
+			out.meshMemo        = std::make_shared<HE::MeshExtractMemo>();
+			out.meshMemo->owner = &out;
+		}
+		memo = out.meshMemo.get();
+		const bool same = memo->objects == out.objects.data() && memo->count == out.meshObjectCount
+		               && memo->count <= out.objects.size() && memo->cm == m_contentManager
+		               && memo->epoch == m_sectionMaterialEpoch && memo->revision == revision;
+		if (same) { kept.swap(out.objects); kept.resize(memo->count); keptPrefix = true; }
+		memo->kept = same;
+	}
+	else out.meshMemo.reset();
 	recycleBands(out);
 	out.clear();
+	if (keptPrefix) out.objects.swap(kept);
 
 	{ HE_PROFILE_SCOPE_N("Extract::transforms"); extractTransforms(world, reg); }
 	extractCamera(reg, out, aspectRatio, editorCam);
@@ -2448,6 +2654,9 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// walk and the block can never disagree about which entities exist) and the content epoch.
 	HE::CookedStatic* cooked = nullptr;
 	// HE_COOK_STATIC=1, or a world loaded from a scene exported with the project's cooking setting on.
+	// The block stays built (TransformHierarchy's frozen transforms live in it), but the incremental walk does not
+	// read its rows: it keeps every object it built too, and it sees the raw writes the block cannot.
+	// HE_EXTRACT_INCREMENTAL=0 brings the rows back.
 	const HE::CookedStatic* packedCook = reg.ctx().find<HE::CookedStatic>();
 	if (m_cookStatic || (packedCook && packedCook->enabled))
 	{
@@ -2455,7 +2664,10 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 		cooked = &HE::cookedStaticOf(reg);
 		cooked->syncContent(m_contentManager, m_sectionMaterialEpoch);
 	}
-	{ HE_PROFILE_SCOPE_N("Extract::meshes"); extractMeshes(reg, out, m_contentManager, m_sectionMaterialMissing, cooked); }
+	{ HE_PROFILE_SCOPE_N("Extract::meshes"); extractMeshes(reg, out, m_contentManager, m_sectionMaterialMissing, memo ? nullptr : cooked, memo); }
+	if (m_verify) m_verifyMismatches += verifyMeshObjects(reg, out, m_contentManager, m_sectionMaterialMissing);
+	if (m_verify && out.objectsAllDirty)
+		HE_LOG_INFO(RHI, "Extract verify: full rebuild of %zu objects (walk %llu)", out.objects.size(), static_cast<unsigned long long>(out.walkSerial));
 	extractLandscapeGiHeightfield(world, out);
 	out.worldOrigin = world.origin();
 	extractParticleBatches(reg, out, m_particleSpritesCapable);
@@ -2486,6 +2698,16 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 		fitDirectionalShadow(out, m_shadowDistance, m_cascadeCount, m_splitLambda, m_shadowMapRes,
 		                     m_frameShadowBox, m_frameShadowBoxKnown);
 		assignLocalShadowLayers(out);
+	}
+	++out.walkSerial;
+	if (memo)
+	{
+		// Where the kept prefix now sits, after everything appended behind it may have moved the storage.
+		memo->objects  = out.objects.data();
+		memo->count    = out.meshObjectCount;
+		memo->cm       = m_contentManager;
+		memo->epoch    = m_sectionMaterialEpoch;
+		memo->revision = revision;   // the walk's start: an asset that arrived during it moved the counter past this
 	}
 
 	if (m_frameArmed)
