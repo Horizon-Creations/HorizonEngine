@@ -221,7 +221,11 @@ private:
 		// at geo.vbOffset, uint32 indices at geo.ibOffset. Bind with those offsets; the indices are the mesh's own.
 		HE::GeometryPool::Range geo;
 		int   indexCount = 0;
-		void* texture    = nullptr; // id<MTLTexture>, base color (nullptr = none)
+		// id<MTLTexture>, the base color of the mesh's own material, for the editor's previews only (no scene pass
+		// samples it): made on the first preview (MeshPreviewTexture), never on upload, so a streamed mesh loads no
+		// material or texture on the main thread. textureTried: asked once (null = none).
+		void* texture      = nullptr;
+		bool  textureTried = false;
 		HE::AABB localBounds;       // object-space bounds for culling
 		// Bottom-level acceleration structure for ray-traced GI, built lazily the
 		// first time this mesh is seen while GI is active (BuildBLAS). Never
@@ -1726,7 +1730,8 @@ private:
 	// it is released a few frames later — never in the frame it was retired.
 	struct RetiredTexture { void* texture; int framesLeft; };
 	std::vector<RetiredTexture> m_retiredTextures;
-	void RetireTexture(void* texture);     // hand a retained id<MTLTexture> over
+	void RetireTexture(void* texture);
+	void* MeshPreviewTexture(const HE::UUID& meshId);   // GpuMesh::texture, made on first ask     // hand a retained id<MTLTexture> over
 	void AgeRetiredTextures();             // called once per frame
 	void DrainRetiredTextures();           // immediate release (shutdown only)
 

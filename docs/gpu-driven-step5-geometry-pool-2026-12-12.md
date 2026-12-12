@@ -99,6 +99,15 @@ as an invalidated mesh's); GL is unchanged.
   (Metal 407.7 → 395.6) and comes back when the cell returns, every way out and back, no new error. Not verified:
   a picture. In this hand-made loose game folder no mesh draws (`visible=0/48`) with the pre-branch runtime
   (`deploy-before`) as well, so it is the folder's setup, not this change; the release itself is in the counts.
-- **Still open in step 5:** mesh parse and GPU upload off the main thread (the editor's first frames show 30-37 ms
-  `ContentManager::load` calls inside `EncodeScene`).
+- **Arrival off the main thread:** a load worker now parses a static mesh's body too (`readStaticMeshBody` via
+  `preparseMesh` beside `splitChunks`, `AsyncResult::mesh`); `parseAndRegisterAsset` only registers it. The mesh
+  upload no longer loads its material and texture: Metal makes the base-color texture on the first editor preview
+  (`MeshPreviewTexture`, no scene pass samples it), Vulkan and GL ask `ContentManager::peekMaterialRef`/
+  `peekTextureRef` (resident or an async request, never a load; a path that failed once is not asked again) and
+  try again in `resolveMesh` while `albedoPending`/`texturePending`. Witness, heavy cells (7 MB fir, island tree),
+  camera out and back, Metal: worst frame 17.4 → 11.2 ms, median 8.4 ms, no `ContentManager::load` in a frame any
+  more (before: 9.2 ms of it inside `RefineBounds`). Vulkan: `Vk::MeshUpload` ≤ 3.3 ms, `Vk::AlbedoUpload` ≤ 1.4 ms.
+  What is left on arrival is not mesh work: Vulkan warms 2 material pipelines on first sight (7.4 ms, step 6) and
+  the shadow cache re-renders when cells change (`ShadowPrepare` 4.8-10 ms on both; step 9/10's GPU-culled
+  shadows). Not verified: a picture of the editor's mesh thumbnails after the lazy texture (same code, moved).
 - **Next (step 6):** bindless + GPU material table; then step 7 draws indirect from the instance + mesh tables.

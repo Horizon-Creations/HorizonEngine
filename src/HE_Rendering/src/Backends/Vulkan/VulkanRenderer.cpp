@@ -12284,16 +12284,21 @@ bool VulkanRenderer::ensureGiHeightfield(const GiHeightfield& hf)
 
 bool VulkanRenderer::resolveAndUploadAlbedo(const HE::UUID& materialId, const std::string& materialPath,
                                             VkImage& image, VkDeviceMemory& memory, VkImageView& view,
-                                            VkDescriptorSet& set)
+                                            VkDescriptorSet& set, bool* pending)
 {
+    HE_PROFILE_SCOPE_N("Vk::AlbedoUpload");
     image = VK_NULL_HANDLE; memory = VK_NULL_HANDLE; view = VK_NULL_HANDLE; set = VK_NULL_HANDLE;
+    if (pending) *pending = false;
     if (!m_contentManager || !m_albedoPool || !m_albedoSetLayout) return false;
-    const MaterialAsset* mat = m_contentManager->resolveMaterialRef(materialId, materialPath);
-    if (!mat) return false;
+    // With `pending` nothing loads here: what is not resident yet is requested and the caller asks again.
+    const MaterialAsset* mat = pending ? m_contentManager->peekMaterialRef(materialId, materialPath)
+                                       : m_contentManager->resolveMaterialRef(materialId, materialPath);
+    if (!mat) { if (pending) *pending = materialId != HE::UUID{} || !materialPath.empty(); return false; }
     const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
     const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-    const TextureAsset* tex = m_contentManager->resolveTextureRef(texId0, texPath0);
-    if (!tex) return false;
+    const TextureAsset* tex = pending ? m_contentManager->peekTextureRef(texId0, texPath0)
+                                      : m_contentManager->resolveTextureRef(texId0, texPath0);
+    if (!tex) { if (pending) *pending = texId0 != HE::UUID{} || !texPath0.empty(); return false; }
 
     // The set first: the upload only records into the open upload batch, so an
     // image dropped after it (pool full) would be one a pending copy still writes.
@@ -12516,10 +12521,19 @@ void VulkanRenderer::createCube()
 const VulkanRenderer::GpuMesh* VulkanRenderer::resolveMesh(const HE::UUID& assetId)
 {
     if (assetId == HE::UUID{} || !m_contentManager) return nullptr;
-    if (auto it = m_meshCache.find(assetId); it != m_meshCache.end()) return &it->second;
+    if (auto it = m_meshCache.find(assetId); it != m_meshCache.end())
+    {
+        GpuMesh& m = it->second;
+        if (m.albedoPending)
+            if (const StaticMeshAsset* a = m_contentManager->getStaticMesh(assetId))
+                resolveAndUploadAlbedo(a->materialId, a->materialPath, m.albedoImage, m.albedoMem, m.albedoView,
+                                       m.albedoSet, &m.albedoPending);
+        return &m;
+    }
 
     const StaticMeshAsset* asset = m_contentManager->getStaticMesh(assetId);
     if (!asset || asset->indices.empty() || (asset->vertices.empty() && !asset->cooked)) return nullptr;
+    HE_PROFILE_SCOPE_N("Vk::MeshUpload");
 
     // Cooked (packaged) assets ship the interleaved pos+norm+uv buffer + baked
     // AABB, built once at pack time. Loose/editor assets interleave on first draw.
@@ -12554,11 +12568,11 @@ const VulkanRenderer::GpuMesh* VulkanRenderer::resolveMesh(const HE::UUID& asset
     }
     const std::vector<float>& interleaved = *vtx;
     if (!createMeshBuffers(mesh, interleaved, asset->indices)) return nullptr;
-    // Upload the mesh's baked base-color texture (if any) up front, so the cache entry is
-    // fully resolved on insert. Both uploads only record into the open upload batch
+    // The mesh's baked base-color texture (if any), when its material and texture are resident; else they are
+    // requested and resolveMesh tries again on a later frame. The upload only records into the open upload batch
     // (no stall); it is submitted ahead of the command buffer that draws the mesh.
     resolveAndUploadAlbedo(asset->materialId, asset->materialPath,
-                           mesh.albedoImage, mesh.albedoMem, mesh.albedoView, mesh.albedoSet);
+                           mesh.albedoImage, mesh.albedoMem, mesh.albedoView, mesh.albedoSet, &mesh.albedoPending);
     return &m_meshCache.emplace(assetId, mesh).first->second;
 }
 

@@ -10416,23 +10416,8 @@ const MetalRenderer::GpuMesh* MetalRenderer::ResolveMesh(const HE::UUID& assetId
 		interleaved.size() * sizeof(float) + asset->indices.size() * sizeof(uint32_t), std::memory_order_relaxed);
 	GeoUpload(mesh, interleaved.data(), interleaved.size() * sizeof(float), asset->indices.data(), asset->indices.size());
 
-	// Base color texture via the mesh's material — baked UUID (packed builds)
-	// with the editor path as fallback (loose content).
-	if (const MaterialAsset* mat =
-	        m_contentManager->resolveMaterialRef(asset->materialId, asset->materialPath))
-	{
-		const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
-		const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
-		// RGBA8 + cooked ASTC/BC7/BC3 via the shared uploader (skips a block format
-		// this GPU can't sample — e.g. BC on Apple Silicon, ASTC on Intel).
-		mesh.texture = uploadMetalTextureReleasing(m_contentManager, device,
-			m_contentManager->resolveTextureRef(texId0, texPath0));
-	}
-
 	HE_LOG_INFO(RHI, "%s",
-		("MetalRenderer: uploaded mesh '" + asset->name + "' ("
-		 + std::to_string(vertexCount) + " verts"
-		 + (mesh.texture ? ", textured" : "") + ")").c_str());
+		("MetalRenderer: uploaded mesh '" + asset->name + "' (" + std::to_string(vertexCount) + " verts)").c_str());
 
 	return &m_meshCache.emplace(assetId, mesh).first->second;
 }
@@ -11713,7 +11698,7 @@ bool MetalRenderer::RenderAssetThumbnail(ContentManager& cm, ThumbnailKind kind,
 			const glm::vec3 c = b.isValid() ? (b.min + b.max) * 0.5f : glm::vec3(0.0f);
 			const float e = b.isValid() ? glm::length(b.max - b.min) * 0.5f : 1.0f;
 			EncodeMeshPreview((__bridge void*)enc, m_geoVB, m_geoIB, mesh->indexCount,
-				mesh->texture, c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist,
+				MeshPreviewTexture(assetId), c, e, glm::vec3(0.78f), 0.0f, 0.55f, kYaw, kPitch, kMeshFrameDist,
 				mesh->geo.vbOffset, mesh->geo.ibOffset);
 			drew = true;
 		}
@@ -12201,13 +12186,14 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 	{
 		const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
 		if (!mesh || !mesh->geo.valid() || mesh->indexCount <= 0) continue;
+		void* const meshTex = MeshPreviewTexture(obj.meshAssetId);
 		// flags = (hasTexture, camPos) — the shared UnlitUniforms layout has no
 		// camera slot of its own, matching EncodeMeshPreview.
 		UnlitUniforms u;
 		u.mvp   = rasterViewProj * obj.transform;
 		u.model = obj.transform;
 		u.color = glm::vec4(obj.baseColor, 1.0f);
-		u.flags = glm::vec4(mesh->texture ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
+		u.flags = glm::vec4(meshTex ? 1.0f : 0.0f, camPos.x, camPos.y, camPos.z);
 		u.pbr   = glm::vec4(obj.metallic, obj.roughness, 0.0f, 0.0f);
 		u.sun        = sunUniform;
 		u.sunColor   = glm::vec4(sunColor, 1.0f);
@@ -12215,7 +12201,7 @@ void* MetalRenderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc setFragmentBytes:&u length:sizeof(u) atIndex:1];
-		[enc setFragmentTexture:(__bridge id<MTLTexture>)(mesh->texture ? mesh->texture : m_dummyTexture) atIndex:0];
+		[enc setFragmentTexture:(__bridge id<MTLTexture>)(meshTex ? meshTex : m_dummyTexture) atIndex:0];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 		                indexCount:(NSUInteger)mesh->indexCount
 		                 indexType:MTLIndexTypeUInt32
@@ -13775,6 +13761,28 @@ void MetalRenderer::ApplyRvtPageMaterial()
 		o.materialAssetId = m_editorCamera.rvtMaterial;
 		o.sections.clear();
 	}
+}
+
+void* MetalRenderer::MeshPreviewTexture(const HE::UUID& meshId)
+{
+	const auto it = m_meshCache.find(meshId);
+	if (it == m_meshCache.end()) return nullptr;
+	GpuMesh& mesh = it->second;
+	if (mesh.textureTried || !m_contentManager) return mesh.texture;
+	mesh.textureTried = true;
+	// Base color via the mesh's material — baked UUID (packed builds) with the editor path as fallback (loose
+	// content). Loads synchronously: a preview is the editor's, not the frame's path.
+	const StaticMeshAsset* asset = m_contentManager->getStaticMesh(meshId);
+	if (const MaterialAsset* mat = asset ? m_contentManager->resolveMaterialRef(asset->materialId, asset->materialPath) : nullptr)
+	{
+		const HE::UUID    texId0   = mat->textureIds.empty()   ? HE::UUID{}    : mat->textureIds[0];
+		const std::string texPath0 = mat->texturePaths.empty() ? std::string{} : mat->texturePaths[0];
+		// RGBA8 + cooked ASTC/BC7/BC3 via the shared uploader (skips a block format
+		// this GPU can't sample — e.g. BC on Apple Silicon, ASTC on Intel).
+		mesh.texture = uploadMetalTextureReleasing(m_contentManager, (__bridge id<MTLDevice>)m_device,
+			m_contentManager->resolveTextureRef(texId0, texPath0));
+	}
+	return mesh.texture;
 }
 
 void MetalRenderer::RetireTexture(void* texture)

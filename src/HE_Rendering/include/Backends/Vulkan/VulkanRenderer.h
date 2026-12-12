@@ -1099,6 +1099,8 @@ private:
 		VkDeviceMemory  albedoMem   = VK_NULL_HANDLE;
 		VkImageView     albedoView  = VK_NULL_HANDLE;
 		VkDescriptorSet albedoSet   = VK_NULL_HANDLE; // set=2, owned by m_albedoPool
+		// Its material or texture was still on its way: resolveMesh asks again (no load on the frame's path).
+		bool            albedoPending = false;
 	};
 	GpuMesh                               m_cube;
 	bool drawable(const GpuMesh& m) const { return m.indexCount && (m.geo.valid() || (m.vbuf && m.ibuf)); }
@@ -1141,7 +1143,7 @@ private:
 	// any miss, so the caller draws untextured. Mirrors D3D11/D3D12.
 	bool resolveAndUploadAlbedo(const HE::UUID& materialId, const std::string& materialPath,
 	                            VkImage& image, VkDeviceMemory& mem, VkImageView& view,
-	                            VkDescriptorSet& set);
+	                            VkDescriptorSet& set, bool* pending = nullptr);   // pending: don't load, say what's missing
 	const GpuMesh* resolveMesh(const HE::UUID& assetId);
 	void createCube();
 

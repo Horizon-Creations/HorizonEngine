@@ -222,6 +222,17 @@ static void readStaticMeshChunks(const HAsset::Reader& reader, StaticMeshAsset& 
 		if (!c->data.empty()) a.bake = MeshBakeSettings::fromByte(c->data[0]);
 }
 
+// A static mesh's body (everything but META): the geometry, sections and detail levels. Touches nothing of the
+// ContentManager, so a load worker runs it (gpu-driven step 5: the parse off the main thread).
+static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a, const std::string& relativePath)
+{
+	readStaticMeshChunks(reader, a, relativePath);
+	// The detail levels inside the file: the index, and in a loose file the levels'
+	// own bytes. They are registered under their own UUIDs once this one is.
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLDI)) HE::decodeMeshLodIndex(c->data, a.lods);
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
+}
+
 // ─── sniffAssetTypeFromFile ───────────────────────────────────────────────────
 HE::AssetType ContentManager::sniffAssetTypeFromFile(const std::string& path) const
 {
@@ -236,7 +247,8 @@ HE::AssetType ContentManager::sniffAssetTypeFromFile(const std::string& path) co
 // fullPath is only used for mtime (empty string → skip mtime).
 HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
                                                 const std::string& fullPath,
-                                                HAsset::Reader&    reader)
+                                                HAsset::Reader&    reader,
+                                                StaticMeshAsset*   preParsedMesh)
 {
 	// The main-thread half of every async load (pollAsyncResults) and of every loose load:
 	// name it, so the timeline shows what a finished read still costs the frame.
@@ -270,13 +282,12 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 	{
 	case HE::AssetType::StaticMesh:
 	{
-		StaticMeshAsset a{}; a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
+		// The body parsed on the load worker when it came that way, else here.
+		StaticMeshAsset a{};
+		if (preParsedMesh) a = std::move(*preParsedMesh);
+		else               readStaticMeshBody(reader, a, relativePath);
+		a.id = id; a.type = type; a.name = assetName; a.path = relativePath;
 		a.sourcePath = assetSource;
-		readStaticMeshChunks(reader, a, relativePath);
-		// The detail levels inside the file: the index, and in a loose file the levels'
-		// own bytes. They are registered under their own UUIDs once this one is (below).
-		if (const auto* c = reader.findChunk(HAsset::CHUNK_MLDI)) HE::decodeMeshLodIndex(c->data, a.lods);
-		if (const auto* c = reader.findChunk(HAsset::CHUNK_MLOD)) HE::decodeMeshLodBlobs(c->data, a.lodBlobs);
 		if (!a.lodBlobs.empty() && a.lodBlobs.size() != a.lods.size())
 		{
 			HE_LOG_WARN(Asset, "ContentManager: '%s' carries %zu level index entries for %zu levels — the levels are ignored",
@@ -1407,6 +1418,16 @@ std::shared_ptr<HAsset::Reader> splitChunks(std::vector<uint8_t>& bytes)
 	return reader;
 }
 
+// …and a static mesh's body parsed there too, the bulk of what registering one costs (vertex arrays, sections,
+// detail levels). Null for every other type.
+std::shared_ptr<StaticMeshAsset> preparseMesh(const HAsset::Reader* reader, const std::string& relativePath)
+{
+	if (!reader || static_cast<HE::AssetType>(reader->assetType()) != HE::AssetType::StaticMesh) return nullptr;
+	auto mesh = std::make_shared<StaticMeshAsset>();
+	readStaticMeshBody(*reader, *mesh, relativePath);
+	return mesh;
+}
+
 // Above this many decoded-but-unregistered bytes a background (Low) load does not
 // start: it waits for the main thread to take results. 256 MB holds a few hundred
 // typical assets, far more than the 16-per-frame poll drains in a second, and is
@@ -1507,6 +1528,7 @@ void ContentManager::launchPathLoad(const std::string& relativePath, const std::
 			progress->bytesRead.store(result.fileBytes.size(), std::memory_order_relaxed);
 			result.bytes = result.fileBytes.size();
 			result.asset = splitChunks(result.fileBytes);
+			result.mesh  = preparseMesh(result.asset.get(), relativePath);
 		}
 		else if (f)
 		{
@@ -1544,6 +1566,7 @@ void ContentManager::launchPathLoad(const std::string& relativePath, const std::
 			if (result.fileBytes.empty() && !result.cancelled) result.failed = true;
 			result.bytes = result.fileBytes.size();   // before the split empties it
 			if (!result.failed && !result.cancelled) result.asset = splitChunks(result.fileBytes);
+			result.mesh = preparseMesh(result.asset.get(), relativePath);
 		}
 		else
 		{
@@ -1712,7 +1735,7 @@ std::vector<HE::UUID> ContentManager::pollAsyncResults(size_t maxRegistrations, 
 							registerPath = mpath;
 					}
 				}
-				id = parseAndRegisterAsset(registerPath, r.fullPath, reader);
+				id = parseAndRegisterAsset(registerPath, r.fullPath, reader, r.mesh.get());
 			}
 		}
 
@@ -1978,6 +2001,7 @@ bool ContentManager::launchPakLoad(HE::UUID id, const std::string& coalesceKey,
 				result.fileBytes = std::move(data); // decoded .hasset
 				result.bytes     = result.fileBytes.size();
 				result.asset     = splitChunks(result.fileBytes);
+				result.mesh      = preparseMesh(result.asset.get(), result.relativePath);
 			}
 			else if (stopped) result.cancelled = true;
 			else              result.failed    = true;
@@ -2138,6 +2162,23 @@ const MaterialAsset* ContentManager::resolveMaterialRef(HE::UUID bakedId, const 
 	if (!path.empty())
 		return getMaterial(loadAsset(path)); // editor / loose-content fallback
 	return nullptr;
+}
+
+HE::UUID ContentManager::residentOrRequest(HE::UUID bakedId, const std::string& path)
+{
+	if (bakedId != HE::UUID{})
+	{
+		if (isLoaded(bakedId)) return bakedId;
+		if (m_pakResidency.count(bakedId)) loadAssetAsync(bakedId);
+		else if (const std::string p = pathForId(bakedId); !p.empty()) loadAssetAsync(p);
+		return HE::UUID{};
+	}
+	if (path.empty()) return HE::UUID{};
+	if (const auto it = m_pathToUUID.find(path); it != m_pathToUUID.end()) return it->second;
+	// A path that failed once is not asked again: a missing file would start a job every frame.
+	if (!m_peekMissing.count(path) && !isAsyncPending(path))
+		loadAssetAsync(path, [this, path](HE::UUID id) { if (id == HE::UUID{}) m_peekMissing.insert(path); });
+	return HE::UUID{};
 }
 
 // The three auto landscape arrays must be exactly as deep: the material takes V = depth / 4 from
