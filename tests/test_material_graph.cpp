@@ -10002,7 +10002,12 @@ TEST_CASE("Bindless variant: heTex0 and project textures read through the materi
 		CHECK(msl.source.find("[[buffer(8)]]") != std::string::npos);
 		CHECK(msl.source.find("[[buffer(9)]]") != std::string::npos);
 		CHECK(msl.source.find("[[buffer(10)]]") != std::string::npos);
-		const auto& spv = lib.fragment(hash, bl, B::SpirV);
+		// Vulkan's form: the whole variant in set 1, the variable-count array last.
+		const std::string vk = HE::MaterialShaderLibrary::bindlessSource(*src, /*vulkan=*/true);
+		CHECK(vk.find("layout(set = 1, binding = 3) uniform texture2D heBindlessTextures[];") != std::string::npos);
+		CHECK(vk.find("std430, set = 1, binding = 2") != std::string::npos);
+		CHECK(vk.find("set = 0, binding = 6") == std::string::npos);
+		const auto& spv = lib.fragment(std::hash<std::string>{}(vk), vk, B::SpirV);
 		CHECK_MESSAGE(spv.ok, spv.log);
 	}
 	// A texture array slot stays classic.

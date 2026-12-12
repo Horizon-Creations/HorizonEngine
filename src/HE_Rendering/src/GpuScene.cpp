@@ -429,4 +429,20 @@ size_t GpuSceneMirror::uploadBytes() const
 		for (const Range& r : t) sum += r.bytes;
 	return sum;
 }
+
+bool GpuSceneMirror::bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
+{
+	const auto& mats = materials();
+	const auto& ms   = meshes();
+	const uint32_t meshId  = meshIdFind(mesh);
+	const uint32_t meshMat = meshId < ms.size() ? ms[meshId].materialId : 0u;
+	const uint32_t mat     = material != HE::UUID{} ? materialIdFind(material) : meshMat;
+	if (mat == 0 || mat >= mats.size()) return false;
+	const uint32_t f = mats[mat].flags;
+	const auto cls = static_cast<GpuMaterialClass>(f & kMatClassMask);
+	if (!(f & kMatResident) || (cls != GpuMaterialClass::Opaque && cls != GpuMaterialClass::Masked)) return false;
+	ids[0] = mat;
+	ids[1] = meshMat;
+	return true;
+}
 }

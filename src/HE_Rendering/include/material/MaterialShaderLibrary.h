@@ -315,13 +315,18 @@ public:
     // its material id and its mesh's material id as a push constant (HeBindlessDraw). Empty = the material reads
     // something that is not one of its own 2D textures (texture arrays, landscape weights, RVT, UI backdrop): classic.
     // The result goes through fragment()/fragmentClustered() like any source, under its own hash.
-    static std::string bindlessSource(const std::string& glsl);
+    // `vulkan`: everything of the variant in set 1 (samplers 0/1, table 2, the texture array last at 3, as its variable
+    // count needs), so the material set 0 stays as it is. Otherwise Metal's: the array alone in set 1 (its argument buffer),
+    // samplers and table in set 0 at 64..66.
+    static std::string bindlessSource(const std::string& glsl, bool vulkan = false);
     static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
     static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
     static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table
     static constexpr int kMetalBindlessArgBufferIndex  = 8;   // fragment buffer: the texture array's argument buffer
     static constexpr int kMetalBindlessTableBufferIndex = 9;
     static constexpr int kMetalBindlessDrawBufferIndex  = 10; // HeBindlessDraw { material, meshMaterial }
+    static constexpr uint32_t kVkBindlessSet = 1, kVkBindlessClampBinding = 0, kVkBindlessRepeatBinding = 1,
+                              kVkBindlessTableBinding = 2, kVkBindlessTexturesBinding = 3;
 
     // Deferred lighting-resolve fragment: built from the SAME kLightingPreamble as every
     // material fragment and shades by calling heLitP on the G-buffer attributes — there

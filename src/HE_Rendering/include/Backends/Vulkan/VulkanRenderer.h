@@ -229,7 +229,7 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false);
+	                                           bool instanced = false, bool bindless = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -2101,6 +2101,25 @@ private:
 	// The GPU scene tables' buffers (uploadGpuScene); a grown table's old buffer waits in m_retiredGpuScene.
 	struct GpuSceneBuf { VkBuffer buf = VK_NULL_HANDLE; PoolAlloc alloc; VkDeviceSize cap = 0; };
 	GpuSceneBuf m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+	// Bindless material textures (gpu-driven step 6c, HE_BINDLESS_MATERIALS=1): set 1 of the material pipeline layout holds
+	// the two samplers, the material table and every texture the GPU scene names (MaterialShaderLibrary::bindlessSource,
+	// Vulkan form). One set per frame in flight, written before the frame's draws only where a slot changed; a grown
+	// array gets a new pool, the old one waits for the frames in flight.
+	bool                  m_bindlessMaterials = false;
+	bool                  m_portability       = false;   // MoltenVK (VK_KHR_portability_subset)
+	uint32_t              m_bindlessMax       = 0;   // the layout's array size (variable count up to this)
+	VkDescriptorSetLayout m_bindlessSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool      m_bindlessPool      = VK_NULL_HANDLE;
+	uint32_t              m_bindlessCap       = 0;   // the sets' allocated array size
+	VkDescriptorSet       m_bindlessSets[2]{};       // per frame in flight (k_maxFramesInFlight)
+	std::vector<VkImageView> m_bindlessViews[2];     // what each set holds; cleared when the texture cache drops views
+	VkBuffer              m_bindlessTableOf[2]{};
+	VkSampler             m_bindlessSamplerOf[2]{};
+	std::vector<std::pair<VkDescriptorPool, int>> m_bindlessRetired;
+	std::unordered_map<uint64_t, std::string> m_bindlessSrc;   // material hash -> its bindless fragment ("" = none)
+	uint64_t              m_bindlessDraws = 0;
+	void updateBindlessSet();
+	bool bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
 	// The geometry pool (gpu-driven step 5): every static mesh's vertices and indices in two device-local buffers.
 	// A pool that grew gets bigger buffers, the old bytes copied over on the GPU; the old ones retire like the tables.
 	HE::GeometryPool m_geoPool;

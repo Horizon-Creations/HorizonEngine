@@ -43,6 +43,18 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 - **Base texture shares the graph cache's upload** (`ResolveMaterialTexture` → `ResolveGraphTexture` by asset id, plus
   its own retain): one GPU copy per texture asset. Witness: 446 → 443 MB.
 
+- **Bindless material variant on Vulkan** (same switch; needs descriptor indexing with a variable-count,
+  update-after-bind texture array). `bindlessSource(glsl, /*vulkan=*/true)` puts the whole variant in set 1
+  (samplers 0/1, table 2, `texture2D[]` last at 3), so the material set 0 is untouched. The material pipeline layout
+  gains set 1 and an 8-byte fragment push constant, for classic and bindless pipelines alike (no set disturbance
+  between them). Device creation enables the descriptor-indexing features (in `v12` when DLSS's struct is in the
+  chain). `updateBindlessSet` (after `uploadGpuScene`): one set per frame in flight, rewritten in place only where a
+  slot, the sampler or the table buffer changed; a grown array gets a new pool, the old one retires; a texture
+  invalidation clears the remembered views. Both samplers are `worldSampler()`, as the classic heTex0/heTexP bind on
+  this backend. heTex0: an override material without its own texture samples white (meshMaterial = material),
+  exactly as the classic bind does. The draw-id rule moved into `GpuSceneMirror::bindlessDrawIds` (Metal uses it too).
+  Wired into the G-buffer pass, plain and instanced; the bindless twin builds in the frame like Vulkan's classic one.
+
 ## Verified
 
 - `test_gpu_scene`: class function, table fill (section-only material, params padded with 0, texture id ↔ uuid,
@@ -73,6 +85,18 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 - Not verified: the editor's material preview and thumbnails after the shared base-texture cache (same upload, new
   key); a packaged game with the switch on (it cross-compiles the variant at runtime, no baked twin yet).
 
+- Bindless on Vulkan (MoltenVK, same witness): switch on vs off pixel-identical, 2084 draws on the variant.
+  Negative check (all slots white): 16.5 % of pixels differ. Validation layer (loader recipe in
+  `docs/moltenvk-macos-2026-11-06.md`, plus `install_name_tool` on the copy's engine dylib, which names MoltenVK by
+  absolute path), frame 700 and a travel with three unloads and reloads: only MoltenVK's primitive-restart note and
+  one "layout not supported" for the bindless set. That one is MoltenVK's `vkGetDescriptorSetLayoutSupport`, which
+  refuses anything above 16 textures regardless of its argument buffers; the layout creates and draws correctly, so
+  on a portability device the query is skipped (other drivers halve the array until it is supported).
+- Profile, travel 4200 frames on Vulkan: off median 15.48 ms, worst 33.5 ms; on 15.26 / 33.8 ms, all worst frames
+  `WaitFrame`. `Vulkan::BindlessTextures` median 0.001 ms, 3.9 ms once (a cell's textures upload, as on Metal).
+  VRAM at 30 s +64 MB with the switch on (textures upload when the cell arrives).
+- ctest 423/423 (test_material_graph checks the Vulkan form's set 1 layout and that it compiles to SPIR-V).
+
 ## Open on Windows and the PC backends
 
 - D3D12/D3D11/GL 4.5: upload the material table (the mirror is shared code), bindless textures (D3D12 descriptor
@@ -81,9 +105,7 @@ Topic 384, step 6. Mac only (Metal, Vulkan/MoltenVK); GL 4.1 stays on the classi
 ## Handoff
 
 Next steps in order:
-1. Vulkan: the same variant (`bindlessSource` is shared GLSL). One update-after-bind set of `texture2D[]` sized from
-   `GpuDrivenCaps::bindlessTextures` (set 1), the two samplers and the table in a set the material pipeline layout
-   adds, push constant `{material, meshMaterial}`, the descriptor-indexing features enabled at device creation.
-   Pixel A/B on MoltenVK.
-2. Masked fragment path in the Metal shadow pass.
+1. Masked fragment path in the Metal shadow pass.
+2. Vulkan material pipelines off the frame (the classic and the bindless twin both build in the frame there; no
+   witness frame shows it yet, a scene with many new materials would).
 3. Bake the bindless twin into the pak with the others (`MaterialShaderBake`) once the switch becomes the default.

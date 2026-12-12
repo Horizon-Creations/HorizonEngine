@@ -3640,7 +3640,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragment(
     return fragmentVariant(sourceHash, glsl, backend, /*clustered=*/false);
 }
 
-std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl)
+std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl, bool vulkan)
 {
     // What reads more than a material's own 2D textures stays classic: texture arrays (their slot is a sampler2DArray),
     // the landscape weightmap and the RVT (bound per draw from the terrain), the UI backdrop.
@@ -3661,12 +3661,16 @@ std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl)
     static_assert(sizeof(HE::GpuMaterialEntry) == 80 * sizeof(uint32_t), "heBindlessSlot strides 80 words");
     // heTex0 is the draw material's base texture, else its mesh's material's (what the classic draw binds at slot 0);
     // heTexP{k} the material's graph texture k. Slot 0 of the array is white, as an empty classic slot.
+    const auto at = [vulkan](uint32_t vkBinding, uint32_t metalSet, uint32_t metalBinding) {
+        return "set = " + std::to_string(vulkan ? kVkBindlessSet : metalSet) + ", binding = "
+             + std::to_string(vulkan ? vkBinding : metalBinding);
+    };
     std::string decl =
         "#extension GL_EXT_nonuniform_qualifier : require\n"
-        "layout(set = 1, binding = 0) uniform texture2D heBindlessTextures[];\n"
-        "layout(set = 0, binding = " + std::to_string(kBindlessClampSamplerBinding) + ") uniform sampler heBindlessClamp;\n"
-        "layout(set = 0, binding = " + std::to_string(kBindlessRepeatSamplerBinding) + ") uniform sampler heBindlessRepeat;\n"
-        "layout(std430, set = 0, binding = " + std::to_string(kBindlessTableBinding) + ") readonly buffer HeMaterialTable { uint w[]; } heMaterialTable;\n"
+        "layout(" + at(kVkBindlessTexturesBinding, 1, 0) + ") uniform texture2D heBindlessTextures[];\n"
+        "layout(" + at(kVkBindlessClampBinding, 0, kBindlessClampSamplerBinding) + ") uniform sampler heBindlessClamp;\n"
+        "layout(" + at(kVkBindlessRepeatBinding, 0, kBindlessRepeatSamplerBinding) + ") uniform sampler heBindlessRepeat;\n"
+        "layout(std430, " + at(kVkBindlessTableBinding, 0, kBindlessTableBinding) + ") readonly buffer HeMaterialTable { uint w[]; } heMaterialTable;\n"
         "layout(push_constant) uniform HeBindlessDraw { uint material; uint meshMaterial; } heBindlessDraw;\n"
         "uint heBindlessSlot(uint m, uint k) { return heMaterialTable.w[m * 80u + 8u + k]; }\n"
         "uint heBindlessTex0() { uint t = heBindlessSlot(heBindlessDraw.material, 0u);\n"

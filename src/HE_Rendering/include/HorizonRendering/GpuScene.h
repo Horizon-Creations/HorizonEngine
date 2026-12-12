@@ -182,6 +182,9 @@ namespace HE
 		// The dense id of an asset the tables already name, 0 if none (never adds one).
 		uint32_t materialIdFind(const HE::UUID& id) const { const auto it = m_materialIds.find(id); return it == m_materialIds.end() ? 0u : it->second; }
 		uint32_t meshIdFind(const HE::UUID& id) const     { const auto it = m_meshIds.find(id);     return it == m_meshIds.end()     ? 0u : it->second; }
+		// A draw's {material, its mesh's material} for the bindless material variant: the draw material (the mesh's own
+		// when the draw names none) must be resident and Opaque or Masked. false = the draw stays classic.
+		HE_RENDERING_API bool bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
 
 		// Dense ids, stable for the mirror's lifetime (grow only). The material table (step 6) replaces the
 		// material ids with its own.

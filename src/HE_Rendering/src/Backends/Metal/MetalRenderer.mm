@@ -8050,19 +8050,8 @@ void MetalRenderer::BindBindlessForEncoder(void* encoderPtr)
 
 bool MetalRenderer::BindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
 {
-	if (!m_bindlessMaterials || !m_bindlessArgBuf || !m_gpuSceneBufs[HE::GpuSceneMirror::Materials]) return false;
-	const auto& mats   = m_gpuScene.materials();
-	const auto& meshes = m_gpuScene.meshes();
-	const uint32_t meshId  = m_gpuScene.meshIdFind(mesh);
-	const uint32_t meshMat = meshId < meshes.size() ? meshes[meshId].materialId : 0u;
-	const uint32_t mat     = material != HE::UUID{} ? m_gpuScene.materialIdFind(material) : meshMat;
-	if (mat == 0 || mat >= mats.size()) return false;
-	const uint32_t f = mats[mat].flags;
-	const auto cls = static_cast<HE::GpuMaterialClass>(f & HE::kMatClassMask);
-	if (!(f & HE::kMatResident) || (cls != HE::GpuMaterialClass::Opaque && cls != HE::GpuMaterialClass::Masked)) return false;
-	ids[0] = mat;
-	ids[1] = meshMat;
-	return true;
+	return m_bindlessMaterials && m_bindlessArgBuf && m_gpuSceneBufs[HE::GpuSceneMirror::Materials]
+	    && m_gpuScene.bindlessDrawIds(material, mesh, ids);
 }
 
 void MetalRenderer::ReleaseRibbonBuffers()

@@ -2233,6 +2233,7 @@ static HE::GpuDrivenCaps queryGpuDrivenCaps(VkPhysicalDevice dev, const VkPhysic
         pp.pNext = &p12;
         vkGetPhysicalDeviceProperties2(dev, &pp);
         g.bindlessTextures = v12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE
+                          && v12.descriptorBindingVariableDescriptorCount == VK_TRUE
             ? std::min(p12.maxPerStageDescriptorUpdateAfterBindSampledImages, p12.maxDescriptorSetUpdateAfterBindSampledImages)
             : 0u;
         HE_LOG_INFO(RHI, "Vulkan bindless: %u textures per stage after bind (set %u), partially bound %d, variable count %d, "
@@ -2387,6 +2388,12 @@ void VulkanRenderer::pickPhysicalDevice()
                                  + std::to_string(VK_API_VERSION_MAJOR(props.apiVersion)) + "."
                                  + std::to_string(VK_API_VERSION_MINOR(props.apiVersion)) + ", Vulkan 1.3 is required");
     m_gpuDriven = queryGpuDrivenCaps(m_physDevice, props);
+    {
+        const char* e = std::getenv("HE_BINDLESS_MATERIALS");
+        m_bindlessMaterials = e && *e == '1' && m_gpuDriven.bindless && m_gpuDriven.bindlessTextures > 0;
+        m_bindlessMax = std::min<uint32_t>(m_gpuDriven.bindlessTextures, 1u << 18);
+        if (m_bindlessMaterials) HE_LOG_INFO(RHI, "VulkanRenderer: bindless material textures on (up to %u)", m_bindlessMax);
+    }
 
     // The whole device list, for platforms whose own detection cannot list adapters (Linux; Windows lists
     // through DXGI and ignores this). Same order Vulkan numbers them in, ordinals among identical ids.
@@ -2477,6 +2484,7 @@ void VulkanRenderer::createDevice()
             if (std::strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
             {
                 devExts.push_back("VK_KHR_portability_subset");
+                m_portability = true;
                 HE_LOG_INFO(RHI, "%s", "VulkanRenderer: portability device (MoltenVK), VK_KHR_portability_subset enabled");
                 break;
             }
@@ -2767,6 +2775,24 @@ void VulkanRenderer::createDevice()
     else if (timeline)
     {
         timelineEnable.timelineSemaphore = VK_TRUE; timelineEnable.pNext = chain; chain = &timelineEnable;
+    }
+    // Bindless material textures: the descriptor-indexing features of their set (in v12 when that struct is in the chain).
+    VkPhysicalDeviceDescriptorIndexingFeatures diEnable{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES };
+    if (m_bindlessMaterials)
+    {
+        if (dlssDevice)
+        {
+            v12.runtimeDescriptorArray = v12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            v12.descriptorBindingPartiallyBound = v12.descriptorBindingVariableDescriptorCount = VK_TRUE;
+            v12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+        }
+        else
+        {
+            diEnable.runtimeDescriptorArray = diEnable.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            diEnable.descriptorBindingPartiallyBound = diEnable.descriptorBindingVariableDescriptorCount = VK_TRUE;
+            diEnable.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+            diEnable.pNext = chain; chain = &diEnable;
+        }
     }
 #ifdef VK_AMD_anti_lag
     if (wantAntiLag)
@@ -4374,10 +4400,55 @@ void VulkanRenderer::createMaterialResources()
         return;
     }
 
-    // Pipeline layout: one set, no push constants (per-object data goes through the U UBO).
+    // Pipeline layout: one set, no push constants (per-object data goes through the U UBO). With bindless material
+    // textures, set 1 (samplers, table, the texture array) and the draw's {material, meshMaterial} as a push constant:
+    // in the one layout every material pipeline shares, so classic and bindless draws never disturb each other's sets.
+    if (m_bindlessMaterials && !m_bindlessSetLayout)
+    {
+        using MSL = HE::MaterialShaderLibrary;
+        VkDescriptorSetLayoutBinding bb[4]{};
+        bb[0] = { MSL::kVkBindlessClampBinding,    VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[1] = { MSL::kVkBindlessRepeatBinding,   VK_DESCRIPTOR_TYPE_SAMPLER,        1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[2] = { MSL::kVkBindlessTableBinding,    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        bb[3] = { MSL::kVkBindlessTexturesBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  m_bindlessMax, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr };
+        const VkDescriptorBindingFlags bf[4] = { 0, 0, 0,
+            VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
+            | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
+        VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
+        bfi.bindingCount = 4; bfi.pBindingFlags = bf;
+        VkDescriptorSetLayoutCreateInfo bci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        bci.pNext = &bfi;
+        bci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+        bci.bindingCount = 4; bci.pBindings = bb;
+        // The per-stage limit is not the whole answer on every driver: halve the array until the device says it supports
+        // the layout. MoltenVK's answer ignores its argument buffers (it refuses anything above 16 textures although
+        // 256k create, bind and draw correctly, the step 6c A/B), so there the update-after-bind limit stands.
+        while (!m_portability)
+        {
+            VkDescriptorSetVariableDescriptorCountLayoutSupport vcs{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT };
+            VkDescriptorSetLayoutSupport sup{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT };
+            sup.pNext = &vcs;
+            vkGetDescriptorSetLayoutSupport(m_device, &bci, &sup);
+            if (sup.supported && vcs.maxVariableDescriptorCount >= bb[3].descriptorCount) break;
+            if (bb[3].descriptorCount <= 1024) { m_bindlessMaterials = false; break; }
+            bb[3].descriptorCount /= 2;
+        }
+        m_bindlessMax = bb[3].descriptorCount;
+        if (m_bindlessMaterials) HE_LOG_INFO(RHI, "VulkanRenderer: bindless material set holds up to %u textures", m_bindlessMax);
+        if (!m_bindlessMaterials || vkCreateDescriptorSetLayout(m_device, &bci, nullptr, &m_bindlessSetLayout) != VK_SUCCESS)
+        {
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: bindless material set layout failed, materials stay classic");
+            m_bindlessSetLayout = VK_NULL_HANDLE;
+            m_bindlessMaterials = false;
+        }
+    }
+    const VkDescriptorSetLayout matSets[2] = { m_matSetLayout, m_bindlessSetLayout };
+    const VkPushConstantRange blPush{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
-    plci.setLayoutCount = 1;
-    plci.pSetLayouts    = &m_matSetLayout;
+    plci.setLayoutCount = m_bindlessMaterials ? 2u : 1u;
+    plci.pSetLayouts    = matSets;
+    plci.pushConstantRangeCount = m_bindlessMaterials ? 1u : 0u;
+    plci.pPushConstantRanges    = &blPush;
     if (vkCreatePipelineLayout(m_device, &plci, nullptr, &m_matPipelineLayout) != VK_SUCCESS)
     {
         HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: A4 material pipeline layout failed");
@@ -4604,6 +4675,12 @@ void VulkanRenderer::destroyMaterialResources()
     if (m_lsMatPipelineLayout) { vkDestroyPipelineLayout(m_device, m_lsMatPipelineLayout, nullptr); m_lsMatPipelineLayout = VK_NULL_HANDLE; }
     if (m_lsMatSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_lsMatSetLayout, nullptr); m_lsMatSetLayout = VK_NULL_HANDLE; }
     if (m_matPipelineLayout) { vkDestroyPipelineLayout(m_device, m_matPipelineLayout, nullptr); m_matPipelineLayout = VK_NULL_HANDLE; }
+    for (auto& [pool, frames] : m_bindlessRetired) vkDestroyDescriptorPool(m_device, pool, nullptr);
+    m_bindlessRetired.clear();
+    if (m_bindlessPool)      { vkDestroyDescriptorPool(m_device, m_bindlessPool, nullptr); m_bindlessPool = VK_NULL_HANDLE; }
+    if (m_bindlessSetLayout) { vkDestroyDescriptorSetLayout(m_device, m_bindlessSetLayout, nullptr); m_bindlessSetLayout = VK_NULL_HANDLE; }
+    m_bindlessCap = 0;
+    for (uint32_t f = 0; f < 2; ++f) { m_bindlessSets[f] = VK_NULL_HANDLE; m_bindlessViews[f].clear(); m_bindlessTableOf[f] = VK_NULL_HANDLE; m_bindlessSamplerOf[f] = VK_NULL_HANDLE; }
     if (m_matSetLayout)      { vkDestroyDescriptorSetLayout(m_device, m_matSetLayout, nullptr); m_matSetLayout = VK_NULL_HANDLE; }
     if (m_whiteArrayView)    { vkDestroyImageView(m_device, m_whiteArrayView, nullptr);         m_whiteArrayView = VK_NULL_HANDLE; }
     if (m_whiteCubeView)     { vkDestroyImageView(m_device, m_whiteCubeView, nullptr);          m_whiteCubeView  = VK_NULL_HANDLE; }
@@ -4776,8 +4853,20 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced)
+                                                      bool instanced, bool bindless)
 {
+    // The bindless twin (gpu-driven step 6c): the same material with its textures read through set 1 (bindlessSource),
+    // under its own hash; the rewrite is remembered per material, a draw pays one map find.
+    if (bindless)
+    {
+        if (!m_bindlessMaterials) return VK_NULL_HANDLE;
+        auto it = m_bindlessSrc.find(hash);
+        if (it == m_bindlessSrc.end())
+            it = m_bindlessSrc.emplace(hash, HE::MaterialShaderLibrary::bindlessSource(frag, /*vulkan=*/true)).first;
+        if (it->second.empty()) return VK_NULL_HANDLE;
+        return GetOrBuildMaterialPipeline(hash ^ 0xB1D1E55B1D1E5500ULL, it->second, vertBody, nullptr, hdr, transparent,
+                                          gbuffer, instanced);
+    }
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -11350,8 +11439,111 @@ void VulkanRenderer::uploadGpuScene()
     meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
 }
 
+static_assert(k_maxFramesInFlight == 2, "m_bindlessSets and friends hold one entry per frame in flight");
+
+void VulkanRenderer::updateBindlessSet()
+{
+    if (!m_bindlessMaterials || !m_bindlessSetLayout || !m_contentManager) return;
+    HE_PROFILE_SCOPE_N("Vulkan::BindlessTextures");
+    using MSL = HE::MaterialShaderLibrary;
+    for (auto it = m_bindlessRetired.begin(); it != m_bindlessRetired.end();)
+        if (--it->second <= 0) { vkDestroyDescriptorPool(m_device, it->first, nullptr); it = m_bindlessRetired.erase(it); }
+        else ++it;
+    const std::vector<HE::UUID>& uuids = m_gpuScene.textureUuids();
+    const uint32_t need = static_cast<uint32_t>(std::max<size_t>(uuids.size(), 1));
+    if (need > m_bindlessMax)
+    {
+        HE_LOG_ERROR(RHI, "VulkanRenderer: %u textures exceed the bindless table (%u), materials stay classic", need, m_bindlessMax);
+        m_bindlessMaterials = false;
+        return;
+    }
+    if (need > m_bindlessCap || !m_bindlessPool)
+    {
+        // Grown by doubling into a new pool; the old one lives on for the frames that may still use its sets.
+        const uint32_t cap = std::min(std::max(need * 2, 1024u), m_bindlessMax);
+        const VkDescriptorPoolSize sizes[3] = {
+            { VK_DESCRIPTOR_TYPE_SAMPLER,        2 * k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, k_maxFramesInFlight },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,  cap * k_maxFramesInFlight } };
+        VkDescriptorPoolCreateInfo pci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        pci.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+        pci.maxSets = k_maxFramesInFlight; pci.poolSizeCount = 3; pci.pPoolSizes = sizes;
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        if (vkCreateDescriptorPool(m_device, &pci, nullptr, &pool) != VK_SUCCESS) return;
+        const VkDescriptorSetLayout layouts[k_maxFramesInFlight] = { m_bindlessSetLayout, m_bindlessSetLayout };
+        const uint32_t counts[k_maxFramesInFlight] = { cap, cap };
+        VkDescriptorSetVariableDescriptorCountAllocateInfo vc{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO };
+        vc.descriptorSetCount = k_maxFramesInFlight; vc.pDescriptorCounts = counts;
+        VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.pNext = &vc; ai.descriptorPool = pool; ai.descriptorSetCount = k_maxFramesInFlight; ai.pSetLayouts = layouts;
+        VkDescriptorSet sets[k_maxFramesInFlight]{};
+        if (vkAllocateDescriptorSets(m_device, &ai, sets) != VK_SUCCESS) { vkDestroyDescriptorPool(m_device, pool, nullptr); return; }
+        if (m_bindlessPool) m_bindlessRetired.push_back({ m_bindlessPool, static_cast<int>(k_maxFramesInFlight) + 1 });
+        m_bindlessPool = pool;
+        m_bindlessCap  = cap;
+        for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
+        {
+            m_bindlessSets[f] = sets[f];
+            m_bindlessViews[f].clear();
+            m_bindlessTableOf[f] = VK_NULL_HANDLE;
+            m_bindlessSamplerOf[f] = VK_NULL_HANDLE;
+        }
+    }
+    // The frame's own set: its last use finished with the fence this frame waited on, so it is rewritten in place.
+    const uint32_t f = m_currentFrame;
+    std::vector<VkImageView>& views = m_bindlessViews[f];
+    views.resize(m_bindlessCap, VK_NULL_HANDLE);
+    std::vector<VkDescriptorImageInfo> infos;
+    std::vector<VkWriteDescriptorSet>  writes;
+    infos.reserve(need + 1);
+    writes.reserve(need + 3);
+    auto write = [&](uint32_t binding, uint32_t element, VkDescriptorType type) -> VkWriteDescriptorSet& {
+        VkWriteDescriptorSet w{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        w.dstSet = m_bindlessSets[f]; w.dstBinding = binding; w.dstArrayElement = element;
+        w.descriptorCount = 1; w.descriptorType = type;
+        return writes.emplace_back(w);
+    };
+    // shortcut: every slot is looked up each frame (one cache find per texture the scene names); keep a dirty list
+    // from resolveMaterials if a scene names tens of thousands.
+    for (uint32_t i = 0; i < need; ++i)
+    {
+        // Only what is resident: a texture of an unloaded cell is not brought back for a slot nobody draws with.
+        VkImageView v = i == 0 || !m_contentManager->isLoaded(uuids[i]) ? VK_NULL_HANDLE : resolveGraphTexture(uuids[i], {});
+        if (!v) v = m_whiteAlbedoView;   // white, as an empty classic slot
+        if (v == views[i]) continue;
+        views[i] = v;
+        infos.push_back({ VK_NULL_HANDLE, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+        write(MSL::kVkBindlessTexturesBinding, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE).pImageInfo = &infos.back();
+    }
+    // Both slots sample as the classic heTex0/heTexP bind does on this backend: the world sampler.
+    const VkDescriptorImageInfo samp{ worldSampler(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
+    if (m_bindlessSamplerOf[f] != samp.sampler)
+    {
+        m_bindlessSamplerOf[f] = samp.sampler;
+        write(MSL::kVkBindlessClampBinding, 0, VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo = &samp;
+        write(MSL::kVkBindlessRepeatBinding, 0, VK_DESCRIPTOR_TYPE_SAMPLER).pImageInfo = &samp;
+    }
+    const VkDescriptorBufferInfo table{ m_gpuSceneBufs[HE::GpuSceneMirror::Materials].buf, 0, VK_WHOLE_SIZE };
+    if (table.buffer && m_bindlessTableOf[f] != table.buffer)
+    {
+        m_bindlessTableOf[f] = table.buffer;
+        write(MSL::kVkBindlessTableBinding, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo = &table;
+    }
+    if (!writes.empty()) vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+}
+
+bool VulkanRenderer::bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const
+{
+    return m_bindlessMaterials && m_bindlessSets[m_currentFrame] && m_bindlessTableOf[m_currentFrame]
+        && m_bindlessViews[m_currentFrame].size() >= m_gpuScene.textureUuids().size()
+        && m_gpuScene.bindlessDrawIds(material, mesh, ids);
+}
+
 void VulkanRenderer::releaseGpuScene()
 {
+    if (m_bindlessDraws)
+        HE_LOG_INFO(RHI, "VulkanRenderer: %llu draws took the bindless material variant",
+                    static_cast<unsigned long long>(m_bindlessDraws));
     for (GpuSceneBuf& b : m_gpuSceneBufs) { destroyPooledBuffer(b.buf, b.alloc); b = GpuSceneBuf{}; }
     for (RetiredGpuSceneBuf& r : m_retiredGpuScene) destroyPooledBuffer(r.b.buf, r.b.alloc);
     m_retiredGpuScene.clear();
@@ -12427,7 +12619,10 @@ void VulkanRenderer::processPendingInvalidations()
         // The texture-array upload of the same asset lives under "#arr" (Thema 158).
         for (const std::string& key : { graphTexKey(id, {}), graphTexKey(id, {}) + "#arr" })
             if (auto it = m_graphTexCache.find(key); it != m_graphTexCache.end())
-            { destroyMaterialTex(it->second); m_graphTexCache.erase(it); }
+            {
+                destroyMaterialTex(it->second); m_graphTexCache.erase(it);
+                for (auto& v : m_bindlessViews) v.clear();   // a freed view's handle may come back for another image
+            }
         if (auto it = m_uiImageCache.find(graphTexKey(id, {})); it != m_uiImageCache.end())
         { destroyUIImage(it->second); m_uiImageCache.erase(it); }
     }
@@ -12779,7 +12974,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     if (m_renderWorld.objects.empty() && m_renderWorld.ribbonBatches.empty() && !m_landscapeFrameLive) return;
 
     refineObjectBounds();
-    if (m_extractor.incremental()) uploadGpuScene();   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
+    if (m_extractor.incremental()) { uploadGpuScene(); updateBindlessSet(); }   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
     // PBR scalars per object, per material slot and per skinned object, each from
     // its own material (+ the Translucent clamp) — what GL/Metal's per-draw
     // ResolveMaterialParams gives them, in time for partitionByOpacity.
@@ -13291,6 +13486,9 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                        && m_instCur.mapped
                                        && RenderSorter::graphInstancingEnabled();
                     VkPipeline matInstPipe = VK_NULL_HANDLE;
+                    // The bindless twins (step 6c) and the draw's {material, meshMaterial} for their push constant.
+                    VkPipeline blPipe = VK_NULL_HANDLE, blInstPipe = VK_NULL_HANDLE;
+                    uint32_t   blIds[2] = { 0, 0 };
                     if (gbufferPass)
                     {
                         // The G-buffer tail of the same graph (same expressions,
@@ -13326,6 +13524,18 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             matInstPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr,
                                                                      true, false, /*gbuffer=*/true,
                                                                      /*instanced=*/true);
+                        if (!lsDraw && bindlessDrawIds(dc.materialAssetId, dc.meshAssetId, blIds))
+                        {
+                            blPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr, true, false,
+                                                                /*gbuffer=*/true, false, /*bindless=*/true);
+                            if (blPipe != VK_NULL_HANDLE) matPipe = blPipe;
+                            if (matInstPipe != VK_NULL_HANDLE)
+                            {
+                                blInstPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr, true, false,
+                                                                        /*gbuffer=*/true, /*instanced=*/true, /*bindless=*/true);
+                                if (blInstPipe != VK_NULL_HANDLE) matInstPipe = blInstPipe;
+                            }
+                        }
                     }
                     else if (lsDraw)
                         matPipe = GetOrBuildLandscapeMaterialPipeline(matHash, matFrag, hdr);
@@ -13357,6 +13567,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         const MaterialTexVk* matOvr = nullptr;
                         if (resolveMaterialOverride(dc.materialAssetId, matOvr))
                             matTextured = (matOvr->set != VK_NULL_HANDLE);
+                        // heTex0 as bound below: an override material's own texture (white without one), never the mesh's.
+                        if (matOvr) blIds[1] = blIds[0];
 
                         // heTexP0..3 = the graph's project textures (Texture Sample nodes),
                         // the white default where a slot is empty or unloadable. The slot
@@ -13729,6 +13941,15 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                                     lsDraw ? m_lsMatPipelineLayout : m_matPipelineLayout, 0, 1, &set,
                                                     HE::vkmat::kDynamicOffsetCount, dynOffsets);
+                            if (pipe != VK_NULL_HANDLE && (pipe == blPipe || pipe == blInstPipe))
+                            {
+                                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout,
+                                                        HE::MaterialShaderLibrary::kVkBindlessSet, 1,
+                                                        &m_bindlessSets[m_currentFrame], 0, nullptr);
+                                vkCmdPushConstants(cmd, m_matPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                                   sizeof(blIds), blIds);
+                                ++m_bindlessDraws;
+                            }
                             return true;
                         };
                         if (lsDraw)
