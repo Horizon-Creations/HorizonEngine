@@ -883,7 +883,50 @@ private:
 	bool           m_cameraPrefixOnGpu = false; // this frame: the CPU camera cull leaves the bucketed static meshes out
 	std::shared_ptr<std::atomic<uint32_t>> m_cameraGpuVisible = std::make_shared<std::atomic<uint32_t>>(0u);
 	// Something for the camera passes to draw: the CPU list, or the GPU's buckets this frame.
-	bool CameraHasGeometry() const { return !m_sortedIndices.empty() || m_cameraPrefixOnGpu; }
+	bool CameraHasGeometry() const { return !m_sortedIndices.empty() || m_cameraPrefixOnGpu || m_fol.active; }
+	// GPU foliage (gpu-driven step 8): the layers the extractor hands over as FoliageGpuLayer records (they make no
+	// clusters), culled by foliageCullKernel into lists of plant poses that every pass which drew the clusters draws
+	// indirect through its foliage twin (G-buffer, shadow views with Masked cut-outs, GI and SSAO pre-passes, velocity).
+	// PrepareFoliageGpu, right after the frame's walk, decides which layers are drawable, builds their pipelines and culls
+	// the camera; EncodeShadowMap culls its views itself.
+	struct FoliageGpu
+	{
+		struct Store { std::shared_ptr<const FoliageStore> store; const std::vector<glm::mat4>* local = nullptr;
+		               void* buf = nullptr; uint64_t usedFrame = 0; };
+		// A (layer, level): one indirect draw per view.
+		struct Slot  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+		struct Layer { void* pose = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
+		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f }; };
+		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf).
+		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; };
+		std::vector<Store> stores;                  // a layer's poses on the GPU, uploaded once (held: its address stays its)
+		std::vector<Slot>  slots;                   // this frame's
+		std::vector<Layer> layers;
+		std::vector<FoliageGpuJob> jobs;
+		void*    jobBuf = nullptr; size_t jobOff = 0;  // this frame's job table (upload ring)
+		bool     active = false;                       // drawn layers this frame
+		uint64_t frame  = 0;
+		Cull     camera, shadow;
+		void*    listBuf[6] = {}; size_t listCap[6] = {}; uint32_t listSlot[2] = {};   // per site, three frames in flight
+		CommandBuffer gbDraws;                      // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot
+		void release();
+	};
+	static constexpr int32_t kFoliageGpuArgs = 1 << 30;
+	FoliageGpu m_fol;
+	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
+	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
+	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage
+	void* m_folVelocityPipeline = nullptr;   // velocityVertexFoliage
+	void* m_folGiPipeline       = nullptr;   // giGBufVertexFoliage
+	void PrepareFoliageGpu(void* cmdBuf);
+	bool FoliageLayerReady(const FoliageGpuLayer& rec, bool blocking);
+	// The camera cull's foliage into a camera pass's open encoder through `pipeline` (a foliage twin: the poses at vertex
+	// buffer 5); bind(parent) sets a layer's per-draw uniforms. aoOnly: the layers that contribute to AO. (MetalRenderer.mm)
+	template <class Bind> void DrawFoliageCamera(void* enc, void* pipeline, bool aoOnly, Bind&& bind);
+	// Culls the frame's foliage jobs for every view (planes of cullViewProj[v], at most 32; a shadow cull takes only the
+	// jobs that cast) into `out`. site: 0 camera, 1 shadow (its own list buffers).
+	bool EncodeFoliageCull(void* cmdBuf, FoliageGpu::Cull& out, uint32_t site, const std::vector<glm::mat4>& cullViewProj,
+	                       bool shadow, const char* timerName);
 	// Culls gc's buckets for every view (planes of cullViewProj[v]) and writes per visible instance `stride` matrices,
 	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
 	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.

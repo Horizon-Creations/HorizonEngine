@@ -288,11 +288,14 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	REQUIRE(!mtl.empty());
 	// Metal builds the twin in the background: the call passes `&instPending`, and a batch whose twin is
 	// still compiling is skipped (`if (instPending) continue;`), asked for again with the next one.
-	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 2);
+	// The G-buffer's foliage draws (step 8) build theirs blocking: PrepareFoliageGpu already did, and their layer has no
+	// clusters to fall back on.
+	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 1);
+	CHECK(countOf(mtl, "/*instanced=*/true, folCall ? nullptr : &instPending,") == 1);
 	CHECK(countOf(mtl, "if (instPending) continue;") == 2);
 	// Two loops, the GPU camera buckets (HE_GPU_CULL=1), which take a graph material only with the twin on,
-	// and WarmupMaterials, which builds the twins at scene open.
-	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 4);
+	// WarmupMaterials, which builds the twins at scene open, and the GPU foliage (step 8), which needs them.
+	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 5);
 	CHECK(mtl.find("if (precompiled && instanced && precompiled->vertexInstanced.empty()) return nullptr;") != std::string::npos);
 	// The forward PSO may come from the pak (no twin); the G-buffer PSO never does.
 	CHECK(mtl.find("cShBaked ? bakedMetalVariant(m_contentManager, dc.materialAssetId) : nullptr") != std::string::npos);

@@ -727,6 +727,8 @@ namespace
         const FoliageLayer& fol = *P.fol;
         FoliageGpuLayer r;
         r.store          = fol.store;
+        r.pose           = &fol.store->pose;
+        r.local          = &fol.store->local;
         r.parent         = P.layer.parent;
         r.entityId       = static_cast<uint32_t>(P.entity);
         r.castsShadow    = fol.castsShadow;
@@ -764,6 +766,7 @@ namespace
             j.first = b.first; j.count = b.count;
             j.level = static_cast<int8_t>(w.level);
             j.levelMask = static_cast<uint8_t>(1u << w.level);
+            j.keep[w.level] = kept;
             j.castsShadow = casts && w.nearSq <= P.sd2 * (1.0f + kRangeMargin);
             j.bounds = clusterBoundsOf(P, b, w.level);
             r.jobs.push_back(j);
@@ -776,7 +779,9 @@ namespace
             FoliageGpuJob j;
             j.first = b.first; j.count = b.count;
             j.levelMask = static_cast<uint8_t>((1u << P.L.n) - 1u);
-            j.fresh = !P.mem || P.mem->bucket[bi] == kUnknown;
+            for (int k = 0; k < P.L.n; ++k) j.keep[k] = keptOf(P.L.lv[k].density, b.count);
+            // shortcut: the GPU chooses plain levels (no hysteresis) until step 8c's stateless band; the bucket's memory
+            // says only that it was mixed.
             if (P.mem) P.mem->bucket[bi] = kMixed;
             j.castsShadow = casts && nearSq <= P.sd2 * (1.0f + kRangeMargin);
             for (int k = 0; k < P.L.n; ++k)
@@ -921,6 +926,7 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
     // every cached instance before clusters and now scales with the buckets in range.
     HE_PROFILE_SCOPE_N("ExtractFoliage");
     t_stats = FoliageExtractStats{};
+    out.foliageGpu.clear();   // the incremental walk keeps the world it fills: this frame's records only
 
     const FoliageMode mode = foliageMode();
     const HE::ActiveFilter active(reg);

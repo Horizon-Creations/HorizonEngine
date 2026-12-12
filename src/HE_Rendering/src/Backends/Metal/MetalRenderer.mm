@@ -480,6 +480,26 @@ vertex float4 vertexShadowInstanced2(uint vid [[vertex_id]],
 	return mvps[iid * 2u] * float4(float3(verts[vid].position), 1.0);
 }
 
+// GPU foliage (gpu-driven step 8): a plant's terrain-local matrix from its 16-byte pose (FoliageStore::pose: position,
+// yaw in 16 bits of a turn, scale as a half). MaterialShaderLibrary::foliagePoseGlsl is the materials' twin.
+static float4x4 heFolLocal(uint4 p)
+{
+	const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);
+	const float s = float(as_type<half>(ushort(p.w >> 16)));
+	const float c = cos(a), n = sin(a);
+	return float4x4(float4(c * s, 0.0, -n * s, 0.0), float4(0.0, s, 0.0, 0.0), float4(n * s, 0.0, c * s, 0.0),
+	                float4(as_type<float>(p.x), as_type<float>(p.y), as_type<float>(p.z), 1.0));
+}
+// The shadow pass's foliage: u = the view's clip * the layer's parent, the culled poses at buffer 5.
+vertex float4 vertexShadowFoliage(uint vid [[vertex_id]],
+                                  uint iid [[instance_id]],
+                                  const device VertexIn* verts [[buffer(0)]],
+                                  constant float4x4&     u     [[buffer(1)]],
+                                  const device uint4*    pose  [[buffer(5)]])
+{
+	return u * (heFolLocal(pose[iid]) * float4(float3(verts[vid].position), 1.0));
+}
+
 // GPU-driven culling (gpu-driven step 7): the static mesh entities straight from the GPU scene table (HE::GpuInstance,
 // 144 bytes). instanceCullKernel tests every (instance, view) against the view's six planes, the test of
 // Frustum::intersects, and appends a visible instance to its bucket's slice of the view's list, counting it into the
@@ -617,6 +637,81 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 				const uint slot = (v * dims.instances + base + first + rank) * dims.stride;
 				for (uint j = 0; j < dims.stride; ++j) outMvp[slot + j] = clips[v * dims.stride + j] * (j == 2u ? prevModel : model);
 				pending = false;
+			}
+		}
+	}
+}
+
+// The foliage cull (gpu-driven step 8): one threadgroup per job (a bucket of one layer, FoliageGpuJob), its plants in
+// rounds of the group's size. A plant takes the job's level (a whole bucket) or, in a bucket the draw distance or a level
+// boundary cuts through, the level of its own screen size (FoliageExtract's Levels::plain on the same numbers), then the
+// level's thinning (the first keep[level] plants of the bucket). It is appended, its pose as it is, to the list of every
+// view the job is visible in (viewMask, the CPU's box test), at (view, slot = layer's first + level): args are five uints
+// per (view, slot), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}, baseInstance the slot's place.
+struct HeFolLayer { float4x4 parent; float4 cam; float4 lod; float4 from0; float4 from1; uint slot0, pad0, pad1, pad2; };
+struct HeFolJob   { uint first; uint count; int level; uint pad; uint keep[8]; };
+struct HeFolDims  { uint views; uint slots; uint jobBase; uint pad; };
+kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
+                              const device HeFolJob* jobs     [[buffer(1)]],
+                              constant HeFolLayer&   L        [[buffer(2)]],
+                              const device uint*     viewMask [[buffer(3)]],
+                              device atomic_uint*    args     [[buffer(4)]],
+                              device uint4*          out      [[buffer(5)]],
+                              constant HeFolDims&    d        [[buffer(6)]],
+                              uint tg     [[threadgroup_position_in_grid]],
+                              uint tid    [[thread_index_in_threadgroup]],
+                              uint tgSize [[threads_per_threadgroup]])
+{
+	const uint     ji   = d.jobBase + tg;
+	const HeFolJob J    = jobs[ji];
+	const uint     mask = viewMask[ji];
+	if (mask == 0u) return;   // uniform over the group: the whole job is out of every view
+	const int levels = int(L.lod.z);
+	for (uint r = 0; r * tgSize < J.count; ++r)
+	{
+		const uint j = r * tgSize + tid;
+		bool  ok    = j < J.count;
+		int   level = J.level;
+		uint4 p     = uint4(0u);
+		if (ok)
+		{
+			p = pose[J.first + j];
+			if (level < 0)
+			{
+				const float3 w  = (L.parent * float4(as_type<float>(p.x), as_type<float>(p.y), as_type<float>(p.z), 1.0)).xyz;
+				const float  dx = w.x - L.cam.x, dz = w.z - L.cam.z;
+				const float  d2 = dx * dx + dz * dz;
+				if (d2 > L.cam.w) ok = false;   // the draw distance stays a hard edge
+				else
+				{
+					const float scale = fabs(float(as_type<half>(ushort(p.w >> 16)))) * L.lod.y;
+					const float seen  = sqrt(d2) * L.lod.x / max(scale, 0.01);
+					level = 0;
+					for (int k = 1; k < levels; ++k)
+						if ((k < 4 ? L.from0[k] : L.from1[k - 4]) <= seen) level = k;
+				}
+			}
+			if (ok && j >= J.keep[level]) ok = false;
+		}
+		for (uint v = 0; v < d.views; ++v)
+		{
+			const uint key = (ok && ((mask >> v) & 1u) != 0u) ? v * d.slots + L.slot0 + uint(level) : 0xFFFFFFFFu;
+			bool pending = key != 0xFFFFFFFFu;
+			while (simd_any(pending))   // instanceCullKernel's append: one atomic per key and SIMD group
+			{
+				const ushort leadLane = ushort(ctz(uint64_t(simd_ballot(pending))));
+				const uint   lead     = simd_shuffle(key, leadLane);
+				const bool   mine     = pending && key == lead;
+				const uint   rank     = simd_prefix_exclusive_sum(mine ? 1u : 0u);
+				const uint   n        = simd_sum(mine ? 1u : 0u);
+				uint first = 0u;
+				if (mine && rank == 0u) first = atomic_fetch_add_explicit(&args[lead * 5u + 1u], n, memory_order_relaxed);
+				first = simd_shuffle(first, leadLane);
+				if (mine)
+				{
+					out[atomic_load_explicit(&args[lead * 5u + 4u], memory_order_relaxed) + first + rank] = p;
+					pending = false;
+				}
 			}
 		}
 	}
@@ -1517,6 +1612,31 @@ vertex VelOut velocityVertexInstanced(uint vid [[vertex_id]], uint iid [[instanc
 	return o;
 }
 
+// GPU foliage (gpu-driven step 8): a plant's terrain-local matrix from its 16-byte pose (FoliageStore::pose: position,
+// yaw in 16 bits of a turn, scale as a half). MaterialShaderLibrary::foliagePoseGlsl is the materials' twin.
+static float4x4 heFolLocal(uint4 p)
+{
+	const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);
+	const float s = float(as_type<half>(ushort(p.w >> 16)));
+	const float c = cos(a), n = sin(a);
+	return float4x4(float4(c * s, 0.0, -n * s, 0.0), float4(0.0, s, 0.0, 0.0), float4(n * s, 0.0, c * s, 0.0),
+	                float4(as_type<float>(p.x), as_type<float>(p.y), as_type<float>(p.z), 1.0));
+}
+// The foliage twin (gpu-driven step 8): the three matrices times the layer's parent at buffer 1, the culled poses at 5.
+// A plant stands still: its motion is the camera's.
+vertex VelOut velocityVertexFoliage(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                    const device VertexIn* verts [[buffer(0)]],
+                                    constant VelocityUniforms& u [[buffer(1)]],
+                                    const device uint4* pose [[buffer(5)]])
+{
+	const float4 p = heFolLocal(pose[iid]) * float4(float3(verts[vid].position), 1.0);
+	VelOut o;
+	o.position = u.mvpJitter * p;
+	o.clipNow  = u.mvpNow  * p;
+	o.clipPrev = u.mvpPrev * p;
+	return o;
+}
+
 // Screen-space motion in TEXTURE-UV units, so the resolve can subtract it from
 // its own uv without knowing anything about clip space or the y flip.
 fragment float2 velocityFragment(VelOut in [[stage_in]])
@@ -2226,6 +2346,30 @@ vertex SSAOPosOut ssaoPosVertexInstanced(uint vid [[vertex_id]],
 	o.viewPos  = (inst[iid].modelView * p).xyz;
 	return o;
 }
+// GPU foliage (gpu-driven step 8): a plant's terrain-local matrix from its 16-byte pose (FoliageStore::pose: position,
+// yaw in 16 bits of a turn, scale as a half). MaterialShaderLibrary::foliagePoseGlsl is the materials' twin.
+static float4x4 heFolLocal(uint4 p)
+{
+	const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);
+	const float s = float(as_type<half>(ushort(p.w >> 16)));
+	const float c = cos(a), n = sin(a);
+	return float4x4(float4(c * s, 0.0, -n * s, 0.0), float4(0.0, s, 0.0, 0.0), float4(n * s, 0.0, c * s, 0.0),
+	                float4(as_type<float>(p.x), as_type<float>(p.y), as_type<float>(p.z), 1.0));
+}
+// The foliage twin (gpu-driven step 8): u = {viewProj, view} * the layer's parent, the culled poses at buffer 5.
+struct SSAOFolUniforms { float4x4 mvp; float4x4 modelView; };
+vertex SSAOPosOut ssaoPosVertexFoliage(uint vid [[vertex_id]],
+                                       uint iid [[instance_id]],
+                                       const device VertexIn*    verts [[buffer(0)]],
+                                       constant SSAOFolUniforms& u     [[buffer(1)]],
+                                       const device uint4*       pose  [[buffer(5)]])
+{
+	SSAOPosOut o;
+	const float4 p = heFolLocal(pose[iid]) * float4(float3(verts[vid].position), 1.0);
+	o.position = u.mvp * p;
+	o.viewPos  = (u.modelView * p).xyz;
+	return o;
+}
 fragment float4 ssaoPosFragment(SSAOPosOut in [[stage_in]])
 {
 	return float4(in.viewPos, 1.0); // a = 1 → valid geometry
@@ -2512,6 +2656,31 @@ vertex GIPosOut giGBufVertexInstanced(uint vid [[vertex_id]],
 	o.worldPos = (inst[iid].model * p).xyz;
 	float3x3 m3 = float3x3(inst[iid].model[0].xyz, inst[iid].model[1].xyz, inst[iid].model[2].xyz);
 	o.normal   = m3 * float3(verts[vid].normal);
+	return o;
+}
+// GPU foliage (gpu-driven step 8): a plant's terrain-local matrix from its 16-byte pose (FoliageStore::pose: position,
+// yaw in 16 bits of a turn, scale as a half). MaterialShaderLibrary::foliagePoseGlsl is the materials' twin.
+static float4x4 heFolLocal(uint4 p)
+{
+	const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);
+	const float s = float(as_type<half>(ushort(p.w >> 16)));
+	const float c = cos(a), n = sin(a);
+	return float4x4(float4(c * s, 0.0, -n * s, 0.0), float4(0.0, s, 0.0, 0.0), float4(n * s, 0.0, c * s, 0.0),
+	                float4(as_type<float>(p.x), as_type<float>(p.y), as_type<float>(p.z), 1.0));
+}
+// The foliage twin (gpu-driven step 8): u = {mvp, model} of the layer's parent, the culled poses at buffer 5.
+vertex GIPosOut giGBufVertexFoliage(uint vid [[vertex_id]],
+                                    uint iid [[instance_id]],
+                                    const device GIVertexIn* verts [[buffer(0)]],
+                                    constant GIPosUniforms&  u     [[buffer(1)]],
+                                    const device uint4*      pose  [[buffer(5)]])
+{
+	GIPosOut o;
+	const float4x4 model = u.model * heFolLocal(pose[iid]);
+	const float4   p     = float4(float3(verts[vid].position), 1.0);
+	o.position = u.mvp * (heFolLocal(pose[iid]) * p);
+	o.worldPos = (model * p).xyz;
+	o.normal   = float3x3(model[0].xyz, model[1].xyz, model[2].xyz) * float3(verts[vid].normal);
 	return o;
 }
 struct GIGBufOut { float4 posOut [[color(0)]]; float4 normOut [[color(1)]]; };
@@ -7632,6 +7801,7 @@ void MetalRenderer::Shutdown()
 	m_giUniqueBlas.clear();
 	if (m_giGBufPipeline)           { CFBridgingRelease(m_giGBufPipeline);           m_giGBufPipeline = nullptr; }
 	if (m_giGBufInstancedPipeline)  { CFBridgingRelease(m_giGBufInstancedPipeline);  m_giGBufInstancedPipeline = nullptr; }
+	if (m_folGiPipeline) { CFBridgingRelease(m_folGiPipeline); m_folGiPipeline = nullptr; }
 	if (m_giShadowRayPipeline)      { CFBridgingRelease(m_giShadowRayPipeline);      m_giShadowRayPipeline = nullptr; }
 	if (m_giShadowTemporalPipeline) { CFBridgingRelease(m_giShadowTemporalPipeline); m_giShadowTemporalPipeline = nullptr; }
 	if (m_giShadowAtrousPipeline)   { CFBridgingRelease(m_giShadowAtrousPipeline);   m_giShadowAtrousPipeline = nullptr; }
@@ -7718,6 +7888,7 @@ void MetalRenderer::Shutdown()
 	DestroyFsr1Targets();
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_velocityInstPipeline) { CFBridgingRelease(m_velocityInstPipeline); m_velocityInstPipeline = nullptr; }
+	if (m_folVelocityPipeline) { CFBridgingRelease(m_folVelocityPipeline); m_folVelocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
 	if (m_taaSharpenPipeline)   { CFBridgingRelease(m_taaSharpenPipeline);   m_taaSharpenPipeline = nullptr; }
 	DestroyTaaTargets();
@@ -7794,6 +7965,8 @@ void MetalRenderer::Shutdown()
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
 	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
+	if (m_folCullPso) { CFBridgingRelease(m_folCullPso); m_folCullPso = nullptr; }
+	if (m_folShadowPipeline) { CFBridgingRelease(m_folShadowPipeline); m_folShadowPipeline = nullptr; }
 	ReleaseHiZ();
 	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
 	if (m_hizReducePso) { CFBridgingRelease(m_hizReducePso); m_hizReducePso = nullptr; }
@@ -7804,6 +7977,7 @@ void MetalRenderer::Shutdown()
 	if (m_skyDepthState)   { CFBridgingRelease(m_skyDepthState);   m_skyDepthState = nullptr; }
 	if (m_ssaoPosPipeline)  { CFBridgingRelease(m_ssaoPosPipeline);  m_ssaoPosPipeline = nullptr; }
 	if (m_ssaoPosInstancedPipeline) { CFBridgingRelease(m_ssaoPosInstancedPipeline); m_ssaoPosInstancedPipeline = nullptr; }
+	if (m_folSsaoPipeline) { CFBridgingRelease(m_folSsaoPipeline); m_folSsaoPipeline = nullptr; }
 	if (m_reflPosPipeline)  { CFBridgingRelease(m_reflPosPipeline);  m_reflPosPipeline = nullptr; }
 	if (m_reflPosInstancedPipeline) { CFBridgingRelease(m_reflPosInstancedPipeline); m_reflPosInstancedPipeline = nullptr; }
 	if (m_ssaoDepthPosPipeline) { CFBridgingRelease(m_ssaoDepthPosPipeline); m_ssaoDepthPosPipeline = nullptr; }
@@ -8307,6 +8481,8 @@ void MetalRenderer::ReleaseGpuScene()
 	m_gpuScene = HE::GpuSceneMirror{};
 	m_shadowGpu.release();
 	m_cameraGpu.release();
+	m_fol.release();
+	m_renderWorld.foliageGpuEligible.clear();   // the stores it named are no longer uploaded
 	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
 	if (m_cameraGpuSecArgs) { CFBridgingRelease(m_cameraGpuSecArgs); m_cameraGpuSecArgs = nullptr; }
 	if (m_bindlessMaterials)
@@ -8627,6 +8803,9 @@ void MetalRenderer::CreateScenePipeline()
 			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexInstanced"];
 			if (id<MTLRenderPipelineState> vi = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
 				m_velocityInstPipeline = (void*)CFBridgingRetain(vi);   // optional: without it velocity stays on the CPU list
+			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexFoliage"];
+			if (id<MTLRenderPipelineState> vf = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
+				m_folVelocityPipeline = (void*)CFBridgingRetain(vf);   // GPU foliage (step 8); optional as the one above
 
 			// Temporal resolve: LDR in, LDR out, no depth (its own pass).
 			MTLRenderPipelineDescriptor* taaDesc = [[MTLRenderPipelineDescriptor alloc] init];
@@ -9006,6 +9185,9 @@ void MetalRenderer::CreateScenePipeline()
 			NSError* ipErr = nil;
 			id<MTLRenderPipelineState> ipPso = [device newRenderPipelineStateWithDescriptor:ipDesc error:&ipErr];
 			if (ipPso) m_ssaoPosInstancedPipeline = (void*)CFBridgingRetain(ipPso);
+			ipDesc.vertexFunction = [ssLib newFunctionWithName:@"ssaoPosVertexFoliage"];
+			if (id<MTLRenderPipelineState> fp = [device newRenderPipelineStateWithDescriptor:ipDesc error:&ipErr])
+				m_folSsaoPipeline = (void*)CFBridgingRetain(fp);   // GPU foliage (step 8)
 			else       HE_LOG_ERROR(RHI, "%s",
 				(std::string("MetalRenderer: instanced SSAO pos pipeline failed: ")
 				 + (ipErr ? ipErr.localizedDescription.UTF8String : "unknown")).c_str());
@@ -9215,6 +9397,13 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLComputePipelineState> cpso = cullFn ? [device newComputePipelineStateWithFunction:cullFn error:&error] : nil;
 		if (cpso) m_instanceCullPso = (void*)CFBridgingRetain(cpso);
 		else HE_LOG_WARN(RHI, "%s", "MetalRenderer: GPU shadow cull pipelines unavailable, the shadow pass culls on the CPU");
+		// GPU foliage (step 8): its cull and depth twin. Optional: without them foliage stays clusters on the CPU.
+		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageCullKernel"])
+			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
+				m_folCullPso = (void*)CFBridgingRetain(p);
+		idesc.vertexFunction = [lib newFunctionWithName:@"vertexShadowFoliage"];
+		if (id<MTLRenderPipelineState> p = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
+			m_folShadowPipeline = (void*)CFBridgingRetain(p);
 		for (int k = 0; k < 2; ++k)   // the Hi-Z pyramid (step 7d); without them the camera cull stays frustum-only
 		{
 			id<MTLFunction> fn = [lib newFunctionWithName:k == 0 ? @"hizCopyKernel" : @"hizReduceKernel"];
@@ -9336,7 +9525,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	const bool wantCsm   = m_renderWorld.shadow.enabled && !giOwnsSun;
 	const bool wantLocal = m_renderWorld.shadow.localLayerCount > 0 && m_localShadowTex;
 	// Nothing to cast: no objects, and no tile landscape either (its ground casts into every layer, below).
-	if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !m_landscapeProvider)) return;
+	if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active)) return;
 	RefineObjectBounds();
 	const int cascades    = wantCsm ? std::clamp(m_renderWorld.shadow.cascadeCount, 1, kCsmCascades) : 0;
 	const int localLayers = wantLocal
@@ -9669,6 +9858,15 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			}
 		}
 
+		// GPU foliage (step 8): every view's plants in one cull (the casting buckets only), drawn in each view's layer below.
+		bool folShadow = false;
+		if (m_fol.active && m_folShadowPipeline)
+		{
+			std::vector<glm::mat4> vps(static_cast<size_t>(nViews));
+			for (int v = 0; v < nViews; ++v) vps[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+			folShadow = EncodeFoliageCull((__bridge void*)cmdBuf, m_fol.shadow, 1, vps, /*shadow=*/true, "FoliageShadowCull");
+		}
+
 		// A Masked caster's material in the shadow pass (step 6e), resolved once per frame: the instanced mask pipeline
 		// (null and not pending = draw solid, as an opaque slot), and the binds of the G-buffer draw it has to repeat.
 		struct MaskMat
@@ -9678,10 +9876,11 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			const std::vector<float>* params = nullptr;
 			void* gtex[HE::kMatMaxGraphTextures] = { nullptr }; int gtexCount = 0;
 		};
-		std::unordered_map<HE::UUID, MaskMat> maskMats;
-		auto maskMat = [&](const HE::UUID& id) -> const MaskMat&
+		// `fol`: the GPU foliage's twin (step 8), the plant's matrix built from its pose (PrepareFoliageGpu built it).
+		std::unordered_map<HE::UUID, MaskMat> maskMats[2];
+		auto maskMat = [&](const HE::UUID& id, bool fol = false) -> const MaskMat&
 		{
-			auto [it, fresh] = maskMats.try_emplace(id);
+			auto [it, fresh] = maskMats[fol ? 1 : 0].try_emplace(id);
 			MaskMat& m = it->second;
 			if (!fresh) return m;
 #if defined(HE_HAVE_SHADERC)
@@ -9691,7 +9890,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
 				if (!cut.empty())
 					m.pso = GetOrBuildMaterialPipeline(key, cut, vert, nullptr, false, false, /*instanced=*/true,
-					                                   &m.pending, false, /*shadow=*/true);
+					                                   fol ? nullptr : &m.pending, false, /*shadow=*/true, /*foliage=*/fol);
 				m.wpo = !vert.empty();
 			}
 #endif
@@ -9806,6 +10005,53 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			// {mvp, model} per instance (the material's instanced vertex, WPO included), an opaque slot through the plain
 			// instanced depth pipeline. A slot whose mask pipeline is still compiling casts solid meanwhile (never nothing).
 			bool maskBindsDone = false;
+			// A Masked part's binds: its mask pipeline (the lighting block and the preamble's inert defaults once per layer:
+			// Time, wind, origin, whatever else the cut fragment still declares), u = {lightClip * model, model}, the params
+			// (the object's own, else the material's) and the textures.
+			auto bindMask = [&](const MaskMat& mat, const glm::mat4& model, const std::vector<float>* objParams, void* meshTex)
+			{
+				if (!maskBindsDone)
+				{
+					if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
+					BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
+					[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
+					              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+					[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+					maskBindsDone = true;
+					static bool loggedOnce = false;
+					if (!loggedOnce)
+					{
+						loggedOnce = true;
+						HE_LOG_INFO(RHI, "%s", "MetalRenderer: shadow pass draws Masked casters through their mask");
+					}
+				}
+				if (boundPipeline != mat.pso)
+				{
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
+					boundPipeline = mat.pso;
+				}
+				UnlitUniforms ui{};
+				ui.mvp = lightClip * model; ui.model = model;
+				ui.color = glm::vec4(1.0f);
+				[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
+				float padded[HE::kMatParamFloats] = { 0 };
+				if (const std::vector<float>* src = objParams ? objParams : mat.params)
+					std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+				[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
+				if (mat.wpo)
+				{
+					[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
+					[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
+				}
+				void* tex0 = mat.hasOverride ? mat.overrideTex : meshTex;
+				[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
+				for (int i = 0; i < mat.gtexCount; ++i)
+					if (mat.gtex[i])
+					{
+						[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
+						[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
+					}
+			};
 			for (const uint32_t idx : sv.batches.masked)
 			{
 				const RenderObject& obj  = m_renderWorld.objects[idx];
@@ -9861,51 +10107,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 									mm[2 * k + 1] = w;
 								}, "ShadowMaskedMvpModel");
 							}
-							if (!maskBindsDone)
-							{
-								// Once per layer: the lighting block (Time, wind, origin) and the preamble's inert defaults
-								// for whatever else the cut fragment still declares.
-								if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
-								BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
-								[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
-								              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
-								[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
-								maskBindsDone = true;
-								static bool loggedOnce = false;
-								if (!loggedOnce)
-								{
-									loggedOnce = true;
-									HE_LOG_INFO(RHI, "MetalRenderer: shadow pass draws Masked casters through their mask (first view: %zu objects)",
-									            sv.batches.masked.size());
-								}
-							}
-							if (boundPipeline != mat.pso)
-							{
-								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
-								boundPipeline = mat.pso;
-							}
-							UnlitUniforms ui{};
-							ui.mvp = lightClip * obj.transform; ui.model = obj.transform;
-							ui.color = glm::vec4(1.0f);
-							[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
+							bindMask(mat, obj.transform, objParams, mesh->texture);
 							[enc setVertexBuffer:(__bridge id<MTLBuffer>)mmBuf offset:mmOff atIndex:5];
-							float padded[HE::kMatParamFloats] = { 0 };
-							if (const std::vector<float>* src = objParams ? objParams : mat.params)
-								std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-							[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
-							if (mat.wpo)
-							{
-								[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
-								[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
-							}
-							void* tex0 = mat.hasOverride ? mat.overrideTex : mesh->texture;
-							[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
-							for (int i = 0; i < mat.gtexCount; ++i)
-								if (mat.gtex[i])
-								{
-									[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
-									[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
-								}
 						}
 						[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 						                indexCount:parts[p].range.count
@@ -9963,45 +10166,46 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 						}
 						else
 						{
-							if (!maskBindsDone)
-							{
-								if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
-								BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
-								[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
-								              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
-								[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
-								maskBindsDone = true;
-							}
-							if (boundPipeline != mat.pso)
-							{
-								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
-								boundPipeline = mat.pso;
-							}
-							UnlitUniforms ui{};
-							ui.mvp = lightClip * obj.transform; ui.model = obj.transform;
-							ui.color = glm::vec4(1.0f);
-							[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
-							float padded[HE::kMatParamFloats] = { 0 };
-							if (const std::vector<float>* src = objParams ? objParams : mat.params)
-								std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-							[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
-							if (mat.wpo)
-							{
-								[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
-								[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
-							}
-							void* tex0 = mat.hasOverride ? mat.overrideTex : (mesh ? mesh->texture : nullptr);
-							[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
-							for (int i = 0; i < mat.gtexCount; ++i)
-								if (mat.gtex[i])
-								{
-									[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
-									[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
-								}
+							bindMask(mat, obj.transform, objParams, mesh ? mesh->texture : nullptr);
 						}
 						if (obj.sections.empty()) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
 						else drawArgs(gpuSecArgs, (size_t(sv.gpuView) * nSec + gc.bucketSecFirst[b] + p) * 20);
 					}
+				}
+			}
+			// The GPU foliage's plants of this view (step 8): per (layer, level) one indirect draw, its material's cut-out for a
+			// Masked one. shortcut: a local light's own entity (skip) is never the terrain the plants stand on, so none is left out.
+			if (const size_t v = static_cast<size_t>(&sv - m_shadowViews.data()); folShadow && v < m_fol.shadow.views)
+			{
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_fol.shadow.list offset:0 atIndex:5];
+				const size_t S = m_fol.slots.size();
+				for (size_t s = 0; s < S; ++s)
+				{
+					const FoliageGpu::Slot& sl = m_fol.slots[s];
+					const glm::mat4& parent = m_fol.layers[sl.layer].parent;
+					const MaskMat& mat = maskMat(sl.material, /*fol=*/true);
+					if (mat.pso)
+					{
+						const GpuMesh* gm = ResolveMesh(sl.mesh);
+						bindMask(mat, parent, nullptr, gm ? gm->texture : nullptr);
+					}
+					else
+					{
+						if (boundPipeline != m_folShadowPipeline)
+						{
+							[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_folShadowPipeline];
+							boundPipeline = m_folShadowPipeline;
+						}
+						const glm::mat4 clipParent = lightClip * parent;
+						[enc setVertexBytes:&clipParent length:sizeof(clipParent) atIndex:1];
+					}
+					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+					                 indexType:MTLIndexTypeUInt32
+					               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+					         indexBufferOffset:0
+					            indirectBuffer:(__bridge id<MTLBuffer>)m_fol.shadow.args
+					      indirectBufferOffset:(v * S + s) * 20];
 				}
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
@@ -10656,6 +10860,9 @@ void MetalRenderer::EnsureGIShadowPipelines()
 		gDesc.vertexFunction = [lib newFunctionWithName:@"giGBufVertexInstanced"];
 		id<MTLRenderPipelineState> giPso = [device newRenderPipelineStateWithDescriptor:gDesc error:&error];
 		if (giPso) m_giGBufInstancedPipeline = (void*)CFBridgingRetain(giPso);
+		gDesc.vertexFunction = [lib newFunctionWithName:@"giGBufVertexFoliage"];
+		if (id<MTLRenderPipelineState> fp = [device newRenderPipelineStateWithDescriptor:gDesc error:&error])
+			m_folGiPipeline = (void*)CFBridgingRetain(fp);   // GPU foliage (step 8)
 		else       HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced GI G-buffer pipeline creation failed");
 
 		// Ray dispatch kernel — HARDWARE (intersection_query, MSL 2.4 library) or
@@ -10939,6 +11146,12 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				             indirectBuffer:giArgs
 				       indirectBufferOffset:size_t(b) * 20];
 		}
+		// The GPU foliage (step 8): every shaded pixel needs its shadow value, a plant's too.
+		DrawFoliageCamera((__bridge void*)genc, m_folGiPipeline, /*aoOnly=*/false, [&](const glm::mat4& parent)
+		{
+			const GIPosUniformsCPU u{ viewProjRaster * parent, parent };
+			[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
+		});
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
 		[genc endEncoding];
@@ -16336,7 +16549,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(width) / static_cast<float>(height), &m_editorCamera);
 	// (a tile landscape is geometry too: with one, the pass runs for the ground alone)
-	if (m_renderWorld.objects.empty() && !m_landscapeProvider) return;
+	if (m_renderWorld.objects.empty() && !m_landscapeProvider && !m_fol.active) return;
 	RefineObjectBounds();
 	CullCameraObjects();
 	if (!CameraHasGeometry() && !m_landscapeProvider) return;
@@ -16535,6 +16748,13 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 				            indirectBuffer:aoArgs
 				      indirectBufferOffset:size_t(b) * 20];
 		}
+		// The GPU foliage (step 8); the MRT form has no twin (PrepareFoliageGpu keeps foliage on the CPU with it).
+		if (!mrt)
+			DrawFoliageCamera((__bridge void*)enc, m_folSsaoPipeline, /*aoOnly=*/true, [&](const glm::mat4& parent)
+			{
+				const glm::mat4 u[2] = { viewProj * parent, view * parent };
+				[enc setVertexBytes:u length:sizeof(u) atIndex:1];
+			});
 		// The tile landscape's ground: occludes and is occluded like the meshes (and feeds the forward reflections' targets).
 		EncodeLandscapePass((__bridge void*)enc, viewProj, mrt ? 3 : 2, view);
 		[enc endEncoding];
@@ -17339,6 +17559,12 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
 		         indexBufferOffset:(NSUInteger)mesh->geo.ibOffset];
 	}
+	// The GPU foliage (step 8): plants stand still, their motion is the camera's (as the clusters' above).
+	DrawFoliageCamera((__bridge void*)enc, m_folVelocityPipeline, /*aoOnly=*/false, [&](const glm::mat4& parent)
+	{
+		const VelocityUniformsCPU u{ viewProjJit * parent, viewProjClean * parent, m_taaPrevViewProj * parent };
+		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+	});
 	// The tile landscape's ground stands still; the camera's own motion is its velocity.
 	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, m_taaPrevViewProj);
 	[enc endEncoding];
@@ -21540,6 +21766,362 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 	}
 }
 
+// ── GPU foliage (gpu-driven step 8) ──────────────────────────────────────────────────────────────────────────────────
+
+// See the header: the camera cull's foliage (step 8) into a camera pass.
+template <class Bind>
+void MetalRenderer::DrawFoliageCamera(void* encPtr, void* pipeline, bool aoOnly, Bind&& bind)
+{
+	const FoliageGpu& F = m_fol;
+	if (!F.active || !F.camera.args || !pipeline) return;
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)F.camera.list offset:0 atIndex:5];
+	for (size_t s = 0; s < F.slots.size(); ++s)
+	{
+		const FoliageGpu::Layer& L = F.layers[F.slots[s].layer];
+		if (aoOnly && !L.contributesAO) continue;
+		bind(L.parent);
+		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+		                 indexType:MTLIndexTypeUInt32
+		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+		         indexBufferOffset:0
+		            indirectBuffer:(__bridge id<MTLBuffer>)F.camera.args
+		      indirectBufferOffset:s * 20];
+		++m_counters.draws;
+	}
+}
+
+void MetalRenderer::FoliageGpu::release()
+{
+	if (camera.args) CFBridgingRelease(camera.args);
+	if (shadow.args) CFBridgingRelease(shadow.args);
+	for (void* b : listBuf) if (b) CFBridgingRelease(b);
+	for (Store& st : stores) if (st.buf) CFBridgingRelease(st.buf);
+	*this = FoliageGpu{};
+}
+
+// Everything a layer's levels need to be drawn by every pass, every frame: the mesh in the pool, a material with a
+// G-buffer variant that is opaque or Masked, and its pipelines (the plain G-buffer one the loop resolves first, the
+// foliage twin, the shadow cut-out's twin for a Masked one). `blocking` builds what is missing now (a layer the extract
+// already handed over: it has no clusters this frame); otherwise a build still running means "not yet".
+bool MetalRenderer::FoliageLayerReady(const FoliageGpuLayer& rec, bool blocking)
+{
+#if defined(HE_HAVE_SHADERC)
+	for (int k = 0; k < rec.levels; ++k)
+	{
+		const GpuMesh* gm = ResolveMesh(rec.mesh[k]);
+		if (!gm || !gm->geo.valid()) return false;
+		const HE::UUID& mat = rec.material[k];
+		uint64_t key; std::string frag, vert;
+		if (mat == HE::UUID{} || !ResolveMaterialShaderGB(mat, key, frag, vert)) return false;
+		if (const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(mat) : nullptr)
+			if (ma->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Translucent)) return false;
+		glm::vec3 c(1.0f); float m = 0.0f, r = 0.5f, op = 1.0f;
+		ResolveMaterialParams(mat, c, m, r, op);
+		if (op < RenderSorter::kOpaqueOpacityThreshold) return false;
+		bool pend = false;
+		bool* const p = blocking ? nullptr : &pend;
+		if (!GetOrBuildMaterialPipeline(key, frag, vert, bakedMetalVariant(m_contentManager, mat), false, true, false, p)
+		    || !GetOrBuildMaterialPipeline(key, frag, vert, nullptr, false, true, true, p, false, false, /*foliage=*/true))
+			return false;
+		const std::string cut = HE::MaterialShaderLibrary::shadowMaskSource(frag);
+		if (!cut.empty() && !GetOrBuildMaterialPipeline(key, cut, vert, nullptr, false, false, true, p, false, /*shadow=*/true,
+		                                                /*foliage=*/true))
+			return false;
+	}
+	return rec.levels > 0;
+#else
+	(void)rec; (void)blocking;
+	return false;
+#endif
+}
+
+void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
+{
+	FoliageGpu& F = m_fol;
+	for (FoliageGpu::Cull* c : { &F.camera, &F.shadow })
+	{
+		if (c->args) CFBridgingRelease(c->args);
+		*c = FoliageGpu::Cull{};
+	}
+	F.active = false;
+	F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
+	++F.frame;
+	// HE_GPU_CULL=1 (the gpu-driven path), deferred, the pipelines there; HE_FOLIAGE_GPU=0 keeps the clusters. The forward
+	// reflections' MRT pre-pass has no foliage twin. A switch takes effect at the next walk: what this one handed over is
+	// still drawn below.
+	static const bool wanted = []
+	{
+		const char* g = std::getenv("HE_GPU_CULL");
+		const char* f = std::getenv("HE_FOLIAGE_GPU");
+		return g && *g == '1' && !(f && *f == '0');
+	}();
+	const bool can = wanted && m_world && m_folCullPso && m_folShadowPipeline && m_renderPath == HE::RenderPath::Deferred
+	              && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled() && !m_fwdReflPrepassWanted;
+	m_renderWorld.foliageGpuWanted = can;
+	std::unordered_set<const FoliageStore*>& eligible = m_renderWorld.foliageGpuEligible;
+	if (!m_folCullPso) { eligible.clear(); return; }
+
+	for (const FoliageGpuLayer& rec : m_renderWorld.foliageGpu)
+	{
+		const FoliageStore* key = rec.store.get();
+		if (!key) continue;
+		if (!eligible.count(key))
+		{
+			// A candidate (it drew as clusters): eligible from the next walk once everything is built.
+			if (can && FoliageLayerReady(rec, /*blocking=*/false)) eligible.insert(key);
+			continue;
+		}
+		auto st = std::find_if(F.stores.begin(), F.stores.end(), [&](const FoliageGpu::Store& s) { return s.store == rec.store; });
+		if (st != F.stores.end()) st->usedFrame = F.frame;
+		if (rec.jobs.empty()) continue;   // nothing of it in range
+		if (!FoliageLayerReady(rec, /*blocking=*/true))
+		{
+			// A level lost what it needs (its material became translucent, a mesh left the pool): clusters from the next walk.
+			eligible.erase(key);
+			HE_LOG_WARN(RHI, "%s", "MetalRenderer: a GPU foliage layer cannot be drawn any more, it draws as clusters from the next frame");
+			continue;
+		}
+		if (st == F.stores.end())
+		{
+			if (!rec.pose || rec.pose->empty()) continue;
+			id<MTLBuffer> b = [(__bridge id<MTLDevice>)m_device newBufferWithBytes:rec.pose->data()
+			                                                                length:rec.pose->size() * 16
+			                                                               options:MTLResourceStorageModeShared];
+			if (!b) continue;
+			b.label = @"HE foliage poses";
+			F.stores.push_back({ rec.store, rec.local, (void*)CFBridgingRetain(b), F.frame });
+			st = F.stores.end() - 1;
+		}
+		FoliageGpu::Layer L;
+		L.pose     = st->buf;
+		L.parent   = rec.parent;
+		L.slot0    = static_cast<uint32_t>(F.slots.size());
+		L.jobFirst = static_cast<uint32_t>(F.jobs.size());
+		L.jobCount = static_cast<uint32_t>(rec.jobs.size());
+		L.contributesAO = rec.contributesAO;
+		L.cam   = glm::vec4(rec.camera, rec.drawDistanceSq);
+		L.lod   = glm::vec4(rec.refScale, rec.parentYScale, float(rec.levels), 0.0f);
+		L.from0 = glm::vec4(rec.from[0], rec.from[1], rec.from[2], rec.from[3]);
+		L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
+		for (int k = 0; k < rec.levels; ++k)
+		{
+			const GpuMesh* gm = ResolveMesh(rec.mesh[k]);
+			FoliageGpu::Slot s;
+			s.mesh = rec.mesh[k]; s.material = rec.material[k];
+			s.layer = static_cast<uint32_t>(F.layers.size());
+			s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex();
+			s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
+			// The G-buffer draw: the loop's binds for its material, its instances and count in the camera cull.
+			DrawCall d;
+			d.meshAssetId = s.mesh; d.materialAssetId = s.material;
+			d.transform   = rec.parent;   // u.model: the plant's matrix is built in the vertex stage
+			d.entityId    = rec.entityId;
+			d.contributesAO = rec.contributesAO;
+			d.gpuArgs     = kFoliageGpuArgs + static_cast<int32_t>(F.slots.size());
+			F.gbDraws.recordDraw(std::move(d));
+			F.slots.push_back(s);
+		}
+		F.jobs.insert(F.jobs.end(), rec.jobs.begin(), rec.jobs.end());
+		F.layers.push_back(L);
+	}
+	// A store no walk drew for a while (re-scattered, deleted, out of range for good) gives its buffer back.
+	for (size_t i = 0; i < F.stores.size();)
+		if (F.frame - F.stores[i].usedFrame > 240)
+		{
+			eligible.erase(F.stores[i].store.get());
+			if (F.stores[i].buf) CFBridgingRelease(F.stores[i].buf);
+			F.stores.erase(F.stores.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+		else ++i;
+	if (F.jobs.empty()) return;
+
+	// The job table, once for the frame's culls: HeFolJob.
+	struct GJob { uint32_t first, count; int32_t level; uint32_t pad; uint32_t keep[8]; };
+	static_assert(sizeof(GJob) == 48, "HeFolJob is 48 bytes");
+	std::vector<GJob> gj(F.jobs.size());
+	for (size_t i = 0; i < F.jobs.size(); ++i)
+	{
+		const FoliageGpuJob& j = F.jobs[i];
+		gj[i] = { j.first, j.count, j.level, 0u, {} };
+		std::memcpy(gj[i].keep, j.keep, sizeof(gj[i].keep));
+	}
+	if (!UploadTransientBytes(gj.data(), gj.size() * sizeof(GJob), F.jobBuf, F.jobOff)) return;
+	F.active = true;
+	EncodeFoliageCull(cmdBufPtr, F.camera, 0, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, false,
+	                  "FoliageCameraCull");
+	static bool loggedOnce = false;
+	if (!loggedOnce)
+	{
+		loggedOnce = true;
+		HE_LOG_INFO(RHI, "MetalRenderer: foliage on the GPU (%zu layers, %zu buckets in range)", F.layers.size(), F.jobs.size());
+	}
+}
+
+bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, uint32_t site,
+                                      const std::vector<glm::mat4>& cullViewProj, bool shadow, const char* timerName)
+{
+	FoliageGpu& F = m_fol;
+	if (out.args) CFBridgingRelease(out.args);
+	out = FoliageGpu::Cull{};
+	if (!F.active || cullViewProj.empty() || F.slots.empty() || site > 1) return false;
+	if (cullViewProj.size() > 32)
+		HE_LOG_ERROR(RHI, "MetalRenderer: %zu views for one foliage cull, the ones past 32 draw no foliage", cullViewProj.size());
+	const uint32_t V = static_cast<uint32_t>(std::min<size_t>(cullViewProj.size(), 32));
+	const uint32_t S = static_cast<uint32_t>(F.slots.size());
+	const size_t   J = F.jobs.size();
+	HE_PROFILE_SCOPE_N("Metal::FoliageCull");
+
+	// Per job, the views its box meets (the CPU's test of a cluster's box), and per (view, slot) the most it can append.
+	std::vector<Frustum> fr;
+	fr.reserve(V);
+	for (uint32_t v = 0; v < V; ++v) fr.push_back(Frustum::fromViewProj(cullViewProj[v]));
+	std::vector<uint32_t> mask(J, 0u);
+	std::vector<uint64_t> cap(size_t(V) * S, 0);
+	for (const FoliageGpu::Layer& L : F.layers)
+		for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
+		{
+			const FoliageGpuJob& j = F.jobs[i];
+			if (shadow && !j.castsShadow) continue;
+			const bool always = !j.bounds.isValid();
+			for (uint32_t v = 0; v < V; ++v)
+			{
+				if (!always && !fr[v].intersects(j.bounds)) continue;
+				mask[i] |= 1u << v;
+				uint64_t* c = cap.data() + size_t(v) * S + L.slot0;
+				if (j.level >= 0) c[j.level] += j.keep[j.level];
+				else for (int k = 0; k < 8; ++k) if (j.levelMask & (1u << k)) c[k] += j.keep[k];
+			}
+		}
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	id<MTLBuffer> args = [device newBufferWithLength:size_t(V) * S * 20 options:MTLResourceStorageModeShared];
+	if (!args) return false;
+	uint32_t* a = static_cast<uint32_t*>(args.contents);
+	uint64_t total = 0;
+	for (uint32_t v = 0; v < V; ++v)
+		for (uint32_t s = 0; s < S; ++s, a += 5)
+		{
+			const FoliageGpu::Slot& sl = F.slots[s];
+			a[0] = sl.indexCount; a[1] = 0; a[2] = sl.firstIndex; a[3] = static_cast<uint32_t>(sl.baseVertex);
+			a[4] = static_cast<uint32_t>(total);
+			total += cap[size_t(v) * S + s];
+		}
+	if (total > 0xFFFFFFFFull / 16) return false;
+	// The list in buffers of its own, GPU-only, three in turn (frames in flight), as EncodeInstanceCull keeps them.
+	const size_t len = std::max<size_t>(size_t(total) * 16, 64);
+	const uint32_t slot = site * 3 + F.listSlot[site];
+	F.listSlot[site] = (F.listSlot[site] + 1) % 3;
+	void*& lb = F.listBuf[slot];
+	if (lb && F.listCap[slot] < len) { CFBridgingRelease(lb); lb = nullptr; }
+	if (!lb)
+	{
+		id<MTLBuffer> nb = [device newBufferWithLength:len + len / 4 options:MTLResourceStorageModePrivate];
+		if (!nb) return false;
+		nb.label = @"HE foliage cull list";
+		lb = (void*)CFBridgingRetain(nb);
+		F.listCap[slot] = len + len / 4;
+	}
+	void* maskBuf = nullptr; size_t maskOff = 0;
+	if (!UploadTransientBytes(mask.data(), mask.size() * sizeof(uint32_t), maskBuf, maskOff)) return false;
+
+	MTLComputePassDescriptor* cpd = [MTLComputePassDescriptor computePassDescriptor];
+	if (m_ft.stage && m_ft.sampleBuf)
+		if (@available(macOS 11.0, *))
+		{
+			const uint32_t t = ftBeginMulti(timerName);
+			if (t != kInvalidSlot)
+			{
+				MTLComputePassSampleBufferAttachmentDescriptor* sa = cpd.sampleBufferAttachments[0];
+				sa.sampleBuffer              = (__bridge id<MTLCounterSampleBuffer>)m_ft.sampleBuf;
+				sa.startOfEncoderSampleIndex = t;
+				sa.endOfEncoderSampleIndex   = t + 1;
+			}
+		}
+	id<MTLComputeCommandEncoder> ce = [(__bridge id<MTLCommandBuffer>)cmdBufPtr computeCommandEncoderWithDescriptor:cpd];
+	[ce setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_folCullPso];
+	[ce setBuffer:(__bridge id<MTLBuffer>)F.jobBuf offset:F.jobOff atIndex:1];
+	[ce setBuffer:(__bridge id<MTLBuffer>)maskBuf offset:maskOff atIndex:3];
+	[ce setBuffer:args offset:0 atIndex:4];
+	[ce setBuffer:(__bridge id<MTLBuffer>)lb offset:0 atIndex:5];
+	struct { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0, pad[3]; } gl;
+	static_assert(sizeof(gl) == 144, "HeFolLayer is 144 bytes");
+	for (const FoliageGpu::Layer& L : F.layers)
+	{
+		if (L.jobCount == 0) continue;
+		gl.parent = L.parent; gl.cam = L.cam; gl.lod = L.lod; gl.from0 = L.from0; gl.from1 = L.from1;
+		gl.slot0 = L.slot0; gl.pad[0] = gl.pad[1] = gl.pad[2] = 0;
+		const struct { uint32_t views, slots, jobBase, pad; } dims{ V, S, L.jobFirst, 0 };
+		[ce setBuffer:(__bridge id<MTLBuffer>)L.pose offset:0 atIndex:0];
+		[ce setBytes:&gl length:sizeof(gl) atIndex:2];
+		[ce setBytes:&dims length:sizeof(dims) atIndex:6];
+		[ce dispatchThreadgroups:MTLSizeMake(L.jobCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+	}
+	[ce endEncoding];
+
+	// HE_GPU_CULL_VERIFY: what the kernel appended per view and level against the same choice made here, plant by plant.
+	static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
+	if (verify)
+	{
+		std::vector<uint32_t> expect(size_t(V) * S, 0);
+		for (const FoliageGpu::Layer& L : F.layers)
+		{
+			const std::vector<glm::mat4>* local = nullptr;
+			for (const FoliageGpu::Store& st : F.stores) if (st.buf == L.pose) local = st.local;
+			if (!local) continue;
+			const int levels = static_cast<int>(L.lod.z);
+			for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
+			{
+				const FoliageGpuJob& j = F.jobs[i];
+				if (!mask[i]) continue;
+				uint32_t kept[8] = {};
+				if (j.level >= 0) kept[j.level] = j.keep[j.level];
+				else
+					for (uint32_t p = 0; p < j.count; ++p)
+					{
+						const glm::mat4& m = (*local)[j.first + p];
+						const glm::vec3 w = glm::vec3(L.parent * m[3]);
+						const float dx = w.x - L.cam.x, dz = w.z - L.cam.z, d2 = dx * dx + dz * dz;
+						if (d2 > L.cam.w) continue;
+						const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
+						int level = 0;
+						for (int k = 1; k < levels; ++k) if ((k < 4 ? L.from0[k] : L.from1[k - 4]) <= seen) level = k;
+						kept[level] += p < j.keep[level] ? 1u : 0u;
+					}
+				for (uint32_t v = 0; v < V; ++v)
+					if (mask[i] & (1u << v))
+						for (int k = 0; k < levels; ++k) expect[size_t(v) * S + L.slot0 + k] += kept[k];
+			}
+		}
+		const std::string label = timerName;
+		const uint32_t SS = S;
+		static uint64_t frames = 0;
+		const uint64_t frame = frames++;
+		[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) {
+			const uint32_t* r = static_cast<const uint32_t*>(args.contents);
+			for (uint32_t v = 0; v < V; ++v)
+			{
+				uint32_t got = 0, want = 0, off = 0;
+				for (uint32_t s = 0; s < SS; ++s)
+				{
+					const uint32_t g = r[(size_t(v) * SS + s) * 5 + 1], e = expect[size_t(v) * SS + s];
+					got += g; want += e; off += g > e ? g - e : e - g;
+				}
+				// The GPU's sqrt and matrix product may put a plant sitting on a boundary on the other side.
+				const bool bad = off > std::max<uint32_t>(4u, want / 10000u);
+				if (bad || frame % 120 == 0)
+					HE_LOG_INFO(RHI, "MetalRenderer: foliage cull frame %llu %s view %u: GPU %u, CPU %u, %u off by level%s",
+					            static_cast<unsigned long long>(frame), label.c_str(), v, got, want, off, bad ? "  MISMATCH" : "");
+			}
+		}];
+	}
+	out.args  = (void*)CFBridgingRetain(args);
+	out.list  = lb;
+	out.views = V;
+	return true;
+}
+
 void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, MetalDeferredFrame& out)
 {
 	if (!m_world || !m_gbufferPipeline || width <= 0 || height <= 0)
@@ -21564,7 +22146,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// A tile landscape is geometry too: with one, the pass runs for the ground alone.
 	const bool land = m_landscapeProvider && !m_landscapeFailed;
 	m_landscapeInGBuffer = false;
-	if (m_renderWorld.objects.empty() && !land) return;
+	if (m_renderWorld.objects.empty() && !land && !m_fol.active) return;
 
 	RefineObjectBounds();
 
@@ -21622,9 +22204,23 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	}
 	// The loop over one list of draws: the render graph's, then the GPU buckets' (DrawCall::gpuArgs: their instances and
 	// counts in the camera cull's list and arguments, everything else bound as for any draw of their material).
+	bool folCall = false;   // drawGBuffer(m_fol.gbDraws): the GPU foliage's draws (step 8), the foliage twins of the pipelines
 	auto drawGpuArgs = [&](const DrawCall& dc)
 	{
 		id<MTLRenderCommandEncoder> e = (__bridge id<MTLRenderCommandEncoder>)renderEncoder;
+		if (dc.gpuArgs >= kFoliageGpuArgs)
+		{
+			[e setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+			[e setVertexBuffer:(__bridge id<MTLBuffer>)m_fol.camera.list offset:0 atIndex:5];
+			[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+			               indexType:MTLIndexTypeUInt32
+			             indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+			       indexBufferOffset:0
+			          indirectBuffer:(__bridge id<MTLBuffer>)m_fol.camera.args
+			    indirectBufferOffset:size_t(dc.gpuArgs - kFoliageGpuArgs) * 20];
+			++m_counters.draws;
+			return;
+		}
 		const uint32_t B = camGpu.buckets, n = static_cast<uint32_t>(dc.gpuArgs);
 		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];   // the arguments carry the base vertex
 		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_cameraGpuOut offset:0 atIndex:5];
@@ -21739,7 +22335,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				}
 #endif
 			}
-			if (cMaterialPending) continue; // compiling: appears when its pipelines land
+			// Compiling: appears when its pipelines land. The GPU foliage needs only its G-buffer ones, which
+			// PrepareFoliageGpu built (its layer has no clusters to fall back on).
+			if (cMaterialPending && !(folCall && cMaterialPipelineGB)) continue;
 			u.pbr = glm::vec4(cMetallic, cRoughness, cOpacity, 0.0f);
 
 			bool meshWasResolved = false;
@@ -21945,14 +22543,16 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				cMaterialPipelineGBInst = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert,
 				                                                     bakedMetalVariant(m_contentManager, dc.materialAssetId),
 				                                                     /*blend=*/false, /*gbuffer=*/true,
-				                                                     /*instanced=*/true, &instPending);
+				                                                     /*instanced=*/true, folCall ? nullptr : &instPending,
+				                                                     false, false, /*foliage=*/folCall);
 				// Still compiling: this batch is not drawn, the next one asks again.
 				if (instPending) cMaterialGBInstTried = false;
 				if (m_bindlessMaterials && cMaterialPipelineGBInst)
 				{
 					bool pendBl = false;
 					cMaterialPipelineGBInstBl = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert, nullptr, false, true,
-					                                                       /*instanced=*/true, &pendBl, /*bindless=*/true);
+					                                                       /*instanced=*/true, &pendBl, /*bindless=*/true,
+					                                                       false, /*foliage=*/folCall);
 				}
 #endif
 			}
@@ -22031,6 +22631,13 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	{
 		HE_PROFILE_SCOPE_N("Metal::GBufferGpuBuckets");
 		drawGBuffer(camGpu.draws);
+	}
+	if (m_fol.active && m_fol.camera.args)
+	{
+		HE_PROFILE_SCOPE_N("Metal::GBufferFoliage");
+		folCall = true;
+		drawGBuffer(m_fol.gbDraws);
+		folCall = false;
 	}
 	// The tile landscape's ground, last (its own pipeline and depth state; nothing of this pass draws after it).
 	if (land && m_editorCamera.rvtSlot < 0) m_landscapeInGBuffer = EncodeLandscapeGBuffer(renderEncoder, viewProj);
@@ -22290,6 +22897,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// (RenderSceneImage: screenshots, thumbnails, RVT pages), which is asked for exactly because somebody wants the picture.
 		const bool sceneWork = isPrimary && (m_captureOnly || !(m_sceneHidden && m_viewportReqW > 0 && m_viewportReqH > 0));
 		m_cameraPrefixOnGpu = false;   // set below for this frame's scene work only
+		m_fol.active = false;          // likewise the GPU foliage (PrepareFoliageGpu)
 		if (sceneWork)
 		{
 			// Shadow cascades MUST be fit with the SAME aspect the scene pass uses
@@ -22316,6 +22924,9 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				// A pass that cannot take its GPU route after all hands the objects back (CameraPrefixToCpu).
 				m_cameraPrefixOnGpu = m_world && m_renderPath == HE::RenderPath::Deferred && EnsureDeferredPipelines()
 				                   && UpdateCameraGpuBuckets();
+				// Step 8: the foliage layers the walk handed to the GPU, and their camera cull (a compute encoder, before
+				// every pass that draws them).
+				if (m_world) PrepareFoliageGpu((__bridge void*)cmdBuf);
 			}
 			// A raw capture (RenderSceneImage with rawOutput: an RVT page, the far image's picture, a far-landscape tile) is the
 			// materials' unlit colour: no light reaches it, so the passes that only feed the lighting are skipped. An RVT driver

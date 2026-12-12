@@ -374,14 +374,17 @@ struct FoliageGpuJob {
     uint32_t first = 0, count = 0;   // FoliageStore::pose[first, first + count): one bucket
     int8_t   level = -1;             // the whole bucket's level, or -1: a straddler, tested plant by plant
     uint8_t  levelMask = 0;          // the levels its plants may take
-    bool     fresh = true;           // no remembered plant levels (the bucket was out of range): plain levels
     bool     castsShadow = false;    // within the layer's shadow distance (and the layer casts)
     HE::AABB bounds;                 // world box of its plants with the levels' reach; invalid = never culled
+    uint32_t keep[8] = {};           // per level: how many of the bucket's plants it draws (the first ones, keptOf)
 };
 
 struct FoliageGpuLayer {
     static constexpr int kLevels = 8;
     std::shared_ptr<const FoliageStore> store;
+    // The store's plants as the backend reads them (it does not see FoliageStore): poses and terrain-local matrices.
+    const std::vector<glm::uvec4>* pose  = nullptr;
+    const std::vector<glm::mat4>*  local = nullptr;
     glm::mat4 parent = glm::mat4(1.0f);   // world = parent * plant
     uint32_t  entityId = 0;
     bool      castsShadow = false, contributesAO = true;
