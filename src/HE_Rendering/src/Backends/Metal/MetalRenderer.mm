@@ -22324,6 +22324,13 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 		// captured state is by-value / shared_ptr so it outlives the renderer if it
 		// is destroyed with a frame still in flight (no use-after-free, no GPU drain).
 		// GPUStartTime/GPUEndTime give true GPU execution time, immune to vsync.
+		// A frame's start is clamped to the previous frame's end: a compute encoder at the head of the command buffer
+		// (the GPU cull, step 7) starts while the last frame still renders, and the overlap is not this frame's cost.
+		std::shared_ptr<std::atomic<double>> prevEnd = m_gpuPrevFrameEnd;
+		auto frameGpuStart = [prevEnd](double start, double end) {
+			const double p = prevEnd->exchange(end, std::memory_order_relaxed);
+			return p > start && p < end ? p : start;
+		};
 		if (detailed)
 		{
 			// Final pass (Present): the earlier 5 command buffers were committed +
@@ -22343,7 +22350,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
 				IRenderer::FrameGpuStats fs;
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0) fs.gpuFrameMs = (s1 - s0) * 1000.0;
 				const double toMs = shared->gpuTicksToMs.load(std::memory_order_relaxed);
 				if (toMs > 0.0 && count > 0)
@@ -22386,7 +22393,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<MetalGpuTimerShared> shared = m_gpuTimer;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0)
 				{
 					IRenderer::FrameGpuStats fs;
@@ -22403,7 +22410,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			std::shared_ptr<std::atomic<double>> sink = m_gpuFrameMs;
 			[cmdBuf addCompletedHandler:^(id<MTLCommandBuffer> cb)
 			{
-				const double s0 = fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1 = cb.GPUEndTime;
+				const double s1 = cb.GPUEndTime, s0 = frameGpuStart(fgFirstBuf ? fgFirstBuf.GPUStartTime : cb.GPUStartTime, s1);
 				if (s1 > s0) sink->store((s1 - s0) * 1000.0, std::memory_order_relaxed);
 			}];
 		}

@@ -58,11 +58,11 @@ Measured (scene d, editor, 3 alternating pairs, GPU shared with two simulator ga
 - `Metal::EncodeShadowMap` 5.4 vs 5.2 ms; `Metal::ShadowGpuBuckets` 1.3 ms on a rebuild only, `ShadowGpuCull`
   (encode) 0.04 ms. `Metal::ShadowPrepare` stays about 4.7 ms: the camera cull of the 100k prefix runs in the
   same parallel block, 7b removes it.
-- The whole-frame GPU timestamp reads about 85 vs 26 ms. It is a timing artefact: an empty one-thread compute
-  encoder at the head of the CPU path's command buffer gives the same 94 ms at unchanged fps (43.2 vs 43.4), and
-  the dispatch size does not move it (1, 10k, 100k, 300k threads all 82-84 ms). Per pass (detailed counters)
-  the shadow pass is 2.4 ms (CPU path) vs 3.6 ms (kernel included). Whole-frame GPU numbers with `HE_GPU_CULL=1`
-  are not comparable until the frame timer takes the first render encoder's start.
+- The whole-frame GPU timestamp first read about 85 vs 26 ms: an artefact. An empty one-thread compute encoder at
+  the head of the CPU path's command buffer gave the same 94 ms at unchanged fps (43.2 vs 43.4), and the dispatch
+  size did not move it (1 to 300k threads, 82-84 ms): the compute work starts while the last frame still renders.
+  The frame timer now clamps a frame's start to the previous frame's end; after that 23.9 / 23.7 ms (CPU path) vs
+  21.1 / 23.1 ms (`HE_GPU_CULL=1`). Per pass (detailed counters) the shadow pass is 2.4 vs 3.6 ms, kernel included.
 - Kernel output: own private buffers (three in turn). In the shared upload ring a GPU write made every later
   pass reading the same chunk wait on the kernel.
 

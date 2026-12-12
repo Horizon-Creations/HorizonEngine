@@ -595,6 +595,8 @@ private:
 	// thread), read by GetFrameGpuStats(). -1 = not measured. Vsync-immune.
 	std::shared_ptr<std::atomic<double>> m_gpuFrameMs =
 		std::make_shared<std::atomic<double>>(-1.0);
+	// The last primary frame's GPUEndTime (s): the next frame's whole-frame span starts no earlier.
+	std::shared_ptr<std::atomic<double>> m_gpuPrevFrameEnd = std::make_shared<std::atomic<double>>(0.0);
 
 	// ── Per-pass GPU timing (MTLCounterSampleBuffer, stage-boundary) ────────
 	// Lazily probed once; null if the device/driver can't sample counters, in
