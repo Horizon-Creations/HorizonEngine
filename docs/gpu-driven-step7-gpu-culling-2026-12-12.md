@@ -334,10 +334,11 @@ without a mask uses the plain depth twin. The mask pipeline reads {mvp, model} p
 writes two matrices per instance (`vertexShadowInstanced2` reads the first), Vulkan's already did. A masked section
 mesh reads its own argument entries (per view and section, count copied after the cull), as the camera buckets do.
 
-- Fir witness (game, `W.hescene`, 24 firs with masked twig sections), frame 650: Metal 48 of 48 casters on the GPU
-  (2 buckets, 0 on the CPU), Vulkan the same; no MISMATCH. Against the CPU path: Metal 1641 px above 8/255 (0.18 %),
-  max 134, single pixels along needle shadow edges (the kernel's `clips * model` rounds differently, as with masks
-  off); Vulkan 185 px above 8/255, max 40. Two CPU runs are bit-identical on both.
+- Fir witness (game, `W.hescene`, 24 firs with masked twig sections), frame 650: Metal and Vulkan 48 of 48 casters on
+  the GPU (2 buckets, 0 on the CPU), no MISMATCH. Isolated (both runs `HE_GPU_CULL=1`, only the masked casters moved
+  to the CPU list by a local switch): Metal 592 px above 8/255 (max 50), Vulkan 37 px (max 33), single pixels along
+  needle shadow edges; a repeated GPU run is bit-identical. Whole-path A/B (`HE_GPU_CULL` 0 vs 1, camera buckets
+  included): Metal 1641 px above 8/255 (max 134), Vulkan 185 px (max 40).
 - Scene d (Präsi palette, pinned view): Metal `EncodeShadowMap` 2.62 -> 0.57 ms CPU, `ShadowPrepare` 2.02 -> 0.08 ms,
   GPU shadow 37.1 / 37.4 ms; Vulkan shadow scope 0.44 ms CPU, GPU 37.4 ms. `ShadowMaskedFlags` (0.34 ms) still runs
   every frame: the flags decide the buckets.
