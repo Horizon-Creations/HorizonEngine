@@ -239,14 +239,33 @@ per-frame buffers and takes the CPU path.
 
 ## Acceptance: CPU cull + sort + draw-list (Metal)
 
-Scene d, detailed profile, median ms per frame, `HE_GPU_CULL=0` vs `=1`: ShadowPrepare 4.30 / 0.07, EncodeSSAO
-1.71 / 0.03, FrustumCuller::cull 0.13 / 0.002, CullCameraObjects::reuse 0.03 / 0.005, plus the two GPU cull
-encodes 0 / 0.036. Together 6.2 vs 0.15 ms: the 5x gate holds on Metal. Vulkan: not yet (see 7e).
+The plan names scene (a) (1M plants on the old single landscape). On this branch scene (a) draws nothing: the old
+landscape kind is no longer drawn since the one-system landscape (log: "a landscape of the old single kind"), the
+editor's conversion keeps no foliage (counters: 0 objects, 1 draw). Its cull cost was foliage clusters anyway, which
+the GPU cull does not take (step 18). Measured instead on scene (d), 100k static meshes, the scene the GPU cull is
+for, against the step 2 baseline (`docs/perf-audit/raw-gpu-driven-step2/d-after-1.summary.json`, taken with another
+editor holding the GPU; CPU scopes are what is compared). Median ms per frame, detailed capture, 150 frames:
+
+| scope | step 2 | `HE_GPU_CULL=0` | `=1` |
+|---|---|---|---|
+| Metal::ShadowPrepare | 5.19 | 4.40 | 0.07 |
+| RenderGraph::record | 4.77 | 1.59 | 0.00 |
+| Metal::EncodeSSAO | 2.73 | 1.78 | 0.03 |
+| FrustumCuller::cull + CullCameraObjects::reuse | 0.23 | 0.16 | 0.01 |
+| Metal::RefineBounds | 1.00 | 0.85 | 0.85 |
+| Metal::ShadowMaskedFlags | - | 0.31 | 0.32 |
+| ShadowInstanceMvp / Shadow+CameraGpuCull | 0.09 | 0 | 0.03 |
+| **sum** | **14.0** | **9.1** | **1.3** |
+
+10.6x below the step 2 baseline with the bounds refinement and the masked flags in (both still run: the GPU scene
+uploads the refined bounds). `RenderGraph::record` walks the CPU's sorted list, which holds no bucketed mesh any more.
+Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-Z on 0 x 16, Hi-Z off 1 x 16: noise.
 
 ## Handoff
 
 Next steps in order:
 1. Vulkan camera passes (G-buffer/forward, velocity, GI and SSAO pre-passes) on the GPU cull, then 7c/7d there;
    until then Vulkan's CPU gate does not hold. Metal is done (7a-7d, gate 6.2 -> 0.15 ms).
-2. GL 4.1: no compute and no indirect draws with base instance; stays on the CPU path (document in the PC gaps).
+2. GL 4.1 stays on the CPU path by plan (`docs/gpu-driven-analyse-2026-12-08.md` line 168: macOS-GL 4.1 and Software
+   keep RenderSorter/GeometryPass; no compute in 4.1).
 3. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after the backends match pixels and the CPU gate holds.
