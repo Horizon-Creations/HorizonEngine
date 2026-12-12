@@ -11831,22 +11831,23 @@ bool VulkanRenderer::ensureInstanceCull()
     if (m_instCullPipe) return true;
     static bool s_failed = false;   // a missing shader or feature logs once, not per frame
     if (s_failed) return false;
-    VkDescriptorSetLayoutBinding b[6]{};
-    for (uint32_t i = 0; i < 6; ++i)
+    VkDescriptorSetLayoutBinding b[8]{};   // 0-6 storage buffers (6: Hi-Z history), 7 the Hi-Z pyramid
+    for (uint32_t i = 0; i < 8; ++i)
     {
         b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorType = i == 7 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    slci.bindingCount = 6; slci.pBindings = b;
-    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(uint32_t) };
+    slci.bindingCount = 8; slci.pBindings = b;
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_instCullDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
     constexpr uint32_t kSets = 2 * kCullRings * k_maxFramesInFlight;   // shadow + camera, each ring per frame (lazily)
-    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kSets };
+    const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets },
+                                         { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets } };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
-    dpci.maxSets = kSets; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+    dpci.maxSets = kSets; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
     VkShaderModule cs = VK_NULL_HANDLE;
     bool ok = m_drawIndirectFirstInstance
            && vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_instCullDSL) == VK_SUCCESS
@@ -11877,9 +11878,11 @@ void VulkanRenderer::destroyInstanceCull()
     if (m_instCullPL)   { vkDestroyPipelineLayout(m_device, m_instCullPL, nullptr); m_instCullPL = VK_NULL_HANDLE; }
     if (m_instCullPool) { vkDestroyDescriptorPool(m_device, m_instCullPool, nullptr); m_instCullPool = VK_NULL_HANDLE; }
     if (m_instCullDSL)  { vkDestroyDescriptorSetLayout(m_device, m_instCullDSL, nullptr); m_instCullDSL = VK_NULL_HANDLE; }
+    destroyHiZ(/*pipeline=*/true);
     for (GpuCullBuckets* gc : { &m_shadowGpu, &m_cameraGpu })   // the sets went with the pool
     {
         destroyGiBuffer(gc->bucketBuf);
+        destroyGiBuffer(gc->vis);
         for (CullRing& r : gc->ring)
             for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
                 for (GiBuffer* x : { &r.args[f], &r.planes[f], &r.clips[f], &r.out[f] }) destroyGiBuffer(*x);
@@ -11889,7 +11892,7 @@ void VulkanRenderer::destroyInstanceCull()
 }
 
 bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
-                                        const std::vector<glm::mat4>& clips, const char* what, int ring)
+                                        const std::vector<glm::mat4>& clips, const char* what, int ring, uint32_t mode)
 {
     const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
     const uint32_t V = static_cast<uint32_t>(cullViewProj.size()), B = gc.buckets;
@@ -11897,7 +11900,8 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
     if (ring < 0 || ring >= kCullRings) return false;
     CullRing& rg = gc.ring[ring];
     if (!ensureInstanceCull() || !gc.bucketBuf.buf || B == 0 || V == 0 || nPrefix == 0 || clips.size() != size_t(V) * 2
-        || rg.serial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf)
+        || rg.serial == m_submitSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || !m_geoV.buf || !m_geoI.buf
+        || (mode != 0 && (V != 1 || !gc.vis.buf)) || (mode == 2 && !m_hiz.pyr.view) || !m_whiteAlbedoView)
         return false;
     if (!rg.set[f])
     {
@@ -11915,10 +11919,12 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
         {
             uint32_t got = 0;
             for (uint32_t b = 0; b < rg.expectB[f]; ++b) got += r[(size_t(v) * rg.expectB[f] + b) * 5 + 1];
-            if (got != rg.expect[f][v] || rg.expectFrame[f] % 120 < 2)
+            // A Hi-Z cull drops what is hidden: fewer than the CPU's frustum count is right, more is wrong.
+            const bool bad = rg.expectMode[f] != 0 ? got > rg.expect[f][v] : got != rg.expect[f][v];
+            if (bad || rg.expectFrame[f] % 120 < 2)
                 HE_LOG_INFO(RHI, "VulkanRenderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
                             static_cast<unsigned long long>(rg.expectFrame[f]), what, v, got, rg.expect[f][v],
-                            got == rg.expect[f][v] ? "" : "  MISMATCH");
+                            bad ? "  MISMATCH" : "");
         }
     }
     const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
@@ -11951,33 +11957,40 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
         || !uploadGiBuffer(rg.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
         || !uploadGiBuffer(rg.clips[f], clips.data(), clips.size() * sizeof(glm::mat4)))
         return false;
-    const VkDescriptorBufferInfo bi[6] = {
+    // Mode 0 never touches bindings 6/7; they still need something valid (the bucket list, the white texture).
+    const VkDescriptorBufferInfo bi[7] = {
         { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE },
         { gc.bucketBuf.buf, 0, VK_WHOLE_SIZE }, { rg.planes[f].buf, 0, VK_WHOLE_SIZE },
         { rg.args[f].buf, 0, VK_WHOLE_SIZE },   { rg.out[f].buf, 0, VK_WHOLE_SIZE },
-        { rg.clips[f].buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet w[6]{};
-    for (uint32_t i = 0; i < 6; ++i)
+        { rg.clips[f].buf, 0, VK_WHOLE_SIZE },  { mode != 0 ? gc.vis.buf : gc.bucketBuf.buf, 0, VK_WHOLE_SIZE } };
+    const VkDescriptorImageInfo ii = mode == 2
+        ? VkDescriptorImageInfo{ m_shadowSampler, m_hiz.pyr.view, VK_IMAGE_LAYOUT_GENERAL }
+        : VkDescriptorImageInfo{ m_shadowSampler, m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w[8]{};
+    for (uint32_t i = 0; i < 8; ++i)
     {
         w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         w[i].dstSet = rg.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
+        w[i].descriptorType = i == 7 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (i == 7) w[i].pImageInfo = &ii; else w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(m_device, 6, w, 0, nullptr);
-    const uint32_t dims[3] = { nPrefix, B, V };
+    vkUpdateDescriptorSets(m_device, 8, w, 0, nullptr);
+    const uint32_t dims[7] = { nPrefix, B, V, mode, m_hiz.w, m_hiz.h, std::max(m_hiz.levels, 1u) };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_instCullPL, 0, 1, &rg.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_instCullPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
     vkCmdDispatch(cmd, (nPrefix + 63) / 64, 1, 1);
-    // The lists and counts feed the indirect draws and their instance-rate attributes.
+    // The lists and counts feed the indirect draws and their instance-rate attributes; the Hi-Z history the next cull.
     VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+                     | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT
+                         | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
     if (verify)
     {
-        rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++;
+        rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++; rg.expectMode[f] = mode;
         std::vector<uint8_t> vis;
         for (uint32_t v = 0; v < V; ++v)
         {
@@ -12089,9 +12102,203 @@ bool VulkanRenderer::cullCameraRing(VkCommandBuffer cmd, int ring, const glm::ma
         || m_cameraGpu.bucketOf.size() != m_renderWorld.meshObjectCount)
         return false;
     HE_PROFILE_SCOPE_N("Vk::CameraGpuCull");
+    // Step 7d on the scene ring only: velocity, GI and the pre-passes stay frustum-only (their depth test hides the extras).
+    const bool hiz = ring == 0 && encodeCameraHiZ(cmd, c0);
     // The CPU culls the camera with projection * view (cullCameraObjects); the pass rasterises with its own matrices.
     return encodeInstanceCull(cmd, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-                              { c0, c1 }, what, ring);
+                              { c0, c1 }, hiz ? "camera (Hi-Z)" : what, ring, hiz ? 2u : 0u);
+}
+
+void VulkanRenderer::destroyHiZ(bool pipeline)
+{
+    if (m_hiz.w || m_hiz.pyr.img) vkDeviceWaitIdle(m_device);   // a resize or the switch off: rare, the frames in flight read it
+    for (VkImageView& v : m_hiz.mips) if (v) { vkDestroyImageView(m_device, v, nullptr); v = VK_NULL_HANDLE; }
+    if (m_hiz.fb) vkDestroyFramebuffer(m_device, m_hiz.fb, nullptr);
+    for (GiImage* g : { &m_hiz.depth, &m_hiz.pyr })
+    {
+        if (g->view) vkDestroyImageView(m_device, g->view, nullptr);
+        if (g->img)  vkDestroyImage(m_device, g->img, nullptr);
+        if (g->mem)  vkFreeMemory(m_device, g->mem, nullptr);
+    }
+    if (m_hizPool) vkResetDescriptorPool(m_device, m_hizPool, 0);
+    m_hiz = HiZ{};
+    if (!pipeline) return;
+    if (m_hizPipe) { vkDestroyPipeline(m_device, m_hizPipe, nullptr); m_hizPipe = VK_NULL_HANDLE; }
+    if (m_hizPL)   { vkDestroyPipelineLayout(m_device, m_hizPL, nullptr); m_hizPL = VK_NULL_HANDLE; }
+    if (m_hizPool) { vkDestroyDescriptorPool(m_device, m_hizPool, nullptr); m_hizPool = VK_NULL_HANDLE; }
+    if (m_hizDSL)  { vkDestroyDescriptorSetLayout(m_device, m_hizDSL, nullptr); m_hizDSL = VK_NULL_HANDLE; }
+}
+
+bool VulkanRenderer::encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster)
+{
+    GpuCullBuckets& gc = m_cameraGpu;
+    const uint32_t w = m_sceneW, h = m_sceneH;
+    if (!m_occlusionGpu || !m_camDepthInstancedPipeline || !m_shadowPass || !m_shadowSampler || w == 0 || h == 0)
+    {
+        if (m_hiz.w) destroyHiZ(false);
+        return false;
+    }
+    if (!m_hizPipe)
+    {
+        static bool s_failed = false;
+        if (s_failed) return false;
+        VkDescriptorSetLayoutBinding b[2]{};
+        b[0] = { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        b[1] = { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        slci.bindingCount = 2; slci.pBindings = b;
+        const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(uint32_t) };
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_hizDSL; plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        const VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 16 } };
+        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        dpci.maxSets = 16; dpci.poolSizeCount = 2; dpci.pPoolSizes = ps;
+        VkShaderModule cs = VK_NULL_HANDLE;
+        bool ok = vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_hizDSL) == VK_SUCCESS
+               && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_hizPL) == VK_SUCCESS
+               && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_hizPool) == VK_SUCCESS
+               && (cs = loadShaderModule("hiz_reduce.comp.spv")) != VK_NULL_HANDLE;
+        if (ok)
+        {
+            VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+            cpi.layout = m_hizPL;
+            ok = createComputePipelines(1, &cpi, nullptr, &m_hizPipe) == VK_SUCCESS;
+            vkDestroyShaderModule(m_device, cs, nullptr);
+        }
+        if (!ok)
+        {
+            s_failed = true;
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: Hi-Z pipeline failed (hiz_reduce.comp.spv), occlusion stays off on the GPU path");
+            destroyHiZ(true);
+            return false;
+        }
+    }
+    if (m_hiz.w != w || m_hiz.h != h)
+    {
+        destroyHiZ(false);
+        uint32_t levels = 1;
+        while ((std::max(w, h) >> levels) > 0 && levels < 16) ++levels;
+        auto makeImg = [&](VkFormat fmt, uint32_t mips, VkImageUsageFlags usage, VkImageAspectFlags aspect, GiImage& out) {
+            VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+            ici.imageType = VK_IMAGE_TYPE_2D; ici.format = fmt; ici.extent = { w, h, 1 }; ici.mipLevels = mips;
+            ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+            ici.usage = usage; ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            if (vkCreateImage(m_device, &ici, nullptr, &out.img) != VK_SUCCESS) return false;
+            VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, out.img, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            if (vkAllocateMemory(m_device, &mai, nullptr, &out.mem) != VK_SUCCESS) return false;
+            vkBindImageMemory(m_device, out.img, out.mem, 0);
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = out.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = fmt;
+            vci.subresourceRange = { aspect, 0, mips, 0, 1 };
+            return vkCreateImageView(m_device, &vci, nullptr, &out.view) == VK_SUCCESS;
+        };
+        bool ok = makeImg(m_depthFormat, 1, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_DEPTH_BIT, m_hiz.depth)
+               && makeImg(VK_FORMAT_R32_SFLOAT, levels, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, m_hiz.pyr);
+        for (uint32_t l = 0; ok && l < levels; ++l)
+        {
+            VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+            vci.image = m_hiz.pyr.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = VK_FORMAT_R32_SFLOAT;
+            vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, l, 1, 0, 1 };
+            ok = vkCreateImageView(m_device, &vci, nullptr, &m_hiz.mips[l]) == VK_SUCCESS;
+        }
+        if (ok)
+        {
+            VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+            fci.renderPass = m_shadowPass;   // depth-only, m_depthFormat, final layout SHADER_READ_ONLY (as the decal depth)
+            fci.attachmentCount = 1; fci.pAttachments = &m_hiz.depth.view; fci.width = w; fci.height = h; fci.layers = 1;
+            ok = vkCreateFramebuffer(m_device, &fci, nullptr, &m_hiz.fb) == VK_SUCCESS;
+        }
+        // One set per level, fixed for the pyramid's life: level 0 reads the depth, level l the level above.
+        std::vector<VkDescriptorSetLayout> layouts(levels, m_hizDSL);
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_hizPool; dsai.descriptorSetCount = levels; dsai.pSetLayouts = layouts.data();
+        ok = ok && vkAllocateDescriptorSets(m_device, &dsai, m_hiz.sets) == VK_SUCCESS;
+        for (uint32_t l = 0; ok && l < levels; ++l)
+        {
+            const VkDescriptorImageInfo src = l == 0
+                ? VkDescriptorImageInfo{ m_shadowSampler, m_hiz.depth.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }
+                : VkDescriptorImageInfo{ m_shadowSampler, m_hiz.mips[l - 1], VK_IMAGE_LAYOUT_GENERAL };
+            const VkDescriptorImageInfo dst{ VK_NULL_HANDLE, m_hiz.mips[l], VK_IMAGE_LAYOUT_GENERAL };
+            VkWriteDescriptorSet wr[2]{ { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET }, { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET } };
+            wr[0].dstSet = m_hiz.sets[l]; wr[0].dstBinding = 0; wr[0].descriptorCount = 1;
+            wr[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wr[0].pImageInfo = &src;
+            wr[1].dstSet = m_hiz.sets[l]; wr[1].dstBinding = 1; wr[1].descriptorCount = 1;
+            wr[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wr[1].pImageInfo = &dst;
+            vkUpdateDescriptorSets(m_device, 2, wr, 0, nullptr);
+        }
+        if (!ok)
+        {
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: Hi-Z target creation failed");
+            destroyHiZ(false);
+            return false;
+        }
+        m_hiz.w = w; m_hiz.h = h; m_hiz.levels = levels;
+    }
+    const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
+    if (gc.visFor != gc.bucketBuf.buf || gc.vis.size < VkDeviceSize(nPrefix) * 4)
+    {
+        // No history: phase 1 draws nothing, phase 2 tests everything. The frames in flight keep the old buffer.
+        const std::vector<uint32_t> zero(std::max<uint32_t>(nPrefix, 1), 0u);
+        if (!uploadGiBuffer(gc.vis, zero.data(), zero.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, /*fresh=*/true))
+            return false;
+        gc.visFor = gc.bucketBuf.buf;
+    }
+
+    // Phase 1: last frame's visible, depth only, with this frame's transforms (an object that moved occludes where it is).
+    if (!encodeInstanceCull(cmd, gc, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, { raster, glm::mat4(1.0f) },
+                            "Hi-Z phase 1", /*ring=*/4, /*mode=*/1))
+        return false;
+    // The previous frame's pyramid build may still read the depth image (write after read).
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0,
+                         0, nullptr, 0, nullptr, 0, nullptr);
+    VkClearValue clear{};
+    clear.depthStencil = { 0.0f, 0 };   // reversed-Z far
+    VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+    rpbi.renderPass = m_shadowPass; rpbi.framebuffer = m_hiz.fb; rpbi.renderArea.extent = { w, h };
+    rpbi.clearValueCount = 1; rpbi.pClearValues = &clear;
+    vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport vp{ 0.0f, 0.0f, float(w), float(h), 0.0f, 1.0f };
+    const VkRect2D   sc{ { 0, 0 }, { w, h } };
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_camDepthInstancedPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);   // the shadow twin's bias is dynamic; occluders are exact
+    drawCameraBuckets(cmd, 4, m_camDepthInstancedPipeline);
+    vkCmdEndRenderPass(cmd);
+
+    // The pyramid: level 0 the depth, each level the farthest of the 2 x 2 above it; serial, each reads the one before.
+    VkImageMemoryBarrier ib{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER };
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = m_hiz.pyr.img; ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, m_hiz.levels, 0, 1 };
+    ib.oldLayout = m_hiz.general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcAccessMask = VK_ACCESS_SHADER_READ_BIT; ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    VkMemoryBarrier depthDone{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    depthDone.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; depthDone.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &depthDone, 0, nullptr, 1, &ib);
+    m_hiz.general = true;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hizPipe);
+    VkMemoryBarrier lvl{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    lvl.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT; lvl.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    for (uint32_t l = 0; l < m_hiz.levels; ++l)
+    {
+        const uint32_t copy = l == 0 ? 1u : 0u;
+        const uint32_t lw = std::max(w >> l, 1u), lh = std::max(h >> l, 1u);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_hizPL, 0, 1, &m_hiz.sets[l], 0, nullptr);
+        vkCmdPushConstants(cmd, m_hizPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(copy), &copy);
+        vkCmdDispatch(cmd, (lw + 7) / 8, (lh + 7) / 8, 1);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                             1, &lvl, 0, nullptr, 0, nullptr);
+    }
+    return true;
 }
 
 bool VulkanRenderer::drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly)

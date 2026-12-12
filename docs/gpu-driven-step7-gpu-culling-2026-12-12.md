@@ -258,11 +258,35 @@ camera cull leaves them out (`FrameCull::cullCamera(..., first, extra)`, variant
 A pass that cannot take its route calls `cameraPrefixToCpu()`. Non-HDR frames, previews and captures keep the CPU path.
 Verified (game witness, Vulkan, `HE_GPU_CULL_VERIFY=1`): camera and SSAO counts equal the CPU's (463 of 600), no
 MISMATCH; GPU vs CPU deferred 1102 px, max 35; forward 1303 px, max 45; GPU vs GPU 4 px, max 1 and CPU vs CPU 0 px.
-The pixels over 8 are single silhouette pixels (crops looked at): the GPU makes clip * model in its own float order.
-Measured scene d (cpu/gpu p50 ms, two runs each): `HE_GPU_CULL=0` 15.23 / 15.18, `=1` 15.97 / 15.97. The CPU work
-drops (detailed: Scene 13.9 -> 3.5, SSAO 7.8 -> 0.07, GBuffer 1.7 -> 0, record 1.5 -> 0, cull 0.28 -> 0.005) but
-the frame is GPU-bound and waits (WaitFrame 10.8 ms); GPU +0.8 ms: Shadow 0.02 -> 0.28 (100k x 3 views culled
-every frame for few casters), GBuffer +0.22, Scene +0.26, SSAO +0.01. Not done on Vulkan: 7d (Hi-Z).
+Per pass (a temporary hook handed one ring back, which hands every later pass back too; removed): SSAO pre-pass on
+the CPU = 0 px, so nothing before it differs; scene ring on the CPU (SSAO still GPU) = 763 px, max 8: the SSAO
+pre-pass's share; the rest (max 35) is the scene pass. Velocity on the CPU (`HE_TAA_STATICVEL=0`, both sides) still
+1112 px. Both passes draw the same instances (counts equal); the diffs are not on geometric edges (local gradient at
+the diffs = random pixels). Likely, not proven: the per-instance matrix made on the GPU rounds differently from the
+CPU's, which moves depth by ULPs and flips shadow/AO comparisons; the order of instances in a bucket (atomics) also
+differs from the CPU's sorted order. Metal's reference noise for the same switch was 520 px, max 17.
+Measured scene d (cpu/gpu p50 ms, two runs each, consistent): `HE_GPU_CULL=0` 15.23 / 15.18, `=1` 15.97 / 15.97, i.e.
+**on Vulkan `HE_GPU_CULL=1` is a net frame-time loss in scene d (64.5 -> 62.3 fps)**: the frame is GPU-bound. The
+CPU work drops (detailed: Scene 13.9 -> 3.5, SSAO 7.8 -> 0.07, GBuffer 1.7 -> 0, record 1.5 -> 0, cull 0.28 -> 0.005)
+and the CPU waits instead (WaitFrame 10.8 ms). GPU +0.8 ms (detailed, one run each): Shadow 0.02 -> 0.28, GBuffer
++0.22, Scene +0.26, SSAO +0.01; with the shadow pass alone back on the CPU (temporary hook, one run) the frame GPU
+was 15.94 -> 15.72, so the shadow cull is about 0.2 ms of it, the rest the indirect draws of the camera passes.
+
+## 7d on Vulkan: two-phase Hi-Z
+
+Metal's scheme (above), switch `OcclusionCulling` (`SetOcclusionCullingSettings`, new on Vulkan; there is no CPU
+`OcclusionCuller` there, the objects past the prefix stay frustum-only). `encodeCameraHiZ`, from `cullCameraRing` for
+ring 0 only: phase 1 = `inst_cull.comp` mode 1 on ring 4, drawn depth-only with `m_camDepthInstancedPipeline` into
+`m_hiz.depth` (`m_shadowPass`, clear 0); the pyramid `m_hiz.pyr` (R32F, full chain, kept in GENERAL) by
+`hiz_reduce.comp` (copy, then 2 x 2 + odd edge min per level, one fixed descriptor set per level, a barrier between
+levels); ring 0 culls with mode 2 against it and writes `vis` (host-visible, reset with a fresh buffer whenever the
+bucket list is rebuilt). Mode 0 binds the bucket list and the white texture as dummies. Verify: mode 1/2 MISMATCH
+only when the GPU counts more than the CPU's frustum.
+Verified (game witness, Vulkan, `HE_GPU_CULL=1 HE_GPU_CULL_VERIFY=1`, Hi-Z on vs off): `W.hescene.occ` 32 of 464
+culled by Hi-Z, 14 px differ, max 1; `W.hescene.builtin` none culled, 54 px, max 6, deterministic (two runs on:
+0 px); no MISMATCH. With `HE_GPU_CULL=0` the switch changes nothing (0 px).
+Measured scene d (nothing occluded, cpu/gpu p50 ms, two interleaved runs each): off 15.97 / 15.97, on 16.19 / 16.19:
++0.22 ms GPU for the occluder depth pass and the pyramid at 2560 x 1440.
 
 ## Acceptance: CPU cull + sort + draw-list (Metal)
 
@@ -291,8 +315,9 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 ## Handoff
 
 Next steps in order:
-1. 7d (Hi-Z) on Vulkan. Vulkan 7a-7c are done (shadow incl. local layers, every camera pass); its GPU cost
-   (+0.8 ms in scene d, mostly the shadow cull of 100k instances) is the thing to cut next. Metal is done (7a-7d).
+1. Vulkan 7a-7d are done (shadow incl. local layers, every camera pass, Hi-Z); Metal is done (7a-7d). On Vulkan the
+   GPU route costs +0.8 ms GPU in scene d (about 0.2 the shadow cull, the rest the camera passes' indirect draws) and
+   is a net loss there while the frame is GPU-bound: cut that before `HE_GPU_CULL=1` becomes Vulkan's default.
 2. GL 4.1 stays on the CPU path by plan (`docs/gpu-driven-analyse-2026-12-08.md` line 168: macOS-GL 4.1 and Software
    keep RenderSorter/GeometryPass; no compute in 4.1).
 3. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after the backends match pixels and the CPU gate holds.

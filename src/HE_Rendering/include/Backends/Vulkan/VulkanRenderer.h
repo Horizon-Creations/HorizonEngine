@@ -81,6 +81,8 @@ public:
 	// Cascaded shadow maps (project ShadowSettings) + the per-cascade debug
 	// tint — the same contract GL, Metal, D3D11 and D3D12 honour.
 	void SetShadowSettings(const ShadowSettings& s) override;
+	// Vulkan has no CPU OcclusionCuller: the switch drives the GPU Hi-Z test of the bucketed static meshes (step 7d).
+	void SetOcclusionCullingSettings(const OcclusionCullingSettings& s) override { m_occlusionGpu = s.enabled; }
 	void SetShadowDebug(bool on) override;
 
 	// Editor material/mesh hot-reload: drop the cached override-material texture / mesh GPU
@@ -2144,8 +2146,10 @@ private:
 		std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: the CPU's count per view when the slot was recorded
 		uint32_t        expectB[2] = {};
 		uint64_t        expectFrame[2] = {};
+		uint32_t        expectMode[2] = {};  // a Hi-Z cull (mode 1/2) may count fewer than the CPU frustum, never more
 	};
-	static constexpr int kCullRings = 4;   // camera: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth
+	// camera: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth, 4 Hi-Z occluders (step 7d)
+	static constexpr int kCullRings = 5;
 	struct GpuCullBuckets
 	{
 		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, bucketRep, cpuPrefix;
@@ -2153,6 +2157,8 @@ private:
 		bool     masked  = false;
 		uint64_t keptWalk = ~0ull;            // the walk the buckets were last checked for
 		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
+		GiBuffer vis;                         // step 7d: per prefix object, visible after the last Hi-Z test
+		VkBuffer visFor = VK_NULL_HANDLE;     // the bucketBuf vis was reset for (a rebuilt list starts without history)
 		CullRing ring[kCullRings];
 	};
 	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
@@ -2170,8 +2176,28 @@ private:
 	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
 	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
 	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
+	// mode (inst_cull.comp): 0 frustum, 1 the Hi-Z occluders, 2 frustum and the pyramid (m_hiz).
 	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
-	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0);
+	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0, uint32_t mode = 0);
+	// Step 7d: two-phase Hi-Z for the scene ring (Metal's EncodeCameraHiZ): last frame's visible big boxes drawn
+	// depth-only into m_hiz.depth (ring 4), the pyramid built from it; true: ring 0 may cull with mode 2.
+	struct HiZ
+	{
+		GiImage       depth, pyr;
+		VkImageView   mips[16] = {};
+		VkDescriptorSet sets[16] = {};        // level l: source (depth / level l-1), destination level l
+		VkFramebuffer fb = VK_NULL_HANDLE;
+		uint32_t      w = 0, h = 0, levels = 0;
+		bool          general = false;        // the pyramid has left UNDEFINED
+	};
+	HiZ                   m_hiz;
+	bool                  m_occlusionGpu = false;
+	VkDescriptorSetLayout m_hizDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_hizPL   = VK_NULL_HANDLE;
+	VkPipeline            m_hizPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_hizPool = VK_NULL_HANDLE;
+	bool encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster);
+	void destroyHiZ(bool pipeline);
 	bool updateCameraGpuBuckets();
 	void cameraPrefixToCpu();
 	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.

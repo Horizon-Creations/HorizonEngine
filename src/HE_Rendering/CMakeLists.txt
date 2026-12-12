@@ -202,7 +202,7 @@ if(HE_VULKAN_ENABLED)
                       debug_line.vert debug_line.frag
                       ssao_pos.vert ssao_pos_instanced.vert ssao_pos.frag ssao.frag ssao_blur.frag
                       gi_gbuf.vert gi_gbuf_instanced.vert gi_gbuf.frag gi_temporal.frag gi_atrous.frag
-                      gi_shadow.comp gi_probe.comp fsr_reactive.comp inst_cull.comp
+                      gi_shadow.comp gi_probe.comp fsr_reactive.comp inst_cull.comp hiz_reduce.comp
                       gi_shadow_hw.comp gi_probe_hw.comp
                       gi_refl.comp gi_refl_hw.comp gi_refl_blur.frag gi_refl_mix.frag
                       skinned.vert

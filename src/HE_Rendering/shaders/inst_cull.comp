@@ -23,8 +23,48 @@ layout(std430, set = 0, binding = 2) readonly buffer Planes    { vec4 planes[]; 
 layout(std430, set = 0, binding = 3) buffer Args               { uint args[]; };
 layout(std430, set = 0, binding = 4) writeonly buffer Out      { mat4 outMat[]; };
 layout(std430, set = 0, binding = 5) readonly buffer Clips     { mat4 clips[]; };    // two per view
+// Step 7d (camera ring only): per prefix object, visible after last frame's Hi-Z test; the pyramid (farthest =
+// smallest reversed-Z depth per texel, level 0 the depth pass itself). Modes other than 0 bind them for real.
+layout(std430, set = 0, binding = 6) buffer Vis                { uint vis[]; };
+layout(set = 0, binding = 7) uniform sampler2D hiz;
 
-layout(push_constant) uniform Dims { uint instances; uint buckets; uint views; } dims;
+// mode 0: frustum. 1: the occluders of the pyramid (visible last frame, bounds known, at least a twentieth of the
+// screen). 2: frustum and the pyramid; writes vis for next frame's mode 1. Modes 1/2 have one view.
+layout(push_constant) uniform Dims { uint instances; uint buckets; uint views; uint mode; uint hizW; uint hizH; uint hizLevels; } dims;
+
+// The box's corners in clip space: false when one lies behind the eye (the box then counts as the whole screen).
+bool screenRect(vec3 lo, vec3 hi, mat4 vp, out vec2 nlo, out vec2 nhi, out float zNear)
+{
+    nlo = vec2(1e30); nhi = vec2(-1e30); zNear = 0.0;
+    for (uint k = 0u; k < 8u; ++k)
+    {
+        const vec4 p = vp * vec4((k & 1u) != 0u ? hi.x : lo.x, (k & 2u) != 0u ? hi.y : lo.y, (k & 4u) != 0u ? hi.z : lo.z, 1.0);
+        if (p.w <= 1e-5) return false;
+        const vec3 n = p.xyz / p.w;
+        nlo = min(nlo, n.xy); nhi = max(nhi, n.xy); zNear = max(zNear, n.z);
+    }
+    return true;
+}
+
+// Metal's heHizVisible: the box's nearest depth against the pyramid's farthest over its screen rectangle (one pixel of
+// margin, as OcclusionCuller keeps), at the level where the rectangle spans at most 2 x 2 texels. Vulkan clip y is down.
+bool hizVisible(vec3 lo, vec3 hi, mat4 vp)
+{
+    vec2 nlo, nhi; float zNear;
+    if (!screenRect(lo, hi, vp, nlo, nhi, zNear)) return true;
+    const vec2 size = vec2(float(dims.hizW), float(dims.hizH));
+    const vec2 p0 = clamp((nlo * 0.5 + 0.5) * size - 1.0, vec2(0.0), size);
+    const vec2 p1 = clamp((nhi * 0.5 + 0.5) * size + 1.0, vec2(0.0), size);
+    const float ext = max(p1.x - p0.x, p1.y - p0.y);
+    const uint  L   = min(ext <= 1.0 ? 0u : uint(ceil(log2(ext))), dims.hizLevels - 1u);
+    const uvec2 dim = uvec2(max(dims.hizW >> L, 1u), max(dims.hizH >> L, 1u));
+    const uvec2 t0  = min(uvec2(p0) >> L, dim - 1u);
+    const uvec2 t1  = min(uvec2(min(p1, size - 1.0)) >> L, dim - 1u);
+    float farthest = 1.0;
+    for (uint y = t0.y; y <= t1.y; ++y)
+        for (uint x = t0.x; x <= t1.x; ++x) farthest = min(farthest, texelFetch(hiz, ivec2(x, y), int(L)).r);
+    return zNear >= farthest;
+}
 
 void main()
 {
@@ -46,6 +86,23 @@ void main()
         {
             const vec4 pl = planes[v * 6u + p];
             if (dot(pl.xyz, c) + pl.w < -dot(e, abs(pl.xyz))) { inside = false; break; }
+        }
+        if (inside && dims.mode == 1u)
+        {
+            vec2 nlo, nhi; float zNear;
+            const vec2 size = vec2(float(dims.hizW), float(dims.hizH));
+            float ext = max(size.x, size.y);
+            if (screenRect(lo, hi, clips[v * 2u], nlo, nhi, zNear))
+            {
+                const vec2 e2 = (clamp(nhi, -1.0, 1.0) - clamp(nlo, -1.0, 1.0)) * 0.5 * size;
+                ext = max(e2.x, e2.y);
+            }
+            inside = vis[i] != 0u && tested && ext >= 0.05 * max(size.x, size.y);
+        }
+        if (dims.mode == 2u)
+        {
+            if (inside && tested && !hizVisible(lo, hi, clips[v * 2u])) inside = false;
+            vis[i] = inside ? 1u : 0u;
         }
         if (!inside) continue;
         if (!haveModel)
