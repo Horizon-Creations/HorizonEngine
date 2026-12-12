@@ -2170,6 +2170,10 @@ private:
 		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
 		std::vector<SecArgs> secArgs;
 		GiBuffer secBuf[2];
+		// Shadow buckets: a Masked caster's bucket (mesh, materials, params; bucketRep its object) draws through its
+		// material's mask pipeline over the same {mvp, model} list; a masked section mesh reads secArgs from bucketSecFirst.
+		std::vector<uint8_t>  bucketMasked;
+		std::vector<uint32_t> bucketSecFirst;
 	};
 	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
 	// Step 7e camera: the bucketed static meshes are drawn from the GPU cull by every camera pass this frame; the CPU

@@ -819,6 +819,7 @@ private:
 	// Instanced twin (vertexShadowInstanced: one lightVP*model per instance at
 	// buffer 5). Optional — null sends every same-mesh run through the loop.
 	void* m_shadowInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
+	void* m_shadowInstancedPipeline2 = nullptr;   // the same reading {mvp, model} per instance (a cull with masked buckets)
 	// GPU-driven casters (gpu-driven step 7, HE_GPU_CULL=1): the cull kernel over the GPU scene table, which writes the
 	// instanced pipeline's mvp lists per mesh bucket and their indirect arguments. Null = the CPU cull for everything.
 	void* m_instanceCullPso     = nullptr; // id<MTLComputePipelineState>, shadowCullKernel
@@ -865,6 +866,10 @@ private:
 		CommandBuffer draws;
 		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
 		std::vector<SecArgs> secArgs;
+		// Shadow buckets: a Masked caster's bucket (mesh, materials, params; bucketRep its object) draws through its
+		// material's mask pipeline, which reads {mvp, model}: with one the cull writes two matrices per instance.
+		std::vector<uint8_t>  bucketMasked;
+		std::vector<uint32_t> bucketSecFirst;   // a masked section mesh: its first secArgs entry (one per section)
 		void     release();                   // drops the buffers, back to an empty state
 	};
 	GpuCullBuckets m_shadowGpu;

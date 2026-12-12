@@ -11228,9 +11228,10 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         sv.first = 0; sv.extra = nullptr;
     }
     // GPU-driven casters (step 7e, HE_GPU_CULL=1; the CPU path stays the reference): every view takes the static mesh
-    // entities, objects[0, meshObjectCount), from the GPU scene table, one bucket per mesh, culled by inst_cull.comp and
-    // drawn indirect. What the GPU cannot draw yet stays on the CPU list (cpuPrefix: Masked casters, meshes not in the
-    // geometry pool). A local layer whose light sits on a bucketed mesh stays on the CPU (the kernel knows no skip entity).
+    // entities, objects[0, meshObjectCount), from the GPU scene table, one bucket per mesh (a Masked caster's per mesh,
+    // materials and params: its mask pipeline's binds), culled by inst_cull.comp and drawn indirect. A mesh not in the
+    // geometry pool stays on the CPU list (cpuPrefix). A local layer whose light sits on a bucketed mesh stays on the CPU
+    // (the kernel knows no skip entity).
     static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
     const int nViews = nCascades + nLocalViews;
     const uint32_t nPrefix = m_renderWorld.meshObjectCount;
@@ -11256,18 +11257,63 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             out.buckets = 0;
             out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
             out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
+            out.bucketMasked.clear(); out.bucketRep.clear(); out.bucketSecFirst.clear(); out.secArgs.clear();
+            std::unordered_map<std::string, uint32_t> keyOf;
+            std::string key;
+            auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+            auto newBucket = [&out](uint32_t m, uint32_t i, bool masked)
+            {
+                out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i);
+                out.bucketMasked.push_back(masked ? 1 : 0); out.bucketSecFirst.push_back(0xFFFFFFFFu);
+                return out.buckets++;
+            };
             for (uint32_t i = 0; i < nPrefix; ++i)
             {
                 const RenderObject& obj = m_renderWorld.objects[i];
                 if (!obj.castsShadow || obj.isCluster()) continue;   // the rule of every caster loop
                 const uint32_t m = ginst[i].meshId;
-                if ((maskedApart && obj.maskedShadow) || m == 0 || m >= meshes.size() || !meshes[m].resident)
+                if (m == 0 || m >= meshes.size() || !meshes[m].resident)
                 {
                     out.cpuPrefix.push_back(i);
                     continue;
                 }
-                uint32_t& b = bucketOfMesh[m];
-                if (b == 0xFFFFFFFFu) { b = out.buckets++; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); }
+                uint32_t b;
+                if (maskedApart && obj.maskedShadow)
+                {
+                    key.clear();
+                    put(&m, sizeof(m)); put(&obj.materialAssetId, sizeof(HE::UUID));
+                    for (const RenderSection& sec : obj.sections)
+                    {
+                        put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+                        put(&sec.materialAssetId, sizeof(HE::UUID));
+                    }
+                    key.push_back('|');
+                    put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+                    auto [it, fresh] = keyOf.try_emplace(key, 0u);
+                    if (fresh)
+                    {
+                        it->second = newBucket(m, i, true);
+                        // A section mesh: an argument entry per section over the bucket's list (count copied after the cull).
+                        if (!obj.sections.empty())
+                        {
+                            const HE::GpuMeshEntry& me = meshes[m];
+                            out.bucketSecFirst.back() = static_cast<uint32_t>(out.secArgs.size());
+                            for (const RenderSection& sec : obj.sections)
+                            {
+                                const uint32_t off = std::min(sec.indexOffset, me.indexCount);
+                                const uint32_t cnt = sec.indexCount ? std::min(sec.indexCount, me.indexCount - off) : me.indexCount - off;
+                                out.secArgs.push_back({ it->second, cnt, me.firstIndex + off, me.baseVertex });
+                            }
+                        }
+                    }
+                    b = it->second;
+                }
+                else
+                {
+                    uint32_t& bm = bucketOfMesh[m];
+                    if (bm == 0xFFFFFFFFu) bm = newBucket(m, i, false);
+                    b = bm;
+                }
                 out.bucketOf[i] = b;
                 ++out.bucketCount[b];
             }
@@ -11277,7 +11323,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         {
             GpuCullBuckets fresh;
             buildBuckets(fresh);
-            if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh)
+            if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh
+                || fresh.bucketMasked != gc.bucketMasked)
                 HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
         }
         if (rebuild)
@@ -11304,7 +11351,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         }
     }
     // The GPU cull for every GPU view at once, before the first layer's render pass.
-    bool gpuDrawn = false;
+    bool gpuDrawn = false, gpuSecOk = false;
     if (gpuViews > 0)
     {
         HE_PROFILE_SCOPE_N("Vk::ShadowGpuCull");
@@ -11316,6 +11363,32 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 clips[static_cast<size_t>(g) * 2] = HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj;
             }
         gpuDrawn = encodeInstanceCull(cmd, gc, cullVp, clips, "shadow view");
+        // A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
+        if (gpuDrawn && !gc.secArgs.empty())
+        {
+            const uint32_t f = m_currentFrame, nSec = static_cast<uint32_t>(gc.secArgs.size());
+            std::vector<uint32_t> base(gc.buckets, 0), sa(size_t(gpuViews) * nSec * 5);
+            for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+            std::vector<VkBufferCopy> copies(size_t(gpuViews) * nSec);
+            for (uint32_t g = 0; g < static_cast<uint32_t>(gpuViews); ++g)
+                for (uint32_t i = 0; i < nSec; ++i)
+                {
+                    const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+                    const size_t k = size_t(g) * nSec + i;
+                    uint32_t* x = sa.data() + k * 5;
+                    x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+                    copies[k] = { (VkDeviceSize(g) * gc.buckets + e.bucket) * 20 + 4, VkDeviceSize(k) * 20 + 4, 4 };
+                }
+            gpuSecOk = uploadGiBuffer(gc.secBuf[f], sa.data(), sa.size() * 4, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (gpuSecOk)   // without it the masked section meshes skip this frame's shadow (an allocation failure)
+            {
+                vkCmdCopyBuffer(cmd, gc.ring[0].args[f].buf, gc.secBuf[f].buf, static_cast<uint32_t>(copies.size()), copies.data());
+                VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+            }
+        }
         if (!gpuDrawn)   // not this frame after all: the views cull their prefix on the CPU
             for (int v = 0; v < nViews; ++v)
                 if (gpuViewOf[static_cast<size_t>(v)] >= 0)
@@ -11396,21 +11469,99 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // one slot per (material, params) and layer, not per draw. Cleared per layer.
     std::unordered_map<uint64_t, uint32_t> layerSlots;
     bool maskRingStarted = false;   // once per EncodeShadowMap: each call is its own recording's first material user
+    // One part's binds in the open layer: its material's mask pipeline and set (the G-buffer draw's binding for binding),
+    // or the plain instanced depth pipeline for a part without a mask (or a full ring). False: nothing to draw with.
+    auto bindMaskPart = [&](const HE::UUID& mat, const std::vector<float>& override, const GpuMesh& m, const glm::mat4& clip) -> bool
+    {
+        const MaskMatVk& mm = maskMat(mat);
+        const std::vector<float>& params = !override.empty() ? override : mm.params;
+        const uint64_t slotKey = std::hash<HE::UUID>{}(mat) * 31u ^ reinterpret_cast<uint64_t>(params.data());
+        uint32_t i = ~0u;
+        if (mm.pipe != VK_NULL_HANDLE)
+        {
+            if (auto hit = layerSlots.find(slotKey); hit != layerSlots.end()) i = hit->second;
+            else if (m_matDrawCursor[m_currentFrame] < k_matMaxDraws)
+            {
+                i = m_matDrawCursor[m_currentFrame]++;
+                layerSlots.emplace(slotKey, i);
+                struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; };
+                static_assert(sizeof(UBlock) == 176, "U block must be std140 176 B");
+                const UBlock ub{ clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+                std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, &ub, sizeof(ub));
+                float padded[HE::kMatParamFloats] = { 0.0f };
+                std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+                std::memcpy(static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, padded, sizeof(padded));
+            }
+        }
+        if (i == ~0u)
+        {
+            // No mask pipeline (opaque slot, or not built), or the ring is full: the slot casts solid, never nothing.
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
+            return true;
+        }
+        // heTex0 as in the G-buffer draw: an override material's own texture (white without one), else the mesh's.
+        VkImageView tex0 = m_whiteAlbedoView;
+        if (mm.ovr) { if (mm.ovr->view) tex0 = mm.ovr->view; }
+        else if (m.albedoView) tex0 = m.albedoView;
+        const uint64_t setKey = std::hash<HE::UUID>{}(mat) * 31u ^ reinterpret_cast<uint64_t>(tex0) ^ 0x5AD0ULL;
+        auto& setCache = m_matSetCache[m_currentFrame];
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (auto hit = setCache.find(setKey); hit != setCache.end()) set = hit->second;
+        else
+        {
+            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool     = m_matPool[m_currentFrame];
+            dsai.descriptorSetCount = 1;
+            dsai.pSetLayouts        = &m_matSetLayout;
+            if (vkAllocateDescriptorSets(m_device, &dsai, &set) != VK_SUCCESS) return false;
+            const VkDescriptorBufferInfo lightBI{ m_matLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
+            const VkDescriptorBufferInfo objBI  { m_matObjBuf[m_currentFrame].buf, 0, 176 };
+            const VkDescriptorBufferInfo parBI  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
+            const VkDescriptorImageInfo  tex0II { worldSampler(), tex0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
+            for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
+                texPII[k] = { worldSampler(), mm.texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+            VkWriteDescriptorSet w[10]{};
+            auto wr = [&](int idx, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
+            {
+                w[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                w[idx].dstSet = set; w[idx].dstBinding = uint32_t(idx); w[idx].descriptorCount = 1;
+                w[idx].descriptorType = type; w[idx].pBufferInfo = bi; w[idx].pImageInfo = ii;
+            };
+            wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);
+            wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &objBI,   nullptr);
+            wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &tex0II);
+            wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);
+            for (int k = 0; k < HE::kMatMaxGraphTextures; ++k) wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);
+            wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);   // WPO VS
+            wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);   // WPO VS
+            vkUpdateDescriptorSets(m_device, 10, w, 0, nullptr);
+            setCache.emplace(setKey, set);
+        }
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mm.pipe);
+        const uint32_t slot = i * k_matSlotStride;
+        const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { slot, slot, slot };
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &set,
+                                HE::vkmat::kDynamicOffsetCount, dynOffsets);
+        return true;
+    };
+    auto startMaskRing = [&]()
+    {
+        if (maskRingStarted) return;
+        // This recording's pool and ring, started here instead of in DrawScene (which then leaves them).
+        maskRingStarted = true;
+        m_matStartedByShadow[m_currentFrame] = true;
+        vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+        m_matDrawCursor[m_currentFrame] = 0;
+        m_matSetCache[m_currentFrame].clear();
+        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
+    };
     auto drawMasked = [&](const RenderObject& obj, const glm::mat4& clip) -> bool
     {
         const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
         if (!mesh || !mesh->indexCount) return false;
         const GpuMesh& m = *mesh;
-        if (!maskRingStarted)
-        {
-            // This recording's pool and ring, started here instead of in DrawScene (which then leaves them).
-            maskRingStarted = true;
-            m_matStartedByShadow[m_currentFrame] = true;
-            vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-            m_matDrawCursor[m_currentFrame] = 0;
-            m_matSetCache[m_currentFrame].clear();
-            m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
-        }
+        startMaskRing();
         struct Part { HE::UUID mat; uint32_t start, count; };
         std::vector<Part> parts;
         if (obj.sections.empty()) parts.push_back({ obj.materialAssetId, 0, m.indexCount });
@@ -11433,80 +11584,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             for (uint32_t k = 0; k < sp.n; ++k) { pair[2 * k] = clip * sp.src[k]; pair[2 * k + 1] = sp.src[k]; }
             vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &instOff);
             for (const Part& p : parts)
-            {
-                const MaskMatVk& mm = maskMat(p.mat);
-                const std::vector<float>& params = !obj.paramOverride.empty() ? obj.paramOverride : mm.params;
-                const uint64_t slotKey = std::hash<HE::UUID>{}(p.mat) * 31u ^ reinterpret_cast<uint64_t>(params.data());
-                uint32_t i = ~0u;
-                if (mm.pipe != VK_NULL_HANDLE)
-                {
-                    if (auto hit = layerSlots.find(slotKey); hit != layerSlots.end()) i = hit->second;
-                    else if (m_matDrawCursor[m_currentFrame] < k_matMaxDraws)
-                    {
-                        i = m_matDrawCursor[m_currentFrame]++;
-                        layerSlots.emplace(slotKey, i);
-                        struct UBlock { glm::mat4 mvp; glm::mat4 model; glm::vec4 color; glm::vec4 flags; glm::vec4 pbr; };
-                        static_assert(sizeof(UBlock) == 176, "U block must be std140 176 B");
-                        const UBlock ub{ clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
-                        std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, &ub, sizeof(ub));
-                        float padded[HE::kMatParamFloats] = { 0.0f };
-                        std::memcpy(padded, params.data(), std::min(params.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-                        std::memcpy(static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + size_t(i) * k_matSlotStride, padded, sizeof(padded));
-                    }
-                }
-                if (i == ~0u)
-                {
-                    // No mask pipeline (opaque slot, or not built), or the ring is full: the slot casts solid, never nothing.
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowInstancedPipeline);
-                    vkCmdDrawIndexed(cmd, p.count, take, p.start, 0, 0);
-                    continue;
-                }
-                // heTex0 as in the G-buffer draw: an override material's own texture (white without one), else the mesh's.
-                VkImageView tex0 = m_whiteAlbedoView;
-                if (mm.ovr) { if (mm.ovr->view) tex0 = mm.ovr->view; }
-                else if (m.albedoView) tex0 = m.albedoView;
-                const uint64_t setKey = std::hash<HE::UUID>{}(p.mat) * 31u ^ reinterpret_cast<uint64_t>(tex0) ^ 0x5AD0ULL;
-                auto& setCache = m_matSetCache[m_currentFrame];
-                VkDescriptorSet set = VK_NULL_HANDLE;
-                if (auto hit = setCache.find(setKey); hit != setCache.end()) set = hit->second;
-                else
-                {
-                    VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-                    dsai.descriptorPool     = m_matPool[m_currentFrame];
-                    dsai.descriptorSetCount = 1;
-                    dsai.pSetLayouts        = &m_matSetLayout;
-                    if (vkAllocateDescriptorSets(m_device, &dsai, &set) != VK_SUCCESS) continue;
-                    const VkDescriptorBufferInfo lightBI{ m_matLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
-                    const VkDescriptorBufferInfo objBI  { m_matObjBuf[m_currentFrame].buf, 0, 176 };
-                    const VkDescriptorBufferInfo parBI  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
-                    const VkDescriptorImageInfo  tex0II { worldSampler(), tex0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                    VkDescriptorImageInfo texPII[HE::kMatMaxGraphTextures];
-                    for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
-                        texPII[k] = { worldSampler(), mm.texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
-                    VkWriteDescriptorSet w[10]{};
-                    auto wr = [&](int idx, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
-                    {
-                        w[idx] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-                        w[idx].dstSet = set; w[idx].dstBinding = uint32_t(idx); w[idx].descriptorCount = 1;
-                        w[idx].descriptorType = type; w[idx].pBufferInfo = bi; w[idx].pImageInfo = ii;
-                    };
-                    wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);
-                    wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &objBI,   nullptr);
-                    wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr,  &tex0II);
-                    wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);
-                    for (int k = 0; k < HE::kMatMaxGraphTextures; ++k) wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &texPII[k]);
-                    wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &lightBI, nullptr);   // WPO VS
-                    wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &parBI,   nullptr);   // WPO VS
-                    vkUpdateDescriptorSets(m_device, 10, w, 0, nullptr);
-                    setCache.emplace(setKey, set);
-                }
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mm.pipe);
-                const uint32_t slot = i * k_matSlotStride;
-                const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { slot, slot, slot };
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &set,
-                                        HE::vkmat::kDynamicOffsetCount, dynOffsets);
-                vkCmdDrawIndexed(cmd, p.count, take, p.start, 0, 0);
-            }
+                if (bindMaskPart(p.mat, obj.paramOverride, m, clip)) vkCmdDrawIndexed(cmd, p.count, take, p.start, 0, 0);
         }
         return true;
     };
@@ -11558,10 +11636,38 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             vkCmdBindVertexBuffers(cmd, 1, 1, &m_shadowGpu.ring[0].out[f].buf, &io);
             vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
             for (uint32_t b = 0; b < B; ++b)
-                vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+                if (!m_shadowGpu.bucketMasked[b])
+                    vkCmdDrawIndexedIndirect(cmd, m_shadowGpu.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
         }
         bool maskedDrawn = false;
         layerSlots.clear();
+        // Masked buckets: per part, its material's mask pipeline over the same {mvp, model} list (bound above), or the
+        // plain twin for a part without a mask. Vertex buffers stay the pool's and the list's (the binds touch neither).
+        if (gpuDrawn && gvi < gpuViewOf.size() && gpuViewOf[gvi] >= 0)
+        {
+            const GpuCullBuckets& sg = m_shadowGpu;
+            const uint32_t B = sg.buckets, f = m_currentFrame, g = static_cast<uint32_t>(gpuViewOf[gvi]);
+            const uint32_t nSec = static_cast<uint32_t>(sg.secArgs.size());
+            for (uint32_t b = 0; b < B; ++b)
+            {
+                if (!sg.bucketMasked[b]) continue;
+                const RenderObject& obj = m_renderWorld.objects[sg.bucketRep[b]];
+                const GpuMesh* mesh = resolveMesh(obj.meshAssetId);
+                if (!mesh || (!obj.sections.empty() && !gpuSecOk)) continue;
+                startMaskRing();
+                if (obj.sections.empty())
+                {
+                    if (bindMaskPart(obj.materialAssetId, obj.paramOverride, *mesh, clip))
+                        vkCmdDrawIndexedIndirect(cmd, sg.ring[0].args[f].buf, (VkDeviceSize(g) * B + b) * 20, 1, 20);
+                }
+                else
+                    for (size_t p = 0; p < obj.sections.size(); ++p)
+                        if (bindMaskPart(obj.sections[p].materialAssetId, obj.paramOverride, *mesh, clip))
+                            vkCmdDrawIndexedIndirect(cmd, sg.secBuf[f].buf,
+                                                     (VkDeviceSize(g) * nSec + sg.bucketSecFirst[b] + p) * 20, 1, 20);
+                maskedDrawn = true;
+            }
+        }
         for (const uint32_t idx : view.batches.masked) maskedDrawn |= drawMasked(m_renderWorld.objects[idx], clip);
         if (maskedDrawn)
         {

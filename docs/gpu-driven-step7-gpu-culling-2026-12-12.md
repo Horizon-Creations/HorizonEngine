@@ -326,6 +326,22 @@ Measuring trap: the Präsi copy's `Saved/EditorView.json` wins over `--cam`, and
 view by 50 m (156 -> 206 -> ... -> 606). Runs on the Präsi copy before this section looked from wherever the last run
 left the camera, so their pairs are not comparable. Now the view is written before and after every run.
 
+## Masked shadow casters on the GPU (Metal and Vulkan)
+
+The shadow buckets left Masked casters (step 6e) on the CPU list. Now a Masked caster's bucket is keyed by mesh,
+materials (section table) and params, and draws through its material's mask pipeline over the cull's list; a part
+without a mask uses the plain depth twin. The mask pipeline reads {mvp, model} per instance: Metal's shadow cull then
+writes two matrices per instance (`vertexShadowInstanced2` reads the first), Vulkan's already did. A masked section
+mesh reads its own argument entries (per view and section, count copied after the cull), as the camera buckets do.
+
+- Fir witness (game, `W.hescene`, 24 firs with masked twig sections), frame 650: Metal 48 of 48 casters on the GPU
+  (2 buckets, 0 on the CPU), Vulkan the same; no MISMATCH. Against the CPU path: Metal 1641 px above 8/255 (0.18 %),
+  max 134, single pixels along needle shadow edges (the kernel's `clips * model` rounds differently, as with masks
+  off); Vulkan 185 px above 8/255, max 40. Two CPU runs are bit-identical on both.
+- Scene d (Präsi palette, pinned view): Metal `EncodeShadowMap` 2.62 -> 0.57 ms CPU, `ShadowPrepare` 2.02 -> 0.08 ms,
+  GPU shadow 37.1 / 37.4 ms; Vulkan shadow scope 0.44 ms CPU, GPU 37.4 ms. `ShadowMaskedFlags` (0.34 ms) still runs
+  every frame: the flags decide the buckets.
+
 ## Scene-open warmup: meshes, twins, shadow cut-outs (Metal, Vulkan, GL 4.1)
 
 Asked for by Connor: prepare materials, meshes and shaders when a scene opens. `WarmupMaterials` already built each
@@ -368,8 +384,8 @@ Vulkan: not yet (see 7e). The occluder witness pixel (751,246): 8 runs each, Hi-
 
 ## Handoff
 
-**Done (Mac):** Metal 7a-7d, Vulkan/MoltenVK 7a-7e incl. Hi-Z, and real materials in the camera buckets (graph,
-masked, WPO, sections, per-entity params; section above). GL 4.1 keeps the CPU path by plan
+**Done (Mac):** Metal 7a-7d, Vulkan/MoltenVK 7a-7e incl. Hi-Z, real materials in the camera buckets (graph,
+masked, WPO, sections, per-entity params) and Masked shadow casters in the shadow buckets (sections above). GL 4.1 keeps the CPU path by plan
 (`docs/gpu-driven-analyse-2026-12-08.md` line 168: no compute in 4.1). Default stays `HE_GPU_CULL=0`.
 
 Where:
@@ -380,8 +396,8 @@ Where:
   `VulkanRenderer.h` (`CullRing`, `kCullRings = 5`, `HiZ`, `GpuCullBuckets::draws/secArgs/secBuf`).
 * Shared: `DrawCall::gpuArgs` (`CommandBuffer.h`), `FrameCull::cullCamera(..., first, extra)` / `cullPast`.
 
-Verified: counts with `HE_GPU_CULL_VERIFY=1` (Präsi, scene d, both backends, no MISMATCH), the 16 editor witnesses on
-both backends, perf on scene d with a pinned view, `he_tests` cull/rendergraph/gpu/foliage/instancing/section filter
+Verified: counts with `HE_GPU_CULL_VERIFY=1` (Präsi, scene d, fir witness, both backends, no MISMATCH), the 16 editor
+witnesses and the masked fir witness on both backends, perf on scene d with a pinned view, `he_tests` cull/rendergraph/gpu/foliage/instancing/section filter
 (178 cases) plus the source-guard files green.
 Not verified: a Präsi pixel A/B (see above); a moving camera on hardware with Hi-Z; the cause of Vulkan's GPU-vs-CPU
 pixel diffs on the game witness (SSAO pre-pass + scene pass, likely rounding/order); anything on Windows, D3D11,

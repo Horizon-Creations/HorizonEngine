@@ -471,6 +471,14 @@ vertex float4 vertexShadowInstanced(uint vid [[vertex_id]],
 {
 	return mvps[iid] * float4(float3(verts[vid].position), 1.0);
 }
+// The same over a GPU cull's {mvp, model} list (a shadow cull that also feeds Masked casters' mask pipelines).
+vertex float4 vertexShadowInstanced2(uint vid [[vertex_id]],
+                                     uint iid [[instance_id]],
+                                     const device VertexIn* verts [[buffer(0)]],
+                                     const device float4x4* mvps  [[buffer(5)]])
+{
+	return mvps[iid * 2u] * float4(float3(verts[vid].position), 1.0);
+}
 
 // GPU-driven culling (gpu-driven step 7): the static mesh entities straight from the GPU scene table (HE::GpuInstance,
 // 144 bytes). instanceCullKernel tests every (instance, view) against the view's six planes, the test of
@@ -7784,6 +7792,7 @@ void MetalRenderer::Shutdown()
 	if (m_shadowDepthState) { CFBridgingRelease(m_shadowDepthState); m_shadowDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
+	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
 	ReleaseHiZ();
 	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
@@ -9197,6 +9206,9 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLRenderPipelineState> ipso = [device newRenderPipelineStateWithDescriptor:idesc error:&error];
 		if (ipso) m_shadowInstancedPipeline = (void*)CFBridgingRetain(ipso);
 		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced shadow pipeline creation failed");
+		idesc.vertexFunction = [lib newFunctionWithName:@"vertexShadowInstanced2"];
+		if (id<MTLRenderPipelineState> p2 = [device newRenderPipelineStateWithDescriptor:idesc error:&error])
+			m_shadowInstancedPipeline2 = (void*)CFBridgingRetain(p2);
 
 		// GPU-driven casters (step 7): the cull kernel; the instanced pipeline above draws its lists. Optional.
 		id<MTLFunction> cullFn = [lib newFunctionWithName:@"instanceCullKernel"];
@@ -9395,9 +9407,10 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			sv.batches.maskedApart = maskedApart;
 		}
 		// GPU-driven casters (step 7, HE_GPU_CULL=1; the CPU path stays the reference): the sun's cascades take the static
-		// mesh entities, objects[0, meshObjectCount), from the GPU scene table. One bucket per mesh; shadowCullKernel culls
-		// them per cascade and fills each bucket's indirect arguments. What the GPU cannot draw yet stays on the CPU list
-		// (cpuPrefix: Masked casters, meshes not resident, which the CPU draws as the placeholder cube), culled here alone.
+		// mesh entities, objects[0, meshObjectCount), from the GPU scene table. One bucket per mesh, a Masked caster's per
+		// mesh, materials and params (its mask pipeline's binds); instanceCullKernel culls them per cascade and fills each
+		// bucket's indirect arguments. A mesh not resident stays on the CPU list (cpuPrefix, drawn as the placeholder cube),
+		// culled here alone.
 		static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
 		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 		const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
@@ -9421,18 +9434,64 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			out.bucketOf.assign(nPrefix, 0xFFFFFFFFu);
 			out.bucketOfMesh.assign(meshes.size(), 0xFFFFFFFFu);
 			out.bucketMesh.clear(); out.bucketCount.clear(); out.cpuPrefix.clear();
+			out.bucketMasked.clear(); out.bucketRep.clear(); out.bucketSecFirst.clear(); out.secArgs.clear();
+			std::unordered_map<std::string, uint32_t> keyOf;
+			std::string key;
+			auto put = [&key](const void* p, size_t n) { key.append(static_cast<const char*>(p), n); };
+			auto newBucket = [&out](uint32_t m, uint32_t i, bool masked)
+			{
+				out.bucketMesh.push_back(m); out.bucketCount.push_back(0); out.bucketRep.push_back(i);
+				out.bucketMasked.push_back(masked ? 1 : 0); out.bucketSecFirst.push_back(0xFFFFFFFFu);
+				return out.buckets++;
+			};
 			for (uint32_t i = 0; i < nPrefix; ++i)
 			{
 				const RenderObject& obj = m_renderWorld.objects[i];
 				if (!obj.castsShadow || obj.isCluster()) continue;   // the prefix holds no clusters; the rule of every caster loop
 				const uint32_t m = ginst[i].meshId;
-				if ((maskedApart && obj.maskedShadow) || m == 0 || m >= meshes.size() || !meshes[m].resident)
+				// Masked without the {mvp, model} depth twin (its build failed): the CPU's masked path, as before step 7.
+				if (m == 0 || m >= meshes.size() || !meshes[m].resident
+				    || (maskedApart && obj.maskedShadow && !m_shadowInstancedPipeline2))
 				{
 					out.cpuPrefix.push_back(i);
 					continue;
 				}
-				uint32_t& b = out.bucketOfMesh[m];
-				if (b == 0xFFFFFFFFu) { b = out.buckets++; out.bucketMesh.push_back(m); out.bucketCount.push_back(0); }
+				uint32_t b;
+				if (maskedApart && obj.maskedShadow)
+				{
+					key.clear();
+					put(&m, sizeof(m)); put(&obj.materialAssetId, sizeof(HE::UUID));
+					for (const RenderSection& sec : obj.sections)
+					{
+						put(&sec.indexOffset, sizeof(uint32_t)); put(&sec.indexCount, sizeof(uint32_t));
+						put(&sec.materialAssetId, sizeof(HE::UUID));
+					}
+					key.push_back('|');
+					put(obj.paramOverride.data(), obj.paramOverride.size() * sizeof(float));
+					auto [it, fresh] = keyOf.try_emplace(key, 0u);
+					if (fresh)
+					{
+						it->second = newBucket(m, i, true);
+						// A section mesh: an argument entry per section over the bucket's list (count copied after the cull).
+						if (!obj.sections.empty())
+						{
+							const HE::GpuMeshEntry& me = meshes[m];
+							out.bucketSecFirst.back() = static_cast<uint32_t>(out.secArgs.size());
+							for (const RenderSection& sec : obj.sections)
+							{
+								const uint32_t off = std::min(sec.indexOffset, me.indexCount);
+								out.secArgs.push_back({ it->second, std::min(sec.indexCount, me.indexCount - off), me.firstIndex + off, me.baseVertex });
+							}
+						}
+					}
+					b = it->second;
+				}
+				else
+				{
+					uint32_t& bm = out.bucketOfMesh[m];
+					if (bm == 0xFFFFFFFFu) bm = newBucket(m, i, false);
+					b = bm;
+				}
 				out.bucketOf[i] = b;
 				++out.bucketCount[b];
 			}
@@ -9443,7 +9502,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		{
 			GpuCullBuckets fresh;
 			buildBuckets(fresh);
-			if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh)
+			if (fresh.bucketOf != gc.bucketOf || fresh.cpuPrefix != gc.cpuPrefix || fresh.bucketMesh != gc.bucketMesh
+			    || fresh.bucketMasked != gc.bucketMasked)
 				HE_LOG_ERROR(RHI, "MetalRenderer: GPU shadow cull kept a stale bucket list (MISMATCH)");
 		}
 		if (rebuild)
@@ -9556,22 +9616,48 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		}
 
 		// The GPU cull for every cascade at once, before the first depth layer: one thread per (instance, cascade).
-		id<MTLBuffer> gpuArgs = nil;
+		id<MTLBuffer> gpuArgs = nil, gpuSecArgs = nil;
 		void* gpuIdxBuf = nullptr; size_t gpuIdxOff = 0;   // the cascades' mvp lists
+		// A masked bucket's mask pipeline reads {mvp, model}: then every bucket's list carries both.
+		const bool anyMaskedBucket = gpuCull && std::find(gc.bucketMasked.begin(), gc.bucketMasked.end(), 1) != gc.bucketMasked.end();
+		const uint32_t gpuStride = anyMaskedBucket ? 2u : 1u;
 		if (gpuCull && gc.buckets > 0 && gpuViews > 0)
 		{
 			HE_PROFILE_SCOPE_N("Metal::ShadowGpuCull");
-			std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews));
+			std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * gpuStride, glm::mat4(1.0f));
 			for (int v = 0; v < nViews; ++v)
 				if (const int g = m_shadowViews[static_cast<size_t>(v)].gpuView; g >= 0)
 				{
 					cullVp[static_cast<size_t>(g)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
-					clips[static_cast<size_t>(g)]  = m_shadowViews[static_cast<size_t>(v)].lightClip;
+					clips[static_cast<size_t>(g) * gpuStride] = m_shadowViews[static_cast<size_t>(v)].lightClip;
 				}
-			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, 1, "ShadowCull", "shadow view"))
+			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, gpuStride, "ShadowCull", "shadow view"))
 			{
 				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
 				gpuIdxBuf = gc.curOut;
+			}
+			// A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
+			if (gpuArgs && !gc.secArgs.empty())
+			{
+				const size_t nSec = gc.secArgs.size();
+				std::vector<uint32_t> base(gc.buckets, 0);
+				for (uint32_t b = 1; b < gc.buckets; ++b) base[b] = base[b - 1] + gc.bucketCount[b - 1];
+				gpuSecArgs = [(__bridge id<MTLDevice>)m_device newBufferWithLength:size_t(gpuViews) * nSec * 20
+				                                                           options:MTLResourceStorageModeShared];
+				if (gpuSecArgs)
+				{
+					uint32_t* x = static_cast<uint32_t*>(gpuSecArgs.contents);
+					id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+					for (int g = 0; g < gpuViews; ++g)
+						for (size_t i = 0; i < nSec; ++i, x += 5)
+						{
+							const GpuCullBuckets::SecArgs& e = gc.secArgs[i];
+							x[0] = e.indexCount; x[1] = 0; x[2] = e.firstIndex; x[3] = static_cast<uint32_t>(e.baseVertex); x[4] = base[e.bucket];
+							[blit copyFromBuffer:gpuArgs sourceOffset:(size_t(g) * gc.buckets + e.bucket) * 20 + 4
+							            toBuffer:gpuSecArgs destinationOffset:(size_t(g) * nSec + i) * 20 + 4 size:4];
+						}
+					[blit endEncoding];
+				}
 			}
 			static bool loggedOnce = false;
 			if (gpuArgs && !loggedOnce)
@@ -9833,17 +9919,89 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			if (gpuArgs && sv.gpuView >= 0)
 			{
 				const uint32_t B = gc.buckets;
-				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowInstancedPipeline];
+				void* const plain = gpuStride == 2 ? m_shadowInstancedPipeline2 : m_shadowInstancedPipeline;
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plain];
+				boundPipeline = plain;
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-				[enc setVertexBuffer:(__bridge id<MTLBuffer>)gpuIdxBuf offset:gpuIdxOff + size_t(sv.gpuView) * nPrefix * sizeof(glm::mat4)
-				             atIndex:5];
-				for (uint32_t b = 0; b < B; ++b)
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)gpuIdxBuf
+				              offset:gpuIdxOff + size_t(sv.gpuView) * nPrefix * gpuStride * sizeof(glm::mat4) atIndex:5];
+				auto drawArgs = [&](id<MTLBuffer> buf, size_t off)
+				{
 					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 					                 indexType:MTLIndexTypeUInt32
 					               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
 					         indexBufferOffset:0
-					            indirectBuffer:gpuArgs
-					      indirectBufferOffset:(size_t(sv.gpuView) * B + b) * 20];
+					            indirectBuffer:buf
+					      indirectBufferOffset:off];
+				};
+				for (uint32_t b = 0; b < B; ++b)
+					if (!gc.bucketMasked[b]) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+				// Masked buckets: per part, its material's mask pipeline (the CPU masked path's binds), or the plain depth
+				// twin for a part whose material has no mask (or whose mask is still compiling: solid meanwhile).
+				for (uint32_t b = 0; b < B && anyMaskedBucket; ++b)
+				{
+					if (!gc.bucketMasked[b]) continue;
+					const RenderObject& obj = m_renderWorld.objects[gc.bucketRep[b]];
+					const GpuMesh* mesh = ResolveMesh(obj.meshAssetId);
+					const size_t nSec = gc.secArgs.size();
+					const size_t nParts = obj.sections.empty() ? 1 : obj.sections.size();
+					if (!obj.sections.empty() && !gpuSecArgs) continue;
+					const std::vector<float>* objParams = obj.paramOverride.empty() ? nullptr : &obj.paramOverride;
+					for (size_t p = 0; p < nParts; ++p)
+					{
+						const HE::UUID matId = obj.sections.empty() ? obj.materialAssetId : obj.sections[p].materialAssetId;
+						if (!obj.sections.empty() && obj.sections[p].indexCount == 0) continue;
+						const MaskMat& mat = maskMat(matId);
+						if (!mat.pso)
+						{
+							if (boundPipeline != plain)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plain];
+								boundPipeline = plain;
+							}
+						}
+						else
+						{
+							if (!maskBindsDone)
+							{
+								if (!maskLightFilled) { FillGBufferMaterialLight(maskLight, size, size); maskLightFilled = true; }
+								BindMaterialPreambleSlots((__bridge void*)enc, /*frameState=*/false);
+								[enc setFragmentBytes:&maskLight length:sizeof(maskLight)
+								              atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+								[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_worldSampler atIndex:0];
+								maskBindsDone = true;
+							}
+							if (boundPipeline != mat.pso)
+							{
+								[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)mat.pso];
+								boundPipeline = mat.pso;
+							}
+							UnlitUniforms ui{};
+							ui.mvp = lightClip * obj.transform; ui.model = obj.transform;
+							ui.color = glm::vec4(1.0f);
+							[enc setVertexBytes:&ui length:sizeof(ui) atIndex:1];
+							float padded[HE::kMatParamFloats] = { 0 };
+							if (const std::vector<float>* src = objParams ? objParams : mat.params)
+								std::memcpy(padded, src->data(), std::min(src->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+							[enc setFragmentBytes:padded length:sizeof(padded) atIndex:2];
+							if (mat.wpo)
+							{
+								[enc setVertexBytes:&maskLight length:sizeof(maskLight) atIndex:2];
+								[enc setVertexBytes:padded length:sizeof(padded) atIndex:3];
+							}
+							void* tex0 = mat.hasOverride ? mat.overrideTex : (mesh ? mesh->texture : nullptr);
+							[enc setFragmentTexture:(__bridge id<MTLTexture>)(tex0 ? tex0 : m_dummyTexture) atIndex:0];
+							for (int i = 0; i < mat.gtexCount; ++i)
+								if (mat.gtex[i])
+								{
+									[enc setFragmentTexture:(__bridge id<MTLTexture>)mat.gtex[i] atIndex:(i + 1)];
+									[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_materialSampler atIndex:(i + 1)];
+								}
+						}
+						if (obj.sections.empty()) drawArgs(gpuArgs, (size_t(sv.gpuView) * B + b) * 20);
+						else drawArgs(gpuSecArgs, (size_t(sv.gpuView) * nSec + gc.bucketSecFirst[b] + p) * 20);
+					}
+				}
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
