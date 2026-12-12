@@ -43,9 +43,16 @@ per pass at 1M plants, at most 16 B per plant on the GPU. The per-pass matrix pr
 - Pixel A/B (`ab10.sh`: he_shot, CPU clusters twice vs GPU, `HE_FOLIAGE_TEST` field): graph, wind, masked, TAA, GI,
   detail levels with infinite range: at most 209 pixels over 3/255. G-buffer views (normals, unlit) with straddlers:
   at most 40 pixels. Verify: 0 off by level everywhere.
-- A field with a draw distance (straddlers) differs in the lit image (34k px, max 52/255) and only with GI on: the GI
-  probe grid was fitted to the scene's objects, which were the foliage clusters in range (17x4x14, moves with the
-  camera); without cluster objects it fits the tile world (15x4x15). Kept: the grid now stays put.
+- A field with a draw distance first differed in the lit image (34k px, max 52/255), only with GI on: the GI probe grid
+  is fitted to the scene's objects, and the foliage clusters in range were among them. `EnsureGIProbeGrid` now adds the
+  GPU jobs' boxes (and their count to the signature): the same 17x4x14 grid, 33 px left.
+- Real scene (Präsi x20, pinned view, `HE_CAPTURE_FRAME`): 787590 plants from the GPU + 9676 from 7 layers still on
+  clusters = the CPU path's 797266 exactly; image 319 of 2.4M px over 3/255 (control 0).
+- Shadow cull: verify counts per cascade equal (Masked field, GI off: 210 px, single pixels on the checker cut).
+  Wireframe, secondary viewport, `RenderSceneImage` (turned still, GI off: 9 px): equal.
+- `foliageGpuWanted` is decided before the frame's walk (`FoliageGpuPossible`), so a render-path switch never leaves a
+  frame whose walk dropped the clusters without the GPU drawing them. Stores a walk no longer reports leave
+  `foliageGpuEligible` (a re-scattered layer's old address can come back).
 - Perf (Präsi x20, 1M plants, pinned view, warmup 300, 100 frames, replay off): `ExtractFoliage` 8.08 → 0.078 ms
   (`FoliageGpuJobs` 0.011, `Metal::FoliageCull` CPU 0.022), fps 8.4 → 9.4, GPU p50 98.7 → 97.5 ms (G-buffer 32.7 → 31.3,
   shadow 40.9 → 41.2, SSAO equal). The capture lists no compute encoders (step 7's cull is not listed either); the

@@ -750,7 +750,7 @@ namespace
     }
 
     // A planned GPU layer's jobs: one per bucket in range. A whole bucket keeps its level, a straddler is tested
-    // plant by plant on the GPU (the plant levels it remembers live on the GPU: `fresh` says when they are stale).
+    // plant by plant on the GPU, on the plain level of its screen size.
     void emitGpuJobs(const LayerPlan& P, const glm::vec3& cam, FoliageGpuLayer& r)
     {
         const FoliageStore& store = *P.fol->store;

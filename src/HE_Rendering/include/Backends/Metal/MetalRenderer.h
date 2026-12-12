@@ -918,6 +918,7 @@ private:
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage
 	void* m_folVelocityPipeline = nullptr;   // velocityVertexFoliage
 	void* m_folGiPipeline       = nullptr;   // giGBufVertexFoliage
+	bool FoliageGpuPossible();
 	void PrepareFoliageGpu(void* cmdBuf);
 	bool FoliageLayerReady(const FoliageGpuLayer& rec, bool blocking);
 	// The camera cull's foliage into a camera pass's open encoder through `pipeline` (a foliage twin: the poses at vertex

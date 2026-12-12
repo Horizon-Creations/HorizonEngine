@@ -11264,12 +11264,19 @@ void MetalRenderer::EnsureGIProbeGrid()
 {
 	// Wait for real geometry before committing to a grid. A tile landscape with no mesh on it is geometry: the grid is then
 	// fitted to its whole world, as it is to a single landscape's chunks (a box that never moves, so the grid never refits).
-	const bool tileOnly = m_renderWorld.objects.empty() && m_renderWorld.tileLandscapeBounds.isValid();
-	if (m_renderWorld.objects.empty() && !tileOnly) return;
+	// The GPU foliage's jobs stand for the clusters they replace (gpu-driven step 8): their boxes join the scene's and
+	// their count its signature, so the grid fits what it fitted when the plants came as cluster objects.
+	HE::AABB folBox;
+	if (m_fol.active)
+		for (const FoliageGpuJob& j : m_fol.jobs)
+			if (j.bounds.isValid()) folBox.expand(j.bounds);
+	const bool tileOnly = m_renderWorld.objects.empty() && !folBox.isValid() && m_renderWorld.tileLandscapeBounds.isValid();
+	if (m_renderWorld.objects.empty() && !folBox.isValid() && !tileOnly) return;
 	// Once built, only re-check when the scene's GEOMETRY changed (objects
 	// added/removed, or a mesh rebuilt via InvalidateMesh) — never on motion
 	// alone (GIProbeGrid.h).
 	uint64_t sig = HE::GIProbeSceneSignature(m_renderWorld.objects);
+	if (folBox.isValid()) sig += (static_cast<uint64_t>(m_fol.jobs.size()) + 1) * 0xD6E8FEB86659FD93ull;
 	// The box is origin-relative: a moved floating origin is a new place for it (GIProbeGridNeedsRefit then decides).
 	if (tileOnly)
 		sig += static_cast<uint64_t>(static_cast<int64_t>(m_renderWorld.tileLandscapeBounds.min.x)) * 0x9E3779B97F4A7C15ull
@@ -11294,6 +11301,7 @@ void MetalRenderer::EnsureGIProbeGrid()
 	// one-shot fit — both replaced by the shared FitGIProbeGrid (Thema 80).
 	int unresolved = 0;
 	HE::AABB bounds = HE::GIProbeSceneBounds(m_renderWorld.objects, &unresolved);
+	if (folBox.isValid()) bounds.expand(folBox);
 	if (tileOnly) bounds = m_renderWorld.tileLandscapeBounds;
 	if (!bounds.isValid())
 	{
@@ -21838,6 +21846,20 @@ bool MetalRenderer::FoliageLayerReady(const FoliageGpuLayer& rec, bool blocking)
 #endif
 }
 
+// HE_GPU_CULL=1 (the gpu-driven path), deferred with its pipelines, instancing on; HE_FOLIAGE_GPU=0 keeps the clusters.
+// (Deferred never wants the forward reflections' MRT pre-pass, which has no foliage twin.)
+bool MetalRenderer::FoliageGpuPossible()
+{
+	static const bool wanted = []
+	{
+		const char* g = std::getenv("HE_GPU_CULL");
+		const char* f = std::getenv("HE_FOLIAGE_GPU");
+		return g && *g == '1' && !(f && *f == '0');
+	}();
+	return wanted && m_world && m_folCullPso && m_folShadowPipeline && m_renderPath == HE::RenderPath::Deferred
+	    && EnsureDeferredPipelines() && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled();
+}
+
 void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 {
 	FoliageGpu& F = m_fol;
@@ -21849,20 +21871,17 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 	F.active = false;
 	F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
 	++F.frame;
-	// HE_GPU_CULL=1 (the gpu-driven path), deferred, the pipelines there; HE_FOLIAGE_GPU=0 keeps the clusters. The forward
-	// reflections' MRT pre-pass has no foliage twin. A switch takes effect at the next walk: what this one handed over is
-	// still drawn below.
-	static const bool wanted = []
-	{
-		const char* g = std::getenv("HE_GPU_CULL");
-		const char* f = std::getenv("HE_FOLIAGE_GPU");
-		return g && *g == '1' && !(f && *f == '0');
-	}();
-	const bool can = wanted && m_world && m_folCullPso && m_folShadowPipeline && m_renderPath == HE::RenderPath::Deferred
-	              && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled() && !m_fwdReflPrepassWanted;
-	m_renderWorld.foliageGpuWanted = can;
+	// Decided before this frame's walk (FoliageGpuPossible), so a layer it handed over without clusters is drawn here.
+	const bool can = m_renderWorld.foliageGpuWanted;
 	std::unordered_set<const FoliageStore*>& eligible = m_renderWorld.foliageGpuEligible;
 	if (!m_folCullPso) { eligible.clear(); return; }
+	// Only stores this walk reported stay eligible: a re-scattered or deleted layer's old address may come back for another.
+	for (auto it = eligible.begin(); it != eligible.end();)
+	{
+		const bool seen = std::any_of(m_renderWorld.foliageGpu.begin(), m_renderWorld.foliageGpu.end(),
+		                              [&](const FoliageGpuLayer& r) { return r.store.get() == *it; });
+		it = seen ? std::next(it) : eligible.erase(it);
+	}
 
 	for (const FoliageGpuLayer& rec : m_renderWorld.foliageGpu)
 	{
@@ -22096,8 +22115,8 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 		}
 		const std::string label = timerName;
 		const uint32_t SS = S;
-		static uint64_t frames = 0;
-		const uint64_t frame = frames++;
+		static uint64_t frames[2] = {};   // per site: camera, shadow
+		const uint64_t frame = frames[site]++;
 		[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) {
 			const uint32_t* r = static_cast<const uint32_t*>(args.contents);
 			for (uint32_t v = 0; v < V; ++v)
@@ -22915,6 +22934,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			// bounds done. The scope is the frame's; Metal::EncodeShadowMap below is the pass.
 			{
 				HE_PROFILE_SCOPE_N("Metal::ExtractFrame");
+				m_renderWorld.foliageGpuWanted = FoliageGpuPossible();   // before the walk: it decides which layers come as clusters
 				ExtractFrame(shadowAspect);
 				if (m_world) RefineObjectBounds();
 				if (m_world && m_extractor.incremental()) UploadGpuScene((__bridge void*)cmdBuf);   // =0: the path before step 4
