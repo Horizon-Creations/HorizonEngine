@@ -10539,6 +10539,23 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		gp.depthAttachment.loadAction  = MTLLoadActionClear;
 		gp.depthAttachment.storeAction = MTLStoreActionDontCare;
 		gp.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
+		// The camera's GPU buckets (step 7c), culled for this pass's {mvp, model} before it opens; their objects leave the
+		// CPU list. The G-buffer culls the same buckets later in the frame with its jittered matrix.
+		id<MTLBuffer> giArgs = nil;
+		void*         giOut  = nullptr;
+		const std::vector<uint32_t>* giList = &m_sortedIndices;
+		if (m_giGBufInstancedPipeline && UpdateCameraGpuBuckets(width, height))
+			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { viewProj }, { viewProjRaster, glm::mat4(1.0f) }, 2,
+			                                 "GIPrepassCull", "GI pre-pass"))
+			{
+				giArgs = (id<MTLBuffer>)CFBridgingRelease(a);
+				giOut  = m_cameraGpu.curOut;
+				const uint32_t nPrefix = m_renderWorld.meshObjectCount;
+				m_gbSorted.clear();
+				for (const uint32_t idx : m_sortedIndices)
+					if (idx >= nPrefix || m_cameraGpu.bucketOf[idx] == 0xFFFFFFFFu) m_gbSorted.push_back(idx);
+				giList = &m_gbSorted;
+			}
 		id<MTLRenderCommandEncoder> genc = [cmdBuf renderCommandEncoderWithDescriptor:gp];
 		[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 		[genc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
@@ -10547,7 +10564,7 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 		// pipeline. DepthFilter::All: this pass has always drawn every visible
 		// object, billboards included. HE_MTL_INSTANCING=0 is the A/B switch.
 		m_prepassBatches.useSpans = false;   // the GI pre-pass reads the copied list (SSAO below reads spans)
-		RenderSorter::batchDepthRuns(m_renderWorld, m_sortedIndices,
+		RenderSorter::batchDepthRuns(m_renderWorld, *giList,
 		                             RenderSorter::DepthFilter::All,
 		                             kNoOwnerEntity, m_prepassBatches);
 		const bool canInstance = m_giGBufInstancedPipeline && metalInstancingEnabled();
@@ -10613,6 +10630,19 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:ic
 				                  indexType:MTLIndexTypeUInt32 indexBuffer:ibuf indexBufferOffset:iOff];
 			}
+		}
+		if (giArgs)
+		{
+			[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufInstancedPipeline];
+			[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
+			[genc setVertexBuffer:(__bridge id<MTLBuffer>)giOut offset:0 atIndex:5];
+			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+				                  indexType:MTLIndexTypeUInt32
+				                indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+				          indexBufferOffset:0
+				             indirectBuffer:giArgs
+				       indirectBufferOffset:size_t(b) * 20];
 		}
 		// The tile landscape's ground is geometry like the meshes: without it here its pixels would have no shadow value at all.
 		EncodeLandscapePass((__bridge void*)genc, viewProjRaster, /*GI pre-pass*/ 1);
@@ -20814,24 +20844,24 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 // convention EncodeSSAO already relies on). Translucent draws and custom
 // materials without a G-buffer variant are collected into `out` and replayed
 // forward in the lighting pass.
-void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
+bool MetalRenderer::UpdateCameraGpuBuckets(int width, int height)
 {
-	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
 	static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
 	GpuCullBuckets& gc = m_cameraGpu;
 	if (!wanted || !m_world || width <= 0 || height <= 0 || !m_instanceCullPso || !m_gbufferInstancedPipeline
 	    || !metalInstancingEnabled())
 	{
 		if (gc.gpuBucketOf) gc.release();
-		return;
+		return false;
 	}
-	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // EncodeGBuffer's walk (the frame's, reused)
+	ExtractFrame(static_cast<float>(width) / static_cast<float>(height));   // the frame's walk (reused)
 	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 	const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
 	if (nPrefix == 0 || ginst.size() != nPrefix || m_gpuSceneWalk != m_renderWorld.walkSerial
 	    || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances])
-		return;
+		return false;
 	RefineObjectBounds();
+	if (gc.gpuBucketOf && gc.keptWalk == m_renderWorld.walkSerial) return gc.buckets > 0;   // a pass before asked already
 
 	// What one instanced built-in draw of the CPU loop shares: a material without a shader of its own, opaque with the
 	// entity's tint (the loop routes a translucent draw to the blend replay). Asked once per material and tint alpha.
@@ -20911,7 +20941,16 @@ void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
 		                                      options:MTLResourceStorageModeShared];
 		gc.gpuBucketOf = bb ? (void*)CFBridgingRetain(bb) : nullptr;
 	}
-	if (gc.buckets == 0) return;
+	gc.keptWalk = m_renderWorld.walkSerial;
+	return gc.gpuBucketOf && gc.buckets > 0;
+}
+
+void MetalRenderer::EncodeCameraGpuCull(void* cmdBufPtr, int width, int height)
+{
+	if (m_cameraGpuArgs) { CFBridgingRelease(m_cameraGpuArgs); m_cameraGpuArgs = nullptr; }
+	if (!UpdateCameraGpuBuckets(width, height)) return;
+	GpuCullBuckets& gc = m_cameraGpu;
+	const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 	HE_PROFILE_SCOPE_N("Metal::CameraGpuCull");
 	// The CPU culls the camera with projection * view (CullCameraObjects), the G-buffer rasterises the jittered matrix.
 	const glm::mat4 raster = JitteredViewProj(CameraRasterViewProj(), width, height);

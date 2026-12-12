@@ -493,6 +493,8 @@ private:
 	// GPU-driven camera (gpu-driven step 7b, HE_GPU_CULL=1): culls the G-buffer's built-in opaque static mesh entities on
 	// the GPU. Encoded on the command buffer before the G-buffer pass opens; EncodeGBuffer draws the buckets.
 	void  EncodeCameraGpuCull(void* cmdBuf, int width, int height);
+	// The camera's buckets for this walk (built, kept, or already asked this walk); false = no GPU path this frame.
+	bool  UpdateCameraGpuBuckets(int width, int height);
 	// The heLitP lighting-ABI fill for custom-material draws AND the deferred
 	// resolve — one implementation, so the two can never drift (extracted from
 	// EncodeScene when the tile resolve needed it outside that function).
@@ -848,6 +850,7 @@ private:
 		uint32_t outSlot   = 0;
 		void*    curOut    = nullptr;         // borrowed: the list EncodeInstanceCull wrote this frame
 		uint64_t verifyFrame = 0;
+		uint64_t keptWalk    = ~0ull;         // camera: the walk the buckets were last checked for
 		std::vector<uint32_t> bucketRep;      // camera buckets: an object of the bucket (its material, tint, mesh)
 		void     release();                   // drops the buffers, back to an empty state
 	};

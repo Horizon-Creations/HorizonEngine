@@ -114,6 +114,14 @@ cannot switch to TAA without a pak, the editor frame is not repeatable.
 Measured (scene d, TAA, 2 alternating pairs, contaminated GPU): gpu_p50 38.1 / 38.2 vs 31.0 / 32.0 ms, cpu_p50
 36.4 / 36.2 vs 30.7 / 31.5 ms (the CPU path drew the velocity of 100k objects one draw each).
 
+## 7c: GI pre-pass done (Metal)
+
+- `UpdateCameraGpuBuckets` (split out of `EncodeCameraGpuCull`): builds or keeps the camera buckets once per walk; the
+  GI shadow pre-pass (runs before the G-buffer) asks it, culls the buckets with {unjittered raster, identity} and
+  draws them indirect with `m_giGBufInstancedPipeline`; their objects leave its CPU batch list.
+- Verified: scene d with `GlobalIlluminationEnabled=true`, GI pre-pass count GPU = CPU (26460), no MISMATCH. Not at
+  pixel level (the game witness cannot turn GI on without a pak; editor frames are not repeatable).
+
 ## Handoff
 
 Next steps in order:
