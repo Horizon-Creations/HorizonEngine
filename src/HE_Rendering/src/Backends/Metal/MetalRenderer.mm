@@ -10267,9 +10267,9 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					      indirectBufferOffset:(v * S + s) * 20];
 				}
 			}
-			// Skinned meshes (step 9): their posed vertices (PrepareSkinGpu) through the plain depth pipeline. Not culled per
-			// view: the mesh's bounds do not hold the pose, and a pose-blind cull would drop a limb's shadow. A local light's
-			// own entity casts nothing into its layers, as for the meshes above.
+			// Skinned meshes (step 9): their posed vertices (PrepareSkinGpu) through the plain depth pipeline, culled per view by
+			// the pose's box (HE::posedSkinBounds: the mesh's own bounds do not hold the pose). A local light's own entity
+			// casts nothing into its layers, as for the meshes above.
 			if (!m_skin.items.empty())
 			{
 				if (boundPipeline != m_shadowPipeline)
@@ -10278,19 +10278,21 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					boundPipeline = m_shadowPipeline;
 				}
 				id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
+				const Frustum skinFr = Frustum::fromViewProj(sv.viewProj);
 				for (const SkinGpu::Item& it : m_skin.items)
 				{
-					const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
-					if (!obj.castsShadow || (sv.skip != kNoOwnerEntity && obj.entityId == sv.skip)) continue;
+					const SkinnedRenderObject& so = m_renderWorld.skinnedObjects[it.obj];
+					if (!so.castsShadow || (sv.skip != kNoOwnerEntity && so.entityId == sv.skip)) continue;
+					if (it.bounds.isValid() && !skinFr.intersects(it.bounds)) continue;   // the pose's box out of this view
 					UnlitUniforms u;
-					u.mvp = lightClip * obj.transform;
+					u.mvp = lightClip * so.transform;
 					[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
 					[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 					static const RenderSection kWhole;
-					const size_t nSec = obj.sections.empty() ? 1 : obj.sections.size();
+					const size_t nSec = so.sections.empty() ? 1 : so.sections.size();
 					for (size_t si = 0; si < nSec; ++si)
 					{
-						const MtlIndexRange range = SectionIndexRange(obj.sections.empty() ? kWhole : obj.sections[si], it.mesh->indexCount);
+						const MtlIndexRange range = SectionIndexRange(so.sections.empty() ? kWhole : so.sections[si], it.mesh->indexCount);
 						if (range.count == 0) continue;
 						[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:range.count indexType:MTLIndexTypeUInt32
 						               indexBuffer:(__bridge id<MTLBuffer>)it.mesh->indexBuf indexBufferOffset:range.offset];
@@ -10818,8 +10820,8 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		for (size_t k = 0; k < m_skin.items.size(); ++k)
 		{
 			const SkinGpu::Item& it = m_skin.items[k];
-			SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
-			if (!obj.castsShadow || !casterFilter.keeps(obj) || it.mesh->indexCount < 3) continue;
+			SkinnedRenderObject& so = m_renderWorld.skinnedObjects[it.obj];
+			if (!so.castsShadow || !casterFilter.keeps(so) || it.mesh->indexCount < 3) continue;
 			MTLAccelerationStructureTriangleGeometryDescriptor* geom = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
 			geom.vertexBuffer       = (__bridge id<MTLBuffer>)SkinOut();
 			geom.vertexBufferOffset = (NSUInteger)it.outOff;
@@ -10840,10 +10842,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
 			uniqueBlas.push_back(blas);
 			uniqueMeshBufs.emplace_back(kSkinMark | k, 0);
-			instanceTransform.push_back(obj.transform);
+			instanceTransform.push_back(so.transform);
 			glm::vec3 albedo, emissive;
 			float metallic, roughness;
-			giInstanceShading(obj, m_contentManager, albedo, emissive, metallic, roughness);
+			giInstanceShading(so, m_contentManager, albedo, emissive, metallic, roughness);
 			instanceBaseColor.push_back(glm::vec4(albedo, metallic));
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(-1);
@@ -22069,6 +22071,7 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		if (!m || m->vertexCount <= 0 || !m->vertexBuf) continue;
 		SkinGpu::Item it;
 		it.obj = i; it.mesh = m; it.outOff = total;
+		it.bounds = HE::posedSkinBounds(m->localBounds, obj.boneMatrices, obj.transform);   // the depth draws' cull
 		total += (size_t(m->vertexCount) * 32 + 255) & ~size_t(255);
 		// The palette padded to 128 with identity, as skinnedVertex has always read it.
 		auto* dst = static_cast<glm::mat4*>(UploadTransient(kMaxBones * sizeof(glm::mat4), it.bones, it.bonesOff));

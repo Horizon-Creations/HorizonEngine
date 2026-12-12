@@ -11,6 +11,7 @@
 #include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
@@ -254,7 +255,7 @@ private:
 	struct SkinGpu
 	{
 		struct Item { size_t obj = 0; const GpuSkeletalMesh* mesh = nullptr; size_t outOff = 0;
-		              void* bones = nullptr; size_t bonesOff = 0; };
+		              void* bones = nullptr; size_t bonesOff = 0; HE::AABB bounds; };   // bounds: the pose's world box
 		struct Prev { void* buf = nullptr; size_t off = 0; int verts = 0; glm::mat4 transform{ 1.0f }; };
 		std::vector<Item> items;                          // this frame's, obj = index into skinnedObjects
 		std::unordered_map<uint32_t, Prev> prev, cur;     // by entity: last frame's posed copy (velocity)

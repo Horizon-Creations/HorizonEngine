@@ -1038,6 +1038,24 @@ uniform mat4 uDepthMVP;
 void main() { gl_Position = uDepthMVP * vec4(aPos, 1.0); }
 )GLSL";
 
+// Skinned twin of kDepthVS (gpu-driven step 9): the pose blended in the vertex stage, as kSkinnedVS does.
+static const char* kSkinDepthVS = R"GLSL(
+#version 410 core
+layout(location = 0) in vec3 aPos;
+layout(location = 3) in uvec4 aBoneIDs;
+layout(location = 4) in vec4  aBoneWeights;
+uniform mat4 uDepthMVP;
+uniform mat4 uBoneMatrices[128];
+void main()
+{
+    mat4 skin = aBoneWeights.x * uBoneMatrices[aBoneIDs.x]
+              + aBoneWeights.y * uBoneMatrices[aBoneIDs.y]
+              + aBoneWeights.z * uBoneMatrices[aBoneIDs.z]
+              + aBoneWeights.w * uBoneMatrices[aBoneIDs.w];
+    gl_Position = uDepthMVP * skin * vec4(aPos, 1.0);
+}
+)GLSL";
+
 static const char* kDepthFS = R"GLSL(
 #version 410 core
 void main() {}
@@ -4908,6 +4926,26 @@ void OpenGLRenderer::CreateShadowResources()
 	glDeleteShader(vs);
 	glDeleteShader(fs);
 	m_uDepthMVP = glGetUniformLocation(m_depthProgram, "uDepthMVP");
+	{
+		GLuint svs = CompileStage(GL_VERTEX_SHADER,   kSkinDepthVS);
+		GLuint sfs = CompileStage(GL_FRAGMENT_SHADER, kDepthFS);
+		m_skinDepthProgram = glCreateProgram();
+		glAttachShader(m_skinDepthProgram, svs);
+		glAttachShader(m_skinDepthProgram, sfs);
+		glLinkProgram(m_skinDepthProgram);
+		glDeleteShader(svs);
+		glDeleteShader(sfs);
+		GLint ok = 0;
+		glGetProgramiv(m_skinDepthProgram, GL_LINK_STATUS, &ok);
+		if (!ok)
+		{
+			HE_LOG_WARN(RHI, "%s", "OpenGLRenderer: skinned depth program failed to link, skinned meshes cast no shadow");
+			glDeleteProgram(m_skinDepthProgram);
+			m_skinDepthProgram = 0;
+		}
+		m_uSkinDepthMVP   = m_skinDepthProgram ? glGetUniformLocation(m_skinDepthProgram, "uDepthMVP") : -1;
+		m_uSkinDepthBones = m_skinDepthProgram ? glGetUniformLocation(m_skinDepthProgram, "uBoneMatrices") : -1;
+	}
 
 	// Instanced depth-only program for same-mesh caster runs (see
 	// RenderSorter::batchDepthCasters). Optional: a link failure only sends
@@ -12206,6 +12244,7 @@ void OpenGLRenderer::Shutdown()
 	if (m_particleInstVBO) { glDeleteBuffers(1, &m_particleInstVBO);   m_particleInstVBO = 0; }
 	DestroyParticleResources();
 	if (m_depthProgram) { glDeleteProgram(m_depthProgram);     m_depthProgram = 0; }
+	if (m_skinDepthProgram) { glDeleteProgram(m_skinDepthProgram); m_skinDepthProgram = 0; }
 	if (m_skyProgram)   { glDeleteProgram(m_skyProgram);       m_skyProgram = 0; }
 	if (m_tonemapProgram) { glDeleteProgram(m_tonemapProgram); m_tonemapProgram = 0; }
 	if (m_fxaaProgram)    { glDeleteProgram(m_fxaaProgram);    m_fxaaProgram = 0; }
@@ -13979,6 +14018,29 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 #if defined(HE_HAVE_SHADERC)
 				for (const uint32_t idx : batches.masked) drawMasked(m_renderWorld.objects[idx], vp);
 #endif
+				// Skinned meshes (step 9), culled per view by the pose's box (HE::posedSkinBounds); a local light's own entity
+				// casts nothing into its layers, as for the meshes above.
+				if (m_skinDepthProgram && !m_renderWorld.skinnedObjects.empty())
+				{
+					const Frustum fr = Frustum::fromViewProj(vp);
+					glUseProgram(m_skinDepthProgram);
+					glm::mat4 bones[128];
+					for (const SkinnedRenderObject& so : m_renderWorld.skinnedObjects)
+					{
+						if (!so.castsShadow || (sv.skip != kNoOwnerEntity && so.entityId == sv.skip)) continue;
+						const GpuSkeletalMesh* sm = ResolveSkeletalMesh(so.meshAssetId);
+						if (!sm || sm->indexCount <= 0) continue;
+						const HE::AABB box = HE::posedSkinBounds(sm->localBounds, so.boneMatrices, so.transform);
+						if (box.isValid() && !fr.intersects(box)) continue;
+						const size_t n = std::min(so.boneMatrices.size(), size_t(128));
+						for (size_t b = 0; b < 128; ++b) bones[b] = b < n ? so.boneMatrices[b] : glm::mat4(1.0f);
+						glUniformMatrix4fv(m_uSkinDepthBones, 128, GL_FALSE, glm::value_ptr(bones[0]));
+						glUniformMatrix4fv(m_uSkinDepthMVP, 1, GL_FALSE, glm::value_ptr(vp * so.transform));
+						glBindVertexArray(sm->vao);
+						glDrawElements(GL_TRIANGLES, sm->indexCount, GL_UNSIGNED_INT, nullptr);
+					}
+					glUseProgram(m_depthProgram);
+				}
 				// The tile landscape's ground casts into the same layer. In the sun's cascades it takes its own constant bias, as on
 				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
 				// light's layer is a perspective depth and keeps the plain offset.

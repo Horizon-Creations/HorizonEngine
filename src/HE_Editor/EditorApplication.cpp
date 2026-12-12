@@ -7235,6 +7235,32 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			};
 			addBox("DumpSkinFloor", glm::vec3(4.0f, -0.25f, -6.0f), glm::vec3(16.0f, 0.5f, 16.0f));
 			addBox("DumpSkinControl", glm::vec3(1.0f, 0.75f, -6.0f), glm::vec3(0.8f, 1.5f, 0.8f));
+			// HE_DUMP_SKINLAMP=1: a shadow-casting point light right of the column (shoot at night): its atlas layers.
+			if (const char* sl = std::getenv("HE_DUMP_SKINLAMP"); sl && std::atoi(sl) > 0)
+			{
+				auto le = m_editorWorld->createEntity("DumpSkinLamp");
+				TransformComponent ltc;
+				ltc.position = glm::vec3(6.5f, 2.5f, -5.0f);
+				reg.emplace<TransformComponent>(le, ltc);
+				LightComponent lc;
+				lc.type        = HE::LightType::Point;
+				lc.color       = glm::vec3(1.0f, 0.85f, 0.6f);
+				lc.intensity   = 10.0f;
+				lc.range       = 14.0f;
+				lc.castsShadow = true;
+				reg.emplace<LightComponent>(le, lc);
+			}
+		}
+		// HE_DUMP_SKINCOUNT=N: N columns in all, the others behind the first 2.5 m apart; the frame loop bends every other
+		// one the other way, so two posed copies of one mesh in one frame must not share a slot.
+		const int skinCount = std::getenv("HE_DUMP_SKINCOUNT") ? std::max(1, std::atoi(std::getenv("HE_DUMP_SKINCOUNT"))) : 1;
+		for (int k = 1; k < skinCount; ++k)
+		{
+			auto ek = m_editorWorld->createEntity(("DumpSkinColumn" + std::to_string(k + 1)).c_str());
+			TransformComponent tck;
+			tck.position = glm::vec3(4.0f, 0.0f, -6.0f - 2.5f * static_cast<float>(k));
+			reg.emplace<TransformComponent>(ek, tck);
+			reg.emplace<SkeletalMeshComponent>(ek, smc);
 		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
 	}
@@ -9746,8 +9772,16 @@ void EditorApplication::dumpFrameHeadless()
 			const glm::mat4 bend = glm::translate(glm::mat4(1.0f), pivot)
 			                     * glm::rotate(glm::mat4(1.0f), glm::radians(skStep * float(i)), glm::vec3(0, 0, 1))
 			                     * glm::translate(glm::mat4(1.0f), -pivot);
+			const glm::mat4 bendBack = glm::translate(glm::mat4(1.0f), pivot)
+			                         * glm::rotate(glm::mat4(1.0f), glm::radians(-skStep * float(i)), glm::vec3(0, 0, 1))
+			                         * glm::translate(glm::mat4(1.0f), -pivot);
+			int k = 0;   // HE_DUMP_SKINCOUNT's columns: every other one bends the other way
 			for (auto [e, smc] : reg.view<SkeletalMeshComponent>().each())
-				if (smc.meshAssetId == s_dumpSkinMesh) { smc.boneMatrices = { glm::mat4(1.0f), bend }; smc.poseKey = 0; }
+				if (smc.meshAssetId == s_dumpSkinMesh)
+				{
+					smc.boneMatrices = { glm::mat4(1.0f), (k++ % 2) ? bendBack : bend };
+					smc.poseKey = 0;
+				}
 			r->Render();
 		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST bent the column by %.2f deg per frame over %d frames",

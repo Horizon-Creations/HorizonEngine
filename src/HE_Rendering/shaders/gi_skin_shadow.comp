@@ -1,0 +1,52 @@
+#version 450
+// Skinned casters in the ray-traced sun mask (gpu-driven step 9). The ray kernels trace the static BVH / TLAS, which
+// has no posed character in it; the cascades of the skinned meshes alone (EncodeShadowMap) are looked up at every
+// G-buffer pixel, exactly as scene.frag's shadowFactor() does, and the raw mask takes the darker of the two before
+// the temporal and a-trous passes smooth both alike. A pixel no character shadows keeps its ray value.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D      uGPos;
+layout(set = 0, binding = 1) uniform sampler2D      uGNorm;
+layout(set = 0, binding = 2) uniform sampler2DArray uSkinCsm;
+layout(set = 0, binding = 3, r16f) uniform image2D  uRaw;
+layout(std430, set = 0, binding = 4) readonly buffer P {
+    mat4 cascadeVP[3];   // kVulkanClipFix * the cascade's view-projection
+    vec4 camPos;
+    vec4 camFwd;         // w = 1 / map size
+    vec4 splits;         // xyz = far split of cascade 0..2, w = count
+    vec4 bias;           // x = slope bias, y = min bias
+    vec4 sunDir;         // xyz = toward the light; w = mask width, needs .y below
+    vec4 size;           // xy = mask size
+} p;
+
+void main()
+{
+    ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (float(g.x) >= p.size.x || float(g.y) >= p.size.y) return;
+    vec4 pv = texelFetch(uGPos, g, 0);
+    if (pv.a < 0.5) return;
+    vec3 N = normalize(texelFetch(uGNorm, g, 0).xyz);
+    vec3 L = p.sunDir.xyz;
+    float ndl = dot(N, L);
+    if (ndl <= 0.0) return;   // the ray kernel already wrote 0 here
+    float viewDist = dot(pv.xyz - p.camPos.xyz, p.camFwd.xyz);
+    int count = int(p.splits.w);
+    int c = count > 0 ? count - 1 : 0;
+    if      (count > 0 && viewDist < p.splits.x) c = 0;
+    else if (count > 1 && viewDist < p.splits.y) c = 1;
+    else if (count > 2 && viewDist < p.splits.z) c = 2;
+    c = clamp(c, 0, 2);
+    vec4 lp = p.cascadeVP[c] * vec4(pv.xyz + N * (0.06 * float(c + 1)), 1.0);
+    vec3 q  = lp.xyz / lp.w;
+    vec2 uv = q.xy * 0.5 + 0.5;
+    float texel = p.camFwd.w;
+    if (q.z > 1.0 || any(lessThan(uv, vec2(texel))) || any(greaterThan(uv, vec2(1.0 - texel)))) return;
+    float bias = clamp(p.bias.x * tan(acos(clamp(ndl, 0.0, 1.0))), p.bias.y, 0.02) * float(c + 1);
+    float vis = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            vis += (q.z - bias > texture(uSkinCsm, vec3(uv + vec2(x, y) * texel, float(c))).r) ? 0.0 : 1.0;
+    vis /= 9.0;
+    if (vis < 1.0) imageStore(uRaw, g, vec4(min(imageLoad(uRaw, g).r, vis)));
+}

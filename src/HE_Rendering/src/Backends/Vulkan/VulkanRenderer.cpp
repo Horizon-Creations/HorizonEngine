@@ -432,6 +432,8 @@ void VulkanRenderer::Shutdown()
     if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
     destroyInstanceCull();
     destroyFoliageGpu();
+    destroySkinGpu();
+    destroySkinCsm();
     if (m_skinVelPipe)         { vkDestroyPipeline      (m_device, m_skinVelPipe,        nullptr);  m_skinVelPipe         = VK_NULL_HANDLE; }
     if (m_skinVelPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinVelPipeLayout,  nullptr);  m_skinVelPipeLayout   = VK_NULL_HANDLE; }
     if (m_skinnedPipelineHDR)  { vkDestroyPipeline      (m_device, m_skinnedPipelineHDR, nullptr);  m_skinnedPipelineHDR  = VK_NULL_HANDLE; }
@@ -995,6 +997,7 @@ void VulkanRenderer::Render()
         m_fol.active = false;
         extractFrame(shadowAspect); // the frame's one walk; the cascade pass finds it in m_renderWorld
         if (m_world) refineObjectBounds();   // ...and the real bound of every object, once
+        prepareSkinGpu(cmd);
         EncodeShadowMap(cmd, shadowAspect);
         m_decalDepthActive = &m_decalDepth;
         EncodeDecalDepth(cmd, m_decalDepth);
@@ -1241,6 +1244,7 @@ void VulkanRenderer::DrawViewportFrame(VkCommandBuffer cmd)
     // Step 8: the foliage layers the walk handed to the GPU, and their camera cull (a dispatch, before every pass).
     m_fol.active = false;
     if (m_world) prepareFoliageGpu(cmd);
+    prepareSkinGpu(cmd);   // step 9: the poses every depth pass below draws
     EncodeShadowMap(cmd, shadowAspect);
     // Step 7e: on the HDR frame every camera pass draws the bucketed static meshes from a GPU cull of its own (a ring
     // each); one that cannot hands them back to the CPU list (cameraPrefixToCpu).
@@ -5939,7 +5943,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     m_extractor.setContentManager(m_contentManager);
     m_extractor.extract(*m_world, m_renderWorld,
                         static_cast<float>(d.w) / static_cast<float>(d.h), &m_editorCamera);
-    if (m_renderWorld.decals.empty() || m_renderWorld.objects.empty()) return;
+    if (m_renderWorld.decals.empty() || (m_renderWorld.objects.empty() && m_vskin.items.empty())) return;
 
     refineObjectBounds();
     // The material asset overrides the component's opacity, and DrawScene
@@ -5957,7 +5961,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     const bool depthGpu = m_cameraPrefixOnGpu && m_camDepthInstancedPipeline
                        && cullCameraRing(cmd, 3, camClip, glm::mat4(1.0f), "decal depth");
     if (!depthGpu) cameraPrefixToCpu();
-    if (m_sortedIndices.empty() && !depthGpu) return;
+    if (m_sortedIndices.empty() && !depthGpu && m_vskin.items.empty()) return;
 
     if (d.fb == VK_NULL_HANDLE)
     {
@@ -6028,6 +6032,16 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
     }
     if (depthGpu) drawCameraBuckets(cmd, 3, m_camDepthInstancedPipeline, /*fullOpacityOnly=*/true);   // the loop's opacity rule
+    // The posed skinned meshes (step 9): a decal does not land on the floor behind a character.
+    {
+        const Frustum fr = Frustum::fromViewProj(camClip);
+        drawPosedSkins(cmd, m_camDepthPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+            if (it.bounds.isValid() && !fr.intersects(it.bounds)) return false;
+            const PushConstants pc{ camClip * so.transform, so.transform };
+            vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            return true;
+        });
+    }
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
 }
 
@@ -11254,7 +11268,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     const bool wantLocal = m_renderWorld.shadow.localLayerCount > 0 && m_localShadowImage != VK_NULL_HANDLE;
     // The tile landscape's ground casts too: a scene of nothing but ground still has shadow maps to fill.
     const bool ground = m_landscapeProvider && !m_landscapeFailed;
-    if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !ground && !m_fol.active)) { ensureSampledLayout(); return; }
+    if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !ground && !m_fol.active && m_vskin.items.empty())) { ensureSampledLayout(); return; }
     refineObjectBounds();
     if (m_extractor.incremental()) uploadGpuScene();   // the GPU cull below reads this walk's table (DrawScene's call then keeps it)
 
@@ -11796,6 +11810,18 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                     vkCmdDrawIndexedIndirect(cmd, S.args[f].buf, (VkDeviceSize(gvi) * SL + s) * 20, 1, 20);
             }
         }
+        // The posed skinned meshes (step 9), culled by their pose's box; a local light's own entity is left out, as
+        // batchDepthCasters leaves it out of the meshes.
+        {
+            const Frustum fr = Frustum::fromViewProj(view.viewProj);
+            drawPosedSkins(cmd, m_shadowPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+                if (!so.castsShadow || (view.skip != kNoOwnerEntity && so.entityId == view.skip)) return false;
+                if (it.bounds.isValid() && !fr.intersects(it.bounds)) return false;
+                const PushConstants pc{ clip * so.transform, so.transform };
+                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                return true;
+            });
+        }
         if (maskedDrawn)
         {
             static bool loggedOnce = false;
@@ -11858,6 +11884,42 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     }
     else
         ensureSampledLayout();
+
+    // The skinned casters' own cascades, for the GI mask (runGi's compositeSkinCsm): the sun's rays know no posed mesh.
+    m_skinCsm.drawn = false;
+    if (wantCsm && nCascades > 0 && m_giEnabled && !m_vskin.items.empty() && ensureSkinCsm())
+    {
+        for (int c = 0; c < kCsmCascades; ++c)
+        {
+            VkClearValue clear{};
+            clear.depthStencil = { 1.0f, 0 };
+            VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+            rpbi.renderPass        = m_shadowPass;
+            rpbi.framebuffer       = m_skinCsm.fb[c];
+            rpbi.renderArea.extent = { m_shadowSize, m_shadowSize };
+            rpbi.clearValueCount   = 1;
+            rpbi.pClearValues      = &clear;
+            vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            if (c < nCascades)
+            {
+                const VkViewport vp{ 0.0f, 0.0f, (float)m_shadowSize, (float)m_shadowSize, 0.0f, 1.0f };
+                const VkRect2D   sc{ { 0, 0 }, { m_shadowSize, m_shadowSize } };
+                vkCmdSetViewport(cmd, 0, 1, &vp);
+                vkCmdSetScissor(cmd, 0, 1, &sc);
+                vkCmdSetDepthBias(cmd, kShadowBiasConstant, 0.0f, kShadowBiasSlope);
+                const Frustum fr = Frustum::fromViewProj(m_shadowViews[static_cast<size_t>(c)].viewProj);
+                const glm::mat4& clip = m_cascadeClip[c];
+                drawPosedSkins(cmd, m_shadowPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+                    if (!so.castsShadow || (it.bounds.isValid() && !fr.intersects(it.bounds))) return false;
+                    const PushConstants pc{ clip * so.transform, so.transform };
+                    vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                    return true;
+                });
+            }
+            vkCmdEndRenderPass(cmd);
+        }
+        m_skinCsm.drawn = true;
+    }
 
     // ── Local (point/spot) atlas layers ─────────────────────────────────────
     // Only the layers the extractor assigned (spot = 1, point = 6 cube faces),
@@ -12238,6 +12300,300 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
 }
 
 // ── GPU foliage (gpu-driven step 8), Metal's PrepareFoliageGpu / EncodeFoliageCull ─────────────────────────────────
+
+// ─── Skinned casters in the GI sun mask (gpu-driven step 9) ──────────────────
+bool VulkanRenderer::ensureSkinCsm()
+{
+    SkinCsmVk& k = m_skinCsm;
+    if (k.failed) return false;
+    if (k.img && k.size != m_shadowSize)
+    {
+        deviceWaitIdle();   // a cascade resolution change: rare, the frames in flight sample the old array
+        for (int c = 0; c < kCsmCascades; ++c)
+        {
+            if (k.fb[c])    vkDestroyFramebuffer(m_device, k.fb[c], nullptr);
+            if (k.layer[c]) vkDestroyImageView(m_device, k.layer[c], nullptr);
+            k.fb[c] = VK_NULL_HANDLE; k.layer[c] = VK_NULL_HANDLE;
+        }
+        if (k.arr) vkDestroyImageView(m_device, k.arr, nullptr);
+        if (k.img) vkDestroyImage(m_device, k.img, nullptr);
+        if (k.mem) vkFreeMemory(m_device, k.mem, nullptr);
+        k.arr = VK_NULL_HANDLE; k.img = VK_NULL_HANDLE; k.mem = VK_NULL_HANDLE; k.size = 0;
+    }
+    bool ok = true;
+    if (!k.img)
+    {
+        VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+        ici.imageType = VK_IMAGE_TYPE_2D; ici.format = m_depthFormat; ici.extent = { m_shadowSize, m_shadowSize, 1 };
+        ici.mipLevels = 1; ici.arrayLayers = static_cast<uint32_t>(kCsmCascades); ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ok = vkCreateImage(m_device, &ici, nullptr, &k.img) == VK_SUCCESS;
+        if (ok)
+        {
+            VkMemoryRequirements req{};
+            vkGetImageMemoryRequirements(m_device, k.img, &req);
+            VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+            mai.allocationSize  = req.size;
+            mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            ok = vkAllocateMemory(m_device, &mai, nullptr, &k.mem) == VK_SUCCESS
+              && vkBindImageMemory(m_device, k.img, k.mem, 0) == VK_SUCCESS;
+        }
+        VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+        vci.image = k.img; vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; vci.format = m_depthFormat;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, static_cast<uint32_t>(kCsmCascades) };
+        ok = ok && vkCreateImageView(m_device, &vci, nullptr, &k.arr) == VK_SUCCESS;
+        for (int c = 0; ok && c < kCsmCascades; ++c)
+        {
+            VkImageViewCreateInfo lci = vci;
+            lci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            lci.subresourceRange.baseArrayLayer = static_cast<uint32_t>(c);
+            lci.subresourceRange.layerCount     = 1;
+            ok = vkCreateImageView(m_device, &lci, nullptr, &k.layer[c]) == VK_SUCCESS;
+            VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+            fci.renderPass = m_shadowPass; fci.attachmentCount = 1; fci.pAttachments = &k.layer[c];
+            fci.width = m_shadowSize; fci.height = m_shadowSize; fci.layers = 1;
+            ok = ok && vkCreateFramebuffer(m_device, &fci, nullptr, &k.fb[c]) == VK_SUCCESS;
+        }
+        k.size = m_shadowSize;
+    }
+    if (ok && !k.pipe)
+    {
+        VkDescriptorSetLayoutBinding b[5]{};
+        const VkDescriptorType t[5] = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                        VK_DESCRIPTOR_TYPE_STORAGE_BUFFER };
+        for (uint32_t i = 0; i < 5; ++i)
+        {
+            b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; b[i].descriptorType = t[i];
+        }
+        VkDescriptorSetLayoutCreateInfo dl{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        dl.bindingCount = 5; dl.pBindings = b;
+        const VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 9 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
+                                             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 } };
+        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        dpci.maxSets = 3; dpci.poolSizeCount = 3; dpci.pPoolSizes = ps;
+        VkShaderModule cs = VK_NULL_HANDLE;
+        ok = vkCreateDescriptorSetLayout(m_device, &dl, nullptr, &k.dsl) == VK_SUCCESS
+          && vkCreateDescriptorPool(m_device, &dpci, nullptr, &k.pool) == VK_SUCCESS
+          && (cs = loadShaderModule("gi_skin_shadow.comp.spv")) != VK_NULL_HANDLE;
+        if (ok)
+        {
+            const VkDescriptorSetLayout ls[3] = { k.dsl, k.dsl, k.dsl };
+            VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            ai.descriptorPool = k.pool; ai.descriptorSetCount = 3; ai.pSetLayouts = ls;
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 1; plci.pSetLayouts = &k.dsl;
+            ok = vkAllocateDescriptorSets(m_device, &ai, k.set) == VK_SUCCESS
+              && vkCreatePipelineLayout(m_device, &plci, nullptr, &k.pl) == VK_SUCCESS;
+        }
+        if (ok)
+        {
+            VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+            cpi.layout = k.pl;
+            ok = createComputePipelines(1, &cpi, nullptr, &k.pipe) == VK_SUCCESS;
+        }
+        if (cs) vkDestroyShaderModule(m_device, cs, nullptr);
+    }
+    if (ok) return true;
+    HE_LOG_WARN(RHI, "%s", "VulkanRenderer: skinned GI cascades failed (gi_skin_shadow.comp.spv), characters cast no shadow while GI is on");
+    destroySkinCsm();
+    m_skinCsm.failed = true;
+    return false;
+}
+
+void VulkanRenderer::destroySkinCsm()
+{
+    SkinCsmVk& k = m_skinCsm;
+    for (int c = 0; c < kCsmCascades; ++c)
+    {
+        if (k.fb[c])    vkDestroyFramebuffer(m_device, k.fb[c], nullptr);
+        if (k.layer[c]) vkDestroyImageView(m_device, k.layer[c], nullptr);
+    }
+    if (k.arr)  vkDestroyImageView(m_device, k.arr, nullptr);
+    if (k.img)  vkDestroyImage(m_device, k.img, nullptr);
+    if (k.mem)  vkFreeMemory(m_device, k.mem, nullptr);
+    for (GiBuffer& b : k.params) destroyGiBuffer(b);
+    if (k.pipe) vkDestroyPipeline(m_device, k.pipe, nullptr);
+    if (k.pl)   vkDestroyPipelineLayout(m_device, k.pl, nullptr);
+    if (k.pool) vkDestroyDescriptorPool(m_device, k.pool, nullptr);
+    if (k.dsl)  vkDestroyDescriptorSetLayout(m_device, k.dsl, nullptr);
+    k = SkinCsmVk{};
+}
+
+// gi_skin_shadow.comp over the raw sun mask, right after the ray kernel wrote it (the caller's barrier then hands it to
+// the temporal pass as before). shadowFactor()'s cascade pick, bias and 3x3 PCF on the skinned-only cascades.
+void VulkanRenderer::compositeSkinCsm(VkCommandBuffer cmd, uint32_t w, uint32_t h, const glm::vec3& towardLight)
+{
+    SkinCsmVk& k = m_skinCsm;
+    const uint32_t f = m_currentFrame;
+    struct Params { glm::mat4 vp[3]; glm::vec4 camPos, camFwd, splits, bias, sunDir, size; } p;
+    for (int c = 0; c < 3; ++c) p.vp[c] = m_cascadeClip[c];
+    p.camPos = glm::vec4(m_renderWorld.camera.position, 0.0f);
+    p.camFwd = glm::vec4(m_cascadeCamFwd, 1.0f / float(m_shadowSize));
+    p.splits = m_cascadeSplits;
+    p.bias   = glm::vec4(m_shadowSettings.slopeBias, m_shadowSettings.minBias, 0.0f, 0.0f);
+    p.sunDir = glm::vec4(towardLight, 0.0f);
+    p.size   = glm::vec4(float(w), float(h), 0.0f, 0.0f);
+    if (!uploadGiBuffer(k.params[f], &p, sizeof(p), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return;
+    const VkDescriptorImageInfo ii[4] = {
+        { m_shadowSampler, m_giGBufPos.view,  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { m_shadowSampler, m_giGBufNorm.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { m_shadowSampler, k.arr,             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { VK_NULL_HANDLE,  m_giRaw.view,      VK_IMAGE_LAYOUT_GENERAL } };
+    const VkDescriptorBufferInfo bi{ k.params[f].buf, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wr[5]{};
+    for (uint32_t j = 0; j < 5; ++j)
+    {
+        wr[j].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wr[j].dstSet = k.set[f]; wr[j].dstBinding = j; wr[j].descriptorCount = 1;
+        wr[j].descriptorType = j < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                             : j == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (j < 4) wr[j].pImageInfo = &ii[j]; else wr[j].pBufferInfo = &bi;
+    }
+    vkUpdateDescriptorSets(m_device, 5, wr, 0, nullptr);
+    // The ray kernel's raw write before this read-modify-write of it.
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.pl, 0, 1, &k.set[f], 0, nullptr);
+    vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+}
+
+// ─── GPU skinning (gpu-driven step 9) ───────────────────────────────────────
+bool VulkanRenderer::ensureSkinGpu()
+{
+    if (m_vskin.pipe) return true;
+    if (m_vskin.failed) return false;
+    VkDescriptorSetLayoutBinding b[5]{};   // verts, ids, weights, palettes, out
+    for (uint32_t i = 0; i < 5; ++i)
+    {
+        b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    }
+    VkDescriptorSetLayoutCreateInfo dl{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+    dl.bindingCount = 5; dl.pBindings = b;
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
+    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * 256 };
+    VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    dpci.maxSets = 256; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;   // a set per posed mesh, at most 256 a frame
+    VkShaderModule cs = VK_NULL_HANDLE;
+    bool ok = vkCreateDescriptorSetLayout(m_device, &dl, nullptr, &m_vskin.dsl) == VK_SUCCESS
+           && (cs = loadShaderModule("skin.comp.spv")) != VK_NULL_HANDLE;
+    for (uint32_t f = 0; ok && f < k_maxFramesInFlight; ++f)
+        ok = vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_vskin.pool[f]) == VK_SUCCESS;
+    if (ok)
+    {
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_vskin.dsl;
+        plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        ok = vkCreatePipelineLayout(m_device, &plci, nullptr, &m_vskin.pl) == VK_SUCCESS;
+    }
+    if (ok)
+    {
+        VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+        cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = cs; cpi.stage.pName = "main";
+        cpi.layout = m_vskin.pl;
+        ok = createComputePipelines(1, &cpi, nullptr, &m_vskin.pipe) == VK_SUCCESS;
+    }
+    if (cs) vkDestroyShaderModule(m_device, cs, nullptr);
+    if (ok) return true;
+    HE_LOG_WARN(RHI, "%s", "VulkanRenderer: skin compute pipeline failed (skin.comp.spv), skinned meshes cast no shadow");
+    destroySkinGpu();
+    m_vskin.failed = true;
+    return false;
+}
+
+void VulkanRenderer::destroySkinGpu()
+{
+    for (uint32_t f = 0; f < 3; ++f)
+    {
+        destroyGiBuffer(m_vskin.pal[f]);
+        destroyGiBuffer(m_vskin.out[f]);
+        if (m_vskin.pool[f]) vkDestroyDescriptorPool(m_device, m_vskin.pool[f], nullptr);
+    }
+    if (m_vskin.pipe) vkDestroyPipeline(m_device, m_vskin.pipe, nullptr);
+    if (m_vskin.pl)   vkDestroyPipelineLayout(m_device, m_vskin.pl, nullptr);
+    if (m_vskin.dsl)  vkDestroyDescriptorSetLayout(m_device, m_vskin.dsl, nullptr);
+    m_vskin = SkinGpuVk{};
+}
+
+void VulkanRenderer::prepareSkinGpu(VkCommandBuffer cmd)
+{
+    m_vskin.items.clear();
+    if (!m_world || m_renderWorld.skinnedObjects.empty() || !ensureSkinGpu()) return;
+    HE_PROFILE_SCOPE_N("Vk::SkinGpu");
+    const uint32_t f = m_currentFrame;
+    std::vector<glm::mat4> pal;
+    VkDeviceSize outBytes = 0;
+    for (size_t i = 0; i < m_renderWorld.skinnedObjects.size() && m_vskin.items.size() < 256; ++i)
+    {
+        const SkinnedRenderObject& so = m_renderWorld.skinnedObjects[i];
+        const GpuSkeletalMesh* sm = resolveSkeletalMesh(so.meshAssetId);
+        if (!sm || sm->indexCount <= 0 || sm->vertexCount == 0) continue;
+        const size_t nb = std::min<size_t>(so.boneMatrices.size(), 128);
+        pal.insert(pal.end(), so.boneMatrices.begin(), so.boneMatrices.begin() + static_cast<std::ptrdiff_t>(nb));
+        pal.resize(pal.size() + (128 - nb), glm::mat4(1.0f));
+        m_vskin.items.push_back({ static_cast<uint32_t>(i), sm, outBytes, HE::posedSkinBounds(sm->bindBounds, so.boneMatrices, so.transform) });
+        outBytes += VkDeviceSize(sm->vertexCount) * 32;
+    }
+    if (m_vskin.items.empty()) return;
+    GiBuffer& out = m_vskin.out[f];
+    bool ok = uploadGiBuffer(m_vskin.pal[f], pal.data(), pal.size() * sizeof(glm::mat4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    if (ok && out.size < outBytes)
+    {
+        const std::vector<uint8_t> zero(static_cast<size_t>(outBytes + outBytes / 2));   // grows by half: rare
+        ok = uploadGiBuffer(out, zero.data(), zero.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+    }
+    if (!ok) { m_vskin.items.clear(); return; }
+    vkResetDescriptorPool(m_device, m_vskin.pool[f], 0);   // frame f's fence has passed: its sets are free
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vskin.pipe);
+    for (size_t k = 0; k < m_vskin.items.size(); ++k)
+    {
+        const SkinGpuVk::Item& it = m_vskin.items[k];
+        VkDescriptorSetAllocateInfo ai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        ai.descriptorPool = m_vskin.pool[f]; ai.descriptorSetCount = 1; ai.pSetLayouts = &m_vskin.dsl;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(m_device, &ai, &set) != VK_SUCCESS) { m_vskin.items.resize(k); break; }
+        const VkDescriptorBufferInfo bi[5] = { { it.mesh->vb, 0, VK_WHOLE_SIZE }, { it.mesh->boneIdVb, 0, VK_WHOLE_SIZE },
+                                               { it.mesh->boneWgtVb, 0, VK_WHOLE_SIZE }, { m_vskin.pal[f].buf, 0, VK_WHOLE_SIZE },
+                                               { out.buf, 0, VK_WHOLE_SIZE } };
+        VkWriteDescriptorSet w[5]{};
+        for (uint32_t j = 0; j < 5; ++j)
+        {
+            w[j].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[j].dstSet = set; w[j].dstBinding = j;
+            w[j].descriptorCount = 1; w[j].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[j].pBufferInfo = &bi[j];
+        }
+        vkUpdateDescriptorSets(m_device, 5, w, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vskin.pl, 0, 1, &set, 0, nullptr);
+        const uint32_t pc[4] = { it.mesh->vertexCount, static_cast<uint32_t>(k * 128), static_cast<uint32_t>(it.outOff / 32), 0 };
+        vkCmdPushConstants(cmd, m_vskin.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+        vkCmdDispatch(cmd, (it.mesh->vertexCount + 63) / 64, 1, 1);
+    }
+    VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+template <class Push>
+void VulkanRenderer::drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push)
+{
+    if (m_vskin.items.empty() || !pipe) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+    const VkBuffer out = m_vskin.out[m_currentFrame].buf;
+    for (const SkinGpuVk::Item& it : m_vskin.items)
+    {
+        if (!push(m_renderWorld.skinnedObjects[it.obj], it)) continue;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &out, &it.outOff);
+        vkCmdBindIndexBuffer(cmd, it.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, static_cast<uint32_t>(it.mesh->indexCount), 1, 0, 0, 0);
+    }
+}
 
 bool VulkanRenderer::ensureFoliageCull()
 {
@@ -19765,6 +20121,16 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             return true;
         });
     }
+    // The posed skinned meshes (step 9): a character's pixels get its own shadow value.
+    {
+        const Frustum fr = Frustum::fromViewProj(vp);
+        drawPosedSkins(cmd, m_giGBufPipe, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+            if (!so.contributesAO || (it.bounds.isValid() && !fr.intersects(it.bounds))) return false;
+            const PushConstants pc{ vp * so.transform, so.transform };
+            vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            return true;
+        });
+    }
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);
     vkCmdEndRenderPass(cmd); // colors → SHADER_READ_ONLY (dep covers COMPUTE too)
@@ -19782,6 +20148,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
                             useHw ? m_giShadowHwPL : m_giShadowPL,
                             0, 1, &shadowSet, 0, nullptr);
     vkCmdDispatch(cmd, (gw + 7) / 8, (gh + 7) / 8, 1);
+    if (m_skinCsm.drawn) compositeSkinCsm(cmd, gw, gh, towardLight);   // the characters the rays cannot see (step 9)
     // Raw mask: compute write → fragment read (temporal). Local mask: compute
     // write → fragment read (scene pass samples it directly — no temporal/blur
     // chain, the rays are deterministic). Both stay GENERAL.
@@ -21480,7 +21847,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     m_extractor.setContentManager(m_contentManager);
     m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
     const bool groundScene = m_landscapeProvider && !m_landscapeFailed;   // a scene of ground alone still has occlusion to find
-    if (m_renderWorld.objects.empty() && !groundScene && !m_fol.active) return;
+    if (m_renderWorld.objects.empty() && !groundScene && !m_fol.active && m_vskin.items.empty()) return;
 
     refineObjectBounds();
 
@@ -21495,7 +21862,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     const bool aoGpu = m_cameraPrefixOnGpu && (reflMrt ? m_reflPrepassInstPipeline : m_ssaoPosInstancedPipeline)
                     && cullCameraRing(cmd, 2, vp, reflMrt ? glm::mat4(1.0f) : view, "SSAO pre-pass");
     if (!aoGpu) cameraPrefixToCpu();
-    if (m_sortedIndices.empty() && !groundScene && !aoGpu && !m_fol.active) return;
+    if (m_sortedIndices.empty() && !groundScene && !aoGpu && !m_fol.active && m_vskin.items.empty()) return;
 
     // ── Update SSAO UBO (proj, noiseScale, params) ───────────────────────────
     if (m_ssaoUBOPtr)
@@ -21709,6 +22076,21 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
                 return true;
             });
         }
+        // The posed skinned meshes (step 9), one slot of the ring each, as a mesh.
+        const Frustum fr = Frustum::fromViewProj(vp);
+        drawPosedSkins(cmd, m_reflPrepassPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+            if (prepassSlot >= k_ssrMaxPrepassDraws || !so.contributesAO || (it.bounds.isValid() && !fr.intersects(it.bounds))) return false;
+            HE::MaterialShaderLibrary::ReflPrepassUniforms ru;
+            const glm::mat4 mvp = vp * so.transform, modelView = view * so.transform;
+            std::memcpy(ru.mvp,       &mvp[0][0],          16 * sizeof(float));
+            std::memcpy(ru.modelView, &modelView[0][0],    16 * sizeof(float));
+            std::memcpy(ru.model,     &so.transform[0][0], 16 * sizeof(float));
+            const uint32_t off = prepassSlot++ * k_ssrPrepassStride;
+            std::memcpy(static_cast<uint8_t*>(m_reflPrepassUBO[prepassFrame].mapped) + off, &ru, sizeof(ru));
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeLayout, 0, 1,
+                                    &m_reflPrepassSet[prepassFrame], 1, &off);
+            return true;
+        });
     }
     if (aoGpu && !reflMrt) drawCameraBuckets(cmd, 2, m_ssaoPosInstancedPipeline);
     if (!reflMrt && m_fol.active && m_folSsaoPipeline)
@@ -21717,6 +22099,17 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_folSsaoPipeline);
         drawFoliageCamera(cmd, /*aoOnly=*/true, [&](const glm::mat4& parent) {
             const PushConstants pc{ vp * parent, view * parent };
+            vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            return true;
+        });
+    }
+    if (!reflMrt)
+    {
+        // The posed skinned meshes (step 9): ssao_pos's {clip, view} * model.
+        const Frustum fr = Frustum::fromViewProj(vp);
+        drawPosedSkins(cmd, m_ssaoPosGfxPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
+            if (!so.contributesAO || (it.bounds.isValid() && !fr.intersects(it.bounds))) return false;
+            const PushConstants pc{ vp * so.transform, view * so.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             return true;
         });
@@ -23060,12 +23453,11 @@ VulkanRenderer::resolveSkeletalMesh(const HE::UUID& id)
     const VkDeviceSize ibBytes  = asset->indices.size() * sizeof(uint32_t);
     GpuSkeletalMesh sm;
     bool ok = true;
-    ok = ok && createDeviceLocalBuffer(vbBytes,  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                       interleaved.data(), sm.vb, sm.vbAlloc);
-    ok = ok && createDeviceLocalBuffer(idBytes,  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                       boneIds.data(),  sm.boneIdVb, sm.boneIdAlloc);
-    ok = ok && createDeviceLocalBuffer(wgtBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                                       boneWgts.data(), sm.boneWgtVb, sm.boneWgtAlloc);
+    // Storage too: skin.comp reads all three (step 9).
+    constexpr VkBufferUsageFlags kSkinIn = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    ok = ok && createDeviceLocalBuffer(vbBytes,  kSkinIn, interleaved.data(), sm.vb, sm.vbAlloc);
+    ok = ok && createDeviceLocalBuffer(idBytes,  kSkinIn, boneIds.data(),  sm.boneIdVb, sm.boneIdAlloc);
+    ok = ok && createDeviceLocalBuffer(wgtBytes, kSkinIn, boneWgts.data(), sm.boneWgtVb, sm.boneWgtAlloc);
     ok = ok && createDeviceLocalBuffer(ibBytes,  VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                        asset->indices.data(), sm.ib, sm.ibAlloc);
     if (!ok)
@@ -23082,7 +23474,10 @@ VulkanRenderer::resolveSkeletalMesh(const HE::UUID& id)
     }
     noteUpload(true, vbBytes + idBytes + wgtBytes + ibBytes, t0);
 
-    sm.indexCount = static_cast<int>(asset->indices.size());
+    sm.indexCount  = static_cast<int>(asset->indices.size());
+    sm.vertexCount = static_cast<uint32_t>(interleaved.size() / 8);
+    for (size_t v = 0; v + 2 < interleaved.size(); v += 8)
+        sm.bindBounds.expand(glm::vec3(interleaved[v], interleaved[v + 1], interleaved[v + 2]));
     // Upload the skeletal mesh's baked base-color texture (if any), same as static meshes.
     sm.hasTex = resolveAndUploadAlbedo(asset->materialId, asset->materialPath,
                                        sm.texImage, sm.texMem, sm.texView, sm.albedoSet);

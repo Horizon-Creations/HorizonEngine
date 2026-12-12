@@ -9,6 +9,7 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
@@ -810,6 +811,9 @@ private:
 	int          m_localShadowSize     = 1024;
 	unsigned int m_depthProgram   = 0;   // depth-only pass (cascadeVP * model * pos)
 	int          m_uDepthMVP      = -1;
+	unsigned int m_skinDepthProgram = 0;   // skinned shadow casters (step 9): bones in the vertex stage, GL 4.1 has no compute
+	int          m_uSkinDepthMVP    = -1;
+	int          m_uSkinDepthBones  = -1;
 	// Instanced twin for same-mesh caster runs (kDepthInstancedVS): model from
 	// attrib locs 4–7 / m_instanceVBO, light view-proj as the one uniform.
 	// 0 when the link failed → every run draws through m_depthProgram.

@@ -20,6 +20,7 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
 #include <Renderer/GpuPassTimeline.h>   // per-pass GPU timing: GpuPassScope
@@ -2265,6 +2266,49 @@ private:
 	// pipeline's states, and the reflection pre-pass's (MaterialShaderLibrary::reflPrepassVertexFoliage).
 	VkPipeline m_folShadowPipeline = VK_NULL_HANDLE, m_folSsaoPipeline = VK_NULL_HANDLE, m_folGiPipeline = VK_NULL_HANDLE,
 	           m_folVelocityPipeline = VK_NULL_HANDLE, m_folReflPipeline = VK_NULL_HANDLE;
+	// GPU skinning (step 9, skin.comp): every skinned mesh posed once a frame into a per-frame buffer in the static
+	// 32-byte layout; the depth passes draw it through their static pipelines (drawPosedSkins). The scene and velocity
+	// passes keep skinned.vert / taa_velocity_skinned.vert.
+	struct GpuSkeletalMesh;
+	struct SkinGpuVk
+	{
+		struct Item { uint32_t obj; const GpuSkeletalMesh* mesh; VkDeviceSize outOff; HE::AABB bounds; };
+		std::vector<Item>     items;
+		VkDescriptorSetLayout dsl  = VK_NULL_HANDLE;
+		VkPipelineLayout      pl   = VK_NULL_HANDLE;
+		VkPipeline            pipe = VK_NULL_HANDLE;
+		VkDescriptorPool      pool[3] = {};   // per frame in flight, reset each frame
+		GiBuffer              pal[3], out[3];
+		bool                  failed = false;
+	};
+	SkinGpuVk m_vskin;
+	// The skinned casters' own cascades while the GI mask owns the sun (gi_skin_shadow.comp mixes them into it): the rays
+	// trace no posed mesh. Made on first use, at the cascades' size.
+	struct SkinCsmVk
+	{
+		VkImage        img = VK_NULL_HANDLE;
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		VkImageView    arr = VK_NULL_HANDLE, layer[kCsmCascades] = {};
+		VkFramebuffer  fb[kCsmCascades] = {};
+		uint32_t       size = 0;
+		bool           drawn = false;   // this frame's cascades hold the skinned casters
+		VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+		VkPipelineLayout      pl  = VK_NULL_HANDLE;
+		VkPipeline            pipe = VK_NULL_HANDLE;
+		VkDescriptorPool      pool = VK_NULL_HANDLE;
+		VkDescriptorSet       set[3] = {};
+		GiBuffer              params[3];
+		bool                  failed = false;
+	};
+	SkinCsmVk m_skinCsm;
+	bool ensureSkinCsm();
+	void destroySkinCsm();
+	void compositeSkinCsm(VkCommandBuffer cmd, uint32_t w, uint32_t h, const glm::vec3& towardLight);
+	bool ensureSkinGpu();
+	void destroySkinGpu();
+	void prepareSkinGpu(VkCommandBuffer cmd);
+	// Each posed mesh with `pipe` bound: `push(object, item)` sets its constants (false: skip it), then one indexed draw.
+	template <class Push> void drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push);
 	bool ensureFoliageCull();
 	void destroyFoliageGpu();
 	bool foliageGpuPossible();
@@ -2504,6 +2548,8 @@ private:
 		VkDescriptorSet albedoSet  = VK_NULL_HANDLE;  // set=2, owned by m_albedoPool
 		bool           hasTex      = false;
 		int            indexCount  = 0;
+		uint32_t       vertexCount = 0;
+		HE::AABB       bindBounds;                    // local, bind pose (HE::posedSkinBounds)
 	};
 
 	// Two pipelines to match the two render passes (swapchain vs. HDR RGBA16F).
