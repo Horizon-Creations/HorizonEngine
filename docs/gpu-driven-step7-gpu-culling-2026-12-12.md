@@ -66,8 +66,41 @@ Measured (scene d, editor, 3 alternating pairs, GPU shared with two simulator ga
 - Kernel output: own private buffers (three in turn). In the shared upload ring a GPU write made every later
   pass reading the same chunk wait on the kernel.
 
+## 7b: done (Metal, G-buffer)
+
+- `EncodeInstanceCull` (one dispatch for any set of views, `stride` 1 = shadow mvp, 2 = {mvp, model}); the shadow
+  cascades and the camera call it. `instanceCullKernel` is the former shadow kernel with the stride.
+- `EncodeCameraGpuCull`, encoded in `EncodeFrame` right before the G-buffer pass opens: buckets per (mesh, material,
+  tint, receives shadow) over the static prefix, kept across frames like the shadow's (rebuilt on dirty objects,
+  tables, residency, or a bucket's material turning custom/translucent). Only what the CPU loop draws with
+  `m_gbufferInstancedPipeline` joins: built-in material, opaque with the tint, no sections, no per-entity params, no
+  landscape piece, mesh resident. Frustum planes from `projection * view` (the CPU camera cull), slots written with
+  the jittered raster matrix.
+- `EncodeGBuffer`: when this walk's and this matrix's list exists, the bucket objects leave the CPU list
+  (`m_gbSorted`) and each bucket is one indirect draw with the binds of the CPU's instanced draw, resolved from one
+  object of the bucket. The CPU camera cull still runs for every other pass (forward, translucent, velocity, GI,
+  SSAO pre-pass); the forward path is unchanged.
+
+Verified:
+- Game witness with 600 built-in cylinders/spheres under the firs (`W.hescene` + root entity; without an explicit root
+  entity more than about 45 added entities break the frame on both paths, see the memory note on cell witnesses):
+  CPU vs CPU bit-identical, GPU vs CPU 536 px (max 20/255, 10 above 8), GPU vs GPU 99 px (max 6): overlapping shapes
+  draw in kernel append order, so depth ties at intersections vary run to run, plus the kernel's mvp rounding.
+  Camera count GPU = CPU (463 of 600); no bucket MISMATCH.
+- Scene d: camera 100000 = 100000, shadow cascades equal, no MISMATCH over 260 frames.
+- Fir-only witness: the firs use graph materials, no camera bucket; frame bit-identical to the shadow-only GPU frame.
+
+Measured (scene d, 3 alternating pairs, GPU still shared with the simulator games): fps 42.9 / 43.4 / 43.0 (CPU path)
+vs 47.2 / 46.2 / 49.5 (`HE_GPU_CULL=1`, cascades + G-buffer), cpu_p50 23.3 vs 20.7 ms, gpu_p50 23.5 vs 21.6 ms.
+`Metal::CameraGpuCull` 0.02 ms on a kept frame.
+
+Not converted yet (7c): the CPU camera cull itself (every other pass reads `m_sortedIndices`), local shadow layers,
+velocity, decal depth, GI pre-pass, forward opaque. Until they are, the frame's CPU gain is the G-buffer's instance
+upload and the cascades' cull, not the camera cull.
+
 ## Handoff
 
 Next steps in order:
-1. Clean-GPU measurement of 6e and 7a (fps, detailed passes), then 7b (camera SSAO pre-pass + G-buffer) on Metal.
+1. 7c on Metal: the remaining camera consumers, then drop the CPU camera cull of the bucketed prefix.
+   Clean-GPU measurement of 6e/7a/7b once the simulator games are gone.
 2. Keep the CPU path as `HE_GPU_CULL=0`; the default flips only after 7b-7d match pixels and the CPU gate holds.

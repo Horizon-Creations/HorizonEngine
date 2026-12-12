@@ -490,6 +490,9 @@ private:
 	// must run forward in the lighting pass (translucent + custom materials
 	// without a G-buffer variant).
 	void  EncodeGBuffer(void* renderEncoder, int width, int height, MetalDeferredFrame& out);
+	// GPU-driven camera (gpu-driven step 7b, HE_GPU_CULL=1): culls the G-buffer's built-in opaque static mesh entities on
+	// the GPU. Encoded on the command buffer before the G-buffer pass opens; EncodeGBuffer draws the buckets.
+	void  EncodeCameraGpuCull(void* cmdBuf, int width, int height);
 	// The heLitP lighting-ABI fill for custom-material draws AND the deferred
 	// resolve — one implementation, so the two can never drift (extracted from
 	// EncodeScene when the tile resolve needed it outside that function).
@@ -849,6 +852,11 @@ private:
 		void     release();                   // drops the buffers, back to an empty state
 	};
 	GpuCullBuckets m_shadowGpu;
+	GpuCullBuckets m_cameraGpu;                 // buckets per (mesh, material, tint, receives shadow)
+	void*          m_cameraGpuArgs  = nullptr;  // retained id<MTLBuffer>: this frame's indirect arguments, null = CPU path
+	glm::mat4      m_cameraGpuViewProj{ 1.0f }; // the raster matrix the list was written with
+	uint64_t       m_cameraGpuWalk  = ~0ull;
+	std::vector<uint32_t> m_gbSorted;           // the G-buffer's CPU list with the GPU buckets' objects taken out
 	// Culls gc's buckets for every view (planes of cullViewProj[v]) and writes per visible instance `stride` matrices,
 	// clips[v] * model (and model). Returns the indirect arguments (retained id<MTLBuffer>, five uints per (view,
 	// bucket)); gc.curOut is the list (view v's slice at v * instances * stride). Null when it cannot run.
