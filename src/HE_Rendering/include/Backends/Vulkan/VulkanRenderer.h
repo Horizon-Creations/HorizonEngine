@@ -233,7 +233,8 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false, bool bindless = false, bool shadow = false);
+	                                           bool instanced = false, bool bindless = false, bool shadow = false,
+	                                           bool foliage = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -2212,6 +2213,66 @@ private:
 	VkDescriptorPool      m_hizPool = VK_NULL_HANDLE;
 	bool encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster);
 	void destroyHiZ(bool pipeline);
+	// ── GPU foliage (gpu-driven step 8, Metal's FoliageGpu) ──────────────────────────────────────────────────────────
+	// The layers the walk handed over (RenderWorld::foliageGpu) drawn from their stores' poses: foliage_cull.comp picks
+	// each plant's level and thinning per job and appends its pose to (view, slot) lists, every pass draws one indirect
+	// draw per slot (= layer and level) with a *_foliage twin (the pose at attribute 3, the layer's parent pushed).
+	struct FoliageGpu
+	{
+		struct Store
+		{
+			std::shared_ptr<const FoliageStore> store;
+			const std::vector<glm::mat4>* local = nullptr;   // HE_GPU_CULL_VERIFY's CPU side
+			GiBuffer pose, levels;                            // levels: one uint per plant, the level it was drawn at
+			VkDescriptorSet set = VK_NULL_HANDLE;             // set 1 of the cull
+			uint64_t usedFrame = 0;
+		};
+		struct Slot { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+		struct Layer
+		{
+			glm::mat4 parent{ 1.0f };
+			glm::vec4 cam, lod, from0, from1;   // the cull's FolLayer
+			uint32_t slot0 = 0, jobFirst = 0, jobCount = 0, store = 0;
+			bool contributesAO = true;
+		};
+		// One cull site (0 camera, 1 shadow): its tables, counts and list per frame in flight.
+		struct Site
+		{
+			GiBuffer jobs[2], layers[2], mask[2], args[2], list[2];
+			VkDescriptorSet set[2] = {};
+			uint64_t serial = ~0ull;            // the recording that used it
+			uint32_t views = 0;                 // > 0: culled this frame, draws may read it
+			std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: per (view, slot) the CPU's choice when recorded
+			uint32_t expectSlots[2] = {}, held[2] = {};
+			uint64_t frames = 0, expectFrame[2] = {};
+		};
+		std::vector<Store> stores;
+		std::vector<Slot>  slots;
+		std::vector<Layer> layers;
+		std::vector<FoliageGpuJob> jobs;
+		CommandBuffer gbDraws;   // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot, transform = the parent
+		Site site[2];
+		bool active = false;
+		uint64_t frame = 0;
+	};
+	static constexpr int32_t kFoliageGpuArgs = 1 << 30;
+	FoliageGpu            m_fol;
+	VkDescriptorSetLayout m_folDSL[2] = {};
+	VkPipelineLayout      m_folPL     = VK_NULL_HANDLE;
+	VkPipeline            m_folCullPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_folPool   = VK_NULL_HANDLE;
+	// The built-in twins (scene_shadow / ssao_pos / gi_gbuf / taa_velocity compiled with -DHE_FOLIAGE), each the plain
+	// pipeline's states, and the reflection pre-pass's (MaterialShaderLibrary::reflPrepassVertexFoliage).
+	VkPipeline m_folShadowPipeline = VK_NULL_HANDLE, m_folSsaoPipeline = VK_NULL_HANDLE, m_folGiPipeline = VK_NULL_HANDLE,
+	           m_folVelocityPipeline = VK_NULL_HANDLE, m_folReflPipeline = VK_NULL_HANDLE;
+	bool ensureFoliageCull();
+	void destroyFoliageGpu();
+	bool foliageGpuPossible();
+	bool foliageLayerReady(const FoliageGpuLayer& rec);
+	void prepareFoliageGpu(VkCommandBuffer cmd);
+	bool encodeFoliageCull(VkCommandBuffer cmd, int site, const std::vector<glm::mat4>& cullViewProj, bool shadow);
+	// The camera cull's foliage into an open camera pass: per slot `bind(parent)` (its constants; false: skip), one indirect draw.
+	template <class Bind> void drawFoliageCamera(VkCommandBuffer cmd, bool aoOnly, Bind&& bind);
 	bool updateCameraGpuBuckets();
 	void cameraPrefixToCpu();
 	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.

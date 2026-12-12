@@ -74,12 +74,33 @@ the CPU path has none either, this is its exact behaviour.
   the CPU recount has no memory).
 - Test: a straddler's job reads the GPU's bytes after the first walk (`had == kFoliageGpuLevels`).
 
+## 8d: the same on Vulkan (MoltenVK)
+
+`VulkanRenderer::prepareFoliageGpu` / `encodeFoliageCull` / `shaders/foliage_cull.comp` port the Metal path one to one
+(stores = pose + one uint level per plant, set 1 per store; jobs/layers/mask/args/list per site and frame slot, set 0;
+one workgroup per job, append via `atomicAdd`). The plant's matrix comes from its 16 B pose in every pass: material
+G-buffer and shadow cut-out twins (`GetOrBuildMaterialPipeline(..., foliage)`, attribute 4), built-in twins
+`{scene_shadow,ssao_pos,gi_gbuf,taa_velocity}_foliage.vert` (`-DHE_FOLIAGE`, `foliage_pose.glsl`, attribute 3) and
+`MaterialShaderLibrary::reflPrepassVertexFoliage` for the reflection pre-pass. Draws: `drawFoliageCamera` (site 0) in
+G-buffer, SSAO/reflection pre-pass, GI pre-pass, velocity (only without the static velocity); the shadow pass culls
+all views once (site 1) and draws per layer view. The GI probe grid takes the jobs' boxes, as on Metal.
+`foliageGpuPossible` needs every twin of a pass that runs, otherwise the frame keeps the clusters.
+
+- Verify (`HE_GPU_CULL_VERIFY=1`, `ab10.sh Vulkan`, all 20 configs): GPU = CPU recount for camera and every shadow
+  view, no MISMATCH; flight 271 plants off by level within the hysteresis band (as on Metal).
+- Image vs CPU clusters: the ground equals the control; what is left sits in the cloud band at the top of the image
+  (wind 19788 of 19803 px, lods 1079 of 1102 over 3/255, nothing over 40), which two CPU runs show as well on Vulkan
+  (wind control 10739 px). Second viewport, `RenderSceneImage`, wireframe, normals/unlit, GI/SSAO/SSR/shadow off: same.
+- Perf (Präsi x20, Vulkan, same pin/warmup/frames, replay off): `ExtractFoliage` 7.08 → 0.089 ms
+  (`FoliageGpuJobs` 0.014), fps 11.2 → 11.3, GPU p50 88.6 → 88.2 ms (G-buffer 27.5 → 25.2, shadow 35.7 → 35.9,
+  SSAO 16.8 → 17.1).
+
 ### Not done yet
 
-- 8d Vulkan/MoltenVK, 8e landscape indirect. GL 4.1 keeps the CPU clusters (no compute). D3D11/12, GL 4.5: not built
+- 8e landscape indirect. GL 4.1 keeps the CPU clusters (no compute). D3D11/12, GL 4.5: not built
   here, listed in Hive step 20 / PR #261.
 
 ## Handoff
 
-Next steps, in order: 8d (port `PrepareFoliageGpu`/`EncodeFoliageCull`/kernel to `VulkanRenderer`, SPIR-V foliage twins exist
-since 8804b40d2), 8e. Scripts: `$S/ab10.sh Metal "<configs>"` for the A/B, `pin_run.sh` for perf.
+8a-8d done (Metal, Vulkan/MoltenVK). Next: 8e (landscape indirect + pass bits, RVT check). Scripts:
+`$S/ab10.sh Metal|Vulkan "<configs>"` for the A/B (compare the ground, the cloud band is noise), `pin_run.sh` for perf.

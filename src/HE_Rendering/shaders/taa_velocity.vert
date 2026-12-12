@@ -13,6 +13,10 @@
 // cancels and only real motion is left.
 
 layout(location = 0) in vec3 aPos;
+#ifdef HE_FOLIAGE
+#extension GL_GOOGLE_include_directive : require
+#include "foliage_pose.glsl"
+#endif
 
 layout(push_constant) uniform PushConstants {
     mat4 mvpJitter;
@@ -24,7 +28,11 @@ layout(location = 1) out vec4 vClipPrev;
 
 void main()
 {
+#ifdef HE_FOLIAGE
+    vec4 p = heFolLocal(aFolPose) * vec4(aPos, 1.0);
+#else
     vec4 p = vec4(aPos, 1.0);
+#endif
     gl_Position = pc.mvpJitter * p;
     vClipNow    = gl_Position;
     vClipPrev   = pc.mvpPrevJitter * p;

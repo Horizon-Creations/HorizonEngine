@@ -3376,6 +3376,20 @@ std::string reflPrepassInstVS(bool ssbo)
     src += kReflPrepassInstVSEnd;
     return src;
 }
+// The GPU foliage's twin (step 8, Vulkan): the plain block {mvp, modelView, model} with the layer's parent in it, and the
+// plant's own matrix from its pose (attribute 3, instance rate) applied to the vertex first.
+std::string reflPrepassFolVS()
+{
+    std::string src = kReflPrepassVSAttr;
+    src += "layout(location = 3) in uvec4 aFolPose;\n";
+    src += kFoliagePoseGlsl;
+    src += kReflPrepassVSTail;
+    src += "    mat4 heFolL = heFolLocal(aFolPose);\n"
+           "    vec3 pos = (heFolL * vec4(aPos, 1.0)).xyz;\n"
+           "    vec3 nrm = mat3(heFolL) * aNormal;\n";
+    src += kReflPrepassVSEnd;
+    return src;
+}
 } // namespace
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexInstanced(Backend backend)
@@ -3394,6 +3408,18 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexI
                   { Stage::Vertex, 0, 2, 5 } }));  // Inst model array → vertex buffer 5
         else
             out = toCompiled(compile(reflPrepassInstVS(/*ssbo=*/false), Stage::Vertex, toTarget(backend)));
+        return out;
+    });
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexFoliage(Backend backend)
+{
+    return cachedCompile(m_reflPrepassCache, 0x200 + static_cast<int>(backend), [&]
+    {
+        using namespace he::shaderc;
+        Compiled out;
+        if (backend != Backend::Metal)   // Metal's deferred path never runs this pre-pass
+            out = toCompiled(compile(reflPrepassFolVS(), Stage::Vertex, toTarget(backend)));
         return out;
     });
 }

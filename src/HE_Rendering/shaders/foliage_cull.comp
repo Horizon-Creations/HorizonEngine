@@ -1,0 +1,71 @@
+#version 450
+// The foliage cull on Vulkan (gpu-driven step 8), the twin of Metal's foliageCullKernel: one workgroup per job (a bucket
+// of one layer, FoliageGpuJob), its plants in rounds of the group's size. A plant takes the job's level (a whole bucket)
+// or, in a bucket the draw distance or a level boundary cuts through, the level of its own screen size (FoliageExtract's
+// Levels::plain on the same numbers, then Levels::choose's hysteresis against the level it had), then the level's
+// thinning (the first keep[level] plants of the bucket). It is appended, its pose as it is, to the list of every view the
+// job is visible in (viewMask, the CPU's box test), at (view, slot = layer's first + level): args are five uints per
+// (view, slot), {indexCount, instanceCount, firstIndex, vertexOffset, firstInstance}, firstInstance the slot's place.
+layout(local_size_x = 256) in;
+
+struct FolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
+struct FolLayer { mat4 parent; vec4 cam; vec4 lod; vec4 from0; vec4 from1; uint slot0, pad0, pad1, pad2; };
+
+layout(std430, set = 0, binding = 0) readonly buffer Jobs   { FolJob jobs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Layers { FolLayer layers[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Mask   { uint viewMask[]; };
+layout(std430, set = 0, binding = 3) buffer Args            { uint args[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Out   { uvec4 outPose[]; };
+// The layer's store: its poses, and per plant the level it was drawn at (0xFF: none yet), one uint each (no byte stores).
+layout(std430, set = 1, binding = 0) readonly buffer Pose   { uvec4 pose[]; };
+layout(std430, set = 1, binding = 1) buffer Levels          { uint was[]; };
+
+layout(push_constant) uniform Dims { uint layer; uint jobBase; uint views; uint slots; } d;
+
+float fromOf(FolLayer L, int k) { return k < 4 ? L.from0[k] : L.from1[k - 4]; }
+
+void main()
+{
+    const uint ji   = d.jobBase + gl_WorkGroupID.x;
+    const uint mask = viewMask[ji];
+    if (mask == 0u) return;   // uniform over the group: the whole job is out of every view
+    const FolJob   J = jobs[ji];
+    const FolLayer L = layers[d.layer];
+    const int levels = int(L.lod.z);
+    for (uint j = gl_LocalInvocationID.x; j < J.count; j += gl_WorkGroupSize.x)
+    {
+        bool ok    = true;
+        int  level = J.level;
+        const uvec4 p = pose[J.first + j];
+        if (level < 0)
+        {
+            const vec3  w  = (L.parent * vec4(uintBitsToFloat(p.xyz), 1.0)).xyz;
+            const float dx = w.x - L.cam.x, dz = w.z - L.cam.z;
+            const float d2 = dx * dx + dz * dz;
+            if (d2 > L.cam.w) ok = false;   // the draw distance stays a hard edge
+            else
+            {
+                const float scale = abs(unpackHalf2x16(p.w).y) * L.lod.y;
+                const float seen  = sqrt(d2) * L.lod.x / max(scale, 0.01);
+                level = 0;
+                for (int k = 1; k < levels; ++k)
+                    if (fromOf(L, k) <= seen) level = k;
+                // The level the plant had stays while it is within the hysteresis of the boundary between the two.
+                const uint prev = J.had == 0xFDu ? was[J.first + j] : J.had;
+                if (prev < uint(levels) && int(prev) != level && abs(int(prev) - level) == 1)
+                {
+                    const int hi = max(int(prev), level);
+                    if (abs(seen - fromOf(L, hi)) <= L.lod.w) level = int(prev);
+                }
+            }
+            was[J.first + j] = ok ? uint(level) : 0xFFu;
+        }
+        if (!ok || j >= J.keep[level]) continue;
+        for (uint v = 0u; v < d.views; ++v)
+        {
+            if (((mask >> v) & 1u) == 0u) continue;
+            const uint a = (v * d.slots + L.slot0 + uint(level)) * 5u;
+            outPose[args[a + 4u] + atomicAdd(args[a + 1u], 1u)] = p;
+        }
+    }
+}

@@ -114,6 +114,11 @@ TEST_CASE("The foliage material vertex (plant pose per instance) cross-compiles 
 	}
 	// Its own cache slot: the matrix twin is not handed out for it.
 	CHECK(lib.standardVertexFoliage(B::Metal).source != lib.standardVertexInstanced(B::Metal).source);
+	// Vulkan's reflection pre-pass twin: the plain block with the pose at attribute 3, its own cache slot.
+	const auto& rv = lib.reflPrepassVertexFoliage(B::SpirV);
+	CHECK_MESSAGE(rv.ok, rv.log);
+	CHECK(!rv.spirv.empty());
+	CHECK(&rv != &lib.reflPrepassVertexInstanced(B::SpirV));
 }
 
 TEST_CASE("The instanced material vertex cross-compiles on every backend, Wind Sway included")
@@ -329,7 +334,7 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 		  "{ \"TEXCOORD\", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 112, kInst, 1 }",
 		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);" },
 		{ "Vulkan", dir / "Vulkan" / "VulkanRenderer.cpp",
-		  "if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;", "m_materialPipelines.find(key)",
+		  "if (instanced) hash ^= foliage ? 0xF011A6E5F011A6E5ULL : 0x1D57A9CEDB0B1E55ULL;", "m_materialPipelines.find(key)",
 		  "{ 7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 112 }",
 		  "vkCmdDrawIndexed(cmd, range.count, instCount, range.start, 0, 0);" },
 	};
@@ -338,11 +343,14 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 		INFO(s.name);
 		const std::string src = readFile(s.file);
 		REQUIRE(!src.empty());
-		// Forward and G-buffer pass: one twin build each, behind the switch.
-		CHECK(countOf(src, "/*instanced=*/true);") == 2);
-		// Vulkan twice more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the twin on,
-		// and the material warmup builds the twins at scene open.
-		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == (std::string(s.name) == "Vulkan" ? 3 : 1));
+		// Forward and G-buffer pass: one twin build each, behind the switch. Vulkan's G-buffer build also picks the foliage
+		// twin for a GPU foliage slot (gpu-driven step 8).
+		const bool vk = std::string(s.name) == "Vulkan";
+		CHECK(countOf(src, "/*instanced=*/true);") == (vk ? 1 : 2));
+		if (vk) CHECK(countOf(src, "/*foliage=*/gpuBucket >= kFoliageGpuArgs);") == 1);
+		// Vulkan three times more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the twin on,
+		// the material warmup builds the twins at scene open, and the GPU foliage needs them.
+		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == (vk ? 4 : 1));
 		// The pak bakes no instanced vertex: a precompiled material gets no twin.
 		CHECK(src.find("if (instanced && precompiled) return") != std::string::npos);
 		// The twin has its own cache key, salted BEFORE the first cache lookup: the plain

@@ -429,6 +429,9 @@ public:
     // (binding 1) shrinks to the batch-constant camera pair below. Same
     // varyings, so reflPrepassFragment is shared with the plain variant.
     const Compiled& reflPrepassVertexInstanced(Backend backend);
+    // The GPU foliage twin (gpu-driven step 8, Vulkan): ReflPrepassUniforms with the layer's parent as model, the
+    // plant's pose at attribute 3 (instance rate, R32G32B32A32_UINT). Same varyings as the plain variant.
+    const Compiled& reflPrepassVertexFoliage(Backend backend);
 
     // std140 layout of the instanced variant's uniform block (binding 1).
     struct ReflPrepassInstUniforms
@@ -742,7 +745,7 @@ private:
     // full, and a collision there hands a caller someone else's shader while
     // still reporting ok.
     std::unordered_map<int, Compiled>      m_fogCache;         // key = (int)backend*4 + (0 inject / 1 integrate / 2 apply)
-    std::unordered_map<int, Compiled>      m_reflPrepassCache; // key = (int)backend*2 + (0 vertex / 1 fragment); 0x100 + backend = instanced vertex
+    std::unordered_map<int, Compiled>      m_reflPrepassCache; // key = (int)backend*2 + (0 vertex / 1 fragment); 0x100 + backend = instanced vertex, 0x200 + backend = foliage vertex
     std::unordered_map<uint64_t, Compiled> m_tessCache;   // key = mix(dispHash, backend, control/eval)
 };
 } // namespace HE
