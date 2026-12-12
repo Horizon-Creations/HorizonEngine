@@ -123,9 +123,11 @@ patch cull would not cut a draw any more.
   shadow count moves 4634-5469 between runs on both builds).
 - Editor A/B (graph, taa, gi, distn; old vs new build, ground rows): Vulkan 0 px ≥3, Metal at most 2 px ≥3 (max 15/255).
   These scenes hold no tile landscape; the check above is the landscape witness.
-- Editor tile world (`TILEWORLDGEN=8,300,20 CAMX=2000 CAMY=400 CAMZ=2000 PITCH=-25 TOD=12 DAYNIGHT=0 AA=taa COVERAGE=0
-  CLOUDHEIGHT=3000`; old vs new build, rows ≥150): Vulkan 19 px ≥3, Metal 25 px ≥3, none ≥16 (max 5/255); the same
-  with `HE_TAA_STATICVEL=0`. GPU time (`GPUTIME=600`, two runs each): Vulkan 28.67/28.68 → 28.69/28.71 ms, Metal
+- Editor tile world (`TILEWORLDGEN=8,300,20 CAMX=2000 CAMY=400 CAMZ=2000 PITCH=-25 TOD=12 DAYNIGHT=0 COVERAGE=0
+  CLOUDHEIGHT=3000`; old vs new build, rows ≥150): Vulkan 19 px ≥3, Metal 25 px ≥3, none ≥16 (max 5/255). These ran
+  without TAA (`HE_DUMP_AA` is a number, `AA=taa` reads as 0 = off). The ground's velocity draw (new instance input)
+  is checked on the new build alone: `AA=3 GI=0 PANMOVE=3 PANYAW=0.3 FRAMES=60` against the same pan without AA, ground
+  rows: 87 px (Metal) / 82 px (Vulkan) ≥16 of ~730k; a wrong velocity smears the whole panned ground. GPU time (`GPUTIME=600`, two runs each): Vulkan 28.67/28.68 → 28.69/28.71 ms, Metal
   19.42/19.43 → 19.33/19.34 ms (median), i.e. unchanged; the gain is the ~200 draw calls less per pass on the CPU.
 - Found on the way, not from 8e (old build the same): on Metal with GI on, this hilly tile world shows dark speckles
   of a few pixels over ~40k px of the ground (gone with `GI=0`, not on Vulkan, which has no hardware RT here). Looks
