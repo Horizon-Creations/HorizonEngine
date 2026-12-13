@@ -23677,7 +23677,8 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 			s.layer = static_cast<uint32_t>(F.layers.size());
 			s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex();
 			s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
-			// An opaque level mesh with a DAG draws its clusters (a cut-out one keeps its whole mesh: leaf cards thin out).
+			// An opaque level mesh with a DAG draws its clusters. A cut-out one keeps its whole mesh: measured on Präsi's leaf
+			// trees the cut saves nothing (cards hardly simplify) and the per-cluster draws cost 0.6 ms more.
 			static const bool folClusters = !(std::getenv("HE_FOLIAGE_DAG") && std::getenv("HE_FOLIAGE_DAG")[0] == '0');
 			if (folClusters && m_folCluPso && m_contentManager)
 				if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())

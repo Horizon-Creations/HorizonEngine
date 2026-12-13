@@ -13620,9 +13620,8 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
             s.layer = static_cast<uint32_t>(F.layers.size());
             s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex();
             s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
-            // An opaque level mesh with a DAG draws its clusters (a cut-out one keeps its whole mesh: leaf cards thin out).
-            if (const StaticMeshAsset* pa = m_contentManager ? m_contentManager->getStaticMesh(s.mesh) : nullptr; pa && !pa->clusters.empty())
-                HE_LOG_INFO(RHI, "PROBE folclu %s asset %zu pool %llu", pa->name.c_str(), pa->vertices.size() / 3, (unsigned long long)(gm->geo.vbBytes / 32));
+            // An opaque level mesh with a DAG draws its clusters. A cut-out one keeps its whole mesh: measured on Präsi's leaf
+            // trees the cut saves nothing (cards hardly simplify) and the per-cluster draws cost 0.6 ms more.
             static const bool folClusters = !(std::getenv("HE_FOLIAGE_DAG") && std::getenv("HE_FOLIAGE_DAG")[0] == '0');
             if (folClusters && m_folCluPipe && m_contentManager)
                 if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
