@@ -78,8 +78,11 @@ is bound only once all its levels are resident (`LODSystem.cpp`), so a level swi
 So that this does not turn the cube into a hole, an HLOD proxy stays until the built cell's assets have arrived:
 `CellRuntime::cellDrawReady(x, z)` (the refs each slice asked for, dropped as `ICellHost::cellAssetPending` says they
 arrived), passed to `LandscapeHlodProxies::sync` by the game and the editor's Play. Proxy and real meshes overlap for
-the frames in between, instead of nothing standing there. Test: `test_cell_runtime` "a built cell draws once the assets
-its slices asked for have arrived"; `test_contentmanager` "an async mesh arrives parsed..." checks `isLoadPending`.
+the frames in between, instead of nothing standing there (not verified on screen: the witnesses here have no HLOD
+table). Tests: `test_cell_runtime` "a built cell draws once the assets its slices asked for have arrived";
+`test_landscape_hlod` "a cell without content gets an entity..." (a built cell keeps its proxy while `drawn` says no);
+`test_contentmanager` "an async mesh arrives parsed..." checks `isLoadPending` (its loose-file branch; the pak branch
+runs in the packed 16d witness).
 
 Game witness from step 5 (`gamewit`, cells of firs), frames 2-8: with the filter disabled every backend draws the cubes
 at frames 4, 6 and 8 (Metal and Vulkan); with it, sky and ground only, then the firs. Cell travel (`HE_GAME_CAMTRAVEL=300`,
