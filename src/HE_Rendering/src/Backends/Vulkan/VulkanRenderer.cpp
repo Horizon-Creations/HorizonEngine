@@ -5575,7 +5575,8 @@ void VulkanRenderer::createShadowImages()
         vkBindImageMemory(m_device, img, mem, 0);
     };
     makeImage(static_cast<uint32_t>(kCsmCascades), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-              | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,   // SAMPLED: it rests in SHADER_READ_ONLY like the cascades m_shadowStaticImage, m_shadowStaticMemory, "shadow static image");
+              | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,   // SAMPLED: it rests in SHADER_READ_ONLY like the cascades
+              m_shadowStaticImage, m_shadowStaticMemory, "shadow static image");
     makeImage(1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, m_shadowScratchImage, m_shadowScratchMemory,
               "shadow scratch image");
     for (int c = 0; c < kCsmCascades; ++c)
