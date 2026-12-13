@@ -380,10 +380,11 @@ struct SceneUniforms {
 // deferred resolve, whose normal comes from a texel and jumps at silhouettes.
 // SYNC: byte-identical twins in the GL scene + G-buffer shaders and in
 // MaterialShaderLibrary's preamble (heSpecAARoughness).
-// The normal's change over one pixel right (du) and down (dv): the quad's dfdx/dfdy, or the visibility resolve's own.
-static float specAARoughnessD(float3 du, float3 dv, float perceptualRough, float strength)
+static float specAARoughness(float3 N, float perceptualRough, float strength)
 {
 	if (strength <= 0.0) return perceptualRough;
+	float3 du = dfdx(N);
+	float3 dv = dfdy(N);
 	float variance = 0.15 * strength * (dot(du, du) + dot(dv, dv));
 	// NOT named `kernel`: that is a reserved function qualifier in MSL, and the
 	// twins are kept identical, so the name is avoided in all of them.
@@ -391,10 +392,6 @@ static float specAARoughnessD(float3 du, float3 dv, float perceptualRough, float
 	float alpha       = perceptualRough * perceptualRough; // GGX alpha
 	float widened     = clamp(alpha * alpha + kernelRough, 0.0, 1.0);
 	return max(perceptualRough, sqrt(sqrt(widened)));
-}
-static float specAARoughness(float3 N, float perceptualRough, float strength)
-{
-	return strength <= 0.0 ? perceptualRough : specAARoughnessD(dfdx(N), dfdy(N), perceptualRough, strength);
 }
 
 // GI (Checkpoint B/C): fragmentMain buffer(3). Deliberately separate from
@@ -1494,8 +1491,8 @@ fragment GBufOut gbufferMain(VSOut in [[stage_in]],
 // ── Visibility buffer (gpu-driven step 13, stage A) ─────────────────────────────────────────────────────────────────
 // The camera's cluster selection rasterises once into an R32Uint ID: (list entry << 7 | triangle in the cluster) + 1,
 // 0 = nothing; the list entry names {GPU scene instance, cluster}. The G-buffer pass then resolves each slot's pixels
-// with that slot's material: the triangle is fetched again, its barycentrics and their screen derivatives come from the
-// raster matrix (so a texture read takes the mip the rasteriser's quad would have taken).
+// with that slot's material: the triangle is fetched again and its barycentrics come from the raster matrix, once per
+// distinct triangle of the quad (so a texture read takes the mip the rasteriser's quad would have taken).
 struct VisOut { float4 position [[position]]; uint id [[flat]]; };
 vertex VisOut vertexVisCluster(uint vid [[vertex_id]],
                                uint iid [[instance_id]],
@@ -1565,31 +1562,24 @@ vertex VisTileOut vertexVisTile(uint vid [[vertex_id]],
 	o.position = float4(px.x / screen.x * 2.0 - 1.0, 1.0 - px.y / screen.y * 2.0, 0.0, 1.0);
 	return o;
 }
-// Perspective-correct barycentrics at a pixel and their change one pixel right and one pixel down.
-struct HeBary { float3 l; float3 ddx; float3 ddy; };
-static HeBary heBary(float4 p0, float4 p1, float4 p2, float2 ndc, float2 size)
+// Perspective-correct barycentrics of the triangle p0 p1 p2 (clip space) at a pixel's NDC position.
+static float3 heBary(float4 p0, float4 p1, float4 p2, float2 ndc)
 {
-	HeBary r;
 	const float3 invW = 1.0 / float3(p0.w, p1.w, p2.w);
 	const float2 n0 = p0.xy * invW.x, n1 = p1.xy * invW.y, n2 = p2.xy * invW.z;
 	const float2 a = n2 - n1, b = n0 - n1;
 	const float invDet = 1.0 / (a.x * b.y - b.x * a.y);
-	float3 dx = float3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
-	float3 dy = float3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
-	float dxs = dx.x + dx.y + dx.z, dys = dy.x + dy.y + dy.z;
+	const float3 dx = float3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
+	const float3 dy = float3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
 	const float2 d = ndc - n0;
-	const float invWi = invW.x + d.x * dxs + d.y * dys;
-	const float w = 1.0 / invWi;
-	r.l = w * float3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
-	// One pixel right is +2/width in NDC, one pixel down -2/height.
-	dx *= 2.0 / size.x; dxs *= 2.0 / size.x;
-	dy *= -2.0 / size.y; dys *= -2.0 / size.y;
-	r.ddx = (r.l * invWi + dx) / (invWi + dxs) - r.l;
-	r.ddy = (r.l * invWi + dy) / (invWi + dys) - r.l;
-	return r;
+	const float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
+	return w * float3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
 }
 struct HeVisResolve { float4x4 vp; float2 size; uint slotStart; uint slotCap; float4 color; };   // visibilitySource's HeVisR
-// gbufferMain for a visibility pixel of one slot (a built-in material): the same attributes, from the ID.
+// gbufferMain for a visibility pixel of one slot (a built-in material): the same attributes, from the ID. Like
+// MaterialShaderLibrary::visibilitySource it runs once per distinct triangle of the 2x2 quad, every lane on that
+// triangle's plane and the owner keeping the result, so the implicit derivatives (the texture's mip, specular AA's
+// dfdx(N)) are the rasteriser's.
 fragment GBufOut gbufferVisResolve(VisTileOut in [[stage_in]],
                                    texture2d<float> baseColor [[texture(0)]],
                                    sampler          smp       [[sampler(0)]],
@@ -1603,41 +1593,38 @@ fragment GBufOut gbufferVisResolve(VisTileOut in [[stage_in]],
                                    const device HeGpuInstance* inst  [[buffer(25)]],
                                    constant HeVisResolve&      R     [[buffer(26)]])
 {
-	const uint id = visTex.read(uint2(in.position.xy)).r;
-	const uint entry = (id - 1u) >> 7;
-	if (id == 0u || entry < R.slotStart || entry >= R.slotStart + R.slotCap) discard_fragment();
-	const uint2 e = list[entry];
-	const HeCluster c = cl[e.y];
-	const uint tri = c.firstIndex + ((id - 1u) & 127u) * 3u;
-	const VertexIn v0 = verts[idx[tri]], v1 = verts[idx[tri + 1u]], v2 = verts[idx[tri + 2u]];
-	const float4x4 model = heInstModel(inst[e.x]);
-	const float4 p0 = R.vp * (model * float4(float3(v0.position), 1.0));
-	const float4 p1 = R.vp * (model * float4(float3(v1.position), 1.0));
-	const float4 p2 = R.vp * (model * float4(float3(v2.position), 1.0));
+	const uint mine = visTex.read(uint2(in.position.xy)).r;
+	const uint4 q = uint4(quad_broadcast(mine, 0), quad_broadcast(mine, 1), quad_broadcast(mine, 2), quad_broadcast(mine, 3));
 	const float2 ndc = float2(in.position.x / R.size.x * 2.0 - 1.0, 1.0 - in.position.y / R.size.y * 2.0);
-	const HeBary b = heBary(p0, p1, p2, ndc, R.size);
-	const float2 uv = float2(v0.uv) * b.l.x + float2(v1.uv) * b.l.y + float2(v2.uv) * b.l.z;
-	const float2 duvx = float2(v0.uv) * b.ddx.x + float2(v1.uv) * b.ddx.y + float2(v2.uv) * b.ddx.z;
-	const float2 duvy = float2(v0.uv) * b.ddy.x + float2(v1.uv) * b.ddy.y + float2(v2.uv) * b.ddy.z;
-	const float3x3 m3 = float3x3(model[0].xyz, model[1].xyz, model[2].xyz);
-	const float3 n0 = m3 * float3(v0.normal), n1 = m3 * float3(v1.normal), n2 = m3 * float3(v2.normal);
-	const float3 N = normalize(n0 * b.l.x + n1 * b.l.y + n2 * b.l.z);
-	float3 albedo = u.color.rgb;
-	if (u.flags.x > 0.5)
+	GBufOut o = {};
+	for (uint k = 0u; k < 4u; ++k)
 	{
-		const float s = exp2(scene.aaParams.y);   // gbufferMain's bias(), on the gradients
-		albedo *= baseColor.sample(smp, float2(uv.x, 1.0 - uv.y),
-		                           gradient2d(float2(duvx.x, -duvx.y) * s, float2(duvy.x, -duvy.y) * s)).rgb;
+		const uint id = q[k];
+		if (id == 0u || (k > 0u && q[0] == id) || (k > 1u && q[1] == id) || (k > 2u && q[2] == id)) continue;
+		const uint2 e = list[(id - 1u) >> 7];
+		const uint tri = cl[e.y].firstIndex + ((id - 1u) & 127u) * 3u;
+		const VertexIn v0 = verts[idx[tri]], v1 = verts[idx[tri + 1u]], v2 = verts[idx[tri + 2u]];
+		const float4x4 model = heInstModel(inst[e.x]);
+		const float4 p0 = R.vp * (model * float4(float3(v0.position), 1.0));
+		const float4 p1 = R.vp * (model * float4(float3(v1.position), 1.0));
+		const float4 p2 = R.vp * (model * float4(float3(v2.position), 1.0));
+		const float3 l = heBary(p0, p1, p2, ndc);
+		const float2 uv = float2(v0.uv) * l.x + float2(v1.uv) * l.y + float2(v2.uv) * l.z;
+		const float3x3 m3 = float3x3(model[0].xyz, model[1].xyz, model[2].xyz);
+		const float3 N = normalize(m3 * (float3(v0.normal) * l.x + float3(v1.normal) * l.y + float3(v2.normal) * l.z));
+		float3 albedo = u.color.rgb;
+		if (u.flags.x > 0.5) albedo *= baseColor.sample(smp, float2(uv.x, 1.0 - uv.y), bias(scene.aaParams.y)).rgb;
+		const float rough = specAARoughness(N, clamp(u.pbr.y, 0.0, 1.0), scene.aaParams.x);
+		if (id == mine)
+		{
+			o.gb0 = float4(albedo, clamp(u.pbr.x, 0.0, 1.0));
+			o.gb1 = float4(octEncode(N) * 0.5 + 0.5, rough, 0.5);
+			o.gb2 = float4(0.0, 0.0, 0.0, 1.0);
+			o.gb3 = float4(dot(float3(p0.z, p1.z, p2.z), l) / dot(float3(p0.w, p1.w, p2.w), l), 0.0, 0.0, 0.0);
+		}
 	}
-	// specAARoughness's dfdx/dfdy(N), from the neighbours' barycentrics.
-	const float3 du = normalize(n0 * (b.l.x + b.ddx.x) + n1 * (b.l.y + b.ddx.y) + n2 * (b.l.z + b.ddx.z)) - N;
-	const float3 dv = normalize(n0 * (b.l.x + b.ddy.x) + n1 * (b.l.y + b.ddy.y) + n2 * (b.l.z + b.ddy.z)) - N;
-	const float rough = specAARoughnessD(du, dv, clamp(u.pbr.y, 0.0, 1.0), scene.aaParams.x);
-	GBufOut o;
-	o.gb0 = float4(albedo, clamp(u.pbr.x, 0.0, 1.0));
-	o.gb1 = float4(octEncode(N) * 0.5 + 0.5, rough, 0.5);
-	o.gb2 = float4(0.0, 0.0, 0.0, 1.0);
-	o.gb3 = float4(dot(float3(p0.z, p1.z, p2.z), b.l) / dot(float3(p0.w, p1.w, p2.w), b.l), 0.0, 0.0, 0.0);
+	const uint entry = (mine - 1u) >> 7;
+	if (mine == 0u || entry < R.slotStart || entry >= R.slotStart + R.slotCap) discard_fragment();
 	return o;
 }
 )MSL";
