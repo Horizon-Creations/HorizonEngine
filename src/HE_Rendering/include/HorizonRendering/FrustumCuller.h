@@ -6,7 +6,7 @@
 #include <vector>
 
 // View frustum as six inward-facing planes (Gribb/Hartmann extraction).
-struct Frustum
+struct HE_RENDERING_API Frustum
 {
     glm::vec4 planes[6]; // xyz = normal, w = distance; inside when dot >= 0
 

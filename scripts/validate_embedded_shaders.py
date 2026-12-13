@@ -191,13 +191,25 @@ SURF_DUMMY_HLSL = (
 UNHANDLED_PLACEHOLDER_RE = re.compile(r"@[A-Za-z][A-Za-z0-9_]*@")
 
 
+def string_macros(src: str) -> dict[str, str]:
+    """`#define NAME \\` followed by C string literal lines (HE_CLUSTER_MSL...): their concatenated text."""
+    macros = {}
+    for m in re.finditer(r'^#define\s+([A-Z_][A-Z0-9_]*)\s*\\\n((?:[ \t]*"(?:[^"\\]|\\.)*"[ \t]*\\?\n)+)', src, re.M):
+        pieces = re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(2))
+        macros[m.group(1)] = "".join(bytes(x, "utf-8").decode("unicode_escape") for x in pieces)
+    return macros
+
+
 def extract(path: Path, tag: str) -> dict[str, str]:
-    """All `kName = R"TAG( ... )TAG";` literals in one file, call-site tokens spliced."""
+    """All `kName = R"TAG( ... )TAG";` literals in one file, call-site tokens spliced, and string macros between two
+    raw pieces (`)TAG" HE_CLUSTER_MSL R"TAG(`) expanded the way the compiler concatenates them."""
     src = path.read_text(encoding="utf-8", errors="replace")
+    macros = string_macros(src)
     pat = r'(k[A-Za-z0-9]*)\s*=\s*R"' + tag + r'\((.*?)\)' + tag + r'";'
+    joint = re.compile(r'\)' + tag + r'"\s*((?:[A-Z_][A-Z0-9_]*\s*)*)R"' + tag + r'\(')
     strings = {}
     for m in re.finditer(pat, src, re.S):
-        body = m.group(2)
+        body = joint.sub(lambda j: "".join(macros.get(n, "") for n in j.group(1).split()), m.group(2))
         for token, dummy in PLACEHOLDER_DUMMIES.items():
             if token == "@SURF@" and tag == "HLSL":
                 dummy = SURF_DUMMY_HLSL
