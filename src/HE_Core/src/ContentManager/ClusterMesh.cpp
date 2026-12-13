@@ -1,4 +1,5 @@
 #include "ContentManager/ClusterMesh.h"
+#include "Hpak/HpakFormat.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -225,7 +226,37 @@ bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, u
 	return in.ok;
 }
 
+namespace
+{
+	// `bytes`: the cluster's page.
+	bool clusterValid(const ClusterMesh::Cluster& c, const std::vector<uint8_t>& bytes)
+	{
+		for (uint8_t w : c.bits) if (w > 24) return false;
+		if (c.vertexCount > 128) return false;
+		const uint64_t end = uint64_t(c.offset) + ClusterMesh::vertexBytes(c) + ClusterMesh::triangleBytes(c);
+		if (end > bytes.size()) return false;
+		const uint8_t* p = bytes.data() + c.offset + ClusterMesh::vertexBytes(c);
+		for (uint32_t k = 0; k < c.triangleCount * 3; ++k)
+			if (readBits(p, uint64_t(k) * 7u, 7u) >= c.vertexCount) return false;
+		return true;
+	}
+	bool clusterValid(const ClusterMesh& cm, const ClusterMesh::Cluster& c) { return clusterValid(c, cm.pages[c.page]); }
+}
+
+bool clusterPageValid(const ClusterMesh& cm, uint32_t page, const std::vector<uint8_t>& bytes)
+{
+	if (page >= cm.pages.size()) return false;
+	for (const auto& c : cm.clusters)
+		if (c.page == page && !clusterValid(c, bytes)) return false;
+	return true;
+}
+
 bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out)
+{
+	return decodeClusterMesh(bytes, out, false);
+}
+
+bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out, bool partial)
 {
 	In in{ bytes };
 	ClusterMesh cm;
@@ -272,18 +303,70 @@ bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out)
 	{
 		if (c.group >= groupCount || c.page >= pageCount) return false;
 		if (c.refined >= static_cast<int32_t>(groupCount) || c.refined < -1) return false;
-		for (uint8_t w : c.bits) if (w > 24) return false;
-		if (c.vertexCount > 128) return false;
-		const uint64_t end = uint64_t(c.offset) + ClusterMesh::vertexBytes(c) + ClusterMesh::triangleBytes(c);
-		if (end > cm.pages[c.page].size()) return false;
-		for (uint32_t t = 0; t < c.triangleCount; ++t)
-		{
-			uint32_t idx[3];
-			cm.triangle(c, t, idx);
-			if (idx[0] >= c.vertexCount || idx[1] >= c.vertexCount || idx[2] >= c.vertexCount) return false;
-		}
+		if (partial && cm.pages[c.page].empty()) continue;
+		if (!clusterValid(cm, c)) return false;
 	}
 	out = std::move(cm);
+	return true;
+}
+
+HE::UUID clusterPageId(const HE::UUID& mesh, uint32_t page)
+{
+	const uint64_t key[4] = { mesh.hi, mesh.lo, page, 0x47504c43u /* CLPG */ };
+	const auto* b = reinterpret_cast<const uint8_t*>(key);
+	uint64_t salted[4] = { key[0] ^ 0x9e3779b97f4a7c15ull, key[1], key[2], key[3] };
+	return HE::UUID{ Hpak::hash64(b, sizeof(key)), Hpak::hash64(reinterpret_cast<const uint8_t*>(salted), sizeof(salted)) };
+}
+
+uint64_t clusterPageHash(const std::vector<uint8_t>& bytes) { return Hpak::hash64(bytes.data(), bytes.size()); }
+
+bool splitClusterPages(const std::vector<uint8_t>& clod, const HE::UUID& mesh, std::vector<uint8_t>& cldh,
+                       std::vector<std::pair<HE::UUID, std::vector<uint8_t>>>& pages)
+{
+	ClusterMesh cm;
+	if (!decodeClusterMesh(clod, cm)) return false;
+	std::vector<uint8_t> roots(cm.pages.size(), 0);
+	for (const ClusterMesh::Group& g : cm.groups) if (g.error >= 3.0e38f) roots[g.page] = 1;
+	cm.closeResidency(roots);
+	std::vector<ClusterPageRef> refs(cm.pages.size());
+	std::vector<std::pair<HE::UUID, std::vector<uint8_t>>> out;
+	for (uint32_t p = 0; p < cm.pages.size(); ++p)
+	{
+		if (roots[p]) continue;
+		refs[p] = { clusterPageId(mesh, p), static_cast<uint32_t>(cm.pages[p].size()), clusterPageHash(cm.pages[p]) };
+		out.emplace_back(refs[p].id, std::move(cm.pages[p]));
+		cm.pages[p].clear();
+	}
+	if (out.empty()) return false;
+	cldh = encodeClusterHead(encodeClusterMesh(cm), refs);
+	pages = std::move(out);
+	return true;
+}
+
+std::vector<uint8_t> encodeClusterHead(const std::vector<uint8_t>& head, const std::vector<ClusterPageRef>& refs)
+{
+	std::vector<uint8_t> b;
+	put(b, static_cast<uint32_t>(head.size()));
+	b.insert(b.end(), head.begin(), head.end());
+	put(b, static_cast<uint32_t>(refs.size()));
+	for (const ClusterPageRef& r : refs) { put(b, r.id.hi); put(b, r.id.lo); put(b, r.size); put(b, r.hash); }
+	return b;
+}
+
+bool decodeClusterHead(const std::vector<uint8_t>& cldh, std::vector<uint8_t>& head, std::vector<ClusterPageRef>& refs)
+{
+	In in{ cldh };
+	const uint32_t n = in.get<uint32_t>();
+	if (!in.ok || cldh.size() - in.o < n) return false;
+	std::vector<uint8_t> h(cldh.begin() + static_cast<std::ptrdiff_t>(in.o), cldh.begin() + static_cast<std::ptrdiff_t>(in.o + n));
+	in.o += n;
+	const uint32_t count = in.get<uint32_t>();
+	if (!in.ok || count > (cldh.size() - in.o) / 28) return false;
+	std::vector<ClusterPageRef> r(count);
+	for (ClusterPageRef& x : r) { x.id.hi = in.get<uint64_t>(); x.id.lo = in.get<uint64_t>(); x.size = in.get<uint32_t>(); x.hash = in.get<uint64_t>(); }
+	if (!in.ok) return false;
+	head = std::move(h);
+	refs = std::move(r);
 	return true;
 }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "ContentManager/ClusterMesh.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -214,6 +215,9 @@ struct StaticMeshAsset : public RuntimeAsset
 	// The cluster LOD DAG (chunk CLOD), verbatim; HE::decodeClusterMesh reads it. Empty
 	// for a mesh nobody built clusters for. Kept through a re-save like lodBlobs.
 	std::vector<uint8_t> clusters;
+	// A packed mesh's DAG pages that are pak entries of their own (CHUNK_CLDH): `clusters` is then the head with those
+	// pages empty, and the renderer reads them as it needs them. Empty for a DAG that is whole.
+	std::vector<HE::ClusterPageRef> clusterPages;
 };
 
 // One joint in the skeleton hierarchy.

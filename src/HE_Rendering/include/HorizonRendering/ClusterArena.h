@@ -59,6 +59,8 @@ struct HE_RENDERING_API ClusterArena
 		size_t   budgetBytes = 0;                         // verts + indices pools
 		uint64_t loads = 0, evictions = 0, starved = 0;   // pages; starved: a wanted page found no room
 		uint32_t wanted = 0, resident = 0;                // the last feedback's wanted-but-missing pages; resident pages
+		uint64_t reads = 0, readFailures = 0;             // step 16d: page entries read from a pak, and refused ones
+		uint32_t reading = 0;                             // page entries on their way
 	};
 	Streaming stream;
 	// Geometry written in place since a version (a consumer keeps the version it last applied; vertex ranges in
@@ -71,6 +73,12 @@ struct HE_RENDERING_API ClusterArena
 	std::vector<UUID> changedMeshes; // meshes whose resident pages changed (a kept shadow map draws them again)
 	uint32_t pageCount() const { return static_cast<uint32_t>(m_pages.size()); }
 	size_t   poolBytes() const { return verts.size() * 4 + indices.size() * 4; }
+	// gpu-driven step 16d: a packed mesh's pages outside its head (StaticMeshAsset::clusterPages) are read from the pak
+	// when a view wants them: a reader for one entry (ContentManager::detachedMountedEntryReader), asked on the main
+	// thread, the function it returns run on the job pool. Checked against the head's size and hash; a page that fails is
+	// not asked again and draws coarser. An evicted paged page drops its bytes. Unset: only the head's pages draw. Kept
+	// through clear().
+	std::function<std::function<std::vector<uint8_t>()>(const UUID&)> pageReader;
 	// One frame's feedback, a bit per page (used: a drawn cluster lies on it; wanted: a cluster of the full cut lies on it
 	// and it is missing), read back from a finished frame of this arena's generation; null for a frame without one. Call
 	// once per frame: it also releases ranges freed frames ago. Loads wanted pages (with their closure) and evicts the
@@ -85,6 +93,13 @@ struct HE_RENDERING_API ClusterArena
 		uint32_t mesh = 0;                            // m_dags index
 		uint32_t vertFirst = 0, vertCount = 0, idxFirst = 0, idxCount = 0;
 		bool     resident = false, root = false, loading = false;
+		bool     requested = false, failed = false;     // step 16d: its entry is being read / could not be used
+		uint32_t local = 0;                             // the page's index in its mesh's DAG
+		UUID     entry;                                 // its pak entry; zero: the page is in the head
+		uint32_t entrySize = 0;
+		uint64_t entryHash = 0;
+		std::vector<float>    readVerts;              // a read page decoded by its job (8 floats a vertex, in `own` order)
+		std::vector<uint32_t> readTris;               // and its triangles' vertices, page-local; both dropped once loaded
 		uint64_t lastUsed = 0;
 		std::vector<uint32_t> own, dependents;        // records: clusters on the page, clusters simplified from its groups
 		std::vector<uint32_t> needs, neededBy;        // page ids: coarser pages it needs, finer ones that need it
@@ -93,13 +108,17 @@ struct HE_RENDERING_API ClusterArena
 private:
 	struct Range { uint32_t first, count; };
 	struct DelayedFree { uint64_t frame; Range v, i; };
-	struct Dag { std::shared_ptr<const ClusterMesh> dag; uint32_t clusterFirst; UUID id; };
+	struct Dag { std::shared_ptr<ClusterMesh> dag; uint32_t clusterFirst; UUID id; };
+	struct PageSink;                      // arrivals of page entries (ClusterArena.cpp); a job keeps it, never `this`
+	std::shared_ptr<PageSink> m_sink;
 	std::vector<Dag> m_dags;
 	std::vector<PageState> m_pages;
 	std::vector<Range> m_freeVerts, m_freeIndices;
 	std::vector<DelayedFree> m_delayed;
 	uint64_t m_frame = 0;
-	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<const ClusterMesh>& dag);
+	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<ClusterMesh>& dag);
+	bool bytesReady(uint32_t page);   // its page and its closure's bytes are here; asks for the missing ones
+	void drainArrivals();
 	bool loadPage(uint32_t page, bool force);
 	void evictPage(uint32_t page);
 	uint32_t victim(uint32_t keep) const;
@@ -117,7 +136,7 @@ public:
 	// The same for a static mesh drawn from its own vertices (GPU foliage: the pose is an instance attribute of the plain
 	// pipelines), with bounded culling spheres.
 	const Mesh* ensureOwnVertices(const UUID& id, const StaticMeshAsset* asset);
-	void clear() { *this = ClusterArena{}; dirty = true; }
+	void clear() { auto reader = std::move(pageReader); *this = ClusterArena{}; pageReader = std::move(reader); dirty = true; }
 };
 
 struct HE_RENDERING_API ClusterTables

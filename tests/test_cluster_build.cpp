@@ -13,9 +13,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <set>
+#include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 // gpu-driven step 11: the offline cluster LOD build and its chunk.
@@ -388,6 +391,160 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	CHECK(overlap == 0);
 	CHECK(overBudget == 0);
 	CHECK(A.stream.evictions > 0);
+}
+
+// gpu-driven step 16d: a packed mesh's DAG with its pages apart. The pack writes the head (CHUNK_CLDH) and one entry per
+// page outside the roots' closure; the game's arena reads them through the mount as the cut wants them, checks each, and
+// the cut stays closed while they arrive. A re-save writes the head back as CLDH, never as a CLOD with empty pages.
+TEST_CASE("ClusterArena: a packed DAG's pages come from the pack as the cut wants them")
+{
+	struct Dir { std::filesystem::path path = std::filesystem::temp_directory_path() / "he_cluster_paged";
+		Dir() { he_test::removeAllQuiet(path); std::filesystem::create_directories(path); } ~Dir() { he_test::removeAllQuiet(path); } } dir;
+	StaticMeshAsset src = icosphere(6);
+	const HE::ClusterMesh cm = ClusterBuild::build(src);
+	src.clusters = HE::encodeClusterMesh(cm);
+	REQUIRE(cm.pages.size() > 4);
+	{
+		ContentManager w(dir.path.string());
+		REQUIRE(w.saveAsset(src));
+	}
+	HE::UUID id{};
+	{
+		ContentManager cm2(dir.path.string());
+		const StaticMeshAsset* m = cm2.getStaticMesh(cm2.loadAsset("ico.hasset"));
+		REQUIRE(m);
+		id = m->id;
+		CHECK(m->clusterPages.empty());   // a loose file keeps its DAG whole
+	}
+	Hpak::PackSettings ps; ps.codec = Hpak::Codec::LZ4; ps.cook = true;
+	HpakWriter packer; packer.addDirectory(dir.path, ps);
+	const auto pak = std::filesystem::temp_directory_path() / "he_cluster_paged.hpak";
+	REQUIRE(packer.write(pak.string()));
+	ContentManager pc;
+	REQUIRE(pc.mountPak(pak.string()));   // as the game does: the page entries stay readable by id
+	REQUIRE(pc.ensureResident(id));
+	const StaticMeshAsset* packed = pc.getStaticMesh(id);
+	REQUIRE(packed);
+	REQUIRE(packed->clusterPages.size() == cm.pages.size());
+	size_t apart = 0, apartBytes = 0, wholeBytes = 0;
+	for (uint32_t p = 0; p < cm.pages.size(); ++p)
+	{
+		wholeBytes += cm.pages[p].size();
+		const HE::ClusterPageRef& r = packed->clusterPages[p];
+		if (!r.size) continue;
+		++apart; apartBytes += r.size;
+		CHECK(r.id == HE::clusterPageId(id, p));
+		auto read = pc.detachedMountedEntryReader(r.id);
+		REQUIRE(read);
+		CHECK(read() == cm.pages[p]);
+	}
+	MESSAGE("paged pack: " << apart << " of " << cm.pages.size() << " pages apart, " << apartBytes << " of " << wholeBytes << " page bytes");
+	CHECK(apart > 0);
+	CHECK(packed->clusters.size() + apartBytes < src.clusters.size() + 64 * cm.pages.size());
+	HE::ClusterMesh head;
+	CHECK_FALSE(HE::decodeClusterMesh(packed->clusters, head));   // not a whole DAG...
+	CHECK(HE::decodeClusterMesh(packed->clusters, head, true));    // ...but a head
+
+	// A re-save keeps the pages apart: CLDH, not a CLOD whose pages are empty.
+	{
+		StaticMeshAsset copy = *packed;
+		copy.path = "resaved.hasset";
+		ContentManager w(dir.path.string());
+		REQUIRE(w.saveAsset(copy));
+		HAsset::Reader r;
+		REQUIRE(r.open((dir.path / "resaved.hasset").string()));
+		CHECK(r.findChunk(HAsset::CHUNK_CLOD) == nullptr);
+		CHECK(r.findChunk(HAsset::CHUNK_CLDH) != nullptr);
+	}
+
+	// The arena: only the head's pages at first, the rest read as the fine cut wants them, the cut closed throughout.
+	setTestEnv("HE_CLUSTER_POOL_MB", "4096");
+	HE::ClusterArena A;
+	A.pageReader = [&pc](const HE::UUID& e) { return pc.detachedMountedEntryReader(e); };
+	const HE::ClusterArena::Mesh* m = A.ensure(id, packed);
+	clearTestEnv("HE_CLUSTER_POOL_MB");
+	REQUIRE(m);
+	CHECK(A.stream.resident == cm.pages.size() - apart);
+	size_t open = 0, missing = 0;
+	std::vector<uint32_t> u, w;
+	int frames = 0;
+	for (; frames < 2000; ++frames)
+	{
+		const std::vector<Tri> tris = arenaCut(A, *m, 0.0f, u, w, missing);
+		open += openEdges(tris) != 0;
+		A.tick(u.data(), w.data(), u.size());
+		if (A.stream.wanted == 0 && A.stream.reading == 0 && frames > 2) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	MESSAGE("paged arena: " << A.stream.reads << " pages read in " << frames << " frames");
+	CHECK(open == 0);
+	CHECK(missing == 0);
+	CHECK(A.stream.reads == apart);
+	CHECK(A.stream.readFailures == 0);
+	CHECK(A.stream.resident == cm.pages.size());
+	CHECK(arenaCut(A, *m, 0.0f, u, w, missing).size() == cut(cm, 0.0f).size());
+
+	// Pages asked for, then the arena cleared: what arrives late goes nowhere, the new arena starts clean.
+	HE::ClusterArena B;
+	B.pageReader = A.pageReader;
+	setTestEnv("HE_CLUSTER_POOL_MB", "4096");
+	const HE::ClusterArena::Mesh* mb = B.ensure(id, packed);
+	clearTestEnv("HE_CLUSTER_POOL_MB");
+	REQUIRE(mb);
+	arenaCut(B, *mb, 0.0f, u, w, missing);
+	B.tick(u.data(), w.data(), u.size());
+	CHECK(B.stream.reading > 0);
+	B.clear();
+	CHECK(B.pageReader);   // kept through clear()
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	B.tick(nullptr, nullptr, 0);
+	CHECK(B.stream.reads == 0);
+	CHECK(B.pageCount() == 0);
+	he_test::removeQuiet(pak);
+}
+
+// A page entry that does not match the head (another build's, a damaged one): not used, not asked again, the part of
+// the mesh it holds draws coarser and nothing stays wanted.
+TEST_CASE("ClusterArena: a page entry of another build is refused and that part draws coarser")
+{
+	StaticMeshAsset mesh = icosphere(6);
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	const HE::UUID id{ 77, 78 };
+	std::vector<uint8_t> cldh;
+	std::vector<std::pair<HE::UUID, std::vector<uint8_t>>> entries;
+	REQUIRE(HE::splitClusterPages(HE::encodeClusterMesh(cm), id, cldh, entries));
+	REQUIRE(HE::decodeClusterHead(cldh, mesh.clusters, mesh.clusterPages));
+	std::unordered_map<HE::UUID, std::vector<uint8_t>> store(entries.begin(), entries.end());
+	store[entries.back().first][0] ^= 0xff;   // one damaged page
+	std::unordered_map<HE::UUID, int> asked;
+	setTestEnv("HE_CLUSTER_POOL_MB", "4096");
+	HE::ClusterArena A;
+	A.pageReader = [&](const HE::UUID& e) -> std::function<std::vector<uint8_t>()> {
+		++asked[e];
+		const auto it = store.find(e);
+		if (it == store.end()) return {};
+		return [bytes = it->second] { return bytes; };
+	};
+	const HE::ClusterArena::Mesh* m = A.ensure(id, &mesh);
+	clearTestEnv("HE_CLUSTER_POOL_MB");
+	REQUIRE(m);
+	size_t open = 0, missing = 0;
+	std::vector<uint32_t> u, w;
+	for (int f = 0; f < 2000; ++f)
+	{
+		const std::vector<Tri> tris = arenaCut(A, *m, 0.0f, u, w, missing);
+		open += openEdges(tris) != 0;
+		A.tick(u.data(), w.data(), u.size());
+		if (A.stream.wanted == 0 && A.stream.reading == 0 && f > 2) break;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(open == 0);
+	CHECK(missing == 0);
+	CHECK(A.stream.readFailures >= 1);
+	CHECK(A.stream.wanted == 0);
+	CHECK(asked[entries.back().first] == 1);   // not asked again
+	CHECK(A.stream.reads + 1 == entries.size());
+	CHECK(arenaCut(A, *m, 0.0f, u, w, missing).size() < cut(cm, 0.0f).size());   // coarser where it is missing
 }
 
 // gpu-driven step 16: a level's pages are regions of the mesh (clusterlod builds a level's groups by spatial partition),

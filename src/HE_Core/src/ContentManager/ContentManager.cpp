@@ -243,6 +243,17 @@ static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a,
 	else if (c)
 		HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of an older format; ignored (asset_compiler --clusters "
 		            "rebuilds it)", relativePath.c_str());
+	// A pack's DAG with its pages apart: the head, and the table of the page entries.
+	if (const auto* c = reader.findChunk(HAsset::CHUNK_CLDH); c && a.clusters.empty())
+	{
+		std::vector<uint8_t> head;
+		std::vector<HE::ClusterPageRef> refs;
+		const uint32_t haveVerts = a.cooked ? a.vertexCount : static_cast<uint32_t>(a.vertices.size() / 3);
+		if (HE::decodeClusterHead(c->data, head, refs) && HE::clusterMeshSource(head, tris, verts)
+		    && tris == a.indices.size() / 3 && verts == haveVerts)
+		{ a.clusters = std::move(head); a.clusterPages = std::move(refs); }
+		else HE_LOG_WARN(Asset, "ContentManager: '%s' carries a paged cluster DAG it cannot use; ignored", relativePath.c_str());
+	}
 }
 
 // ─── sniffAssetTypeFromFile ───────────────────────────────────────────────────
@@ -2464,7 +2475,10 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 		}
 		if (!a.lods.empty() && a.lodBlobs.size() == a.lods.size())
 		{ auto b = HE::encodeMeshLodBlobs(a.lodBlobs); w.addChunk(HAsset::CHUNK_MLOD,b.data(),b.size()); }
-		if (!a.clusters.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
+		// A head without its pages is never written as CLOD (it would read as a DAG with empty pages): back as CLDH.
+		if (!a.clusters.empty() && a.clusterPages.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
+		else if (!a.clusters.empty())
+		{ auto b = HE::encodeClusterHead(a.clusters, a.clusterPages); w.addChunk(HAsset::CHUNK_CLDH, b.data(), b.size()); }
 		break;
 	}
 	case HE::AssetType::SkeletalMesh:

@@ -12794,6 +12794,9 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
                 usable = plain(rep.materialAssetId);
                 for (const RenderSection& sec : rep.sections) usable = usable && (!sec.indexCount || plain(sec.materialAssetId));
             }
+            // A packed mesh's pages apart come from the mount (step 16d); the reader's jobs never reach back into the manager.
+            if (!m_clu.arena.pageReader && m_contentManager)
+                m_clu.arena.pageReader = [cm = m_contentManager](const HE::UUID& e) { return cm->detachedMountedEntryReader(e); };
             const HE::ClusterArena::Mesh* m = usable
                 ? m_clu.arena.ensure(rep.meshAssetId, m_contentManager ? m_contentManager->getStaticMesh(rep.meshAssetId) : nullptr)
                 : nullptr;
@@ -12882,9 +12885,9 @@ void VulkanRenderer::streamClusters(ClusterSelVk& S)
     static const bool log = std::getenv("HE_CLUSTER_STREAM_LOG") != nullptr;
     static uint64_t n = 0;
     if (log && n++ % 60 == 0)
-        HE_LOG_INFO(RHI, "VulkanRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, pools %.1f of %.1f MB",
+        HE_LOG_INFO(RHI, "VulkanRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, %llu read (%u reading, %llu refused), pools %.1f of %.1f MB",
                     A.stream.resident, A.pageCount(), A.stream.wanted, (unsigned long long)A.stream.loads,
-                    (unsigned long long)A.stream.evictions, (unsigned long long)A.stream.starved,
+                    (unsigned long long)A.stream.evictions, (unsigned long long)A.stream.starved, (unsigned long long)A.stream.reads, A.stream.reading, (unsigned long long)A.stream.readFailures,
                     double(A.poolBytes()) / 1048576.0, double(A.stream.budgetBytes) / 1048576.0);
 }
 

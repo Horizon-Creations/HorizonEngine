@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <vector>
 #include "Types/Defines.h"
+#include "Types/UUID.h"
+#include <utility>
 
 // A static mesh as a cluster LOD DAG (gpu-driven step 11, Nanite-style). Built offline by
 // HorizonImporters' ClusterBuild (meshoptimizer's clusterlod) and kept in the mesh's own
@@ -111,6 +113,33 @@ HE_API std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm);
 HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out);
 // The source triangle/vertex counts from the chunk's head, without decoding the rest.
 HE_API bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices);
+
+// gpu-driven step 16d: a packed mesh's DAG with its pages apart (HAsset::CHUNK_CLDH). The head is CHUNK_CLOD's layout
+// with every page but the roots' closure written empty; each other page is a pak entry of its own, raw page bytes, under
+// clusterPageId(mesh, page). The table says, per page, the entry, its size and the hash64 of its bytes (zero size: the
+// page is in the head). The pak's own content hash covers the stored bytes; the table's hash catches a page entry of
+// another build beside this head (an incremental pack).
+struct ClusterPageRef
+{
+	HE::UUID id;
+	uint32_t size = 0;
+	uint64_t hash = 0;
+};
+HE_API HE::UUID clusterPageId(const HE::UUID& mesh, uint32_t page);
+HE_API uint64_t clusterPageHash(const std::vector<uint8_t>& bytes);
+// CHUNK_CLOD bytes -> CHUNK_CLDH bytes and the page entries. False (nothing out) for a DAG that cannot be read or whose
+// pages are all in the roots' closure (nothing to stream: the mesh keeps CHUNK_CLOD).
+HE_API bool splitClusterPages(const std::vector<uint8_t>& clod, const HE::UUID& mesh, std::vector<uint8_t>& cldh,
+                              std::vector<std::pair<HE::UUID, std::vector<uint8_t>>>& pages);
+HE_API std::vector<uint8_t> encodeClusterHead(const std::vector<uint8_t>& head, const std::vector<ClusterPageRef>& refs);
+// CHUNK_CLDH bytes -> the head (CHUNK_CLOD layout, decodeClusterMesh with partial) and the table.
+HE_API bool decodeClusterHead(const std::vector<uint8_t>& cldh, std::vector<uint8_t>& head, std::vector<ClusterPageRef>& refs);
+// decode with `partial`: a cluster on an empty page is not checked against it (its page comes later; clusterPageValid
+// checks it then).
+HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out, bool partial);
+// Whether `bytes`, read for page `page`, hold every cluster on it, in bounds. Reads cm's clusters only, never cm.pages:
+// a worker checks a page while the main thread fills others.
+HE_API bool clusterPageValid(const ClusterMesh& cm, uint32_t page, const std::vector<uint8_t>& bytes);
 
 // A skinned mesh's DAG (gpu-driven step 14) keeps no bone data: per DAG vertex (clusters in order, each cluster's vertices
 // in order) the source vertex it was encoded from, found again by its grid position, UV and normal, so its bones are the

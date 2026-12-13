@@ -137,6 +137,10 @@ inline constexpr uint32_t CHUNK_MLOD = makeChunkId('M','L','O','D');
 // triangle and vertex counts it was built from: a reader ignores a chunk that no longer
 // matches the mesh's geometry. A pack carries it verbatim.
 inline constexpr uint32_t CHUNK_CLOD = makeChunkId('C','L','O','D');
+// The same DAG with its pages apart (gpu-driven step 16d), written only by a pack in place of CLOD: the head (CLOD's
+// layout, the pages outside the roots' closure empty) and a page table; each such page is a pak entry of its own
+// (HE::splitClusterPages, ClusterMesh.h). A mesh has one of the two. A loose file never carries CLDH.
+inline constexpr uint32_t CHUNK_CLDH = makeChunkId('C','L','D','H');
 
 // Texture
 inline constexpr uint32_t CHUNK_TXMI = makeChunkId('T','X','M','I'); // texture meta

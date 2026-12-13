@@ -1,4 +1,6 @@
 #include "HorizonRendering/ClusterArena.h"
+#include <JobSystem/JobSystem.h>
+#include <mutex>
 #include "ContentManager/Assets.h"
 #include "ContentManager/ClusterMesh.h"
 #include "Diagnostics/Logger.h"
@@ -143,10 +145,27 @@ const ClusterArena::Mesh* ClusterArena::ensure(const UUID& id, const StaticMeshA
 	Mesh& m = meshes[id];
 	auto dagp = std::make_shared<ClusterMesh>();
 	ClusterMesh& dag = *dagp;
-	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
+	const bool paged = asset && !asset->clusterPages.empty();
+	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag, paged) || dag.clusters.empty()) return nullptr;
+	if (paged && (asset->clusterPages.size() != dag.pages.size())) return nullptr;
+	if (paged && !stream.on)
+	{
+		// A head without its pages cannot be drawn whole: it streams, whatever HE_CLUSTER_STREAM says.
+		HE_LOG_INFO(RHI, "cluster DAG of '%s' is paged in its pack: streamed although HE_CLUSTER_STREAM=0", asset->name.c_str());
+		stream.on = true;
+	}
 	if (stream.on)
 	{
+		const uint32_t pageBase = static_cast<uint32_t>(m_pages.size());
 		appendStreamed(id, m, dagp);
+		if (paged)
+			for (uint32_t p = 0; p < dag.pages.size(); ++p)
+			{
+				PageState& P = m_pages[pageBase + p];
+				const ClusterPageRef& r = asset->clusterPages[p];
+				if (r.size == 0) continue;
+				P.entry = r.id; P.entrySize = r.size; P.entryHash = r.hash;
+			}
 		HE_LOG_INFO(RHI, "cluster DAG of '%s': %u clusters, %u groups, %zu pages streamed (%u resident, pools %.1f MB)", asset->name.c_str(),
 		            m.clusterCount, static_cast<uint32_t>(dag.groups.size()), dag.pages.size(), stream.resident, double(poolBytes()) / 1048576.0);
 		return &m;
@@ -164,7 +183,7 @@ namespace
 {
 	constexpr uint64_t kFreeDelay     = 4;    // ticks a freed range waits (frames in flight may still draw from it)
 	constexpr uint64_t kKeepUsed      = 8;    // ticks a used page is safe from eviction
-	constexpr uint32_t kLoadsPerTick  = 16;   // pages (and their closures) brought in per tick
+	constexpr size_t   kCommitBytes   = 1u << 20;   // decoded page geometry brought in per tick (vertices + indices)
 	uint64_t nextGeneration() { static std::atomic<uint64_t> g{ 1 }; return g++; }
 	uint32_t& word(std::vector<uint8_t>& records, uint32_t r, uint32_t w)
 	{
@@ -172,7 +191,14 @@ namespace
 	}
 }
 
-ClusterArena::ClusterArena() : generation(nextGeneration()) {}
+struct ClusterArena::PageSink
+{
+	struct Arrival { uint32_t page; bool ok; std::vector<uint8_t> bytes; std::vector<float> verts; std::vector<uint32_t> tris; };
+	std::mutex           mutex;
+	std::vector<Arrival> got;
+};
+
+ClusterArena::ClusterArena() : generation(nextGeneration()), m_sink(std::make_shared<PageSink>()) {}
 
 bool ClusterArena::selectRecord(const uint8_t* rec, float t, bool* wantPage)
 {
@@ -231,7 +257,7 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 	return alloc(indexPool, count, false, first) || (force && alloc(indexPool, count, true, first));
 }
 
-void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<const ClusterMesh>& dagp)
+void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<ClusterMesh>& dagp)
 {
 	const ClusterMesh& dag = *dagp;
 	const uint32_t meshIndex = static_cast<uint32_t>(m_dags.size()), pageBase = static_cast<uint32_t>(m_pages.size());
@@ -239,7 +265,7 @@ void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr
 	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
 	m_dags.push_back({ dagp, m.clusterFirst, id });
 	m_pages.resize(m_pages.size() + dag.pages.size());
-	for (uint32_t p = 0; p < dag.pages.size(); ++p) m_pages[pageBase + p].mesh = meshIndex;
+	for (uint32_t p = 0; p < dag.pages.size(); ++p) { m_pages[pageBase + p].mesh = meshIndex; m_pages[pageBase + p].local = p; }
 	for (uint32_t k = 0; k < dag.clusters.size(); ++k)
 	{
 		const ClusterMesh::Cluster& c = dag.clusters[k];
@@ -318,13 +344,16 @@ bool ClusterArena::loadPage(uint32_t gp, bool force)
 	if (!ok) return false;
 	const Dag& D = m_dags[P.mesh];
 	const ClusterMesh& dag = *D.dag;
+	if (dag.pages[P.local].empty()) return false;   // a paged page not read yet (bytesReady asks for it)
 	uint32_t nv = 0, ni = 0;
 	for (uint32_t r : P.own) { const ClusterMesh::Cluster& c = dag.clusters[r - D.clusterFirst]; nv += c.vertexCount; ni += c.triangleCount * 3; }
 	// No room: evict until the ranges coming back would hold the page. They come back kFreeDelay ticks later (frames in
 	// flight may still draw from them), so the page waits; the caller stops loading this tick.
 	auto room = [&](bool idx, uint32_t count, uint32_t& first) {
 		if (alloc(idx, count, force, first)) return true;
-		for (uint64_t freed = 0; freed < count;)
+		uint64_t pending = 0;   // ranges already on their way back count as room
+		for (const DelayedFree& d : m_delayed) pending += idx ? d.i.count : d.v.count;
+		for (uint64_t freed = pending; freed < count;)
 		{
 			const uint32_t v = victim(gp);
 			if (v == ~0u) break;
@@ -339,6 +368,20 @@ bool ClusterArena::loadPage(uint32_t gp, bool force)
 	PageState& Q = P;
 	Q.vertFirst = vf; Q.vertCount = nv; Q.idxFirst = ifirst; Q.idxCount = ni;
 	uint32_t v = vf, ix = ifirst;
+	if (!Q.readVerts.empty())   // decoded by its read job
+	{
+		std::memcpy(&verts[size_t(vf) * 8], Q.readVerts.data(), Q.readVerts.size() * sizeof(float));
+		for (uint32_t k = 0; k < ni; ++k) indices[ifirst + k] = vf + Q.readTris[k];
+		for (uint32_t r : Q.own)
+		{
+			const ClusterMesh::Cluster& c = dag.clusters[r - D.clusterFirst];
+			word(records, r, 14) = ix;
+			ix += c.triangleCount * 3;
+		}
+		std::vector<float>().swap(Q.readVerts);
+		std::vector<uint32_t>().swap(Q.readTris);
+	}
+	else
 	for (uint32_t r : Q.own)
 	{
 		const ClusterMesh::Cluster& c = dag.clusters[r - D.clusterFirst];
@@ -377,6 +420,7 @@ void ClusterArena::evictPage(uint32_t gp)
 	m_delayed.push_back({ m_frame + kFreeDelay, { P.vertFirst, P.vertCount }, { P.idxFirst, P.idxCount } });
 	P.resident = false;
 	P.vertCount = P.idxCount = 0;
+	if (P.entrySize) std::vector<uint8_t>().swap(m_dags[P.mesh].dag->pages[P.local]);   // read (and decoded) again when wanted again
 	++stream.evictions; --stream.resident;
 	changedMeshes.push_back(m_dags[P.mesh].id);
 }
@@ -412,6 +456,7 @@ bool ClusterArena::tick(const uint32_t* used, const uint32_t* wanted, size_t wor
 		}
 		else ++k;
 	if (!stream.on) return false;
+	drainArrivals();
 	const size_t n = std::min<size_t>(words * 32, m_pages.size());
 	stream.wanted = 0;
 	std::vector<uint32_t> want;
@@ -423,19 +468,113 @@ bool ClusterArena::tick(const uint32_t* used, const uint32_t* wanted, size_t wor
 			m_pages[p].lastUsed = m_frame;
 			for (uint32_t q : m_pages[p].needs) m_pages[q].lastUsed = m_frame;   // its coarser side stays with it
 		}
-		if (w && !m_pages[p].resident) want.push_back(static_cast<uint32_t>(p));
+		if (w && !m_pages[p].resident && !m_pages[p].failed) want.push_back(static_cast<uint32_t>(p));
 	}
 	stream.wanted = static_cast<uint32_t>(want.size());
-	uint32_t loaded = 0;
+	size_t committed = 0;
 	for (uint32_t p : want)
 	{
-		if (loaded >= kLoadsPerTick) break;
-		if (loadPage(p, false)) ++loaded;
-		else { ++stream.starved; break; }   // no room before the evicted ranges come back
+		if (committed >= kCommitBytes) break;
+		if (!bytesReady(p)) continue;   // its entry (or one of its closure's) is being read
+		const size_t logged = geoLog.size();
+		if (!loadPage(p, false)) { ++stream.starved; break; }   // no room before the evicted ranges come back
+		for (size_t k = logged; k < geoLog.size(); ++k) committed += size_t(geoLog[k].count) * (geoLog[k].indices ? 4 : 32);
 	}
 	// Keep the log short: a consumer that fell behind copies the pools whole.
 	if (geoLog.size() > 4096) { geoLog.erase(geoLog.begin(), geoLog.end() - 2048); }
 	return stream.loads + stream.evictions != before;
+}
+
+bool ClusterArena::bytesReady(uint32_t gp)
+{
+	bool ready = true;
+	std::vector<uint32_t> todo{ gp };
+	std::vector<uint32_t> seen;
+	while (!todo.empty())
+	{
+		const uint32_t p = todo.back();
+		todo.pop_back();
+		if (std::find(seen.begin(), seen.end(), p) != seen.end()) continue;
+		seen.push_back(p);
+		PageState& P = m_pages[p];
+		if (P.resident) continue;
+		for (uint32_t q : P.needs) todo.push_back(q);
+		if (!m_dags[P.mesh].dag->pages[P.local].empty()) continue;
+		ready = false;
+		if (P.failed) { m_pages[gp].failed = true; continue; }   // a page whose closure cannot come cannot come either
+		if (P.requested) continue;
+		auto read = pageReader && P.entrySize ? pageReader(P.entry) : std::function<std::vector<uint8_t>()>{};
+		if (!read) { P.failed = m_pages[gp].failed = true; ++stream.readFailures; continue; }
+		P.requested = true;
+		++stream.reading;
+		// The head's clusters never change after ensure(); the job reads them (not its pages) through its own reference.
+		// It also decodes the page (loadPage then copies, the main thread's part of a page stays a memcpy).
+		std::vector<uint32_t> own;
+		for (uint32_t r : P.own) own.push_back(r - m_dags[P.mesh].clusterFirst);
+		globalPool().post([sink = m_sink, read = std::move(read), p, local = P.local, dag = std::shared_ptr<const ClusterMesh>(m_dags[P.mesh].dag),
+		                   own = std::move(own), size = P.entrySize, hash = P.entryHash]
+		{
+			PageSink::Arrival a{ p, false, read(), {}, {} };
+			a.ok = a.bytes.size() == size && clusterPageHash(a.bytes) == hash && clusterPageValid(*dag, local, a.bytes);
+			if (a.ok)
+			{
+				ClusterMesh one;   // the grid and this one page: ClusterMesh's decoders read only those
+				std::memcpy(one.posOrigin, dag->posOrigin, sizeof one.posOrigin);
+				one.posStep = dag->posStep; one.uvStep = dag->uvStep;
+				one.pages.resize(local + 1);
+				one.pages[local].swap(a.bytes);
+				uint32_t base = 0;
+				for (uint32_t ci : own)
+				{
+					const ClusterMesh::Cluster& c = dag->clusters[ci];
+					for (uint32_t k = 0; k < c.vertexCount; ++k)
+					{
+						float v[8];
+						one.vertex(c, k, v, v + 3, v + 6);
+						a.verts.insert(a.verts.end(), v, v + 8);
+					}
+					for (uint32_t t = 0; t < c.triangleCount; ++t)
+					{
+						uint32_t tri[3];
+						one.triangle(c, t, tri);
+						for (uint32_t k : tri) a.tris.push_back(base + k);
+					}
+					base += c.vertexCount;
+				}
+				one.pages[local].swap(a.bytes);
+			}
+			std::lock_guard<std::mutex> lock(sink->mutex);
+			sink->got.push_back(std::move(a));
+		}, "ClusterPageRead", 1, JobPriority::Low);
+	}
+	return ready;
+}
+
+void ClusterArena::drainArrivals()
+{
+	std::vector<PageSink::Arrival> got;
+	{
+		std::lock_guard<std::mutex> lock(m_sink->mutex);
+		got.swap(m_sink->got);
+	}
+	for (PageSink::Arrival& a : got)
+	{
+		PageState& P = m_pages[a.page];
+		P.requested = false;
+		--stream.reading;
+		ClusterMesh& dag = *m_dags[P.mesh].dag;
+		if (!a.ok)
+		{
+			P.failed = true;
+			++stream.readFailures;
+			HE_LOG_WARN(RHI, "cluster page %u of a paged DAG is unreadable or of another build; that part draws coarser", P.local);
+			continue;
+		}
+		dag.pages[P.local] = std::move(a.bytes);
+		P.readVerts = std::move(a.verts);
+		P.readTris = std::move(a.tris);
+		++stream.reads;
+	}
 }
 
 void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t buckets,

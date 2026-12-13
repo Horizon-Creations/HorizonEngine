@@ -23434,6 +23434,9 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 					usable = usable && (!sec.indexCount || plain(sec.materialAssetId));
 			}
 #endif
+			// A packed mesh's pages apart come from the mount (step 16d); the reader's jobs never reach back into the manager.
+			if (!C.arena.pageReader && m_contentManager)
+				C.arena.pageReader = [cm = m_contentManager](const HE::UUID& e) { return cm->detachedMountedEntryReader(e); };
 			return usable ? C.arena.ensure(rep.meshAssetId, m_contentManager ? m_contentManager->getStaticMesh(rep.meshAssetId) : nullptr)
 			              : nullptr;
 		}, HE::clusterListEntries());
@@ -23517,9 +23520,9 @@ void MetalRenderer::StreamClusters()
 	static const bool log = std::getenv("HE_CLUSTER_STREAM_LOG") != nullptr;
 	static uint64_t n = 0;
 	if (log && n++ % 60 == 0)
-		HE_LOG_INFO(RHI, "MetalRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, pools %.1f of %.1f MB",
+		HE_LOG_INFO(RHI, "MetalRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, %llu read (%u reading, %llu refused), pools %.1f of %.1f MB",
 		            C.arena.stream.resident, C.arena.pageCount(), C.arena.stream.wanted, (unsigned long long)C.arena.stream.loads,
-		            (unsigned long long)C.arena.stream.evictions, (unsigned long long)C.arena.stream.starved,
+		            (unsigned long long)C.arena.stream.evictions, (unsigned long long)C.arena.stream.starved, (unsigned long long)C.arena.stream.reads, C.arena.stream.reading, (unsigned long long)C.arena.stream.readFailures,
 		            double(C.arena.poolBytes()) / 1048576.0, double(C.arena.stream.budgetBytes) / 1048576.0);
 }
 
