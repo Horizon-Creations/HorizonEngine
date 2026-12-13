@@ -1824,6 +1824,8 @@ void EditorApplication::OnInit()
 	m_editorConfig.GIReflBounces               = globalstate.getCustomConfigInt("GIReflBounces",              m_editorConfig.GIReflBounces);
 	m_editorConfig.TextureQuality              = globalstate.getCustomConfigInt("TextureQuality",             m_editorConfig.TextureQuality);
 	m_editorConfig.MaterialQuality             = globalstate.getCustomConfigInt("MaterialQuality",            m_editorConfig.MaterialQuality);
+	m_editorConfig.GpuDriven                   = globalstate.getCustomConfigBool("GpuDriven",                 m_editorConfig.GpuDriven);
+	m_editorConfig.GeometryDetailPx            = globalstate.getCustomConfigFloat("GeometryDetailPx",         m_editorConfig.GeometryDetailPx);
 	m_editorConfig.RenderPath                  = globalstate.getCustomConfigInt("RenderPath",           m_editorConfig.RenderPath);
 	m_editorConfig.OcclusionCulling            = globalstate.getCustomConfigBool("OcclusionCulling",    m_editorConfig.OcclusionCulling);
 	m_editorConfig.RuntimeVirtualTextures      = globalstate.getCustomConfigBool("RuntimeVirtualTextures", m_editorConfig.RuntimeVirtualTextures);
@@ -3923,7 +3925,8 @@ void EditorApplication::OnRender(float dt)
 			// Texture / material levels of the quality presets, from the same
 			// config the project's block was copied into (syncGraphicsSource).
 			renderer()->SetQualitySettings(IRenderer::QualitySettings{
-				m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality });
+				m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality, m_editorConfig.GpuDriven,
+				m_editorConfig.GeometryDetailPx });
 		}
 		{
 			IRenderer::GISettings gi{
@@ -7658,8 +7661,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		}
 		// The dump renders without scene ticks: bind and pick the levels once here, from the dump camera. Not with cluster LOD
 		// on (the renderer sets HE::clusterLodActive only in its first frame, LODSystem would bind the levels before it).
-		const char* gcEnv = std::getenv("HE_GPU_CULL"); const char* clEnv = std::getenv("HE_CLUSTER_LOD");
-		if (mode.find("autolod") != std::string::npos && !(gcEnv && *gcEnv == '1' && clEnv && *clEnv == '1'))
+		if (mode.find("autolod") != std::string::npos && !(renderer() && renderer()->ClusterLodWanted()))
 		{
 			LODSystem::bindAssetLevels(*m_editorWorld, contentManager());
 			LODSystem::update(*m_editorWorld, m_editorCamera.position());
@@ -8098,7 +8100,8 @@ void EditorApplication::dumpFrameHeadless()
 		r->SetAntiAliasingSettings(aa);
 		// HE_DUMP_TEXQUALITY=<0|1|2>: texture quality for this capture only, the
 		// A/B knob for he_shot.py (0 Low = two mip levels off, 2 High = all).
-		IRenderer::QualitySettings qs{ m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality };
+		IRenderer::QualitySettings qs{ m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality, m_editorConfig.GpuDriven,
+		                               m_editorConfig.GeometryDetailPx };
 		if (const char* v = std::getenv("HE_DUMP_TEXQUALITY"); v && *v) qs.textureQuality = std::atoi(v);
 		// HE_DUMP_MATQUALITY=<0|1|2>: the same for the material quality lane.
 		if (const char* v = std::getenv("HE_DUMP_MATQUALITY"); v && *v) qs.materialQuality = std::atoi(v);
@@ -15576,6 +15579,8 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("GIReflBounces",             m_editorConfig.GIReflBounces);
 	globalstate.setCustomConfigEntry("TextureQuality",            m_editorConfig.TextureQuality);
 	globalstate.setCustomConfigEntry("MaterialQuality",           m_editorConfig.MaterialQuality);
+	globalstate.setCustomConfigEntry("GpuDriven",                 m_editorConfig.GpuDriven);
+	globalstate.setCustomConfigEntry("GeometryDetailPx",          m_editorConfig.GeometryDetailPx);
 	globalstate.setCustomConfigEntry("RenderPath",                m_editorConfig.RenderPath);
 	globalstate.setCustomConfigEntry("OcclusionCulling",          m_editorConfig.OcclusionCulling);
 	globalstate.setCustomConfigEntry("RuntimeVirtualTextures",    m_editorConfig.RuntimeVirtualTextures);

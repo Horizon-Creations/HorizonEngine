@@ -208,7 +208,8 @@ enum class AAMethod : int
 //                clusters keeps its lit look. ClusterLod colours by DAG level instead
 //                (0 = source triangles green, 1 yellow, 2 orange, 3 red, 4 pink, 5 magenta,
 //                6 purple, 7 and coarser blue).
-//                A pass after the scene (Metal, Vulkan, GL); D3D draws Lit.
+//                A pass after the scene on Metal and Vulkan, with cluster LOD on; GL and
+//                D3D draw no clusters and show Lit.
 // Append-only: the values travel through the headless dump knobs.
 enum class ViewMode : int
 {
@@ -805,7 +806,17 @@ public:
         // engine's own noise loops at Low and Medium; High is the full quality every
         // material had before.
         int materialQuality = 2;
+        // GPU-driven rendering (topic 384): GPU culling and indirect draws in every pass, cluster LOD, cluster
+        // streaming, GPU foliage. Metal and Vulkan; GL and D3D keep the CPU path whatever this says.
+        bool  gpuDriven = false;
+        // Geometry detail: the screen error in pixels a cluster cut may have (1 = no visible simplification).
+        float geometryDetailPx = 1.0f;
     };
+    // What a backend draws with, the setting with the witnesses' environment on top (read once): HE_GPU_CULL=0/1,
+    // HE_CLUSTER_LOD=0/1 (only with GPU culling) and HE_CLUSTER_ERROR_PX override the pushed values.
+    bool  GpuCullWanted() const;
+    bool  ClusterLodWanted() const;
+    float ClusterErrorPx() const;
     // Stores the settings; the base class also publishes materialQuality for the
     // shared lighting fill (MaterialQualityLevel), so a backend that overrides this
     // must call it.

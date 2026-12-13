@@ -558,10 +558,11 @@ TEST_CASE("project settings ui: Quality - the first edit starts from the editor'
 	REQUIRE_FALSE(pm.currentProject().settings.graphics.enabled);
 	// With every effect off the bottom of the page is, top to bottom: ambient
 	// occlusion, screen-space reflections, global illumination, GI reflections,
-	// texture quality, material quality, automatic quality (off: no rows below it).
+	// texture quality, material quality, GPU-driven rendering (off: no geometry detail row), automatic quality
+	// (off: no rows below it).
 	const std::vector<Item> items = itemsDown(ctx, kControlX + 8.0f, 4.0f, float(H) - 4.0f);
-	REQUIRE_MESSAGE(items.size() >= 7, "controls found at the end of the Quality page: " << items.size());
-	const Item& ssao = items[items.size() - 7];
+	REQUIRE_MESSAGE(items.size() >= 8, "controls found at the end of the Quality page: " << items.size());
+	const Item& ssao = items[items.size() - 8];
 	REQUIRE(bits.config.SSAOEnabled);       // on by default: the click turns it off
 
 	clickAt(ctx, kControlX + 8.0f, ssao.mid);

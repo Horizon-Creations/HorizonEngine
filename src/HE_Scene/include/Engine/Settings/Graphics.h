@@ -18,7 +18,7 @@ HE_ENGINE_ENUM(QualitySetting, "Settings.Graphics", Overall, Shadows, AntiAliasi
 HE_ENGINE_ENUM(QualityField, "Settings.Graphics", antiAliasing, renderScale, ssaoEnabled, ssrEnabled,
                ssrQuality, giEnabled, giShadowQuality, giReflectionsEnabled, giReflQuality, giReflBounces,
                textureQuality, materialQuality, bloomEnabled, dofEnabled, motionBlurEnabled,
-               shadowDistance, shadowCascades, shadowResolution, particleDensity)
+               shadowDistance, shadowCascades, shadowResolution, particleDensity, geometryDetailPx)
 
 // What the area reads as now (Overall: the preset).
 QualityLevel level(QualitySetting area);

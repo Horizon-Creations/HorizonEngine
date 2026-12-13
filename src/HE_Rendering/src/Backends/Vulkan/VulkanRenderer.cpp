@@ -11333,7 +11333,7 @@ void VulkanRenderer::copyShadowRect(VkCommandBuffer cmd, VkImage src, uint32_t s
 void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
 {
     HE_PROFILE_SCOPE_N("Vk::ShadowCache");
-    static const bool gpuCull = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    const bool gpuCull = GpuCullWanted();
     uint64_t epoch = 1469598103934665603ull;
     auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
     fold(m_shadowSize); fold(reinterpret_cast<uintptr_t>(m_shadowImage)); fold(m_shadowCacheEpoch); fold(gpuCull);
@@ -11569,7 +11569,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // materials and params: its mask pipeline's binds), culled by inst_cull.comp and drawn indirect. A mesh not in the
     // geometry pool stays on the CPU list (cpuPrefix). A local layer whose light sits on a bucketed mesh stays on the CPU
     // (the kernel knows no skip entity).
-    static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    const bool gpuCullWanted = GpuCullWanted();
     const int nViews = nCsmViews + nLocalViews;
     const uint32_t nPrefix = m_renderWorld.meshObjectCount;
     const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
@@ -12624,8 +12624,7 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
 
 bool VulkanRenderer::clusterLodWanted() const
 {
-    static const bool wanted = [] { const char* g = std::getenv("HE_GPU_CULL"); const char* c = std::getenv("HE_CLUSTER_LOD");
-                                    return g && *g == '1' && c && *c == '1'; }();
+    const bool wanted = ClusterLodWanted();
     return wanted && m_multiDrawIndirect && m_drawIndirectFirstInstance && !m_cluFailed;
 }
 
@@ -12905,8 +12904,9 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
                                            const HE::ClusterArena& A, const GiBuffer& cb, uint64_t arenaGen, VkBuffer instances,
                                            uint32_t nPrefix)
 {
-    static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
-    static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
+    const float threshold = ClusterErrorPx();
+    static const float shadowEnv = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+    const float shadowThreshold = shadowEnv > 0.0f ? shadowEnv : threshold;
     static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
     const uint32_t V = static_cast<uint32_t>(cullVps.size()), f = m_currentFrame;
     // This frame slot's last selection (its fence has been waited for): the pool grows to what it asked for, the stats.
@@ -13948,12 +13948,8 @@ void VulkanRenderer::destroyFoliageGpu()
 // foliage twin for every pass that will draw the camera's plants this frame; HE_FOLIAGE_GPU=0 keeps the clusters.
 bool VulkanRenderer::foliageGpuPossible()
 {
-    static const bool wanted = []
-    {
-        const char* g = std::getenv("HE_GPU_CULL");
-        const char* f = std::getenv("HE_FOLIAGE_GPU");
-        return g && *g == '1' && !(f && *f == '0');
-    }();
+    static const bool folEnv = [] { const char* f = std::getenv("HE_FOLIAGE_GPU"); return !(f && *f == '0'); }();
+    const bool wanted = folEnv && GpuCullWanted();
     return wanted && m_world && m_deferredFrame && m_matReady && m_contentManager && RenderSorter::graphInstancingEnabled()
         && m_folShadowPipeline && (!m_giGBufPipe || m_folGiPipeline) && (!m_ssaoPosGfxPipeline || m_folSsaoPipeline)
         && (!m_taaVelocityPipe || m_folVelocityPipeline) && (!m_ssrEnabled || m_folReflPipeline) && ensureFoliageCull();
@@ -14316,7 +14312,7 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
             told = true;
             okc = false;
         }
-        static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+        const float threshold = ClusterErrorPx();
         struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
         std::vector<View> views(V);
         for (uint32_t v = 0; v < V; ++v)
@@ -14465,7 +14461,7 @@ void VulkanRenderer::drawFoliageSlot(VkCommandBuffer cmd, int site, uint32_t v, 
 // every bucket). Everything else of the prefix stays on the CPU list (cpuPrefix). Kept until something changes.
 bool VulkanRenderer::updateCameraGpuBuckets()
 {
-    static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    const bool wanted = GpuCullWanted();
     GpuCullBuckets& gc = m_cameraGpu;
     const uint32_t nPrefix = m_renderWorld.meshObjectCount;
     const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();

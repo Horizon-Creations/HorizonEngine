@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 
 namespace
 {
@@ -16,6 +17,30 @@ void IRenderer::SetQualitySettings(const QualitySettings& s)
 {
     m_quality = s;
     s_materialQuality.store(std::clamp(s.materialQuality, 0, 2), std::memory_order_relaxed);
+}
+
+namespace
+{
+// -1 unset, else the variable's 0/1.
+int envSwitch(const char* name) { const char* e = std::getenv(name); return e && *e ? (*e == '1' ? 1 : 0) : -1; }
+}
+
+bool IRenderer::GpuCullWanted() const
+{
+    static const int env = envSwitch("HE_GPU_CULL");
+    return env >= 0 ? env == 1 : m_quality.gpuDriven;
+}
+
+bool IRenderer::ClusterLodWanted() const
+{
+    static const int env = envSwitch("HE_CLUSTER_LOD");
+    return GpuCullWanted() && (env >= 0 ? env == 1 : m_quality.gpuDriven);
+}
+
+float IRenderer::ClusterErrorPx() const
+{
+    static const float env = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+    return env > 0.0f ? env : std::clamp(m_quality.geometryDetailPx, 0.25f, 16.0f);
 }
 
 int IRenderer::MaterialQualityLevel() { return s_materialQuality.load(std::memory_order_relaxed); }

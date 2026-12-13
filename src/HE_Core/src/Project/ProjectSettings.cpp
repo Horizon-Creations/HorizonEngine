@@ -197,17 +197,18 @@ struct PresetRow
     int   shadowCascades;
     int   shadowResolution;
     float particleDensity;   // VFX: High and Ultra draw every particle (the default, today)
+    float geometryDetailPx;  // cluster LOD's error: High and Ultra 1 px (no visible simplification, the default)
 };
 
 constexpr PresetRow kPresetRows[4] = {
     // Low
-    { 1, 0.75f, false, false, 0, false, 0, false, 0, 1, 0, 0, 100.0f, 2, 1024, 0.25f },
+    { 1, 0.75f, false, false, 0, false, 0, false, 0, 1, 0, 0, 100.0f, 2, 1024, 0.25f, 4.0f },
     // Medium
-    { 2, 1.00f, true,  false, 1, false, 1, false, 1, 1, 1, 1, 200.0f, 3, 2048, 0.5f },
+    { 2, 1.00f, true,  false, 1, false, 1, false, 1, 1, 1, 1, 200.0f, 3, 2048, 0.5f,  2.0f },
     // High
-    { 2, 1.00f, true,  true,  1, true,  1, false, 1, 1, 2, 2, 250.0f, 3, 2048, 1.0f },
+    { 2, 1.00f, true,  true,  1, true,  1, false, 1, 1, 2, 2, 250.0f, 3, 2048, 1.0f,  1.0f },
     // Ultra
-    { 3, 1.00f, true,  true,  2, true,  2, true,  2, 2, 2, 2, 500.0f, 3, 4096, 1.0f },
+    { 3, 1.00f, true,  true,  2, true,  2, true,  2, 2, 2, 2, 500.0f, 3, 4096, 1.0f,  1.0f },
 };
 } // namespace
 
@@ -280,6 +281,7 @@ void applyQualityPreset(QualityPreset p, ProjectGraphics& g, ProjectShadowSettin
     shadows.cascadeCount   = r.shadowCascades;
     shadows.resolution     = r.shadowResolution;
     g.particleDensity      = r.particleDensity;
+    g.geometryDetailPx     = r.geometryDetailPx;
     g.enabled = true;
     g.preset  = p;
 }
@@ -346,7 +348,8 @@ QualityPreset detectQualityPreset(const ProjectGraphics& g, const ProjectShadowS
             && nearlyEqual(shadows.distance, r.shadowDistance)
             && shadows.cascadeCount == r.shadowCascades
             && shadows.resolution == r.shadowResolution
-            && nearlyEqual(g.particleDensity, r.particleDensity))
+            && nearlyEqual(g.particleDensity, r.particleDensity)
+            && nearlyEqual(g.geometryDetailPx, r.geometryDetailPx))
             return static_cast<QualityPreset>(i);
     }
     return QualityPreset::Custom;
@@ -409,6 +412,7 @@ const QualityField kQualityFields[] = {
       } },
     // Appended, so the public QualityField enum keeps its earlier numbers.
     HE_QF_GFX(particleDensity,       0.1, 1.0),
+    HE_QF_GFX(geometryDetailPx,      0.25, 16.0),
 };
 #undef HE_QF_GFX
 
@@ -949,6 +953,9 @@ void ProjectSettings::fromJson(const json& in)
         // project saved as Low still reads Low rather than Custom.
         if (!g.contains("particleDensity") && graphics.preset != QualityPreset::Custom)
             graphics.particleDensity = kPresetRows[static_cast<int>(graphics.preset)].particleDensity;
+        // ... and before geometry detail.
+        if (!g.contains("geometryDetailPx") && graphics.preset != QualityPreset::Custom)
+            graphics.geometryDetailPx = kPresetRows[static_cast<int>(graphics.preset)].geometryDetailPx;
         const json& aq = section(in, "autoQuality");
         readBool  (aq, "enabled",   autoQuality.enabled);
         readNumber(aq, "targetFps", autoQuality.targetFps);

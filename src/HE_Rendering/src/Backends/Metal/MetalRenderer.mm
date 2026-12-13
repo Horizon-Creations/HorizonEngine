@@ -10257,7 +10257,7 @@ static std::array<bool, HE::kMaxLightWindow> GiMaskedLocalSlots(const RenderWorl
 void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 {
 	HE_PROFILE_SCOPE_N("Metal::ShadowCache");
-	static const bool gpuCull = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+	const bool gpuCull = GpuCullWanted();
 	{
 		id<MTLTexture> live = (__bridge id<MTLTexture>)m_shadowDepthTex;
 		id<MTLTexture> st   = (__bridge id<MTLTexture>)m_shadowStaticTex;
@@ -10507,7 +10507,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		// mesh, materials and params (its mask pipeline's binds); instanceCullKernel culls them per cascade and fills each
 		// bucket's indirect arguments. A mesh not resident stays on the CPU list (cpuPrefix, drawn as the placeholder cube),
 		// culled here alone.
-		static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+		const bool gpuCullWanted = GpuCullWanted();
 		const uint32_t nPrefix = m_renderWorld.meshObjectCount;
 		const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
 		const bool gpuCull = gpuCullWanted && m_shadowInstancedPipeline && m_instanceCullPso && nViews > 0 && nPrefix > 0
@@ -22892,7 +22892,7 @@ void MetalRenderer::EncodeGIReflections(void* cmdBufPtr, int width, int height)
 // forward in the lighting pass.
 bool MetalRenderer::UpdateCameraGpuBuckets()
 {
-	static const bool wanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+	const bool wanted = GpuCullWanted();
 	GpuCullBuckets& gc = m_cameraGpu;
 	if (!wanted || !m_world || !m_instanceCullPso || !m_gbufferInstancedPipeline || !metalInstancingEnabled())
 	{
@@ -23513,7 +23513,7 @@ void MetalRenderer::DrawVisResolve(void* encoderPtr, void* pipeline, const void*
 void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const GpuCullBuckets& gc,
                                    const std::vector<glm::mat4>& cullVps, bool shadow)
 {
-	static const bool wanted = [] { const char* e = std::getenv("HE_CLUSTER_LOD"); return e && *e == '1'; }();
+	const bool wanted = ClusterLodWanted();
 	ClusterGpu& C = m_clu;
 	if (S.args) { CFBridgingRelease(S.args); S.args = nullptr; }
 	const uint32_t V = static_cast<uint32_t>(cullVps.size());
@@ -23676,8 +23676,9 @@ void MetalRenderer::ApplyClusterTables(ClusterGpu::Sel& S, const HE::ClusterTabl
 void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, const std::vector<glm::mat4>& cullVps, bool shadow,
                                           void* inst, size_t instOff, void* cb)
 {
-	static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
-	static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
+	const float threshold = ClusterErrorPx();
+	static const float shadowEnv = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+	const float shadowThreshold = shadowEnv > 0.0f ? shadowEnv : threshold;
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	const uint32_t V = static_cast<uint32_t>(cullVps.size());
 	id<MTLBuffer> args = [device newBufferWithBytes:S.argsTemplate.data() length:S.argsTemplate.size() * 4
@@ -23806,7 +23807,7 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 	if (Q.shadow.args) { CFBridgingRelease(Q.shadow.args); Q.shadow.args = nullptr; }
 	if (!m_skinPso || m_renderWorld.skinnedObjects.empty()) { K.prev.clear(); return; }
 	// Step 14: a mesh with a DAG draws its cut, from the same posed vertices (the DAG's indices are the mesh's own).
-	static const bool cluWanted = [] { const char* e = std::getenv("HE_CLUSTER_LOD"); return e && *e == '1'; }();
+	const bool cluWanted = ClusterLodWanted();
 	const bool skinClusters = cluWanted && m_cluSelectPso && m_skinClusterPipeline && m_depthClusterPipeline
 	                       && m_velocityClusterPipeline && m_contentManager;
 	++K.frame;
@@ -24006,12 +24007,8 @@ bool MetalRenderer::FoliageLayerReady(const FoliageGpuLayer& rec, bool blocking)
 // (Deferred never wants the forward reflections' MRT pre-pass, which has no foliage twin.)
 bool MetalRenderer::FoliageGpuPossible()
 {
-	static const bool wanted = []
-	{
-		const char* g = std::getenv("HE_GPU_CULL");
-		const char* f = std::getenv("HE_FOLIAGE_GPU");
-		return g && *g == '1' && !(f && *f == '0');
-	}();
+	static const bool folEnv = [] { const char* f = std::getenv("HE_FOLIAGE_GPU"); return !(f && *f == '0'); }();
+	const bool wanted = folEnv && GpuCullWanted();
 	return wanted && m_world && m_folCullPso && m_folShadowPipeline && m_renderPath == HE::RenderPath::Deferred
 	    && EnsureDeferredPipelines() && metalInstancingEnabled() && RenderSorter::graphInstancingEnabled();
 }
@@ -24328,7 +24325,7 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 			if (cargs && cb)
 			{
 				clb = cb;
-				static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+				const float threshold = ClusterErrorPx();
 				struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
 				std::vector<View> views(V);
 				for (uint32_t v = 0; v < V; ++v)
@@ -25372,8 +25369,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			m_cluSceneH = std::max(1, (int)std::lround(shH * std::clamp(m_renderScale, 0.25f, 2.0f)));
 			// Cluster LOD draws the camera only on the deferred path (the G-buffer's twins): elsewhere LODSystem keeps the
 			// asset's levels (HE::clusterLodActive, read by its drawsClusters).
-			static const bool cluWanted = [] { const char* g = std::getenv("HE_GPU_CULL"); const char* c = std::getenv("HE_CLUSTER_LOD");
-			                                   return g && *g == '1' && c && *c == '1'; }();
+			const bool cluWanted = ClusterLodWanted();
 			HE::clusterLodActive().store(cluWanted && m_cluSelectPso && m_gbufferClusterPipeline
 			                             && m_renderPath == HE::RenderPath::Deferred, std::memory_order_relaxed);
 			const float shadowAspect = shH > 0 ? static_cast<float>(shW) / static_cast<float>(shH) : 1.0f;

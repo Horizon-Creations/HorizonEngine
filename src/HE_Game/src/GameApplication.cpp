@@ -3941,7 +3941,8 @@ void GameApplication::OnRender(float deltaTime)
 			r->SetLowLatencyMode(HE::impl::settings::lowLatencyModeFor());   // Rendering.<Tech>.LowLatency.setMode (Reflex)
 
 			// Asset-detail levels of the quality presets (texture / material).
-			r->SetQualitySettings(IRenderer::QualitySettings{ gfx.textureQuality, gfx.materialQuality });
+			r->SetQualitySettings(IRenderer::QualitySettings{ gfx.textureQuality, gfx.materialQuality, gfx.gpuDriven,
+			                                                  gfx.geometryDetailPx });
 
 			// Render path — same config.json key the editor's Preferences combo
 			// writes ("RenderPath": 0 = Forward, 1 = Deferred), capability-gated. An absent

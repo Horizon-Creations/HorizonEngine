@@ -959,11 +959,16 @@ void drawQualityPage(AppContext& ctx)
 		if (Row::combo("Texture quality##qtex", &t, kLevel, 3)) { work.textureQuality = t; edited = true; }
 		int m = std::clamp(work.materialQuality, 0, 2);
 		if (Row::combo("Material quality##qmat", &m, kLevel, 3)) { work.materialQuality = m; edited = true; }
+		edited |= EditorWidgets::checkbox("GPU-driven rendering##qgpud", &work.gpuDriven);
+		if (work.gpuDriven)
+			edited |= Row::sliderFloat("Geometry detail##qgeo", &work.geometryDetailPx, 0.25f, 16.0f, "%.2f px");
 	}
 	hint("Texture quality keeps material textures off their finest one or two mip levels "
 	     "(Metal today; a texture with no mip chain does not change). Material quality gives "
 	     "procedural noise in materials fewer octaves at Low and Medium, and the Quality "
-	     "Level node in a material graph reads it.");
+	     "Level node in a material graph reads it. GPU-driven rendering (Metal, Vulkan) culls and "
+	     "draws on the GPU and draws meshes with a cluster LOD build as clusters; geometry detail is "
+	     "the error in pixels their cut may show (1 = none visible, Low 4).");
 	ImGui::Spacing();
 
 	// Not part of the preset: the project's switch for the game's frame-time governor.

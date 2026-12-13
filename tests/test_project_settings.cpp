@@ -1200,6 +1200,29 @@ TEST_CASE("QualityPreset: a file from before the VFX area keeps its preset (back
 	CHECK(HE::qualityLevelOf(HE::QualitySetting::VFX, loaded.graphics, loaded.shadows) == HE::QualityLevel::Low);
 }
 
+TEST_CASE("QualityPreset: geometry detail is in the rows; a file from before it keeps its preset (gpu-driven step 18)")
+{
+	HE::ProjectSettings low, medium, high;
+	HE::applyQualityPreset(HE::QualityPreset::Low,    low.graphics,    low.shadows);
+	HE::applyQualityPreset(HE::QualityPreset::Medium, medium.graphics, medium.shadows);
+	HE::applyQualityPreset(HE::QualityPreset::High,   high.graphics,   high.shadows);
+	CHECK(low.graphics.geometryDetailPx    == doctest::Approx(4.0f));
+	CHECK(medium.graphics.geometryDetailPx == doctest::Approx(2.0f));
+	CHECK(high.graphics.geometryDetailPx   == doctest::Approx(1.0f));   // the default: no visible simplification
+	CHECK_FALSE(low.graphics.gpuDriven);   // not part of a preset
+	json j;
+	low.toJson(j);
+	j["graphics"].erase("geometryDetailPx");
+	j["graphics"].erase("gpuDriven");
+	HE::ProjectSettings loaded;
+	loaded.fromJson(j);
+	CHECK(loaded.graphics.geometryDetailPx == doctest::Approx(4.0f));
+	CHECK(loaded.graphics.preset == HE::QualityPreset::Low);
+	// A slider moved off the row reads Custom.
+	low.graphics.geometryDetailPx = 3.0f;
+	CHECK(HE::detectQualityPreset(low.graphics, low.shadows) == HE::QualityPreset::Custom);
+}
+
 TEST_CASE("QualityPreset: toJson/fromJson keeps the tag and the new fields; names parse case-insensitively")
 {
 	HE::ProjectSettings a;
