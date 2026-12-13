@@ -17437,12 +17437,13 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKey, const std::string& fragGlsl,
                                  const std::string& vertBody, bool instanced, bool clustered,
                                  std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn,
-                                 bool foliage = false)
+                                 bool foliage = false, bool cluster = false)
 {
 	HE_PROFILE_SCOPE_N("Metal::MaterialPipelineBuild::CrossCompile");
 	using Backend = HE::MaterialShaderLibrary::Backend;
 	const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-	const auto& v = foliage
+	const auto& v = cluster ? lib.standardVertexCluster(Backend::Metal)   // never with a WPO body (the caller's rule)
+		: foliage
 		? (vertBody.empty() ? lib.standardVertexFoliage(Backend::Metal) : lib.customVertexFoliage(vh, vertBody, Backend::Metal))
 		: instanced
 		? (vertBody.empty() ? lib.standardVertexInstanced(Backend::Metal) : lib.customVertexInstanced(vh, vertBody, Backend::Metal))
@@ -17463,9 +17464,12 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool blend, bool gbuffer, bool instanced, bool* pending,
-                                               bool bindless, bool shadow, bool foliage)
+                                               bool bindless, bool shadow, bool foliage, bool cluster)
 {
 	if (pending) *pending = false;
+	// The cluster LOD twin (gpu-driven step 12): the instanced form over a cluster selection, the standard vertex only.
+	// Never baked (shortcut: a packaged game without the translator draws these whole; bake it for a shipped GPU path).
+	if (cluster) { if (!vertBody.empty()) return nullptr; instanced = true; precompiled = nullptr; }
 	// The foliage twin (gpu-driven step 8): the instanced form over plant poses. Never baked (shortcut: a packaged game
 	// without the translator draws its foliage through the CPU clusters; bake it with the others for a shipped GPU path).
 	if (foliage) { instanced = true; precompiled = nullptr; }
@@ -17478,7 +17482,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 		const std::string src = HE::MaterialShaderLibrary::bindlessSource(fragGlsl);
 		if (src.empty()) return nullptr;
 		return GetOrBuildMaterialPipeline(key ^ 0xB1D1E55B1D1E5500ULL, src, vertBody, nullptr, blend, gbuffer, instanced,
-		                                  pending, false, false, foliage);
+		                                  pending, false, false, foliage, cluster);
 	}
 	// What the pak baked for the twin asked for (CHUNK_PSHD v4). A twin it did not bake is
 	// not cross-compiled next to a baked plain pair (a packaged build may have no
@@ -17493,6 +17497,7 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 	const uint64_t fragKey = key;
 	if (instanced) key ^= 0x1D57A9CEDB0B1E55ULL;
 	if (foliage)   key ^= 0xF011A6E5F011A6E5ULL;
+	if (cluster)   key ^= 0xC1057E2C1057E2C1ULL;
 	if (auto it = m_materialPipelineCache.find(key); it != m_materialPipelineCache.end())
 		return it->second;
 	const bool background = pending && materialPipelineAsyncEnabled();
@@ -17535,15 +17540,15 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
 			const bool clustered = m_forwardClustered && !gbuffer && !shadow;
 			std::string frag = fragGlsl, vert = vertBody;
 			StartMaterialPipelineBuild(key, {}, {}, {}, false, false, blend, gbuffer,
-				[fragKey, frag, vert, instanced, clustered, foliage](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
+				[fragKey, frag, vert, instanced, clustered, foliage, cluster](HE::MaterialShaderLibrary& lib, std::string& v, std::string& f,
 				                                           std::string& log, std::string& warn)
-				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn, foliage); }, shadow);
+				{ return CrossCompileMaterial(lib, fragKey, frag, vert, instanced, clustered, v, f, log, warn, foliage, cluster); }, shadow);
 			*pending = true;
 			return nullptr;
 		}
 		std::string warn;
 		ok = CrossCompileMaterial(m_matShaderLib, fragKey, fragGlsl, vertBody, instanced, m_forwardClustered && !gbuffer && !shadow,
-		                          vertMSL, fragMSL, log, warn, foliage);
+		                          vertMSL, fragMSL, log, warn, foliage, cluster);
 		if (!warn.empty()) HE_LOG_WARN(RHI, "%s", warn.c_str());
 	}
 
@@ -22446,17 +22451,23 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		for (uint32_t b = 0; b < gc.buckets; ++b)
 		{
 			const RenderObject& rep = m_renderWorld.objects[gc.bucketRep[b]];
-			// Camera: a built-in material (no graph shader) on every section. Shadow: anything but a Masked bucket (the
-			// depth passes draw every other material plain).
+			// Camera: on every section a built-in material, or a graph one without WPO that is not Masked (the cut knows
+			// neither a vertex offset nor a cut-out; LODSystem's drawsClusters asks the same). Shadow: anything but a Masked
+			// bucket (the depth passes draw every other material plain).
 			bool usable = true;
 			if (shadow) usable = b >= gc.bucketMasked.size() || !gc.bucketMasked[b];
 #if defined(HE_HAVE_SHADERC)
 			else
 			{
-				uint64_t key; std::string frag, vert;
-				usable = !ResolveMaterialShader(rep.materialAssetId, key, frag, vert);
+				auto plain = [&](const HE::UUID& id) {
+					uint64_t key; std::string frag, vert;
+					if (!ResolveMaterialShader(id, key, frag, vert)) return true;
+					const MaterialAsset* ma = m_contentManager ? m_contentManager->getMaterial(id) : nullptr;
+					return vert.empty() && ma && ma->blendMode == 0;
+				};
+				usable = plain(rep.materialAssetId);
 				for (const RenderSection& sec : rep.sections)
-					usable = usable && !(sec.indexCount && ResolveMaterialShader(sec.materialAssetId, key, frag, vert));
+					usable = usable && (!sec.indexCount || plain(sec.materialAssetId));
 			}
 #endif
 			const ClusterGpu::Mesh* m = usable ? EnsureClusterMesh(rep.meshAssetId) : nullptr;
@@ -23160,6 +23171,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		bool      bindlessBound          = false;   // BindBindlessForEncoder done on this encoder
 		// Instanced twin of the G-buffer PSO (2e), built on the first batch.
 		void*     cMaterialPipelineGBInst = nullptr; bool cMaterialGBInstTried = false;
+		// Its cluster LOD twin (step 12): a camera bucket drawn from its selection, built on the first such draw.
+		void*     cMaterialPipelineGBClu = nullptr; bool cMaterialGBCluTried = false;
 		bool      cMaterialPending       = false;   // a pipeline of this material is compiling: skip the draw
 		uint64_t  cGbKey = 0; std::string cGbFrag, cGbVert;
 		bool      cMaterialWpo           = false;
@@ -23187,6 +23200,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				cMaterialPipelineGBBl = nullptr;
 				cMaterialPipelineGBInstBl = nullptr;
 				cMaterialPipelineGBInst = nullptr; cMaterialGBInstTried = false;
+				cMaterialPipelineGBClu = nullptr; cMaterialGBCluTried = false;
 				cMaterialPending  = false;
 				cMaterialWpo      = false;
 				cMaterialCustom   = false;
@@ -23295,6 +23309,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			u.pbr.z   *= dc.instanceTint.a;
 			u.color = glm::vec4(baseColor, 1.0f);
 
+			uint32_t cluFirst = 0, cluCount = 0;   // the cluster slots drawInstance draws instead (step 12)
 			// `instPso` etc.: the whole batch in one draw, as in the forward loop (2e).
 			auto drawInstance = [&](const glm::mat4& xform, void* instPso = nullptr,
 			                        void* instBuf = nullptr, size_t instOff = 0,
@@ -23407,6 +23422,21 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				}
 #endif
 				[encoder setFragmentTexture:texture atIndex:0];
+				if (instPso && cluCount)
+				{
+					// The bucket's clusters through the material's cluster twin (MaterialShaderLibrary::standardVertexCluster).
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cam.list offset:0 atIndex:6];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:7];
+					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:8];
+					[encoder setVertexBytes:&viewProj length:sizeof(viewProj) atIndex:9];
+					for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+						[encoder drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)m_clu.cam.args
+						   indirectBufferOffset:size_t(k) * 16];
+					m_counters.draws += cluCount;
+					return;
+				}
 				if (instPso && dc.gpuArgs >= 0)
 				{
 					drawGpuArgs(dc);
@@ -23469,6 +23499,25 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 #endif
 			}
 			if (instPending) continue;
+			// A cluster bucket (EncodeClusterSelect let this material in: no WPO, not Masked): its selection. shortcut: the
+			// Hi-Z answer is not read here (vertexMainCluster's useVis), a hidden instance's clusters still rasterize.
+			if (graphBatch && gpuDraw && !folCall && !cMaterialWpo && ClusterSlotsOf(dc, cluFirst, cluCount))
+			{
+#if defined(HE_HAVE_SHADERC)
+				bool cluPending = false;
+				if (!cMaterialGBCluTried)
+				{
+					cMaterialGBCluTried = true;
+					cMaterialPipelineGBClu = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert, nullptr, false, true, true,
+					                                                    &cluPending, false, false, false, /*cluster=*/true);
+					if (cluPending) cMaterialGBCluTried = false;
+				}
+				// Compiling: not drawn this frame, as an instanced twin that is (the velocity pass draws its clusters).
+				if (cluPending) continue;
+				if (cMaterialPipelineGBClu) { drawInstance(dc.transform, cMaterialPipelineGBClu); continue; }
+#endif
+				cluCount = 0;
+			}
 			if (graphBatch && cMaterialPipelineGBInst)
 			{
 				void*  instBuf = nullptr;

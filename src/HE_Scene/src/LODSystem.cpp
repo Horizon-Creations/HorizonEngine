@@ -184,8 +184,8 @@ struct BindGate
 } // namespace
 
 // Whether the renderer draws the entity's mesh from its cluster DAG at every distance: cluster LOD on
-// (HE::clusterLodActive) and every material it draws with built-in and opaque, the condition of a cluster bucket
-// (MetalRenderer::SelectClusters: no graph shader; a translucent one is no camera bucket at all). Per slot: the entity's
+// (HE::clusterLodActive) and every material it draws with opaque, without WPO and not Masked, the condition of a cluster
+// bucket (MetalRenderer::SelectClusters; a translucent one is no camera bucket at all). Per slot: the entity's
 // slot override, else its whole-mesh override, else the slot's own. shortcut: a loose asset's material by path alone
 // (materialId {}) counts as built-in; a graph material reached only by path keeps the mesh at LOD0 without clusters.
 static bool drawsClusters(const StaticMeshAsset& m, const MaterialComponent* mc, const ContentManager& cm)
@@ -193,7 +193,7 @@ static bool drawsClusters(const StaticMeshAsset& m, const MaterialComponent* mc,
     if (m.clusters.empty() || !HE::clusterLodActive().load(std::memory_order_relaxed)) return false;
     auto plain = [&](const HE::UUID& id) {
         const MaterialAsset* a = id == HE::UUID{} ? nullptr : cm.getMaterial(id);
-        return !a || (a->customShaderFragGlsl.empty() && a->blendMode == 0 && a->opacity >= 1.0f);
+        return !a || (a->customShaderVertGlsl.empty() && a->blendMode == 0 && a->opacity >= 1.0f);
     };
     const HE::UUID whole = mc ? mc->materialAssetId : HE::UUID{};
     if (m.sections.empty())

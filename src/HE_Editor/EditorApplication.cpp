@@ -7448,7 +7448,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7490,7 +7490,33 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			m.roughness = 0.6f;
 			return contentManager().registerMaterial(std::move(m));
 		};
-		const HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		// ",graph": the grey spheres get a node-graph material instead (UV -> FBM -> colour, the UVs the clusters carry).
+		if (std::string(ct).find("graph") != std::string::npos)
+		{
+			HE::MaterialGraph g;
+			const int out = g.addNode(HE::MatNodeType::Output);
+			const int col = g.addNode(HE::MatNodeType::ConstColor);
+			g.findNode(col)->p[0] = 0.85f; g.findNode(col)->p[1] = 0.55f; g.findNode(col)->p[2] = 0.30f;
+			const int uv  = g.addNode(HE::MatNodeType::UV);
+			const int fbm = g.addNode(HE::MatNodeType::Fbm);
+			g.findNode(fbm)->p[0] = 24.0f;
+			const int mul = g.addNode(HE::MatNodeType::Multiply);
+			g.connect(uv, 0, fbm, 0);
+			g.connect(col, 0, mul, 0);
+			g.connect(fbm, 0, mul, 1);
+			g.connect(mul, 0, out, 0);
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = "ClusterTestGraph";
+			m.nodeGraphJson = HE::materialGraphToJson(g);
+			const HE::MatShaderGen gen = HE::generateFragment(g);
+			m.customShaderFragGlsl = gen.glsl;
+			m.customShaderGBufGlsl = gen.glslGBuffer;
+			m.blendMode = gen.blendMode;
+			for (const auto& slot : gen.params) m.shaderParamData.insert(m.shaderParamData.end(), slot.value, slot.value + 4);
+			matId = contentManager().registerMaterial(std::move(m));
+		}
 		// ",sections": every second sphere is a second mesh of three material slots (latitude bands red, green, blue;
 		// their own bucket, one cluster slot per section). ",override" gives those the grey material over all slots.
 		const std::string mode(ct);

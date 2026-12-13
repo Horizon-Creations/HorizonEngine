@@ -596,6 +596,10 @@ public:
     //   Metal  a uvec4 array at vertex buffer 5 (the culled list of the pass).
     //   others a uvec4 attribute at location 4 (divisor 1).
     const Compiled& standardVertexFoliage(Backend backend);
+    // The cluster LOD twin (gpu-driven step 12, Metal): instance = a selected cluster of the GPU scene instance it
+    // belongs to, buffers pinned as MetalRenderer's vertexMainCluster (0 verts, 1 U, 5 instances, 6 list, 7 clusters,
+    // 8 indices, 9 viewProj). No WPO form: a displaced surface keeps the whole mesh (its errors know no offset).
+    const Compiled& standardVertexCluster(Backend backend);
     const Compiled& customVertexFoliage(uint64_t bodyHash, const std::string& body, Backend backend);
     // The GLSL that builds a plant's terrain-local matrix from its pose (mat4 heFolLocal(uvec4)), for the backends'
     // own foliage shaders (shadow, SSAO pre-pass, velocity).

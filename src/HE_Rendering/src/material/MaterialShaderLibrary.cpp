@@ -90,9 +90,23 @@ const char* kFoliagePoseGlsl =
     "                vec4(uintBitsToFloat(p.xyz), 1.0));\n"
     "}\n";
 
-std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false, bool foliage = false)
+// `cluster` (gpu-driven step 12, SSBO only, no WPO): one cluster of a mesh's DAG per instance, Metal's
+// vertexMainCluster in GLSL. Instance gl_InstanceIndex is a list entry {GPU scene instance, cluster}, vertex
+// gl_VertexIndex corner of the cluster's triangle gl_VertexIndex / 3 (128 per draw; past the cluster's own they collapse).
+// heModel comes from the GPU scene instance (HE::GpuInstance, 9 vec4: world rows first), heMvp = viewProj * heModel.
+const char* kClusterGlsl =
+    "layout(std430, set = 0, binding = 2) readonly buffer Inst { vec4 g[]; } inst;\n"
+    "layout(std430, set = 0, binding = 3) readonly buffer HeList { uvec2 e[]; } heList;\n"
+    "struct HeCluster { vec4 cull; vec4 self; vec4 parent; float selfError; float parentError;\n"
+    "                   uint firstIndex; uint triangles; uint section; uint pad0; uint pad1; uint pad2; };\n"
+    "layout(std430, set = 0, binding = 4) readonly buffer HeClusters { HeCluster c[]; } heCl;\n"
+    "layout(std430, set = 0, binding = 5) readonly buffer HeIdx { uint i[]; } heIdx;\n"
+    "layout(std140, set = 0, binding = 6) uniform HeVP { mat4 vp; } heVP;\n";
+
+std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false, bool foliage = false,
+                           bool cluster = false)
 {
-    if (foliage) instanced = true;
+    if (foliage || cluster) instanced = true;
     const bool ssbo = (input == VertexInput::Ssbo);
     const char* M   = instanced ? "heModel" : "u.model";
     const char* MVP = instanced ? "heMvp" : "u.mvp";
@@ -112,7 +126,9 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
         src += "layout(location = 0) in vec3 aPos;\n"
                "layout(location = 1) in vec3 aNormal;\n"
                "layout(location = 2) in vec2 aUV;\n";
-    if (foliage)
+    if (cluster)
+        src += kClusterGlsl;
+    else if (foliage)
     {
         src += ssbo ? "layout(std430, set = 0, binding = 2) readonly buffer Inst { uvec4 p[]; } inst;\n"
                     : "layout(location = 4) in uvec4 aFolPose;\n";
@@ -138,7 +154,14 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
            "layout(location = 4) out vec3 vWorldLo;\n"
            "layout(location = 5) flat out vec3 vWorldHi;\n"
            "void main() {\n";
-    if (foliage)
+    if (cluster)
+        src += "    uvec2 heE = heList.e[gl_InstanceIndex];\n"
+               "    HeCluster heC = heCl.c[heE.y];\n"
+               "    if (uint(gl_VertexIndex) / 3u >= heC.triangles) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }\n"
+               "    mat4 heModel = transpose(mat4(inst.g[heE.x * 9u], inst.g[heE.x * 9u + 1u], inst.g[heE.x * 9u + 2u],\n"
+               "                                  vec4(0.0, 0.0, 0.0, 1.0)));\n"
+               "    mat4 heMvp   = heVP.vp * heModel;\n";
+    else if (foliage)
         src += std::string("    mat4 heFolL  = heFolLocal(") + (ssbo ? "inst.p[gl_InstanceIndex]" : "aFolPose") + ");\n"
                "    mat4 heModel = u.model * heFolL;\n"
                "    mat4 heMvp   = u.mvp * heFolL;\n";
@@ -151,7 +174,9 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
     // the WPO variants want a named `uv` their body can read.
     if (ssbo)
     {
-        src += "    int b = gl_VertexIndex * 8;\n"
+        src += cluster ? "    int b = int(heIdx.i[heC.firstIndex + uint(gl_VertexIndex)]) * 8;\n"
+                       : "    int b = gl_VertexIndex * 8;\n";
+        src +=
                "    vec3 pos = vec3(d[b + 0], d[b + 1], d[b + 2]);\n"
                "    vec3 nrm = vec3(d[b + 3], d[b + 4], d[b + 5]);\n";
         if (wpo) src += "    vec2 uv  = vec2(d[b + 6], d[b + 7]);\n";
@@ -204,6 +229,12 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
 }
 
 // The instanced standard variants (graph materials without WPO in a batch).
+const std::string& standardVertexClusterSource()
+{
+    static const std::string kSsbo = assembleVertex(VertexInput::Ssbo, nullptr, true, false, /*cluster=*/true);
+    return kSsbo;
+}
+
 const std::string& standardVertexInstancedSource(VertexInput input)
 {
     static const std::string kSsbo   = assembleVertex(VertexInput::Ssbo,       nullptr, true);
@@ -1703,6 +1734,22 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::customVertexFoliag
         out = toCompiled(compile(buildCustomVertex(body, /*ssbo=*/false, true, /*foliage=*/true),
                                  Stage::Vertex, toTarget(backend)));
     return m_cvertCache.emplace(key, std::move(out)).first->second;
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexCluster(Backend backend)
+{
+    const int key = 0x300 + static_cast<int>(backend);
+    if (auto it = m_vertCache.find(key); it != m_vertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(standardVertexClusterSource(), Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 }, { Stage::Vertex, 0, 2, 5 },
+              { Stage::Vertex, 0, 3, 6 }, { Stage::Vertex, 0, 4, 7 }, { Stage::Vertex, 0, 5, 8 },
+              { Stage::Vertex, 0, 6, 9 } }));   // MetalRenderer's cluster binds (vertexMainCluster)
+    else
+        out.log = "standardVertexCluster: Metal only (gpu-driven step 12)";
+    return m_vertCache.emplace(key, std::move(out)).first->second;
 }
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexInstanced(Backend backend)
