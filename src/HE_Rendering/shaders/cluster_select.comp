@@ -20,7 +20,7 @@ struct HeCluster   // HE::ClusterArena's record, 80 bytes
 {
     vec4  cull; vec4 self; vec4 parent;
     float selfError; float parentError; uint firstIndex; uint triangles;
-    uint  section; uint pad0; uint pad1; uint pad2;
+    uint  section; uint miss; uint page; uint pad2;   // miss/page: step 16 streaming (ClusterArena::kMissSelf, kMissRefined)
 };
 // ordinal: the instance's place among its bucket's instances (its draw in each of the bucket's slot rows).
 struct Work { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; uint ordinal; uint sections; uint pad0; uint pad1; };
@@ -41,8 +41,11 @@ layout(std430, set = 0, binding = 6) readonly buffer SlotInfo  { uvec4 slotInfo[
 // The pool: the arena's indices first (the clusters' triangles, the sections' source runs), then the frame's runs from
 // dynBase on, poolCap of them.
 layout(std430, set = 0, binding = 7) buffer PoolIdx            { uint poolIdx[]; };
+// Step 16, the camera's select over the streamed arena: a bit per page it draws from, then a bit per missing page of the
+// full cut (ClusterArena::tick). fbWords 0: none.
+layout(std430, set = 0, binding = 8) buffer Feedback           { uint fb[]; };
 
-layout(push_constant) uniform Dims { uint works; uint views; uint instances; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; } dims;
+layout(push_constant) uniform Dims { uint works; uint views; uint instances; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; uint fbWords; } dims;
 
 shared bool sVisible;
 shared uint sTris[kMaxSections], sBase[kMaxSections], sCursor[kMaxSections];
@@ -54,17 +57,27 @@ float clusterErr(vec3 c, float r, float e, float scale, View v)
     return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
 }
 
-bool selected(HeCluster c, mat4 model, float scale, View view)
+// Drawn over the resident pages (a missing page's group reads as an error under every threshold, the cut of
+// ClusterMesh::selectedResident); wantPage: in the full DAG's cut while its page is missing.
+bool selected(HeCluster c, mat4 model, float scale, View view, out bool wantPage)
 {
+    wantPage = false;
     if (clusterErr((model * vec4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, view) <= view.lod.y) return false;
-    if (c.parent.w >= 0.0
-        && clusterErr((model * vec4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y)
-        return false;
+    const bool finer = c.parent.w >= 0.0
+        && clusterErr((model * vec4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y;
+    const bool drawn = (c.miss & 1u) == 0u && (!finer || (c.miss & 2u) != 0u);
+    if (finer && !drawn) return false;
     const vec3  cc = (model * vec4(c.cull.xyz, 1.0)).xyz;
     const float cr = c.cull.w * scale;
     for (uint p = 0u; p < 6u; ++p)
         if (dot(view.planes[p].xyz, cc) + view.planes[p].w < -cr) return false;
-    return true;
+    wantPage = !finer && (c.miss & 1u) != 0u;
+    return drawn;
+}
+
+void mark(uint word, uint bit)
+{
+    if ((fb[word] & bit) == 0u) atomicOr(fb[word], bit);   // most clusters find their bit set
 }
 
 void main()
@@ -97,7 +110,11 @@ void main()
         for (uint k = t; k < w.clusterCount; k += gl_WorkGroupSize.x)
         {
             const HeCluster c = cl[w.clusterFirst + k];
-            if (selected(c, model, scale, view)) atomicAdd(sTris[c.section], c.triangles);
+            bool want;
+            const bool drawn = selected(c, model, scale, view, want);
+            if (dims.fbWords != 0u && (drawn || want))
+                mark((want ? dims.fbWords : 0u) + c.page / 32u, 1u << (c.page % 32u));
+            if (drawn) atomicAdd(sTris[c.section], c.triangles);
         }
     barrier();
     // Each section's run of the pool and its draw (written every frame: a culled instance draws nothing).
@@ -135,7 +152,8 @@ void main()
         for (uint k = t; k < w.clusterCount; k += gl_WorkGroupSize.x)
         {
             const HeCluster c = cl[w.clusterFirst + k];
-            if (sTris[c.section] == 0u || !selected(c, model, scale, view)) continue;
+            bool want;
+            if (sTris[c.section] == 0u || !selected(c, model, scale, view, want)) continue;
             const uint n = c.triangles * 3u;
             const uint at = sBase[c.section] + atomicAdd(sCursor[c.section], n);
             for (uint j = 0u; j < n; ++j) poolIdx[at + j] = poolIdx[c.firstIndex + j];

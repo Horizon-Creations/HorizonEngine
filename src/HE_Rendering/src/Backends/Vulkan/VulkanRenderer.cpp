@@ -11367,6 +11367,12 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
     for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
     for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
     m_shadowMovers.swap(movers);
+    if (!m_cluChanged.empty())   // streamed cluster pages came or went: the shape these meshes cast changed
+    {
+        for (const RenderObject& o : m_renderWorld.objects)
+            if (o.castsShadow && m_cluChanged.count(o.meshAssetId)) m_shadowCache.mark(o.worldBounds, /*staticToo=*/true);
+        m_cluChanged.clear();
+    }
     if (ground)
     {
         uint64_t tiles = 0;
@@ -12631,7 +12637,7 @@ bool VulkanRenderer::ensureClusterSelect()
 {
     if (m_cluPipe) return true;
     if (m_cluFailed) return false;
-    constexpr uint32_t kB = 8;
+    constexpr uint32_t kB = 9;
     VkDescriptorSetLayoutBinding b[kB]{};
     for (uint32_t i = 0; i < kB; ++i)
     {
@@ -12640,7 +12646,7 @@ bool VulkanRenderer::ensureClusterSelect()
     }
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     slci.bindingCount = kB; slci.pBindings = b;
-    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 7 * sizeof(uint32_t) };
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_cluDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
@@ -12681,7 +12687,7 @@ void VulkanRenderer::destroyClusterSelect()
     {
         for (GiBuffer* x : { &S->workBuf, &S->rowBuf, &S->ordBuf, &S->rowStartBuf }) destroyGiBuffer(*x);
         for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
-            for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f] }) destroyGiBuffer(*x);
+            for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f], &S->fb[f] }) destroyGiBuffer(*x);
     }
     destroyGiBuffer(m_skinClu.cb);
     for (GiBuffer& x : m_skinClu.inst) destroyGiBuffer(x);
@@ -12813,6 +12819,25 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
         gc.clusterBits = false;
         return false;
     }
+    if (!shadow && m_clu.arena.stream.on) streamClusters(S);
+    // Step 16: a page's vertices go in place (its range was free for frames: nothing in flight reads it), the records as a
+    // fresh copy (a frame in flight keeps the snapshot it selected with); each pool's head takes the index ranges itself.
+    if (!m_clu.arena.dirty && m_clu.vb.mapped && m_clu.vbGeo != m_clu.arena.geoVersion)
+    {
+        const HE::ClusterArena& A = m_clu.arena;
+        if (A.geoLog.empty() || A.geoLog.front().version > m_clu.vbGeo + 1) m_clu.arena.dirty = true;
+        else
+            for (const HE::ClusterArena::GeoRange& g : A.geoLog)
+                if (g.version > m_clu.vbGeo && !g.indices)
+                    std::memcpy(static_cast<float*>(m_clu.vb.mapped) + size_t(g.first) * 8, A.verts.data() + size_t(g.first) * 8, size_t(g.count) * 32);
+        m_clu.vbGeo = A.geoVersion;
+    }
+    if (!m_clu.arena.dirty && m_clu.arena.recordsDirty)
+    {
+        if (!uploadGiBuffer(m_clu.cb, m_clu.arena.records.data(), m_clu.arena.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
+            return fail();
+        m_clu.arena.recordsDirty = false;
+    }
     if (m_clu.arena.dirty)
     {
         const HE::ClusterArena& A = m_clu.arena;
@@ -12822,6 +12847,8 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
             || !uploadGiBuffer(m_clu.cb, A.records.data(), A.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
             return fail();
         m_clu.arena.dirty = false;
+        m_clu.arena.recordsDirty = false;
+        m_clu.vbGeo = A.geoVersion;
         ++m_clu.arenaGen;   // each pool takes the indices in again
         HE_LOG_INFO(RHI, "VulkanRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", A.verts.size() / 8,
                     A.indices.size() / 3, A.records.size() / HE::ClusterArena::kRecordBytes,
@@ -12841,6 +12868,31 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
                                m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, nPrefix))
         return fail();
     return true;
+}
+
+// Step 16, once a frame (the camera's select): this frame slot's last feedback (its fence has been waited for) into the
+// arena's streaming. Meshes whose pages changed have their shadows drawn again.
+void VulkanRenderer::streamClusters(ClusterSelVk& S)
+{
+    HE_PROFILE_SCOPE_N("Vk::ClusterStream");
+    const uint32_t f = m_currentFrame;
+    HE::ClusterArena& A = m_clu.arena;
+    if (S.fbGen[f] == A.generation && S.fb[f].mapped && S.fbWords[f])
+    {
+        const uint32_t* bits = static_cast<const uint32_t*>(S.fb[f].mapped);
+        A.tick(bits, bits + S.fbWords[f], S.fbWords[f]);
+    }
+    else A.tick(nullptr, nullptr, 0);
+    S.fbGen[f] = 0;
+    for (const HE::UUID& id : A.changedMeshes) m_cluChanged.insert(id);
+    A.changedMeshes.clear();
+    static const bool log = std::getenv("HE_CLUSTER_STREAM_LOG") != nullptr;
+    static uint64_t n = 0;
+    if (log && n++ % 60 == 0)
+        HE_LOG_INFO(RHI, "VulkanRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, pools %.1f of %.1f MB",
+                    A.stream.resident, A.pageCount(), A.stream.wanted, (unsigned long long)A.stream.loads,
+                    (unsigned long long)A.stream.evictions, (unsigned long long)A.stream.starved,
+                    double(A.poolBytes()) / 1048576.0, double(A.stream.budgetBytes) / 1048576.0);
 }
 
 // The shared tail of a selection (the static meshes' sites, the skinned ones of step 14): the frame slot's buffers, the
@@ -12890,11 +12942,32 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
         || !uploadGiBuffer(S.viewBuf[f], views.data(), views.size() * sizeof(View), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
         return false;
     // The pool's head: the arena's indices (a new pool, or a grown arena, takes them in; this frame slot's fence is done).
-    if (S.pool[f].size != poolWas || S.poolGen[f] != arenaGen)
+    bool whole = S.pool[f].size != poolWas || S.poolGen[f] != arenaGen;
+    if (!whole && S.poolGeo[f] != A.geoVersion)   // step 16: the page ranges since this head last took them
+    {
+        if (A.geoLog.empty() || A.geoLog.front().version > S.poolGeo[f] + 1) whole = true;
+        else
+            for (const HE::ClusterArena::GeoRange& g : A.geoLog)
+                if (g.version > S.poolGeo[f] && g.indices)
+                    std::memcpy(static_cast<uint32_t*>(S.pool[f].mapped) + g.first, A.indices.data() + g.first, size_t(g.count) * 4);
+    }
+    if (whole)
     {
         std::memcpy(S.pool[f].mapped, A.indices.data(), size_t(dynBase) * 4);
         S.poolGen[f] = arenaGen;
     }
+    S.poolGeo[f] = A.geoVersion;
+    // Step 16: the camera's select over the streamed arena writes page feedback (read when this slot comes round again).
+    uint32_t fbWords = 0;
+    if (!shadow && &A == &m_clu.arena && A.stream.on && A.pageCount())
+    {
+        fbWords = (A.pageCount() + 31) / 32;
+        std::vector<uint32_t> zero(size_t(fbWords) * 2, 0u);
+        if (!uploadGiBuffer(S.fb[f], zero.data(), zero.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, zero.size() * 8))
+            fbWords = 0;
+    }
+    S.fbGen[f] = fbWords ? A.generation : 0;
+    S.fbWords[f] = fbWords;
     if (!S.set[f])
     {
         VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
@@ -12902,21 +12975,22 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
         if (vkAllocateDescriptorSets(m_device, &dsai, &S.set[f]) != VK_SUCCESS) { S.set[f] = VK_NULL_HANDLE; return false; }
     }
     S.lastViews[f] = V;
-    const VkDescriptorBufferInfo bi[8] = {
+    const VkDescriptorBufferInfo bi[9] = {
         { instances, 0, VK_WHOLE_SIZE }, { S.workBuf.buf, 0, VK_WHOLE_SIZE },
         { cb.buf, 0, VK_WHOLE_SIZE }, { S.counters[f].buf, 0, VK_WHOLE_SIZE }, { S.cmds[f].buf, 0, VK_WHOLE_SIZE },
-        { S.viewBuf[f].buf, 0, VK_WHOLE_SIZE }, { S.rowBuf.buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet w[8]{};
-    for (uint32_t i = 0; i < 8; ++i)
+        { S.viewBuf[f].buf, 0, VK_WHOLE_SIZE }, { S.rowBuf.buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE },
+        { fbWords ? S.fb[f].buf : S.counters[f].buf, 0, VK_WHOLE_SIZE } };   // no feedback: any buffer, never written
+    VkWriteDescriptorSet w[9]{};
+    for (uint32_t i = 0; i < 9; ++i)
     {
         w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         w[i].dstSet = S.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(m_device, 8, w, 0, nullptr);
+    vkUpdateDescriptorSets(m_device, 9, w, 0, nullptr);
     const uint32_t groups = static_cast<uint32_t>(S.T.work.size()) * V;
     const uint32_t gx = std::min(groups, 65535u), gy = (groups + gx - 1) / gx;
-    const uint32_t dims[7] = { static_cast<uint32_t>(S.T.work.size()), V, nPrefix, S.rowTotal, gx, S.poolCap, dynBase };
+    const uint32_t dims[8] = { static_cast<uint32_t>(S.T.work.size()), V, nPrefix, S.rowTotal, gx, S.poolCap, dynBase, fbWords };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPL, 0, 1, &S.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_cluPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);

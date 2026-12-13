@@ -39,6 +39,7 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 struct SDL_Window;
 namespace HE { class VulkanLandscape; struct WorldPreviewFrame; }
@@ -2245,14 +2246,21 @@ private:
 		uint64_t serial = ~0ull;              // the recording the draws were selected in
 		uint32_t lastViews[2] = {};           // what each frame slot was selected for (0: not yet)
 		uint64_t poolGen[2] = {};             // the arena indices each pool's head holds (ClusterVk::arenaGen)
+		uint64_t poolGeo[2] = {};             // ... and the arena's geoVersion it has taken in (step 16: page ranges in place)
+		GiBuffer fb[2];                       // step 16, the camera site: page feedback (used bits, wanted bits)
+		uint64_t fbGen[2] = {};               // the arena generation it was written for (0: none)
+		uint32_t fbWords[2] = {};
 	};
 	struct ClusterVk
 	{
 		HE::ClusterArena arena;
 		GiBuffer vb, cb;                      // the arena's vertices and records (its indices head each pool)
 		uint64_t arenaGen = 0;
+		uint64_t vbGeo = 0;                   // the arena's geoVersion vb holds (step 16)
 		ClusterSelVk cam, shadow;
 	} m_clu;
+	std::unordered_set<HE::UUID> m_cluChanged;   // meshes whose streamed pages changed: their shadows are drawn again
+	void streamClusters(ClusterSelVk& S);
 	// gpu-driven step 14: skinned meshes with a DAG draw its cut wherever they draw. The arena holds each asset's DAG once with
 	// its indices into the asset's own vertices (HE::ClusterArena::ensureSkinned), so a cut is the classic draw (posed copy
 	// or vertex skinning, the same vertex buffers) with the selection's index pool instead of the mesh's index buffer. One
