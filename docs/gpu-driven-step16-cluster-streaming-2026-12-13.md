@@ -90,6 +90,44 @@ at frames 4, 6 and 8 (Metal and Vulkan); with it, sky and ground only, then the 
 Vulkan median 8.9 ms, worst 40.2 ms at frame 1. `Extract::allDirty` 8 (Metal) and 9 (Vulkan) times in the run,
 `Extract::meshes` at most 0.08 ms.
 
+## Pages from the pack (16d)
+
+`HpakWriter` (`splitClusterChunk`) writes a cooked mesh's CHUNK_CLOD as CHUNK_CLDH: the DAG with every page outside the
+roots' closure emptied, plus a page table (entry id `clusterPageId(mesh, page)`, size, `clusterPageHash`), and one pak
+entry per such page (`ClusterMesh.h`: `splitClusterPages`, `encodeClusterHead`, `decodeClusterHead`). Loose files keep
+CLOD whole; a re-save of a packed mesh writes CLDH back (`ContentManager::saveAsset`). `HE_PACK_CLUSTER_WHOLE=1` packs
+whole, the A/B control. Incremental packs re-pack such meshes (`shortcut:` comment in HpakWriter).
+
+The arena (`ClusterArena::bytesReady`, `drainArrivals`): a wanted page whose bytes are missing posts a pool job through
+`pageReader` (the backends set it to `ContentManager::detachedMountedEntryReader`). The job reads the entry, checks size,
+hash and every cluster on it (`clusterPageValid` on the bytes, never `cm.pages`), and decodes it; the main thread only
+copies (`loadPage`, `readVerts`/`readTris`). A failed page is not asked again, its part draws coarser. Eviction drops
+the page's bytes. In-RAM pages commit at most 1 MB of decoded geometry a tick (`kCommitBytes`).
+
+Why not MTLIOCommandQueue: pak entries are compressed, optionally encrypted and hash-checked, and the decode has to run
+anyway; a pool job on `HpakReader` does all three. Revisit only with uncompressed, unencrypted page entries.
+
+Witness: `$S/pw16` (four icospheres, World first with everything as children, noon), exported with
+`test_bench_export_reach` (`HE_REACH_ONLYREACHED=1 HE_REACH_NOBAKE=1`), game run with `HE_CLUSTER_LOD=1 HE_GPU_CULL=1`:
+
+| | Metal paged | Metal whole | Vulkan paged | Vulkan whole |
+|---|---|---|---|---|
+| peak RSS | 384 MB | 607 MB | 433 MB | 687 MB |
+| pages read (of 128 apart) | 11 | – | 21 | – |
+| pools | 8 MB | 67.5 MB | 12 MB | 67.5 MB |
+| worst ClusterStream / ClusterTables, frames 1-400 | 0.53 / 2.6 ms | 0 / 65 ms | 0.52 / 2.4 ms | 0 / 70 ms |
+| median frame | 8.60 ms | 8.67 ms | 10.42 ms | 10.42 ms |
+
+Final frame 850, paged against whole: Metal 147 px > 2 (run-to-run noise of either: 8 and 2), 0 > 32; Vulkan 654 > 2,
+0 > 32. The rest comes from the shadow views, which select finer clusters than the camera wants and send no feedback
+(not proven per pixel). Frames 2, 3, 4, 6, 8 of the packed game: the spheres, coarse at first, no cube (the `pak://`
+branch of `isLoadPending`). Before the decode moved into the job, the main thread spent 5.8 ms validating and up to
+10 ms decoding in a tick.
+
+Tests (`test_cluster_build`): "a packed DAG's pages come from the pack as the cut wants them" (split, entries byte-equal,
+re-save keeps CLDH, arena reads 13 pages with the cut closed throughout, a late arrival after `clear()` goes nowhere);
+"a page entry of another build is refused and that part draws coarser".
+
 ## Limits
 
 * Pages go by DAG level, and within a level in clusterlod's partition order, which is spatial: a camera 2 m over one
@@ -100,19 +138,18 @@ Vulkan median 8.9 ms, worst 40.2 ms at frame 1. `Extract::allDirty` 8 (Metal) an
 
 ## Handoff
 
-- **Topic / step:** 384, step 16 (cluster streaming), parts a, b, c, e, f
-- **Branch / commit:** claude/project-thread-m36wtj @ f2bfcf1b4 (pushed: yes)
-- **Done:** budgeted page pool with GPU feedback on Metal and Vulkan; missing pages draw coarser.
-- **Files touched:** `ClusterMesh.h` (selectedResident, closeResidency), `ClusterArena.h/.cpp` (streaming, tick),
-  `MetalRenderer.mm` (`clusterSelectKernel`, `StreamClusters`, the upload block in `SelectClusters`),
-  `cluster_select.comp`, `VulkanRenderer.cpp` (`streamClusters`, `selectClusters` upload block, `dispatchClusterSelect`).
-- **Verified:** he_tests cluster/auto_lod/gpu_caps/shadow_cache 38 cases green; the image table above.
-- **Not verified:** real NVIDIA/AMD Vulkan, D3D11/D3D12 (no cluster path there yet, step 20).
-- **Decisions taken:** camera feedback only drives residency; records upload whole on change (snapshot), geometry in
-  place; root cut as the fallback run.
-- **Pending:** 16d pages from disk (partial reads per page, hash per page, worker decode).
-- **Traps:** `HE_CLUSTER_POOL_MB` is read at the first `ensure()` of each arena; the pools grow by 4 MB steps (min), so
-  the log shows 8 MB for a 0.9 MB arena.
-- **Next steps:** 1. 16d (constraints: the pak reader refuses block-framed entries, so own pak entries per page,
-  as the MLOD levels; the ContentManager re-saves CHUNK_CLOD from `a.clusters`; roots ship in the head; old-form test).
-  2. 16d step one: split `tick` into request, worker decode, commit under a byte cap. 3. step 17.
+- **Topic / step:** 384, step 16 (cluster streaming), parts a-f, all done
+- **Branch / commit:** claude/project-thread-m36wtj @ 70006a2bb (16d), pushed
+- **Done:** budgeted page pool with GPU feedback on Metal and Vulkan; pages of a packed mesh read from the pack on demand.
+- **Files touched (16d):** `ClusterMesh.h/.cpp`, `HAsset.h` (CHUNK_CLDH), `Assets.h` (`clusterPages`),
+  `ContentManager.cpp` (CLDH parse/save), `HpakWriter.cpp` (split), `ClusterArena.h/.cpp`, `MetalRenderer.mm` and
+  `VulkanRenderer.cpp` (`pageReader`, log line).
+- **Verified:** he_tests cluster_build/hpak/project_exporter/contentmanager/cell_runtime/landscape_hlod/gpu_scene green;
+  the tables above (real export, Metal and Vulkan on the M5).
+- **Not verified:** GL 4.1 (no cluster path), real NVIDIA/AMD Vulkan, D3D11/D3D12 (step 20); a pack of meshes with
+  many more pages than four spheres; eviction of read pages under a small budget in the game (tested on the CPU only).
+- **Decisions taken:** one pak entry per page; pool job, not MTLIOCommandQueue; decode in the job; shadows send no
+  feedback.
+- **Traps:** a hand-built game scene needs its root entity first, or the image is garbage (memory note
+  `game-cell-witness-root-entity`); `timeOfDay` 0 is night and looks like a grey screen.
+- **Next steps:** 1. step 17 (large worlds: camera-relative instances). 2. step 18.
