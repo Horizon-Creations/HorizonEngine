@@ -3858,7 +3858,7 @@ std::string MaterialShaderLibrary::shadowMaskSource(const std::string& glsl)
     return head + body + "}\n";
 }
 
-std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl)
+std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl, bool vulkan)
 {
     // generateFragment's varying block, in this order; every graph declares all six.
     static const char* kIns[] = {
@@ -3879,8 +3879,18 @@ std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl)
     src.replace(mainAt, std::strlen("void main() {"), "void heMatMain() {");
     for (size_t at; (at = src.find("gl_FragCoord.z")) != std::string::npos; ) src.replace(at, 14, "heVisFragZ");
     // Declarations after the version line (the globals above must precede the body; these go right before heMatMain).
-    const std::string decl =
-        "float heVisFragZ;\n"
+    // Metal: the ID is one uint ((list entry << 7 | triangle) + 1) and the arena's records find the triangle. Vulkan (set 2, its
+    // own pipeline layout): two uints, x = the cluster draw's command + 1 (the selection's five uints {count, 1, first index,
+    // 0, instance}), y = gl_PrimitiveID within it; the cull's {mvp, model} of the instance.
+    const std::string decl = vulkan
+        ? "float heVisFragZ;\n"
+          "layout(set = 2, binding = 0) uniform usampler2D heVisId;\n"
+          "layout(std430, set = 2, binding = 1) readonly buffer HeVisCmds { uint d[]; } heVisCmd;\n"
+          "layout(std430, set = 2, binding = 2) readonly buffer HeVisIdx { uint i[]; } heVisIdx;\n"
+          "layout(std430, set = 2, binding = 3) readonly buffer HeVisVerts { float d[]; } heVisV;\n"
+          "layout(std430, set = 2, binding = 4) readonly buffer HeVisInst { mat4 m[]; } heVisInst;\n"
+          "layout(std140, set = 2, binding = 5) uniform HeVisR { vec4 color; vec2 size; uint slotStart; uint slotCap; } heVisR;\n"
+        : "float heVisFragZ;\n"
         "layout(set = 0, binding = 70, r32ui) uniform readonly uimage2D heVisId;\n"
         "layout(std430, set = 0, binding = 71) readonly buffer HeVisList { uvec2 e[]; } heVisList;\n"
         "struct HeVisCluster { vec4 cull; vec4 self; vec4 parent; float selfError; float parentError;\n"
@@ -3896,7 +3906,23 @@ std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl)
     // that triangle's plane at its own pixel and only its owner keeping the result: the material's implicit derivatives
     // are then exactly the rasteriser's (one triangle's plane, also at silhouettes and where the UV gradient jumps from
     // one triangle to the next). A quad of one triangle, the common case, runs it once.
-    src += R"GLSL(
+    src += vulkan ? R"GLSL(
+void heVisSetup(uvec2 heId) {
+    vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
+    vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
+    uint c = (heId.x - 1u) * 5u;
+    uint tri = heVisCmd.d[c + 2u] + heId.y * 3u;
+    mat4 mvp = heVisInst.m[heVisCmd.d[c + 4u] * 2u], model = heVisInst.m[heVisCmd.d[c + 4u] * 2u + 1u];
+    vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
+    for (int k = 0; k < 3; ++k) {
+        int b = int(heVisIdx.i[tri + uint(k)]) * 8;
+        P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
+        N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
+        T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
+        C[k] = mvp * vec4(P[k], 1.0);
+    }
+    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, gl_FragCoord.y / heVisR.size.y * 2.0 - 1.0);
+)GLSL" : R"GLSL(
 void heVisSetup(uint heId) {
     vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
     vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
@@ -3912,13 +3938,15 @@ void heVisSetup(uint heId) {
         T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
         C[k] = heVisR.vp * (model * vec4(P[k], 1.0));
     }
+    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
+)GLSL";
+    src += R"GLSL(
     vec3 invW = 1.0 / vec3(C[0].w, C[1].w, C[2].w);
     vec2 n0 = C[0].xy * invW.x, n1 = C[1].xy * invW.y, n2 = C[2].xy * invW.z;
     vec2 ea = n2 - n1, eb = n0 - n1;
     float invDet = 1.0 / (ea.x * eb.y - eb.x * ea.y);
     vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
     vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
-    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
     vec2 d = ndc - n0;
     float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
     vec3 l = w * vec3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
@@ -3930,6 +3958,27 @@ void heVisSetup(uint heId) {
     vUV       = T[0] * l.x + T[1] * l.y + T[2] * l.z;
     heVisFragZ = dot(vec3(C[0].z, C[1].z, C[2].z), l) / dot(vec3(C[0].w, C[1].w, C[2].w), l);
 }
+)GLSL";
+    src += vulkan ? R"GLSL(
+void main() {
+    const uvec2 heMine = texelFetch(heVisId, ivec2(gl_FragCoord.xy), 0).xy;
+    // The quad's four IDs in one order every lane agrees on, so the loop below stays quad-uniform.
+    const uvec2 heQ[4] = uvec2[4](subgroupQuadBroadcast(heMine, 0u), subgroupQuadBroadcast(heMine, 1u),
+                            subgroupQuadBroadcast(heMine, 2u), subgroupQuadBroadcast(heMine, 3u));
+    vec4 heS0 = vec4(0.0), heS1 = vec4(0.0), heS2 = vec4(0.0);
+    float heSZ = 0.0;
+    for (uint q = 0u; q < 4u; ++q) {
+        const uvec2 heId = heQ[q];
+        if (heId.x == 0u || (q > 0u && heQ[0] == heId) || (q > 1u && heQ[1] == heId) || (q > 2u && heQ[2] == heId)) continue;
+        heVisSetup(heId);
+        heMatMain();
+        if (heId == heMine) { heS0 = oGB0; heS1 = oGB1; heS2 = oGB2; heSZ = heVisFragZ; }
+    }
+    oGB0 = heS0; oGB1 = heS1; oGB2 = heS2; oGB3 = vec4(heSZ, 0.0, 0.0, 0.0);
+    uint heEntry = heMine.x - 1u;
+    if (heMine.x == 0u || heEntry < heVisR.slotStart || heEntry >= heVisR.slotStart + heVisR.slotCap) discard;
+}
+)GLSL" : R"GLSL(
 void main() {
     const uint heMine = imageLoad(heVisId, ivec2(gl_FragCoord.xy)).r;
     // The quad's four IDs in one order every lane agrees on, so the loop below stays quad-uniform.

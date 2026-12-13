@@ -148,7 +148,7 @@ namespace
         VkVertexInputAttributeDescription    attrs[4] = { { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
                                                           { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 },
                                                           { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
-                                                          { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };
+                                                          { 3, 1, VK_FORMAT_R32G32_UINT, 0 } };
         VkPipelineVertexInputStateCreateInfo info{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
         FoliageDepthInput()
         {
@@ -2271,7 +2271,16 @@ static HE::GpuDrivenCaps queryGpuDrivenCaps(VkPhysicalDevice dev, const VkPhysic
 
     VkPhysicalDeviceMemoryProperties mem{};
     vkGetPhysicalDeviceMemoryProperties(dev, &mem);
+    // The visibility resolve (step 13) runs a material once per triangle of the 2x2 quad: quad ops in the fragment stage.
+    VkPhysicalDeviceSubgroupProperties sg{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES };
+    VkPhysicalDeviceProperties2 pp{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    pp.pNext = &sg;
+    vkGetPhysicalDeviceProperties2(dev, &pp);
+    const bool quadOps = (sg.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (sg.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT);
+    HE_LOG_INFO(RHI, "Vulkan subgroups: size %u, stages 0x%x, operations 0x%x (quad in fragment: %d)", sg.subgroupSize,
+                sg.supportedStages, sg.supportedOperations, quadOps ? 1 : 0);
     HE::GpuDrivenCaps g;
+    g.quadOps            = quadOps;
     g.compute            = true;   // every Vulkan graphics queue family this backend picks also computes
     g.drawIndirect       = true;
     g.multiDrawIndirect  = f2.features.multiDrawIndirect == VK_TRUE && f2.features.drawIndirectFirstInstance == VK_TRUE;
@@ -5174,7 +5183,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     // The foliage twin: the pose (16 bytes) per instance at location 4.
     const VkVertexInputBindingDescription folBinds[2] = { binds[0], { 1, 16, VK_VERTEX_INPUT_RATE_INSTANCE } };
-    const VkVertexInputAttributeDescription folAttrs[4] = { attrs[0], attrs[1], attrs[2], { 4, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };
+    const VkVertexInputAttributeDescription folAttrs[4] = { attrs[0], attrs[1], attrs[2], { 4, 1, VK_FORMAT_R32G32_UINT, 0 } };
     vi.vertexBindingDescriptionCount   = instanced ? 2u : 1u;
     vi.pVertexBindingDescriptions      = foliage ? folBinds : binds;
     vi.vertexAttributeDescriptionCount = foliage ? 4u : instanced ? 7u : 3u;
@@ -6757,6 +6766,7 @@ void VulkanRenderer::destroyGBufferTargets()
     if (!m_device) return;
     if (m_gbFB) { vkDestroyFramebuffer(m_device, m_gbFB, nullptr); m_gbFB = VK_NULL_HANDLE; }
     if (m_gbDecalFB) { vkDestroyFramebuffer(m_device, m_gbDecalFB, nullptr); m_gbDecalFB = VK_NULL_HANDLE; }
+    destroyVisTargets();   // its framebuffer holds the same viewport depth
     for (uint32_t i = 0; i < k_gbTargets; ++i)
     {
         if (m_gbView[i])  { vkDestroyImageView(m_device, m_gbView[i], nullptr); m_gbView[i]  = VK_NULL_HANDLE; }
@@ -10607,7 +10617,7 @@ bool VulkanRenderer::ensureWorldPreviewPipeline()
             { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,    0  },
             { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,    12 },
             { 2, 0, VK_FORMAT_R32G32_SFLOAT,       24 },
-            { 3, 1, VK_FORMAT_R32G32B32A32_UINT,   0  },
+            { 3, 1, VK_FORMAT_R32G32_UINT,   0  },
             { 4, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0  },
         };
         ok = makePipe(vs, &meshBind, 1, meshAttrs, 3, m_previewMeshPipe)
@@ -12392,9 +12402,10 @@ void VulkanRenderer::destroyClusterSelect()
     if (m_cluPool) { vkDestroyDescriptorPool(m_device, m_cluPool, nullptr); m_cluPool = VK_NULL_HANDLE; }
     if (m_cluDSL)  { vkDestroyDescriptorSetLayout(m_device, m_cluDSL, nullptr); m_cluDSL = VK_NULL_HANDLE; }
     for (GiBuffer* x : { &m_clu.vb, &m_clu.cb }) destroyGiBuffer(*x);
+    destroyVis();
     for (ClusterSelVk* S : { &m_clu.cam, &m_clu.shadow })   // the sets went with the pool
     {
-        for (GiBuffer* x : { &S->workBuf, &S->rowBuf }) destroyGiBuffer(*x);
+        for (GiBuffer* x : { &S->workBuf, &S->rowBuf, &S->ordBuf, &S->rowStartBuf }) destroyGiBuffer(*x);
         for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
             for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f] }) destroyGiBuffer(*x);
     }
@@ -12497,6 +12508,15 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
         if (slots && (!uploadGiBuffer(S.workBuf, works.data(), works.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
                       || !uploadGiBuffer(S.rowBuf, info.data(), info.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)))
             return fail();
+        // The visibility ID pass (step 13) finds a draw's command from the instance: its ordinal per prefix object.
+        if (slots && !shadow && visWanted())
+        {
+            std::vector<uint32_t> ord(std::max<uint32_t>(nPrefix, 1u), 0);
+            for (size_t k = 0; k < S.T.work.size(); ++k) ord[S.T.work[k].instance] = works[k * 8 + 4];
+            if (!uploadGiBuffer(S.ordBuf, ord.data(), ord.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
+                || !uploadGiBuffer(S.rowStartBuf, S.slotRow.data(), S.slotRow.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
+                return fail();
+        }
         mark = true;
     }
     if (S.T.slots == 0)   // nothing draws clusters: the tables stay until the buckets change
@@ -12511,7 +12531,8 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
     {
         const HE::ClusterArena& A = m_clu.arena;
         // fresh: the frames in flight keep drawing the old copies
-        if (!uploadGiBuffer(m_clu.vb, A.verts.data(), A.verts.size() * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0, 0, true)
+        if (!uploadGiBuffer(m_clu.vb, A.verts.data(), A.verts.size() * 4,
+                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)   // + the resolves
             || !uploadGiBuffer(m_clu.cb, A.records.data(), A.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
             return fail();
         m_clu.arena.dirty = false;
@@ -12646,6 +12667,308 @@ bool VulkanRenderer::drawClusterInstance(VkCommandBuffer cmd, uint32_t object)
     return true;
 }
 
+
+// ── Visibility buffer (gpu-driven step 13), Metal's EncodeVisibility / DrawVisResolve ───────────────────────────────────
+static constexpr uint32_t kVisBindings = 10;   // the vis set's bindings (ensureVis)
+bool VulkanRenderer::visWanted() const
+{
+    static const bool wanted = [] { const char* e = std::getenv("HE_VISBUFFER"); return e && *e == '1'; }();
+    return wanted && !m_vis.failed && m_gpuDriven.quadOps;
+}
+
+void VulkanRenderer::destroyVisTargets()
+{
+    if (!m_device) return;
+    if (m_vis.fb)    { vkDestroyFramebuffer(m_device, m_vis.fb, nullptr); m_vis.fb = VK_NULL_HANDLE; }
+    if (m_vis.view)  { vkDestroyImageView(m_device, m_vis.view, nullptr); m_vis.view = VK_NULL_HANDLE; }
+    if (m_vis.image) { vkDestroyImage(m_device, m_vis.image, nullptr);    m_vis.image = VK_NULL_HANDLE; }
+    if (m_vis.mem)   { vkFreeMemory(m_device, m_vis.mem, nullptr);        m_vis.mem = VK_NULL_HANDLE; }
+    m_vis.w = m_vis.h = 0;
+}
+
+void VulkanRenderer::destroyVis()
+{
+    if (!m_device) return;
+    destroyVisTargets();
+    for (auto& [k, p] : m_vis.matPipes) if (p) vkDestroyPipeline(m_device, p, nullptr);
+    for (VkPipeline p : { m_vis.idPipe, m_vis.builtinPipe, m_vis.classifyPipe }) if (p) vkDestroyPipeline(m_device, p, nullptr);
+    for (VkPipelineLayout l : { m_vis.idPL, m_vis.builtinPL, m_vis.matPL, m_vis.classifyPL })
+        if (l) vkDestroyPipelineLayout(m_device, l, nullptr);
+    for (VkRenderPass rp : { m_vis.rp, m_vis.gbLoadRP }) if (rp) vkDestroyRenderPass(m_device, rp, nullptr);
+    if (m_vis.pool) vkDestroyDescriptorPool(m_device, m_vis.pool, nullptr);
+    if (m_vis.dsl)  vkDestroyDescriptorSetLayout(m_device, m_vis.dsl, nullptr);
+    for (GiBuffer* b : { &m_vis.ubo[0], &m_vis.ubo[1], &m_vis.targs[0], &m_vis.targs[1], &m_vis.tiles[0], &m_vis.tiles[1] })
+        destroyGiBuffer(*b);
+    const bool failed = m_vis.failed;
+    m_vis = VisVk{};
+    m_vis.failed = failed;
+}
+
+bool VulkanRenderer::ensureVis(uint32_t w, uint32_t h)
+{
+    if (!visWanted() || !m_gbufferRP || !m_viewportDepthView || !m_gbFB) return false;
+    auto fail = [&](const char* what) {
+        HE_LOG_WARN(RHI, "VulkanRenderer: visibility buffer off (%s)", what);
+        destroyVis();
+        m_vis.failed = true;
+        return false;
+    };
+    if (!m_vis.rp)
+    {
+        // The ID pass: {RG32Uint ID, the viewport depth}, both cleared; the G-buffer pass then loads that depth (gbLoadRP,
+        // m_gbufferRP's twin: load ops do not change compatibility, so m_gbFB and every G-buffer pipeline serve it).
+        const VkPipelineStageFlags fragTests = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        VkSubpassDependency deps[2]{};
+        deps[0] = { VK_SUBPASS_EXTERNAL, 0,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | fragTests,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | fragTests,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                        | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0 };
+        deps[1] = { 0, VK_SUBPASS_EXTERNAL,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | fragTests,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | fragTests,
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0 };
+        auto makeRP = [&](const VkFormat* colors, uint32_t nColors, bool loadDepth, VkRenderPass& out) {
+            VkAttachmentDescription atts[k_gbTargets + 1]{};
+            VkAttachmentReference refs[k_gbTargets]{};
+            for (uint32_t i = 0; i < nColors; ++i)
+            {
+                atts[i] = { 0, colors[i], VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+                            VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                refs[i] = { i, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+            }
+            atts[nColors] = { 0, m_depthFormat, VK_SAMPLE_COUNT_1_BIT,
+                              loadDepth ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+                              VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
+                              loadDepth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+            VkAttachmentReference depthRef{ nColors, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+            VkSubpassDescription sub{};
+            sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            sub.colorAttachmentCount = nColors; sub.pColorAttachments = refs; sub.pDepthStencilAttachment = &depthRef;
+            VkRenderPassCreateInfo rpci{ VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO };
+            rpci.attachmentCount = nColors + 1; rpci.pAttachments = atts;
+            rpci.subpassCount = 1; rpci.pSubpasses = &sub;
+            rpci.dependencyCount = 2; rpci.pDependencies = deps;
+            return vkCreateRenderPass(m_device, &rpci, nullptr, &out) == VK_SUCCESS;
+        };
+        const VkFormat idFormat = VK_FORMAT_R32G32_UINT;
+        if (!makeRP(&idFormat, 1, false, m_vis.rp) || !makeRP(kGBufferFormats, k_gbTargets, true, m_vis.gbLoadRP))
+            return fail("render passes");
+
+        // One set for every vis pipeline: the ID, the selection's commands and pool, the arena's vertices, the camera ring's
+        // {mvp, model}, HeVisR (dynamic, an entry per resolve), the ordinals (ID pass), the classify's tiles, the slots' first
+        // commands and the tiles' draws.
+        const VkShaderStageFlags fs = VK_SHADER_STAGE_FRAGMENT_BIT, vs = VK_SHADER_STAGE_VERTEX_BIT, cs = VK_SHADER_STAGE_COMPUTE_BIT;
+        const VkDescriptorSetLayoutBinding b[kVisBindings] = {
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, fs | cs, nullptr },
+            { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fs, nullptr }, { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fs, nullptr },
+            { 3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fs, nullptr }, { 4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fs, nullptr },
+            { 5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 1, fs | vs, nullptr },
+            { 6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vs, nullptr }, { 7, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vs | cs, nullptr },
+            { 8, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr }, { 9, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, cs, nullptr } };
+        VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        slci.bindingCount = kVisBindings; slci.pBindings = b;
+        const VkDescriptorPoolSize ps[3] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 },
+                                             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 16 },
+                                             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 2 } };
+        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        dpci.maxSets = 2; dpci.poolSizeCount = 3; dpci.pPoolSizes = ps;
+        if (vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_vis.dsl) != VK_SUCCESS
+            || vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_vis.pool) != VK_SUCCESS)
+            return fail("descriptor set");
+        const VkDescriptorSetLayout two[2] = { m_vis.dsl, m_vis.dsl };
+        VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+        dsai.descriptorPool = m_vis.pool; dsai.descriptorSetCount = 2; dsai.pSetLayouts = two;
+        if (vkAllocateDescriptorSets(m_device, &dsai, m_vis.set) != VK_SUCCESS) return fail("descriptor sets");
+
+        // Layouts: each keeps the sets its draws bind before it compatible (same layouts below it, same push constants).
+        auto makePL = [&](std::initializer_list<VkDescriptorSetLayout> sets, const VkPushConstantRange* pc, VkPipelineLayout& out) {
+            std::vector<VkDescriptorSetLayout> v(sets);
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = static_cast<uint32_t>(v.size()); plci.pSetLayouts = v.data();
+            plci.pushConstantRangeCount = pc ? 1u : 0u; plci.pPushConstantRanges = pc;
+            return vkCreatePipelineLayout(m_device, &plci, nullptr, &out) == VK_SUCCESS;
+        };
+        const VkPushConstantRange idPush{ VK_SHADER_STAGE_VERTEX_BIT, 0, 2 * sizeof(uint32_t) };
+        const VkPushConstantRange classifyPush{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
+        const VkPushConstantRange scenePush{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstants) };
+        const VkPushConstantRange blPush{ VK_SHADER_STAGE_FRAGMENT_BIT, 0, 2 * sizeof(uint32_t) };
+        if (!makePL({ m_emptySetLayout, m_emptySetLayout, m_vis.dsl }, &idPush, m_vis.idPL)
+            || !makePL({ m_emptySetLayout, m_emptySetLayout, m_vis.dsl }, &classifyPush, m_vis.classifyPL)
+            || !makePL({ m_sceneSetLayout, m_emptySetLayout, m_vis.dsl, m_albedoSetLayout }, &scenePush, m_vis.builtinPL)
+            || (m_matReady && !makePL({ m_matSetLayout, m_bindlessMaterials ? m_bindlessSetLayout : m_emptySetLayout, m_vis.dsl },
+                                      m_bindlessMaterials ? &blPush : nullptr, m_vis.matPL)))
+            return fail("pipeline layouts");
+
+        // The ID pipeline: scene_instanced.vert -DHE_VIS (its gl_Position, so the depth is the built-in G-buffer draw's) and
+        // vis_id.frag. The built-in resolve: a fullscreen triangle, vis_resolve.frag into the four targets, no depth.
+        VkShaderModule idVs = loadShaderModule("scene_instanced_vis.vert.spv"), idFs = loadShaderModule("vis_id.frag.spv");
+        VkShaderModule fsVs = loadShaderModule("vis_tile.vert.spv"), rFs = loadShaderModule("vis_resolve.frag.spv");
+        VkShaderModule clCs = loadShaderModule("vis_classify.comp.spv");
+        bool ok = idVs && idFs && fsVs && rFs && clCs;
+        if (ok)
+        {
+            VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vp.viewportCount = 1; vp.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE;
+            rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE; rs.lineWidth = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineColorBlendAttachmentState noBlend[k_gbTargets]{};
+            for (auto& a : noBlend) a.colorWriteMask = 0xF;
+            VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+            VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            dyn.dynamicStateCount = 2; dyn.pDynamicStates = dynStates;
+            auto stages = [](VkShaderModule v, VkShaderModule f, VkPipelineShaderStageCreateInfo* st) {
+                st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, v, "main", nullptr };
+                st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, f, "main", nullptr };
+            };
+            // ID: scene_instanced's vertex input.
+            VkVertexInputBindingDescription ibnd[2] = { { 0, 8u * sizeof(float), VK_VERTEX_INPUT_RATE_VERTEX },
+                                                        { 1, k_instStride, VK_VERTEX_INPUT_RATE_INSTANCE } };
+            VkVertexInputAttributeDescription iat[11] = {
+                { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 }, { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
+                { 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT,  0 }, { 4, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16 },
+                { 5, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 32 }, { 6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 48 },
+                { 7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 64 }, { 8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 80 },
+                { 9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 96 }, { 10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 112 } };
+            VkPipelineVertexInputStateCreateInfo ivi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            ivi.vertexBindingDescriptionCount = 2; ivi.pVertexBindingDescriptions = ibnd;
+            ivi.vertexAttributeDescriptionCount = 11; ivi.pVertexAttributeDescriptions = iat;
+            VkPipelineDepthStencilStateCreateInfo dsId{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            dsId.depthTestEnable = VK_TRUE; dsId.depthWriteEnable = VK_TRUE; dsId.depthCompareOp = VK_COMPARE_OP_GREATER;
+            VkPipelineColorBlendStateCreateInfo cbId{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cbId.attachmentCount = 1; cbId.pAttachments = noBlend;
+            VkPipelineShaderStageCreateInfo st[2];
+            stages(idVs, idFs, st);
+            VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            pci.stageCount = 2; pci.pStages = st; pci.pVertexInputState = &ivi; pci.pInputAssemblyState = &ia;
+            pci.pViewportState = &vp; pci.pRasterizationState = &rs; pci.pMultisampleState = &ms;
+            pci.pDepthStencilState = &dsId; pci.pColorBlendState = &cbId; pci.pDynamicState = &dyn;
+            pci.layout = m_vis.idPL; pci.renderPass = m_vis.rp;
+            ok = createGraphicsPipelines(1, &pci, nullptr, &m_vis.idPipe) == VK_SUCCESS;
+            // The built-in resolve.
+            VkPipelineVertexInputStateCreateInfo noVi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkPipelineDepthStencilStateCreateInfo dsNone{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            VkPipelineColorBlendStateCreateInfo cbGb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cbGb.attachmentCount = k_gbTargets; cbGb.pAttachments = noBlend;
+            stages(fsVs, rFs, st);
+            pci.pVertexInputState = &noVi; pci.pDepthStencilState = &dsNone; pci.pColorBlendState = &cbGb;
+            pci.layout = m_vis.builtinPL; pci.renderPass = m_gbufferRP;
+            ok = ok && createGraphicsPipelines(1, &pci, nullptr, &m_vis.builtinPipe) == VK_SUCCESS;
+            VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+            cpi.stage = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, clCs, "main", nullptr };
+            cpi.layout = m_vis.classifyPL;
+            ok = ok && createComputePipelines(1, &cpi, nullptr, &m_vis.classifyPipe) == VK_SUCCESS;
+        }
+        for (VkShaderModule m : { idVs, idFs, fsVs, rFs, clCs }) if (m) vkDestroyShaderModule(m_device, m, nullptr);
+        if (!ok) return fail("pipelines (scene_instanced_vis.vert / vis_id.frag / vis_tile.vert / vis_resolve.frag / vis_classify.comp)");
+    }
+    if (m_vis.fb && m_vis.w == w && m_vis.h == h) return true;
+    destroyVisTargets();
+    VkImageCreateInfo ici{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    ici.imageType = VK_IMAGE_TYPE_2D; ici.format = VK_FORMAT_R32G32_UINT; ici.extent = { w, h, 1 };
+    ici.mipLevels = 1; ici.arrayLayers = 1; ici.samples = VK_SAMPLE_COUNT_1_BIT; ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (vkCreateImage(m_device, &ici, nullptr, &m_vis.image) != VK_SUCCESS) return fail("ID image");
+    nameImage(m_vis.image, "Visibility ID");
+    VkMemoryRequirements req{}; vkGetImageMemoryRequirements(m_device, m_vis.image, &req);
+    VkMemoryAllocateInfo mai{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+    mai.allocationSize = req.size; mai.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(m_device, &mai, nullptr, &m_vis.mem) != VK_SUCCESS) return fail("ID memory");
+    vkBindImageMemory(m_device, m_vis.image, m_vis.mem, 0);
+    VkImageViewCreateInfo vci{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
+    vci.image = m_vis.image; vci.viewType = VK_IMAGE_VIEW_TYPE_2D; vci.format = VK_FORMAT_R32G32_UINT;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(m_device, &vci, nullptr, &m_vis.view) != VK_SUCCESS) return fail("ID view");
+    const VkImageView atts[2] = { m_vis.view, m_viewportDepthView };
+    VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+    fci.renderPass = m_vis.rp; fci.attachmentCount = 2; fci.pAttachments = atts; fci.width = w; fci.height = h; fci.layers = 1;
+    if (vkCreateFramebuffer(m_device, &fci, nullptr, &m_vis.fb) != VK_SUCCESS) return fail("ID framebuffer");
+    m_vis.w = w; m_vis.h = h;
+    return true;
+}
+
+// A graph material's resolve: its G-buffer tail through visibilitySource (vulkan form), fullscreen, the vis set at 2.
+VkPipeline VulkanRenderer::visMaterialPipeline(uint64_t gbHash, const std::string& gbFrag)
+{
+    if (auto it = m_vis.matPipes.find(gbHash); it != m_vis.matPipes.end()) return it->second;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    const std::string src = HE::MaterialShaderLibrary::visibilitySource(gbFrag, /*vulkan=*/true);
+    const HE::MaterialShaderLibrary::Compiled* fc = nullptr;
+    if (!src.empty() && m_vis.matPL)
+        fc = &m_matShaderLib.fragment(gbHash ^ 0x71510000B1E57151ULL, src, HE::MaterialShaderLibrary::Backend::SpirV);
+    if (fc && (!fc->ok || fc->spirv.empty()))
+    {
+        HE_LOG_WARN(RHI, "%s", ("VulkanRenderer: visibility resolve variant failed, the material draws as before: " + fc->log).c_str());
+        fc = nullptr;
+    }
+    VkShaderModule vs = fc ? loadShaderModule("vis_tile.vert.spv") : VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+    if (vs)
+    {
+        VkShaderModuleCreateInfo ci{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+        ci.codeSize = fc->spirv.size() * sizeof(uint32_t); ci.pCode = fc->spirv.data();
+        if (vkCreateShaderModule(m_device, &ci, nullptr, &fs) != VK_SUCCESS) fs = VK_NULL_HANDLE;
+    }
+    if (vs && fs)
+    {
+        VkPipelineShaderStageCreateInfo st[2] = {
+            { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr },
+            { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr } };
+        VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+        VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo vp{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+        vp.viewportCount = 1; vp.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f;
+        VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+        VkPipelineColorBlendAttachmentState noBlend[k_gbTargets]{};
+        for (auto& a : noBlend) a.colorWriteMask = 0xF;
+        VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+        cb.attachmentCount = k_gbTargets; cb.pAttachments = noBlend;
+        VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+        VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+        dyn.dynamicStateCount = 2; dyn.pDynamicStates = dynStates;
+        VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+        pci.stageCount = 2; pci.pStages = st; pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
+        pci.pViewportState = &vp; pci.pRasterizationState = &rs; pci.pMultisampleState = &ms;
+        pci.pDepthStencilState = &ds; pci.pColorBlendState = &cb; pci.pDynamicState = &dyn;
+        pci.layout = m_vis.matPL; pci.renderPass = m_gbufferRP;
+        if (createGraphicsPipelines(1, &pci, nullptr, &pipe) != VK_SUCCESS)
+        {
+            pipe = VK_NULL_HANDLE;
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: visibility resolve pipeline failed, the material draws as before");
+        }
+    }
+    if (vs) vkDestroyShaderModule(m_device, vs, nullptr);
+    if (fs) vkDestroyShaderModule(m_device, fs, nullptr);
+    m_vis.matPipes.emplace(gbHash, pipe);
+    return pipe;
+}
+
+bool VulkanRenderer::bindVisSet(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t set, const glm::vec4& color,
+                                uint32_t first, uint32_t count, uint32_t slot)
+{
+    const uint32_t f = m_currentFrame;
+    if (!m_vis.ubo[f].mapped || VkDeviceSize(m_vis.uboUsed + 1) * m_vis.uboStride > m_vis.ubo[f].size) return false;
+    struct R { glm::vec4 color; float size[2]; uint32_t slotStart, slotCap, tileBase, pad[3]; }
+        r{ color, { float(m_vis.w), float(m_vis.h) }, first, count, slot * m_vis.tileCap, {} };
+    static_assert(sizeof(R) == 48, "HeVisR is 48 bytes (std140; the fragment stages read the first 32)");
+    const uint32_t off = m_vis.uboUsed++ * m_vis.uboStride;
+    std::memcpy(static_cast<uint8_t*>(m_vis.ubo[f].mapped) + off, &r, sizeof r);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, set, 1, &m_vis.set[f], 1, &off);
+    return true;
+}
 // ── GPU foliage (gpu-driven step 8), Metal's PrepareFoliageGpu / EncodeFoliageCull ─────────────────────────────────
 
 // ─── Skinned casters in the GI sun mask (gpu-driven step 9) ──────────────────
@@ -15822,6 +16145,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         bool lsDrawn = false;
         int gpuBucket = -1;   // >= 0: drawDCVk draws that bucket of the GPU cull (drawGpuBuckets): DrawCall::gpuArgs
         int gpuSection = -1;  // its DrawCall::sectionIndex (a cluster bucket's slot)
+        // Step 13 (visibility buffer): 1 the ID pass, 2 the slots' resolves, 3 the G-buffer draws of everything without one.
+        int visMode = 0;
         // A bucket draw: ring 0's list as the instance attributes, the pool's geometry, the cull's (or the section's) arguments.
         auto drawGpuIndirect = [&]()
         {
@@ -15857,7 +16182,56 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                      VkDeviceSize(n < B ? n : n - B) * 20, 1, 20);
             ++m_statDraws;
         };
+        // Step 13: the camera selection's slots this bucket draw covers (drawClusterSlots's range); false for any other draw.
+        auto visSlots = [&](uint32_t& first, uint32_t& count) -> bool {
+            if (gpuBucket < 0 || gpuBucket >= kFoliageGpuArgs || !m_cameraGpu.clusterBits) return false;
+            const ClusterSelVk& S = m_clu.cam;
+            const uint32_t B = m_cameraGpu.buckets, n = static_cast<uint32_t>(gpuBucket);
+            const uint32_t b = n < B ? n : (n - B < m_cameraGpu.secArgs.size() ? m_cameraGpu.secArgs[n - B].bucket : ~0u);
+            if (S.serial != m_submitSerial || !S.T.drawsBucket(b)) return false;
+            first = S.T.slotBase[b]; count = S.T.slotCount[b];
+            if (n >= B)
+            {
+                if (gpuSection < 0 || static_cast<uint32_t>(gpuSection) >= count) return false;
+                first += static_cast<uint32_t>(gpuSection); count = 1;
+            }
+            return true;
+        };
+        // The ID pass's draw of slots [first, first + count): each slot's rows, the command index from its row and the ordinal.
+        auto visId = [&](uint32_t first, uint32_t count) {
+            const ClusterSelVk& S = m_clu.cam;
+            const uint32_t f = m_currentFrame;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_vis.idPipe);
+            if (!bindVisSet(cmd, m_vis.idPL, 2, glm::vec4(0.0f), 0, 0)) return;
+            const VkDeviceSize zero = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &m_clu.vb.buf, &zero);
+            vkCmdBindVertexBuffers(cmd, 1, 1, &m_cameraGpu.ring[0].out[f].buf, &zero);
+            vkCmdBindIndexBuffer(cmd, S.pool[f].buf, 0, VK_INDEX_TYPE_UINT32);
+            const uint32_t instBase = S.views * static_cast<uint32_t>(m_cameraGpu.bucketOf.size());
+            for (uint32_t k = first; k < first + count; ++k)
+            {
+                if (!m_vis.on[k]) ++m_vis.onCount;
+                m_vis.on[k] = 1;
+                const uint32_t pc[2] = { S.slotRow[k], instBase };
+                vkCmdPushConstants(cmd, m_vis.idPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof pc, pc);
+                vkCmdDrawIndexedIndirect(cmd, S.cmds[f].buf, VkDeviceSize(S.slotRow[k]) * 20, S.rowCount[k], 20);
+                ++m_statDraws;
+            }
+        };
+        // A resolve's HeVisR range: the slots' rows (consecutive within a bucket).
+        auto visRows = [&](uint32_t first, uint32_t count, uint32_t& start) {
+            const ClusterSelVk& S = m_clu.cam;
+            start = S.slotRow[first];
+            return S.slotRow[first + count - 1] + S.rowCount[first + count - 1] - start;
+        };
         auto drawDCVk = [&](const DrawCall& dc) {
+            // Step 13: the ID pass and the resolves draw the camera's cluster slots only; the G-buffer pass skips the ones
+            // they resolved.
+            uint32_t visFirst = 0, visCount = 0;
+            const bool visCl = visMode != 0 && visSlots(visFirst, visCount);
+            if ((visMode == 1 || visMode == 2) && !visCl) return;
+            if (visMode == 2 && !m_vis.on[visFirst]) return;
+            if (visMode == 3 && visCl && m_vis.on[visFirst]) return;
             // A trail carries no mesh asset — its geometry sits in this frame's
             // ribbon pool, looked up by the DrawCall that was synthesised for it.
             const GpuMesh* mesh = nullptr;
@@ -15920,6 +16294,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     // The bindless twins (step 6c) and the draw's {material, meshMaterial} for their push constant.
                     VkPipeline blPipe = VK_NULL_HANDLE, blInstPipe = VK_NULL_HANDLE;
                     uint32_t   blIds[2] = { 0, 0 };
+                    VkPipeline visPipe = VK_NULL_HANDLE;   // step 13: the material's resolve (ID pass and resolves only)
                     if (gbufferPass)
                     {
                         // The G-buffer tail of the same graph (same expressions,
@@ -15963,6 +16338,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                                                                      true, false, /*gbuffer=*/true,
                                                                      /*instanced=*/true, false, false,
                                                                      /*foliage=*/gpuBucket >= kFoliageGpuArgs);
+                        if (visCl && (visMode == 1 || visMode == 2)) visPipe = visMaterialPipeline(gbHash, gbFrag);
                         if (!lsDraw && gpuBucket < kFoliageGpuArgs && bindlessDrawIds(dc.materialAssetId, dc.meshAssetId, blIds))
                         {
                             blPipe = GetOrBuildMaterialPipeline(gbHash, gbFrag, gbVertBody, nullptr, true, false,
@@ -15986,6 +16362,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                             matInstPipe = GetOrBuildMaterialPipeline(matHash, matFrag, matVertBody,
                                                                      matPre, hdr, false,
                                                                      /*gbuffer=*/false, /*instanced=*/true);
+                    }
+                    if (visMode == 1)
+                    {
+                        if (visPipe != VK_NULL_HANDLE) visId(visFirst, visCount);
+                        return;
                     }
                     uint32_t& cursor = m_matDrawCursor[m_currentFrame];
                     // A full ring is a silent optics change (built-in look, or a skipped
@@ -16413,7 +16794,22 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         };
                         const uint32_t instCount = static_cast<uint32_t>(dc.instanceTotal());
                         VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize instOff = 0; uint8_t* dst = nullptr;
-                        if (gpuBucket >= 0)
+                        if (visMode == 2)
+                        {
+                            // The slot's resolve: the material's set as for any draw, then the vis set and a fullscreen triangle.
+                            uint32_t start = 0;
+                            const uint32_t rows = visRows(visFirst, visCount, start);
+                            if (visPipe != VK_NULL_HANDLE && bindMatSlot(visPipe, viewProj, glm::mat4(1.0f)))
+                                for (uint32_t k = visFirst; k < visFirst + visCount; ++k)
+                                    if (bindVisSet(cmd, m_vis.matPL, 2, glm::vec4(dc.baseColor * glm::vec3(dc.instanceTint), 1.0f),
+                                                   start, rows, k))
+                                    {
+                                        vkCmdDrawIndirect(cmd, m_vis.targs[m_currentFrame].buf, VkDeviceSize(k) * 16, 1, 16);
+                                        ++m_statDraws;
+                                        ++m_vis.drawn;
+                                    }
+                        }
+                        else if (gpuBucket >= 0)
                         {
                             // The twin reads the model half of each {mvp, model} the cull wrote, U.mvp = viewProj as for a batch.
                             // A foliage slot's twin builds the plant's matrix from its pose: U = {viewProj * parent, parent}.
@@ -16466,6 +16862,11 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 }
             }
             if (lsDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh
+            if (visMode == 1)
+            {
+                if (m_vis.builtinPipe) visId(visFirst, visCount);
+                return;
+            }
             // Base color: an explicit MaterialComponent override (dc.materialAssetId), once its
             // material is loaded, fully replaces the mesh's baked texture — even to flat.
             VkDescriptorSet albedoSet = m.albedoSet;             // baked (A1); null → flat
@@ -16523,7 +16924,24 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 m_statTris += range.count / 3;
             };
             if (gpuBucket >= kFoliageGpuArgs) return;   // a foliage slot draws through its material only (foliageLayerReady)
-            if (gpuBucket >= 0)
+            if (visMode == 2)
+            {
+                // The slot's resolve: the material block and albedo bound above (the albedo again at set 3 of its layout).
+                uint32_t start = 0;
+                const uint32_t rows = visRows(visFirst, visCount, start);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_vis.builtinPipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_vis.builtinPL, 3, 1, &albedoSet, 0, nullptr);
+                for (uint32_t k = visFirst; k < visFirst + visCount; ++k)
+                    if (bindVisSet(cmd, m_vis.builtinPL, 2, glm::vec4(1.0f), start, rows, k))
+                    {
+                        vkCmdDrawIndirect(cmd, m_vis.targs[m_currentFrame].buf, VkDeviceSize(k) * 16, 1, 16);
+                        ++m_statDraws;
+                        ++m_vis.drawn;
+                    }
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activeMatScenePipe);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout, 2, 1, &albedoSet, 0, nullptr);
+            }
+            else if (gpuBucket >= 0)
             {
                 // One bucket of the GPU cull: its survivors' {mvp, model} in ring 0's list, the draw's arguments
                 // written by the kernel; the geometry from the pool. The material bound above is the bucket's.
@@ -16680,13 +17098,98 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             gbClears[1].color        = { { 0.5f, 0.5f, 1.0f, 0.5f } };
             gbClears[3].color        = { { 0.0f, 0.0f, 0.0f, 0.0f } };   // the far plane, reversed-Z
             gbClears[4].depthStencil = { 0.0f, 0 };   // reversed-Z far
+            GpuPassScope _gbufTimer(this, "GBuffer");   // the visibility ID pass included (Metal's GBuffer number)
+            // ── Step 13 (HE_VISBUFFER=1): the camera's cluster slots into the ID target and the depth first; the G-buffer
+            // pass then loads that depth, resolves each slot that got in (visMode 2) and draws the rest as before (3).
+            const bool visFrame = sceneGpu && m_cameraGpu.clusterBits && m_clu.cam.serial == m_submitSerial
+                               && m_clu.cam.ordBuf.buf && ensureVis(width, height);
+            if (visFrame)
+            {
+                HE_PROFILE_SCOPE_N("Vk::VisibilityId");
+                const ClusterSelVk& S = m_clu.cam;
+                const uint32_t f = m_currentFrame;
+                m_vis.on.assign(S.T.slots, 0);
+                m_vis.onCount = m_vis.drawn = m_vis.uboUsed = 0;
+                // A HeVisR entry per resolve draw (one per slot, an override draw's slots each) and the ID pass's; the classify's
+                // tile lists (every tile of the screen per slot at most) and per slot the draw of its tiles, {0, 1, 0, 0}.
+                const VkDeviceSize uboNeed = VkDeviceSize(2 * S.T.slots + 16) * m_vis.uboStride;
+                const uint32_t tx = (width + 15) / 16, ty = (height + 15) / 16;
+                m_vis.tileCap = tx * ty;
+                const VkDeviceSize tilesNeed = VkDeviceSize(std::max(S.T.slots, 1u)) * m_vis.tileCap * 4;
+                std::vector<uint32_t> targs(size_t(std::max(S.T.slots, 1u)) * 4, 0);
+                for (size_t k = 1; k < targs.size(); k += 4) targs[k] = 1;
+                if ((m_vis.ubo[f].size < uboNeed
+                     && !uploadGiBuffer(m_vis.ubo[f], nullptr, uboNeed, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, uboNeed))
+                    || (m_vis.tiles[f].size < tilesNeed
+                        && !uploadGiBuffer(m_vis.tiles[f], nullptr, tilesNeed, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, tilesNeed))
+                    || !uploadGiBuffer(m_vis.targs[f], targs.data(), targs.size() * 4,
+                                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT))
+                    HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: visibility buffers failed");   // the binds below then find no room
+                const VkDescriptorImageInfo idII{ m_albedoSampler, m_vis.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                const VkDescriptorBufferInfo bi[kVisBindings - 1] = {
+                    { S.cmds[f].buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE }, { m_clu.vb.buf, 0, VK_WHOLE_SIZE },
+                    { m_cameraGpu.ring[0].out[f].buf, 0, VK_WHOLE_SIZE }, { m_vis.ubo[f].buf, 0, 48 }, { S.ordBuf.buf, 0, VK_WHOLE_SIZE },
+                    { m_vis.tiles[f].buf, 0, VK_WHOLE_SIZE }, { S.rowStartBuf.buf, 0, VK_WHOLE_SIZE }, { m_vis.targs[f].buf, 0, VK_WHOLE_SIZE } };
+                VkWriteDescriptorSet w[kVisBindings]{};
+                for (uint32_t i = 0; i < kVisBindings; ++i)
+                {
+                    w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                    w[i].dstSet = m_vis.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
+                    w[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+                                        : i == 5 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                    if (i == 0) w[i].pImageInfo = &idII; else w[i].pBufferInfo = &bi[i - 1];
+                }
+                vkUpdateDescriptorSets(m_device, kVisBindings, w, 0, nullptr);
+                // The selection's commands and pool and the cull's ring, read as storage by the resolves (the selection's own
+                // barrier covers the indirect and index reads only).
+                VkMemoryBarrier mb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+                mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+                VkClearValue visClears[2]{};
+                visClears[1].depthStencil = { 0.0f, 0 };   // reversed-Z far
+                VkRenderPassBeginInfo vbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                vbi.renderPass = m_vis.rp; vbi.framebuffer = m_vis.fb; vbi.renderArea.extent = { width, height };
+                vbi.clearValueCount = 2; vbi.pClearValues = visClears;
+                vkCmdBeginRenderPass(cmd, &vbi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdSetViewport(cmd, 0, 1, &vp);
+                vkCmdSetScissor(cmd, 0, 1, &sc);
+                gbufferPass = true;   // the materials' G-buffer variants decide which slots get a resolve
+                visMode     = 1;
+                drawGpuBuckets();
+                visMode     = 0;
+                gbufferPass = false;
+                vkCmdEndRenderPass(cmd);
+                // The classify: per slot the 16 x 16 tiles it covers and the draw of them, read by the resolves below.
+                mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vis.classifyPipe);
+                const uint32_t noOffset = 0;
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vis.classifyPL, 2, 1, &m_vis.set[f], 1, &noOffset);
+                const uint32_t dims[4] = { S.T.slots, m_vis.tileCap, width, height };
+                vkCmdPushConstants(cmd, m_vis.classifyPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof dims, dims);
+                vkCmdDispatch(cmd, tx, ty, 1);
+                mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                     0, 1, &mb, 0, nullptr, 0, nullptr);
+                if (!m_vis.logged)
+                {
+                    m_vis.logged = true;
+                    HE_LOG_INFO(RHI, "VulkanRenderer: visibility buffer on (%u of %u camera cluster slots resolved)", m_vis.onCount, S.T.slots);
+                }
+            }
             VkRenderPassBeginInfo gbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-            gbi.renderPass        = m_gbufferRP;
+            gbi.renderPass        = visFrame ? m_vis.gbLoadRP : m_gbufferRP;
             gbi.framebuffer       = m_gbFB;
             gbi.renderArea.extent = { width, height };
             gbi.clearValueCount   = k_gbTargets + 1;
             gbi.pClearValues      = gbClears;
-            GpuPassScope _gbufTimer(this, "GBuffer");
             vkCmdBeginRenderPass(cmd, &gbi, VK_SUBPASS_CONTENTS_INLINE);
             vkCmdSetViewport(cmd, 0, 1, &vp);
             vkCmdSetScissor(cmd, 0, 1, &sc);
@@ -16695,7 +17198,21 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_gbufPipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_scenePipelineLayout,
                                     0, 1, &m_frameUBO[m_currentFrame].set, 1, &m_sceneMatOffset);
+            if (visFrame)
+            {
+                HE_PROFILE_SCOPE_N("Vk::VisibilityResolve");
+                visMode = 2;
+                drawGpuBuckets();
+                visMode = 3;
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_gbufPipeline);
+                if (m_vis.drawn != m_vis.onCount)
+                {
+                    static bool warned = false;
+                    if (!warned) { warned = true; HE_LOG_WARN(RHI, "VulkanRenderer: %u visibility slots got no resolve (of %u)", m_vis.onCount - m_vis.drawn, m_vis.onCount); }
+                }
+            }
             drawGpuBuckets();
+            visMode = 0;
             // The GPU foliage (step 8): one draw per (layer, level) slot through its material's foliage twin.
             if (m_fol.active && m_fol.site[0].views > 0)
             {
@@ -23110,7 +23627,7 @@ bool VulkanRenderer::EnsureSSRPipelines()
         }
         // The GPU foliage's twin (step 8): position + normal and the plant's 16-byte pose at location 3.
         const VkVertexInputBindingDescription fbinds[2] = { ibinds[0], { 1, 16, VK_VERTEX_INPUT_RATE_INSTANCE } };
-        const VkVertexInputAttributeDescription fattrs[3] = { iattrs[0], iattrs[1], { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };
+        const VkVertexInputAttributeDescription fattrs[3] = { iattrs[0], iattrs[1], { 3, 1, VK_FORMAT_R32G32_UINT, 0 } };
         if (foliage)
         {
             vi.vertexBindingDescriptionCount   = 2; vi.pVertexBindingDescriptions   = fbinds;
@@ -23755,7 +24272,7 @@ void VulkanRenderer::createSkinnedPipeline()
             const VkVertexInputBindingDescription vb[3] = {
                 { 0, 32u, VK_VERTEX_INPUT_RATE_VERTEX }, { 1, 16u, VK_VERTEX_INPUT_RATE_VERTEX }, { 2, 16u, VK_VERTEX_INPUT_RATE_VERTEX } };
             const VkVertexInputAttributeDescription va[3] = {
-                { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 },
+                { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 }, { 3, 1, VK_FORMAT_R32G32_UINT, 0 },
                 { 4, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0 } };
             VkPipelineVertexInputStateCreateInfo vvi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
             vvi.vertexBindingDescriptionCount = 3; vvi.pVertexBindingDescriptions = vb;
@@ -23830,7 +24347,7 @@ void VulkanRenderer::createSkinnedPipeline()
         { 0, 0, VK_FORMAT_R32G32B32_SFLOAT,    0  },   // aPos
         { 1, 0, VK_FORMAT_R32G32B32_SFLOAT,    12 },   // aNormal
         { 2, 0, VK_FORMAT_R32G32_SFLOAT,       24 },   // aUV
-        { 3, 1, VK_FORMAT_R32G32B32A32_UINT,   0  },   // aBoneIds
+        { 3, 1, VK_FORMAT_R32G32_UINT,   0  },   // aBoneIds
         { 4, 2, VK_FORMAT_R32G32B32A32_SFLOAT, 0  },   // aBoneWgts
     };
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };

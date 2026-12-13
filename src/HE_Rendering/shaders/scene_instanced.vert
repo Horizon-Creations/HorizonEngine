@@ -26,6 +26,13 @@ layout(location = 10) in vec4 iModel3;
 layout(location = 0) out vec3 vWorldPos;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec2 vUV;
+#ifdef HE_VIS
+// The visibility ID pass (gpu-driven step 13, -DHE_VIS): the cluster draw's command index + 1, from the slot's row and the
+// instance's ordinal (gl_InstanceIndex is the cull's fixed slot views * instances + object).
+layout(location = 3) flat out uint vCmd;
+layout(push_constant) uniform VisPC { uint row; uint instBase; } visPc;
+layout(std430, set = 2, binding = 6) readonly buffer VisOrd { uint ord[]; } visOrd;
+#endif
 
 void main()
 {
@@ -35,4 +42,7 @@ void main()
     vNormal     = mat3(model) * aNormal;
     vUV         = aUV;
     gl_Position = mvp * vec4(aPos, 1.0);
+#ifdef HE_VIS
+    vCmd = visPc.row + visOrd.ord[uint(gl_InstanceIndex) - visPc.instBase] + 1u;
+#endif
 }

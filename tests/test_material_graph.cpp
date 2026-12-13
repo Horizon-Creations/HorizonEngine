@@ -10065,7 +10065,7 @@ TEST_CASE("Shadow mask variant: a masked material's fragment up to its mask test
 }
 #endif
 
-TEST_CASE("Visibility resolve variant: a G-buffer fragment rebuilt from the visibility ID, for Metal")
+TEST_CASE("Visibility resolve variant: a G-buffer fragment rebuilt from the visibility ID, for Metal and Vulkan")
 {
 	MaterialGraph g;
 	const int out = g.addNode(MatNodeType::Output);
@@ -10086,6 +10086,12 @@ TEST_CASE("Visibility resolve variant: a G-buffer fragment rebuilt from the visi
 	CHECK(msl.source.find("quad_broadcast") != std::string::npos);
 	CHECK(msl.source.find("[[texture(32)]]") != std::string::npos);  // the ID
 	CHECK(msl.source.find("[[buffer(26)]]") != std::string::npos);   // HeVisR
+	// Vulkan's form (set 2, the ID as {command + 1, primitive}) compiles to SPIR-V with the quad swaps.
+	const std::string vk = HE::MaterialShaderLibrary::visibilitySource(gen.glslGBuffer, /*vulkan=*/true);
+	REQUIRE_FALSE(vk.empty());
+	CHECK(vk.find("usampler2D heVisId") != std::string::npos);
+	const auto& spv = lib.fragment(std::hash<std::string>{}(vk), vk, HE::MaterialShaderLibrary::Backend::SpirV);
+	CHECK_MESSAGE(spv.ok, spv.log);
 	// A source without the six varyings is not one it knows.
 	CHECK(HE::MaterialShaderLibrary::visibilitySource("#version 450\nvoid main() {\n}\n").empty());
 }

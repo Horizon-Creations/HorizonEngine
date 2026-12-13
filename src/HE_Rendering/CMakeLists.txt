@@ -208,7 +208,8 @@ if(HE_VULKAN_ENABLED)
                       skinned.vert
                       ui.vert ui.frag
                       world_preview.vert world_preview_skinned.vert world_preview.frag
-                      fsr1_easu.frag fsr1_rcas.frag)
+                      fsr1_easu.frag fsr1_rcas.frag
+                      vis_id.frag vis_resolve.frag vis_classify.comp vis_tile.vert)
             set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
             set(dst "${HE_SHADER_OUT_DIR}/${stage}.spv")
             # FSR 1's two passes #include AMD's headers from vendor/fidelityfx-fsr1 (the same files he_fsr1 embeds).
@@ -224,8 +225,9 @@ if(HE_VULKAN_ENABLED)
                 continue()
             endif()
             # The *_hw.comp kernels use GL_EXT_ray_query (SPIR-V 1.4+) and need an
-            # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them.
-            if(stage MATCHES "_hw\\.comp$")
+            # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them. The visibility
+            # resolve's quad swaps (subgroup operations) need SPIR-V 1.3 the same way.
+            if(stage MATCHES "_hw\\.comp$" OR stage STREQUAL "vis_resolve.frag")
                 if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
                     add_custom_command(OUTPUT "${dst}"
                         COMMAND ${GLSLC_EXECUTABLE} -V --target-env vulkan1.2 "${src}" -o "${dst}"
@@ -259,6 +261,12 @@ if(HE_VULKAN_ENABLED)
                 DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/foliage_pose.glsl" VERBATIM)
             list(APPEND HE_VULKAN_SPV "${dst}")
         endforeach()
+        # The visibility ID pass's vertex stage (gpu-driven step 13): the instanced scene shader with -DHE_VIS.
+        set(_vis_dst "${HE_SHADER_OUT_DIR}/scene_instanced_vis.vert.spv")
+        add_custom_command(OUTPUT "${_vis_dst}"
+            COMMAND ${GLSLC_EXECUTABLE} ${_fol_v} -DHE_VIS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_instanced.vert" -o "${_vis_dst}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_instanced.vert" VERBATIM)
+        list(APPEND HE_VULKAN_SPV "${_vis_dst}")
         add_custom_target(VulkanShaders DEPENDS ${HE_VULKAN_SPV})
         add_dependencies(RendererVulkan VulkanShaders)
     else()

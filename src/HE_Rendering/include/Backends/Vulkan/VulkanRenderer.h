@@ -2216,6 +2216,7 @@ private:
 		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
 		uint32_t rowTotal = 0, poolCap = 0;        // draws per view; indices the pool holds
 		GiBuffer workBuf, rowBuf;                  // the work list with ordinals; per slot {row, source run}
+		GiBuffer ordBuf, rowStartBuf;              // per prefix object its ordinal, per slot slotRow (the visibility buffer, step 13)
 		GiBuffer counters[2], cmds[2], viewBuf[2], pool[2];
 		VkDescriptorSet set[2] = {};
 		uint64_t serial = ~0ull;              // the recording the draws were selected in
@@ -2244,6 +2245,32 @@ private:
 	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
 	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
 	bool drawClusterInstance(VkCommandBuffer cmd, uint32_t object);
+	// gpu-driven step 13 (HE_VISBUFFER=1): the camera's cluster slots rasterised once into an ID target (RG32Uint {draw command
+	// + 1, primitive} and the depth), then each slot's G-buffer written by a fullscreen resolve that rebuilds the varyings from
+	// the ID (built-in materials: vis_resolve.frag; graph materials: MaterialShaderLibrary::visibilitySource, vulkan form).
+	struct VisVk
+	{
+		VkImage image = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE;
+		VkFramebuffer fb = VK_NULL_HANDLE; uint32_t w = 0, h = 0;
+		VkRenderPass rp = VK_NULL_HANDLE, gbLoadRP = VK_NULL_HANDLE;   // the ID pass; m_gbufferRP with the depth loaded
+		VkDescriptorSetLayout dsl = VK_NULL_HANDLE; VkDescriptorPool pool = VK_NULL_HANDLE; VkDescriptorSet set[2] = {};
+		VkPipelineLayout idPL = VK_NULL_HANDLE, builtinPL = VK_NULL_HANDLE, matPL = VK_NULL_HANDLE, classifyPL = VK_NULL_HANDLE;
+		VkPipeline idPipe = VK_NULL_HANDLE, builtinPipe = VK_NULL_HANDLE, classifyPipe = VK_NULL_HANDLE;
+		GiBuffer targs[2], tiles[2]; uint32_t tileCap = 0;   // per slot its tiles' draw and list (vis_classify.comp)
+		std::unordered_map<uint64_t, VkPipeline> matPipes;   // per G-buffer hash, null = no variant
+		GiBuffer ubo[2]; uint32_t uboUsed = 0, uboStride = 256;
+		std::vector<uint8_t> on;                             // per camera slot: in the ID (drawn by a resolve)
+		uint32_t onCount = 0, drawn = 0;
+		bool failed = false, logged = false;
+	} m_vis;
+	bool visWanted() const;
+	bool ensureVis(uint32_t w, uint32_t h);
+	void destroyVisTargets();
+	void destroyVis();
+	VkPipeline visMaterialPipeline(uint64_t gbHash, const std::string& gbFrag);
+	// Binds the frame's vis set (with a fresh HeVisR entry) at `set` of `layout`; false when the ring is full.
+	bool bindVisSet(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t set, const glm::vec4& color, uint32_t first, uint32_t count,
+	                uint32_t slot = 0);
 	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
 	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
 	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).

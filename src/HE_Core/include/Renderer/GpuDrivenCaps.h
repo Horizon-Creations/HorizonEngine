@@ -22,6 +22,7 @@ struct GpuDrivenCaps
 	bool     bindless           = false;  // descriptor indexing / argument buffers tier 2 / SM 6.6 descriptor heap
 	uint32_t bindlessTextures   = 0;      // how many textures one bindless table may hold for a fragment shader (0 = none)
 	bool     meshShader         = false;
+	bool     quadOps            = false;  // quad swaps in the fragment stage: the visibility resolve's per-triangle loop (step 13)
 	bool     unifiedMemory      = false;  // CPU and GPU share one memory (Apple silicon, integrated GPUs)
 	bool     cpuVisibleVram     = false;  // the CPU can write device-local memory directly (ReBAR / unified)
 	uint32_t memoryBudgetMB     = 0;      // what the device wants this process to stay under; 0 = not known

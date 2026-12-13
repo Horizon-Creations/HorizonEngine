@@ -8184,6 +8184,7 @@ void MetalRenderer::Initialize(HE::Window* window)
 			if (m_bindlessMaterials) HE_LOG_INFO(RHI, "%s", "MetalRenderer: bindless material textures on (HE_BINDLESS_MATERIALS=1)");
 		}
 		g.meshShader         = metal3;
+		g.quadOps            = [device supportsFamily:MTLGPUFamilyApple7] || [device supportsFamily:MTLGPUFamilyMac2];   // quad_broadcast
 		g.unifiedMemory      = [device hasUnifiedMemory];
 		g.cpuVisibleVram     = g.unifiedMemory;
 		g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);

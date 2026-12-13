@@ -328,8 +328,9 @@ public:
     // globals that a new main() rebuilds from the pixel's ID (heVisId, binding 70 → texture 32) and the cluster arena
     // (bindings 71..75 → buffers 21..25, HeVisR at 76 → buffer 26), then the material's own main runs, once per distinct
     // triangle of the 2x2 quad so its derivatives are one triangle's plane; pixels of other slots are discarded after it
-    // (their quad neighbours still take derivatives). Empty for a source it cannot rewrite.
-    static std::string visibilitySource(const std::string& gbufferGlsl);
+    // (their quad neighbours still take derivatives). Empty for a source it cannot rewrite. `vulkan`: the ID is two uints
+    // (cluster draw command + 1, primitive) read from set 2 (VulkanRenderer's visibility set), see the source.
+    static std::string visibilitySource(const std::string& gbufferGlsl, bool vulkan = false);
     static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
     static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
     static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table
