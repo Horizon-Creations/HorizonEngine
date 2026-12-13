@@ -1,0 +1,230 @@
+#include "HorizonRendering/ShadowCache.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace HE {
+namespace {
+
+uint64_t mix(uint64_t h, const void* p, size_t n)   // FNV-1a
+{
+    const unsigned char* b = static_cast<const unsigned char*>(p);
+    for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+template <class T> uint64_t mixv(uint64_t h, const T& v) { return mix(h, &v, sizeof(v)); }
+
+// The same cascade but moved: everything but the projected origin agrees (light direction, extent, depth anchor).
+bool sameBasis(const glm::mat4& a, const glm::mat4& b)
+{
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r)
+        {
+            if (c == 3 && r < 2) continue;
+            const float x = a[c][r], y = b[c][r];
+            if (std::fabs(x - y) > 1e-5f * std::max(1.0f, std::max(std::fabs(x), std::fabs(y)))) return false;
+        }
+    return true;
+}
+
+ShadowPageCache::Rect toPages(int res, float x0, float y0, float x1, float y1)
+{
+    const int P = ShadowPageCache::kPage;
+    ShadowPageCache::Rect r;
+    r.x0 = std::clamp(static_cast<int>(std::floor(x0 / P)) * P, 0, res);
+    r.y0 = std::clamp(static_cast<int>(std::floor(y0 / P)) * P, 0, res);
+    r.x1 = std::clamp(static_cast<int>(std::ceil(x1 / P)) * P, 0, res);
+    r.y1 = std::clamp(static_cast<int>(std::ceil(y1 / P)) * P, 0, res);
+    return r;
+}
+
+bool overlaps(const ShadowPageCache::Rect& a, const ShadowPageCache::Rect& b)
+{
+    return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+}
+
+} // namespace
+
+void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch)
+{
+    const int n = std::clamp(shadow.enabled ? shadow.cascadeCount : 0, 0, ShadowData::kMaxCascades);
+    const bool fresh = !m_valid || n != m_count || res != m_res || epoch != m_epoch;
+    m_count = n; m_res = res; m_epoch = epoch; m_valid = n > 0;
+    for (int c = 0; c < n; ++c)
+    {
+        Cascade& o = m_out[c];
+        o = Cascade{};
+        const glm::mat4& vp = shadow.cascadeViewProj[c];
+        if (fresh || !sameBasis(vp, m_vp[c])) o.full = true;
+        else
+        {
+            // The texel grid is world-anchored (cascadeTexelSnapOffset), so the origin moved by whole texels.
+            const float half = 0.5f * static_cast<float>(res);
+            const float fx = (vp[3][0] - m_vp[c][3][0]) * half, fy = -(vp[3][1] - m_vp[c][3][1]) * half;
+            o.shiftX = static_cast<int>(std::lround(fx));
+            o.shiftY = static_cast<int>(std::lround(fy));
+            if (std::fabs(fx - o.shiftX) > 0.05f || std::fabs(fy - o.shiftY) > 0.05f
+                || std::abs(o.shiftX) >= res || std::abs(o.shiftY) >= res)
+                o.full = true;
+            else
+            {
+                // What the move uncovered: a column band and a row band.
+                if (o.shiftX > 0) markRect(c, toPages(res, 0.0f, 0.0f, float(o.shiftX), float(res)), true);
+                if (o.shiftX < 0) markRect(c, toPages(res, float(res + o.shiftX), 0.0f, float(res), float(res)), true);
+                if (o.shiftY > 0) markRect(c, toPages(res, 0.0f, 0.0f, float(res), float(o.shiftY)), true);
+                if (o.shiftY < 0) markRect(c, toPages(res, 0.0f, float(res + o.shiftY), float(res), float(res)), true);
+            }
+        }
+        if (o.full) { o.fullStatic = true; o.shiftX = o.shiftY = 0; }
+        m_vp[c] = vp;
+    }
+    for (int c = n; c < ShadowData::kMaxCascades; ++c) m_out[c] = Cascade{};
+}
+
+void ShadowPageCache::markRect(int c, Rect r, bool staticToo)
+{
+    Cascade& o = m_out[c];
+    if (r.x0 >= r.x1 || r.y0 >= r.y1) return;
+    // Overlapping rects become one (no texel drawn twice).
+    auto add = [](std::vector<Rect>& list, Rect q)
+    {
+        for (size_t i = 0; i < list.size();)
+            if (overlaps(list[i], q))
+            {
+                const Rect e = list[i];
+                q = { std::min(q.x0, e.x0), std::min(q.y0, e.y0), std::max(q.x1, e.x1), std::max(q.y1, e.y1) };
+                list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
+                i = 0;
+            }
+            else ++i;
+        list.push_back(q);
+    };
+    if (!o.full) add(o.rects, r);
+    if (staticToo && !o.fullStatic) add(o.staticRects, r);
+}
+
+void ShadowPageCache::mark(const AABB& box, bool staticToo)
+{
+    if (!m_valid) return;
+    const float res = static_cast<float>(m_res);
+    for (int c = 0; c < m_count; ++c)
+    {
+        if (m_out[c].full && (m_out[c].fullStatic || !staticToo)) continue;
+        if (!box.isValid()) { m_out[c].full = true; m_out[c].fullStatic |= staticToo; continue; }
+        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+        for (int k = 0; k < 8; ++k)
+        {
+            const glm::vec3 p((k & 1) ? box.max.x : box.min.x, (k & 2) ? box.max.y : box.min.y, (k & 4) ? box.max.z : box.min.z);
+            const glm::vec4 q = m_vp[c] * glm::vec4(p, 1.0f);   // orthographic: w = 1
+            const float tx = (q.x + 1.0f) * 0.5f * res, ty = (1.0f - q.y) * 0.5f * res;
+            x0 = std::min(x0, tx); x1 = std::max(x1, tx); y0 = std::min(y0, ty); y1 = std::max(y1, ty);
+        }
+        if (x1 < 0.0f || y1 < 0.0f || x0 > res || y0 > res) continue;
+        markRect(c, toPages(m_res, x0 - 1.0f, y0 - 1.0f, x1 + 1.0f, y1 + 1.0f), staticToo);   // a texel for the raster's rounding
+    }
+}
+
+void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
+{
+    std::unordered_map<uint64_t, Entry> now;
+    now.reserve(objects.size());
+    uint32_t lastEntity = ~0u, ordinal = 0;
+    for (const RenderObject& o : objects)
+    {
+        ordinal = o.entityId == lastEntity ? ordinal + 1 : 0;
+        lastEntity = o.entityId;
+        if (!o.castsShadow) continue;
+        uint64_t h = 1469598103934665603ull;
+        h = mixv(h, o.transform); h = mixv(h, o.worldBounds.min); h = mixv(h, o.worldBounds.max);
+        h = mixv(h, o.meshAssetId); h = mixv(h, o.materialAssetId); h = mixv(h, o.lod); h = mixv(h, o.maskedShadow);
+        h = mixv(h, o.instanceBlock);
+        for (const RenderSection& s : o.sections) { h = mixv(h, s.indexOffset); h = mixv(h, s.indexCount); h = mixv(h, s.materialAssetId); }
+        now[(uint64_t(o.entityId) << 32) | ordinal] = Entry{ h, o.worldBounds };
+    }
+    for (const auto& [k, e] : now)
+    {
+        const auto it = m_objects.find(k);
+        if (it == m_objects.end()) mark(e.box);
+        else if (it->second.hash != e.hash) { mark(it->second.box); mark(e.box); }
+    }
+    for (const auto& [k, e] : m_objects)
+        if (!now.count(k)) mark(e.box);
+    m_objects.swap(now);
+}
+
+void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved)
+{
+    std::unordered_map<uint64_t, Entry> now;
+    for (size_t li = 0; li < layers.size(); ++li)
+    {
+        const FoliageGpuLayer& L = layers[li];
+        if (!L.castsShadow) continue;
+        uint64_t lh = 1469598103934665603ull;
+        lh = mixv(lh, L.parent); lh = mixv(lh, L.levels); lh = mixv(lh, L.store.get());
+        for (int k = 0; k < L.levels && k < FoliageGpuLayer::kLevels; ++k) { lh = mixv(lh, L.mesh[k]); lh = mixv(lh, L.material[k]); }
+        for (const FoliageGpuJob& j : L.jobs)
+        {
+            if (!j.castsShadow) continue;
+            uint64_t h = lh;
+            h = mixv(h, j.count); h = mixv(h, j.level); h = mixv(h, j.levelMask); h = mixv(h, j.keep);
+            const uint64_t key = mixv(mixv(1469598103934665603ull, li), j.first);
+            now[key] = Entry{ h, j.bounds };
+            if (cameraMoved && j.level < 0) { mark(j.bounds, false); continue; }   // its plants pick their levels on the GPU
+            const auto it = m_jobs.find(key);
+            if (it == m_jobs.end()) mark(j.bounds, false);
+            else if (it->second.hash != h) { mark(it->second.box, false); mark(j.bounds, false); }
+        }
+    }
+    for (const auto& [k, e] : m_jobs)
+        if (!now.count(k)) mark(e.box, false);
+    m_jobs.swap(now);
+}
+
+void ShadowPageCache::finish()
+{
+    const int64_t area = int64_t(m_res) * m_res;
+    // Few rects (more become their bounding rect), and one that covers most of the map is the whole map (one clear, one cull).
+    auto settle = [area](std::vector<Rect>& list, bool& full) -> uint32_t
+    {
+        if (!full && list.size() > static_cast<size_t>(kMaxRects))
+        {
+            Rect b = list[0];
+            for (const Rect& r : list) b = { std::min(b.x0, r.x0), std::min(b.y0, r.y0), std::max(b.x1, r.x1), std::max(b.y1, r.y1) };
+            list.assign(1, b);
+        }
+        int64_t covered = 0;
+        for (const Rect& r : list) covered += int64_t(r.x1 - r.x0) * (r.y1 - r.y0);
+        if (!full && covered * 10 >= area * 6) full = true;
+        if (full) { list.clear(); covered = area; }
+        return static_cast<uint32_t>(covered / (int64_t(kPage) * kPage));
+    };
+    for (int c = 0; c < m_count; ++c)
+    {
+        Cascade& o = m_out[c];
+        o.staticPages = settle(o.staticRects, o.fullStatic);
+        if (o.fullStatic) o.full = true;
+        o.pages  = settle(o.rects, o.full);
+        o.render = o.full || !o.rects.empty();
+    }
+}
+
+uint32_t ShadowPageCache::pagesDrawn() const
+{
+    uint32_t n = 0;
+    for (int c = 0; c < m_count; ++c) n += m_out[c].pages;
+    return n;
+}
+
+glm::mat4 ShadowPageCache::cropViewProj(const glm::mat4& vp, int res, const Rect& r)
+{
+    // NDC of the rect (y up): x in [a, b], y in [c, d]; scale and move that range onto [-1, 1].
+    const float s = 2.0f / static_cast<float>(res);
+    const float a = -1.0f + r.x0 * s, b = -1.0f + r.x1 * s;
+    const float d = 1.0f - r.y0 * s, c = 1.0f - r.y1 * s;
+    glm::mat4 m(1.0f);
+    m[0][0] = 2.0f / (b - a); m[3][0] = -(a + b) / (b - a);
+    m[1][1] = 2.0f / (d - c); m[3][1] = -(c + d) / (d - c);
+    return m * vp;
+}
+
+} // namespace HE

@@ -457,6 +457,7 @@ add_library(HorizonRendering SHARED
     src/ClusterArena.cpp
     src/FrustumCuller.cpp
     src/FrameCull.cpp
+    src/ShadowCache.cpp
     src/OcclusionCuller.cpp
     src/RenderSorter.cpp
     src/ScenePick.cpp

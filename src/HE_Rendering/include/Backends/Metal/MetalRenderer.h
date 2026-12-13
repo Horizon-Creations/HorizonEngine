@@ -12,6 +12,7 @@
 #include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
 #include <HorizonRendering/RenderSorter.h>
@@ -867,8 +868,26 @@ private:
 		struct Draw { const GpuMesh* mesh = nullptr; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
 		std::vector<Draw>            draws;
 		int                          gpuView = -1;   // >= 0: a cascade whose static meshes the GPU culls (step 7)
+		// The texels drawn (viewProj is narrowed to them); keep: a kept cascade's rect (step 15), drawn over the rest.
+		int                          vx = 0, vy = 0, vw = 0, vh = 0;
+		bool                         keep = false;
+		// A kept cascade is drawn in two passes: 1 = its static casters into m_shadowStaticTex, 2 = that rect copied into the
+		// cascade, then its moving casters (foliage, skinned) over it. 0 = everything (a local layer, the cache off).
+		int                          pass = 0;
 	};
 	std::vector<ShadowView> m_shadowViews;
+	// Cached sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame): what of them changed,
+	// a scratch layer for moving a kept map, the pipeline that clears a rect of one. m_shadowCacheEpoch: changes that
+	// redraw them all (mesh, material, settings); m_shadowWpo: whether a material's shadow moves its vertices.
+	HE::ShadowPageCache m_shadowCache;
+	void*    m_shadowScratch = nullptr;   // id<MTLTexture>, one cascade layer
+	void*    m_shadowStaticTex = nullptr; // id<MTLTexture> array, the cascades' static casters alone (step 15)
+	void*    m_shadowClearPipeline = nullptr, *m_shadowClearState = nullptr;
+	uint64_t m_shadowCacheEpoch = 0;
+	glm::vec3 m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame (skinned, swaying)
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;
+	void UpdateShadowCache(void* cmdBufPtr);
 	// The GPU cull's per-frame bucket list (step 7): bucket of each static mesh instance (~0 = not the GPU's), one bucket per
 	// mesh, and the instances the CPU still culls and draws (Masked casters, meshes not resident).
 	struct GpuCullBuckets

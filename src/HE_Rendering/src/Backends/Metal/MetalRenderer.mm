@@ -489,6 +489,14 @@ vertex VSOut vertexMainInstanced(uint vid [[vertex_id]],
 	return out;
 }
 
+// A kept cascade's rect cleared before it is drawn again (gpu-driven step 15): one triangle over the viewport, at the far
+// plane, drawn with an always-pass depth test.
+vertex float4 vertexShadowClear(uint vid [[vertex_id]])
+{
+	const float2 p = float2(float((vid << 1) & 2u), float(vid & 2u));
+	return float4(p * 2.0 - 1.0, 1.0, 1.0);
+}
+
 // Depth-only vertex shader for the shadow pass: u.mvp carries lightVP * model.
 vertex float4 vertexShadow(uint vid [[vertex_id]],
                            const device VertexIn* verts [[buffer(0)]],
@@ -8551,6 +8559,11 @@ void MetalRenderer::Shutdown()
 	if (m_sceneDepthState) { CFBridgingRelease(m_sceneDepthState); m_sceneDepthState = nullptr; }
 	if (m_shadowDepthState) { CFBridgingRelease(m_shadowDepthState); m_shadowDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
+	if (m_shadowClearPipeline) { CFBridgingRelease(m_shadowClearPipeline); m_shadowClearPipeline = nullptr; }
+	if (m_shadowClearState)    { CFBridgingRelease(m_shadowClearState);    m_shadowClearState = nullptr; }
+	if (m_shadowScratch)       { CFBridgingRelease(m_shadowScratch);       m_shadowScratch = nullptr; }
+	if (m_shadowStaticTex)     { CFBridgingRelease(m_shadowStaticTex);     m_shadowStaticTex = nullptr; }
+	m_shadowCache.reset();
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
 	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
@@ -9988,6 +10001,16 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLRenderPipelineState> pso = [device newRenderPipelineStateWithDescriptor:desc error:&error];
 		if (pso) m_shadowPipeline = (void*)CFBridgingRetain(pso);
 		else     HE_LOG_ERROR(RHI, "%s", "MetalRenderer: shadow pipeline creation failed");
+		// Step 15: the rect clear of a kept cascade. Optional: without it every cascade is drawn whole every frame.
+		desc.vertexFunction = [lib newFunctionWithName:@"vertexShadowClear"];
+		if (id<MTLRenderPipelineState> cp = [device newRenderPipelineStateWithDescriptor:desc error:&error])
+		{
+			MTLDepthStencilDescriptor* cd = [[MTLDepthStencilDescriptor alloc] init];
+			cd.depthCompareFunction = MTLCompareFunctionAlways;
+			cd.depthWriteEnabled    = YES;
+			m_shadowClearPipeline = (void*)CFBridgingRetain(cp);
+			m_shadowClearState    = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:cd]);
+		}
 
 		// Instanced twin (vertexShadowInstanced, same depth-only descriptor).
 		// Optional: without it every same-mesh run draws through the loop.
@@ -10158,6 +10181,116 @@ static std::array<bool, HE::kMaxLightWindow> GiMaskedLocalSlots(const RenderWorl
 	return masked;
 }
 
+// Step 15: what of the kept sun cascades changes this frame (ShadowPageCache), and the kept maps moved along with their
+// cascades. The epoch folds what redraws them all; the boxes drawn anew every frame are the skinned casters and what a
+// material sways in the shadow (a foliage layer, a Masked caster), at this frame's and last frame's place.
+void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
+{
+	HE_PROFILE_SCOPE_N("Metal::ShadowCache");
+	static const bool gpuCull = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+	{
+		id<MTLTexture> live = (__bridge id<MTLTexture>)m_shadowDepthTex;
+		id<MTLTexture> st   = (__bridge id<MTLTexture>)m_shadowStaticTex;
+		if (!st || st.width != live.width || st.arrayLength != live.arrayLength)
+		{
+			if (m_shadowStaticTex) RetireTexture(m_shadowStaticTex);
+			MTLTextureDescriptor* td = [MTLTextureDescriptor new];
+			td.textureType = MTLTextureType2DArray; td.pixelFormat = live.pixelFormat;
+			td.width = live.width; td.height = live.height; td.arrayLength = live.arrayLength;
+			td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate;
+			m_shadowStaticTex = (void*)CFBridgingRetain([(__bridge id<MTLDevice>)m_device newTextureWithDescriptor:td]);
+		}
+	}
+	uint64_t epoch = 1469598103934665603ull;
+	auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+	fold(static_cast<uint64_t>(m_shadowSize)); fold(reinterpret_cast<uintptr_t>(m_shadowDepthTex));
+	fold(m_shadowCacheEpoch); fold(gpuCull); fold(m_fol.active); fold(static_cast<bool>(m_landscapeProvider));
+	fold(reinterpret_cast<uintptr_t>(m_world)); fold(reinterpret_cast<uintptr_t>(m_shadowStaticTex));
+	// The tile landscape: a new world, edited or streamed tiles. shortcut: its patches' level follows the camera and a kept
+	// map keeps the level it was drawn with (the ground's own shadow on itself), until something else redraws those pages.
+	if (m_landscape.ready()) { const MetalLandscape::Stats& ls = m_landscape.stats(); fold(ls.uploads); fold(ls.tableUpdates); fold(ls.generations); }
+	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch);
+	m_shadowCache.trackObjects(m_renderWorld.objects);
+	const glm::vec3 cam = m_renderWorld.camera.position;
+	const bool moved = cam != m_shadowCacheCam;
+	m_shadowCacheCam = cam;
+	static const std::vector<FoliageGpuLayer> noLayers;
+	m_shadowCache.trackFoliage(m_fol.active ? m_renderWorld.foliageGpu : noLayers, moved);
+
+	auto sways = [this](const HE::UUID& id) -> bool
+	{
+#if defined(HE_HAVE_SHADERC)
+		if (id == HE::UUID{}) return false;
+		auto [it, fresh] = m_shadowWpo.try_emplace(id, false);
+		if (fresh) { uint64_t key; std::string frag, vert; it->second = ResolveMaterialShaderGB(id, key, frag, vert) && !vert.empty(); }
+		return it->second;
+#else
+		(void)id; return false;
+#endif
+	};
+	std::vector<std::pair<HE::AABB, bool>> movers;   // box, also in the static map
+	for (const SkinGpu::Item& it : m_skin.items) movers.push_back({ it.bounds, false });
+	if (m_fol.active)
+		for (const FoliageGpuLayer& L : m_renderWorld.foliageGpu)
+		{
+			bool any = false;
+			for (int k = 0; k < L.levels && k < FoliageGpuLayer::kLevels && !any; ++k) any = sways(L.material[k]);
+			if (any && L.castsShadow)
+				for (const FoliageGpuJob& j : L.jobs) if (j.castsShadow) movers.push_back({ j.bounds, false });
+		}
+	for (const RenderObject& o : m_renderWorld.objects)
+		if (o.castsShadow && o.maskedShadow && sways(o.materialAssetId)) movers.push_back({ o.worldBounds, true });
+	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
+	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
+	m_shadowMovers.swap(movers);
+	m_shadowCache.finish();
+
+	// The kept maps follow their cascades: what stays in view moves by whole texels (through the scratch layer, a copy
+	// may not overlap itself), what came into view is among the rects drawn next.
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	id<MTLTexture> layers = (__bridge id<MTLTexture>)m_shadowDepthTex;
+	for (int c = 0; c < m_shadowCache.cascades(); ++c)
+	{
+		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+		if (k.full || (k.shiftX == 0 && k.shiftY == 0)) continue;
+		const int res = m_shadowSize;
+		if (!m_shadowScratch || (int)((__bridge id<MTLTexture>)m_shadowScratch).width != res)
+		{
+			if (m_shadowScratch) RetireTexture(m_shadowScratch);
+			MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:kDepthFormat width:(NSUInteger)res
+			                                                                             height:(NSUInteger)res mipmapped:NO];
+			td.usage = MTLTextureUsageRenderTarget;
+			td.storageMode = MTLStorageModePrivate;
+			m_shadowScratch = (void*)CFBridgingRetain([(__bridge id<MTLDevice>)m_device newTextureWithDescriptor:td]);
+		}
+		id<MTLTexture> scratch = (__bridge id<MTLTexture>)m_shadowScratch;
+		const int sx0 = std::max(0, -k.shiftX), sy0 = std::max(0, -k.shiftY);
+		const int w = res - std::abs(k.shiftX), h = res - std::abs(k.shiftY);
+		const MTLOrigin dst = MTLOriginMake((NSUInteger)(sx0 + k.shiftX), (NSUInteger)(sy0 + k.shiftY), 0);
+		const MTLSize   sz  = MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1);
+		// One encoder per copy: the second reads what the first wrote (the scratch), in order.
+		for (id<MTLTexture> map : { layers, (__bridge id<MTLTexture>)m_shadowStaticTex })
+		{
+			id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+			[blit copyFromTexture:map sourceSlice:(NSUInteger)c sourceLevel:0 sourceOrigin:MTLOriginMake((NSUInteger)sx0, (NSUInteger)sy0, 0)
+			           sourceSize:sz toTexture:scratch destinationSlice:0 destinationLevel:0 destinationOrigin:dst];
+			[blit endEncoding];
+			blit = [cmdBuf blitCommandEncoder];
+			[blit copyFromTexture:scratch sourceSlice:0 sourceLevel:0 sourceOrigin:dst sourceSize:sz
+			            toTexture:map destinationSlice:(NSUInteger)c destinationLevel:0 destinationOrigin:dst];
+			[blit endEncoding];
+		}
+	}
+	static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+	static uint64_t frames = 0;
+	if (log && (frames++ % 60 == 0 || m_shadowCache.pagesDrawn() > 0))
+		HE_LOG_INFO(RHI, "MetalRenderer: shadow cache frame %llu: %u pages drawn, %u static (cascade 0: %u, 1: %u, 2: %u), shift %d,%d",
+		            static_cast<unsigned long long>(frames), m_shadowCache.pagesDrawn(),
+		            m_shadowCache.cascade(0).staticPages + m_shadowCache.cascade(1).staticPages + m_shadowCache.cascade(2).staticPages,
+		            m_shadowCache.cascade(0).pages,
+		            m_shadowCache.cascade(1).pages, m_shadowCache.cascade(2).pages, m_shadowCache.cascade(0).shiftX, m_shadowCache.cascade(0).shiftY);
+}
+
 void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 {
 	if (!m_world || !m_shadowPipeline || !m_shadowDepthTex) return;
@@ -10204,12 +10337,29 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				skipLocal[static_cast<size_t>(ld.shadowLayer + f)] = true;
 		}
 	}
-	// (csm, layer) of every view that is rendered: the cascades, then the local layers.
-	std::vector<std::pair<bool, int>> viewSrc;
-	viewSrc.reserve(static_cast<size_t>(cascades + localLayers));
-	for (int c = 0; c < cascades; ++c) viewSrc.emplace_back(true, c);
+	// Step 15: the sun's cascades are kept from frame to frame; only what moved into them or changed under them is drawn
+	// again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md). HE_SHADOW_CACHE=0: all of them, always.
+	static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+	const bool cacheOn = cacheWanted && cascades > 0 && m_shadowClearPipeline;
+	if (!cacheOn) m_shadowCache.reset();
+	else UpdateShadowCache(cmdBufPtr);
+
+	// (csm, layer, rect) of every view that is rendered: the cascades (a kept one: each rect it draws again, -1 = whole),
+	// then the local layers.
+	struct ViewSrc { bool csm; int layer; int rect; int pass; };
+	std::vector<ViewSrc> viewSrc;
+	viewSrc.reserve(static_cast<size_t>(cascades * 2 + localLayers));
+	for (int c = 0; c < cascades; ++c)
+	{
+		if (!cacheOn) { viewSrc.push_back({ true, c, -1, 0 }); continue; }
+		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+		if (k.fullStatic) viewSrc.push_back({ true, c, -1, 1 });
+		else for (size_t r = 0; r < k.staticRects.size(); ++r) viewSrc.push_back({ true, c, static_cast<int>(r), 1 });
+		if (k.full) viewSrc.push_back({ true, c, -1, 2 });
+		else for (size_t r = 0; r < k.rects.size(); ++r) viewSrc.push_back({ true, c, static_cast<int>(r), 2 });
+	}
 	for (int l = 0; l < localLayers; ++l)
-		if (!skipLocal[static_cast<size_t>(l)]) viewSrc.emplace_back(false, l);
+		if (!skipLocal[static_cast<size_t>(l)]) viewSrc.push_back({ false, l, -1, 0 });
 	const int totalViews  = static_cast<int>(viewSrc.size());
 	if (totalViews == 0) return;
 
@@ -10244,12 +10394,23 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		for (int v = 0; v < nViews; ++v)
 		{
 			ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
-			const bool csm = viewSrc[static_cast<size_t>(v)].first;
-			const int  l   = viewSrc[static_cast<size_t>(v)].second;
-			sv.target   = csm ? m_shadowDepthTex : m_localShadowTex;
+			const bool csm = viewSrc[static_cast<size_t>(v)].csm;
+			const int  l   = viewSrc[static_cast<size_t>(v)].layer;
+			const int  ri  = viewSrc[static_cast<size_t>(v)].rect;
+			sv.pass     = viewSrc[static_cast<size_t>(v)].pass;
+			sv.target   = sv.pass == 1 ? m_shadowStaticTex : csm ? m_shadowDepthTex : m_localShadowTex;
 			sv.layer    = l;
 			sv.size     = csm ? m_shadowSize : m_localShadowSize;
 			sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[l] : m_renderWorld.shadow.localViewProj[l];
+			sv.vx = 0; sv.vy = 0; sv.vw = sv.size; sv.vh = sv.size; sv.keep = false;
+			if (csm && ri >= 0)
+			{
+				// One rect of a kept cascade: everything narrowed to it (cull, draw), drawn into it, the rest of the map kept.
+				const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(l);
+				const HE::ShadowPageCache::Rect& r = (sv.pass == 1 ? k.staticRects : k.rects)[static_cast<size_t>(ri)];
+				sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, sv.size, r);
+				sv.vx = r.x0; sv.vy = r.y0; sv.vw = r.x1 - r.x0; sv.vh = r.y1 - r.y0; sv.keep = true;
+			}
 			sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
 			sv.batches.useSpans = RenderSorter::instanceSpansEnabled();   // read in place, see MakeMetalGeometryPass
 			sv.batches.maskedApart = maskedApart;
@@ -10383,14 +10544,15 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		for (int v = 0; v < nViews; ++v)
 		{
 			ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
-			const bool ok = gpuCull && (sv.skip == kNoOwnerEntity
+			const bool ok = gpuCull && sv.pass != 2 && (sv.skip == kNoOwnerEntity
 			                || std::find(gpuSkipBlocked.begin(), gpuSkipBlocked.end(), sv.skip) == gpuSkipBlocked.end());
 			sv.gpuView = ok ? gpuViews++ : -1;
 		}
 		auto prepareView = [this, nPrefix](size_t v)
 		{
 			ShadowView& sv = m_shadowViews[v];
-			if (sv.gpuView >= 0)
+			if (sv.pass == 2) sv.visible.assign(m_renderWorld.objects.size(), 0u);   // the moving casters only: no meshes
+			else if (sv.gpuView >= 0)
 			{
 				// The prefix is the kernel's, except the CPU list, tested here with the culler's own frustum and bounds.
 				CullObjects(sv.viewProj, sv.visible, nPrefix);
@@ -10589,10 +10751,19 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			const int       size      = sv.size;
 			const glm::mat4 lightClip = sv.lightClip;
 
+			if (sv.pass == 2)   // the static casters, as kept in their own map
+			{
+				id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
+				const MTLOrigin o = MTLOriginMake((NSUInteger)sv.vx, (NSUInteger)sv.vy, 0);
+				[blit copyFromTexture:(__bridge id<MTLTexture>)m_shadowStaticTex sourceSlice:(NSUInteger)layer sourceLevel:0 sourceOrigin:o
+				           sourceSize:MTLSizeMake((NSUInteger)sv.vw, (NSUInteger)sv.vh, 1)
+				            toTexture:(__bridge id<MTLTexture>)target destinationSlice:(NSUInteger)layer destinationLevel:0 destinationOrigin:o];
+				[blit endEncoding];
+			}
 			MTLRenderPassDescriptor* sp = [MTLRenderPassDescriptor renderPassDescriptor];
 			sp.depthAttachment.texture       = (__bridge id<MTLTexture>)target;
 			sp.depthAttachment.slice         = (NSUInteger)layer;
-			sp.depthAttachment.loadAction    = MTLLoadActionClear;
+			sp.depthAttachment.loadAction    = sv.keep || sv.pass == 2 ? MTLLoadActionLoad : MTLLoadActionClear;
 			sp.depthAttachment.storeAction   = MTLStoreActionStore;
 			sp.depthAttachment.clearDepth    = 1.0;
 			if (viewIdx == 0)              ftAttachStart((__bridge void*)sp, shBase);
@@ -10600,9 +10771,16 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			++viewIdx;
 
 			id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:sp];
+			[enc setViewport:(MTLViewport){ (double)sv.vx, (double)sv.vy, (double)sv.vw, (double)sv.vh, 0.0, 1.0 }];
+			(void)size;
+			if (sv.keep && sv.pass != 2)   // the rect starts empty, the rest of the layer stays as it was
+			{
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowClearPipeline];
+				[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_shadowClearState];
+				[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+			}
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowPipeline];
 			[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_shadowDepthState];   // standard 0..1, not reversed
-			[enc setViewport:(MTLViewport){ 0.0, 0.0, (double)size, (double)size, 0.0, 1.0 }];
 
 			// Same-mesh runs → one instanced draw each; a run of one stays on the
 			// plain pipeline. HE_MTL_INSTANCING=0 is the same A/B switch as the
@@ -10860,7 +11038,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			}
 			// The GPU foliage's plants of this view (step 8): per (layer, level) one indirect draw, its material's cut-out for a
 			// Masked one. shortcut: a local light's own entity (skip) is never the terrain the plants stand on, so none is left out.
-			if (const size_t v = static_cast<size_t>(&sv - m_shadowViews.data()); folShadow && v < m_fol.shadow.views)
+			if (const size_t v = static_cast<size_t>(&sv - m_shadowViews.data()); folShadow && sv.pass != 1 && v < m_fol.shadow.views)
 			{
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
 				const size_t S = m_fol.slots.size();
@@ -10890,7 +11068,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			// Skinned meshes (step 9): their posed vertices (PrepareSkinGpu) through the plain depth pipeline, culled per view by
 			// the pose's box (HE::posedSkinBounds: the mesh's own bounds do not hold the pose). A local light's own entity
 			// casts nothing into its layers, as for the meshes above.
-			if (!m_skin.items.empty())
+			if (sv.pass != 1 && !m_skin.items.empty())
 			{
 				if (boundPipeline != m_shadowPipeline)
 				{
@@ -10945,7 +11123,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
 			// depth in the G-buffer, wrong by metres far from the origin, and that is right now (MetalLandscape::encode, the
 			// camera-relative matrix). Without it: 0 px of self-shadow over Catania 60 km out, looking down and along the ground.
-			EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
+			if (sv.pass != 2) EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
 			[enc endEncoding];
 		};
 
@@ -12785,6 +12963,8 @@ bool MetalRenderer::ResolveMaterialParams(const HE::UUID& materialId,
 void MetalRenderer::InvalidateMaterial(const HE::UUID& materialId)
 {
 	if (materialId == HE::UUID{}) return;
+	++m_shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
+	m_shadowWpo.erase(materialId);
 	if (auto it = m_materialTexCache.find(materialId); it != m_materialTexCache.end())
 	{
 		// In-flight GPU work may still sample it — retire (released a few frames
@@ -12799,6 +12979,7 @@ void MetalRenderer::InvalidateMesh(const HE::UUID& meshId)
 	// Defer to the render loop where the Metal device context is active.
 	if (meshId != HE::UUID{})
 		m_pendingMeshInvalidations.push_back(meshId);
+	++m_shadowCacheEpoch;
 }
 
 void MetalRenderer::InvalidateTexture(const HE::UUID& textureId)
@@ -12806,6 +12987,7 @@ void MetalRenderer::InvalidateTexture(const HE::UUID& textureId)
 	// Same deferral as meshes — the graph-texture cache is keyed by UUID string.
 	if (textureId != HE::UUID{})
 		m_pendingTexInvalidations.push_back(textureId);
+	++m_shadowCacheEpoch;   // a cut-out's mask texture
 }
 
 void MetalRenderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
@@ -16905,6 +17087,8 @@ void MetalRenderer::SetSSAOSettings(const SSAOSettings& s)
 
 void MetalRenderer::SetShadowSettings(const ShadowSettings& s)
 {
+	// (Pushed every frame. The kept cascades need nothing from here: distance, count and lambda move the fit, which the cache
+	// compares itself; the resolution is the texture; the biases are the receiver's.)
 	// The fit parameters go straight to the extractor — every extract() this
 	// frame (shadow pass, GI build, scene) then agrees on the cascade layout.
 	// The resolution is handed over with the size that is ALLOCATED, not the

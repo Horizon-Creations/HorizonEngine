@@ -274,6 +274,7 @@ add_executable(he_tests
     test_meshlet_cull.cpp
     # Cluster LOD DAG: offline build, crack-free cuts, chunk round trip (gpu-driven step 11).
     test_cluster_build.cpp
+    test_shadow_cache.cpp
     # Graph materials (wind) drawn instanced on GL and Metal (Thema 182, 2e).
     test_graph_instancing.cpp
     test_skin_bounds.cpp
@@ -627,6 +628,7 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ClusterArena.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrustumCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrameCull.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ShadowCache.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/OcclusionCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderSorter.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ScenePick.cpp

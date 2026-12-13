@@ -2155,10 +2155,23 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			// moment the caster leaves the camera frustum (the reported "shadows
 			// disappear at certain angles"). The Z range is generous; D32 depth keeps
 			// sub-mm precision over these distances, and the XY snap (crad) is unaffected.
-			const float     backZ = crad + radius;   // radius = whole-scene bounding radius
-			const glm::vec3 cEye  = ccenter - dir * backZ;
-			const glm::mat4 cView = glm::lookAt(cEye, ccenter, up);
-			glm::mat4       cProj = glm::ortho(-crad, crad, -crad, crad, 0.05f, backZ + crad);
+			// The depth basis is anchored, so a kept cascade map (ShadowPageCache, step 15) stays valid while the camera
+			// moves: the eye's distance along the light snaps to half cascade radii, the scene radius (radius = whole-scene
+			// bounding radius) to the same steps, and the view is built from the light's own axes (glm::lookAt of eye and
+			// centre re-normalises their difference, a little differently every frame). The depth range grows by at most
+			// two steps: the biases are fractions of it, so it stays close to what they were tuned with.
+			const float     step    = 0.5f * crad;
+			const float     radiusQ = std::ceil(radius / step) * step;
+			const float     along   = glm::dot(ccenter, dir);
+			const glm::vec3 anchor  = ccenter + dir * (std::round(along / step) * step - along);
+			const float     backZ   = crad + radiusQ + 0.5f * step;
+			const glm::vec3 cEye    = anchor - dir * backZ;
+			glm::mat4 cView(1.0f);
+			cView[0][0] = right.x; cView[1][0] = right.y; cView[2][0] = right.z;
+			cView[0][1] = upL.x;   cView[1][1] = upL.y;   cView[2][1] = upL.z;
+			cView[0][2] = -dir.x;  cView[1][2] = -dir.y;  cView[2][2] = -dir.z;
+			cView[3][0] = -glm::dot(right, cEye); cView[3][1] = -glm::dot(upL, cEye); cView[3][2] = glm::dot(dir, cEye);
+			glm::mat4 cProj = glm::ortho(-crad, crad, -crad, crad, 0.05f, backZ + crad + 0.5f * step);
 
 			// Texel snap in clip space: shift the projection so the (fixed) world origin
 			// lands on a whole shadow texel → the texel grid is world-anchored.
