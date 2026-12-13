@@ -701,6 +701,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			size_t                first = 0;     // slot of keep[0]
 		};
 		std::vector<Block> blocks(nBlocks);
+		const bool loadsInFlight = contentManager && contentManager->asyncInFlightCount() > 0;
 		parallel_for(nBlocks, [&](size_t bi) {
 			Block& blk = blocks[bi];
 			const size_t from = bi * kBlock, to = std::min(ents.size(), from + kBlock);
@@ -710,6 +711,11 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 				const entt::entity e = ents[i];
 				if (!meshView.get<MeshComponent>(e).visible) continue; // hidden (e.g. a preloaded zone)
 				if (active.off(e)) continue;
+				// A mesh still loading (a streamed cell's) draws nothing until it is resident: the placeholder cube is
+				// for a mesh that is not coming. Asked only while some load is in flight (free when nothing streams).
+				if (loadsInFlight)
+					if (const HE::UUID id = meshView.get<MeshComponent>(e).meshAssetId;
+					    id != HE::UUID{} && !contentManager->isLoaded(id) && contentManager->isLoadPending(id)) continue;
 				blk.keep.push_back(static_cast<uint32_t>(i));
 			}
 		}, "ExtractFilter", 1);

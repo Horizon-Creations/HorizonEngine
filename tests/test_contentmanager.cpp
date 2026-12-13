@@ -175,8 +175,14 @@ TEST_CASE("ContentManager: an async mesh arrives parsed and with its materials a
 	ContentManager cm(dir.path.string());
 	cm.scanContentDirectory();
 	HE::UUID got{};
+	const HE::UUID quadId = cm.idForPath("quad.hasset") != HE::UUID{} ? cm.idForPath("quad.hasset") : mesh.id;
+	CHECK_FALSE(cm.isLoadPending(quadId));
 	cm.loadAssetAsync("quad.hasset", [&](HE::UUID u) { got = u; });
+	// On its way until a poll registers it: the extractor draws nothing for it meanwhile, not the placeholder cube.
+	CHECK(cm.isLoadPending(quadId));
 	REQUIRE(pump(cm, [&] { return got != HE::UUID{}; }));
+	CHECK(got == quadId);
+	CHECK_FALSE(cm.isLoadPending(got));
 	// Registered together with what it draws with.
 	CHECK(cm.isLoaded("m.hasset"));
 	CHECK(cm.isLoaded("t.hasset"));

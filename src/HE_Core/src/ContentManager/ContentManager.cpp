@@ -1861,6 +1861,16 @@ bool ContentManager::isAsyncPending(const std::string& relativePath) const
 	return m_pendingPaths.count(relativePath) > 0;
 }
 
+bool ContentManager::isLoadPending(HE::UUID id) const
+{
+	std::string key;
+	if (m_pakResidency.count(id)) key = uuidCoalesceKey("pak://", id);
+	else if (const auto d = m_diskRegistry.find(id); d != m_diskRegistry.end()) key = d->second;
+	else return false;
+	std::unique_lock<std::mutex> lock(m_pendingMutex);
+	return m_pendingPaths.count(key) > 0;
+}
+
 size_t ContentManager::asyncInFlightCount() const
 {
 	std::unique_lock<std::mutex> lock(m_pendingMutex);

@@ -612,6 +612,9 @@ public:
 	std::vector<HE::UUID> pollAsyncResults(size_t maxRegistrations, double budgetMs);
 	// True while a background job for this relative path is in flight.
 	bool isAsyncPending(const std::string& relativePath) const;
+	// Whether an async load of `id` is on its way (a pak entry or a file the content walk knows). For the extractor:
+	// an entity whose mesh is still coming draws nothing, not the placeholder cube of a mesh that is missing.
+	bool isLoadPending(HE::UUID id) const;
 	// How many background loads are in flight right now, across all paths. Cheap
 	// (one lock + a set size) and called once per frame by the profiler: a frame
 	// that hitches while this is non-zero is a streaming stall, not a render cost.

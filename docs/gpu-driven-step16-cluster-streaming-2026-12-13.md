@@ -55,6 +55,27 @@ shows a hole, so the closure is needed).
 | Metal | 28 px > 2, 0 > 32 | 43.56 → 43.67 ms | root page only, 1 wanted, coarser trunks, no holes (`c18/s16a_off_tiny.png`) |
 | Vulkan (MoltenVK) | 73 px > 2, 0 > 32 | 40.50 → 40.39 ms | the same (`c18/v16a_off_tiny.png`) |
 
+**On-demand witness** (four bumped icospheres, 82k-328k triangles, 134 pages, 67.5 MB in all, placed 5-50 m from
+the camera; `HE_PERF_CAM_FLY=0.08 HE_PERF_CAM_STOP=200`, frame 450 after the stop, against `HE_CLUSTER_STREAM=0`):
+
+| Budget | Metal | Vulkan (MoltenVK) |
+|---|---|---|
+| 25 MB | 60 pages resident, 0 evictions, final frame 20 px > 2, 0 > 32 | - |
+| 12 MB | 36 loads, 10 evictions, 59 starved during the fly, 0 wanted after the stop; final frame 311 px > 2, 0 > 32 | the same counts; 337 px > 2, 0 > 32; no "index pool full" |
+
+`Metal::ClusterStream` 0.017 ms average, 0.0023 ms p90, under the 4 ms cap. Mid-flight (frame 170) the images
+differ in grid lines and shadow edges only: the fly is time-based, so the two runs are not at the same camera; no hole
+was seen.
+
+## Streamed cells: no placeholder cube (16f)
+
+An entity whose mesh is still on its way (`ContentManager::isLoadPending`: a pak entry or a known file with an async
+load pending) is left out of the frame by the extractor's filter (`RenderExtractor.cpp`, `extractMeshes`), asked only
+while any load is in flight (`asyncInFlightCount`). The placeholder cube stays for a mesh that is not coming. Game
+witness from step 5 (`gamewit`, a cell of firs): frames 2, 4 and 8 show sky and ground only on Metal and Vulkan, no
+cube (step 5 saw the cube at frame 4); frame 8 on Vulkan and 650 on both show the firs. Test: `test_contentmanager`
+"an async mesh arrives parsed..." checks `isLoadPending` before, during and after the load.
+
 ## Limits
 
 * Pages go by DAG level, and within a level in clusterlod's partition order, which is spatial: a camera 2 m over one
@@ -62,11 +83,10 @@ shows a hole, so the closure is needed).
   the mid levels cover most of the ground at one pixel). Re-sorting each level along a Morton curve needed 63%, so the
   build keeps its order (test "a close-up cut of one corner of a wide mesh needs part of its pages only"). Pages only
   ever need earlier pages (tested), and `loadPage` refuses a cycle of needs instead of recursing.
-* On the GPU, evictions were not seen: the witness has one 2-page mesh. The CPU test covers them.
 
 ## Handoff
 
-- **Topic / step:** 384, step 16 (cluster streaming), parts a-c of e
+- **Topic / step:** 384, step 16 (cluster streaming), parts a, b, c, e, f
 - **Branch / commit:** claude/project-thread-m36wtj @ f2bfcf1b4 (pushed: yes)
 - **Done:** budgeted page pool with GPU feedback on Metal and Vulkan; missing pages draw coarser.
 - **Files touched:** `ClusterMesh.h` (selectedResident, closeResidency), `ClusterArena.h/.cpp` (streaming, tick),
@@ -79,4 +99,6 @@ shows a hole, so the closure is needed).
 - **Pending:** 16d pages from disk (partial reads per page, hash per page, worker decode).
 - **Traps:** `HE_CLUSTER_POOL_MB` is read at the first `ensure()` of each arena; the pools grow by 4 MB steps (min), so
   the log shows 8 MB for a 0.9 MB arena.
-- **Next steps:** 1. 16d. 2. step 17.
+- **Next steps:** 1. 16d (constraints: the pak reader refuses block-framed entries, so own pak entries per page,
+  as the MLOD levels; the ContentManager re-saves CHUNK_CLOD from `a.clusters`; roots ship in the head; old-form test).
+  2. step 17.
