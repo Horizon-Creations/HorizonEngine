@@ -925,7 +925,8 @@ private:
 		// A (layer, level): one indirect draw per view.
 		struct Slot  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
 		struct Layer { void* pose = nullptr; void* levels = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
-		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f }; };
+		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f };
+		               glm::vec4 sph[8] = {}; float pscale = 1.0f; };   // HeFolLayer's sph/pscale (foliageCullKernel)
 		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf).
 		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; };
 		std::vector<Store> stores;                  // a layer's poses on the GPU, uploaded once (held: its address stays its)

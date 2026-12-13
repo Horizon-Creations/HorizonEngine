@@ -677,9 +677,12 @@ kernel void instanceCullKernel(const device HeGpuInstance* inst    [[buffer(0)]]
 // rounds of the group's size. A plant takes the job's level (a whole bucket) or, in a bucket the draw distance or a level
 // boundary cuts through, the level of its own screen size (FoliageExtract's Levels::plain on the same numbers), then the
 // level's thinning (the first keep[level] plants of the bucket). It is appended, its pose as it is, to the list of every
-// view the job is visible in (viewMask, the CPU's box test), at (view, slot = layer's first + level): args are five uints
-// per (view, slot), {indexCount, instanceCount, indexStart, baseVertex, baseInstance}, baseInstance the slot's place.
-struct HeFolLayer { float4x4 parent; float4 cam; float4 lod; float4 from0; float4 from1; uint slot0, pad0, pad1, pad2; };
+// view the job is visible in (viewMask, the CPU's box test) whose planes the plant's own sphere meets, at (view, slot =
+// layer's first + level): args are five uints per (view, slot), {indexCount, instanceCount, indexStart, baseVertex,
+// baseInstance}, baseInstance the slot's place. sph[level]: the level mesh's bounding sphere in its own space (w < 0:
+// unknown bounds, no plant test); pscale: the parent's largest axis scale (< 0: the plant test is off).
+struct HeFolLayer { float4x4 parent; float4 cam; float4 lod; float4 from0; float4 from1; uint slot0; float pscale; uint pad1, pad2;
+                    float4 sph[8]; };
 struct HeFolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
 struct HeFolDims  { uint views; uint slots; uint jobBase; uint pad; };
 kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
@@ -690,6 +693,7 @@ kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
                               device uint4*          out      [[buffer(5)]],
                               constant HeFolDims&    d        [[buffer(6)]],
                               device uchar*          was      [[buffer(7)]],
+                              const device float4*   planes   [[buffer(8)]],
                               uint tg     [[threadgroup_position_in_grid]],
                               uint tid    [[thread_index_in_threadgroup]],
                               uint tgSize [[threads_per_threadgroup]])
@@ -734,9 +738,19 @@ kernel void foliageCullKernel(const device uint4*    pose     [[buffer(0)]],
 			}
 			if (ok && j >= J.keep[level]) ok = false;
 		}
+		// The plant's own sphere (its level mesh's, posed, plus FoliageExtract's wind reserve of 0.5 in the terrain's units).
+		float3 sc = float3(0.0); float sr = -1.0;
+		if (ok && L.pscale >= 0.0 && L.sph[level].w >= 0.0)
+		{
+			const float4 sp = L.sph[level];
+			sc = (L.parent * (heFolLocal(p) * float4(sp.xyz, 1.0))).xyz;
+			sr = (sp.w * fabs(float(as_type<half>(ushort(p.w >> 16)))) + 0.5) * L.pscale;
+		}
 		for (uint v = 0; v < d.views; ++v)
 		{
-			const uint key = (ok && ((mask >> v) & 1u) != 0u) ? v * d.slots + L.slot0 + uint(level) : 0xFFFFFFFFu;
+			bool in = ok && ((mask >> v) & 1u) != 0u;
+			for (uint q = 0; q < 6u && in && sr >= 0.0; ++q) in = dot(planes[v * 6u + q].xyz, sc) + planes[v * 6u + q].w >= -sr;
+			const uint key = in ? v * d.slots + L.slot0 + uint(level) : 0xFFFFFFFFu;
 			bool pending = key != 0xFFFFFFFFu;
 			while (simd_any(pending))   // instanceCullKernel's append: one atomic per key and SIMD group
 			{
@@ -23607,9 +23621,13 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 		L.lod   = glm::vec4(rec.refScale, rec.parentYScale, float(rec.levels), rec.hysteresis);
 		L.from0 = glm::vec4(rec.from[0], rec.from[1], rec.from[2], rec.from[3]);
 		L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
+		L.pscale = std::max({ glm::length(glm::vec3(rec.parent[0])), glm::length(glm::vec3(rec.parent[1])),
+		                      glm::length(glm::vec3(rec.parent[2])) });
 		for (int k = 0; k < rec.levels; ++k)
 		{
 			const GpuMesh* gm = ResolveMesh(rec.mesh[k]);
+			const HE::AABB& mb = gm->localBounds;
+			L.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
 			FoliageGpu::Slot s;
 			s.mesh = rec.mesh[k]; s.material = rec.material[k];
 			s.layer = static_cast<uint32_t>(F.layers.size());
@@ -23747,13 +23765,21 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	[ce setBuffer:(__bridge id<MTLBuffer>)maskBuf offset:maskOff atIndex:3];
 	[ce setBuffer:args offset:0 atIndex:4];
 	[ce setBuffer:(__bridge id<MTLBuffer>)lb offset:0 atIndex:5];
-	struct { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0, pad[3]; } gl;
-	static_assert(sizeof(gl) == 144, "HeFolLayer is 144 bytes");
+	struct { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0; float pscale; uint32_t pad[2]; glm::vec4 sph[8]; } gl;
+	static_assert(sizeof(gl) == 272, "HeFolLayer is 272 bytes");
+	// HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone, as before), for A/B.
+	static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
+	std::vector<glm::vec4> planes(size_t(V) * 6);
+	for (uint32_t v = 0; v < V; ++v) for (int q = 0; q < 6; ++q) planes[size_t(v) * 6 + q] = fr[v].planes[q];
+	void* planeBuf = nullptr; size_t planeOff = 0;
+	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)) { [ce endEncoding]; return false; }
+	[ce setBuffer:(__bridge id<MTLBuffer>)planeBuf offset:planeOff atIndex:8];
 	for (const FoliageGpu::Layer& L : F.layers)
 	{
 		if (L.jobCount == 0) continue;
 		gl.parent = L.parent; gl.cam = L.cam; gl.lod = L.lod; gl.from0 = L.from0; gl.from1 = L.from1;
-		gl.slot0 = L.slot0; gl.pad[0] = gl.pad[1] = gl.pad[2] = 0;
+		gl.slot0 = L.slot0; gl.pscale = plantCull ? L.pscale : -1.0f; gl.pad[0] = gl.pad[1] = 0;
+		for (int k = 0; k < 8; ++k) gl.sph[k] = L.sph[k];
 		const struct { uint32_t views, slots, jobBase, pad; } dims{ V, S, L.jobFirst, 0 };
 		[ce setBuffer:(__bridge id<MTLBuffer>)L.pose offset:0 atIndex:0];
 		[ce setBuffer:(__bridge id<MTLBuffer>)L.levels offset:0 atIndex:7];
@@ -23779,28 +23805,37 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 			{
 				const FoliageGpuJob& j = F.jobs[i];
 				if (!mask[i]) continue;
-				uint32_t kept[8] = {};
-				if (j.level >= 0) kept[j.level] = j.keep[j.level];
-				else
-					for (uint32_t p = 0; p < j.count; ++p)
+				for (uint32_t p = 0; p < j.count; ++p)
+				{
+					const glm::mat4& m = (*local)[j.first + p];
+					int level = j.level;
+					if (level < 0)
 					{
-						const glm::mat4& m = (*local)[j.first + p];
 						const glm::vec3 w = glm::vec3(L.parent * m[3]);
 						const float dx = w.x - L.cam.x, dz = w.z - L.cam.z, d2 = dx * dx + dz * dz;
 						if (d2 > L.cam.w) continue;
 						const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
-						int level = 0;
+						level = 0;
 						for (int k = 1; k < levels; ++k)
 						{
 							const float from = k < 4 ? L.from0[k] : L.from1[k - 4];
 							if (from <= seen) level = k;
 							if (std::abs(seen - from) <= L.lod.w) ++held;
 						}
-						kept[level] += p < j.keep[level] ? 1u : 0u;
 					}
-				for (uint32_t v = 0; v < V; ++v)
-					if (mask[i] & (1u << v))
-						for (int k = 0; k < levels; ++k) expect[size_t(v) * S + L.slot0 + k] += kept[k];
+					if (p >= j.keep[level]) continue;
+					const glm::vec4& sp = L.sph[level];
+					const bool test = plantCull && sp.w >= 0.0f;
+					const glm::vec3 c = test ? glm::vec3(L.parent * (m * glm::vec4(glm::vec3(sp), 1.0f))) : glm::vec3(0.0f);
+					const float r = test ? (sp.w * glm::length(glm::vec3(m[1])) + 0.5f) * L.pscale : 0.0f;
+					for (uint32_t v = 0; v < V; ++v)
+					{
+						if (!(mask[i] & (1u << v))) continue;
+						bool in = true;
+						for (int q = 0; q < 6 && in && test; ++q) in = glm::dot(glm::vec3(fr[v].planes[q]), c) + fr[v].planes[q].w >= -r;
+						expect[size_t(v) * S + L.slot0 + level] += in ? 1u : 0u;
+					}
+				}
 			}
 		}
 		const std::string label = timerName;
