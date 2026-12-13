@@ -7204,8 +7204,41 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				col.indices.insert(col.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
 			}
 		};
-		box(0.0f, 1.5f, 0);
-		box(1.5f, 3.0f, 1);
+		// HE_DUMP_SKINDENSE=<rings>: a bumpy tube (rings x 4*rings/3 quads, radius 0.4 m, y 0..3) instead of the two boxes, its
+		// weights blended over y 1.2..1.8 and a cluster DAG built here (gpu-driven step 14's witness: the cut must stay closed
+		// while the bend stretches the blend zone).
+		if (const int rings = std::getenv("HE_DUMP_SKINDENSE") ? std::atoi(std::getenv("HE_DUMP_SKINDENSE")) : 0; rings >= 4)
+		{
+			const int around = rings * 4 / 3;
+			for (int y = 0; y <= rings; ++y)
+				for (int x = 0; x <= around; ++x)
+				{
+					const float fy = float(y) / float(rings), fx = float(x % around) / float(around);
+					const float a = fx * 6.2831853f, py = fy * 3.0f;
+					const float r = 0.4f * (1.0f + 0.06f * std::sin(7.0f * a) * std::cos(11.0f * py));
+					col.vertices.insert(col.vertices.end(), { r * std::cos(a), py, r * std::sin(a) });
+					col.normals.insert(col.normals.end(), { std::cos(a), 0.0f, std::sin(a) });
+					col.uvs.insert(col.uvs.end(), { float(x) / float(around), fy });
+					const float t = std::clamp((py - 1.2f) / 0.6f, 0.0f, 1.0f), w = t * t * (3.0f - 2.0f * t);
+					col.boneIDs.insert(col.boneIDs.end(), { 0u, 1u, 0u, 0u });
+					col.boneWeights.insert(col.boneWeights.end(), { 1.0f - w, w, 0.0f, 0.0f });
+				}
+			const uint32_t row = uint32_t(around + 1);
+			for (uint32_t y = 0; y < uint32_t(rings); ++y)
+				for (uint32_t x = 0; x < uint32_t(around); ++x)
+				{
+					const uint32_t i0 = y * row + x, i1 = i0 + 1, i2 = i0 + row, i3 = i2 + 1;
+					col.indices.insert(col.indices.end(), { i0, i2, i1, i1, i2, i3 });
+				}
+			col.clusters = HE::encodeClusterMesh(ClusterBuild::build(col));
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINDENSE tube, %zu triangles, DAG %zu bytes",
+			            col.indices.size() / 3, col.clusters.size());
+		}
+		else
+		{
+			box(0.0f, 1.5f, 0);
+			box(1.5f, 3.0f, 1);
+		}
 		SkeletonJoint j0; j0.name = "Base"; j0.parent = -1;
 		SkeletonJoint j1; j1.name = "Top";  j1.parent = 0;
 		const glm::mat4 id(1.0f);

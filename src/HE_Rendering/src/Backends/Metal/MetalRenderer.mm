@@ -2040,6 +2040,7 @@ vertex VelOut velocityVertex(uint vid [[vertex_id]],
 vertex VelOut velocityVertexCluster(uint vid [[vertex_id]], uint iid [[instance_id]],
                                     const device VertexIn* verts [[buffer(0)]],
                                     constant VelocityUniforms& u [[buffer(1)]],
+                                    const device VertexIn* prevVerts [[buffer(4)]],
                                     const device HeGpuInstance* inst [[buffer(5)]],
                                     const device uint2* list [[buffer(6)]],
                                     const device HeCluster* cl [[buffer(7)]],
@@ -2049,9 +2050,10 @@ vertex VelOut velocityVertexCluster(uint vid [[vertex_id]], uint iid [[instance_
 	const uint2 e = list[iid];
 	const HeCluster c = cl[e.y];
 	if (vid / 3u >= c.triangles) { o.position = float4(2.0, 2.0, 2.0, 1.0); o.clipNow = o.clipPrev = float4(0.0, 0.0, 0.0, 1.0); return o; }
-	const float4 p = float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0);
-	const float4 w = heInstModel(inst[e.x]) * p;
-	const float4 q = heInstPrevModel(inst[e.x]) * p;
+	// Last frame's vertex: a static mesh's own (buffer 4 is buffer 0), a posed skinned DAG's last pose (step 14).
+	const uint vi = idx[c.firstIndex + vid];
+	const float4 w = heInstModel(inst[e.x]) * float4(float3(verts[vi].position), 1.0);
+	const float4 q = heInstPrevModel(inst[e.x]) * float4(float3(prevVerts[vi].position), 1.0);
 	o.position = u.mvpJitter * w;
 	o.clipNow  = u.mvpNow * w;
 	o.clipPrev = u.mvpPrev * q;
@@ -8482,6 +8484,7 @@ void MetalRenderer::Shutdown()
 	if (m_sceneInstancedPipeline) { CFBridgingRelease(m_sceneInstancedPipeline); m_sceneInstancedPipeline = nullptr; }
 	if (m_sceneBlendPipeline)   { CFBridgingRelease(m_sceneBlendPipeline);   m_sceneBlendPipeline = nullptr; }
 	if (m_skinnedPipeline)      { CFBridgingRelease(m_skinnedPipeline);      m_skinnedPipeline = nullptr; }
+	if (m_skinClusterPipeline)  { CFBridgingRelease(m_skinClusterPipeline);  m_skinClusterPipeline = nullptr; }
 	if (m_particleSimPipeline)  { CFBridgingRelease(m_particleSimPipeline);  m_particleSimPipeline = nullptr; }
 	if (m_particleDrawPipeline) { CFBridgingRelease(m_particleDrawPipeline); m_particleDrawPipeline = nullptr; }
 	if (m_particleBuffer)       { CFBridgingRelease(m_particleBuffer);       m_particleBuffer = nullptr; }
@@ -8495,6 +8498,7 @@ void MetalRenderer::Shutdown()
 	if (m_skinPso) { CFBridgingRelease(m_skinPso); m_skinPso = nullptr; }
 	if (m_skinVelocityPipeline) { CFBridgingRelease(m_skinVelocityPipeline); m_skinVelocityPipeline = nullptr; }
 	m_skin.release();
+	m_skinClu.release();
 	if (m_folShadowPipeline) { CFBridgingRelease(m_folShadowPipeline); m_folShadowPipeline = nullptr; }
 	ReleaseHiZ();
 	if (m_hizCopyPso)   { CFBridgingRelease(m_hizCopyPso);   m_hizCopyPso   = nullptr; }
@@ -9261,6 +9265,11 @@ void MetalRenderer::CreateScenePipeline()
 			throw std::runtime_error(std::string("MetalRenderer: skinned pipeline creation failed: ")
 				+ (error ? [[error localizedDescription] UTF8String] : "unknown"));
 		m_skinnedPipeline = (void*)CFBridgingRetain(skinPso);
+		// Its cluster twin (step 14): a skinned DAG's cut, posed, through the same fragment. Optional: without it every skinned
+		// mesh draws whole.
+		desc.vertexFunction = [lib newFunctionWithName:@"vertexMainCluster"];
+		if (id<MTLRenderPipelineState> cPso = [device newRenderPipelineStateWithDescriptor:desc error:nil])
+			m_skinClusterPipeline = (void*)CFBridgingRetain(cPso);
 
 		// ── HDR tonemap pipeline (RGBA16F scene color → swapchain LDR) ──────
 		NSError* tmError = nil;
@@ -10832,11 +10841,33 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				}
 				id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
 				const Frustum skinFr = Frustum::fromViewProj(sv.viewProj);
+				const SkinClusterGpu& Q = m_skinClu;
+				const uint32_t svIndex = static_cast<uint32_t>(&sv - m_shadowViews.data());
 				for (const SkinGpu::Item& it : m_skin.items)
 				{
 					const SkinnedRenderObject& so = m_renderWorld.skinnedObjects[it.obj];
 					if (!so.castsShadow || (sv.skip != kNoOwnerEntity && so.entityId == sv.skip)) continue;
 					if (it.bounds.isValid() && !skinFr.intersects(it.bounds)) continue;   // the pose's box out of this view
+					uint32_t cluFirst = 0, cluCount = 0;
+					if (Q.shadow.views == m_shadowViews.size() && SkinClusterSlots(Q.shadow, it.obj, cluFirst, cluCount))
+					{
+						// Step 14: the DAG's cut (the camera's metric, this view's frustum), posed.
+						const uint32_t zero = 0;
+						[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_depthClusterPipeline];
+						[enc setVertexBuffer:posed offset:Q.objs[it.obj].outOff atIndex:0];
+						[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+						[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.shadow.list offset:0 atIndex:6];
+						[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+						[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+						[enc setVertexBytes:&sv.lightClip length:sizeof(glm::mat4) atIndex:9];
+						[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:10];
+						[enc setVertexBytes:&zero length:4 atIndex:11];
+						for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+							[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.shadow.args
+							   indirectBufferOffset:(size_t(svIndex) * Q.shadow.slots + k) * 16];
+						[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowPipeline];
+						continue;
+					}
 					UnlitUniforms u;
 					u.mvp = lightClip * so.transform;
 					[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
@@ -10860,6 +10891,13 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			[enc endEncoding];
 		};
 
+		// Step 14: the skinned DAGs' casters, one selection over every view (indexed like m_shadowViews).
+		if (!m_skin.items.empty() && m_skinClu.inst)
+		{
+			std::vector<glm::mat4> skinVps(static_cast<size_t>(nViews));
+			for (int v = 0; v < nViews; ++v) skinVps[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+			SelectSkinClusters((__bridge void*)cmdBuf, m_skinClu.shadow, skinVps, true);
+		}
 		for (int v = 0; v < nViews; ++v)
 			encodeDepthLayer(m_shadowViews[static_cast<size_t>(v)]);
 	}
@@ -11154,7 +11192,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		RetireGIObject(m_giInstanceMeshBuf);   m_giInstanceMeshBuf    = nullptr;
 		m_giMeshResources.clear();
 		m_giUniqueBlas.clear();
-		for (void* b : m_skin.blas) RetireGIObject(b);
+		for (auto& [e, b] : m_skin.blas) { RetireGIObject(b.blas); RetireGIObject(b.scratch); }
 		m_skin.blas.clear();
 		RetireGIObject(m_giSwNodeBuf);     m_giSwNodeBuf     = nullptr;
 		RetireGIObject(m_giSwTriBuf);      m_giSwTriBuf      = nullptr;
@@ -11187,9 +11225,6 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	RetireGIObject(m_giInstanceMeshBuf);     m_giInstanceMeshBuf      = nullptr;
 	m_giMeshResources.clear();
 	m_giUniqueBlas.clear();
-	// Last frame's skinned BLAS go once the frames in flight are done with them (step 9).
-	for (void* b : m_skin.blas) RetireGIObject(b);
-	m_skin.blas.clear();
 	// A tile landscape with no mesh on it is still a scene: its height clipmap is the one instance.
 	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid() && m_skin.items.empty()) return;
 
@@ -11364,10 +11399,12 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			}
 			break;
 		}
-		// Skinned meshes (step 9): a BLAS per object from its posed vertices (PrepareSkinGpu), built this frame in the
-		// encoder below, before the TLAS (a pose is another one every frame; a refit would save the allocation, not the
-		// work). Their vertex address in the mesh-pointer table is absolute: bit 63 of the offset marks the item's index.
-		struct SkinBuild { id<MTLAccelerationStructure> blas; MTLPrimitiveAccelerationStructureDescriptor* desc; id<MTLBuffer> scratch; };
+		// Skinned meshes (step 9): a BLAS per character from its posed vertices (PrepareSkinGpu), kept from frame to frame
+		// and refit to this frame's pose in the encoder below, before the TLAS (a full build of 16 dense characters took
+		// 24 ms a frame, gpu-driven step 14's measurement); built again only for a new character or another mesh. Their
+		// vertex address in the mesh-pointer table is absolute: bit 63 of the offset marks the item's index.
+		struct SkinBuild { id<MTLAccelerationStructure> blas; MTLPrimitiveAccelerationStructureDescriptor* desc; id<MTLBuffer> scratch; bool refit; };
+		++m_skin.blasFrame;
 		std::vector<SkinBuild> skinBuilds;
 		constexpr uint64_t kSkinMark = 1ull << 63;
 		for (size_t k = 0; k < m_skin.items.size(); ++k)
@@ -11386,12 +11423,25 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			geom.opaque             = YES;
 			MTLPrimitiveAccelerationStructureDescriptor* desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
 			desc.geometryDescriptors = @[ geom ];
-			const MTLAccelerationStructureSizes sz = [device accelerationStructureSizesWithDescriptor:desc];
-			id<MTLAccelerationStructure> blas = [device newAccelerationStructureWithSize:sz.accelerationStructureSize];
-			id<MTLBuffer> scratch = [device newBufferWithLength:std::max((NSUInteger)1, sz.buildScratchBufferSize) options:MTLResourceStorageModePrivate];
-			if (!blas || !scratch) continue;
-			skinBuilds.push_back({ blas, desc, scratch });
-			m_skin.blas.push_back((void*)CFBridgingRetain(blas));
+			desc.usage = MTLAccelerationStructureUsageRefit;
+			SkinGpu::Blas& kept = m_skin.blas[so.entityId];
+			const bool refit = kept.blas && kept.tris == geom.triangleCount && kept.frame + 1 == m_skin.blasFrame;
+			if (!refit)
+			{
+				RetireGIObject(kept.blas); RetireGIObject(kept.scratch);   // frames in flight may still trace it
+				const MTLAccelerationStructureSizes sz = [device accelerationStructureSizesWithDescriptor:desc];
+				id<MTLAccelerationStructure> nb = [device newAccelerationStructureWithSize:sz.accelerationStructureSize];
+				id<MTLBuffer> ns = [device newBufferWithLength:std::max<NSUInteger>(1, std::max(sz.buildScratchBufferSize, sz.refitScratchBufferSize))
+				                                       options:MTLResourceStorageModePrivate];
+				kept = SkinGpu::Blas{};
+				if (!nb || !ns) { m_skin.blas.erase(so.entityId); continue; }
+				kept.blas = (void*)CFBridgingRetain(nb);
+				kept.scratch = (void*)CFBridgingRetain(ns);
+				kept.tris = geom.triangleCount;
+			}
+			kept.frame = m_skin.blasFrame;
+			id<MTLAccelerationStructure> blas = (__bridge id<MTLAccelerationStructure>)kept.blas;
+			skinBuilds.push_back({ blas, desc, (__bridge id<MTLBuffer>)kept.scratch, refit });
 			instanceBlasIndex.push_back(static_cast<uint32_t>(uniqueBlas.size()));
 			uniqueBlas.push_back(blas);
 			uniqueMeshBufs.emplace_back(kSkinMark | k, 0);
@@ -11403,6 +11453,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(-1);
 		}
+		// A character no longer traced (gone, hidden, out of the casters) gives its BLAS back.
+		for (auto e = m_skin.blas.begin(); e != m_skin.blas.end();)
+			if (e->second.frame != m_skin.blasFrame) { RetireGIObject(e->second.blas); RetireGIObject(e->second.scratch); e = m_skin.blas.erase(e); }
+			else ++e;
 		if (uniqueBlas.empty()) return;
 
 		const NSUInteger count = (NSUInteger)instanceBlasIndex.size();
@@ -11457,7 +11511,10 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 		id<MTLAccelerationStructureCommandEncoder> enc = [cmdBuf accelerationStructureCommandEncoder];
 		for (const SkinBuild& b : skinBuilds)
-			[enc buildAccelerationStructure:b.blas descriptor:b.desc scratchBuffer:b.scratch scratchBufferOffset:0];
+			if (b.refit)
+				[enc refitAccelerationStructure:b.blas descriptor:b.desc destination:nil scratchBuffer:b.scratch scratchBufferOffset:0];
+			else
+				[enc buildAccelerationStructure:b.blas descriptor:b.desc scratchBuffer:b.scratch scratchBufferOffset:0];
 		// The TLAS build reads every referenced BLAS; Metal does not auto-track
 		// residency through acceleration structures the way it does for directly
 		// bound buffers, so each one must be explicitly declared used.
@@ -11884,9 +11941,27 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 			id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
 			static const RenderSection kWhole;
+			const SkinClusterGpu& Q = m_skinClu;
 			for (const SkinGpu::Item& it : m_skin.items)
 			{
 				const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+				uint32_t cluFirst = 0, cluCount = 0;
+				if (m_giGBufClusterPipeline && SkinClusterSlots(Q.cam, it.obj, cluFirst, cluCount))
+				{
+					// Step 14: the camera's cut of the DAG, posed.
+					[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufClusterPipeline];
+					[genc setVertexBytes:&viewProjRaster length:sizeof(viewProjRaster) atIndex:1];
+					[genc setVertexBuffer:posed offset:Q.objs[it.obj].outOff atIndex:0];
+					[genc setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+					[genc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cam.list offset:0 atIndex:6];
+					[genc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+					[genc setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+					for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+						[genc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.cam.args
+						   indirectBufferOffset:size_t(k) * 16];
+					[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
+					continue;
+				}
 				const GIPosUniformsCPU u{ viewProjRaster * obj.transform, obj.transform };
 				[genc setVertexBuffer:posed offset:it.outOff atIndex:0];
 				[genc setVertexBytes:&u length:sizeof(u) atIndex:1];
@@ -17542,10 +17617,29 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plainPipeline];
 			id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
 			static const RenderSection kWhole;
+			const SkinClusterGpu& Q = m_skinClu;
 			for (const SkinGpu::Item& it : m_skin.items)
 			{
 				const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
 				if (!obj.contributesAO) continue;
+				uint32_t cluFirst = 0, cluCount = 0;
+				if (!mrt && m_ssaoPosClusterPipeline && SkinClusterSlots(Q.cam, it.obj, cluFirst, cluCount))
+				{
+					// Step 14: the camera's cut of the DAG, posed (the MRT form has no cluster twin: classic below).
+					const glm::mat4 pv[2] = { viewProj, view };
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_ssaoPosClusterPipeline];
+					[enc setVertexBytes:pv length:sizeof(pv) atIndex:1];
+					[enc setVertexBuffer:posed offset:Q.objs[it.obj].outOff atIndex:0];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cam.list offset:0 atIndex:6];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+					[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+					for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+						[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.cam.args
+						   indirectBufferOffset:size_t(k) * 16];
+					[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)plainPipeline];
+					continue;
+				}
 				SSAOPosUniforms u;
 				u.mvp       = viewProj * obj.transform;
 				u.modelView = view * obj.transform;
@@ -18367,6 +18461,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityClusterPipeline];
 			[enc setVertexBytes:vu length:sizeof(vu) atIndex:1];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:0];
+			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:4];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cam.list offset:0 atIndex:6];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:7];
@@ -18439,9 +18534,29 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_skinVelocityPipeline];
 		id<MTLBuffer> posed = (__bridge id<MTLBuffer>)SkinOut();
 		static const RenderSection kWhole;
+		const SkinClusterGpu& Q = m_skinClu;
 		for (const SkinGpu::Item& it : m_skin.items)
 		{
 			const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
+			uint32_t cluFirst = 0, cluCount = 0;
+			if (SkinClusterSlots(Q.cam, it.obj, cluFirst, cluCount))
+			{
+				// Step 14: the cut the camera pass drew, this pose against the last one (the run's previous copy).
+				const glm::mat4 vu[3] = { viewProjJit, viewProjClean, m_taaPrevViewProj };
+				const SkinClusterGpu::Obj& qo = Q.objs[it.obj];
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityClusterPipeline];
+				[enc setVertexBytes:vu length:sizeof(vu) atIndex:1];
+				[enc setVertexBuffer:posed offset:qo.outOff atIndex:0];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)qo.prev offset:qo.prevOff atIndex:4];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cam.list offset:0 atIndex:6];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+				for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+					[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.cam.args indirectBufferOffset:size_t(k) * 16];
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_skinVelocityPipeline];
+				continue;
+			}
 			const auto pv = m_skin.prev.find(obj.entityId);
 			const bool known = pv != m_skin.prev.end() && pv->second.verts == it.mesh->vertexCount && pv->second.buf;
 			const VelocityUniformsCPU u{ viewProjJit * obj.transform, viewProjClean * obj.transform,
@@ -19709,6 +19824,34 @@ void MetalRenderer::EncodeSkinnedObjects(void* renderEncoder, const glm::mat4& v
 
 			const MtlIndexRange range = SectionIndexRange(sec, smesh->indexCount);
 			if (range.count == 0) continue;
+			uint32_t cluFirst = 0, cluCount = 0;
+			if (SkinClusterSlots(m_skinClu.cam, objIdx, cluFirst, cluCount))
+			{
+				// Step 14: the section's slot of the DAG's cut (all of them for a whole-mesh draw), posed in PrepareSkinGpu.
+				const SkinClusterGpu& Q = m_skinClu;
+				const uint32_t zero = 0;
+				[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_skinClusterPipeline];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)SkinOut() offset:Q.objs[objIdx].outOff atIndex:0];
+				[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)Q.cam.list offset:0 atIndex:6];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+				[encoder setVertexBytes:&viewProj length:sizeof(viewProj) atIndex:9];
+				[encoder setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:10];
+				[encoder setVertexBytes:&zero length:4 atIndex:11];
+				[encoder setFragmentTexture:(__bridge id<MTLTexture>)texPtr atIndex:0];
+				const uint32_t k0 = obj.sections.empty() ? cluFirst : cluFirst + static_cast<uint32_t>(s);
+				const uint32_t k1 = obj.sections.empty() ? cluFirst + cluCount : std::min(k0 + 1, cluFirst + cluCount);
+				for (uint32_t k = k0; k < k1; ++k)
+				{
+					[encoder drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.cam.args
+					   indirectBufferOffset:size_t(k) * 16];
+					++m_counters.draws;
+				}
+				[encoder setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_skinnedPipeline];
+				continue;
+			}
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->vertexBuf  offset:0 atIndex:0];
 			[encoder setVertexBytes:&u length:sizeof(u) atIndex:1];
 			[encoder setVertexBuffer:(__bridge id<MTLBuffer>)smesh->boneIdBuf  offset:0 atIndex:2];
@@ -22974,8 +23117,6 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
                                    const std::vector<glm::mat4>& cullVps, bool shadow)
 {
 	static const bool wanted = [] { const char* e = std::getenv("HE_CLUSTER_LOD"); return e && *e == '1'; }();
-	static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
-	static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
 	ClusterGpu& C = m_clu;
 	if (S.args) { CFBridgingRelease(S.args); S.args = nullptr; }
 	const uint32_t V = static_cast<uint32_t>(cullVps.size());
@@ -23027,32 +23168,7 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 					S.slotMat[T.slotBase[b] + k] = k < rep.sections.size() && rep.sections[k].materialAssetId != HE::UUID{}
 						? rep.sections[k].materialAssetId : rep.materialAssetId;
 			}
-		S.workCount = static_cast<uint32_t>(T.work.size());
-		const std::vector<uint32_t>& slotCap = T.slotCap;
-		const std::vector<HE::ClusterTables::Work>& work = T.work;
-		using Work = HE::ClusterTables::Work;
-		S.argsTemplate.assign(size_t(V) * S.slots * 4 + 2, 0);
-		for (uint32_t v = 0; v < V; ++v)
-		{
-			size_t at = size_t(v) * S.listTotal;
-			for (uint32_t k = 0; k < S.slots; ++k)
-			{
-				uint32_t* a = &S.argsTemplate[(size_t(v) * S.slots + k) * 4];
-				a[0] = 128 * 3; a[3] = static_cast<uint32_t>(at);
-				at += slotCap[k];
-			}
-		}
-		for (void* b : { S.workBuf, S.capsBuf, S.startBuf }) if (b) RetireGIObject(b);
-		S.workBuf = S.capsBuf = S.startBuf = nullptr;
-		if (S.slots)
-		{
-			S.startBuf = (void*)CFBridgingRetain([device newBufferWithBytes:T.slotStart.data() length:T.slotStart.size() * 4
-			                                                        options:MTLResourceStorageModeShared]);
-			S.workBuf = (void*)CFBridgingRetain([device newBufferWithBytes:work.data() length:work.size() * sizeof(Work)
-			                                                       options:MTLResourceStorageModeShared]);
-			S.capsBuf = (void*)CFBridgingRetain([device newBufferWithBytes:slotCap.data() length:slotCap.size() * 4
-			                                                       options:MTLResourceStorageModeShared]);
-		}
+		ApplyClusterTables(S, T, V);
 	}
 	if (S.slots == 0 || !S.workBuf || !S.capsBuf) return;
 	if (C.arena.dirty)
@@ -23066,6 +23182,48 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		HE_LOG_INFO(RHI, "MetalRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", A.verts.size() / 8,
 		            A.indices.size() / 3, A.records.size() / kClusterRecordBytes, double(A.verts.size() * 4 + A.indices.size() * 4 + A.records.size()) / 1048576.0);
 	}
+	DispatchClusterSelect(cmdBufPtr, S, cullVps, shadow, m_gpuSceneBufs[HE::GpuSceneMirror::Instances], 0, C.cb);
+}
+
+// A site's tables onto its GPU side: the argument template per (view, slot) and the work, caps and slot-start buffers.
+void MetalRenderer::ApplyClusterTables(ClusterGpu::Sel& S, const HE::ClusterTables& T, uint32_t V)
+{
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	S.workCount = static_cast<uint32_t>(T.work.size());
+	const std::vector<uint32_t>& slotCap = T.slotCap;
+	const std::vector<HE::ClusterTables::Work>& work = T.work;
+	using Work = HE::ClusterTables::Work;
+	S.argsTemplate.assign(size_t(V) * S.slots * 4 + 2, 0);
+	for (uint32_t v = 0; v < V; ++v)
+	{
+		size_t at = size_t(v) * S.listTotal;
+		for (uint32_t k = 0; k < S.slots; ++k)
+		{
+			uint32_t* a = &S.argsTemplate[(size_t(v) * S.slots + k) * 4];
+			a[0] = 128 * 3; a[3] = static_cast<uint32_t>(at);
+			at += slotCap[k];
+		}
+	}
+	for (void* b : { S.workBuf, S.capsBuf, S.startBuf }) if (b) RetireGIObject(b);
+	S.workBuf = S.capsBuf = S.startBuf = nullptr;
+	if (S.slots)
+	{
+		S.startBuf = (void*)CFBridgingRetain([device newBufferWithBytes:T.slotStart.data() length:T.slotStart.size() * 4
+		                                                        options:MTLResourceStorageModeShared]);
+		S.workBuf = (void*)CFBridgingRetain([device newBufferWithBytes:work.data() length:work.size() * sizeof(Work)
+		                                                       options:MTLResourceStorageModeShared]);
+		S.capsBuf = (void*)CFBridgingRetain([device newBufferWithBytes:slotCap.data() length:slotCap.size() * 4
+		                                                       options:MTLResourceStorageModeShared]);
+	}
+}
+
+void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, const std::vector<glm::mat4>& cullVps, bool shadow,
+                                          void* inst, size_t instOff, void* cb)
+{
+	static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+	static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
+	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+	const uint32_t V = static_cast<uint32_t>(cullVps.size());
 	id<MTLBuffer> args = [device newBufferWithBytes:S.argsTemplate.data() length:S.argsTemplate.size() * 4
 	                                        options:MTLResourceStorageModeShared];
 	if (!args) return;
@@ -23094,9 +23252,9 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 	id<MTLComputeCommandEncoder> ce = [(__bridge id<MTLCommandBuffer>)cmdBufPtr computeCommandEncoder];
 	ce.label = shadow ? @"HE cluster select (shadow)" : @"HE cluster select";
 	[ce setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_cluSelectPso];
-	[ce setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:0];
+	[ce setBuffer:(__bridge id<MTLBuffer>)inst offset:instOff atIndex:0];
 	[ce setBuffer:(__bridge id<MTLBuffer>)S.workBuf offset:0 atIndex:1];
-	[ce setBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:2];
+	[ce setBuffer:(__bridge id<MTLBuffer>)cb offset:0 atIndex:2];
 	[ce setBuffer:args offset:0 atIndex:3];
 	[ce setBuffer:(__bridge id<MTLBuffer>)S.list offset:0 atIndex:4];
 	[ce setBytes:views.data() length:views.size() * sizeof(View) atIndex:5];
@@ -23156,18 +23314,27 @@ void MetalRenderer::DrawFoliageCamera(void* encPtr, void* pipeline, bool aoOnly,
 void MetalRenderer::SkinGpu::release()
 {
 	for (void* b : out) if (b) CFBridgingRelease(b);
-	for (void* b : blas) if (b) CFBridgingRelease(b);
+	for (auto& [e, b] : blas) { if (b.blas) CFBridgingRelease(b.blas); if (b.scratch) CFBridgingRelease(b.scratch); }
 	*this = SkinGpu{};
 }
 
 void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 {
 	SkinGpu& K = m_skin;
+	SkinClusterGpu& Q = m_skinClu;
 	K.items.clear();
 	// Last frame's posed copies stay where they are (another out[] slot) for the velocity pass.
 	K.prev.swap(K.cur);
 	K.cur.clear();
+	Q.objs.assign(m_renderWorld.skinnedObjects.size(), SkinClusterGpu::Obj{});
+	Q.frame = m_renderWorld.walkSerial;
+	if (Q.cam.args) { CFBridgingRelease(Q.cam.args); Q.cam.args = nullptr; }
+	if (Q.shadow.args) { CFBridgingRelease(Q.shadow.args); Q.shadow.args = nullptr; }
 	if (!m_skinPso || m_renderWorld.skinnedObjects.empty()) { K.prev.clear(); return; }
+	// Step 14: a mesh with a DAG draws its cut, from the same posed vertices (the DAG's indices are the mesh's own).
+	static const bool cluWanted = [] { const char* e = std::getenv("HE_CLUSTER_LOD"); return e && *e == '1'; }();
+	const bool skinClusters = cluWanted && m_cluSelectPso && m_skinClusterPipeline && m_depthClusterPipeline
+	                       && m_velocityClusterPipeline && m_contentManager;
 	++K.frame;
 	const uint32_t slot = static_cast<uint32_t>(K.frame % 3);
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
@@ -23183,6 +23350,8 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		it.obj = i; it.mesh = m; it.outOff = total;
 		it.bounds = HE::posedSkinBounds(m->localBounds, obj.boneMatrices, obj.transform);   // the depth draws' cull
 		total += (size_t(m->vertexCount) * 32 + 255) & ~size_t(255);
+		if (skinClusters)
+			Q.objs[i].mesh = Q.arena.ensureSkinned(obj.meshAssetId, m_contentManager->getSkeletalMesh(obj.meshAssetId));
 		// The palette padded to 128 with identity, as skinnedVertex has always read it.
 		auto* dst = static_cast<glm::mat4*>(UploadTransient(kMaxBones * sizeof(glm::mat4), it.bones, it.bonesOff));
 		if (!dst) continue;
@@ -23202,6 +23371,16 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		K.cap[slot] = cap;
 	}
 
+	if (Q.arena.dirty)
+	{
+		for (void* b : { Q.ib, Q.cb }) if (b) RetireGIObject(b);   // frames in flight may still read them
+		const HE::ClusterArena& A = Q.arena;
+		Q.ib = (void*)CFBridgingRetain([device newBufferWithBytes:A.indices.data() length:std::max<size_t>(A.indices.size() * 4, 16)
+		                                                  options:MTLResourceStorageModeShared]);
+		Q.cb = (void*)CFBridgingRetain([device newBufferWithBytes:A.records.data() length:std::max<size_t>(A.records.size(), 16)
+		                                                  options:MTLResourceStorageModeShared]);
+		Q.arena.dirty = false;
+	}
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
 	id<MTLComputeCommandEncoder> enc = [cmdBuf computeCommandEncoder];
 	enc.label = @"SkinVertices";
@@ -23219,8 +23398,79 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		[enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
 		const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[it.obj];
 		K.cur[obj.entityId] = SkinGpu::Prev{ K.out[slot], it.outOff, it.mesh->vertexCount, obj.transform };
+		SkinClusterGpu::Obj& qo = Q.objs[it.obj];
+		qo.outOff = it.outOff;
+		// Last frame's pose of the same character (velocity), else this one (it appeared: no motion of its own yet).
+		const auto pv = K.prev.find(obj.entityId);
+		const bool known = pv != K.prev.end() && pv->second.verts == it.mesh->vertexCount && pv->second.buf;
+		qo.prev = known ? pv->second.buf : K.out[slot];
+		qo.prevOff = known ? pv->second.off : it.outOff;
 	}
 	[enc endEncoding];
+	if (!skinClusters) return;
+	// Per skinned object its GPU-scene-shaped instance (the selection kernel's and the cluster vertex stages' input): the
+	// transform, last frame's (velocity), the pose's world box (the cull; the clusters' own spheres are unbounded).
+	const size_t n = m_renderWorld.skinnedObjects.size();
+	auto* gi = static_cast<HE::GpuInstance*>(UploadTransient(n * sizeof(HE::GpuInstance), Q.inst, Q.instOff));
+	if (!gi) { Q.objs.assign(n, SkinClusterGpu::Obj{}); return; }
+	for (size_t i = 0; i < n; ++i)
+	{
+		const SkinnedRenderObject& obj = m_renderWorld.skinnedObjects[i];
+		HE::GpuInstance g{};
+		const auto pv = K.prev.find(obj.entityId);
+		const glm::mat4 prevT = pv != K.prev.end() ? pv->second.transform : obj.transform;
+		const glm::mat4 rt = glm::transpose(obj.transform), rp = glm::transpose(prevT);
+		for (int r = 0; r < 3; ++r) { g.world[r] = rt[r]; g.prevWorld[r] = rp[r]; }
+		const auto item = std::find_if(K.items.begin(), K.items.end(), [&](const SkinGpu::Item& it) { return it.obj == i; });
+		if (item != K.items.end() && item->bounds.isValid())
+		{
+			g.boundsMin = item->bounds.min; g.boundsMax = item->bounds.max;
+			g.flags |= HE::kInstBoundsValid;
+		}
+		if (obj.castsShadow) g.flags |= HE::kInstCastsShadow;
+		gi[i] = g;
+	}
+	SelectSkinClusters(cmdBufPtr, Q.cam, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, false);
+}
+
+void MetalRenderer::SkinClusterGpu::release()
+{
+	for (void* b : { ib, cb }) if (b) CFBridgingRelease(b);
+	cam.release(); shadow.release();
+	*this = SkinClusterGpu{};
+}
+
+bool MetalRenderer::SkinClusterSlots(const ClusterGpu::Sel& S, size_t i, uint32_t& slotFirst, uint32_t& slotCount) const
+{
+	if (i >= m_skinClu.objs.size() || !m_skinClu.objs[i].mesh || !S.ready(m_renderWorld.walkSerial) || !S.drawsBucket(uint32_t(i)))
+		return false;
+	slotFirst = S.slotBase[i]; slotCount = S.slotCount[i];
+	return true;
+}
+
+void MetalRenderer::SelectSkinClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const std::vector<glm::mat4>& vps, bool shadow)
+{
+	SkinClusterGpu& Q = m_skinClu;
+	if (S.args) { CFBridgingRelease(S.args); S.args = nullptr; }
+	const uint32_t V = static_cast<uint32_t>(vps.size()), n = static_cast<uint32_t>(Q.objs.size());
+	if (V == 0 || n == 0 || !Q.inst || !Q.cb || m_cluSceneH <= 0) return;
+	// One bucket per skinned object (each poses its own run); the tables follow which objects draw clusters and the views.
+	uint64_t key = 1469598103934665603ull ^ V;
+	for (const SkinClusterGpu::Obj& o : Q.objs) key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(o.mesh))) * 1099511628211ull;
+	if (S.tablesFor != key || S.views != V)
+	{
+		S.tablesFor = key;
+		S.views = V;
+		std::vector<uint32_t> bucketOf(n);
+		for (uint32_t i = 0; i < n; ++i) bucketOf[i] = i;
+		HE::ClusterTables T;
+		T.build(bucketOf, n, [&](uint32_t b) { return Q.objs[b].mesh; }, HE::clusterListEntries());
+		S.slotBase = T.slotBase; S.slotCount = T.slotCount; S.slots = T.slots; S.listTotal = T.listTotal;
+		S.slotStart = T.slotStart; S.slotCap = T.slotCap;
+		ApplyClusterTables(S, T, V);
+	}
+	if (S.slots == 0 || !S.workBuf || !S.capsBuf) return;
+	DispatchClusterSelect(cmdBufPtr, S, vps, shadow, Q.inst, Q.instOff, Q.cb);
 }
 
 void MetalRenderer::FoliageGpu::release()
@@ -24301,6 +24551,11 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				{
 					m_clu.arena.clear();
 					m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;
+				}
+				if (m_skinClu.arena.meshes.count(id))   // a skeletal mesh's (step 14), the same way
+				{
+					m_skinClu.arena.clear();
+					m_skinClu.cam.tablesFor = m_skinClu.shadow.tablesFor = ~0ull;
 				}
 				// SW-RT BLAS ranges live in concatenated arrays — a single mesh
 				// can't be spliced out, so an edited mesh drops the whole SW cache;

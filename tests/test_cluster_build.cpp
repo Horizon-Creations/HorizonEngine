@@ -1,6 +1,7 @@
 #include "doctest.h"
 #include "TestFsUtil.h"
 #include "ClusterBuild.h"
+#include <HorizonRendering/ClusterArena.h>
 #include <ContentManager/ClusterMesh.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/HAsset.h>
@@ -353,6 +354,39 @@ TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by f
 	CHECK(src.size() == dagVerts);
 	CHECK(missing == 0);
 	CHECK(off == 0);
+	// The renderer's skinned arena (step 14): the DAG's indices point at the mesh's own vertices, no vertices of its own.
+	{
+		HE::ClusterArena arena;
+		const HE::UUID id{ 7, 7 };
+		skin.clusters = HE::encodeClusterMesh(dag);
+		const HE::ClusterArena::Mesh* am = arena.ensureSkinned(id, &skin);
+		REQUIRE(am);
+		CHECK(am->clusterCount == dag.clusters.size());
+		CHECK(arena.verts.empty());
+		size_t bad = 0, far = 0;
+		for (uint32_t c = 0; c < am->clusterCount; ++c)
+		{
+			uint32_t u[6];
+			std::memcpy(u, arena.records.data() + size_t(am->clusterFirst + c) * HE::ClusterArena::kRecordBytes + 14 * 4, sizeof(u));
+			for (uint32_t t = 0; t < u[1]; ++t)
+			{
+				uint32_t tri[3];
+				dag.triangle(dag.clusters[c], t, tri);
+				for (int k = 0; k < 3; ++k)
+				{
+					const uint32_t i = arena.indices[u[0] + t * 3 + k];
+					if (i >= n) { ++bad; continue; }
+					float p[3], nn[3], uv[2];
+					dag.vertex(dag.clusters[c], tri[k], p, nn, uv);
+					for (int a = 0; a < 3; ++a) far += std::fabs(p[a] - skin.vertices[i * 3 + a]) > dag.posStep;
+				}
+			}
+		}
+		CHECK(bad == 0);
+		CHECK(far == 0);
+		skin.clusters.clear();
+		CHECK(arena.ensureSkinned(HE::UUID{ 8, 8 }, &skin) == nullptr);   // no DAG: drawn whole
+	}
 	// Negative control: other geometry finds nothing.
 	std::vector<float> moved = skin.vertices;
 	for (float& f : moved) f += 0.37f;

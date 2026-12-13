@@ -261,7 +261,10 @@ private:
 		std::vector<Item> items;                          // this frame's, obj = index into skinnedObjects
 		std::unordered_map<uint32_t, Prev> prev, cur;     // by entity: last frame's posed copy (velocity)
 		void*    out[3] = {}; size_t cap[3] = {};         // id<MTLBuffer> (private), one per frame in flight
-		std::vector<void*> blas;                          // retained: this frame's GI BLAS per posed mesh (EncodeGIAccelBuild)
+		// By entity, retained: its GI BLAS, refit every frame it is traced (EncodeGIAccelBuild); `frame` = blasFrame it last was.
+		struct Blas { void* blas = nullptr; void* scratch = nullptr; size_t tris = 0; uint64_t frame = 0; };
+		std::unordered_map<uint32_t, Blas> blas;
+		uint64_t blasFrame = 0;
 		uint64_t frame = 0;
 		void release();
 	};
@@ -977,6 +980,31 @@ private:
 		void release();
 	};
 	ClusterGpu m_clu;
+	// gpu-driven step 14: skinned meshes with a DAG draw its cut in every pass step 9 draws them in. The arena holds each
+	// asset's DAG once (indices into the asset's own vertices, HE::ClusterArena::ensureSkinned); every character draws its
+	// cut from its posed copy of the whole mesh (m_skin.out, PrepareSkinGpu) and is instance `object` of
+	// the two sites below (instance = index into skinnedObjects, its HeGpuInstance written per frame into `inst`).
+	struct SkinClusterGpu
+	{
+		HE::ClusterArena arena;
+		void* ib = nullptr; void* cb = nullptr;              // retained
+		ClusterGpu::Sel cam, shadow;
+		void* inst = nullptr; size_t instOff = 0;            // this frame's (transient ring)
+		struct Obj { const HE::ClusterArena::Mesh* mesh = nullptr; size_t outOff = 0; void* prev = nullptr; size_t prevOff = 0; };
+		std::vector<Obj> objs;                               // per skinned object this frame; mesh null = drawn classic
+		uint64_t frame = ~0ull;                              // the walk `objs` and `inst` are for
+		void release();
+	};
+	SkinClusterGpu m_skinClu;
+	// The posed run of skinned object `i` if the site drew its clusters this frame (`slotFirst`, `slotCount` its slots).
+	bool SkinClusterSlots(const ClusterGpu::Sel& S, size_t i, uint32_t& slotFirst, uint32_t& slotCount) const;
+	// One site's selection over the skinned objects (all views of `vps`, the camera's metric).
+	void SelectSkinClusters(void* cmdBuf, ClusterGpu::Sel& S, const std::vector<glm::mat4>& vps, bool shadow);
+	void ApplyClusterTables(ClusterGpu::Sel& S, const HE::ClusterTables& T, uint32_t V);
+	// The shared tail of a selection: args, list ring, views, the kernel over `inst` (GPU scene layout) and records `cb`.
+	void DispatchClusterSelect(void* cmdBuf, ClusterGpu::Sel& S, const std::vector<glm::mat4>& cullVps, bool shadow,
+	                           void* inst, size_t instOff, void* cb);
+	void* m_skinClusterPipeline = nullptr;   // vertexMainCluster + fragmentMain, the skinned pipeline's state
 	void* m_cluSelectPso       = nullptr;   // id<MTLComputePipelineState>, clusterSelectKernel
 	void* m_gbufferClusterPipeline = nullptr;   // vertexMainCluster + gbufferMain
 	void* m_velocityClusterPipeline = nullptr;  // velocityVertexCluster

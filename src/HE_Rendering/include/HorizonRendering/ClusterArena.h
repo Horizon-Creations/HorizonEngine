@@ -11,6 +11,7 @@
 #include <vector>
 
 struct StaticMeshAsset;
+struct SkeletalMeshAsset;
 
 namespace HE
 {
@@ -35,6 +36,12 @@ struct HE_RENDERING_API ClusterArena
 
 	// The mesh's clusters, decoding `asset`'s DAG on first use; null without a usable one.
 	const Mesh* ensure(const UUID& id, const StaticMeshAsset* asset);
+
+	// gpu-driven step 14, an arena of skinned meshes only (a backend keeps it apart from the static one): the DAG with its
+	// indices pointing at the mesh's own vertices (a character binds its posed copy of the whole mesh as the vertex
+	// buffer), so it adds no vertices. A cluster's culling sphere is unbounded: it holds the bind pose only, so a character
+	// is culled whole by its pose's box. Null without a DAG whose every vertex finds its source.
+	const Mesh* ensureSkinned(const UUID& id, const SkeletalMeshAsset* asset);
 	void clear() { *this = ClusterArena{}; dirty = true; }
 };
 
