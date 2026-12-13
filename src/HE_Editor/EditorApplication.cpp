@@ -7449,7 +7449,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,autolod|,point], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,tex|,autolod|,point], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7492,6 +7492,51 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			return contentManager().registerMaterial(std::move(m));
 		};
 		HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		// ",tex": the grey material wears a 512² checker of 4-texel cells (orange/blue) with its box-filtered mip chain, so
+		// which mip a read takes shows in the colour (gpu-driven step 13: the visibility resolve's gradients).
+		if (std::string(ct).find("tex") != std::string::npos)
+		{
+			TextureAsset tex;
+			tex.type = HE::AssetType::Texture;
+			tex.name = "ClusterTestChecker";
+			tex.width = tex.height = 512; tex.channels = 4; tex.srgb = false;
+			uint32_t n = 512;
+			std::vector<uint8_t> level(static_cast<size_t>(n) * n * 4);
+			for (uint32_t y = 0; y < n; ++y)
+				for (uint32_t x = 0; x < n; ++x)
+				{
+					const bool a = (((x >> 2) ^ (y >> 2)) & 1u) != 0;
+					uint8_t* p = &level[(static_cast<size_t>(y) * n + x) * 4];
+					p[0] = a ? 240 : 40; p[1] = a ? 150 : 90; p[2] = a ? 40 : 230; p[3] = 255;
+				}
+			tex.data = level;
+			tex.mipLevels = 1;
+			while (n > 1)
+			{
+				const uint32_t m = n / 2;
+				std::vector<uint8_t> next(static_cast<size_t>(m) * m * 4);
+				for (uint32_t y = 0; y < m; ++y)
+					for (uint32_t x = 0; x < m; ++x)
+						for (int c = 0; c < 4; ++c)
+						{
+							const auto at = [&](uint32_t xx, uint32_t yy) { return level[(static_cast<size_t>(yy) * n + xx) * 4 + c]; };
+							next[(static_cast<size_t>(y) * m + x) * 4 + c] = static_cast<uint8_t>(
+								(at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+						}
+				tex.data.insert(tex.data.end(), next.begin(), next.end());
+				level.swap(next);
+				n = m;
+				++tex.mipLevels;
+			}
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = "ClusterTestChecker";
+			m.baseColor[0] = m.baseColor[1] = m.baseColor[2] = 1.0f;
+			m.roughness = 0.6f;
+			m.texturePaths = { "ClusterTestChecker.tex" };
+			m.textureIds   = { contentManager().registerTexture(std::move(tex)) };
+			matId = contentManager().registerMaterial(std::move(m));
+		}
 		// ",graph": the grey spheres get a node-graph material instead (UV -> FBM -> colour, the UVs the clusters carry).
 		if (std::string(ct).find("graph") != std::string::npos)
 		{

@@ -960,6 +960,9 @@ private:
 			size_t   listTotal = 0;                      // list entries over all slots of one view
 			uint32_t workCount = 0;                      // instances of cluster buckets (per view: the kernel's threadgroups)
 			void*    workBuf = nullptr; void* capsBuf = nullptr;   // retained id<MTLBuffer>
+			void*    startBuf = nullptr;                 // retained id<MTLBuffer>: slotStart (one view), the visibility classify's
+			std::vector<uint32_t> slotStart, slotCap;    // per slot (one view)
+			std::vector<uint8_t>  visSlot;               // camera: the slot's materials are built-in (the visibility resolve's)
 			void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per (view, slot), then the totals
 			void*    list = nullptr;                     // borrowed: listBuf[listSlot]
 			void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
@@ -992,6 +995,30 @@ private:
 	// The slots of a camera bucket draw (one section's, or all for a whole-mesh draw); false when the bucket is not
 	// drawn as clusters this frame.
 	bool ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t& count) const;
+
+	// Visibility buffer (gpu-driven step 13, stage A; HE_VISBUFFER=1 with HE_CLUSTER_LOD=1): the camera's built-in cluster
+	// slots rasterise once into an R32Uint ID and the scene depth before the G-buffer pass; that pass resolves them per
+	// slot over the 16 x 16 tiles the slot covers (visClassify), then draws everything else against the loaded depth.
+	struct VisGpu
+	{
+		void* tex = nullptr; int w = 0, h = 0;      // id<MTLTexture> R32Uint
+		void* targs[3] = {}; size_t targsCap[3] = {}; uint32_t ring = 0;   // per slot drawPrimitives args (shared)
+		void* tiles = nullptr; size_t tilesCap = 0; // per slot its tiles (private)
+		uint32_t tileCap = 0;                       // tiles per slot (the screen's)
+		void* targsNow = nullptr;                   // borrowed: this frame's
+		bool active = false;                        // this frame's G-buffer resolves the ID
+		std::vector<uint8_t> drawn;                 // per slot: resolved this frame (phase 1 of EncodeGBuffer)
+		void release();
+	};
+	VisGpu m_vis;
+	void* m_visPso = nullptr;               // vertexVisCluster + fragmentVis (R32Uint + depth)
+	void* m_visClassifyPso = nullptr;       // visClassify
+	void* m_visResolvePipeline = nullptr;   // vertexVisTile + gbufferVisResolve (the G-buffer pass's attachments)
+	void* m_visResolveDepthState = nullptr; // always, no write
+	// The ID pass and the tile lists; true when this frame's G-buffer resolves them (depthTex then holds their depth).
+	bool EncodeVisibility(void* cmdBuf, int width, int height, void* depthTex);
+	void DrawVisResolve(void* encoder, const void* uniforms, size_t uniformBytes, void* texture, uint32_t first, uint32_t count,
+	                    int width, int height, const glm::mat4& viewProj);
 	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
 	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage
