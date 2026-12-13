@@ -72,4 +72,6 @@ reserve. `uploadGiBuffer` only reallocates when the size grows, so the copy ran 
   1. Connor decides whether masked trees (leaf cards) may coarsen. If yes, drop the `blendMode == 0` condition in
      both `PrepareFoliageGpu` sites and A/B it.
   2. Measure a Hi-Z occlusion ceiling for foliage. It is off in Präsi.
-  3. Give the editor a way to build DAGs for foliage meshes. Today it is `asset_compiler --clusters <content> <meshes>`.
+  3. Done (a4c5a5a7a): the Static Mesh tab has a Cluster LOD switch (Detail levels) that builds or drops the DAG and
+     saves it in the asset; MeshImporter builds it by default when every material is opaque. Meshes imported before
+     this keep no DAG until the switch is turned on (nothing is rewritten on open). A re-import applies the default again.
