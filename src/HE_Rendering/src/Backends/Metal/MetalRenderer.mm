@@ -869,6 +869,52 @@ kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
 	}
 }
 
+// GPU foliage on clusters: one threadgroup per (view, clustered slot of the foliage cull), every plant the cull appended
+// against every cluster of its level mesh's DAG (ClusterArena::ensureOwnVertices: indices into the mesh's own vertices).
+// A cluster in the plant's cut (the camera's metric in every view, so a shadow casts the surface the camera draws) and in
+// the view goes to that cluster's own list, the plant's pose as it is: one instanced indexed draw per (view, cluster) then
+// draws it through the plain foliage pipelines. cargs: five uints per (view, cluster slot), as the cull's args.
+struct HeFolCluSlot { float4x4 parent; uint slot; uint cluFirst; uint cluCount; uint cslot0; float pscale; uint pad0, pad1, pad2; };
+struct HeFolCluDims { uint views; uint slots; uint cslots; uint jobs; };
+kernel void foliageClusterKernel(const device uint*         args  [[buffer(0)]],
+                                 const device uint4*        list  [[buffer(1)]],
+                                 const device HeCluster*    cl    [[buffer(2)]],
+                                 device atomic_uint*        cargs [[buffer(3)]],
+                                 device uint4*              clist [[buffer(4)]],
+                                 constant HeClusterView*    views [[buffer(5)]],
+                                 constant HeFolCluDims&     d     [[buffer(6)]],
+                                 const device HeFolCluSlot* js    [[buffer(7)]],
+                                 uint tg   [[threadgroup_position_in_grid]],
+                                 uint lane [[thread_position_in_threadgroup]],
+                                 uint size [[threads_per_threadgroup]])
+{
+	const uint v = tg / d.jobs;
+	const HeFolCluSlot J = js[tg - v * d.jobs];
+	constant HeClusterView& view = views[v];
+	const uint a = (v * d.slots + J.slot) * 5u;
+	const uint n = args[a + 1u], base = args[a + 4u];
+	for (uint i = lane; i < n * J.cluCount; i += size)
+	{
+		const uint pi = i / J.cluCount, k = i - pi * J.cluCount;
+		const uint4 p = list[base + pi];
+		const float4x4 model = J.parent * heFolLocal(p);
+		const float scale = fabs(float(as_type<half>(ushort(p.w >> 16)))) * J.pscale;
+		const HeCluster c = cl[J.cluFirst + k];
+		if (heClusterErr((model * float4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, view) <= view.lod.y) continue;
+		if (c.parent.w >= 0.0
+		    && heClusterErr((model * float4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y)
+			continue;
+		const float3 cc = (model * float4(c.cull.xyz, 1.0)).xyz;
+		const float  cr = c.cull.w * scale + 0.5 * J.pscale;   // FoliageExtract's wind reserve, as the plant's own test
+		bool in = true;
+		for (uint q = 0; q < 6u && in; ++q) in = dot(view.planes[q].xyz, cc) + view.planes[q].w >= -cr;
+		if (!in) continue;
+		const uint ca = (v * d.cslots + J.cslot0 + k) * 5u;
+		const uint at = atomic_fetch_add_explicit(&cargs[ca + 1u], 1u, memory_order_relaxed);
+		clist[atomic_load_explicit(&cargs[ca + 4u], memory_order_relaxed) + at] = p;
+	}
+}
+
 // vertexMainInstanced for a selected cluster: instance iid is a list entry {GPU scene instance, cluster}, vertex vid
 // corner vid % 3 of the cluster's triangle vid / 3 (a draw of 128 triangles; the cluster's unused ones collapse to a
 // point). The arena's vertices are at buffer 0, its records at 7, its indices at 8; vp is the raster view-projection.
@@ -8509,6 +8555,7 @@ void MetalRenderer::Shutdown()
 	if (m_shadowInstancedPipeline2) { CFBridgingRelease(m_shadowInstancedPipeline2); m_shadowInstancedPipeline2 = nullptr; }
 	if (m_instanceCullPso)     { CFBridgingRelease(m_instanceCullPso);     m_instanceCullPso     = nullptr; }
 	if (m_folCullPso) { CFBridgingRelease(m_folCullPso); m_folCullPso = nullptr; }
+	if (m_folCluPso) { CFBridgingRelease(m_folCluPso); m_folCluPso = nullptr; }
 	if (m_skinPso) { CFBridgingRelease(m_skinPso); m_skinPso = nullptr; }
 	if (m_skinVelocityPipeline) { CFBridgingRelease(m_skinVelocityPipeline); m_skinVelocityPipeline = nullptr; }
 	m_skin.release();
@@ -10006,6 +10053,9 @@ void MetalRenderer::EnsureShadowResources()
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageCullKernel"])
 			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
 				m_folCullPso = (void*)CFBridgingRetain(p);
+		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageClusterKernel"])   // optional: without it no plant draws clusters
+			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
+				m_folCluPso = (void*)CFBridgingRetain(p);
 		// Skinned meshes posed once a frame (step 9). Optional: without it they cast no shadow, as before.
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"skinVertices"])
 			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
@@ -10813,7 +10863,6 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			if (const size_t v = static_cast<size_t>(&sv - m_shadowViews.data()); folShadow && v < m_fol.shadow.views)
 			{
 				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-				[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_fol.shadow.list offset:0 atIndex:5];
 				const size_t S = m_fol.slots.size();
 				for (size_t s = 0; s < S; ++s)
 				{
@@ -10835,12 +10884,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 						const glm::mat4 clipParent = lightClip * parent;
 						[enc setVertexBytes:&clipParent length:sizeof(clipParent) atIndex:1];
 					}
-					[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-					                 indexType:MTLIndexTypeUInt32
-					               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
-					         indexBufferOffset:0
-					            indirectBuffer:(__bridge id<MTLBuffer>)m_fol.shadow.args
-					      indirectBufferOffset:(v * S + s) * 20];
+					DrawFoliageSlot((__bridge void*)enc, m_fol.shadow, v, s);
 				}
 			}
 			// Skinned meshes (step 9): their posed vertices (PrepareSkinGpu) through the plain depth pipeline, culled per view by
@@ -23310,19 +23354,12 @@ void MetalRenderer::DrawFoliageCamera(void* encPtr, void* pipeline, bool aoOnly,
 	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
 	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline];
 	[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-	[enc setVertexBuffer:(__bridge id<MTLBuffer>)F.camera.list offset:0 atIndex:5];
 	for (size_t s = 0; s < F.slots.size(); ++s)
 	{
 		const FoliageGpu::Layer& L = F.layers[F.slots[s].layer];
 		if (aoOnly && !L.contributesAO) continue;
 		bind(L.parent);
-		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-		                 indexType:MTLIndexTypeUInt32
-		               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
-		         indexBufferOffset:0
-		            indirectBuffer:(__bridge id<MTLBuffer>)F.camera.args
-		      indirectBufferOffset:s * 20];
-		++m_counters.draws;
+		DrawFoliageSlot(encPtr, F.camera, 0, s);
 	}
 }
 
@@ -23491,9 +23528,14 @@ void MetalRenderer::SelectSkinClusters(void* cmdBufPtr, ClusterGpu::Sel& S, cons
 
 void MetalRenderer::FoliageGpu::release()
 {
-	if (camera.args) CFBridgingRelease(camera.args);
-	if (shadow.args) CFBridgingRelease(shadow.args);
+	for (Cull* c : { &camera, &shadow })
+	{
+		if (c->args) CFBridgingRelease(c->args);
+		if (c->cargs) CFBridgingRelease(c->cargs);
+	}
 	for (void* b : listBuf) if (b) CFBridgingRelease(b);
+	for (void* b : clistBuf) if (b) CFBridgingRelease(b);
+	for (void* b : { cib, ccb }) if (b) CFBridgingRelease(b);
 	for (Store& st : stores)
 	{
 		if (st.buf) CFBridgingRelease(st.buf);
@@ -23558,10 +23600,12 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 	for (FoliageGpu::Cull* c : { &F.camera, &F.shadow })
 	{
 		if (c->args) CFBridgingRelease(c->args);
+		if (c->cargs) CFBridgingRelease(c->cargs);
 		*c = FoliageGpu::Cull{};
 	}
 	F.active = false;
 	F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
+	F.cslots = 0;
 	++F.frame;
 	// Decided before this frame's walk (FoliageGpuPossible), so a layer it handed over without clusters is drawn here.
 	const bool can = m_renderWorld.foliageGpuWanted;
@@ -23633,6 +23677,17 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 			s.layer = static_cast<uint32_t>(F.layers.size());
 			s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex();
 			s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
+			// An opaque level mesh with a DAG draws its clusters (a cut-out one keeps its whole mesh: leaf cards thin out).
+			static const bool folClusters = !(std::getenv("HE_FOLIAGE_DAG") && std::getenv("HE_FOLIAGE_DAG")[0] == '0');
+			if (folClusters && m_folCluPso && m_contentManager)
+				if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
+					if (const MaterialAsset* mat = m_contentManager->getMaterial(s.material); !mat || mat->blendMode == 0)
+						if (const HE::ClusterArena::Mesh* cm = F.arena.ensureOwnVertices(s.mesh, ma);
+						    cm && cm->sourceVertices == ma->vertices.size() / 3)
+						{
+							s.cluFirst = cm->clusterFirst; s.cluCount = cm->clusterCount; s.cslot0 = F.cslots;
+							F.cslots += cm->clusterCount;
+						}
 			// The G-buffer draw: the loop's binds for its material, its instances and count in the camera cull.
 			DrawCall d;
 			d.meshAssetId = s.mesh; d.materialAssetId = s.material;
@@ -23787,6 +23842,93 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 		[ce setBytes:&dims length:sizeof(dims) atIndex:6];
 		[ce dispatchThreadgroups:MTLSizeMake(L.jobCount, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
 	}
+	// The clustered slots (Slot::cslot0): their plants against their DAG's clusters (foliageClusterKernel), each cluster
+	// with room for every plant its slot may append in that view. Past the budget the slots draw whole this cull.
+	id<MTLBuffer> cargs = nil;
+	void* clb = nullptr;
+	if (F.cslots > 0 && m_folCluPso)
+	{
+		const uint32_t CS = F.cslots;
+		if (F.arena.dirty || !F.cib)
+		{
+			for (void* b : { F.cib, F.ccb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
+			const HE::ClusterArena& A = F.arena;
+			F.cib = (void*)CFBridgingRetain([device newBufferWithBytes:A.indices.data() length:std::max<size_t>(A.indices.size() * 4, 4)
+			                                                   options:MTLResourceStorageModeShared]);
+			F.ccb = (void*)CFBridgingRetain([device newBufferWithBytes:A.records.data() length:std::max<size_t>(A.records.size(), 4)
+			                                                   options:MTLResourceStorageModeShared]);
+			F.arena.dirty = false;
+		}
+		std::vector<uint32_t> ct(size_t(V) * CS * 5, 0);
+		struct CluSlot { glm::mat4 parent; uint32_t slot, cluFirst, cluCount, cslot0; float pscale; uint32_t pad[3]; };
+		static_assert(sizeof(CluSlot) == 96, "HeFolCluSlot is 96 bytes");
+		std::vector<CluSlot> js;
+		uint64_t ctotal = 0;
+		for (uint32_t s = 0; s < S; ++s)
+		{
+			const FoliageGpu::Slot& sl = F.slots[s];
+			if (sl.cslot0 == ~0u) continue;
+			const FoliageGpu::Layer& L = F.layers[sl.layer];
+			js.push_back({ L.parent, s, sl.cluFirst, sl.cluCount, sl.cslot0, L.pscale, { 0, 0, 0 } });
+			for (uint32_t v = 0; v < V; ++v)
+				for (uint32_t k = 0; k < sl.cluCount; ++k)
+				{
+					uint32_t* c = ct.data() + (size_t(v) * CS + sl.cslot0 + k) * 5;
+					uint32_t first, tris;
+					std::memcpy(&first, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 14 * 4, 4);
+					std::memcpy(&tris, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 15 * 4, 4);
+					c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = static_cast<uint32_t>(sl.baseVertex); c[4] = static_cast<uint32_t>(ctotal);
+					ctotal += cap[size_t(v) * S + s];
+				}
+		}
+		constexpr uint64_t kBudget = 8u << 20;   // list entries (16 B each): 128 MB
+		if (ctotal > kBudget)
+		{
+			static bool told = false;
+			if (!told) HE_LOG_WARN(RHI, "MetalRenderer: foliage clusters need %llu list entries (budget %llu), those slots draw whole",
+			                       static_cast<unsigned long long>(ctotal), static_cast<unsigned long long>(kBudget));
+			told = true;
+		}
+		else if (!js.empty())
+		{
+			cargs = [device newBufferWithBytes:ct.data() length:ct.size() * 4 options:MTLResourceStorageModeShared];
+			const size_t clen = std::max<size_t>(size_t(ctotal) * 16, 64);
+			void*& cb = F.clistBuf[slot];   // the same ring position as this cull's list
+			if (cb && F.clistCap[slot] < clen) { CFBridgingRelease(cb); cb = nullptr; }
+			if (!cb)
+				if (id<MTLBuffer> nb = [device newBufferWithLength:clen + clen / 4 options:MTLResourceStorageModePrivate])
+				{
+					nb.label = @"HE foliage cluster list";
+					cb = (void*)CFBridgingRetain(nb);
+					F.clistCap[slot] = clen + clen / 4;
+				}
+			if (cargs && cb)
+			{
+				clb = cb;
+				static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+				struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
+				std::vector<View> views(V);
+				for (uint32_t v = 0; v < V; ++v)
+				{
+					for (int q = 0; q < 6; ++q) views[v].planes[q] = fr[v].planes[q];
+					views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
+					views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH), threshold, 1e-3f, 0.0f);
+				}
+				const struct { uint32_t views, slots, cslots, jobs; } cd{ V, S, CS, static_cast<uint32_t>(js.size()) };
+				[ce setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_folCluPso];
+				[ce setBuffer:args offset:0 atIndex:0];
+				[ce setBuffer:(__bridge id<MTLBuffer>)lb offset:0 atIndex:1];
+				[ce setBuffer:(__bridge id<MTLBuffer>)F.ccb offset:0 atIndex:2];
+				[ce setBuffer:cargs offset:0 atIndex:3];
+				[ce setBuffer:(__bridge id<MTLBuffer>)clb offset:0 atIndex:4];
+				[ce setBytes:views.data() length:views.size() * sizeof(View) atIndex:5];
+				[ce setBytes:&cd length:sizeof(cd) atIndex:6];
+				[ce setBytes:js.data() length:js.size() * sizeof(CluSlot) atIndex:7];
+				[ce dispatchThreadgroups:MTLSizeMake(size_t(V) * js.size(), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+			}
+			else cargs = nil;
+		}
+	}
 	[ce endEncoding];
 
 	// HE_GPU_CULL_VERIFY: what the kernel appended per view and level against the same choice made here, plant by plant.
@@ -23863,7 +24005,36 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	out.args  = (void*)CFBridgingRetain(args);
 	out.list  = lb;
 	out.views = V;
+	if (cargs) { out.cargs = (void*)CFBridgingRetain(cargs); out.clist = clb; }
 	return true;
+}
+
+void MetalRenderer::DrawFoliageSlot(void* encPtr, const FoliageGpu::Cull& cull, size_t v, size_t s)
+{
+	id<MTLRenderCommandEncoder> enc = (__bridge id<MTLRenderCommandEncoder>)encPtr;
+	const FoliageGpu& F = m_fol;
+	const FoliageGpu::Slot& sl = F.slots[s];
+	if (sl.cslot0 != ~0u && cull.cargs && F.cib)
+	{
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)cull.clist offset:0 atIndex:5];
+		for (uint32_t k = 0; k < sl.cluCount; ++k)
+			[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+			                 indexType:MTLIndexTypeUInt32
+			               indexBuffer:(__bridge id<MTLBuffer>)F.cib
+			         indexBufferOffset:0
+			            indirectBuffer:(__bridge id<MTLBuffer>)cull.cargs
+			      indirectBufferOffset:(v * F.cslots + sl.cslot0 + k) * 20];
+		m_counters.draws += sl.cluCount;
+		return;
+	}
+	[enc setVertexBuffer:(__bridge id<MTLBuffer>)cull.list offset:0 atIndex:5];
+	[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+	                 indexType:MTLIndexTypeUInt32
+	               indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
+	         indexBufferOffset:0
+	            indirectBuffer:(__bridge id<MTLBuffer>)cull.args
+	      indirectBufferOffset:(v * F.slots.size() + s) * 20];
+	++m_counters.draws;
 }
 
 void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, MetalDeferredFrame& out)
@@ -23958,14 +24129,7 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 		if (dc.gpuArgs >= kFoliageGpuArgs)
 		{
 			[e setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
-			[e setVertexBuffer:(__bridge id<MTLBuffer>)m_fol.camera.list offset:0 atIndex:5];
-			[e drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-			               indexType:MTLIndexTypeUInt32
-			             indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
-			       indexBufferOffset:0
-			          indirectBuffer:(__bridge id<MTLBuffer>)m_fol.camera.args
-			    indirectBufferOffset:size_t(dc.gpuArgs - kFoliageGpuArgs) * 20];
-			++m_counters.draws;
+			DrawFoliageSlot(renderEncoder, m_fol.camera, 0, size_t(dc.gpuArgs - kFoliageGpuArgs));
 			return;
 		}
 		const uint32_t B = camGpu.buckets, n = static_cast<uint32_t>(dc.gpuArgs);
@@ -24589,6 +24753,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					m_clu.arena.clear();
 					m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;
 				}
+				if (m_fol.arena.meshes.count(id)) m_fol.arena.clear();   // GPU foliage's, the same way
 				if (m_skinClu.arena.meshes.count(id))   // a skeletal mesh's (step 14), the same way
 				{
 					m_skinClu.arena.clear();

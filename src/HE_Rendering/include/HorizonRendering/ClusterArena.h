@@ -43,6 +43,9 @@ struct HE_RENDERING_API ClusterArena
 	// buffer), so it adds no vertices. A cluster's culling sphere is unbounded: it holds the bind pose only, so a character
 	// is culled whole by its pose's box. Null without a DAG whose every vertex finds its source.
 	const Mesh* ensureSkinned(const UUID& id, const SkeletalMeshAsset* asset);
+	// The same for a static mesh drawn from its own vertices (GPU foliage: the pose is an instance attribute of the plain
+	// pipelines), with bounded culling spheres.
+	const Mesh* ensureOwnVertices(const UUID& id, const StaticMeshAsset* asset);
 	void clear() { *this = ClusterArena{}; dirty = true; }
 };
 

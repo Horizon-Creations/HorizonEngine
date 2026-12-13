@@ -393,6 +393,30 @@ TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by f
 		skin.clusters.clear();
 		CHECK(arena.ensureSkinned(HE::UUID{ 8, 8 }, &skin) == nullptr);   // no DAG: drawn whole
 	}
+	// The same arena for a static mesh on its own vertices (GPU foliage): the same indices, bounded culling spheres.
+	{
+		StaticMeshAsset st;
+		st.vertices = skin.vertices; st.normals = skin.normals; st.uvs = skin.uvs; st.indices = skin.indices;
+		st.clusters = HE::encodeClusterMesh(dag);
+		HE::ClusterArena own, skinned;
+		skin.clusters = st.clusters;
+		const HE::ClusterArena::Mesh* a = own.ensureOwnVertices(HE::UUID{ 9, 9 }, &st);
+		const HE::ClusterArena::Mesh* b = skinned.ensureSkinned(HE::UUID{ 9, 9 }, &skin);
+		skin.clusters.clear();
+		REQUIRE(a); REQUIRE(b);
+		CHECK(own.indices == skinned.indices);
+		CHECK(a->sourceVertices == n);
+		size_t unbounded = 0;
+		for (uint32_t c = 0; c < a->clusterCount; ++c)
+		{
+			float r;
+			std::memcpy(&r, own.records.data() + size_t(c) * HE::ClusterArena::kRecordBytes + 3 * 4, 4);
+			unbounded += r >= 1e29f;
+		}
+		CHECK(unbounded == 0);
+		st.clusters.clear();
+		CHECK(own.ensureOwnVertices(HE::UUID{ 10, 10 }, &st) == nullptr);
+	}
 	// Negative control: other geometry finds nothing.
 	std::vector<float> moved = skin.vertices;
 	for (float& f : moved) f += 0.37f;

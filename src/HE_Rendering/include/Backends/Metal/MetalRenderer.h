@@ -922,13 +922,16 @@ private:
 		// buf: the poses; levels: one byte per plant, the level the kernel chose last (0xFF none), its hysteresis memory.
 		struct Store { std::shared_ptr<const FoliageStore> store; const std::vector<glm::mat4>* local = nullptr;
 		               void* buf = nullptr; void* levels = nullptr; uint64_t usedFrame = 0; };
-		// A (layer, level): one indirect draw per view.
-		struct Slot  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+		// A (layer, level): one indirect draw per view. cslot0 != ~0: drawn as its mesh's DAG clusters instead (arena clusters
+		// cluFirst.., one draw per (view, cluster), cluster draw slots cslot0..).
+		struct Slot  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0;
+		               uint32_t cluFirst = 0, cluCount = 0, cslot0 = ~0u; };
 		struct Layer { void* pose = nullptr; void* levels = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
 		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f };
 		               glm::vec4 sph[8] = {}; float pscale = 1.0f; };   // HeFolLayer's sph/pscale (foliageCullKernel)
-		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf).
-		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; };
+		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf); the
+		// clustered slots' per (view, cluster slot) arguments (retained) and poses (borrowed, clistBuf).
+		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; void* cargs = nullptr; void* clist = nullptr; };
 		std::vector<Store> stores;                  // a layer's poses on the GPU, uploaded once (held: its address stays its)
 		std::vector<Slot>  slots;                   // this frame's
 		std::vector<Layer> layers;
@@ -938,6 +941,12 @@ private:
 		uint64_t frame  = 0;
 		Cull     camera, shadow;
 		void*    listBuf[6] = {}; size_t listCap[6] = {}; uint32_t listSlot[2] = {};   // per site, three frames in flight
+		void*    clistBuf[6] = {}; size_t clistCap[6] = {};
+		// Opaque level meshes with a cluster DAG (HE_FOLIAGE_DAG=0: none): their DAGs on their own vertices, indices and
+		// records on the GPU (retained). cslots: this frame's cluster draw slots per view.
+		HE::ClusterArena arena;
+		void*    cib = nullptr; void* ccb = nullptr;
+		uint32_t cslots = 0;
 		CommandBuffer gbDraws;                      // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot
 		void release();
 	};
@@ -1057,6 +1066,7 @@ private:
 	void DrawVisResolve(void* encoder, void* pipeline, const void* uniforms, size_t uniformBytes, void* texture, uint32_t first,
 	                    uint32_t count, int width, int height, const glm::mat4& viewProj, const glm::vec4& color);
 	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
+	void* m_folCluPso           = nullptr;   // id<MTLComputePipelineState>, foliageClusterKernel
 	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage
 	void* m_folVelocityPipeline = nullptr;   // velocityVertexFoliage
@@ -1067,6 +1077,8 @@ private:
 	// The camera cull's foliage into a camera pass's open encoder through `pipeline` (a foliage twin: the poses at vertex
 	// buffer 5); bind(parent) sets a layer's per-draw uniforms. aoOnly: the layers that contribute to AO. (MetalRenderer.mm)
 	template <class Bind> void DrawFoliageCamera(void* enc, void* pipeline, bool aoOnly, Bind&& bind);
+	// Slot s of view v of a foliage cull: its whole-mesh indirect draw, or its clusters' (pose list bound at buffer 5).
+	void DrawFoliageSlot(void* enc, const FoliageGpu::Cull& cull, size_t v, size_t s);
 	// Culls the frame's foliage jobs for every view (planes of cullViewProj[v], at most 32; a shadow cull takes only the
 	// jobs that cast) into `out`. site: 0 camera, 1 shadow (its own list buffers).
 	bool EncodeFoliageCull(void* cmdBuf, FoliageGpu::Cull& out, uint32_t site, const std::vector<glm::mat4>& cullViewProj,
