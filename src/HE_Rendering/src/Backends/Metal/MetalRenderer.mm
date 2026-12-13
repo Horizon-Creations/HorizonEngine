@@ -10463,7 +10463,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		// changed, else kept with their GPU copy (a kept frame costs nothing here).
 		uint32_t resident = 0;
 		for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-		const bool drawChanged = gpuCull && HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+		const bool drawChanged = gpuCull && gc.drawVersion != m_gpuScene.drawVersion();   // not on a move alone
 		const bool rebuild = gpuCull && (!gc.gpuBucketOf || drawChanged
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
@@ -10551,7 +10551,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		if (rebuild)
 		{
 			HE_PROFILE_SCOPE_N("Metal::ShadowGpuBuckets");
-			gc.resident = resident; gc.masked = maskedApart;
+			gc.resident = resident; gc.masked = maskedApart; gc.drawVersion = m_gpuScene.drawVersion();
 			buildBuckets(gc);
 			id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 			if (gc.gpuBucketOf) CFBridgingRelease(gc.gpuBucketOf);   // a frame in flight holds its own reference
@@ -22891,7 +22891,7 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 	};
 	uint32_t resident = 0;
 	for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-	const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+	const bool drawChanged = gc.drawVersion != m_gpuScene.drawVersion();   // not on a move alone
 	bool rebuild = !gc.gpuBucketOf || drawChanged
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
@@ -22914,7 +22914,7 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 	if (rebuild)
 	{
 		HE_PROFILE_SCOPE_N("Metal::CameraGpuBuckets");
-		gc.resident = resident;
+		gc.resident = resident; gc.drawVersion = m_gpuScene.drawVersion();
 		buildBuckets(gc);
 		static uint64_t s_bucketBuilds = 0;   // process-wide: a release (serial back to 0) never repeats an old serial
 		gc.serial = ++s_bucketBuilds;

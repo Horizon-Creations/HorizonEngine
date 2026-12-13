@@ -2191,7 +2191,7 @@ private:
 	static constexpr int kCullRings = 5;
 	struct GpuCullBuckets
 	{
-		std::vector<uint64_t> drawSig;   // HE::drawSignature of each object the buckets were checked against
+		uint64_t drawVersion = ~0ull;   // GpuSceneMirror::drawVersion the buckets were built for
 		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, bucketRep, cpuPrefix;
 		uint32_t buckets = 0, resident = 0;
 		bool     masked  = false;

@@ -11581,7 +11581,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     {
         uint32_t resident = 0;
         for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-        const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+        const bool drawChanged = gc.drawVersion != m_gpuScene.drawVersion();   // not on a move alone
         const bool rebuild = !gc.bucketBuf.buf || drawChanged
                           || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
                           || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
@@ -11666,7 +11666,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         if (rebuild)
         {
             HE_PROFILE_SCOPE_N("Vk::ShadowGpuBuckets");
-            gc.resident = resident; gc.masked = maskedApart;
+            gc.resident = resident; gc.masked = maskedApart; gc.drawVersion = m_gpuScene.drawVersion();
             buildBuckets(gc);
             ++gc.serial; gc.clusterBits = false;   // the list below goes up unmarked; the cluster tables follow the serial
             uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -14453,7 +14453,7 @@ bool VulkanRenderer::updateCameraGpuBuckets()
     };
     uint32_t resident = 0;
     for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-    const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+    const bool drawChanged = gc.drawVersion != m_gpuScene.drawVersion();   // not on a move alone
     bool rebuild = !gc.bucketBuf.buf || drawChanged
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
@@ -14472,7 +14472,7 @@ bool VulkanRenderer::updateCameraGpuBuckets()
     if (rebuild)
     {
         HE_PROFILE_SCOPE_N("Vk::CameraGpuBuckets");
-        gc.resident = resident;
+        gc.resident = resident; gc.drawVersion = m_gpuScene.drawVersion();
         buildBuckets(gc);
         ++gc.serial; gc.clusterBits = false;   // the list below goes up unmarked; the cluster tables follow the serial
         uploadGiBuffer(gc.bucketBuf, gc.bucketOf.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,

@@ -1,5 +1,6 @@
 #include "HorizonRendering/GpuScene.h"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <Diagnostics/Log.h>
 #include <ContentManager/Assets.h>
@@ -314,6 +315,22 @@ void GpuSceneMirror::update(const RenderWorld& world)
 	m_serial = world.walkSerial;
 	m_built  = true;
 	const uint32_t n = world.meshObjectCount;
+	{
+		bool changed = m_drawSig.size() != n;
+		const auto check = [&](uint32_t i) {
+			const uint64_t s = drawSignature(world.objects[i]);
+			if (m_drawSig[i] != s) { m_drawSig[i] = s; changed = true; }
+		};
+		if (changed || missedWalk || world.objectsAllDirty)
+		{
+			m_drawSig.resize(n, 0);
+			for (uint32_t i = 0; i < n && i < world.objects.size(); ++i) check(i);
+		}
+		else
+			for (const uint32_t i : world.dirtyObjects) if (i < n) check(i);
+		static std::atomic<uint64_t> versions{ 0 };   // unique across mirrors: a new scene's mirror never repeats a kept one
+		if (changed) m_drawVersion = ++versions;
+	}
 	if (missedWalk || world.objectsAllDirty || n > world.objects.size() || m_sectionGarbage * 2 > m_sections.size() + 64)
 	{
 		rebuildAll(world);
@@ -452,9 +469,12 @@ bool GpuSceneMirror::bindlessDrawIds(const HE::UUID& material, const HE::UUID& m
 uint64_t drawSignature(const RenderObject& o)
 {
 	uint64_t h = 1469598103934665603ull;
-	const auto mix = [&h](const void* p, size_t n) {
+	const auto mix = [&h](const void* p, size_t n) {   // eight bytes a step: 30 000 objects every shift
 		const unsigned char* b = static_cast<const unsigned char*>(p);
-		for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+		for (; n >= 8; n -= 8, b += 8) { uint64_t w; std::memcpy(&w, b, 8); h = (h ^ w) * 1099511628211ull; h ^= h >> 29; }
+		uint64_t w = 0;
+		std::memcpy(&w, b, n);
+		h = (h ^ w ^ (uint64_t(n) << 56)) * 1099511628211ull; h ^= h >> 29;
 	};
 	const auto put = [&mix](const auto& v) { mix(&v, sizeof v); };
 	put(o.meshAssetId); put(o.materialAssetId); put(o.entityId); put(o.lod);
@@ -468,22 +488,5 @@ uint64_t drawSignature(const RenderObject& o)
 	return h;
 }
 
-bool updateDrawSignatures(const RenderWorld& world, std::vector<uint64_t>& sig)
-{
-	const uint32_t n = world.meshObjectCount;
-	bool changed = sig.size() != n;
-	const auto check = [&](uint32_t i) {
-		const uint64_t s = drawSignature(world.objects[i]);
-		if (sig[i] != s) { sig[i] = s; changed = true; }
-	};
-	if (changed || world.objectsAllDirty)
-	{
-		sig.resize(n, 0);
-		for (uint32_t i = 0; i < n; ++i) check(i);
-	}
-	else
-		for (const uint32_t i : world.dirtyObjects) if (i < n) check(i);
-	return changed;
-}
 
 }
