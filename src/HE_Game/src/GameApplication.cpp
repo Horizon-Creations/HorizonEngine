@@ -3566,9 +3566,12 @@ void GameApplication::OnRender(float deltaTime)
 		{
 			auto& tc = m_world->registry().get<TransformComponent>(e);
 			if (m_camTravel.cam != e)
-				m_camTravel = {e, tc.position.x, 0.0, -1};
+				m_camTravel = {e, 0.0f, 0.0, -1};
 			m_camTravel.t += deltaTime;
-			tc.position.x = m_camTravel.baseX + s_camTravel * float(0.5 - 0.5 * std::cos(m_camTravel.t * 6.283185307 / 40.0));
+			// Moved by the step, not set: a floating origin may have moved the camera back since the last frame.
+			const float offset = s_camTravel * float(0.5 - 0.5 * std::cos(m_camTravel.t * 6.283185307 / 40.0));
+			tc.position.x += offset - m_camTravel.offset;
+			m_camTravel.offset = offset;
 			tc.dirty = true;
 			if (const int tick = int(m_camTravel.t / 5.0); tick != m_camTravel.logged && renderer())
 			{

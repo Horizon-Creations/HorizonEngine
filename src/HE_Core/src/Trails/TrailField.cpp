@@ -172,6 +172,36 @@ void TrailField::clear()
     m_clockStarted = false;
 }
 
+void TrailField::translate(int dx, int dz)
+{
+    if ((dx == 0 && dz == 0) || m_pages.empty()) return;
+    ++m_version;
+    std::unordered_map<int64_t, Page> moved;
+    for (const auto& [k, page] : m_pages)
+    {
+        m_freed[k].fill(m_version);
+        const int px = static_cast<int>(k >> 32), pz = static_cast<int32_t>(static_cast<uint32_t>(k));
+        for (int z = 0; z < kPageCells; ++z)
+            for (int x = 0; x < kPageCells; ++x)
+            {
+                const int16_t t = page.depth[static_cast<size_t>(z) * kPageCells + x];
+                if (t == 0) continue;
+                const int gx = px * kPageCells + x + dx, gz = pz * kPageCells + z + dz;
+                Page& to = moved[key(floorDiv(gx, kPageCells), floorDiv(gz, kPageCells))];
+                to.depth[static_cast<size_t>(floorMod(gz, kPageCells)) * kPageCells + floorMod(gx, kPageCells)] = t;
+                to.surfaces |= page.surfaces;
+                to.carry = page.carry;
+            }
+    }
+    for (auto& [k, page] : moved)
+    {
+        m_freed.erase(k);
+        page.version = m_version;
+        page.tileVersion.fill(m_version);
+    }
+    m_pages = std::move(moved);
+}
+
 void TrailField::catchUp(double seconds, const TrailWeather& weather, const TrailSettings& settings)
 {
     if (!(seconds > 0.0)) return;
@@ -400,14 +430,16 @@ float TrailWindow::sample(float x, float z) const
     return (top + (bottom - top) * fz) / kMax16;
 }
 
-void TrailField::copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const
+bool TrailField::copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const
 {
     std::fill(out, out + static_cast<size_t>(w) * h, static_cast<int16_t>(0));
+    bool any = false;
     for (int pz = floorDiv(iz0, kPageCells); pz <= floorDiv(iz0 + h - 1, kPageCells); ++pz)
         for (int px = floorDiv(ix0, kPageCells); px <= floorDiv(ix0 + w - 1, kPageCells); ++px)
         {
             const auto it = m_pages.find(key(px, pz));
             if (it == m_pages.end()) continue;
+            any = true;
             const int gx0 = std::max(ix0, px * kPageCells), gx1 = std::min(ix0 + w, (px + 1) * kPageCells);
             const int gz0 = std::max(iz0, pz * kPageCells), gz1 = std::min(iz0 + h, (pz + 1) * kPageCells);
             for (int gz = gz0; gz < gz1; ++gz)
@@ -415,6 +447,7 @@ void TrailField::copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const
                           &it->second.depth[static_cast<size_t>(gz - pz * kPageCells) * kPageCells + (gx1 - px * kPageCells)],
                           out + static_cast<size_t>(gz - iz0) * w + (gx0 - ix0));
         }
+    return any;
 }
 
 float TrailField::sample(float x, float z) const

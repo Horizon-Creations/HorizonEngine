@@ -650,3 +650,25 @@ TEST_CASE("Refined terrain chunk cost probe" * doctest::skip())
 	time("copyWindow 512x512", [&] { std::vector<int16_t> v(512 * 512); tf.copyWindow(0, -256, 512, 512, v.data()); });
 	std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("TrailField: translate moves every trail by whole texels, across pages, and tells the consumers")
+{
+	TrailField f;
+	f.stampEllipse(10.0f, 20.0f, 0.5f, 0.5f, 0.0f, 0.8f, TrailSurface::Snow);
+	f.stampEllipse(127.9f, -0.1f, 0.5f, 0.5f, 0.0f, 0.6f, TrailSurface::Sand);   // on a page corner
+	const float a = f.sample(10.0f, 20.0f), b = f.sample(127.9f, -0.1f);
+	const size_t texels = f.activeTexels();
+	const uint64_t before = f.version();
+	// A floating-origin shift of +1000 m in x and -50 m in z: the ground is now 1000 m lower in x, 50 m higher in z.
+	f.translate(-4000, 200);
+	CHECK(f.version() > before);
+	CHECK(f.activeTexels() == texels);
+	CHECK(f.sample(10.0f - 1000.0f, 20.0f + 50.0f) == doctest::Approx(a));
+	CHECK(f.sample(127.9f - 1000.0f, -0.1f + 50.0f) == doctest::Approx(b));
+	CHECK(f.sample(10.0f, 20.0f) == 0.0f);
+	// The old place and the new one both count as changed for the clipmap and the refined meshes.
+	CHECK(f.regionVersion(9.0f, 19.0f, 11.0f, 21.0f) == f.version());
+	CHECK(f.regionVersion(-991.0f, 69.0f, -989.0f, 71.0f) == f.version());
+	f.translate(0, 0);   // nothing
+	CHECK(f.sample(10.0f - 1000.0f, 20.0f + 50.0f) == doctest::Approx(a));
+}

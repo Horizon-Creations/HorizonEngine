@@ -114,7 +114,8 @@ public:
 
     // Texels [ix0, ix0 + w) x [iz0, iz0 + h) (global texel indices: x / kCellSize, floored) as signed 16-bit
     // values (+-32767 = +-1), row-major, zero where no page exists. What the renderer's clipmap copies per frame.
-    void copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const;
+    // False when no page overlaps the window (all of it is zero).
+    bool copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const;
     // Counts up whenever a stamp or a heal step changed anything: a cache keyed on it is current.
     uint64_t version() const { return m_version; }
     // The newest change inside a world rectangle (0 = nothing was ever written there): a mesh built from this
@@ -146,6 +147,10 @@ public:
     size_t activeTexels() const;
     // Forgets every trail; consumers that show them are told (the pages count as freed at the new version).
     void   clear();
+    // Moves every trail by (dx, dz) texels: a floating-origin shift (HE::shiftWorldOrigin), after which the ground they
+    // were trodden into sits that far off in the coordinates the field is addressed with. Consumers see every old and
+    // new page as changed.
+    void   translate(int dx, int dz);
 
 private:
     struct Page

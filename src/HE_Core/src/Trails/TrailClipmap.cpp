@@ -59,7 +59,9 @@ bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, i
     constexpr int N = kSize;
     const int tw = w + 2, th = h + 2;
     std::vector<int16_t> v(static_cast<size_t>(tw) * th);
-    field.copyWindow(ix0 - 1, iz0 - 1, tw, th, v.data());
+    // Nothing trodden there and nothing in the texture before: it already is the untouched window (a re-centre every
+    // 6 m of travel would otherwise rewrite the whole megabyte for nothing, ~2 ms).
+    if (!field.copyWindow(ix0 - 1, iz0 - 1, tw, th, v.data()) && !m_hasContent) return false;
     auto at = [&](int x, int z) { return static_cast<float>(v[static_cast<size_t>(z + 1) * tw + (x + 1)]) / 32767.0f; };
     const float inv2h = 1.0f / (2.0f * TrailField::kCellSize);
     bool any = false;

@@ -359,7 +359,7 @@ private:
     // replaced, so a new world never inherits the old base (a reused address or entity id cannot hide the switch).
     struct CamSweep { entt::entity cam = entt::null; float baseYaw = 0.0f; double t = 0.0; } m_camSweep;
     // HE_GAME_CAMTRAVEL witness trip: its camera, that camera's base X, its clock and the last 5 s log tick.
-    struct CamTravel { entt::entity cam = entt::null; float baseX = 0.0f; double t = 0.0; int logged = -1; } m_camTravel;
+    struct CamTravel { entt::entity cam = entt::null; float offset = 0.0f; double t = 0.0; int logged = -1; } m_camTravel;
 
     // Streaming ownership (Thema 153, step 2). Each owner cancels its token when
     // it goes away, so loads queued for something that no longer exists are

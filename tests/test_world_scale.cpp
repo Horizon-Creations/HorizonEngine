@@ -13,6 +13,7 @@
 #include <HorizonScene/Components/TrailComponent.h>
 #include <HorizonScene/Components/NavAgentComponent.h>
 #include <HorizonScene/FloatingOrigin.h>
+#include <HorizonScene/TrailSystem.h>
 #include <HorizonScene/CellStreamer.h>
 #include <HorizonScene/CellSplit.h>
 #include <HorizonScene/SceneJsonParse.h>
@@ -1628,6 +1629,18 @@ TEST_CASE("SceneSerializer: an additive load leaves the world root listing only 
 		CHECK(std::fabs(double(viaMatrix.x) + world.origin().x - was.x) < 1e-3);
 	}
 	he_test::removeAllQuiet(root);
+}
+
+TEST_CASE("shiftWorldOrigin: the trodden snow stays where it was trodden")
+{
+	HorizonWorld world;
+	auto& trails = TrailSystem::runtime(world);
+	trails.field.stampEllipse(1010.0f, 5.0f, 0.5f, 0.5f, 0.0f, 0.8f, HE::TrailSurface::Snow);
+	const float depth = trails.field.sample(1010.0f, 5.0f);
+	REQUIRE(depth > 0.5f);
+	HE::shiftWorldOrigin(world, nullptr, glm::vec3(1000.0f, 0.0f, 0.0f));
+	CHECK(trails.field.sample(10.0f, 5.0f) == doctest::Approx(depth));
+	CHECK(trails.field.sample(1010.0f, 5.0f) == 0.0f);
 }
 
 TEST_CASE("SceneSerializer::sliceForAdditiveLoad: whole subtrees, in order, or the cell as it was")

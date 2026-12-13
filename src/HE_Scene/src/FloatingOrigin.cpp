@@ -2,6 +2,7 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/PhysicsWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
+#include "HorizonScene/TrailSystem.h"
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/ParticleSystemComponent.h"
@@ -11,6 +12,7 @@
 #include "HorizonScene/Components/IkComponent.h"
 #include "HorizonScene/Components/NavAgentComponent.h"
 #include <Diagnostics/Log.h>
+#include <Diagnostics/Profiler.h>
 #include <cmath>
 
 namespace HE
@@ -29,6 +31,7 @@ glm::vec3 floatingOriginShift(const glm::vec3& cameraPos, float radius)
 size_t shiftWorldOrigin(HorizonWorld& world, PhysicsWorld* physics, const glm::vec3& shift)
 {
 	if (shift == glm::vec3(0.0f)) return 0;
+	HE_PROFILE_SCOPE_N("FloatingOrigin::shift");
 	entt::registry& reg = world.registry();
 
 	// Top-level entities carry world positions; everything below them is
@@ -71,6 +74,11 @@ size_t shiftWorldOrigin(HorizonWorld& world, PhysicsWorld* physics, const glm::v
 		wx.gridMinZ -= shift.z;
 		for (float& h : wx.groundGrid) h -= shift.y;
 	}
+	// The trodden snow and sand, kept in world texels of 0.25 m: a shift that is no whole texel leaves them off by
+	// less than one (a radius that is a multiple of 0.25 m has none).
+	if (auto* trails = TrailSystem::tryRuntime(world))
+		trails->field.translate(-static_cast<int>(std::lround(shift.x / HE::TrailField::kCellSize)),
+		                        -static_cast<int>(std::lround(shift.z / HE::TrailField::kCellSize)));
 	for (auto [e, rig] : reg.view<CameraRigComponent>().each())
 		rig.pivotLagged -= shift;
 	for (auto [e, ik] : reg.view<IkComponent>().each())

@@ -16548,6 +16548,7 @@ void MetalRenderer::EncodeCloudPrepass(void* cmdBufPtr, const glm::mat4& invView
 	in.invViewProj    = invViewProj;
 	in.sunDir         = sunDir;
 	in.cameraPos      = m_renderWorld.camera.position;
+	in.worldOrigin    = m_renderWorld.worldOrigin;
 	in.time           = time;
 	in.hasMoonTexture = m_moonTexture != nullptr;
 	// The pre-pass IS the low-res cloud buffer, so it always raymarches (star2.z is
@@ -16610,14 +16611,12 @@ void MetalRenderer::EncodeCloudShadow(void* cmdBufPtr)
 	if (!m_cloudShadowTex) return;
 
 	const float     cloudH = std::max(env.cloudHeight, 1.0f);
-	const float     thick  = cloudH * 1.5f;
 	const glm::vec3 cam    = m_renderWorld.camera.position;
 	// The deck sits at an ABSOLUTE world altitude, so the shadow slab needs no
 	// anchoring trick any more: it simply IS the layer the view march samples,
 	// and the camera cannot influence it by construction (the earlier
 	// camera-relative layer forced a whole dead-band machinery here just to
 	// keep the shadows from sliding when the viewer changed altitude).
-	const float midY = cloudH + 0.5f * thick;
 	// Ground level of the receivers — used ONLY to centre the map where the
 	// shadows actually land (a rough value is fine; the region spans ±30 cloud
 	// heights). Kept off the camera and lightly hysteresised so objects
@@ -16635,14 +16634,11 @@ void MetalRenderer::EncodeCloudShadow(void* cmdBufPtr)
 	const float groundY = m_cloudShadowGroundY;
 	// Region: ±30 cloud-heights around where the deck projects down onto the
 	// receivers along the light (~6 km at the default altitude 200).
-	const float half  = cloudH * 30.0f;
-	const float size  = half * 2.0f;
-	const float texel = size / static_cast<float>(kCloudShadowMapSize);
-	glm::vec2 offs = glm::vec2(toward.x, toward.z) / std::max(toward.y, 0.05f) * (midY - groundY);
-	if (glm::length(offs) > half * 4.0f) offs = glm::normalize(offs) * (half * 4.0f);
-	glm::vec2 origin = glm::vec2(cam.x, cam.z) + offs - glm::vec2(half);
-	origin = glm::floor(origin / texel) * texel; // texel snap — no swimming on camera moves
-	m_cloudShadowParamsA = glm::vec4(origin.x, origin.y, 1.0f / size, midY);
+	// (Absolute texel snap: a floating-origin shift moves neither the shadows nor the map.)
+	const HE::CloudShadowRegion rg = HE::cloudShadowRegion(cam, m_renderWorld.worldOrigin, toward, cloudH, groundY,
+	                                                       kCloudShadowMapSize);
+	const float size = rg.size;
+	m_cloudShadowParamsA = glm::vec4(rg.origin.x, rg.origin.y, 1.0f / size, rg.midY);
 	m_cloudShadowParamsB = glm::vec4(strength, 0.0f, 0.0f, 0.0f);
 
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
@@ -16662,13 +16658,14 @@ void MetalRenderer::EncodeCloudShadow(void* cmdBufPtr)
 	// absolute (cloudShadowFragment reads it straight from cloud.x).
 	HE::SkyFrameInputs in;
 	in.sunDir    = toward;
-	in.cameraPos = glm::vec3(cam.x, groundY, cam.z);
-	in.time      = static_cast<float>(SDL_GetTicks()) / 1000.0f;
+	in.cameraPos   = glm::vec3(cam.x, groundY, cam.z);
+	in.worldOrigin = m_renderWorld.worldOrigin;
+	in.time        = static_cast<float>(SDL_GetTicks()) / 1000.0f;
 	if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov)
 		in.time = static_cast<float>(std::atof(ov)); // deterministic headless captures
 	const HE::SkyFrameParams p = HE::BuildSkyFrameParams(env, in);
 	[enc setFragmentBytes:&p length:sizeof(p) atIndex:0];
-	const glm::vec4 region(origin.x, origin.y, size, static_cast<float>(kCloudShadowMapSize));
+	const glm::vec4 region(rg.fieldOrigin.x, rg.fieldOrigin.y, size, static_cast<float>(kCloudShadowMapSize));
 	[enc setFragmentBytes:&region length:sizeof(region) atIndex:1];
 	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	[enc endEncoding];
@@ -19777,6 +19774,7 @@ void MetalRenderer::EncodeSky(void* renderEncoder, const glm::mat4& invViewProj,
 	in.invViewProj    = invViewProj;
 	in.sunDir         = sunDir;
 	in.cameraPos      = camPos;
+	in.worldOrigin    = m_renderWorld.worldOrigin;
 	in.time           = time;
 	in.hasMoonTexture = m_moonTexture != nullptr;
 	// Composite the low-res clouds only when the pre-pass actually produced a buffer
@@ -21366,6 +21364,7 @@ void MetalRenderer::EncodeScene(void* renderEncoder, int width, int height, int 
 		cloudIn.invViewProj    = skyInvViewProj;
 		cloudIn.sunDir         = sunDir;
 		cloudIn.cameraPos      = m_renderWorld.camera.position;
+		cloudIn.worldOrigin    = m_renderWorld.worldOrigin;
 		cloudIn.time           = skyClock;
 		cloudIn.hasMoonTexture = m_moonTexture != nullptr;
 		const HE::SkyFrameParams cloudParams = HE::BuildSkyFrameParams(env, cloudIn);

@@ -5809,12 +5809,10 @@ void OpenGLRenderer::RenderCloudShadowMap()
 	if (!m_cloudShadowFBO) return;
 
 	const float     cloudH = std::max(env.cloudHeight, 1.0f);
-	const float     thick  = cloudH * 1.5f;
 	const glm::vec3 cam    = m_renderWorld.camera.position;
 	// The deck sits at an ABSOLUTE world altitude (mirrors Metal), so the
 	// shadow slab needs no anchoring trick: it IS the layer the view march
 	// samples, and the camera cannot influence it by construction.
-	const float midY = cloudH + 0.5f * thick;
 	// Ground level of the receivers — used ONLY to centre the map where the
 	// shadows land. Off the camera, lightly hysteresised against streaming
 	// jitter in the scene bounds.
@@ -5830,21 +5828,18 @@ void OpenGLRenderer::RenderCloudShadowMap()
 	const float groundY = m_cloudShadowGroundY;
 	// Region: ±30 cloud-heights around where the deck projects down onto the
 	// receivers along the light (~6 km at the default altitude 200).
-	const float half  = cloudH * 30.0f;
-	const float size  = half * 2.0f;
-	const float texel = size / static_cast<float>(kCloudShadowMapSize);
-	glm::vec2 offs = glm::vec2(toward.x, toward.z) / std::max(toward.y, 0.05f) * (midY - groundY);
-	if (glm::length(offs) > half * 4.0f) offs = glm::normalize(offs) * (half * 4.0f);
-	glm::vec2 origin = glm::vec2(cam.x, cam.z) + offs - glm::vec2(half);
-	origin = glm::floor(origin / texel) * texel; // texel snap — no swimming on camera moves
-	m_cloudShadowParamsA = glm::vec4(origin.x, origin.y, 1.0f / size, midY);
+	// (Absolute texel snap: a floating-origin shift moves neither the shadows nor the map.)
+	const HE::CloudShadowRegion rg = HE::cloudShadowRegion(cam, m_renderWorld.worldOrigin, toward, cloudH, groundY,
+	                                                       kCloudShadowMapSize);
+	const float size = rg.size;
+	m_cloudShadowParamsA = glm::vec4(rg.origin.x, rg.origin.y, 1.0f / size, rg.midY);
 	m_cloudShadowParamsB = glm::vec4(strength, 0.0f, 0.0f, 0.0f);
 
 	// The pass needs only the density-formula uniforms — set them here (the sky
 	// block later in the frame re-sets them all for the sky draw itself).
 	glUseProgram(m_skyProgram);
 	glUniform1f(m_uSkyCloudShadowPass, 1.0f);
-	glUniform4f(m_uSkyCloudShadowRegion, origin.x, origin.y, size,
+	glUniform4f(m_uSkyCloudShadowRegion, rg.fieldOrigin.x, rg.fieldOrigin.y, size,
 	            static_cast<float>(kCloudShadowMapSize));
 	glUniform1i(m_uSkyCloudStyle, env.cloudStyle);
 	glUniform1i(m_uSkyCloudType, std::clamp(env.cloudType, 0, 4));
@@ -5856,7 +5851,7 @@ void OpenGLRenderer::RenderCloudShadowMap()
 	glUniform3fv(m_uSkySunDir, 1, glm::value_ptr(toward));
 	// cameraPos only carries the horizontal sample origin now — the map's slab
 	// altitude is absolute (the shader reads it from uCloudHeight).
-	const glm::vec3 mapOrigin(cam.x, groundY, cam.z);
+	const glm::vec3 mapOrigin(glm::dvec3(cam.x, groundY, cam.z) + m_renderWorld.worldOrigin);
 	glUniform3fv(m_uSkyCameraPos, 1, glm::value_ptr(mapOrigin));
 	glUniform1f(m_uSkyCoverage, env.cloudCoverage);
 	glUniform1f(m_uSkyCloudHeight, env.cloudHeight);
@@ -13512,7 +13507,9 @@ void OpenGLRenderer::DrawSkyFullscreen(const glm::mat4& invViewProj, const glm::
 	glUniform3f(m_uSkySeasonTint, env.skyTint.r - 1.0f, env.skyTint.g - 1.0f, env.skyTint.b - 1.0f);
 	glUniform1i(m_uSkyCloudInterShadows, env.cloudInterShadows ? 1 : 0);
 	glUniform1f(m_uSkyCloudEvolution,    env.cloudEvolution);
-	glUniform3fv(m_uSkyCameraPos,  1, glm::value_ptr(camPos));
+	// Absolute camera (HE::SkyFrameInputs::worldOrigin): a floating-origin shift moves no cloud.
+	const glm::vec3 skyCam(glm::dvec3(camPos) + m_renderWorld.worldOrigin);
+	glUniform3fv(m_uSkyCameraPos,  1, glm::value_ptr(skyCam));
 	glUniform1f(m_uSkyCloudHeight, env.cloudHeight);
 	glUniform1f(m_uSkyCloudDensity,    env.cloudDensity);
 	glUniform1f(m_uSkyCloudFluffiness, env.cloudFluffiness);

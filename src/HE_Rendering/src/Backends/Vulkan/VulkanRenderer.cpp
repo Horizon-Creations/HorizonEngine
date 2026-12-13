@@ -18995,6 +18995,7 @@ void VulkanRenderer::drawSkyFrom(VkCommandBuffer cmd, bool hdr, const glm::mat4&
     in.invViewProj    = glm::inverse(clipViewProj);
     in.sunDir         = glm::normalize(sunDir);
     in.cameraPos      = cameraPos;
+    in.worldOrigin    = m_renderWorld.worldOrigin;
     in.time           = time;
     in.hasMoonTexture = (m_moonImage != VK_NULL_HANDLE);
     const HE::SkyFrameParams p = HE::BuildSkyFrameParams(env, in);
