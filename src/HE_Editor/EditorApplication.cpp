@@ -7492,6 +7492,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			return contentManager().registerMaterial(std::move(m));
 		};
 		HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		HE::UUID checkerId;
 		// ",tex": the grey material wears a 512² checker of 4-texel cells (orange/blue) with its box-filtered mip chain, so
 		// which mip a read takes shows in the colour (gpu-driven step 13: the visibility resolve's gradients).
 		if (std::string(ct).find("tex") != std::string::npos)
@@ -7534,12 +7535,15 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			m.baseColor[0] = m.baseColor[1] = m.baseColor[2] = 1.0f;
 			m.roughness = 0.6f;
 			m.texturePaths = { "ClusterTestChecker.tex" };
-			m.textureIds   = { contentManager().registerTexture(std::move(tex)) };
+			checkerId = contentManager().registerTexture(std::move(tex));
+			m.textureIds   = { checkerId };
 			matId = contentManager().registerMaterial(std::move(m));
 		}
 		// ",graph": the grey spheres get a node-graph material instead (UV -> FBM -> colour, the UVs the clusters carry).
+		// With ",tex" as well the graph samples the checker instead of the FBM (a graph material's mips, step 13).
 		if (std::string(ct).find("graph") != std::string::npos)
 		{
+			const bool graphTex = checkerId != HE::UUID{};
 			HE::MaterialGraph g;
 			const int out = g.addNode(HE::MatNodeType::Output);
 			const int col = g.addNode(HE::MatNodeType::ConstColor);
@@ -7548,13 +7552,16 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			const int fbm = g.addNode(HE::MatNodeType::Fbm);
 			g.findNode(fbm)->p[0] = 24.0f;
 			const int mul = g.addNode(HE::MatNodeType::Multiply);
+			const int smp = g.addNode(HE::MatNodeType::TextureSample);   // no path: heTex0, the material's first texture
 			g.connect(uv, 0, fbm, 0);
+			g.connect(uv, 0, smp, 0);
 			g.connect(col, 0, mul, 0);
-			g.connect(fbm, 0, mul, 1);
+			g.connect(graphTex ? smp : fbm, 0, mul, 1);
 			g.connect(mul, 0, out, 0);
 			MaterialAsset m;
 			m.type = HE::AssetType::Material;
 			m.name = "ClusterTestGraph";
+			if (graphTex) { m.texturePaths = { "ClusterTestChecker.tex" }; m.textureIds = { checkerId }; }
 			m.nodeGraphJson = HE::materialGraphToJson(g);
 			const HE::MatShaderGen gen = HE::generateFragment(g);
 			m.customShaderFragGlsl = gen.glsl;

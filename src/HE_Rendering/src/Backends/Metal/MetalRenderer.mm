@@ -22651,9 +22651,16 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 				uint64_t gbKey; std::string gbFrag, gbVert;
 				if (ResolveMaterialShaderGB(S.slotMat[k], gbKey, gbFrag, gbVert))
 				{
+					// Everything EncodeGBuffer's phase 1 needs to reach the resolve draw: the plain, instanced and cluster
+					// G-buffer pipelines, then the resolve's own. A slot short of one would hold depth with no G-buffer.
+					const MaterialShaderVariant* pre = bakedMetalVariant(m_contentManager, S.slotMat[k]);
 					bool pend = false;
-					it->second = GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, false, &pend,
-					                                        false, false, false, false, /*vis=*/true) != nullptr;
+					it->second = GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, false, &pend)
+					          && GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, pre, false, true, true, &pend)
+					          && GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, true, &pend,
+					                                        false, false, false, /*cluster=*/true)
+					          && GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, false, &pend,
+					                                        false, false, false, false, /*vis=*/true);
 				}
 			}
 #endif
@@ -24019,9 +24026,15 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	if (wire) [encoder setTriangleFillMode:MTLTriangleFillModeFill];
 	if (m_vis.active)
 	{
-		static uint32_t loggedResolved = ~0u;   // once per change: how many slots phase 1 resolved
-		const uint32_t n = uint32_t(std::count(m_vis.drawn.begin(), m_vis.drawn.end(), uint8_t(1)));
-		if (n != loggedResolved) { loggedResolved = n; HE_LOG_INFO(RHI, "MetalRenderer: visibility resolve drew %u slot(s)", n); }
+		// A slot in the ID that phase 1 did not resolve has depth but no G-buffer: say so (once), it is a hole.
+		static bool warned = false;
+		const auto n = std::count(m_vis.drawn.begin(), m_vis.drawn.end(), uint8_t(1));
+		const auto want = std::count(m_vis.on.begin(), m_vis.on.end(), uint8_t(1));
+		if (n != want && !warned)
+		{
+			warned = true;
+			HE_LOG_WARN(RHI, "MetalRenderer: visibility resolve drew %d of %d slots in the ID", int(n), int(want));
+		}
 	}
 	m_vis.active = false;
 }

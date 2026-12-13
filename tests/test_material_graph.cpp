@@ -10064,3 +10064,28 @@ TEST_CASE("Shadow mask variant: a masked material's fragment up to its mask test
 	CHECK_MESSAGE(spv.ok, spv.log);
 }
 #endif
+
+TEST_CASE("Visibility resolve variant: a G-buffer fragment rebuilt from the visibility ID, for Metal")
+{
+	MaterialGraph g;
+	const int out = g.addNode(MatNodeType::Output);
+	const int uv  = g.addNode(MatNodeType::UV);
+	const int tex = g.addNode(MatNodeType::TextureSample);   // heTex0, implicit derivatives of vUV
+	REQUIRE(g.connect(uv, 0, tex, 0));
+	REQUIRE(g.connect(tex, 0, out, 0));
+	const HE::MatShaderGen gen = HE::generateFragment(g);
+	const std::string vs = HE::MaterialShaderLibrary::visibilitySource(gen.glslGBuffer);
+	REQUIRE_FALSE(vs.empty());
+	CHECK(vs.find("in vec2 vUV;") == std::string::npos);            // varyings became globals
+	CHECK(vs.find("void heMatMain() {") != std::string::npos);
+	CHECK(vs.find("gl_FragCoord.z") == std::string::npos);
+	CHECK(vs.find("#extension GL_KHR_shader_subgroup_quad") < vs.find("vec2 vUV;"));
+	HE::MaterialShaderLibrary lib;
+	const auto& msl = lib.fragment(std::hash<std::string>{}(vs), vs, HE::MaterialShaderLibrary::Backend::Metal);
+	REQUIRE_MESSAGE(msl.ok, msl.log);
+	CHECK(msl.source.find("quad_broadcast") != std::string::npos);
+	CHECK(msl.source.find("[[texture(32)]]") != std::string::npos);  // the ID
+	CHECK(msl.source.find("[[buffer(26)]]") != std::string::npos);   // HeVisR
+	// A source without the six varyings is not one it knows.
+	CHECK(HE::MaterialShaderLibrary::visibilitySource("#version 450\nvoid main() {\n}\n").empty());
+}

@@ -3891,51 +3891,60 @@ std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl)
         "layout(std430, set = 0, binding = 75) readonly buffer HeVisInst { vec4 g[]; } heVisInst;\n"
         "layout(std140, set = 0, binding = 76) uniform HeVisR { mat4 vp; vec2 size; uint slotStart; uint slotCap; vec4 color; } heVisR;\n";
     src.insert(src.find("void heMatMain() {"), decl);
-    // The pixel's triangle with perspective barycentrics from the raster matrix (MetalRenderer's heBary, values only: the
-    // material takes its own derivatives over the quad). A pixel with no ID borrows a quad neighbour's triangle,
-    // extrapolated to itself, so a silhouette's derivatives stay those of the surface.
+    // The varyings of triangle `heId` at this pixel, with perspective barycentrics from the raster matrix (MetalRenderer's
+    // heBary, values only). main() runs the material once per distinct triangle of the 2x2 quad, every lane evaluating
+    // that triangle's plane at its own pixel and only its owner keeping the result: the material's implicit derivatives
+    // are then exactly the rasteriser's (one triangle's plane, also at silhouettes and where the UV gradient jumps from
+    // one triangle to the next). A quad of one triangle, the common case, runs it once.
     src += R"GLSL(
-void main() {
-    uint heId = imageLoad(heVisId, ivec2(gl_FragCoord.xy)).r;
-    const uint heMine = heId;
-    if (heId == 0u) heId = subgroupQuadSwapHorizontal(heMine);
-    if (heId == 0u) heId = subgroupQuadSwapVertical(heMine);
-    if (heId == 0u) heId = subgroupQuadSwapDiagonal(heMine);
+void heVisSetup(uint heId) {
     vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
     vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
-    if (heId != 0u) {
-        uvec2 e = heVisList.e[(heId - 1u) >> 7u];
-        uint tri = heVisCl.c[e.y].firstIndex + ((heId - 1u) & 127u) * 3u;
-        mat4 model = transpose(mat4(heVisInst.g[e.x * 9u], heVisInst.g[e.x * 9u + 1u], heVisInst.g[e.x * 9u + 2u],
-                                    vec4(0.0, 0.0, 0.0, 1.0)));
-        vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
-        for (int k = 0; k < 3; ++k) {
-            int b = int(heVisIdx.i[tri + uint(k)]) * 8;
-            P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
-            N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
-            T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
-            C[k] = heVisR.vp * (model * vec4(P[k], 1.0));
-        }
-        vec3 invW = 1.0 / vec3(C[0].w, C[1].w, C[2].w);
-        vec2 n0 = C[0].xy * invW.x, n1 = C[1].xy * invW.y, n2 = C[2].xy * invW.z;
-        vec2 ea = n2 - n1, eb = n0 - n1;
-        float invDet = 1.0 / (ea.x * eb.y - eb.x * ea.y);
-        vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
-        vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
-        vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
-        vec2 d = ndc - n0;
-        float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
-        vec3 l = w * vec3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
-        vec3 lp = P[0] * l.x + P[1] * l.y + P[2] * l.z;
-        vWorldPos = (model * vec4(lp, 1.0)).xyz;
-        vWorldLo  = mat3(model) * lp;
-        vWorldHi  = model[3].xyz;
-        vNormal   = mat3(model) * (N[0] * l.x + N[1] * l.y + N[2] * l.z);
-        vUV       = T[0] * l.x + T[1] * l.y + T[2] * l.z;
-        heVisFragZ = dot(vec3(C[0].z, C[1].z, C[2].z), l) / dot(vec3(C[0].w, C[1].w, C[2].w), l);
+    uvec2 e = heVisList.e[(heId - 1u) >> 7u];
+    uint tri = heVisCl.c[e.y].firstIndex + ((heId - 1u) & 127u) * 3u;
+    mat4 model = transpose(mat4(heVisInst.g[e.x * 9u], heVisInst.g[e.x * 9u + 1u], heVisInst.g[e.x * 9u + 2u],
+                                vec4(0.0, 0.0, 0.0, 1.0)));
+    vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
+    for (int k = 0; k < 3; ++k) {
+        int b = int(heVisIdx.i[tri + uint(k)]) * 8;
+        P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
+        N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
+        T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
+        C[k] = heVisR.vp * (model * vec4(P[k], 1.0));
     }
-    heMatMain();
-    oGB3 = vec4(heVisFragZ, 0.0, 0.0, 0.0);
+    vec3 invW = 1.0 / vec3(C[0].w, C[1].w, C[2].w);
+    vec2 n0 = C[0].xy * invW.x, n1 = C[1].xy * invW.y, n2 = C[2].xy * invW.z;
+    vec2 ea = n2 - n1, eb = n0 - n1;
+    float invDet = 1.0 / (ea.x * eb.y - eb.x * ea.y);
+    vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
+    vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
+    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
+    vec2 d = ndc - n0;
+    float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
+    vec3 l = w * vec3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
+    vec3 lp = P[0] * l.x + P[1] * l.y + P[2] * l.z;
+    vWorldPos = (model * vec4(lp, 1.0)).xyz;
+    vWorldLo  = mat3(model) * lp;
+    vWorldHi  = model[3].xyz;
+    vNormal   = mat3(model) * (N[0] * l.x + N[1] * l.y + N[2] * l.z);
+    vUV       = T[0] * l.x + T[1] * l.y + T[2] * l.z;
+    heVisFragZ = dot(vec3(C[0].z, C[1].z, C[2].z), l) / dot(vec3(C[0].w, C[1].w, C[2].w), l);
+}
+void main() {
+    const uint heMine = imageLoad(heVisId, ivec2(gl_FragCoord.xy)).r;
+    // The quad's four IDs in one order every lane agrees on, so the loop below stays quad-uniform.
+    const uvec4 heQ = uvec4(subgroupQuadBroadcast(heMine, 0u), subgroupQuadBroadcast(heMine, 1u),
+                            subgroupQuadBroadcast(heMine, 2u), subgroupQuadBroadcast(heMine, 3u));
+    vec4 heS0 = vec4(0.0), heS1 = vec4(0.0), heS2 = vec4(0.0);
+    float heSZ = 0.0;
+    for (uint q = 0u; q < 4u; ++q) {
+        const uint heId = heQ[q];
+        if (heId == 0u || (q > 0u && heQ[0] == heId) || (q > 1u && heQ[1] == heId) || (q > 2u && heQ[2] == heId)) continue;
+        heVisSetup(heId);
+        heMatMain();
+        if (heId == heMine) { heS0 = oGB0; heS1 = oGB1; heS2 = oGB2; heSZ = heVisFragZ; }
+    }
+    oGB0 = heS0; oGB1 = heS1; oGB2 = heS2; oGB3 = vec4(heSZ, 0.0, 0.0, 0.0);
     uint heEntry = (heMine - 1u) >> 7u;
     if (heMine == 0u || heEntry < heVisR.slotStart || heEntry >= heVisR.slotStart + heVisR.slotCap) discard;
 }
@@ -3944,7 +3953,7 @@ void main() {
     const size_t v = src.find("#version");
     const size_t eol = v == std::string::npos ? std::string::npos : src.find('\n', v);
     if (eol == std::string::npos) return {};
-    src.insert(eol + 1, "#extension GL_KHR_shader_subgroup_quad : require\n");
+    src.insert(eol + 1, "#extension GL_KHR_shader_subgroup_quad : require\n");   // subgroupQuadBroadcast
     return src;
 }
 
