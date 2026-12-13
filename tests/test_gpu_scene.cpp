@@ -317,3 +317,30 @@ TEST_CASE("GpuScene: the material table fills from resident materials and follow
 	CHECK((m.materials()[m.instances()[1].materialId].flags & HE::kMatResident) != 0u);
 	CHECK(m.materialsMatch(lookup));
 }
+
+TEST_CASE("GpuScene: a floating-origin shift moves everything, keeps the draw signatures and gives no velocity")
+{
+	RenderWorld w = makeWorld(50);
+	HE::GpuSceneMirror m;
+	m.update(w);
+	std::vector<uint64_t> sig;
+	CHECK(HE::updateDrawSignatures(w, sig));
+	w.objectsAllDirty = false;
+	// The origin moves 1000 m in x: every object is 1000 m nearer in the coordinates it is drawn in.
+	w.worldOrigin = glm::dvec3(1000.0, 0.0, 0.0);
+	w.dirtyObjects.clear();
+	for (uint32_t i = 0; i < 50; ++i)
+	{
+		w.objects[i].transform = glm::translate(glm::mat4(1.0f), glm::vec3(float(i) - 1000.0f, 0.0f, 0.0f));
+		w.dirtyObjects.push_back(i);
+	}
+	++w.walkSerial; m.update(w);
+	CHECK_FALSE(HE::updateDrawSignatures(w, sig));   // the cull buckets stay
+	CHECK(m.instances()[7].world[0].w == doctest::Approx(-993.0f));
+	CHECK(m.instances()[7].prevWorld[0].w == doctest::Approx(-993.0f));   // last frame's place, in this frame's coordinates
+	// A real change still counts.
+	w.objects[7].instanceTint.a = 0.5f;
+	w.dirtyObjects = { 7 };
+	++w.walkSerial; m.update(w);
+	CHECK(HE::updateDrawSignatures(w, sig));
+}

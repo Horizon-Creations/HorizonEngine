@@ -225,6 +225,8 @@ void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPr
 	if (keepPrev && m_entity[slot] == o.entityId)
 	{
 		std::memcpy(g.prevWorld, oldWorld, sizeof g.prevWorld);
+		// A floating-origin shift: last frame's place in this frame's coordinates (no velocity from the shift itself).
+		for (int r = 0; r < 3; ++r) g.prevWorld[r].w -= m_shift[r];
 		if (std::memcmp(g.prevWorld, g.world, sizeof g.world) != 0) m_prevPending.push_back(slot);
 	}
 	else std::memcpy(g.prevWorld, g.world, sizeof g.world);
@@ -306,6 +308,8 @@ void GpuSceneMirror::update(const RenderWorld& world)
 		for (auto& d : m_dirty) d.clear();
 		return;
 	}
+	m_shift  = glm::vec3(world.worldOrigin - m_origin);
+	m_origin = world.worldOrigin;
 	const bool missedWalk = !m_built || world.walkSerial != m_serial + 1;
 	m_serial = world.walkSerial;
 	m_built  = true;
@@ -445,4 +449,41 @@ bool GpuSceneMirror::bindlessDrawIds(const HE::UUID& material, const HE::UUID& m
 	ids[1] = meshMat;
 	return true;
 }
+uint64_t drawSignature(const RenderObject& o)
+{
+	uint64_t h = 1469598103934665603ull;
+	const auto mix = [&h](const void* p, size_t n) {
+		const unsigned char* b = static_cast<const unsigned char*>(p);
+		for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 1099511628211ull;
+	};
+	const auto put = [&mix](const auto& v) { mix(&v, sizeof v); };
+	put(o.meshAssetId); put(o.materialAssetId); put(o.entityId); put(o.lod);
+	put(o.baseColor); put(o.metallic); put(o.roughness); put(o.opacity); put(o.instanceTint);
+	put(o.castsShadow); put(o.contributesAO); put(o.maskedShadow); put(o.receivesShadow);
+	put(o.weightmapTextureId); put(o.landscapeLayerWeights); put(o.landscapeIndex); put(o.instanceBlock);
+	for (const RenderSection& s : o.sections) { put(s.indexOffset); put(s.indexCount); put(s.materialAssetId); }
+	put(o.sections.size());
+	if (!o.paramOverride.empty()) mix(o.paramOverride.data(), o.paramOverride.size() * sizeof(float));
+	put(o.paramOverride.size());
+	return h;
+}
+
+bool updateDrawSignatures(const RenderWorld& world, std::vector<uint64_t>& sig)
+{
+	const uint32_t n = world.meshObjectCount;
+	bool changed = sig.size() != n;
+	const auto check = [&](uint32_t i) {
+		const uint64_t s = drawSignature(world.objects[i]);
+		if (sig[i] != s) { sig[i] = s; changed = true; }
+	};
+	if (changed || world.objectsAllDirty)
+	{
+		sig.resize(n, 0);
+		for (uint32_t i = 0; i < n; ++i) check(i);
+	}
+	else
+		for (const uint32_t i : world.dirtyObjects) if (i < n) check(i);
+	return changed;
+}
+
 }

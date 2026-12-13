@@ -892,6 +892,7 @@ private:
 	// mesh, and the instances the CPU still culls and draws (Masked casters, meshes not resident).
 	struct GpuCullBuckets
 	{
+		std::vector<uint64_t> drawSig;   // HE::drawSignature of each object the buckets were checked against
 		std::vector<uint32_t> bucketOf, bucketOfMesh, bucketMesh, bucketCount, cpuPrefix;
 		uint32_t buckets = 0, resident = 0;   // resident: mesh table residency the buckets were built for
 		bool     masked  = false;             // built with Masked casters apart

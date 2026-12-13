@@ -10463,7 +10463,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		// changed, else kept with their GPU copy (a kept frame costs nothing here).
 		uint32_t resident = 0;
 		for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-		const bool rebuild = gpuCull && (!gc.gpuBucketOf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+		const bool drawChanged = gpuCull && HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+		const bool rebuild = gpuCull && (!gc.gpuBucketOf || drawChanged
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 		                  || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
 		                  || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size());
@@ -22890,7 +22891,8 @@ bool MetalRenderer::UpdateCameraGpuBuckets()
 	};
 	uint32_t resident = 0;
 	for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-	bool rebuild = !gc.gpuBucketOf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+	const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+	bool rebuild = !gc.gpuBucketOf || drawChanged
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
 	            || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
 	            || resident != gc.resident || nPrefix != gc.bucketOf.size();

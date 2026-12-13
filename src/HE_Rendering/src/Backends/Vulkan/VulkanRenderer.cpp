@@ -11581,7 +11581,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     {
         uint32_t resident = 0;
         for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-        const bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+        const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+        const bool rebuild = !gc.bucketBuf.buf || drawChanged
                           || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
                           || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
                           || resident != gc.resident || maskedApart != gc.masked || nPrefix != gc.bucketOf.size();
@@ -14452,7 +14453,8 @@ bool VulkanRenderer::updateCameraGpuBuckets()
     };
     uint32_t resident = 0;
     for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
-    bool rebuild = !gc.bucketBuf.buf || m_renderWorld.objectsAllDirty || !m_renderWorld.dirtyObjects.empty()
+    const bool drawChanged = HE::updateDrawSignatures(m_renderWorld, gc.drawSig);   // not on a move alone
+    bool rebuild = !gc.bucketBuf.buf || drawChanged
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
                 || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Materials).empty()
                 || resident != gc.resident || nPrefix != gc.bucketOf.size();

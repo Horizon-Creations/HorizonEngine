@@ -198,6 +198,8 @@ namespace HE
 
 		uint64_t                 m_serial = 0;
 		bool                     m_built  = false;
+		glm::dvec3               m_origin{ 0.0 };   // the world origin of the last update
+		glm::vec3                m_shift{ 0.0f };   // this update's origin minus the last one's
 		std::vector<GpuInstance> m_inst;
 		std::vector<GpuInstanceExtra> m_extra;
 		std::vector<uint32_t>    m_entity;          // per slot: which entity it was written for
@@ -220,6 +222,13 @@ namespace HE
 		std::vector<HE::UUID>     m_textureUuid;     // index = texture id; [0] = none
 		GpuMaterialEntry entryOf(const GpuMaterialFacts& f);
 	};
+
+	// The GPU cull buckets (camera and shadow, Metal and Vulkan) depend on everything of an object but where it is. Its
+	// signature hashes that; `updateDrawSignatures` brings `sig` in line with the walk (the dirty slots, or all of them) and
+	// says whether any of the static prefix changed: a frame where things only moved (a floating-origin shift moves all)
+	// keeps its buckets and the Hi-Z history that goes with them.
+	HE_RENDERING_API uint64_t drawSignature(const RenderObject& o);
+	HE_RENDERING_API bool updateDrawSignatures(const RenderWorld& world, std::vector<uint64_t>& sig);
 
 	// The lookups every backend hands the mirror, from the ContentManager alone (nothing loads): a material's facts,
 	// its textures by asset (baked UUID, else the resident path's id).
