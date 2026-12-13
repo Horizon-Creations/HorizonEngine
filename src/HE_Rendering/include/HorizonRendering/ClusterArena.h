@@ -111,6 +111,7 @@ private:
 	struct Dag { std::shared_ptr<ClusterMesh> dag; uint32_t clusterFirst; UUID id; };
 	struct PageSink;                      // arrivals of page entries (ClusterArena.cpp); a job keeps it, never `this`
 	std::shared_ptr<PageSink> m_sink;
+	size_t m_staged = 0;   // entry bytes asked for or read and not loaded yet (kStageBytes caps it)
 	std::vector<Dag> m_dags;
 	std::vector<PageState> m_pages;
 	std::vector<Range> m_freeVerts, m_freeIndices;

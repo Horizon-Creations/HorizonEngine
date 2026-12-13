@@ -484,6 +484,39 @@ TEST_CASE("ClusterArena: a packed DAG's pages come from the pack as the cut want
 	CHECK(A.stream.resident == cm.pages.size());
 	CHECK(arenaCut(A, *m, 0.0f, u, w, missing).size() == cut(cm, 0.0f).size());
 
+	// Under a budget that holds part of it, the camera near, then far, then near again: read pages leave the pools
+	// (and RAM) and are read again, the cut stays closed and never draws a missing page.
+	{
+		size_t whole = 0;
+		for (const auto& p : A.pages()) whole += size_t(p.vertCount) * 32 + size_t(p.idxCount) * 4;
+		const std::string mbs = std::to_string(double(whole) * 0.6 / 1048576.0);
+		setTestEnv("HE_CLUSTER_POOL_MB", mbs.c_str());
+		HE::ClusterArena E;
+		E.pageReader = A.pageReader;
+		const HE::ClusterArena::Mesh* me = E.ensure(id, packed);
+		const HE::ClusterArena::Mesh* me2 = E.ensure(HE::UUID{ id.hi, id.lo + 1 }, packed);   // a second instance's DAG
+		clearTestEnv("HE_CLUSTER_POOL_MB");
+		REQUIRE(me); REQUIRE(me2);
+		size_t openE = 0, missingE = 0;
+		for (int round = 0; round < 6; ++round)
+			for (int f = 0; f < 120; ++f)
+			{
+				std::vector<uint32_t> u2, w2;
+				const float ta = round % 2 ? 1.0f : 0.0002f, tb = round % 2 ? 0.0002f : 1.0f;
+				const std::vector<Tri> a = arenaCut(E, *me, ta, u, w, missingE), b = arenaCut(E, *me2, tb, u2, w2, missingE);
+				for (size_t k = 0; k < u.size(); ++k) { u[k] |= u2[k]; w[k] |= w2[k]; }
+				openE += openEdges(a) != 0 || openEdges(b) != 0;
+				E.tick(u.data(), w.data(), u.size());
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		MESSAGE("paged arena under " << mbs << " MB: " << E.stream.reads << " reads, " << E.stream.evictions << " evictions");
+		CHECK(openE == 0);
+		CHECK(missingE == 0);
+		CHECK(E.stream.evictions > 0);
+		CHECK(E.stream.reads > 2 * apart);   // pages read again after they left
+		CHECK(E.stream.readFailures == 0);
+	}
+
 	// Pages asked for, then the arena cleared: what arrives late goes nowhere, the new arena starts clean.
 	HE::ClusterArena B;
 	B.pageReader = A.pageReader;
@@ -545,6 +578,13 @@ TEST_CASE("ClusterArena: a page entry of another build is refused and that part 
 	CHECK(asked[entries.back().first] == 1);   // not asked again
 	CHECK(A.stream.reads + 1 == entries.size());
 	CHECK(arenaCut(A, *m, 0.0f, u, w, missing).size() < cut(cm, 0.0f).size());   // coarser where it is missing
+
+	// Streaming switched off: a paged mesh is no cluster mesh (it draws its own indices).
+	setTestEnv("HE_CLUSTER_STREAM", "0");
+	HE::ClusterArena off;
+	CHECK(off.ensure(id, &mesh) == nullptr);
+	CHECK(off.ensure(id, &mesh) == nullptr);
+	clearTestEnv("HE_CLUSTER_STREAM");
 }
 
 // gpu-driven step 16: a level's pages are regions of the mesh (clusterlod builds a level's groups by spatial partition),

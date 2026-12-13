@@ -124,6 +124,13 @@ Final frame 850, paged against whole: Metal 147 px > 2 (run-to-run noise of eith
 branch of `isLoadPending`). Before the decode moved into the job, the main thread spent 5.8 ms validating and up to
 10 ms decoding in a tick.
 
+Follow-ups checked: with the shadow cut coarse (`HE_CLUSTER_SHADOW_TEXELS=100000`) paged against whole is 21 px > 2
+(noise 8): the 147 px are the shadow views, which send no feedback. `HE_CLUSTER_STREAM=0` with a paged pack drew
+nothing sensible before (it switched streaming on in the middle of `ensure()`); a paged mesh now draws as a plain mesh
+then (against `HE_CLUSTER_LOD=0`: 6 px > 2). A starved pool (`HE_CLUSTER_ERROR_PX=0.05`, 12 MB, camera travel) read
+every wanted page and kept it in RAM (116 reads); entries waiting for room are now capped at `kStageBytes` (8 MB, 26
+reads in the same run, RSS 418 MB) and a page's bytes leave RAM once it is in the pools.
+
 Tests (`test_cluster_build`): "a packed DAG's pages come from the pack as the cut wants them" (split, entries byte-equal,
 re-save keeps CLDH, arena reads 13 pages with the cut closed throughout, a late arrival after `clear()` goes nowhere);
 "a page entry of another build is refused and that part draws coarser".
