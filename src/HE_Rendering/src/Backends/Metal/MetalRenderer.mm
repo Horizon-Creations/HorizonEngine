@@ -24632,7 +24632,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					gbPass.depthAttachment.clearDepth  = 0.0;   // reversed-Z far
 				}
 				EncodeCameraGpuCull((__bridge void*)cmdBuf, sceneW, sceneH);   // before the pass: a compute encoder
-				// Step 13: the built-in cluster slots' IDs and depth first; the pass then keeps that depth.
+				// Step 13: the camera cluster slots' IDs and depth first (on the pass's command buffer: GPUPASSES' GBuffer includes it); the pass keeps that depth.
 				if (EncodeVisibility((__bridge void*)cmdBuf, sceneW, sceneH, deferredTile ? m_hdrDepth : m_gbDepth))
 					gbPass.depthAttachment.loadAction = MTLLoadActionLoad;
 				id<MTLRenderCommandEncoder> gbEncoder =
