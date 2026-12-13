@@ -62,17 +62,24 @@ mesh cull of a moving-caster view; the skinned m_skinCsm draw gets the whole cas
 | Flying (0.05) | 73.7 → 55.1 ms |
 | Turning (0.003) | 66.4 → 50.4 ms |
 
-Images: still on/off 9 px > 8 (off/off2 32); after turning 72 (off/off2 45); after flying 22-30 px > 8, 2 > 32 (off
-runs among themselves 0-1). The fly differences sit only on the top screen rows (a far rooftop rim and a light glint),
-not in any shadow; a cache run with every page dirty every frame differs from the normal cache run by as much (39 px)
-and from off by 12, so they follow run speed, not cache content.
+Images: still on/off 9 px > 8 (off/off2 32); after turning 72 (off/off2 45); after flying 20-33 px > 8, 2 > 32 (off
+runs among themselves 0-1, cache runs among themselves 0-2). Not stale content: a cache run that redraws every cascade
+once 15 frames before the capture gives the same image as the normal cache run (0 px). The difference lies on the top
+screen rows (a far rooftop rim, a light glint) and comes from the cache path drawing the same content differently from
+the old path (a run with every page dirty every frame differs from off by 12 px); cause not found. Fixed on the way: a
+static pass drew the ground with another view's landscape frame (ae8845bd1); the static array lacked SAMPLED usage.
+
+## GL 4.1 (same machine, hidden window: a shown GL window waits on vsync forever while the display sleeps)
+
+Depth blits through two framebuffers (GL 4.1 has no copy-image), rects as viewport + scissor, the cache's rows flipped
+(GL rows run up). Frame time (CPU p50, GL has no GPU timer here): still 126 -> 81 ms, flying 150 -> 112 ms. Images: still
+1 px > 8, after flying 0 px, after turning 0 px.
 
 ## Not verified / limits
 
 * No landscape with relief was at hand (Catania is flat): the landscape path is checked on Präsi's ground only.
 * HE_CLUSTER_LOD=1 (opt-in): the shadow cluster cut follows the camera and is not tracked, so the cache is off under
   that flag (`shortcut:` in EncodeShadowMap) until stage A2.
-* GL 4.1 still draws every cascade every frame.
 
 ## Handoff
 
@@ -80,5 +87,5 @@ Next steps, in order:
 1. Stage A2: camera-independent shadow LOD (cluster cut by cascade texel size, foliage level per cascade from a
    cascade-constant distance), then nothing camera-dependent is left in the static map.
 2. (done) Vulkan port.
-3. GL 4.1: glCopyImageSubData is 4.3; use glBlitFramebuffer on depth (layers via glFramebufferTextureLayer).
-4. PC backends (D3D11/D3D12/GL 4.5): note as gap in Hive step 20.
+3. (done) GL 4.1.
+4. PC backends (D3D11/D3D12/GL 4.5) and Vulkan with validation on a real driver: Hive step 20, running on NN-WS03.
