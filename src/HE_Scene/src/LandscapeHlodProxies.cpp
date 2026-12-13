@@ -82,7 +82,8 @@ void LandscapeHlodProxies::clear(HorizonWorld& world, ContentManager& content, I
 }
 
 void LandscapeHlodProxies::sync(HorizonWorld& world, const LandscapeHlodTable& table, const CellStreamer& streamer,
-                                const glm::dvec3& cameraAbsolute, ContentManager& content, IRenderer* renderer)
+                                const glm::dvec3& cameraAbsolute, ContentManager& content, IRenderer* renderer,
+                                const std::function<bool(int, int)>& drawn)
 {
 	HE_PROFILE_SCOPE_N("LandscapeHlodSync");
 	// Another palette than the one the proxies were made with (another table, a re-bake): all of them go and are made again.
@@ -138,7 +139,8 @@ void LandscapeHlodProxies::sync(HorizonWorld& world, const LandscapeHlodTable& t
 				const double dx = std::max({ x0 - cameraAbsolute.x, 0.0, cameraAbsolute.x - (x0 + cell) });
 				const double dz = std::max({ z0 - cameraAbsolute.z, 0.0, cameraAbsolute.z - (z0 + cell) });
 				if (dx * dx + dz * dz > radius2) return;
-				if (!streamer.isLoaded(k.x, k.z)) m_wanted.insert(k);
+				// Built is not enough: until the cell's meshes are resident its entities draw nothing, so the proxy stays.
+				if (!streamer.isLoaded(k.x, k.z) || (drawn && !drawn(k.x, k.z))) m_wanted.insert(k);
 			});
 
 		for (auto it = m_cells.begin(); it != m_cells.end();)

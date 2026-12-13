@@ -15195,7 +15195,8 @@ void EditorApplication::syncCellProxies()
 		hlod = CellProxyBake::table(m_editorConfig.LandscapeFarBake);
 		if (!hlod && m_landscape.active()) hlod = m_landscape.hlod();
 	}
-	if (hlod) m_hlodProxies.sync(*m_editorWorld, *hlod, m_playCells->runtime().streamer(), eye, contentManager(), renderer());
+	if (hlod) m_hlodProxies.sync(*m_editorWorld, *hlod, m_playCells->runtime().streamer(), eye, contentManager(), renderer(),
+	                             [this](int x, int z) { return m_playCells->runtime().cellDrawReady(x, z); });
 	else m_hlodProxies.clear(*m_editorWorld, contentManager(), renderer());
 }
 

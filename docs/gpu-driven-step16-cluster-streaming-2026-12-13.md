@@ -63,18 +63,29 @@ the camera; `HE_PERF_CAM_FLY=0.08 HE_PERF_CAM_STOP=200`, frame 450 after the sto
 | 25 MB | 60 pages resident, 0 evictions, final frame 20 px > 2, 0 > 32 | - |
 | 12 MB | 36 loads, 10 evictions, 59 starved during the fly, 0 wanted after the stop; final frame 311 px > 2, 0 > 32 | the same counts; 337 px > 2, 0 > 32; no "index pool full" |
 
-`Metal::ClusterStream` 0.017 ms average, 0.0023 ms p90, under the 4 ms cap. Mid-flight (frame 170) the images
-differ in grid lines and shadow edges only: the fly is time-based, so the two runs are not at the same camera; no hole
-was seen.
+Stream time per frame (12 MB, frames 100-500 of the run, which hold the second half of the fly and the stop):
+`Metal::ClusterStream` 0.017 ms average, 1.14 ms worst; `Vk::ClusterStream` 0.017 ms average, 1.18 ms worst; both
+under the 4 ms cap. Not verified on the GPU: holes in flight. The fly is time-based, so a mid-flight frame of the
+streamed run and of the stream-off run are not at the same camera; the CPU test covers the cut in motion.
 
 ## Streamed cells: no placeholder cube (16f)
 
 An entity whose mesh is still on its way (`ContentManager::isLoadPending`: a pak entry or a known file with an async
 load pending) is left out of the frame by the extractor's filter (`RenderExtractor.cpp`, `extractMeshes`), asked only
-while any load is in flight (`asyncInFlightCount`). The placeholder cube stays for a mesh that is not coming. Game
-witness from step 5 (`gamewit`, a cell of firs): frames 2, 4 and 8 show sky and ground only on Metal and Vulkan, no
-cube (step 5 saw the cube at frame 4); frame 8 on Vulkan and 650 on both show the firs. Test: `test_contentmanager`
-"an async mesh arrives parsed..." checks `isLoadPending` before, during and after the load.
+while any load is in flight (`asyncInFlightCount`). The placeholder cube stays for a mesh that is not coming. A LOD row
+is bound only once all its levels are resident (`LODSystem.cpp`), so a level switch never meets a missing mesh.
+
+So that this does not turn the cube into a hole, an HLOD proxy stays until the built cell's assets have arrived:
+`CellRuntime::cellDrawReady(x, z)` (the refs each slice asked for, dropped as `ICellHost::cellAssetPending` says they
+arrived), passed to `LandscapeHlodProxies::sync` by the game and the editor's Play. Proxy and real meshes overlap for
+the frames in between, instead of nothing standing there. Test: `test_cell_runtime` "a built cell draws once the assets
+its slices asked for have arrived"; `test_contentmanager` "an async mesh arrives parsed..." checks `isLoadPending`.
+
+Game witness from step 5 (`gamewit`, cells of firs), frames 2-8: with the filter disabled every backend draws the cubes
+at frames 4, 6 and 8 (Metal and Vulkan); with it, sky and ground only, then the firs. Cell travel (`HE_GAME_CAMTRAVEL=300`,
+1790 frames): Metal median 8.5 ms (step 5: 8.7), worst 44.0 ms at frame 36 in `Render` (startup material work, step 6's);
+Vulkan median 8.9 ms, worst 40.2 ms at frame 1. `Extract::allDirty` 8 (Metal) and 9 (Vulkan) times in the run,
+`Extract::meshes` at most 0.08 ms.
 
 ## Limits
 
@@ -101,4 +112,4 @@ cube (step 5 saw the cube at frame 4); frame 8 on Vulkan and 650 on both show th
   the log shows 8 MB for a 0.9 MB arena.
 - **Next steps:** 1. 16d (constraints: the pak reader refuses block-framed entries, so own pak entries per page,
   as the MLOD levels; the ContentManager re-saves CHUNK_CLOD from `a.clusters`; roots ship in the head; old-form test).
-  2. step 17.
+  2. 16d step one: split `tick` into request, worker decode, commit under a byte cap. 3. step 17.

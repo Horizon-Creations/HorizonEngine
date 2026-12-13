@@ -23,6 +23,7 @@
 #include <Net/LoopbackTransport.h>
 #include <ContentManager/DefaultAssets.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -96,6 +97,7 @@ struct FakeHost final : HE::ICellHost
 	std::vector<HE::CellPlayer> players;                   // named as they are, every frame
 	std::vector<std::vector<HE::UUID>> released;           // per releaseCellAssets call
 	NetGameSession*             session = nullptr;         // and the session's, as the apps do
+	std::vector<HE::UUID>       pendingAssets;             // loads still on their way
 
 	std::function<bool(std::vector<uint8_t>&)> openCellFile(const std::string& path) override
 	{
@@ -110,6 +112,10 @@ struct FakeHost final : HE::ICellHost
 		};
 	}
 	PhysicsWorld* cellPhysics() override { return physics; }
+	bool cellAssetPending(const HE::UUID& id) override
+	{
+		return std::find(pendingAssets.begin(), pendingAssets.end(), id) != pendingAssets.end();
+	}
 	void streamCellAssets(HorizonWorld&, const HE::CancelToken& token, const std::vector<uint32_t>& entities) override
 	{
 		++assetCalls;
@@ -753,5 +759,34 @@ TEST_CASE("CellRuntime: the assets only unloaded cells named are released once s
 	rt.update(world, 0.0f);
 	REQUIRE(host.released.size() == 1);
 	CHECK(host.released[0] == std::vector<HE::UUID>{ HE::UUID{ 0x7000000000ULL, 1 } });
+	he_test::removeAllQuiet(root);
+}
+
+TEST_CASE("CellRuntime: a built cell draws once the assets its slices asked for have arrived")
+{
+	const auto root = std::filesystem::temp_directory_path() / "he_cell_runtime_drawready";
+	he_test::removeAllQuiet(root);
+	const HE::UUID streamed{ 0x5eed0001, 0x5eed0002 };
+	writeBoxCell(root / "W.cells" / "cell_0_0.hescene", 0.0f, 6, streamed);
+	writeBoxCell(root / "W.cells" / "cell_1_0.hescene", 100.0f, 6);
+	FakeHost host;
+	host.root = root;
+	host.pendingAssets = { streamed };
+	HorizonWorld world;
+	makeCamera(world, 50.0);
+	HE::CellRuntime rt(host);
+	world.setCellManifestJson(kManifest);
+	pump(rt, world, 0.0f, [&] { return rt.streamer().stats().loaded == 2; });
+	REQUIRE(rt.streamer().isLoaded(0, 0));
+	REQUIRE(rt.streamer().isLoaded(1, 0));
+	// Cell 0's mesh is still loading: its boxes would draw nothing, so an HLOD proxy has to stay.
+	CHECK_FALSE(rt.cellDrawReady(0, 0));
+	CHECK(rt.cellDrawReady(1, 0));
+	CHECK_FALSE(rt.cellDrawReady(2, 0));   // not built
+	host.pendingAssets.clear();
+	CHECK(rt.cellDrawReady(0, 0));
+	CHECK(rt.cellDrawReady(0, 0));         // and stays so
+	rt.reset();
+	CHECK_FALSE(rt.cellDrawReady(0, 0));
 	he_test::removeAllQuiet(root);
 }

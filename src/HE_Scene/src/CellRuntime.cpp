@@ -1,4 +1,5 @@
 #include "HorizonScene/CellRuntime.h"
+#include <algorithm>
 #include "HorizonScene/CellPhysics.h"
 #include "HorizonScene/EngineApi.h"
 #include "HorizonScene/HorizonWorld.h"
@@ -41,6 +42,21 @@ void CellRuntime::dropTokens()
 {
 	for (auto& [root, token] : m_tokens) token.cancel();
 	m_tokens.clear();
+	m_cellRefs.clear();
+}
+
+bool CellRuntime::cellDrawReady(int x, int z)
+{
+	const entt::entity root = m_streamer.rootOf(x, z);
+	if (root == entt::null) return false;
+	const auto it = m_cellRefs.find(static_cast<uint32_t>(root));
+	if (it == m_cellRefs.end()) return true;
+	std::vector<HE::UUID>& refs = it->second;
+	refs.erase(std::remove_if(refs.begin(), refs.end(), [this](const HE::UUID& id) { return !m_host.cellAssetPending(id); }),
+	           refs.end());
+	if (!refs.empty()) return false;
+	m_cellRefs.erase(it);
+	return true;
 }
 
 void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
@@ -85,6 +101,8 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 		if (token == m_tokens.end())
 			token = m_tokens.emplace(static_cast<uint32_t>(root), CancelToken::create()).first;
 		m_host.streamCellAssets(*m_world, token->second, ids);
+		std::vector<HE::UUID>& refs = m_cellRefs[static_cast<uint32_t>(root)];
+		for (const HE::UUID& id : SceneSystems::collectAssetRefs(*m_world, ids)) refs.push_back(id);
 	};
 	hooks.loaded = [this](entt::entity root, const std::vector<entt::entity>& all)
 	{
@@ -140,6 +158,7 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 			t->second.cancel();
 			m_tokens.erase(t);
 		}
+		m_cellRefs.erase(static_cast<uint32_t>(root));
 	};
 	// A cell is not started when the physics world has no room for its bodies.
 	hooks.bodiesFit = [this](uint32_t bodies)

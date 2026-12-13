@@ -380,6 +380,7 @@ private:
     void updateCellStreaming(float dt);
     std::function<bool(std::vector<uint8_t>&)> openCellFile(const std::string& path) override;
     PhysicsWorld* cellPhysics() override { return m_physicsWorld.get(); }
+    bool cellAssetPending(const HE::UUID& id) override { return contentManager().isLoadPending(id); }
     void streamCellAssets(HorizonWorld& world, const HE::CancelToken& token,
                           const std::vector<uint32_t>& entities) override;
     // The game's own Ctx (apiCtx), so a cell's Save Game variables go through the

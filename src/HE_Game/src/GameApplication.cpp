@@ -1771,7 +1771,8 @@ void GameApplication::updateLandscape(float dt)
 	// Entity cells that are not built yet (or any more) stand in as their baked proxy while the pack has one; the cell streamer ran
 	// the frame before, so this reads what it holds.
 	if (const HE::LandscapeHlodTable* hlod = m_landscape.active() ? m_landscape.hlod() : nullptr)
-		m_hlodProxies.sync(*m_world, *hlod, m_cellRuntime.streamer(), m_landscape.cameraAbsolute(), contentManager(), renderer());
+		m_hlodProxies.sync(*m_world, *hlod, m_cellRuntime.streamer(), m_landscape.cameraAbsolute(), contentManager(), renderer(),
+		                   [this](int x, int z) { return m_cellRuntime.cellDrawReady(x, z); });
 	else
 		m_hlodProxies.clear(*m_world, contentManager(), renderer());
 }

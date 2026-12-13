@@ -47,6 +47,8 @@ std::function<bool(std::vector<uint8_t>&)> PlayCellStreaming::openCellFile(const
 	};
 }
 
+bool PlayCellStreaming::cellAssetPending(const HE::UUID& id) { return m_content.isLoadPending(id); }
+
 void PlayCellStreaming::streamCellAssets(HorizonWorld& world, const HE::CancelToken& token,
                                          const std::vector<uint32_t>& entities)
 {
