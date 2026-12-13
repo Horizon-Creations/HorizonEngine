@@ -6020,7 +6020,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
     // when the depth image's differs from the cascades'. Same reason runSSAO extracts for itself.
     m_extractor.setContentManager(m_contentManager);
     m_extractor.extract(*m_world, m_renderWorld,
-                        static_cast<float>(d.w) / static_cast<float>(d.h), &m_editorCamera);
+                        static_cast<float>(d.w) / static_cast<float>(d.h), &m_editorCamera); rebaseReprojection();
     if (m_renderWorld.decals.empty() || (m_renderWorld.objects.empty() && m_vskin.items.empty())) return;
 
     refineObjectBounds();
@@ -8628,7 +8628,7 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
                 for (int r = 0; r < 3; ++r)
                     for (int c = 0; c < 4; ++c) prev[c][r] = g.prevWorld[r][c];
                 m_taaCurTransforms[obj.entityId] = obj.transform;
-                const PushConstants pc{ m_taaViewProjJit * obj.transform, prevJit * prev };
+                const PushConstants pc{ m_taaViewProjJit * obj.transform, prevJitHere * prev };   // prevWorld is in this frame's origin (GpuSceneMirror)
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                 if (drawClusterInstance(cmd, idx)) return;   // step 12: the surface the G-buffer drew (its depth is tested)
                 VkDeviceSize offset = 0;
@@ -11255,7 +11255,7 @@ void VulkanRenderer::extractFrame(float aspect)
     m_extractor.setShadowSettings(m_shadowSettings.distance, m_shadowSettings.cascadeCount,
                                   m_shadowSettings.splitLambda, static_cast<int>(m_shadowSize));
     m_extractor.setContentManager(m_contentManager);
-    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
+    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera); rebaseReprojection();
 }
 
 void VulkanRenderer::refineObjectBounds()
@@ -16281,7 +16281,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     m_extractor.setContentManager(m_contentManager);
     m_extractor.extract(*m_world, m_renderWorld,
                         static_cast<float>(width) / static_cast<float>(height),
-                        &m_editorCamera);
+                        &m_editorCamera); rebaseReprojection();
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
@@ -21537,7 +21537,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     // only place feeding it, so the GI mask traced against the previous
     // frame's sun (Thema 131).
     m_extractor.setContentManager(m_contentManager);
-    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
+    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera); rebaseReprojection();
     if (m_renderWorld.objects.empty() && !m_fol.active) return;
     refineObjectBounds();
     // The extractor leaves baseColor at white, and this extraction throws away
@@ -23527,7 +23527,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
     // Extract + cull the scene against the camera frustum (same as DrawScene).
     const float aspect = w > 0 && h > 0 ? float(w) / float(h) : 1.0f;
     m_extractor.setContentManager(m_contentManager);
-    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
+    m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera); rebaseReprojection();
     const bool groundScene = m_landscapeProvider && !m_landscapeFailed;   // a scene of ground alone still has occlusion to find
     if (m_renderWorld.objects.empty() && !groundScene && !m_fol.active && m_vskin.items.empty()) return;
 

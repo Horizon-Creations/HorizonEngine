@@ -6,6 +6,7 @@
 #include "OpenGLShaderManager.h"
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/ShadowCache.h>
@@ -250,6 +251,7 @@ private:
 	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
 	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
 	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
+	HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
 	// ── Reversed-Z (Thema 384 Schritt 3) ────────────────────────────────────────────────────────
 	// Only where the context has glClipControl (4.5 / ARB_clip_control) and HE_GL_NO_CLIP_CONTROL is not 1; GL 4.1 (macOS)
 	// keeps the standard depth, every path below is then exactly what it was. On: DrawScene's camera passes rasterise with

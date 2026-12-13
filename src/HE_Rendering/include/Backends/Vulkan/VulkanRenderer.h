@@ -1,6 +1,7 @@
 #pragma once
 #include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/ShadowCache.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <cstdint>
 #include <cstdlib>
 #include <Renderer/IRenderer.h>
@@ -275,6 +276,12 @@ private:
 	// after the walk, and every pass calls this again as its guarantee that the bounds are real
 	// and finds it done. A new walk or a different object array starts over (Thema 162, step 4).
 	void refineObjectBounds();
+	HE::ReprojectionOrigin m_reprojOrigin;   // after every walk (rebaseReprojection): SSR, GI, fog, motion blur follow a shift
+	void rebaseReprojection()
+	{
+		m_reprojOrigin.rebase(m_renderWorld.worldOrigin, { &m_ssrPrevViewProj, &m_mbPrevViewProj, &m_fogPrevViewProj, &m_giPrevViewProj },
+		                      { &m_fogPrevCam });
+	}
 	// The GPU scene tables (HorizonRendering/GpuScene.h, gpu-driven step 4) follow the walk: only the dirty byte ranges go
 	// up, through the staging ring into device-local storage buffers. Nothing reads them yet (step 7).
 	void uploadGpuScene();

@@ -9,6 +9,7 @@
 #include "MetalShaderManager.h"
 #include "MetalLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrustumCuller.h>
@@ -1163,6 +1164,7 @@ private:
 	// guarantee that the bounds are real and finds it done. A new walk or a different object
 	// array starts over (Thema 162, step 4).
 	void  RefineObjectBounds();
+	HE::ReprojectionOrigin m_reprojOrigin;   // after every walk: SSR, GI, fog, motion blur follow a floating-origin shift
 	uint64_t            m_refinedWalk    = ~uint64_t(0); // RenderExtractor::fullExtractCount() it last ran for
 	const RenderObject* m_refinedObjects = nullptr;      // the object array and size it ran over
 	size_t              m_refinedCount   = 0;
@@ -1464,6 +1466,8 @@ private:
 	int       m_texMipBiasW = 0;      // the scene width it was set for: any other pass (stills, previews, fog grid) reads 0
 	float     TexMipBias(int width) const { return width == m_texMipBiasW ? m_texMipBias : 0.0f; }
 	glm::mat4 m_taaPrevViewProj{1.0f};// LAST frame's UNJITTERED view-proj (velocity + reprojection)
+	glm::dvec3 m_taaPrevOrigin{0.0};  // the floating origin it was built for (HE::taaPrevViewProjAt)
+	bool      m_taaPrevOriginKnown = false;
 	// Per-entity world transform of the LAST frame. Kept HERE and not in the
 	// extractor because the extractor runs more than once per frame — advancing
 	// the history there would compare a frame against itself.

@@ -13751,6 +13751,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 	m_extractor.extract(*m_world, m_renderWorld,
 	                    static_cast<float>(dispW) / static_cast<float>(dispH),
 	                    &m_editorCamera);
+	m_reprojOrigin.rebase(m_renderWorld.worldOrigin,
+		{ &m_ssrPrevViewProj, &m_giReflPrevViewProj, &m_mbPrevViewProj, &m_fogPrevViewProj, &m_giPrevViewProj }, { &m_fogPrevCam });
 	m_extractor.extractUI(*m_world, static_cast<float>(dispW), static_cast<float>(dispH),
 	                      m_renderWorld);
 	// A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,

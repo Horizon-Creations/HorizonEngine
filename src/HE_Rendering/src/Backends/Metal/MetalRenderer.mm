@@ -26,7 +26,8 @@
 #include <HorizonRendering/SkyEnvBake.h>      // shared CPU sky bake for the IBL ambient cubemap
 #include <JobSystem/JobSystem.h>              // parallel_for — the bake is per-row parallel
 #include <HorizonRendering/CloudDeck.h>       // which transparent draws lie behind the 3D cloud deck
-#include <HorizonRendering/SkyFrameParams.h>  // HE::SkyFrameParams / BuildSkyFrameParams (folds in CloudWindVector)
+#include <HorizonRendering/SkyFrameParams.h>
+#include <HorizonRendering/TemporalAA.h>  // HE::SkyFrameParams / BuildSkyFrameParams (folds in CloudWindVector)
 #include <chrono>
 #include <HorizonRendering/SkyNoise3D.h>      // HE::BuildSkyNoise3D
 #include <HorizonRendering/SsaoKernel.h>      // HE::BuildSSAOKernel / BuildSSAONoise
@@ -10120,6 +10121,8 @@ void MetalRenderer::ExtractFrame(float aspect)
 	m_extractor.setDayNight(env);
 	m_extractor.setContentManager(m_contentManager);
 	m_extractor.extract(*m_world, m_renderWorld, aspect, &m_editorCamera);
+	m_reprojOrigin.rebase(m_renderWorld.worldOrigin,
+		{ &m_ssrPrevViewProj, &m_giReflPrevViewProj, &m_mbPrevViewProj, &m_fogPrevViewProj, &m_giPrevViewProj }, { &m_fogPrevCam });
 	ApplyRvtPageMaterial();
 }
 
@@ -18685,12 +18688,17 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	// matrices; a compute encoder, so before the pass opens.
 	id<MTLBuffer> velArgs = nil;
 	void*         velOut  = nullptr;
+	// `prevHere`: last frame's matrix for what this frame places (the GPU scene's prevWorld, which GpuSceneMirror keeps in
+	// this frame's origin, a cluster's plants, the ground, a first-seen object): across a floating-origin hop it takes the
+	// origin's step (HE::taaPrevViewProjAt). A remembered model (m_taaPrevTransforms, a skinned prev) keeps m_taaPrevViewProj.
+	const glm::mat4 prevHere = m_taaPrevOriginKnown
+		? HE::taaPrevViewProjAt(m_taaPrevViewProj, m_renderWorld.worldOrigin, m_taaPrevOrigin) : m_taaPrevViewProj;
 	{
 		const glm::mat4 clean = CameraRasterViewProj(), jit = JitteredViewProj(clean, width, height);
 		if (m_cameraGpuArgs && m_velocityInstPipeline && m_cameraGpuWalk == m_renderWorld.walkSerial
 		    && m_cameraGpuViewProj == jit && m_cameraGpu.bucketOf.size() == m_renderWorld.meshObjectCount)
 			if (void* a = EncodeInstanceCull(cmdBufPtr, m_cameraGpu, { m_renderWorld.camera.projection * m_renderWorld.camera.view },
-			                                 { jit, clean, m_taaPrevViewProj }, 3, "VelocityCull", "velocity", /*ring=*/1))
+			                                 { jit, clean, prevHere }, 3, "VelocityCull", "velocity", /*ring=*/1))
 			{
 				velArgs = (id<MTLBuffer>)CFBridgingRelease(a);
 				velOut  = m_cameraGpu.curOut;
@@ -18736,7 +18744,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		{
 			// The cluster buckets: the G-buffer's selection (EncodeClusterSelect), every section's slot.
 			const glm::mat4 vpClean = CameraRasterViewProj();
-			const glm::mat4 vu[3] = { JitteredViewProj(vpClean, width, height), vpClean, m_taaPrevViewProj };
+			const glm::mat4 vu[3] = { JitteredViewProj(vpClean, width, height), vpClean, prevHere };
 			[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_velocityClusterPipeline];
 			[enc setVertexBytes:vu length:sizeof(vu) atIndex:1];
 			[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:0];
@@ -18768,7 +18776,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 				VelocityUniformsCPU u;
 				u.mvpJitter = viewProjJit   * model;
 				u.mvpNow    = viewProjClean * model;
-				u.mvpPrev   = m_taaPrevViewProj * model;
+				u.mvpPrev   = prevHere * model;
 				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                indexCount:mesh->indexCount
@@ -18789,7 +18797,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		VelocityUniformsCPU u;
 		u.mvpJitter = viewProjJit   * obj.transform;
 		u.mvpNow    = viewProjClean * obj.transform;
-		u.mvpPrev   = m_taaPrevViewProj * prevModel;
+		u.mvpPrev   = it != m_taaPrevTransforms.end() ? m_taaPrevViewProj * prevModel : prevHere * prevModel;
 		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:(NSUInteger)mesh->geo.vbOffset atIndex:0];
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 		[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -18801,7 +18809,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	// The GPU foliage (step 8): plants stand still, their motion is the camera's (as the clusters' above).
 	DrawFoliageCamera((__bridge void*)enc, m_folVelocityPipeline, /*aoOnly=*/false, [&](const glm::mat4& parent)
 	{
-		const VelocityUniformsCPU u{ viewProjJit * parent, viewProjClean * parent, m_taaPrevViewProj * parent };
+		const VelocityUniformsCPU u{ viewProjJit * parent, viewProjClean * parent, prevHere * parent };
 		[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
 	});
 	// Skinned meshes (step 9): this frame's posed vertices against last frame's, and last frame's model, so a limb's own
@@ -18839,7 +18847,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 			const auto pv = m_skin.prev.find(obj.entityId);
 			const bool known = pv != m_skin.prev.end() && pv->second.verts == it.mesh->vertexCount && pv->second.buf;
 			const VelocityUniformsCPU u{ viewProjJit * obj.transform, viewProjClean * obj.transform,
-			                             m_taaPrevViewProj * (known ? pv->second.transform : obj.transform) };
+			                             known ? m_taaPrevViewProj * pv->second.transform : prevHere * obj.transform };
 			[enc setVertexBuffer:posed offset:it.outOff atIndex:0];
 			[enc setVertexBuffer:(known ? (__bridge id<MTLBuffer>)pv->second.buf : posed) offset:(known ? pv->second.off : it.outOff) atIndex:6];
 			[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
@@ -18854,7 +18862,7 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 		}
 	}
 	// The tile landscape's ground stands still; the camera's own motion is its velocity.
-	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, m_taaPrevViewProj);
+	EncodeLandscapePass((__bridge void*)enc, viewProjJit, 4, viewProjClean, prevHere);
 	[enc endEncoding];
 
 	// Advance the history HERE, at the end of the one pass that consumed it —
@@ -18862,6 +18870,8 @@ void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 	// frame; anchoring the step to this pass is what keeps a frame from being
 	// compared against itself.
 	m_taaPrevViewProj = viewProjClean;
+	m_taaPrevOrigin = m_renderWorld.worldOrigin;
+	m_taaPrevOriginKnown = true;
 	m_taaPrevTransforms.swap(m_taaCurTransforms);
 }
 
