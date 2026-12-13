@@ -2338,13 +2338,14 @@ private:
 		{
 			glm::mat4 parent{ 1.0f };
 			glm::vec4 cam, lod, from0, from1;   // the cull's FolLayer
+			glm::vec4 sph[8] = {}; float pscale = 1.0f;   // FolLayer's sph/pscale: the level meshes' spheres, the parent's scale
 			uint32_t slot0 = 0, jobFirst = 0, jobCount = 0, store = 0;
 			bool contributesAO = true;
 		};
 		// One cull site (0 camera, 1 shadow): its tables, counts and list per frame in flight.
 		struct Site
 		{
-			GiBuffer jobs[2], layers[2], mask[2], args[2], list[2];
+			GiBuffer jobs[2], layers[2], mask[2], args[2], list[2], planes[2];
 			VkDescriptorSet set[2] = {};
 			uint64_t serial = ~0ull;            // the recording that used it
 			uint32_t views = 0;                 // > 0: culled this frame, draws may read it

@@ -13398,19 +13398,19 @@ bool VulkanRenderer::ensureFoliageCull()
     if (m_folCullPipe) return true;
     static bool s_failed = false;   // a missing shader logs once, not per frame
     if (s_failed || !m_drawIndirectFirstInstance) return false;
-    VkDescriptorSetLayoutBinding b[5]{};   // set 0: jobs, layers, mask, args, list; set 1: pose, levels
-    for (uint32_t i = 0; i < 5; ++i)
+    VkDescriptorSetLayoutBinding b[6]{};   // set 0: jobs, layers, mask, args, list, planes; set 1: pose, levels
+    for (uint32_t i = 0; i < 6; ++i)
     {
         b[i].binding = i; b[i].descriptorCount = 1; b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
     VkDescriptorSetLayoutCreateInfo s0{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
-    s0.bindingCount = 5; s0.pBindings = b;
+    s0.bindingCount = 6; s0.pBindings = b;
     VkDescriptorSetLayoutCreateInfo s1 = s0;
     s1.bindingCount = 2;
     const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
     constexpr uint32_t kSets = 2 * k_maxFramesInFlight + 64;   // the sites' sets, and one per store (64 stores at once)
-    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * kSets };
+    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kSets };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;   // a store's set goes with the store
     dpci.maxSets = kSets; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
@@ -13447,7 +13447,7 @@ void VulkanRenderer::destroyFoliageGpu()
     for (FoliageGpu::Store& st : m_fol.stores) { destroyGiBuffer(st.pose); destroyGiBuffer(st.levels); }
     for (FoliageGpu::Site& s : m_fol.site)
         for (uint32_t f = 0; f < 2; ++f)
-            for (GiBuffer* x : { &s.jobs[f], &s.layers[f], &s.mask[f], &s.args[f], &s.list[f] }) destroyGiBuffer(*x);
+            for (GiBuffer* x : { &s.jobs[f], &s.layers[f], &s.mask[f], &s.args[f], &s.list[f], &s.planes[f] }) destroyGiBuffer(*x);
     m_fol = FoliageGpu{};   // the sets go with the pool
     m_renderWorld.foliageGpuEligible.clear();
     if (m_folCullPipe) { vkDestroyPipeline(m_device, m_folCullPipe, nullptr); m_folCullPipe = VK_NULL_HANDLE; }
@@ -13576,9 +13576,13 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
         L.lod   = glm::vec4(rec.refScale, rec.parentYScale, float(rec.levels), rec.hysteresis);
         L.from0 = glm::vec4(rec.from[0], rec.from[1], rec.from[2], rec.from[3]);
         L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
+        L.pscale = std::max({ glm::length(glm::vec3(rec.parent[0])), glm::length(glm::vec3(rec.parent[1])),
+                              glm::length(glm::vec3(rec.parent[2])) });
         for (int k = 0; k < rec.levels; ++k)
         {
             const GpuMesh* gm = resolveMesh(rec.mesh[k]);
+            const HE::AABB& mb = gm->localBounds;
+            L.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
             FoliageGpu::Slot s;
             s.mesh = rec.mesh[k]; s.material = rec.material[k];
             s.layer = static_cast<uint32_t>(F.layers.size());
@@ -13693,8 +13697,12 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     if (total > 0xFFFFFFFFull / 16) return false;
     // The tables the kernel reads: FolJob (48 bytes) and FolLayer (144 bytes), std430.
     struct GJob { uint32_t first, count; int32_t level; uint32_t had; uint32_t keep[8]; };
-    struct GLayer { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0, pad[3]; };
-    static_assert(sizeof(GJob) == 48 && sizeof(GLayer) == 144, "foliage_cull.comp's FolJob / FolLayer");
+    struct GLayer { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0; float pscale; uint32_t pad[2]; glm::vec4 sph[8]; };
+    static_assert(sizeof(GJob) == 48 && sizeof(GLayer) == 272, "foliage_cull.comp's FolJob / FolLayer");
+    // HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone), for A/B.
+    static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
+    std::vector<glm::vec4> planes(size_t(V) * 6);
+    for (uint32_t v = 0; v < V; ++v) for (int q = 0; q < 6; ++q) planes[size_t(v) * 6 + q] = fr[v].planes[q];
     std::vector<GJob> gj(J);
     for (size_t i = 0; i < J; ++i)
     {
@@ -13706,7 +13714,8 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     for (size_t i = 0; i < gl.size(); ++i)
     {
         const FoliageGpu::Layer& L = F.layers[i];
-        gl[i] = { L.parent, L.cam, L.lod, L.from0, L.from1, L.slot0, { 0, 0, 0 } };
+        gl[i] = { L.parent, L.cam, L.lod, L.from0, L.from1, L.slot0, plantCull ? L.pscale : -1.0f, { 0, 0 }, {} };
+        std::memcpy(gl[i].sph, L.sph, sizeof(gl[i].sph));
     }
     const VkDeviceSize listLen = std::max<VkDeviceSize>(VkDeviceSize(total) * 16, 64);
     if (S.list[f].size < listLen)
@@ -13720,6 +13729,7 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     if (!uploadGiBuffer(S.jobs[f], gj.data(), gj.size() * sizeof(GJob))
         || !uploadGiBuffer(S.layers[f], gl.data(), gl.size() * sizeof(GLayer))
         || !uploadGiBuffer(S.mask[f], mask.data(), mask.size() * 4)
+        || !uploadGiBuffer(S.planes[f], planes.data(), planes.size() * sizeof(glm::vec4))
         || !uploadGiBuffer(S.args[f], args.data(), args.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT))
         return false;
     if (!S.set[f])
@@ -13729,17 +13739,17 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
         if (vkAllocateDescriptorSets(m_device, &dsai, &S.set[f]) != VK_SUCCESS) { S.set[f] = VK_NULL_HANDLE; return false; }
     }
     S.serial = m_submitSerial;   // one cull per site and recording: the draws of this one read these buffers
-    const VkDescriptorBufferInfo bi[5] = { { S.jobs[f].buf, 0, VK_WHOLE_SIZE }, { S.layers[f].buf, 0, VK_WHOLE_SIZE },
+    const VkDescriptorBufferInfo bi[6] = { { S.jobs[f].buf, 0, VK_WHOLE_SIZE }, { S.layers[f].buf, 0, VK_WHOLE_SIZE },
                                            { S.mask[f].buf, 0, VK_WHOLE_SIZE }, { S.args[f].buf, 0, VK_WHOLE_SIZE },
-                                           { S.list[f].buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet w[5]{};
-    for (uint32_t i = 0; i < 5; ++i)
+                                           { S.list[f].buf, 0, VK_WHOLE_SIZE }, { S.planes[f].buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i)
     {
         w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         w[i].dstSet = S.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(m_device, 5, w, 0, nullptr);
+    vkUpdateDescriptorSets(m_device, 6, w, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_folCullPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_folPL, 0, 1, &S.set[f], 0, nullptr);
     for (uint32_t li = 0; li < F.layers.size(); ++li)
@@ -13776,28 +13786,37 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
             {
                 const FoliageGpuJob& j = F.jobs[i];
                 if (!mask[i]) continue;
-                uint32_t kept[8] = {};
-                if (j.level >= 0) kept[j.level] = j.keep[j.level];
-                else
-                    for (uint32_t p = 0; p < j.count; ++p)
+                for (uint32_t p = 0; p < j.count; ++p)
+                {
+                    const glm::mat4& m = (*local)[j.first + p];
+                    int level = j.level;
+                    if (level < 0)
                     {
-                        const glm::mat4& m = (*local)[j.first + p];
                         const glm::vec3 wp = glm::vec3(L.parent * m[3]);
                         const float dx = wp.x - L.cam.x, dz = wp.z - L.cam.z, d2 = dx * dx + dz * dz;
                         if (d2 > L.cam.w) continue;
                         const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
-                        int level = 0;
+                        level = 0;
                         for (int k = 1; k < levels; ++k)
                         {
                             const float from = k < 4 ? L.from0[k] : L.from1[k - 4];
                             if (from <= seen) level = k;
                             if (std::abs(seen - from) <= L.lod.w) ++held;
                         }
-                        kept[level] += p < j.keep[level] ? 1u : 0u;
                     }
-                for (uint32_t v = 0; v < V; ++v)
-                    if (mask[i] & (1u << v))
-                        for (int k = 0; k < levels; ++k) expect[size_t(v) * SL + L.slot0 + k] += kept[k];
+                    if (p >= j.keep[level]) continue;
+                    const glm::vec4& sp = L.sph[level];
+                    const bool test = plantCull && sp.w >= 0.0f;
+                    const glm::vec3 c = test ? glm::vec3(L.parent * (m * glm::vec4(glm::vec3(sp), 1.0f))) : glm::vec3(0.0f);
+                    const float r = test ? (sp.w * glm::length(glm::vec3(m[1])) + 0.5f) * L.pscale : 0.0f;
+                    for (uint32_t v = 0; v < V; ++v)
+                    {
+                        if (!(mask[i] & (1u << v))) continue;
+                        bool in = true;
+                        for (int q = 0; q < 6 && in && test; ++q) in = glm::dot(glm::vec3(fr[v].planes[q]), c) + fr[v].planes[q].w >= -r;
+                        expect[size_t(v) * SL + L.slot0 + level] += in ? 1u : 0u;
+                    }
+                }
             }
         }
         S.expectSlots[f] = SL; S.held[f] = held; S.expectFrame[f] = S.frames++;
