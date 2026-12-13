@@ -10206,9 +10206,7 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	fold(static_cast<uint64_t>(m_shadowSize)); fold(reinterpret_cast<uintptr_t>(m_shadowDepthTex));
 	fold(m_shadowCacheEpoch); fold(gpuCull); fold(m_fol.active); fold(static_cast<bool>(m_landscapeProvider));
 	fold(reinterpret_cast<uintptr_t>(m_world)); fold(reinterpret_cast<uintptr_t>(m_shadowStaticTex));
-	// The tile landscape: a new world, edited or streamed tiles. shortcut: its patches' level follows the camera and a kept
-	// map keeps the level it was drawn with (the ground's own shadow on itself), until something else redraws those pages.
-	if (m_landscape.ready()) { const MetalLandscape::Stats& ls = m_landscape.stats(); fold(ls.uploads); fold(ls.tableUpdates); fold(ls.generations); }
+	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
 	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch);
 	m_shadowCache.trackObjects(m_renderWorld.objects);
 	const glm::vec3 cam = m_renderWorld.camera.position;
@@ -10243,6 +10241,16 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
 	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
 	m_shadowMovers.swap(movers);
+	// The tile landscape is a moving caster: its patches' levels follow the camera (selected per view by the provider, which
+	// cannot be asked without taking the frame's uploads), and tiles stream in. So it is drawn with the final maps, whole,
+	// whenever the camera moved or a tile changed.
+	if (m_landscape.ready() && m_landscapeProvider)
+	{
+		const MetalLandscape::Stats& ls = m_landscape.stats();
+		const uint64_t tiles = ls.uploads + ls.tableUpdates * 7919u + ls.generations * 104729u;
+		if (moved || tiles != m_shadowCacheTiles) { HE::AABB everywhere; m_shadowCache.mark(everywhere, /*staticToo=*/false); }
+		m_shadowCacheTiles = tiles;
+	}
 	m_shadowCache.finish();
 
 	// The kept maps follow their cascades: what stays in view moves by whole texels (through the scratch layer, a copy
@@ -10252,7 +10260,8 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	for (int c = 0; c < m_shadowCache.cascades(); ++c)
 	{
 		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
-		if (k.full || (k.shiftX == 0 && k.shiftY == 0)) continue;
+		// A whole map drawn again needs no move (the final one can be whole while the static one is kept, moved).
+		if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) continue;
 		const int res = m_shadowSize;
 		if (!m_shadowScratch || (int)((__bridge id<MTLTexture>)m_shadowScratch).width != res)
 		{
@@ -10269,8 +10278,9 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 		const MTLOrigin dst = MTLOriginMake((NSUInteger)(sx0 + k.shiftX), (NSUInteger)(sy0 + k.shiftY), 0);
 		const MTLSize   sz  = MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1);
 		// One encoder per copy: the second reads what the first wrote (the scratch), in order.
-		for (id<MTLTexture> map : { layers, (__bridge id<MTLTexture>)m_shadowStaticTex })
+		for (id<MTLTexture> map : { (__bridge id<MTLTexture>)m_shadowStaticTex, layers })
 		{
+			if (map == layers && k.full) continue;
 			id<MTLBlitCommandEncoder> blit = [cmdBuf blitCommandEncoder];
 			[blit copyFromTexture:map sourceSlice:(NSUInteger)c sourceLevel:0 sourceOrigin:MTLOriginMake((NSUInteger)sx0, (NSUInteger)sy0, 0)
 			           sourceSize:sz toTexture:scratch destinationSlice:0 destinationLevel:0 destinationOrigin:dst];
@@ -10339,7 +10349,11 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	}
 	// Step 15: the sun's cascades are kept from frame to frame; only what moved into them or changed under them is drawn
 	// again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md). HE_SHADOW_CACHE=0: all of them, always.
-	static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+	// shortcut: the shadow cluster cut (HE_CLUSTER_LOD=1, opt-in) follows the camera and is not tracked, so it keeps the
+	// old path; step 15 stage A2 (a cut by cascade texel size) lifts that.
+	static const bool cacheWanted = [] {
+		const char* e = std::getenv("HE_SHADOW_CACHE"); const char* clu = std::getenv("HE_CLUSTER_LOD");
+		return !(e && *e == '0') && !(clu && *clu == '1'); }();
 	const bool cacheOn = cacheWanted && cascades > 0 && m_shadowClearPipeline;
 	if (!cacheOn) m_shadowCache.reset();
 	else UpdateShadowCache(cmdBufPtr);
@@ -10716,6 +10730,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					m.pso = GetOrBuildMaterialPipeline(key, cut, vert, nullptr, false, false, /*instanced=*/true,
 					                                   fol ? nullptr : &m.pending, false, /*shadow=*/true, /*foliage=*/fol);
 				m.wpo = !vert.empty();
+				if (m.pending) ++m_shadowCacheEpoch;   // cast solid meanwhile: the kept cascades are drawn again once it is built
 			}
 #endif
 			if (!m.pso) return m;
@@ -11123,7 +11138,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's
 			// depth in the G-buffer, wrong by metres far from the origin, and that is right now (MetalLandscape::encode, the
 			// camera-relative matrix). Without it: 0 px of self-shadow over Catania 60 km out, looking down and along the ground.
-			if (sv.pass != 2) EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
+			if (sv.pass != 1) EncodeLandscapePass((__bridge void*)enc, HE::kMetalClipFix * sv.viewProj, /*shadow*/ 0);
 			[enc endEncoding];
 		};
 

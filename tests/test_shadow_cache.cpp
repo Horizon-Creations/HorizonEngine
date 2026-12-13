@@ -119,3 +119,20 @@ TEST_CASE("shadow cache: a moving caster redraws the final map, not the static o
     CHECK(k.staticRects[0].x0 == 128);
     CHECK(k.staticPages == 2);          // rows 384..640: two pages of one column
 }
+
+TEST_CASE("shadow cache: a whole final map keeps the static map's move")
+{
+    // Foliage over most of the cascade: the final map is drawn whole, the static map still has to move (the backend
+    // shifts it, then copies it into the final map).
+    ShadowPageCache c;
+    c.begin(sun(), 1024, 1); c.finish();
+    c.begin(sun(1.0f), 1024, 1);
+    c.mark(box({ 1.0f, 0.0f, 0.0f }, 28.0f), /*staticToo=*/false);
+    c.finish();
+    const ShadowPageCache::Cascade& k = c.cascade(0);
+    CHECK(k.full);
+    CHECK_FALSE(k.fullStatic);
+    CHECK(k.shiftX == -16);
+    REQUIRE(k.staticRects.size() == 1);   // only the uncovered band
+    CHECK(k.staticRects[0].x0 == 896);
+}

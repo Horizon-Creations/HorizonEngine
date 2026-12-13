@@ -18,7 +18,10 @@ stands still (dayNightCycle on, autoAdvance off). A frozen shadow pass gave GPU 
   Sources of change: objects (hash per entity+ordinal: transform, bounds, mesh, LOD, material, sections), foliage jobs
   (hash, straddlers on camera move), boxes drawn anew every frame (skinned, a WPO foliage layer, a WPO Masked caster:
   this and last frame's place), the band uncovered by a moved cascade, and an epoch (texture, mesh/material/texture
-  invalidation, landscape uploads/table changes/generation, world, GPU-cull switch) that redraws everything.
+  invalidation, content epoch, a shadow mask pipeline still compiling, world, GPU-cull switch) that redraws
+  everything. The tile landscape is a moving caster: its patch levels follow the camera and the provider cannot be
+  asked without taking the frame's uploads, so it is drawn in the final maps, whole, whenever the camera moved or a
+  tile changed.
 * `RenderExtractor.cpp` (fitDirectionalShadow): the cascade depth basis is anchored (eye distance along the light in
   half-cascade-radius steps, light-axis view instead of lookAt), so a kept map stays valid while the camera moves.
   Depth range grows by at most two steps (biases are fractions of it). Image vs the old extractor: 785 px > 8.
@@ -37,17 +40,19 @@ stands still (dayNightCycle on, autoAdvance off). A frozen shadow pass gave GPU 
 | Flying (HE_PERF_CAM_FLY=0.05) | 92.4 → 63.7 ms | 44.5 → 16.5 ms |
 | Turning (HE_PERF_CAM_SPIN=0.003) | 80.2 → 55.9 ms | 39.5 → 14.2 ms |
 
-Images (HE_SKY_TIME=30, same frame): still on/off 2 px > 8; after flying 200 updates and stopping 86 px > 8 (dots
-on one shadow edge; with the shift copy disabled 0 px, so it is float rounding of a moved projection, not lost
-content); after turning 0 px; after 700 updates of flying + turning with reversals 0 px (does not accumulate).
+Images (HE_SKY_TIME=30, same frame): still on/off 2 px > 8 (0 px without HE_GPU_CULL); after flying 200 updates and
+stopping 0 px (with and without HE_GPU_CULL; the first version showed 86 px: when the final map was redrawn whole, the
+static map was not moved, fixed, unit case "a whole final map keeps the static map's move"); after turning 0 px; after
+700 updates of flying + turning 0 px. A moving cube in the test project (cast shadow on the ground, mid-motion and
+after): 0 px. Worst case (everything dirty every frame): GPU 83.9 ms vs 84.0 ms without the cache.
 Motion images while moving are not comparable run to run (off vs off: 53k px), hence the stop-and-compare recipe.
 Tests: `test_shadow_cache.cpp` (5 cases), test_culling/foliage_cluster/world_scale 160 cases pass.
 
 ## Not verified / limits
 
-* Landscape patch LOD follows the camera; a kept static page keeps the level it was drawn with until redrawn
-  (`shortcut:` comment in UpdateShadowCache). No difference seen in Präsi.
-* HE_CLUSTER_LOD=1 (opt-in): the shadow cluster cut follows the camera too and is not tracked yet (stage A2).
+* No landscape with relief was at hand (Catania is flat): the landscape path is checked on Präsi's ground only.
+* HE_CLUSTER_LOD=1 (opt-in): the shadow cluster cut follows the camera and is not tracked, so the cache is off under
+  that flag (`shortcut:` in EncodeShadowMap) until stage A2.
 * Vulkan and GL 4.1 still draw every cascade every frame.
 
 ## Handoff

@@ -885,6 +885,7 @@ private:
 	void*    m_shadowClearPipeline = nullptr, *m_shadowClearState = nullptr;
 	uint64_t m_shadowCacheEpoch = 0;
 	glm::vec3 m_shadowCacheCam{ 0.0f };
+	uint64_t m_shadowCacheTiles = 0;   // the landscape's uploads/table changes/generations last frame
 	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame (skinned, swaying)
 	std::unordered_map<HE::UUID, bool> m_shadowWpo;
 	void UpdateShadowCache(void* cmdBufPtr);
