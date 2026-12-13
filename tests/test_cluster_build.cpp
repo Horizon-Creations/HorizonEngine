@@ -169,6 +169,12 @@ TEST_CASE("ClusterBuild: the source cut is the mesh, the DAG is monotonic, cuts 
 	// Pages: none over the limit, every group's clusters in its page.
 	for (const auto& p : cm.pages) CHECK(p.size() <= HE::kClusterPageBytes);
 	for (const auto& c : cm.clusters) CHECK(c.page == cm.groups[c.group].page);
+	// A page needs only earlier pages (step 16 loads a page's needs first; no cycles), the roots are on the first.
+	const auto need = cm.coarserPages();
+	size_t later = 0;
+	for (uint32_t p = 0; p < need.size(); ++p) for (uint32_t q : need[p]) later += q >= p;
+	CHECK(later == 0);
+	for (const auto& g : cm.groups) if (g.error >= 3.0e38f) CHECK(g.page == 0);
 }
 
 // gpu-driven step 16: a cut over the resident pages only, the coarser side closed, stays closed; a missing page's
@@ -364,6 +370,52 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	CHECK(overlap == 0);
 	CHECK(overBudget == 0);
 	CHECK(A.stream.evictions > 0);
+}
+
+// gpu-driven step 16: a level's pages are regions of the mesh (clusterlod builds a level's groups by spatial partition),
+// so a camera close to one corner of a wide mesh needs part of its pages only: the cut and its closure.
+TEST_CASE("ClusterBuild: a close-up cut of one corner of a wide mesh needs part of its pages only")
+{
+	StaticMeshAsset mesh;
+	mesh.type = HE::AssetType::StaticMesh; mesh.name = "ground"; mesh.path = "ground.hasset";
+	const int n = 400;   // 320000 triangles over 100 x 100 m, bumped so the simplifier has error to measure
+	for (int y = 0; y <= n; ++y)
+		for (int x = 0; x <= n; ++x)
+		{
+			const float px = x * 100.0f / n, py = y * 100.0f / n;
+			mesh.vertices.insert(mesh.vertices.end(), { px, 0.3f * std::sin(px * 1.7f) * std::cos(py * 1.3f), py });
+			mesh.normals.insert(mesh.normals.end(), { 0.0f, 1.0f, 0.0f });
+			mesh.uvs.insert(mesh.uvs.end(), { px / 100.0f, py / 100.0f });
+		}
+	for (int y = 0; y < n; ++y)
+		for (int x = 0; x < n; ++x)
+		{
+			const uint32_t a = y * (n + 1) + x, b = a + 1, c = a + (n + 1), d = c + 1;
+			mesh.indices.insert(mesh.indices.end(), { a, c, b, b, c, d });
+		}
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	REQUIRE(cm.pages.size() >= 20);
+	// The kernels' metric (heClusterErr): error over the distance to the group's sphere, a camera 2 m over one corner,
+	// one pixel at 1080 rows and 60 degrees.
+	const float cam[3] = { 1.0f, 2.0f, 1.0f }, t = 1.0f / (0.5f * 1080.0f / std::tan(0.5236f));
+	auto proj = [&](const HE::ClusterMesh::Group& g) {
+		if (g.error >= 3.0e38f) return 3.0e38f;
+		const float d = std::sqrt(std::pow(g.center[0] - cam[0], 2.0f) + std::pow(g.center[1] - cam[1], 2.0f) + std::pow(g.center[2] - cam[2], 2.0f));
+		return g.error / std::max(d - g.radius, 1e-3f);
+	};
+	std::vector<uint8_t> need(cm.pages.size(), 0);
+	size_t tris = 0;
+	for (const auto& c : cm.clusters)
+		if (proj(cm.groups[c.group]) > t && (c.refined < 0 || proj(cm.groups[c.refined]) <= t)) { need[c.page] = 1; tris += c.triangleCount; }
+	for (const auto& g : cm.groups) if (g.error >= 3.0e38f) need[g.page] = 1;
+	cm.closeResidency(need);
+	size_t pages = 0, bytes = 0, all = 0;
+	for (uint32_t p = 0; p < cm.pages.size(); ++p) { all += cm.pages[p].size(); if (need[p]) { ++pages; bytes += cm.pages[p].size(); } }
+	MESSAGE("close-up cut: " << tris << " triangles, needs " << pages << " of " << cm.pages.size() << " pages, " << bytes * 100 / all << "% of the bytes");
+	// Measured: 23 of 48 pages, 48% of the bytes (4 of the 24 source-level pages; the mid levels cover most of the ground
+	// at one pixel). Groups re-sorted along a Morton curve within each level needed 63%: clusterlod's partition order is
+	// the more local one, so pages keep it.
+	CHECK(bytes * 100 < all * 55);
 }
 
 TEST_CASE("ClusterBuild: a simplified cluster stays within the error it is selected by")

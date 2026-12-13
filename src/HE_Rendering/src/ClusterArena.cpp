@@ -310,7 +310,12 @@ bool ClusterArena::loadPage(uint32_t gp, bool force)
 {
 	PageState& P = m_pages[gp];
 	if (P.resident) return true;
-	for (uint32_t q : P.needs) if (!m_pages[q].resident && !loadPage(q, force)) return false;
+	if (P.loading) return false;   // a cycle of needs (a DAG ClusterBuild did not write): never resident
+	P.loading = true;
+	bool ok = true;
+	for (uint32_t q : P.needs) ok = ok && (m_pages[q].resident || loadPage(q, force));
+	P.loading = false;
+	if (!ok) return false;
 	const Dag& D = m_dags[P.mesh];
 	const ClusterMesh& dag = *D.dag;
 	uint32_t nv = 0, ni = 0;

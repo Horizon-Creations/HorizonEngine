@@ -83,7 +83,7 @@ struct HE_RENDERING_API ClusterArena
 	{
 		uint32_t mesh = 0;                            // m_dags index
 		uint32_t vertFirst = 0, vertCount = 0, idxFirst = 0, idxCount = 0;
-		bool     resident = false, root = false;
+		bool     resident = false, root = false, loading = false;
 		uint64_t lastUsed = 0;
 		std::vector<uint32_t> own, dependents;        // records: clusters on the page, clusters simplified from its groups
 		std::vector<uint32_t> needs, neededBy;        // page ids: coarser pages it needs, finer ones that need it

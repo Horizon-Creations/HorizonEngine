@@ -57,9 +57,11 @@ shows a hole, so the closure is needed).
 
 ## Limits
 
-* Pages go by DAG level (ClusterBuild fills pages in group order, level by level), so one mesh's fine cut needs nearly
-  all of its pages: the budget works between meshes (a far mesh keeps its coarse pages), not within one huge mesh.
-  Spatially local pages are a ClusterBuild change (16e below).
+* Pages go by DAG level, and within a level in clusterlod's partition order, which is spatial: a camera 2 m over one
+  corner of a 100 x 100 m, 320k-triangle ground needs 23 of 48 pages (48% of the bytes, 4 of 24 source-level pages;
+  the mid levels cover most of the ground at one pixel). Re-sorting each level along a Morton curve needed 63%, so the
+  build keeps its order (test "a close-up cut of one corner of a wide mesh needs part of its pages only"). Pages only
+  ever need earlier pages (tested), and `loadPage` refuses a cycle of needs instead of recursing.
 * On the GPU, evictions were not seen: the witness has one 2-page mesh. The CPU test covers them.
 
 ## Handoff
@@ -74,7 +76,7 @@ shows a hole, so the closure is needed).
 - **Not verified:** real NVIDIA/AMD Vulkan, D3D11/D3D12 (no cluster path there yet, step 20).
 - **Decisions taken:** camera feedback only drives residency; records upload whole on change (snapshot), geometry in
   place; root cut as the fallback run.
-- **Pending:** 16d pages from disk (partial reads per page, hash per page, worker decode); 16e spatially local pages.
+- **Pending:** 16d pages from disk (partial reads per page, hash per page, worker decode).
 - **Traps:** `HE_CLUSTER_POOL_MB` is read at the first `ensure()` of each arena; the pools grow by 4 MB steps (min), so
   the log shows 8 MB for a 0.9 MB arena.
-- **Next steps:** 1. 16d. 2. 16e. 3. step 17.
+- **Next steps:** 1. 16d. 2. step 17.
