@@ -240,6 +240,9 @@ static void readStaticMeshBody(const HAsset::Reader& reader, StaticMeshAsset& a,
 		if (tris == a.indices.size() / 3 && verts == haveVerts) a.clusters = c->data;
 		else HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of other geometry; ignored", relativePath.c_str());
 	}
+	else if (c)
+		HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of an older format; ignored (asset_compiler --clusters "
+		            "rebuilds it)", relativePath.c_str());
 }
 
 // ─── sniffAssetTypeFromFile ───────────────────────────────────────────────────

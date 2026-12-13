@@ -11,8 +11,9 @@ namespace
 	// f32 posOrigin[3], f32 posStep, u32 groupCount, Group[groupCount], u32 clusterCount, Cluster[clusterCount],
 	// u32 pageCount, then per page u32 size + bytes. Group and Cluster are written field by field (no padding;
 	// a cluster's section is a u16 and its vertex and triangle counts are u8, as clusterlod's 128 caps allow).
-	// Version 2: local indices packed to 7 bits.
-	constexpr uint32_t kVersion = 2;
+	// Version 2: local indices packed to 7 bits. Version 3: same layout, a group's error is its distance from the source
+	// (ClusterBuild's additive merge); a v2 chunk's errors are up to 2x too small, so it is dropped like a stale one.
+	constexpr uint32_t kVersion = 3;
 
 	template<typename T> void put(std::vector<uint8_t>& b, const T& v)
 	{

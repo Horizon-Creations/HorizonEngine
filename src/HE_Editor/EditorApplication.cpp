@@ -10381,10 +10381,15 @@ void EditorApplication::dumpFrameHeadless()
 		// a run is not the one without it.
 		const bool passes = [] { const char* v = std::getenv("HE_DUMP_GPUPASSES"); return v && *v == '1'; }();
 		std::vector<std::pair<std::string, std::vector<double>>> passMs;
+		// The CPU side of Render() too: a whole-frame GPU span that covers several command buffers also covers the CPU's
+		// encoding between their commits, so a frame the CPU bounds shows its CPU time there.
+		std::vector<double> cpuMs;
 		for (int i = 0; i < frames + skip; ++i)
 		{
 			if (passes) { prof.requestSingleFrameCapture(true); prof.beginFrame(16.0); }
+			const auto t0 = std::chrono::steady_clock::now();
 			r->Render();
+			if (i >= skip) cpuMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 			if (passes) prof.endFrame();
 			const IRenderer::FrameGpuStats st = r->GetFrameGpuStats();
 			const double g = st.gpuFrameMs;
@@ -10402,6 +10407,11 @@ void EditorApplication::dumpFrameHeadless()
 		{
 			std::sort(v.begin(), v.end());
 			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GPUPASSES %s median=%.4f ms (%zu frames)", name.c_str(), v[v.size() / 2], v.size());
+		}
+		if (!cpuMs.empty())
+		{
+			std::sort(cpuMs.begin(), cpuMs.end());
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GPUTIME cpu Render() median=%.4f ms", cpuMs[cpuMs.size() / 2]);
 		}
 		prof.setLiveEnabled(liveBefore);
 		r->SetViewportSize(1280, 720);
