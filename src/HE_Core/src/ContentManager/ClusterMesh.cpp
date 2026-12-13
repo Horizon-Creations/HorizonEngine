@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
 
 namespace HE
 {
@@ -101,6 +102,58 @@ void ClusterMesh::triangle(const Cluster& c, uint32_t t, uint32_t out[3]) const
 {
 	const uint8_t* p = pages[c.page].data() + c.offset + vertexBytes(c);
 	for (uint32_t k = 0; k < 3; ++k) out[k] = readBits(p, uint64_t(t * 3 + k) * 7u, 7u);
+}
+
+void ClusterMesh::vertexKey(const Cluster& c, uint32_t v, int64_t pos[3], int64_t uv[2], uint32_t normal[2]) const
+{
+	const uint8_t* p = pages[c.page].data() + c.offset;
+	uint64_t bit = uint64_t(v) * vertexBits(c);
+	for (int k = 0; k < 3; ++k) { pos[k] = int64_t(c.origin[k]) + readBits(p, bit, c.bits[k]); bit += c.bits[k]; }
+	for (int k = 0; k < 2; ++k) { uv[k] = int64_t(c.uvOrigin[k]) + readBits(p, bit, c.bits[3 + k]); bit += c.bits[3 + k]; }
+	normal[0] = readBits(p, bit, kClusterNormalBits);
+	normal[1] = readBits(p, bit + kClusterNormalBits, kClusterNormalBits);
+}
+
+std::vector<uint32_t> clusterVertexSources(const ClusterMesh& cm, const float* positions, const float* normals,
+                                           const float* uvs, size_t vertexCount)
+{
+	// ClusterBuild's quantisation (its `grid` and octEncode) of every source vertex, then a lookup per DAG vertex.
+	struct Key
+	{
+		int64_t q[5]; uint32_t n[2];
+		bool operator==(const Key& o) const { return std::memcmp(this, &o, sizeof(Key)) == 0; }
+	};
+	struct Hash
+	{
+		size_t operator()(const Key& k) const
+		{
+			uint64_t h = 1469598103934665603ull;
+			for (int64_t v : k.q) h = (h ^ uint64_t(v)) * 1099511628211ull;
+			for (uint32_t v : k.n) h = (h ^ v) * 1099511628211ull;
+			return size_t(h);
+		}
+	};
+	std::unordered_map<Key, uint32_t, Hash> byKey;
+	byKey.reserve(vertexCount);
+	for (size_t i = 0; i < vertexCount; ++i)
+	{
+		Key k{};
+		for (int a = 0; a < 3; ++a) k.q[a] = std::llround((positions[i * 3 + a] - cm.posOrigin[a]) / cm.posStep);
+		for (int a = 0; a < 2; ++a) k.q[3 + a] = uvs ? std::llround(uvs[i * 2 + a] / cm.uvStep) : 0;
+		const float up[3] = { 0.0f, 0.0f, 1.0f };
+		octEncode(normals ? &normals[i * 3] : up, k.n);
+		byKey.try_emplace(k, static_cast<uint32_t>(i));   // the lowest index wins
+	}
+	std::vector<uint32_t> out;
+	for (const ClusterMesh::Cluster& c : cm.clusters)
+		for (uint32_t v = 0; v < c.vertexCount; ++v)
+		{
+			Key k{};
+			cm.vertexKey(c, v, k.q, k.q + 3, k.n);
+			const auto it = byKey.find(k);
+			out.push_back(it != byKey.end() ? it->second : ~0u);
+		}
+	return out;
 }
 
 std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm)

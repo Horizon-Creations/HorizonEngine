@@ -316,6 +316,93 @@ TEST_CASE("ClusterBuild: written into the mesh file, kept by a re-save; a mesh w
 	he_test::removeQuiet(pak);
 }
 
+// gpu-driven step 14: a skinned mesh's DAG. Its vertices find their source vertex (and so their bones) again; the file
+// keeps the chunk through a reload, a re-save and a pack; a DAG of other geometry is dropped.
+TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by file and pack")
+{
+	struct Dir { std::filesystem::path path = std::filesystem::temp_directory_path() / "he_cluster_build_skin";
+		Dir() { he_test::removeAllQuiet(path); std::filesystem::create_directories(path); } ~Dir() { he_test::removeAllQuiet(path); } } dir;
+	const StaticMeshAsset ico = icosphere(3);
+	SkeletalMeshAsset skin;
+	skin.type = HE::AssetType::SkeletalMesh; skin.name = "skin"; skin.path = "skin.hasset";
+	skin.vertices = ico.vertices; skin.normals = ico.normals; skin.uvs = ico.uvs; skin.indices = ico.indices;
+	const size_t n = skin.vertices.size() / 3;
+	for (size_t i = 0; i < n; ++i)
+	{
+		const float w = std::clamp(skin.vertices[i * 3 + 1] * 0.5f + 0.5f, 0.0f, 1.0f);   // blended by height
+		skin.boneIDs.insert(skin.boneIDs.end(), { 0u, 1u, 0u, 0u });
+		skin.boneWeights.insert(skin.boneWeights.end(), { 1.0f - w, w, 0.0f, 0.0f });
+	}
+	SkeletonJoint j0; j0.name = "a"; j0.parent = -1;
+	SkeletonJoint j1; j1.name = "b"; j1.parent = 0;
+	skin.skeleton = { j0, j1 };
+
+	const HE::ClusterMesh dag = ClusterBuild::build(skin);
+	REQUIRE_FALSE(dag.clusters.empty());
+	const std::vector<uint32_t> src = HE::clusterVertexSources(dag, skin.vertices.data(), skin.normals.data(), skin.uvs.data(), n);
+	size_t dagVerts = 0, missing = 0, off = 0;
+	for (const auto& c : dag.clusters)
+		for (uint32_t v = 0; v < c.vertexCount; ++v, ++dagVerts)
+		{
+			const uint32_t s = src[dagVerts];
+			if (s >= n) { ++missing; continue; }
+			float p[3], nn[3], uv[2];
+			dag.vertex(c, v, p, nn, uv);
+			for (int k = 0; k < 3; ++k) off += std::fabs(p[k] - skin.vertices[s * 3 + k]) > dag.posStep;
+		}
+	CHECK(src.size() == dagVerts);
+	CHECK(missing == 0);
+	CHECK(off == 0);
+	// Negative control: other geometry finds nothing.
+	std::vector<float> moved = skin.vertices;
+	for (float& f : moved) f += 0.37f;
+	const std::vector<uint32_t> none = HE::clusterVertexSources(dag, moved.data(), skin.normals.data(), skin.uvs.data(), n);
+	CHECK(std::count(none.begin(), none.end(), ~0u) == static_cast<std::ptrdiff_t>(dagVerts));
+
+	{
+		ContentManager w(dir.path.string());
+		REQUIRE(w.saveAsset(skin));
+	}
+	std::string err;
+	REQUIRE(ClusterBuild::writeToFile(dir.path, "skin.hasset", &err));
+	HE::UUID skinId{};
+	{
+		ContentManager cm(dir.path.string());
+		const SkeletalMeshAsset* m = cm.getSkeletalMesh(cm.loadAsset("skin.hasset"));
+		REQUIRE(m);
+		skinId = m->id;
+		CHECK(m->clusters == HE::encodeClusterMesh(dag));
+		CHECK(m->boneWeights.size() == n * 4);
+		SkeletalMeshAsset copy = *m;   // a re-save keeps the chunk
+		REQUIRE(cm.saveAsset(copy));
+		SkeletalMeshAsset edited = *m;   // a triangle less: the stale DAG is not handed out
+		edited.path = "edited.hasset"; edited.id = HE::UUID{};
+		edited.indices.resize(edited.indices.size() - 3);
+		REQUIRE(cm.saveAsset(edited));
+	}
+	{
+		ContentManager re(dir.path.string());
+		const SkeletalMeshAsset* m = re.getSkeletalMesh(re.loadAsset("skin.hasset"));
+		REQUIRE(m);
+		CHECK_FALSE(m->clusters.empty());
+		const SkeletalMeshAsset* e = re.getSkeletalMesh(re.loadAsset("edited.hasset"));
+		REQUIRE(e);
+		CHECK(e->clusters.empty());
+		he_test::removeQuiet(dir.path / "edited.hasset");
+	}
+	Hpak::PackSettings ps; ps.codec = Hpak::Codec::Store; ps.cook = true;
+	HpakWriter packer; packer.addDirectory(dir.path, ps);
+	const auto pak = std::filesystem::temp_directory_path() / "he_cluster_build_skin.hpak";
+	REQUIRE(packer.write(pak.string()));
+	ContentManager pc;
+	REQUIRE(pc.loadPak(pak.string()));
+	const SkeletalMeshAsset* packed = pc.getSkeletalMesh(skinId);
+	REQUIRE(packed);
+	HE::ClusterMesh fromPak;
+	CHECK(HE::decodeClusterMesh(packed->clusters, fromPak));
+	he_test::removeQuiet(pak);
+}
+
 // Size and speed on a mesh of about a million triangles (step 11's acceptance: <= 20 B per source triangle before
 // compression; the 10M build target is measured with HE_CLUSTER_BENCH=9 HE_CLUSTER_BENCH_COPIES=2, see the step doc).
 TEST_CASE("ClusterBuild: bytes per source triangle on a 1.3M-triangle mesh")

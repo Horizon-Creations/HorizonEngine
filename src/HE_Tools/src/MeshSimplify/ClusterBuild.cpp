@@ -227,13 +227,23 @@ HE::ClusterMesh build(const StaticMeshAsset& mesh)
 	return out;
 }
 
+HE::ClusterMesh build(const SkeletalMeshAsset& mesh)
+{
+	StaticMeshAsset s;
+	s.vertices = mesh.vertices; s.normals = mesh.normals; s.uvs = mesh.uvs; s.indices = mesh.indices;
+	s.sections = mesh.sections; s.materialPath = mesh.materialPath; s.materialId = mesh.materialId;
+	return build(s);
+}
+
 bool writeToFile(const std::filesystem::path& contentRoot, const std::string& meshPath, std::string* error)
 {
 	auto fail = [&](const std::string& why) { if (error) *error = why; return false; };
 	ContentManager cm(contentRoot.string());
-	const StaticMeshAsset* mesh = cm.getStaticMesh(cm.loadAsset(meshPath));
-	if (!mesh) return fail("not a static mesh: " + meshPath);
-	const HE::ClusterMesh dag = build(*mesh);
+	const HE::UUID id = cm.loadAsset(meshPath);
+	const StaticMeshAsset* mesh = cm.getStaticMesh(id);
+	const SkeletalMeshAsset* skin = mesh ? nullptr : cm.getSkeletalMesh(id);
+	if (!mesh && !skin) return fail("not a static or skeletal mesh: " + meshPath);
+	const HE::ClusterMesh dag = mesh ? build(*mesh) : build(*skin);
 	if (dag.clusters.empty()) return fail("no triangles, or UVs repeating over 1024 times in one cluster: " + meshPath);
 	const std::vector<uint8_t> bytes = HE::encodeClusterMesh(dag);
 

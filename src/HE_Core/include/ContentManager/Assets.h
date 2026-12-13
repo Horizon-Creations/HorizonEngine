@@ -242,6 +242,9 @@ struct SkeletalMeshAsset : public RuntimeAsset
 	std::vector<uint32_t>       boneIDs;      // 4 joints per vertex, flat
 	std::vector<float>          boneWeights;  // 4 weights per vertex, flat
 	std::vector<SkeletonJoint>  skeleton;     // joint hierarchy
+	// The cluster LOD DAG (chunk CLOD, gpu-driven step 14), as on StaticMeshAsset. Its vertices carry no bone data: the
+	// renderer finds each one's source vertex again by its grid position, UV and normal (ClusterArena::ensureSkinned).
+	std::vector<uint8_t>        clusters;
 };
 
 namespace HE

@@ -79,6 +79,8 @@ struct ClusterMesh
 	// Cluster c's vertex v (object space) and triangle t (local indices).
 	HE_API void vertex(const Cluster& c, uint32_t v, float pos[3], float normal[3], float uv[2]) const;
 	HE_API void triangle(const Cluster& c, uint32_t t, uint32_t out[3]) const;
+	// Cluster c's vertex v as the encoder stored it: grid position, UV grid, octahedral normal.
+	HE_API void vertexKey(const Cluster& c, uint32_t v, int64_t pos[3], int64_t uv[2], uint32_t normal[2]) const;
 
 	bool selected(const Cluster& c, float threshold) const
 	{
@@ -92,6 +94,13 @@ HE_API std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm);
 HE_API bool decodeClusterMesh(const std::vector<uint8_t>& bytes, ClusterMesh& out);
 // The source triangle/vertex counts from the chunk's head, without decoding the rest.
 HE_API bool clusterMeshSource(const std::vector<uint8_t>& bytes, uint32_t& triangles, uint32_t& vertices);
+
+// A skinned mesh's DAG (gpu-driven step 14) keeps no bone data: per DAG vertex (clusters in order, each cluster's vertices
+// in order) the source vertex it was encoded from, found again by its grid position, UV and normal, so its bones are the
+// source's. Several source vertices on one key (welded twins differing only in bone data) give the lowest index, so every
+// copy of a vertex poses identically. ~0u where nothing matches (a DAG of other geometry).
+HE_API std::vector<uint32_t> clusterVertexSources(const ClusterMesh& cm, const float* positions, const float* normals,
+                                                  const float* uvs, size_t vertexCount);
 
 // Set by a renderer whose cluster LOD path runs (gpu-driven step 12): a mesh with a DAG then draws its cut at every
 // distance, so LODSystem::bindAssetLevels gives it no discrete levels (they would swap the mesh for one without a DAG).

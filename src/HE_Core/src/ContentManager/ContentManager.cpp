@@ -334,6 +334,16 @@ HE::UUID ContentManager::parseAndRegisterAsset(const std::string& relativePath,
 			}
 		}
 		readMeshSections(reader, a, relativePath);
+		// The static mesh's rule: a DAG of other geometry is dropped, not drawn.
+		uint32_t tris = 0, verts = 0;
+		if (const auto* c = reader.findChunk(HAsset::CHUNK_CLOD); c && HE::clusterMeshSource(c->data, tris, verts))
+		{
+			if (tris == a.indices.size() / 3 && verts == a.vertices.size() / 3) a.clusters = c->data;
+			else HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of other geometry; ignored", relativePath.c_str());
+		}
+		else if (c)
+			HE_LOG_WARN(Asset, "ContentManager: '%s' carries a cluster DAG of an older format; ignored (asset_compiler --clusters "
+			            "rebuilds it)", relativePath.c_str());
 		handle = m_skeletalMeshAssets.insert(std::move(a)); break;
 	}
 	case HE::AssetType::Texture:
@@ -2471,6 +2481,7 @@ static bool encodeAssetChunks(RuntimeAsset& asset, HAsset::Writer& w)
 			}
 			w.addChunk(HAsset::CHUNK_SKEL, b.data(), b.size());
 		}
+		if (!a.clusters.empty()) w.addChunk(HAsset::CHUNK_CLOD, a.clusters.data(), a.clusters.size());
 		break;
 	}
 	case HE::AssetType::Texture:

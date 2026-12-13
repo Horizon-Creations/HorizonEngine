@@ -15,8 +15,10 @@ namespace ClusterBuild
 
 // Empty `groups` when the mesh has no triangles.
 HE::ClusterMesh build(const StaticMeshAsset& mesh);
+// A skinned mesh's DAG (gpu-driven step 14): the same build over its geometry; the bones stay with the source vertices.
+HE::ClusterMesh build(const SkeletalMeshAsset& mesh);
 
-// Builds the mesh file `contentRoot/meshPath` and writes the DAG into it as CHUNK_CLOD
+// Builds the (static or skeletal) mesh file `contentRoot/meshPath` and writes the DAG into it as CHUNK_CLOD
 // (replacing an older one; every other chunk is kept). `error` says why on false.
 bool writeToFile(const std::filesystem::path& contentRoot, const std::string& meshPath, std::string* error = nullptr);
 
