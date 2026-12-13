@@ -76,12 +76,15 @@ Measured (`RHI=Vulkan`, 400-sphere grid, 1280x720):
 - `HE_CLUSTER_STATS` equal to Metal's: camera 1409728 triangles, shadow (3 views) 5808015.
 - Coverage (GBUFFER=1, COVERAGE=0) 2 px not within 1 px; lit 60 px; forward path (`RENDERPATH=forward`) 60 px.
 - Time with the editor's AutoLod chain on the spheres (`,autolod`, `GPUTIME=60`, the frame waits for the GPU here):
-  GI off 16.5 -> **10.2 ms**, GI on 17.8 -> **9.4 ms**.
+  GI off 16.5 -> **10.2 ms**, GI on 17.8 -> **11.3 ms** (measured on 916ec69ce; the first numbers came from the build
+  with the pool-head bug, whose GI run had lost the spheres: GI on read 9.4 ms there).
 - Cost of the copy: the pool holds 4.2M (camera) and 17.4M (shadow) indices for this scene; 2 frames in flight.
 
 - Witness matrix, Vulkan LOD0 vs LOD1, "not within 1 px": `,sections` 0, `,override` 0, `,point` 33, `,wall` (Hi-Z)
-  1, SSAO 60, SSR 61, decal 55, `,graph` 241 (Metal 69: the FBM at 24x on the cut's UVs), GI on 576 (shadow edges of the
-  cut moving; LOD0 run against itself 8). `HE_GPU_CULL_VERIFY` 0 mismatches (cluster instances leave the bucket counts).
+  1, SSAO 60, SSR 61, decal 55, `,graph` 241 (Metal 69; the diff is FBM grain on the sphere surfaces), GI on 576 at 20 frames,
+  29 at 80 frames. Not the cut: with both thresholds at 0.01 px it stays 516. Frame 1 shows why: the LOD0 run has no sun
+  mask yet on the ground, the LOD1 run (a slower first frame) already traces one, and the GI history carries that start
+  for a few dozen frames. Metal frame 1: 127 px. `HE_GPU_CULL_VERIFY` 0 mismatches (cluster instances leave the bucket counts).
 - Bug found by that matrix: a regrown pool can get the old `VkBuffer` handle back, so the head copy keys on the size.
 - Not verified: velocity of a moving cluster instance (`drawClusterInstance`; the dump moves nothing), the frame a
   pool runs out is seen only in the log (GI run: 6 camera, 817 shadow sections whole in the first two frames).
