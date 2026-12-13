@@ -1009,6 +1009,8 @@ private:
 		bool active = false;                        // this frame's G-buffer resolves the ID
 		std::vector<uint8_t> on;                    // per slot: in the ID this frame (built-in, or its resolve pipeline is built)
 		std::vector<uint8_t> drawn;                 // per slot: resolved this frame (phase 1 of EncodeGBuffer)
+		void* soft = nullptr; size_t softCap = 0;   // stage B: 64-bit {depth, ID} per pixel (private)
+		void* groups = nullptr; size_t groupsCap = 0;   // stage B: per slot visSoftRaster's threadgroup counts (private)
 		void release();
 	};
 	VisGpu m_vis;
@@ -1016,6 +1018,9 @@ private:
 	void* m_visClassifyPso = nullptr;       // visClassify
 	void* m_visResolvePipeline = nullptr;   // vertexVisTile + gbufferVisResolve (the G-buffer pass's attachments)
 	void* m_visResolveDepthState = nullptr; // always, no write
+	void* m_visSoftPso  = nullptr;          // visSoftRaster (stage B, Apple9)
+	void* m_visSoftArgsPso = nullptr;       // visSoftArgs (stage B)
+	void* m_visMergePso = nullptr;          // visMergeVertex + visMerge (stage B into the ID pass's targets)
 	// The ID pass and the tile lists; true when this frame's G-buffer resolves them (depthTex then holds their depth).
 	bool EncodeVisibility(void* cmdBuf, int width, int height, void* depthTex);
 	// The resolve draws of slots first..first+count that are in the ID: `pipeline` (gbufferVisResolve with `uniforms` and the

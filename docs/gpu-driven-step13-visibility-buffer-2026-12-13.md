@@ -43,6 +43,32 @@ Early frames (`grid,graph`, FRAMES=3 and 5) match step 12 with the gating above.
 GBuffer (its command buffer holds the cull, the ID pass and the classify as well): tex 3.04 → 1.74, graph 2.06 → 1.67 ms.
 Test: `test_material_graph.cpp` "Visibility resolve variant" (rewrite + Metal cross-compile); the whole file passes.
 
+## Stage B (Metal, Apple9): software raster of small clusters
+
+Switch `HE_VISBUFFER_SW=1` on top of stage A. `kVisSoftMSL` is its own library, built only with 64-bit buffer atomics.
+`heVisSoft` (in `HE_VIS_SOFT_MSL`, asked by both `vertexVisCluster` and the kernel) sends a cluster whose culling
+sphere is under 16 px across and more than a metre away to software. `visSoftArgs` turns each slot's selected count
+into threadgroups, `visSoftRaster` rasterises one triangle per thread into a W x H x 8-byte buffer
+(`atomic_max` of depth << 32 | ID; pixel centres, 8 sub-pixel bits, top-left rule), and `visMerge` writes it into the
+ID pass's targets with the depth test. Classify and resolve are unchanged.
+
+Correctness: everything in software (threshold 100000) is 1 px off the hardware on `grid,tex`, so the coverage rule
+holds; at 16 px `grid,tex`, `grid,tex,graph` and `,sections` (TAA too) are 0 px against stage A.
+
+Measured against stage A (`grid,tex`, 12122 clusters, 1.41 M triangles selected, 1280x720):
+
+| Software below | GPU ms (60 frames) | GPUPASSES GBuffer |
+|---|---|---|
+| stage A | 7.20 | 1.74 |
+| 8 px | 7.32 | 1.84 |
+| 16 px | 7.35 | 1.85 |
+| 32 px | 7.43 | 1.96 |
+| all | 10.05 | 5.11 |
+
+No size wins on the M5: the LOD cut keeps the hardware's triangles near a pixel, and the fixed cost (clearing 7 MB,
+the merge) is not paid back. It stays off by default. The first version dispatched one threadgroup per list capacity
+entry (963 200 for 12 122 used) and cost +1.4 ms; the per-slot indirect dispatch removed that.
+
 ## Not verified / shortcuts
 
 * Resolve variants are never baked: a packaged game cross-compiles them at runtime (shortcut comment in
@@ -54,7 +80,8 @@ Test: `test_material_graph.cpp` "Visibility resolve variant" (rewrite + Metal cr
 ## Handoff
 
 Metal stage A done (c229793fc, 37fca5cf3, 452affd4f on `claude/project-thread-m36wtj`). Next, in order:
-1. Stage B on Metal: software raster of small clusters with 64-bit image atomics (Apple9 has them), measured against A.
+1. Stage B is built and measured (above, no win on the M5); a denser scene (foliage clusters, far terrain) is where it
+   could pay; re-measure there before making it default.
 2. Vulkan stage A (MoltenVK: no 64-bit atomics, so stage B stays a Metal-only path there; record the gap).
 3. GL 4.1 keeps the classic G-buffer (no compute raster, no subgroup quads); check it still runs with the env set.
 4. PC gaps into Hive step 20: D3D11/12 and GL 4.5 have no visibility path.

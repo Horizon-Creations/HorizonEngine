@@ -297,6 +297,18 @@ static bool underwaterPostWanted(const UnderwaterCameraData& uc)
 "{ return transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0))); }\n" \
 "static float4x4 heInstPrevModel(const device HeGpuInstance& o)\n" \
 "{ return transpose(float4x4(o.prevWorld[0], o.prevWorld[1], o.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0))); }\n"
+// Step 13 stage B: a cluster this small on screen (its culling sphere's diameter in pixels under the raster matrix, below
+// `px`) is rasterised in software (visSoftRaster) instead of by the ID pass; both ask this, so each cluster is drawn by exactly
+// one of them. Closer than a metre it stays with the hardware, which clips at the near plane.
+#define HE_VIS_SOFT_MSL \
+"static bool heVisSoft(const HeCluster c, float4x4 model, float4x4 vp, float2 size, float px)\n" \
+"{\n" \
+"	const float s = max(length(model[0].xyz), max(length(model[1].xyz), length(model[2].xyz)));\n" \
+"	const float r = c.cull.w * s;\n" \
+"	const float d = (vp * (model * float4(c.cull.xyz, 1.0))).w - r;\n" \
+"	const float f = max(length(float3(vp[0][0], vp[1][0], vp[2][0])) * size.x, length(float3(vp[0][1], vp[1][1], vp[2][1])) * size.y);\n" \
+"	return d > 1.0 && 2.0 * r / d * f < px;\n" \
+"}\n"
 static_assert(sizeof(HE::GpuInstance) == 144, "HE_CLUSTER_MSL's HeGpuInstance");
 constexpr size_t kClusterRecordBytes = HE::ClusterArena::kRecordBytes;   // HE_CLUSTER_MSL's HeCluster
 
@@ -533,7 +545,7 @@ vertex float4 vertexShadowFoliage(uint vid [[vertex_id]],
 // (vertexShadowInstanced); G-buffer: {raster, identity} = {mvp, model} (vertexMainInstanced); velocity: {jittered,
 // clean, previous viewProj} (velocityVertexInstanced). The draw reads it as it reads a CPU run: [[instance_id]] runs
 // from the bucket's base instance (the slice start).
-)MSL" HE_CLUSTER_MSL R"MSL(
+)MSL" HE_CLUSTER_MSL HE_VIS_SOFT_MSL R"MSL(
 struct HeCullDims { uint instances; uint buckets; uint views; uint stride; uint mode; uint hizW; uint hizH; uint hizLevels; };
 
 // Step 7d: is the world box possibly visible in front of the Hi-Z pyramid (reversed-Z depth, each texel the farthest
@@ -1503,14 +1515,20 @@ vertex VisOut vertexVisCluster(uint vid [[vertex_id]],
                                const device uint*          idx   [[buffer(8)]],
                                constant float4x4&          vp    [[buffer(9)]],
                                const device uint*          vis   [[buffer(10)]],
-                               constant uint&              useVis [[buffer(11)]])
+                               constant uint&              useVis [[buffer(11)]],
+                               constant float4&            soft  [[buffer(12)]])   // xy screen, z: stage B on
 {
 	VisOut out;
 	const uint2 e = list[iid];
 	const HeCluster c = cl[e.y];
 	out.id = ((iid << 7) | (vid / 3u)) + 1u;
-	if (vid / 3u >= c.triangles || (useVis != 0u && vis[e.x] == 0u)) { out.position = float4(2.0, 2.0, 2.0, 1.0); return out; }
-	out.position = vp * (heInstModel(inst[e.x]) * float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0));
+	const float4x4 model = heInstModel(inst[e.x]);
+	if (vid / 3u >= c.triangles || (useVis != 0u && vis[e.x] == 0u) || (soft.z > 0.0 && heVisSoft(c, model, vp, soft.xy, soft.z)))
+	{
+		out.position = float4(2.0, 2.0, 2.0, 1.0);
+		return out;
+	}
+	out.position = vp * (model * float4(float3(verts[idx[c.firstIndex + vid]].position), 1.0));
 	return out;
 }
 fragment uint fragmentVis(VisOut in [[stage_in]]) { return in.id; }
@@ -1625,6 +1643,94 @@ fragment GBufOut gbufferVisResolve(VisTileOut in [[stage_in]],
 	}
 	const uint entry = (mine - 1u) >> 7;
 	if (mine == 0u || entry < R.slotStart || entry >= R.slotStart + R.slotCap) discard_fragment();
+	return o;
+}
+)MSL";
+
+// ─── Visibility buffer stage B (gpu-driven step 13) ─────────────────────────
+// Its own library, built only where the device has 64-bit buffer atomics (Apple9): every triangle of a small cluster
+// (heVisSoft) is rasterised by one thread into a 64-bit buffer, depth in the high word (reversed Z: atomic max keeps the
+// nearest), the ID in the low; visMerge then writes it into the ID pass's targets where it is nearer than the hardware.
+// Coverage: pixel centres, 8 sub-pixel bits, the top-left rule (the hardware's), so neighbouring triangles share no
+// pixel and leave none out. Depth: z/w linear in screen space, as the rasteriser interpolates it.
+static const char* kVisSoftMSL = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct VertexIn { packed_float3 position; packed_float3 normal; packed_float2 uv; };
+)MSL" HE_CLUSTER_MSL HE_VIS_SOFT_MSL R"MSL(
+struct HeVisSoftDims { float4x4 vp; float2 size; uint useVis; float px; };
+// Each slot's selected entry count as threadgroup counts, so visSoftRaster runs per slot over what was selected only
+// (the list's capacity is two orders of magnitude larger).
+kernel void visSoftArgs(const device uint4* args [[buffer(0)]], device uint* groups [[buffer(1)]], uint k [[thread_position_in_grid]])
+{
+	groups[k * 3u] = args[k].y; groups[k * 3u + 1u] = 1u; groups[k * 3u + 2u] = 1u;
+}
+static long heEdge(long2 a, long2 b, long2 p) { return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x); }
+static bool heTopLeft(long2 a, long2 b) { return (b.y == a.y && b.x > a.x) || b.y < a.y; }
+// One threadgroup per selected list entry {instance, cluster} of one slot, one thread per triangle.
+kernel void visSoftRaster(const device VertexIn*      verts     [[buffer(0)]],
+                          const device HeGpuInstance* inst      [[buffer(1)]],
+                          const device uint2*         list      [[buffer(2)]],
+                          const device HeCluster*     cl        [[buffer(3)]],
+                          const device uint*          idx       [[buffer(4)]],
+                          const device uint4*         args      [[buffer(5)]],   // the selection's per slot draws
+                          constant uint&              slot      [[buffer(6)]],
+                          const device uint*          vis       [[buffer(8)]],
+                          constant HeVisSoftDims&     D         [[buffer(9)]],
+                          device atomic_ulong*        out       [[buffer(10)]],
+                          uint g [[threadgroup_position_in_grid]],
+                          uint t [[thread_position_in_threadgroup]])
+{
+	const uint entry = args[slot].w + g;
+	const uint2 e = list[entry];
+	if (D.useVis != 0u && vis[e.x] == 0u) return;
+	const HeCluster c = cl[e.y];
+	if (t >= c.triangles) return;
+	const float4x4 model = heInstModel(inst[e.x]);
+	if (!heVisSoft(c, model, D.vp, D.size, D.px)) return;
+	float2 sp[3]; float zn[3];
+	for (uint k = 0u; k < 3u; ++k)
+	{
+		const float4 p = D.vp * (model * float4(float3(verts[idx[c.firstIndex + t * 3u + k]].position), 1.0));
+		sp[k] = float2((p.x / p.w * 0.5 + 0.5) * D.size.x, (0.5 - p.y / p.w * 0.5) * D.size.y);
+		zn[k] = p.z / p.w;
+	}
+	const int2 lo = int2(max(floor(min(min(sp[0], sp[1]), sp[2]) - 0.5), float2(0.0)));
+	const int2 hi = int2(min(ceil(max(max(sp[0], sp[1]), sp[2]) - 0.5), D.size - 1.0));
+	if (lo.x > hi.x || lo.y > hi.y) return;
+	long2 q[3];
+	for (uint k = 0u; k < 3u; ++k) q[k] = long2(rint((sp[k] - float2(lo)) * 256.0));
+	long area = heEdge(q[0], q[1], q[2]);
+	if (area == 0) return;
+	if (area < 0) { const long2 tq = q[1]; q[1] = q[2]; q[2] = tq; const float tz = zn[1]; zn[1] = zn[2]; zn[2] = tz; area = -area; }
+	const long b0 = heTopLeft(q[1], q[2]) ? 0 : -1, b1 = heTopLeft(q[2], q[0]) ? 0 : -1, b2 = heTopLeft(q[0], q[1]) ? 0 : -1;
+	const ulong id = ulong(((entry << 7) | t) + 1u);
+	const float inv = 1.0 / float(area);
+	for (int y = lo.y; y <= hi.y; ++y)
+		for (int x = lo.x; x <= hi.x; ++x)
+		{
+			const long2 p = long2((x - lo.x) * 256 + 128, (y - lo.y) * 256 + 128);
+			const long w0 = heEdge(q[1], q[2], p), w1 = heEdge(q[2], q[0], p), w2 = heEdge(q[0], q[1], p);
+			if (w0 + b0 < 0 || w1 + b1 < 0 || w2 + b2 < 0) continue;
+			const float z = (float(w0) * zn[0] + float(w1) * zn[1] + float(w2) * zn[2]) * inv;
+			atomic_max_explicit(&out[uint(y) * uint(D.size.x) + uint(x)], (ulong(as_type<uint>(z)) << 32) | id, memory_order_relaxed);
+		}
+}
+struct VisMergeVOut { float4 position [[position]]; };
+vertex VisMergeVOut visMergeVertex(uint vid [[vertex_id]])
+{
+	VisMergeVOut o;
+	o.position = float4(float((vid & 1u) << 2) - 1.0, float((vid & 2u) << 1) - 1.0, 0.0, 1.0);
+	return o;
+}
+struct VisMergeOut { uint id [[color(0)]]; float depth [[depth(any)]]; };
+fragment VisMergeOut visMerge(VisMergeVOut in [[stage_in]], const device ulong* sw [[buffer(0)]], constant uint& width [[buffer(1)]])
+{
+	const ulong v = sw[uint(in.position.y) * width + uint(in.position.x)];
+	if (v == 0ul) discard_fragment();
+	VisMergeOut o;
+	o.id = uint(v & 0xFFFFFFFFul);
+	o.depth = as_type<float>(uint(v >> 32));
 	return o;
 }
 )MSL";
@@ -8176,7 +8282,7 @@ void MetalRenderer::Shutdown()
 	if (m_gbufferInstancedPipeline)    { CFBridgingRelease(m_gbufferInstancedPipeline);    m_gbufferInstancedPipeline = nullptr; }
 	if (m_gbufferClusterPipeline)      { CFBridgingRelease(m_gbufferClusterPipeline);      m_gbufferClusterPipeline = nullptr; }
 	if (m_cluSelectPso)                { CFBridgingRelease(m_cluSelectPso);                m_cluSelectPso = nullptr; }
-	for (void** p : { &m_visPso, &m_visClassifyPso, &m_visResolvePipeline, &m_visResolveDepthState })
+	for (void** p : { &m_visPso, &m_visClassifyPso, &m_visResolvePipeline, &m_visResolveDepthState, &m_visSoftPso, &m_visSoftArgsPso, &m_visMergePso })
 		if (*p) { CFBridgingRelease(*p); *p = nullptr; }
 	m_vis.release();
 	if (m_deferredResolvePipeline)     { CFBridgingRelease(m_deferredResolvePipeline);     m_deferredResolvePipeline = nullptr; }
@@ -9853,6 +9959,24 @@ void MetalRenderer::EnsureShadowResources()
 			dd.depthCompareFunction = MTLCompareFunctionAlways;
 			dd.depthWriteEnabled    = NO;
 			m_visResolveDepthState = (void*)CFBridgingRetain([device newDepthStencilStateWithDescriptor:dd]);
+			// Stage B, only with 64-bit buffer atomics (Apple9): its own library, so nothing else depends on them.
+			if ([device supportsFamily:MTLGPUFamilyApple9])
+			{
+				NSError* serr = nil;
+				id<MTLLibrary> sl = [device newLibraryWithSource:@(kVisSoftMSL) options:nil error:&serr];
+				if (!sl) HE_LOG_WARN(RHI, "MetalRenderer: visibility stage B library failed: %s", serr.localizedDescription.UTF8String);
+				if (id<MTLFunction> fn = [sl newFunctionWithName:@"visSoftRaster"])
+					if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&serr])
+						m_visSoftPso = (void*)CFBridgingRetain(p);
+				if (id<MTLFunction> fn = [sl newFunctionWithName:@"visSoftArgs"])
+					if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&serr])
+						m_visSoftArgsPso = (void*)CFBridgingRetain(p);
+				vd.vertexFunction   = [sl newFunctionWithName:@"visMergeVertex"];
+				vd.fragmentFunction = [sl newFunctionWithName:@"visMerge"];
+				if (sl && vd.vertexFunction && vd.fragmentFunction)
+					if (id<MTLRenderPipelineState> p = [device newRenderPipelineStateWithDescriptor:vd error:&serr])
+						m_visMergePso = (void*)CFBridgingRetain(p);
+			}
 		}
 		// GPU foliage (step 8): its cull and depth twin. Optional: without them foliage stays clusters on the CPU.
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageCullKernel"])
@@ -22582,7 +22706,7 @@ void MetalRenderer::ClusterGpu::Sel::release()
 }
 void MetalRenderer::VisGpu::release()
 {
-	for (void* b : { tex, tiles }) if (b) CFBridgingRelease(b);
+	for (void* b : { tex, tiles, soft, groups }) if (b) CFBridgingRelease(b);
 	for (void* b : targs) if (b) CFBridgingRelease(b);
 	*this = VisGpu{};
 }
@@ -22689,6 +22813,60 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	uint32_t* ta = static_cast<uint32_t*>([(__bridge id<MTLBuffer>)targs contents]);
 	for (uint32_t k = 0; k < S.slots; ++k) { ta[k * 4] = 0; ta[k * 4 + 1] = 1; ta[k * 4 + 2] = 0; ta[k * 4 + 3] = 0; }
 	m_vis.targsNow = targs;
+	const glm::mat4 viewProj = JitteredViewProj(CameraRasterViewProj(), width, height);   // EncodeGBuffer's raster matrix
+
+	// Stage B (HE_VISBUFFER_SW=1, 64-bit atomics): the small clusters into the 64-bit buffer first, merged in the pass below.
+	static const bool softWanted = [] { const char* v = std::getenv("HE_VISBUFFER_SW"); return v && *v == '1'; }();
+	// A cluster under this many pixels across goes to software. On the M5 no size wins (docs/gpu-driven-step13-*): 8 px
+	// costs 0.1 ms over stage A, all-software 2.8 ms; the LOD cut already keeps the hardware's triangles near a pixel.
+	constexpr float kVisSoftPx = 16.0f;
+	const bool soft = softWanted && m_visSoftPso && m_visSoftArgsPso && m_visMergePso;
+	if (soft)
+	{
+		const size_t softBytes = size_t(width) * size_t(height) * 8;
+		if (m_vis.softCap < softBytes)
+		{
+			if (m_vis.soft) RetireGIObject(m_vis.soft);
+			m_vis.soft = (void*)CFBridgingRetain([device newBufferWithLength:softBytes options:MTLResourceStorageModePrivate]);
+			m_vis.softCap = softBytes;
+		}
+		if (m_vis.groupsCap < size_t(S.slots) * 12)
+		{
+			if (m_vis.groups) RetireGIObject(m_vis.groups);
+			m_vis.groups = (void*)CFBridgingRetain([device newBufferWithLength:size_t(S.slots) * 12 options:MTLResourceStorageModePrivate]);
+			m_vis.groupsCap = size_t(S.slots) * 12;
+		}
+		id<MTLBlitCommandEncoder> be = [cmdBuf blitCommandEncoder];
+		[be fillBuffer:(__bridge id<MTLBuffer>)m_vis.soft range:NSMakeRange(0, softBytes) value:0];
+		[be endEncoding];
+		id<MTLComputeCommandEncoder> se = [cmdBuf computeCommandEncoder];
+		se.label = @"HE visibility software raster";
+		[se setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_visSoftArgsPso];
+		[se setBuffer:(__bridge id<MTLBuffer>)S.args offset:0 atIndex:0];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_vis.groups offset:0 atIndex:1];
+		[se dispatchThreads:MTLSizeMake(S.slots, 1, 1) threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(S.slots, 64), 1, 1)];
+		[se setComputePipelineState:(__bridge id<MTLComputePipelineState>)m_visSoftPso];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:1];
+		[se setBuffer:(__bridge id<MTLBuffer>)S.list offset:0 atIndex:2];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:3];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:4];
+		[se setBuffer:(__bridge id<MTLBuffer>)S.args offset:0 atIndex:5];
+		[se setBuffer:(__bridge id<MTLBuffer>)(S.useVis ? m_cameraGpu.visBuf : m_clu.cb) offset:0 atIndex:8];
+		struct { glm::mat4 vp; glm::vec2 size; uint32_t useVis; float px; } D{
+			viewProj, glm::vec2(float(width), float(height)), S.useVis, kVisSoftPx };
+		static_assert(sizeof(D) == 80, "kVisSoftMSL's HeVisSoftDims");
+		[se setBytes:&D length:sizeof(D) atIndex:9];
+		[se setBuffer:(__bridge id<MTLBuffer>)m_vis.soft offset:0 atIndex:10];
+		for (uint32_t k = 0; k < S.slots; ++k)
+			if (m_vis.on[k])
+			{
+				[se setBytes:&k length:4 atIndex:6];
+				[se dispatchThreadgroupsWithIndirectBuffer:(__bridge id<MTLBuffer>)m_vis.groups indirectBufferOffset:size_t(k) * 12
+				                      threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+			}
+		[se endEncoding];
+	}
 
 	MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
 	pass.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_vis.tex;
@@ -22701,7 +22879,6 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	pass.depthAttachment.clearDepth  = 0.0;                   // reversed-Z far
 	id<MTLRenderCommandEncoder> e = [cmdBuf renderCommandEncoderWithDescriptor:pass];
 	e.label = @"HE visibility";
-	const glm::mat4 viewProj = JitteredViewProj(CameraRasterViewProj(), width, height);   // EncodeGBuffer's raster matrix
 	[e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_visPso];
 	[e setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
 	[e setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
@@ -22712,12 +22889,22 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	[e setVertexBytes:&viewProj length:sizeof(viewProj) atIndex:9];
 	[e setVertexBuffer:(__bridge id<MTLBuffer>)(S.useVis ? m_cameraGpu.visBuf : m_clu.cb) offset:0 atIndex:10];
 	[e setVertexBytes:&S.useVis length:4 atIndex:11];
+	const glm::vec4 softArg(float(width), float(height), soft ? kVisSoftPx : 0.0f, 0.0f);
+	[e setVertexBytes:&softArg length:sizeof(softArg) atIndex:12];
 	for (uint32_t k = 0; k < S.slots; ++k)
 		if (m_vis.on[k])
 		{
 			[e drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)S.args indirectBufferOffset:size_t(k) * 16];
 			++m_counters.draws;
 		}
+	if (soft)   // the software raster's pixels where they are nearer than the hardware's
+	{
+		const uint32_t w = uint32_t(width);
+		[e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_visMergePso];
+		[e setFragmentBuffer:(__bridge id<MTLBuffer>)m_vis.soft offset:0 atIndex:0];
+		[e setFragmentBytes:&w length:4 atIndex:1];
+		[e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+	}
 	[e endEncoding];
 
 	id<MTLComputeCommandEncoder> ce = [cmdBuf computeCommandEncoder];
@@ -22737,8 +22924,9 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	if (!logged)
 	{
 		logged = true;
-		HE_LOG_INFO(RHI, "MetalRenderer: visibility buffer on (%u of %u camera cluster slots, %ux%u tiles)",
-		            uint32_t(std::count(m_vis.on.begin(), m_vis.on.end(), uint8_t(1))), S.slots, tx, ty);
+		HE_LOG_INFO(RHI, "MetalRenderer: visibility buffer on (%u of %u camera cluster slots, %ux%u tiles%s)",
+		            uint32_t(std::count(m_vis.on.begin(), m_vis.on.end(), uint8_t(1))), S.slots, tx, ty,
+		            soft ? ", small clusters in software" : "");
 	}
 	return true;
 }
