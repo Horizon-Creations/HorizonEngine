@@ -95,8 +95,11 @@ entry (963 200 for 12 122 used) and cost +1.4 ms; the per-slot indirect dispatch
 The textured rest is not the resolve. All 159 base-colour pixels above 16 sit in 2x2 quads with more than one triangle,
 and only the texture LOD differs there (UV and normal views 0 px). A probe painted `fwidth(gl_PrimitiveID) != 0` red in
 the step 12 G-buffer shader: 85 012 red pixels inside meshes, so the MoltenVK raster shades quads that mix triangles of
-one indexed draw and shares their derivatives. The same probe on the resolve's loop IDs: 0. The resolve is exactly
-per triangle; 0 px against that reference is not reachable on Vulkan here (it was on native Metal).
+one indexed draw and shares their derivatives. The same probe on the resolve's loop IDs: 0. The same probe in Metal's
+`gbufferMain` (step 12 cluster draws, `[[primitive_id]]`): 0 red, 179 859 mesh pixels, so native Metal never shares a
+quad between triangles and the merge is MoltenVK's (indexed draws through its translation). The resolve is exactly per
+triangle; 0 px against that reference is not reachable on Vulkan here. A PC driver that keeps quads per triangle should
+land at 0 px like Metal (not run). The tile resolve against the earlier fullscreen-triangle resolve: 0 px.
 
 GPU time (`GPUTIME=60`, two runs each): grid,tex 11.26/11.27 off, 11.43/11.44 on; tex,graph 6.98/6.82 off,
 6.91/6.96 on. So even, within noise, on this scene; no per-pass numbers on Vulkan (`GPUPASSES` is Metal only).
