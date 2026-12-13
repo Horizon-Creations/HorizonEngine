@@ -2889,6 +2889,29 @@ vertex GIPosOut giGBufVertex(uint vid [[vertex_id]],
 	o.normal   = m3 * float3(verts[vid].normal);
 	return o;
 }
+// A cluster LOD selection (gpu-driven step 12, vertexMainCluster's list), the raster matrix at buffer 1.
+)MSL" HE_CLUSTER_MSL R"MSL(
+vertex GIPosOut giGBufVertexCluster(uint vid [[vertex_id]],
+                                    uint iid [[instance_id]],
+                                    const device GIVertexIn*    verts [[buffer(0)]],
+                                    constant float4x4&          vp    [[buffer(1)]],
+                                    const device HeGpuInstance* inst  [[buffer(5)]],
+                                    const device uint2*         list  [[buffer(6)]],
+                                    const device HeCluster*     cl    [[buffer(7)]],
+                                    const device uint*          idx   [[buffer(8)]])
+{
+	GIPosOut o;
+	const uint2 e = list[iid];
+	const HeCluster c = cl[e.y];
+	if (vid / 3u >= c.triangles) { o.position = float4(2.0, 2.0, 2.0, 1.0); o.worldPos = o.normal = 0.0; return o; }
+	const float4x4 model = heInstModel(inst[e.x]);
+	const GIVertexIn v = verts[idx[c.firstIndex + vid]];
+	const float4 w = model * float4(float3(v.position), 1.0);
+	o.position = vp * w;
+	o.worldPos = w.xyz;
+	o.normal   = float3x3(model[0].xyz, model[1].xyz, model[2].xyz) * float3(v.normal);
+	return o;
+}
 // Instanced twin for a run of same-mesh objects (RenderSorter::batchDepthRuns):
 // the loop's {mvp, model} pair per instance at buffer 5 — the same 128-byte
 // layout the scene pass uses, and the same CPU products the loop sent, so the
@@ -8051,6 +8074,7 @@ void MetalRenderer::Shutdown()
 	m_giUniqueBlas.clear();
 	if (m_giGBufPipeline)           { CFBridgingRelease(m_giGBufPipeline);           m_giGBufPipeline = nullptr; }
 	if (m_giGBufInstancedPipeline)  { CFBridgingRelease(m_giGBufInstancedPipeline);  m_giGBufInstancedPipeline = nullptr; }
+	if (m_giGBufClusterPipeline)    { CFBridgingRelease(m_giGBufClusterPipeline);    m_giGBufClusterPipeline = nullptr; }
 	if (m_folGiPipeline) { CFBridgingRelease(m_folGiPipeline); m_folGiPipeline = nullptr; }
 	if (m_giShadowRayPipeline)      { CFBridgingRelease(m_giShadowRayPipeline);      m_giShadowRayPipeline = nullptr; }
 	if (m_giShadowTemporalPipeline) { CFBridgingRelease(m_giShadowTemporalPipeline); m_giShadowTemporalPipeline = nullptr; }
@@ -9670,11 +9694,6 @@ void MetalRenderer::EnsureShadowResources()
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"clusterSelectKernel"])
 			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
 				m_cluSelectPso = (void*)CFBridgingRetain(p);
-		if (m_cluSelectPso)
-		{
-			const char* g = std::getenv("HE_GPU_CULL"); const char* c = std::getenv("HE_CLUSTER_LOD");
-			HE::clusterLodActive().store(g && *g == '1' && c && *c == '1');   // LODSystem then keeps a DAG mesh at LOD0
-		}
 		// GPU foliage (step 8): its cull and depth twin. Optional: without them foliage stays clusters on the CPU.
 		if (id<MTLFunction> fn = [lib newFunctionWithName:@"foliageCullKernel"])
 			if (id<MTLComputePipelineState> p = [device newComputePipelineStateWithFunction:fn error:&error])
@@ -10107,8 +10126,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				gpuArgs   = (id<MTLBuffer>)CFBridgingRelease(args);
 				gpuIdxBuf = gc.curOut;
 				// The cluster buckets' casters (step 12): every view's frustum, the camera's cut, so a surface shadows
-				// itself exactly where the camera sees it. shortcut: the camera's pixels are last frame's scene size
-				// (the shadows run before the frame sizes its scene); the first frame casts whole meshes.
+				// itself exactly where the camera sees it.
 				if (m_depthClusterPipeline) SelectClusters((__bridge void*)cmdBuf, m_clu.shadow, gc, cullVp, true);
 			}
 			// A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
@@ -11261,6 +11279,9 @@ void MetalRenderer::EnsureGIShadowPipelines()
 		gDesc.vertexFunction = [lib newFunctionWithName:@"giGBufVertexInstanced"];
 		id<MTLRenderPipelineState> giPso = [device newRenderPipelineStateWithDescriptor:gDesc error:&error];
 		if (giPso) m_giGBufInstancedPipeline = (void*)CFBridgingRetain(giPso);
+		gDesc.vertexFunction = [lib newFunctionWithName:@"giGBufVertexCluster"];   // cluster LOD (step 12)
+		if (id<MTLRenderPipelineState> cp = [device newRenderPipelineStateWithDescriptor:gDesc error:&error])
+			m_giGBufClusterPipeline = (void*)CFBridgingRetain(cp);
 		gDesc.vertexFunction = [lib newFunctionWithName:@"giGBufVertexFoliage"];
 		if (id<MTLRenderPipelineState> fp = [device newRenderPipelineStateWithDescriptor:gDesc error:&error])
 			m_folGiPipeline = (void*)CFBridgingRetain(fp);   // GPU foliage (step 8)
@@ -11459,6 +11480,10 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 				giList = &m_gbSorted;
 			}
 		if (!giArgs) CameraPrefixToCpu();
+		// The cluster buckets draw the camera's selection (made here when this pass comes first).
+		if (giArgs && m_giGBufClusterPipeline) EncodeClusterSelect(cmdBufPtr);
+		const ClusterGpu::Sel& clu = m_clu.cam;
+		const bool giClusters = giArgs && m_giGBufClusterPipeline && clu.ready(m_renderWorld.walkSerial);
 		id<MTLRenderCommandEncoder> genc = [cmdBuf renderCommandEncoderWithDescriptor:gp];
 		[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufPipeline];
 		[genc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_sceneDepthState];
@@ -11540,12 +11565,26 @@ void MetalRenderer::EncodeGIShadowRays(void* cmdBufPtr, int width, int height)
 			[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_geoVB offset:0 atIndex:0];
 			[genc setVertexBuffer:(__bridge id<MTLBuffer>)giOut offset:0 atIndex:5];
 			for (uint32_t b = 0; b < m_cameraGpu.buckets; ++b)
+				if (!(giClusters && clu.drawsBucket(b)))
 				[genc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
 				                  indexType:MTLIndexTypeUInt32
 				                indexBuffer:(__bridge id<MTLBuffer>)m_geoIB
 				          indexBufferOffset:0
 				             indirectBuffer:giArgs
 				       indirectBufferOffset:size_t(b) * 20];
+			if (giClusters && clu.slots)
+			{
+				[genc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_giGBufClusterPipeline];
+				[genc setVertexBytes:&viewProjRaster length:sizeof(viewProjRaster) atIndex:1];
+				[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:0];
+				[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+				[genc setVertexBuffer:(__bridge id<MTLBuffer>)clu.list offset:0 atIndex:6];
+				[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:7];
+				[genc setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:8];
+				for (uint32_t k = 0; k < clu.slots; ++k)
+					[genc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)clu.args
+					   indirectBufferOffset:size_t(k) * 16];
+			}
 		}
 		// The GPU foliage (step 8): every shaded pixel needs its shadow value, a plant's too.
 		DrawFoliageCamera((__bridge void*)genc, m_folGiPipeline, /*aoOnly=*/false, [&](const glm::mat4& parent)
@@ -23894,6 +23933,15 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			const bool shOff = m_viewportReqW > 0 && m_viewportReqH > 0;
 			shW = shOff ? (int)m_viewportReqW : pw;
 			shH = shOff ? (int)m_viewportReqH : ph;
+			// The scene's size (as sized below): the cluster selection's pixels, for whichever pass selects first.
+			m_cluSceneW = std::max(1, (int)std::lround(shW * std::clamp(m_renderScale, 0.25f, 2.0f)));
+			m_cluSceneH = std::max(1, (int)std::lround(shH * std::clamp(m_renderScale, 0.25f, 2.0f)));
+			// Cluster LOD draws the camera only on the deferred path (the G-buffer's twins): elsewhere LODSystem keeps the
+			// asset's levels (HE::clusterLodActive, read by its drawsClusters).
+			static const bool cluWanted = [] { const char* g = std::getenv("HE_GPU_CULL"); const char* c = std::getenv("HE_CLUSTER_LOD");
+			                                   return g && *g == '1' && c && *c == '1'; }();
+			HE::clusterLodActive().store(cluWanted && m_cluSelectPso && m_gbufferClusterPipeline
+			                             && m_renderPath == HE::RenderPath::Deferred, std::memory_order_relaxed);
 			const float shadowAspect = shH > 0 ? static_cast<float>(shW) / static_cast<float>(shH) : 1.0f;
 			// The frame's state, taken here and not inside the shadow pass (Thema 162, step 4):
 			// the one walk of the world and the real bound of every object. The walk used to be
@@ -24013,7 +24061,6 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 			const float rscale = std::clamp(m_renderScale, 0.25f, 2.0f);
 			const int sceneW = std::max(1, (int)std::lround(outW * rscale));
 			const int sceneH = std::max(1, (int)std::lround(outH * rscale));
-			m_cluSceneW = sceneW; m_cluSceneH = sceneH;
 			EnsureHDRTarget(sceneW, sceneH);
 			// The resolution the scene is actually shaded at, logged when it
 			// changes: the window size says nothing about it (the editor draws

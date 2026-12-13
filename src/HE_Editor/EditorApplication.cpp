@@ -99,6 +99,7 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
 #include "ClusterBuild.h"
+#include "HorizonScene/LODSystem.h"   // HE_DUMP_CLUSTERTEST=...,autolod
 #include <ContentManager/DefaultAssets.h>
 #include <Types/TypeRegistry.h>    // project-open refresh of struct/enum defs
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
@@ -7448,7 +7449,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,autolod], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7539,6 +7540,24 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		}
 		sphere.clusters = HE::encodeClusterMesh(ClusterBuild::build(sphere));
 		const size_t dagBytes = sphere.clusters.size();
+		// ",autolod": the sphere also carries the editor's default LOD chain (AutoLod, 100/50/25/10 %), the engine's
+		// alternative to clusters: HE_CLUSTER_LOD=0 against 1 is then the fair comparison.
+		if (mode.find("autolod") != std::string::npos)
+		{
+			std::vector<StaticMeshAsset> levels;
+			const AutoLod::Chain chain = AutoLod::build(sphere, AutoLod::Settings{}, &levels);
+			for (size_t i = 0; i < levels.size() && i + 1 < chain.levels.size(); ++i)
+			{
+				levels[i].name = sphere.name + "_LOD" + std::to_string(i + 1);
+				StaticMeshAsset::Lod l;
+				l.worldError = chain.levels[i + 1].worldError;
+				l.triangles  = chain.levels[i + 1].triangles;
+				l.id = contentManager().registerStaticMesh(std::move(levels[i]));
+				sphere.lods.push_back(l);
+			}
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_CLUSTERTEST autolod: %zu level(s)%s%s", sphere.lods.size(),
+			            chain.error.empty() ? "" : ", ", chain.error.c_str());
+		}
 		const HE::UUID meshId = contentManager().registerStaticMesh(std::move(sphere));
 		for (int i = 0; i < n; ++i)
 		{
@@ -7551,6 +7570,14 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			const bool banded = secMeshId != HE::UUID{} && (i % 2) == 1;
 			reg.emplace<MeshComponent>(e, MeshComponent{ banded ? secMeshId : meshId });
 			if (!banded || overrideAll) reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
+		}
+		// The dump renders without scene ticks: bind and pick the levels once here, from the dump camera. Not with cluster LOD
+		// on (the renderer sets HE::clusterLodActive only in its first frame, LODSystem would bind the levels before it).
+		const char* gcEnv = std::getenv("HE_GPU_CULL"); const char* clEnv = std::getenv("HE_CLUSTER_LOD");
+		if (mode.find("autolod") != std::string::npos && !(gcEnv && *gcEnv == '1' && clEnv && *clEnv == '1'))
+		{
+			LODSystem::bindAssetLevels(*m_editorWorld, contentManager());
+			LODSystem::update(*m_editorWorld, m_editorCamera.position());
 		}
 		auto floorE = m_editorWorld->createEntity("ClusterFloor");
 		TransformComponent ftc;

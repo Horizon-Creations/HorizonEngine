@@ -983,6 +983,7 @@ private:
 	void* m_velocityClusterPipeline = nullptr;  // velocityVertexCluster
 	void* m_depthClusterPipeline    = nullptr;  // vertexDepthCluster, the Hi-Z occluders
 	void* m_ssaoPosClusterPipeline  = nullptr;  // ssaoPosVertexCluster, the AO pre-pass
+	void* m_giGBufClusterPipeline   = nullptr;  // giGBufVertexCluster, the GI shadows' pre-pass
 	int   m_cluSceneW = 0, m_cluSceneH = 0;    // the frame's scene size: the selection's pixels, whichever pass asks first
 	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
 	const ClusterGpu::Mesh* EnsureClusterMesh(const HE::UUID& mesh);
