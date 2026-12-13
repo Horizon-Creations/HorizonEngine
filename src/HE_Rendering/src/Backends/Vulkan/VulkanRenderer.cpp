@@ -11365,7 +11365,7 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
     for (const RenderObject& o : m_renderWorld.objects)
         if (o.castsShadow && o.maskedShadow && sways(o.materialAssetId)) movers.push_back({ o.worldBounds, true });
     for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
-    for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
+    for (const auto& [b, st] : m_shadowMovers) m_shadowCache.markWas(b, st);
     m_shadowMovers.swap(movers);
     if (!m_cluChanged.empty())   // streamed cluster pages came or went: the shape these meshes cast changed
     {

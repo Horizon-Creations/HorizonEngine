@@ -129,9 +129,19 @@ TEST_CASE("shadow cache: a floating-origin shift alone draws nothing; a caster t
     REQUIRE(c.cascade(0).render);
     CHECK_FALSE(c.cascade(0).full);
     CHECK(c.cascade(0).rects.size() == 1);
+    // Another shift while caster 2 walks 30 m: its old place is redrawn where it is in this frame's coordinates
+    // (-3008), not at last frame's numbers (-2008, 1000 m off).
+    c.begin(sun(-3000.0f), 1024, 1, glm::dvec3(3000.0, 0.0, 0.0));
+    c.trackObjects({ caster(1, { -2990.0f, 0.0f, 0.0f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
+    REQUIRE(c.cascade(0).render);
+    const glm::vec4 was = sun(-3000.0f).cascadeViewProj[0] * glm::vec4(-3008.0f, 0.0f, 0.0f, 1.0f);
+    const float wx = (was.x / was.w + 1.0f) * 512.0f, wy = (1.0f - was.y / was.w) * 512.0f;
+    bool covered = c.cascade(0).full;
+    for (const ShadowPageCache::Rect& r : c.cascade(0).rects) covered = covered || (wx >= r.x0 && wx <= r.x1 && wy >= r.y0 && wy <= r.y1);
+    CHECK(covered);
     // No shift: exact again (a millimetre is a move).
-    c.begin(sun(-2000.0f), 1024, 1, glm::dvec3(2000.0, 0.0, 0.0));
-    c.trackObjects({ caster(1, { -1990.0f, 0.0f, 0.001f }), caster(2, { -2008.0f, 0.0f, 0.0f }) }); c.finish();
+    c.begin(sun(-3000.0f), 1024, 1, glm::dvec3(3000.0, 0.0, 0.0));
+    c.trackObjects({ caster(1, { -2990.0f, 0.0f, 0.001f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
     CHECK(c.cascade(0).render);
 }
 

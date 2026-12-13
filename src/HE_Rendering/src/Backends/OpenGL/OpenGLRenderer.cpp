@@ -13080,7 +13080,7 @@ bool OpenGLRenderer::UpdateShadowCache()
 		if (it->second) movers.push_back({ o.worldBounds, true });
 	}
 	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
-	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
+	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.markWas(b, st);
 	m_shadowMovers.swap(movers);
 	if (m_landscapeProvider && !m_landscapeFailed)
 	{

@@ -160,7 +160,7 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
     if (aligned)
     {
         for (size_t i = 0; i < now.size(); ++i)
-            if (m_objects[i].hash != now[i].hash || !samePlace(m_objects[i], now[i])) { mark(m_objects[i].box); mark(now[i].box); }
+            if (m_objects[i].hash != now[i].hash || !samePlace(m_objects[i], now[i])) { markWas(m_objects[i].box); mark(now[i].box); }
     }
     else
     {
@@ -172,11 +172,11 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
         size_t a = 0, b = 0;
         while (a < m_objects.size() || b < m_sorted.size())
         {
-            if (b == m_sorted.size() || (a < m_objects.size() && order(m_objects[a], m_sorted[b]))) mark(m_objects[a++].box);
+            if (b == m_sorted.size() || (a < m_objects.size() && order(m_objects[a], m_sorted[b]))) markWas(m_objects[a++].box);
             else if (a == m_objects.size() || order(m_sorted[b], m_objects[a])) mark(m_sorted[b++].box);
             else
             {
-                if (!samePlace(m_objects[a], m_sorted[b])) { mark(m_objects[a].box); mark(m_sorted[b].box); }
+                if (!samePlace(m_objects[a], m_sorted[b])) { markWas(m_objects[a].box); mark(m_sorted[b].box); }
                 ++a; ++b;
             }
         }
@@ -205,6 +205,14 @@ bool ShadowPageCache::cameraMoved(const glm::vec3& now, const glm::vec3& last) c
     return d.x > tol || d.y > tol || d.z > tol;
 }
 
+void ShadowPageCache::markWas(const AABB& box, bool staticToo)
+{
+    if (m_shift == glm::vec3(0.0f) || !box.isValid()) { mark(box, staticToo); return; }
+    AABB b = box;
+    b.min -= m_shift; b.max -= m_shift;
+    mark(b, staticToo);
+}
+
 void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved)
 {
     std::unordered_map<uint64_t, Entry> now;
@@ -225,11 +233,11 @@ void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, b
             if (cameraMoved && j.level < 0) { mark(j.bounds, false); continue; }   // its plants pick their levels on the GPU
             const auto it = m_jobs.find(key);
             if (it == m_jobs.end()) mark(j.bounds, false);
-            else if (it->second.hash != h) { mark(it->second.box, false); mark(j.bounds, false); }
+            else if (it->second.hash != h) { markWas(it->second.box, false); mark(j.bounds, false); }
         }
     }
     for (const auto& [k, e] : m_jobs)
-        if (!now.count(k)) mark(e.box, false);
+        if (!now.count(k)) markWas(e.box, false);
     m_jobs.swap(now);
 }
 
