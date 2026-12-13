@@ -209,7 +209,8 @@ if(HE_VULKAN_ENABLED)
                       ui.vert ui.frag
                       world_preview.vert world_preview_skinned.vert world_preview.frag
                       fsr1_easu.frag fsr1_rcas.frag
-                      vis_id.frag vis_resolve.frag vis_classify.comp vis_tile.vert)
+                      vis_id.frag vis_resolve.frag vis_classify.comp vis_tile.vert
+                      cluster_debug.vert cluster_debug.frag)
             set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
             set(dst "${HE_SHADER_OUT_DIR}/${stage}.spv")
             # FSR 1's two passes #include AMD's headers from vendor/fidelityfx-fsr1 (the same files he_fsr1 embeds).

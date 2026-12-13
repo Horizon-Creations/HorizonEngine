@@ -20,7 +20,7 @@ struct HeCluster   // HE::ClusterArena's record, 80 bytes
 {
     vec4  cull; vec4 self; vec4 parent;
     float selfError; float parentError; uint firstIndex; uint triangles;
-    uint  section; uint miss; uint page; uint pad2;   // miss/page: step 16 streaming (ClusterArena::kMissSelf, kMissRefined)
+    uint  section; uint miss; uint page; uint level;   // miss/page: step 16 streaming (ClusterArena::kMissSelf, kMissRefined)
 };
 // ordinal: the instance's place among its bucket's instances (its draw in each of the bucket's slot rows).
 struct Work { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; uint ordinal; uint sections; uint pad0; uint pad1; };
@@ -45,7 +45,10 @@ layout(std430, set = 0, binding = 7) buffer PoolIdx            { uint poolIdx[];
 // full cut (ClusterArena::tick). fbWords 0: none.
 layout(std430, set = 0, binding = 8) buffer Feedback           { uint fb[]; };
 
-layout(push_constant) uniform Dims { uint works; uint views; uint instances; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; uint fbWords; } dims;
+// The Clusters / Cluster LOD view (step 18, debugClu != 0): each pool triangle's cluster, beside the pool's dynamic part.
+layout(std430, set = 0, binding = 9) writeonly buffer PoolClu  { uint poolClu[]; };
+layout(push_constant) uniform Dims { uint works; uint views; uint instances; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; uint fbWords;
+                                     uint debugClu; } dims;
 
 shared bool sVisible;
 shared uint sTris[kMaxSections], sBase[kMaxSections], sCursor[kMaxSections];
@@ -157,5 +160,7 @@ void main()
             const uint n = c.triangles * 3u;
             const uint at = sBase[c.section] + atomicAdd(sCursor[c.section], n);
             for (uint j = 0u; j < n; ++j) poolIdx[at + j] = poolIdx[c.firstIndex + j];
+            if (dims.debugClu != 0u)
+                for (uint j = 0u; j < c.triangles; ++j) poolClu[(at - dims.dynBase) / 3u + j] = w.clusterFirst + k;
         }
 }

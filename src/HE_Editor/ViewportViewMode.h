@@ -39,6 +39,8 @@ inline HE::ViewMode viewModeFromName(const char* name, HE::ViewMode fallback)
 	if (s == "roughspecmetal") return HE::ViewMode::GBufferRoughSpecMetal;
 	if (s == "emissive")       return HE::ViewMode::GBufferEmissive;
 	if (s == "rvt" || s == "rvtdebug" || s == "virtualtexture") return HE::ViewMode::RvtDebug;
+	if (s == "clusters")       return HE::ViewMode::Clusters;
+	if (s == "clusterlod")     return HE::ViewMode::ClusterLod;
 	char* end = nullptr;
 	const long v = std::strtol(name, &end, 10);
 	if (end && *end == '\0' && v >= 0 && v < HE::kViewModeCount)

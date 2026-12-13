@@ -1050,6 +1050,7 @@ private:
 	void* m_cluSelectPso       = nullptr;   // id<MTLComputePipelineState>, clusterSelectKernel
 	void* m_gbufferClusterPipeline = nullptr;   // vertexMainCluster + gbufferMain
 	void* m_velocityClusterPipeline = nullptr;  // velocityVertexCluster
+	void* m_clusterDebugPipeline    = nullptr;  // clusterDebugVertex: the Clusters / Cluster LOD view modes
 	void* m_depthClusterPipeline    = nullptr;  // vertexDepthCluster, the Hi-Z occluders
 	void* m_ssaoPosClusterPipeline  = nullptr;  // ssaoPosVertexCluster, the AO pre-pass
 	void* m_giGBufClusterPipeline   = nullptr;  // giGBufVertexCluster, the GI shadows' pre-pass
@@ -1494,6 +1495,7 @@ private:
 	glm::mat4 CameraRasterViewProj() const;
 	glm::mat4 CameraRasterProj() const;
 	void  EncodeVelocity(void* cmdBuf, int width, int height);
+	void  EncodeClusterDebug(void* cmdBuf, int width, int height);   // ViewMode::Clusters / ClusterLod over the scene
 	void  EncodeTaa(void* cmdBuf, int width, int height);
 
 	// ── MetalFX temporal scaling (A5) ────────────────────────────────────────

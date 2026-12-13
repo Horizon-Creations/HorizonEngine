@@ -2256,6 +2256,7 @@ private:
 		uint64_t poolGen[2] = {};             // the arena indices each pool's head holds (ClusterVk::arenaGen)
 		uint64_t poolGeo[2] = {};             // ... and the arena's geoVersion it has taken in (step 16: page ranges in place)
 		GiBuffer fb[2];                       // step 16, the camera site: page feedback (used bits, wanted bits)
+		GiBuffer dbg[2];                      // step 18, the camera site while a cluster view is on: each pool triangle's cluster
 		uint64_t fbGen[2] = {};               // the arena generation it was written for (0: none)
 		uint32_t fbWords[2] = {};
 	};
@@ -2308,6 +2309,16 @@ private:
 	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
 	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
 	bool drawClusterInstance(VkCommandBuffer cmd, uint32_t object);
+	// ViewMode::Clusters / ClusterLod (step 18): the camera's cluster draws again over the scene, flat colours (cluster_debug.*).
+	bool clusterDebugView() const
+	{ return m_viewMode == HE::ViewMode::Clusters || m_viewMode == HE::ViewMode::ClusterLod; }
+	void drawClusterDebug(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr);
+	VkDescriptorSetLayout m_cluDbgDSL = VK_NULL_HANDLE;
+	VkPipelineLayout      m_cluDbgPL  = VK_NULL_HANDLE;
+	VkDescriptorPool      m_cluDbgPool = VK_NULL_HANDLE;
+	VkDescriptorSet       m_cluDbgSet[2] = {};
+	VkPipeline            m_cluDbgPipe = VK_NULL_HANDLE, m_cluDbgPipeHDR = VK_NULL_HANDLE;
+	bool                  m_cluDbgFailed = false;
 	// gpu-driven step 13 (HE_VISBUFFER=1): the camera's cluster slots rasterised once into an ID target (RG32Uint {draw command
 	// + 1, primitive} and the depth), then each slot's G-buffer written by a fullscreen resolve that rebuilds the varyings from
 	// the ID (built-in materials: vis_resolve.frag; graph materials: MaterialShaderLibrary::visibilitySource, vulkan form).

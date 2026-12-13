@@ -278,6 +278,8 @@ void VulkanRenderer::Initialize(HE::Window* window)
     if (const char* rp = std::getenv("HE_RENDER_PATH"); rp && *rp)
         m_renderPath = (std::string(rp) == "1" || std::string(rp) == "deferred")
             ? HE::RenderPath::Deferred : HE::RenderPath::Forward;
+    if (const char* vm = std::getenv("HE_DUMP_VIEWMODE"); vm && *vm)   // numeric: a packaged game's capture
+        if (const int n = std::atoi(vm); n > 0 && n < HE::kViewModeCount) m_viewMode = static_cast<HE::ViewMode>(n);
     if (const char* dv = std::getenv("HE_DUMP_GBUFFER"); dv && *dv)
         if (const int n = std::clamp(std::atoi(dv), 0, 4); n > 0)
             m_viewMode = static_cast<HE::ViewMode>(
@@ -12631,7 +12633,7 @@ bool VulkanRenderer::ensureClusterSelect()
 {
     if (m_cluPipe) return true;
     if (m_cluFailed) return false;
-    constexpr uint32_t kB = 9;
+    constexpr uint32_t kB = 10;
     VkDescriptorSetLayoutBinding b[kB]{};
     for (uint32_t i = 0; i < kB; ++i)
     {
@@ -12640,7 +12642,7 @@ bool VulkanRenderer::ensureClusterSelect()
     }
     VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
     slci.bindingCount = kB; slci.pBindings = b;
-    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 8 * sizeof(uint32_t) };
+    const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 9 * sizeof(uint32_t) };
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_cluDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
@@ -12675,13 +12677,18 @@ void VulkanRenderer::destroyClusterSelect()
     if (m_cluPL)   { vkDestroyPipelineLayout(m_device, m_cluPL, nullptr); m_cluPL = VK_NULL_HANDLE; }
     if (m_cluPool) { vkDestroyDescriptorPool(m_device, m_cluPool, nullptr); m_cluPool = VK_NULL_HANDLE; }
     if (m_cluDSL)  { vkDestroyDescriptorSetLayout(m_device, m_cluDSL, nullptr); m_cluDSL = VK_NULL_HANDLE; }
+    for (VkPipeline* x : { &m_cluDbgPipe, &m_cluDbgPipeHDR }) if (*x) { vkDestroyPipeline(m_device, *x, nullptr); *x = VK_NULL_HANDLE; }
+    if (m_cluDbgPL)   { vkDestroyPipelineLayout(m_device, m_cluDbgPL, nullptr); m_cluDbgPL = VK_NULL_HANDLE; }
+    if (m_cluDbgPool) { vkDestroyDescriptorPool(m_device, m_cluDbgPool, nullptr); m_cluDbgPool = VK_NULL_HANDLE; }
+    if (m_cluDbgDSL)  { vkDestroyDescriptorSetLayout(m_device, m_cluDbgDSL, nullptr); m_cluDbgDSL = VK_NULL_HANDLE; }
+    m_cluDbgSet[0] = m_cluDbgSet[1] = VK_NULL_HANDLE;
     for (GiBuffer* x : { &m_clu.vb, &m_clu.cb }) destroyGiBuffer(*x);
     destroyVis();
     for (ClusterSelVk* S : { &m_clu.cam, &m_clu.shadow, &m_skinClu.cam, &m_skinClu.shadow })   // the sets went with the pool
     {
         for (GiBuffer* x : { &S->workBuf, &S->rowBuf, &S->ordBuf, &S->rowStartBuf }) destroyGiBuffer(*x);
         for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
-            for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f], &S->fb[f] }) destroyGiBuffer(*x);
+            for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f], &S->fb[f], &S->dbg[f] }) destroyGiBuffer(*x);
     }
     destroyGiBuffer(m_skinClu.cb);
     for (GiBuffer& x : m_skinClu.inst) destroyGiBuffer(x);
@@ -12963,6 +12970,10 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
         if (!uploadGiBuffer(S.fb[f], zero.data(), zero.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, zero.size() * 8))
             fbWords = 0;
     }
+    // Step 18: while a cluster view is on, the camera's select names each pool triangle's cluster (cluster_debug.vert).
+    const bool dbg = !shadow && &A == &m_clu.arena && clusterDebugView()
+                     && uploadGiBuffer(S.dbg[f], nullptr, (VkDeviceSize(S.poolCap) / 3 + 1) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                       0, (VkDeviceSize(S.poolCap) / 3 + 1) * 4);
     S.fbGen[f] = fbWords ? A.generation : 0;
     S.fbWords[f] = fbWords;
     if (!S.set[f])
@@ -12972,22 +12983,24 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
         if (vkAllocateDescriptorSets(m_device, &dsai, &S.set[f]) != VK_SUCCESS) { S.set[f] = VK_NULL_HANDLE; return false; }
     }
     S.lastViews[f] = V;
-    const VkDescriptorBufferInfo bi[9] = {
+    const VkDescriptorBufferInfo bi[10] = {
         { instances, 0, VK_WHOLE_SIZE }, { S.workBuf.buf, 0, VK_WHOLE_SIZE },
         { cb.buf, 0, VK_WHOLE_SIZE }, { S.counters[f].buf, 0, VK_WHOLE_SIZE }, { S.cmds[f].buf, 0, VK_WHOLE_SIZE },
         { S.viewBuf[f].buf, 0, VK_WHOLE_SIZE }, { S.rowBuf.buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE },
-        { fbWords ? S.fb[f].buf : S.counters[f].buf, 0, VK_WHOLE_SIZE } };   // no feedback: any buffer, never written
-    VkWriteDescriptorSet w[9]{};
-    for (uint32_t i = 0; i < 9; ++i)
+        { fbWords ? S.fb[f].buf : S.counters[f].buf, 0, VK_WHOLE_SIZE },   // no feedback: any buffer, never written
+        { dbg ? S.dbg[f].buf : S.counters[f].buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet w[10]{};
+    for (uint32_t i = 0; i < 10; ++i)
     {
         w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         w[i].dstSet = S.set[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(m_device, 9, w, 0, nullptr);
+    vkUpdateDescriptorSets(m_device, 10, w, 0, nullptr);
     const uint32_t groups = static_cast<uint32_t>(S.T.work.size()) * V;
     const uint32_t gx = std::min(groups, 65535u), gy = (groups + gx - 1) / gx;
-    const uint32_t dims[8] = { static_cast<uint32_t>(S.T.work.size()), V, nPrefix, S.rowTotal, gx, S.poolCap, dynBase, fbWords };
+    const uint32_t dims[9] = { static_cast<uint32_t>(S.T.work.size()), V, nPrefix, S.rowTotal, gx, S.poolCap, dynBase, fbWords,
+                               dbg ? 1u : 0u };
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_cluPL, 0, 1, &S.set[f], 0, nullptr);
     vkCmdPushConstants(cmd, m_cluPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(dims), dims);
@@ -13023,6 +13036,108 @@ bool VulkanRenderer::drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S
         ++m_statDraws;
     }
     return true;
+}
+
+void VulkanRenderer::drawClusterDebug(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr)
+{
+    const ClusterSelVk& S = m_clu.cam;
+    const uint32_t f = m_currentFrame;
+    if (!clusterDebugView() || m_cluDbgFailed || S.serial != m_submitSerial || !S.dbg[f].buf || !m_clu.vb.buf
+        || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf || S.lastViews[f] == 0)
+        return;
+    if (!m_cluDbgPipe)
+    {
+        VkDescriptorSetLayoutBinding b[6]{};
+        for (uint32_t i = 0; i < 6; ++i)
+            b[i] = { i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr };
+        VkDescriptorSetLayoutCreateInfo slci{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        slci.bindingCount = 6; slci.pBindings = b;
+        const VkPushConstantRange pcr{ VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4) + 4 * sizeof(uint32_t) };
+        VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+        plci.setLayoutCount = 1; plci.pSetLayouts = &m_cluDbgDSL; plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+        const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * k_maxFramesInFlight };
+        VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+        dpci.maxSets = k_maxFramesInFlight; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
+        VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
+        bool ok = vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &m_cluDbgDSL) == VK_SUCCESS
+               && vkCreatePipelineLayout(m_device, &plci, nullptr, &m_cluDbgPL) == VK_SUCCESS
+               && vkCreateDescriptorPool(m_device, &dpci, nullptr, &m_cluDbgPool) == VK_SUCCESS
+               && (vs = loadShaderModule("cluster_debug.vert.spv")) != VK_NULL_HANDLE
+               && (fs = loadShaderModule("cluster_debug.frag.spv")) != VK_NULL_HANDLE;
+        for (uint32_t i = 0; ok && i < k_maxFramesInFlight; ++i)
+        {
+            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool = m_cluDbgPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_cluDbgDSL;
+            ok = vkAllocateDescriptorSets(m_device, &dsai, &m_cluDbgSet[i]) == VK_SUCCESS;
+        }
+        if (ok)
+        {
+            VkPipelineShaderStageCreateInfo st[2]{};
+            st[0] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main", nullptr };
+            st[1] = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main", nullptr };
+            VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
+            VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
+            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+            VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
+            vps.viewportCount = 1; vps.scissorCount = 1;
+            VkPipelineRasterizationStateCreateInfo rs{ VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO };
+            rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f;
+            // The classic vertex shader built the depth with another multiply order: a nudge toward the camera (reversed-Z).
+            rs.depthBiasEnable = VK_TRUE; rs.depthBiasConstantFactor = 4.0f; rs.depthBiasSlopeFactor = 1.0f;
+            VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
+            ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+            ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = VK_FALSE; ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+            VkPipelineColorBlendAttachmentState cba{};
+            cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
+            cb.attachmentCount = 1; cb.pAttachments = &cba;
+            const VkDynamicState dynStates[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+            VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
+            dyn.dynamicStateCount = 2; dyn.pDynamicStates = dynStates;
+            VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
+            pci.stageCount = 2; pci.pStages = st; pci.pVertexInputState = &vi; pci.pInputAssemblyState = &ia;
+            pci.pViewportState = &vps; pci.pRasterizationState = &rs; pci.pMultisampleState = &ms; pci.pDepthStencilState = &ds;
+            pci.pColorBlendState = &cb; pci.pDynamicState = &dyn; pci.layout = m_cluDbgPL;
+            pci.renderPass = m_renderPass;
+            ok = createGraphicsPipelines(1, &pci, nullptr, &m_cluDbgPipe) == VK_SUCCESS;
+            if (ok && m_postFxSceneRP) { pci.renderPass = m_postFxSceneRP; ok = createGraphicsPipelines(1, &pci, nullptr, &m_cluDbgPipeHDR) == VK_SUCCESS; }
+        }
+        if (vs) vkDestroyShaderModule(m_device, vs, nullptr);
+        if (fs) vkDestroyShaderModule(m_device, fs, nullptr);
+        if (!ok)
+        {
+            HE_LOG_WARN(RHI, "%s", "VulkanRenderer: cluster debug view pipeline failed (cluster_debug.*.spv), the view draws Lit");
+            m_cluDbgFailed = true;
+            return;
+        }
+    }
+    const VkDescriptorBufferInfo bi[6] = {
+        { m_clu.vb.buf, 0, VK_WHOLE_SIZE }, { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE },
+        { S.pool[f].buf, 0, VK_WHOLE_SIZE }, { S.dbg[f].buf, 0, VK_WHOLE_SIZE }, { m_clu.cb.buf, 0, VK_WHOLE_SIZE },
+        { S.cmds[f].buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        w[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        w[i].dstSet = m_cluDbgSet[f]; w[i].dstBinding = i; w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(m_device, 6, w, 0, nullptr);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr && m_cluDbgPipeHDR ? m_cluDbgPipeHDR : m_cluDbgPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_cluDbgPL, 0, 1, &m_cluDbgSet[f], 0, nullptr);
+    struct { glm::mat4 vp; uint32_t row, dynBase, instances, byLevel; } pc{ viewProj, 0,
+        static_cast<uint32_t>(m_clu.arena.indices.size()), m_renderWorld.meshObjectCount,
+        m_viewMode == HE::ViewMode::ClusterLod ? 1u : 0u };
+    if (pc.instances == 0) return;
+    // A non-indexed read of each indexed command: {count, 1, firstIndex, vertexOffset = 0 as firstInstance}.
+    for (uint32_t k = 0; k < S.slotRow.size(); ++k)
+        for (uint32_t r = 0; r < S.rowCount[k]; ++r)
+        {
+            pc.row = S.slotRow[k] + r;
+            vkCmdPushConstants(cmd, m_cluDbgPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+            vkCmdDrawIndirect(cmd, S.cmds[f].buf, VkDeviceSize(pc.row) * 20, 1, 20);
+        }
 }
 
 bool VulkanRenderer::drawClusterInstance(VkCommandBuffer cmd, uint32_t object)
@@ -18347,6 +18462,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
         // ParticleGraph sprites over the blended tail, as on GL and Metal.
         drawParticleBatches(cmd, viewProj, hdr);
 
+        drawClusterDebug(cmd, viewProj, hdr);   // the Clusters / Cluster LOD view modes
         // Debug lines on top of opaque+transparent geometry, before post-process.
         drawDebugLines(cmd, viewProj, hdr);
     });

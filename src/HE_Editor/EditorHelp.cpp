@@ -3306,6 +3306,19 @@ namespace
 	  "The G-buffer's emissive colour on its own — what glows, and how much, "
 	  "before bloom gets to it. Deferred render path only.",
 	  "", "editor#viewport" },
+	{ "Viewport View Mode/Clusters", "",
+	  "Every triangle drawn from a cluster LOD mesh in the colour of its cluster "
+	  "(about 128 triangles each), over the lit image. Shows where the LOD cut is "
+	  "fine and where it is coarse; meshes that are not drawn as clusters keep "
+	  "their lit look. Metal and Vulkan; D3D and OpenGL draw no clusters, so "
+	  "nothing is coloured there.",
+	  "", "editor#viewport" },
+	{ "Viewport View Mode/Cluster LOD", "",
+	  "Like Clusters, coloured by the level in the mesh's cluster DAG instead: "
+	  "green is the source triangles, then yellow, orange, red, pink, magenta, "
+	  "purple and blue for ever coarser levels. A mesh far away should turn blue; "
+	  "one close up and still red is drawn coarser than its pixels need.",
+	  "", "editor#viewport" },
 	{ "Viewport View Mode/Virtual Texture", "",
 	  "The page map of the Runtime Virtual Texture, drawn unlit. A landscape read "
 	  "from pages is coloured by the mip of the page it shows (green is the "

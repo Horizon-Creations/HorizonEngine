@@ -292,7 +292,7 @@ static bool underwaterPostWanted(const UnderwaterCameraData& uc)
 "struct HeCluster {\n" \
 "	float4 cull; float4 self; float4 parent;\n" \
 "	float selfError; float parentError; uint firstIndex; uint triangles;\n" \
-"	uint section; uint miss; uint page; uint pad2;\n" \
+"	uint section; uint miss; uint page; uint level;\n" \
 "};\n" \
 "static float4x4 heInstModel(const device HeGpuInstance& o)\n" \
 "{ return transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0))); }\n" \
@@ -2143,6 +2143,46 @@ vertex VelOut velocityVertexCluster(uint vid [[vertex_id]], uint iid [[instance_
 	o.clipPrev = u.mvpPrev * q;
 	return o;
 }
+
+// The Clusters / Cluster LOD view modes (gpu-driven step 18): velocityVertexCluster's position (the same multiply as the
+// pass that wrote the depth, so the equal-depth test holds) and the cluster's colour, by its id or by its DAG level.
+struct ClusterDebugOut {
+	float4 position [[position]];
+	float3 color [[flat]];
+};
+
+static float3 heDebugHue(float h)
+{
+	return saturate(abs(fract(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+}
+
+vertex ClusterDebugOut clusterDebugVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                          const device VertexIn* verts [[buffer(0)]],
+                                          constant VelocityUniforms& u [[buffer(1)]],
+                                          constant uint& byLevel [[buffer(2)]],
+                                          const device HeGpuInstance* inst [[buffer(5)]],
+                                          const device uint2* list [[buffer(6)]],
+                                          const device HeCluster* cl [[buffer(7)]],
+                                          const device uint* idx [[buffer(8)]])
+{
+	ClusterDebugOut o;
+	const uint2 e = list[iid];
+	const HeCluster c = cl[e.y];
+	o.color = float3(0.0);
+	if (vid / 3u >= c.triangles) { o.position = float4(2.0, 2.0, 2.0, 1.0); return o; }
+	const uint vi = idx[c.firstIndex + vid];
+	o.position = u.mvpJitter * (heInstModel(inst[e.x]) * float4(float3(verts[vi].position), 1.0));
+	if (byLevel != 0u)
+		o.color = heDebugHue(fract(1.33 - 0.1 * float(min(c.level, 7u))));   // 0 green, 1 yellow, 2 orange, 3 red, 4 pink, 5 magenta, 6 purple, 7+ blue
+	else
+	{
+		uint h = e.y * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+		o.color = heDebugHue(float(h & 1023u) / 1024.0) * (0.55 + 0.45 * float((h >> 10) & 3u) / 3.0);
+	}
+	return o;
+}
+
+fragment float4 clusterDebugFragment(ClusterDebugOut in [[stage_in]]) { return float4(in.color, 1.0); }
 
 // The GPU-culled twin (gpu-driven step 7c): the three matrices per instance at buffer 5, written by instanceCullKernel.
 vertex VelOut velocityVertexInstanced(uint vid [[vertex_id]], uint iid [[instance_id]],
@@ -8214,6 +8254,8 @@ void MetalRenderer::Initialize(HE::Window* window)
 	if (const char* rp = std::getenv("HE_RENDER_PATH"); rp && *rp)
 		m_renderPath = (std::string(rp) == "1" || std::string(rp) == "deferred")
 			? HE::RenderPath::Deferred : HE::RenderPath::Forward;
+	if (const char* vm = std::getenv("HE_DUMP_VIEWMODE"); vm && *vm)   // numeric: a packaged game's capture (the editor reads names too)
+		if (const int n = std::atoi(vm); n > 0 && n < HE::kViewModeCount) m_viewMode = static_cast<HE::ViewMode>(n);
 	if (const char* dv = std::getenv("HE_DUMP_GBUFFER"); dv && *dv)
 		if (const int n = std::clamp(std::atoi(dv), 0, 4); n > 0)
 			m_viewMode = static_cast<HE::ViewMode>(
@@ -8499,6 +8541,7 @@ void MetalRenderer::Shutdown()
 	if (m_velocityPipeline)     { CFBridgingRelease(m_velocityPipeline);     m_velocityPipeline = nullptr; }
 	if (m_velocityInstPipeline) { CFBridgingRelease(m_velocityInstPipeline); m_velocityInstPipeline = nullptr; }
 	if (m_velocityClusterPipeline) { CFBridgingRelease(m_velocityClusterPipeline); m_velocityClusterPipeline = nullptr; }
+	if (m_clusterDebugPipeline) { CFBridgingRelease(m_clusterDebugPipeline); m_clusterDebugPipeline = nullptr; }
 	if (m_depthClusterPipeline)    { CFBridgingRelease(m_depthClusterPipeline);    m_depthClusterPipeline = nullptr; }
 	if (m_folVelocityPipeline) { CFBridgingRelease(m_folVelocityPipeline); m_folVelocityPipeline = nullptr; }
 	if (m_taaPipeline)          { CFBridgingRelease(m_taaPipeline);          m_taaPipeline = nullptr; }
@@ -9436,6 +9479,15 @@ void MetalRenderer::CreateScenePipeline()
 			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexCluster"];
 			if (id<MTLRenderPipelineState> vc = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
 				m_velocityClusterPipeline = (void*)CFBridgingRetain(vc);   // cluster LOD (step 12); without it no bucket draws clusters
+			{
+				MTLRenderPipelineDescriptor* dbg = [[MTLRenderPipelineDescriptor alloc] init];
+				dbg.vertexFunction   = [taaLib newFunctionWithName:@"clusterDebugVertex"];
+				dbg.fragmentFunction = [taaLib newFunctionWithName:@"clusterDebugFragment"];
+				dbg.colorAttachments[0].pixelFormat = kSceneColorFormat;
+				dbg.depthAttachmentPixelFormat      = kDepthFormat;
+				if (id<MTLRenderPipelineState> d = [device newRenderPipelineStateWithDescriptor:dbg error:&taaError])
+					m_clusterDebugPipeline = (void*)CFBridgingRetain(d);   // the Clusters / Cluster LOD views; without it they draw Lit
+			}
 			velDesc.vertexFunction = [taaLib newFunctionWithName:@"velocityVertexFoliage"];
 			if (id<MTLRenderPipelineState> vf = [device newRenderPipelineStateWithDescriptor:velDesc error:&taaError])
 				m_folVelocityPipeline = (void*)CFBridgingRetain(vf);   // GPU foliage (step 8); optional as the one above
@@ -18664,6 +18716,58 @@ void MetalRenderer::DestroyLdrTarget()
 // the graph-material codegen to write velocity — a material that forgot would
 // leave undefined motion and ghost. This pass is material-agnostic by
 // construction: it only ever reads positions.
+// The Clusters / Cluster LOD views: this frame's cluster cut (the camera's selection, the skinned meshes' cuts) drawn again
+// over the finished scene in flat colours, depth-tested equal against what the scene wrote. Everything else keeps its image.
+void MetalRenderer::EncodeClusterDebug(void* cmdBufPtr, int width, int height)
+{
+	if ((m_viewMode != HE::ViewMode::Clusters && m_viewMode != HE::ViewMode::ClusterLod) || !m_clusterDebugPipeline) return;
+	const ClusterGpu& C = m_clu;
+	const SkinClusterGpu& Q = m_skinClu;
+	const bool clu = C.cam.ready(m_renderWorld.walkSerial) && m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
+	if (!clu && m_skin.items.empty()) return;
+	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+	MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+	pass.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_hdrColor;
+	pass.colorAttachments[0].loadAction  = MTLLoadActionLoad;
+	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+	pass.depthAttachment.texture     = (__bridge id<MTLTexture>)m_hdrDepth;
+	pass.depthAttachment.loadAction  = MTLLoadActionLoad;
+	pass.depthAttachment.storeAction = MTLStoreActionStore;
+	id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:pass];
+	[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_clusterDebugPipeline];
+	[enc setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_skyDepthState];   // GreaterEqual (reversed-Z), no write
+	const glm::mat4 clean = CameraRasterViewProj();
+	const glm::mat4 vu[3] = { JitteredViewProj(clean, width, height), clean, clean };
+	const uint32_t byLevel = m_viewMode == HE::ViewMode::ClusterLod ? 1u : 0u;
+	[enc setVertexBytes:vu length:sizeof(vu) atIndex:1];
+	[enc setVertexBytes:&byLevel length:sizeof(byLevel) atIndex:2];
+	if (clu)
+	{
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.vb offset:0 atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:5];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cam.list offset:0 atIndex:6];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.cb offset:0 atIndex:7];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)C.ib offset:0 atIndex:8];
+		for (uint32_t s = 0; s < C.cam.slots; ++s)
+			[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)C.cam.args indirectBufferOffset:size_t(s) * 16];
+	}
+	id<MTLBuffer> posed = m_skin.items.empty() ? nil : (__bridge id<MTLBuffer>)SkinOut();
+	for (const SkinGpu::Item& it : m_skin.items)
+	{
+		uint32_t cluFirst = 0, cluCount = 0;
+		if (!SkinClusterSlots(Q.cam, it.obj, cluFirst, cluCount)) continue;
+		const SkinClusterGpu::Obj& qo = Q.objs[it.obj];
+		[enc setVertexBuffer:posed offset:qo.outOff atIndex:0];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.inst offset:Q.instOff atIndex:5];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cam.list offset:0 atIndex:6];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.cb offset:0 atIndex:7];
+		[enc setVertexBuffer:(__bridge id<MTLBuffer>)Q.ib offset:0 atIndex:8];
+		for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+			[enc drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)Q.cam.args indirectBufferOffset:size_t(k) * 16];
+	}
+	[enc endEncoding];
+}
+
 void MetalRenderer::EncodeVelocity(void* cmdBufPtr, int width, int height)
 {
 	if (!TemporalActive() || !m_velocityTex || (!CameraHasGeometry() && !m_landscapeProvider && m_skin.items.empty())) return;
@@ -25797,6 +25901,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				SamplePoint((__bridge void*)sceneEncoder, "Debug");   // closes the Debug interval
 			}
 			[sceneEncoder endEncoding];
+			EncodeClusterDebug((__bridge void*)cmdBuf, sceneW, sceneH);
 
 			// Forward path: screen-space motion straight after the pass whose
 			// depth it tests against (A2) — the HDR scene pass here, where the

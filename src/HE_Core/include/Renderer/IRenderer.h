@@ -203,6 +203,12 @@ enum class AAMethod : int
 //                pages. Not a pass: the lookup in RvtLookup.h reads the same table
 //                and branches on heLight.viewMode.y. A landscape without RVT is just
 //                shown unlit.
+//   Clusters   — every triangle drawn from a cluster DAG (gpu-driven step 12) in its
+//                cluster's colour, on top of the lit image; what is not drawn as
+//                clusters keeps its lit look. ClusterLod colours by DAG level instead
+//                (0 = source triangles green, 1 yellow, 2 orange, 3 red, 4 pink, 5 magenta,
+//                6 purple, 7 and coarser blue).
+//                A pass after the scene (Metal, Vulkan, GL); D3D draws Lit.
 // Append-only: the values travel through the headless dump knobs.
 enum class ViewMode : int
 {
@@ -214,8 +220,10 @@ enum class ViewMode : int
     GBufferRoughSpecMetal = 5, // r = roughness, g = specular, b = metallic
     GBufferEmissive       = 6,
     RvtDebug              = 7,
+    Clusters              = 8,
+    ClusterLod            = 9,
 };
-constexpr int kViewModeCount = 8;
+constexpr int kViewModeCount = 10;
 
 inline bool viewModeIsGBuffer(ViewMode m)
 {
@@ -254,6 +262,8 @@ inline const char* viewModeName(ViewMode m)
     case ViewMode::GBufferRoughSpecMetal: return "Rough / Spec / Metal";
     case ViewMode::GBufferEmissive:       return "Emissive";
     case ViewMode::RvtDebug:              return "Virtual Texture";
+    case ViewMode::Clusters:              return "Clusters";
+    case ViewMode::ClusterLod:            return "Cluster LOD";
     }
     return "Lit";
 }

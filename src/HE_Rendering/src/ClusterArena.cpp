@@ -47,7 +47,7 @@ namespace
 			                  parent ? parent->center[0] : 0.0f, parent ? parent->center[1] : 0.0f,
 			                  parent ? parent->center[2] : 0.0f, parent ? parent->radius : -1.0f,
 			                  self.error, parent ? parent->error : 0.0f };
-			uint32_t u[6] = { firstIndex, c.triangleCount, c.section, 0, 0, 0 };
+			uint32_t u[6] = { firstIndex, c.triangleCount, c.section, 0, 0, static_cast<uint32_t>(std::max(self.depth, 0)) };   // last: DAG level
 			std::memcpy(rec + 14, u, sizeof(u));
 			static_assert(sizeof(rec) == ClusterArena::kRecordBytes, "HeCluster");
 			const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
@@ -279,7 +279,8 @@ void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr
 		                  parent ? parent->center[0] : 0.0f, parent ? parent->center[1] : 0.0f,
 		                  parent ? parent->center[2] : 0.0f, parent ? parent->radius : -1.0f,
 		                  self.error, parent ? parent->error : 0.0f };
-		const uint32_t u[6] = { 0u, c.triangleCount, c.section, kMissSelf | (parent ? kMissRefined : 0u), pageBase + self.page, 0u };
+		const uint32_t u[6] = { 0u, c.triangleCount, c.section, kMissSelf | (parent ? kMissRefined : 0u), pageBase + self.page,
+		                        static_cast<uint32_t>(std::max(self.depth, 0)) };   // last word: DAG level (the Cluster LOD view)
 		std::memcpy(rec + 14, u, sizeof(u));
 		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
 		records.insert(records.end(), b, b + sizeof(rec));
