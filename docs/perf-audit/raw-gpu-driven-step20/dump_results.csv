@@ -1,0 +1,6 @@
+label,rhi,validation_lines,error_lines,rc,seconds,picture,env
+clod6-lodoff,Vulkan,2,0,0,5,clod6-lodoff.bmp,HE_DUMP_CLUSTERTEST=6 HE_GPU_CULL=1 HE_CLUSTER_LOD=0 HE_SHADOW_CACHE=1
+clod6-lodon-c1,Vulkan,2,0,0,5,clod6-lodon-c1.bmp,HE_DUMP_CLUSTERTEST=6 HE_GPU_CULL=1 HE_CLUSTER_LOD=1 HE_SHADOW_CACHE=1
+clod6-lodon-c0,Vulkan,2,0,0,5,clod6-lodon-c0.bmp,HE_DUMP_CLUSTERTEST=6 HE_GPU_CULL=1 HE_CLUSTER_LOD=1 HE_SHADOW_CACHE=0
+foliage-c0,Vulkan,2,1,0,5,foliage-c0.bmp,HE_DUMP_FOLIAGETEST=20000 HE_DUMP_FOLIAGEMESH=sphere HE_GPU_CULL=1 HE_SHADOW_CACHE=0 HE_SHADOW_CACHE_LOG=1
+foliage-c1,Vulkan,2,1,0,5,foliage-c1.bmp,HE_DUMP_FOLIAGETEST=20000 HE_DUMP_FOLIAGEMESH=sphere HE_GPU_CULL=1 HE_SHADOW_CACHE=1 HE_SHADOW_CACHE_LOG=1

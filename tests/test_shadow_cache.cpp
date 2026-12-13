@@ -75,6 +75,25 @@ TEST_CASE("shadow cache: a moved caster redraws its old and its new pages only")
     CHECK(c.cascade(0).rects[0].x0 == 768);
 }
 
+TEST_CASE("shadow cache: a caster list that changed shape marks only what came or went")
+{
+    ShadowPageCache c;
+    const RenderObject a = caster(1, { -20.0f, 0.0f, 0.0f }), b = caster(2, { 0.0f, 0.0f, 0.0f }), d = caster(3, { 20.0f, 0.0f, 0.0f });
+    c.begin(sun(), 1024, 1); c.trackObjects({ a, b, d }); c.finish();
+    // The same casters in another order: nothing moved.
+    c.begin(sun(), 1024, 1); c.trackObjects({ d, a, b }); c.finish();
+    CHECK_FALSE(c.cascade(0).render);
+    // The one in the middle (x = 0: pages 3 and 4, texels 384 .. 640) goes.
+    c.begin(sun(), 1024, 1); c.trackObjects({ d, a }); c.finish();
+    REQUIRE(c.cascade(0).rects.size() == 1);
+    CHECK(c.cascade(0).rects[0].x0 == 384); CHECK(c.cascade(0).rects[0].x1 == 640);
+    // It comes back while another one moves: both, and the unchanged ones stay.
+    c.begin(sun(), 1024, 1); c.trackObjects({ d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
+    CHECK(c.cascade(0).rects.size() == 2);   // the middle pages once, the old and the new place of `a` as one rect
+    c.begin(sun(), 1024, 1); c.trackObjects({ d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
+    CHECK_FALSE(c.cascade(0).render);
+}
+
 TEST_CASE("shadow cache: a moved cascade keeps its map and draws the uncovered band")
 {
     ShadowPageCache c;

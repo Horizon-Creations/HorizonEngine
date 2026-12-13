@@ -837,6 +837,7 @@ private:
 	uint64_t     m_shadowCacheTiles = 0;          // the landscape's uploads/table changes last frame
 	glm::vec3    m_shadowCacheCam{ 0.0f };
 	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	bool         m_nvxMemInfo = false;            // GL_NVX_gpu_memory_info is there: GetFrameGpuStats fills the VRAM numbers from it
 	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
 	bool UpdateShadowCache();   // false: the cache cannot run (textures), draw every cascade whole
 	// A rect of one depth layer into another, in GL window rows (y up); leaves m_shadowFBO bound.

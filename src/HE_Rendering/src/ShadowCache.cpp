@@ -6,13 +6,18 @@
 namespace HE {
 namespace {
 
-uint64_t mix(uint64_t h, const void* p, size_t n)   // FNV-1a
+// A word at a time (xor, odd multiply, xor-shift: each step is a bijection of h, so one changed word always changes the
+// result), the word count known at compile time so the loads inline. Byte-wise FNV-1a over a 200-byte object, with a
+// runtime-sized copy per field, was most of the 24 ms a frame that 100k casters cost on D3D12 (scene d, step 20).
+template <class T> uint64_t mixv(uint64_t h, const T& v)
 {
-    const unsigned char* b = static_cast<const unsigned char*>(p);
-    for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+    const auto step = [&h](uint64_t w) { h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; };
+    const unsigned char* b = reinterpret_cast<const unsigned char*>(&v);
+    size_t i = 0;
+    for (; i + 8 <= sizeof(T); i += 8) { uint64_t w; std::memcpy(&w, b + i, 8); step(w); }
+    if constexpr (sizeof(T) % 8 != 0) { uint64_t w = 0; std::memcpy(&w, b + i, sizeof(T) % 8); step(w); }
     return h;
 }
-template <class T> uint64_t mixv(uint64_t h, const T& v) { return mix(h, &v, sizeof(v)); }
 
 // The same cascade but moved: everything but the projected origin agrees (light direction, extent, depth anchor).
 bool sameBasis(const glm::mat4& a, const glm::mat4& b)
@@ -126,8 +131,11 @@ void ShadowPageCache::mark(const AABB& box, bool staticToo)
 
 void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
 {
-    std::unordered_map<uint64_t, Entry> now;
-    now.reserve(objects.size());
+    // A map of 100k casters rebuilt every frame (a node each) cost 20+ ms on D3D12 (scene d, step 20). The extractor lists the
+    // same entities in the same order frame after frame: that is compared pairwise; a list that changed shape (something
+    // came, went) is compared by key, both sorted. Both lists stay in list order between frames and keep their storage.
+    std::vector<Tracked>& now = m_objectsNow;
+    now.clear();
     uint32_t lastEntity = ~0u, ordinal = 0;
     for (const RenderObject& o : objects)
     {
@@ -139,16 +147,30 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
         h = mixv(h, o.meshAssetId); h = mixv(h, o.materialAssetId); h = mixv(h, o.lod); h = mixv(h, o.maskedShadow);
         h = mixv(h, o.instanceBlock);
         for (const RenderSection& s : o.sections) { h = mixv(h, s.indexOffset); h = mixv(h, s.indexCount); h = mixv(h, s.materialAssetId); }
-        now[(uint64_t(o.entityId) << 32) | ordinal] = Entry{ h, o.worldBounds };
+        now.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, h, o.worldBounds });
     }
-    for (const auto& [k, e] : now)
+    bool aligned = now.size() == m_objects.size();
+    for (size_t i = 0; aligned && i < now.size(); ++i) aligned = now[i].key == m_objects[i].key;
+    if (aligned)
     {
-        const auto it = m_objects.find(k);
-        if (it == m_objects.end()) mark(e.box);
-        else if (it->second.hash != e.hash) { mark(it->second.box); mark(e.box); }
+        for (size_t i = 0; i < now.size(); ++i)
+            if (m_objects[i].hash != now[i].hash) { mark(m_objects[i].box); mark(now[i].box); }
     }
-    for (const auto& [k, e] : m_objects)
-        if (!now.count(k)) mark(e.box);
+    else
+    {
+        // The hash is part of the order: an entry with the same key and another hash is one gone and one new (both marked).
+        const auto order = [](const Tracked& a, const Tracked& b) { return a.key != b.key ? a.key < b.key : a.hash < b.hash; };
+        m_sorted = now;
+        std::sort(m_sorted.begin(), m_sorted.end(), order);
+        std::sort(m_objects.begin(), m_objects.end(), order);   // last frame's list is dropped below, its order is not needed
+        size_t a = 0, b = 0;
+        while (a < m_objects.size() || b < m_sorted.size())
+        {
+            if (b == m_sorted.size() || (a < m_objects.size() && order(m_objects[a], m_sorted[b]))) mark(m_objects[a++].box);
+            else if (a == m_objects.size() || order(m_sorted[b], m_objects[a])) mark(m_sorted[b++].box);
+            else { ++a; ++b; }
+        }
+    }
     m_objects.swap(now);
 }
 

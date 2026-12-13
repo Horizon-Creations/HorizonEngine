@@ -3766,7 +3766,7 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 			{
 				GLint kb = 0;
 				glGetIntegerv(0x9047 /* GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX */, &kb);
-				if (kb > 0) m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u;
+				if (kb > 0) { m_adapterInfo.vramMB = static_cast<uint64_t>(kb) / 1024u; m_nvxMemInfo = true; }
 			}
 			else if (e == "GL_ARB_indirect_parameters") g.drawIndirectCount = g.drawIndirectCount || g.multiDrawIndirect;
 			else if (e == "GL_NV_shader_atomic_int64")  g.int64AtomicsBuffer = true;
@@ -16943,6 +16943,13 @@ IRenderer::FrameGpuStats OpenGLRenderer::GetFrameGpuStats() const
 	s.visibleObjects  = m_counters.visible;
 	s.totalObjects    = m_counters.total;
 	s.occlusionCulled = m_counters.occlusionCulled;
+	if (m_nvxMemInfo)   // NVIDIA: what is in use of the dedicated memory, the whole GPU's (GL has no per-process number)
+	{
+		GLint freeKb = 0;
+		glGetIntegerv(0x9049 /* GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX */, &freeKb);
+		s.vramBudgetMB = static_cast<double>(m_adapterInfo.vramMB);
+		s.vramUsedMB   = std::max(0.0, s.vramBudgetMB - static_cast<double>(freeKb) / 1024.0);
+	}
 	return s;
 }
 
