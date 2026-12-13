@@ -11934,6 +11934,15 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     m_skinCsm.drawn = false;
     if (wantCsm && nCascades > 0 && m_giEnabled && !m_vskin.items.empty() && ensureSkinCsm())
     {
+        // compositeSkinCsm reads these in a compute pass, which m_shadowPass's dependencies (fragment sampling) do not
+        // name: the previous frame's read must end before this clear, this frame's writes before the read (the image has
+        // no per-frame copy).
+        VkMemoryBarrier rb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        rb.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        rb.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             0, 1, &rb, 0, nullptr, 0, nullptr);
         for (int c = 0; c < kCsmCascades; ++c)
         {
             VkClearValue clear{};
@@ -11963,6 +11972,11 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             }
             vkCmdEndRenderPass(cmd);
         }
+        VkMemoryBarrier wb{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+        wb.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        wb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &wb, 0, nullptr, 0, nullptr);
         m_skinCsm.drawn = true;
     }
 
