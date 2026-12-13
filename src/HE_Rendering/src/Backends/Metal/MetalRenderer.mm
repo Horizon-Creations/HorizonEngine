@@ -22745,6 +22745,10 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	static const bool wanted = [] { const char* e = std::getenv("HE_VISBUFFER"); return e && *e == '1'; }();
 	m_vis.active = false;
 	ClusterGpu::Sel& S = m_clu.cam;
+#if !defined(HE_HAVE_SHADERC)
+	(void)wanted;   // the resolve variants are cross-compiled at runtime (never baked): no translator, no visibility buffer
+	return false;
+#endif
 	if (!wanted || !m_visPso || !m_visClassifyPso || !m_visResolvePipeline || !depthTex || width <= 0 || height <= 0
 	    || !S.ready(m_renderWorld.walkSerial) || !S.startBuf || S.slotMat.size() != S.slots)
 		return false;

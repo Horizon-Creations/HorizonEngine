@@ -36,7 +36,7 @@ measured on the M5. Switch: `HE_GPU_CULL=1 HE_CLUSTER_LOD=1 HE_VISBUFFER=1` (off
 | `grid,graph` (FBM) | 0 | |
 | `,sections` `,override` `,point` `,wall` | 0 each | |
 | `GBUFFER=1`: `grid,tex` / `grid,tex,graph` | 0 / 0 | |
-| `grid,tex` GI on, 80 frames | 5 | |
+| `grid,tex` with SSAO / SSR / decal / GI on (80 frames) | 0 each | |
 
 Early frames (`grid,graph`, FRAMES=3 and 5) match step 12 with the gating above. GPU time, median of 60 frames
 (`GPUTIME`), step 12 → step 13: tex 7.84-8.32 → 7.27 ms, graph 7.55 → 7.33 ms, tex,graph 7.55 → 7.22 ms. `GPUPASSES`
@@ -71,6 +71,9 @@ entry (963 200 for 12 122 used) and cost +1.4 ms; the per-slot indirect dispatch
 
 ## Not verified / shortcuts
 
+* Where the cut leaves one-pixel triangles, the quad loop runs a material up to four times a pixel. That is the
+  hardware's own quad overshading in step 12, so no loss, but no gain either for an expensive graph (water).
+* A build without shaderc has no visibility buffer (`EncodeVisibility` returns false).
 * Resolve variants are never baked: a packaged game cross-compiles them at runtime (shortcut comment in
   `GetOrBuildMaterialPipeline`). Bake once `HE_VISBUFFER` becomes the default.
 * Tiles buffer is slots x all tiles (shortcut comment in `EncodeVisibility`), fine for the witness counts.
