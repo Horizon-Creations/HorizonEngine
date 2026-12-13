@@ -13004,6 +13004,12 @@ void OpenGLRenderer::BindSceneLighting(const SceneLightingLocs& L, const SceneSh
 void OpenGLRenderer::CopyShadowRect(unsigned int src, int srcLayer, unsigned int dst, int dstLayer, int sx, int sy, int dx, int dy,
                                     int w, int h)
 {
+	// GL 4.3 and up copy the texels directly (no FBO state to set up and restore, no blit); GL 4.1 (macOS) blits the depth.
+	if (w > 0 && h > 0 && GLAD_GL_VERSION_4_3)
+	{
+		glCopyImageSubData(src, GL_TEXTURE_2D_ARRAY, 0, sx, sy, srcLayer, dst, GL_TEXTURE_2D_ARRAY, 0, dx, dy, dstLayer, w, h, 1);
+		return;
+	}
 	if (w > 0 && h > 0)
 	{
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_shadowCopyFBO[0]);
@@ -13092,20 +13098,15 @@ bool OpenGLRenderer::UpdateShadowCache()
 
 	// The kept maps follow their cascades by whole texels, through the scratch layer. The cache's rows run down from the
 	// top, GL's up from the bottom: its shiftY is -shiftY here.
-	const int res = m_shadowSize;
 	for (int c = 0; c < m_shadowCache.cascades(); ++c)
 	{
-		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
-		if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) continue;
-		const int shx = k.shiftX, shy = -k.shiftY;
-		const int sx0 = std::max(0, -shx), sy0 = std::max(0, -shy);
-		const int w = res - std::abs(shx), h = res - std::abs(shy);
-		const int dx = sx0 + shx, dy = sy0 + shy;
+		HE::ShadowPageCache::Move mv;
+		if (!m_shadowCache.keptMove(c, /*yUp=*/true, mv)) continue;
 		for (unsigned int map : { m_shadowStaticTex, m_shadowDepthTex })
 		{
-			if (map == m_shadowDepthTex && k.full) continue;
-			CopyShadowRect(map, c, m_shadowScratchTex, 0, sx0, sy0, dx, dy, w, h);
-			CopyShadowRect(m_shadowScratchTex, 0, map, c, dx, dy, dx, dy, w, h);
+			if (map == m_shadowDepthTex && m_shadowCache.cascade(c).full) continue;
+			CopyShadowRect(map, c, m_shadowScratchTex, 0, mv.sx, mv.sy, mv.dx, mv.dy, mv.w, mv.h);
+			CopyShadowRect(m_shadowScratchTex, 0, map, c, mv.dx, mv.dy, mv.dx, mv.dy, mv.w, mv.h);
 		}
 	}
 	static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
@@ -13952,13 +13953,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			for (int c = 0; c < nCasc; ++c)
 			{
 				if (!cacheOn) { kinds.push_back({ c, 0, 0, 0, m_shadowSize, m_shadowSize, false }); continue; }
-				const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
-				auto add = [&](int pass, const HE::ShadowPageCache::Rect& r) {
-					kinds.push_back({ c, pass, r.x0, m_shadowSize - r.y1, r.x1 - r.x0, r.y1 - r.y0, true }); };
-				if (k.fullStatic) kinds.push_back({ c, 1, 0, 0, m_shadowSize, m_shadowSize, false });
-				else for (const HE::ShadowPageCache::Rect& r : k.staticRects) add(1, r);
-				if (k.full) kinds.push_back({ c, 2, 0, 0, m_shadowSize, m_shadowSize, false });
-				else for (const HE::ShadowPageCache::Rect& r : k.rects) add(2, r);
+				m_shadowCache.forEachView(c, /*yUp=*/true, [&](int pass, const HE::ShadowPageCache::Rect& r, bool whole)
+				                          { kinds.push_back({ c, pass, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, !whole }); });
 			}
 			const int nCsmViews = static_cast<int>(kinds.size());
 			for (int l = 0; l < nLoc; ++l) kinds.push_back({ l, 0, 0, 0, m_localShadowSize, m_localShadowSize, false });

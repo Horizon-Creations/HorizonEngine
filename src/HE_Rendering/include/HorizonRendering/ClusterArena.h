@@ -51,7 +51,8 @@ struct HE_RENDERING_API ClusterArena
 	// closed toward the coarse side: a page loads with the pages its groups were simplified into, and leaves only after
 	// the finer pages that need it. A mesh comes in whole while the pools are under half the budget (a scene that fits
 	// looks as without streaming), else with its root pages (never replaced) and the rest on demand.
-	static constexpr uint32_t kMissSelf = 1u, kMissRefined = 2u;
+	static constexpr uint32_t kMissSelf = 1u;
+	static constexpr uint32_t kMissRefined = 2u;   // one declarator each: MSVC gives the second of a pair C2487 in an exported class
 	struct Streaming
 	{
 		bool     on = false;

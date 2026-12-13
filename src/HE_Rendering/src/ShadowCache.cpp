@@ -180,7 +180,7 @@ void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, b
     m_jobs.swap(now);
 }
 
-void ShadowPageCache::finish()
+void ShadowPageCache::finish(bool partialCopies)
 {
     const int64_t area = int64_t(m_res) * m_res;
     // Few rects (more become their bounding rect), and one that covers most of the map is the whole map (one clear, one cull).
@@ -204,6 +204,16 @@ void ShadowPageCache::finish()
         o.staticPages = settle(o.staticRects, o.fullStatic);
         if (o.fullStatic) o.full = true;
         o.pages  = settle(o.rects, o.full);
+        if (!partialCopies)
+        {
+            // A rect, a move of the kept map: each needs a copy of part of a depth map. Not there: that map is drawn whole.
+            const uint32_t wholePages = static_cast<uint32_t>(area / (int64_t(kPage) * kPage));
+            if (!o.fullStatic && (o.shiftX != 0 || o.shiftY != 0 || !o.staticRects.empty()))
+            { o.fullStatic = o.full = true; o.staticRects.clear(); o.staticPages = wholePages; }
+            if (!o.full && !o.rects.empty()) o.full = true;
+            if (o.full) { o.rects.clear(); o.pages = wholePages; }
+            if (o.fullStatic) o.shiftX = o.shiftY = 0;
+        }
         o.render = o.full || !o.rects.empty();
     }
 }
@@ -213,6 +223,17 @@ uint32_t ShadowPageCache::pagesDrawn() const
     uint32_t n = 0;
     for (int c = 0; c < m_count; ++c) n += m_out[c].pages;
     return n;
+}
+
+bool ShadowPageCache::keptMove(int c, bool yUp, Move& m) const
+{
+    const Cascade& k = m_out[static_cast<size_t>(c)];
+    if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) return false;
+    const int shx = k.shiftX, shy = yUp ? -k.shiftY : k.shiftY;
+    m.sx = std::max(0, -shx); m.sy = std::max(0, -shy);
+    m.w  = m_res - std::abs(shx); m.h = m_res - std::abs(shy);
+    m.dx = m.sx + shx; m.dy = m.sy + shy;
+    return true;
 }
 
 glm::mat4 ShadowPageCache::cropViewProj(const glm::mat4& vp, int res, const Rect& r)

@@ -11,6 +11,7 @@
 #include <Diagnostics/EngineProfiler.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/MaterialScalars.h>
@@ -1478,6 +1479,7 @@ struct D3D12RendererImpl
     UINT                              swapchainFlags = 0;          // creation flags — ResizeBuffers must repeat them
     int                               resizeFailedW = 0, resizeFailedH = 0; // don't retry a size DXGI refused
     ComPtr<ID3D12InfoQueue>           infoQueue;  // drained to Logger each frame when gpuDebug
+    ComPtr<IDXGIAdapter3>             adapter3;   // this process's video memory and the OS budget (GetFrameGpuStats)
 
     // ── GPU frame timing (timestamp query heap) ─────────────────────────────
     // GpuPassTimeline::kMaxTimestamps marks per frame-in-flight slot: the list's begin and
@@ -1595,6 +1597,51 @@ struct D3D12RendererImpl
     // those hold the camera cull the geometry pass consumes).
     std::vector<ShadowViewCpu>   shadowViews;
 
+    // Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; Vulkan's and GL's scheme,
+    // docs/gpu-driven-step15-shadow-cache-2026-12-13.md): shadowStaticDepth holds the static casters alone (DSV per layer in
+    // dsvHeap[1 + kCsmCascades + kLocalShadowLayers + c]), shadowScratch is the one layer a kept map moves through (a copy
+    // cannot overlap itself). Both rest in COPY_SOURCE; shadowDepth rests as the scene samples it.
+    ComPtr<ID3D12Resource>       shadowStaticDepth, shadowScratch;
+    D3D12_RESOURCE_STATES        shadowStaticState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    D3D12_RESOURCE_STATES        shadowScratchState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    HE::ShadowPageCache          shadowCache;
+    uint64_t                     shadowCacheEpoch = 0;   // bumped by what changes a caster's look under the cache (mesh, material, texture)
+    uint64_t                     shadowCacheTiles = 0;   // the tile landscape's uploads: a changed tile redraws the ground
+    glm::vec3                    shadowCacheCam{};
+    // One depth view of the shadow pass: a layer's whole map or one rect of it (`keep`), in a kept cascade's pass 1 / 2, else 0.
+    struct ShadowViewKind { int layer; int pass; HE::ShadowPageCache::Rect r; bool keep; };
+    std::vector<ShadowViewKind> shadowKinds;
+    D3D12_CPU_DESCRIPTOR_HANDLE shadowStaticDsv(int layer) const
+    {
+        return dsvHandle(1 + static_cast<UINT>(kCsmCascades) + static_cast<UINT>(kLocalShadowLayers) + static_cast<UINT>(layer));
+    }
+    // `res` into `to` (one barrier over all its layers, none when it is there). The three shadow arrays keep their state here.
+    void shadowTransition(ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES to)
+    {
+        D3D12_RESOURCE_STATES& cur = res == shadowDepth.Get() ? shadowState : res == shadowStaticDepth.Get() ? shadowStaticState : shadowScratchState;
+        if (cur == to) return;
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource   = res;
+        b.Transition.StateBefore = cur;
+        b.Transition.StateAfter  = to;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cl->ResourceBarrier(1, &b);
+        cur = to;
+    }
+    // One rect of one layer to another place (texels, rows down); null `src` box = the whole layer.
+    void copyShadowRect(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst, UINT dstLayer, int dx, int dy,
+                        ID3D12Resource* src, UINT srcLayer, const D3D12_BOX* box)
+    {
+        if (box && (box->right <= box->left || box->bottom <= box->top)) return;
+        shadowTransition(cl, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        shadowTransition(cl, dst, D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION d{}, s{};
+        d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.SubresourceIndex = dstLayer;
+        s.pResource = src; s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; s.SubresourceIndex = srcLayer;
+        cl->CopyTextureRegion(&d, static_cast<UINT>(dx), static_cast<UINT>(dy), 0, &s, box);
+    }
+
     // The array SRV every consumer of the cascade array uses (scene t0, graph
     // material t12): R32_FLOAT over the R32_TYPELESS resource, all slices.
     // `res == nullptr` writes a null view of the same DIMENSION — the root
@@ -1703,6 +1750,29 @@ struct D3D12RendererImpl
             dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
             dvd.Texture2DArray.ArraySize       = 1;
             device->CreateDepthStencilView(shadowDepth.Get(), &dvd, dsvHandle(1 + static_cast<UINT>(c)));
+        }
+        // The kept cascades' static array and scratch layer (a failure leaves the cache off, not the shadows).
+        shadowStaticDepth.Reset(); shadowScratch.Reset();
+        shadowStaticState = shadowScratchState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        shadowCache.reset();
+        D3D12_RESOURCE_DESC cd = sr;
+        cd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if (SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COPY_SOURCE, &cv,
+                                                      IID_PPV_ARGS(&shadowStaticDepth))))
+        {
+            for (int c = 0; c < kCsmCascades; ++c)
+            {
+                D3D12_DEPTH_STENCIL_VIEW_DESC dvd{};
+                dvd.Format                         = DXGI_FORMAT_D32_FLOAT;
+                dvd.ViewDimension                  = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
+                dvd.Texture2DArray.ArraySize       = 1;
+                device->CreateDepthStencilView(shadowStaticDepth.Get(), &dvd, shadowStaticDsv(c));
+            }
+            cd.DepthOrArraySize = 1;
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COPY_SOURCE, &cv,
+                                                       IID_PPV_ARGS(&shadowScratch))))
+                shadowStaticDepth.Reset();
         }
         if (sceneSrvHeap) writeShadowArraySrv(shadowDepth.Get(), sceneSrvCpu(0));
         // Graph materials: rewrite the TEMPLATE slot — every draw block is copied
@@ -6872,7 +6942,7 @@ float2 main(In i) : SV_Target
     void createDepth(int w, int h)
     {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.NumDescriptors = 1 + kCsmCascades + kLocalShadowLayers; // [0] scene depth, [1..] cascades, then atlas layers
+        hd.NumDescriptors = 1 + kCsmCascades + kLocalShadowLayers + kCsmCascades; // [0] scene depth, [1..] cascades, atlas layers, the kept static cascades
         hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
         device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvHeap));
         dsvDescSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -13653,6 +13723,7 @@ void D3D12Renderer::Initialize(HE::Window* window)
         Microsoft::WRL::ComPtr<IDXGIAdapter>  adapter;
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
+        if (adapter) adapter.As(&m_impl->adapter3);
         m_adapterInfo = HE::d3d::logAdapter("D3D12Renderer", adapter.Get(), "D3D12");
         {   // What the device offers a GPU-driven frame (Thema 384). ExecuteIndirect (with a GPU count) is core; bindless and
             // 64-bit atomics need shader model 6.6, which a driver that does not know 6.6 refuses to be asked about.
@@ -14050,6 +14121,8 @@ void D3D12Renderer::Shutdown()
     m_impl->depthPSO.Reset();
     m_impl->depthPSOInstanced.Reset();
     m_impl->shadowDepth.Reset();
+    m_impl->shadowStaticDepth.Reset();
+    m_impl->shadowScratch.Reset();
     m_impl->localShadowDepth.Reset();
     m_impl->rootSig.Reset();
     // A4: node-graph material resources.
@@ -14777,26 +14850,95 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // prepareShadowViews); the D3D12 calls stay on this thread, view after view.
             const int cascades = shadows ? std::clamp(csm.cascadeCount, 1, D3D12RendererImpl::kCsmCascades) : 0;
             const int nLocal   = localShadows ? nLocalLayers : 0;
-            if (p.shadowViews.size() < static_cast<size_t>(cascades + nLocal))
-                p.shadowViews.resize(static_cast<size_t>(cascades + nLocal));
-            for (int v = 0; v < cascades + nLocal; ++v)
+            // Step 15: the sun's cascades are kept from frame to frame, only what moved into them or changed under them is drawn
+            // again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md; GL's scheme, the CPU path's: plants are
+            // cluster objects, tracked with the rest). HE_SHADOW_CACHE=0: all of them, always.
+            static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+            const bool cacheOn = cacheWanted && cascades > 0 && p.shadowStaticDepth && p.shadowScratch;
+            if (!cacheOn) p.shadowCache.reset();
+            else
             {
-                ShadowViewCpu& sv = p.shadowViews[static_cast<size_t>(v)];
-                sv.viewProj = v < cascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - cascades];
-                sv.skip     = v < cascades ? kNoOwnerEntity : csm.localOwnerEntity[v - cascades];
+                HE_PROFILE_SCOPE_N("D3D12::ShadowCache");
+                uint64_t epoch = 1469598103934665603ull;
+                auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+                fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowDepth.Get())); fold(p.shadowCacheEpoch);
+                fold(reinterpret_cast<uintptr_t>(m_world));
+                if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
+                p.shadowCache.begin(csm, p.shadowSize, epoch);
+                p.shadowCache.trackObjects(p.m_renderWorld.objects);
+                const glm::vec3 cam = p.m_renderWorld.camera.position;
+                const bool moved = cam != p.shadowCacheCam;
+                p.shadowCacheCam = cam;
+                // The tile landscape's ground is a moving caster (its patch levels follow the camera): the final maps draw it whole
+                // whenever the camera moved or a tile arrived.
+                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                {
+                    const D3D12Landscape::Stats& ls = p.landscape.stats();
+                    const uint64_t tiles = ls.uploads + ls.tableUpdates * 7919u + ls.generations * 104729u;
+                    if (moved || tiles != p.shadowCacheTiles) { HE::AABB everywhere; p.shadowCache.mark(everywhere, /*staticToo=*/false); }
+                    p.shadowCacheTiles = tiles;
+                }
+                p.shadowCache.finish();
+                // The kept maps follow their cascades by whole texels, through the scratch layer.
+                for (int c = 0; c < p.shadowCache.cascades(); ++c)
+                {
+                    HE::ShadowPageCache::Move mv;
+                    if (!p.shadowCache.keptMove(c, /*yUp=*/false, mv)) continue;
+                    const D3D12_BOX from{ UINT(mv.sx), UINT(mv.sy), 0, UINT(mv.sx + mv.w), UINT(mv.sy + mv.h), 1 };
+                    const D3D12_BOX back{ UINT(mv.dx), UINT(mv.dy), 0, UINT(mv.dx + mv.w), UINT(mv.dy + mv.h), 1 };
+                    for (ID3D12Resource* map : { p.shadowStaticDepth.Get(), p.shadowDepth.Get() })
+                    {
+                        if (map == p.shadowDepth.Get() && p.shadowCache.cascade(c).full) continue;   // drawn whole: nothing to keep
+                        p.copyShadowRect(cl, p.shadowScratch.Get(), 0, mv.dx, mv.dy, map, static_cast<UINT>(c), &from);
+                        p.copyShadowRect(cl, map, static_cast<UINT>(c), mv.dx, mv.dy, p.shadowScratch.Get(), 0, &back);
+                    }
+                }
+                static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+                static uint64_t frames = 0;
+                if (log && (frames++ % 60 == 0 || p.shadowCache.pagesDrawn() > 0))
+                    HE_LOG_INFO(RHI, "D3D12Renderer: shadow cache frame %llu: %u pages drawn, shift %d,%d",
+                                static_cast<unsigned long long>(frames), p.shadowCache.pagesDrawn(),
+                                p.shadowCache.cascade(0).shiftX, p.shadowCache.cascade(0).shiftY);
+            }
+            // The views: per cascade the whole layer, or a kept cascade's passes (1: its static casters into shadowStaticDepth,
+            // 2: that copied in, then its moving casters over it), each over the whole layer or one rect; then the local layers.
+            const int sunSize = p.shadowSize, localSize = D3D12RendererImpl::kLocalShadowSize;
+            auto& kinds = p.shadowKinds;
+            kinds.clear();
+            for (int c = 0; c < cascades; ++c)
+            {
+                if (!cacheOn) { kinds.push_back({ c, 0, HE::ShadowPageCache::Rect{ 0, 0, sunSize, sunSize }, false }); continue; }
+                p.shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect& r, bool whole)
+                                          { kinds.push_back({ c, pass, r, !whole }); });
+            }
+            const size_t nCsmViews = kinds.size();
+            for (int l = 0; l < nLocal; ++l) kinds.push_back({ l, 0, HE::ShadowPageCache::Rect{ 0, 0, localSize, localSize }, false });
+            const size_t nViews = kinds.size();
+            if (p.shadowViews.size() < nViews) p.shadowViews.resize(nViews);
+            for (size_t v = 0; v < nViews; ++v)
+            {
+                ShadowViewCpu& sv = p.shadowViews[v];
+                const D3D12RendererImpl::ShadowViewKind& kd = kinds[v];
+                const bool csmView = v < nCsmViews;
+                sv.viewProj = csmView ? csm.cascadeViewProj[kd.layer] : csm.localViewProj[kd.layer];
+                if (kd.keep)   // one rect of a kept cascade: culled and drawn narrowed to it
+                    sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, sunSize, kd.r);
+                sv.skip    = csmView ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
+                sv.casters = kd.pass != 2;   // a moving-caster pass draws no meshes
             }
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
-                                             p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
-                                             "D3D12ShadowViews");
-            auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, int size,
-                                        const ShadowViewCpu& view, const glm::mat4& clip)
+                                             p.shadowViews.data(), nViews, "D3D12ShadowViews");
+            auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, const ShadowViewCpu& view,
+                                        const D3D12RendererImpl::ShadowViewKind& kd)
             {
-                D3D12_VIEWPORT svp{ 0, 0, (float)size, (float)size, 0.0f, 1.0f };
-                D3D12_RECT     ssc{ 0, 0, size, size };
+                const glm::mat4 clip = HE::kD3DClipFix * view.viewProj;   // GL clip to D3D's; a rect view is cropped already
+                const D3D12_RECT     ssc{ kd.r.x0, kd.r.y0, kd.r.x1, kd.r.y1 };
+                const D3D12_VIEWPORT svp{ float(ssc.left), float(ssc.top), float(ssc.right - ssc.left), float(ssc.bottom - ssc.top), 0.0f, 1.0f };
                 cl->RSSetViewports(1, &svp);
                 cl->RSSetScissorRects(1, &ssc);
                 cl->OMSetRenderTargets(0, nullptr, FALSE, &sdsv);
-                cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+                // A moving-caster pass draws over the static casters copied in.
+                if (kd.pass != 2) cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, kd.keep ? 1u : 0u, kd.keep ? &ssc : nullptr);
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
                 {
                     const GpuMesh* mesh = p.resolveMesh(b.meshAssetId, m_contentManager);
@@ -14844,7 +14986,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 // and hands over the tiles that arrived, which are uploaded whether or not the ground is drawn. The landscape sets
                 // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards:
                 // the same calls as before the graph ran.
-                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                // A moving caster: not in a kept cascade's static pass.
+                if (kd.pass != 1 && HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
                 {
                     HE::LandscapeRenderFrame lf;
                     m_landscapeProvider(glm::dmat4(clip), /*zeroToOne=*/true, lf);
@@ -14870,21 +15013,38 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // one after — the slices are written back to back.
             if (shadows)
             {
-                transition(p.shadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                           D3D12_RESOURCE_STATE_DEPTH_WRITE);
-                for (int c = 0; c < cascades; ++c)
-                    renderDepthLayer(p.dsvHandle(1 + static_cast<UINT>(c)), p.shadowSize,
-                                     p.shadowViews[static_cast<size_t>(c)], cascadeClip[c]);
-                transition(p.shadowDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                // A: the static casters of the kept cascades into the static array. B: that copied into the final map, rect by
+                // rect. C: the final map's own draws (the whole layer when not kept; else the moving casters over the copy).
+                // Three phases over all cascades, so the arrays change state three times a frame and not three times a cascade.
+                const D3D12_RESOURCE_STATES wr = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass == 1)
+                    {
+                        p.shadowTransition(cl, p.shadowStaticDepth.Get(), wr);
+                        renderDepthLayer(p.shadowStaticDsv(kinds[v].layer), p.shadowViews[v], kinds[v]);
+                    }
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass == 2)
+                    {
+                        const D3D12RendererImpl::ShadowViewKind& kd = kinds[v];
+                        const D3D12_BOX box{ UINT(kd.r.x0), UINT(kd.r.y0), 0, UINT(kd.r.x1), UINT(kd.r.y1), 1 };
+                        p.copyShadowRect(cl, p.shadowDepth.Get(), static_cast<UINT>(kd.layer), kd.r.x0, kd.r.y0,
+                                         p.shadowStaticDepth.Get(), static_cast<UINT>(kd.layer), kd.keep ? &box : nullptr);
+                    }
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass != 1)
+                    {
+                        p.shadowTransition(cl, p.shadowDepth.Get(), wr);
+                        renderDepthLayer(p.dsvHandle(1 + static_cast<UINT>(kinds[v].layer)), p.shadowViews[v], kinds[v]);
+                    }
+                p.shadowTransition(cl, p.shadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
             if (localShadows)
             {
                 transition(p.localShadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
-                for (int v = 0; v < nLocal; ++v)
-                    renderDepthLayer(p.localShadowDsv(v), D3D12RendererImpl::kLocalShadowSize,
-                                     p.shadowViews[static_cast<size_t>(cascades + v)], localClip[v]);
+                for (size_t v = nCsmViews; v < nViews; ++v)
+                    renderDepthLayer(p.localShadowDsv(kinds[v].layer), p.shadowViews[v], kinds[v]);
                 transition(p.localShadowDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
@@ -19039,6 +19199,7 @@ void D3D12Renderer::InvalidateMaterial(const HE::UUID& materialId)
     // Deferred to the next DrawScene (render thread), where touching the heap is safe.
     if (m_impl && materialId != HE::UUID{})
         m_impl->m_pendingMatInval.push_back(materialId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
 }
 
 bool D3D12Renderer::SupportsTessellation() const
@@ -19068,6 +19229,7 @@ void D3D12Renderer::InvalidateMesh(const HE::UUID& meshId)
 {
     if (m_impl && meshId != HE::UUID{})
         m_impl->m_pendingMeshInval.push_back(meshId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 void D3D12Renderer::InvalidateTexture(const HE::UUID& textureId)
@@ -19076,6 +19238,7 @@ void D3D12Renderer::InvalidateTexture(const HE::UUID& textureId)
     // resource is retired past frames in flight like an override texture.
     if (m_impl && textureId != HE::UUID{})
         m_impl->m_pendingTexInval.push_back(textureId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 IRenderer::FrameGpuStats D3D12Renderer::GetFrameGpuStats() const
@@ -19091,5 +19254,11 @@ IRenderer::FrameGpuStats D3D12Renderer::GetFrameGpuStats() const
     s.triangles      = m_impl->statTris;
     s.visibleObjects = m_impl->statVisible;
     s.totalObjects   = m_impl->statTotal;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi{};   // the local segment: the dGPU's VRAM, or an iGPU's share of system memory
+    if (m_impl->adapter3 && SUCCEEDED(m_impl->adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)))
+    {
+        s.vramUsedMB   = double(mi.CurrentUsage) / (1024.0 * 1024.0);
+        s.vramBudgetMB = double(mi.Budget) / (1024.0 * 1024.0);
+    }
     return s;
 }
