@@ -11337,10 +11337,10 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
     fold(m_shadowSize); fold(reinterpret_cast<uintptr_t>(m_shadowImage)); fold(m_shadowCacheEpoch); fold(gpuCull);
     fold(m_fol.active); fold(reinterpret_cast<uintptr_t>(m_world)); fold(m_shadowLayoutValid && m_shadowStaticValid);
     if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
-    m_shadowCache.begin(m_renderWorld.shadow, static_cast<int>(m_shadowSize), epoch);
+    m_shadowCache.begin(m_renderWorld.shadow, static_cast<int>(m_shadowSize), epoch, m_renderWorld.worldOrigin);
     m_shadowCache.trackObjects(m_renderWorld.objects);
     const glm::vec3 cam = m_renderWorld.camera.position;
-    const bool moved = cam != m_shadowCacheCam;
+    const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
     m_shadowCacheCam = cam;
     static const std::vector<FoliageGpuLayer> noLayers;
     m_shadowCache.trackFoliage(m_fol.active ? m_renderWorld.foliageGpu : noLayers, moved);

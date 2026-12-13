@@ -38,7 +38,13 @@ public:
         uint32_t          pages = 0, staticPages = 0;   // pages drawn (counters)
     };
 
-    void begin(const ShadowData& shadow, int res, uint64_t epoch);
+    // `origin`: the world's floating origin (RenderWorld::worldOrigin). When it moved since the last frame, everything kept
+    // is rebased by the difference (the cascades are anchored in absolute coordinates, RenderExtractor), so a shift alone
+    // draws nothing again.
+    void begin(const ShadowData& shadow, int res, uint64_t epoch, const glm::dvec3& origin = glm::dvec3(0.0));
+    // The camera moved since the last frame (`last`: where it was, in last frame's coordinates), a floating-origin shift
+    // not counted. The backends redraw the moving casters that follow the camera (the landscape's levels, foliage) on it.
+    bool cameraMoved(const glm::vec3& now, const glm::vec3& last) const;
     // The shadow casters among `objects`, keyed by entity and order within it: one that appeared, went or drew
     // differently is marked at its old and its new bounds.
     void trackObjects(const std::vector<RenderObject>& objects);
@@ -82,12 +88,16 @@ public:
 
 private:
     struct Entry { uint64_t hash = 0; AABB box; };
-    struct Tracked { uint64_t key = 0, hash = 0; AABB box; };   // key: entity and the object's ordinal within it
+    // key: entity and the object's ordinal within it; hash: all but where it is (pos, box), which a shift moves.
+    struct Tracked { uint64_t key = 0, hash = 0; glm::vec3 pos{ 0.0f }; AABB box; };
+    bool samePlace(const Tracked& was, const Tracked& now) const;
     void markRect(int c, Rect r, bool staticToo);
 
     int      m_count = 0, m_res = 0;
     uint64_t m_epoch = 0;
     bool     m_valid = false;
+    glm::dvec3 m_origin{ 0.0 };
+    glm::vec3  m_shift{ 0.0f };   // this frame's origin minus the last one's
     Cascade  m_out[ShadowData::kMaxCascades];
     glm::mat4 m_vp[ShadowData::kMaxCascades] = {};
     std::vector<Tracked> m_objects, m_objectsNow, m_sorted;   // last frame's and this frame's casters in list order; kept between frames, no allocation

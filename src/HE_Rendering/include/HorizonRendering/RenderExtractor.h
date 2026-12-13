@@ -59,8 +59,10 @@ HE_RENDERING_API void computeCascadeSplits(float camNear, float shadowFar, int c
 // the projection so the (fixed) world origin lands on a whole shadow texel.
 // Add the result to lightProj[3][0] / lightProj[3][1]. Without it the shadow
 // edges crawl as the cascade centre rides along with the camera.
+// `fraction`: put the origin that far past a whole texel instead (the floating origin's own offset from the grid, so the
+// grid stays on the ABSOLUTE origin across a shift).
 HE_RENDERING_API glm::vec2 cascadeTexelSnapOffset(const glm::mat4& lightViewProj,
-                                                  float shadowMapRes);
+                                                  float shadowMapRes, glm::vec2 fraction = glm::vec2(0.0f));
 
 // The environment a WORLD PREVIEW renders under: a default Sky at `timeOfDay`
 // with `cloudCoverage`, built through the very map the editor and the packaged

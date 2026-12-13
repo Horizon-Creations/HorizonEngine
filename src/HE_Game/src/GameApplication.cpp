@@ -3597,6 +3597,16 @@ void GameApplication::OnRender(float deltaTime)
 			break;   // the camera the systems tick below follows, too
 		}
 	}
+	// HE_GAME_SHIFT_AT=<frame>[:<metres>]: a witness shift: one origin shift of that many metres in x (1000 by default)
+	// at that frame, with nothing else moving, so its cost and its picture can be compared with a run without it.
+	static const std::pair<long, float> s_shiftAt = [] {
+		const char* e = std::getenv("HE_GAME_SHIFT_AT");
+		if (!e || !*e) return std::pair<long, float>{ -1, 0.0f };
+		const char* colon = std::strchr(e, ':');
+		return std::pair<long, float>{ std::atol(e), colon ? float(std::atof(colon + 1)) : 1000.0f };
+	}();
+	if (s_shiftAt.first >= 0 && static_cast<long>(m_frameIndex) == s_shiftAt.first && m_world && !m_appMode)
+		HE::shiftWorldOrigin(*m_world, m_physicsWorld.get(), glm::vec3(s_shiftAt.second, 0.0f, 0.0f));
 	// Then the cells of a split scene, against the camera where it now stands.
 	if (m_world && !m_appMode) updateCellStreaming(gameDt);
 	// The tile landscape of the scene, if it has one: tiles around the camera, before anything draws.

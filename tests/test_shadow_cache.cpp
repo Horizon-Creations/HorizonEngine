@@ -111,6 +111,30 @@ TEST_CASE("shadow cache: a moved cascade keeps its map and draws the uncovered b
     CHECK(c.cascade(0).full);
 }
 
+TEST_CASE("shadow cache: a floating-origin shift alone draws nothing; a caster that moved with it still redraws")
+{
+    ShadowPageCache c;
+    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, { 10.0f, 0.0f, 0.0f }), caster(2, { -10.0f, 0.0f, 0.0f }) }); c.finish();
+    // The world moved back by 1000 m: the same cascade and the same casters, 1000 m lower in x.
+    const glm::dvec3 o(1000.0, 0.0, 0.0);
+    c.begin(sun(-1000.0f), 1024, 1, o);
+    c.trackObjects({ caster(1, { -990.0f, 0.0f, 0.0f }), caster(2, { -1010.0f, 0.0f, 0.0f }) }); c.finish();
+    CHECK_FALSE(c.cascade(0).render);
+    CHECK(c.cascade(0).shiftX == 0);
+    CHECK_FALSE(c.cameraMoved({ -1000.0f, 5.0f, 0.0f }, { 0.0f, 5.0f, 0.0f }));
+    CHECK(c.cameraMoved({ -999.0f, 5.0f, 0.0f }, { 0.0f, 5.0f, 0.0f }));
+    // The next shift, and caster 2 walked 2 m in the same frame: its pages, nothing else.
+    c.begin(sun(-2000.0f), 1024, 1, glm::dvec3(2000.0, 0.0, 0.0));
+    c.trackObjects({ caster(1, { -1990.0f, 0.0f, 0.0f }), caster(2, { -2008.0f, 0.0f, 0.0f }) }); c.finish();
+    REQUIRE(c.cascade(0).render);
+    CHECK_FALSE(c.cascade(0).full);
+    CHECK(c.cascade(0).rects.size() == 1);
+    // No shift: exact again (a millimetre is a move).
+    c.begin(sun(-2000.0f), 1024, 1, glm::dvec3(2000.0, 0.0, 0.0));
+    c.trackObjects({ caster(1, { -1990.0f, 0.0f, 0.001f }), caster(2, { -2008.0f, 0.0f, 0.0f }) }); c.finish();
+    CHECK(c.cascade(0).render);
+}
+
 TEST_CASE("shadow cache: the crop puts every texel where the whole cascade would")
 {
     const ShadowData s = sun();

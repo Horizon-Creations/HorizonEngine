@@ -175,23 +175,31 @@ void TrailField::clear()
 void TrailField::translate(int dx, int dz)
 {
     if ((dx == 0 && dz == 0) || m_pages.empty()) return;
+    m_translatedFrom = m_version;
     ++m_version;
     std::unordered_map<int64_t, Page> moved;
     for (const auto& [k, page] : m_pages)
     {
         m_freed[k].fill(m_version);
         const int px = static_cast<int>(k >> 32), pz = static_cast<int32_t>(static_cast<uint32_t>(k));
+        // Row by row, each row in at most two runs (the source page straddles one destination page border in x).
+        const int gx0 = px * kPageCells + dx, split = floorMod(-gx0, kPageCells);   // source x where the next page starts
         for (int z = 0; z < kPageCells; ++z)
-            for (int x = 0; x < kPageCells; ++x)
+        {
+            const int16_t* row = &page.depth[static_cast<size_t>(z) * kPageCells];
+            if (std::all_of(row, row + kPageCells, [](int16_t t) { return t == 0; })) continue;
+            const int gz = pz * kPageCells + z + dz;
+            for (const auto [x0, x1] : { std::pair{ 0, split }, std::pair{ split, kPageCells } })
             {
-                const int16_t t = page.depth[static_cast<size_t>(z) * kPageCells + x];
-                if (t == 0) continue;
-                const int gx = px * kPageCells + x + dx, gz = pz * kPageCells + z + dz;
+                if (x0 >= x1 || std::all_of(row + x0, row + x1, [](int16_t t) { return t == 0; })) continue;
+                const int gx = gx0 + x0;
                 Page& to = moved[key(floorDiv(gx, kPageCells), floorDiv(gz, kPageCells))];
-                to.depth[static_cast<size_t>(floorMod(gz, kPageCells)) * kPageCells + floorMod(gx, kPageCells)] = t;
+                std::copy(row + x0, row + x1,
+                          &to.depth[static_cast<size_t>(floorMod(gz, kPageCells)) * kPageCells + floorMod(gx, kPageCells)]);
                 to.surfaces |= page.surfaces;
                 to.carry = page.carry;
             }
+        }
     }
     for (auto& [k, page] : moved)
     {
@@ -200,6 +208,7 @@ void TrailField::translate(int dx, int dz)
         page.tileVersion.fill(m_version);
     }
     m_pages = std::move(moved);
+    m_translatedTo = m_version;
 }
 
 void TrailField::catchUp(double seconds, const TrailWeather& weather, const TrailSettings& settings)

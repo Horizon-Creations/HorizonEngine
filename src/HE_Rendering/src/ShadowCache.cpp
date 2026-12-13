@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace HE {
 namespace {
@@ -50,8 +51,13 @@ bool overlaps(const ShadowPageCache::Rect& a, const ShadowPageCache::Rect& b)
 
 } // namespace
 
-void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch)
+void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch, const glm::dvec3& origin)
 {
+    // A floating-origin shift: last frame's position p is p - shift now, so last frame's maps are VP * T(shift).
+    m_shift = glm::vec3(origin - m_origin);
+    m_origin = origin;
+    if (m_shift != glm::vec3(0.0f))
+        for (glm::mat4& vp : m_vp) vp = vp * glm::translate(glm::mat4(1.0f), m_shift);
     const int n = std::clamp(shadow.enabled ? shadow.cascadeCount : 0, 0, ShadowData::kMaxCascades);
     const bool fresh = !m_valid || n != m_count || res != m_res || epoch != m_epoch;
     m_count = n; m_res = res; m_epoch = epoch; m_valid = n > 0;
@@ -143,18 +149,18 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
         lastEntity = o.entityId;
         if (!o.castsShadow) continue;
         uint64_t h = 1469598103934665603ull;
-        h = mixv(h, o.transform); h = mixv(h, o.worldBounds.min); h = mixv(h, o.worldBounds.max);
+        h = mixv(h, o.transform[0]); h = mixv(h, o.transform[1]); h = mixv(h, o.transform[2]);
         h = mixv(h, o.meshAssetId); h = mixv(h, o.materialAssetId); h = mixv(h, o.lod); h = mixv(h, o.maskedShadow);
         h = mixv(h, o.instanceBlock);
         for (const RenderSection& s : o.sections) { h = mixv(h, s.indexOffset); h = mixv(h, s.indexCount); h = mixv(h, s.materialAssetId); }
-        now.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, h, o.worldBounds });
+        now.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, h, glm::vec3(o.transform[3]), o.worldBounds });
     }
     bool aligned = now.size() == m_objects.size();
     for (size_t i = 0; aligned && i < now.size(); ++i) aligned = now[i].key == m_objects[i].key;
     if (aligned)
     {
         for (size_t i = 0; i < now.size(); ++i)
-            if (m_objects[i].hash != now[i].hash) { mark(m_objects[i].box); mark(now[i].box); }
+            if (m_objects[i].hash != now[i].hash || !samePlace(m_objects[i], now[i])) { mark(m_objects[i].box); mark(now[i].box); }
     }
     else
     {
@@ -168,10 +174,35 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
         {
             if (b == m_sorted.size() || (a < m_objects.size() && order(m_objects[a], m_sorted[b]))) mark(m_objects[a++].box);
             else if (a == m_objects.size() || order(m_sorted[b], m_objects[a])) mark(m_sorted[b++].box);
-            else { ++a; ++b; }
+            else
+            {
+                if (!samePlace(m_objects[a], m_sorted[b])) { mark(m_objects[a].box); mark(m_sorted[b].box); }
+                ++a; ++b;
+            }
         }
     }
     m_objects.swap(now);
+}
+
+bool ShadowPageCache::samePlace(const Tracked& was, const Tracked& now) const
+{
+    if (m_shift == glm::vec3(0.0f))
+        return was.pos == now.pos && was.box.min == now.box.min && was.box.max == now.box.max;
+    // Shifted: the same place up to the rounding of p - shift (and of the matrices the shift made the walk rebuild).
+    const float tol = 1e-6f * (glm::length(now.pos) + glm::length(m_shift)) + 1e-5f;
+    const auto same = [&](const glm::vec3& a, const glm::vec3& b) {
+        const glm::vec3 d = glm::abs(a - m_shift - b);
+        return d.x <= tol && d.y <= tol && d.z <= tol;
+    };
+    return same(was.pos, now.pos) && same(was.box.min, now.box.min) && same(was.box.max, now.box.max);
+}
+
+bool ShadowPageCache::cameraMoved(const glm::vec3& now, const glm::vec3& last) const
+{
+    if (m_shift == glm::vec3(0.0f)) return now != last;
+    const glm::vec3 d = glm::abs(last - m_shift - now);
+    const float tol = 1e-6f * (glm::length(now) + glm::length(m_shift)) + 1e-5f;
+    return d.x > tol || d.y > tol || d.z > tol;
 }
 
 void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved)

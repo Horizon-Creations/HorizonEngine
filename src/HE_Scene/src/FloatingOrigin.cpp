@@ -74,11 +74,13 @@ size_t shiftWorldOrigin(HorizonWorld& world, PhysicsWorld* physics, const glm::v
 		wx.gridMinZ -= shift.z;
 		for (float& h : wx.groundGrid) h -= shift.y;
 	}
-	// The trodden snow and sand, kept in world texels of 0.25 m: a shift that is no whole texel leaves them off by
-	// less than one (a radius that is a multiple of 0.25 m has none).
+	// The trodden snow and sand, kept in texels of 0.25 m relative to the origin: moved by the texels the origin moved
+	// (rounded the same way every frame, so nothing creeps; a radius that is no multiple of 0.25 m is off by under one).
 	if (auto* trails = TrailSystem::tryRuntime(world))
-		trails->field.translate(-static_cast<int>(std::lround(shift.x / HE::TrailField::kCellSize)),
-		                        -static_cast<int>(std::lround(shift.z / HE::TrailField::kCellSize)));
+	{
+		const glm::ivec2 d = TrailSystem::originCells(world.origin() + glm::dvec3(shift)) - TrailSystem::originCells(world.origin());
+		trails->field.translate(-d.x, -d.y);
+	}
 	for (auto [e, rig] : reg.view<CameraRigComponent>().each())
 		rig.pivotLagged -= shift;
 	for (auto [e, ik] : reg.view<IkComponent>().each())

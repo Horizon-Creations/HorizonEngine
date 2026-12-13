@@ -54,7 +54,7 @@ HE::UUID TrailClipmap::ensureTexture(ContentManager& cm)
     return cm.registerTexture(makeTexture(untouchedPixels()));
 }
 
-bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h)
+bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h, glm::ivec2 o)
 {
     constexpr int N = kSize;
     const int tw = w + 2, th = h + 2;
@@ -69,7 +69,7 @@ bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, i
         for (int x = 0; x < w; ++x)
         {
             const int16_t value = v[static_cast<size_t>(z + 1) * tw + (x + 1)];
-            uint8_t* p = &px[(static_cast<size_t>(floorMod(iz0 + z, N)) * N + floorMod(ix0 + x, N)) * 4];
+            uint8_t* p = &px[(static_cast<size_t>(floorMod(iz0 + z + o.y, N)) * N + floorMod(ix0 + x + o.x, N)) * 4];
             p[0] = static_cast<uint8_t>(std::clamp(128 - static_cast<int>(std::lround(static_cast<float>(value) * (127.0f / 32767.0f))), 1, 255));
             // A flat texel (the vast majority) skips the neighbour reads.
             if (value == 0 && at(x - 1, z) == 0.0f && at(x + 1, z) == 0.0f && at(x, z - 1) == 0.0f && at(x, z + 1) == 0.0f)
@@ -85,11 +85,12 @@ bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, i
     return any;
 }
 
-bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos)
+bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos,
+                          glm::ivec2 o)
 {
     constexpr int N = kSize;
-    const int camX = static_cast<int>(std::floor(cameraPos.x / TrailField::kCellSize));
-    const int camZ = static_cast<int>(std::floor(cameraPos.z / TrailField::kCellSize));
+    const int camX = static_cast<int>(std::floor(cameraPos.x / TrailField::kCellSize)) + o.x;   // absolute texels
+    const int camZ = static_cast<int>(std::floor(cameraPos.z / TrailField::kCellSize)) + o.y;
 
     const bool fresh = m_id == HE::UUID{} || cm.getTexture(m_id) == nullptr;
     if (fresh)
@@ -112,7 +113,7 @@ bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailFi
         m_cx = camX; m_cz = camZ; m_centred = true;
         // The whole window, from the field. Nothing near and nothing in the texture before: it already is the
         // untouched window, not worth a megabyte.
-        const bool any = fillRect(field, tex->data, m_cx - N / 2, m_cz - N / 2, N, N);
+        const bool any = fillRect(field, tex->data, m_cx - o.x - N / 2, m_cz - o.y - N / 2, N, N, o);
         if (any || m_hasContent) wrote = true;
         m_hasContent = any;
         m_version = field.version();
@@ -120,19 +121,23 @@ bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailFi
     else if (field.version() != m_version)
     {
         std::vector<std::pair<int, int>> tiles;
-        field.changedTiles(m_version, tiles);
-        const int wx0 = m_cx - N / 2, wz0 = m_cz - N / 2;
+        // A floating-origin shift translated the field and nothing else changed it since we were current: the texture
+        // is in absolute texels and already right; only what changed after the translate is written.
+        const uint64_t since = (o != m_origin && m_version == field.translatedFrom()) ? field.translatedTo() : m_version;
+        field.changedTiles(since, tiles);
+        const int wx0 = m_cx - o.x - N / 2, wz0 = m_cz - o.y - N / 2;   // the window in the field's texels
         for (const auto& [tx, tz] : tiles)
         {
             // The tile and one texel around it (its edge texels' slopes read across), clipped to the window.
             const int x0 = std::max(tx * TrailField::kTileCells - 1, wx0), x1 = std::min((tx + 1) * TrailField::kTileCells + 1, wx0 + N);
             const int z0 = std::max(tz * TrailField::kTileCells - 1, wz0), z1 = std::min((tz + 1) * TrailField::kTileCells + 1, wz0 + N);
             if (x1 <= x0 || z1 <= z0) continue;
-            if (fillRect(field, tex->data, x0, z0, x1 - x0, z1 - z0)) m_hasContent = true;
+            if (fillRect(field, tex->data, x0, z0, x1 - x0, z1 - z0, o)) m_hasContent = true;
             wrote = true;
         }
         m_version = field.version();
     }
+    m_origin = o;
     if (wrote && renderer) renderer->InvalidateTexture(m_id);
     return wrote || fresh;
 }

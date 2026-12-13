@@ -648,6 +648,13 @@ TEST_CASE("Refined terrain chunk cost probe" * doctest::skip())
 		map.update(cm, nullptr, tf, glm::vec3(30.0f, 5.0f, -2.0f));
 	});
 	time("copyWindow 512x512", [&] { std::vector<int16_t> v(512 * 512); tf.copyWindow(0, -256, 512, 512, v.data()); });
+	// A floating-origin shift over 20 trodden pages (a path through 2.5 km): what the shift frame pays for the trails.
+	TrailField many;
+	for (int i = 0; i < 20; ++i)
+		many.plowCapsule(i * 128.0f + 4.0f, 3.0f, i * 128.0f + 124.0f, 9.0f, 0.35f, 0.7f, 0.55f, 0.55f, TrailSurface::Snow);
+	std::printf("  pages %zu\n", many.pageCount());
+	int sign = 1;
+	time("TrailField::translate, 20 pages, 1000 m", [&] { many.translate(4000 * sign, 0); sign = -sign; });
 	std::filesystem::remove_all(dir);
 }
 
@@ -671,4 +678,34 @@ TEST_CASE("TrailField: translate moves every trail by whole texels, across pages
 	CHECK(f.regionVersion(-991.0f, 69.0f, -989.0f, 71.0f) == f.version());
 	f.translate(0, 0);   // nothing
 	CHECK(f.sample(10.0f - 1000.0f, 20.0f + 50.0f) == doctest::Approx(a));
+}
+
+TEST_CASE("TrailClipmap: laid out in absolute texels, so a floating-origin shift neither moves nor rewrites it")
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path() / "he_trail_clipmap_origin_test";
+	std::filesystem::create_directories(dir);
+	ContentManager cm(dir.string());
+	HE::TrailField field;
+	HE::TrailClipmap map;
+	// The world's origin at 1000 m: a print at local (10, 20) lies at absolute (1010, 20), where the material samples it.
+	glm::ivec2 o(4000, 0);
+	field.stampEllipse(10.0f, 20.0f, 0.5f, 0.5f, 0.0f, 1.0f, HE::TrailSurface::Snow);
+	CHECK(map.update(cm, nullptr, field, glm::vec3(10.0f, 5.0f, 20.0f), o));
+	const TextureAsset* tex = cm.getTexture(map.textureId());
+	REQUIRE(tex);
+	const auto px = [&](double ax, double az) {   // absolute metres
+		const int ix = static_cast<int>(std::floor(ax / 0.25)), iz = static_cast<int>(std::floor(az / 0.25));
+		const int u = ((ix % 512) + 512) % 512, v = ((iz % 512) + 512) % 512;
+		return &tex->data[(static_cast<size_t>(v) * 512 + u) * 4];
+	};
+	CHECK(px(1010.1, 20.1)[0] < 20);
+	CHECK(px(10.1, 20.1)[0] == 128);   // not at the local position (1000 m is no multiple of the 128 m window)
+	// The shift by 300 m: the field moves back by 1200 texels, the origin on by as many, the camera with them.
+	field.translate(-1200, 0);
+	o.x += 1200;
+	CHECK_FALSE(map.update(cm, nullptr, field, glm::vec3(10.0f - 300.0f, 5.0f, 20.0f), o));   // nothing to write
+	tex = cm.getTexture(map.textureId());
+	CHECK(px(1010.1, 20.1)[0] < 20);
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
 }

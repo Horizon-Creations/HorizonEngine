@@ -151,6 +151,10 @@ public:
     // were trodden into sits that far off in the coordinates the field is addressed with. Consumers see every old and
     // new page as changed.
     void   translate(int dx, int dz);
+    // The last translate as versions: the field went from `from` to `to` by it alone. A consumer laid out in absolute
+    // texels (the clipmap) that was current at `from` is current at `to` without rewriting anything.
+    uint64_t translatedFrom() const { return m_translatedFrom; }
+    uint64_t translatedTo() const { return m_translatedTo; }
 
 private:
     struct Page
@@ -174,5 +178,6 @@ private:
     bool     m_clockStarted = false;
     double   m_clock        = 0.0;
     uint64_t m_version      = 0;
+    uint64_t m_translatedFrom = ~0ull, m_translatedTo = ~0ull;
 };
 } // namespace HE

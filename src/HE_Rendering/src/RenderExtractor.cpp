@@ -2168,8 +2168,10 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			// two steps: the biases are fractions of it, so it stays close to what they were tuned with.
 			const float     step    = 0.5f * crad;
 			const float     radiusQ = std::ceil(radius / step) * step;
-			const float     along   = glm::dot(ccenter, dir);
-			const glm::vec3 anchor  = ccenter + dir * (std::round(along / step) * step - along);
+			// Snapped in ABSOLUTE coordinates (+ the floating origin, in double): a shift leaves the anchor where it was on the
+			// ground, so the kept maps stay valid across it (ShadowPageCache::begin rebases them).
+			const double    along   = double(glm::dot(ccenter, dir)) + glm::dot(out.worldOrigin, glm::dvec3(dir));
+			const glm::vec3 anchor  = ccenter + dir * float(std::round(along / step) * step - along);
 			const float     backZ   = crad + radiusQ + 0.5f * step;
 			const glm::vec3 cEye    = anchor - dir * backZ;
 			glm::mat4 cView(1.0f);
@@ -2181,7 +2183,11 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 
 			// Texel snap in clip space: shift the projection so the (fixed) world origin
 			// lands on a whole shadow texel → the texel grid is world-anchored.
-			const glm::vec2 off = HE::cascadeTexelSnapOffset(cProj * cView, kCascadeRes);
+			// The texel grid on the ABSOLUTE origin: the local origin sits at the fraction of a texel the absolute one is off it.
+			const double    texelM  = 2.0 * double(crad) / double(kCascadeRes);
+			const double    gx = glm::dot(out.worldOrigin, glm::dvec3(right)) / texelM, gy = glm::dot(out.worldOrigin, glm::dvec3(upL)) / texelM;
+			const glm::vec2 off = HE::cascadeTexelSnapOffset(cProj * cView, kCascadeRes,
+			                                                 glm::vec2(float(gx - std::floor(gx)), float(gy - std::floor(gy))));
 			cProj[3][0] += off.x;
 			cProj[3][1] += off.y;
 
@@ -2303,12 +2309,12 @@ void computeCascadeSplits(float camNear, float shadowFar, int cascadeCount,
 	}
 }
 
-glm::vec2 cascadeTexelSnapOffset(const glm::mat4& lightViewProj, float shadowMapRes)
+glm::vec2 cascadeTexelSnapOffset(const glm::mat4& lightViewProj, float shadowMapRes, glm::vec2 fraction)
 {
 	const glm::vec4 o  = lightViewProj * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f); // ortho → w = 1
 	const float halfRes = shadowMapRes * 0.5f;
 	const glm::vec2 so  = glm::vec2(o.x, o.y) * halfRes;        // origin in texels
-	return (glm::round(so) - so) / halfRes;                     // sub-texel NDC fix
+	return (glm::round(so - fraction) + fraction - so) / halfRes;   // sub-texel NDC fix
 }
 
 IRenderer::EnvironmentSettings makeWorldPreviewEnvironment(float timeOfDay, float cloudCoverage)

@@ -54,8 +54,11 @@ public:
     // all-untouched window, so the material can resolve the path from the first frame), then keeps it current:
     // a full rewrite when the camera has left the window's middle, otherwise only the tiles the field changed
     // (a dragged track costs a few tiles, not the 1 MB window). Returns true when the texture was written.
-    // `renderer` may be null (tests, tools).
-    bool update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos);
+    // `renderer` may be null (tests, tools). `originCells`: the world's floating origin in texels (the field and the camera
+    // are relative to it, the material's uv is ABSOLUTE xz / 128): the texture is laid out in absolute texels, so a shift
+    // that moved the field by the same texels (TrailField::translate) leaves it as it is.
+    bool update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos,
+                glm::ivec2 originCells = glm::ivec2(0));
 
     // The texture asset, registered untouched if it is not there yet. ContentManager::loadAsset calls this for
     // kTrailTexturePath, so a material that asks for the path before the first scene tick (the landscape's
@@ -66,11 +69,13 @@ public:
 private:
     // Recomputes the pixels of the world texels [ix0, ix0 + w) x [iz0, iz0 + h) from the field into `px` (the texture's
     // own data, edited in place: a margin of one texel is read for the slopes). Returns whether any of them is not flat.
-    bool fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h);
+    // (ix0, iz0) are the field's texels; `o` the origin in texels, which places them in the texture.
+    bool fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h, glm::ivec2 o);
 
     HE::UUID             m_id{};
     uint64_t             m_version  = ~0ull;
-    int                  m_cx = 0, m_cz = 0;       // the window's centre, texels
+    int                  m_cx = 0, m_cz = 0;       // the window's centre, absolute texels
+    glm::ivec2           m_origin{ 0 };            // the origin of the last update, texels
     bool                 m_centred = false;        // m_cx/m_cz were set (and the pixels belong to them)
     bool                 m_hasContent = false;     // the texture holds a trodden texel
 };
