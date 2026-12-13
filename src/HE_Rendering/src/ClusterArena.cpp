@@ -182,4 +182,17 @@ size_t clusterListEntries()
 	return n;
 }
 
+float clusterShadowTexels()
+{
+	static const float t = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_TEXELS");
+	                            return e && std::atof(e) > 0.0 ? float(std::atof(e)) : 0.125f; }();
+	return t;
+}
+
+float cascadeTexelsPerUnit(const glm::mat4& vp, int res)
+{
+	// clip x = dot(row 0, p) + w; the map spans clip x -1..1 over `res` texels.
+	return 0.5f * static_cast<float>(res) * glm::length(glm::vec3(vp[0][0], vp[1][0], vp[2][0]));
+}
+
 }

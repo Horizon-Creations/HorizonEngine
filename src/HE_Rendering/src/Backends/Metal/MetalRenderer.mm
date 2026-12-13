@@ -807,12 +807,14 @@ kernel void hizReduceKernel(texture2d<float, access::read>  src [[texture(0)]],
 // over the threshold and the group it was simplified from projects at or under it (ClusterMesh::selected); both are pure
 // functions of the group, so every cluster sees one answer per group and the cut is crack-free.
 struct HeClusterWork { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; };
-// lod: x pixels per unit at distance 1, y threshold in pixels, z nearest distance
+// lod: x pixels per unit at distance 1, y threshold in pixels, z nearest distance; w 1: an orthographic sun cascade, x its
+// texels per unit (the cut then follows no camera, step 15 A2)
 struct HeClusterView { float4 planes[6]; float4 camPos; float4 lod; };
 
 static float heClusterErr(float3 c, float r, float e, float scale, constant HeClusterView& v)
 {
 	if (e >= 1.0e38) return 3.0e38;   // a group never replaced (its error is FLT_MAX)
+	if (v.lod.w > 0.5) return e * scale * v.lod.x;
 	return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
 }
 
@@ -10349,11 +10351,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	}
 	// Step 15: the sun's cascades are kept from frame to frame; only what moved into them or changed under them is drawn
 	// again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md). HE_SHADOW_CACHE=0: all of them, always.
-	// shortcut: the shadow cluster cut (HE_CLUSTER_LOD=1, opt-in) follows the camera and is not tracked, so it keeps the
-	// old path; step 15 stage A2 (a cut by cascade texel size) lifts that.
-	static const bool cacheWanted = [] {
-		const char* e = std::getenv("HE_SHADOW_CACHE"); const char* clu = std::getenv("HE_CLUSTER_LOD");
-		return !(e && *e == '0') && !(clu && *clu == '1'); }();
+	// The cascades' cluster cut goes by their texels, not the camera (stage A2), so the cache holds under HE_CLUSTER_LOD too.
+	static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
 	const bool cacheOn = cacheWanted && cascades > 0 && m_shadowClearPipeline;
 	if (!cacheOn) m_shadowCache.reset();
 	else UpdateShadowCache(cmdBufPtr);
@@ -10649,11 +10648,15 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 		{
 			HE_PROFILE_SCOPE_N("Metal::ShadowGpuCull");
 			std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * gpuStride, glm::mat4(1.0f));
+			m_cluShadowTexels.assign(static_cast<size_t>(gpuViews), 0.0f);
 			for (int v = 0; v < nViews; ++v)
 				if (const int g = m_shadowViews[static_cast<size_t>(v)].gpuView; g >= 0)
 				{
-					cullVp[static_cast<size_t>(g)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
-					clips[static_cast<size_t>(g) * gpuStride] = m_shadowViews[static_cast<size_t>(v)].lightClip;
+					const ShadowView& sv = m_shadowViews[static_cast<size_t>(v)];
+					cullVp[static_cast<size_t>(g)] = sv.viewProj;
+					clips[static_cast<size_t>(g) * gpuStride] = sv.lightClip;
+					if (sv.target != m_localShadowTex)   // a sun cascade: its cut by its own texels (the whole cascade's)
+						m_cluShadowTexels[static_cast<size_t>(g)] = HE::cascadeTexelsPerUnit(m_renderWorld.shadow.cascadeViewProj[sv.layer], m_shadowSize);
 				}
 			if (void* args = EncodeInstanceCull((__bridge void*)cmdBuf, gc, cullVp, clips, gpuStride, "ShadowCull", "shadow view"))
 			{
@@ -10662,6 +10665,7 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 				// The cluster buckets' casters (step 12): every view's frustum, the camera's cut, so a surface shadows
 				// itself exactly where the camera sees it.
 				if (m_depthClusterPipeline) SelectClusters((__bridge void*)cmdBuf, m_clu.shadow, gc, cullVp, true);
+				m_cluShadowTexels.clear();   // the skinned selection's views are others
 			}
 			// A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
 			if (gpuArgs && !gc.secArgs.empty())
@@ -23505,6 +23509,8 @@ void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, c
 		views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
 		views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH),
 		                            shadow ? shadowThreshold : threshold, 1e-3f, 0.0f);
+		if (shadow && v < m_cluShadowTexels.size() && m_cluShadowTexels[v] > 0.0f)
+			views[v].lod = glm::vec4(m_cluShadowTexels[v], HE::clusterShadowTexels(), 1e-3f, 1.0f);
 	}
 	const uint32_t total = V * S.slots;
 	id<MTLComputeCommandEncoder> ce = [(__bridge id<MTLCommandBuffer>)cmdBufPtr computeCommandEncoder];

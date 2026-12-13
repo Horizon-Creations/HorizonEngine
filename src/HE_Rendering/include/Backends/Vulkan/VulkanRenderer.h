@@ -2273,6 +2273,7 @@ private:
 	// vertex buffers; false when it has none (draw it whole).
 	bool drawSkinCut(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t obj, int sectionIndex, uint32_t view);
 	int                   m_cluSceneH = 0;   // the scene's height: the selection's pixels
+	std::vector<float>    m_cluShadowTexels; // per shadow GPU view: a sun cascade's texels per unit (0: the camera's cut)
 	VkDescriptorSetLayout m_cluDSL  = VK_NULL_HANDLE;
 	VkPipelineLayout      m_cluPL   = VK_NULL_HANDLE;
 	VkPipeline            m_cluPipe = VK_NULL_HANDLE;

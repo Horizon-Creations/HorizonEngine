@@ -50,6 +50,7 @@ shared uint sTris[kMaxSections], sBase[kMaxSections], sCursor[kMaxSections];
 float clusterErr(vec3 c, float r, float e, float scale, View v)
 {
     if (e >= 1.0e38) return 3.0e38;   // a group never replaced (its error is FLT_MAX)
+    if (v.lod.w > 0.5) return e * scale * v.lod.x;   // an orthographic sun cascade: x its texels per unit (step 15 A2)
     return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
 }
 

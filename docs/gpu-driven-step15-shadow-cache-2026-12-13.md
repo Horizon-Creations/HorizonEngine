@@ -75,17 +75,27 @@ Depth blits through two framebuffers (GL 4.1 has no copy-image), rects as viewpo
 (GL rows run up). Frame time (CPU p50, GL has no GPU timer here): still 126 -> 81 ms, flying 150 -> 112 ms. Images: still
 1 px > 8, after flying 0 px, after turning 0 px.
 
+## Stage A2: the cascades' cluster cut by texels (Metal, Vulkan)
+
+A sun cascade selects its clusters by its own texels (`HE::cascadeTexelsPerUnit` of the whole cascade, threshold
+`HE::clusterShadowTexels()`, HE_CLUSTER_SHADOW_TEXELS, default 1/8 texel, the level step 12 found invisible) instead of
+the camera's distance: `HeClusterView.lod.w = 1` in `heClusterErr` / `cluster_select.comp`. The cut follows no camera, so
+the cache now stays on under HE_CLUSTER_LOD=1. Local lights keep the camera's cut. Witness: Präsi plus 25 DAG trunks
+(dead_tree_trunk_02_a) around the view, HE_GPU_CULL=1 HE_CLUSTER_LOD=1. Metal: still GPU 84.6 -> 46.8 ms (Shadow 39.4 ->
+1.6), flying 88.0 -> 59.9 ms, images still 2 px (off/off2 1), after flying 0 px. Vulkan: flying-stop 85.2 -> 44.4 ms,
+14 px > 8 (off/off2 6). Price: at 1/8 texel the cascades draw nearly the source triangles (547k over 5 views for the 25
+trunks without the cache); with the cache that is paid only where a page is drawn again.
+
 ## Not verified / limits
 
 * No landscape with relief was at hand (Catania is flat): the landscape path is checked on Präsi's ground only.
-* HE_CLUSTER_LOD=1 (opt-in): the shadow cluster cut follows the camera and is not tracked, so the cache is off under
-  that flag (`shortcut:` in EncodeShadowMap) until stage A2.
+* GPU foliage clusters (HE_FOLIAGE_DAG) still cut shadows with the camera's metric; foliage is a moving caster of the
+  final map only, redrawn where its straddlers are, so a still camera is right; a moving one redraws those jobs.
 
 ## Handoff
 
 Next steps, in order:
-1. Stage A2: camera-independent shadow LOD (cluster cut by cascade texel size, foliage level per cascade from a
-   cascade-constant distance), then nothing camera-dependent is left in the static map.
+1. (done) Stage A2 for mesh clusters. Not done: foliage levels per cascade (foliage stays a final-map mover instead).
 2. (done) Vulkan port.
 3. (done) GL 4.1.
 4. PC backends (D3D11/D3D12/GL 4.5) and Vulkan with validation on a real driver: Hive step 20, running on NN-WS03.

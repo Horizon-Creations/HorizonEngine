@@ -1,5 +1,6 @@
 #include "doctest.h"
 #include <HorizonRendering/ShadowCache.h>
+#include <HorizonRendering/ClusterArena.h>
 #include <glm/gtc/matrix_transform.hpp>
 
 using HE::ShadowPageCache;
@@ -135,4 +136,13 @@ TEST_CASE("shadow cache: a whole final map keeps the static map's move")
     CHECK(k.shiftX == -16);
     REQUIRE(k.staticRects.size() == 1);   // only the uncovered band
     CHECK(k.staticRects[0].x0 == 896);
+}
+
+TEST_CASE("a sun cascade cuts its clusters by its own texels, whatever the light's direction")
+{
+    // 20 units across at 2048 texels: 102.4 texels per unit, also after the light turns.
+    const glm::mat4 proj = glm::ortho(-10.0f, 10.0f, -10.0f, 10.0f, 0.1f, 100.0f);
+    CHECK(HE::cascadeTexelsPerUnit(proj, 2048) == doctest::Approx(102.4f));
+    const glm::mat4 turned = proj * glm::lookAt(glm::vec3(3.0f, 9.0f, -4.0f), glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    CHECK(HE::cascadeTexelsPerUnit(turned, 2048) == doctest::Approx(102.4f));
 }

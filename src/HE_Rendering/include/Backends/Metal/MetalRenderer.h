@@ -1041,6 +1041,7 @@ private:
 	void* m_depthClusterPipeline    = nullptr;  // vertexDepthCluster, the Hi-Z occluders
 	void* m_ssaoPosClusterPipeline  = nullptr;  // ssaoPosVertexCluster, the AO pre-pass
 	void* m_giGBufClusterPipeline   = nullptr;  // giGBufVertexCluster, the GI shadows' pre-pass
+	std::vector<float> m_cluShadowTexels;     // per shadow GPU view: a sun cascade's texels per unit (0: the camera's cut)
 	int   m_cluSceneW = 0, m_cluSceneH = 0;    // the frame's scene size: the selection's pixels, whichever pass asks first
 	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
 	// The camera's selection, once a walk (the first camera pass that draws clusters asks): the camera's frustum.

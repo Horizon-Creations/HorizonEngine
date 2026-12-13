@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <glm/glm.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -68,5 +69,10 @@ struct HE_RENDERING_API ClusterTables
 
 // HE_CLUSTER_LIST_ENTRIES, else 1M: the list size per view (the overflow witness shrinks it).
 HE_RENDERING_API size_t clusterListEntries();
+// Step 15 A2: a sun cascade cuts its clusters by its own texels, so its cut follows no camera and a kept cascade stays
+// valid. HE_CLUSTER_SHADOW_TEXELS, else 1/8 texel (step 12 found coarser visible); texels per world unit of an
+// orthographic cascade `vp` (GL clip) drawn at `res`.
+HE_RENDERING_API float clusterShadowTexels();
+HE_RENDERING_API float cascadeTexelsPerUnit(const glm::mat4& vp, int res);
 
 }

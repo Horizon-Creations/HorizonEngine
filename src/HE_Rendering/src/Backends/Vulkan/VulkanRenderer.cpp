@@ -11521,11 +11521,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
 
     // Step 15: the sun's cascades are kept from frame to frame; only what moved into them or changed under them is drawn
     // again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md; Metal's scheme). HE_SHADOW_CACHE=0: all of
-    // them, always. shortcut: the shadow cluster cut (HE_CLUSTER_LOD=1, opt-in) follows the camera and is not tracked, so
-    // it keeps the old path until step 15 stage A2.
-    static const bool cacheWanted = [] {
-        const char* e = std::getenv("HE_SHADOW_CACHE"); const char* clu = std::getenv("HE_CLUSTER_LOD");
-        return !(e && *e == '0') && !(clu && *clu == '1'); }();
+    // them, always. The cascades' cluster cut goes by their texels (stage A2), so it holds under HE_CLUSTER_LOD too.
+    static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
     const bool cacheOn = cacheWanted && nCascades > 0 && m_shadowLoadPass && m_shadowStaticImage && m_shadowScratchImage;
     if (!cacheOn) m_shadowCache.reset();
     else updateShadowCache(cmd, ground);
@@ -11697,15 +11694,20 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     {
         HE_PROFILE_SCOPE_N("Vk::ShadowGpuCull");
         std::vector<glm::mat4> cullVp(static_cast<size_t>(gpuViews)), clips(static_cast<size_t>(gpuViews) * 2, glm::mat4(1.0f));
+        m_cluShadowTexels.assign(static_cast<size_t>(gpuViews), 0.0f);
         for (int v = 0; v < nViews; ++v)
             if (const int g = gpuViewOf[static_cast<size_t>(v)]; g >= 0)
             {
                 cullVp[static_cast<size_t>(g)]    = m_shadowViews[static_cast<size_t>(v)].viewProj;
                 clips[static_cast<size_t>(g) * 2] = HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj;
+                if (v < nCsmViews)   // a sun cascade cuts its clusters by its own texels (the whole cascade's)
+                    m_cluShadowTexels[static_cast<size_t>(g)] = HE::cascadeTexelsPerUnit(csm.cascadeViewProj[kinds[static_cast<size_t>(v)].layer],
+                                                                                          static_cast<int>(m_shadowSize));
             }
         // Step 12: the cluster buckets' casters, every view's frustum with the camera's cut (a surface shadows itself where
         // the camera sees it); before the cull, which then writes their fixed slots.
         selectClusters(cmd, m_clu.shadow, gc, cullVp, true);
+        m_cluShadowTexels.clear();   // the skinned selection's views are others
         gpuDrawn = encodeInstanceCull(cmd, gc, cullVp, clips, "shadow view");
         // A masked section mesh: per view, an entry per section over its bucket's list, the count copied after the cull.
         if (gpuDrawn && !gc.secArgs.empty())
@@ -12877,6 +12879,8 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
         views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
         views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH),
                                     shadow ? shadowThreshold : threshold, 1e-3f, 0.0f);
+        if (shadow && v < m_cluShadowTexels.size() && m_cluShadowTexels[v] > 0.0f)   // a sun cascade: its own texels (step 15 A2)
+            views[v].lod = glm::vec4(m_cluShadowTexels[v], HE::clusterShadowTexels(), 1e-3f, 1.0f);
     }
     // The draws and the pool are written by the GPU only (every draw each frame).
     if (!uploadGiBuffer(S.cmds[f], nullptr, cmdBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, cmdBytes)
