@@ -2,6 +2,9 @@
 #include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/ClusterArena.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
 
 using HE::ShadowPageCache;
 
@@ -119,6 +122,78 @@ TEST_CASE("shadow cache: a moving caster redraws the final map, not the static o
     REQUIRE(k.staticRects.size() == 1); // only the static caster's
     CHECK(k.staticRects[0].x0 == 128);
     CHECK(k.staticPages == 2);          // rows 384..640: two pages of one column
+}
+
+TEST_CASE("shadow cache: a backend's copies and draws, rows down and rows up")
+{
+    ShadowPageCache c;
+    c.begin(sun(), 1024, 1); c.finish();
+    ShadowPageCache::Move m;
+    CHECK_FALSE(c.keptMove(0, false, m));   // not moved
+    c.begin(sun(1.0f, 0.0f), 1024, 1);      // 1 m right = 16 texels: the old map moves 16 texels left, from 16 to 0
+    c.mark(box({ -20.0f, 0.0f, 0.0f }, 0.5f));
+    c.finish();
+    REQUIRE(c.keptMove(0, false, m));
+    CHECK(m.sx == 16); CHECK(m.dx == 0); CHECK(m.w == 1008);
+    CHECK(m.sy == 0); CHECK(m.dy == 0); CHECK(m.h == 1024);
+    // 1 m along z moves it by rows; GL's rows run the other way, so the same move reads mirrored there.
+    ShadowPageCache r;
+    r.begin(sun(), 1024, 1); r.finish();
+    r.begin(sun(0.0f, 1.0f), 1024, 1); r.finish();
+    const int shy = r.cascade(0).shiftY;
+    REQUIRE(std::abs(shy) == 16);
+    REQUIRE(r.keptMove(0, false, m));
+    CHECK(m.dy - m.sy == shy); CHECK(m.h == 1008); CHECK(std::min(m.sy, m.dy) == 0); CHECK(m.w == 1024);
+    REQUIRE(r.keptMove(0, true, m));
+    CHECK(m.dy - m.sy == -shy); CHECK(m.h == 1008); CHECK(std::min(m.sy, m.dy) == 0);
+    // The static casters draw first, then the final map: the same rect in each row order.
+    struct V { int pass; ShadowPageCache::Rect r; bool whole; };
+    auto views = [](const ShadowPageCache& cache, bool yUp) {
+        std::vector<V> out;
+        cache.forEachView(0, yUp, [&](int pass, const ShadowPageCache::Rect& r, bool whole) { out.push_back({ pass, r, whole }); });
+        return out;
+    };
+    const std::vector<V> down = views(c, false), up = views(c, true);
+    REQUIRE(down.size() == up.size());
+    REQUIRE(down.size() >= 2);
+    bool seenFinal = false;
+    for (size_t i = 0; i < down.size(); ++i)
+    {
+        CHECK(down[i].pass == up[i].pass);
+        if (down[i].pass == 2) seenFinal = true;
+        else CHECK_FALSE(seenFinal);   // pass 1 before pass 2
+        CHECK_FALSE(down[i].whole);
+        CHECK(up[i].r.y0 == 1024 - down[i].r.y1);
+        CHECK(up[i].r.y1 == 1024 - down[i].r.y0);
+        CHECK(up[i].r.x0 == down[i].r.x0);
+    }
+    // A cascade drawn whole: one whole view per pass, and no move.
+    c.begin(sun(1.0f, 0.0f), 1024, 2); c.finish();
+    const std::vector<V> whole = views(c, false);
+    REQUIRE(whole.size() == 2);
+    CHECK((whole[0].pass == 1 && whole[0].whole));
+    CHECK((whole[1].pass == 2 && whole[1].whole));
+    CHECK_FALSE(c.keptMove(0, false, m));
+}
+
+TEST_CASE("shadow cache: a backend without partial depth copies draws a cascade whole, or keeps it")
+{
+    ShadowPageCache c;
+    c.begin(sun(), 1024, 1); c.finish(false);
+    c.begin(sun(1.0f, 0.0f), 1024, 1);   // moved by 16 texels, and a caster appeared
+    c.mark(box({ -20.0f, 0.0f, 0.0f }, 0.5f));
+    c.finish(false);
+    const ShadowPageCache::Cascade& k = c.cascade(0);
+    CHECK((k.full && k.fullStatic));
+    CHECK((k.rects.empty() && k.staticRects.empty()));
+    CHECK((k.shiftX == 0 && k.shiftY == 0));
+    CHECK(k.pages == 64);                // 1024 / 128 squared
+    ShadowPageCache::Move m;
+    CHECK_FALSE(c.keptMove(0, false, m));
+    c.begin(sun(1.0f, 0.0f), 1024, 1);   // nothing moved, nothing changed: the kept maps stand
+    c.finish(false);
+    CHECK_FALSE(c.cascade(0).render);
+    CHECK(c.pagesDrawn() == 0);
 }
 
 TEST_CASE("shadow cache: a whole final map keeps the static map's move")

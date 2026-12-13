@@ -11384,19 +11384,15 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
 
     // The kept maps follow their cascades: what stays in view moves by whole texels (through the scratch layer), what
     // came into view is among the rects drawn next. A whole map drawn again needs no move.
-    const int res = static_cast<int>(m_shadowSize);
     for (int c = 0; c < m_shadowCache.cascades(); ++c)
     {
-        const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
-        if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) continue;
-        const int sx0 = std::max(0, -k.shiftX), sy0 = std::max(0, -k.shiftY);
-        const int w = res - std::abs(k.shiftX), h = res - std::abs(k.shiftY);
-        const int dx = sx0 + k.shiftX, dy = sy0 + k.shiftY;
+        HE::ShadowPageCache::Move mv;
+        if (!m_shadowCache.keptMove(c, /*yUp=*/false, mv)) continue;
         for (VkImage map : { m_shadowStaticImage, m_shadowImage })
         {
-            if (map == m_shadowImage && k.full) continue;
-            copyShadowRect(cmd, map, static_cast<uint32_t>(c), m_shadowScratchImage, 0, sx0, sy0, dx, dy, w, h);
-            copyShadowRect(cmd, m_shadowScratchImage, 0, map, static_cast<uint32_t>(c), dx, dy, dx, dy, w, h);
+            if (map == m_shadowImage && m_shadowCache.cascade(c).full) continue;
+            copyShadowRect(cmd, map, static_cast<uint32_t>(c), m_shadowScratchImage, 0, mv.sx, mv.sy, mv.dx, mv.dy, mv.w, mv.h);
+            copyShadowRect(cmd, m_shadowScratchImage, 0, map, static_cast<uint32_t>(c), mv.dx, mv.dy, mv.dx, mv.dy, mv.w, mv.h);
         }
     }
     static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
@@ -11543,11 +11539,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     for (int c = 0; c < nCascades; ++c)
     {
         if (!cacheOn) { kinds.push_back({ c, 0, wholeCsm, false }); continue; }
-        const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
-        if (k.fullStatic) kinds.push_back({ c, 1, wholeCsm, false });
-        else for (const HE::ShadowPageCache::Rect& r : k.staticRects) kinds.push_back({ c, 1, rectArea(r), true });
-        if (k.full) kinds.push_back({ c, 2, wholeCsm, false });
-        else for (const HE::ShadowPageCache::Rect& r : k.rects) kinds.push_back({ c, 2, rectArea(r), true });
+        m_shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect& r, bool whole)
+                                  { kinds.push_back({ c, pass, whole ? wholeCsm : rectArea(r), !whole }); });
     }
     const int nCsmViews = static_cast<int>(kinds.size());
     for (int l = 0; l < nLocalViews; ++l) kinds.push_back({ l, 0, VkRect2D{ { 0, 0 }, { kLocalShadowSize, kLocalShadowSize } }, false });
