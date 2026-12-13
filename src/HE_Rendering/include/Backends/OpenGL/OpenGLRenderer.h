@@ -8,6 +8,7 @@
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
@@ -824,6 +825,22 @@ private:
 	// before any layer is drawn, the layers side by side (DrawScene's shadow branch).
 	std::vector<ShadowViewCpu> m_shadowViews;
 	void CreateShadowResources();
+	// Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; Metal's and Vulkan's
+	// scheme): the static casters' own array, a one-layer scratch for moving a kept map (a blit may not overlap itself),
+	// two framebuffers for the depth blits, what changed (m_shadowCache). Created on first use at the cascades' size.
+	unsigned int m_shadowStaticTex  = 0;
+	unsigned int m_shadowScratchTex = 0;
+	unsigned int m_shadowCopyFBO[2] = { 0, 0 };   // read, draw
+	int          m_shadowCacheSize  = 0;          // what the two textures above were made for
+	HE::ShadowPageCache m_shadowCache;
+	uint64_t     m_shadowCacheEpoch = 0;          // changes that redraw them all (mesh, material, texture)
+	uint64_t     m_shadowCacheTiles = 0;          // the landscape's uploads/table changes last frame
+	glm::vec3    m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
+	bool UpdateShadowCache();   // false: the cache cannot run (textures), draw every cascade whole
+	// A rect of one depth layer into another, in GL window rows (y up); leaves m_shadowFBO bound.
+	void CopyShadowRect(unsigned int src, int srcLayer, unsigned int dst, int dstLayer, int sx, int sy, int dx, int dy, int w, int h);
 
 	// ── Procedural skybox (drawn into the HDR target behind the scene) ───────
 	unsigned int m_skyProgram     = 0;

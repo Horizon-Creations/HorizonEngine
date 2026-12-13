@@ -5575,7 +5575,7 @@ void VulkanRenderer::createShadowImages()
         vkBindImageMemory(m_device, img, mem, 0);
     };
     makeImage(static_cast<uint32_t>(kCsmCascades), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-              | VK_IMAGE_USAGE_TRANSFER_DST_BIT, m_shadowStaticImage, m_shadowStaticMemory, "shadow static image");
+              | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,   // SAMPLED: it rests in SHADER_READ_ONLY like the cascades m_shadowStaticImage, m_shadowStaticMemory, "shadow static image");
     makeImage(1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, m_shadowScratchImage, m_shadowScratchMemory,
               "shadow scratch image");
     for (int c = 0; c < kCsmCascades; ++c)
@@ -12091,7 +12091,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         }
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
-        if (vi < m_landscapeShadowFrames.size())
+        if (kind.pass != 1 && vi < m_landscapeShadowFrames.size())   // a static pass: no frame was made for it (the ground moves)
         {
             // The ground's own caster bias in the sun's cascades (FarOriginPrecision.h), as a shift of the cascade's clip depth
             // (an orthographic cascade's depth is linear: the same shift everywhere, whatever the map's format). Four times

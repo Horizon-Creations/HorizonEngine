@@ -10601,6 +10601,8 @@ bool OpenGLRenderer::ResolveMaterialParams(const HE::UUID& materialId,
 
 void OpenGLRenderer::InvalidateMaterial(const HE::UUID& materialId)
 {
+	++m_shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
+	m_shadowWpo.erase(materialId);
 	// Defer the actual glDelete to DrawScene, where the GL context is current.
 	if (materialId != HE::UUID{})
 		m_pendingMaterialInvalidations.push_back(materialId);
@@ -10608,6 +10610,7 @@ void OpenGLRenderer::InvalidateMaterial(const HE::UUID& materialId)
 
 void OpenGLRenderer::InvalidateMesh(const HE::UUID& meshId)
 {
+	++m_shadowCacheEpoch;
 	// Defer glDelete* to DrawScene where the GL context is guaranteed current.
 	if (meshId != HE::UUID{})
 		m_pendingMeshInvalidations.push_back(meshId);
@@ -10615,6 +10618,7 @@ void OpenGLRenderer::InvalidateMesh(const HE::UUID& meshId)
 
 void OpenGLRenderer::InvalidateTexture(const HE::UUID& textureId)
 {
+	++m_shadowCacheEpoch;   // a cut-out's mask texture
 	// Same deferral — the graph-texture cache is keyed by "hi:lo" for UUIDs.
 	if (textureId != HE::UUID{})
 		m_pendingTexInvalidations.push_back(textureId);
@@ -12267,6 +12271,11 @@ void OpenGLRenderer::Shutdown()
 	if (m_fsVAO)          { glDeleteVertexArrays(1, &m_fsVAO);  m_fsVAO = 0; }
 	if (m_shadowFBO)      { glDeleteFramebuffers(1, &m_shadowFBO);   m_shadowFBO = 0; }
 	if (m_shadowDepthTex) { glDeleteTextures(1, &m_shadowDepthTex);  m_shadowDepthTex = 0; }
+	if (m_shadowStaticTex)  { glDeleteTextures(1, &m_shadowStaticTex);  m_shadowStaticTex = 0; }
+	if (m_shadowScratchTex) { glDeleteTextures(1, &m_shadowScratchTex); m_shadowScratchTex = 0; }
+	if (m_shadowCopyFBO[0]) { glDeleteFramebuffers(2, m_shadowCopyFBO); m_shadowCopyFBO[0] = m_shadowCopyFBO[1] = 0; }
+	m_shadowCacheSize = 0;
+	m_shadowCache.reset();
 	if (m_localShadowDepthTex) { glDeleteTextures(1, &m_localShadowDepthTex); m_localShadowDepthTex = 0; }
 	if (m_moonTex)        { glDeleteTextures(1, &m_moonTex);         m_moonTex = 0; }
 	if (m_noiseTex)       { glDeleteTextures(1, &m_noiseTex);        m_noiseTex = 0; }
@@ -12992,6 +13001,122 @@ void OpenGLRenderer::BindSceneLighting(const SceneLightingLocs& L, const SceneSh
 // landscape's own program. The target has no colour attachment, so only the depth is kept (the fixed blend's fragment stage runs for
 // nothing; a vertex-only program would save it). HE_LANDSCAPE_PASSES=0 leaves the ground out (the witnesses' A/B switch), the tiles
 // the provider hands over are still taken.
+void OpenGLRenderer::CopyShadowRect(unsigned int src, int srcLayer, unsigned int dst, int dstLayer, int sx, int sy, int dx, int dy,
+                                    int w, int h)
+{
+	if (w > 0 && h > 0)
+	{
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, m_shadowCopyFBO[0]);
+		glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, src, 0, srcLayer);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_shadowCopyFBO[1]);
+		glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, dst, 0, dstLayer);
+		glBlitFramebuffer(sx, sy, sx + w, sy + h, dx, dy, dx + w, dy + h, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, m_shadowFBO);
+}
+
+// Step 15: what of the kept sun cascades changes this frame (ShadowPageCache), and the kept maps moved along with their
+// cascades (Metal's UpdateShadowCache, the same rules; GL 4.1 has no copy-image, so depth blits). There is no GPU foliage
+// here: plants are mesh objects, tracked with the rest. The boxes drawn anew every frame are the skinned casters and the
+// Masked casters whose material sways in the shadow, at this frame's and last frame's place; the tile landscape is a moving
+// caster drawn whole when the camera moved or a tile changed. Expects m_shadowFBO bound, scissor off.
+bool OpenGLRenderer::UpdateShadowCache()
+{
+	HE_PROFILE_SCOPE_N("GL::ShadowCache");
+	if (m_shadowCacheSize != m_shadowSize)
+	{
+		auto layerArray = [this](unsigned int& tex, int layers)
+		{
+			if (!tex) glGenTextures(1, &tex);
+			glBindTexture(GL_TEXTURE_2D_ARRAY, tex);
+			glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24, m_shadowSize, m_shadowSize, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+			glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+			glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		};
+		layerArray(m_shadowStaticTex, kGLCsmCascades);
+		layerArray(m_shadowScratchTex, 1);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+		if (!m_shadowCopyFBO[0])
+		{
+			glGenFramebuffers(2, m_shadowCopyFBO);
+			for (unsigned int fb : m_shadowCopyFBO)
+			{
+				glBindFramebuffer(GL_FRAMEBUFFER, fb);
+				glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, m_shadowScratchTex, 0, 0);
+				glDrawBuffer(GL_NONE);
+				glReadBuffer(GL_NONE);
+			}
+			glBindFramebuffer(GL_FRAMEBUFFER, m_shadowFBO);
+		}
+		m_shadowCacheSize = m_shadowSize;
+		m_shadowCache.reset();
+	}
+	if (!m_shadowStaticTex || !m_shadowScratchTex || !m_shadowCopyFBO[0]) return false;
+
+	uint64_t epoch = 1469598103934665603ull;
+	auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+	fold(static_cast<uint64_t>(m_shadowSize)); fold(m_shadowDepthTex); fold(m_shadowCacheEpoch);
+	fold(reinterpret_cast<uintptr_t>(m_world));
+	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
+	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch);
+	m_shadowCache.trackObjects(m_renderWorld.objects);
+	const glm::vec3 cam = m_renderWorld.camera.position;
+	const bool moved = cam != m_shadowCacheCam;
+	m_shadowCacheCam = cam;
+
+	std::vector<std::pair<HE::AABB, bool>> movers;   // box, also in the static map
+	for (const SkinnedRenderObject& so : m_renderWorld.skinnedObjects)
+		if (so.castsShadow)
+		{
+			const GpuSkeletalMesh* sm = ResolveSkeletalMesh(so.meshAssetId);
+			movers.push_back({ sm ? HE::posedSkinBounds(sm->localBounds, so.boneMatrices, so.transform) : HE::AABB{}, false });
+		}
+	for (const RenderObject& o : m_renderWorld.objects)
+	{
+		if (!o.castsShadow || !o.maskedShadow || o.materialAssetId == HE::UUID{}) continue;
+		auto [it, fresh] = m_shadowWpo.try_emplace(o.materialAssetId, false);
+		if (fresh) { uint64_t key = 0; std::string frag, vert; it->second = resolveMaterialShaderGB(o.materialAssetId, key, frag, vert) && !vert.empty(); }
+		if (it->second) movers.push_back({ o.worldBounds, true });
+	}
+	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
+	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
+	m_shadowMovers.swap(movers);
+	if (m_landscapeProvider && !m_landscapeFailed)
+	{
+		uint64_t tiles = 0;
+		if (m_landscape.ready()) { const OpenGLLandscape::Stats& ls = m_landscape.stats(); tiles = ls.uploads + ls.tableUpdates * 7919u; }
+		if (moved || tiles != m_shadowCacheTiles) { HE::AABB everywhere; m_shadowCache.mark(everywhere, /*staticToo=*/false); }
+		m_shadowCacheTiles = tiles;
+	}
+	m_shadowCache.finish();
+
+	// The kept maps follow their cascades by whole texels, through the scratch layer. The cache's rows run down from the
+	// top, GL's up from the bottom: its shiftY is -shiftY here.
+	const int res = m_shadowSize;
+	for (int c = 0; c < m_shadowCache.cascades(); ++c)
+	{
+		const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+		if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) continue;
+		const int shx = k.shiftX, shy = -k.shiftY;
+		const int sx0 = std::max(0, -shx), sy0 = std::max(0, -shy);
+		const int w = res - std::abs(shx), h = res - std::abs(shy);
+		const int dx = sx0 + shx, dy = sy0 + shy;
+		for (unsigned int map : { m_shadowStaticTex, m_shadowDepthTex })
+		{
+			if (map == m_shadowDepthTex && k.full) continue;
+			CopyShadowRect(map, c, m_shadowScratchTex, 0, sx0, sy0, dx, dy, w, h);
+			CopyShadowRect(m_shadowScratchTex, 0, map, c, dx, dy, dx, dy, w, h);
+		}
+	}
+	static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+	static uint64_t frames = 0;
+	if (log && (frames++ % 60 == 0 || m_shadowCache.pagesDrawn() > 0))
+		HE_LOG_INFO(RHI, "OpenGLRenderer: shadow cache frame %llu: %u pages drawn, shift %d,%d",
+		            static_cast<unsigned long long>(frames), m_shadowCache.pagesDrawn(),
+		            m_shadowCache.cascade(0).shiftX, m_shadowCache.cascade(0).shiftY);
+	return true;
+}
+
 void OpenGLRenderer::DrawLandscapeDepth(const glm::mat4& viewProj)
 {
 	if (!m_landscapeProvider || m_landscapeFailed) return;
@@ -13814,7 +13939,30 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			// backend's EncodeShadowMap. HE_MTL_PARALLEL_SHADOW=0 prepares them one by one.
 			const int    nCasc  = shadows ? std::clamp(m_renderWorld.shadow.cascadeCount, 1, kGLCsmCascades) : 0;
 			const int    nLoc   = localShadows ? nLocalLayers : 0;
-			const size_t nViews = static_cast<size_t>(nCasc + nLoc);
+			// Step 15: the sun's cascades are kept from frame to frame, only what moved into them or changed under them is
+			// drawn again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md). HE_SHADOW_CACHE=0: all of them,
+			// always. A view: per cascade the whole layer, or a kept cascade's passes (1: its static casters into
+			// m_shadowStaticTex, 2: that copied in, then its moving casters over it), each over the whole layer or one rect
+			// (GL rows, y up); then the local layers.
+			static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+			const bool cacheOn = cacheWanted && nCasc > 0 && UpdateShadowCache();
+			if (!cacheOn) m_shadowCache.reset();
+			struct ViewKind { int layer; int pass; int x, y, w, h; bool keep; };
+			std::vector<ViewKind> kinds;
+			for (int c = 0; c < nCasc; ++c)
+			{
+				if (!cacheOn) { kinds.push_back({ c, 0, 0, 0, m_shadowSize, m_shadowSize, false }); continue; }
+				const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+				auto add = [&](int pass, const HE::ShadowPageCache::Rect& r) {
+					kinds.push_back({ c, pass, r.x0, m_shadowSize - r.y1, r.x1 - r.x0, r.y1 - r.y0, true }); };
+				if (k.fullStatic) kinds.push_back({ c, 1, 0, 0, m_shadowSize, m_shadowSize, false });
+				else for (const HE::ShadowPageCache::Rect& r : k.staticRects) add(1, r);
+				if (k.full) kinds.push_back({ c, 2, 0, 0, m_shadowSize, m_shadowSize, false });
+				else for (const HE::ShadowPageCache::Rect& r : k.rects) add(2, r);
+			}
+			const int nCsmViews = static_cast<int>(kinds.size());
+			for (int l = 0; l < nLoc; ++l) kinds.push_back({ l, 0, 0, 0, m_localShadowSize, m_localShadowSize, false });
+			const size_t nViews = kinds.size();
 			if (m_shadowViews.size() < nViews) m_shadowViews.resize(nViews);
 			// Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a
 			// twig card casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
@@ -13828,10 +13976,14 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			for (size_t v = 0; v < nViews; ++v)
 			{
 				ShadowViewCpu& sv = m_shadowViews[v];
-				const bool csm = v < static_cast<size_t>(nCasc);
-				const int  l   = csm ? static_cast<int>(v) : static_cast<int>(v) - nCasc;
-				sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[l] : m_renderWorld.shadow.localViewProj[l];
-				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
+				const ViewKind& kd = kinds[v];
+				const bool csm = v < static_cast<size_t>(nCsmViews);
+				sv.viewProj = csm ? m_renderWorld.shadow.cascadeViewProj[kd.layer] : m_renderWorld.shadow.localViewProj[kd.layer];
+				if (kd.keep)   // one rect of a kept cascade: culled and drawn narrowed to it (the cache's rows run down)
+					sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, m_shadowSize,
+					                  HE::ShadowPageCache::Rect{ kd.x, m_shadowSize - kd.y - kd.h, kd.x + kd.w, m_shadowSize - kd.y });
+				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[kd.layer];
+				sv.casters  = kd.pass != 2;
 				sv.batches.maskedApart = maskedApart;
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
@@ -13854,6 +14006,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 					if (!cut.empty())
 						mm.prog = GetOrBuildMaterialProgram(key ^ 0x5AD03A5C5AD03A5CULL, cut, vert, nullptr,
 						                                    /*gbuffer=*/true, /*instanced=*/true);
+					if (!cut.empty() && !mm.prog) ++m_shadowCacheEpoch;   // cast solid meanwhile: the kept cascades are drawn again
 				}
 				if (!mm.prog) return mm;
 				mm.hasOverride = ResolveMaterialTexture(id, mm.tex0);
@@ -13960,8 +14113,11 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
+				const ViewKind& kd = kinds[static_cast<size_t>(&sv - m_shadowViews.data())];
 				glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, target, 0, layer);
-				glClear(GL_DEPTH_BUFFER_BIT);
+				glViewport(kd.x, kd.y, kd.w, kd.h);
+				if (kd.keep) { glEnable(GL_SCISSOR_TEST); glScissor(kd.x, kd.y, kd.w, kd.h); }
+				if (kd.pass != 2) glClear(GL_DEPTH_BUFFER_BIT);   // a moving-caster pass draws over the static casters copied in
 				// Same-mesh runs → one instanced draw each. A run of one keeps the
 				// plain depth program (no instance upload for a single caster).
 				const RenderSorter::DepthBatchList& batches = sv.batches;
@@ -14019,8 +14175,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				for (const uint32_t idx : batches.masked) drawMasked(m_renderWorld.objects[idx], vp);
 #endif
 				// Skinned meshes (step 9), culled per view by the pose's box (HE::posedSkinBounds); a local light's own entity
-				// casts nothing into its layers, as for the meshes above.
-				if (m_skinDepthProgram && !m_renderWorld.skinnedObjects.empty())
+				// casts nothing into its layers, as for the meshes above. They and the ground are a kept cascade's moving casters.
+				if (kd.pass != 1 && m_skinDepthProgram && !m_renderWorld.skinnedObjects.empty())
 				{
 					const Frustum fr = Frustum::fromViewProj(vp);
 					glUseProgram(m_skinDepthProgram);
@@ -14045,23 +14201,27 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// Metal and Vulkan (FarOriginPrecision.h: the ground otherwise stripes itself with its own shadow far out); a local
 				// light's layer is a perspective depth and keeps the plain offset.
 				const bool sunCascade = target == m_shadowDepthTex;
-				if (sunCascade) glPolygonOffset(2.0f, HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, layer));
-				DrawLandscapeDepth(vp);
-				if (sunCascade) glPolygonOffset(2.0f, 4.0f);   // back to the meshes' offset for the next layer
+				if (kd.pass != 1)
+				{
+					if (sunCascade) glPolygonOffset(2.0f, HE::landscapeCasterDepthBias(m_shadowSettings.slopeBias, layer));
+					DrawLandscapeDepth(vp);
+					if (sunCascade) glPolygonOffset(2.0f, 4.0f);   // back to the meshes' offset for the next layer
+				}
+				if (kd.keep) glDisable(GL_SCISSOR_TEST);
 			};
 
-			if (shadows)
+			for (size_t v = 0; v < static_cast<size_t>(nCsmViews); )
 			{
-				const int cascades = std::clamp(m_renderWorld.shadow.cascadeCount, 1, kGLCsmCascades);
-				for (int c = 0; c < cascades; ++c)
-					renderDepthLayer(m_shadowDepthTex, c, m_shadowViews[static_cast<size_t>(c)]);
+				const int c = kinds[v].layer;
+				for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass != 2; ++v)
+					renderDepthLayer(kinds[v].pass == 1 ? m_shadowStaticTex : m_shadowDepthTex, c, m_shadowViews[v]);
+				const size_t firstFinal = v;
+				for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 2; ++v)   // the static casters, as kept
+					CopyShadowRect(m_shadowStaticTex, c, m_shadowDepthTex, c, kinds[v].x, kinds[v].y, kinds[v].x, kinds[v].y, kinds[v].w, kinds[v].h);
+				for (size_t w = firstFinal; w < v; ++w) renderDepthLayer(m_shadowDepthTex, c, m_shadowViews[w]);
 			}
-			if (localShadows)
-			{
-				glViewport(0, 0, m_localShadowSize, m_localShadowSize);
-				for (int v = 0; v < nLocalLayers; ++v)
-					renderDepthLayer(m_localShadowDepthTex, v, m_shadowViews[static_cast<size_t>(nCasc + v)]);
-			}
+			for (int v = 0; v < nLoc; ++v)
+				renderDepthLayer(m_localShadowDepthTex, v, m_shadowViews[static_cast<size_t>(nCsmViews + v)]);
 			glDisable(GL_POLYGON_OFFSET_FILL);
 			glBindFramebuffer(GL_FRAMEBUFFER, prevFBO);
 			glViewport(0, 0, pw, ph);
