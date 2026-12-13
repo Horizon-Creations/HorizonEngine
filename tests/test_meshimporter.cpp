@@ -4,6 +4,7 @@
 #include "ImporterCommon.h"
 #include "AutoLod.h"
 #include <ContentManager/Assets.h>
+#include <ContentManager/HAsset.h>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -444,6 +445,41 @@ TEST_CASE("importOutputsUpToDate stays true for a glTF without a material")
 	// A missing primary is still out of date, of course.
 	fs::remove(primary, ec);
 	CHECK_FALSE(Importer::importOutputsUpToDate(source, contentRoot, primary));
+
+	he_test::removeAllQuiet(dir);
+}
+
+// Cluster LOD is on by default for a mesh whose materials are all opaque (the import builds its DAG into the asset),
+// and off for one with a cut-out material: the Static Mesh tab's switch changes it later.
+TEST_CASE("MeshImporter builds the cluster DAG of an opaque mesh, not of a cut-out one")
+{
+	const fs::path dir = fs::temp_directory_path() / "he_test_clusters_gltf";
+	he_test::removeAllQuiet(dir);
+	REQUIRE(writeTexturedGltf(dir));
+	const fs::path contentRoot = dir / "Content";
+	std::error_code ec;
+	fs::create_directories(contentRoot, ec);
+
+	auto opaque = MeshImporter::import(dir / "textured.gltf", contentRoot, "Imported");
+	REQUIRE(opaque != nullptr);
+	CHECK_FALSE(opaque->materialPath.empty());
+	CHECK_FALSE(opaque->clusters.empty());
+	std::vector<uint8_t> onDisk;
+	CHECK(Importer::readAssetChunk(contentRoot / opaque->path, HAsset::CHUNK_CLOD, onDisk));
+
+	// The same file with a cut-out material: no DAG, and a re-import drops the old one.
+	std::ifstream in(dir / "textured.gltf");
+	std::stringstream ss; ss << in.rdbuf(); in.close();
+	std::string json = ss.str();
+	const std::string from = R"("materials": [ {)";
+	REQUIRE(json.find(from) != std::string::npos);
+	json.replace(json.find(from), from.size(), from + R"( "alphaMode": "MASK",)");
+	std::ofstream(dir / "textured.gltf") << json;
+	auto masked = MeshImporter::import(dir / "textured.gltf", contentRoot, "Imported");
+	REQUIRE(masked != nullptr);
+	CHECK(masked->clusters.empty());
+	std::vector<uint8_t> chunk;
+	CHECK_FALSE(Importer::readAssetChunk(contentRoot / masked->path, HAsset::CHUNK_CLOD, chunk));
 
 	he_test::removeAllQuiet(dir);
 }

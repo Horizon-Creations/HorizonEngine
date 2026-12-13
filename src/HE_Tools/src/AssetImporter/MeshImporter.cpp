@@ -3,6 +3,8 @@
 #include <cstdint>
 #include "ImporterCommon.h"
 #include "AutoLod.h"
+#include "ClusterBuild.h"
+#include "ContentManager/ContentManager.h"
 #include "Diagnostics/Logger.h"
 #ifdef HE_HAVE_ASSIMP
 #include "AssimpMeshImport.h"   // FBX / OBJ / COLLADA (no Assimp headers leak through it)
@@ -95,6 +97,21 @@ void generateNormals(StaticMeshAsset& mesh)
 }
 
 // The last stretch every format shares: pin section 0 to the mesh-level
+// Whether every material the mesh draws with is opaque (none bound: the default material, opaque too). The import
+// gives such a mesh its cluster DAG; the Static Mesh tab's Cluster LOD switch turns it off or on afterwards.
+bool drawsOnlyOpaque(const StaticMeshAsset& mesh, const std::filesystem::path& contentRoot)
+{
+	ContentManager cm(contentRoot.string());
+	auto opaque = [&](const std::string& p)
+	{
+		if (p.empty()) return true;
+		const MaterialAsset* m = cm.getMaterial(cm.loadAsset(p));
+		return !m || m->blendMode == 0;
+	};
+	if (!opaque(mesh.materialPath)) return false;
+	return std::all_of(mesh.sections.begin(), mesh.sections.end(), [&](const auto& s) { return opaque(s.materialPath); });
+}
+
 // material, write the asset, report. Slot 0 is spelled out with the mesh-level
 // material so the two never disagree — even when that one came from a
 // re-import redirect rather than the source file.
@@ -106,6 +123,9 @@ std::unique_ptr<StaticMeshAsset> finishImport(std::unique_ptr<StaticMeshAsset> m
 	if (!mesh->sections.empty() && mesh->sections[0].materialPath.empty())
 		mesh->sections[0].materialPath = mesh->materialPath;
 
+	mesh->clusters.clear();   // a re-import's old DAG belongs to the old geometry
+	if (drawsOnlyOpaque(*mesh, contentRoot))
+		mesh->clusters = HE::encodeClusterMesh(ClusterBuild::build(*mesh));
 	if (!Importer::writeAsset(*mesh, contentRoot, sourcePath))
 		return nullptr;
 

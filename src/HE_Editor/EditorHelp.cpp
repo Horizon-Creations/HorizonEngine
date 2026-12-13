@@ -10448,6 +10448,15 @@ namespace
 	  "overrides all slots for that entity alone. Cmd/Ctrl+Z steps back over "
 	  "slot changes while this tab is hovered.",
 	  "", "editor#asset-editors" },
+	{ "Mesh Viewer/Cluster LOD", "Cluster LOD",
+	  "Splits the mesh into small clusters with simpler versions of each, saved "
+	  "in the mesh asset. The renderer then draws only the detail each view "
+	  "needs (about one pixel of error), per instance and per foliage plant, in "
+	  "every pass including shadows: far copies cost a fraction of their "
+	  "triangles. On by default for meshes imported with opaque materials; "
+	  "foliage plants with cut-out materials keep drawing whole. "
+	  "Turning it on builds the clusters now (a large mesh takes a moment).",
+	  "", "editor#asset-editors" },
 	{ "Mesh Viewer/Vertex colors", "Vertex colors",
 	  "Export bake. For a mesh whose materials only show textures, the export "
 	  "samples each texture at every vertex and stores the color in the mesh, so "
