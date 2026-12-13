@@ -612,8 +612,23 @@ void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t bucket
 	}
 	size_t need = 0;
 	for (uint32_t c : slotCap) need += c;
-	if (need > listEntries)
-		for (uint32_t& c : slotCap) c = std::max<uint32_t>(1, static_cast<uint32_t>(uint64_t(c) * listEntries / need));
+	// Past the budget, every slot gets what it needs up to one shared cap (water-filling): a mesh drawn once keeps room
+	// for its finest cut, a bucket of many far instances (which pick few clusters each) gives up its worst case. An even
+	// scale-down took the near mesh's clusters away and tore holes in it (30 000 spheres beside one 5 000-cluster mesh).
+	if (need > listEntries && slots > 0)
+	{
+		std::vector<uint32_t> sorted = slotCap;
+		std::sort(sorted.begin(), sorted.end());
+		size_t left = listEntries, cap = 1;
+		for (size_t i = 0; i < sorted.size(); ++i)
+		{
+			const size_t share = left / (sorted.size() - i);
+			if (sorted[i] > share) { cap = std::max<size_t>(1, share); break; }
+			left -= sorted[i];
+			cap = sorted[i];
+		}
+		for (uint32_t& c : slotCap) c = static_cast<uint32_t>(std::min<size_t>(c, cap));
+	}
 	slotStart.assign(slots, 0);
 	listTotal = 0;
 	for (uint32_t k = 0; k < slots; ++k) { slotStart[k] = static_cast<uint32_t>(listTotal); listTotal += slotCap[k]; }

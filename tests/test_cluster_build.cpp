@@ -966,3 +966,18 @@ TEST_CASE("ClusterBuild: bytes per source triangle on a 1.3M-triangle mesh")
 	        << " B/triangle, " << secs << " s");
 	CHECK(perTri <= 20.0);
 }
+
+TEST_CASE("ClusterTables: past the list budget a mesh drawn once keeps its room; the many-instance bucket gives up its worst case")
+{
+	HE::ClusterArena::Mesh big, small;
+	big.clusterCount = 5000; big.sectionClusters = { 5000 };
+	small.clusterCount = 100; small.sectionClusters = { 100 };
+	std::vector<uint32_t> bucketOf(30001, 1u);
+	bucketOf[0] = 0u;   // one big mesh, 30 000 small ones: 3 005 000 entries wanted
+	HE::ClusterTables t;
+	t.build(bucketOf, 2, [&](uint32_t b) { return b == 0 ? &big : &small; }, size_t(1) << 20);
+	REQUIRE(t.slotCap.size() == 2);
+	CHECK(t.slotCap[t.slotBase[0]] == 5000);
+	CHECK(t.slotCap[t.slotBase[1]] == (1u << 20) - 5000);
+	CHECK(t.listTotal <= (size_t(1) << 20));
+}
