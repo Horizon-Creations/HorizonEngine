@@ -82,6 +82,7 @@ public:
 
 private:
     struct Entry { uint64_t hash = 0; AABB box; };
+    struct Tracked { uint64_t key = 0, hash = 0; AABB box; };   // key: entity and the object's ordinal within it
     void markRect(int c, Rect r, bool staticToo);
 
     int      m_count = 0, m_res = 0;
@@ -89,7 +90,8 @@ private:
     bool     m_valid = false;
     Cascade  m_out[ShadowData::kMaxCascades];
     glm::mat4 m_vp[ShadowData::kMaxCascades] = {};
-    std::unordered_map<uint64_t, Entry> m_objects, m_jobs;
+    std::vector<Tracked> m_objects, m_objectsNow, m_sorted;   // last frame's and this frame's casters in list order; kept between frames, no allocation
+    std::unordered_map<uint64_t, Entry> m_jobs;
 };
 
 } // namespace HE
