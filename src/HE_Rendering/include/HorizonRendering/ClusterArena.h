@@ -27,6 +27,7 @@ struct HE_RENDERING_API ClusterArena
 		uint32_t clusterFirst = 0, clusterCount = 0;
 		std::vector<uint32_t> sectionClusters;
 		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices`
+		uint32_t sourceVertices = 0;                  // a skinned mesh's vertex count its indices are for (ensureSkinned)
 	};
 	std::unordered_map<UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
 	std::vector<float>    verts;             // 8 floats per vertex: position, normal, UV (the geometry pool's layout)

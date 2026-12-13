@@ -262,7 +262,7 @@ private:
 		std::unordered_map<uint32_t, Prev> prev, cur;     // by entity: last frame's posed copy (velocity)
 		void*    out[3] = {}; size_t cap[3] = {};         // id<MTLBuffer> (private), one per frame in flight
 		// By entity, retained: its GI BLAS, refit every frame it is traced (EncodeGIAccelBuild); `frame` = blasFrame it last was.
-		struct Blas { void* blas = nullptr; void* scratch = nullptr; size_t tris = 0; uint64_t frame = 0; };
+		struct Blas { void* blas = nullptr; void* scratch = nullptr; const void* ib = nullptr; size_t tris = 0; uint64_t frame = 0; };
 		std::unordered_map<uint32_t, Blas> blas;
 		uint64_t blasFrame = 0;
 		uint64_t frame = 0;

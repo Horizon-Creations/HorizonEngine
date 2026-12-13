@@ -11425,7 +11425,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			desc.geometryDescriptors = @[ geom ];
 			desc.usage = MTLAccelerationStructureUsageRefit;
 			SkinGpu::Blas& kept = m_skin.blas[so.entityId];
-			const bool refit = kept.blas && kept.tris == geom.triangleCount && kept.frame + 1 == m_skin.blasFrame;
+			const bool refit = kept.blas && kept.ib == it.mesh->indexBuf && kept.tris == geom.triangleCount && kept.frame + 1 == m_skin.blasFrame;
 			if (!refit)
 			{
 				RetireGIObject(kept.blas); RetireGIObject(kept.scratch);   // frames in flight may still trace it
@@ -11438,6 +11438,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 				kept.blas = (void*)CFBridgingRetain(nb);
 				kept.scratch = (void*)CFBridgingRetain(ns);
 				kept.tris = geom.triangleCount;
+				kept.ib = it.mesh->indexBuf;
 			}
 			kept.frame = m_skin.blasFrame;
 			id<MTLAccelerationStructure> blas = (__bridge id<MTLAccelerationStructure>)kept.blas;
@@ -23351,7 +23352,8 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		it.bounds = HE::posedSkinBounds(m->localBounds, obj.boneMatrices, obj.transform);   // the depth draws' cull
 		total += (size_t(m->vertexCount) * 32 + 255) & ~size_t(255);
 		if (skinClusters)
-			Q.objs[i].mesh = Q.arena.ensureSkinned(obj.meshAssetId, m_contentManager->getSkeletalMesh(obj.meshAssetId));
+			if (const HE::ClusterArena::Mesh* cm = Q.arena.ensureSkinned(obj.meshAssetId, m_contentManager->getSkeletalMesh(obj.meshAssetId)))
+				Q.objs[i].mesh = cm->sourceVertices == m->vertexCount ? cm : nullptr;   // a DAG of another version: drawn whole
 		// The palette padded to 128 with identity, as skinnedVertex has always read it.
 		auto* dst = static_cast<glm::mat4*>(UploadTransient(kMaxBones * sizeof(glm::mat4), it.bones, it.bonesOff));
 		if (!dst) continue;
@@ -23421,15 +23423,15 @@ void MetalRenderer::PrepareSkinGpu(void* cmdBufPtr)
 		const glm::mat4 prevT = pv != K.prev.end() ? pv->second.transform : obj.transform;
 		const glm::mat4 rt = glm::transpose(obj.transform), rp = glm::transpose(prevT);
 		for (int r = 0; r < 3; ++r) { g.world[r] = rt[r]; g.prevWorld[r] = rp[r]; }
-		const auto item = std::find_if(K.items.begin(), K.items.end(), [&](const SkinGpu::Item& it) { return it.obj == i; });
-		if (item != K.items.end() && item->bounds.isValid())
-		{
-			g.boundsMin = item->bounds.min; g.boundsMax = item->bounds.max;
-			g.flags |= HE::kInstBoundsValid;
-		}
 		if (obj.castsShadow) g.flags |= HE::kInstCastsShadow;
 		gi[i] = g;
 	}
+	for (const SkinGpu::Item& it : K.items)
+		if (it.bounds.isValid())
+		{
+			gi[it.obj].boundsMin = it.bounds.min; gi[it.obj].boundsMax = it.bounds.max;
+			gi[it.obj].flags |= HE::kInstBoundsValid;
+		}
 	SelectSkinClusters(cmdBufPtr, Q.cam, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, false);
 }
 

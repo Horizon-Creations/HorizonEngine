@@ -382,6 +382,12 @@ TEST_CASE("ClusterBuild: a skeletal mesh's DAG, its vertices' sources, kept by f
 				}
 			}
 		}
+		// The whole-section fallback runs (Vulkan's full pool): the source triangles, as the mesh's own indices.
+		size_t lod0 = 0;
+		for (uint32_t s = 0; s < am->lod0First.size(); ++s)
+			for (uint32_t j = 0; j < am->lod0Count[s]; ++j, ++lod0) bad += arena.indices[am->lod0First[s] + j] >= n;
+		CHECK(lod0 == skin.indices.size());
+		CHECK(am->sourceVertices == n);
 		CHECK(bad == 0);
 		CHECK(far == 0);
 		skin.clusters.clear();
