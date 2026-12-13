@@ -23555,6 +23555,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				if (cluPending) continue;
 				if (cMaterialPipelineGBClu) { drawInstance(dc.transform, cMaterialPipelineGBClu); continue; }
 #endif
+				// shortcut: a twin that failed to build draws this bucket whole here while velocity, AO and Hi-Z draw its
+				// clusters (sub-pixel apart at the default cut); drop the bucket from the selection if that ever shows.
 				cluCount = 0;
 			}
 			if (graphBatch && cMaterialPipelineGBInst)
