@@ -86,6 +86,10 @@ HE::ClusterMesh build(const StaticMeshAsset& mesh)
 	const float attributeWeights[3] = { 0.5f, 0.5f, 0.5f };
 	clodConfig config = clodDefaultConfig(128);
 	config.optimize_bounds = true;   // tight culling spheres for simplified clusters too
+	// A level's error against the SOURCE, not against the level it was simplified from: the chain's deviations add up
+	// (triangle inequality), max(previous, current) alone let a cut sit up to twice its error off the mesh (measured on an
+	// icosphere in test_cluster_build), which broke the renderer's one-pixel bound.
+	config.simplify_error_merge_additive = 1.0f;
 
 	std::vector<RawCluster> raw;
 	for (uint32_t s = 0; s < sections.size(); ++s)

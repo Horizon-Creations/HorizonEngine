@@ -170,6 +170,55 @@ TEST_CASE("ClusterBuild: the source cut is the mesh, the DAG is monotonic, cuts 
 	for (const auto& c : cm.clusters) CHECK(c.page == cm.groups[c.group].page);
 }
 
+TEST_CASE("ClusterBuild: a simplified cluster stays within the error it is selected by")
+{
+	// A smooth unit sphere: every point's distance from the surface is |1 - |p||, measured at the corners, edge midpoints and
+	// centroid of each triangle. A cluster simplified from group r is drawn once groups[r].error is under the threshold, so its
+	// geometry must lie within that error of the source (plus the source's own chord error and the position grid).
+	const StaticMeshAsset mesh = icosphere(5, /*bumps=*/false);
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	REQUIRE(!cm.clusters.empty());
+	auto dev = [](const Tri& t) {
+		float worst = 0.0f;
+		auto at = [&](float x, float y, float z) { worst = std::max(worst, std::fabs(1.0f - std::sqrt(x * x + y * y + z * z))); };
+		float sx = 0, sy = 0, sz = 0;
+		for (int k = 0; k < 3; ++k)
+		{
+			const Pos& a = t[k]; const Pos& b = t[(k + 1) % 3];
+			at(std::get<0>(a), std::get<1>(a), std::get<2>(a));
+			at((std::get<0>(a) + std::get<0>(b)) * 0.5f, (std::get<1>(a) + std::get<1>(b)) * 0.5f, (std::get<2>(a) + std::get<2>(b)) * 0.5f);
+			sx += std::get<0>(a); sy += std::get<1>(a); sz += std::get<2>(a);
+		}
+		at(sx / 3.0f, sy / 3.0f, sz / 3.0f);
+		return worst;
+	};
+	float sourceDev = 0.0f;
+	for (const Tri& t : cut(cm, -1.0f)) sourceDev = std::max(sourceDev, dev(t));
+	const float slack = sourceDev + cm.posStep;
+	float worstRatio = 0.0f;
+	size_t over = 0, simplified = 0;
+	for (const auto& c : cm.clusters)
+	{
+		if (c.refined < 0) continue;
+		++simplified;
+		const float err = cm.groups[c.refined].error;
+		float d = 0.0f;
+		for (uint32_t t = 0; t < c.triangleCount; ++t)
+		{
+			uint32_t idx[3];
+			cm.triangle(c, t, idx);
+			Tri tri;
+			for (int k = 0; k < 3; ++k) { float p[3], n[3], uv[2]; cm.vertex(c, idx[k], p, n, uv); tri[k] = { p[0], p[1], p[2] }; }
+			d = std::max(d, dev(tri));
+		}
+		worstRatio = std::max(worstRatio, (d - slack) / std::max(err, 1e-9f));
+		over += d > err + slack;
+	}
+	MESSAGE("simplified clusters " << simplified << ", over their error " << over << ", worst deviation/error " << worstRatio
+	        << " (source chord error " << sourceDev << ")");
+	CHECK(over == 0);
+}
+
 TEST_CASE("ClusterBuild: two builds are byte-identical, the chunk round-trips and a truncated one is refused")
 {
 	const StaticMeshAsset mesh = icosphere(4);

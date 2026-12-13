@@ -7449,7 +7449,7 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 			 + std::to_string(n) + " cubes)").c_str());
 	}
 
-	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,autolod], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,autolod|,point], default 6; gpu-driven step 12): n bumpy spheres of 147k
 	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
 	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
 	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
@@ -7578,6 +7578,18 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		{
 			LODSystem::bindAssetLevels(*m_editorWorld, contentManager());
 			LODSystem::update(*m_editorWorld, m_editorCamera.position());
+		}
+		// ",point": a shadow-casting point light between the near spheres (shoot at night, TOD=0): its cube layers draw the
+		// cluster selection like the cascades do.
+		if (mode.find("point") != std::string::npos)
+		{
+			auto le = m_editorWorld->createEntity("ClusterPointLight");
+			TransformComponent ltc;
+			ltc.position = glm::vec3(0.0f, 3.5f, -9.0f);
+			reg.emplace<TransformComponent>(le, ltc);
+			LightComponent lc;
+			lc.type = LightType::Point; lc.intensity = 40.0f; lc.range = 30.0f; lc.castsShadow = true;
+			reg.emplace<LightComponent>(le, lc);
 		}
 		auto floorE = m_editorWorld->createEntity("ClusterFloor");
 		TransformComponent ftc;
