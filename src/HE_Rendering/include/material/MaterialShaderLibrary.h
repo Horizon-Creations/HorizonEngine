@@ -324,6 +324,11 @@ public:
     // camera-relative origin lines go too when the mask does not read them (they are what would pull HeLighting in).
     // Empty = the source has no mask test (not masked).
     static std::string shadowMaskSource(const std::string& glsl);
+    // gpu-driven step 13: a G-buffer fragment as the visibility resolve of one cluster slot (Metal). The varyings become
+    // globals that a new main() rebuilds from the pixel's ID (heVisId, binding 70 → texture 32) and the cluster arena
+    // (bindings 71..75 → buffers 21..25, HeVisR at 76 → buffer 26), then the material's own main runs; pixels of other
+    // slots are discarded after it (their quad neighbours still take derivatives). Empty for a source it cannot rewrite.
+    static std::string visibilitySource(const std::string& gbufferGlsl);
     static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
     static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
     static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table

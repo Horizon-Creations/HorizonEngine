@@ -962,7 +962,7 @@ private:
 			void*    workBuf = nullptr; void* capsBuf = nullptr;   // retained id<MTLBuffer>
 			void*    startBuf = nullptr;                 // retained id<MTLBuffer>: slotStart (one view), the visibility classify's
 			std::vector<uint32_t> slotStart, slotCap;    // per slot (one view)
-			std::vector<uint8_t>  visSlot;               // camera: the slot's materials are built-in (the visibility resolve's)
+			std::vector<HE::UUID> slotMat;               // camera: the material each slot draws with (the visibility resolve's)
 			void*    args = nullptr;                     // retained id<MTLBuffer>: four uints per (view, slot), then the totals
 			void*    list = nullptr;                     // borrowed: listBuf[listSlot]
 			void*    listBuf[3] = {}; size_t listCap[3] = {}; uint32_t listSlot = 0;
@@ -1007,6 +1007,7 @@ private:
 		uint32_t tileCap = 0;                       // tiles per slot (the screen's)
 		void* targsNow = nullptr;                   // borrowed: this frame's
 		bool active = false;                        // this frame's G-buffer resolves the ID
+		std::vector<uint8_t> on;                    // per slot: in the ID this frame (built-in, or its resolve pipeline is built)
 		std::vector<uint8_t> drawn;                 // per slot: resolved this frame (phase 1 of EncodeGBuffer)
 		void release();
 	};
@@ -1017,8 +1018,10 @@ private:
 	void* m_visResolveDepthState = nullptr; // always, no write
 	// The ID pass and the tile lists; true when this frame's G-buffer resolves them (depthTex then holds their depth).
 	bool EncodeVisibility(void* cmdBuf, int width, int height, void* depthTex);
-	void DrawVisResolve(void* encoder, const void* uniforms, size_t uniformBytes, void* texture, uint32_t first, uint32_t count,
-	                    int width, int height, const glm::mat4& viewProj);
+	// The resolve draws of slots first..first+count that are in the ID: `pipeline` (gbufferVisResolve with `uniforms` and the
+	// base `texture`, or a material's visibilitySource variant with its own binds already made), over each slot's tiles.
+	void DrawVisResolve(void* encoder, void* pipeline, const void* uniforms, size_t uniformBytes, void* texture, uint32_t first,
+	                    uint32_t count, int width, int height, const glm::mat4& viewProj, const glm::vec4& color);
 	void* m_folCullPso          = nullptr;   // id<MTLComputePipelineState>, foliageCullKernel
 	void* m_folShadowPipeline   = nullptr;   // vertexShadowFoliage
 	void* m_folSsaoPipeline     = nullptr;   // ssaoPosVertexFoliage
@@ -1331,7 +1334,7 @@ private:
 	                                 bool blend = false, bool gbuffer = false,
 	                                 bool instanced = false, bool* pending = nullptr,
 	                                 bool bindless = false, bool shadow = false, bool foliage = false,
-	                                 bool cluster = false);
+	                                 bool cluster = false, bool vis = false);
 	void  FillGBufferMaterialLight(HE::MaterialShaderLibrary::Lighting& matLight, int width, int height);
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,

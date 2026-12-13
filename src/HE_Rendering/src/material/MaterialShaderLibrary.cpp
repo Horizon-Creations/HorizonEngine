@@ -1163,6 +1163,9 @@ std::string injectPreamble(const std::string& src, bool clustered = false, bool 
         return std::string("#version 450\n") + pre + src;
     size_t eol = src.find('\n', vpos);
     if (eol == std::string::npos) eol = src.size() - 1;
+    // #extension lines right after #version stay ahead of the preamble (they must precede every declaration).
+    while (src.compare(eol + 1, 10, "#extension") == 0 && src.find('\n', eol + 1) != std::string::npos)
+        eol = src.find('\n', eol + 1);
     return src.substr(0, eol + 1) + pre + src.substr(eol + 1);
 }
 } // namespace
@@ -3855,6 +3858,96 @@ std::string MaterialShaderLibrary::shadowMaskSource(const std::string& glsl)
     return head + body + "}\n";
 }
 
+std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl)
+{
+    // generateFragment's varying block, in this order; every graph declares all six.
+    static const char* kIns[] = {
+        "layout(location = 0) in vec3 vNormal;\n",   "layout(location = 1) in vec3 vColor;\n",
+        "layout(location = 2) in vec2 vUV;\n",       "layout(location = 3) in vec3 vWorldPos;\n",
+        "layout(location = 4) in vec3 vWorldLo;\n",  "layout(location = 5) flat in vec3 vWorldHi;\n" };
+    static const char* kGlobals[] = {
+        "vec3 vNormal;\n", "vec3 vColor;\n", "vec2 vUV;\n", "vec3 vWorldPos;\n", "vec3 vWorldLo;\n", "vec3 vWorldHi;\n" };
+    std::string src = glsl;
+    for (int i = 0; i < 6; ++i)
+    {
+        const size_t at = src.find(kIns[i]);
+        if (at == std::string::npos) return {};
+        src.replace(at, std::strlen(kIns[i]), kGlobals[i]);
+    }
+    const size_t mainAt = src.find("void main() {");
+    if (mainAt == std::string::npos || src.find("void main() {", mainAt + 1) != std::string::npos) return {};
+    src.replace(mainAt, std::strlen("void main() {"), "void heMatMain() {");
+    for (size_t at; (at = src.find("gl_FragCoord.z")) != std::string::npos; ) src.replace(at, 14, "heVisFragZ");
+    // Declarations after the version line (the globals above must precede the body; these go right before heMatMain).
+    const std::string decl =
+        "float heVisFragZ;\n"
+        "layout(set = 0, binding = 70, r32ui) uniform readonly uimage2D heVisId;\n"
+        "layout(std430, set = 0, binding = 71) readonly buffer HeVisList { uvec2 e[]; } heVisList;\n"
+        "struct HeVisCluster { vec4 cull; vec4 self; vec4 parent; float selfError; float parentError;\n"
+        "                      uint firstIndex; uint triangles; uint section; uint pad0; uint pad1; uint pad2; };\n"
+        "layout(std430, set = 0, binding = 72) readonly buffer HeVisCl { HeVisCluster c[]; } heVisCl;\n"
+        "layout(std430, set = 0, binding = 73) readonly buffer HeVisIdx { uint i[]; } heVisIdx;\n"
+        "layout(std430, set = 0, binding = 74) readonly buffer HeVisVerts { float d[]; } heVisV;\n"
+        "layout(std430, set = 0, binding = 75) readonly buffer HeVisInst { vec4 g[]; } heVisInst;\n"
+        "layout(std140, set = 0, binding = 76) uniform HeVisR { mat4 vp; vec2 size; uint slotStart; uint slotCap; vec4 color; } heVisR;\n";
+    src.insert(src.find("void heMatMain() {"), decl);
+    // The pixel's triangle with perspective barycentrics from the raster matrix (MetalRenderer's heBary, values only: the
+    // material takes its own derivatives over the quad). A pixel with no ID borrows a quad neighbour's triangle,
+    // extrapolated to itself, so a silhouette's derivatives stay those of the surface.
+    src += R"GLSL(
+void main() {
+    uint heId = imageLoad(heVisId, ivec2(gl_FragCoord.xy)).r;
+    const uint heMine = heId;
+    if (heId == 0u) heId = subgroupQuadSwapHorizontal(heMine);
+    if (heId == 0u) heId = subgroupQuadSwapVertical(heMine);
+    if (heId == 0u) heId = subgroupQuadSwapDiagonal(heMine);
+    vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
+    vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
+    if (heId != 0u) {
+        uvec2 e = heVisList.e[(heId - 1u) >> 7u];
+        uint tri = heVisCl.c[e.y].firstIndex + ((heId - 1u) & 127u) * 3u;
+        mat4 model = transpose(mat4(heVisInst.g[e.x * 9u], heVisInst.g[e.x * 9u + 1u], heVisInst.g[e.x * 9u + 2u],
+                                    vec4(0.0, 0.0, 0.0, 1.0)));
+        vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
+        for (int k = 0; k < 3; ++k) {
+            int b = int(heVisIdx.i[tri + uint(k)]) * 8;
+            P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
+            N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
+            T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
+            C[k] = heVisR.vp * (model * vec4(P[k], 1.0));
+        }
+        vec3 invW = 1.0 / vec3(C[0].w, C[1].w, C[2].w);
+        vec2 n0 = C[0].xy * invW.x, n1 = C[1].xy * invW.y, n2 = C[2].xy * invW.z;
+        vec2 ea = n2 - n1, eb = n0 - n1;
+        float invDet = 1.0 / (ea.x * eb.y - eb.x * ea.y);
+        vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
+        vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
+        vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
+        vec2 d = ndc - n0;
+        float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
+        vec3 l = w * vec3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
+        vec3 lp = P[0] * l.x + P[1] * l.y + P[2] * l.z;
+        vWorldPos = (model * vec4(lp, 1.0)).xyz;
+        vWorldLo  = mat3(model) * lp;
+        vWorldHi  = model[3].xyz;
+        vNormal   = mat3(model) * (N[0] * l.x + N[1] * l.y + N[2] * l.z);
+        vUV       = T[0] * l.x + T[1] * l.y + T[2] * l.z;
+        heVisFragZ = dot(vec3(C[0].z, C[1].z, C[2].z), l) / dot(vec3(C[0].w, C[1].w, C[2].w), l);
+    }
+    heMatMain();
+    oGB3 = vec4(heVisFragZ, 0.0, 0.0, 0.0);
+    uint heEntry = (heMine - 1u) >> 7u;
+    if (heMine == 0u || heEntry < heVisR.slotStart || heEntry >= heVisR.slotStart + heVisR.slotCap) discard;
+}
+)GLSL";
+    // The quad swaps need the subgroup extension, right after #version.
+    const size_t v = src.find("#version");
+    const size_t eol = v == std::string::npos ? std::string::npos : src.find('\n', v);
+    if (eol == std::string::npos) return {};
+    src.insert(eol + 1, "#extension GL_KHR_shader_subgroup_quad : require\n");
+    return src;
+}
+
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
     uint64_t sourceHash, const std::string& glsl, Backend backend)
 {
@@ -4069,6 +4162,12 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             // family take 128 textures a stage (31 was the old argument table's end, which "25-30, the last free ones" above meant).
             pins.push_back({ Stage::Fragment, 0, 62, 31 });
             mslOpts.constexprMipLinearSamplers.push_back({ 0u, 62u });
+        }
+        // Visibility resolve (visibilitySource): the ID on texture 32 (read only, no sampler), the arena on buffers 21..26.
+        if (glsl.find("heVisId") != std::string::npos)
+        {
+            pins.push_back({ Stage::Fragment, 0, 70, 32 });
+            for (uint32_t i = 0; i < 6; ++i) pins.push_back({ Stage::Fragment, 0, 71 + i, 21 + i });
         }
         // Bindless variant (bindlessSource): the two shared samplers take heTex0's and heTexP0's sampler slots 0/1 (the variant
         // declares neither), the material table fragment buffer 9, the draw's ids (push constant) buffer 10, and set 1, the

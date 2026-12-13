@@ -1588,7 +1588,7 @@ static HeBary heBary(float4 p0, float4 p1, float4 p2, float2 ndc, float2 size)
 	r.ddy = (r.l * invWi + dy) / (invWi + dys) - r.l;
 	return r;
 }
-struct HeVisResolve { float4x4 vp; float2 size; uint slotStart; uint slotCap; };
+struct HeVisResolve { float4x4 vp; float2 size; uint slotStart; uint slotCap; float4 color; };   // visibilitySource's HeVisR
 // gbufferMain for a visibility pixel of one slot (a built-in material): the same attributes, from the ID.
 fragment GBufOut gbufferVisResolve(VisTileOut in [[stage_in]],
                                    texture2d<float> baseColor [[texture(0)]],
@@ -17653,6 +17653,24 @@ static const MaterialShaderVariant* bakedMetalVariant(const ContentManager* cm, 
 // GLSL → MSL for a material pipeline: the shared vertex (or the graph's WPO one, the instanced form of either) and the
 // fragment, the clustered heLitP variant for forward PSOs (`clustered`) with the plain one as its fallback (`warn` says
 // so). Any thread, as long as each thread brings its own `lib` (its caches are not shared).
+// The visibility resolve's vertex stage for a graph material (step 13): a slot's tiles as quads, kUnlitMSL's vertexVisTile
+// under the cross-compiled pipelines' entry name.
+static const char* kVisTileVertexMSL = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+struct VisTileOut { float4 position [[position]]; };
+vertex VisTileOut main0(uint vid [[vertex_id]], const device uint* tiles [[buffer(0)]], constant float2& screen [[buffer(1)]])
+{
+	const uint t = tiles[vid / 6u];
+	const uint k = vid % 6u;
+	const float2 corner = float2((k == 1u || k == 2u || k == 4u) ? 1.0 : 0.0, (k == 2u || k == 4u || k == 5u) ? 1.0 : 0.0);
+	const float2 px = min((float2(t & 0xFFFFu, t >> 16) + corner) * 16.0, screen);
+	VisTileOut o;
+	o.position = float4(px.x / screen.x * 2.0 - 1.0, 1.0 - px.y / screen.y * 2.0, 0.0, 1.0);
+	return o;
+}
+)MSL";
+
 static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKey, const std::string& fragGlsl,
                                  const std::string& vertBody, bool instanced, bool clustered,
                                  std::string& vertMSL, std::string& fragMSL, std::string& log, std::string& warn,
@@ -17675,6 +17693,7 @@ static bool CrossCompileMaterial(HE::MaterialShaderLibrary& lib, uint64_t fragKe
 		else warn = "MetalRenderer: clustered material variant failed, using the 8-light window\n" + fc.log;
 	}
 	vertMSL = v.source; fragMSL = f->source; log = v.log + f->log;
+	if (fragGlsl.find("heVisId") != std::string::npos) { vertMSL = kVisTileVertexMSL; return f->ok; }   // visibilitySource
 	return v.ok && f->ok;
 }
 
@@ -17683,9 +17702,18 @@ void* MetalRenderer::GetOrBuildMaterialPipeline(uint64_t key, const std::string&
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool blend, bool gbuffer, bool instanced, bool* pending,
-                                               bool bindless, bool shadow, bool foliage, bool cluster)
+                                               bool bindless, bool shadow, bool foliage, bool cluster, bool vis)
 {
 	if (pending) *pending = false;
+	// The visibility resolve (step 13): the G-buffer fragment rewritten to rebuild its varyings from the ID, over the slot's
+	// tiles. Never baked (shortcut: a packaged game cross-compiles it at runtime; bake it once HE_VISBUFFER is the default).
+	if (vis)
+	{
+		if (!vertBody.empty()) return nullptr;
+		const std::string src = HE::MaterialShaderLibrary::visibilitySource(fragGlsl);
+		if (src.empty()) return nullptr;
+		return GetOrBuildMaterialPipeline(key ^ 0x71510000B1E57151ULL, src, {}, nullptr, false, /*gbuffer=*/true, false, pending);
+	}
 	// The cluster LOD twin (gpu-driven step 12): the instanced form over a cluster selection, the standard vertex only.
 	// Never baked (shortcut: a packaged game without the translator draws these whole; bake it for a shipped GPU path).
 	if (cluster) { if (!vertBody.empty()) return nullptr; instanced = true; precompiled = nullptr; }
@@ -22607,9 +22635,32 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	m_vis.active = false;
 	ClusterGpu::Sel& S = m_clu.cam;
 	if (!wanted || !m_visPso || !m_visClassifyPso || !m_visResolvePipeline || !depthTex || width <= 0 || height <= 0
-	    || !S.ready(m_renderWorld.walkSerial) || !S.startBuf || S.visSlot.empty()
-	    || std::find(S.visSlot.begin(), S.visSlot.end(), uint8_t(1)) == S.visSlot.end())
+	    || !S.ready(m_renderWorld.walkSerial) || !S.startBuf || S.slotMat.size() != S.slots)
 		return false;
+	// Which slots resolve this frame: a built-in material always, a graph one once its resolve pipeline is built (it builds
+	// off the frame; until then the slot draws its clusters in the G-buffer pass and stays out of the ID).
+	m_vis.on.assign(S.slots, 0);
+	{
+		std::unordered_map<HE::UUID, bool> ready;
+		for (uint32_t k = 0; k < S.slots; ++k)
+		{
+			auto [it, fresh] = ready.try_emplace(S.slotMat[k], true);
+#if defined(HE_HAVE_SHADERC)
+			if (fresh)
+			{
+				uint64_t gbKey; std::string gbFrag, gbVert;
+				if (ResolveMaterialShaderGB(S.slotMat[k], gbKey, gbFrag, gbVert))
+				{
+					bool pend = false;
+					it->second = GetOrBuildMaterialPipeline(gbKey, gbFrag, gbVert, nullptr, false, true, false, &pend,
+					                                        false, false, false, false, /*vis=*/true) != nullptr;
+				}
+			}
+#endif
+			m_vis.on[k] = it->second ? 1 : 0;
+		}
+	}
+	if (std::find(m_vis.on.begin(), m_vis.on.end(), uint8_t(1)) == m_vis.on.end()) return false;
 	HE_PROFILE_SCOPE_N("Metal::Visibility");
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
@@ -22668,7 +22719,7 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	[e setVertexBuffer:(__bridge id<MTLBuffer>)(S.useVis ? m_cameraGpu.visBuf : m_clu.cb) offset:0 atIndex:10];
 	[e setVertexBytes:&S.useVis length:4 atIndex:11];
 	for (uint32_t k = 0; k < S.slots; ++k)
-		if (S.visSlot[k])
+		if (m_vis.on[k])
 		{
 			[e drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)S.args indirectBufferOffset:size_t(k) * 16];
 			++m_counters.draws;
@@ -22693,32 +22744,34 @@ bool MetalRenderer::EncodeVisibility(void* cmdBufPtr, int width, int height, voi
 	{
 		logged = true;
 		HE_LOG_INFO(RHI, "MetalRenderer: visibility buffer on (%u of %u camera cluster slots, %ux%u tiles)",
-		            uint32_t(std::count(S.visSlot.begin(), S.visSlot.end(), uint8_t(1))), S.slots, tx, ty);
+		            uint32_t(std::count(m_vis.on.begin(), m_vis.on.end(), uint8_t(1))), S.slots, tx, ty);
 	}
 	return true;
 }
 
-void MetalRenderer::DrawVisResolve(void* encoderPtr, const void* uniforms, size_t uniformBytes, void* texture, uint32_t first,
-                                   uint32_t count, int width, int height, const glm::mat4& viewProj)
+void MetalRenderer::DrawVisResolve(void* encoderPtr, void* pipeline, const void* uniforms, size_t uniformBytes, void* texture,
+                                   uint32_t first, uint32_t count, int width, int height, const glm::mat4& viewProj,
+                                   const glm::vec4& color)
 {
 	id<MTLRenderCommandEncoder> e = (__bridge id<MTLRenderCommandEncoder>)encoderPtr;
 	const ClusterGpu::Sel& S = m_clu.cam;
-	[e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_visResolvePipeline];
+	[e setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)pipeline];
 	[e setDepthStencilState:(__bridge id<MTLDepthStencilState>)m_visResolveDepthState];
 	const glm::vec2 screen{ float(width), float(height) };
 	[e setVertexBytes:&screen length:sizeof(screen) atIndex:1];
-	[e setFragmentBytes:uniforms length:uniformBytes atIndex:20];
-	[e setFragmentTexture:(__bridge id<MTLTexture>)texture atIndex:0];
-	[e setFragmentTexture:(__bridge id<MTLTexture>)m_vis.tex atIndex:20];
+	if (uniforms) [e setFragmentBytes:uniforms length:uniformBytes atIndex:20];   // the built-in resolve's Uniforms
+	if (texture) [e setFragmentTexture:(__bridge id<MTLTexture>)texture atIndex:0];
+	[e setFragmentTexture:(__bridge id<MTLTexture>)m_vis.tex atIndex:20];         // gbufferVisResolve's
+	[e setFragmentTexture:(__bridge id<MTLTexture>)m_vis.tex atIndex:32];         // visibilitySource's
 	[e setFragmentBuffer:(__bridge id<MTLBuffer>)S.list offset:0 atIndex:21];
 	[e setFragmentBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:22];
 	[e setFragmentBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:23];
 	[e setFragmentBuffer:(__bridge id<MTLBuffer>)m_clu.vb offset:0 atIndex:24];
 	[e setFragmentBuffer:(__bridge id<MTLBuffer>)m_gpuSceneBufs[HE::GpuSceneMirror::Instances] offset:0 atIndex:25];
-	struct { glm::mat4 vp; glm::vec2 size; uint32_t slotStart, slotCap; } R{ viewProj, screen, 0, 0 };
+	struct { glm::mat4 vp; glm::vec2 size; uint32_t slotStart, slotCap; glm::vec4 color; } R{ viewProj, screen, 0, 0, color };
 	for (uint32_t k = first; k < first + count; ++k)
 	{
-		if (k >= S.visSlot.size() || !S.visSlot[k]) continue;
+		if (k >= m_vis.on.size() || !m_vis.on[k]) continue;
 		R.slotStart = S.slotStart[k]; R.slotCap = S.slotCap[k];
 		[e setFragmentBytes:&R length:sizeof(R) atIndex:26];
 		[e setVertexBuffer:(__bridge id<MTLBuffer>)m_vis.tiles offset:size_t(k) * m_vis.tileCap * 4 atIndex:0];
@@ -22776,25 +22829,16 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		}, HE::clusterListEntries());
 		S.slotBase = T.slotBase; S.slotCount = T.slotCount; S.slots = T.slots; S.listTotal = T.listTotal;
 		S.slotStart = T.slotStart; S.slotCap = T.slotCap;
-		// The visibility resolve's slots (camera): every material the slot can be drawn with is built-in (gbufferVisResolve).
-		S.visSlot.assign(S.slots, 0);
+		// The material each slot draws with (its section's, else the object's): the visibility resolve's (camera).
+		S.slotMat.assign(S.slots, HE::UUID{});
 		if (!shadow)
 			for (uint32_t b = 0; b < gc.buckets; ++b)
 			{
 				if (!T.drawsBucket(b)) continue;
 				const RenderObject& rep = m_renderWorld.objects[gc.bucketRep[b]];
-				auto builtin = [&](const HE::UUID& id) {
-#if defined(HE_HAVE_SHADERC)
-					uint64_t key; std::string frag, vert;
-					return !ResolveMaterialShader(id, key, frag, vert);
-#else
-					(void)id; return true;
-#endif
-				};
-				const bool repBuiltin = builtin(rep.materialAssetId);
 				for (uint32_t k = 0; k < T.slotCount[b]; ++k)
-					S.visSlot[T.slotBase[b] + k] = repBuiltin
-						&& (k >= rep.sections.size() || builtin(rep.sections[k].materialAssetId));
+					S.slotMat[T.slotBase[b] + k] = k < rep.sections.size() && rep.sections[k].materialAssetId != HE::UUID{}
+						? rep.sections[k].materialAssetId : rep.materialAssetId;
 			}
 		S.workCount = static_cast<uint32_t>(T.work.size());
 		const std::vector<uint32_t>& slotCap = T.slotCap;
@@ -23573,9 +23617,9 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 			if (visPhase == 1)
 			{
 				uint32_t vf = 0, vn = 0;
-				if (folCall || cMaterialCustom || !ClusterSlotsOf(dc, vf, vn)) continue;
+				if (folCall || (cMaterialCustom && !cMaterialPipelineGB) || !ClusterSlotsOf(dc, vf, vn)) continue;
 				bool any = false;
-				for (uint32_t k = vf; k < vf + vn && !any; ++k) any = k < m_clu.cam.visSlot.size() && m_clu.cam.visSlot[k];
+				for (uint32_t k = vf; k < vf + vn && !any; ++k) any = k < m_vis.on.size() && m_vis.on[k];
 				if (!any) continue;
 			}
 			u.pbr = glm::vec4(cMetallic, cRoughness, cOpacity, 0.0f);
@@ -23745,10 +23789,18 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.cb offset:0 atIndex:7];
 					[encoder setVertexBuffer:(__bridge id<MTLBuffer>)m_clu.ib offset:0 atIndex:8];
 					[encoder setVertexBytes:&viewProj length:sizeof(viewProj) atIndex:9];
+					if (visPhase == 1)   // instPso is the material's visibility resolve: its binds above, the tiles below
+					{
+						DrawVisResolve(renderEncoder, instPso, nullptr, 0, nullptr, cluFirst, cluCount, width, height, viewProj, ui.color);
+						return;
+					}
 					for (uint32_t k = cluFirst; k < cluFirst + cluCount; ++k)
+					{
+						if (visPhase == 2 && k < m_vis.drawn.size() && m_vis.drawn[k]) continue;   // resolved in phase 1
 						[encoder drawPrimitives:MTLPrimitiveTypeTriangle indirectBuffer:(__bridge id<MTLBuffer>)m_clu.cam.args
 						   indirectBufferOffset:size_t(k) * 16];
-					m_counters.draws += cluCount;
+						++m_counters.draws;
+					}
 					return;
 				}
 				if (instPso && dc.gpuArgs >= 0)
@@ -23828,6 +23880,14 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				}
 				// Compiling: not drawn this frame, as an instanced twin that is (the velocity pass draws its clusters).
 				if (cluPending) continue;
+				if (visPhase == 1)
+				{
+					bool visPend = false;
+					if (void* visPso = GetOrBuildMaterialPipeline(cGbKey, cGbFrag, cGbVert, nullptr, false, true, false, &visPend,
+					                                              false, false, false, false, /*vis=*/true))
+						drawInstance(dc.transform, visPso);
+					continue;
+				}
 				if (cMaterialPipelineGBClu) { drawInstance(dc.transform, cMaterialPipelineGBClu); continue; }
 #endif
 				// shortcut: a twin that failed to build draws this bucket whole here while velocity, AO and Hi-Z draw its
@@ -23865,7 +23925,8 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 				{
 					if (visPhase == 1)
 					{
-						DrawVisResolve(renderEncoder, &u, sizeof(u), texPtr, slot, slots, width, height, viewProj);
+						DrawVisResolve(renderEncoder, m_visResolvePipeline, &u, sizeof(u), texPtr, slot, slots, width, height, viewProj,
+						               u.color);
 						boundPipeline = m_visResolvePipeline;
 						continue;
 					}
@@ -23956,6 +24017,12 @@ void MetalRenderer::EncodeGBuffer(void* renderEncoder, int width, int height, Me
 	// The tile landscape's ground, last (its own pipeline and depth state; nothing of this pass draws after it).
 	if (land && m_editorCamera.rvtSlot < 0) m_landscapeInGBuffer = EncodeLandscapeGBuffer(renderEncoder, viewProj);
 	if (wire) [encoder setTriangleFillMode:MTLTriangleFillModeFill];
+	if (m_vis.active)
+	{
+		static uint32_t loggedResolved = ~0u;   // once per change: how many slots phase 1 resolved
+		const uint32_t n = uint32_t(std::count(m_vis.drawn.begin(), m_vis.drawn.end(), uint8_t(1)));
+		if (n != loggedResolved) { loggedResolved = n; HE_LOG_INFO(RHI, "MetalRenderer: visibility resolve drew %u slot(s)", n); }
+	}
 	m_vis.active = false;
 }
 
