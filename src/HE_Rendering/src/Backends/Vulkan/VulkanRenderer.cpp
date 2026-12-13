@@ -6064,7 +6064,7 @@ void VulkanRenderer::EncodeDecalDepth(VkCommandBuffer cmd, DecalDepth& d)
             const PushConstants pc{ camClip * so.transform, so.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             return true;
-        });
+        }, &m_skinClu.cam);
     }
     vkCmdEndRenderPass(cmd); // final layout SHADER_READ_ONLY (m_shadowPass's own dependency)
 }
@@ -8631,9 +8631,13 @@ void VulkanRenderer::encodeTaaVelocity(VkCommandBuffer cmd)
                 const VkBuffer vbs[3] = { d.mesh->vb, d.mesh->boneIdVb, d.mesh->boneWgtVb };
                 const VkDeviceSize offs[3] = { 0, 0, 0 };
                 vkCmdBindVertexBuffers(cmd, 0, 3, vbs, offs);
-                vkCmdBindIndexBuffer(cmd, d.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
-                const VulkanIndexRange range = DrawIndexRange(dc, static_cast<uint32_t>(d.mesh->indexCount));
-                if (range.count > 0) vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
+                const auto obj = m_skinClu.objOf.find(dc.entityId);   // step 14: the cut the camera pass drew
+                if (obj == m_skinClu.objOf.end() || !drawSkinCut(cmd, m_skinClu.cam, obj->second, dc.sectionIndex, 0))
+                {
+                    vkCmdBindIndexBuffer(cmd, d.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
+                    const VulkanIndexRange range = DrawIndexRange(dc, static_cast<uint32_t>(d.mesh->indexCount));
+                    if (range.count > 0) vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
+                }
                 ++slot;
             }
         }
@@ -11738,6 +11742,13 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         }
         return true;
     };
+    // Step 14: the skinned DAGs' casters, one selection over every shadow view (indexed like m_shadowViews).
+    if (!m_vskin.items.empty() && nViews > 0)
+    {
+        std::vector<glm::mat4> skinVps(static_cast<size_t>(nViews));
+        for (int v = 0; v < nViews; ++v) skinVps[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+        selectSkinClusters(cmd, m_skinClu.shadow, skinVps, true);
+    }
     auto drawDepthLayer = [&](uint32_t size, const ShadowViewCpu& view, const glm::mat4& clip)
     {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);   // the ground's draw below leaves its own bound
@@ -11859,7 +11870,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 const PushConstants pc{ clip * so.transform, so.transform };
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                 return true;
-            });
+            }, &m_skinClu.shadow, static_cast<uint32_t>(&view - m_shadowViews.data()));
         }
         if (maskedDrawn)
         {
@@ -11953,7 +11964,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                     const PushConstants pc{ clip * so.transform, so.transform };
                     vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                     return true;
-                });
+                }, &m_skinClu.shadow, static_cast<uint32_t>(c));
             }
             vkCmdEndRenderPass(cmd);
         }
@@ -12370,7 +12381,7 @@ bool VulkanRenderer::ensureClusterSelect()
     VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
     plci.setLayoutCount = 1; plci.pSetLayouts = &m_cluDSL;
     plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
-    constexpr uint32_t kSets = 2 * k_maxFramesInFlight;   // camera + shadow, per frame
+    constexpr uint32_t kSets = 4 * k_maxFramesInFlight;   // camera + shadow, static and skinned (step 14), per frame
     const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kB * kSets };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     dpci.maxSets = kSets; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
@@ -12403,22 +12414,86 @@ void VulkanRenderer::destroyClusterSelect()
     if (m_cluDSL)  { vkDestroyDescriptorSetLayout(m_device, m_cluDSL, nullptr); m_cluDSL = VK_NULL_HANDLE; }
     for (GiBuffer* x : { &m_clu.vb, &m_clu.cb }) destroyGiBuffer(*x);
     destroyVis();
-    for (ClusterSelVk* S : { &m_clu.cam, &m_clu.shadow })   // the sets went with the pool
+    for (ClusterSelVk* S : { &m_clu.cam, &m_clu.shadow, &m_skinClu.cam, &m_skinClu.shadow })   // the sets went with the pool
     {
         for (GiBuffer* x : { &S->workBuf, &S->rowBuf, &S->ordBuf, &S->rowStartBuf }) destroyGiBuffer(*x);
         for (uint32_t f = 0; f < k_maxFramesInFlight; ++f)
             for (GiBuffer* x : { &S->counters[f], &S->cmds[f], &S->viewBuf[f], &S->pool[f] }) destroyGiBuffer(*x);
     }
+    destroyGiBuffer(m_skinClu.cb);
+    for (GiBuffer& x : m_skinClu.inst) destroyGiBuffer(x);
     m_clu = ClusterVk{};
+    m_skinClu = SkinClusterVk{};
+}
+
+// A site's tables (the buckets' meshes, the views) onto its buffers: the work list with ordinals, per slot its row and
+// source run, the pool's first size; `vis` adds the visibility buffer's per-object ordinals.
+bool VulkanRenderer::buildClusterTables(ClusterSelVk& S, const std::vector<uint32_t>& bucketOf, uint32_t buckets,
+                                        const std::function<const HE::ClusterArena::Mesh*(uint32_t)>& meshOf, uint32_t V, bool vis)
+{
+    const uint32_t nPrefix = static_cast<uint32_t>(bucketOf.size());
+    std::vector<const HE::ClusterArena::Mesh*> meshes(buckets, nullptr);
+    S.T.build(bucketOf, buckets, [&](uint32_t b) { return meshes[b] = meshOf(b); }, HE::clusterListEntries());
+    // Rows: per slot one draw per instance of its bucket, in the order of the work list (an instance's ordinal).
+    const uint32_t slots = S.T.slots;
+    S.rowCount.assign(slots, 0);
+    S.slotRow.assign(slots, 0);
+    std::vector<uint32_t> perBucket(buckets, 0);
+    std::vector<uint32_t> works(S.T.work.size() * 8, 0), info(size_t(slots) * 4, 0);
+    S.workOf.assign(nPrefix, -1);
+    // The pool's first size: what the instances' full meshes would need (a cut has no more triangles), at most 4M;
+    // a frame that asks for more draws those sections whole and the pool grows.
+    uint64_t full = 0;
+    for (size_t k = 0; k < S.T.work.size(); ++k)
+    {
+        const HE::ClusterTables::Work& w = S.T.work[k];
+        const uint32_t b = bucketOf[w.instance];
+        uint32_t* x = &works[k * 8];
+        x[0] = w.instance; x[1] = w.clusterFirst; x[2] = w.clusterCount; x[3] = w.slotBase;
+        x[4] = perBucket[b]++; x[5] = S.T.slotCount[b];
+        S.workOf[w.instance] = static_cast<int32_t>(k);
+    }
+    for (uint32_t b = 0; b < buckets; ++b)
+    {
+        if (!S.T.drawsBucket(b)) continue;
+        const HE::ClusterArena::Mesh& m = *meshes[b];
+        for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
+        {
+            info[(S.T.slotBase[b] + s) * 4 + 1] = m.lod0First[s];
+            info[(S.T.slotBase[b] + s) * 4 + 2] = m.lod0Count[s];
+            full += uint64_t(perBucket[b]) * m.lod0Count[s];
+        }
+    }
+    S.rowTotal = 0;
+    for (uint32_t b = 0; b < buckets; ++b)
+        if (S.T.drawsBucket(b))
+            for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
+            {
+                S.rowCount[S.T.slotBase[b] + s] = perBucket[b];
+                S.slotRow[S.T.slotBase[b] + s]  = S.rowTotal;
+                info[(S.T.slotBase[b] + s) * 4] = S.rowTotal;
+                S.rowTotal += perBucket[b];
+            }
+    S.poolCap = static_cast<uint32_t>(std::clamp<uint64_t>(full * V, 1u << 16, 4u << 20));
+    if (slots && (!uploadGiBuffer(S.workBuf, works.data(), works.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
+                  || !uploadGiBuffer(S.rowBuf, info.data(), info.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)))
+        return false;
+    // The visibility ID pass (step 13) finds a draw's command from the instance: its ordinal per prefix object.
+    if (slots && vis)
+    {
+        std::vector<uint32_t> ord(std::max<uint32_t>(nPrefix, 1u), 0);
+        for (size_t k = 0; k < S.T.work.size(); ++k) ord[S.T.work[k].instance] = works[k * 8 + 4];
+        if (!uploadGiBuffer(S.ordBuf, ord.data(), ord.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
+            || !uploadGiBuffer(S.rowStartBuf, S.slotRow.data(), S.slotRow.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
+            return false;
+    }
+    return true;
 }
 
 bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCullBuckets& gc,
                                     const std::vector<glm::mat4>& cullVps, bool shadow)
 {
-    static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
-    static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
-    static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
-    const uint32_t V = static_cast<uint32_t>(cullVps.size()), f = m_currentFrame;
+    const uint32_t V = static_cast<uint32_t>(cullVps.size());
     const uint32_t nPrefix = static_cast<uint32_t>(gc.bucketOf.size());
     S.serial = ~0ull;
     if (!clusterLodWanted() || gc.buckets == 0 || V == 0 || m_cluSceneH <= 0 || !gc.bucketBuf.buf || !ensureClusterSelect()) return false;
@@ -12440,7 +12515,7 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
         HE_PROFILE_SCOPE_N("Vk::ClusterTables");
         S.tablesFor = gc.serial;
         S.views = V;
-        S.T.build(gc.bucketOf, gc.buckets, [&](uint32_t b) -> const HE::ClusterArena::Mesh* {
+        if (!buildClusterTables(S, gc.bucketOf, gc.buckets, [&](uint32_t b) -> const HE::ClusterArena::Mesh* {
             const RenderObject& rep = m_renderWorld.objects[gc.bucketRep[b]];
             // Camera: every section's material without a vertex body (WPO) and opaque, as LODSystem's drawsClusters asks
             // (the cut knows neither a vertex offset nor a cut-out). Shadow: anything but a Masked bucket.
@@ -12463,60 +12538,8 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
             // shortcut: a mesh of more than kClusterMaxSections sections draws whole (the selection counts sections in
             // workgroup memory); raise the limit when such meshes matter.
             return m && m->sectionClusters.size() <= kClusterMaxSections ? m : nullptr;
-        }, HE::clusterListEntries());
-        // Rows: per slot one draw per instance of its bucket, in the order of the work list (an instance's ordinal).
-        const uint32_t slots = S.T.slots;
-        S.rowCount.assign(slots, 0);
-        S.slotRow.assign(slots, 0);
-        std::vector<uint32_t> perBucket(gc.buckets, 0);
-        std::vector<uint32_t> works(S.T.work.size() * 8, 0), info(size_t(slots) * 4, 0);
-        S.workOf.assign(nPrefix, -1);
-        // The pool's first size: what the instances' full meshes would need (a cut has no more triangles), at most 4M;
-        // a frame that asks for more draws those sections whole and the pool grows.
-        uint64_t full = 0;
-        for (size_t k = 0; k < S.T.work.size(); ++k)
-        {
-            const HE::ClusterTables::Work& w = S.T.work[k];
-            const uint32_t b = gc.bucketOf[w.instance];
-            uint32_t* x = &works[k * 8];
-            x[0] = w.instance; x[1] = w.clusterFirst; x[2] = w.clusterCount; x[3] = w.slotBase;
-            x[4] = perBucket[b]++; x[5] = S.T.slotCount[b];
-            S.workOf[w.instance] = static_cast<int32_t>(k);
-        }
-        for (uint32_t b = 0; b < gc.buckets; ++b)
-        {
-            if (!S.T.drawsBucket(b)) continue;
-            const HE::ClusterArena::Mesh& m = m_clu.arena.meshes.at(m_renderWorld.objects[gc.bucketRep[b]].meshAssetId);
-            for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
-            {
-                info[(S.T.slotBase[b] + s) * 4 + 1] = m.lod0First[s];
-                info[(S.T.slotBase[b] + s) * 4 + 2] = m.lod0Count[s];
-                full += uint64_t(perBucket[b]) * m.lod0Count[s];
-            }
-        }
-        S.rowTotal = 0;
-        for (uint32_t b = 0; b < gc.buckets; ++b)
-            if (S.T.drawsBucket(b))
-                for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
-                {
-                    S.rowCount[S.T.slotBase[b] + s] = perBucket[b];
-                    S.slotRow[S.T.slotBase[b] + s]  = S.rowTotal;
-                    info[(S.T.slotBase[b] + s) * 4] = S.rowTotal;
-                    S.rowTotal += perBucket[b];
-                }
-        S.poolCap = static_cast<uint32_t>(std::clamp<uint64_t>(full * V, 1u << 16, 4u << 20));
-        if (slots && (!uploadGiBuffer(S.workBuf, works.data(), works.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
-                      || !uploadGiBuffer(S.rowBuf, info.data(), info.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)))
+        }, V, !shadow && visWanted()))
             return fail();
-        // The visibility ID pass (step 13) finds a draw's command from the instance: its ordinal per prefix object.
-        if (slots && !shadow && visWanted())
-        {
-            std::vector<uint32_t> ord(std::max<uint32_t>(nPrefix, 1u), 0);
-            for (size_t k = 0; k < S.T.work.size(); ++k) ord[S.T.work[k].instance] = works[k * 8 + 4];
-            if (!uploadGiBuffer(S.ordBuf, ord.data(), ord.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
-                || !uploadGiBuffer(S.rowStartBuf, S.slotRow.data(), S.slotRow.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
-                return fail();
-        }
         mark = true;
     }
     if (S.T.slots == 0)   // nothing draws clusters: the tables stay until the buckets change
@@ -12541,6 +12564,32 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
                     A.indices.size() / 3, A.records.size() / HE::ClusterArena::kRecordBytes,
                     double(A.verts.size() * 4 + A.indices.size() * 4 + A.records.size()) / 1048576.0);
     }
+    if (mark)
+    {
+        std::vector<uint32_t> marked(gc.bucketOf);
+        for (uint32_t& b : marked)
+            if (b != 0xFFFFFFFFu && S.T.drawsBucket(b)) b |= 0x80000000u;
+        if (!uploadGiBuffer(gc.bucketBuf, marked.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                            0, 0, /*fresh=*/true))
+            return fail();
+        gc.clusterBits = true;
+    }
+    if (!dispatchClusterSelect(cmd, S, cullVps, shadow, m_clu.arena, m_clu.cb, m_clu.arenaGen,
+                               m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, nPrefix))
+        return fail();
+    return true;
+}
+
+// The shared tail of a selection (the static meshes' sites, the skinned ones of step 14): the frame slot's buffers, the
+// pool's head (`A`'s indices), the set over `instances` (GPU-scene-shaped, `nPrefix` of them) and `cb`, the dispatch.
+bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& cullVps, bool shadow,
+                                           const HE::ClusterArena& A, const GiBuffer& cb, uint64_t arenaGen, VkBuffer instances,
+                                           uint32_t nPrefix)
+{
+    static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+    static const float shadowThreshold = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e ? float(std::atof(e)) : threshold; }();
+    static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
+    const uint32_t V = static_cast<uint32_t>(cullVps.size()), f = m_currentFrame;
     // This frame slot's last selection (its fence has been waited for): the pool grows to what it asked for, the stats.
     if (S.counters[f].mapped && S.lastViews[f])
     {
@@ -12554,7 +12603,7 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
                         shadow ? "shadow" : "camera", S.lastViews[f], static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap);
     }
     const uint32_t zeros[3] = { 0, 0, 0 };
-    const uint32_t dynBase = static_cast<uint32_t>(m_clu.arena.indices.size());
+    const uint32_t dynBase = static_cast<uint32_t>(A.indices.size());
     const VkDeviceSize poolWas = S.pool[f].size;   // a regrown pool may get the old VkBuffer handle back
     const VkDeviceSize cmdBytes = std::max<VkDeviceSize>(VkDeviceSize(V) * S.rowTotal * 20, 256);
     struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
@@ -12574,33 +12623,23 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, (VkDeviceSize(dynBase) + S.poolCap) * 4)
         || !uploadGiBuffer(S.counters[f], zeros, sizeof zeros, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
         || !uploadGiBuffer(S.viewBuf[f], views.data(), views.size() * sizeof(View), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
-        return fail();
+        return false;
     // The pool's head: the arena's indices (a new pool, or a grown arena, takes them in; this frame slot's fence is done).
-    if (S.pool[f].size != poolWas || S.poolGen[f] != m_clu.arenaGen)
+    if (S.pool[f].size != poolWas || S.poolGen[f] != arenaGen)
     {
-        std::memcpy(S.pool[f].mapped, m_clu.arena.indices.data(), size_t(dynBase) * 4);
-        S.poolGen[f] = m_clu.arenaGen;
+        std::memcpy(S.pool[f].mapped, A.indices.data(), size_t(dynBase) * 4);
+        S.poolGen[f] = arenaGen;
     }
     if (!S.set[f])
     {
         VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
         dsai.descriptorPool = m_cluPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_cluDSL;
-        if (vkAllocateDescriptorSets(m_device, &dsai, &S.set[f]) != VK_SUCCESS) { S.set[f] = VK_NULL_HANDLE; return fail(); }
-    }
-    if (mark)
-    {
-        std::vector<uint32_t> marked(gc.bucketOf);
-        for (uint32_t& b : marked)
-            if (b != 0xFFFFFFFFu && S.T.drawsBucket(b)) b |= 0x80000000u;
-        if (!uploadGiBuffer(gc.bucketBuf, marked.data(), VkDeviceSize(nPrefix) * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                            0, 0, /*fresh=*/true))
-            return fail();
-        gc.clusterBits = true;
+        if (vkAllocateDescriptorSets(m_device, &dsai, &S.set[f]) != VK_SUCCESS) { S.set[f] = VK_NULL_HANDLE; return false; }
     }
     S.lastViews[f] = V;
     const VkDescriptorBufferInfo bi[8] = {
-        { m_gpuSceneBufs[HE::GpuSceneMirror::Instances].buf, 0, VK_WHOLE_SIZE }, { S.workBuf.buf, 0, VK_WHOLE_SIZE },
-        { m_clu.cb.buf, 0, VK_WHOLE_SIZE }, { S.counters[f].buf, 0, VK_WHOLE_SIZE }, { S.cmds[f].buf, 0, VK_WHOLE_SIZE },
+        { instances, 0, VK_WHOLE_SIZE }, { S.workBuf.buf, 0, VK_WHOLE_SIZE },
+        { cb.buf, 0, VK_WHOLE_SIZE }, { S.counters[f].buf, 0, VK_WHOLE_SIZE }, { S.cmds[f].buf, 0, VK_WHOLE_SIZE },
         { S.viewBuf[f].buf, 0, VK_WHOLE_SIZE }, { S.rowBuf.buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE } };
     VkWriteDescriptorSet w[8]{};
     for (uint32_t i = 0; i < 8; ++i)
@@ -13248,10 +13287,98 @@ void VulkanRenderer::prepareSkinGpu(VkCommandBuffer cmd)
     mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     mb.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    prepareSkinClusters(cmd);
+}
+
+// Step 14: which skinned objects draw a cut this frame, their instances, the camera's selection (the shadow's runs with the
+// shadow views, renderShadowMaps).
+void VulkanRenderer::prepareSkinClusters(VkCommandBuffer cmd)
+{
+    SkinClusterVk& Q = m_skinClu;
+    const size_t n = m_renderWorld.skinnedObjects.size();
+    Q.mesh.assign(n, nullptr);
+    Q.objOf.clear();
+    Q.cam.serial = Q.shadow.serial = ~0ull;
+    if (!clusterLodWanted() || !m_contentManager || n == 0 || !ensureClusterSelect()) return;
+    std::vector<HE::GpuInstance> gi(n);
+    bool any = false;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const SkinnedRenderObject& so = m_renderWorld.skinnedObjects[i];
+        Q.objOf[so.entityId] = static_cast<uint32_t>(i);
+        const glm::mat4 rt = glm::transpose(so.transform);
+        for (int r = 0; r < 3; ++r) gi[i].world[r] = gi[i].prevWorld[r] = rt[r];
+        if (so.castsShadow) gi[i].flags |= HE::kInstCastsShadow;
+        const GpuSkeletalMesh* sm = resolveSkeletalMesh(so.meshAssetId);
+        const HE::ClusterArena::Mesh* cm = sm ? Q.arena.ensureSkinned(so.meshAssetId, m_contentManager->getSkeletalMesh(so.meshAssetId)) : nullptr;
+        // A DAG of another version than the drawn mesh (a reimport not yet seen) or too many sections: drawn whole.
+        if (cm && cm->sourceVertices == sm->vertexCount && cm->sectionClusters.size() <= kClusterMaxSections) { Q.mesh[i] = cm; any = true; }
+    }
+    for (const SkinGpuVk::Item& it : m_vskin.items)
+        if (it.bounds.isValid())
+        {
+            gi[it.obj].boundsMin = it.bounds.min; gi[it.obj].boundsMax = it.bounds.max;
+            gi[it.obj].flags |= HE::kInstBoundsValid;
+        }
+    if (!any || !uploadGiBuffer(Q.inst[m_currentFrame], gi.data(), gi.size() * sizeof(HE::GpuInstance))) { Q.mesh.assign(n, nullptr); return; }
+    if (Q.arena.dirty)
+    {
+        if (!uploadGiBuffer(Q.cb, Q.arena.records.data(), Q.arena.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
+        { Q.mesh.assign(n, nullptr); return; }
+        Q.arena.dirty = false;
+        ++Q.arenaGen;
+    }
+    selectSkinClusters(cmd, Q.cam, { m_renderWorld.camera.projection * m_renderWorld.camera.view }, false);
+}
+
+bool VulkanRenderer::selectSkinClusters(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& vps, bool shadow)
+{
+    SkinClusterVk& Q = m_skinClu;
+    S.serial = ~0ull;
+    const uint32_t V = static_cast<uint32_t>(vps.size()), n = static_cast<uint32_t>(Q.mesh.size());
+    if (V == 0 || n == 0 || !Q.cb.buf || !Q.inst[m_currentFrame].buf || m_cluSceneH <= 0) return false;
+    // One bucket per skinned object; the tables follow which objects draw clusters and the views.
+    uint64_t key = 1469598103934665603ull ^ V;
+    for (const HE::ClusterArena::Mesh* m : Q.mesh) key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(m))) * 1099511628211ull;
+    if (S.tablesFor != key || S.views != V)
+    {
+        S.tablesFor = key;
+        S.views = V;
+        std::vector<uint32_t> bucketOf(n);
+        for (uint32_t i = 0; i < n; ++i) bucketOf[i] = i;
+        if (!buildClusterTables(S, bucketOf, n, [&](uint32_t b) { return Q.mesh[b]; }, V, false)) { S.tablesFor = ~0ull; return false; }
+    }
+    if (S.T.slots == 0) return false;
+    if (!dispatchClusterSelect(cmd, S, vps, shadow, Q.arena, Q.cb, Q.arenaGen, Q.inst[m_currentFrame].buf, n))
+    {
+        S.tablesFor = ~0ull;
+        return false;
+    }
+    return true;
+}
+
+bool VulkanRenderer::drawSkinCut(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t obj, int sectionIndex, uint32_t view)
+{
+    const uint32_t f = m_currentFrame;
+    if (S.serial != m_submitSerial || obj >= m_skinClu.mesh.size() || !m_skinClu.mesh[obj] || !S.T.drawsBucket(obj) || view >= S.views)
+        return false;
+    uint32_t first = S.T.slotBase[obj], count = S.T.slotCount[obj];
+    if (sectionIndex >= 0)
+    {
+        if (static_cast<uint32_t>(sectionIndex) >= count) return false;
+        first += static_cast<uint32_t>(sectionIndex); count = 1;
+    }
+    vkCmdBindIndexBuffer(cmd, S.pool[f].buf, 0, VK_INDEX_TYPE_UINT32);
+    for (uint32_t k = first; k < first + count; ++k)
+    {
+        vkCmdDrawIndexedIndirect(cmd, S.cmds[f].buf, (VkDeviceSize(view) * S.rowTotal + S.slotRow[k]) * 20, 1, 20);
+        ++m_statDraws;
+    }
+    return true;
 }
 
 template <class Push>
-void VulkanRenderer::drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push)
+void VulkanRenderer::drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push, const ClusterSelVk* clu, uint32_t view)
 {
     if (m_vskin.items.empty() || !pipe) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -13260,6 +13387,7 @@ void VulkanRenderer::drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&&
     {
         if (!push(m_renderWorld.skinnedObjects[it.obj], it)) continue;
         vkCmdBindVertexBuffers(cmd, 0, 1, &out, &it.outOff);
+        if (clu && drawSkinCut(cmd, *clu, it.obj, -1, view)) continue;   // step 14: the DAG's cut
         vkCmdBindIndexBuffer(cmd, it.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, static_cast<uint32_t>(it.mesh->indexCount), 1, 0, 0, 0);
     }
@@ -15297,6 +15425,11 @@ void VulkanRenderer::processPendingInvalidations()
             m_meshCache.erase(it);
         }
         // A cluster arena cannot drop one mesh either: it is decoded again, lazily, without this one's old DAG.
+        if (m_skinClu.arena.meshes.count(id))   // a skeletal mesh's (step 14), the same way
+        {
+            m_skinClu.arena.clear();
+            m_skinClu.cam.tablesFor = m_skinClu.shadow.tablesFor = ~0ull;
+        }
         if (m_clu.arena.meshes.count(id))
         {
             m_clu.arena.clear();
@@ -17581,7 +17714,12 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                 // every slot spends one bone-ring slot (skinnedIdx) of its own.
                 const VulkanIndexRange range =
                     DrawIndexRange(dc, static_cast<uint32_t>(smesh->indexCount));
-                if (range.count > 0)
+                const auto obj = m_skinClu.objOf.find(dc.entityId);   // step 14: the DAG's cut, from the same vertices
+                if (obj != m_skinClu.objOf.end() && drawSkinCut(cmd, m_skinClu.cam, obj->second, dc.sectionIndex, 0))
+                {
+                    if (hdr && m_taaFrame) m_skinVelDraws.push_back({ &dc, smesh, dynOffset });
+                }
+                else if (range.count > 0)
                 {
                     vkCmdDrawIndexed(cmd, range.count, 1, range.start, 0, 0);
                     ++m_statDraws;
@@ -21149,7 +21287,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             const PushConstants pc{ vp * so.transform, so.transform };
             vkCmdPushConstants(cmd, m_giGBufPL, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             return true;
-        });
+        }, &m_skinClu.cam);
     }
     if (giGround)
         m_landscape->drawDepth(cmd, m_giGBufRP, VkExtent2D{ gw, gh }, m_currentFrame, giGroundFrame, vp, nullptr, /*giGBuf=*/true);
@@ -23110,7 +23248,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_reflPrepassPipeLayout, 0, 1,
                                     &m_reflPrepassSet[prepassFrame], 1, &off);
             return true;
-        });
+        }, &m_skinClu.cam);
     }
     if (aoGpu && !reflMrt) drawCameraBuckets(cmd, 2, m_ssaoPosInstancedPipeline);
     if (!reflMrt && m_fol.active && m_folSsaoPipeline)
@@ -23132,7 +23270,7 @@ void VulkanRenderer::runSSAO(VkCommandBuffer cmd, uint32_t w, uint32_t h,
             const PushConstants pc{ vp * so.transform, view * so.transform };
             vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
             return true;
-        });
+        }, &m_skinClu.cam);
     }
     // The tile landscape's ground: its view-space position into the same target, so occlusion sees it (and what stands on it
     // is occluded by it). With reflections on the pass is the three-target reflection pre-pass and the ground brings its

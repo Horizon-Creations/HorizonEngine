@@ -2230,6 +2230,25 @@ private:
 		uint64_t arenaGen = 0;
 		ClusterSelVk cam, shadow;
 	} m_clu;
+	// gpu-driven step 14: skinned meshes with a DAG draw its cut wherever they draw. The arena holds each asset's DAG once with
+	// its indices into the asset's own vertices (HE::ClusterArena::ensureSkinned), so a cut is the classic draw (posed copy
+	// or vertex skinning, the same vertex buffers) with the selection's index pool instead of the mesh's index buffer. One
+	// bucket per skinned object; its GPU-scene-shaped instance (transform, pose box) per frame in `inst`.
+	struct SkinClusterVk
+	{
+		HE::ClusterArena arena;
+		GiBuffer cb;                          // the arena's records (its indices head each pool)
+		uint64_t arenaGen = 0;
+		ClusterSelVk cam, shadow;
+		GiBuffer inst[3];                     // per frame in flight
+		std::vector<const HE::ClusterArena::Mesh*> mesh;   // per skinned object this frame; null = drawn whole
+		std::unordered_map<uint32_t, uint32_t> objOf;       // entity -> skinned object (the camera pass's draw calls)
+	} m_skinClu;
+	void prepareSkinClusters(VkCommandBuffer cmd);
+	bool selectSkinClusters(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& vps, bool shadow);
+	// Skinned object `obj`'s cut (a section's slot, every slot for sectionIndex < 0) for `view`, with the bound pipeline and
+	// vertex buffers; false when it has none (draw it whole).
+	bool drawSkinCut(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t obj, int sectionIndex, uint32_t view);
 	int                   m_cluSceneH = 0;   // the scene's height: the selection's pixels
 	VkDescriptorSetLayout m_cluDSL  = VK_NULL_HANDLE;
 	VkPipelineLayout      m_cluPL   = VK_NULL_HANDLE;
@@ -2241,6 +2260,10 @@ private:
 	bool ensureClusterSelect();
 	void destroyClusterSelect();
 	bool selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullVps, bool shadow);
+	bool buildClusterTables(ClusterSelVk& S, const std::vector<uint32_t>& bucketOf, uint32_t buckets,
+	                        const std::function<const HE::ClusterArena::Mesh*(uint32_t)>& meshOf, uint32_t V, bool vis);
+	bool dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& cullVps, bool shadow,
+	                           const HE::ClusterArena& A, const GiBuffer& cb, uint64_t arenaGen, VkBuffer instances, uint32_t nPrefix);
 	// Draws bucket b's clusters (a section's slot, or every slot for sectionIndex < 0) for `view`; false when it has none.
 	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
 	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
@@ -2390,7 +2413,9 @@ private:
 	void destroySkinGpu();
 	void prepareSkinGpu(VkCommandBuffer cmd);
 	// Each posed mesh with `pipe` bound: `push(object, item)` sets its constants (false: skip it), then one indexed draw.
-	template <class Push> void drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push);
+	// `clu`: the site whose cut an object draws (step 14) in `view`, else whole.
+	template <class Push> void drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push, const ClusterSelVk* clu = nullptr,
+	                                          uint32_t view = 0);
 	bool ensureFoliageCull();
 	void destroyFoliageGpu();
 	bool foliageGpuPossible();
