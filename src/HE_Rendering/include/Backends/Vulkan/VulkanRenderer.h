@@ -2333,7 +2333,9 @@ private:
 			VkDescriptorSet set = VK_NULL_HANDLE;             // set 1 of the cull
 			uint64_t usedFrame = 0;
 		};
-		struct Slot { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+		// cslot0 != ~0: drawn as its mesh's DAG clusters (arena clusters cluFirst.., cluster draw slots cslot0..), Metal's.
+		struct Slot { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0;
+		              uint32_t cluFirst = 0, cluCount = 0, cslot0 = ~0u; };
 		struct Layer
 		{
 			glm::mat4 parent{ 1.0f };
@@ -2347,6 +2349,10 @@ private:
 		{
 			GiBuffer jobs[2], layers[2], mask[2], args[2], list[2], planes[2];
 			VkDescriptorSet set[2] = {};
+			// The clustered slots: per (view, cluster slot) arguments and poses, the kernel's views and slot table.
+			GiBuffer cargs[2], clist[2], cviews[2], cslots[2];
+			VkDescriptorSet cset[2] = {};
+			bool clustered = false;             // this frame's cull drew its clustered slots' clusters
 			uint64_t serial = ~0ull;            // the recording that used it
 			uint32_t views = 0;                 // > 0: culled this frame, draws may read it
 			std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: per (view, slot) the CPU's choice when recorded
@@ -2359,6 +2365,10 @@ private:
 		std::vector<FoliageGpuJob> jobs;
 		CommandBuffer gbDraws;   // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot, transform = the parent
 		Site site[2];
+		// Opaque level meshes with a DAG (HE_FOLIAGE_DAG=0: none): indices (index buffer) and records on the GPU.
+		HE::ClusterArena arena;
+		GiBuffer cib, ccb;
+		uint32_t cslots = 0;                    // this frame's cluster draw slots per view
 		bool active = false;
 		uint64_t frame = 0;
 	};
@@ -2367,6 +2377,9 @@ private:
 	VkDescriptorSetLayout m_folDSL[2] = {};
 	VkPipelineLayout      m_folPL     = VK_NULL_HANDLE;
 	VkPipeline            m_folCullPipe = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_folCluDSL = VK_NULL_HANDLE;   // foliage_cluster.comp (optional: without it no plant draws clusters)
+	VkPipelineLayout      m_folCluPL  = VK_NULL_HANDLE;
+	VkPipeline            m_folCluPipe = VK_NULL_HANDLE;
 	VkDescriptorPool      m_folPool   = VK_NULL_HANDLE;
 	// The built-in twins (scene_shadow / ssao_pos / gi_gbuf / taa_velocity compiled with -DHE_FOLIAGE), each the plain
 	// pipeline's states, and the reflection pre-pass's (MaterialShaderLibrary::reflPrepassVertexFoliage).
@@ -2425,6 +2438,8 @@ private:
 	bool encodeFoliageCull(VkCommandBuffer cmd, int site, const std::vector<glm::mat4>& cullViewProj, bool shadow);
 	// The camera cull's foliage into an open camera pass: per slot `bind(parent)` (its constants; false: skip), one indirect draw.
 	template <class Bind> void drawFoliageCamera(VkCommandBuffer cmd, bool aoOnly, Bind&& bind);
+	// Slot s of view v of foliage cull site `site`: its whole-mesh indirect draw, or its clusters' (binds the geometry).
+	void drawFoliageSlot(VkCommandBuffer cmd, int site, uint32_t v, uint32_t s);
 	bool updateCameraGpuBuckets();
 	void cameraPrefixToCpu();
 	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.

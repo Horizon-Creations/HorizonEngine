@@ -11843,12 +11843,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         // Masked one. shortcut: a local light's own entity (skip) is never the terrain the plants stand on, so none is left out.
         if (folShadow && gvi < m_fol.site[1].views)
         {
-            const FoliageGpu::Site& S = m_fol.site[1];
-            const uint32_t f = m_currentFrame, SL = static_cast<uint32_t>(m_fol.slots.size());
-            const VkDeviceSize zero = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
-            vkCmdBindVertexBuffers(cmd, 1, 1, &S.list[f].buf, &zero);
-            vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+            const uint32_t SL = static_cast<uint32_t>(m_fol.slots.size());
             for (uint32_t s = 0; s < SL; ++s)
             {
                 const FoliageGpu::Slot& sl = m_fol.slots[s];
@@ -11857,7 +11852,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 if (!gm) continue;
                 if (maskMat(sl.material, true).pipe) startMaskRing();
                 if (bindMaskPart(sl.material, {}, *gm, clip * parent, /*fol=*/true, parent, sl.layer + 1))
-                    vkCmdDrawIndexedIndirect(cmd, S.args[f].buf, (VkDeviceSize(gvi) * SL + s) * 20, 1, 20);
+                    drawFoliageSlot(cmd, 1, gvi, s);
             }
         }
         // The posed skinned meshes (step 9), culled by their pose's box; a local light's own entity is left out, as
@@ -13409,8 +13404,9 @@ bool VulkanRenderer::ensureFoliageCull()
     VkDescriptorSetLayoutCreateInfo s1 = s0;
     s1.bindingCount = 2;
     const VkPushConstantRange pcr{ VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 * sizeof(uint32_t) };
-    constexpr uint32_t kSets = 2 * k_maxFramesInFlight + 64;   // the sites' sets, and one per store (64 stores at once)
-    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * kSets };
+    // The sites' cull and cluster sets, and one per store (64 stores at once).
+    constexpr uint32_t kSets = 4 * k_maxFramesInFlight + 64;
+    const VkDescriptorPoolSize ps{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets };
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;   // a store's set goes with the store
     dpci.maxSets = kSets; dpci.poolSizeCount = 1; dpci.pPoolSizes = &ps;
@@ -13435,6 +13431,36 @@ bool VulkanRenderer::ensureFoliageCull()
         ok = createComputePipelines(1, &cpi, nullptr, &m_folCullPipe) == VK_SUCCESS;
     }
     if (cs) vkDestroyShaderModule(m_device, cs, nullptr);
+    // The clustered slots' kernel (foliage_cluster.comp): optional, without it every slot draws its whole mesh.
+    if (ok && m_multiDrawIndirect)
+    {
+        VkDescriptorSetLayoutBinding cb[7]{};
+        for (uint32_t i = 0; i < 7; ++i)
+        {
+            cb[i].binding = i; cb[i].descriptorCount = 1; cb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            cb[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        }
+        VkDescriptorSetLayoutCreateInfo cl{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+        cl.bindingCount = 7; cl.pBindings = cb;
+        VkShaderModule ccs = VK_NULL_HANDLE;
+        if (vkCreateDescriptorSetLayout(m_device, &cl, nullptr, &m_folCluDSL) == VK_SUCCESS
+            && (ccs = loadShaderModule("foliage_cluster.comp.spv")) != VK_NULL_HANDLE)
+        {
+            VkPipelineLayoutCreateInfo plci{ VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
+            plci.setLayoutCount = 1; plci.pSetLayouts = &m_folCluDSL;
+            plci.pushConstantRangeCount = 1; plci.pPushConstantRanges = &pcr;
+            if (vkCreatePipelineLayout(m_device, &plci, nullptr, &m_folCluPL) == VK_SUCCESS)
+            {
+                VkComputePipelineCreateInfo cpi{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+                cpi.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+                cpi.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; cpi.stage.module = ccs; cpi.stage.pName = "main";
+                cpi.layout = m_folCluPL;
+                if (createComputePipelines(1, &cpi, nullptr, &m_folCluPipe) != VK_SUCCESS) m_folCluPipe = VK_NULL_HANDLE;
+            }
+        }
+        if (ccs) vkDestroyShaderModule(m_device, ccs, nullptr);
+        if (!m_folCluPipe) HE_LOG_WARN(RHI, "%s", "VulkanRenderer: foliage cluster pipeline failed (foliage_cluster.comp.spv), plants draw whole meshes");
+    }
     if (ok) return true;
     s_failed = true;
     HE_LOG_WARN(RHI, "%s", "VulkanRenderer: foliage cull pipeline failed (foliage_cull.comp.spv), foliage stays on the clusters");
@@ -13447,8 +13473,13 @@ void VulkanRenderer::destroyFoliageGpu()
     for (FoliageGpu::Store& st : m_fol.stores) { destroyGiBuffer(st.pose); destroyGiBuffer(st.levels); }
     for (FoliageGpu::Site& s : m_fol.site)
         for (uint32_t f = 0; f < 2; ++f)
-            for (GiBuffer* x : { &s.jobs[f], &s.layers[f], &s.mask[f], &s.args[f], &s.list[f], &s.planes[f] }) destroyGiBuffer(*x);
+            for (GiBuffer* x : { &s.jobs[f], &s.layers[f], &s.mask[f], &s.args[f], &s.list[f], &s.planes[f],
+                                 &s.cargs[f], &s.clist[f], &s.cviews[f], &s.cslots[f] }) destroyGiBuffer(*x);
+    destroyGiBuffer(m_fol.cib); destroyGiBuffer(m_fol.ccb);
     m_fol = FoliageGpu{};   // the sets go with the pool
+    if (m_folCluPipe) { vkDestroyPipeline(m_device, m_folCluPipe, nullptr); m_folCluPipe = VK_NULL_HANDLE; }
+    if (m_folCluPL)   { vkDestroyPipelineLayout(m_device, m_folCluPL, nullptr); m_folCluPL = VK_NULL_HANDLE; }
+    if (m_folCluDSL)  { vkDestroyDescriptorSetLayout(m_device, m_folCluDSL, nullptr); m_folCluDSL = VK_NULL_HANDLE; }
     m_renderWorld.foliageGpuEligible.clear();
     if (m_folCullPipe) { vkDestroyPipeline(m_device, m_folCullPipe, nullptr); m_folCullPipe = VK_NULL_HANDLE; }
     if (m_folPL)       { vkDestroyPipelineLayout(m_device, m_folPL, nullptr); m_folPL = VK_NULL_HANDLE; }
@@ -13503,8 +13534,9 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
 {
     FoliageGpu& F = m_fol;
     F.active = false;
-    for (FoliageGpu::Site& s : F.site) s.views = 0;
+    for (FoliageGpu::Site& s : F.site) { s.views = 0; s.clustered = false; }
     F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
+    F.cslots = 0;
     ++F.frame;
     // Decided before this frame's walk (foliageGpuPossible), so a layer it handed over without clusters is drawn here.
     const bool can = m_renderWorld.foliageGpuWanted;
@@ -13588,6 +13620,19 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
             s.layer = static_cast<uint32_t>(F.layers.size());
             s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex();
             s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
+            // An opaque level mesh with a DAG draws its clusters (a cut-out one keeps its whole mesh: leaf cards thin out).
+            if (const StaticMeshAsset* pa = m_contentManager ? m_contentManager->getStaticMesh(s.mesh) : nullptr; pa && !pa->clusters.empty())
+                HE_LOG_INFO(RHI, "PROBE folclu %s asset %zu pool %llu", pa->name.c_str(), pa->vertices.size() / 3, (unsigned long long)(gm->geo.vbBytes / 32));
+            static const bool folClusters = !(std::getenv("HE_FOLIAGE_DAG") && std::getenv("HE_FOLIAGE_DAG")[0] == '0');
+            if (folClusters && m_folCluPipe && m_contentManager)
+                if (const StaticMeshAsset* ma = m_contentManager->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
+                    if (const MaterialAsset* mat = m_contentManager->getMaterial(s.material); !mat || mat->blendMode == 0)
+                        if (const HE::ClusterArena::Mesh* cm = F.arena.ensureOwnVertices(s.mesh, ma);
+                            cm && cm->sourceVertices == ma->vertices.size() / 3)
+                        {
+                            s.cluFirst = cm->clusterFirst; s.cluCount = cm->clusterCount; s.cslot0 = F.cslots;
+                            F.cslots += cm->clusterCount;
+                        }
             // The G-buffer draw: drawDCVk's binds for its material, its instances and count in the camera cull.
             DrawCall d;
             d.meshAssetId = s.mesh; d.materialAssetId = s.material;
@@ -13771,6 +13816,104 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
                          0, 1, &mb, 0, nullptr, 0, nullptr);
     S.views = V;
 
+    // The clustered slots (Slot::cslot0): their plants against their DAG's clusters (foliage_cluster.comp), each cluster
+    // with room for every plant its slot may append in that view. Past the budget the slots draw whole this cull.
+    if (F.cslots > 0 && m_folCluPipe)
+    {
+        const uint32_t CS = F.cslots;
+        bool okc = true;
+        if (F.arena.dirty || !F.cib.buf)
+        {
+            const HE::ClusterArena& A = F.arena;
+            // fresh: the frames in flight keep drawing the old copies
+            okc = uploadGiBuffer(F.cib, A.indices.data(), A.indices.size() * 4, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 0, 0, true)
+               && uploadGiBuffer(F.ccb, A.records.data(), A.records.size(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true);
+            if (okc) F.arena.dirty = false;
+        }
+        std::vector<uint32_t> ct(size_t(V) * CS * 5, 0);
+        struct CluSlot { glm::mat4 parent; uint32_t slot, cluFirst, cluCount, cslot0; float pscale; uint32_t pad[3]; };
+        static_assert(sizeof(CluSlot) == 96, "foliage_cluster.comp's CluSlot");
+        std::vector<CluSlot> js;
+        uint64_t ctotal = 0;
+        for (uint32_t s = 0; s < SL; ++s)
+        {
+            const FoliageGpu::Slot& sl = F.slots[s];
+            if (sl.cslot0 == ~0u) continue;
+            const FoliageGpu::Layer& L = F.layers[sl.layer];
+            js.push_back({ L.parent, s, sl.cluFirst, sl.cluCount, sl.cslot0, L.pscale, { 0, 0, 0 } });
+            for (uint32_t v = 0; v < V; ++v)
+                for (uint32_t k = 0; k < sl.cluCount; ++k)
+                {
+                    uint32_t* c = ct.data() + (size_t(v) * CS + sl.cslot0 + k) * 5;
+                    uint32_t first, tris;
+                    std::memcpy(&first, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 14 * 4, 4);
+                    std::memcpy(&tris, F.arena.records.data() + size_t(sl.cluFirst + k) * HE::ClusterArena::kRecordBytes + 15 * 4, 4);
+                    c[0] = tris * 3; c[1] = 0; c[2] = first; c[3] = static_cast<uint32_t>(sl.baseVertex); c[4] = static_cast<uint32_t>(ctotal);
+                    ctotal += cap[size_t(v) * SL + s];
+                }
+        }
+        constexpr uint64_t kBudget = 8u << 20;   // list entries (16 B each): 128 MB
+        if (ctotal > kBudget)
+        {
+            static bool told = false;
+            if (!told) HE_LOG_WARN(RHI, "VulkanRenderer: foliage clusters need %llu list entries (budget %llu), those slots draw whole",
+                                   static_cast<unsigned long long>(ctotal), static_cast<unsigned long long>(kBudget));
+            told = true;
+            okc = false;
+        }
+        static const float threshold = [] { const char* e = std::getenv("HE_CLUSTER_ERROR_PX"); return e ? float(std::atof(e)) : 1.0f; }();
+        struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
+        std::vector<View> views(V);
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            for (int q = 0; q < 6; ++q) views[v].planes[q] = fr[v].planes[q];
+            views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
+            views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH), threshold, 1e-3f, 0.0f);
+        }
+        const VkDeviceSize clen = std::max<VkDeviceSize>(VkDeviceSize(ctotal) * 16, 64);
+        if (okc && !js.empty() && S.clist[f].size < clen)
+        {
+            destroyGiBuffer(S.clist[f]);   // this frame slot's fence was waited for: nothing reads it
+            const VkDeviceSize grown = clen + clen / 4;
+            const std::vector<uint8_t> zero(static_cast<size_t>(grown), 0);
+            okc = uploadGiBuffer(S.clist[f], zero.data(), grown, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+        }
+        okc = okc && !js.empty()
+           && uploadGiBuffer(S.cargs[f], ct.data(), ct.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)
+           && uploadGiBuffer(S.cviews[f], views.data(), views.size() * sizeof(View))
+           && uploadGiBuffer(S.cslots[f], js.data(), js.size() * sizeof(CluSlot));
+        if (okc && !S.cset[f])
+        {
+            VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+            dsai.descriptorPool = m_folPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_folCluDSL;
+            if (vkAllocateDescriptorSets(m_device, &dsai, &S.cset[f]) != VK_SUCCESS) { S.cset[f] = VK_NULL_HANDLE; okc = false; }
+        }
+        if (okc)
+        {
+            const VkDescriptorBufferInfo cbi[7] = { { S.args[f].buf, 0, VK_WHOLE_SIZE }, { S.list[f].buf, 0, VK_WHOLE_SIZE },
+                                                    { F.ccb.buf, 0, VK_WHOLE_SIZE }, { S.cargs[f].buf, 0, VK_WHOLE_SIZE },
+                                                    { S.clist[f].buf, 0, VK_WHOLE_SIZE }, { S.cviews[f].buf, 0, VK_WHOLE_SIZE },
+                                                    { S.cslots[f].buf, 0, VK_WHOLE_SIZE } };
+            VkWriteDescriptorSet cw[7]{};
+            for (uint32_t i = 0; i < 7; ++i)
+            {
+                cw[i] = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+                cw[i].dstSet = S.cset[f]; cw[i].dstBinding = i; cw[i].descriptorCount = 1;
+                cw[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; cw[i].pBufferInfo = &cbi[i];
+            }
+            vkUpdateDescriptorSets(m_device, 7, cw, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_folCluPipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_folCluPL, 0, 1, &S.cset[f], 0, nullptr);
+            const uint32_t cd[4] = { V, SL, CS, static_cast<uint32_t>(js.size()) };
+            vkCmdPushConstants(cmd, m_folCluPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cd), cd);
+            vkCmdDispatch(cmd, V * static_cast<uint32_t>(js.size()), 1, 1);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                                 0, 1, &mb, 0, nullptr, 0, nullptr);
+            S.clustered = true;
+        }
+    }
+
     if (verify)
     {
         // What the kernel should append per (view, slot): the same choice made here, plant by plant.
@@ -13831,17 +13974,35 @@ void VulkanRenderer::drawFoliageCamera(VkCommandBuffer cmd, bool aoOnly, Bind&& 
     const FoliageGpu::Site& S = F.site[0];
     if (!F.active || S.views == 0) return;
     const uint32_t f = m_currentFrame;
-    const VkDeviceSize zero = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
-    vkCmdBindVertexBuffers(cmd, 1, 1, &S.list[f].buf, &zero);
-    vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+    (void)f;
     for (size_t s = 0; s < F.slots.size(); ++s)
     {
         const FoliageGpu::Layer& L = F.layers[F.slots[s].layer];
         if ((aoOnly && !L.contributesAO) || !bind(L.parent)) continue;
-        vkCmdDrawIndexedIndirect(cmd, S.args[f].buf, VkDeviceSize(s) * 20, 1, 20);
-        ++m_statDraws;
+        drawFoliageSlot(cmd, 0, 0, static_cast<uint32_t>(s));
     }
+}
+
+void VulkanRenderer::drawFoliageSlot(VkCommandBuffer cmd, int site, uint32_t v, uint32_t s)
+{
+    const FoliageGpu& F = m_fol;
+    const FoliageGpu::Site& S = F.site[site];
+    const FoliageGpu::Slot& sl = F.slots[s];
+    const uint32_t f = m_currentFrame;
+    const VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
+    if (sl.cslot0 != ~0u && S.clustered)
+    {
+        vkCmdBindVertexBuffers(cmd, 1, 1, &S.clist[f].buf, &zero);
+        vkCmdBindIndexBuffer(cmd, F.cib.buf, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(cmd, S.cargs[f].buf, (VkDeviceSize(v) * F.cslots + sl.cslot0) * 20, sl.cluCount, 20);
+        m_statDraws += sl.cluCount;
+        return;
+    }
+    vkCmdBindVertexBuffers(cmd, 1, 1, &S.list[f].buf, &zero);
+    vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexedIndirect(cmd, S.args[f].buf, (VkDeviceSize(v) * F.slots.size() + s) * 20, 1, 20);
+    ++m_statDraws;
 }
 
 // Step 7e camera: buckets of the static meshes one instanced built-in draw of the CPU path shares (mesh, material,
@@ -15444,6 +15605,7 @@ void VulkanRenderer::processPendingInvalidations()
             m_meshCache.erase(it);
         }
         // A cluster arena cannot drop one mesh either: it is decoded again, lazily, without this one's old DAG.
+        if (m_fol.arena.meshes.count(id)) m_fol.arena.clear();   // GPU foliage's, the same way
         if (m_skinClu.arena.meshes.count(id))   // a skeletal mesh's (step 14), the same way
         {
             m_skinClu.arena.clear();
@@ -16305,13 +16467,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             if (gpuBucket >= kFoliageGpuArgs)
             {
                 // A GPU foliage slot (step 8): the camera cull's poses as the instance attribute, its arguments.
-                const FoliageGpu::Site& S = m_fol.site[0];
-                const VkDeviceSize zero = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &m_geoV.buf, &zero);
-                vkCmdBindVertexBuffers(cmd, 1, 1, &S.list[m_currentFrame].buf, &zero);
-                vkCmdBindIndexBuffer(cmd, m_geoI.buf, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexedIndirect(cmd, S.args[m_currentFrame].buf, VkDeviceSize(gpuBucket - kFoliageGpuArgs) * 20, 1, 20);
-                ++m_statDraws;
+                drawFoliageSlot(cmd, 0, 0, static_cast<uint32_t>(gpuBucket - kFoliageGpuArgs));
                 return;
             }
             const CullRing& rg = m_cameraGpu.ring[0];
@@ -19037,6 +19193,9 @@ void VulkanRenderer::drawParticleBatches(VkCommandBuffer cmd, const glm::mat4& v
     const VkDeviceSize bytes = VkDeviceSize(total) * sizeof(ParticleInstance);
     if (ib.size < bytes)
     {
+        // uploadGiBuffer grows only for a larger `size`, not a larger reserve: drop the old one (this frame slot's fence
+        // was waited for, nothing reads it) or the copy below runs past its end.
+        destroyGiBuffer(ib);
         std::vector<ParticleInstance> none(1);
         if (!uploadGiBuffer(ib, none.data(), sizeof(ParticleInstance), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 0, bytes + bytes / 2)) return;
     }
