@@ -3,6 +3,7 @@
 #include "ContentManager/ClusterMesh.h"
 #include "Diagnostics/Logger.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
@@ -68,6 +69,7 @@ namespace
 			}
 			m.lod0Count[s] = static_cast<uint32_t>(indices.size()) - m.lod0First[s];
 		}
+		m.sourceIndices = m.lod0Count;
 	}
 }
 
@@ -131,14 +133,304 @@ const ClusterArena::Mesh* ClusterArena::ensureOwnVertices(const UUID& id, const 
 const ClusterArena::Mesh* ClusterArena::ensure(const UUID& id, const StaticMeshAsset* asset)
 {
 	if (auto it = meshes.find(id); it != meshes.end()) return it->second.clusterCount ? &it->second : nullptr;
+	if (records.empty() && m_pages.empty())   // the first mesh: streaming on unless HE_CLUSTER_STREAM=0, HE_CLUSTER_POOL_MB (512)
+	{
+		const char* e = std::getenv("HE_CLUSTER_STREAM");
+		const char* mb = std::getenv("HE_CLUSTER_POOL_MB");
+		stream.on = !(e && *e == '0');
+		stream.budgetBytes = size_t((mb && std::atof(mb) > 0.0 ? std::atof(mb) : 512.0) * 1048576.0);
+	}
 	Mesh& m = meshes[id];
-	ClusterMesh dag;
+	auto dagp = std::make_shared<ClusterMesh>();
+	ClusterMesh& dag = *dagp;
 	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
+	if (stream.on)
+	{
+		appendStreamed(id, m, dagp);
+		HE_LOG_INFO(RHI, "cluster DAG of '%s': %u clusters, %u groups, %zu pages streamed (%u resident, pools %.1f MB)", asset->name.c_str(),
+		            m.clusterCount, static_cast<uint32_t>(dag.groups.size()), dag.pages.size(), stream.resident, double(poolBytes()) / 1048576.0);
+		return &m;
+	}
 	appendDag(*this, m, dag, /*local=*/false, /*unbounded=*/false);
 	dirty = true;
 	HE_LOG_INFO(RHI, "cluster DAG of '%s': %u clusters, %u groups (arena %zu vertices)", asset->name.c_str(), m.clusterCount,
 	            static_cast<uint32_t>(dag.groups.size()), verts.size() / 8);
 	return &m;
+}
+
+// ── gpu-driven step 16: streaming ─────────────────────────────────────────────────────────────────────────────
+
+namespace
+{
+	constexpr uint64_t kFreeDelay     = 4;    // ticks a freed range waits (frames in flight may still draw from it)
+	constexpr uint64_t kKeepUsed      = 8;    // ticks a used page is safe from eviction
+	constexpr uint32_t kLoadsPerTick  = 16;   // pages (and their closures) brought in per tick
+	uint64_t nextGeneration() { static std::atomic<uint64_t> g{ 1 }; return g++; }
+	uint32_t& word(std::vector<uint8_t>& records, uint32_t r, uint32_t w)
+	{
+		return *reinterpret_cast<uint32_t*>(records.data() + size_t(r) * ClusterArena::kRecordBytes + w * 4);
+	}
+}
+
+ClusterArena::ClusterArena() : generation(nextGeneration()) {}
+
+bool ClusterArena::selectRecord(const uint8_t* rec, float t, bool* wantPage)
+{
+	float selfErr, parentErr, parentR;
+	uint32_t miss;
+	std::memcpy(&parentR, rec + 11 * 4, 4);
+	std::memcpy(&selfErr, rec + 12 * 4, 4);
+	std::memcpy(&parentErr, rec + 13 * 4, 4);
+	std::memcpy(&miss, rec + 17 * 4, 4);
+	const bool full = selfErr > t && (parentR < 0.0f || parentErr <= t);
+	if (wantPage) *wantPage = full && (miss & kMissSelf);
+	if (miss & kMissSelf) return false;
+	return selfErr > t && (parentR < 0.0f || (miss & kMissRefined) || parentErr <= t);
+}
+
+void ClusterArena::setMissing(uint32_t record, uint32_t bit, bool missing)
+{
+	uint32_t& w = word(records, record, 17);
+	w = missing ? (w | bit) : (w & ~bit);
+	recordsDirty = true;
+}
+
+void ClusterArena::release(std::vector<Range>& freeList, Range r)
+{
+	if (!r.count) return;
+	auto it = std::lower_bound(freeList.begin(), freeList.end(), r.first, [](const Range& a, uint32_t f) { return a.first < f; });
+	it = freeList.insert(it, r);
+	if (it + 1 != freeList.end() && it->first + it->count == (it + 1)->first) { it->count += (it + 1)->count; freeList.erase(it + 1); }
+	if (it != freeList.begin() && (it - 1)->first + (it - 1)->count == it->first) { (it - 1)->count += it->count; freeList.erase(it); }
+}
+
+bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& first)
+{
+	std::vector<Range>& fl = indexPool ? m_freeIndices : m_freeVerts;
+	for (size_t k = 0; k < fl.size(); ++k)
+		if (fl[k].count >= count)
+		{
+			first = fl[k].first;
+			fl[k].first += count; fl[k].count -= count;
+			if (!fl[k].count) fl.erase(fl.begin() + static_cast<std::ptrdiff_t>(k));
+			return true;
+		}
+	// Grow the pool by a large step (the backend then uploads it whole, so that stays rare), within the budget unless forced.
+	const size_t unit = indexPool ? 4 : 32, have = indexPool ? indices.size() : verts.size() / 8;
+	const size_t step = std::max<size_t>({ count, have / 2, (size_t(4) << 20) / unit });
+	size_t grow = step;
+	if (poolBytes() + grow * unit > stream.budgetBytes)
+	{
+		const size_t left = stream.budgetBytes > poolBytes() ? (stream.budgetBytes - poolBytes()) / unit : 0;
+		if (left < count && !force) return false;
+		grow = count;   // near the budget (both pools share it) or forced (the roots, past it): what is needed only
+	}
+	if (indexPool) indices.resize(have + grow, 0u); else verts.resize((have + grow) * 8, 0.0f);
+	release(fl, { static_cast<uint32_t>(have), static_cast<uint32_t>(grow) });
+	dirty = true;
+	return alloc(indexPool, count, false, first) || (force && alloc(indexPool, count, true, first));
+}
+
+void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<const ClusterMesh>& dagp)
+{
+	const ClusterMesh& dag = *dagp;
+	const uint32_t meshIndex = static_cast<uint32_t>(m_dags.size()), pageBase = static_cast<uint32_t>(m_pages.size());
+	m.clusterFirst = static_cast<uint32_t>(records.size() / kRecordBytes);
+	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
+	m_dags.push_back({ dagp, m.clusterFirst, id });
+	m_pages.resize(m_pages.size() + dag.pages.size());
+	for (uint32_t p = 0; p < dag.pages.size(); ++p) m_pages[pageBase + p].mesh = meshIndex;
+	for (uint32_t k = 0; k < dag.clusters.size(); ++k)
+	{
+		const ClusterMesh::Cluster& c = dag.clusters[k];
+		if (m.sectionClusters.size() <= c.section) m.sectionClusters.resize(c.section + 1, 0);
+		++m.sectionClusters[c.section];
+		const ClusterMesh::Group& self = dag.groups[c.group];
+		const ClusterMesh::Group* parent = c.refined >= 0 ? &dag.groups[c.refined] : nullptr;
+		float rec[20] = { c.center[0], c.center[1], c.center[2], c.radius,
+		                  self.center[0], self.center[1], self.center[2], self.radius,
+		                  parent ? parent->center[0] : 0.0f, parent ? parent->center[1] : 0.0f,
+		                  parent ? parent->center[2] : 0.0f, parent ? parent->radius : -1.0f,
+		                  self.error, parent ? parent->error : 0.0f };
+		const uint32_t u[6] = { 0u, c.triangleCount, c.section, kMissSelf | (parent ? kMissRefined : 0u), pageBase + self.page, 0u };
+		std::memcpy(rec + 14, u, sizeof(u));
+		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
+		records.insert(records.end(), b, b + sizeof(rec));
+		m_pages[pageBase + self.page].own.push_back(m.clusterFirst + k);
+		if (parent) m_pages[pageBase + parent->page].dependents.push_back(m.clusterFirst + k);
+	}
+	const std::vector<std::vector<uint32_t>> need = dag.coarserPages();
+	for (uint32_t p = 0; p < need.size(); ++p)
+		for (uint32_t q : need[p])
+		{
+			m_pages[pageBase + p].needs.push_back(pageBase + q);
+			m_pages[pageBase + q].neededBy.push_back(pageBase + p);
+		}
+	std::vector<uint8_t> roots(dag.pages.size(), 0);
+	for (const ClusterMesh::Group& g : dag.groups) if (g.error >= 3.0e38f) roots[g.page] = 1;
+	dag.closeResidency(roots);
+	const bool whole = poolBytes() < stream.budgetBytes / 2;
+	for (uint32_t p = 0; p < roots.size(); ++p)
+	{
+		m_pages[pageBase + p].root = roots[p] != 0;
+		if (roots[p]) loadPage(pageBase + p, /*force=*/true);
+	}
+	if (whole)   // (a page loads its needs first)
+		for (uint32_t p = 0; p < roots.size(); ++p) loadPage(pageBase + p, false);
+	// The fallback run per section (a backend whose index pool is full draws it): the root cut, which never leaves.
+	std::vector<uint32_t> run;
+	m.lod0First.assign(m.sectionClusters.size(), 0);
+	m.lod0Count.assign(m.sectionClusters.size(), 0);
+	m.sourceIndices.assign(m.sectionClusters.size(), 0);
+	for (uint32_t k = 0; k < m.clusterCount; ++k)
+		if (dag.clusters[k].refined < 0) m.sourceIndices[dag.clusters[k].section] += dag.clusters[k].triangleCount * 3;
+	for (uint32_t s = 0; s < m.sectionClusters.size(); ++s)
+	{
+		run.clear();
+		for (uint32_t k = 0; k < m.clusterCount; ++k)
+		{
+			const uint32_t r = m.clusterFirst + k;
+			if (dag.clusters[k].section != s || !selectRecord(records.data() + size_t(r) * kRecordBytes, 3.0e38f, nullptr)) continue;
+			const uint32_t first = word(records, r, 14), n = word(records, r, 15) * 3;
+			run.insert(run.end(), indices.begin() + first, indices.begin() + first + n);
+		}
+		uint32_t at = 0;
+		if (!run.empty() && alloc(true, static_cast<uint32_t>(run.size()), true, at))
+		{
+			std::copy(run.begin(), run.end(), indices.begin() + at);
+			geoLog.push_back({ ++geoVersion, true, at, static_cast<uint32_t>(run.size()) });
+			m.lod0First[s] = at;
+			m.lod0Count[s] = static_cast<uint32_t>(run.size());
+		}
+	}
+	dirty = true;   // the records grew
+}
+
+bool ClusterArena::loadPage(uint32_t gp, bool force)
+{
+	PageState& P = m_pages[gp];
+	if (P.resident) return true;
+	for (uint32_t q : P.needs) if (!m_pages[q].resident && !loadPage(q, force)) return false;
+	const Dag& D = m_dags[P.mesh];
+	const ClusterMesh& dag = *D.dag;
+	uint32_t nv = 0, ni = 0;
+	for (uint32_t r : P.own) { const ClusterMesh::Cluster& c = dag.clusters[r - D.clusterFirst]; nv += c.vertexCount; ni += c.triangleCount * 3; }
+	// No room: evict until the ranges coming back would hold the page. They come back kFreeDelay ticks later (frames in
+	// flight may still draw from them), so the page waits; the caller stops loading this tick.
+	auto room = [&](bool idx, uint32_t count, uint32_t& first) {
+		if (alloc(idx, count, force, first)) return true;
+		for (uint64_t freed = 0; freed < count;)
+		{
+			const uint32_t v = victim(gp);
+			if (v == ~0u) break;
+			freed += idx ? m_pages[v].idxCount : m_pages[v].vertCount;
+			evictPage(v);
+		}
+		return false;
+	};
+	uint32_t vf = 0, ifirst = 0;
+	if (!room(false, nv, vf)) return false;
+	if (!room(true, ni, ifirst)) { release(m_freeVerts, { vf, nv }); return false; }
+	PageState& Q = P;
+	Q.vertFirst = vf; Q.vertCount = nv; Q.idxFirst = ifirst; Q.idxCount = ni;
+	uint32_t v = vf, ix = ifirst;
+	for (uint32_t r : Q.own)
+	{
+		const ClusterMesh::Cluster& c = dag.clusters[r - D.clusterFirst];
+		for (uint32_t k = 0; k < c.vertexCount; ++k)
+		{
+			float p[3], n[3], uv[2];
+			dag.vertex(c, k, p, n, uv);
+			float* o = &verts[size_t(v + k) * 8];
+			o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; o[3] = n[0]; o[4] = n[1]; o[5] = n[2]; o[6] = uv[0]; o[7] = uv[1];
+		}
+		word(records, r, 14) = ix;
+		for (uint32_t t = 0; t < c.triangleCount; ++t)
+		{
+			uint32_t tri[3];
+			dag.triangle(c, t, tri);
+			for (uint32_t k : tri) indices[ix++] = v + k;
+		}
+		v += c.vertexCount;
+	}
+	geoLog.push_back({ ++geoVersion, false, vf, nv });
+	geoLog.push_back({ ++geoVersion, true, ifirst, ni });
+	for (uint32_t r : Q.own) setMissing(r, kMissSelf, false);
+	for (uint32_t r : Q.dependents) setMissing(r, kMissRefined, false);
+	Q.resident = true;
+	Q.lastUsed = m_frame;
+	++stream.loads; ++stream.resident;
+	changedMeshes.push_back(D.id);
+	return true;
+}
+
+void ClusterArena::evictPage(uint32_t gp)
+{
+	PageState& P = m_pages[gp];
+	for (uint32_t r : P.own) setMissing(r, kMissSelf, true);
+	for (uint32_t r : P.dependents) setMissing(r, kMissRefined, true);
+	m_delayed.push_back({ m_frame + kFreeDelay, { P.vertFirst, P.vertCount }, { P.idxFirst, P.idxCount } });
+	P.resident = false;
+	P.vertCount = P.idxCount = 0;
+	++stream.evictions; --stream.resident;
+	changedMeshes.push_back(m_dags[P.mesh].id);
+}
+
+// The least recently used page that may leave: not a root, no finer page that needs it resident, not used lately, not
+// the page being loaded or one of its needs. ~0u when nothing can go.
+uint32_t ClusterArena::victim(uint32_t keep) const
+{
+	uint32_t best = ~0u;
+	for (uint32_t p = 0; p < m_pages.size(); ++p)
+	{
+		const PageState& P = m_pages[p];
+		if (!P.resident || P.root || p == keep || P.lastUsed + kKeepUsed > m_frame) continue;
+		if (std::find(m_pages[keep].needs.begin(), m_pages[keep].needs.end(), p) != m_pages[keep].needs.end()) continue;
+		bool needed = false;
+		for (uint32_t q : P.neededBy) needed |= m_pages[q].resident;
+		if (!needed && (best == ~0u || P.lastUsed < m_pages[best].lastUsed)) best = p;
+	}
+	return best;
+}
+
+bool ClusterArena::tick(const uint32_t* used, const uint32_t* wanted, size_t words)
+{
+	++m_frame;
+	const uint64_t before = stream.loads + stream.evictions;
+	for (size_t k = 0; k < m_delayed.size();)
+		if (m_delayed[k].frame <= m_frame)
+		{
+			release(m_freeVerts, m_delayed[k].v);
+			release(m_freeIndices, m_delayed[k].i);
+			m_delayed[k] = m_delayed.back();
+			m_delayed.pop_back();
+		}
+		else ++k;
+	if (!stream.on) return false;
+	const size_t n = std::min<size_t>(words * 32, m_pages.size());
+	stream.wanted = 0;
+	std::vector<uint32_t> want;
+	for (size_t p = 0; p < n; ++p)
+	{
+		const bool u = used && (used[p / 32] >> (p % 32)) & 1u, w = wanted && (wanted[p / 32] >> (p % 32)) & 1u;
+		if (u)
+		{
+			m_pages[p].lastUsed = m_frame;
+			for (uint32_t q : m_pages[p].needs) m_pages[q].lastUsed = m_frame;   // its coarser side stays with it
+		}
+		if (w && !m_pages[p].resident) want.push_back(static_cast<uint32_t>(p));
+	}
+	stream.wanted = static_cast<uint32_t>(want.size());
+	uint32_t loaded = 0;
+	for (uint32_t p : want)
+	{
+		if (loaded >= kLoadsPerTick) break;
+		if (loadPage(p, false)) ++loaded;
+		else { ++stream.starved; break; }   // no room before the evicted ranges come back
+	}
+	// Keep the log short: a consumer that fell behind copies the pools whole.
+	if (geoLog.size() > 4096) { geoLog.erase(geoLog.begin(), geoLog.end() - 2048); }
+	return stream.loads + stream.evictions != before;
 }
 
 void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t buckets,

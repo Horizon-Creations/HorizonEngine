@@ -291,7 +291,7 @@ static bool underwaterPostWanted(const UnderwaterCameraData& uc)
 "struct HeCluster {\n" \
 "	float4 cull; float4 self; float4 parent;\n" \
 "	float selfError; float parentError; uint firstIndex; uint triangles;\n" \
-"	uint section; uint pad0; uint pad1; uint pad2;\n" \
+"	uint section; uint miss; uint page; uint pad2;\n" \
 "};\n" \
 "static float4x4 heInstModel(const device HeGpuInstance& o)\n" \
 "{ return transpose(float4x4(o.world[0], o.world[1], o.world[2], float4(0.0, 0.0, 0.0, 1.0))); }\n" \
@@ -833,6 +833,8 @@ kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
                                 const device uint*          cap   [[buffer(7)]],
                                 constant uint&              works [[buffer(8)]],
                                 constant uint&              total [[buffer(9)]],
+                                device atomic_uint*         fb    [[buffer(10)]],
+                                constant uint2&             fbInfo [[buffer(11)]],
                                 uint tg   [[threadgroup_position_in_grid]],
                                 uint lane [[thread_position_in_threadgroup]],
                                 uint size [[threads_per_threadgroup]])
@@ -857,14 +859,25 @@ kernel void clusterSelectKernel(const device HeGpuInstance* inst  [[buffer(0)]],
 	{
 		const HeCluster c = cl[w.clusterFirst + k];
 		if (heClusterErr((model * float4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, view) <= view.lod.y) continue;
-		if (c.parent.w >= 0.0
-		    && heClusterErr((model * float4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y)
-			continue;
+		// Step 16: `full` is the cut of the whole DAG, `drawn` the one over the resident pages (a missing page's group reads
+		// as an error under every threshold, ClusterMesh::selectedResident). The camera's select marks the pages it draws
+		// from (used) and the missing pages of the full cut (wanted); ClusterArena::tick streams them.
+		const bool finer = c.parent.w >= 0.0
+		    && heClusterErr((model * float4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y;
+		const bool full = !finer, drawn = (c.miss & 1u) == 0u && (!finer || (c.miss & 2u) != 0u);
+		if (!full && !drawn) continue;
 		const float3 cc = (model * float4(c.cull.xyz, 1.0)).xyz;
 		const float  cr = c.cull.w * scale;
 		bool in = true;
 		for (uint p = 0; p < 6u && in; ++p) in = dot(view.planes[p].xyz, cc) + view.planes[p].w >= -cr;
 		if (!in) continue;
+		if (fbInfo.x != 0u)
+		{
+			const uint word = (full && (c.miss & 1u) != 0u) ? fbInfo.y + c.page / 32u : c.page / 32u, bit = 1u << (c.page % 32u);
+			if ((atomic_load_explicit(&fb[word], memory_order_relaxed) & bit) == 0u)   // most clusters find their bit set
+				atomic_fetch_or_explicit(&fb[word], bit, memory_order_relaxed);
+		}
+		if (!drawn) continue;
 		const uint slot = w.slotBase + c.section, a = vi * slots + slot;
 		const uint at   = atomic_fetch_add_explicit(&args[a * 4u + 1u], 1u, memory_order_relaxed);
 		if (at >= cap[slot])
@@ -10243,6 +10256,12 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
 	for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
 	m_shadowMovers.swap(movers);
+	if (!m_cluChanged.empty())   // streamed cluster pages came or went: the shape these meshes cast changed
+	{
+		for (const RenderObject& o : m_renderWorld.objects)
+			if (o.castsShadow && m_cluChanged.count(o.meshAssetId)) m_shadowCache.mark(o.worldBounds, /*staticToo=*/true);
+		m_cluChanged.clear();
+	}
 	// The tile landscape is a moving caster: its patches' levels follow the camera (selected per view by the provider, which
 	// cannot be asked without taking the frame's uploads), and tiles stream in. So it is drawn with the final maps, whole,
 	// whenever the camera moved or a tile changed.
@@ -23119,6 +23138,7 @@ void MetalRenderer::VisGpu::release()
 void MetalRenderer::ClusterGpu::release()
 {
 	for (void* b : { vb, ib, cb }) if (b) CFBridgingRelease(b);
+	for (Feedback& f : fb) if (f.buf) CFBridgingRelease(f.buf);
 	cam.release(); shadow.release();
 	*this = ClusterGpu{};
 }
@@ -23433,6 +23453,28 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		ApplyClusterTables(S, T, V);
 	}
 	if (S.slots == 0 || !S.workBuf || !S.capsBuf) return;
+	if (!shadow && C.arena.stream.on) StreamClusters();
+	// A page's geometry goes in place (its ranges were free for frames: nothing in flight reads them); the records as a
+	// fresh copy (a frame in flight keeps the snapshot it selected with). A grown pool, or a log that lost entries, whole.
+	if (!C.arena.dirty && C.vb && C.ib && C.arena.geoVersion != C.geoApplied)
+	{
+		const HE::ClusterArena& A = C.arena;
+		if (A.geoLog.empty() || A.geoLog.front().version > C.geoApplied + 1) C.arena.dirty = true;
+		else
+			for (const HE::ClusterArena::GeoRange& g : A.geoLog)
+			{
+				if (g.version <= C.geoApplied) continue;
+				if (g.indices) std::memcpy(static_cast<uint32_t*>([(__bridge id<MTLBuffer>)C.ib contents]) + g.first, A.indices.data() + g.first, size_t(g.count) * 4);
+				else           std::memcpy(static_cast<float*>([(__bridge id<MTLBuffer>)C.vb contents]) + size_t(g.first) * 8, A.verts.data() + size_t(g.first) * 8, size_t(g.count) * 32);
+			}
+		C.geoApplied = A.geoVersion;
+	}
+	if (!C.arena.dirty && C.cb && C.arena.recordsDirty)
+	{
+		RetireGIObject(C.cb);
+		C.cb = (void*)CFBridgingRetain([device newBufferWithBytes:C.arena.records.data() length:C.arena.records.size() options:MTLResourceStorageModeShared]);
+		C.arena.recordsDirty = false;
+	}
 	if (C.arena.dirty)
 	{
 		for (void* b : { C.vb, C.ib, C.cb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
@@ -23441,10 +23483,44 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		C.ib = (void*)CFBridgingRetain([device newBufferWithBytes:A.indices.data() length:A.indices.size() * 4 options:MTLResourceStorageModeShared]);
 		C.cb = (void*)CFBridgingRetain([device newBufferWithBytes:A.records.data() length:A.records.size() options:MTLResourceStorageModeShared]);
 		C.arena.dirty = false;
+		C.arena.recordsDirty = false;
+		C.geoApplied = A.geoVersion;
 		HE_LOG_INFO(RHI, "MetalRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", A.verts.size() / 8,
 		            A.indices.size() / 3, A.records.size() / kClusterRecordBytes, double(A.verts.size() * 4 + A.indices.size() * 4 + A.records.size()) / 1048576.0);
 	}
 	DispatchClusterSelect(cmdBufPtr, S, cullVps, shadow, m_gpuSceneBufs[HE::GpuSceneMirror::Instances], 0, C.cb);
+}
+
+// Step 16: once a frame (the camera's select), the newest finished feedback into the arena's streaming; older finished
+// ones are dropped (one tick a frame: the arena counts its delayed frees in ticks). Meshes whose pages changed have their
+// shadows drawn again.
+void MetalRenderer::StreamClusters()
+{
+	ClusterGpu& C = m_clu;
+	ClusterGpu::Feedback* best = nullptr;
+	for (ClusterGpu::Feedback& f : C.fb)
+		if (f.state->load() == 2)
+		{
+			if (f.gen == C.arena.generation && (!best || f.seq > best->seq)) { if (best) best->state->store(0); best = &f; }
+			else f.state->store(0);
+		}
+	HE_PROFILE_SCOPE_N("Metal::ClusterStream");
+	if (best)
+	{
+		const uint32_t* bits = static_cast<const uint32_t*>([(__bridge id<MTLBuffer>)best->buf contents]);
+		C.arena.tick(bits, bits + best->words, best->words);
+		best->state->store(0);
+	}
+	else C.arena.tick(nullptr, nullptr, 0);
+	for (const HE::UUID& id : C.arena.changedMeshes) m_cluChanged.insert(id);
+	C.arena.changedMeshes.clear();
+	static const bool log = std::getenv("HE_CLUSTER_STREAM_LOG") != nullptr;
+	static uint64_t n = 0;
+	if (log && n++ % 60 == 0)
+		HE_LOG_INFO(RHI, "MetalRenderer: cluster streaming %u of %u pages resident, %u wanted, %llu loads, %llu evictions, %llu starved, pools %.1f of %.1f MB",
+		            C.arena.stream.resident, C.arena.pageCount(), C.arena.stream.wanted, (unsigned long long)C.arena.stream.loads,
+		            (unsigned long long)C.arena.stream.evictions, (unsigned long long)C.arena.stream.starved,
+		            double(C.arena.poolBytes()) / 1048576.0, double(C.arena.stream.budgetBytes) / 1048576.0);
 }
 
 // A site's tables onto its GPU side: the argument template per (view, slot) and the work, caps and slot-start buffers.
@@ -23526,6 +23602,29 @@ void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, c
 	[ce setBuffer:(__bridge id<MTLBuffer>)S.capsBuf offset:0 atIndex:7];
 	[ce setBytes:&S.workCount length:4 atIndex:8];
 	[ce setBytes:&total length:4 atIndex:9];
+	// Step 16: the camera's select over the streamed arena writes page feedback into a free slot of the ring.
+	ClusterGpu::Feedback* fb = nullptr;
+	if (!shadow && cb == m_clu.cb && m_clu.arena.stream.on && m_clu.arena.pageCount())
+		for (ClusterGpu::Feedback& f : m_clu.fb) if (f.state->load() == 0) { fb = &f; break; }
+	uint32_t fbInfo[2] = { 0u, 0u };
+	if (fb)
+	{
+		const uint32_t words = (m_clu.arena.pageCount() + 31) / 32;
+		if (fb->bytes < size_t(words) * 8)
+		{
+			if (fb->buf) RetireGIObject(fb->buf);
+			fb->bytes = size_t(words) * 8 * 2;   // room to grow
+			fb->buf = (void*)CFBridgingRetain([device newBufferWithLength:fb->bytes options:MTLResourceStorageModeShared]);
+		}
+		std::memset([(__bridge id<MTLBuffer>)fb->buf contents], 0, size_t(words) * 8);
+		fb->words = words; fb->gen = m_clu.arena.generation; fb->seq = ++m_clu.fbSeq;
+		fb->state->store(1);
+		fbInfo[0] = 1u; fbInfo[1] = words;
+		std::shared_ptr<std::atomic<int>> st = fb->state;
+		[(__bridge id<MTLCommandBuffer>)cmdBufPtr addCompletedHandler:^(id<MTLCommandBuffer>) { st->store(2); }];
+	}
+	[ce setBuffer:(fb ? (__bridge id<MTLBuffer>)fb->buf : args) offset:0 atIndex:10];
+	[ce setBytes:fbInfo length:8 atIndex:11];
 	[ce dispatchThreadgroups:MTLSizeMake(size_t(S.workCount) * V, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
 	[ce endEncoding];
 	S.args = (void*)CFBridgingRetain(args);

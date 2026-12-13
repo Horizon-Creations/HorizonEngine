@@ -29,7 +29,6 @@
 #include <Types/UUID.h>
 #include <material/MaterialShaderLibrary.h> // shared cross-backend material shader layer
 #include <unordered_map>
-#include <unordered_set>
 #include <atomic>
 #include <limits>
 #include <memory>
@@ -1007,9 +1006,20 @@ private:
 			void release();
 		};
 		Sel cam, shadow;
+		// Step 16: the camera select's page feedback (used bits, then wanted bits), a ring read back once a frame finished.
+		struct Feedback
+		{
+			void* buf = nullptr; size_t bytes = 0;      // retained id<MTLBuffer>
+			uint64_t gen = 0, seq = 0; uint32_t words = 0;
+			std::shared_ptr<std::atomic<int>> state = std::make_shared<std::atomic<int>>(0);   // 0 free, 1 in flight, 2 done
+		};
+		Feedback fb[4];
+		uint64_t fbSeq = 0, geoApplied = 0;
 		void release();
 	};
 	ClusterGpu m_clu;
+	std::unordered_set<HE::UUID> m_cluChanged;   // meshes whose streamed pages changed: their shadows are drawn again
+	void StreamClusters();
 	// gpu-driven step 14: skinned meshes with a DAG draw its cut in every pass step 9 draws them in. The arena holds each
 	// asset's DAG once (indices into the asset's own vertices, HE::ClusterArena::ensureSkinned); every character draws its
 	// cut from its posed copy of the whole mesh (m_skin.out, PrepareSkinGpu) and is instance `object` of

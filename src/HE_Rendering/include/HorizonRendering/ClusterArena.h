@@ -7,12 +7,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <glm/glm.hpp>
 #include <unordered_map>
 #include <vector>
 
 struct StaticMeshAsset;
 struct SkeletalMeshAsset;
+namespace HE { struct ClusterMesh; }
 
 namespace HE
 {
@@ -27,7 +29,8 @@ struct HE_RENDERING_API ClusterArena
 	{
 		uint32_t clusterFirst = 0, clusterCount = 0;
 		std::vector<uint32_t> sectionClusters;
-		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices`
+		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices` (streamed: its root cut)
+		std::vector<uint32_t> sourceIndices;          // per section: indices of its source triangles (what a full draw needs)
 		uint32_t sourceVertices = 0;                  // a skinned mesh's vertex count its indices are for (ensureSkinned)
 	};
 	std::unordered_map<UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
@@ -38,6 +41,72 @@ struct HE_RENDERING_API ClusterArena
 
 	// The mesh's clusters, decoding `asset`'s DAG on first use; null without a usable one.
 	const Mesh* ensure(const UUID& id, const StaticMeshAsset* asset);
+
+	// gpu-driven step 16, cluster streaming (the meshes of ensure() only; ensureSkinned/ensureOwnVertices stay whole,
+	// shortcut: a character's or a plant's DAG is small next to the scenery, stream them too when one is not). Every
+	// record is resident; a page's vertices and indices sit in verts/indices (pools with free ranges then) only while the
+	// page is resident. A record's pad words: [0] what is missing (kMissSelf: its own group's page, the cluster is not
+	// drawn; kMissRefined: the page of the group it was simplified from, it draws in that group's place, the cut of
+	// ClusterMesh::selectedResident), [1] its own page's id (over all meshes: the feedback's bit). The resident set stays
+	// closed toward the coarse side: a page loads with the pages its groups were simplified into, and leaves only after
+	// the finer pages that need it. A mesh comes in whole while the pools are under half the budget (a scene that fits
+	// looks as without streaming), else with its root pages (never replaced) and the rest on demand.
+	static constexpr uint32_t kMissSelf = 1u, kMissRefined = 2u;
+	struct Streaming
+	{
+		bool     on = false;
+		size_t   budgetBytes = 0;                         // verts + indices pools
+		uint64_t loads = 0, evictions = 0, starved = 0;   // pages; starved: a wanted page found no room
+		uint32_t wanted = 0, resident = 0;                // the last feedback's wanted-but-missing pages; resident pages
+	};
+	Streaming stream;
+	// Geometry written in place since a version (a consumer keeps the version it last applied; vertex ranges in
+	// vertices, index ranges in indices). A consumer whose version fell out of the log copies the pools whole.
+	struct GeoRange { uint64_t version; bool indices; uint32_t first, count; };
+	std::vector<GeoRange> geoLog;
+	uint64_t geoVersion = 0;
+	bool     recordsDirty = false;   // records changed in place: upload them whole as a fresh buffer (a frame in flight keeps its snapshot)
+	uint64_t generation;             // new per arena (clear() included): a feedback stamped with another is dropped
+	std::vector<UUID> changedMeshes; // meshes whose resident pages changed (a kept shadow map draws them again)
+	uint32_t pageCount() const { return static_cast<uint32_t>(m_pages.size()); }
+	size_t   poolBytes() const { return verts.size() * 4 + indices.size() * 4; }
+	// One frame's feedback, a bit per page (used: a drawn cluster lies on it; wanted: a cluster of the full cut lies on it
+	// and it is missing), read back from a finished frame of this arena's generation; null for a frame without one. Call
+	// once per frame: it also releases ranges freed frames ago. Loads wanted pages (with their closure) and evicts the
+	// least recently used ones to make room. True when anything changed.
+	bool tick(const uint32_t* used, const uint32_t* wanted, size_t words);
+	// The kernels' rule on one record with plain errors (tests; the kernels project them first): drawn, and whether its
+	// page is wanted.
+	static bool selectRecord(const uint8_t* record, float threshold, bool* wantPage);
+
+	struct PageState
+	{
+		uint32_t mesh = 0;                            // m_dags index
+		uint32_t vertFirst = 0, vertCount = 0, idxFirst = 0, idxCount = 0;
+		bool     resident = false, root = false;
+		uint64_t lastUsed = 0;
+		std::vector<uint32_t> own, dependents;        // records: clusters on the page, clusters simplified from its groups
+		std::vector<uint32_t> needs, neededBy;        // page ids: coarser pages it needs, finer ones that need it
+	};
+	const std::vector<PageState>& pages() const { return m_pages; }
+private:
+	struct Range { uint32_t first, count; };
+	struct DelayedFree { uint64_t frame; Range v, i; };
+	struct Dag { std::shared_ptr<const ClusterMesh> dag; uint32_t clusterFirst; UUID id; };
+	std::vector<Dag> m_dags;
+	std::vector<PageState> m_pages;
+	std::vector<Range> m_freeVerts, m_freeIndices;
+	std::vector<DelayedFree> m_delayed;
+	uint64_t m_frame = 0;
+	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<const ClusterMesh>& dag);
+	bool loadPage(uint32_t page, bool force);
+	void evictPage(uint32_t page);
+	uint32_t victim(uint32_t keep) const;
+	bool alloc(bool indexPool, uint32_t count, bool force, uint32_t& first);
+	void setMissing(uint32_t record, uint32_t bit, bool missing);
+	static void release(std::vector<Range>& freeList, Range r);
+public:
+	ClusterArena();
 
 	// gpu-driven step 14, an arena of skinned meshes only (a backend keeps it apart from the static one): the DAG with its
 	// indices pointing at the mesh's own vertices (a character binds its posed copy of the whole mesh as the vertex

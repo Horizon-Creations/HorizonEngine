@@ -12724,7 +12724,7 @@ bool VulkanRenderer::buildClusterTables(ClusterSelVk& S, const std::vector<uint3
         {
             info[(S.T.slotBase[b] + s) * 4 + 1] = m.lod0First[s];
             info[(S.T.slotBase[b] + s) * 4 + 2] = m.lod0Count[s];
-            full += uint64_t(perBucket[b]) * m.lod0Count[s];
+            full += uint64_t(perBucket[b]) * m.sourceIndices[s];
         }
     }
     S.rowTotal = 0;

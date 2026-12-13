@@ -237,6 +237,135 @@ TEST_CASE("ClusterBuild: a cut over partly resident pages is closed and draws co
     CHECK(sawHole);
 }
 
+namespace
+{
+	// The kernels' rule over a streamed arena (ClusterArena::selectRecord on plain errors): the triangles drawn from its
+	// pools, and the feedback bits the camera's select would write.
+	std::vector<Tri> arenaCut(const HE::ClusterArena& A, const HE::ClusterArena::Mesh& m, float t,
+	                          std::vector<uint32_t>& used, std::vector<uint32_t>& wanted, size_t& drawnMissing)
+	{
+		std::vector<Tri> tris;
+		used.assign((A.pageCount() + 31) / 32, 0u);
+		wanted.assign(used.size(), 0u);
+		for (uint32_t k = 0; k < m.clusterCount; ++k)
+		{
+			const uint8_t* rec = A.records.data() + size_t(m.clusterFirst + k) * HE::ClusterArena::kRecordBytes;
+			uint32_t page, first, n;
+			std::memcpy(&page, rec + 18 * 4, 4);
+			std::memcpy(&first, rec + 14 * 4, 4);
+			std::memcpy(&n, rec + 15 * 4, 4);
+			bool want = false;
+			const bool drawn = HE::ClusterArena::selectRecord(rec, t, &want);
+			if (want) wanted[page / 32] |= 1u << (page % 32);
+			if (!drawn) continue;
+			used[page / 32] |= 1u << (page % 32);
+			drawnMissing += !A.pages()[page].resident;
+			for (uint32_t j = 0; j < n; ++j)
+			{
+				Tri tri;
+				for (int c = 0; c < 3; ++c)
+				{
+					const float* v = &A.verts[size_t(A.indices[first + j * 3 + c]) * 8];
+					tri[c] = { v[0], v[1], v[2] };
+				}
+				tris.push_back(tri);
+			}
+		}
+		return tris;
+	}
+}
+
+// gpu-driven step 16: the streamed arena under a small budget. Every frame's cut from the pools is closed and never
+// draws a missing page, the resident set stays closed toward the coarse side, resident ranges never overlap, pages
+// leave and come back as the threshold moves, and a held threshold settles with nothing left wanted.
+TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, evict and settle")
+{
+	StaticMeshAsset mesh = icosphere(6);
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	mesh.clusters = HE::encodeClusterMesh(cm);
+	const HE::UUID id{ 16, 16 };
+
+	size_t fullBytes = 0;
+	{   // A budget that holds it: everything resident, the same cut as without streaming.
+		setenv("HE_CLUSTER_POOL_MB", "4096", 1);
+		HE::ClusterArena A;
+		const HE::ClusterArena::Mesh* m = A.ensure(id, &mesh);
+		REQUIRE(m);
+		CHECK(A.stream.on);
+		CHECK(A.stream.resident == cm.pages.size());
+		std::vector<uint32_t> u, w;
+		for (float t : { -1.0f, 0.0005f, 0.01f })
+		{
+			size_t miss = 0;
+			const std::vector<Tri> tris = arenaCut(A, *m, t, u, w, miss);
+			CHECK(tris.size() == cut(cm, t).size());
+			CHECK(openEdges(tris) == 0);
+			CHECK(std::count(w.begin(), w.end(), 0u) == long(w.size()));
+		}
+		for (const auto& p : A.pages()) fullBytes += size_t(p.vertCount) * 32 + size_t(p.idxCount) * 4;
+	}
+
+	// Two meshes (the DAG's pages go by level, so one mesh's fine cut needs nearly all of it: the budget is between
+	// meshes): room for one whole and the other's coarse pages. The camera goes near one, then the other.
+	const std::string mb = std::to_string(double(fullBytes) * 1.4 / 1048576.0);
+	setenv("HE_CLUSTER_POOL_MB", mb.c_str(), 1);
+	HE::ClusterArena A;
+	const HE::ClusterArena::Mesh* ma = A.ensure(id, &mesh);
+	const HE::ClusterArena::Mesh* mbm = A.ensure(HE::UUID{ 16, 17 }, &mesh);
+	unsetenv("HE_CLUSTER_POOL_MB");
+	REQUIRE(ma); REQUIRE(mbm);
+	INFO("budget " << mb << " MB, " << A.stream.resident << " of " << A.pageCount() << " pages resident at first");
+	CHECK(A.stream.resident < A.pageCount());
+	size_t openBad = 0, missingDrawn = 0, closureBad = 0, overlap = 0, overBudget = 0;
+	auto check = [&](float ta, float tb) {
+		std::vector<uint32_t> u, w, u2, w2;
+		const std::vector<Tri> a = arenaCut(A, *ma, ta, u, w, missingDrawn), b = arenaCut(A, *mbm, tb, u2, w2, missingDrawn);
+		for (size_t k = 0; k < u.size(); ++k) { u[k] |= u2[k]; w[k] |= w2[k]; }
+		openBad += openEdges(a) != 0 || a.empty() || openEdges(b) != 0 || b.empty();
+		const auto& P = A.pages();
+		std::vector<std::pair<uint32_t, uint32_t>> vr, ir;
+		for (const auto& p : P)
+		{
+			if (!p.resident) continue;
+			for (uint32_t q : p.needs) closureBad += !P[q].resident;
+			vr.push_back({ p.vertFirst, p.vertCount });
+			ir.push_back({ p.idxFirst, p.idxCount });
+		}
+		for (const auto* m : { ma, mbm })
+			for (uint32_t s = 0; s < m->lod0First.size(); ++s) ir.push_back({ m->lod0First[s], m->lod0Count[s] });
+		for (auto* r : { &vr, &ir })
+		{
+			std::sort(r->begin(), r->end());
+			for (size_t k = 1; k < r->size(); ++k) overlap += (*r)[k - 1].first + (*r)[k - 1].second > (*r)[k].first;
+		}
+		overBudget += A.poolBytes() > A.stream.budgetBytes + (size_t(1) << 20);   // + the forced roots
+		A.tick(u.data(), w.data(), u.size());
+		return std::count_if(w.begin(), w.end(), [](uint32_t x) { return x != 0; });
+	};
+	// Near one, near the other, three times, each held until nothing is wanted; then a sweep over both at once.
+	const float fine = 0.0002f, far = 1.0f;
+	long left = 0;
+	int worst = 0;
+	for (int round = 0; round < 6; ++round)
+	{
+		int frames = 0;
+		for (; frames < 400; ++frames) if ((left = round % 2 ? check(far, fine) : check(fine, far)) == 0 && frames > 10) break;
+		worst = std::max(worst, frames);
+		CHECK(left == 0);
+	}
+	const float sweep[] = { 0.0002f, 0.0005f, 0.001f, 0.003f, 0.01f, 0.03f, 0.1f, 1.0f };
+	for (int k = 0; k < 16; ++k)
+		for (int f = 0; f < 12; ++f) check(sweep[k < 8 ? 7 - k : k - 8], sweep[k < 8 ? k : 15 - k]);
+	MESSAGE("streamed arena: " << A.stream.loads << " loads, " << A.stream.evictions << " evictions, " << A.stream.starved
+	        << " starved, settled within " << worst << " frames, pools " << A.poolBytes() / 1048576.0 << " of " << mb << " MB");
+	CHECK(openBad == 0);
+	CHECK(missingDrawn == 0);
+	CHECK(closureBad == 0);
+	CHECK(overlap == 0);
+	CHECK(overBudget == 0);
+	CHECK(A.stream.evictions > 0);
+}
+
 TEST_CASE("ClusterBuild: a simplified cluster stays within the error it is selected by")
 {
 	// A smooth unit sphere: every point's distance from the surface is |1 - |p||, measured at the corners, edge midpoints and
