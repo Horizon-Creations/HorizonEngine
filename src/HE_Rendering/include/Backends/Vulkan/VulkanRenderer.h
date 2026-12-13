@@ -14,6 +14,7 @@
 #include <HorizonRendering/InstanceArena.h>
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/ClusterArena.h>
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
@@ -2170,6 +2171,8 @@ private:
 		uint32_t buckets = 0, resident = 0;
 		bool     masked  = false;
 		uint64_t keptWalk = ~0ull;            // the walk the buckets were last checked for
+		uint64_t serial   = 0;                // counts the rebuilds (the cluster tables follow it)
+		bool     clusterBits = false;         // bucketBuf marks cluster buckets (step 12): the rings hold their fixed slots
 		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
 		GiBuffer vis;                         // step 7d: per prefix object, visible after the last Hi-Z test
 		VkBuffer visFor = VK_NULL_HANDLE;     // the bucketBuf vis was reset for (a rebuilt list starts without history)
@@ -2198,6 +2201,49 @@ private:
 	bool                  m_drawIndirectFirstInstance = false;   // the device feature, enabled when present
 	bool ensureInstanceCull();
 	void destroyInstanceCull();
+	// Cluster LOD (gpu-driven step 12, HE_GPU_CULL=1 HE_CLUSTER_LOD=1), Metal's SelectClusters: the buckets whose mesh has
+	// a CLOD draw from the shared arena. cluster_select.comp copies each instance's selected triangles per section into an
+	// index pool and writes its draw; a slot draws its row (one draw per instance of the bucket) with the pass's own
+	// instanced pipeline, the instance attribute the ring's fixed slot of the instance (inst_cull.comp), so the cull's
+	// frustum and Hi-Z verdicts still hold. One selection for every camera pass, one for every shadow view.
+	static constexpr size_t kClusterMaxSections = 16;   // cluster_select.comp's kMaxSections
+	struct ClusterSelVk
+	{
+		HE::ClusterTables T;
+		uint64_t tablesFor = ~0ull;           // the bucket rebuild (GpuCullBuckets::serial) the tables are for
+		uint32_t views = 0;
+		std::vector<uint32_t> rowCount, slotRow;   // per slot: draws (its bucket's instances), first draw within a view
+		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
+		uint32_t rowTotal = 0, poolCap = 0;        // draws per view; indices the pool holds
+		GiBuffer workBuf, rowBuf;                  // the work list with ordinals; per slot {row, source run}
+		GiBuffer counters[2], cmds[2], viewBuf[2], pool[2];
+		VkDescriptorSet set[2] = {};
+		uint64_t serial = ~0ull;              // the recording the draws were selected in
+		uint32_t lastViews[2] = {};           // what each frame slot was selected for (0: not yet)
+		uint64_t poolGen[2] = {};             // the arena indices each pool's head holds (ClusterVk::arenaGen)
+	};
+	struct ClusterVk
+	{
+		HE::ClusterArena arena;
+		GiBuffer vb, cb;                      // the arena's vertices and records (its indices head each pool)
+		uint64_t arenaGen = 0;
+		ClusterSelVk cam, shadow;
+	} m_clu;
+	int                   m_cluSceneH = 0;   // the scene's height: the selection's pixels
+	VkDescriptorSetLayout m_cluDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_cluPL   = VK_NULL_HANDLE;
+	VkPipeline            m_cluPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_cluPool = VK_NULL_HANDLE;
+	bool                  m_cluFailed = false;
+	bool                  m_multiDrawIndirect = false;   // the device feature, enabled when present
+	bool clusterLodWanted() const;
+	bool ensureClusterSelect();
+	void destroyClusterSelect();
+	bool selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullVps, bool shadow);
+	// Draws bucket b's clusters (a section's slot, or every slot for sectionIndex < 0) for `view`; false when it has none.
+	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
+	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
+	bool drawClusterInstance(VkCommandBuffer cmd, uint32_t object);
 	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
 	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
 	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).

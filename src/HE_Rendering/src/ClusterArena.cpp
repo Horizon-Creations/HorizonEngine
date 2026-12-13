@@ -48,6 +48,24 @@ const ClusterArena::Mesh* ClusterArena::ensure(const UUID& id, const StaticMeshA
 		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
 		records.insert(records.end(), b, b + sizeof(rec));
 	}
+	// Each section's source triangles (the clusters that simplify nothing, refined < 0) once more as one run: a backend that cannot draw a
+	// cut this frame (a full index pool) draws the section whole from it.
+	m.lod0First.assign(m.sectionClusters.size(), 0);
+	m.lod0Count.assign(m.sectionClusters.size(), 0);
+	for (uint32_t s = 0; s < m.sectionClusters.size(); ++s)
+	{
+		m.lod0First[s] = static_cast<uint32_t>(indices.size());
+		for (uint32_t k = 0; k < m.clusterCount; ++k)
+		{
+			const ClusterMesh::Cluster& c = dag.clusters[k];
+			if (c.section != s || c.refined >= 0) continue;
+			uint32_t first, tris;
+			std::memcpy(&first, records.data() + size_t(m.clusterFirst + k) * kRecordBytes + 14 * 4, 4);
+			std::memcpy(&tris, records.data() + size_t(m.clusterFirst + k) * kRecordBytes + 15 * 4, 4);
+			for (uint32_t j = 0; j < tris * 3; ++j) indices.push_back(indices[first + j]);
+		}
+		m.lod0Count[s] = static_cast<uint32_t>(indices.size()) - m.lod0First[s];
+	}
 	dirty = true;
 	HE_LOG_INFO(RHI, "cluster DAG of '%s': %u clusters, %u groups (arena %zu vertices)", asset->name.c_str(), m.clusterCount,
 	            static_cast<uint32_t>(dag.groups.size()), verts.size() / 8);

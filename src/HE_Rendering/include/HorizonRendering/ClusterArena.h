@@ -21,7 +21,12 @@ struct HE_RENDERING_API ClusterArena
 	// (radius -1 = source triangles), own and parent error, first index, triangles, section, three pads.
 	static constexpr size_t kRecordBytes = 80;
 
-	struct Mesh { uint32_t clusterFirst = 0, clusterCount = 0; std::vector<uint32_t> sectionClusters; };
+	struct Mesh
+	{
+		uint32_t clusterFirst = 0, clusterCount = 0;
+		std::vector<uint32_t> sectionClusters;
+		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices`
+	};
 	std::unordered_map<UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
 	std::vector<float>    verts;             // 8 floats per vertex: position, normal, UV (the geometry pool's layout)
 	std::vector<uint32_t> indices;           // into verts

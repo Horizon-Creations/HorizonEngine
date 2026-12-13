@@ -5,6 +5,9 @@
 // list with the bucket's indexed-indirect instanceCount counted up. A slot is what the instanced pipelines read per instance (binding 1,
 // 128 bytes): {clips[2v] * model, clips[2v+1] * model}; the shadow pass passes {lightClip, identity} = {mvp, model}.
 // The draw's firstInstance is the bucket's slice start, so the instance-rate attributes read the slice in place.
+// Step 12: an instance whose bucketOf has the top bit set draws from the cluster selection (cluster_select.comp): its
+// slot is fixed past the lists, (views + v) * instances + i, written every frame, zero when culled (its clusters then
+// collapse), and its bucket's count stays 0.
 layout(local_size_x = 64) in;
 
 struct GpuInstance
@@ -71,8 +74,10 @@ void main()
     // One invocation per instance, every view in turn: the instance's bounds are read once, not once per view.
     const uint i = gl_GlobalInvocationID.x;
     if (i >= dims.instances) return;
-    const uint b = bucketOf[i];
+    uint b = bucketOf[i];
     if (b == 0xFFFFFFFFu) return;
+    const bool clusters = (b & 0x80000000u) != 0u;
+    b &= 0x7FFFFFFFu;
     const bool tested = (inst[i].flags & 4u) != 0u;   // kInstBoundsValid; an invalid bound is always visible, as on the CPU
     const vec3 lo = vec3(inst[i].boundsMin[0], inst[i].boundsMin[1], inst[i].boundsMin[2]);
     const vec3 hi = vec3(inst[i].boundsMax[0], inst[i].boundsMax[1], inst[i].boundsMax[2]);
@@ -104,11 +109,18 @@ void main()
             if (inside && tested && !hizVisible(lo, hi, clips[v * 2u])) inside = false;
             vis[i] = inside ? 1u : 0u;
         }
-        if (!inside) continue;
+        if (!inside && !clusters) continue;
         if (!haveModel)
         {
             model = transpose(mat4(inst[i].world[0], inst[i].world[1], inst[i].world[2], vec4(0.0, 0.0, 0.0, 1.0)));
             haveModel = true;
+        }
+        if (clusters)
+        {
+            const uint at = (dims.views + v) * dims.instances + i;
+            outMat[at * 2u]      = inside ? clips[v * 2u] * model : mat4(0.0);
+            outMat[at * 2u + 1u] = inside ? clips[v * 2u + 1u] * model : mat4(0.0);
+            continue;
         }
         const uint a = (v * dims.buckets + b) * 5u;
         const uint slot = v * dims.instances + args[a + 4u] + atomicAdd(args[a + 1u], 1u);

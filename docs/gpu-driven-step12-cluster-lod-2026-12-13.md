@@ -1,7 +1,7 @@
 # GPU-driven rendering, step 12: cluster LOD at runtime (2026-12-13)
 
-Spec: Hive topic 384, step 12 (analysis doc "Schritt 5", runtime half). Metal done and measured on the M5; Vulkan/MoltenVK
-and GL 4.1 below. Switch: `HE_GPU_CULL=1 HE_CLUSTER_LOD=1` (off by default, like the rest of the GPU path).
+Spec: Hive topic 384, step 12 (analysis doc "Schritt 5", runtime half). Metal and Vulkan/MoltenVK done and measured on
+the M5; GL 4.1 keeps the asset levels. Switch: `HE_GPU_CULL=1 HE_CLUSTER_LOD=1` (off by default, like the rest of the GPU path).
 
 ## What it is (Metal)
 
@@ -52,12 +52,40 @@ and GL 4.1 below. Switch: `HE_GPU_CULL=1 HE_CLUSTER_LOD=1` (off by default, like
 - A texel-based shadow cut (cascade half texel) was tried: invisible only at 1/8 texel, where it saved 3 % of the shadow
   triangles; dropped.
 
+## Vulkan / MoltenVK
+
+- Shared: `HE::ClusterArena` / `ClusterTables` (`ClusterArena.h`). The arena also holds each section's source triangles
+  as one run (`Mesh::lod0First/lod0Count`), the fallback below.
+- MoltenVK has **no indirect count** (tier `Compute+Indirect`; Metal's tier is `Full`). The first port wrote one
+  indexed-indirect draw per selected cluster and drew each slot with `drawCount = list capacity`: selection and image
+  matched Metal, but MoltenVK expands multi-draw on the CPU: `Render()` 16 -> **306 ms**. Dropped.
+- Shipped shape: `cluster_select.comp` (one workgroup per (view, instance)) counts each section's selected triangles in
+  workgroup memory, takes one run of an index pool per section and copies the triangles in; per (view, section,
+  instance) one indexed draw `{indices, 1, run, 0, fixed slot}`. A slot draws its row with one `vkCmdDrawIndexedIndirect`
+  over the bucket's instances, the pass's own instanced pipeline, the arena as vertex buffer, the ring's `out` as
+  instance buffer. `inst_cull.comp` writes a cluster instance's {mvp, model} at the fixed slot `(V + v) * instances + i`
+  every frame, zero when culled (frustum or Hi-Z), so no pipeline needed a twin (graph materials included).
+- Consumers: forward and deferred ring 0 (`drawGpuIndirect`), rings 1-4 (`drawCameraBuckets`: GI pre-pass, SSAO and the
+  reflection pre-pass with or without MRT, decal depth, Hi-Z occluders), the shadow views, and velocity: a moved
+  instance draws its own cut (`drawClusterInstance`), so it tests the depth the G-buffer wrote.
+- Index pool per site and frame: head = the arena's indices, then the frame's runs. Its first size is the instances'
+  full meshes, at most 4M indices; it grows to 1.25 x what a frame asked for. A frame that runs out draws those sections
+  **whole** from their source run (never a hole) and logs it: the grid's first frame draws 98 shadow sections whole.
+
+Measured (`RHI=Vulkan`, 400-sphere grid, 1280x720):
+- `HE_CLUSTER_STATS` equal to Metal's: camera 1409728 triangles, shadow (3 views) 5808015.
+- Coverage (GBUFFER=1, COVERAGE=0) 2 px not within 1 px; lit 60 px; forward path (`RENDERPATH=forward`) 60 px.
+- Time with the editor's AutoLod chain on the spheres (`,autolod`, `GPUTIME=60`, the frame waits for the GPU here):
+  GI off 16.5 -> **10.2 ms**, GI on 17.8 -> **9.4 ms**.
+- Cost of the copy: the pool holds 4.2M (camera) and 17.4M (shadow) indices for this scene; 2 frames in flight.
+
+Vulkan shortcuts: a mesh of more than 16 sections draws whole (`kClusterMaxSections`); the pool never shrinks; GL 4.1:
+`clusterLodActive` is never set, images with and without `HE_CLUSTER_LOD` are identical (0 px).
+
 ## Handoff
 
 Metal step 12 done (commits 55f9ed6e4 .. aa3cb0dbc on `claude/project-thread-m36wtj`). Next, in order:
-1. Vulkan/MoltenVK: arena + `clusterSelectKernel` as GLSL compute (the MSL is the reference; fold the dispatch into two
-   dimensions past 65535 groups), then every consumer of the camera buckets: ring 0 (forward and the deferred G-buffer,
-   `drawDCVk`), 1 GI pre-pass, 2 SSAO/reflection pre-pass, 3 decal depth, 4 Hi-Z, and the shadow views. Check
-   `HE_CLUSTER_STATS` counts against Metal's for the same witness, then the image A/B with `RHI=Vulkan`.
-2. GL 4.1: no compute, cluster LOD stays off; check that LODSystem keeps the levels (flag never set) and images unchanged.
-3. PC gaps (D3D11/12, GL 4.5): not built, record in Hive step 20.
+Vulkan/MoltenVK and the GL 4.1 check done as well (above). Next:
+1. PC gaps (D3D11/12, GL 4.5): not built, record in Hive step 20. A PC Vulkan with indirect count could draw per
+   cluster instead of copying indices; not built (one path, measured on the Mac only).
+2. Step 13.
