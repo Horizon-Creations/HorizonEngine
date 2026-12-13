@@ -86,6 +86,23 @@ struct ClusterMesh
 	{
 		return groups[c.group].error > threshold && (c.refined < 0 || groups[c.refined].error <= threshold);
 	}
+
+	// gpu-driven step 16: the cut over a DAG of which only some pages are resident (`resident`, one byte per page). A
+	// group on a page that is not there reads as an error below every threshold: its own clusters never draw, and the
+	// clusters simplified from it draw in its place (coarser, no hole). That is selected() on errors changed by a
+	// monotonic map, so the cut stays crack-free as long as the resident set is closed toward the coarse side
+	// (closeResidency): a resident group's coarser groups are resident too.
+	bool selectedResident(const Cluster& c, float threshold, const std::vector<uint8_t>& resident) const
+	{
+		constexpr float kMissing = -3.0e38f;
+		const Group& g = groups[c.group];
+		if (!resident[g.page] || !(g.error > threshold)) return false;
+		return c.refined < 0 || (resident[groups[c.refined].page] ? groups[c.refined].error : kMissing) <= threshold;
+	}
+	// Per page, the pages that must be resident with it: those of the coarser groups its groups were simplified into.
+	HE_API std::vector<std::vector<uint32_t>> coarserPages() const;
+	// Adds to `resident` what the pages in it need (coarserPages, transitively).
+	HE_API void closeResidency(std::vector<uint8_t>& resident) const;
 };
 
 // CHUNK_CLOD (de)serialization. decode is bounds-checked (false for a truncated or

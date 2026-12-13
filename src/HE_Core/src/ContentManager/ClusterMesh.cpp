@@ -156,6 +156,33 @@ std::vector<uint32_t> clusterVertexSources(const ClusterMesh& cm, const float* p
 	return out;
 }
 
+std::vector<std::vector<uint32_t>> ClusterMesh::coarserPages() const
+{
+	std::vector<std::vector<uint32_t>> need(pages.size());
+	for (const Cluster& c : clusters)
+	{
+		if (c.refined < 0) continue;
+		const uint32_t fine = groups[c.refined].page, coarse = groups[c.group].page;
+		if (fine != coarse && std::find(need[fine].begin(), need[fine].end(), coarse) == need[fine].end())
+			need[fine].push_back(coarse);
+	}
+	return need;
+}
+
+void ClusterMesh::closeResidency(std::vector<uint8_t>& resident) const
+{
+	resident.resize(pages.size(), 0);
+	const std::vector<std::vector<uint32_t>> need = coarserPages();
+	std::vector<uint32_t> todo;
+	for (uint32_t p = 0; p < resident.size(); ++p) if (resident[p]) todo.push_back(p);
+	while (!todo.empty())
+	{
+		const uint32_t p = todo.back();
+		todo.pop_back();
+		for (uint32_t q : need[p]) if (!resident[q]) { resident[q] = 1; todo.push_back(q); }
+	}
+}
+
 std::vector<uint8_t> encodeClusterMesh(const ClusterMesh& cm)
 {
 	std::vector<uint8_t> b;

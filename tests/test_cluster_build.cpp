@@ -171,6 +171,72 @@ TEST_CASE("ClusterBuild: the source cut is the mesh, the DAG is monotonic, cuts 
 	for (const auto& c : cm.clusters) CHECK(c.page == cm.groups[c.group].page);
 }
 
+// gpu-driven step 16: a cut over the resident pages only, the coarser side closed, stays closed; a missing page's
+// clusters never draw; everything resident is today's cut.
+TEST_CASE("ClusterBuild: a cut over partly resident pages is closed and draws coarser instead of holes")
+{
+    const StaticMeshAsset mesh = icosphere(6);   // 81920 triangles: several pages
+    const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+    REQUIRE(cm.pages.size() >= 3);
+    auto cutIn = [&](float t, const std::vector<uint8_t>& res, size_t* missingDrawn) {
+        std::vector<Tri> tris;
+        for (const auto& c : cm.clusters)
+        {
+            if (!cm.selectedResident(c, t, res)) continue;
+            if (missingDrawn && !res[c.page]) ++*missingDrawn;
+            for (uint32_t k = 0; k < c.triangleCount; ++k)
+            {
+                uint32_t idx[3];
+                cm.triangle(c, k, idx);
+                Tri tri;
+                for (int j = 0; j < 3; ++j) { float p[3], n[3], uv[2]; cm.vertex(c, idx[j], p, n, uv); tri[j] = { p[0], p[1], p[2] }; }
+                tris.push_back(tri);
+            }
+        }
+        return tris;
+    };
+    const std::vector<uint8_t> all(cm.pages.size(), 1);
+    for (float t : { -1.0f, 0.0005f, 0.01f })
+        CHECK(cutIn(t, all, nullptr).size() == cut(cm, t).size());
+
+    // The roots alone (a page holding a never-replaced group) and random sets, closed toward the coarse side.
+    std::vector<uint8_t> roots(cm.pages.size(), 0);
+    for (const auto& g : cm.groups) if (g.error >= 3.0e38f) roots[g.page] = 1;
+    cm.closeResidency(roots);
+    uint32_t seed = 7;
+    std::vector<std::vector<uint8_t>> sets = { roots };
+    for (int s = 0; s < 6; ++s)
+    {
+        std::vector<uint8_t> r = roots;
+        for (auto& b : r) { seed = seed * 1664525u + 1013904223u; b |= (seed >> 28) & 1u; }
+        cm.closeResidency(r);
+        sets.push_back(r);
+    }
+    for (const auto& r : sets)
+        for (float t : { -1.0f, 0.0005f, 0.01f, 1.0f })
+        {
+            size_t missing = 0;
+            const std::vector<Tri> tris = cutIn(t, r, &missing);
+            INFO("threshold " << t << ", " << std::count(r.begin(), r.end(), 1) << " of " << r.size() << " pages: " << tris.size() << " triangles");
+            CHECK(!tris.empty());
+            CHECK(missing == 0);
+            CHECK(openEdges(tris) == 0);
+            CHECK(tris.size() <= cut(cm, t).size());   // never finer than the full cut
+        }
+    // Not closed: a fine page without its coarser one leaves a hole somewhere (the checker sees it), so the rule needs the closure.
+    bool sawHole = false;
+    for (uint32_t p = 0; p < cm.pages.size() && !sawHole; ++p)
+    {
+        std::vector<uint8_t> r(cm.pages.size(), 1);
+        r[p] = 0;   // drop one page, keep the finer ones that need it
+        bool needed = false;
+        const auto need = cm.coarserPages();
+        for (uint32_t q = 0; q < need.size(); ++q) needed |= q != p && std::find(need[q].begin(), need[q].end(), p) != need[q].end();
+        if (needed) sawHole = openEdges(cutIn(0.0005f, r, nullptr)) > 0 || cutIn(0.0005f, r, nullptr).empty();
+    }
+    CHECK(sawHole);
+}
+
 TEST_CASE("ClusterBuild: a simplified cluster stays within the error it is selected by")
 {
 	// A smooth unit sphere: every point's distance from the surface is |1 - |p||, measured at the corners, edge midpoints and
