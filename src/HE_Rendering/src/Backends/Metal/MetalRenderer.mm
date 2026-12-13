@@ -298,7 +298,7 @@ static bool underwaterPostWanted(const UnderwaterCameraData& uc)
 "static float4x4 heInstPrevModel(const device HeGpuInstance& o)\n" \
 "{ return transpose(float4x4(o.prevWorld[0], o.prevWorld[1], o.prevWorld[2], float4(0.0, 0.0, 0.0, 1.0))); }\n"
 static_assert(sizeof(HE::GpuInstance) == 144, "HE_CLUSTER_MSL's HeGpuInstance");
-constexpr size_t kClusterRecordBytes = 80;   // HE_CLUSTER_MSL's HeCluster, written by EnsureClusterMesh
+constexpr size_t kClusterRecordBytes = HE::ClusterArena::kRecordBytes;   // HE_CLUSTER_MSL's HeCluster
 
 static const char* kUnlitMSL = R"MSL(
 #include <metal_stdlib>
@@ -22392,54 +22392,6 @@ void MetalRenderer::ClusterGpu::release()
 	*this = ClusterGpu{};
 }
 
-const MetalRenderer::ClusterGpu::Mesh* MetalRenderer::EnsureClusterMesh(const HE::UUID& id)
-{
-	ClusterGpu& C = m_clu;
-	if (auto it = C.meshes.find(id); it != C.meshes.end()) return it->second.clusterCount ? &it->second : nullptr;
-	ClusterGpu::Mesh& m = C.meshes[id];
-	const StaticMeshAsset* asset = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr;
-	HE::ClusterMesh dag;
-	if (!asset || asset->clusters.empty() || !HE::decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
-	HE_PROFILE_SCOPE_N("Metal::ClusterDecode");
-	m.clusterFirst = static_cast<uint32_t>(C.records.size() / kClusterRecordBytes);
-	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
-	for (const HE::ClusterMesh::Cluster& c : dag.clusters)
-	{
-		if (m.sectionClusters.size() <= c.section) m.sectionClusters.resize(c.section + 1, 0);
-		++m.sectionClusters[c.section];
-		const uint32_t base = static_cast<uint32_t>(C.verts.size() / 8);
-		for (uint32_t v = 0; v < c.vertexCount; ++v)
-		{
-			float p[3], n[3], uv[2];
-			dag.vertex(c, v, p, n, uv);
-			C.verts.insert(C.verts.end(), { p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1] });
-		}
-		const uint32_t firstIndex = static_cast<uint32_t>(C.indices.size());
-		for (uint32_t t = 0; t < c.triangleCount; ++t)
-		{
-			uint32_t tri[3];
-			dag.triangle(c, t, tri);
-			for (uint32_t k : tri) C.indices.push_back(base + k);
-		}
-		const HE::ClusterMesh::Group& self = dag.groups[c.group];
-		const HE::ClusterMesh::Group* parent = c.refined >= 0 ? &dag.groups[c.refined] : nullptr;
-		float rec[20] = { c.center[0], c.center[1], c.center[2], c.radius,
-		                  self.center[0], self.center[1], self.center[2], self.radius,
-		                  parent ? parent->center[0] : 0.0f, parent ? parent->center[1] : 0.0f,
-		                  parent ? parent->center[2] : 0.0f, parent ? parent->radius : -1.0f,
-		                  self.error, parent ? parent->error : 0.0f };
-		uint32_t* u = reinterpret_cast<uint32_t*>(rec);
-		u[14] = firstIndex; u[15] = c.triangleCount; u[16] = c.section; u[17] = u[18] = u[19] = 0;
-		static_assert(sizeof(rec) == kClusterRecordBytes, "HeCluster");
-		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
-		C.records.insert(C.records.end(), b, b + sizeof(rec));
-	}
-	C.dirty = true;
-	HE_LOG_INFO(RHI, "MetalRenderer: cluster DAG of '%s': %u clusters, %u groups (arena %zu vertices)",
-	            asset->name.c_str(), m.clusterCount, static_cast<uint32_t>(dag.groups.size()), C.verts.size() / 8);
-	return &m;
-}
-
 bool MetalRenderer::ClusterSlotsOf(const DrawCall& dc, uint32_t& first, uint32_t& count) const
 {
 	const ClusterGpu::Sel& C = m_clu.cam;
@@ -22482,13 +22434,8 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		HE_PROFILE_SCOPE_N("Metal::ClusterTables");
 		S.tablesFor = gc.serial;
 		S.views = V;
-		S.slotBase.assign(gc.buckets, ~0u);
-		S.slotCount.assign(gc.buckets, 0);
-		S.slots = 0;
-		std::vector<uint32_t> slotCap;
-		std::vector<const ClusterGpu::Mesh*> meshOf(gc.buckets, nullptr);
-		for (uint32_t b = 0; b < gc.buckets; ++b)
-		{
+		HE::ClusterTables T;
+		T.build(gc.bucketOf, gc.buckets, [&](uint32_t b) -> const HE::ClusterArena::Mesh* {
 			const RenderObject& rep = m_renderWorld.objects[gc.bucketRep[b]];
 			// Camera: on every section a built-in material, or a graph one without WPO that is not Masked (the cut knows
 			// neither a vertex offset nor a cut-out; LODSystem's drawsClusters asks the same). Shadow: anything but a Masked
@@ -22509,36 +22456,14 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 					usable = usable && (!sec.indexCount || plain(sec.materialAssetId));
 			}
 #endif
-			const ClusterGpu::Mesh* m = usable ? EnsureClusterMesh(rep.meshAssetId) : nullptr;
-			if (!m) continue;
-			meshOf[b] = m;
-			S.slotBase[b] = S.slots;
-			S.slotCount[b] = static_cast<uint32_t>(m->sectionClusters.size());
-			S.slots += S.slotCount[b];
-			slotCap.resize(S.slots, 0);
-		}
-		// Work: every instance of a cluster bucket. A slot's list holds at most (instances x clusters of its section).
-		struct Work { uint32_t instance, clusterFirst, clusterCount, slotBase; };
-		std::vector<Work> work;
-		for (uint32_t i = 0; i < gc.bucketOf.size(); ++i)
-		{
-			const uint32_t b = gc.bucketOf[i];
-			if (b >= gc.buckets || !meshOf[b]) continue;
-			work.push_back({ i, meshOf[b]->clusterFirst, meshOf[b]->clusterCount, S.slotBase[b] });
-			for (size_t k = 0; k < meshOf[b]->sectionClusters.size(); ++k) slotCap[S.slotBase[b] + k] += meshOf[b]->sectionClusters[k];
-		}
-		S.workCount = static_cast<uint32_t>(work.size());
-		// The list has a fixed size per view (kListEntries, 8 MB by default): a slot gets what it can need at most, scaled
-		// down evenly when the sum is larger. The selection is far below the worst case (every cluster of every instance)
-		// in any real view. HE_CLUSTER_LIST_ENTRIES shrinks it (the overflow witness).
-		static const size_t kListEntries = [] { const char* e = std::getenv("HE_CLUSTER_LIST_ENTRIES");
-		                                        return e && std::atoll(e) > 0 ? size_t(std::atoll(e)) : size_t(1) << 20; }();
-		size_t need = 0;
-		for (uint32_t c : slotCap) need += c;
-		if (need > kListEntries)
-			for (uint32_t& c : slotCap) c = std::max<uint32_t>(1, static_cast<uint32_t>(uint64_t(c) * kListEntries / need));
-		S.listTotal = 0;
-		for (uint32_t c : slotCap) S.listTotal += c;
+			return usable ? C.arena.ensure(rep.meshAssetId, m_contentManager ? m_contentManager->getStaticMesh(rep.meshAssetId) : nullptr)
+			              : nullptr;
+		}, HE::clusterListEntries());
+		S.slotBase = T.slotBase; S.slotCount = T.slotCount; S.slots = T.slots; S.listTotal = T.listTotal;
+		S.workCount = static_cast<uint32_t>(T.work.size());
+		const std::vector<uint32_t>& slotCap = T.slotCap;
+		const std::vector<HE::ClusterTables::Work>& work = T.work;
+		using Work = HE::ClusterTables::Work;
 		S.argsTemplate.assign(size_t(V) * S.slots * 4 + 2, 0);
 		for (uint32_t v = 0; v < V; ++v)
 		{
@@ -22561,15 +22486,16 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 		}
 	}
 	if (S.slots == 0 || !S.workBuf || !S.capsBuf) return;
-	if (C.dirty)
+	if (C.arena.dirty)
 	{
 		for (void* b : { C.vb, C.ib, C.cb }) if (b) RetireGIObject(b);   // frames in flight may still draw from them
-		C.vb = (void*)CFBridgingRetain([device newBufferWithBytes:C.verts.data() length:C.verts.size() * 4 options:MTLResourceStorageModeShared]);
-		C.ib = (void*)CFBridgingRetain([device newBufferWithBytes:C.indices.data() length:C.indices.size() * 4 options:MTLResourceStorageModeShared]);
-		C.cb = (void*)CFBridgingRetain([device newBufferWithBytes:C.records.data() length:C.records.size() options:MTLResourceStorageModeShared]);
-		C.dirty = false;
-		HE_LOG_INFO(RHI, "MetalRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", C.verts.size() / 8,
-		            C.indices.size() / 3, C.records.size() / kClusterRecordBytes, double(C.verts.size() * 4 + C.indices.size() * 4 + C.records.size()) / 1048576.0);
+		const HE::ClusterArena& A = C.arena;
+		C.vb = (void*)CFBridgingRetain([device newBufferWithBytes:A.verts.data() length:A.verts.size() * 4 options:MTLResourceStorageModeShared]);
+		C.ib = (void*)CFBridgingRetain([device newBufferWithBytes:A.indices.data() length:A.indices.size() * 4 options:MTLResourceStorageModeShared]);
+		C.cb = (void*)CFBridgingRetain([device newBufferWithBytes:A.records.data() length:A.records.size() options:MTLResourceStorageModeShared]);
+		C.arena.dirty = false;
+		HE_LOG_INFO(RHI, "MetalRenderer: cluster arena %zu vertices, %zu triangles, %zu clusters (%.1f MB)", A.verts.size() / 8,
+		            A.indices.size() / 3, A.records.size() / kClusterRecordBytes, double(A.verts.size() * 4 + A.indices.size() * 4 + A.records.size()) / 1048576.0);
 	}
 	id<MTLBuffer> args = [device newBufferWithBytes:S.argsTemplate.data() length:S.argsTemplate.size() * 4
 	                                        options:MTLResourceStorageModeShared];
@@ -23745,10 +23671,10 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					m_meshCache.erase(it);
 				}
 				// A cluster arena cannot drop one mesh either: it is decoded again, lazily, without this one's old DAG.
-				if (m_clu.meshes.count(id))
+				if (m_clu.arena.meshes.count(id))
 				{
-					m_clu.meshes.clear(); m_clu.verts.clear(); m_clu.indices.clear(); m_clu.records.clear();
-					m_clu.dirty = true; m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;
+					m_clu.arena.clear();
+					m_clu.cam.tablesFor = m_clu.shadow.tablesFor = ~0ull;
 				}
 				// SW-RT BLAS ranges live in concatenated arrays — a single mesh
 				// can't be spliced out, so an edited mesh drops the whole SW cache;

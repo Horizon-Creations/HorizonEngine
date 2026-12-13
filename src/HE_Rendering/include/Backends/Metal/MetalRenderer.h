@@ -1,4 +1,5 @@
 #pragma once
+#include "HorizonRendering/ClusterArena.h"
 #include <vector>
 #include <cstdint>
 #include <memory>
@@ -945,12 +946,7 @@ private:
 	// The DAGs are decoded into one arena (VertexIn vertices, absolute indices, an 80-byte record per cluster).
 	struct ClusterGpu
 	{
-		struct Mesh { uint32_t clusterFirst = 0, clusterCount = 0; std::vector<uint32_t> sectionClusters; };
-		std::unordered_map<HE::UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
-		std::vector<float>    verts;                 // 8 floats per vertex (VertexIn)
-		std::vector<uint32_t> indices;               // into verts
-		std::vector<uint8_t>  records;               // 80 bytes per cluster (MSL HeCluster)
-		bool  dirty = false;
+		HE::ClusterArena arena;                      // decoded on the CPU (HorizonRendering/ClusterArena.h)
 		void* vb = nullptr; void* ib = nullptr; void* cb = nullptr;   // id<MTLBuffer> (retained), the arena on the GPU
 		// One selection site (the camera's, the shadow views'), over its own GpuCullBuckets: draw slot = (cluster bucket,
 		// section), per view; slotBase per bucket (~0 = none). The arena above is shared.
@@ -986,7 +982,6 @@ private:
 	void* m_giGBufClusterPipeline   = nullptr;  // giGBufVertexCluster, the GI shadows' pre-pass
 	int   m_cluSceneW = 0, m_cluSceneH = 0;    // the frame's scene size: the selection's pixels, whichever pass asks first
 	// Decodes the mesh's DAG into the arena once; null when it has none (or none that matches its geometry).
-	const ClusterGpu::Mesh* EnsureClusterMesh(const HE::UUID& mesh);
 	// The camera's selection, once a walk (the first camera pass that draws clusters asks): the camera's frustum.
 	void EncodeClusterSelect(void* cmdBuf);
 	// One dispatch for every view of `S` over the buckets of `gc`: each view's frustum, the camera's error metric (so a

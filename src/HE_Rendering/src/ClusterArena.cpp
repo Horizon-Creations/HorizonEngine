@@ -1,0 +1,98 @@
+#include "HorizonRendering/ClusterArena.h"
+#include "ContentManager/Assets.h"
+#include "ContentManager/ClusterMesh.h"
+#include "Diagnostics/Logger.h"
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace HE
+{
+
+const ClusterArena::Mesh* ClusterArena::ensure(const UUID& id, const StaticMeshAsset* asset)
+{
+	if (auto it = meshes.find(id); it != meshes.end()) return it->second.clusterCount ? &it->second : nullptr;
+	Mesh& m = meshes[id];
+	ClusterMesh dag;
+	if (!asset || asset->clusters.empty() || !decodeClusterMesh(asset->clusters, dag) || dag.clusters.empty()) return nullptr;
+	m.clusterFirst = static_cast<uint32_t>(records.size() / kRecordBytes);
+	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
+	for (const ClusterMesh::Cluster& c : dag.clusters)
+	{
+		if (m.sectionClusters.size() <= c.section) m.sectionClusters.resize(c.section + 1, 0);
+		++m.sectionClusters[c.section];
+		const uint32_t base = static_cast<uint32_t>(verts.size() / 8);
+		for (uint32_t v = 0; v < c.vertexCount; ++v)
+		{
+			float p[3], n[3], uv[2];
+			dag.vertex(c, v, p, n, uv);
+			verts.insert(verts.end(), { p[0], p[1], p[2], n[0], n[1], n[2], uv[0], uv[1] });
+		}
+		const uint32_t firstIndex = static_cast<uint32_t>(indices.size());
+		for (uint32_t t = 0; t < c.triangleCount; ++t)
+		{
+			uint32_t tri[3];
+			dag.triangle(c, t, tri);
+			for (uint32_t k : tri) indices.push_back(base + k);
+		}
+		const ClusterMesh::Group& self = dag.groups[c.group];
+		const ClusterMesh::Group* parent = c.refined >= 0 ? &dag.groups[c.refined] : nullptr;
+		float rec[20] = { c.center[0], c.center[1], c.center[2], c.radius,
+		                  self.center[0], self.center[1], self.center[2], self.radius,
+		                  parent ? parent->center[0] : 0.0f, parent ? parent->center[1] : 0.0f,
+		                  parent ? parent->center[2] : 0.0f, parent ? parent->radius : -1.0f,
+		                  self.error, parent ? parent->error : 0.0f };
+		uint32_t u[6] = { firstIndex, c.triangleCount, c.section, 0, 0, 0 };
+		std::memcpy(rec + 14, u, sizeof(u));
+		static_assert(sizeof(rec) == kRecordBytes, "HeCluster");
+		const uint8_t* b = reinterpret_cast<const uint8_t*>(rec);
+		records.insert(records.end(), b, b + sizeof(rec));
+	}
+	dirty = true;
+	HE_LOG_INFO(RHI, "cluster DAG of '%s': %u clusters, %u groups (arena %zu vertices)", asset->name.c_str(), m.clusterCount,
+	            static_cast<uint32_t>(dag.groups.size()), verts.size() / 8);
+	return &m;
+}
+
+void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t buckets,
+                          const std::function<const ClusterArena::Mesh*(uint32_t)>& meshOf, size_t listEntries)
+{
+	slotBase.assign(buckets, ~0u);
+	slotCount.assign(buckets, 0);
+	slotCap.clear();
+	work.clear();
+	slots = 0;
+	std::vector<const ClusterArena::Mesh*> mesh(buckets, nullptr);
+	for (uint32_t b = 0; b < buckets; ++b)
+	{
+		mesh[b] = meshOf(b);
+		if (!mesh[b]) continue;
+		slotBase[b] = slots;
+		slotCount[b] = static_cast<uint32_t>(mesh[b]->sectionClusters.size());
+		slots += slotCount[b];
+	}
+	slotCap.assign(slots, 0);
+	for (uint32_t i = 0; i < bucketOf.size(); ++i)
+	{
+		const uint32_t b = bucketOf[i];
+		if (b >= buckets || !mesh[b]) continue;
+		work.push_back({ i, mesh[b]->clusterFirst, mesh[b]->clusterCount, slotBase[b] });
+		for (size_t k = 0; k < mesh[b]->sectionClusters.size(); ++k) slotCap[slotBase[b] + k] += mesh[b]->sectionClusters[k];
+	}
+	size_t need = 0;
+	for (uint32_t c : slotCap) need += c;
+	if (need > listEntries)
+		for (uint32_t& c : slotCap) c = std::max<uint32_t>(1, static_cast<uint32_t>(uint64_t(c) * listEntries / need));
+	slotStart.assign(slots, 0);
+	listTotal = 0;
+	for (uint32_t k = 0; k < slots; ++k) { slotStart[k] = static_cast<uint32_t>(listTotal); listTotal += slotCap[k]; }
+}
+
+size_t clusterListEntries()
+{
+	static const size_t n = [] { const char* e = std::getenv("HE_CLUSTER_LIST_ENTRIES");
+	                             return e && std::atoll(e) > 0 ? size_t(std::atoll(e)) : size_t(1) << 20; }();
+	return n;
+}
+
+}
