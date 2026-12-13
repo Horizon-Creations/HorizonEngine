@@ -114,6 +114,7 @@ public:
 
     // Texels [ix0, ix0 + w) x [iz0, iz0 + h) (global texel indices: x / kCellSize, floored) as signed 16-bit
     // values (+-32767 = +-1), row-major, zero where no page exists. What the renderer's clipmap copies per frame.
+    // (Texels of positions, like the floats elsewhere; cellOrigin is added inside.)
     // False when no page overlaps the window (all of it is zero).
     bool copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const;
     // Counts up whenever a stamp or a heal step changed anything: a cache keyed on it is current.
@@ -122,7 +123,7 @@ public:
     // rectangle is current while the number is the one it was built with. Pages that healed away and were
     // freed still count, so a mesh that has their pits in it is told to let them go.
     uint64_t regionVersion(float minX, float minZ, float maxX, float maxZ) const;
-    // Every tile (global tile indices: texel / kTileCells, floored) that changed after version `since`, healed away
+    // Every tile (the field's tile indices: field texel / kTileCells, floored, see cellOrigin) that changed after version `since`, healed away
     // pages included. What the clipmap texture rewrites instead of the whole window.
     void changedTiles(uint64_t since, std::vector<std::pair<int, int>>& out) const;
     // The rectangle, copied (with a one-texel margin so slopes at its edge are right).
@@ -148,13 +149,14 @@ public:
     // Forgets every trail; consumers that show them are told (the pages count as freed at the new version).
     void   clear();
     // Moves every trail by (dx, dz) texels: a floating-origin shift (HE::shiftWorldOrigin), after which the ground they
-    // were trodden into sits that far off in the coordinates the field is addressed with. Consumers see every old and
-    // new page as changed.
-    void   translate(int dx, int dz);
-    // The last translate as versions: the field went from `from` to `to` by it alone. A consumer laid out in absolute
-    // texels (the clipmap) that was current at `from` is current at `to` without rewriting anything.
-    uint64_t translatedFrom() const { return m_translatedFrom; }
-    uint64_t translatedTo() const { return m_translatedTo; }
+    // were trodden into sits that far off in the coordinates the field is addressed with. Only the cell origin changes
+    // (no page is touched, nothing counts as changed: the trails stay where they are on the ground).
+    void   translate(int dx, int dz) { m_cellOrigin -= glm::ivec2(dx, dz); }
+    // Where the field's own texel grid (its pages, its tiles, what serialize() writes) lies: field texel = the texel of a
+    // position + this. TrailSystem sets it to the world's floating origin in texels when it creates the field, so the
+    // pages are in absolute texels and a save is valid at any origin.
+    glm::ivec2 cellOrigin() const { return m_cellOrigin; }
+    void       setCellOrigin(glm::ivec2 o) { m_cellOrigin = o; }
 
 private:
     struct Page
@@ -178,6 +180,6 @@ private:
     bool     m_clockStarted = false;
     double   m_clock        = 0.0;
     uint64_t m_version      = 0;
-    uint64_t m_translatedFrom = ~0ull, m_translatedTo = ~0ull;
+    glm::ivec2 m_cellOrigin{ 0 };
 };
 } // namespace HE

@@ -23,6 +23,7 @@ inline float rimProfile(float r)   // r = distance in units of the radius
 
 int16_t* TrailField::texelForWrite(int ix, int iz, TrailSurface surface)
 {
+    ix += m_cellOrigin.x; iz += m_cellOrigin.y;
     const int px = floorDiv(ix, kPageCells), pz = floorDiv(iz, kPageCells);
     Page& page = m_pages[key(px, pz)];
     page.surfaces |= static_cast<uint8_t>(surface);
@@ -34,6 +35,7 @@ int16_t* TrailField::texelForWrite(int ix, int iz, TrailSurface surface)
 
 int16_t TrailField::texel(int ix, int iz) const
 {
+    ix += m_cellOrigin.x; iz += m_cellOrigin.y;
     const auto it = m_pages.find(key(floorDiv(ix, kPageCells), floorDiv(iz, kPageCells)));
     if (it == m_pages.end()) return 0;
     return it->second.depth[static_cast<size_t>(floorMod(iz, kPageCells)) * kPageCells + floorMod(ix, kPageCells)];
@@ -170,45 +172,6 @@ void TrailField::clear()
     for (const auto& [k, page] : m_pages) m_freed[k].fill(m_version);
     m_pages.clear();
     m_clockStarted = false;
-}
-
-void TrailField::translate(int dx, int dz)
-{
-    if ((dx == 0 && dz == 0) || m_pages.empty()) return;
-    m_translatedFrom = m_version;
-    ++m_version;
-    std::unordered_map<int64_t, Page> moved;
-    for (const auto& [k, page] : m_pages)
-    {
-        m_freed[k].fill(m_version);
-        const int px = static_cast<int>(k >> 32), pz = static_cast<int32_t>(static_cast<uint32_t>(k));
-        // Row by row, each row in at most two runs (the source page straddles one destination page border in x).
-        const int gx0 = px * kPageCells + dx, split = floorMod(-gx0, kPageCells);   // source x where the next page starts
-        for (int z = 0; z < kPageCells; ++z)
-        {
-            const int16_t* row = &page.depth[static_cast<size_t>(z) * kPageCells];
-            if (std::all_of(row, row + kPageCells, [](int16_t t) { return t == 0; })) continue;
-            const int gz = pz * kPageCells + z + dz;
-            for (const auto [x0, x1] : { std::pair{ 0, split }, std::pair{ split, kPageCells } })
-            {
-                if (x0 >= x1 || std::all_of(row + x0, row + x1, [](int16_t t) { return t == 0; })) continue;
-                const int gx = gx0 + x0;
-                Page& to = moved[key(floorDiv(gx, kPageCells), floorDiv(gz, kPageCells))];
-                std::copy(row + x0, row + x1,
-                          &to.depth[static_cast<size_t>(floorMod(gz, kPageCells)) * kPageCells + floorMod(gx, kPageCells)]);
-                to.surfaces |= page.surfaces;
-                to.carry = page.carry;
-            }
-        }
-    }
-    for (auto& [k, page] : moved)
-    {
-        m_freed.erase(k);
-        page.version = m_version;
-        page.tileVersion.fill(m_version);
-    }
-    m_pages = std::move(moved);
-    m_translatedTo = m_version;
 }
 
 void TrailField::catchUp(double seconds, const TrailWeather& weather, const TrailSettings& settings)
@@ -386,8 +349,8 @@ void TrailField::tick(double time, const TrailWeather& weather, const TrailSetti
 uint64_t TrailField::regionVersion(float minX, float minZ, float maxX, float maxZ) const
 {
     uint64_t v = 0;
-    const int i0 = static_cast<int>(std::floor(minX / kCellSize)), i1 = static_cast<int>(std::floor(maxX / kCellSize));
-    const int j0 = static_cast<int>(std::floor(minZ / kCellSize)), j1 = static_cast<int>(std::floor(maxZ / kCellSize));
+    const int i0 = static_cast<int>(std::floor(minX / kCellSize)) + m_cellOrigin.x, i1 = static_cast<int>(std::floor(maxX / kCellSize)) + m_cellOrigin.x;
+    const int j0 = static_cast<int>(std::floor(minZ / kCellSize)) + m_cellOrigin.y, j1 = static_cast<int>(std::floor(maxZ / kCellSize)) + m_cellOrigin.y;
     for (int tz = floorDiv(j0, kTileCells); tz <= floorDiv(j1, kTileCells); ++tz)
         for (int tx = floorDiv(i0, kTileCells); tx <= floorDiv(i1, kTileCells); ++tx)
         {
@@ -441,6 +404,7 @@ float TrailWindow::sample(float x, float z) const
 
 bool TrailField::copyWindow(int ix0, int iz0, int w, int h, int16_t* out) const
 {
+    ix0 += m_cellOrigin.x; iz0 += m_cellOrigin.y;
     std::fill(out, out + static_cast<size_t>(w) * h, static_cast<int16_t>(0));
     bool any = false;
     for (int pz = floorDiv(iz0, kPageCells); pz <= floorDiv(iz0 + h - 1, kPageCells); ++pz)

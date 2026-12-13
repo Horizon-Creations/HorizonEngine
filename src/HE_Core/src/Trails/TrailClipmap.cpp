@@ -121,23 +121,21 @@ bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailFi
     else if (field.version() != m_version)
     {
         std::vector<std::pair<int, int>> tiles;
-        // A floating-origin shift translated the field and nothing else changed it since we were current: the texture
-        // is in absolute texels and already right; only what changed after the translate is written.
-        const uint64_t since = (o != m_origin && m_version == field.translatedFrom()) ? field.translatedTo() : m_version;
-        field.changedTiles(since, tiles);
-        const int wx0 = m_cx - o.x - N / 2, wz0 = m_cz - o.y - N / 2;   // the window in the field's texels
+        field.changedTiles(m_version, tiles);
+        // The window in texels of positions; the tiles are in the field's own grid (cellOrigin), taken back below.
+        const int wx0 = m_cx - o.x - N / 2, wz0 = m_cz - o.y - N / 2;
+        const glm::ivec2 fo = field.cellOrigin();
         for (const auto& [tx, tz] : tiles)
         {
             // The tile and one texel around it (its edge texels' slopes read across), clipped to the window.
-            const int x0 = std::max(tx * TrailField::kTileCells - 1, wx0), x1 = std::min((tx + 1) * TrailField::kTileCells + 1, wx0 + N);
-            const int z0 = std::max(tz * TrailField::kTileCells - 1, wz0), z1 = std::min((tz + 1) * TrailField::kTileCells + 1, wz0 + N);
+            const int x0 = std::max(tx * TrailField::kTileCells - 1 - fo.x, wx0), x1 = std::min((tx + 1) * TrailField::kTileCells + 1 - fo.x, wx0 + N);
+            const int z0 = std::max(tz * TrailField::kTileCells - 1 - fo.y, wz0), z1 = std::min((tz + 1) * TrailField::kTileCells + 1 - fo.y, wz0 + N);
             if (x1 <= x0 || z1 <= z0) continue;
             if (fillRect(field, tex->data, x0, z0, x1 - x0, z1 - z0, o)) m_hasContent = true;
             wrote = true;
         }
         m_version = field.version();
     }
-    m_origin = o;
     if (wrote && renderer) renderer->InvalidateTexture(m_id);
     return wrote || fresh;
 }

@@ -12,7 +12,9 @@ Runtime& runtime(HorizonWorld& world)
 {
     auto& ctx = world.registry().ctx();
     if (auto* r = ctx.find<Runtime>()) return *r;
-    return ctx.emplace<Runtime>();
+    Runtime& rt = ctx.emplace<Runtime>();
+    rt.field.setCellOrigin(originCells(world.origin()));   // the field's pages in absolute texels
+    return rt;
 }
 
 Runtime* tryRuntime(HorizonWorld& world)

@@ -654,11 +654,11 @@ TEST_CASE("Refined terrain chunk cost probe" * doctest::skip())
 		many.plowCapsule(i * 128.0f + 4.0f, 3.0f, i * 128.0f + 124.0f, 9.0f, 0.35f, 0.7f, 0.55f, 0.55f, TrailSurface::Snow);
 	std::printf("  pages %zu\n", many.pageCount());
 	int sign = 1;
-	time("TrailField::translate, 20 pages, 1000 m", [&] { many.translate(4000 * sign, 0); sign = -sign; });
+	time("TrailField::translate, 20 pages, 1000 m", [&] { many.translate(4000 * sign, 0); sign = -sign; });   // O(1) now
 	std::filesystem::remove_all(dir);
 }
 
-TEST_CASE("TrailField: translate moves every trail by whole texels, across pages, and tells the consumers")
+TEST_CASE("TrailField: translate moves every trail by whole texels, across pages, and changes nothing else")
 {
 	TrailField f;
 	f.stampEllipse(10.0f, 20.0f, 0.5f, 0.5f, 0.0f, 0.8f, TrailSurface::Snow);
@@ -667,15 +667,17 @@ TEST_CASE("TrailField: translate moves every trail by whole texels, across pages
 	const size_t texels = f.activeTexels();
 	const uint64_t before = f.version();
 	// A floating-origin shift of +1000 m in x and -50 m in z: the ground is now 1000 m lower in x, 50 m higher in z.
+	const uint64_t region = f.regionVersion(9.0f, 19.0f, 11.0f, 21.0f);
 	f.translate(-4000, 200);
-	CHECK(f.version() > before);
+	CHECK(f.version() == before);   // the trails are where they were on the ground: nothing to redraw
 	CHECK(f.activeTexels() == texels);
 	CHECK(f.sample(10.0f - 1000.0f, 20.0f + 50.0f) == doctest::Approx(a));
 	CHECK(f.sample(127.9f - 1000.0f, -0.1f + 50.0f) == doctest::Approx(b));
 	CHECK(f.sample(10.0f, 20.0f) == 0.0f);
-	// The old place and the new one both count as changed for the clipmap and the refined meshes.
-	CHECK(f.regionVersion(9.0f, 19.0f, 11.0f, 21.0f) == f.version());
-	CHECK(f.regionVersion(-991.0f, 69.0f, -989.0f, 71.0f) == f.version());
+	// A mesh built at the old place is current at the new one; stamps land where they are asked for.
+	CHECK(f.regionVersion(-991.0f, 69.0f, -989.0f, 71.0f) == region);
+	f.stampEllipse(0.0f, 0.0f, 0.5f, 0.5f, 0.0f, 0.5f, TrailSurface::Snow);
+	CHECK(f.sample(0.0f, 0.0f) == doctest::Approx(0.5f).epsilon(0.02));
 	f.translate(0, 0);   // nothing
 	CHECK(f.sample(10.0f - 1000.0f, 20.0f + 50.0f) == doctest::Approx(a));
 }

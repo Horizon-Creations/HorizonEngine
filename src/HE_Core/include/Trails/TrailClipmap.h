@@ -75,7 +75,6 @@ private:
     HE::UUID             m_id{};
     uint64_t             m_version  = ~0ull;
     int                  m_cx = 0, m_cz = 0;       // the window's centre, absolute texels
-    glm::ivec2           m_origin{ 0 };            // the origin of the last update, texels
     bool                 m_centred = false;        // m_cx/m_cz were set (and the pixels belong to them)
     bool                 m_hasContent = false;     // the texture holds a trodden texel
 };
