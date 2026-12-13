@@ -21,6 +21,24 @@
 // gpu-driven step 11: the offline cluster LOD build and its chunk.
 namespace
 {
+	// setenv/unsetenv are POSIX, MSVC has none of them: _putenv_s there (an empty value removes the variable).
+	void setTestEnv(const char* name, const char* value)
+	{
+#ifdef _WIN32
+		_putenv_s(name, value);
+#else
+		setenv(name, value, 1);
+#endif
+	}
+	void clearTestEnv(const char* name)
+	{
+#ifdef _WIN32
+		_putenv_s(name, "");
+#else
+		unsetenv(name);
+#endif
+	}
+
 	// An icosphere of 20 * 4^level triangles; `bumps` dents it so the simplifier has error to measure.
 	StaticMeshAsset icosphere(int level, bool bumps = true)
 	{
@@ -293,7 +311,7 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 
 	size_t fullBytes = 0;
 	{   // A budget that holds it: everything resident, the same cut as without streaming.
-		setenv("HE_CLUSTER_POOL_MB", "4096", 1);
+		setTestEnv("HE_CLUSTER_POOL_MB", "4096");
 		HE::ClusterArena A;
 		const HE::ClusterArena::Mesh* m = A.ensure(id, &mesh);
 		REQUIRE(m);
@@ -314,11 +332,11 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	// Two meshes (the DAG's pages go by level, so one mesh's fine cut needs nearly all of it: the budget is between
 	// meshes): room for one whole and the other's coarse pages. The camera goes near one, then the other.
 	const std::string mb = std::to_string(double(fullBytes) * 1.4 / 1048576.0);
-	setenv("HE_CLUSTER_POOL_MB", mb.c_str(), 1);
+	setTestEnv("HE_CLUSTER_POOL_MB", mb.c_str());
 	HE::ClusterArena A;
 	const HE::ClusterArena::Mesh* ma = A.ensure(id, &mesh);
 	const HE::ClusterArena::Mesh* mbm = A.ensure(HE::UUID{ 16, 17 }, &mesh);
-	unsetenv("HE_CLUSTER_POOL_MB");
+	clearTestEnv("HE_CLUSTER_POOL_MB");
 	REQUIRE(ma); REQUIRE(mbm);
 	INFO("budget " << mb << " MB, " << A.stream.resident << " of " << A.pageCount() << " pages resident at first");
 	CHECK(A.stream.resident < A.pageCount());
