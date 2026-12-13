@@ -450,36 +450,43 @@ TEST_CASE("importOutputsUpToDate stays true for a glTF without a material")
 }
 
 // Cluster LOD is on by default for a mesh whose materials are all opaque (the import builds its DAG into the asset),
-// and off for one with a cut-out material: the Static Mesh tab's switch changes it later.
-TEST_CASE("MeshImporter builds the cluster DAG of an opaque mesh, not of a cut-out one")
+// off for one with a cut-out material and for one cluster's worth of triangles: the Static Mesh tab's switch changes it.
+TEST_CASE("MeshImporter builds the cluster DAG of an opaque mesh, not of a cut-out or tiny one")
 {
 	const fs::path dir = fs::temp_directory_path() / "he_test_clusters_gltf";
 	he_test::removeAllQuiet(dir);
-	REQUIRE(writeTexturedGltf(dir));
+	REQUIRE(writeSphereGltf(dir, 16, 16));   // 512 triangles, no material: the default, opaque
 	const fs::path contentRoot = dir / "Content";
 	std::error_code ec;
 	fs::create_directories(contentRoot, ec);
+	std::vector<uint8_t> chunk;
 
-	auto opaque = MeshImporter::import(dir / "textured.gltf", contentRoot, "Imported");
+	auto opaque = MeshImporter::import(dir / "sphere.gltf", contentRoot, "Imported");
 	REQUIRE(opaque != nullptr);
-	CHECK_FALSE(opaque->materialPath.empty());
 	CHECK_FALSE(opaque->clusters.empty());
-	std::vector<uint8_t> onDisk;
-	CHECK(Importer::readAssetChunk(contentRoot / opaque->path, HAsset::CHUNK_CLOD, onDisk));
+	CHECK(Importer::readAssetChunk(contentRoot / opaque->path, HAsset::CHUNK_CLOD, chunk));
 
-	// The same file with a cut-out material: no DAG, and a re-import drops the old one.
-	std::ifstream in(dir / "textured.gltf");
+	// The same sphere with a cut-out material: no DAG, and the re-import drops the old one.
+	std::ifstream in(dir / "sphere.gltf");
 	std::stringstream ss; ss << in.rdbuf(); in.close();
 	std::string json = ss.str();
-	const std::string from = R"("materials": [ {)";
-	REQUIRE(json.find(from) != std::string::npos);
-	json.replace(json.find(from), from.size(), from + R"( "alphaMode": "MASK",)");
-	std::ofstream(dir / "textured.gltf") << json;
-	auto masked = MeshImporter::import(dir / "textured.gltf", contentRoot, "Imported");
+	const std::string prim = R"("indices": 2 } ])", bufs = R"("buffers":)";
+	REQUIRE(json.find(prim) != std::string::npos);
+	json.replace(json.find(prim), prim.size(), R"("indices": 2, "material": 0 } ])");
+	json.replace(json.find(bufs), bufs.size(), R"("materials": [ { "alphaMode": "MASK" } ],
+  "buffers":)");
+	std::ofstream(dir / "sphere.gltf") << json;
+	auto masked = MeshImporter::import(dir / "sphere.gltf", contentRoot, "Imported");
 	REQUIRE(masked != nullptr);
+	CHECK_FALSE(masked->materialPath.empty());
 	CHECK(masked->clusters.empty());
-	std::vector<uint8_t> chunk;
 	CHECK_FALSE(Importer::readAssetChunk(contentRoot / masked->path, HAsset::CHUNK_CLOD, chunk));
+
+	// One opaque triangle: a single cluster has no coarser level, so no DAG.
+	REQUIRE(writeTexturedGltf(dir));
+	auto tiny = MeshImporter::import(dir / "textured.gltf", contentRoot, "Imported");
+	REQUIRE(tiny != nullptr);
+	CHECK(tiny->clusters.empty());
 
 	he_test::removeAllQuiet(dir);
 }

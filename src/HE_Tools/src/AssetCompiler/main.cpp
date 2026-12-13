@@ -23,6 +23,8 @@
 #include "../AssetImporter/SkeletalMeshImporter.h"
 #include "../AssetImporter/TextureImporter.h"
 #include "ClusterBuild.h"
+#include "ContentManager/ContentManager.h"
+#include "ContentManager/HAsset.h"
 
 #include <algorithm>
 #include <cctype>
@@ -93,18 +95,38 @@ int main(int argc, char** argv)
 {
 	// Cluster LOD DAG (gpu-driven step 11) for meshes already in a content folder:
 	//   asset_compiler --clusters <content_root> <mesh.hasset>...
+	// Without meshes: every static mesh under the root that has none yet and draws only opaque materials (what an
+	// import does today, for meshes imported before it).
 	if (argc >= 2 && std::string(argv[1]) == "--clusters")
 	{
-		if (argc < 4)
+		if (argc < 3)
 		{
-			std::cerr << "Usage: asset_compiler --clusters <content_root> <mesh.hasset>...\n";
+			std::cerr << "Usage: asset_compiler --clusters <content_root> [<mesh.hasset>...]\n";
 			return 1;
 		}
+		std::vector<std::string> meshes(argv + 3, argv + argc);
+		if (meshes.empty())
+		{
+			ContentManager cm(argv[2]);
+			for (const auto& e : std::filesystem::recursive_directory_iterator(argv[2]))
+			{
+				if (!e.is_regular_file() || e.path().extension() != ".hasset") continue;
+				HAsset::Reader r;
+				if (!r.open(e.path().string()) || r.assetType() != static_cast<uint16_t>(HE::AssetType::StaticMesh)
+				    || r.findChunk(HAsset::CHUNK_CLOD))
+					continue;
+				const std::string rel = std::filesystem::relative(e.path(), argv[2]).generic_string();
+				const StaticMeshAsset* m = cm.getStaticMesh(cm.loadAsset(rel));
+				// One cluster's worth of triangles (an impostor card) has no coarser level to switch to.
+				if (m && m->indices.size() / 3 > 128 && MeshImporter::drawsOnlyOpaque(*m, cm)) meshes.push_back(rel);
+			}
+			std::cout << "clusters: " << meshes.size() << " opaque static meshes (over 128 triangles) without a DAG\n";
+		}
 		int failures = 0;
-		for (int i = 3; i < argc; ++i)
+		for (const std::string& mesh : meshes)
 		{
 			std::string err;
-			if (ClusterBuild::writeToFile(argv[2], argv[i], &err)) std::cout << "clusters: " << argv[i] << "\n";
+			if (ClusterBuild::writeToFile(argv[2], mesh, &err)) std::cout << "clusters: " << mesh << "\n";
 			else { std::cerr << "asset_compiler: " << err << "\n"; ++failures; }
 		}
 		return failures ? 1 : 0;

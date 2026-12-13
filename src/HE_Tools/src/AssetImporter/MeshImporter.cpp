@@ -97,11 +97,10 @@ void generateNormals(StaticMeshAsset& mesh)
 }
 
 // The last stretch every format shares: pin section 0 to the mesh-level
-// Whether every material the mesh draws with is opaque (none bound: the default material, opaque too). The import
-// gives such a mesh its cluster DAG; the Static Mesh tab's Cluster LOD switch turns it off or on afterwards.
-bool drawsOnlyOpaque(const StaticMeshAsset& mesh, const std::filesystem::path& contentRoot)
+} // namespace
+
+bool MeshImporter::drawsOnlyOpaque(const StaticMeshAsset& mesh, ContentManager& cm)
 {
-	ContentManager cm(contentRoot.string());
 	auto opaque = [&](const std::string& p)
 	{
 		if (p.empty()) return true;
@@ -111,6 +110,9 @@ bool drawsOnlyOpaque(const StaticMeshAsset& mesh, const std::filesystem::path& c
 	if (!opaque(mesh.materialPath)) return false;
 	return std::all_of(mesh.sections.begin(), mesh.sections.end(), [&](const auto& s) { return opaque(s.materialPath); });
 }
+
+namespace
+{
 
 // material, write the asset, report. Slot 0 is spelled out with the mesh-level
 // material so the two never disagree — even when that one came from a
@@ -124,7 +126,8 @@ std::unique_ptr<StaticMeshAsset> finishImport(std::unique_ptr<StaticMeshAsset> m
 		mesh->sections[0].materialPath = mesh->materialPath;
 
 	mesh->clusters.clear();   // a re-import's old DAG belongs to the old geometry
-	if (drawsOnlyOpaque(*mesh, contentRoot))
+	ContentManager materials(contentRoot.string());   // the sidecars this import just wrote
+	if (mesh->indices.size() / 3 > 128 && MeshImporter::drawsOnlyOpaque(*mesh, materials))   // one cluster: no levels
 		mesh->clusters = HE::encodeClusterMesh(ClusterBuild::build(*mesh));
 	if (!Importer::writeAsset(*mesh, contentRoot, sourcePath))
 		return nullptr;
