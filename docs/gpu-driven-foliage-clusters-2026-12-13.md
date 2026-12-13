@@ -24,8 +24,11 @@ that culling and drawing cost less.
 * The kernel runs one thread group per (view, clustered slot). It tests each plant the cull appended against every
   cluster in its mesh, using the camera's 1 px metric in every view so shadows match what the camera sees, and the
   view's planes plus a 0.5 wind reserve. Each selected cluster gets its own list and indirect arguments.
-* Masked materials (leaf cards) keep the whole mesh, because a coarser cut would thin the leaves out. This is open
-  (see below).
+* Masked materials (leaf cards) keep the whole mesh, because a coarser cut would thin the leaves out. Forcing them
+  onto the path cost 0.6 ms in Präsi (84.0 → 84.6 ms), but that says little: a plant count per slot (camera view,
+  frame 90) shows the trees there draw almost only as their LOD levels (28-34k tris, 10-88 plants, no DAG, the levels
+  have their own ids) and impostor cards (32 tris, ~7k plants). The full 42k-tri trees did not appear at all. Whether a
+  DAG should replace the LOD chain of a tree is open.
 * Budget: 8M list entries per cull. Beyond that, the slots draw whole and a warning is logged once.
 * `HE_FOLIAGE_DAG=0` turns it off. It is not named `HE_FOLIAGE_CLUSTERS`, because FoliageExtract already uses that
   name for the CPU clusters.
@@ -65,13 +68,14 @@ reserve. `uploadGiBuffer` only reallocates when the size grows, so the copy ran 
   * Vulkan stability: 12 of 12 runs with the GPU cull on and 12 of 12 with it off.
 * **Not verified:**
   * The overflow budget path.
-  * The CPU cost of the per-cluster draws on MoltenVK.
-  * TAA/velocity during camera motion, since the pinned view is static.
+  * Since verified: budget overflow (pixel-identical to DAG off on both backends), TAA in motion (no smearing,
+    weak evidence: the spin pose is not deterministic), MoltenVK CPU encode +5 ms (GPU-bound, frame still ~8 ms faster).
   * Real D3D/Windows hardware.
 * **Next steps:**
-  1. Connor decides whether masked trees (leaf cards) may coarsen. If yes, drop the `blendMode == 0` condition in
-     both `PrepareFoliageGpu` sites and A/B it.
-  2. Measure a Hi-Z occlusion ceiling for foliage. It is off in Präsi.
+  1. Masked trees: build a DAG for the LOD levels too (or let the DAG replace the chain), then A/B with the
+     `blendMode == 0` condition dropped. Until then they stay whole.
+  2. Hi-Z occlusion for foliage: the foliage kernel reads no pyramid at all, and foliage is no phase-1 occluder.
+     Not built, no ceiling measured (moved to step 18).
   3. Done (a4c5a5a7a): the Static Mesh tab has a Cluster LOD switch (Detail levels) that builds or drops the DAG and
      saves it in the asset; MeshImporter builds it by default when every material is opaque. Meshes imported before
      this keep no DAG until the switch is turned on (nothing is rewritten on open). A re-import applies the default again.
