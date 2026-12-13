@@ -24,7 +24,8 @@ void FrameCull::prepareShadowViews(FrustumCuller& culler, const RenderWorld& wor
 	auto prepare = [&](size_t v)
 	{
 		ShadowViewCpu& sv = views[v];
-		cullPast(culler, world, walk, sv.viewProj, sv.visible, sv.first, sv.extra);
+		if (!sv.casters) sv.visible.assign(world.objects.size(), 0u);
+		else cullPast(culler, world, walk, sv.viewProj, sv.visible, sv.first, sv.extra);
 		sv.sorter.sortByMesh(world, sv.visible, sv.sorted);
 		RenderSorter::batchDepthCasters(world, sv.sorted, sv.skip, sv.batches);
 	};

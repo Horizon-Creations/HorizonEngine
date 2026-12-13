@@ -1,5 +1,6 @@
 #pragma once
 #include <HorizonRendering/GeometryPool.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <cstdint>
 #include <cstdlib>
 #include <Renderer/IRenderer.h>
@@ -332,6 +333,28 @@ private:
 	glm::vec3 m_cascadeCamFwd = glm::vec3(0.0f, 0.0f, -1.0f);
 	bool      m_shadowRenderedThisFrame = false;
 	bool      m_shadowLayoutValid = false; // all layers left UNDEFINED at least once (see EncodeShadowMap)
+	// Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; mirrors Metal): the
+	// static casters' own array (m_shadowStatic*), a scratch layer for moving a kept map (a copy may not overlap itself),
+	// m_shadowLoadPass (the shadow pass that keeps what is there, for a rect drawn again), what changed (m_shadowCache).
+	VkRenderPass   m_shadowLoadPass = VK_NULL_HANDLE;
+	VkImage        m_shadowStaticImage  = VK_NULL_HANDLE;
+	VkDeviceMemory m_shadowStaticMemory = VK_NULL_HANDLE;
+	VkImageView    m_shadowStaticLayerView[kCsmCascades] = {};
+	VkFramebuffer  m_shadowStaticFB[kCsmCascades]        = {};
+	VkImage        m_shadowScratchImage  = VK_NULL_HANDLE;
+	VkDeviceMemory m_shadowScratchMemory = VK_NULL_HANDLE;
+	bool           m_shadowStaticValid = false;   // the static array was drawn whole once (else UNDEFINED)
+	HE::ShadowPageCache m_shadowCache;
+	uint64_t  m_shadowCacheEpoch = 0;     // changes that redraw them all (mesh, material, texture, the images)
+	uint64_t  m_shadowCacheTiles = 0;     // the landscape's uploads/table changes/generations last frame
+	glm::vec3 m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
+	void updateShadowCache(VkCommandBuffer cmd, bool ground);
+	// A rect of one depth layer into another (both sampled-layout layers, back to that layout); dstUndefined: the target
+	// layer was never drawn (its content is discarded).
+	void copyShadowRect(VkCommandBuffer cmd, VkImage src, uint32_t srcLayer, VkImage dst, uint32_t dstLayer,
+	                    int sx, int sy, int dx, int dy, int w, int h, bool dstUndefined = false);
 
 	// ── Local (point/spot) shadow atlas ─────────────────────────────────────
 	// Same depth-array pattern as the cascades, independent of the directional
@@ -2815,7 +2838,7 @@ private:
 	bool landscapeEnsure();                                                                     // the VulkanLandscape exists and is ready
 	bool landscapePassFrame(const glm::mat4& clip, HE::LandscapeRenderFrame& frame);
 	void landscapeDepth(VkCommandBuffer cmd, VkRenderPass pass, uint32_t width, uint32_t height, const HE::LandscapeRenderFrame& frame,
-	                    const glm::mat4& clip);
+	                    const glm::mat4& clip, const VkRect2D* area = nullptr);   // area: viewport and scissor (else the whole target)
 	std::vector<HE::LandscapeRenderFrame> m_landscapeShadowFrames;                              // one a shadow view of this frame
 	void landscapeDraw(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr);         // inside the scene pass
 };

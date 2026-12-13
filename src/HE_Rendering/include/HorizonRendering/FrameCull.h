@@ -34,6 +34,7 @@ struct ShadowViewCpu
 	// `first` the GPU cannot draw), tested one by one. 0 / null: the CPU culls everything.
 	size_t                       first = 0;
 	const std::vector<uint32_t>* extra = nullptr;
+	bool                         casters = true;   // false: no mesh casters at all (a kept cascade's moving-caster pass, step 15)
 	std::vector<uint8_t>         visible;
 	std::vector<uint32_t>        sorted;
 	RenderSorter                 sorter;

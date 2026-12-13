@@ -48,19 +48,37 @@ after): 0 px. Worst case (everything dirty every frame): GPU 83.9 ms vs 84.0 ms 
 Motion images while moving are not comparable run to run (off vs off: 53k px), hence the stop-and-compare recipe.
 Tests: `test_shadow_cache.cpp` (5 cases), test_culling/foliage_cluster/world_scale 160 cases pass.
 
+## Vulkan (MoltenVK, same machine)
+
+`VulkanRenderer::updateShadowCache` / `copyShadowRect` and the view list in `EncodeShadowMap`: the same two arrays
+(`m_shadowStaticImage`, scratch layer), `m_shadowLoadPass` (LOAD, from SHADER_READ_ONLY) for a rect or a moving-caster
+pass, `vkCmdClearAttachments` for a static rect, `vkCmdCopyImage` for moves and the static→final copy, viewport and
+scissor (also the landscape's, `VulkanLandscape::drawDepth(area)`) per rect. `ShadowViewCpu::casters=false` skips the
+mesh cull of a moving-caster view; the skinned m_skinCsm draw gets the whole cascades appended to the skin selection.
+
+| Case | GPU p50 off → on |
+|---|---|
+| Camera still | 68.2 → 38.6 ms |
+| Flying (0.05) | 73.7 → 55.1 ms |
+| Turning (0.003) | 66.4 → 50.4 ms |
+
+Images: still on/off 9 px > 8 (off/off2 32); after turning 72 (off/off2 45); after flying 22-30 px > 8, 2 > 32 (off
+runs among themselves 0-1). The fly differences sit only on the top screen rows (a far rooftop rim and a light glint),
+not in any shadow; a cache run with every page dirty every frame differs from the normal cache run by as much (39 px)
+and from off by 12, so they follow run speed, not cache content.
+
 ## Not verified / limits
 
 * No landscape with relief was at hand (Catania is flat): the landscape path is checked on Präsi's ground only.
 * HE_CLUSTER_LOD=1 (opt-in): the shadow cluster cut follows the camera and is not tracked, so the cache is off under
   that flag (`shortcut:` in EncodeShadowMap) until stage A2.
-* Vulkan and GL 4.1 still draw every cascade every frame.
+* GL 4.1 still draws every cascade every frame.
 
 ## Handoff
 
 Next steps, in order:
 1. Stage A2: camera-independent shadow LOD (cluster cut by cascade texel size, foliage level per cascade from a
    cascade-constant distance), then nothing camera-dependent is left in the static map.
-2. Vulkan port: same two-array scheme in `VulkanRenderer.cpp` (shadow pass ~ the m_shadowPass block; barriers as in
-   76d02fc13), `vkCmdCopyImage` for shift and static→final copy, crop vp + viewport/scissor per rect.
+2. (done) Vulkan port.
 3. GL 4.1: glCopyImageSubData is 4.3; use glBlitFramebuffer on depth (layers via glFramebufferTextureLayer).
 4. PC backends (D3D11/D3D12/GL 4.5): note as gap in Hive step 20.

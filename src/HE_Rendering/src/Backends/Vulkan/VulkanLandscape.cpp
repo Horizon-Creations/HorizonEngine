@@ -704,7 +704,8 @@ void VulkanLandscape::draw(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D ex
 }
 
 void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D extent, uint32_t frameIndex, const HE::LandscapeRenderFrame& f,
-                                const glm::mat4& clip, const glm::mat4* viewForPosition, bool giGBuf, const glm::mat4* velocityPrev, bool viewPosMrt)
+                                const glm::mat4& clip, const glm::mat4* viewForPosition, bool giGBuf, const glm::mat4* velocityPrev, bool viewPosMrt,
+                                const VkRect2D* area)
 {
 	Impl& m = *m_impl;
 	if (!m.ok || !f.active || !f.world || f.patches.empty() || !m.world || m.world->generation != f.world->generation || frameIndex >= m.env.framesInFlight) return;
@@ -757,8 +758,9 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	}
 	vkUpdateDescriptorSets(m.env.device, glsl::kLandscapeVkBindingCount, wr, 0, nullptr);
 
-	const VkViewport vp{ 0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f };
-	const VkRect2D sc{ { 0, 0 }, extent };
+	const VkRect2D sc = area ? *area : VkRect2D{ { 0, 0 }, extent };
+	const VkViewport vp{ static_cast<float>(sc.offset.x), static_cast<float>(sc.offset.y), static_cast<float>(sc.extent.width),
+	                     static_cast<float>(sc.extent.height), 0.0f, 1.0f };
 	vkCmdSetViewport(cmd, 0, 1, &vp);
 	vkCmdSetScissor(cmd, 0, 1, &sc);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);

@@ -5433,6 +5433,11 @@ void VulkanRenderer::createShadowResources()
     rpci.dependencyCount = 2;
     rpci.pDependencies   = deps;
     vkCheck(vkCreateRenderPass(m_device, &rpci, nullptr, &m_shadowPass), "shadow render pass");
+    // The same pass keeping the layer (step 15): a kept cascade's rect is cleared and drawn, the rest stays. Compatible
+    // with m_shadowPass, so its framebuffers and pipelines serve both.
+    depth.loadOp        = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCheck(vkCreateRenderPass(m_device, &rpci, nullptr, &m_shadowLoadPass), "shadow load render pass");
 
     createShadowImages();
     createLocalShadowImages();
@@ -5515,7 +5520,8 @@ void VulkanRenderer::createShadowImages()
     ici.arrayLayers = static_cast<uint32_t>(kCsmCascades);
     ici.samples     = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling      = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.usage       = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
+                    | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;   // kept cascades are moved and copied (step 15)
     vkCheck(vkCreateImage(m_device, &ici, nullptr, &m_shadowImage), "shadow image");
 
     VkMemoryRequirements req{};
@@ -5552,6 +5558,43 @@ void VulkanRenderer::createShadowImages()
         fci.layers          = 1;
         vkCheck(vkCreateFramebuffer(m_device, &fci, nullptr, &m_shadowFB[c]), "shadow framebuffer");
     }
+
+    // Step 15: the static casters' array (drawn like the cascades, copied into them) and the scratch layer.
+    auto makeImage = [&](uint32_t layers, VkImageUsageFlags usage, VkImage& img, VkDeviceMemory& mem, const char* what)
+    {
+        VkImageCreateInfo c = ici;
+        c.arrayLayers = layers;
+        c.usage       = usage;
+        vkCheck(vkCreateImage(m_device, &c, nullptr, &img), what);
+        VkMemoryRequirements r{};
+        vkGetImageMemoryRequirements(m_device, img, &r);
+        VkMemoryAllocateInfo a{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
+        a.allocationSize  = r.size;
+        a.memoryTypeIndex = findMemoryType(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        vkCheck(vkAllocateMemory(m_device, &a, nullptr, &mem), what);
+        vkBindImageMemory(m_device, img, mem, 0);
+    };
+    makeImage(static_cast<uint32_t>(kCsmCascades), VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+              | VK_IMAGE_USAGE_TRANSFER_DST_BIT, m_shadowStaticImage, m_shadowStaticMemory, "shadow static image");
+    makeImage(1, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, m_shadowScratchImage, m_shadowScratchMemory,
+              "shadow scratch image");
+    for (int c = 0; c < kCsmCascades; ++c)
+    {
+        VkImageViewCreateInfo lci = vci;
+        lci.image                           = m_shadowStaticImage;
+        lci.viewType                        = VK_IMAGE_VIEW_TYPE_2D;
+        lci.subresourceRange.baseArrayLayer = static_cast<uint32_t>(c);
+        lci.subresourceRange.layerCount     = 1;
+        vkCheck(vkCreateImageView(m_device, &lci, nullptr, &m_shadowStaticLayerView[c]), "shadow static layer view");
+        VkFramebufferCreateInfo fci{ VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO };
+        fci.renderPass      = m_shadowPass;
+        fci.attachmentCount = 1;
+        fci.pAttachments    = &m_shadowStaticLayerView[c];
+        fci.width           = m_shadowSize;
+        fci.height          = m_shadowSize;
+        fci.layers          = 1;
+        vkCheck(vkCreateFramebuffer(m_device, &fci, nullptr, &m_shadowStaticFB[c]), "shadow static framebuffer");
+    }
 }
 
 void VulkanRenderer::destroyShadowImages()
@@ -5561,7 +5604,16 @@ void VulkanRenderer::destroyShadowImages()
     {
         if (m_shadowFB[c])        { vkDestroyFramebuffer(m_device, m_shadowFB[c], nullptr);        m_shadowFB[c] = VK_NULL_HANDLE; }
         if (m_shadowLayerView[c]) { vkDestroyImageView  (m_device, m_shadowLayerView[c], nullptr); m_shadowLayerView[c] = VK_NULL_HANDLE; }
+        if (m_shadowStaticFB[c])  { vkDestroyFramebuffer(m_device, m_shadowStaticFB[c], nullptr);  m_shadowStaticFB[c] = VK_NULL_HANDLE; }
+        if (m_shadowStaticLayerView[c]) { vkDestroyImageView(m_device, m_shadowStaticLayerView[c], nullptr); m_shadowStaticLayerView[c] = VK_NULL_HANDLE; }
     }
+    if (m_shadowStaticImage)   { vkDestroyImage(m_device, m_shadowStaticImage, nullptr);   m_shadowStaticImage = VK_NULL_HANDLE; }
+    if (m_shadowStaticMemory)  { vkFreeMemory  (m_device, m_shadowStaticMemory, nullptr);  m_shadowStaticMemory = VK_NULL_HANDLE; }
+    if (m_shadowScratchImage)  { vkDestroyImage(m_device, m_shadowScratchImage, nullptr);  m_shadowScratchImage = VK_NULL_HANDLE; }
+    if (m_shadowScratchMemory) { vkFreeMemory  (m_device, m_shadowScratchMemory, nullptr); m_shadowScratchMemory = VK_NULL_HANDLE; }
+    m_shadowStaticValid = false;
+    m_shadowCache.reset();
+    ++m_shadowCacheEpoch;
     if (m_shadowView)    { vkDestroyImageView  (m_device, m_shadowView, nullptr); m_shadowView = VK_NULL_HANDLE; }
     if (m_shadowImage)   { vkDestroyImage      (m_device, m_shadowImage, nullptr); m_shadowImage = VK_NULL_HANDLE; }
     if (m_shadowMemory)  { vkFreeMemory        (m_device, m_shadowMemory, nullptr); m_shadowMemory = VK_NULL_HANDLE; }
@@ -5572,6 +5624,7 @@ void VulkanRenderer::destroyShadowResources()
     destroyShadowImages();
     destroyLocalShadowImages();
     if (m_shadowPass)    { vkDestroyRenderPass (m_device, m_shadowPass, nullptr); m_shadowPass = VK_NULL_HANDLE; }
+    if (m_shadowLoadPass) { vkDestroyRenderPass(m_device, m_shadowLoadPass, nullptr); m_shadowLoadPass = VK_NULL_HANDLE; }
     if (m_shadowSampler) { vkDestroySampler    (m_device, m_shadowSampler, nullptr); m_shadowSampler = VK_NULL_HANDLE; }
 }
 
@@ -11232,6 +11285,122 @@ void VulkanRenderer::cullCameraObjects()
                            gpu ? m_renderWorld.meshObjectCount : 0, gpu ? &m_cameraGpu.cpuPrefix : nullptr);
 }
 
+void VulkanRenderer::copyShadowRect(VkCommandBuffer cmd, VkImage src, uint32_t srcLayer, VkImage dst, uint32_t dstLayer,
+                                    int sx, int sy, int dx, int dy, int w, int h, bool dstUndefined)
+{
+    if (w <= 0 || h <= 0) return;
+    VkImageMemoryBarrier b[2]{};
+    for (VkImageMemoryBarrier& x : b)
+    {
+        x.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        x.srcQueueFamilyIndex = x.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        x.srcAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        x.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        x.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    b[0].image = src; b[0].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, srcLayer, 1 };
+    b[1].image = dst; b[1].subresourceRange = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, dstLayer, 1 };
+    // The scratch layer is never sampled: it comes from (and is discarded as) UNDEFINED, and leaves as a copy source.
+    const bool srcScratch = src == m_shadowScratchImage, dstScratch = dst == m_shadowScratchImage;
+    b[0].oldLayout = srcScratch ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b[1].oldLayout = dstScratch || dstUndefined ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr,
+                         srcScratch ? 1 : 2, srcScratch ? &b[1] : b);
+    VkImageCopy r{};
+    r.srcSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, srcLayer, 1 };
+    r.dstSubresource = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, dstLayer, 1 };
+    r.srcOffset = { sx, sy, 0 };
+    r.dstOffset = { dx, dy, 0 };
+    r.extent    = { static_cast<uint32_t>(w), static_cast<uint32_t>(h), 1 };
+    vkCmdCopyImage(cmd, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    b[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b[1].newLayout = dstScratch ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr,
+                         srcScratch ? 1 : 2, srcScratch ? &b[1] : b);
+}
+
+// Step 15: what of the kept sun cascades changes this frame (ShadowPageCache), and the kept maps moved along with their
+// cascades (Metal's UpdateShadowCache, the same rules). The epoch folds what redraws them all; the boxes drawn anew every
+// frame are the skinned casters and what a material sways in the shadow (a foliage layer, a Masked caster), at this
+// frame's and last frame's place; the tile landscape is a moving caster drawn whole when the camera moved or a tile changed.
+void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
+{
+    HE_PROFILE_SCOPE_N("Vk::ShadowCache");
+    static const bool gpuCull = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
+    uint64_t epoch = 1469598103934665603ull;
+    auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+    fold(m_shadowSize); fold(reinterpret_cast<uintptr_t>(m_shadowImage)); fold(m_shadowCacheEpoch); fold(gpuCull);
+    fold(m_fol.active); fold(reinterpret_cast<uintptr_t>(m_world)); fold(m_shadowLayoutValid && m_shadowStaticValid);
+    if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
+    m_shadowCache.begin(m_renderWorld.shadow, static_cast<int>(m_shadowSize), epoch);
+    m_shadowCache.trackObjects(m_renderWorld.objects);
+    const glm::vec3 cam = m_renderWorld.camera.position;
+    const bool moved = cam != m_shadowCacheCam;
+    m_shadowCacheCam = cam;
+    static const std::vector<FoliageGpuLayer> noLayers;
+    m_shadowCache.trackFoliage(m_fol.active ? m_renderWorld.foliageGpu : noLayers, moved);
+
+    auto sways = [this](const HE::UUID& id) -> bool
+    {
+        if (id == HE::UUID{} || !m_contentManager) return false;
+        auto [it, fresh] = m_shadowWpo.try_emplace(id, false);
+        if (fresh) { uint64_t hash = 0; std::string frag, vert; it->second = m_matShaderLib.resolveGBufferShaders(*m_contentManager, id, hash, frag, vert) && !vert.empty(); }
+        return it->second;
+    };
+    std::vector<std::pair<HE::AABB, bool>> movers;   // box, also in the static map
+    for (const SkinGpuVk::Item& it : m_vskin.items) movers.push_back({ it.bounds, false });
+    if (m_fol.active)
+        for (const FoliageGpuLayer& L : m_renderWorld.foliageGpu)
+        {
+            bool any = false;
+            for (int k = 0; k < L.levels && k < FoliageGpuLayer::kLevels && !any; ++k) any = sways(L.material[k]);
+            if (any && L.castsShadow)
+                for (const FoliageGpuJob& j : L.jobs) if (j.castsShadow) movers.push_back({ j.bounds, false });
+        }
+    for (const RenderObject& o : m_renderWorld.objects)
+        if (o.castsShadow && o.maskedShadow && sways(o.materialAssetId)) movers.push_back({ o.worldBounds, true });
+    for (const auto& [b, st] : movers)         m_shadowCache.mark(b, st);
+    for (const auto& [b, st] : m_shadowMovers) m_shadowCache.mark(b, st);
+    m_shadowMovers.swap(movers);
+    if (ground)
+    {
+        uint64_t tiles = 0;
+        if (m_landscape) { const HE::VulkanLandscape::Stats& ls = m_landscape->stats(); tiles = ls.uploads + ls.tableUpdates * 7919u + ls.generations * 104729u; }
+        if (moved || tiles != m_shadowCacheTiles) { HE::AABB everywhere; m_shadowCache.mark(everywhere, /*staticToo=*/false); }
+        m_shadowCacheTiles = tiles;
+    }
+    m_shadowCache.finish();
+
+    // The kept maps follow their cascades: what stays in view moves by whole texels (through the scratch layer), what
+    // came into view is among the rects drawn next. A whole map drawn again needs no move.
+    const int res = static_cast<int>(m_shadowSize);
+    for (int c = 0; c < m_shadowCache.cascades(); ++c)
+    {
+        const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+        if (k.fullStatic || (k.shiftX == 0 && k.shiftY == 0)) continue;
+        const int sx0 = std::max(0, -k.shiftX), sy0 = std::max(0, -k.shiftY);
+        const int w = res - std::abs(k.shiftX), h = res - std::abs(k.shiftY);
+        const int dx = sx0 + k.shiftX, dy = sy0 + k.shiftY;
+        for (VkImage map : { m_shadowStaticImage, m_shadowImage })
+        {
+            if (map == m_shadowImage && k.full) continue;
+            copyShadowRect(cmd, map, static_cast<uint32_t>(c), m_shadowScratchImage, 0, sx0, sy0, dx, dy, w, h);
+            copyShadowRect(cmd, m_shadowScratchImage, 0, map, static_cast<uint32_t>(c), dx, dy, dx, dy, w, h);
+        }
+    }
+    static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+    static uint64_t frames = 0;
+    if (log && (frames++ % 60 == 0 || m_shadowCache.pagesDrawn() > 0))
+        HE_LOG_INFO(RHI, "VulkanRenderer: shadow cache frame %llu: %u pages drawn, %u static, shift %d,%d",
+                    static_cast<unsigned long long>(frames), m_shadowCache.pagesDrawn(),
+                    m_shadowCache.cascade(0).staticPages + m_shadowCache.cascade(1).staticPages + m_shadowCache.cascade(2).staticPages,
+                    m_shadowCache.cascade(0).shiftX, m_shadowCache.cascade(0).shiftY);
+}
+
 void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
 {
     GpuPassScope _passTimer(this, "Shadow");
@@ -11342,19 +11511,57 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // runs before the first is drawn, side by side on the workers (FrameCull::prepareShadowViews);
     // the Vulkan calls stay on this thread, layer after layer.
     const int nLocalViews = wantLocal ? std::clamp(csm.localLayerCount, 0, kLocalShadowLayers) : 0;
-    if (m_shadowViews.size() < static_cast<size_t>(nCascades + nLocalViews))
-        m_shadowViews.resize(static_cast<size_t>(nCascades + nLocalViews));
     // Masked casters (step 6e) leave the runs and draw with their material's mask test (drawMasked below), so a twig card
     // casts the twig and not the card. HE_SHADOW_MASKED=0 draws them solid again (the A/B).
     static const bool maskedWanted = [] { const char* e = std::getenv("HE_SHADOW_MASKED"); return !(e && *e == '0'); }();
     const bool maskedApart = maskedWanted && m_matReady && m_contentManager && m_instCur.mapped
                            && m_shadowInstancedPipeline != VK_NULL_HANDLE;
     if (maskedApart) { HE_PROFILE_SCOPE_N("Vk::ShadowMaskedFlags"); HE::flagMaskedCasters(m_renderWorld, m_contentManager); }
-    for (int v = 0; v < nCascades + nLocalViews; ++v)
+
+    // Step 15: the sun's cascades are kept from frame to frame; only what moved into them or changed under them is drawn
+    // again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md; Metal's scheme). HE_SHADOW_CACHE=0: all of
+    // them, always. shortcut: the shadow cluster cut (HE_CLUSTER_LOD=1, opt-in) follows the camera and is not tracked, so
+    // it keeps the old path until step 15 stage A2.
+    static const bool cacheWanted = [] {
+        const char* e = std::getenv("HE_SHADOW_CACHE"); const char* clu = std::getenv("HE_CLUSTER_LOD");
+        return !(e && *e == '0') && !(clu && *clu == '1'); }();
+    const bool cacheOn = cacheWanted && nCascades > 0 && m_shadowLoadPass && m_shadowStaticImage && m_shadowScratchImage;
+    if (!cacheOn) m_shadowCache.reset();
+    else updateShadowCache(cmd, ground);
+    // The views: per cascade the whole layer, or a kept cascade's passes (1: its static casters into m_shadowStaticImage,
+    // 2: copied into the cascade, then its moving casters over it), each over the whole layer or one rect; then the
+    // local layers.
+    struct ViewKind { int layer; int pass; VkRect2D area; bool keep; };
+    std::vector<ViewKind> kinds;
+    const VkRect2D wholeCsm{ { 0, 0 }, { m_shadowSize, m_shadowSize } };
+    auto rectArea = [](const HE::ShadowPageCache::Rect& r) {
+        return VkRect2D{ { r.x0, r.y0 }, { static_cast<uint32_t>(r.x1 - r.x0), static_cast<uint32_t>(r.y1 - r.y0) } }; };
+    for (int c = 0; c < nCascades; ++c)
+    {
+        if (!cacheOn) { kinds.push_back({ c, 0, wholeCsm, false }); continue; }
+        const HE::ShadowPageCache::Cascade& k = m_shadowCache.cascade(c);
+        if (k.fullStatic) kinds.push_back({ c, 1, wholeCsm, false });
+        else for (const HE::ShadowPageCache::Rect& r : k.staticRects) kinds.push_back({ c, 1, rectArea(r), true });
+        if (k.full) kinds.push_back({ c, 2, wholeCsm, false });
+        else for (const HE::ShadowPageCache::Rect& r : k.rects) kinds.push_back({ c, 2, rectArea(r), true });
+    }
+    const int nCsmViews = static_cast<int>(kinds.size());
+    for (int l = 0; l < nLocalViews; ++l) kinds.push_back({ l, 0, VkRect2D{ { 0, 0 }, { kLocalShadowSize, kLocalShadowSize } }, false });
+    if (m_shadowViews.size() < kinds.size()) m_shadowViews.resize(kinds.size());
+    for (int v = 0; v < static_cast<int>(kinds.size()); ++v)
     {
         ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
-        sv.viewProj = v < nCascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - nCascades];
-        sv.skip     = v < nCascades ? kNoOwnerEntity : csm.localOwnerEntity[v - nCascades];
+        const ViewKind& kd = kinds[static_cast<size_t>(v)];
+        const bool cascade = v < nCsmViews;
+        sv.viewProj = cascade ? csm.cascadeViewProj[kd.layer] : csm.localViewProj[kd.layer];
+        if (kd.keep)   // one rect of a kept cascade: everything narrowed to it (cull, draw), drawn into it
+        {
+            const HE::ShadowPageCache::Rect r{ kd.area.offset.x, kd.area.offset.y, kd.area.offset.x + static_cast<int>(kd.area.extent.width),
+                                               kd.area.offset.y + static_cast<int>(kd.area.extent.height) };
+            sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, static_cast<int>(m_shadowSize), r);
+        }
+        sv.skip     = cascade ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
+        sv.casters  = kd.pass != 2;
         sv.batches.maskedApart = maskedApart;
         sv.first = 0; sv.extra = nullptr;
     }
@@ -11364,7 +11571,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // geometry pool stays on the CPU list (cpuPrefix). A local layer whose light sits on a bucketed mesh stays on the CPU
     // (the kernel knows no skip entity).
     static const bool gpuCullWanted = [] { const char* e = std::getenv("HE_GPU_CULL"); return e && *e == '1'; }();
-    const int nViews = nCascades + nLocalViews;
+    const int nViews = nCsmViews + nLocalViews;
     const uint32_t nPrefix = m_renderWorld.meshObjectCount;
     const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
     GpuCullBuckets& gc = m_shadowGpu;
@@ -11468,7 +11675,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                            0, 0, /*fresh=*/true);   // the frames in flight keep reading the old list
         }
         std::vector<uint32_t> skips, blocked;
-        for (int v = nCascades; v < nViews; ++v) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
+        for (int v = nCsmViews; v < nViews; ++v) skips.push_back(m_shadowViews[static_cast<size_t>(v)].skip);
         if (!skips.empty())
             for (uint32_t i = 0; i < nPrefix; ++i)
                 if (gc.bucketOf[i] != 0xFFFFFFFFu
@@ -11477,6 +11684,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         for (int v = 0; v < nViews && gc.buckets > 0; ++v)
         {
             ShadowViewCpu& sv = m_shadowViews[static_cast<size_t>(v)];
+            if (!sv.casters) continue;   // a moving-caster pass draws no meshes
             if (sv.skip != kNoOwnerEntity && std::find(blocked.begin(), blocked.end(), sv.skip) != blocked.end()) continue;
             gpuViewOf[static_cast<size_t>(v)] = gpuViews++;
             sv.first = nPrefix; sv.extra = &gc.cpuPrefix;
@@ -11550,16 +11758,16 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         folShadow = encodeFoliageCull(cmd, 1, vps, /*shadow=*/true);
     }
     m_frameCull.prepareShadowViews(m_culler, m_renderWorld, m_extractor.fullExtractCount(),
-                                   m_shadowViews.data(), static_cast<size_t>(nCascades + nLocalViews),
-                                   "VkShadowViews");
+                                   m_shadowViews.data(), static_cast<size_t>(nViews), "VkShadowViews");
     // The ground's patches for every view, asked for and uploaded BEFORE a pass is open (an upload may make images). The provider
     // culls for the view's own matrix; the level of detail stays the camera's.
     m_landscapeShadowFrames.clear();
     if (ground)
     {
-        m_landscapeShadowFrames.resize(static_cast<size_t>(nCascades + nLocalViews));
-        for (int v = 0; v < nCascades + nLocalViews; ++v)
-            landscapePassFrame(HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj, m_landscapeShadowFrames[static_cast<size_t>(v)]);
+        m_landscapeShadowFrames.resize(static_cast<size_t>(nViews));
+        for (int v = 0; v < nViews; ++v)   // the ground is a moving caster of a kept cascade (its levels follow the camera)
+            if (kinds[static_cast<size_t>(v)].pass != 1)
+                landscapePassFrame(HE::kVulkanClipFix * m_shadowViews[static_cast<size_t>(v)].viewProj, m_landscapeShadowFrames[static_cast<size_t>(v)]);
     }
     // A Masked caster's material, resolved once per frame: the instanced mask pipeline (null = draw the slot solid, like
     // an opaque one) and what its descriptor set needs. Copied out of the asset: a later resolve may move it.
@@ -11584,6 +11792,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             if (!cut.empty())
                 mm.pipe = GetOrBuildMaterialPipeline(hash, cut, vert, nullptr, false, false, false, /*instanced=*/true,
                                                      false, /*shadow=*/true, fol);
+            if (!cut.empty() && !mm.pipe) ++m_shadowCacheEpoch;   // cast solid meanwhile: the kept cascades are drawn again
         }
         if (!mm.pipe) return mm;
         resolveMaterialOverride(id, mm.ovr);
@@ -11747,13 +11956,15 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     {
         std::vector<glm::mat4> skinVps(static_cast<size_t>(nViews));
         for (int v = 0; v < nViews; ++v) skinVps[static_cast<size_t>(v)] = m_shadowViews[static_cast<size_t>(v)].viewProj;
+        for (int c = 0; c < nCascades; ++c) skinVps.push_back(csm.cascadeViewProj[c]);   // the whole cascades: m_skinCsm below
         selectSkinClusters(cmd, m_skinClu.shadow, skinVps, true);
     }
     auto drawDepthLayer = [&](uint32_t size, const ShadowViewCpu& view, const glm::mat4& clip)
     {
+        const ViewKind& kind = kinds[static_cast<size_t>(&view - m_shadowViews.data())];
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);   // the ground's draw below leaves its own bound
-        VkViewport vp{ 0.0f, 0.0f, (float)size, (float)size, 0.0f, 1.0f };
-        VkRect2D   sc{ { 0, 0 }, { size, size } };
+        const VkRect2D sc = kind.area;
+        VkViewport vp{ (float)sc.offset.x, (float)sc.offset.y, (float)sc.extent.width, (float)sc.extent.height, 0.0f, 1.0f };
         vkCmdSetViewport(cmd, 0, 1, &vp);
         vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdSetDepthBias(cmd, kShadowBiasConstant, 0.0f, kShadowBiasSlope);
@@ -11841,7 +12052,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         for (const uint32_t idx : view.batches.masked) maskedDrawn |= drawMasked(m_renderWorld.objects[idx], clip);
         // The GPU foliage's plants of this view (step 8): per (layer, level) one indirect draw, its material's cut-out for a
         // Masked one. shortcut: a local light's own entity (skip) is never the terrain the plants stand on, so none is left out.
-        if (folShadow && gvi < m_fol.site[1].views)
+        if (folShadow && kind.pass != 1 && gvi < m_fol.site[1].views)
         {
             const uint32_t SL = static_cast<uint32_t>(m_fol.slots.size());
             for (uint32_t s = 0; s < SL; ++s)
@@ -11857,6 +12068,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
         }
         // The posed skinned meshes (step 9), culled by their pose's box; a local light's own entity is left out, as
         // batchDepthCasters leaves it out of the meshes.
+        if (kind.pass != 1)
         {
             const Frustum fr = Frustum::fromViewProj(view.viewProj);
             drawPosedSkins(cmd, m_shadowPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
@@ -11888,9 +12100,9 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             // four times 0 at 50 and at 90 km).
             constexpr float kGroundCasterBias = 4.0f;
             glm::mat4 groundClip = clip;
-            if (vi < static_cast<size_t>(nCascades))
-                groundClip = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, kGroundCasterBias * HE::landscapeCasterClipBias(m_shadowSettings.slopeBias, static_cast<int>(vi)))) * clip;
-            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], groundClip);
+            if (vi < static_cast<size_t>(nCsmViews))
+                groundClip = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, kGroundCasterBias * HE::landscapeCasterClipBias(m_shadowSettings.slopeBias, kind.layer))) * clip;
+            landscapeDepth(cmd, m_shadowPass, size, size, m_landscapeShadowFrames[vi], groundClip, &sc);
         }
     };
 
@@ -11909,21 +12121,60 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     // cascade array is left alone (its layout is ensured above).
     if (wantCsm)
     {
-        for (int c = 0; c < kCsmCascades; ++c)
+        // A view's pass: the whole layer cleared, or (a kept cascade's rect, or a moving-caster pass over its copied static
+        // map) the layer kept, the rect cleared first unless it holds that copy.
+        auto renderView = [&](size_t v, VkFramebuffer fb)
         {
+            const ViewKind& kd = kinds[v];
             VkClearValue clear{};
             clear.depthStencil = { 1.0f, 0 };
+            const bool load = kd.keep || kd.pass == 2;
             VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
-            rpbi.renderPass        = m_shadowPass;
-            rpbi.framebuffer       = m_shadowFB[c];
-            rpbi.renderArea.extent = { m_shadowSize, m_shadowSize };
-            rpbi.clearValueCount   = 1;
-            rpbi.pClearValues      = &clear;
+            rpbi.renderPass      = load ? m_shadowLoadPass : m_shadowPass;
+            rpbi.framebuffer     = fb;
+            rpbi.renderArea      = kd.area;
+            rpbi.clearValueCount = 1;
+            rpbi.pClearValues    = &clear;
             vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-            if (c < nCascades)
-                drawDepthLayer(m_shadowSize, m_shadowViews[static_cast<size_t>(c)], m_cascadeClip[c]);
+            if (kd.keep && kd.pass == 1)
+            {
+                VkClearAttachment ca{ VK_IMAGE_ASPECT_DEPTH_BIT, 0, clear };
+                VkClearRect cr{ kd.area, 0, 1 };
+                vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
+            }
+            drawDepthLayer(m_shadowSize, m_shadowViews[v], HE::kVulkanClipFix * m_shadowViews[v].viewProj);
             vkCmdEndRenderPass(cmd);
+        };
+        size_t v = 0;
+        for (int c = 0; c < kCsmCascades; ++c)
+        {
+            if (c >= nCascades || !cacheOn)
+            {
+                if (c < nCascades) { renderView(v++, m_shadowFB[c]); continue; }
+                VkClearValue clear{};
+                clear.depthStencil = { 1.0f, 0 };
+                VkRenderPassBeginInfo rpbi{ VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO };
+                rpbi.renderPass        = m_shadowPass;
+                rpbi.framebuffer       = m_shadowFB[c];
+                rpbi.renderArea.extent = { m_shadowSize, m_shadowSize };
+                rpbi.clearValueCount   = 1;
+                rpbi.pClearValues      = &clear;
+                vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+                vkCmdEndRenderPass(cmd);
+                continue;
+            }
+            for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 1; ++v) renderView(v, m_shadowStaticFB[c]);
+            const size_t firstFinal = v;
+            for (; v < static_cast<size_t>(nCsmViews) && kinds[v].layer == c && kinds[v].pass == 2; ++v)   // the static casters, as kept
+            {
+                const VkRect2D& a = kinds[v].area;
+                copyShadowRect(cmd, m_shadowStaticImage, static_cast<uint32_t>(c), m_shadowImage, static_cast<uint32_t>(c),
+                               a.offset.x, a.offset.y, a.offset.x, a.offset.y, static_cast<int>(a.extent.width), static_cast<int>(a.extent.height),
+                               !m_shadowLayoutValid);
+            }
+            for (size_t w = firstFinal; w < v; ++w) renderView(w, m_shadowFB[c]);
         }
+        if (cacheOn) m_shadowStaticValid = true;
         m_shadowLayoutValid       = true; // every layer went through the pass → SHADER_READ_ONLY
         m_shadowRenderedThisFrame = true;
     }
@@ -11961,14 +12212,14 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 vkCmdSetViewport(cmd, 0, 1, &vp);
                 vkCmdSetScissor(cmd, 0, 1, &sc);
                 vkCmdSetDepthBias(cmd, kShadowBiasConstant, 0.0f, kShadowBiasSlope);
-                const Frustum fr = Frustum::fromViewProj(m_shadowViews[static_cast<size_t>(c)].viewProj);
+                const Frustum fr = Frustum::fromViewProj(csm.cascadeViewProj[c]);
                 const glm::mat4& clip = m_cascadeClip[c];
                 drawPosedSkins(cmd, m_shadowPipeline, [&](const SkinnedRenderObject& so, const SkinGpuVk::Item& it) {
                     if (!so.castsShadow || (it.bounds.isValid() && !fr.intersects(it.bounds))) return false;
                     const PushConstants pc{ clip * so.transform, so.transform };
                     vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                     return true;
-                }, &m_skinClu.shadow, static_cast<uint32_t>(c));
+                }, &m_skinClu.shadow, static_cast<uint32_t>(nViews + c));
             }
             vkCmdEndRenderPass(cmd);
         }
@@ -12000,7 +12251,7 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             rpbi.clearValueCount   = 1;
             rpbi.pClearValues      = &clear;
             vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-            drawDepthLayer(kLocalShadowSize, m_shadowViews[static_cast<size_t>(nCascades + v)], m_localShadowClip[v]);
+            drawDepthLayer(kLocalShadowSize, m_shadowViews[static_cast<size_t>(nCsmViews + v)], m_localShadowClip[v]);
             vkCmdEndRenderPass(cmd);
         }
         for (int v = nLocal; v < kLocalShadowLayers; ++v) m_localShadowClip[v] = glm::mat4(1.0f);
@@ -15869,10 +16120,10 @@ bool VulkanRenderer::landscapePassFrame(const glm::mat4& clip, HE::LandscapeRend
 }
 
 void VulkanRenderer::landscapeDepth(VkCommandBuffer cmd, VkRenderPass pass, uint32_t width, uint32_t height, const HE::LandscapeRenderFrame& frame,
-                                    const glm::mat4& clip)
+                                    const glm::mat4& clip, const VkRect2D* area)
 {
     if (!m_landscape || !m_landscape->ready() || frame.patches.empty()) return;
-    m_landscape->drawDepth(cmd, pass, VkExtent2D{ width, height }, m_currentFrame, frame, clip);
+    m_landscape->drawDepth(cmd, pass, VkExtent2D{ width, height }, m_currentFrame, frame, clip, nullptr, false, nullptr, false, area);
     m_statDraws += static_cast<uint32_t>(m_landscape->stats().drawCalls);
 }
 
@@ -22374,6 +22625,8 @@ void VulkanRenderer::SetAntiAliasingSettings(const AntiAliasingSettings& s)
 
 void VulkanRenderer::InvalidateMaterial(const HE::UUID& materialId)
 {
+    ++m_shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
+    m_shadowWpo.erase(materialId);
     // Deferred to the next Render() (render thread), drained under a device idle.
     if (materialId != HE::UUID{})
         m_pendingMatInval.push_back(materialId);
@@ -22397,12 +22650,14 @@ void VulkanRenderer::WarmupMeshes(const std::vector<HE::UUID>& meshIds)
 
 void VulkanRenderer::InvalidateMesh(const HE::UUID& meshId)
 {
+    ++m_shadowCacheEpoch;
     if (meshId != HE::UUID{})
         m_pendingMeshInval.push_back(meshId);
 }
 
 void VulkanRenderer::InvalidateTexture(const HE::UUID& textureId)
 {
+    ++m_shadowCacheEpoch;   // a cut-out's mask texture
     // Same deferral — the graph-texture cache is keyed by "hi:lo" for UUIDs.
     if (textureId != HE::UUID{})
         m_pendingTexInval.push_back(textureId);
