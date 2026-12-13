@@ -38,7 +38,7 @@ With TAA, motion blur and SSR on (`AntiAliasing=3`, `MotionBlurEnabled`, `SSREna
 first version showed a one-frame streak (Metal 102 534 px > 2, 5 846 > 32): the reprojection matrices of SSR, GI, fog and
 motion blur took the shift as a camera jump, and Metal's velocity had no origin handling. `HE::ReprojectionOrigin`
 (`TemporalAA.h`) rebases them once per walk on all three backends; Metal's velocity uses `prevHere` like Vulkan/GL. After:
-Metal 14 px at frame 901 (103 at 960, TAA noise), Vulkan 123 of 3.7 M, none > 32.
+Metal 14 px at frame 901 (103 at 960, TAA noise), Vulkan 123 of 3.7 M, GL 4.1 10 (130 at 960), none > 32 on any.
 
 Landscape + foliage + cloud shadows (`pfol` without slides, Cam6, landscape pack copied next to the game): Metal 30 px at
 901, Vulkan 30, none > 32; no CPU or GPU excess on the shift frame.
@@ -65,7 +65,7 @@ Landscape + foliage + cloud shadows (`pfol` without slides, Cam6, landscape pack
   `test_sky_shader`, `test_gpu_scene` (shift keeps signatures, prevWorld rebased), `test_cluster_build` (water-fill);
   exported-game witnesses above, frames looked at.
 - **Not verified:** D3D11/D3D12 (Hive step 20, post 3332); a trodden trail in a picture across a shift (the witness scene
-  has no walker; covered by the trail tests); motion blur on GL in a picture.
+  has no walker; covered by the trail tests).
 - **Decisions taken:** no per-instance anchors in the GPU scene: the shift upload is 430 KB at 3006 entities, 0.2 ms.
 - **Traps:** an exported game takes its graphics from `data/config.json` (or `$HE_CONFIG_DIR`) CustomConfig, not from
   `Config/ProjectSettings.json`; the reach export leaves the landscape pack `.hlp` out (copy it beside the game); `HE_GAME_CAMTRAVEL` must move by the delta (an absolute set fought the floating origin); a "1 cm" scene-file

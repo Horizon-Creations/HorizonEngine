@@ -26442,7 +26442,9 @@ IRenderer::FrameGpuStats MetalRenderer::GetFrameGpuStats() const
 	}
 	// Current-frame CPU counters (filled by this frame's EncodeScene, main thread).
 	s.drawCalls      = m_counters.draws;
-	s.triangles      = m_counters.tris;
+	// The cluster LOD cut is drawn indirectly (no count on the CPU): its triangles come from the camera selection's
+	// readback, one or two frames late.
+	s.triangles      = m_counters.tris + (ClusterLodWanted() ? m_clu.cam.triangles->load(std::memory_order_relaxed) : 0u);
 	s.visibleObjects  = m_counters.visible;
 	s.totalObjects    = m_counters.total;
 	s.occlusionCulled = m_counters.occlusionCulled;

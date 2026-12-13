@@ -12914,6 +12914,7 @@ bool VulkanRenderer::dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S,
     {
         const uint32_t* r = static_cast<const uint32_t*>(S.counters[f].mapped);
         if (r[0] > S.poolCap) S.poolCap = r[0] + r[0] / 4;
+        S.lastTris = r[2];
         if (r[1])
             HE_LOG_INFO(RHI, "VulkanRenderer: cluster LOD index pool full, %u sections drawn whole that frame (it grows to %u indices)",
                         r[1], S.poolCap);
@@ -26510,7 +26511,7 @@ IRenderer::FrameGpuStats VulkanRenderer::GetFrameGpuStats() const
     // this frame's — the same split the OpenGL backend reports.
     FrameGpuStats s = m_lastGpuStats;
     s.drawCalls      = m_statDraws;
-    s.triangles      = m_statTris;
+    s.triangles      = m_statTris + (ClusterLodWanted() ? m_clu.cam.lastTris : 0u);   // the cluster cut is drawn indirectly: the selection's count
     s.visibleObjects = m_statVisible;
     s.totalObjects   = m_statTotal;
     // What the process holds in device-local memory against the budget the driver gives it (VK_EXT_memory_budget;

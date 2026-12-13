@@ -2,6 +2,10 @@
 #include <algorithm>
 #include <cstdint>
 #include "ImporterCommon.h"
+#include "MeshImporter.h"
+#include "ClusterBuild.h"
+#include "ContentManager/ClusterMesh.h"
+#include "ContentManager/ContentManager.h"
 #include "Diagnostics/Logger.h"
 
 // cgltf may already be defined via MeshImporter.cpp in the same link unit —
@@ -214,6 +218,16 @@ std::unique_ptr<SkeletalMeshAsset> SkeletalMeshImporter::import(
 
     // ── Write asset ─────────────────────────────────────────────────────────────
     mesh->path = out.path;
+    // The cluster DAG, as MeshImporter builds it for a static mesh (gpu-driven step 14 draws its cut skinned).
+    mesh->clusters.clear();   // a re-import's old DAG belongs to the old geometry
+    {
+        StaticMeshAsset slots;
+        slots.materialPath = mesh->materialPath;
+        slots.sections     = mesh->sections;
+        ContentManager materials(contentRoot.string());   // the sidecars this import just wrote
+        if (mesh->indices.size() / 3 > 128 && MeshImporter::drawsOnlyOpaque(slots, materials))
+            mesh->clusters = HE::encodeClusterMesh(ClusterBuild::build(*mesh));
+    }
     if (!Importer::writeAsset(*mesh, contentRoot, sourcePath))
         return nullptr;
 

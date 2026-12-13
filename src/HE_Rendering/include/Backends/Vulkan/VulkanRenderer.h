@@ -2247,6 +2247,7 @@ private:
 		std::vector<uint32_t> rowCount, slotRow;   // per slot: draws (its bucket's instances), first draw within a view
 		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
 		uint32_t rowTotal = 0, poolCap = 0;        // draws per view; indices the pool holds
+		uint32_t lastTris = 0;                     // triangles the last read-back selection drew (the stats card)
 		GiBuffer workBuf, rowBuf;                  // the work list with ordinals; per slot {row, source run}
 		GiBuffer ordBuf, rowStartBuf;              // per prefix object its ordinal, per slot slotRow (the visibility buffer, step 13)
 		GiBuffer counters[2], cmds[2], viewBuf[2], pool[2];
