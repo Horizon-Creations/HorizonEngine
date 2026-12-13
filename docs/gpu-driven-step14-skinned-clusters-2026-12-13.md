@@ -71,6 +71,9 @@ velocity pass find the object by entity and draw the cut per section. The writte
   path as well. Gone with GI off (0/6) and with step 9's `compositeSkinCsm` skipped (0/6); still there with the GI
   G-buffer's skinned draw skipped. Probably one NaN in the raw sun mask spread by the a-trous passes; the composite
   itself can only darken, so look at what feeds it (the skin cascades' layout transition into the compute read, the
-  per-frame params). Witness: the command of row 1 with `RHI=Vulkan`, five runs, count black pixels near the tube.
+  per-frame params; that image has no per-frame copy and its render pass's dependencies name only fragment stages,
+  not the compute read). Rate: 4 of about 30 runs, then 0 of 20 (10 of them with a full barrier before the composite,
+  10 without), so a barrier probe proves nothing yet. Witness: the command of row 1 with `RHI=Vulkan`, count black
+  pixels near the tube over many runs.
 - **Next steps:** 1. the Vulkan black square above (step 9's composite).  2. Step 15.  3. Step 20 PC gaps: D3D11/12 and
   GL 4.5 have no cluster path for skinned meshes either.
