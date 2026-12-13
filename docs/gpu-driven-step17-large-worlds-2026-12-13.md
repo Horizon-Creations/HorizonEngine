@@ -34,6 +34,15 @@ hashed byte by byte, twice; now once per walk in `GpuSceneMirror::drawVersion`, 
 1.9, extract 1.8, GPU scene 2.7 (upload + signatures), the shift itself 1.1: linear, about 0.16 us per entity. GPU flat
 (8.1 ms). Image after vs. no shift: 70 px > 2 (4 > 32). `HE_GPU_CULL_VERIFY=1` with a shift: no stale bucket list.
 
+With TAA, motion blur and SSR on (`AntiAliasing=3`, `MotionBlurEnabled`, `SSREnabled` in the config's CustomConfig), the
+first version showed a one-frame streak (Metal 102 534 px > 2, 5 846 > 32): the reprojection matrices of SSR, GI, fog and
+motion blur took the shift as a camera jump, and Metal's velocity had no origin handling. `HE::ReprojectionOrigin`
+(`TemporalAA.h`) rebases them once per walk on all three backends; Metal's velocity uses `prevHere` like Vulkan/GL. After:
+Metal 14 px at frame 901 (103 at 960, TAA noise), Vulkan 123 of 3.7 M, none > 32.
+
+Landscape + foliage + cloud shadows (`pfol` without slides, Cam6, landscape pack copied next to the game): Metal 30 px at
+901, Vulkan 30, none > 32; no CPU or GPU excess on the shift frame.
+
 ## Found on the way
 
 * 30 000 cluster spheres beside one 5000-cluster mesh: the cluster LOD list (1 M entries) was scaled down evenly and the
@@ -55,10 +64,11 @@ hashed byte by byte, twice; now once per walk in `GpuSceneMirror::drawVersion`, 
 - **Verified:** he_tests `test_shadow_cache` (shift test fails without `markWas`), `test_trail_field`, `test_world_scale`,
   `test_sky_shader`, `test_gpu_scene` (shift keeps signatures, prevWorld rebased), `test_cluster_build` (water-fill);
   exported-game witnesses above, frames looked at.
-- **Not verified:** D3D11/D3D12 (Hive step 20, post 3332); a shift with landscape, foliage and a trail in one scene
-  (no such export; the code paths are covered by the unit tests); the trail uv's two-part WorldPos in a picture.
+- **Not verified:** D3D11/D3D12 (Hive step 20, post 3332); a trodden trail in a picture across a shift (the witness scene
+  has no walker; covered by the trail tests); motion blur on GL in a picture.
 - **Decisions taken:** no per-instance anchors in the GPU scene: the shift upload is 430 KB at 3006 entities, 0.2 ms.
-- **Traps:** `HE_GAME_CAMTRAVEL` must move by the delta (an absolute set fought the floating origin); a "1 cm" scene-file
+- **Traps:** an exported game takes its graphics from `data/config.json` (or `$HE_CONFIG_DIR`) CustomConfig, not from
+  `Config/ProjectSettings.json`; the reach export leaves the landscape pack `.hlp` out (copy it beside the game); `HE_GAME_CAMTRAVEL` must move by the delta (an absolute set fought the floating origin); a "1 cm" scene-file
   move at 1000 km is below the float step (void comparison); GL hidden runs need a current build (swap interval 0).
 - **Next steps:** 1. step 18: debug views, quality tiers, editor import with cluster build, MCP counters, fallback docs,
   final measurement.
