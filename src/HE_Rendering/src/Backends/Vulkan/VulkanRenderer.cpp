@@ -12321,10 +12321,14 @@ bool VulkanRenderer::encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc,
     {
         rg.expect[f].assign(V, 0); rg.expectB[f] = B; rg.expectFrame[f] = rg.verifyFrame++; rg.expectMode[f] = mode;
         std::vector<uint8_t> vis;
+        // Cluster instances (step 12) skip the bucket counts: their draws come from cluster_select.
+        const std::vector<int32_t>& workOf = (&gc == &m_cameraGpu ? m_clu.cam : m_clu.shadow).workOf;
         for (uint32_t v = 0; v < V; ++v)
         {
             m_culler.cull(m_renderWorld, cullViewProj[v], vis);
-            for (uint32_t i = 0; i < nPrefix; ++i) if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i]) ++rg.expect[f][v];
+            for (uint32_t i = 0; i < nPrefix; ++i)
+                if (gc.bucketOf[i] != 0xFFFFFFFFu && vis[i] && !(gc.clusterBits && i < workOf.size() && workOf[i] >= 0))
+                    ++rg.expect[f][v];
         }
     }
     return true;
@@ -12530,7 +12534,7 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
     }
     const uint32_t zeros[3] = { 0, 0, 0 };
     const uint32_t dynBase = static_cast<uint32_t>(m_clu.arena.indices.size());
-    const VkBuffer poolWas = S.pool[f].buf;
+    const VkDeviceSize poolWas = S.pool[f].size;   // a regrown pool may get the old VkBuffer handle back
     const VkDeviceSize cmdBytes = std::max<VkDeviceSize>(VkDeviceSize(V) * S.rowTotal * 20, 256);
     struct View { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; };
     std::vector<View> views(V);
@@ -12551,7 +12555,7 @@ bool VulkanRenderer::selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCul
         || !uploadGiBuffer(S.viewBuf[f], views.data(), views.size() * sizeof(View), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT))
         return fail();
     // The pool's head: the arena's indices (a new pool, or a grown arena, takes them in; this frame slot's fence is done).
-    if (S.pool[f].buf != poolWas || S.poolGen[f] != m_clu.arenaGen)
+    if (S.pool[f].size != poolWas || S.poolGen[f] != m_clu.arenaGen)
     {
         std::memcpy(S.pool[f].mapped, m_clu.arena.indices.data(), size_t(dynBase) * 4);
         S.poolGen[f] = m_clu.arenaGen;

@@ -79,6 +79,13 @@ Measured (`RHI=Vulkan`, 400-sphere grid, 1280x720):
   GI off 16.5 -> **10.2 ms**, GI on 17.8 -> **9.4 ms**.
 - Cost of the copy: the pool holds 4.2M (camera) and 17.4M (shadow) indices for this scene; 2 frames in flight.
 
+- Witness matrix, Vulkan LOD0 vs LOD1, "not within 1 px": `,sections` 0, `,override` 0, `,point` 33, `,wall` (Hi-Z)
+  1, SSAO 60, SSR 61, decal 55, `,graph` 241 (Metal 69: the FBM at 24x on the cut's UVs), GI on 576 (shadow edges of the
+  cut moving; LOD0 run against itself 8). `HE_GPU_CULL_VERIFY` 0 mismatches (cluster instances leave the bucket counts).
+- Bug found by that matrix: a regrown pool can get the old `VkBuffer` handle back, so the head copy keys on the size.
+- Not verified: velocity of a moving cluster instance (`drawClusterInstance`; the dump moves nothing), the frame a
+  pool runs out is seen only in the log (GI run: 6 camera, 817 shadow sections whole in the first two frames).
+
 Vulkan shortcuts: a mesh of more than 16 sections draws whole (`kClusterMaxSections`); the pool never shrinks; GL 4.1:
 `clusterLodActive` is never set, images with and without `HE_CLUSTER_LOD` are identical (0 px).
 
