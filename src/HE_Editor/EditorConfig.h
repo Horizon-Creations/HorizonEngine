@@ -287,7 +287,7 @@ struct EditorConfig
 	int   TextureQuality       = 2;
 	int   MaterialQuality      = 2;
 	// GPU-driven rendering (Metal, Vulkan) and its geometry detail in pixels (HE_PROJECT_GRAPHICS_FIELDS).
-	bool  GpuDriven            = false;
+	bool  GpuDriven            = true;
 	float GeometryDetailPx     = 1.0f;
 
 	// NOTE: environment / sky settings (day-night, sun, moon, clouds, fog, night

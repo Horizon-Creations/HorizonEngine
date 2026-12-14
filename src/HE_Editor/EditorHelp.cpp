@@ -5895,7 +5895,7 @@ namespace
 	  "Switches expensive material features off on weaker machines. Materials with procedural noise (the water and landscape graphs) use fewer noise octaves at Low and Medium and all four at High, and a Quality Level node lets a material graph branch on the level itself. Acts on every render backend through the shared material parameters.",
 	  "", "rendering#quality" },
 	{ "Quality/GPU-driven rendering", "GPU-driven rendering",
-	  "Culls and draws on the graphics card: every pass picks its own meshes in one GPU step instead of a CPU loop per object, and a mesh imported with a cluster LOD build draws only the clusters its size on screen needs, streamed from the game's pack on demand. Metal and Vulkan; OpenGL and Direct3D keep drawing as before. Not part of the preset.",
+	  "Culls and draws on the graphics card: every pass picks its own meshes in one GPU step instead of a CPU loop per object, and a mesh imported with a cluster LOD build draws only the clusters its size on screen needs, streamed from the game's pack on demand. Metal and Vulkan; OpenGL and Direct3D keep drawing as before. On by default; not part of the preset.",
 	  "", "rendering#quality" },
 	{ "Quality/Geometry detail", "Geometry detail",
 	  "How far a cluster LOD mesh may be simplified, as the error in pixels its surface may show. 1 px (High, Ultra) shows no visible simplification; Medium 2 px and Low 4 px draw fewer triangles at a small loss of silhouette detail. Only with GPU-driven rendering.",

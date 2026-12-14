@@ -116,7 +116,7 @@ struct HE_API ProjectShadowSettings
     X(int,   materialQuality,            2,     MaterialQuality,           0.0,    2.0) \
     /* GPU-driven rendering (topic 384, Metal + Vulkan): GPU culling, cluster LOD and streaming, GPU foliage; and the \
        screen error in pixels a cluster cut may show (1 = none visible), the one part of it a preset moves */ \
-    X(bool,  gpuDriven,                  false, GpuDriven,                 0.0,    1.0) \
+    X(bool,  gpuDriven,                  true,  GpuDriven,                 0.0,    1.0) \
     X(float, geometryDetailPx,           1.0f,  GeometryDetailPx,          0.25,   16.0)
 
 // ─── Quality presets ──────────────────────────────────────────────────────────

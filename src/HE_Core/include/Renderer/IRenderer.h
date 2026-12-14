@@ -808,7 +808,7 @@ public:
         int materialQuality = 2;
         // GPU-driven rendering (topic 384): GPU culling and indirect draws in every pass, cluster LOD, cluster
         // streaming, GPU foliage. Metal and Vulkan; GL and D3D keep the CPU path whatever this says.
-        bool  gpuDriven = false;
+        bool  gpuDriven = true;
         // Geometry detail: the screen error in pixels a cluster cut may have (1 = no visible simplification).
         float geometryDetailPx = 1.0f;
     };

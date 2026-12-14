@@ -1209,7 +1209,7 @@ TEST_CASE("QualityPreset: geometry detail is in the rows; a file from before it 
 	CHECK(low.graphics.geometryDetailPx    == doctest::Approx(4.0f));
 	CHECK(medium.graphics.geometryDetailPx == doctest::Approx(2.0f));
 	CHECK(high.graphics.geometryDetailPx   == doctest::Approx(1.0f));   // the default: no visible simplification
-	CHECK_FALSE(low.graphics.gpuDriven);   // not part of a preset
+	CHECK(low.graphics.gpuDriven);   // not part of a preset: the default (on) stays
 	json j;
 	low.toJson(j);
 	j["graphics"].erase("geometryDetailPx");
