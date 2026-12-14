@@ -401,6 +401,14 @@ private:
 	// runs whenever EITHER source is active this frame (the inactive one binds
 	// a dummy with its mix weight forced to 0).
 	void  EncodeSSRPasses(void* cmdBuf, int width, int height);
+	// Deferred tile mode with SSAO: the pass resolves without it, SSAO runs from the pass's stored depth afterwards and
+	// this takes the occluded share of the indirect term back off the HDR (kAOCompositeFS). Saves SSAO's own geometry
+	// pre-pass, which re-rasterized the whole scene.
+	void* m_aoCompositePipeline  = nullptr; // id<MTLRenderPipelineState> (reverse-subtract)
+	bool  m_aoCompositeTried     = false;
+	bool  m_aoAfterTile          = false;   // this frame: SSAO after the tile pass
+	bool  EnsureAOCompositePipeline();
+	void  EncodeAOComposite(void* cmdBuf, int width, int height);
 
 	// ── Ray-traced GI reflections (docs/gi-reflections-plan.md, P0-P5) ───────
 	// One reflection ray per half-res pixel from the stored G-buffer against
@@ -1804,7 +1812,8 @@ private:
 	// Pre-pass + occlusion + blur for the current scene into m_ssaoBlurTex; sets
 	// m_ssaoResult (or null). Runs its own extract/cull/sort (deterministic, so it
 	// matches EncodeScene's draw set) and its own render encoders on cmdBuf.
-	void  EncodeSSAO(void* cmdBuf, int width, int height);
+	// depthTex: the depth to rebuild positions from instead of m_gbDepth (the tile pass's, m_aoAfterTile).
+	void  EncodeSSAO(void* cmdBuf, int width, int height, void* depthTex = nullptr);
 
 	// ── Global Illumination (ray-traced DDGI) ───────────────────────────────
 	// Metal-only, and only on devices + OS versions that support GPU ray tracing

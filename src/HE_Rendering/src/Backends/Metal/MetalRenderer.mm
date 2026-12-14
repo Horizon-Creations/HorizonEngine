@@ -8420,6 +8420,8 @@ void MetalRenderer::Shutdown()
 	m_decalPipelineTried = false;
 	if (m_ssrTracePipeline)     { CFBridgingRelease(m_ssrTracePipeline);     m_ssrTracePipeline = nullptr; }
 	if (m_ssrCompositePipeline) { CFBridgingRelease(m_ssrCompositePipeline); m_ssrCompositePipeline = nullptr; }
+	if (m_aoCompositePipeline)  { CFBridgingRelease(m_aoCompositePipeline);  m_aoCompositePipeline = nullptr; }
+	m_aoCompositeTried = false;
 	if (m_ssrBlurPipeline)      { CFBridgingRelease(m_ssrBlurPipeline);      m_ssrBlurPipeline = nullptr; }
 	if (m_ssrColorHist)         { CFBridgingRelease(m_ssrColorHist);         m_ssrColorHist = nullptr; }
 	m_ssrColorHistValid = false;
@@ -16335,7 +16337,7 @@ void MetalRenderer::EnsureGBufferTargets(int width, int height)
 	// ray-traced GI reflections run this frame: their trace/composite passes
 	// sample the stored attachments after the pass, so they must exist in DRAM
 	// (inherent to any technique that reads the G-buffer post-pass).
-	const bool stored = !m_deferredTileMode || m_ssrFrameActive || m_giReflFrameActive;
+	const bool stored = !m_deferredTileMode || m_ssrFrameActive || m_giReflFrameActive || m_aoAfterTile;
 	if (m_gbColor0 && width == m_gbW && height == m_gbH && stored == m_gbStored)
 		return;
 	DestroyGBufferTargets();
@@ -17706,7 +17708,7 @@ bool MetalRenderer::EncodeWaterReflPrepass(void* cmdBufPtr, int width, int heigh
 // View-space position pre-pass → occlusion → blur. Runs its own extract/cull/sort
 // (deterministic → matches EncodeScene's draw set) and its own render encoders.
 // Sets m_ssaoResult to the blurred AO texture (or null) for EncodeScene to bind.
-void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
+void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height, void* depthTex)
 {
 	m_ssaoResult = nullptr;
 	if (!m_ssaoPosPipeline || !m_ssaoPipeline || !m_ssaoBlurPipeline || !m_world) return;
@@ -17716,7 +17718,8 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 	// view-space positions from its depth in one fullscreen draw instead of
 	// re-extracting/culling/sorting and re-rasterizing the whole scene.
 	// m_renderWorld.camera is current (EncodeGBuffer extracted right before).
-	const bool fromGBuffer = m_deferredFrameActive && m_gbDepth && m_ssaoDepthPosPipeline;
+	void* const posDepth   = depthTex ? depthTex : m_gbDepth;
+	const bool fromGBuffer = m_deferredFrameActive && posDepth && m_ssaoDepthPosPipeline;
 
 	if (!fromGBuffer)
 	{
@@ -17764,7 +17767,7 @@ void MetalRenderer::EncodeSSAO(void* cmdBufPtr, int width, int height)
 			struct { glm::mat4 invProj; } dp;
 			dp.invProj = glm::inverse(CameraRasterProj());   // the G-buffer depth is reversed-Z
 			[enc setFragmentBytes:&dp length:sizeof(dp) atIndex:0];
-			[enc setFragmentTexture:(__bridge id<MTLTexture>)m_gbDepth atIndex:0];
+			[enc setFragmentTexture:(__bridge id<MTLTexture>)posDepth atIndex:0];
 			[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)m_ssaoPointSampler atIndex:0];
 			[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 			[enc endEncoding];
@@ -22330,6 +22333,103 @@ void MetalRenderer::EncodeSSRPasses(void* cmdBufPtr, int width, int height)
 	}
 }
 
+// ─── SSAO after the tile pass (kAOCompositeFS) ───────────────────────────────
+bool MetalRenderer::EnsureAOCompositePipeline()
+{
+	if (m_aoCompositePipeline) return true;
+	if (m_aoCompositeTried) return false;
+	m_aoCompositeTried = true;
+#if !defined(HE_HAVE_SHADERC)
+	return false;
+#else
+	@autoreleasepool
+	{
+		id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
+		if (!device) return false;
+		using Backend = HE::MaterialShaderLibrary::Backend;
+		const auto& v = m_matShaderLib.fullscreenVertex(Backend::Metal);
+		const auto& f = m_matShaderLib.aoComposite(Backend::Metal);
+		if (!(v.ok && f.ok))
+		{
+			HE_LOG_ERROR(RHI, "%s", (std::string("MetalRenderer: AO composite shader compile failed\n") + v.log + f.log).c_str());
+			return false;
+		}
+		NSError* err = nil;
+		id<MTLLibrary> vLib = [device newLibraryWithSource:[NSString stringWithUTF8String:v.source.c_str()] options:nil error:&err];
+		id<MTLLibrary> fLib = err ? nil : [device newLibraryWithSource:[NSString stringWithUTF8String:f.source.c_str()] options:nil error:&err];
+		if (vLib && fLib)
+		{
+			MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+			d.vertexFunction   = [vLib newFunctionWithName:@"main0"];
+			d.fragmentFunction = [fLib newFunctionWithName:@"main0"];
+			d.colorAttachments[0].pixelFormat = kSceneColorFormat;
+			d.colorAttachments[0].blendingEnabled           = YES; // HDR - occluded share
+			d.colorAttachments[0].rgbBlendOperation         = MTLBlendOperationReverseSubtract;
+			d.colorAttachments[0].alphaBlendOperation       = MTLBlendOperationAdd;
+			d.colorAttachments[0].sourceRGBBlendFactor      = MTLBlendFactorOne;
+			d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOne;
+			d.colorAttachments[0].sourceAlphaBlendFactor      = MTLBlendFactorZero;
+			d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+			if (id<MTLRenderPipelineState> p = [device newRenderPipelineStateWithDescriptor:d error:&err])
+				m_aoCompositePipeline = (void*)CFBridgingRetain(p);
+		}
+		if (!m_aoCompositePipeline)
+			HE_LOG_ERROR(RHI, "%s", (std::string("MetalRenderer: AO composite pipeline build failed: ")
+			                         + (err ? err.localizedDescription.UTF8String : "?")).c_str());
+		return m_aoCompositePipeline != nullptr;
+	}
+#endif
+}
+
+void MetalRenderer::EncodeAOComposite(void* cmdBufPtr, int width, int height)
+{
+	if (!m_aoCompositePipeline || !m_ssaoResult || !m_gbStored) return;
+#if defined(HE_HAVE_SHADERC)
+	@autoreleasepool
+	{
+		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufPtr;
+		const bool shadows = m_renderWorld.shadow.enabled && m_shadowDepthTex;
+		float skyClock = static_cast<float>(SDL_GetTicks()) / 1000.0f;
+		if (const char* ov = std::getenv("HE_SKY_TIME"); ov && *ov) skyClock = static_cast<float>(std::atof(ov));
+		MTLRenderPassDescriptor* cp = [MTLRenderPassDescriptor renderPassDescriptor];
+		cp.colorAttachments[0].texture     = (__bridge id<MTLTexture>)m_hdrColor;
+		cp.colorAttachments[0].loadAction  = MTLLoadActionLoad;
+		cp.colorAttachments[0].storeAction = MTLStoreActionStore;
+		id<MTLRenderCommandEncoder> enc = [cmdBuf renderCommandEncoderWithDescriptor:cp];
+		[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_aoCompositePipeline];
+		HE::MaterialShaderLibrary::Lighting matLight;
+		FillMaterialLighting(matLight, width, height, /*giActive=*/false, /*ssaoActive=*/true, shadows, skyClock);
+		matLight.specAA[1] = 0.0f;   // fullscreen composite, not a geometry pass (A6)
+		// ssr.w: the SSR composite re-adds (and occludes) the specular IBL itself; the resolve left it out.
+		matLight.ssr[3] = (m_ssrFrameActive || m_giReflFrameActive) ? 1.0f : 0.0f;
+		[enc setFragmentBytes:&matLight length:sizeof(matLight) atIndex:HE::MaterialShaderLibrary::kMetalLightingBufferIndex];
+		HE::MaterialShaderLibrary::ResolveUniforms ru;
+		HE::setResolveCameraRelative(ru, CameraRasterViewProj(), m_renderWorld.camera.position);
+		ru.depthParams[0] = -1.0f;
+		ru.depthParams[1] = 1.0f;
+		ru.depthParams[2] = 0.0f;
+		[enc setFragmentBytes:&ru length:sizeof(ru) atIndex:3];
+		void* const point = m_ssaoPointSampler ? m_ssaoPointSampler : m_linearSampler;
+		auto bindTex = [&](void* tex, int slot, void* sampler)
+		{
+			[enc setFragmentTexture:(__bridge id<MTLTexture>)tex atIndex:slot];
+			[enc setFragmentSamplerState:(__bridge id<MTLSamplerState>)sampler atIndex:slot];
+		};
+		bindTex(m_gbColor0,   0, m_linearSampler);
+		bindTex(m_gbColor1,   1, m_linearSampler);
+		bindTex(m_gbColor2,   2, m_linearSampler);
+		bindTex(m_gbDepthLin, 3, point);
+		bindTex(m_skyEnvCube, 14, m_linearSampler);
+		bindTex(m_ssaoResult, 15, point);   // the texel heLitP's texelFetch would have read
+		[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+		[enc endEncoding];
+		m_counters.draws += 1;
+	}
+#else
+	(void)cmdBufPtr; (void)width; (void)height;
+#endif
+}
+
 // ─── Forward SSR (ssr-plan Option A / P3-Forward) ────────────────────────────
 // The SAME trace/blur/temporal chain as the deferred variant, fed from the MRT
 // pre-pass (oct normals + NDC depth, gbufferMain-compatible by construction)
@@ -25635,7 +25735,12 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				}
 				if (!(m_ssaoEnabled && !giReplacesAO)) m_ssaoResult = nullptr;
 			};
-			if (deferredTile) runSSAO();
+			// HE_AO_AFTER_TILE=0: the old geometry pre-pass before the pass (the A/B control).
+			static const bool s_aoBeforeTile = [] { const char* e = std::getenv("HE_AO_AFTER_TILE"); return e && *e == '0'; }();
+			m_aoAfterTile = deferredTile && !s_aoBeforeTile && m_ssaoEnabled && !giReplacesAO && m_ssaoPosPipeline && m_ssaoPipeline
+			             && m_ssaoBlurPipeline && m_ssaoDepthPosPipeline && EnsureAOCompositePipeline();
+			if (m_aoAfterTile) m_ssaoResult = nullptr;   // the pass resolves without SSAO (last frame's would be stale)
+			else if (deferredTile) runSSAO();
 
 			if (deferredActive)
 			{
@@ -25657,7 +25762,7 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 					// reflections, whose trace/composite sample the G-buffer
 					// after the pass — store them.
 					gbPass.colorAttachments[a].storeAction =
-						(deferredTile && !m_ssrFrameActive && !m_giReflFrameActive)
+						(deferredTile && !m_ssrFrameActive && !m_giReflFrameActive && !m_aoAfterTile)
 							? MTLStoreActionDontCare
 							: MTLStoreActionStore;
 					gbPass.colorAttachments[a].clearColor  = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
@@ -25709,6 +25814,15 @@ void MetalRenderer::EncodeFrame(SDL_Window* sdlWin, WindowTarget& target, bool i
 				// Screen-space motion, straight after the pass whose depth it
 				// tests against (A2). Only runs when TAA is the active mode.
 				EncodeVelocity((__bridge void*)cmdBuf, sceneW, sceneH);
+				if (m_aoAfterTile)
+				{
+					flushPass("SSAOTile");   // detailed: commit the G-buffer pass; SSAO + its composite get their own bucket
+					{
+						HE_PROFILE_SCOPE_N("Metal::EncodeSSAO");
+						EncodeSSAO((__bridge void*)cmdBuf, std::max(1, sceneW / 2), std::max(1, sceneH / 2), m_hdrDepth);
+					}
+					EncodeAOComposite((__bridge void*)cmdBuf, sceneW, sceneH);
+				}
 				flushPass("Reflections");   // detailed: commit the G-buffer (+ decals, tile resolve, velocity)
 
 				// Reflections: the GI compute trace fills m_giReflTex first,

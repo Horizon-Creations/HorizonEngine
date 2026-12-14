@@ -233,6 +233,13 @@ def main():
         dst = project.parent / heproj["startupScene"]
         shutil.copyfile(a.scene, dst)
     write_config(Path(a.cfgdir), project, a.set, a.cam, a.rhi)
+    if a.cam:
+        # The editor restores the project's own Saved/EditorView.json over the config.json view (since 2026-11-26):
+        # without this, --cam was silently ignored for any project that had been opened once.
+        x, y, z, yaw, pitch = (float(v) for v in a.cam.split(","))
+        (project.parent / "Saved").mkdir(exist_ok=True)
+        (project.parent / "Saved" / "EditorView.json").write_text(json.dumps(
+            {"ortho": False, "pitch": pitch, "pivot": 8.7, "position": [x, y, z], "yaw": yaw}), encoding="utf-8")
 
     env = dict(os.environ)
     env.update({

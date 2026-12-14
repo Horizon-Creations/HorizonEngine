@@ -1546,6 +1546,9 @@ TEST_CASE("SSR shaders cross-compile for every backend")
 		CHECK_MESSAGE(blur.ok, "ssrBlur failed for backend ", (int)b, ": ", blur.log);
 		const auto& mix = lib.ssrRoughMix(b);
 		CHECK_MESSAGE(mix.ok, "ssrRoughMix failed for backend ", (int)b, ": ", mix.log);
+		// The tile mode's SSAO after the pass (Metal only today) splices the same preamble.
+		const auto& ao = lib.aoComposite(b);
+		CHECK_MESSAGE(ao.ok, "aoComposite failed for backend ", (int)b, ": ", ao.log);
 	}
 
 	// Four shaders share one cache map keyed backend*4 + variant. A key collision

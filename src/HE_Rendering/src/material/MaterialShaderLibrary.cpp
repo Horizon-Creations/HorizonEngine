@@ -3084,6 +3084,103 @@ void main() {
 }
 )";
 
+// ─── SSAO after the tile pass (Metal deferred tile mode) ─────────────────────
+// The tile mode's single pass keeps no depth for SSAO to read before it, so SSAO used to re-rasterize the whole scene
+// in a pre-pass of its own (as much as the G-buffer itself on 100k objects). Instead the pass resolves with SSAO off,
+// SSAO runs from the pass's stored depth, and this pass takes the occluded share back out: heLitP's AO multiplies only
+// (ambDiff * 0.35 + ambSpec) by material-AO x SSAO, so with SSAO s the resolve was too bright by exactly
+// (ambDiff * 0.35 + ambSpec) * materialAO * (1 - s), times the fog transmittance it was fogged with. Blended
+// REVERSE-SUBTRACT onto the resolved HDR. ambSpec is left out when the SSR composite supplies it (ssr.w): that pass
+// applies the SSAO itself. Compiled WITH the lighting preamble (heLight/heSkyEnv/heAO). Not used with GI (the probe
+// field bypasses AO).
+constexpr const char* kAOCompositeFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
+layout(location = 0) out vec4 oColor;
+layout(set = 0, binding = 19) uniform sampler2D heGB0;
+layout(set = 0, binding = 20) uniform sampler2D heGB1;
+layout(set = 0, binding = 21) uniform sampler2D heGB2;
+layout(set = 0, binding = 22) uniform sampler2D heGBDepth;
+layout(std140, set = 0, binding = 23) uniform HeResolve {
+    mat4 invViewProj;
+    vec4 depthParams;
+    vec4 clusterParams;
+    vec4 clusterCamFwd;
+    vec4 camOrigin;
+} heResolve;
+vec3 heOctDecode(vec2 f) {
+    vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    float t = max(-n.z, 0.0);
+    n.x += (n.x >= 0.0) ? -t : t;
+    n.y += (n.y >= 0.0) ? -t : t;
+    return normalize(n);
+}
+void main() {
+    vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));
+    float d = texture(heGBDepth, uv).r;
+    if (HE_IS_FAR(d)) discard;
+    if (heLight.viewMode.x > 0.5) discard;   // unlit view: the resolve returned the bare base colour
+    float ssao = texture(heAO, uv).r;
+    vec4 g0 = texture(heGB0, uv);
+    vec4 g1 = texture(heGB1, uv);
+    vec4 g2 = texture(heGB2, uv);
+    float occluded = clamp(g2.a, 0.0, 1.0) * (1.0 - ssao);
+    if (occluded <= 0.0) discard;
+    vec4 clip = vec4(uv.x * 2.0 - 1.0,
+                     (uv.y * 2.0 - 1.0) * heResolve.depthParams.x,
+                     d * heResolve.depthParams.y + heResolve.depthParams.z, 1.0);
+    vec4 wp = heResolve.invViewProj * clip;
+    vec3 P  = wp.xyz / max(wp.w, 1e-8) + heResolve.camOrigin.xyz;
+    vec3 n  = heOctDecode(g1.rg * 2.0 - 1.0);
+    vec3 V  = normalize(heLight.camPos.xyz - P);
+    // ── SYNC: heLitP's weather/material split, ambDiff and ambSpec, line-for-line (as kSSRCompositeFS) ──
+    float snowMask = smoothstep(0.25, 0.75, clamp(n.y, 0.0, 1.0))
+                   * clamp(heLight.weather.y, 0.0, 1.0);
+    float wet      = clamp(heLight.weather.x, 0.0, 1.0) * (1.0 - snowMask);
+    vec3 baseColor = mix(g0.rgb, vec3(0.90, 0.93, 0.97), snowMask);
+    baseColor *= (1.0 - 0.30 * wet);
+    float rough = clamp(g1.b, 0.0, 1.0);
+    rough = mix(rough, 0.08, wet);
+    rough = mix(rough, 0.85, snowMask);
+    float metal = clamp(g0.a, 0.0, 1.0);
+    float f0    = 0.08 * clamp(g1.a, 0.0, 1.0);
+    vec3 diffuseColor = baseColor * (1.0 - metal);
+    vec3 specColor    = mix(vec3(f0), baseColor, metal);
+    specColor         = mix(specColor, vec3(0.08), wet);
+    vec3 ambDiff = diffuseColor * heLight.ambient.rgb;
+    vec3 ambSpec = vec3(0.0);
+    if (heLight.fog.z > 0.5)
+    {
+        vec3 Nup = normalize(vec3(n.x, max(n.y, 0.1), n.z));
+        ambDiff = texture(heSkyEnv, Nup).rgb * diffuseColor;
+        if (heLight.ssr.w <= 0.5)
+        {
+            vec3 Rrough  = normalize(mix(reflect(-V, n), n, rough));
+            vec3 envSpec = texture(heSkyEnv, Rrough).rgb;
+            float NdV = clamp(dot(n, V), 0.0, 1.0);
+            vec3 fresnelSpec = specColor
+                + (max(vec3(1.0 - rough), specColor) - specColor) * pow(1.0 - NdV, 5.0);
+            ambSpec = envSpec * fresnelSpec * (1.0 - 0.6 * rough);
+        }
+    }
+    vec3 lost = (ambDiff * 0.35 + ambSpec) * occluded;
+    // Fog transmittance (mirror of heApplyFog's factor, as the SSR composite): the resolve fogged this term too.
+    if (heLight.fog.x > 0.0 && heLight.fog.z > 0.5 && heLight.fogVol.x <= 0.5)
+    {
+        vec3  ray  = P - heLight.camPos.xyz;
+        float dist = length(ray);
+        float k    = heLight.fog.y * ray.y;
+        float tt   = (abs(k) > 1e-4) ? (1.0 - exp(-k)) / k : 1.0;
+        float optical = heLight.fog.x * dist * exp(-heLight.fog.y * heLight.camPos.y) * tt;
+        lost *= exp(-optical);
+    }
+    oColor = vec4(lost, 0.0);
+}
+)";
+
 // ─── SSR blur (docs/ssr-plan.md §4.3, P4) ────────────────────────────────────
 // Separable 5-tap Gaussian (1 4 6 4 1 / 16) over the half-res trace result,
 // run twice (horizontal, then vertical) before the composite. Taps are weighted
@@ -3256,6 +3353,29 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
                   { Stage::Fragment, 0, 28, 5 },    // SSR result (wide blur) → 5
                   { Stage::Fragment, 0, 29, 6 },    // ray-traced GI reflections → 6
                   { Stage::Fragment, 0, 30, 7 },    // GI reflections (wide blur) → 7
+                  { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
+                  { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
+        else
+            out = toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
+        return out;
+    });
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::aoComposite(Backend backend)
+{
+    return cachedCompile(m_aoCompositeCache, static_cast<int>(backend), [&]
+    {
+        using namespace he::shaderc;
+        const std::string injected = injectPreamble(kAOCompositeFS, false, backend == Backend::SpirV);
+        Compiled out;
+        if (backend == Backend::Metal)
+            out = toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment,
+                { { Stage::Fragment, 0, 0, static_cast<uint32_t>(kMetalLightingBufferIndex) },
+                  { Stage::Fragment, 0, 23, 3 },    // HeResolve UBO → fragment buffer 3
+                  { Stage::Fragment, 0, 19, 0 },    // GB0 → 0
+                  { Stage::Fragment, 0, 20, 1 },    // GB1 → 1
+                  { Stage::Fragment, 0, 21, 2 },    // GB2 → 2
+                  { Stage::Fragment, 0, 22, 3 },    // depth → 3
                   { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
                   { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
         else

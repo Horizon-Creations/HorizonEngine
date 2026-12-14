@@ -394,6 +394,9 @@ public:
     const Compiled& ssrTrace(Backend backend);
     const Compiled& ssrComposite(Backend backend);
     const Compiled& ssrBlur(Backend backend);
+    // aoComposite: the deferred tile mode's SSAO, applied after the pass (see kAOCompositeFS): the occluded share of
+    // heLitP's indirect term, blended reverse-subtract onto the resolved HDR.
+    const Compiled& aoComposite(Backend backend);
     // Forward-path glossy mix: bakes the deferred composite's narrow/wide
     // roughness lerp into the reflection texture (the forward scene shader
     // samples only one). See kSSRRoughMixFS.
@@ -721,7 +724,7 @@ public:
 
     void clear() { m_vertCache.clear(); m_fragCache.clear(); m_cvertCache.clear();
                    m_uiVertCache.clear(); m_resolveCache.clear(); m_resolveTileCache.clear();
-                   m_ssrCache.clear(); m_decalCache.clear(); m_fsVertCache.clear();
+                   m_ssrCache.clear(); m_aoCompositeCache.clear(); m_decalCache.clear(); m_fsVertCache.clear();
                    m_reflPrepassCache.clear(); m_fogCache.clear(); m_tessCache.clear(); }
 
 private:
@@ -751,6 +754,7 @@ private:
     std::unordered_map<int, Compiled>      m_resolveCache; // key = (int)backend (+64 clustered)
     std::unordered_map<int, Compiled>      m_resolveTileCache; // key = (int)backend (+64 clustered)
     std::unordered_map<int, Compiled>      m_ssrCache;     // key = (int)backend*4 + (0 trace / 1 composite / 2 blur / 3 roughMix)
+    std::unordered_map<int, Compiled>      m_aoCompositeCache; // key = (int)backend
     std::unordered_map<int, Compiled>      m_decalCache;   // key = (int)backend*4 + (0 vertex / 1 fetch / 2 sampled / 3 forward)
     std::unordered_map<int, Compiled>      m_fsVertCache;  // key = (int)backend
     // Own map, not a fifth slot in m_ssrCache: that key space is backend*4 and
