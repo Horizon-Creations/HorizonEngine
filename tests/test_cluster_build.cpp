@@ -333,8 +333,10 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	}
 
 	// Two meshes (the DAG's pages go by level, so one mesh's fine cut needs nearly all of it: the budget is between
-	// meshes): room for one whole and the other's coarse pages. The camera goes near one, then the other.
-	const std::string mb = std::to_string(double(fullBytes) * 1.4 / 1048576.0);
+	// meshes): room for one whole and the other's coarse pages. The camera goes near one, then the other. 1.4x was
+	// enough for the DAG Apple clang builds but not for Linux's (other float rounding in the simplifier, other page
+	// sizes): the pool stood full with one page wanted (CI 2026-12-13); 1.5x keeps the budget below two meshes.
+	const std::string mb = std::to_string(double(fullBytes) * 1.5 / 1048576.0);
 	setTestEnv("HE_CLUSTER_POOL_MB", mb.c_str());
 	HE::ClusterArena A;
 	const HE::ClusterArena::Mesh* ma = A.ensure(id, &mesh);
