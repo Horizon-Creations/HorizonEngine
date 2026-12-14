@@ -1003,6 +1003,18 @@ private:
 			uint64_t walk = ~0ull;                       // the walk this frame's `args` were made for
 			uint32_t useVis = 0;                         // camera: its cull tested Hi-Z this frame, drawing passes skip what it hid
 			std::shared_ptr<std::atomic<uint32_t>> triangles = std::make_shared<std::atomic<uint32_t>>(0u);
+			// List entries the tables share out (HE::clusterListEntries() at first); a frame whose selection overflowed a
+			// slot sets `overflow` and the next one doubles the budget and rebuilds the tables, up to kMaxListEntries.
+			static constexpr size_t kMaxListEntries = size_t(1) << 23;   // 64 MB of list per view
+			size_t budget = 0;
+			std::shared_ptr<std::atomic<uint32_t>> overflow = std::make_shared<std::atomic<uint32_t>>(0u);
+			bool grow()   // true: the tables must be rebuilt with a larger budget
+			{
+				if (budget == 0) budget = HE::clusterListEntries();
+				if (!overflow->exchange(0u) || budget >= kMaxListEntries) return false;
+				budget = std::min(budget * 2, kMaxListEntries);
+				return true;
+			}
 			bool ready(uint64_t walkSerial) const { return args && walk == walkSerial; }
 			bool drawsBucket(uint32_t b) const { return b < slotBase.size() && slotBase[b] != ~0u; }
 			void release();

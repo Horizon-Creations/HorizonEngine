@@ -23522,7 +23522,7 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	// The tables follow the buckets (rebuilt with them, GpuCullBuckets::serial), the arena and the view count; a frame
 	// only fills the arguments from their template.
-	if (S.tablesFor != gc.serial || S.views != V)
+	if (S.grow() || S.tablesFor != gc.serial || S.views != V)
 	{
 		HE_PROFILE_SCOPE_N("Metal::ClusterTables");
 		S.tablesFor = gc.serial;
@@ -23554,7 +23554,7 @@ void MetalRenderer::SelectClusters(void* cmdBufPtr, ClusterGpu::Sel& S, const Gp
 				C.arena.pageReader = [cm = m_contentManager](const HE::UUID& e) { return cm->detachedMountedEntryReader(e); };
 			return usable ? C.arena.ensure(rep.meshAssetId, m_contentManager ? m_contentManager->getStaticMesh(rep.meshAssetId) : nullptr)
 			              : nullptr;
-		}, HE::clusterListEntries());
+		}, S.budget);
 		S.slotBase = T.slotBase; S.slotCount = T.slotCount; S.slots = T.slots; S.listTotal = T.listTotal;
 		S.slotStart = T.slotStart; S.slotCap = T.slotCap;
 		// The material each slot draws with (its section's, else the object's): the visibility resolve's (camera).
@@ -23748,7 +23748,7 @@ void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, c
 	[ce endEncoding];
 	S.args = (void*)CFBridgingRetain(args);
 	S.walk = m_renderWorld.walkSerial;
-	std::shared_ptr<std::atomic<uint32_t>> sink = S.triangles;
+	std::shared_ptr<std::atomic<uint32_t>> sink = S.triangles, overflow = S.overflow;
 	const uint32_t at = total * 4, instances = S.workCount;
 	std::shared_ptr<std::atomic<uint32_t>> visible = m_cameraGpuVisible;   // last frame's camera cull (the stats line)
 	static const bool stats = std::getenv("HE_CLUSTER_STATS") != nullptr;
@@ -23756,8 +23756,9 @@ void MetalRenderer::DispatchClusterSelect(void* cmdBufPtr, ClusterGpu::Sel& S, c
 		const uint32_t* r = static_cast<const uint32_t*>(args.contents);
 		sink->store(r[at], std::memory_order_relaxed);
 		static std::atomic<bool> warned{ false };
+		if (r[at + 1]) overflow->store(r[at + 1], std::memory_order_relaxed);   // the next frame's tables get more room
 		if (r[at + 1] && !warned.exchange(true))
-			HE_LOG_WARN(RHI, "MetalRenderer: cluster LOD list overflow, %u clusters not drawn", r[at + 1]);
+			HE_LOG_WARN(RHI, "MetalRenderer: cluster LOD list overflow, %u clusters not drawn; the list grows", r[at + 1]);
 		if (!stats) return;
 		uint32_t clusters = 0;
 		for (uint32_t k = 0; k < at; k += 4) clusters += r[k + 1];
@@ -23933,14 +23934,14 @@ void MetalRenderer::SelectSkinClusters(void* cmdBufPtr, ClusterGpu::Sel& S, cons
 	// One bucket per skinned object (each poses its own run); the tables follow which objects draw clusters and the views.
 	uint64_t key = 1469598103934665603ull ^ V;
 	for (const SkinClusterGpu::Obj& o : Q.objs) key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(o.mesh))) * 1099511628211ull;
-	if (S.tablesFor != key || S.views != V)
+	if (S.grow() || S.tablesFor != key || S.views != V)
 	{
 		S.tablesFor = key;
 		S.views = V;
 		std::vector<uint32_t> bucketOf(n);
 		for (uint32_t i = 0; i < n; ++i) bucketOf[i] = i;
 		HE::ClusterTables T;
-		T.build(bucketOf, n, [&](uint32_t b) { return Q.objs[b].mesh; }, HE::clusterListEntries());
+		T.build(bucketOf, n, [&](uint32_t b) { return Q.objs[b].mesh; }, S.budget);
 		S.slotBase = T.slotBase; S.slotCount = T.slotCount; S.slots = T.slots; S.listTotal = T.listTotal;
 		S.slotStart = T.slotStart; S.slotCap = T.slotCap;
 		ApplyClusterTables(S, T, V);
