@@ -29,6 +29,12 @@ Geometry detail, same view (`x17_many`, Metal): 1 px 218k triangles, 2 px 169k, 
 
 ## Final measurement (editor, Metal and Vulkan, 2840x1528, vsync off, camera 0,25,90)
 
+> **Correction 2026-12-14:** the camera of this table was NOT at 0,25,90. Since 2026-11-26 the editor restores the
+> project's `Saved/EditorView.json` over the config view, so `he_perf_capture.py --cam` was ignored and every run here
+> looked from (15106, 4.5, 15106), 15 km outside the field: all 100k objects pixel-sized, every DAG at its root. The
+> numbers are a "everything far away" stress case, not a play view. Fixed (the script writes that file too); the
+> measurement from inside the field is in `gpu-driven-playable-100k-2026-12-14.md`.
+
 Scene d of step 2 (100k mesh entities, Präsi palette, 25 % with a paramOverride), its meshes' cluster DAGs built
 (`asset_compiler --clusters`; the perf copy of the project dated from before the cluster build). `GpuDriven` off
 vs. on through `--set`, warmup 300 frames, 120 measured, two rounds each. Raw data: `docs/perf-audit/raw-gpu-driven-step18/`.
