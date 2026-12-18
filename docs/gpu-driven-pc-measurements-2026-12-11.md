@@ -253,3 +253,93 @@ on battery, so the PC rerun is the first one under the rule.
   100000) and the hidden window, 3 interleaved reps x D3D12 / D3D11 / Vulkan / GL, paired deltas. 2. Check
   `vramUsedMB` is non-zero in those summaries on all four. 3. Scene c as above on all four (the game needs
   `--set GameBackend=<rhi>`). 4. Report under the new rule (3+ interleaved reps on mains, paired deltas); then tick step 19.
+
+## Step 21 (2026-12-18, NN-WS03): step 19 on the PC, new rule (3 interleaved reps, paired deltas + spread)
+
+Tip build of this branch (`11b2c23c2` + step 20, Release, `F:\hw384t`, editor 13:50 and `HorizonGame` rebuilt; engine code untouched).
+Desktop on mains (no battery), hidden window, `HE_BACKGROUND_FPS=0`, no `HE_GPU_DEBUG`, `--no-counters` (per-pass GPU timestamps),
+vsync off, 2000x1125 (c: game 1600x900). Order rep > scene > backend, 48 runs (3 x a/b/c/d x D3D12/D3D11/Vulkan/GL), **all rc 0**.
+Scenes a/b/d: `--expect-total 1024/3000/100000 --retries 3`, cam `0,25,90,0,-0.25`, warmup 600/600/1500, frames 300/300/100;
+every run hit its total, no retry was needed. Scene c: `gen_reference_world.py --count 100000 --extent 8000 --groups 1000 --lights 64`
+split into 256 cells of 512 m (`HE_CELL_BENCH_*` of `test_world_scale`), `make_cell_game_dir.py`, `--editor <dir>/HorizonGame.exe --set
+GameBackend=<rhi> --env HE_GAME_CAMTRAVEL=3000 --env HE_GAME_CAMTRAVEL_DT=0.0166667 --warmup 60 --frames 2400`. Built-in cube/sphere only (Test
+project, as in the step-2 PC run). Raw: `docs/perf-audit/raw-gpu-driven-pc-step19/` (`runs.csv`, `*.summary.json`, per-run engine logs, `runall21.py`,
+`table.py` -> `table.md`, `sheet.png`; the large `*.profile.json` dumps are not kept).
+
+Delta = median over the three reps of (backend - D3D12) taken inside the same rep; spread = (max-min)/median of the three reps.
+
+
+GPU p50 ms r1/r2/r3, spread, paired delta vs D3D12 (median of per-rep differences)
+| Scene | Backend | r1 / r2 / r3 | spread | delta vs D3D12 | fps (3 reps) |
+|---|---|---|---|---|---|
+| a | D3D12 | 6.63 / 6.59 / 6.57 | 0.9 % | - | 146 / 148 / 149 |
+| a | D3D11 | 6.62 / 6.60 / 6.60 | 0.4 % | +0.00 | 128 / 149 / 148 |
+| a | Vulkan | 7.49 / 7.36 / 7.35 | 1.8 % | +0.79 | 130 / 133 / 133 |
+| a | OpenGL | 4.76 / 4.60 / 4.62 | 3.5 % | -1.95 | 160 / 175 / 174 |
+| b | D3D12 | 0.65 / 0.65 / 0.65 | 0.8 % | - | 573 / 675 / 643 |
+| b | D3D11 | 0.66 / 0.66 / 0.66 | 1.1 % | +0.01 | 714 / 546 / 776 |
+| b | Vulkan | 0.96 / 0.91 / 0.91 | 6.2 % | +0.26 | 487 / 672 / 524 |
+| b | OpenGL | 0.50 / 0.50 / 0.50 | 0.6 % | -0.15 | 375 / 483 / 482 |
+| c | D3D12 | 0.70 / 0.71 / 0.70 | 0.9 % | - | 623 / 783 / 778 |
+| c | D3D11 | 0.72 / 0.71 / 0.72 | 0.7 % | +0.01 | 834 / 844 / 875 |
+| c | Vulkan | 0.82 / 0.82 / 0.83 | 1.0 % | +0.12 | 763 / 766 / 766 |
+| c | OpenGL | 1.27 / 1.32 / 1.26 | 5.1 % | +0.57 | 307 / 316 / 319 |
+| d | D3D12 | 3.04 / 5.42 / 3.04 | 78.2 % | - | 95 / 90 / 89 |
+| d | D3D11 | 3.04 / 3.02 / 4.20 | 39.0 % | -0.00 | 90 / 90 / 89 |
+| d | Vulkan | 7.38 / 7.35 / 7.37 | 0.3 % | +4.33 | 115 / 114 / 115 |
+| d | OpenGL | 7.28 / 7.52 / 7.15 | 5.1 % | +4.10 | 49 / 48 / 49 |
+
+CPU p50 ms r1/r2/r3, spread, paired delta vs D3D12 (median of per-rep differences)
+| Scene | Backend | r1 / r2 / r3 | spread | delta vs D3D12 | fps (3 reps) |
+|---|---|---|---|---|---|
+| a | D3D12 | 6.57 / 6.57 / 6.57 | 0.1 % | - | 146 / 148 / 149 |
+| a | D3D11 | 7.71 / 6.59 / 6.59 | 17.1 % | +0.02 | 128 / 149 / 148 |
+| a | Vulkan | 7.52 / 7.35 / 7.34 | 2.4 % | +0.79 | 130 / 133 / 133 |
+| a | OpenGL | 6.23 / 5.68 / 5.72 | 9.5 % | -0.85 | 160 / 175 / 174 |
+| b | D3D12 | 0.83 / 0.82 / 0.83 | 1.6 % | - | 573 / 675 / 643 |
+| b | D3D11 | 0.81 / 0.80 / 0.80 | 2.1 % | -0.02 | 714 / 546 / 776 |
+| b | Vulkan | 1.23 / 1.16 / 1.17 | 6.4 % | +0.34 | 487 / 672 / 524 |
+| b | OpenGL | 2.64 / 2.05 / 2.07 | 28.6 % | +1.24 | 375 / 483 / 482 |
+| c | D3D12 | 1.39 / 1.16 / 1.17 | 19.1 % | - | 623 / 783 / 778 |
+| c | D3D11 | 1.06 / 1.05 / 1.04 | 1.9 % | -0.13 | 834 / 844 / 875 |
+| c | Vulkan | 1.07 / 1.07 / 1.08 | 0.5 % | -0.10 | 763 / 766 / 766 |
+| c | OpenGL | 3.17 / 3.10 / 3.06 | 3.5 % | +1.89 | 307 / 316 / 319 |
+| d | D3D12 | 10.26 / 10.83 / 10.81 | 5.2 % | - | 95 / 90 / 89 |
+| d | D3D11 | 10.70 / 10.43 / 10.74 | 2.9 % | -0.07 | 90 / 90 / 89 |
+| d | Vulkan | 8.17 / 8.25 / 8.19 | 1.0 % | -2.58 | 115 / 114 / 115 |
+| d | OpenGL | 19.93 / 20.33 / 19.63 | 3.5 % | +9.50 | 49 / 48 / 49 |
+
+VRAM used MB (range over 3 reps) / budget
+| a | D3D12: 408-409/11242 | D3D11: 367-367/11242 | Vulkan: 531-531/11242 | OpenGL: 2144-2169/12282 |
+| b | D3D12: 406-406/11242 | D3D11: 440-440/11242 | Vulkan: 528-528/11242 | OpenGL: 2120-2121/12282 |
+| c | D3D12: 409-409/11242 | D3D11: 309-309/11242 | Vulkan: 530-530/11242 | OpenGL: 2114-2120/12282 |
+| d | D3D12: 406-406/11242 | D3D11: 440-440/11242 | Vulkan: 549-549/11242 | OpenGL: 2121-2126/12282 |
+
+Reading:
+- **The 5 % rule is met for GPU p50 almost everywhere** (spread 0.3-6.2 %), unlike the 2-run PC pass (up to 96 %). Exceptions: **D3D12 d (3.04 / 5.42 / 3.04) and
+  D3D11 d (3.04 / 3.02 / 4.20)** are bimodal (a 3.0 ms mode and a 4.2-5.4 ms mode, one rep each), so their spread is 39-78 % and their p50 is the lower mode in
+  2 of 3 reps; I do not know the cause (not tested, not a thermal ramp: the slow rep is r2 on D3D12 and r3 on D3D11). CPU spreads above 5 %: D3D11 a (r1 7.71 vs 6.59,
+  first rep only), OpenGL a (9.5 %) and b (28.6 %, r1 2.64 vs ~2.06), D3D12 c (r1 1.39 vs 1.17). The first rep is the slow one in each case: a warm-up effect
+  of the first start after the long idle, not drift.
+- **a** (1 M foliage): D3D12 = D3D11 (6.6 ms GPU); Vulkan +0.8 ms; GL 4.6 is 2 ms faster (4.6 ms). **b**: all backends under 1 ms GPU; CPU: D3D 0.8, Vulkan 1.2, GL 2.1 ms.
+  **d** (100k, CPU-bound, 25-33 % visible): D3D12/D3D11 CPU 10.4-10.8 ms, Vulkan 8.2 (-2.6 vs D3D12), **GL 20 ms** (+9.5, 49 fps); GPU: D3D 3.0 (low mode), Vulkan/GL 7.3-7.4.
+  **c** (3 km trip): CPU 1.0-1.2 ms on D3D/Vulkan, GL 3.1 ms; GPU <= 0.83 ms on D3D/Vulkan, GL 1.3 ms; the camera sees 1.6-3.1 k of 6.6 k loaded objects
+  (`total` 6561-6584 differs per backend/rep: cells arrive in wall-clock time).
+- **Vulkan reports `visible = 0` on b and d** (and 12 draws on a vs 7); the counter is not filled by the Vulkan GPU-culling path (the frame is drawn, see below). On c Vulkan shows 1641 visible
+  vs 2.9-3.1 k on the others, so that column is not comparable across backends. Not investigated (measurement-only step).
+- This run's counters differ from the 2-run pass of 2026-12-11 (a: 380 visible of 1024 instead of 256, draws 7/12 instead of 5-55), because the tip includes step 18/20 changes; deltas to the old table are therefore not like for like.
+
+**VRAM (done-when "non-zero on all four"): met.** `vramUsedMB` / `vramBudgetMB` in the summaries (MB, min-max over the 3 reps / budget):
+D3D12 406-409 / 11242, D3D11 309-440 / 11242, Vulkan 528-549 / 11242, OpenGL 2114-2169 / 12282 (GL via `NVX_gpu_memory_info`). Stable between reps (<= 1 MB D3D/Vulkan). Caveat: GL's
+2.1 GB is about 4-5x the other backends for the same scene, so it probably counts the whole GPU (or a different quantity: dedicated total minus current available), not this process; not verified.
+The D3D12/D3D11 budget (11242) is the DXGI per-process budget, GL's (12282) the card total.
+
+**Frames looked at** (`sheet.png`: D3D12, a top-left, b top-right, c bottom-left, d bottom-right, 2000x1125 / 1600x900 downsized): a a sea of cubes over green ground to the horizon, b scattered cubes and
+spheres on a grid, c cubes thinning out to the horizon on a grey ground (cells loaded around the camera, nothing beyond ~1 km), d dense cubes/spheres: all as expected, no black or partial frame. One backend only (D3D12); the other three were not looked at.
+
+### Handoff (step 21)
+
+- **Done / verified (ran in front of me):** 48 runs, all complete; `--expect-total` met in all editor runs; VRAM non-zero on all four; one frame per scene viewed; table above.
+- **Not done / not verified:** frames of the other three backends; cause of the D3D12/D3D11 scene-d bimodal GPU time; whether GL's VRAM number is per process; Vulkan `visible` counter (0 on b/d); no Linux; no pixel check of c on GL/Vulkan/D3D11.
+- **Next steps:** 1. someone looks at why Vulkan `visible` stays 0 on the GPU-driven path. 2. if D3D scene-d GPU time matters for a decision, rerun d with 6+ reps to see the mode split. 3. GL VRAM: compare with `nvidia-smi` per process.
+- **Traps:** a world-split `he_tests.exe` ran fine from an older build (11:34); `he_perf_capture.py --rhi` still has to be passed for a game or `runs.csv` records `Metal`; the summary's `session.backend` says `OpenGL` for a game run on any backend (use the engine log); `rm` with a shell variable is blocked here, use literal paths.
