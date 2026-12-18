@@ -12,6 +12,8 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
 #include <HorizonRendering/ShadowCache.h>
+#include <HorizonRendering/GpuScene.h>        // the mesh objects as GPU tables (gpu-driven step 4, D3D12: step 22)
+#include <HorizonRendering/GeometryPool.h>    // every static mesh in one vertex + one index buffer (gpu-driven step 5)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/MaterialScalars.h>
@@ -1307,6 +1309,10 @@ namespace
 
     struct GpuMesh
     {
+        // A static mesh lives in the geometry pool (gpu-driven step 5): `geo` is its range in m_geoV / m_geoI, its views point
+        // into them (resolveMesh, repointMeshViews when the pool grows) and vbuf/ibuf stay null. The cube and the motion
+        // trails keep upload buffers of their own (geo invalid).
+        HE::GeometryPool::Range  geo;
         ComPtr<ID3D12Resource>   vbuf;
         ComPtr<ID3D12Resource>   ibuf;
         D3D12_VERTEX_BUFFER_VIEW vbv{};
@@ -6552,8 +6558,8 @@ float2 main(In i) : SV_Target
                 GpuMesh& m = it->second;
                 freeSlot(m.albedoSlot);
                 retire(std::move(m.albedoTex));
-                retire(std::move(m.vbuf));
-                retire(std::move(m.ibuf));
+                m_geoPool.release(m.geo, retireN);   // the range comes back once the frames in flight are done
+                m_gpuScene.invalidateMesh(id);
                 meshCache.erase(it);
             }
             if (auto it = m_skeletalMeshCache.find(id); it != m_skeletalMeshCache.end())
@@ -9058,7 +9064,7 @@ float2 main(In i) : SV_Target
         for (const DrawCall* dc : opaqueDCs)
         {
             if (posDrawIdx >= k_maxDraws) break;
-            const GpuMesh* mesh = resolveMesh(dc->meshAssetId, cm);
+            const GpuMesh* mesh = resolveMesh(cl, dc->meshAssetId, cm);
             const GpuMesh& m    = mesh ? *mesh : cube;
             if (!m.indexCount) continue;
             // Section draw → its own slice of the index buffer; whole-mesh
@@ -11158,7 +11164,7 @@ float2 main(In i) : SV_Target
             for (const DrawCall* dc : opaqueDCs)
             {
                 if (!dc->contributesAO) continue; // precip/particles don't shade the mask
-                const GpuMesh* mesh = resolveMesh(dc->meshAssetId, cm);
+                const GpuMesh* mesh = resolveMesh(cl, dc->meshAssetId, cm);
                 const GpuMesh& m    = mesh ? *mesh : cube;
                 if (!m.indexCount) continue;
                 const D3D12IndexRange range = DrawIndexRange(*dc, m.indexCount); // section or whole
@@ -11782,6 +11788,8 @@ float2 main(In i) : SV_Target
     }
 #endif // HE_D3D12_DXR
 
+    // The cube (a mesh that has not arrived yet draws as one) keeps buffers of its own: it is made in Initialize, before any
+    // command list records, and the pool's fills are copies.
     void uploadMesh(GpuMesh& mesh, const std::vector<float>& interleaved,
                     const std::vector<uint32_t>& indices)
     {
@@ -11794,6 +11802,232 @@ float2 main(In i) : SV_Target
         mesh.vbv  = { mesh.vbuf->GetGPUVirtualAddress(), vbytes, 8u * sizeof(float) };
         mesh.ibv  = { mesh.ibuf->GetGPUVirtualAddress(), ibytes, DXGI_FORMAT_R32_UINT };
         mesh.indexCount = static_cast<UINT>(indices.size());
+    }
+
+    // ── The geometry pool and the GPU scene tables (gpu-driven steps 5 and 4; D3D12's share is step 22) ───────────────────
+    // Every static mesh lives in ONE vertex and ONE index buffer (DEFAULT heap, filled by CopyBufferRegion) at the offsets
+    // HE::GeometryPool hands out; a mesh's views point into them. The mesh objects ride in tables of their own
+    // (HE::GpuSceneMirror: instances, params, sections, extras, meshes), brought up to date from the extractor's dirty list
+    // once per walk. Nothing reads the tables yet and the draws stay the CPU's (step 7 culls from them); the material table is
+    // step 6's (bindless) and is not filled here.
+    //
+    // States are explicit: a buffer is created in COMMON and every transition is a barrier (never an implicit promotion), so
+    // `cur` is what the debug layer tracks too. A buffer rests in `rest` and a fill goes rest -> COPY_DEST -> rest.
+    struct GpuBuf12
+    {
+        ComPtr<ID3D12Resource> res;
+        UINT64                 cap  = 0;
+        D3D12_RESOURCE_STATES  cur  = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_STATES  rest = D3D12_RESOURCE_STATE_COMMON;
+    };
+    HE::GeometryPool   m_geoPool = HE::GeometryPool{};   // (the impl is an aggregate, its explicit default constructor needs this spelling)
+    GpuBuf12           m_geoV, m_geoI;
+    HE::GpuSceneMirror m_gpuScene;
+    GpuBuf12           m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+    uint64_t           m_gpuSceneWalk = ~0ull;   // the walk the tables were last brought up to date for
+    static constexpr D3D12_RESOURCE_STATES k_geoVRest  = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+    static constexpr D3D12_RESOURCE_STATES k_geoIRest  = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    static constexpr D3D12_RESOURCE_STATES k_sceneRest = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    // Staging for CopyBufferRegion: one persistently mapped upload arena per frame in flight, bump-allocated, rewound when
+    // the slot's frame comes round (Render(), after its fence). A request bigger than an arena gets an upload buffer of its
+    // own. Either way a replaced buffer retires like any other, the copies recorded from it are read after this frame.
+    struct Stage12 { ComPtr<ID3D12Resource> res; uint8_t* ptr = nullptr; UINT64 cap = 0, used = 0; };
+    Stage12 m_stage[k_frameCount];
+    static constexpr UINT64 k_stageChunk = 4ull << 20;
+
+    uint8_t* stageAlloc(UINT64 bytes, ID3D12Resource*& buf, UINT64& off)
+    {
+        const int retireN = static_cast<int>(k_frameCount) + 2;
+        if (bytes > k_stageChunk)
+        {
+            void* ptr = nullptr;
+            ComPtr<ID3D12Resource> own = createUploadBuffer(bytes, &ptr);
+            if (!own || !ptr) return nullptr;
+            buf = own.Get(); off = 0;
+            m_retiredTextures.emplace_back(std::move(own), retireN);
+            return static_cast<uint8_t*>(ptr);
+        }
+        Stage12& s = m_stage[frameIndex];
+        UINT64 at = (s.used + 15) & ~15ull;
+        if (!s.res || at + bytes > s.cap)
+        {
+            if (s.res) m_retiredTextures.emplace_back(std::move(s.res), retireN);
+            s.res = createUploadBuffer(k_stageChunk, reinterpret_cast<void**>(&s.ptr));
+            if (!s.res || !s.ptr) { s = Stage12{}; return nullptr; }
+            s.cap = k_stageChunk;
+            at = 0;
+        }
+        s.used = at + bytes;
+        buf = s.res.Get(); off = at;
+        return s.ptr + at;
+    }
+
+    ComPtr<ID3D12Resource> createDefaultBuffer(UINT64 bytes)
+    {
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width            = bytes;
+        rd.Height           = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels        = 1;
+        rd.Format           = DXGI_FORMAT_UNKNOWN;
+        rd.SampleDesc.Count = 1;
+        rd.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> res;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                   IID_PPV_ARGS(&res))))
+            return nullptr;
+        return res;
+    }
+
+    void toState(ID3D12GraphicsCommandList* cl, GpuBuf12& b, D3D12_RESOURCE_STATES to)
+    {
+        barrier12(cl, b.res.Get(), b.cur, to);
+        b.cur = to;
+    }
+
+    // `b` becomes a buffer of `cap` bytes resting in `rest`; the old one retires. keepOld: its bytes are copied across on the GPU.
+    bool replaceBuffer(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 cap, D3D12_RESOURCE_STATES rest, bool keepOld)
+    {
+        GpuBuf12 nb;
+        nb.res = createDefaultBuffer(cap);
+        if (!nb.res) return false;
+        nb.cap = cap; nb.rest = rest;
+        if (keepOld && b.res)
+        {
+            toState(cl, b, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            toState(cl, nb, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl->CopyBufferRegion(nb.res.Get(), 0, b.res.Get(), 0, b.cap);
+            toState(cl, nb, rest);
+        }
+        if (b.res) m_retiredTextures.emplace_back(std::move(b.res), static_cast<int>(k_frameCount) + 2);
+        b = std::move(nb);
+        return true;
+    }
+
+    // Writes `bytes` into b at `at` through the staging arena. b is in COPY_DEST (the caller brackets a batch of these).
+    bool stagedCopy(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 at, const void* data, UINT64 bytes)
+    {
+        ID3D12Resource* src = nullptr; UINT64 srcOff = 0;
+        uint8_t* dst = stageAlloc(bytes, src, srcOff);
+        if (!dst) return false;
+        std::memcpy(dst, data, static_cast<size_t>(bytes));
+        cl->CopyBufferRegion(b.res.Get(), at, src, srcOff, bytes);
+        return true;
+    }
+
+    // After a pool buffer was replaced: the views of every pooled mesh name its new address.
+    void repointMeshViews()
+    {
+        const D3D12_GPU_VIRTUAL_ADDRESS vb = m_geoV.res->GetGPUVirtualAddress(), ib = m_geoI.res->GetGPUVirtualAddress();
+        for (auto& kv : meshCache)
+        {
+            GpuMesh& m = kv.second;
+            if (!m.geo.valid()) continue;
+            m.vbv.BufferLocation = vb + m.geo.vbOffset;
+            m.ibv.BufferLocation = ib + m.geo.ibOffset;
+        }
+    }
+
+    // A static mesh into the pool (resolveMesh): its range, the copies recorded on `cl`, its views. false = nothing changed.
+    bool uploadPooledMesh(ID3D12GraphicsCommandList* cl, GpuMesh& mesh, const std::vector<float>& interleaved,
+                          const std::vector<uint32_t>& indices)
+    {
+        const UINT64 vbytes = interleaved.size() * sizeof(float);
+        const UINT64 ibytes = indices.size() * sizeof(uint32_t);
+        if (vbytes == 0 || ibytes == 0) return false;
+        meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
+        meshStreamCounters().meshUploadBytes.fetch_add(vbytes + ibytes, std::memory_order_relaxed);
+        const int retireN = static_cast<int>(k_frameCount) + 2;
+        const HE::GeometryPool::Range r = m_geoPool.allocate(vbytes, ibytes);
+        const D3D12_GPU_VIRTUAL_ADDRESS vaV = m_geoV.res ? m_geoV.res->GetGPUVirtualAddress() : 0;
+        const D3D12_GPU_VIRTUAL_ADDRESS vaI = m_geoI.res ? m_geoI.res->GetGPUVirtualAddress() : 0;
+        // A pool that grew gets bigger buffers, the old bytes copied over on the GPU between barriers.
+        const bool ok = (m_geoV.cap >= m_geoPool.vertexCapacity() || replaceBuffer(cl, m_geoV, m_geoPool.vertexCapacity(), k_geoVRest, true))
+                     && (m_geoI.cap >= m_geoPool.indexCapacity()  || replaceBuffer(cl, m_geoI, m_geoPool.indexCapacity(),  k_geoIRest, true));
+        if (!ok) { m_geoPool.release(r, 1); return false; }
+        if ((vaV && m_geoV.res->GetGPUVirtualAddress() != vaV) || (vaI && m_geoI.res->GetGPUVirtualAddress() != vaI))
+        {
+            HE_LOG_INFO(RHI, "D3D12Renderer: geometry pool buffers now %llu / %llu KB (vertex / index)",
+                        static_cast<unsigned long long>(m_geoV.cap / 1024), static_cast<unsigned long long>(m_geoI.cap / 1024));
+            repointMeshViews();
+        }
+        toState(cl, m_geoV, D3D12_RESOURCE_STATE_COPY_DEST);
+        const bool vOk = stagedCopy(cl, m_geoV, r.vbOffset, interleaved.data(), vbytes);
+        toState(cl, m_geoV, k_geoVRest);
+        toState(cl, m_geoI, D3D12_RESOURCE_STATE_COPY_DEST);
+        const bool iOk = stagedCopy(cl, m_geoI, r.ibOffset, indices.data(), ibytes);
+        toState(cl, m_geoI, k_geoIRest);
+        if (!vOk || !iOk) { m_geoPool.release(r, retireN); return false; }
+        mesh.geo        = r;
+        mesh.indexCount = static_cast<UINT>(indices.size());
+        mesh.vbv = { m_geoV.res->GetGPUVirtualAddress() + r.vbOffset, static_cast<UINT>(vbytes), 8u * sizeof(float) };
+        mesh.ibv = { m_geoI.res->GetGPUVirtualAddress() + r.ibOffset, static_cast<UINT>(ibytes), DXGI_FORMAT_R32_UINT };
+        return true;
+    }
+
+    // Once per walk, after the walk's bound refine: the tables follow the world, only the changed byte ranges travel.
+    void uploadGpuScene(ID3D12GraphicsCommandList* cl, ContentManager* cm)
+    {
+        if (m_gpuSceneWalk == m_renderWorld.walkSerial) return;
+        m_gpuSceneWalk = m_renderWorld.walkSerial;
+        HE_PROFILE_SCOPE_N("D3D12::GpuScene");
+        m_gpuScene.update(m_renderWorld);
+        if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+            HE_LOG_ERROR(RHI, "D3D12Renderer: the GPU scene tables differ from a fresh build (walk %llu)",
+                         static_cast<unsigned long long>(m_renderWorld.walkSerial));
+        // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
+        const HE::GpuSceneMirror::MeshLookup cached = [this, cm](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
+            const auto it = meshCache.find(id);
+            if (it == meshCache.end() || !it->second.geo.valid()) return false;
+            e.firstIndex = it->second.geo.firstIndex();
+            e.indexCount = it->second.indexCount;
+            e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+            HE::contentMeshMaterial(cm, id, material, coming);
+            return true;
+        };
+        m_gpuScene.resolveMeshes(cached);
+        if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+            HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: the GPU mesh table differs from the mesh cache");
+        size_t moved = 0;
+        for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+        {
+            const auto     table = static_cast<HE::GpuSceneMirror::Table>(t);
+            const size_t   need  = m_gpuScene.bytes(table);
+            const uint8_t* src   = static_cast<const uint8_t*>(m_gpuScene.data(table));
+            // The material table is step 6's (bindless): resolveMaterials is not run, so it would be zeros, grown by every new id.
+            if (need == 0 || table == HE::GpuSceneMirror::Materials) continue;
+            GpuBuf12& b = m_gpuSceneBufs[t];
+            if (!b.res || need > b.cap)
+            {
+                // A table that outgrew its buffer gets a bigger one, filled whole; the old one retires.
+                if (!replaceBuffer(cl, b, std::max<size_t>(need + need / 2, 64 * 1024), k_sceneRest, false)) continue;
+                toState(cl, b, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (stagedCopy(cl, b, 0, src, need)) moved += need;
+                toState(cl, b, k_sceneRest);
+                continue;
+            }
+            const std::vector<HE::GpuSceneMirror::Range>& dirty = m_gpuScene.dirtyRanges(table);
+            if (dirty.empty()) continue;
+            toState(cl, b, D3D12_RESOURCE_STATE_COPY_DEST);
+            for (const HE::GpuSceneMirror::Range& r : dirty)
+                if (stagedCopy(cl, b, r.offset, src + r.offset, r.bytes)) moved += r.bytes;
+            toState(cl, b, k_sceneRest);
+        }
+        meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+    }
+
+    // Shutdown: the GPU is idle, the pool, the tables and the staging go.
+    void resetGpuScene()
+    {
+        m_geoPool = HE::GeometryPool{};
+        m_geoV = GpuBuf12{}; m_geoI = GpuBuf12{};
+        m_gpuScene = HE::GpuSceneMirror{};
+        m_gpuSceneWalk = ~0ull;
+        for (GpuBuf12& b : m_gpuSceneBufs) b = GpuBuf12{};
+        for (Stage12& s : m_stage) s = Stage12{};
     }
 
     void createCube()
@@ -11818,7 +12052,10 @@ float2 main(In i) : SV_Target
         cube.localBounds.expand({  0.5f,  0.5f,  0.5f });
     }
 
-    GpuMesh* resolveMesh(const HE::UUID& assetId, ContentManager* cm)
+    // `cl` records the pool copies of a mesh that is not resident yet; they run when `cl` does. The editor's previews and RVT
+    // pages execute at once, before Render() records and submits the frame list last, so no list that draws a mesh runs
+    // ahead of the list that copied it.
+    GpuMesh* resolveMesh(ID3D12GraphicsCommandList* cl, const HE::UUID& assetId, ContentManager* cm)
     {
         if (assetId == HE::UUID{} || !cm) return nullptr;
         if (auto it = meshCache.find(assetId); it != meshCache.end()) return &it->second;
@@ -11872,7 +12109,7 @@ float2 main(In i) : SV_Target
             mesh.localBounds = HE::AABB::fromPositions(asset->vertices.data(), vertexCount);
         }
         const std::vector<float>& interleaved = *vtx;
-        uploadMesh(mesh, interleaved, asset->indices);
+        if (!uploadPooledMesh(cl, mesh, interleaved, asset->indices)) return nullptr;
         return &meshCache.emplace(assetId, mesh).first->second;
     }
 
@@ -13991,6 +14228,7 @@ void D3D12Renderer::Shutdown()
     if (m_impl->fenceEvent) { CloseHandle(m_impl->fenceEvent); m_impl->fenceEvent = nullptr; }
 
     m_impl->meshCache.clear();
+    m_impl->resetGpuScene();
     m_impl->m_skeletalMeshCache.clear();
     m_impl->cube = {};
     m_impl->viewportRT.Reset();
@@ -14269,11 +14507,14 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        p.m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : p.m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -14408,10 +14649,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         HE_PROFILE_SCOPE_N("RefineBounds");
         p.m_frameCull.refine(p.m_renderWorld, walk, [&](const RenderObject& obj) -> const HE::AABB*
         {
-            const GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
+            const GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
             return mesh ? &mesh->localBounds : nullptr;
         });
     }
+    if (p.m_extractor.incremental()) p.uploadGpuScene(cl, m_contentManager);   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
     // PBR scalars per object, per material slot and per skinned object, each from
     // its own material (+ the Translucent clamp) — what GL/Metal's per-draw
     // ResolveMaterialParams gives them, in time for partitionByOpacity.
@@ -14946,7 +15188,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 if (kd.pass != 2) cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, kd.keep ? 1u : 0u, kd.keep ? &ssc : nullptr);
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
                 {
-                    const GpuMesh* mesh = p.resolveMesh(b.meshAssetId, m_contentManager);
+                    const GpuMesh* mesh = p.resolveMesh(cl, b.meshAssetId, m_contentManager);
                     const GpuMesh& m    = mesh ? *mesh : p.cube;
                     if (!m.indexCount) continue;
                     cl->IASetVertexBuffers(0, 1, &m.vbv);
@@ -15353,7 +15595,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 if (auto it = ribbonMeshByDC.find(&dc); it != ribbonMeshByDC.end())
                     mesh = it->second;
             }
-            if (!mesh) mesh = p.resolveMesh(dc.meshAssetId, m_contentManager);
+            if (!mesh) mesh = p.resolveMesh(cl, dc.meshAssetId, m_contentManager);
             GpuMesh& m    = mesh ? *mesh : p.cube;
             if (!m.indexCount) return;
             // Section draw → its own slice of the index buffer; whole-mesh draw
@@ -16217,8 +16459,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             {
                 if (velFull()) break;
                 const RenderObject& obj = p.m_renderWorld.objects[idx];
-                const GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
-                if (!mesh || !mesh->vbuf || !mesh->ibuf || mesh->indexCount == 0) continue;
+                const GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
+                if (!mesh || !mesh->geo.valid() || mesh->indexCount == 0) continue;
 
                 // A foliage cluster stands for a bucket of plants: draw every one of
                 // them, static (previous pose = this pose, so the velocity is the
@@ -16437,7 +16679,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         && HE::transparentBehindClouds(m_environment, cloudCam.y, rb->second.min.y, rb->second.max.y);
                 // A mesh: its object-space bounds under every instance's transform — a batch is behind
                 // only when ALL its instances are. No usable bounds (no mesh yet) -> not behind.
-                const GpuMesh* mesh = p.resolveMesh(dc->meshAssetId, m_contentManager);
+                const GpuMesh* mesh = p.resolveMesh(cl, dc->meshAssetId, m_contentManager);
                 if (!mesh || !mesh->localBounds.isValid()) return false;
                 bool behind = true;
                 auto test = [&](const glm::mat4& t) {
@@ -16743,6 +16985,7 @@ void D3D12Renderer::Render()
     reapExpired(p.meshTexUploads);
     // GPU resources retired by material/mesh hot-reload — free once past frames in flight.
     reapExpired(p.m_retiredTextures);
+    p.m_geoPool.tick();   // mesh ranges whose frames in flight are done go back to the pool
     // Heap slots freed by invalidation become reusable once past frames in flight.
     reapExpired(p.m_freeSlotPending, [&p](UINT slot) { p.m_freeSlots.push_back(slot); });
 
@@ -16928,6 +17171,7 @@ void D3D12Renderer::Render()
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
         p.waitForFrame(p.frameIndex);
     }
+    p.m_stage[p.frameIndex].used = 0;   // the slot's staging copies of k_frameCount frames ago have run
     sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command list is recorded from here
     xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitStart);
 
@@ -18849,7 +19093,7 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     cl->SetPipelineState(p.previewMeshPso.Get());
     for (const RenderObject& obj : snapshot.objects)
     {
-        GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
+        GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
         if (!mesh || !mesh->indexCount) continue;
         p.ensureMeshAlbedo(cl, *mesh, obj.meshAssetId, m_contentManager);
         const bool textured = mesh->albedoSlot >= 0;

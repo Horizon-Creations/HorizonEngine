@@ -236,4 +236,7 @@ namespace HE
 	// The lookups every backend hands the mirror, from the ContentManager alone (nothing loads): a material's facts,
 	// its textures by asset (baked UUID, else the resident path's id).
 	HE_RENDERING_API GpuSceneMirror::MaterialLookup contentMaterialLookup(::ContentManager& cm);
+	// The material columns of a MeshLookup answer, the same way: the mesh's own material when resident, `coming` when it
+	// names one that is not yet. `cm` may be null (nothing known, nothing coming).
+	HE_RENDERING_API void contentMeshMaterial(::ContentManager* cm, const HE::UUID& mesh, HE::UUID& material, bool& coming);
 }

@@ -263,8 +263,8 @@ Scenes a/b/d: `--expect-total 1024/3000/100000 --retries 3`, cam `0,25,90,0,-0.2
 every run hit its total, no retry was needed. Scene c: `gen_reference_world.py --count 100000 --extent 8000 --groups 1000 --lights 64`
 split into 256 cells of 512 m (`HE_CELL_BENCH_*` of `test_world_scale`), `make_cell_game_dir.py`, `--editor <dir>/HorizonGame.exe --set
 GameBackend=<rhi> --env HE_GAME_CAMTRAVEL=3000 --env HE_GAME_CAMTRAVEL_DT=0.0166667 --warmup 60 --frames 2400`. Built-in cube/sphere only (Test
-project, as in the step-2 PC run). Raw: `docs/perf-audit/raw-gpu-driven-pc-step19/` (`runs.csv`, `*.summary.json`, per-run engine logs, `runall21.py`,
-`table.py` -> `table.md`, `sheet.png`; the large `*.profile.json` dumps are not kept).
+project, as in the step-2 PC run). Raw: `docs/perf-audit/raw-gpu-driven-pc-step19/` (`runs.csv`, `*.summary.json`, `runall21.py`,
+`table.py` -> `table.md`, `sheet.png`; the large `*.profile.json` dumps and the per-run engine logs are not committed: `*.log` is git-ignored).
 
 Delta = median over the three reps of (backend - D3D12) taken inside the same rep; spread = (max-min)/median of the three reps.
 

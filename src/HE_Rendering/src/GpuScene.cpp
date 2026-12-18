@@ -217,6 +217,15 @@ GpuSceneMirror::MaterialLookup contentMaterialLookup(::ContentManager& cm)
 	};
 }
 
+void contentMeshMaterial(::ContentManager* cm, const HE::UUID& mesh, HE::UUID& material, bool& coming)
+{
+	const StaticMeshAsset* m = cm ? cm->getStaticMesh(mesh) : nullptr;
+	if (!m) return;
+	material = m->materialId != HE::UUID{} ? m->materialId : cm->idForPath(m->materialPath);
+	if (material != HE::UUID{} && !cm->isLoaded(material)) material = HE::UUID{};
+	coming = material == HE::UUID{} && (m->materialId != HE::UUID{} || !m->materialPath.empty());
+}
+
 void GpuSceneMirror::writeSlot(uint32_t slot, const RenderObject& o, bool keepPrev)
 {
 	GpuInstance& g = m_inst[slot];

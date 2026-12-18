@@ -12385,12 +12385,7 @@ void VulkanRenderer::uploadGpuScene()
         e.firstIndex = it->second.geo.firstIndex();
         e.indexCount = it->second.indexCount;
         e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
-        if (const StaticMeshAsset* m = m_contentManager ? m_contentManager->getStaticMesh(id) : nullptr)
-        {
-            material = m->materialId != HE::UUID{} ? m->materialId : m_contentManager->idForPath(m->materialPath);
-            if (material != HE::UUID{} && !m_contentManager->isLoaded(material)) material = HE::UUID{};
-            coming = material == HE::UUID{} && (m->materialId != HE::UUID{} || !m->materialPath.empty());
-        }
+        HE::contentMeshMaterial(m_contentManager, id, material, coming);
         return true;
     };
     m_gpuScene.resolveMeshes(cached);
