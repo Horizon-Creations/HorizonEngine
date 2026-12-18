@@ -240,9 +240,9 @@ window's 120 Hz pacing (`Metal::NextDrawable` waits); a visible window paces it 
 pass thrown away for that). Scene c's total differs slightly per backend (6584-7394): cells arrive in wall-clock time.
 GL 4.1 draws every object on the CPU path (d: 1.25 s per frame).
 
-**Decision needed (queen / Connor):** the done-when "two runs < 5 %" is not reachable on either machine as written.
-Proposed rule: 3+ interleaved reps on mains power, report per-rep paired deltas between configurations plus the
-spread. Not ticked on this proposal (gate rule 6).
+**Decision (Connor, 2026-12-18):** the done-when "two runs < 5 %" is replaced for topic 384 by: 3+ interleaved reps
+on mains power, report per-rep paired deltas between configurations plus the spread. The Mac table above was taken
+on battery, so the PC rerun is the first one under the rule.
 
 ### Handoff (step 19)
 
@@ -252,4 +252,4 @@ spread. Not ticked on this proposal (gate rule 6).
 - **Next steps, PC (NN-WS03), in order:** 1. pull 99bb4a749; rerun scenes a/b/d with `--expect-total` (1024 / 3000 /
   100000) and the hidden window, 3 interleaved reps x D3D12 / D3D11 / Vulkan / GL, paired deltas. 2. Check
   `vramUsedMB` is non-zero in those summaries on all four. 3. Scene c as above on all four (the game needs
-  `--set GameBackend=<rhi>`). 4. Queen decides the acceptance rule; then tick step 19.
+  `--set GameBackend=<rhi>`). 4. Report under the new rule (3+ interleaved reps on mains, paired deltas); then tick step 19.
