@@ -2066,6 +2066,7 @@ struct D3D12RendererImpl
     glm::mat4 taaPrevViewProj{ 1.0f };
     glm::dvec3 taaPrevOrigin{ 0.0 };     // the floating origin taaPrevViewProj was built for (HE::taaPrevViewProjAt)
     bool       taaPrevOriginKnown = false;
+    HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
     std::unordered_map<uint32_t, glm::mat4> taaPrevTransforms, taaCurTransforms;
 
     bool taaReady() const { return postFxReady && taaVelocityPSO && taaResolvePSO && taaSharpenPSO; }
@@ -4153,6 +4154,7 @@ float2 main(In i) : SV_Target
         skyIn.invViewProj    = invVP;
         skyIn.sunDir         = sunDir;
         skyIn.cameraPos      = cameraPos; // 3D clouds + aurora are world-anchored
+        skyIn.worldOrigin    = m_renderWorld.worldOrigin;   // ...in absolute coordinates: a floating-origin shift moves no cloud
         skyIn.time           = time;
         skyIn.hasMoonTexture = moonTex12 ? true : false; // ComPtr → contextual bool
         const HE::SkyFrameParams sp = HE::BuildSkyFrameParams(env, skyIn);
@@ -13326,6 +13328,7 @@ bool D3D12RendererImpl::EncodeSkyClouds(ID3D12GraphicsCommandList* cl, const glm
     skyIn.invViewProj    = invViewProj;
     skyIn.sunDir         = sunDir;
     skyIn.cameraPos      = cameraPos;
+    skyIn.worldOrigin    = m_renderWorld.worldOrigin;
     skyIn.time           = time;
     skyIn.hasMoonTexture = moonTex12 ? true : false;
     const HE::SkyFrameParams sp = HE::BuildSkyFrameParams(env, skyIn);
@@ -14256,6 +14259,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
+    p.m_reprojOrigin.rebase(p.m_renderWorld.worldOrigin,
+        { &p.ssrPrevViewProj, &p.mbPrevViewProj, &p.fogPrevViewProj, &p.giPrevViewProj }, { &p.fogPrevCam });
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
@@ -14864,10 +14869,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowDepth.Get())); fold(p.shadowCacheEpoch);
                 fold(reinterpret_cast<uintptr_t>(m_world));
                 if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
-                p.shadowCache.begin(csm, p.shadowSize, epoch);
+                p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
                 p.shadowCache.trackObjects(p.m_renderWorld.objects);
                 const glm::vec3 cam = p.m_renderWorld.camera.position;
-                const bool moved = cam != p.shadowCacheCam;
+                const bool moved = p.shadowCache.cameraMoved(cam, p.shadowCacheCam);   // a floating-origin shift is no move
                 p.shadowCacheCam = cam;
                 // The tile landscape's ground is a moving caster (its patch levels follow the camera): the final maps draw it whole
                 // whenever the camera moved or a tile arrived.
