@@ -1,0 +1,72 @@
+[Metal-a-r1] rc=0 wall=6s fps=120.01566127166247 cpu_p50=8.392375 gpu_p50=8.071250005741604 modes={'whole-frame': 300} size=3200x1800
+load 2.65 6.34 11.72 275)	53%; discharging; 8:13 rem
+[Vulkan-a-r1] rc=0 wall=10s fps=72.66661507750764 cpu_p50=13.581833 gpu_p50=13.663791 modes={'vk-ts': 296, 'whole-frame': 4} size=3200x1800
+load 2.69 6.23 11.61 275)	53%; discharging; 8:13 rem
+[OpenGL-a-r1] rc=0 wall=13s fps=53.22056070508909 cpu_p50=18.607499999999998 gpu_p50=None modes=None size=3200x1800
+load 3.35 6.20 11.51 275)	52%; discharging; 8:03 rem
+[Metal-b-r1] rc=0 wall=6s fps=120.01040445318846 cpu_p50=8.264792 gpu_p50=7.905749997007661 modes={'whole-frame': 300} size=3200x1800
+load 3.24 6.13 11.45 275)	52%; discharging; 8:03 rem
+[Vulkan-b-r1] rc=0 wall=8s fps=94.6704370763766 cpu_p50=10.449459 gpu_p50=10.403958 modes={'vk-ts': 296, 'whole-frame': 4} size=3200x1800
+load 2.90 5.96 11.33 275)	52%; discharging; 8:03 rem
+[OpenGL-b-r1] rc=0 wall=41s fps=15.569366948260452 cpu_p50=64.065291 gpu_p50=None modes=None size=3200x1800
+load 2.75 5.55 10.94 275)	52%; discharging; 8:03 rem
+[Metal-c-r1] rc=0 wall=21s fps=119.84030419572183 cpu_p50=8.293583 gpu_p50=6.265666670515202 modes={'whole-frame': 2400} size=2560x1440
+load 5.02 5.91 10.94 275)	51%; discharging; 7:43 rem
+[Vulkan-c-r1] rc=0 wall=59s fps=119.98432922050351 cpu_p50=8.194791 gpu_p50=6.7677499999999995 modes={'vk-ts': 2396, 'whole-frame': 4} size=
+load 4.86 5.63 10.49 275)	51%; discharging; 7:33 rem
+[OpenGL-c-r1] rc=0 wall=391s fps=6.2887561357198525 cpu_p50=158.915625 gpu_p50=None modes=None size=2560x1440
+load 3.57 4.34 8.07 275)	46%; discharging; 5:53 rem
+[Metal-d-r1] rc=0 wall=16s fps=26.57444616764379 cpu_p50=36.864625 gpu_p50=36.84270833036862 modes={'whole-frame': 100} size=3200x1800
+load 3.35 4.25 7.98 275)	46%; discharging; 5:53 rem
+[Vulkan-d-r1] rc=0 wall=24s fps=17.09700087968947 cpu_p50=56.498625 gpu_p50=56.433291999999994 modes={'vk-ts': 96, 'whole-frame': 4} size=32
+load 3.34 4.17 7.84 275)	46%; discharging; 5:43 rem
+[OpenGL-d-r1] rc=0 wall=395s fps=0.775211399788166 cpu_p50=1252.8190419999999 gpu_p50=None modes=None size=3200x1800
+load 3.68 3.65 6.21 275)	41%; discharging; 4:03 rem
+[Metal-a-r2] rc=0 wall=6s fps=118.39686828425175 cpu_p50=8.194125 gpu_p50=7.497458340367302 modes={'whole-frame': 300} size=3200x1800
+load 3.87 3.69 6.21 275)	41%; discharging; 4:03 rem
+[Vulkan-a-r2] rc=0 wall=11s fps=60.05527276587029 cpu_p50=16.4985 gpu_p50=16.520542 modes={'vk-ts': 296, 'whole-frame': 4} size=3200x1800
+load 3.54 3.62 6.14 275)	41%; discharging; 4:03 rem
+[OpenGL-a-r2] rc=0 wall=16s fps=41.63127463769225 cpu_p50=23.741540999999998 gpu_p50=None modes=None size=3200x1800
+load 3.63 3.64 6.10 275)	41%; discharging; 4:03 rem
+[Metal-b-r2] rc=0 wall=8s fps=87.5888718077936 cpu_p50=8.437792 gpu_p50=10.23837500542868 modes={'whole-frame': 300} size=3200x1800
+load 3.38 3.58 6.05 275)	41%; discharging; 3:53 rem
+[Vulkan-b-r2] rc=0 wall=11s fps=67.6508163386778 cpu_p50=14.61525 gpu_p50=14.583834 modes={'vk-ts': 296, 'whole-frame': 4} size=3200x1800
+load 3.16 3.53 6.01 275)	41%; discharging; 3:53 rem
+[OpenGL-b-r2] rc=0 wall=42s fps=15.18090072582029 cpu_p50=65.146834 gpu_p50=None modes=None size=3200x1800
+load 3.88 3.67 5.94 275)	40%; discharging; 3:43 rem
+[Metal-c-r2] rc=0 wall=21s fps=119.93163367330872 cpu_p50=8.339417 gpu_p50=6.254416657611728 modes={'whole-frame': 2400} size=2560x1440
+load 3.81 3.70 5.89 275)	40%; discharging; 3:43 rem
+[Vulkan-c-r2] rc=0 wall=23s fps=112.01318891631601 cpu_p50=8.576167 gpu_p50=8.309790999999999 modes={'vk-ts': 2396, 'whole-frame': 4} size=2
+load 3.80 3.70 5.84 275)	40%; discharging; 3:33 rem
+[OpenGL-c-r2] rc=0 wall=439s fps=5.5742911043314445 cpu_p50=167.916791 gpu_p50=None modes=None size=2560x1440
+load 3.73 4.03 5.18 275)	35%; discharging; 1:53 rem
+[Metal-d-r2] rc=0 wall=17s fps=25.255570015313506 cpu_p50=38.450125 gpu_p50=38.44399999070447 modes={'whole-frame': 100} size=3200x1800
+load 3.24 3.90 5.11 275)	35%; discharging; 1:53 rem
+[Vulkan-d-r2] rc=0 wall=27s fps=14.955207689998577 cpu_p50=65.914667 gpu_p50=65.962375 modes={'vk-ts': 96, 'whole-frame': 4} size=3200x1800
+load 3.98 4.01 5.11 275)	34%; discharging; 1:43 rem
+[OpenGL-d-r2] rc=0 wall=432s fps=0.7467324302844344 cpu_p50=1320.548667 gpu_p50=None modes=None size=3200x1800
+load 3.44 3.64 4.47 275)	29%; discharging; 0:45 rem
+[Metal-a-r3] rc=0 wall=7s fps=98.36830212349042 cpu_p50=8.340459 gpu_p50=9.726375006721355 modes={'whole-frame': 300} size=3200x1800
+load 2.98 3.54 4.42 275)	29%; discharging; 0:45 rem
+[Vulkan-a-r3] rc=0 wall=12s fps=57.347518498269686 cpu_p50=17.154084 gpu_p50=17.185582999999998 modes={'vk-ts': 296, 'whole-frame': 4} size=
+load 2.69 3.45 4.38 275)	29%; discharging; 0:45 rem
+[OpenGL-a-r3] rc=0 wall=15s fps=42.358112316010285 cpu_p50=23.541916999999998 gpu_p50=None modes=None size=3200x1800
+load 3.41 3.58 4.41 275)	29%; discharging; 0:46 rem
+[Metal-b-r3] rc=0 wall=8s fps=73.51433547920192 cpu_p50=8.5925 gpu_p50=12.836791676818393 modes={'whole-frame': 300} size=3200x1800
+load 3.34 3.56 4.39 275)	29%; discharging; 0:46 rem
+[Vulkan-b-r3] rc=0 wall=11s fps=63.246436003760245 cpu_p50=15.57025 gpu_p50=15.589416 modes={'vk-ts': 296, 'whole-frame': 4} size=3200x1800
+load 3.38 3.56 4.38 275)	29%; discharging; 0:46 rem
+[OpenGL-b-r3] rc=0 wall=45s fps=14.796378168876767 cpu_p50=66.578084 gpu_p50=None modes=None size=3200x1800
+load 4.42 3.79 4.42 275)	28%; discharging; 0:45 rem
+[Metal-c-r3] rc=0 wall=21s fps=119.99633360494367 cpu_p50=8.3295 gpu_p50=5.813208321342245 modes={'whole-frame': 2400} size=2560x1440
+load 3.99 3.74 4.38 275)	28%; discharging; 0:45 rem
+[Vulkan-c-r3] rc=0 wall=25s fps=101.79115205642361 cpu_p50=9.241125 gpu_p50=9.430791 modes={'vk-ts': 2396, 'whole-frame': 4} size=2560x1440
+load 3.96 3.75 4.37 275)	28%; discharging; 0:49 rem
+[OpenGL-c-r3] rc=0 wall=411s fps=5.969119421085427 cpu_p50=166.280792 gpu_p50=None modes=None size=2560x1440
+load 3.22 3.54 4.02 275)	23%; discharging; 0:38 rem
+[Metal-d-r3] rc=0 wall=18s fps=21.422688839544097 cpu_p50=45.631791 gpu_p50=45.624874997884035 modes={'whole-frame': 100} size=3200x1800
+load 2.67 3.39 3.95 275)	23%; discharging; 0:38 rem
+[Vulkan-d-r3] rc=0 wall=28s fps=14.315821331470195 cpu_p50=69.16304199999999 gpu_p50=69.14375 modes={'vk-ts': 96, 'whole-frame': 4} size=320
+load 2.92 3.39 3.93 275)	23%; discharging; 0:38 rem
+[OpenGL-d-r3] rc=0 wall=382s fps=0.8042236837315753 cpu_p50=1233.663 gpu_p50=None modes=None size=3200x1800
+load 3.11 3.33 3.70 275)	19%; discharging; 0:30 rem

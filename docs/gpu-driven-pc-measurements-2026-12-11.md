@@ -190,3 +190,66 @@ D3D11 and OpenGL were not A/B'd in this job (not asked; they are not converted).
 - **Traps:** `EditorView.json` is rewritten by every run, also by a retry; he_shot keys `SKINTEST/TILEWORLD/PREVIEW/DECALTEST`
   need companions (above); the Write tool cannot create `F:\` root files (use a subfolder); `rd` on a build tree is blocked.
 - **Next steps:** 1. queen ticks steps 2/3 PC parts. 2. Reversed-Z for D3D12/D3D11/GL (they must stay as they are until then).
+
+## Step 19 (2026-12-18, Mac): the three gate findings
+
+Gate of step 2 (run 3851) asked for three fixes. Run 3855 (NN-WS03) ended without a report and left nothing on the
+branch; this section is the Mac part. **Step 19 stays open for NN-WS03** (items marked PC below).
+
+1. **Wait for the scene (finding 1).** `he_perf_capture.py --expect-total N` (commit 99bb4a749): every captured frame
+   must count N objects, otherwise the run is thrown away and repeated with twice the warmup (`--retries`). Checked:
+   scene d with `--warmup 20` was rejected three times (total 0..100000), then captured complete. All 27 editor runs
+   below hit their total (1024 / 3000 / 100000) at warmup 300.
+2. **VRAM (finding 2).** Nothing to write: D3D12/D3D11 (d4d484675, DXGI `QueryVideoMemoryInfo`), Vulkan (1aebd4513,
+   `VK_EXT_memory_budget`) and GL (65866b1ff, `NVX_gpu_memory_info`) fill `vramUsedMB/vramBudgetMB` since step 20.
+   On the Mac Metal and Vulkan/MoltenVK report values (table); Apple GL 4.1 has no NVX query and stays 0 (and has no
+   GPU timer either). **PC:** confirm non-zero values on D3D12, D3D11, Vulkan and GL 4.6 in the rerun.
+3. **Scene (c) (finding 3).** `gen_reference_world.py --count 100000 --extent 8000 --groups 1000 --lights 64`, split
+   into 256 cells of 512 m (`test_world_scale` "Cell streaming bench", `HE_CELL_BENCH_DIR`), loose game dir by
+   `scripts/perf/make_cell_game_dir.py --cam 0,25,90 --pitch -14`, run through `he_perf_capture.py --editor
+   <dir>/HorizonGame --set GameBackend=<rhi>` (no `--project`) with `HE_GAME_CAMTRAVEL=3000 HE_GAME_CAMTRAVEL_DT=0.0166667`:
+   the camera goes 3 km along +X and back, clocked per frame, so every backend and rep draws the same positions;
+   `--warmup 60 --frames 2400` is one whole period. Frame looked at (cubes to the horizon); the log shows cells loading
+   and unloading (18 loaded / 8 unloaded at 5 s). Built-in cube/sphere only, like the PC's Test project.
+
+### Repeatability on the Mac (M5, hidden window like the PC, 3200x1800, sky time 10, step-2 camera 0,25,90)
+
+Three interleaved passes (rep x scene x backend), p50 ms per frame r1 / r2 / r3, spread = (max-min)/median.
+Load average 2.6-3.4 during the runs, **on battery** (53 % down to 19 %). Raw: `docs/perf-audit/raw-gpu-driven-mac-step19/`.
+
+| Scene | Backend | GPU ms r1 / r2 / r3 | spread | CPU ms r1 / r2 / r3 | spread | VRAM MB |
+|---|---|---|---|---|---|---|
+| a | Metal | 8.07 / 7.50 / 9.73 | 28 % | 8.39 / 8.19 / 8.34 (120 Hz cap) | 2 % | 1376-1465 |
+| a | Vulkan | 13.66 / 16.52 / 17.19 | 21 % | same as GPU | 22 % | 2697 |
+| a | GL 4.1 | - | - | 18.61 / 23.74 / 23.54 | 22 % | - |
+| b | Metal | 7.91 / 10.24 / 12.84 | 48 % | 8.26 / 8.44 / 8.59 (cap) | 4 % | 1120-1166 |
+| b | Vulkan | 10.40 / 14.58 / 15.59 | 36 % | same | 35 % | 3044 |
+| b | GL 4.1 | - | - | 64.07 / 65.15 / 66.58 | 4 % | - |
+| c | Metal | 6.27 / 6.25 / 5.81 | 7 % | 8.29 / 8.34 / 8.33 (cap) | 1 % | 510-525 |
+| c | Vulkan | 6.77 / 8.31 / 9.43 | 32 % | 8.19 / 8.58 / 9.24 | 12 % | 948-962 |
+| c | GL 4.1 | - | - | 158.9 / 167.9 / 166.3 | 5 % | - |
+| d | Metal | 36.84 / 38.44 / 45.62 | 23 % | same as GPU | 23 % | 1515 |
+| d | Vulkan | 56.43 / 65.96 / 69.14 | 19 % | same | 19 % | 4442 |
+| d | GL 4.1 | - | - | 1252.8 / 1320.6 / 1233.7 | 7 % | - |
+
+Reading: the half-loaded runs are gone (every frame at its total), but the 5 % rule is **not met on the Mac either**,
+and here the cause is visible: in the GPU-bound cells the time grows r1 < r2 < r3 almost everywhere, i.e. the machine
+throttles as it heats on battery, not random noise. Within one rep the backends ran back to back, so per-rep ratios
+(Vulkan / Metal on d: 1.53, 1.72, 1.52) hold better than the absolute numbers. Metal's CPU column sits at the hidden
+window's 120 Hz pacing (`Metal::NextDrawable` waits); a visible window paces it at 60 Hz even with vsync off (first
+pass thrown away for that). Scene c's total differs slightly per backend (6584-7394): cells arrive in wall-clock time.
+GL 4.1 draws every object on the CPU path (d: 1.25 s per frame).
+
+**Decision needed (queen / Connor):** the done-when "two runs < 5 %" is not reachable on either machine as written.
+Proposed rule: 3+ interleaved reps on mains power, report per-rep paired deltas between configurations plus the
+spread. Not ticked on this proposal (gate rule 6).
+
+### Handoff (step 19)
+
+- **Verified (Mac):** `--expect-total` retry (forced short warmup), scene c builds and streams (frame + log), VRAM on
+  Metal/Vulkan, 36 runs complete (`raw-gpu-driven-mac-step19/runs.csv`).
+- **Not verified:** anything on Windows; run 3855's own work (NN-WS03, not visible from here).
+- **Next steps, PC (NN-WS03), in order:** 1. pull 99bb4a749; rerun scenes a/b/d with `--expect-total` (1024 / 3000 /
+  100000) and the hidden window, 3 interleaved reps x D3D12 / D3D11 / Vulkan / GL, paired deltas. 2. Check
+  `vramUsedMB` is non-zero in those summaries on all four. 3. Scene c as above on all four (the game needs
+  `--set GameBackend=<rhi>`). 4. Queen decides the acceptance rule; then tick step 19.
