@@ -3561,13 +3561,16 @@ void GameApplication::OnRender(float deltaTime)
 	// HE_GAME_CAMTRAVEL=<metres>: a witness trip — the scene camera goes that far along +X and back (a 40 s period),
 	// so cells stream out and in again with nobody at the controls; the GPU memory is logged every 5 s.
 	static const float s_camTravel = [] { const char* e = std::getenv("HE_GAME_CAMTRAVEL"); return e ? float(std::atof(e)) : 0.0f; }();
+	// HE_GAME_CAMTRAVEL_DT=<s>: the trip's clock steps that much per frame instead of by the frame time, so every backend
+	// and every rep draws the same camera positions frame for frame (paired perf runs, scene c of topic 384).
+	static const double s_camTravelDt = [] { const char* e = std::getenv("HE_GAME_CAMTRAVEL_DT"); return e ? std::atof(e) : 0.0; }();
 	if (s_camTravel > 0.0f && m_world && !m_appMode)
 		for (auto e : m_world->registry().view<TransformComponent, CameraComponent>())
 		{
 			auto& tc = m_world->registry().get<TransformComponent>(e);
 			if (m_camTravel.cam != e)
 				m_camTravel = {e, 0.0f, 0.0, -1};
-			m_camTravel.t += deltaTime;
+			m_camTravel.t += s_camTravelDt > 0.0 ? s_camTravelDt : double(deltaTime);
 			// Moved by the step, not set: a floating origin may have moved the camera back since the last frame.
 			const float offset = s_camTravel * float(0.5 - 0.5 * std::cos(m_camTravel.t * 6.283185307 / 40.0));
 			tc.position.x += offset - m_camTravel.offset;

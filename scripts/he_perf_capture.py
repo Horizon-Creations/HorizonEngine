@@ -8,7 +8,16 @@ waits for the editor to leave on its own and summarises the dump.
 
   python3 scripts/he_perf_capture.py --project /tmp/pa1/proj/Test/Test.heproj \
       --label base-vsyncoff --out docs/perf-audit/raw [--detailed] [--vsync keep] \
-      [--no-counters] [--set SSAOEnabled=false --set RenderScale=0.5] [--scene variant.hescene]
+      [--no-counters] [--set SSAOEnabled=false --set RenderScale=0.5] [--scene variant.hescene] [--expect-total N]
+
+--expect-total N (Thema 384 step 19): the scene loads in wall-clock time, not in frames, so a fixed
+warmup can capture a half-loaded scene. Every captured frame must then report N objects (the
+profiler's 'total'); a run that does not is thrown away and repeated with twice the warmup
+(--retries times), so a fast backend still measures the whole scene.
+
+A game instead of the editor: --editor <game dir>/HorizonGame without --project (and without
+--scene/--cam). The backend then goes through --set GameBackend=Vulkan; the game finds its
+scene through its own project.hcfg (scripts/perf/make_cell_game_dir.py builds one).
 
 --scene copies the given scene over the project's startup scene first (keep a
 pristine copy of the original yourself). --no-counters turns Metal's per-encoder
@@ -77,7 +86,7 @@ def parse_val(s):
         return s
 
 
-def write_config(cfg_dir: Path, project: Path, sets, cam, rhi="Metal"):
+def write_config(cfg_dir: Path, project, sets, cam, rhi="Metal"):
     cfg_dir.mkdir(parents=True, exist_ok=True)
     custom = {}
     if cam:
@@ -89,10 +98,10 @@ def write_config(cfg_dir: Path, project: Path, sets, cam, rhi="Metal"):
         custom[k] = parse_val(v)
     cfg = {
         "CustomConfig": [{"Key": k, "Value": v} for k, v in sorted(custom.items())],
-        "KnownProjects": [str(project)],
-        "LastProjectPath": str(project),
         "RHI": RHI[rhi],
     }
+    if project:
+        cfg.update({"KnownProjects": [str(project)], "LastProjectPath": str(project)})
     (cfg_dir / "config.json").write_text(json.dumps(cfg, indent=4), encoding="utf-8")
 
 
@@ -202,70 +211,13 @@ def append_csv(path: Path, summ):
         w.writerows(rows)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--project", required=True)
-    ap.add_argument("--label", required=True)
-    ap.add_argument("--out", default=str(REPO / "docs" / "perf-audit" / "raw"))
-    ap.add_argument("--cfgdir", default=os.path.join(tempfile.gettempdir(), "he_perf_cfg"))
-    ap.add_argument("--rhi", default="Metal", choices=sorted(RHI))
-    ap.add_argument("--scene", help="scene file copied over the project's startup scene")
-    ap.add_argument("--set", action="append", default=[], help="CustomConfig KEY=VALUE")
-    ap.add_argument("--cam", help="x,y,z,yawRad,pitchRad editor camera")
-    ap.add_argument("--warmup", type=int, default=300)
-    ap.add_argument("--frames", type=int, default=600)
-    ap.add_argument("--detailed", action="store_true")
-    ap.add_argument("--no-counters", action="store_true",
-                    help="no per-encoder GPU counter sampling (whole-frame GPU time only)")
-    ap.add_argument("--vsync", default="off", choices=["off", "keep"])
-    ap.add_argument("--timeout", type=float, default=600)
-    ap.add_argument("--env", action="append", default=[], help="extra KEY=VALUE env")
-    ap.add_argument("--editor", default=str(EDITOR),
-                    help="editor binary (default: this tree's deploy); a copied deploy "
-                         "dir lets two builds be measured A/B without redeploying")
-    a = ap.parse_args()
-    editor = Path(a.editor).resolve()
-    dumps = editor.parent / "dumps"
-
-    project = Path(a.project).resolve()
-    if a.scene:
-        heproj = json.loads(project.read_text(encoding="utf-8", errors="replace"))
-        dst = project.parent / heproj["startupScene"]
-        shutil.copyfile(a.scene, dst)
-    write_config(Path(a.cfgdir), project, a.set, a.cam, a.rhi)
-    if a.cam:
-        # The editor restores the project's own Saved/EditorView.json over the config.json view (since 2026-11-26):
-        # without this, --cam was silently ignored for any project that had been opened once.
-        x, y, z, yaw, pitch = (float(v) for v in a.cam.split(","))
-        (project.parent / "Saved").mkdir(exist_ok=True)
-        (project.parent / "Saved" / "EditorView.json").write_text(json.dumps(
-            {"ortho": False, "pitch": pitch, "pivot": 8.7, "position": [x, y, z], "yaw": yaw}), encoding="utf-8")
-
-    env = dict(os.environ)
-    env.update({
-        "HE_CONFIG_DIR": a.cfgdir,
-        "HE_PROFILE_CAPTURE": str(a.frames),
-        "HE_PROFILE_WARMUP": str(a.warmup),
-        "HE_PROFILE_DETAILED": "1" if a.detailed else "0",
-        "HE_PROFILE_COUNTERS": "0" if a.no_counters else "1",
-        "HE_PROFILE_VSYNC": a.vsync,
-        "HE_PROFILE_NOTE": a.label,
-    })
-    if WINDOWS:
-        env.setdefault("HE_COLLAB_OFFLINE", "1")
-        env.setdefault("HE_NET_LOOPBACK_ONLY", "1")
-    for kv in a.env:
-        k, v = kv.split("=", 1)
-        env[k] = v
-
-    dumps.mkdir(parents=True, exist_ok=True)
+def run_once(editor: Path, env, dumps: Path, a):
+    """One editor/game start: returns (rc, wall seconds, rss samples in KiB, the new dump)."""
     before = set(dumps.glob("profile_*.json"))
-    log = editor.parent / "HorizonEngine.log"
     t0 = time.time()
     proc = subprocess.Popen([str(editor)], cwd=str(editor.parent), env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # Resident memory of the editor, sampled once a second while it runs (the
-    # profiler's vram fields stay 0 on Metal, so this is the memory number).
+    # Resident memory of the process, sampled once a second while it runs (next to the renderer's own VRAM counters).
     rss_kb = []
     while True:
         try:
@@ -284,11 +236,93 @@ def main():
     if not new:
         print(f"[{a.label}] no dump written (rc={rc}, {wall:.0f}s)", file=sys.stderr)
         sys.exit(3)
+    return rc, wall, rss_kb, new[-1]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--project", help="the .heproj the editor opens (omit for a game executable)")
+    ap.add_argument("--label", required=True)
+    ap.add_argument("--out", default=str(REPO / "docs" / "perf-audit" / "raw"))
+    ap.add_argument("--cfgdir", default=os.path.join(tempfile.gettempdir(), "he_perf_cfg"))
+    ap.add_argument("--rhi", default="Metal", choices=sorted(RHI))
+    ap.add_argument("--scene", help="scene file copied over the project's startup scene")
+    ap.add_argument("--set", action="append", default=[], help="CustomConfig KEY=VALUE")
+    ap.add_argument("--cam", help="x,y,z,yawRad,pitchRad editor camera")
+    ap.add_argument("--warmup", type=int, default=300)
+    ap.add_argument("--expect-total", type=int, help="every captured frame must count this many objects")
+    ap.add_argument("--retries", type=int, default=3, help="reruns with doubled warmup when --expect-total fails")
+    ap.add_argument("--frames", type=int, default=600)
+    ap.add_argument("--detailed", action="store_true")
+    ap.add_argument("--no-counters", action="store_true",
+                    help="no per-encoder GPU counter sampling (whole-frame GPU time only)")
+    ap.add_argument("--vsync", default="off", choices=["off", "keep"])
+    ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--env", action="append", default=[], help="extra KEY=VALUE env")
+    ap.add_argument("--editor", default=str(EDITOR),
+                    help="editor binary (default: this tree's deploy); a copied deploy "
+                         "dir lets two builds be measured A/B without redeploying")
+    a = ap.parse_args()
+    editor = Path(a.editor).resolve()
+    dumps = editor.parent / "dumps"
+
+    project = Path(a.project).resolve() if a.project else None
+    if (a.scene or a.cam) and not project:
+        ap.error("--scene and --cam need --project")
+    if a.scene:
+        heproj = json.loads(project.read_text(encoding="utf-8", errors="replace"))
+        dst = project.parent / heproj["startupScene"]
+        shutil.copyfile(a.scene, dst)
+    write_config(Path(a.cfgdir), project, a.set, a.cam, a.rhi)
+    if a.cam:
+        # The editor restores the project's own Saved/EditorView.json over the config.json view (since 2026-11-26):
+        # without this, --cam was silently ignored for any project that had been opened once.
+        x, y, z, yaw, pitch = (float(v) for v in a.cam.split(","))
+        (project.parent / "Saved").mkdir(exist_ok=True)
+        (project.parent / "Saved" / "EditorView.json").write_text(json.dumps(
+            {"ortho": False, "pitch": pitch, "pivot": 8.7, "position": [x, y, z], "yaw": yaw}), encoding="utf-8")
+
+    env = dict(os.environ)
+    env.update({
+        "HE_CONFIG_DIR": a.cfgdir,
+        "HE_PROFILE_CAPTURE": str(a.frames),
+        "HE_PROFILE_DETAILED": "1" if a.detailed else "0",
+        "HE_PROFILE_COUNTERS": "0" if a.no_counters else "1",
+        "HE_PROFILE_VSYNC": a.vsync,
+        "HE_PROFILE_NOTE": a.label,
+    })
+    if WINDOWS:
+        env.setdefault("HE_COLLAB_OFFLINE", "1")
+        env.setdefault("HE_NET_LOOPBACK_ONLY", "1")
+    for kv in a.env:
+        k, v = kv.split("=", 1)
+        env[k] = v
+
+    dumps.mkdir(parents=True, exist_ok=True)
+    log = editor.parent / "HorizonEngine.log"
+    warmup = a.warmup
+    for attempt in range(a.retries + 1):
+        env["HE_PROFILE_WARMUP"] = str(warmup)
+        rc, wall, rss_kb, dump = run_once(editor, env, dumps, a)
+        if a.expect_total is None:
+            break
+        totals = [f.get("stats", {}).get("total", 0)
+                  for f in json.loads(dump.read_text(encoding="utf-8", errors="replace")).get("frames", [])]
+        if totals and min(totals) == max(totals) == a.expect_total:
+            break
+        print(f"[{a.label}] warmup {warmup}: total {min(totals, default=0)}..{max(totals, default=0)}, "
+              f"expected {a.expect_total}", file=sys.stderr)
+        if attempt == a.retries:
+            print(f"[{a.label}] scene never complete in the capture, giving up", file=sys.stderr)
+            sys.exit(4)
+        warmup *= 2
+    a.warmup = warmup
     outdir = Path(a.out)
     outdir.mkdir(parents=True, exist_ok=True)
     dump_dst = outdir / f"{a.label}.profile.json"
-    shutil.copyfile(new[-1], dump_dst)
-    shutil.copyfile(log, outdir / f"{a.label}.log")
+    shutil.copyfile(dump, dump_dst)
+    if log.exists():
+        shutil.copyfile(log, outdir / f"{a.label}.log")
     summ = summarise(dump_dst)
     if rss_kb:
         summ["rssMB"] = {"max": max(rss_kb) / 1024.0, "last": rss_kb[-1] / 1024.0,
