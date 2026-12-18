@@ -1,0 +1,66 @@
+D3D12-base-151-new-n1: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-151-new-n2: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-151-new-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D12-base-151-old-n: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-151-old-s: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D12-base-160-new-n1: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-160-new-n2: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-160-new-s: rc=0 picture=yes validation=9 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D12-base-160-old-n: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-base-160-old-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D12-post-151-new-n1: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-151-new-n2: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-151-new-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D12-post-151-old-n: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-151-old-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D12-post-160-new-n1: rc=0 picture=yes validation=6 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-160-new-n2: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-160-new-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D12-post-160-old-n: rc=0 picture=yes validation=7 errors=0 cache-pages-after-frame-145=[]
+D3D12-post-160-old-s: rc=0 picture=yes validation=8 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D11-base-151-new-n1: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-151-new-n2: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-151-new-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D11-base-151-old-n: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-151-old-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D11-base-160-new-n1: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-160-new-n2: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-160-new-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D11-base-160-old-n: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-base-160-old-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D11-post-151-new-n1: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-151-new-n2: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-151-new-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D11-post-151-old-n: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-151-old-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+D3D11-post-160-new-n1: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-160-new-n2: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-160-new-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+D3D11-post-160-old-n: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[]
+D3D11-post-160-old-s: rc=0 picture=yes validation=0 errors=0 cache-pages-after-frame-145=[(150, 768), (151, 256)]
+Vulkan-base-151-new-n1: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[]
+Vulkan-base-151-new-n2: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[]
+Vulkan-base-151-new-s: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+Vulkan-base-160-new-n1: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[]
+Vulkan-base-160-new-n2: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[]
+Vulkan-base-160-new-s: rc=0 picture=yes validation=2 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+Vulkan-post-151-new-n1: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[]
+Vulkan-post-151-new-n2: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[]
+Vulkan-post-151-new-s: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+Vulkan-post-160-new-n1: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[]
+Vulkan-post-160-new-n2: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[]
+Vulkan-post-160-new-s: rc=0 picture=yes validation=3 errors=0 cache-pages-after-frame-145=[(150, 256), (151, 256)]
+| backend | case | cap | no-shift x2 (control) | NEW: shift vs no shift | OLD: shift vs no shift | no shift: old vs new |
+|---|---|---|---|---|---|---|
+| D3D12 | base | 151 | 15/2/0/12 | 262/125/8/36 | 118045/33486/130/39 | 118202/33670/128/39 |
+| D3D12 | base | 160 | 47/2/0/13 | 200/113/6/36 | 251/117/6/36 | 9/1/0/11 |
+| D3D12 | post | 151 | 32/0/0/4 | 95/33/0/16 | 139811/43202/15293/136 | 460/0/0/4 |
+| D3D12 | post | 160 | 18/0/0/4 | 377/100/0/28 | 30322/3814/602/57 | 439/0/0/4 |
+| D3D11 | base | 151 | 47/1/0/12 | 249/119/8/36 | 249/121/8/36 | 11/1/0/10 |
+| D3D11 | base | 160 | 23/0/0/6 | 222/112/6/36 | 228/111/6/36 | 25/1/0/13 |
+| D3D11 | post | 151 | 45/0/0/4 | 83/36/0/16 | 139560/43189/15289/136 | 12/0/0/4 |
+| D3D11 | post | 160 | 2/0/0/4 | 286/108/0/28 | 28288/3821/601/57 | 91/0/0/4 |
+| Vulkan | base | 151 | 12654/20/0/16 | 6693/132/8/36 | - | - |
+| Vulkan | base | 160 | 49/1/0/13 | 233/116/6/36 | - | - |
+| Vulkan | post | 151 | 962/0/0/5 | 69/24/0/19 | - | - |
+| Vulkan | post | 160 | 17/0/0/3 | 276/101/2/42 | - | - |

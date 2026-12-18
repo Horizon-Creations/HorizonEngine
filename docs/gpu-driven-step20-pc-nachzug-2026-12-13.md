@@ -36,9 +36,10 @@ off/off and on/on columns are the controls (same switch, two runs); the four off
 
 **Vulkan** (RTX 4070, validation layer): 0 validation errors in 71 runs (logs in `raw/`). Exactly 2 WARN lines per run, always the same:
 "Vertex attribute at location 1 / 2 not consumed by vertex shader" (the shadow and depth pipelines reuse the scene vertex
-input; left as it is). Also clean: `HE_GPU_CULL=1` on all scenes, the cluster LOD witness (`HE_DUMP_CLUSTERTEST=6`,
-`HE_GPU_CULL=1 HE_CLUSTER_LOD=1`, cache off and on, and LOD off: 3 dumps, 0 errors, 2 WARN, the three pictures are equal
-to the pixel), the foliage witness (`HE_DUMP_FOLIAGETEST=20000`, `HE_GPU_CULL=1`, cache off / on: 0 errors, pictures equal).
+input; left as it is). Also clean: `HE_GPU_CULL=1` on all scenes. **Correction (run 2):** this paragraph first said the cluster
+LOD and foliage witnesses (`dump.py`, `HE_DUMP_CLUSTERTEST=6` / `HE_DUMP_FOLIAGETEST=20000`) were "equal to the pixel". They were,
+but `dump.py` renders one frame in a short run and never engages the GPU-driven path (identical pictures even for
+`HE_DUMP_VIEWMODE=clusters`), so that equality proved nothing. The real witnesses are in "Run 2" below (`clu.py`).
 
 | scene | case | gpu cull | off/off | on/on | off/on (4 pairs) |
 |---|---|---|---|---|---|
@@ -137,13 +138,61 @@ the cache off: no gain, +0.1 ms for the bookkeeping. D3D12, D3D11 and Vulkan sho
 440 / 11242 (D3D11 d), 549 / 11242 (Vulkan d, was there), 2271 / 12282 (GL a: `GL_NVX_gpu_memory_info`, the whole GPU's use, not
 the process's, and the card's VRAM instead of an OS budget). Only NVIDIA exposes it on GL; elsewhere GL stays 0 / 0.
 
+## Run 2 (2026-12-18): the tip on Vulkan, floating-origin on D3D, the visibility buffer under validation
+
+**Vulkan at the tip, GPU-driven on by default** (`GpuCullWanted()` is true on Vulkan now): 48 sweep runs (scenes a/b/d x still/fly/spin
+x cache off/on, `HE_GPU_CULL` default and 0), 0 validation errors, the two WARNs above only; cache off vs on pixel-equal
+(0/0/0 in every cell but one: scene a spin had one *empty* off run, the scene had not loaded yet, a harness race that did not
+come back on the re-run); gpu-driven vs `HE_GPU_CULL=0`: scene a 0/0/0, b 0/0/5, d 1/0/15 (px>8 / px>32 / max).
+
+**Cluster / skinned / foliage witnesses, the right way (`clu.py`).** `dump.py` renders one frame in a short run and does not
+engage the GPU-driven path, so run 1's "equal to the pixel" for them was empty. `clu.py` keeps the editor running (`HE_DUMP_PATH`
++ `HE_DUMP_QUIT=0` + `HE_CAPTURE_FRAME=450`); the hook's `img/<label>.dump.bmp` is taken at a fixed frame and is
+deterministic, the later `img/<label>.ppm` is the perf capture's own flying camera (the two ppm pictures of one switch set differ
+by 46 % of the pixels, so never compare those; it is also why the "triangles selected" lines after the hook change from run to
+run, 714 .. 6591). `dump.bmp` A/B, px>2 / >8 / >32 / max:
+
+| pair | result |
+|---|---|
+| cluster LOD run vs run, vs shadow cache off, vs `HE_CLUSTER_STREAM=0` | 0/0/0/0 (controls and A/B) |
+| `HE_GPU_CULL=1 HE_CLUSTER_LOD=0` vs `HE_GPU_CULL=0` | 0/0/0/1: the GPU cull alone is the CPU path |
+| cluster LOD vs LOD off | 1167/134/37/137 of 921600 px: the cut replaces the mesh (silhouettes at distance) |
+| `HE_VISBUFFER=1` vs not; vis run vs run | 1/1/0/10; 0/0/0/0 |
+| skinned clusters run vs run; vs `HE_GPU_CULL=0` | 0/0/0/0; 842/36/20/95 (the cut again) |
+| foliage `HE_DUMP_FOLIAGETEST=20000`: all variants | 0 .. 1 px, **but the picture holds no foliage**: nothing proven |
+
+Validation in all of these (also `HE_CLUSTER_STREAM=0`, `HE_DUMP_VIEWMODE=clusters`, foliage with `HE_FOLIAGE_DAG=1`): 0 errors.
+
+**The visibility buffer (`HE_VISBUFFER=1`, step 13) was not clean on NVIDIA: 47 errors per run, three causes, fixed in
+`VulkanRenderer.cpp`:** (1) `m_vis.rp` / `gbLoadRP` carried `VK_ACCESS_SHADER_READ_BIT` in the first dependency's
+`srcAccessMask` that `m_gbufferRP` lacks; the layers compare dependencies for render-pass compatibility, and the G-buffer
+pipelines run inside `gbLoadRP` (:13219); (2) the ID image (RG32Uint) was bound with the linear `m_albedoSampler`, and a format
+without `FILTER_LINEAR` must not be sampled with one: it uses the point sampler `m_gbSampler` now (:17895; the shaders `texelFetch`);
+(3) `gl_PrimitiveID` in `vis_id.frag` is SPIR-V `Capability Geometry`: `geometryShader` is enabled where the device has it
+(:2648; no geometry stage is used, MoltenVK lacks the feature and is unchanged). After the fix: 2 WARN, 0 errors, pictures
+unchanged (above). Not exercised: a graph material's resolve (`visibilitySource`), skinned meshes (the vis resolves static
+slots only; the skinned run logs no "visibility buffer on").
+
+**D3D12 / D3D11 floating origin** (`1eabac133`; the Mac and Vulkan renderers had it, the two D3D ones did not). A shift
+(`HE_GAME_SHIFT_AT=<frame>` in the exported game) jumped the sky, the shadow cache and the TAA / motion blur / SSR / GI / fog history.
+Fix: `HE::ReprojectionOrigin::rebase(...)` after the walk (`m_reprojOrigin`), `SkyFrameInputs::worldOrigin`, `ShadowPageCache::begin(..., origin)`
+and `cameraMoved` that does not count the shift. Witness (`shift.py`, `shift_all.py`, `shift_table.md`; capture 151 / 160, case
+"post" = TAA + motion blur + SSR): picture shift vs no shift, px>2 / >8 / >32 / max, OLD runtime vs NEW:
+D3D12 139811/43202/15293/136 -> 95/33/0/16 (frame 151), 30322/3814/602/57 -> 377/100/0/28 (160); D3D11 139560/43189/15289/136 -> 83/36/0/16,
+28288/3821/601/57 -> 286/108/0/28; without post effects (case "base") old = new (the control no-shift pair is 15..47 px >2). Vulkan new
+is 69/24/0/19 and 276/101/2/42. The remaining ~100 px >8 are the new frame's own TAA convergence. `he_tests`: 6957 cases pass, 0 fail
+(run at `1eabac133`, before the Vulkan fixes above).
+
 ## Not done / not verified
 
-- Foliage-cluster paths (a foliage layer whose mesh has a cluster DAG): the foliage witness sphere has none, so only the GPU foliage
-  cull ran under validation; no DAG foliage on Windows yet.
-- Item 3 of the step: GPU foliage cull, foliage cluster path, skinned clusters, cluster LOD (ExecuteIndirect with a GPU count) on
-  D3D12 / D3D11 / GL 4.5; GpuSceneMirror upload on D3D12 / D3D11 / GL 4.3+ (pattern `VulkanRenderer::uploadGpuScene`);
-  scene d on the Präsi palette; Vulkan on the Radeon iGPU (`VK_ERROR_FRAGMENTATION` at start).
+- Foliage-cluster paths (a foliage layer whose mesh has a cluster DAG): the foliage hook's picture holds no foliage and no DAG
+  mesh exists on Windows, so only validation was proven there (0 errors with `HE_GPU_CULL=1`, `HE_FOLIAGE_DAG=1`).
+- **Item 2 of the step, `GpuSceneMirror` upload and everything GPU-driven on D3D12 / D3D11 / GL 4.3+: not started.** Those
+  backends have no GpuScene, geometry pool, compute cull, indirect draws or cluster select at all; `uploadGpuScene`'s
+  pattern is the last 5 % of a 10-piece port (geometry pool, scene upload, `inst_cull`, camera / shadow buckets, ExecuteIndirect /
+  `glMultiDrawElementsIndirect`, cluster select + streaming, foliage, skinned clusters). Scene d on the PC is measured on
+  Vulkan only (Mac numbers in the step 18 doc). Needs the queen's split into steps (question open).
+- Vulkan on the Radeon iGPU (`VK_ERROR_FRAGMENTATION` at start), D3D12 / GL on the iGPU; scene d on the Präsi palette.
 - D3D11 with rects (needs a depth-writing copy pass or a debug layer to find out what the runtime did).
 - Vulkan on the AMD iGPU, D3D12 / GL on the iGPU: not run. VRAM numbers on GL.
 - The extractor's anchored cascade depth range (`RenderExtractor.cpp`) needed no change: D3D/GL use the same GL-clip matrices
@@ -155,21 +204,25 @@ the process's, and the card's VRAM instead of an OS budget). Only NVIDIA exposes
 
 `docs/perf-audit/raw-gpu-driven-step20/`: `ab.py` (one editor run through `scripts/he_perf_capture.py`; `--perf` = no validation
 layer, `--cap` / `--stop` / `--warmup` / `--tag` / `--env`), `sweep.py` + `abtable.py` + `ppmdiff.py` (picture A/B),
-`perf.py run|table` (paired reps), `dump.py` (the `HE_DUMP_*` witnesses), `perf_before_hash_fix.md`, `perf_after_fix_*.md`,
-`ab_after_tracking.md`, `results.csv`, `dump_results.csv`, `raw/*perf*.summary.json` (the perf runs). Not committed: `*.log` (git-ignored:
+`perf.py run|table` (paired reps), `dump.py` (the `HE_DUMP_*` witnesses, one frame, does NOT engage the GPU-driven path), `clu.py`
+(run 2: the same hooks inside a long editor run, `img/<label>.dump.bmp` is the picture to compare), `shift.py` + `shift_all.py` +
+`shift_table.md` (floating-origin witness on the exported game), `perf_before_hash_fix.md`, `perf_after_fix_*.md`,
+`ab_after_tracking.md`, `results.csv`, `dump_results.csv`, `raw/*perf*.summary.json`, `raw/u_*.summary.json` (the perf and run-2 runs). Not committed: `*.log` (git-ignored:
 the sweep / chain logs and `raw/*.log`, the validation and debug-layer counts come from them; attached to topic 384 as
 `step20_logs.zip`), the pictures (`img/`, 380 MB of PPM) and `raw/*.profile.json` (1.1 GB).
 
 ## Handoff
 
 - **Topic / step:** 384, step 20 (PC catch-up) — **partial**, step stays open
-- **Branch / commit:** `claude/project-thread-m36wtj` @ the tip of the branch (code: 65866b1ff; pushed: yes); earlier: d4d484675 (cache on D3D12/D3D11/GL 4.3+), f7405211e (step-16 MSVC fixes)
-- **Done:** step-15 shadow cache runs on every Windows backend (Vulkan validated with the layer on, D3D12 new, D3D11 new in whole-layer mode, GL 4.3+ with `glCopyImageSubData`), pictures equal to the cache-off path; the cache's CPU tracking (20 ms at 100k casters, shared by all backends) cut to 2.9 ms; VRAM stats on D3D12/D3D11/GL.
-- **Files touched:** `HorizonRendering/ShadowCache.{h,cpp}` (`keptMove`, `forEachView`, `finish(bool)`, `trackObjects` + `mixv`:132); `D3D12Renderer.cpp` (`shadowTransition`:1619, `copyShadowRect`:1633, `createShadowArray`:1722, shadow pass ~14850); `D3D11Renderer.cpp` (`createShadowArray`:1686, shadow pass ~8930); `OpenGLRenderer.cpp` (`CopyShadowRect`:13004, cache block ~13030, VRAM ~16946); `VulkanRenderer.cpp` (uses `keptMove`/`forEachView`); `ClusterArena.h`, `test_cluster_build.cpp` (MSVC); `tests/test_shadow_cache.cpp`.
+- **Branch / commit:** `claude/project-thread-m36wtj` @ the tip of the branch (run 2: `1eabac133` D3D floating origin, then the Vulkan visibility-buffer fix; pushed: see the Hive post); run 1: 65866b1ff, d4d484675 (cache on D3D12/D3D11/GL 4.3+), f7405211e (step-16 MSVC fixes)
+- **Done (run 2):** D3D12 / D3D11 floating-origin shift (sky, shadow cache, TAA/MB/SSR/GI/fog history: 139.8k -> ~90 px >2 in the witness); Vulkan at the tip with GPU-driven on by default, 48 runs 0 validation errors; cluster LOD / stream / skinned / GPU cull pictures equal where they must be (`clu.py`, table in "Run 2"); `HE_VISBUFFER=1` 47 -> 0 validation errors (3 fixes), picture unchanged; run 1's cluster/foliage "equal" claim corrected (the witness was empty).
+- **Done (run 1):** step-15 shadow cache runs on every Windows backend (Vulkan validated with the layer on, D3D12 new, D3D11 new in whole-layer mode, GL 4.3+ with `glCopyImageSubData`), pictures equal to the cache-off path; the cache's CPU tracking (20 ms at 100k casters, shared by all backends) cut to 2.9 ms; VRAM stats on D3D12/D3D11/GL.
+- **Files touched:** `HorizonRendering/ShadowCache.{h,cpp}` (`keptMove`, `forEachView`, `finish(bool)`, `trackObjects` + `mixv`:132); `D3D12Renderer.cpp` (`shadowTransition`:1619, `copyShadowRect`:1633, `createShadowArray`:1722, shadow pass ~14850); `D3D11Renderer.cpp` (`createShadowArray`:1686, shadow pass ~8930); `OpenGLRenderer.cpp` (`CopyShadowRect`:13004, cache block ~13030, VRAM ~16946); `VulkanRenderer.cpp` (uses `keptMove`/`forEachView`; run 2: `geometryShader` :2648, vis pass dependency :13219, vis ID sampler :17895); `D3D12Renderer.cpp` / `D3D11Renderer.cpp` (run 2: `m_reprojOrigin.rebase` after `m_extractor.extract`, `skyIn.worldOrigin`, `shadowCache.begin(..., origin)`); `ClusterArena.h`, `test_cluster_build.cpp` (MSVC); `tests/test_shadow_cache.cpp`.
 - **Verified:** he_tests `*test_shadow_cache.cpp` 10 cases / 106 assertions pass (after the tracking rewrite); Vulkan 71 runs 0 validation errors (2 benign WARN each); D3D12 debug layer no error; picture A/B (off/off, on/on controls + 4 off/on pairs per cell) scenes a/b/d x still/fly/spin: Vulkan, D3D12, D3D11 <= 1 px over 8/255 (D3D12 scene a fly max 8), GL scenes a, b exact; after the tracking rewrite scene b only (`ab_after_tracking.md`): D3D12 and Vulkan fly + spin, GL fly, every cell 0/0/0 incl. controls, 0 validation errors; paired perf reps (3 each, interleaved) in the "Measured" section.
-- **Not verified:** Metal (not buildable here; Metal keeps its own copy of the arithmetic); GL scene d and GL 4.1 / macOS (untouched); GL/D3D/Vulkan on the Radeon iGPU; the foliage-cluster path with a DAG mesh (the witness sphere has none); cache win on D3D12/D3D11/Vulkan (no scene with an expensive shadow pass on this machine; Präsi palette missing); Windows CI (dispatched after the push, not waited for; the run link is in the Hive post).
-- **Decisions taken:** D3D11 draws a cascade whole or keeps it (`finish(false)`): its box-copy path gave wrong pictures in fly and the cause was not isolated (no engine D3D11 debug layer); `trackObjects` rewritten in shared code because the PC reps showed a 4x frame-time loss (CPU 8.5 -> 29 ms on scene d), not a Windows-only bug, semantics unchanged (marks the same boxes, new test); VRAM on GL = whole GPU via `GL_NVX_gpu_memory_info` (NVIDIA only).
+- **Verified (run 2):** floating-origin witness on the exported D3D12 / D3D11 / Vulkan game, old vs new runtime (`shift_table.md`); `he_tests` 6957 cases pass, 0 fail (at `1eabac133`); vis runs 2 x `HE_VISBUFFER=1` + control, 2 WARN, 0 errors, `dump.bmp` 1 px >2 (max 10) off the non-vis picture.
+- **Not verified:** **item 2 (GpuSceneMirror / GPU-driven path on D3D12, D3D11, GL: nothing built, see "Not done")**; `he_tests` after the Vulkan fixes (renderer-only change, not re-run), the Windows CI of the new tip; a graph material's vis resolve; foliage pictures (the hook's scene holds no foliage); Metal (not buildable here; Metal keeps its own copy of the arithmetic); GL scene d and GL 4.1 / macOS (untouched); GL/D3D/Vulkan on the Radeon iGPU; the foliage-cluster path with a DAG mesh (none exists here); cache win on D3D12/D3D11/Vulkan (no scene with an expensive shadow pass on this machine; Präsi palette missing); Windows CI (dispatched after the push, not waited for; the run link is in the Hive post).
+- **Decisions taken:** D3D11 draws a cascade whole or keeps it (`finish(false)`): its box-copy path gave wrong pictures in fly and the cause was not isolated (no engine D3D11 debug layer); `trackObjects` rewritten in shared code because the PC reps showed a 4x frame-time loss (CPU 8.5 -> 29 ms on scene d), not a Windows-only bug, semantics unchanged (marks the same boxes, new test); VRAM on GL = whole GPU via `GL_NVX_gpu_memory_info` (NVIDIA only); the vis ID image is sampled with the point sampler and `geometryShader` is requested whenever the device has it (the layer demands it for `gl_PrimitiveID`); D3D floating origin reuses `HE::ReprojectionOrigin` instead of per-backend maths.
 - **Decisions suggested, not taken:** on a cheap-shadow scene the cache is a small net loss (scene d D3D12: frame 8.5 -> 11.3 ms CPU, GPU -0.7 .. +0.7): a runtime switch from the last `Shadow` GPU time against ~29 ns x casters of tracking; or dirty flags from the ECS instead of hashing every caster. Fix the two Vulkan WARNs (vertex attributes 1 and 2 not consumed by the depth pipelines) separately.
-- **Pending (item 3 of the order, all open):** GPU foliage cull + foliage cluster path, skinned clusters, cluster LOD with an ExecuteIndirect count, `GpuSceneMirror` upload (pattern `VulkanRenderer::uploadGpuScene`) on D3D12 / D3D11 / GL 4.3+; Präsi palette on Windows; Vulkan on the Radeon iGPU (`VK_ERROR_FRAGMENTATION`); D3D11 rect copies; step 16's Windows test failure ("streamed pages under a small budget ... settle", `test_cluster_build.cpp:378`).
-- **Traps:** a change to `ShadowCache.h` recompiles all five renderers (~4 min with `-j8`); perf captures must run without `HE_GPU_DEBUG` (any value, even 0, turns the layer on and distorts the timings), `ab.py --perf` does that; a fast backend loads the scene late in frames (`--warmup 1500`, `--stop 520` on GL); `ab.py`'s deploy is `F:\hw384t\deploy\Editor`, rebuilding overwrites it mid-run; never `Copy-Item` a saved .cpp back (keeps its mtime, ninja skips it).
-- **Next steps:** 1. decide the cheap-shadow switch (`ShadowPageCache` or the renderers' `cacheOn`), measure on Präsi if available. 2. `GpuSceneMirror` upload on D3D12 (needs the structured buffer + `uploadGpuScene` equivalent), then cluster select + ExecuteIndirect. 3. D3D11 rect path with a depth-writing copy pass. 4. Re-run `perf.py` after any change to `trackObjects`/`mixv` (the `D3D12::ShadowCache` scope must stay ~3 ms at 100k).
+- **Pending (all open, too big for one step: the queen should split it):** the GPU-driven path on D3D12 / D3D11 / GL 4.3+ (`GpuSceneMirror` upload after `VulkanRenderer::uploadGpuScene`, geometry pool, `inst_cull`, camera / shadow buckets, ExecuteIndirect / `glMultiDrawElementsIndirect`, cluster select + streaming, GPU foliage cull + cluster path, skinned clusters) and scene d measured on it; Präsi palette on Windows; Vulkan on the Radeon iGPU (`VK_ERROR_FRAGMENTATION`); D3D11 rect copies; step 16's Windows test failure ("streamed pages under a small budget ... settle", `test_cluster_build.cpp:378`).
+- **Traps:** a change to `ShadowCache.h` recompiles all five renderers (~4 min with `-j8`); perf captures must run without `HE_GPU_DEBUG` (any value, even 0, turns the layer on and distorts the timings), `ab.py --perf` does that; a fast backend loads the scene late in frames (`--warmup 1500`, `--stop 520` on GL); `ab.py`'s deploy is `F:\hw384t\deploy\Editor`, rebuilding overwrites it mid-run; never `Copy-Item` a saved .cpp back (keeps its mtime, ninja skips it). Run 2: the exported game on D3D12 / Vulkan hangs at exit (zombie `FgWitness.exe`, ignores kill) while Streamline / DLSS / FSR / XeSS DLLs sit next to it: export without them or use D3D11 (`shift.py` uses `exp_nosl` copies and a 60 s timeout); `dump.py` pictures prove nothing for the GPU-driven path, use `clu.py` and its `dump.bmp`; the `.ppm` of a long run follows the capture camera.
+- **Next steps:** 0. the queen splits item 2 (GPU-driven path on D3D12 first: geometry pool + scene upload + `inst_cull` + indirect draws, witness = `HE_GPU_CULL_VERIFY` + picture A/B against the CPU path, then cluster select). 1. decide the cheap-shadow switch (`ShadowPageCache` or the renderers' `cacheOn`), measure on Präsi if available. 2. `GpuSceneMirror` upload on D3D12 (needs the structured buffer + `uploadGpuScene` equivalent), then cluster select + ExecuteIndirect. 3. D3D11 rect path with a depth-writing copy pass. 4. Re-run `perf.py` after any change to `trackObjects`/`mixv` (the `D3D12::ShadowCache` scope must stay ~3 ms at 100k).

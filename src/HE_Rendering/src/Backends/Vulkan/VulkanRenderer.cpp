@@ -2643,6 +2643,9 @@ void VulkanRenderer::createDevice()
         m_drawIndirectFirstInstance = have.drawIndirectFirstInstance == VK_TRUE;
         coreEnable.multiDrawIndirect = have.multiDrawIndirect;   // cluster LOD: a slot's draws over its instances (step 12)
         m_multiDrawIndirect = have.multiDrawIndirect == VK_TRUE;
+        // gl_PrimitiveID in a fragment shader (the visibility ID pass, vis_id.frag) is SPIR-V Capability Geometry: the feature
+        // has to be on for the layer's sake, nothing here uses a geometry stage. MoltenVK does not have it and runs as before.
+        coreEnable.geometryShader = have.geometryShader;
         // ... and its frame generation's read and write storage images without a format.
         coreEnable.shaderStorageImageReadWithoutFormat  = have.shaderStorageImageReadWithoutFormat;
         coreEnable.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
@@ -13213,7 +13216,9 @@ bool VulkanRenderer::ensureVis(uint32_t w, uint32_t h)
         deps[0] = { VK_SUBPASS_EXTERNAL, 0,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | fragTests,
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | fragTests,
-                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                    // = m_gbufferRP's dependency to the bit (a read needs no availability, the stages order it): the validation
+                    // layers compare dependencies for render pass compatibility, and gbLoadRP stands in for m_gbufferRP.
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                         | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, 0 };
         deps[1] = { 0, VK_SUBPASS_EXTERNAL,
@@ -17886,7 +17891,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                     || !uploadGiBuffer(m_vis.targs[f], targs.data(), targs.size() * 4,
                                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT))
                     HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: visibility buffers failed");   // the binds below then find no room
-                const VkDescriptorImageInfo idII{ m_albedoSampler, m_vis.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                // Point: the ID is RG32Uint (no linear filtering on it, and a blended ID is no ID); the shaders texelFetch it.
+                const VkDescriptorImageInfo idII{ m_gbSampler, m_vis.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 const VkDescriptorBufferInfo bi[kVisBindings - 1] = {
                     { S.cmds[f].buf, 0, VK_WHOLE_SIZE }, { S.pool[f].buf, 0, VK_WHOLE_SIZE }, { m_clu.vb.buf, 0, VK_WHOLE_SIZE },
                     { m_cameraGpu.ring[0].out[f].buf, 0, VK_WHOLE_SIZE }, { m_vis.ubo[f].buf, 0, 48 }, { S.ordBuf.buf, 0, VK_WHOLE_SIZE },
