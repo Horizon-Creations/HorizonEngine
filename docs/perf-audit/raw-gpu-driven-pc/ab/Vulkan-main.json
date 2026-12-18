@@ -1,0 +1,171 @@
+[
+ {
+  "name": "section_p0",
+  "kv": "SECTIONTEST=1 PITCH=0",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "decal",
+  "kv": "DECALTEST=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "ssr",
+  "kv": "SSRTEST=1 SSR=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   1
+  ],
+  "missing": []
+ },
+ {
+  "name": "girefl",
+  "kv": "GIREFLTEST=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "fog",
+  "kv": "FOGTEST=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   3,
+   4
+  ],
+  "missing": []
+ },
+ {
+  "name": "water",
+  "kv": "WATERTEST=1",
+  "control": [
+   53244,
+   87
+  ],
+  "after": [
+   19023,
+   20
+  ],
+  "missing": []
+ },
+ {
+  "name": "water_h",
+  "kv": "WATERTEST=1 PITCH=-1 CAMY=2",
+  "control": [
+   268887,
+   66
+  ],
+  "after": [
+   329647,
+   115
+  ],
+  "missing": []
+ },
+ {
+  "name": "ortho",
+  "kv": "SECTIONTEST=1 ORTHO=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   1
+  ],
+  "missing": []
+ },
+ {
+  "name": "motionblur",
+  "kv": "SECTIONTEST=1 MOTIONBLUR=1 MBYAWSTEP=2",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "taa",
+  "kv": "SECTIONTEST=1 AA=3 FRAMES=8",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "skin",
+  "kv": "SKINTEST=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "tileworld",
+  "kv": "TILEWORLD=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ },
+ {
+  "name": "preview",
+  "kv": "PREVIEW=1",
+  "control": [
+   0,
+   0
+  ],
+  "after": [
+   0,
+   0
+  ],
+  "missing": []
+ }
+]

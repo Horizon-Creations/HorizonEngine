@@ -12,6 +12,7 @@
 #include "MeshMaterialSlots.h"      // the material-slot list, shared with the skeletal tab
 #include "AutoLodDialog.h"          // Generate LODs from the Detail levels section
 #include "AutoLod.h"                // merging a mesh's old _LOD<n> files into it
+#include "ClusterBuild.h"           // the Cluster LOD switch builds the DAG here
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/Log.h>
 #include <ContentManager/Assets.h>
@@ -353,6 +354,24 @@ void commitBake(AppContext& ctx, State& st, const MeshBakeSettings& bake)
 		HE_LOG_WARN(Editor, "%s", ("StaticMeshEditor: could not save '" + st.relPath + "'").c_str());
 }
 
+// The Cluster LOD switch: on builds the mesh's cluster DAG into the asset (the renderer then draws the cut it needs
+// per view, as foliage and the gpu-driven path do), off drops it. Saved at once like a slot change.
+void commitClusters(AppContext& ctx, State& st, bool on)
+{
+	if (!ctx.contentManager) return;
+	StaticMeshAsset* mesh = ctx.contentManager->getStaticMeshMutable(st.meshId);
+	if (!mesh) return;
+	mesh->clusters.clear();
+	if (on) mesh->clusters = HE::encodeClusterMesh(ClusterBuild::build(*mesh));
+	if (on && mesh->clusters.empty())
+		HE_LOG_WARN(Editor, "%s", ("StaticMeshEditor: no cluster DAG for '" + st.relPath + "' (no triangles, or UVs repeat too often)").c_str());
+	if (ctx.renderer) ctx.renderer->InvalidateMesh(st.meshId);   // the arenas drop the old DAG
+	if (ctx.contentManager->saveAsset(*mesh))
+		HE_LOG_INFO(Editor, "%s", ("StaticMeshEditor: saved Cluster LOD " + std::string(on ? "on" : "off") + " for '" + st.relPath + "'").c_str());
+	else
+		HE_LOG_WARN(Editor, "%s", ("StaticMeshEditor: could not save '" + st.relPath + "'").c_str());
+}
+
 // The picker for one slot, as the panels draw it. undo = false: the world's undo
 // system snapshots entities, and a mesh asset's slot is not one — the tab's own
 // Session is what Cmd+Z steps through here.
@@ -560,6 +579,14 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 		// ── Detail levels ────────────────────────────────────────────────
 		// Kept inside this asset; the toolbar switches the view between them.
 		ImGui::SeparatorText("Detail levels");
+		{
+			bool clusters = !mesh->clusters.empty();
+			if (EditorWidgets::checkbox("Cluster LOD", &clusters))
+			{
+				commitClusters(ctx, st, clusters);
+				mesh = ctx.contentManager->getStaticMesh(st.meshId);
+			}
+		}
 		if (mesh->lods.empty())
 			EditorWidgets::hint("None. Generate LODs makes simpler versions inside this asset; "
 			                    "every entity that shows the mesh then switches them by distance.");

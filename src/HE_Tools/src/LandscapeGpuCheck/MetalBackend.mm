@@ -1,4 +1,5 @@
 #include "GpuCheck.h"
+#include <HorizonRendering/ClipSpace.h>
 
 #include <Backends/Metal/MetalLandscape.h>
 
@@ -66,7 +67,7 @@ public:
 			rp.depthAttachment.texture = depth;
 			rp.depthAttachment.loadAction = MTLLoadActionClear;
 			rp.depthAttachment.storeAction = MTLStoreActionStore;
-			rp.depthAttachment.clearDepth = 1.0;
+			rp.depthAttachment.clearDepth = 0.0;   // reversed-Z, as the scene pass (MetalLandscape tests GREATER)
 
 			id<MTLCommandBuffer> cb = [m_queue commandBuffer];
 			id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
@@ -100,7 +101,7 @@ public:
 			sh.albedoArray = array ? (__bridge void*)array : nullptr;
 			sh.normalArray = narray ? (__bridge void*)narray : nullptr;
 			sh.maskArray = marray ? (__bridge void*)marray : nullptr;
-			m_landscape.encode((__bridge void*)enc, frame, in.viewProj, sh);
+			m_landscape.encode((__bridge void*)enc, frame, HE::reversedZProjection(in.proj) * in.view, sh);
 			[enc endEncoding];
 			if (storage == MTLStorageModeManaged)
 			{
@@ -133,6 +134,7 @@ public:
 			out.rgba.resize(w * h * 4);
 			for (size_t i = 0; i < w * h * 4; ++i)   // linear HDR to 8 bit, clamped: the same numbers the GL target holds
 				out.rgba[i] = static_cast<uint8_t>(std::lround(std::clamp(halfToFloat(half[i]), 0.0f, 1.0f) * 255.0f));
+			for (float& z : dp) z = gpucheck::glNdcFromReversedZ(in.proj, z);   // back to the GL ndc z the checks read (depthIsNdc)
 			out.depth = std::move(dp);                // Metal's row 0 is already the top
 			const auto& st = m_landscape.stats();
 			out.uploads = st.uploads;

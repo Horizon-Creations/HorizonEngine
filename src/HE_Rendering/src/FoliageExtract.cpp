@@ -720,6 +720,89 @@ namespace
         }
     }
 
+    // ── The GPU store's layers (gpu-driven step 8) ───────────────────────────
+    // What the backend's kernel needs of a layer: its levels and how a plant's screen size is measured.
+    FoliageGpuLayer gpuRecordOf(const LayerPlan& P, const glm::vec3& cam)
+    {
+        const FoliageLayer& fol = *P.fol;
+        FoliageGpuLayer r;
+        r.store          = fol.store;
+        r.pose           = &fol.store->pose;
+        r.local          = &fol.store->local;
+        r.parent         = P.layer.parent;
+        r.entityId       = static_cast<uint32_t>(P.entity);
+        r.castsShadow    = fol.castsShadow;
+        r.contributesAO  = fol.contributesAO;
+        r.levels         = P.L.n;
+        for (int k = 0; k < P.L.n; ++k)
+        {
+            r.mesh[k]     = P.L.lv[k].mesh;
+            r.material[k] = P.L.lv[k].material;
+            r.from[k]     = P.L.lv[k].from;
+            r.density[k]  = P.L.lv[k].density;
+        }
+        r.refScale       = P.L.refScale;
+        r.parentYScale   = parentYScale(P.layer);
+        r.hysteresis     = P.L.hysteresis;
+        r.drawDistanceSq = P.dd2;
+        r.camera         = cam;
+        return r;
+    }
+
+    // A planned GPU layer's jobs: one per bucket in range. A whole bucket keeps its level, a straddler is tested
+    // plant by plant on the GPU, on the plain level of its screen size.
+    void emitGpuJobs(const LayerPlan& P, const glm::vec3& cam, FoliageGpuLayer& r)
+    {
+        const FoliageStore& store = *P.fol->store;
+        const bool casts = P.fol->castsShadow;
+        for (const Whole& w : P.wholes)
+        {
+            const FoliageBucket& b = store.buckets[w.bucket];
+            if (P.mem) P.mem->bucket[w.bucket] = static_cast<uint8_t>(w.level);
+            const uint32_t kept = keptOf(P.L.lv[w.level].density, b.count);
+            t_stats.thinnedInstances += b.count - kept;
+            if (kept == 0) continue;
+            FoliageGpuJob j;
+            j.first = b.first; j.count = b.count;
+            j.level = static_cast<int8_t>(w.level);
+            j.levelMask = static_cast<uint8_t>(1u << w.level);
+            j.keep[w.level] = kept;
+            j.castsShadow = casts && w.nearSq <= P.sd2 * (1.0f + kRangeMargin);
+            j.bounds = clusterBoundsOf(P, b, w.level);
+            r.jobs.push_back(j);
+        }
+        for (const uint32_t bi : P.straddlers)
+        {
+            const FoliageBucket& b = store.buckets[bi];
+            float nearSq, farSq;
+            rangeOf(worldBox(b.localBounds, P.layer.kind, P.layer.parent), cam, nearSq, farSq);
+            FoliageGpuJob j;
+            j.first = b.first; j.count = b.count;
+            j.levelMask = static_cast<uint8_t>((1u << P.L.n) - 1u);
+            for (int k = 0; k < P.L.n; ++k) j.keep[k] = keptOf(P.L.lv[k].density, b.count);
+            // The plants' previous levels: the bucket's (it was whole), or the GPU's own bytes (it was a straddler there).
+            // The CPU reads 0xFD as no level, so a layer that falls back to clusters starts plain.
+            if (P.mem)
+            {
+                const uint8_t was = P.mem->bucket[bi];
+                j.had = was == kMixed ? kUnknown : was;   // kMixed: CPU bytes from before the layer moved, stale
+                P.mem->bucket[bi] = FoliageGpuJob::kFoliageGpuLevels;
+            }
+            j.castsShadow = casts && nearSq <= P.sd2 * (1.0f + kRangeMargin);
+            for (int k = 0; k < P.L.n; ++k)
+            {
+                const HE::AABB kb = clusterBoundsOf(P, b, k);
+                if (!kb.isValid()) { j.bounds = HE::AABB{}; break; }
+                j.bounds.expand(kb.min); j.bounds.expand(kb.max);
+            }
+            ++t_stats.straddlingBuckets;
+            r.jobs.push_back(j);
+        }
+        ++t_stats.gpuLayers;
+        t_stats.gpuJobs += static_cast<uint32_t>(r.jobs.size());
+        for (const FoliageGpuJob& j : r.jobs) t_stats.gpuInstances += j.count;
+    }
+
     // ── Replaying a standing camera's extract ────────────────────────────────
     // Everything the walk of the default mode reads, as raw words (floats by their bits, so only an
     // exactly equal input matches): the camera, and per layer its entity, flags, distances, the
@@ -800,7 +883,7 @@ namespace
                 levels += (k ? "/" : "") + std::to_string(t_stats.levelInstances[k]);
             HE_LOG_INFO(Render, "FoliageExtract: %u layer(s), %u bucket(s) looked at, %u cluster(s) for %llu of "
                                 "%llu instance(s), %u straddling bucket(s) (%llu instance test(s)); "
-                                "per level %s, %llu thinned, %llu held%s",
+                                "per level %s, %llu thinned, %llu held; GPU store: %u layer(s), %u job(s), %llu instance(s)%s",
                         t_stats.layers, t_stats.buckets, t_stats.clusters,
                         static_cast<unsigned long long>(t_stats.clusterInstances),
                         static_cast<unsigned long long>(t_stats.totalInstances),
@@ -808,6 +891,7 @@ namespace
                         levels.empty() ? "-" : levels.c_str(),
                         static_cast<unsigned long long>(t_stats.thinnedInstances),
                         static_cast<unsigned long long>(t_stats.heldInstances),
+                        t_stats.gpuLayers, t_stats.gpuJobs, static_cast<unsigned long long>(t_stats.gpuInstances),
                         mode == FoliageMode::Clusters ? ""
                         : mode == FoliageMode::Ordered ? " [ordered verification mode]"
                                                        : " [clusters OFF: per-instance path]");
@@ -847,6 +931,7 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
     // every cached instance before clusters and now scales with the buckets in range.
     HE_PROFILE_SCOPE_N("ExtractFoliage");
     t_stats = FoliageExtractStats{};
+    out.foliageGpu.clear();   // the incremental walk keeps the world it fills: this frame's records only
 
     const FoliageMode mode = foliageMode();
     const HE::ActiveFilter active(reg);
@@ -858,6 +943,7 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
     // first use, because most frames have no straddler.
     std::shared_ptr<std::vector<glm::mat4>> scratch;
     std::vector<LayerPlan> plans;   // default mode: the layers, emitted together once their straddlers are done
+    std::vector<LayerPlan> gpuPlans;   // the layers the backend draws from its GPU store (RenderWorld::foliageGpu)
     Words key;                      // default mode with a level memory: what the walk reads (see FoliageLodMemory::Replay)
     std::vector<std::weak_ptr<const FoliageStore>> stores;
     if (mode == FoliageMode::Clusters && memory) addCameraToKey(key, cam);
@@ -917,8 +1003,28 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
             const float sd = fol.shadowDistance > 0.0f ? fol.shadowDistance : fol.drawDistance;
             P.sd2     = sd * sd;
 
+            // A layer the backend draws from its GPU store: planned here, its plants never reach the CPU. One it could
+            // draw but has not made ready yet goes the cluster way and is offered as a candidate (a record without jobs).
+            if (mode == FoliageMode::Clusters && out.foliageGpuWanted && store.pose.size() == store.local.size())
+            {
+                if (out.foliageGpuEligible.count(&store)) { gpuPlans.push_back(std::move(P)); continue; }
+                out.foliageGpu.push_back(gpuRecordOf(P, cam));
+            }
             if (mode == FoliageMode::Clusters && memory) addToKey(key, stores, P);
             plans.push_back(std::move(P));
+        }
+    }
+
+    // The GPU layers every time (planning is O(buckets); the replay below covers the cluster layers only).
+    if (!gpuPlans.empty())
+    {
+        HE_PROFILE_SCOPE_N("FoliageGpuJobs");
+        for (LayerPlan& P : gpuPlans)
+        {
+            attachMemory(P, memory);
+            planBuckets(P, cam);
+            out.foliageGpu.push_back(gpuRecordOf(P, cam));
+            emitGpuJobs(P, cam, out.foliageGpu.back());
         }
     }
 
@@ -942,7 +1048,9 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
                 o.instanceBlock += base;
                 out.objects.push_back(std::move(o));
             }
+            const FoliageExtractStats gpu = t_stats;   // the GPU layers were counted above, not recorded
             t_stats = replay->stats;
+            t_stats.gpuLayers = gpu.gpuLayers; t_stats.gpuJobs = gpu.gpuJobs; t_stats.gpuInstances = gpu.gpuInstances;
             t_stats.replayed = true;
             logStats(mode);
             return;

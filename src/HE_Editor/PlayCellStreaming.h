@@ -49,6 +49,7 @@ public:
 	// ICellHost
 	std::function<bool(std::vector<uint8_t>&)> openCellFile(const std::string& path) override;
 	PhysicsWorld* cellPhysics() override { return m_physics ? m_physics() : nullptr; }
+	bool cellAssetPending(const HE::UUID& id) override;
 	void streamCellAssets(HorizonWorld& world, const HE::CancelToken& token,
 	                      const std::vector<uint32_t>& entities) override;
 	void cellApiCtx(HE::impl::Ctx& ctx) override { if (m_apiCtx) m_apiCtx(ctx); }

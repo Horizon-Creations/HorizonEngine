@@ -20,6 +20,9 @@ add_executable(he_tests
     test_scene_serializer.cpp
     test_cook_analysis.cpp
     test_cooked_static.cpp
+    test_extract_delta.cpp
+    test_gpu_scene.cpp
+    test_geometry_pool.cpp
     test_collab_docsync.cpp
     test_scene_entity_ids.cpp
     test_level_script.cpp
@@ -68,6 +71,10 @@ add_executable(he_tests
     test_engine_content_manifest_lock.cpp
     test_game_instance.cpp
     test_culling.cpp
+    # GPU-driven rendering (Thema 384): the capability tier and the RenderObject size baseline.
+    test_gpu_driven_caps.cpp
+    # Reversed-Z on every backend (Thema 384 Schritt 3): the landscape velocity pull, GL's runtime switch, a D3D11 WARP precision witness.
+    test_reversed_z.cpp
     test_world_preview_grid.cpp
     test_light_window_order.cpp
     test_world_preview_backends.cpp
@@ -265,8 +272,12 @@ add_executable(he_tests
     test_impostor.cpp
     # Meshlet culling prototype: build/frustum/cone vs brute force, opt-in foliage probe (Thema 331 S6).
     test_meshlet_cull.cpp
+    # Cluster LOD DAG: offline build, crack-free cuts, chunk round trip (gpu-driven step 11).
+    test_cluster_build.cpp
+    test_shadow_cache.cpp
     # Graph materials (wind) drawn instanced on GL and Metal (Thema 182, 2e).
     test_graph_instancing.cpp
+    test_skin_bounds.cpp
     test_debug_draw.cpp
     # Bloom's 9-tap blur folded into 5 bilinear taps (perf audit B4): CPU replay.
     test_bloom_kernel.cpp
@@ -613,8 +624,11 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiAutoLandscape.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GiInstanceSurface.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderWorld.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GpuScene.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ClusterArena.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrustumCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrameCull.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ShadowCache.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/OcclusionCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderSorter.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ScenePick.cpp

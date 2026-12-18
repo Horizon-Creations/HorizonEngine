@@ -60,6 +60,8 @@ public:
 	// so a cell that went before its meshes arrived does not leave loads behind.
 	virtual void streamCellAssets(HorizonWorld& world, const CancelToken& token,
 	                              const std::vector<uint32_t>& entities) = 0;
+	// Whether a load streamCellAssets started for `id` is still on its way (ContentManager::isLoadPending).
+	virtual bool cellAssetPending(const HE::UUID& id) { (void)id; return false; }
 
 	// The cell is built: its root and every entity the load created, root included.
 	// For what needs the whole cell at once (step 3b: scripts). Default: nothing.
@@ -93,6 +95,12 @@ public:
 	{
 		(void)world; (void)out;
 	}
+
+	// Assets that only cells which went used: nothing left in the world names them (gpu-driven step 5, the mesh
+	// lifecycle). Asked once streaming is quiet (nothing reading or building), so a cell on its way in that needs
+	// them has its entities in the world first. The host unloads them and lets the renderer drop its copies (the
+	// geometry pool range of a mesh). Default: keep them (the editor's Play, whose edited scene shares them).
+	virtual void releaseCellAssets(const std::vector<HE::UUID>& unused) { (void)unused; }
 };
 
 // The players of a multiplayer session as cell anchors, appended to `out`: every
@@ -156,6 +164,9 @@ public:
 	CellStreamer&       streamer() { return m_streamer; }
 	// Cells with a live cancel token, i.e. that started building and have not gone.
 	size_t              cellsWithLoads() const { return m_tokens.size(); }
+	// Built, and every asset its slices asked for has arrived (or is not coming): its entities draw now. Until then
+	// an HLOD proxy keeps standing in, since an entity whose mesh is still loading draws nothing (RenderExtractor).
+	bool                cellDrawReady(int x, int z);
 	// What the session keeps of the cells that went (tombstones, SaveState): kept
 	// across unloads and loads, dropped with the session — by clear(), reset(), and a
 	// start over for another manifest or world.
@@ -179,6 +190,7 @@ private:
 	// longer named is dropped with the frame, so one who rejoins starts standing.
 	std::unordered_map<uint32_t, glm::dvec3> m_lastPlayers;
 	std::unordered_map<uint32_t, CancelToken> m_tokens;   // cell root → its asset loads
+	std::unordered_map<uint32_t, std::vector<HE::UUID>> m_cellRefs;   // cell root → its loads not seen arrive yet
 	CellState     m_state;
 	struct Pin
 	{
@@ -186,6 +198,7 @@ private:
 		float      radius = 0.0f;     // m; not positive = the manifest's
 	};
 	std::unordered_map<int, Pin> m_pins;
+	std::vector<HE::UUID> m_releaseCandidates;   // what cells that went referenced, checked when streaming is quiet
 	int           m_nextPin = 1;
 	// clear() is under way: the cells go with the session, so their state is not
 	// written out (nothing would read it, and on the editor's Stop the script hosts

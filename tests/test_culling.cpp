@@ -472,7 +472,7 @@ TEST_CASE("RenderExtractor: a LOD level with a material of its own draws with it
 	}
 }
 
-TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in view order")
+TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in pool order")
 {
 	// 6000 entities = three blocks of the wide walk. Mixed on purpose: single-section meshes (bounds
 	// memo), a two-slot mesh (the serial fix-up), whole-mesh and slot overrides, param overrides, an
@@ -536,8 +536,14 @@ TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the
 	local[twoId] = HE::AABB{ glm::vec3(-2.0f), glm::vec3(2.0f) };
 	const HE::ActiveFilter active(reg);
 	bool allOk = true;
-	for (auto [e, t, mesh] : reg.view<TransformComponent, MeshComponent>().each())
+	// Pool order: the view's order reversed (gpu-driven step 4, a spawn appends).
+	std::vector<entt::entity> order;
+	for (const entt::entity e : reg.view<TransformComponent, MeshComponent>()) order.push_back(e);
+	std::reverse(order.begin(), order.end());
+	for (const entt::entity e : order)
 	{
+		const TransformComponent& t = reg.get<TransformComponent>(e);
+		const MeshComponent& mesh = reg.get<MeshComponent>(e);
 		if (!mesh.visible || active.off(e)) continue;
 		REQUIRE(k < rw.objects.size());
 		const RenderObject& o = rw.objects[k++];
@@ -5051,4 +5057,21 @@ TEST_CASE("GI auto landscape: a season material's arrays bounce the season's col
 	CHECK(near3(glm::vec3(L.layerColor[0]), glm::mix(meanOf(f, 0) * tintOf(2), meanOf(f, 5) * tintOf(2), cover)));
 	CHECK(near3(glm::vec3(L.layerColor[1]), meanOf(f, 3) * tintOf(2)));
 	CHECK(near3(glm::vec3(L.layerColor[2]), meanOf(f, 6)));
+}
+
+TEST_CASE("FrustumCuller: objects below `first` belong to the GPU cull, the rest are tested as before")
+{
+	// Three boxes in front of a camera looking down -Z, one far off to the side, one with no bound.
+	const glm::mat4 vp = glm::perspective(glm::radians(60.0f), 1.0f, 0.1f, 100.0f)
+	                   * glm::lookAt(glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+	auto box = [](glm::vec3 c) { HE::AABB b; b.expand(c - glm::vec3(0.5f)); b.expand(c + glm::vec3(0.5f)); return b; };
+	const std::vector<HE::AABB> bounds = { box({ 0, 0, -5 }), box({ 0, 0, -6 }), box({ 0, 0, -7 }), box({ 500, 0, -5 }), HE::AABB{} };
+	FrustumCuller culler;
+	std::vector<uint8_t> all, rest;
+	culler.cull(bounds, vp, all);
+	culler.cull(bounds, vp, rest, 2);
+	CHECK(all == std::vector<uint8_t>{ 1, 1, 1, 0, 1 });
+	CHECK(rest == std::vector<uint8_t>{ 0, 0, 1, 0, 1 });   // [0, 2) untested and 0, the rest unchanged
+	culler.cull(bounds, vp, rest, 99);                        // past the end: nothing is the CPU's
+	CHECK(rest == std::vector<uint8_t>(5, 0));
 }

@@ -213,13 +213,14 @@ void EditorCamera::update(const Input& in)
 	// A scripted capture has nobody at the mouse, so its camera never moves and
 	// every "nothing changed" cache stays warm. SPIN turns the heading by N
 	// radians per update, FLY moves N units per update along it; both reverse
-	// every 240 updates so the view stays near the pose --cam pinned. Read once,
+	// every 240 updates so the view stays near the pose --cam pinned; HE_PERF_CAM_STOP ends it. Read once,
 	// off (0) unless set; the gestures above are untouched.
 	{
 		static const float kSpin = perfEnvFloat("HE_PERF_CAM_SPIN");
 		static const float kFly  = perfEnvFloat("HE_PERF_CAM_FLY");
+		static const float kStop = perfEnvFloat("HE_PERF_CAM_STOP");   // > 0: stand still after this many updates (an image of where it ends)
 		static unsigned    s_updates = 0;
-		if (kSpin != 0.0f || kFly != 0.0f)
+		if ((kSpin != 0.0f || kFly != 0.0f) && (kStop <= 0.0f || static_cast<float>(s_updates) < kStop))
 		{
 			const float dir = ((s_updates++ / 240u) & 1u) ? -1.0f : 1.0f;
 			m_yaw      += kSpin * dir;

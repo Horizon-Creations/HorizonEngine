@@ -13,6 +13,7 @@
 #include <HorizonScene/Components/TrailComponent.h>
 #include <HorizonScene/Components/NavAgentComponent.h>
 #include <HorizonScene/FloatingOrigin.h>
+#include <HorizonScene/TrailSystem.h>
 #include <HorizonScene/CellStreamer.h>
 #include <HorizonScene/CellSplit.h>
 #include <HorizonScene/SceneJsonParse.h>
@@ -803,7 +804,7 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		return a.isValid() == b.isValid() && (!a.isValid() || (a.min == b.min && a.max == b.max));
 	};
 
-	HE::AABB walked;
+	HE::AABB walked, refined;
 	{
 		RenderExtractor::FrameScope frame(ex);
 		ex.extract(world, rw, 1.5f, &cam);                // the frame's walk
@@ -813,7 +814,7 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		walked = rw.objects[7].worldBounds;
 		CHECK_FALSE(walked.isValid());                    // no content manager: the walk leaves it invalid
 		for (RenderObject& o : rw.objects) o.refineWorldBounds(meshBound);   // the first pass that needs bounds
-		const HE::AABB refined = rw.objects[7].worldBounds;
+		refined = rw.objects[7].worldBounds;
 		REQUIRE(refined.isValid());                       // positive control: the refine wrote something
 
 		ex.extract(world, rw, 1.5f, &cam);                // the shadow pass's key check
@@ -827,6 +828,14 @@ TEST_CASE("RenderExtractor: the bounds a pass refined stay for the rest of the f
 		RenderExtractor::FrameScope frame(ex);
 		ex.extract(world, rw, 1.5f, &cam);                // the next frame
 		CHECK(ex.fullExtractCount() == 2u);               // the count moved: refine again
+		// Nothing about the object changed, so the incremental walk (gpu-driven step 4) kept it, refined bound
+		// and all: the refine writes the same box from the same mesh and transform every time.
+		CHECK(same(rw.objects[7].worldBounds, refined));
+	}
+	ex.setIncremental(false);
+	{
+		RenderExtractor::FrameScope frame(ex);
+		ex.extract(world, rw, 1.5f, &cam);                // a full walk
 		CHECK(same(rw.objects[7].worldBounds, walked));   // the walk's own bound, not the last frame's refine
 	}
 }
@@ -1620,6 +1629,18 @@ TEST_CASE("SceneSerializer: an additive load leaves the world root listing only 
 		CHECK(std::fabs(double(viaMatrix.x) + world.origin().x - was.x) < 1e-3);
 	}
 	he_test::removeAllQuiet(root);
+}
+
+TEST_CASE("shiftWorldOrigin: the trodden snow stays where it was trodden")
+{
+	HorizonWorld world;
+	auto& trails = TrailSystem::runtime(world);
+	trails.field.stampEllipse(1010.0f, 5.0f, 0.5f, 0.5f, 0.0f, 0.8f, HE::TrailSurface::Snow);
+	const float depth = trails.field.sample(1010.0f, 5.0f);
+	REQUIRE(depth > 0.5f);
+	HE::shiftWorldOrigin(world, nullptr, glm::vec3(1000.0f, 0.0f, 0.0f));
+	CHECK(trails.field.sample(10.0f, 5.0f) == doctest::Approx(depth));
+	CHECK(trails.field.sample(1010.0f, 5.0f) == 0.0f);
 }
 
 TEST_CASE("SceneSerializer::sliceForAdditiveLoad: whole subtrees, in order, or the cell as it was")

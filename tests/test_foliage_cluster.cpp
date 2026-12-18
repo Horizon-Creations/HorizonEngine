@@ -320,8 +320,10 @@ TEST_CASE("FoliageSystem: the cached layout is the one the scatter always produc
 		const float ly = terrainHeightAt(tc, lx, lz);
 		const glm::vec3 worldPos = origin + glm::vec3(lx, ly, lz);
 		glm::mat4 m = glm::translate(glm::mat4(1.f), worldPos);
-		m = glm::rotate(m, rotY, glm::vec3(0.f, 1.f, 0.f));
-		m = glm::scale(m, glm::vec3(scale));
+		// Yaw and scale as the store keeps them since gpu-driven step 8 (16 bytes per plant: 16 bits of a turn, a half
+		// float): a turn of at most 1e-4 rad and a scale within a half's rounding, nothing a saved scene would show.
+		m = glm::rotate(m, FoliagePose::yawOf(FoliagePose::yawBits(rotY)), glm::vec3(0.f, 1.f, 0.f));
+		m = glm::scale(m, glm::vec3(FoliagePose::scaleOf(FoliagePose::scaleBits(scale))));
 		expected.push_back(m);
 	}
 	REQUIRE(expected.size() == fol.layers[0].cachedInstances.size());
@@ -1420,5 +1422,101 @@ TEST_CASE("The SSAO position pre-pass depth is D32 on D3D11, D3D12 and Vulkan, a
 		CHECK(countOf(text, s.def) == 1);
 		for (const auto& [use, n] : s.uses)
 			CHECK_MESSAGE(countOf(text, use) == n, std::string(use));
+	}
+}
+
+TEST_CASE("FoliageSystem: the 16-byte pose of every plant rebuilds its stored matrix bit for bit (gpu-driven step 8)")
+{
+	Field f(80.0f, 0.2f, 1.0e6f, glm::vec3(3.0f, 1.0f, -2.0f), glm::vec3(0.0f), glm::vec3(1.0f), 5.0f);
+	const FoliageStore& st = *f.fol().layers[0].store;
+	REQUIRE(!st.local.empty());
+	REQUIRE(st.pose.size() == st.local.size());
+	size_t bad = 0;
+	for (size_t i = 0; i < st.local.size(); ++i)
+	{
+		const glm::uvec4 p = st.pose[i];
+		glm::mat4 m = glm::translate(glm::mat4(1.f), glm::vec3(glm::uintBitsToFloat(p.x), glm::uintBitsToFloat(p.y),
+		                                                        glm::uintBitsToFloat(p.z)));
+		m = glm::rotate(m, FoliagePose::yawOf(p.w), glm::vec3(0.f, 1.f, 0.f));
+		m = glm::scale(m, glm::vec3(FoliagePose::scaleOf(p.w >> 16)));
+		bad += std::memcmp(&m, &st.local[i], sizeof(m)) != 0;
+	}
+	CHECK(bad == 0);
+}
+
+TEST_CASE("GPU foliage records: one per layer and frame, and their jobs pick exactly the plants the clusters drew")
+{
+	// The kernel's choice (Metal foliageCullKernel) made here on the CPU from the records alone: a whole bucket's first
+	// keep[level] plants, a straddler's plants within the draw distance on their plain level, thinned the same way.
+	auto kernelPlants = [](const FoliageGpuLayer& r)
+	{
+		std::vector<glm::vec3> v;
+		for (const FoliageGpuJob& j : r.jobs)
+			for (uint32_t p = 0; p < j.count; ++p)
+			{
+				const glm::uvec4 pose = (*r.pose)[j.first + p];
+				const glm::vec3 w = glm::vec3(r.parent * glm::vec4(glm::uintBitsToFloat(pose.x), glm::uintBitsToFloat(pose.y),
+				                                                   glm::uintBitsToFloat(pose.z), 1.0f));
+				int level = j.level;
+				if (level < 0)
+				{
+					const float dx = w.x - r.camera.x, dz = w.z - r.camera.z, d2 = dx * dx + dz * dz;
+					if (d2 > r.drawDistanceSq) continue;
+					const float s = std::abs(FoliagePose::scaleOf(pose.w >> 16)) * r.parentYScale;
+					const float seen = std::sqrt(d2) * r.refScale / std::max(s, 0.01f);
+					level = 0;
+					for (int k = 1; k < r.levels; ++k) if (r.from[k] <= seen) level = k;
+				}
+				if (p < j.keep[level]) v.push_back(w);
+			}
+		return v;
+	};
+	auto byPos = [](std::vector<glm::vec3> v)
+	{
+		std::sort(v.begin(), v.end(), [](const glm::vec3& a, const glm::vec3& b)
+		{ return std::lexicographical_compare(&a.x, &a.x + 3, &b.x, &b.x + 3); });
+		return v;
+	};
+	for (const float dd : { 1.0e6f, 70.0f })
+	{
+		INFO("draw distance ", dd);
+		Field f(200.0f, 0.25f, dd, glm::vec3(30.0f, 12.0f, -45.0f), glm::vec3(0.0f, 20.0f, 0.0f), glm::vec3(1.0f), 4.0f);
+		FoliageLod far;   // a second level that only thins: buckets the boundary cuts through are straddlers too
+		far.distance = 45.0f;
+		far.density  = 0.5f;
+		f.fol().layers[0].lods.push_back(far);
+		const EditorCameraOverride cam = camAt(glm::vec3(20.0f, 30.0f, -40.0f), glm::vec3(30.0f, 12.0f, -45.0f));
+		const RenderWorld clustered = extractField(f, cam, true);
+		std::vector<glm::vec3> expected;
+		for (const glm::mat4& m : drawnInstances(clustered)) expected.push_back(glm::vec3(m[3]));
+		REQUIRE(!expected.empty());
+
+		ClusterMode mode(HE::FoliageMode::Clusters);
+		RenderExtractor ex;
+		ex.setContentManager(&f.cm);
+		RenderWorld rw;
+		rw.foliageGpuWanted = true;
+		ex.extract(f.world, rw, 16.0f / 9.0f, &cam);
+		// Not eligible yet: the layer draws as clusters and is offered as a candidate.
+		REQUIRE(rw.foliageGpu.size() == 1u);
+		CHECK(rw.foliageGpu[0].jobs.empty());
+		CHECK(clusterCount(rw) > 0u);
+		rw.foliageGpuEligible.insert(rw.foliageGpu[0].store.get());
+		for (int walk = 0; walk < 3; ++walk)   // the same world again and again: one record, never one per walk
+		{
+			ex.extract(f.world, rw, 16.0f / 9.0f, &cam);
+			REQUIRE(rw.foliageGpu.size() == 1u);
+			CHECK(clusterCount(rw) == 0u);
+		}
+		const FoliageGpuLayer& r = rw.foliageGpu[0];
+		CHECK(!r.jobs.empty());
+		// A straddler's plants were chosen on the GPU last walk: the kernel reads their levels from its own bytes.
+		for (const FoliageGpuJob& j : r.jobs)
+			if (j.level < 0) CHECK(j.had == FoliageGpuJob::kFoliageGpuLevels);
+		const std::vector<glm::vec3> got = byPos(kernelPlants(r)), want = byPos(expected);
+		REQUIRE(got.size() == want.size());
+		float worst = 0.0f;
+		for (size_t i = 0; i < got.size(); ++i) worst = std::max(worst, glm::length(got[i] - want[i]));
+		CHECK(worst <= 1.0e-3f);
 	}
 }

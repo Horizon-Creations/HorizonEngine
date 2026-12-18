@@ -54,12 +54,14 @@ HE::UUID TrailClipmap::ensureTexture(ContentManager& cm)
     return cm.registerTexture(makeTexture(untouchedPixels()));
 }
 
-bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h)
+bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, int ix0, int iz0, int w, int h, glm::ivec2 o)
 {
     constexpr int N = kSize;
     const int tw = w + 2, th = h + 2;
     std::vector<int16_t> v(static_cast<size_t>(tw) * th);
-    field.copyWindow(ix0 - 1, iz0 - 1, tw, th, v.data());
+    // Nothing trodden there and nothing in the texture before: it already is the untouched window (a re-centre every
+    // 6 m of travel would otherwise rewrite the whole megabyte for nothing, ~2 ms).
+    if (!field.copyWindow(ix0 - 1, iz0 - 1, tw, th, v.data()) && !m_hasContent) return false;
     auto at = [&](int x, int z) { return static_cast<float>(v[static_cast<size_t>(z + 1) * tw + (x + 1)]) / 32767.0f; };
     const float inv2h = 1.0f / (2.0f * TrailField::kCellSize);
     bool any = false;
@@ -67,7 +69,7 @@ bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, i
         for (int x = 0; x < w; ++x)
         {
             const int16_t value = v[static_cast<size_t>(z + 1) * tw + (x + 1)];
-            uint8_t* p = &px[(static_cast<size_t>(floorMod(iz0 + z, N)) * N + floorMod(ix0 + x, N)) * 4];
+            uint8_t* p = &px[(static_cast<size_t>(floorMod(iz0 + z + o.y, N)) * N + floorMod(ix0 + x + o.x, N)) * 4];
             p[0] = static_cast<uint8_t>(std::clamp(128 - static_cast<int>(std::lround(static_cast<float>(value) * (127.0f / 32767.0f))), 1, 255));
             // A flat texel (the vast majority) skips the neighbour reads.
             if (value == 0 && at(x - 1, z) == 0.0f && at(x + 1, z) == 0.0f && at(x, z - 1) == 0.0f && at(x, z + 1) == 0.0f)
@@ -83,11 +85,12 @@ bool TrailClipmap::fillRect(const TrailField& field, std::vector<uint8_t>& px, i
     return any;
 }
 
-bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos)
+bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailField& field, const glm::vec3& cameraPos,
+                          glm::ivec2 o)
 {
     constexpr int N = kSize;
-    const int camX = static_cast<int>(std::floor(cameraPos.x / TrailField::kCellSize));
-    const int camZ = static_cast<int>(std::floor(cameraPos.z / TrailField::kCellSize));
+    const int camX = static_cast<int>(std::floor(cameraPos.x / TrailField::kCellSize)) + o.x;   // absolute texels
+    const int camZ = static_cast<int>(std::floor(cameraPos.z / TrailField::kCellSize)) + o.y;
 
     const bool fresh = m_id == HE::UUID{} || cm.getTexture(m_id) == nullptr;
     if (fresh)
@@ -110,7 +113,7 @@ bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailFi
         m_cx = camX; m_cz = camZ; m_centred = true;
         // The whole window, from the field. Nothing near and nothing in the texture before: it already is the
         // untouched window, not worth a megabyte.
-        const bool any = fillRect(field, tex->data, m_cx - N / 2, m_cz - N / 2, N, N);
+        const bool any = fillRect(field, tex->data, m_cx - o.x - N / 2, m_cz - o.y - N / 2, N, N, o);
         if (any || m_hasContent) wrote = true;
         m_hasContent = any;
         m_version = field.version();
@@ -119,14 +122,16 @@ bool TrailClipmap::update(ContentManager& cm, IRenderer* renderer, const TrailFi
     {
         std::vector<std::pair<int, int>> tiles;
         field.changedTiles(m_version, tiles);
-        const int wx0 = m_cx - N / 2, wz0 = m_cz - N / 2;
+        // The window in texels of positions; the tiles are in the field's own grid (cellOrigin), taken back below.
+        const int wx0 = m_cx - o.x - N / 2, wz0 = m_cz - o.y - N / 2;
+        const glm::ivec2 fo = field.cellOrigin();
         for (const auto& [tx, tz] : tiles)
         {
             // The tile and one texel around it (its edge texels' slopes read across), clipped to the window.
-            const int x0 = std::max(tx * TrailField::kTileCells - 1, wx0), x1 = std::min((tx + 1) * TrailField::kTileCells + 1, wx0 + N);
-            const int z0 = std::max(tz * TrailField::kTileCells - 1, wz0), z1 = std::min((tz + 1) * TrailField::kTileCells + 1, wz0 + N);
+            const int x0 = std::max(tx * TrailField::kTileCells - 1 - fo.x, wx0), x1 = std::min((tx + 1) * TrailField::kTileCells + 1 - fo.x, wx0 + N);
+            const int z0 = std::max(tz * TrailField::kTileCells - 1 - fo.y, wz0), z1 = std::min((tz + 1) * TrailField::kTileCells + 1 - fo.y, wz0 + N);
             if (x1 <= x0 || z1 <= z0) continue;
-            if (fillRect(field, tex->data, x0, z0, x1 - x0, z1 - z0)) m_hasContent = true;
+            if (fillRect(field, tex->data, x0, z0, x1 - x0, z1 - z0, o)) m_hasContent = true;
             wrote = true;
         }
         m_version = field.version();

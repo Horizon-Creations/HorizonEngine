@@ -1,0 +1,39 @@
+#version 450
+
+// The visibility buffer's tile classify (gpu-driven step 13), Metal's visClassify: one workgroup per 16 x 16 tile; every
+// slot seen in the tile appends the tile to its list once ({x, y} packed) and grows its draw by one quad (six vertices of
+// a VkDrawIndirectCommand per slot). The resolves then draw only their slot's tiles (vis_tile.vert).
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 2, binding = 0) uniform usampler2D heVisId;
+layout(std430, set = 2, binding = 7) writeonly buffer Tiles { uint t[]; } tiles;
+layout(std430, set = 2, binding = 8) readonly buffer SlotRow { uint r[]; } slotRow;   // each slot's first command (ascending)
+layout(std430, set = 2, binding = 9) buffer TileArgs { uint a[]; } targs;           // per slot {vertexCount, 1, 0, 0}
+layout(push_constant) uniform Dims { uint slots; uint tileCap; uint width; uint height; } dims;
+
+shared uint seen[256];
+
+void main()
+{
+    const uint t = gl_LocalInvocationID.y * 16u + gl_LocalInvocationID.x;
+    const uvec2 px = gl_GlobalInvocationID.xy;
+    uint slot = 0xFFFFFFFFu;
+    if (px.x < dims.width && px.y < dims.height)
+    {
+        const uint id = texelFetch(heVisId, ivec2(px), 0).x;
+        if (id != 0u)
+        {
+            // The last slot whose first command is at or before this one.
+            uint lo = 0u, hi = dims.slots;
+            while (hi - lo > 1u) { const uint mid = (lo + hi) / 2u; if (slotRow.r[mid] <= id - 1u) lo = mid; else hi = mid; }
+            slot = lo;
+        }
+    }
+    seen[t] = slot;
+    barrier();
+    if (slot == 0xFFFFFFFFu) return;
+    for (uint j = 0u; j < t; ++j) if (seen[j] == slot) return;   // an earlier pixel of the tile speaks for the slot
+    const uint at = atomicAdd(targs.a[slot * 4u], 6u) / 6u;
+    tiles.t[slot * dims.tileCap + at] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 16u);
+}

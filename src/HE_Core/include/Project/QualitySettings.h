@@ -113,7 +113,11 @@ struct HE_API ProjectShadowSettings
     X(bool,  giReflBlur,                 false, GIReflBlur,                0.0,    1.0) \
     /* Asset detail (qualityLevel: 0 Low, 1 Medium, 2 High; High IS today) */ \
     X(int,   textureQuality,             2,     TextureQuality,            0.0,    2.0) \
-    X(int,   materialQuality,            2,     MaterialQuality,           0.0,    2.0)
+    X(int,   materialQuality,            2,     MaterialQuality,           0.0,    2.0) \
+    /* GPU-driven rendering (topic 384, Metal + Vulkan): GPU culling, cluster LOD and streaming, GPU foliage; and the \
+       screen error in pixels a cluster cut may show (1 = none visible), the one part of it a preset moves */ \
+    X(bool,  gpuDriven,                  true,  GpuDriven,                 0.0,    1.0) \
+    X(float, geometryDetailPx,           1.0f,  GeometryDetailPx,          0.25,   16.0)
 
 // ─── Quality presets ──────────────────────────────────────────────────────────
 // Named bundles over the fields above and the shadow settings: one word instead
@@ -135,7 +139,7 @@ struct HE_API ProjectShadowSettings
 //
 // Only fields that cost frame time or memory are in a preset (anti-aliasing,
 // render scale, SSAO/SSR on-off, SSR and GI quality, GI reflections, shadow
-// resolution/cascades/distance, texture and material quality, particle density). What the picture
+// resolution/cascades/distance, texture and material quality, particle density, geometry detail). What the picture
 // LOOKS like at equal cost — bloom, depth of field, motion blur, biases, render
 // path — is left to the project. Backends that lack a level ignore it
 // (docs/engine-quality-settings-2026-11-05.md has the per-backend table).

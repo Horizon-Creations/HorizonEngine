@@ -262,6 +262,12 @@ public:
     // are never gated by this: it only ever narrows the Vulkan path.
     static void SetRvtColdVulkanFits(bool fits) { s_rvtColdVulkanFits = fits; }
 
+    // Reversed-Z on OpenGL (Thema 384 Schritt 3): Vulkan, D3D11/D3D12 and Metal always have a reversed camera depth, GL only
+    // where glClipControl exists (4.5 / ARB_clip_control; macOS 4.1 keeps the standard depth). OpenGLRenderer decides once at
+    // init, before the first GLSL410 compile; the shared sources that read the scene depth then get HE_REVERSED_Z.
+    static void SetGlReversedZ(bool on) { s_glReversedZ = on; }
+    static bool GlReversedZ() { return s_glReversedZ; }
+
     struct Compiled
     {
         bool                  ok = false;
@@ -303,6 +309,36 @@ public:
     // false when the byte count is not a whole number of words or the module is empty —
     // the caller then treats the variant as absent and cross-compiles.
     static bool spirvFromBytes(const std::string& bytes, std::vector<uint32_t>& out);
+
+    // GPU-driven step 6: the material's fragment (forward or G-buffer GLSL) with heTex0/heTexP0..3 read from the bindless
+    // texture array through the material table (GpuMaterialEntry::textures) instead of bound per draw. The draw passes
+    // its material id and its mesh's material id as a push constant (HeBindlessDraw). Empty = the material reads
+    // something that is not one of its own 2D textures (texture arrays, landscape weights, RVT, UI backdrop): classic.
+    // The result goes through fragment()/fragmentClustered() like any source, under its own hash.
+    // `vulkan`: everything of the variant in set 1 (samplers 0/1, table 2, the texture array last at 3, as its variable
+    // count needs), so the material set 0 stays as it is. Otherwise Metal's: the array alone in set 1 (its argument buffer),
+    // samplers and table in set 0 at 64..66.
+    static std::string bindlessSource(const std::string& glsl, bool vulkan = false);
+    // GPU-driven step 6e: a masked material's fragment (its G-buffer GLSL) cut right after the mask test, for the depth-only
+    // shadow pass: what decides the cutout runs, nothing after it, no output written (the pass has no colour target). The
+    // camera-relative origin lines go too when the mask does not read them (they are what would pull HeLighting in).
+    // Empty = the source has no mask test (not masked).
+    static std::string shadowMaskSource(const std::string& glsl);
+    // gpu-driven step 13: a G-buffer fragment as the visibility resolve of one cluster slot (Metal). The varyings become
+    // globals that a new main() rebuilds from the pixel's ID (heVisId, binding 70 → texture 32) and the cluster arena
+    // (bindings 71..75 → buffers 21..25, HeVisR at 76 → buffer 26), then the material's own main runs, once per distinct
+    // triangle of the 2x2 quad so its derivatives are one triangle's plane; pixels of other slots are discarded after it
+    // (their quad neighbours still take derivatives). Empty for a source it cannot rewrite. `vulkan`: the ID is two uints
+    // (cluster draw command + 1, primitive) read from set 2 (VulkanRenderer's visibility set), see the source.
+    static std::string visibilitySource(const std::string& gbufferGlsl, bool vulkan = false);
+    static constexpr uint32_t kBindlessClampSamplerBinding  = 64;   // heTex0's (Metal: the world sampler, clamp)
+    static constexpr uint32_t kBindlessRepeatSamplerBinding = 65;   // heTexP's (Metal: the material sampler, repeat)
+    static constexpr uint32_t kBindlessTableBinding         = 66;   // the GPU scene's material table
+    static constexpr int kMetalBindlessArgBufferIndex  = 8;   // fragment buffer: the texture array's argument buffer
+    static constexpr int kMetalBindlessTableBufferIndex = 9;
+    static constexpr int kMetalBindlessDrawBufferIndex  = 10; // HeBindlessDraw { material, meshMaterial }
+    static constexpr uint32_t kVkBindlessSet = 1, kVkBindlessClampBinding = 0, kVkBindlessRepeatBinding = 1,
+                              kVkBindlessTableBinding = 2, kVkBindlessTexturesBinding = 3;
 
     // Deferred lighting-resolve fragment: built from the SAME kLightingPreamble as every
     // material fragment and shades by calling heLitP on the G-buffer attributes — there
@@ -358,6 +394,9 @@ public:
     const Compiled& ssrTrace(Backend backend);
     const Compiled& ssrComposite(Backend backend);
     const Compiled& ssrBlur(Backend backend);
+    // aoComposite: the deferred tile mode's SSAO, applied after the pass (see kAOCompositeFS): the occluded share of
+    // heLitP's indirect term, blended reverse-subtract onto the resolved HDR.
+    const Compiled& aoComposite(Backend backend);
     // Forward-path glossy mix: bakes the deferred composite's narrow/wide
     // roughness lerp into the reflection texture (the forward scene shader
     // samples only one). See kSSRRoughMixFS.
@@ -400,6 +439,9 @@ public:
     // (binding 1) shrinks to the batch-constant camera pair below. Same
     // varyings, so reflPrepassFragment is shared with the plain variant.
     const Compiled& reflPrepassVertexInstanced(Backend backend);
+    // The GPU foliage twin (gpu-driven step 8, Vulkan): ReflPrepassUniforms with the layer's parent as model, the
+    // plant's pose at attribute 3 (instance rate, R32G32B32A32_UINT). Same varyings as the plain variant.
+    const Compiled& reflPrepassVertexFoliage(Backend backend);
 
     // std140 layout of the instanced variant's uniform block (binding 1).
     struct ReflPrepassInstUniforms
@@ -559,6 +601,19 @@ public:
     // pairs with either form unchanged.
     const Compiled& standardVertexInstanced(Backend backend);
     const Compiled& customVertexInstanced(uint64_t bodyHash, const std::string& body, Backend backend);
+    // Foliage twins (gpu-driven step 8): the instance is a 16-byte plant pose (FoliageStore::pose) instead of matrices,
+    // the plant's matrix is built in the shader. u.model holds the layer's parent matrix, u.mvp viewProj * parent.
+    //   Metal  a uvec4 array at vertex buffer 5 (the culled list of the pass).
+    //   others a uvec4 attribute at location 4 (divisor 1).
+    const Compiled& standardVertexFoliage(Backend backend);
+    // The cluster LOD twin (gpu-driven step 12, Metal): instance = a selected cluster of the GPU scene instance it
+    // belongs to, buffers pinned as MetalRenderer's vertexMainCluster (0 verts, 1 U, 5 instances, 6 list, 7 clusters,
+    // 8 indices, 9 viewProj). No WPO form: a displaced surface keeps the whole mesh (its errors know no offset).
+    const Compiled& standardVertexCluster(Backend backend);
+    const Compiled& customVertexFoliage(uint64_t bodyHash, const std::string& body, Backend backend);
+    // The GLSL that builds a plant's terrain-local matrix from its pose (mat4 heFolLocal(uvec4)), for the backends'
+    // own foliage shaders (shadow, SSAO pre-pass, velocity).
+    static const char* foliagePoseGlsl();
 
     // ── Tessellation for the Displacement pin (Thema 207) ─────────────────────
     // `disp` is MaterialAsset::customShaderDispGlsl (settings line, declarations,
@@ -610,9 +665,10 @@ public:
     // weight pages, 55-57 coarse weight pages; on Metal fragment buffer 20 and textures 13 (the weightmap's, which this variant does
     // not have) and 25-30, none of them with a sampler slot.
     const Compiled& landscapeFragment(uint64_t sourceHash, const std::string& glsl, Backend backend, bool clustered);
-    // `patchAsPushConstant`: LsPatch as a push-constant block instead of the uniform block at 58 (the SPIR-V form: Vulkan pushes it).
-    // clipCameraRelative: the backend hands uViewProj with uCameraRel.xyz folded in (HE_LS_CLIP_CAMERA_RELATIVE, see the main()).
-    static std::string landscapeVertexSource(bool patchAsPushConstant = false, bool clipCameraRelative = false);
+    // `vulkan`: the SPIR-V form, sampler-less images and LsPatch as instance-rate attributes (binding 1, locations 1-3).
+    // `metal`: LsPatch as an array at binding 58 (buffer 21) read at gl_InstanceIndex, and uViewProj with uCameraRel.xyz folded in
+    // (HE_LS_CLIP_CAMERA_RELATIVE, see the main()). Neither: the uniform block at 58, one per patch (GL, D3D).
+    static std::string landscapeVertexSource(bool vulkan = false, bool metal = false);
     // `separateImages`: the landscape's images as textures without a sampler (the SPIR-V form; the vertex source's push-constant
     // form has them too). A Vulkan set then holds them as SAMPLED_IMAGE descriptors, which do not count as samplers.
     // `filtered`: the weight pages are read with one linear sample where the footprint is the fragment's own tile's (the
@@ -668,7 +724,7 @@ public:
 
     void clear() { m_vertCache.clear(); m_fragCache.clear(); m_cvertCache.clear();
                    m_uiVertCache.clear(); m_resolveCache.clear(); m_resolveTileCache.clear();
-                   m_ssrCache.clear(); m_decalCache.clear(); m_fsVertCache.clear();
+                   m_ssrCache.clear(); m_aoCompositeCache.clear(); m_decalCache.clear(); m_fsVertCache.clear();
                    m_reflPrepassCache.clear(); m_fogCache.clear(); m_tessCache.clear(); }
 
 private:
@@ -681,6 +737,7 @@ private:
     // only narrows the Vulkan SpirV path) never risks compiling a shader that statically references a binding its
     // descriptor layout lacks.
     static inline bool s_rvtColdVulkanFits = false;
+    static inline bool s_glReversedZ       = false;   // SetGlReversedZ
 
     std::unordered_map<int, Compiled>      m_vertCache;  // key = (int)backend (+0x100 instanced)
     std::unordered_map<uint64_t, Compiled> m_fragCache;  // key = mix(sourceHash, backend, clustered)
@@ -697,13 +754,14 @@ private:
     std::unordered_map<int, Compiled>      m_resolveCache; // key = (int)backend (+64 clustered)
     std::unordered_map<int, Compiled>      m_resolveTileCache; // key = (int)backend (+64 clustered)
     std::unordered_map<int, Compiled>      m_ssrCache;     // key = (int)backend*4 + (0 trace / 1 composite / 2 blur / 3 roughMix)
+    std::unordered_map<int, Compiled>      m_aoCompositeCache; // key = (int)backend
     std::unordered_map<int, Compiled>      m_decalCache;   // key = (int)backend*4 + (0 vertex / 1 fetch / 2 sampled / 3 forward)
     std::unordered_map<int, Compiled>      m_fsVertCache;  // key = (int)backend
     // Own map, not a fifth slot in m_ssrCache: that key space is backend*4 and
     // full, and a collision there hands a caller someone else's shader while
     // still reporting ok.
     std::unordered_map<int, Compiled>      m_fogCache;         // key = (int)backend*4 + (0 inject / 1 integrate / 2 apply)
-    std::unordered_map<int, Compiled>      m_reflPrepassCache; // key = (int)backend*2 + (0 vertex / 1 fragment); 0x100 + backend = instanced vertex
+    std::unordered_map<int, Compiled>      m_reflPrepassCache; // key = (int)backend*2 + (0 vertex / 1 fragment); 0x100 + backend = instanced vertex, 0x200 + backend = foliage vertex
     std::unordered_map<uint64_t, Compiled> m_tessCache;   // key = mix(dispHash, backend, control/eval)
 };
 } // namespace HE

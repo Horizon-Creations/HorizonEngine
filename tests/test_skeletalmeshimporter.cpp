@@ -534,3 +534,68 @@ TEST_CASE("SkeletalMeshImporter writes one section per material and keeps the sk
 
     he_test::removeAllQuiet(dir);
 }
+
+// A skinned mesh over one cluster's worth of triangles gets its cluster DAG at import, as a static one does
+// (gpu-driven step 14 draws its cut skinned); the reload carries it.
+TEST_CASE("SkeletalMeshImporter builds the cluster DAG of an opaque mesh over 128 triangles")
+{
+    const fs::path dir     = fs::temp_directory_path() / "he_test_skelclusters";
+    const fs::path content = dir / "content";
+    he_test::removeAllQuiet(dir);
+    fs::create_directories(content);
+
+    constexpr uint32_t N = 16;   // 16x16 quads, 512 triangles, every vertex on joint 0
+    const uint32_t verts = (N + 1) * (N + 1), tris = N * N * 2;
+    std::vector<float> pos; std::vector<uint16_t> idx; std::vector<uint8_t> jts; std::vector<float> wts;
+    for (uint32_t y = 0; y <= N; ++y)
+        for (uint32_t x = 0; x <= N; ++x)
+        {
+            pos.insert(pos.end(), { float(x) / N, float(y) / N, 0.0f });
+            jts.insert(jts.end(), { 0, 0, 0, 0 });
+            wts.insert(wts.end(), { 1, 0, 0, 0 });
+        }
+    for (uint32_t y = 0; y < N; ++y)
+        for (uint32_t x = 0; x < N; ++x)
+        {
+            const uint16_t a = uint16_t(y * (N + 1) + x), b = uint16_t(a + 1), c = uint16_t(a + N + 1), d = uint16_t(c + 1);
+            idx.insert(idx.end(), { a, b, d, a, d, c });
+        }
+    const float ibm[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    std::vector<uint8_t> buf;
+    auto put = [&](const void* p, size_t n) { const size_t at = buf.size(); buf.resize(at + n); std::memcpy(buf.data() + at, p, n);
+                                              buf.resize((buf.size() + 3) & ~size_t(3)); return at; };
+    const size_t oPos = put(pos.data(), pos.size() * 4), oIdx = put(idx.data(), idx.size() * 2),
+                 oJts = put(jts.data(), jts.size()), oWts = put(wts.data(), wts.size() * 4), oIbm = put(ibm, sizeof(ibm));
+    std::ofstream(dir / "grid.bin", std::ios::binary).write(reinterpret_cast<const char*>(buf.data()), std::streamsize(buf.size()));
+    std::ofstream(dir / "grid.gltf") << R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+"nodes":[{"name":"root"},{"mesh":0,"skin":0}],"skins":[{"inverseBindMatrices":4,"joints":[0]}],
+"meshes":[{"primitives":[{"attributes":{"POSITION":0,"JOINTS_0":2,"WEIGHTS_0":3},"indices":1,"mode":4}]}],
+"accessors":[{"bufferView":0,"componentType":5126,"count":)" << verts << R"(,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":1,"componentType":5123,"count":)" << tris * 3 << R"(,"type":"SCALAR"},
+{"bufferView":2,"componentType":5121,"count":)" << verts << R"(,"type":"VEC4"},
+{"bufferView":3,"componentType":5126,"count":)" << verts << R"(,"type":"VEC4"},
+{"bufferView":4,"componentType":5126,"count":1,"type":"MAT4"}],
+"bufferViews":[{"buffer":0,"byteOffset":)" << oPos << R"(,"byteLength":)" << pos.size() * 4 << R"(},
+{"buffer":0,"byteOffset":)" << oIdx << R"(,"byteLength":)" << idx.size() * 2 << R"(},
+{"buffer":0,"byteOffset":)" << oJts << R"(,"byteLength":)" << jts.size() << R"(},
+{"buffer":0,"byteOffset":)" << oWts << R"(,"byteLength":)" << wts.size() * 4 << R"(},
+{"buffer":0,"byteOffset":)" << oIbm << R"(,"byteLength":64}],
+"buffers":[{"uri":"grid.bin","byteLength":)" << buf.size() << R"(}]})";
+
+    auto mesh = SkeletalMeshImporter::import(dir / "grid.gltf", content);
+    REQUIRE(mesh != nullptr);
+    REQUIRE(mesh->indices.size() == tris * 3);
+    CHECK_FALSE(mesh->clusters.empty());
+    ContentManager cm(content.string());
+    const SkeletalMeshAsset* loaded = cm.getSkeletalMesh(cm.loadAsset(mesh->path));
+    REQUIRE(loaded != nullptr);
+    CHECK(loaded->clusters == mesh->clusters);
+
+    // The three-triangle fixture: one cluster has no coarser level, no DAG.
+    REQUIRE(writeTestGltf(dir));
+    auto tiny = SkeletalMeshImporter::import(dir / "sm_skin_test.gltf", content);
+    REQUIRE(tiny != nullptr);
+    CHECK(tiny->clusters.empty());
+
+    he_test::removeAllQuiet(dir);
+}

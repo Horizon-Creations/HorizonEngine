@@ -1,8 +1,12 @@
 #include "HorizonScene/CellRuntime.h"
+#include <algorithm>
 #include "HorizonScene/CellPhysics.h"
 #include "HorizonScene/EngineApi.h"
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/TransformHierarchy.h"
+#include "HorizonScene/SceneSystems.h"
+#include "HorizonScene/Components/HierarchyComponent.h"
+#include <unordered_set>
 #include "HorizonScene/Net/NetGameSession.h"
 #include "HorizonScene/Components/CameraComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
@@ -38,6 +42,21 @@ void CellRuntime::dropTokens()
 {
 	for (auto& [root, token] : m_tokens) token.cancel();
 	m_tokens.clear();
+	m_cellRefs.clear();
+}
+
+bool CellRuntime::cellDrawReady(int x, int z)
+{
+	const entt::entity root = m_streamer.rootOf(x, z);
+	if (root == entt::null) return false;
+	const auto it = m_cellRefs.find(static_cast<uint32_t>(root));
+	if (it == m_cellRefs.end()) return true;
+	std::vector<HE::UUID>& refs = it->second;
+	refs.erase(std::remove_if(refs.begin(), refs.end(), [this](const HE::UUID& id) { return !m_host.cellAssetPending(id); }),
+	           refs.end());
+	if (!refs.empty()) return false;
+	m_cellRefs.erase(it);
+	return true;
 }
 
 void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
@@ -82,6 +101,8 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 		if (token == m_tokens.end())
 			token = m_tokens.emplace(static_cast<uint32_t>(root), CancelToken::create()).first;
 		m_host.streamCellAssets(*m_world, token->second, ids);
+		std::vector<HE::UUID>& refs = m_cellRefs[static_cast<uint32_t>(root)];
+		for (const HE::UUID& id : SceneSystems::collectAssetRefs(*m_world, ids)) refs.push_back(id);
 	};
 	hooks.loaded = [this](entt::entity root, const std::vector<entt::entity>& all)
 	{
@@ -113,6 +134,23 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 			m_state.cellUnloading(ctx, root);
 		}
 		m_host.cellUnloading(*m_world, root);
+		if (!m_clearing)
+		{
+			// What the cell names, for releaseCellAssets once nothing else does.
+			std::vector<uint32_t> tree;
+			std::vector<entt::entity> pending{ root };
+			const entt::registry& reg = m_world->registry();
+			while (!pending.empty())
+			{
+				const entt::entity e = pending.back();
+				pending.pop_back();
+				if (!reg.valid(e)) continue;
+				tree.push_back(static_cast<uint32_t>(e));
+				if (const auto* h = reg.try_get<HierarchyComponent>(e))
+					pending.insert(pending.end(), h->children.begin(), h->children.end());
+			}
+			for (const HE::UUID& id : SceneSystems::collectAssetRefs(*m_world, tree)) m_releaseCandidates.push_back(id);
+		}
 		if (PhysicsWorld* physics = m_host.cellPhysics())
 			cellUnloadBodies(*physics, *m_world, root);
 		if (const auto t = m_tokens.find(static_cast<uint32_t>(root)); t != m_tokens.end())
@@ -120,6 +158,7 @@ void CellRuntime::begin(HorizonWorld& world, const std::string& manifestJson)
 			t->second.cancel();
 			m_tokens.erase(t);
 		}
+		m_cellRefs.erase(static_cast<uint32_t>(root));
 	};
 	// A cell is not started when the physics world has no room for its bodies.
 	hooks.bodiesFit = [this](uint32_t bodies)
@@ -187,6 +226,19 @@ void CellRuntime::update(HorizonWorld& world, float dt, double budgetMs)
 	}
 	if (anchors.empty()) return;
 	m_streamer.update(world, anchors, budgetMs);
+
+	// The unloaded cells' assets that nothing in the world names any more, once nothing is on its way in.
+	const CellStreamer::Stats& st = m_streamer.stats();
+	if (!m_releaseCandidates.empty() && st.inFlight == 0 && st.ready == 0 && st.building == 0)
+	{
+		const std::vector<HE::UUID> refs = SceneSystems::collectAssetRefs(world);
+		std::unordered_set<HE::UUID> seen(refs.begin(), refs.end());   // what stays, then what was already named
+		std::vector<HE::UUID> unused;
+		for (const HE::UUID& id : m_releaseCandidates)
+			if (seen.insert(id).second) unused.push_back(id);
+		m_releaseCandidates.clear();
+		if (!unused.empty()) m_host.releaseCellAssets(unused);
+	}
 }
 
 int CellRuntime::pin(const glm::dvec3& absolute, float radius)
@@ -224,6 +276,7 @@ void CellRuntime::reset()
 	m_hasLastCamera = false;
 	m_lastPlayers.clear();
 	m_pins.clear();
+	m_releaseCandidates.clear();
 }
 
 bool CellRuntime::cameraAnchor(HorizonWorld& world, glm::dvec3& absolute)

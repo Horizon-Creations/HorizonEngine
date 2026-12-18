@@ -1,0 +1,109 @@
+#pragma once
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+#include "../HE_RENDERING_API.h"
+#include "RenderWorld.h"
+#include <Math/AABB.h>
+#include <glm/glm.hpp>
+
+namespace HE {
+
+// Cached sun cascades (gpu-driven step 15): what of each cascade has to be drawn again this frame. The cascades stay
+// where the extractor fits them (texel-snapped, depth anchored along the light), so between two frames a cascade's map
+// is the old one moved by whole texels; only what moved into it and what changed under it is drawn again. The rest of
+// the map is kept. Measured on Präsi: every cascade drawn each frame costs 39 ms GPU, a kept one nothing.
+//
+// Two maps per cascade: the static one (meshes, the landscape: what changes rarely) and the final one, the static map with
+// the moving casters (foliage, whose levels follow the camera, and skinned meshes) drawn over it. A rect of the final map
+// is the static map's rect copied, then the moving casters drawn into it; so a moving camera redraws foliage, not meshes.
+//
+// One frame: begin() (the cascades and an epoch: a new epoch redraws all of them), then the changes (trackObjects,
+// trackFoliage, mark for every box drawn differently than last frame, at its old and its new place), then finish().
+// A rect is in texels of the cascade's map, x right, y down (the order of the rows in the texture), [x0, x1) x [y0, y1),
+// rounded out to whole pages.
+class HE_RENDERING_API ShadowPageCache
+{
+public:
+    static constexpr int kPage     = 128;
+    static constexpr int kMaxRects = 4;   // per cascade; more are merged into their bounding rect
+    struct Rect { int x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+    struct Cascade
+    {
+        bool              render = false;      // anything to draw
+        bool              full   = false;      // the whole final map (rects unused)
+        bool              fullStatic = false;  // the whole static map (staticRects unused); implies full
+        int               shiftX = 0, shiftY = 0;   // move both kept maps by this many texels first (new = old + shift)
+        std::vector<Rect> rects, staticRects;
+        uint32_t          pages = 0, staticPages = 0;   // pages drawn (counters)
+    };
+
+    // `origin`: the world's floating origin (RenderWorld::worldOrigin). When it moved since the last frame, everything kept
+    // is rebased by the difference (the cascades are anchored in absolute coordinates, RenderExtractor), so a shift alone
+    // draws nothing again.
+    void begin(const ShadowData& shadow, int res, uint64_t epoch, const glm::dvec3& origin = glm::dvec3(0.0));
+    // The camera moved since the last frame (`last`: where it was, in last frame's coordinates), a floating-origin shift
+    // not counted. The backends redraw the moving casters that follow the camera (the landscape's levels, foliage) on it.
+    bool cameraMoved(const glm::vec3& now, const glm::vec3& last) const;
+    // The shadow casters among `objects`, keyed by entity and order within it: one that appeared, went or drew
+    // differently is marked at its old and its new bounds.
+    void trackObjects(const std::vector<RenderObject>& objects);
+    // The GPU foliage's jobs (moving casters): one that appeared, went or changed is marked; with `cameraMoved` also every
+    // straddler (its plants' levels follow the camera).
+    void trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved);
+    // `staticToo`: a static caster's box (both maps), else a moving caster's (the final map only).
+    void mark(const AABB& box, bool staticToo = true);
+    // A box from LAST frame (where something was): moved into this frame's coordinates first (a floating-origin shift).
+    void markWas(const AABB& box, bool staticToo = true);
+    // `partialCopies` false: the backend does not copy part of a depth map (D3D11: its rect path gave wrong pictures), so a
+    // cascade that would need a rect or a move is drawn whole; only a cascade with nothing to do is kept.
+    void finish(bool partialCopies = true);
+    void reset() { *this = ShadowPageCache{}; }
+
+    int            cascades() const { return m_count; }
+    const Cascade& cascade(int c) const { return m_out[static_cast<size_t>(c)]; }
+    uint32_t       pagesDrawn() const;
+
+    // How a backend carries a cascade's frame out, in the rows of its own target: `yUp` = the rows run up from the bottom
+    // (GL), else down from the top like Rect (D3D, Vulkan, Metal).
+    // The kept maps follow their cascade by whole texels: copy [sx, sx + w) x [sy, sy + h) to [dx, dx + w) x [dy, dy + h)
+    // (through a scratch layer, a copy cannot overlap itself) in the static map, and in the final map unless it is drawn whole.
+    // False: nothing moves (no shift, or the whole static map is drawn again).
+    struct Move { int sx = 0, sy = 0, dx = 0, dy = 0, w = 0, h = 0; };
+    bool keptMove(int c, bool yUp, Move& m) const;
+    // The draws of cascade c this frame: pass 1 (the static casters into the static map), then pass 2 (the static rect copied
+    // into the final map, the moving casters drawn over it); `whole`: the entire layer, else one rect to scissor to.
+    // `f(pass, rect, whole)` per draw, pass 1 before pass 2 (a callback, not a list: it runs every frame).
+    template <class F> void forEachView(int c, bool yUp, F&& f) const
+    {
+        const Cascade& k = m_out[static_cast<size_t>(c)];
+        const Rect all{ 0, 0, m_res, m_res };
+        auto rows = [&](const Rect& r) { return yUp ? Rect{ r.x0, m_res - r.y1, r.x1, m_res - r.y0 } : r; };
+        if (k.fullStatic) f(1, all, true);
+        else for (const Rect& r : k.staticRects) f(1, rows(r), false);
+        if (k.full) f(2, all, true);
+        else for (const Rect& r : k.rects) f(2, rows(r), false);
+    }
+
+    // `vp` (GL clip, orthographic) narrowed to `r`: drawn into the viewport `r` it puts every texel where `vp` would.
+    static glm::mat4 cropViewProj(const glm::mat4& vp, int res, const Rect& r);
+
+private:
+    struct Entry { uint64_t hash = 0; AABB box; };
+    // key: entity and the object's ordinal within it; hash: all but where it is (pos, box), which a shift moves.
+    struct Tracked { uint64_t key = 0, hash = 0; glm::vec3 pos{ 0.0f }; AABB box; };
+    bool samePlace(const Tracked& was, const Tracked& now) const;
+    void markRect(int c, Rect r, bool staticToo);
+
+    int      m_count = 0, m_res = 0;
+    uint64_t m_epoch = 0;
+    bool     m_valid = false;
+    glm::dvec3 m_origin{ 0.0 };
+    glm::vec3  m_shift{ 0.0f };   // this frame's origin minus the last one's
+    Cascade  m_out[ShadowData::kMaxCascades];
+    glm::mat4 m_vp[ShadowData::kMaxCascades] = {};
+    std::vector<Tracked> m_objects, m_objectsNow, m_sorted;   // last frame's and this frame's casters in list order; kept between frames, no allocation
+    std::unordered_map<uint64_t, Entry> m_jobs;
+};
+
+} // namespace HE

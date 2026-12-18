@@ -12,7 +12,9 @@ Runtime& runtime(HorizonWorld& world)
 {
     auto& ctx = world.registry().ctx();
     if (auto* r = ctx.find<Runtime>()) return *r;
-    return ctx.emplace<Runtime>();
+    Runtime& rt = ctx.emplace<Runtime>();
+    rt.field.setCellOrigin(originCells(world.origin()));   // the field's pages in absolute texels
+    return rt;
 }
 
 Runtime* tryRuntime(HorizonWorld& world)
@@ -66,6 +68,12 @@ bool fromJson(HorizonWorld& world, const std::string& json, double elapsedSecond
     return true;
 }
 
+glm::ivec2 originCells(const glm::dvec3& origin)
+{
+    return { static_cast<int>(std::llround(origin.x / HE::TrailField::kCellSize)),
+             static_cast<int>(std::llround(origin.z / HE::TrailField::kCellSize)) };
+}
+
 void update(HorizonWorld& world, ContentManager& cm, IRenderer* renderer,
             const glm::vec3& cameraPos, float dt, const WeatherComponent* weather)
 {
@@ -73,7 +81,7 @@ void update(HorizonWorld& world, ContentManager& cm, IRenderer* renderer,
     rt.clock += static_cast<double>(dt);
     const HE::TrailWeather tw = weatherOf(weather);
     rt.field.tick(rt.clock, tw, rt.settings);
-    if (rt.clipmap.update(cm, renderer, rt.field, cameraPos) && !rt.logged && rt.field.pageCount() > 0)
+    if (rt.clipmap.update(cm, renderer, rt.field, cameraPos, originCells(world.origin())) && !rt.logged && rt.field.pageCount() > 0)
     {
         rt.logged = true;   // once: the first time trodden ground reaches the texture
         HE_LOG_INFO(Scene, "TrailSystem: %zu page(s), %zu trodden texels uploaded to the clipmap texture",

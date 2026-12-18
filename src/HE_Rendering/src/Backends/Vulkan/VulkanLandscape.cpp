@@ -42,6 +42,15 @@ struct VulkanLandscape::Impl
 	VkBuffer              ubo[kMaxFrames] = {};
 	VkDeviceMemory        uboMem[kMaxFrames] = {};
 	void*                 uboMapped[kMaxFrames] = {};
+	// The patches' instance data (buildLandscapePatchDraws), appended per draw. shortcut: no fence, the ring is far larger than the
+	// frames in flight write (~10 passes x ~200 patches x 48 B = ~100 KB a frame); a world with ~40x that many patches needs one.
+	static constexpr VkDeviceSize kPatchRing = 4u << 20;
+	VkBuffer              patchRing = VK_NULL_HANDLE;
+	VkDeviceMemory        patchRingMem = VK_NULL_HANDLE;
+	void*                 patchRingMapped = nullptr;
+	VkDeviceSize          patchRingAt = 0;
+	std::vector<LandscapePatchInstance> patchInst;
+	std::vector<LandscapePatchDraw>     patchDraws;
 	VkSampler             nearest = VK_NULL_HANDLE;
 	VkSampler             farSampler = VK_NULL_HANDLE;   // linear + mipped + clamp, for the baked far image only (its uv does not repeat)
 	// One pipeline per render pass it is drawn in (the LDR swapchain pass and the HDR scene pass differ in colour format only; a pass that was
@@ -264,11 +273,12 @@ struct VulkanLandscape::Impl
 		stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
 		stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module = viewPosMrt ? fsViewPosMrt : velocity ? fsVelocity : viewPos ? fsViewPos : giGBuf ? fsGiGBuf : fs; stages[1].pName = "main";
 
-		VkVertexInputBindingDescription bind{ 0, sizeof(float) * 2, VK_VERTEX_INPUT_RATE_VERTEX };
-		VkVertexInputAttributeDescription attr{ 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 };
+		VkVertexInputBindingDescription bind[2]{ { 0, sizeof(float) * 2, VK_VERTEX_INPUT_RATE_VERTEX } };
+		VkVertexInputAttributeDescription attr[4]{ { 0, 0, VK_FORMAT_R32G32_SFLOAT, 0 } };
+		VulkanLandscape::patchInstanceInput(bind[1], &attr[1]);
 		VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
-		vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &bind;
-		vi.vertexAttributeDescriptionCount = 1; vi.pVertexAttributeDescriptions = &attr;
+		vi.vertexBindingDescriptionCount = 2; vi.pVertexBindingDescriptions = bind;
+		vi.vertexAttributeDescriptionCount = 4; vi.pVertexAttributeDescriptions = attr;
 		VkPipelineInputAssemblyStateCreateInfo ia{ VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
 		ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 		VkPipelineViewportStateCreateInfo vps{ VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO };
@@ -279,7 +289,8 @@ struct VulkanLandscape::Impl
 		ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 		VkPipelineDepthStencilStateCreateInfo ds{ VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
 		ds.depthTestEnable = VK_TRUE; ds.depthWriteEnable = velocity ? VK_FALSE : VK_TRUE;
-		ds.depthCompareOp = velocity ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_LESS;
+		// Camera passes are reversed-Z (near 1, far 0); the depth-only pipeline draws the shadow layers, standard depth.
+		ds.depthCompareOp = depthOnly ? VK_COMPARE_OP_LESS : velocity ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
 		VkPipelineColorBlendAttachmentState cba{};
 		cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 		VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -462,6 +473,9 @@ void VulkanLandscape::shutdown()
 		m.destroyBuffer(m.ubo[i], m.uboMem[i]);
 		m.sets[i] = VK_NULL_HANDLE;
 	}
+	if (m.patchRingMapped) vkUnmapMemory(m.env.device, m.patchRingMem);
+	m.patchRingMapped = nullptr;
+	m.destroyBuffer(m.patchRing, m.patchRingMem);
 	if (m.nearest) vkDestroySampler(m.env.device, m.nearest, nullptr);
 	if (m.farSampler) vkDestroySampler(m.env.device, m.farSampler, nullptr);
 	if (m.pool) vkDestroyDescriptorPool(m.env.device, m.pool, nullptr);
@@ -686,11 +700,12 @@ void VulkanLandscape::draw(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D ex
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.pipeLayout, 0, 1, &m.sets[frameIndex], 0, nullptr);
 	const VkDeviceSize zero = 0;
 	vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbo, &zero);
-	drawPatches(cmd, m.pipeLayout, f);
+	drawPatches(cmd, f);
 }
 
 void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D extent, uint32_t frameIndex, const HE::LandscapeRenderFrame& f,
-                                const glm::mat4& clip, const glm::mat4* viewForPosition, bool giGBuf, const glm::mat4* velocityPrev, bool viewPosMrt)
+                                const glm::mat4& clip, const glm::mat4* viewForPosition, bool giGBuf, const glm::mat4* velocityPrev, bool viewPosMrt,
+                                const VkRect2D* area)
 {
 	Impl& m = *m_impl;
 	if (!m.ok || !f.active || !f.world || f.patches.empty() || !m.world || m.world->generation != f.world->generation || frameIndex >= m.env.framesInFlight) return;
@@ -705,7 +720,7 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	const uint32_t slot = m.passNext++ % Impl::kMaxPasses;
 	const VkDeviceSize offset = Impl::kGlobalsStride * (1 + slot);
 	vkls::Globals g;
-	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
+	vkls::fillGlobals(g, f, velocityPrev ? vkls::velocityClip(clip, /*reversedZ=*/true) : clip, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(1.0f), glm::vec3(0.0f), false, false, false, false);
 	if (viewForPosition) std::memcpy(g.aux0, &(*viewForPosition)[0][0], sizeof(g.aux0));
 	if (velocityPrev) std::memcpy(g.aux1, &(*velocityPrev)[0][0], sizeof(g.aux1));
 	std::memcpy(static_cast<uint8_t*>(m.uboMapped[frameIndex]) + offset, &g, sizeof(g));
@@ -743,15 +758,16 @@ void VulkanLandscape::drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent
 	}
 	vkUpdateDescriptorSets(m.env.device, glsl::kLandscapeVkBindingCount, wr, 0, nullptr);
 
-	const VkViewport vp{ 0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f };
-	const VkRect2D sc{ { 0, 0 }, extent };
+	const VkRect2D sc = area ? *area : VkRect2D{ { 0, 0 }, extent };
+	const VkViewport vp{ static_cast<float>(sc.offset.x), static_cast<float>(sc.offset.y), static_cast<float>(sc.extent.width),
+	                     static_cast<float>(sc.extent.height), 0.0f, 1.0f };
 	vkCmdSetViewport(cmd, 0, 1, &vp);
 	vkCmdSetScissor(cmd, 0, 1, &sc);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m.pipeLayout, 0, 1, &set, 0, nullptr);
 	const VkDeviceSize zero = 0;
 	vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbo, &zero);
-	drawPatches(cmd, m.pipeLayout, f);
+	drawPatches(cmd, f);
 }
 
 bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProj, MaterialImages& out, bool farImage)
@@ -774,36 +790,35 @@ bool VulkanLandscape::materialImages(uint32_t frameIndex, const HE::LandscapeRen
 	return out.heights && out.table && out.coarseHeights && out.weights[0] && out.coarseWeights[0];
 }
 
-void VulkanLandscape::drawPatches(VkCommandBuffer cmd, VkPipelineLayout layout, const HE::LandscapeRenderFrame& f)
+void VulkanLandscape::drawPatches(VkCommandBuffer cmd, const HE::LandscapeRenderFrame& f)
 {
 	Impl& m = *m_impl;
 	if (!m.ok || !m.world || f.patches.empty()) return;
 	const LandscapeRenderStatic& w = *m.world;
 	vkCmdBindIndexBuffer(cmd, m.ibo, 0, VK_INDEX_TYPE_UINT16);
 
-	const uint32_t total = w.quadrantFirst[3] + w.quadrantCount[3];
-	for (const LandscapeRenderPatch& p : f.patches)
+	buildLandscapePatchDraws(w, f.patches, m.patchInst, m.patchDraws);
+	const VkDeviceSize bytes = m.patchInst.size() * sizeof(LandscapePatchInstance);
+	if (bytes == 0 || bytes > Impl::kPatchRing) return;
+	if (!m.patchRing && (!m.makeBuffer(Impl::kPatchRing, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, nullptr, m.patchRing, m.patchRingMem)
+	                     || vkMapMemory(m.env.device, m.patchRingMem, 0, VK_WHOLE_SIZE, 0, &m.patchRingMapped) != VK_SUCCESS))
 	{
-		vkls::PatchPush pd;
-		vkls::fillPatch(pd, p);
-		vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pd), &pd);
-		if ((p.quadrants & 15) == 15)
-		{
-			vkCmdDrawIndexed(cmd, total, 1, 0, 0, 0);
-			++m.stats.drawCalls;
-		}
-		else
-		{
-			for (int q = 0; q < 4; ++q)
-			{
-				if (!(p.quadrants & (1 << q)) || w.quadrantCount[q] == 0) continue;
-				vkCmdDrawIndexed(cmd, w.quadrantCount[q], 1, w.quadrantFirst[q], 0, 0);
-				++m.stats.drawCalls;
-			}
-		}
-		forEachLandscapeSkirt(w, p, [&](uint32_t count, uint32_t first) { vkCmdDrawIndexed(cmd, count, 1, first, 0, 0); ++m.stats.drawCalls; });
-		++m.stats.patches;
+		m.patchRingMapped = nullptr;
+		m.destroyBuffer(m.patchRing, m.patchRingMem);
+		return;
 	}
+	if (m.patchRingAt + bytes > Impl::kPatchRing) m.patchRingAt = 0;
+	std::memcpy(static_cast<uint8_t*>(m.patchRingMapped) + m.patchRingAt, m.patchInst.data(), bytes);
+	vkCmdBindVertexBuffers(cmd, 1, 1, &m.patchRing, &m.patchRingAt);
+	m.patchRingAt = (m.patchRingAt + bytes + 255) & ~VkDeviceSize(255);
+	// The skirts sit behind the grid's indices in the one index buffer.
+	const uint32_t skirtBase = static_cast<uint32_t>(w.patchIndices.size());
+	for (const LandscapePatchDraw& d : m.patchDraws)
+	{
+		vkCmdDrawIndexed(cmd, d.indexCount, d.instanceCount, d.firstIndex + (d.skirt ? skirtBase : 0u), 0, d.firstInstance);
+		++m.stats.drawCalls;
+	}
+	m.stats.patches += static_cast<uint32_t>(f.patches.size());
 }
 
 } // namespace HE

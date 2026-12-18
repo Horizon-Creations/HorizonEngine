@@ -1,0 +1,168 @@
+#pragma once
+// gpu-driven step 12: the runtime side of cluster LOD every backend shares. The arena holds every used mesh's CLOD
+// (ClusterMesh) decoded once into one vertex/index/record set (the GPU copies are the backend's); the tables say, per
+// selection site and bucket list, which buckets draw clusters and where their draw slots and list entries go.
+#include "../HE_RENDERING_API.h"
+#include <Types/UUID.h>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <glm/glm.hpp>
+#include <unordered_map>
+#include <vector>
+
+struct StaticMeshAsset;
+struct SkeletalMeshAsset;
+namespace HE { struct ClusterMesh; }
+
+namespace HE
+{
+
+struct HE_RENDERING_API ClusterArena
+{
+	// One cluster's record on the GPU (MSL HeCluster, GLSL HeCluster): cull sphere, own group sphere, parent group sphere
+	// (radius -1 = source triangles), own and parent error, first index, triangles, section, three pads.
+	static constexpr size_t kRecordBytes = 80;
+
+	struct Mesh
+	{
+		uint32_t clusterFirst = 0, clusterCount = 0;
+		std::vector<uint32_t> sectionClusters;
+		std::vector<uint32_t> lod0First, lod0Count;   // per section: its source triangles as one run of `indices` (streamed: its root cut)
+		std::vector<uint32_t> sourceIndices;          // per section: indices of its source triangles (what a full draw needs)
+		uint32_t sourceVertices = 0;                  // a skinned mesh's vertex count its indices are for (ensureSkinned)
+	};
+	std::unordered_map<UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
+	std::vector<float>    verts;             // 8 floats per vertex: position, normal, UV (the geometry pool's layout)
+	std::vector<uint32_t> indices;           // into verts
+	std::vector<uint8_t>  records;           // kRecordBytes per cluster
+	bool dirty = false;                      // grown since the backend last uploaded it
+
+	// The mesh's clusters, decoding `asset`'s DAG on first use; null without a usable one.
+	const Mesh* ensure(const UUID& id, const StaticMeshAsset* asset);
+
+	// gpu-driven step 16, cluster streaming (the meshes of ensure() only; ensureSkinned/ensureOwnVertices stay whole,
+	// shortcut: a character's or a plant's DAG is small next to the scenery, stream them too when one is not). Every
+	// record is resident; a page's vertices and indices sit in verts/indices (pools with free ranges then) only while the
+	// page is resident. A record's pad words: [0] what is missing (kMissSelf: its own group's page, the cluster is not
+	// drawn; kMissRefined: the page of the group it was simplified from, it draws in that group's place, the cut of
+	// ClusterMesh::selectedResident), [1] its own page's id (over all meshes: the feedback's bit). The resident set stays
+	// closed toward the coarse side: a page loads with the pages its groups were simplified into, and leaves only after
+	// the finer pages that need it. A mesh comes in whole while the pools are under half the budget (a scene that fits
+	// looks as without streaming), else with its root pages (never replaced) and the rest on demand.
+	static constexpr uint32_t kMissSelf = 1u;
+	static constexpr uint32_t kMissRefined = 2u;   // one declarator each: MSVC gives the second of a pair C2487 in an exported class
+	struct Streaming
+	{
+		bool     on = false;
+		size_t   budgetBytes = 0;                         // verts + indices pools
+		uint64_t loads = 0, evictions = 0, starved = 0;   // pages; starved: a wanted page found no room
+		uint32_t wanted = 0, resident = 0;                // the last feedback's wanted-but-missing pages; resident pages
+		uint64_t reads = 0, readFailures = 0;             // step 16d: page entries read from a pak, and refused ones
+		uint32_t reading = 0;                             // page entries on their way
+	};
+	Streaming stream;
+	// Geometry written in place since a version (a consumer keeps the version it last applied; vertex ranges in
+	// vertices, index ranges in indices). A consumer whose version fell out of the log copies the pools whole.
+	struct GeoRange { uint64_t version; bool indices; uint32_t first, count; };
+	std::vector<GeoRange> geoLog;
+	uint64_t geoVersion = 0;
+	bool     recordsDirty = false;   // records changed in place: upload them whole as a fresh buffer (a frame in flight keeps its snapshot)
+	uint64_t generation;             // new per arena (clear() included): a feedback stamped with another is dropped
+	std::vector<UUID> changedMeshes; // meshes whose resident pages changed (a kept shadow map draws them again)
+	uint32_t pageCount() const { return static_cast<uint32_t>(m_pages.size()); }
+	size_t   poolBytes() const { return verts.size() * 4 + indices.size() * 4; }
+	// gpu-driven step 16d: a packed mesh's pages outside its head (StaticMeshAsset::clusterPages) are read from the pak
+	// when a view wants them: a reader for one entry (ContentManager::detachedMountedEntryReader), asked on the main
+	// thread, the function it returns run on the job pool. Checked against the head's size and hash; a page that fails is
+	// not asked again and draws coarser. An evicted paged page drops its bytes. Unset: only the head's pages draw. Kept
+	// through clear().
+	std::function<std::function<std::vector<uint8_t>()>(const UUID&)> pageReader;
+	// One frame's feedback, a bit per page (used: a drawn cluster lies on it; wanted: a cluster of the full cut lies on it
+	// and it is missing), read back from a finished frame of this arena's generation; null for a frame without one. Call
+	// once per frame: it also releases ranges freed frames ago. Loads wanted pages (with their closure) and evicts the
+	// least recently used ones to make room. True when anything changed.
+	bool tick(const uint32_t* used, const uint32_t* wanted, size_t words);
+	// The kernels' rule on one record with plain errors (tests; the kernels project them first): drawn, and whether its
+	// page is wanted.
+	static bool selectRecord(const uint8_t* record, float threshold, bool* wantPage);
+
+	struct PageState
+	{
+		uint32_t mesh = 0;                            // m_dags index
+		uint32_t vertFirst = 0, vertCount = 0, idxFirst = 0, idxCount = 0;
+		bool     resident = false, root = false, loading = false;
+		bool     requested = false, failed = false;     // step 16d: its entry is being read / could not be used
+		uint32_t local = 0;                             // the page's index in its mesh's DAG
+		UUID     entry;                                 // its pak entry; zero: the page is in the head
+		uint32_t entrySize = 0;
+		uint64_t entryHash = 0;
+		std::vector<float>    readVerts;              // a read page decoded by its job (8 floats a vertex, in `own` order)
+		std::vector<uint32_t> readTris;               // and its triangles' vertices, page-local; both dropped once loaded
+		uint64_t lastUsed = 0;
+		std::vector<uint32_t> own, dependents;        // records: clusters on the page, clusters simplified from its groups
+		std::vector<uint32_t> needs, neededBy;        // page ids: coarser pages it needs, finer ones that need it
+	};
+	const std::vector<PageState>& pages() const { return m_pages; }
+private:
+	struct Range { uint32_t first, count; };
+	struct DelayedFree { uint64_t frame; Range v, i; };
+	struct Dag { std::shared_ptr<ClusterMesh> dag; uint32_t clusterFirst; UUID id; };
+	struct PageSink;                      // arrivals of page entries (ClusterArena.cpp); a job keeps it, never `this`
+	std::shared_ptr<PageSink> m_sink;
+	size_t m_staged = 0;   // entry bytes asked for or read and not loaded yet (kStageBytes caps it)
+	std::vector<Dag> m_dags;
+	std::vector<PageState> m_pages;
+	std::vector<Range> m_freeVerts, m_freeIndices;
+	std::vector<DelayedFree> m_delayed;
+	uint64_t m_frame = 0;
+	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<ClusterMesh>& dag);
+	bool bytesReady(uint32_t page);   // its page and its closure's bytes are here; asks for the missing ones
+	void drainArrivals();
+	bool loadPage(uint32_t page, bool force);
+	void evictPage(uint32_t page);
+	uint32_t victim(uint32_t keep) const;
+	bool alloc(bool indexPool, uint32_t count, bool force, uint32_t& first);
+	void setMissing(uint32_t record, uint32_t bit, bool missing);
+	static void release(std::vector<Range>& freeList, Range r);
+public:
+	ClusterArena();
+
+	// gpu-driven step 14, an arena of skinned meshes only (a backend keeps it apart from the static one): the DAG with its
+	// indices pointing at the mesh's own vertices (a character binds its posed copy of the whole mesh as the vertex
+	// buffer), so it adds no vertices. A cluster's culling sphere is unbounded: it holds the bind pose only, so a character
+	// is culled whole by its pose's box. Null without a DAG whose every vertex finds its source.
+	const Mesh* ensureSkinned(const UUID& id, const SkeletalMeshAsset* asset);
+	// The same for a static mesh drawn from its own vertices (GPU foliage: the pose is an instance attribute of the plain
+	// pipelines), with bounded culling spheres.
+	const Mesh* ensureOwnVertices(const UUID& id, const StaticMeshAsset* asset);
+	void clear() { auto reader = std::move(pageReader); *this = ClusterArena{}; pageReader = std::move(reader); dirty = true; }
+};
+
+struct HE_RENDERING_API ClusterTables
+{
+	struct Work { uint32_t instance, clusterFirst, clusterCount, slotBase; };   // one per instance of a cluster bucket
+	std::vector<uint32_t> slotBase, slotCount;   // per bucket (slotBase ~0 = draws no clusters)
+	std::vector<uint32_t> slotCap;               // list entries per slot (one view)
+	std::vector<uint32_t> slotStart;             // first entry of each slot within a view's list
+	std::vector<Work>     work;
+	uint32_t slots = 0;                          // per view
+	size_t   listTotal = 0;                      // entries over all slots of one view
+
+	// `meshOf(b)`: bucket b's arena mesh, null when the bucket draws whole. A slot's list holds what it can need at most
+	// (instances x clusters of its section), scaled down evenly past `listEntries`.
+	void build(const std::vector<uint32_t>& bucketOf, uint32_t buckets,
+	           const std::function<const ClusterArena::Mesh*(uint32_t)>& meshOf, size_t listEntries);
+	bool drawsBucket(uint32_t b) const { return b < slotBase.size() && slotBase[b] != ~0u; }
+};
+
+// HE_CLUSTER_LIST_ENTRIES, else 1M: the list size per view (the overflow witness shrinks it).
+HE_RENDERING_API size_t clusterListEntries();
+// Step 15 A2: a sun cascade cuts its clusters by its own texels, so its cut follows no camera and a kept cascade stays
+// valid. HE_CLUSTER_SHADOW_TEXELS, else 1/8 texel (step 12 found coarser visible); texels per world unit of an
+// orthographic cascade `vp` (GL clip) drawn at `res`.
+HE_RENDERING_API float clusterShadowTexels();
+HE_RENDERING_API float cascadeTexelsPerUnit(const glm::mat4& vp, int res);
+
+}

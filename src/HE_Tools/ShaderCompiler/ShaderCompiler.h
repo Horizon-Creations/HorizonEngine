@@ -82,6 +82,12 @@ struct MslOptions
     // The same, with a linear mip filter too: for an image read with its mip
     // chain (the landscape's far image, seen from kilometres away).
     std::vector<std::pair<uint32_t, uint32_t>> constexprMipLinearSamplers;
+    // Bindless textures (GPU-driven step 6): descriptor set 1 becomes a device-address-space argument buffer at
+    // [[buffer(bindlessArgBuffer)]] (an array of texture resource ids, tier 2), set 0 stays discrete (the pins above).
+    // -1 = none.
+    int bindlessArgBuffer  = -1;
+    // The push-constant block at [[buffer(pushConstantBuffer)]]; -1 = SPIRV-Cross's own choice.
+    int pushConstantBuffer = -1;
 };
 
 // Compile canonical GLSL to MSL with explicit buffer-slot assignments (Target::Msl).

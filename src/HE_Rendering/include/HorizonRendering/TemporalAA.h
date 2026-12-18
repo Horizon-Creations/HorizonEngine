@@ -1,6 +1,7 @@
 #pragma once
 #include <Math/Math.h>
 #include <cstdint>
+#include <initializer_list>
 
 // ─── Temporal AA, the host side (docs/anti-aliasing-plan.md A2/A3) ───────────
 // What GL and Metal each spell inline, shared by D3D11, D3D12 and Vulkan so the
@@ -55,6 +56,27 @@ inline glm::mat4 taaPrevViewProjAt(glm::mat4 prevViewProj, const glm::dvec3& ori
 	prevViewProj[3] += prevViewProj[0] * d.x + prevViewProj[1] * d.y + prevViewProj[2] * d.z;
 	return prevViewProj;
 }
+
+// The origin last frame's screen-space history was built for. Every matrix that reprojects THIS frame's depth into last
+// frame's picture (SSR, GI, the fog volume, motion blur) takes the origin's step once when it moves, and a remembered camera
+// position moves by minus it; without it a floating-origin shift is a 1000 m camera jump for one frame (a full-screen
+// motion-blur streak, history thrown away). NOT the TAA velocity's matrix: see taaPrevViewProjAt.
+struct ReprojectionOrigin
+{
+	glm::dvec3 origin{ 0.0 };
+	bool       known = false;
+	void rebase(const glm::dvec3& now, std::initializer_list<glm::mat4*> mats, std::initializer_list<glm::vec3*> points)
+	{
+		if (known && now != origin)
+		{
+			for (glm::mat4* m : mats) *m = taaPrevViewProjAt(*m, now, origin);
+			const glm::vec3 d(now - origin);
+			for (glm::vec3* p : points) *p -= d;
+		}
+		origin = now;
+		known  = true;
+	}
+};
 
 // History weight of the resolve. 0.9 keeps ~10 frames of samples: enough to
 // converge on an edge, short enough that a mis-reprojected pixel does not

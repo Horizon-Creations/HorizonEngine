@@ -101,6 +101,9 @@ struct SkyFrameInputs
 	glm::mat4 invViewProj    = glm::mat4(1.0f);
 	glm::vec3 sunDir         = glm::vec3(0.0f, 1.0f, 0.0f); // direction TOWARD the sun
 	glm::vec3 cameraPos      = glm::vec3(0.0f);
+	// HorizonWorld::origin (RenderWorld::worldOrigin): the sky gets the camera's ABSOLUTE position, so a floating-
+	// origin shift moves no cloud, cloud shadow or aurora (they are anchored to the world, not to the local origin).
+	glm::dvec3 worldOrigin   = glm::dvec3(0.0);
 	float     time           = 0.0f;   // animation clock, seconds
 	bool      hasMoonTexture = false;  // a moon texture is bound (else the disk is flat-shaded)
 	// True when the sky pass should composite the quarter-res cloud pre-pass
@@ -154,6 +157,14 @@ struct SkyFrameParams
 // whole struct is uploaded with a single setFragmentBytes/memcpy. Guard against
 // silent drift.
 static_assert(sizeof(SkyFrameParams) == 64 + 19 * 16, "SkyFrameParams must match the MSL SkyParams layout (368 bytes)");
+
+// The cloud-shadow map's region (Metal and OpenGL EncodeCloudShadow): ±30 cloud heights around where the deck projects
+// onto the receivers along `toward`, texel-snapped in ABSOLUTE coordinates. `fieldOrigin` (absolute XZ) is where the
+// map pass samples the cloud field; `origin` (local XZ) and `midY` (local) are what the receivers sample it with. A
+// floating-origin shift then changes neither the shadows nor where they fall.
+struct CloudShadowRegion { glm::vec2 fieldOrigin{ 0.0f }, origin{ 0.0f }; float size = 1.0f, midY = 0.0f; };
+HE_RENDERING_API CloudShadowRegion cloudShadowRegion(const glm::vec3& cameraPos, const glm::dvec3& worldOrigin,
+                                                     const glm::vec3& toward, float cloudHeight, float groundY, int mapSize);
 
 // EnvironmentSettings → sky-constants translation for the four backends listed at
 // the top of this header. OpenGL is NOT one of them — see that note.

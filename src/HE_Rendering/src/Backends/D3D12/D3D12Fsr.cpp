@@ -104,8 +104,8 @@ bool D3D12Fsr::ensureContext(ID3D12Device* device, uint32_t renderW, uint32_t re
     ffxCreateContextDescUpscale desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     desc.header.pNext = &ver.header;
-    // Linear HDR in, no exposure of our own (the tonemap's is a fixed 1): FSR measures it. Depth 0..1, not inverted.
-    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
+    // Linear HDR in, no exposure of our own (the tonemap's is a fixed 1): FSR measures it. Depth 0..1 reversed-Z (near 1, far 0): inverted.
+    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED
                | (debugOn() ? FFX_UPSCALE_ENABLE_DEBUG_CHECKING : 0u);
     desc.maxRenderSize  = { renderW, renderH };
     desc.maxUpscaleSize = { displayW, displayH };
@@ -358,8 +358,8 @@ bool D3D12Fsr::ensureFrameGen(ID3D12Device* device, uint32_t displayW, uint32_t 
     ffxCreateContextDescFrameGeneration desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     desc.header.pNext = &ver.header;
-    // The back buffer it interpolates is the tonemapped RGBA8 image: no HDR flag. Depth 0..1, not inverted, finite.
-    desc.flags = debugOn() ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0u;
+    // The back buffer it interpolates is the tonemapped RGBA8 image: no HDR flag. Depth 0..1 reversed-Z: inverted, finite.
+    desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | (debugOn() ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0u);
     desc.displaySize   = { displayW, displayH };
     desc.maxRenderSize = { displayW, displayH };
     desc.backBufferFormat = ffxApiGetSurfaceFormatDX12(backBuffer);

@@ -66,6 +66,9 @@ struct DrawCall {
     glm::mat4    transform     = glm::mat4(1.0f);      // first instance (or sole) transform
     uint32_t     instanceCount = 1;
     uint32_t     entityId      = 0;                    // editor picking / debug
+    // gpu-driven (HE_GPU_CULL=1): a GPU cull bucket's draw, its instances and count in the cull's output and indirect
+    // arguments, entry gpuArgs (backend-defined). -1: an ordinary draw.
+    int32_t      gpuArgs       = -1;
     uint8_t      lod           = 0;
     bool         contributesAO = true;                 // false → skipped by the SSAO prepass
     // See RenderObject::receivesShadow. Shared across the whole batch when

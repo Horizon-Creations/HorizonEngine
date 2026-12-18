@@ -34,7 +34,7 @@ public:
 		// id<MTLRenderPipelineState> from makePassPipeline: the ground in another pass's target (a shadow map layer, the GI pre-pass).
 		// Wins over materialPipeline; only the vertex stage's images are bound.
 		void* passPipeline = nullptr;
-		bool  passKeepsDepthState = false;   // the pass set its own depth state (velocity: test, no write); else Less + write
+		bool  passKeepsDepthState = false;   // the pass set its own depth state (velocity: test, no write; a shadow layer: standard Z); else Greater + write (reversed-Z)
 		glm::mat4 aux0{ 1.0f }, aux1{ 1.0f };   // LsGlobals::aux0 / aux1, what the pass's functions read (kLandscapeMSL)
 		bool  noFarImage = false;   // the ground image the far image is baked from: never drawn from the far image itself
 	};
@@ -65,9 +65,8 @@ public:
 	void* makePassPipeline(const char* vertex, const char* fragment, const unsigned long* colorFormats, int colorCount, unsigned long depthFormat, std::string* error = nullptr);
 
 	// Executes the frame's uploads and table updates, then encodes its patches into `renderEncoder` (an id<MTLRenderCommandEncoder>)
-	// with `viewProj`: the plain GL-convention view-projection (origin-relative world to clip, depth -1..1), the one MetalRenderer's scene pass
-	// rasterises with (kMetalClipFix is NOT applied there; its depth buffer holds the GL ndc z, which the landscape then shares with the
-	// scene's objects and the sky; geometry nearer than about twice the near plane is clipped, as it is for every scene draw). Sets its own pipeline,
+	// with `viewProj`: the view-projection the pass rasterises with (origin-relative world to clip, depth 0..1): for the camera passes the
+	// reversed-Z one MetalRenderer's scene pass uses (HE::reversedZProjection, near 1, far 0), for a shadow layer the standard one. Sets its own pipeline,
 	// depth state and bindings (buffers 20-21, textures 20-26, above everything MetalRenderer uses); the caller sets its own pipeline and
 	// depth state before its next draw, as every pass of MetalRenderer already does.
 	void encode(void* renderEncoder, const HE::LandscapeRenderFrame& frame, const glm::mat4& viewProj, const Shading& shading);

@@ -40,4 +40,8 @@ HE_RENDERING_API bool resolveMaterialScalars(const ContentManager* cm, const HE:
 // render graph runs.
 HE_RENDERING_API void resolveWorldMaterialScalars(RenderWorld& world, const ContentManager* cm);
 
+// RenderObject::maskedShadow for every shadow caster: its material, or one of its slots', is Masked and loaded. Once per
+// frame before the shadow pass, on the thread that owns `cm`.
+HE_RENDERING_API void flagMaskedCasters(RenderWorld& world, const ContentManager* cm);
+
 } // namespace HE

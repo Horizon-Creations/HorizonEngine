@@ -1,5 +1,6 @@
 #pragma once
 #include <Diagnostics/HardwareInfo.h>   // HE::GpuInfo (GetAdapterInfo)
+#include "Renderer/GpuDrivenCaps.h"   // HE::GpuDrivenCaps (GetGpuDrivenCaps)
 #include "Types/Defines.h"
 #include "Types/Enums.h" // HE::RenderPath
 #include "Types/UUID.h"
@@ -202,6 +203,13 @@ enum class AAMethod : int
 //                pages. Not a pass: the lookup in RvtLookup.h reads the same table
 //                and branches on heLight.viewMode.y. A landscape without RVT is just
 //                shown unlit.
+//   Clusters   — every triangle drawn from a cluster DAG (gpu-driven step 12) in its
+//                cluster's colour, on top of the lit image; what is not drawn as
+//                clusters keeps its lit look. ClusterLod colours by DAG level instead
+//                (0 = source triangles green, 1 yellow, 2 orange, 3 red, 4 pink, 5 magenta,
+//                6 purple, 7 and coarser blue).
+//                A pass after the scene on Metal and Vulkan, with cluster LOD on; GL and
+//                D3D draw no clusters and show Lit.
 // Append-only: the values travel through the headless dump knobs.
 enum class ViewMode : int
 {
@@ -213,8 +221,10 @@ enum class ViewMode : int
     GBufferRoughSpecMetal = 5, // r = roughness, g = specular, b = metallic
     GBufferEmissive       = 6,
     RvtDebug              = 7,
+    Clusters              = 8,
+    ClusterLod            = 9,
 };
-constexpr int kViewModeCount = 8;
+constexpr int kViewModeCount = 10;
 
 inline bool viewModeIsGBuffer(ViewMode m)
 {
@@ -253,6 +263,8 @@ inline const char* viewModeName(ViewMode m)
     case ViewMode::GBufferRoughSpecMetal: return "Rough / Spec / Metal";
     case ViewMode::GBufferEmissive:       return "Emissive";
     case ViewMode::RvtDebug:              return "Virtual Texture";
+    case ViewMode::Clusters:              return "Clusters";
+    case ViewMode::ClusterLod:            return "Cluster LOD";
     }
     return "Lit";
 }
@@ -413,6 +425,9 @@ public:
     // Empty before that. The application hands it to HE::setGpuInfo so scripts and the editor's
     // Hardware page can show it (Thema 337).
     HE::GpuInfo GetAdapterInfo() const { return m_adapterInfo; }
+    // What the device offers a GPU-driven frame (indirect draws, bindless, 64-bit atomics, mesh shaders; Thema 384),
+    // from real queries in Initialize(). All false before that and on the Software backend.
+    HE::GpuDrivenCaps GetGpuDrivenCaps() const { return m_gpuDriven; }
 
     // Why GI reflections cannot run although Capabilities::supportsGIReflections says the
     // backend has them: the pipelines are built on the first GI frame, so a driver that
@@ -673,7 +688,8 @@ public:
     // construction: the image with it on is identical to the image with it
     // off, only the draw/visible counts drop (FrameGpuStats::occlusionCulled).
     // Implemented by the OpenGL and Metal backends (HorizonRendering::
-    // OcclusionCuller); the others ignore it for now. Off by default.
+    // OcclusionCuller); Vulkan uses it for the GPU Hi-Z of HE_GPU_CULL=1 only;
+    // the others ignore it for now. Off by default.
     struct OcclusionCullingSettings
     {
         bool enabled = false;
@@ -790,7 +806,17 @@ public:
         // engine's own noise loops at Low and Medium; High is the full quality every
         // material had before.
         int materialQuality = 2;
+        // GPU-driven rendering (topic 384): GPU culling and indirect draws in every pass, cluster LOD, cluster
+        // streaming, GPU foliage. Metal and Vulkan; GL and D3D keep the CPU path whatever this says.
+        bool  gpuDriven = true;
+        // Geometry detail: the screen error in pixels a cluster cut may have (1 = no visible simplification).
+        float geometryDetailPx = 1.0f;
     };
+    // What a backend draws with, the setting with the witnesses' environment on top (read once): HE_GPU_CULL=0/1,
+    // HE_CLUSTER_LOD=0/1 (only with GPU culling) and HE_CLUSTER_ERROR_PX override the pushed values.
+    bool  GpuCullWanted() const;
+    bool  ClusterLodWanted() const;
+    float ClusterErrorPx() const;
     // Stores the settings; the base class also publishes materialQuality for the
     // shared lighting fill (MaterialQualityLevel), so a backend that overrides this
     // must call it.
@@ -995,6 +1021,10 @@ public:
     // game). Materials without a custom shader are skipped; already-built
     // pipelines are a cheap cache hit. No-op on backends that build eagerly.
     virtual void WarmupMaterials(const std::vector<HE::UUID>& /*materialIds*/) {}
+    // Upload these static meshes (and their detail levels) ahead of their first draw.
+    // Scene open only, behind the splash: the streaming polls keep their time budget and
+    // leave meshes to their first draw. Ids that are not resident meshes are skipped.
+    virtual void WarmupMeshes(const std::vector<HE::UUID>& /*meshIds*/) {}
 
     // ── Background shader builds ───────────────────────────────────────────
     // A backend that compiles material pipelines off the render thread (Metal)
@@ -1341,6 +1371,7 @@ protected:
     HE::RenderPath       m_renderPath           = HE::RenderPath::Forward;
     QualitySettings      m_quality;
     HE::GpuInfo          m_adapterInfo;   // set by each backend's Initialize
+    HE::GpuDrivenCaps    m_gpuDriven;     // likewise
     HE::ViewMode         m_viewMode             = HE::ViewMode::Lit;
     HorizonWorld*        m_world                = nullptr;
     ContentManager*      m_contentManager       = nullptr;

@@ -394,7 +394,7 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 			glActiveTexture(GL_TEXTURE0 + kMatUnit + i);
 			glBindTexture(tgts[i], texs[i]);
 		}
-		glDepthFunc(shading.depthReadOnly ? GL_LEQUAL : GL_LESS);
+		glDepthFunc(shading.reversedZ ? (shading.depthReadOnly ? GL_GEQUAL : GL_GREATER) : (shading.depthReadOnly ? GL_LEQUAL : GL_LESS));
 		glDepthMask(shading.depthReadOnly ? GL_FALSE : GL_TRUE);
 		glDisable(GL_CULL_FACE);
 		glDisable(GL_BLEND);
@@ -487,7 +487,7 @@ void OpenGLLandscape::draw(const LandscapeRenderFrame& f, const glm::mat4& viewP
 	glUniform3fv(m.uAmbient, 1, glm::value_ptr(shading.ambient));
 
 	glEnable(GL_DEPTH_TEST);
-	glDepthFunc(GL_LESS);
+	glDepthFunc(shading.reversedZ ? GL_GREATER : GL_LESS);
 	glDepthMask(GL_TRUE);
 	glDisable(GL_CULL_FACE);
 	glDisable(GL_BLEND);

@@ -78,4 +78,29 @@ void resolveWorldMaterialScalars(RenderWorld& world, const ContentManager* cm)
 	for (SkinnedRenderObject& obj : world.skinnedObjects) resolveObject(cm, obj);
 }
 
+void flagMaskedCasters(RenderWorld& world, const ContentManager* cm)
+{
+	// Objects arrive mesh-sorted, not material-sorted: a small memo keeps it to one lookup per material in practice.
+	struct Memo { HE::UUID id; bool masked = false, valid = false; };
+	Memo memo[64];
+	auto masked = [&](const HE::UUID& id)
+	{
+		if (id == HE::UUID{} || !cm) return false;
+		Memo& m = memo[std::hash<HE::UUID>{}(id) & 63u];
+		if (!(m.valid && m.id == id))
+		{
+			const MaterialAsset* mat = cm->getMaterial(id);
+			m = { id, mat && mat->blendMode == 1, true };
+		}
+		return m.masked;
+	};
+	for (RenderObject& obj : world.objects)
+	{
+		obj.maskedShadow = false;
+		if (!obj.castsShadow) continue;
+		if (obj.sections.empty()) obj.maskedShadow = masked(obj.materialAssetId);
+		else for (const RenderSection& sec : obj.sections) obj.maskedShadow = obj.maskedShadow || masked(sec.materialAssetId);
+	}
+}
+
 } // namespace HE

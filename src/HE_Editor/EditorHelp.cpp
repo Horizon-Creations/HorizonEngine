@@ -3306,6 +3306,19 @@ namespace
 	  "The G-buffer's emissive colour on its own — what glows, and how much, "
 	  "before bloom gets to it. Deferred render path only.",
 	  "", "editor#viewport" },
+	{ "Viewport View Mode/Clusters", "",
+	  "Every triangle drawn from a cluster LOD mesh in the colour of its cluster "
+	  "(about 128 triangles each), over the lit image. Shows where the LOD cut is "
+	  "fine and where it is coarse; meshes that are not drawn as clusters keep "
+	  "their lit look. Metal and Vulkan; D3D and OpenGL draw no clusters, so "
+	  "nothing is coloured there.",
+	  "", "editor#viewport" },
+	{ "Viewport View Mode/Cluster LOD", "",
+	  "Like Clusters, coloured by the level in the mesh's cluster DAG instead: "
+	  "green is the source triangles, then yellow, orange, red, pink, magenta, "
+	  "purple and blue for ever coarser levels. A mesh far away should turn blue; "
+	  "one close up and still red is drawn coarser than its pixels need.",
+	  "", "editor#viewport" },
 	{ "Viewport View Mode/Virtual Texture", "",
 	  "The page map of the Runtime Virtual Texture, drawn unlit. A landscape read "
 	  "from pages is coloured by the mip of the page it shows (green is the "
@@ -5462,7 +5475,9 @@ namespace
 	  "An entity that a script or the engine API changes afterwards, or that gets a "
 	  "script, an animator or a body, falls back to normal handling on its own. "
 	  "Saved to Config/ProjectSettings.json as game.cookStaticEntities. The editor "
-	  "viewport is not affected; HE_COOK_STATIC=1 is the editor's switch.",
+	  "viewport is not affected; HE_COOK_STATIC=1 is the editor's switch. Both only "
+	  "act with HE_EXTRACT_INCREMENTAL=0: the default extraction keeps every static "
+	  "object between frames anyway and rebuilds only what changed.",
 	  "", "export#overview" },
 	{ "Project General/Splash image", "Splash image",
 	  "A PNG the splash shows, project-relative (Content/Splash.png). The export "
@@ -5878,6 +5893,12 @@ namespace
 	  "", "rendering#quality" },
 	{ "Quality/Material quality", "Material quality",
 	  "Switches expensive material features off on weaker machines. Materials with procedural noise (the water and landscape graphs) use fewer noise octaves at Low and Medium and all four at High, and a Quality Level node lets a material graph branch on the level itself. Acts on every render backend through the shared material parameters.",
+	  "", "rendering#quality" },
+	{ "Quality/GPU-driven rendering", "GPU-driven rendering",
+	  "Culls and draws on the graphics card: every pass picks its own meshes in one GPU step instead of a CPU loop per object, and a mesh imported with a cluster LOD build draws only the clusters its size on screen needs, streamed from the game's pack on demand. Metal and Vulkan; OpenGL and Direct3D keep drawing as before. On by default; not part of the preset.",
+	  "", "rendering#quality" },
+	{ "Quality/Geometry detail", "Geometry detail",
+	  "How far a cluster LOD mesh may be simplified, as the error in pixels its surface may show. 1 px (High, Ultra) shows no visible simplification; Medium 2 px and Low 4 px draw fewer triangles at a small loss of silhouette detail. Only with GPU-driven rendering.",
 	  "", "rendering#quality" },
 	{ "Quality/Automatic quality", "Automatic quality",
 	  "Lets the game lower and raise its own quality level to hold a frame rate. A frame rate that stays below the target for about two seconds steps the level down; a long steady stretch (about fifteen seconds) tries one level up, and a level that just failed is left alone for a minute. Saved with the project, but not part of the preset. The player can turn it off by picking a preset, and the editor viewport never uses it.",
@@ -10445,6 +10466,15 @@ namespace
 	  "Material component on an entity "
 	  "overrides all slots for that entity alone. Cmd/Ctrl+Z steps back over "
 	  "slot changes while this tab is hovered.",
+	  "", "editor#asset-editors" },
+	{ "Mesh Viewer/Cluster LOD", "Cluster LOD",
+	  "Splits the mesh into small clusters with simpler versions of each, saved "
+	  "in the mesh asset. The renderer then draws only the detail each view "
+	  "needs (about one pixel of error), per instance and per foliage plant, in "
+	  "every pass including shadows: far copies cost a fraction of their "
+	  "triangles. On by default for meshes imported with opaque materials; "
+	  "foliage plants with cut-out materials keep drawing whole. "
+	  "Turning it on builds the clusters now (a large mesh takes a moment).",
 	  "", "editor#asset-editors" },
 	{ "Mesh Viewer/Vertex colors", "Vertex colors",
 	  "Export bake. For a mesh whose materials only show textures, the export "

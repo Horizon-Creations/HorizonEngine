@@ -370,7 +370,14 @@ TEST_CASE("LandscapeHlodProxies: a cell without content gets an entity inside th
 	CHECK(countProxies() == 1);
 	streamAt(streamer, world, { 100.0, 0.0, 50.0 }, [&] { return streamer.isLoaded(1, 0); });
 	REQUIRE(streamer.isLoaded(1, 0));
-	proxies.sync(world, table, streamer, { 100.0, 0.0, 50.0 }, cm, nullptr);
+	// built, but its meshes are still on their way (CellRuntime::cellDrawReady): the proxy keeps standing in
+	bool cell1Drawn = false;
+	const auto drawn = [&](int x, int z) { return !(x == 1 && z == 0) || cell1Drawn; };
+	proxies.sync(world, table, streamer, { 100.0, 0.0, 50.0 }, cm, nullptr, drawn);
+	CHECK(countProxies() == 1);
+	CHECK(proxies.stats().created == 2);   // the same proxy, not made again
+	cell1Drawn = true;
+	proxies.sync(world, table, streamer, { 100.0, 0.0, 50.0 }, cm, nullptr, drawn);
 	CHECK(countProxies() == 0);
 
 	proxies.clear(world, cm, nullptr);

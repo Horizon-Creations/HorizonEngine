@@ -301,6 +301,8 @@ gpucheck::RenderIn makeInput(const Camera& c, bool depthIsNdc, LandscapeRuntime&
 	const glm::mat4 view = glm::lookAt(eye, eye + glm::vec3(glm::normalize(c.dir)), glm::vec3(0, 1, 0));
 	const glm::mat4 proj = glm::perspective(glm::radians(70.0f), static_cast<float>(kW) / static_cast<float>(kH), 2.0f, 20000.0f);
 	in.viewProj = proj * view;
+	in.proj = proj;
+	in.view = view;
 	const glm::dvec3 origin = c.origin;
 	in.provider = rt.renderProvider([origin]() { return origin; });
 	return in;

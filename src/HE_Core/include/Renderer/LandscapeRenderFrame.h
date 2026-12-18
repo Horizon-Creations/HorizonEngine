@@ -180,6 +180,59 @@ inline void forEachLandscapeSkirt(const LandscapeRenderStatic& w, const Landscap
 		if ((p.quadrants & (1 << q)) && w.skirtCount[q] != 0)
 			draw(w.skirtCount[q], static_cast<uint32_t>(w.patchIndices.size()) + w.skirtFirst[q]);
 }
+// The patches as instanced draws (gpu-driven step 8e): each patch's 48 bytes once per index range it uses (the shaders' LsPatch,
+// read per instance), and one draw per range: the whole grid, the four quadrants of a partial patch, the four quadrants' skirts.
+// At most nine draws whatever the patch count, instead of one to eight per patch. `firstIndex` of a skirt draw counts in
+// skirtIndices; a backend that joins the two buffers adds patchIndices.size(). HE_LANDSCAPE_SKIRTS=0 as forEachLandscapeSkirt.
+struct LandscapePatchInstance
+{
+	int32_t patch[4];                                    // level, corner cell x, z, coarse
+	float   patchPos[4];                                 // corner x, z (origin-relative), size, coarse grid index
+	float   morph[4];                                    // start, end, 0, 0
+};
+static_assert(sizeof(LandscapePatchInstance) == 48, "the shaders' LsPatch");
+struct LandscapePatchDraw
+{
+	uint32_t indexCount = 0, firstIndex = 0, firstInstance = 0, instanceCount = 0;
+	bool     skirt = false;
+};
+inline void buildLandscapePatchDraws(const LandscapeRenderStatic& w, const std::vector<LandscapeRenderPatch>& patches,
+                                     std::vector<LandscapePatchInstance>& inst, std::vector<LandscapePatchDraw>& draws)
+{
+	inst.clear();
+	draws.clear();
+	const char* sv = std::getenv("HE_LANDSCAPE_SKIRTS");
+	const bool skirts = !w.skirtIndices.empty() && !(sv && *sv == '0');
+	// range 0: the whole grid, 1-4: quadrant q of a partial patch, 5-8: the skirt of quadrant q
+	auto rangeOf = [&](int r, uint32_t& count, uint32_t& first) {
+		if (r == 0) { first = 0; count = w.quadrantFirst[3] + w.quadrantCount[3]; }
+		else if (r < 5) { first = w.quadrantFirst[r - 1]; count = w.quadrantCount[r - 1]; }
+		else { first = w.skirtFirst[r - 5]; count = w.skirtCount[r - 5]; }
+	};
+	auto uses = [&](const LandscapeRenderPatch& p, int r) {
+		if (r == 0) return (p.quadrants & 15) == 15;
+		if (r < 5) return (p.quadrants & 15) != 15 && (p.quadrants & (1 << (r - 1))) != 0;
+		return skirts && p.skirt && (p.quadrants & (1 << (r - 5))) != 0;
+	};
+	for (int r = 0; r < 9; ++r)
+	{
+		LandscapePatchDraw d;
+		rangeOf(r, d.indexCount, d.firstIndex);
+		if (d.indexCount == 0) continue;
+		d.skirt = r >= 5;
+		d.firstInstance = static_cast<uint32_t>(inst.size());
+		for (const LandscapeRenderPatch& p : patches)
+		{
+			if (!uses(p, r)) continue;
+			LandscapePatchInstance i{ { p.level, p.cornerX, p.cornerZ, p.coarse ? 1 : 0 },
+			                          { p.x0, p.z0, p.size, static_cast<float>(p.gridIndex) },
+			                          { p.morphStart, p.morphEnd, 0.0f, 0.0f } };
+			inst.push_back(i);
+		}
+		d.instanceCount = static_cast<uint32_t>(inst.size()) - d.firstInstance;
+		if (d.instanceCount) draws.push_back(d);
+	}
+}
 // Passes of the ground that were written without a machine to run them (docs/landscape-world-scale-windows-handoff-2026-11-21.md,
 // section 8). Each is ON by default on the platform where it can run and be judged, and off where it cannot or was seen not to
 // work; the variable forces it either way (`=1` on, `=0` off), which is also the way out if one misbehaves. Read once.

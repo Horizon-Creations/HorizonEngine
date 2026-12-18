@@ -11,6 +11,9 @@
 #include <Diagnostics/EngineProfiler.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>
+#include <HorizonRendering/GpuScene.h>        // the mesh objects as GPU tables (gpu-driven step 4, D3D12: step 22)
+#include <HorizonRendering/GeometryPool.h>    // every static mesh in one vertex + one index buffer (gpu-driven step 5)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/MaterialScalars.h>
@@ -1306,6 +1309,10 @@ namespace
 
     struct GpuMesh
     {
+        // A static mesh lives in the geometry pool (gpu-driven step 5): `geo` is its range in m_geoV / m_geoI, its views point
+        // into them (resolveMesh, repointMeshViews when the pool grows) and vbuf/ibuf stay null. The cube and the motion
+        // trails keep upload buffers of their own (geo invalid).
+        HE::GeometryPool::Range  geo;
         ComPtr<ID3D12Resource>   vbuf;
         ComPtr<ID3D12Resource>   ibuf;
         D3D12_VERTEX_BUFFER_VIEW vbv{};
@@ -1478,6 +1485,7 @@ struct D3D12RendererImpl
     UINT                              swapchainFlags = 0;          // creation flags — ResizeBuffers must repeat them
     int                               resizeFailedW = 0, resizeFailedH = 0; // don't retry a size DXGI refused
     ComPtr<ID3D12InfoQueue>           infoQueue;  // drained to Logger each frame when gpuDebug
+    ComPtr<IDXGIAdapter3>             adapter3;   // this process's video memory and the OS budget (GetFrameGpuStats)
 
     // ── GPU frame timing (timestamp query heap) ─────────────────────────────
     // GpuPassTimeline::kMaxTimestamps marks per frame-in-flight slot: the list's begin and
@@ -1595,6 +1603,51 @@ struct D3D12RendererImpl
     // those hold the camera cull the geometry pass consumes).
     std::vector<ShadowViewCpu>   shadowViews;
 
+    // Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; Vulkan's and GL's scheme,
+    // docs/gpu-driven-step15-shadow-cache-2026-12-13.md): shadowStaticDepth holds the static casters alone (DSV per layer in
+    // dsvHeap[1 + kCsmCascades + kLocalShadowLayers + c]), shadowScratch is the one layer a kept map moves through (a copy
+    // cannot overlap itself). Both rest in COPY_SOURCE; shadowDepth rests as the scene samples it.
+    ComPtr<ID3D12Resource>       shadowStaticDepth, shadowScratch;
+    D3D12_RESOURCE_STATES        shadowStaticState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    D3D12_RESOURCE_STATES        shadowScratchState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    HE::ShadowPageCache          shadowCache;
+    uint64_t                     shadowCacheEpoch = 0;   // bumped by what changes a caster's look under the cache (mesh, material, texture)
+    uint64_t                     shadowCacheTiles = 0;   // the tile landscape's uploads: a changed tile redraws the ground
+    glm::vec3                    shadowCacheCam{};
+    // One depth view of the shadow pass: a layer's whole map or one rect of it (`keep`), in a kept cascade's pass 1 / 2, else 0.
+    struct ShadowViewKind { int layer; int pass; HE::ShadowPageCache::Rect r; bool keep; };
+    std::vector<ShadowViewKind> shadowKinds;
+    D3D12_CPU_DESCRIPTOR_HANDLE shadowStaticDsv(int layer) const
+    {
+        return dsvHandle(1 + static_cast<UINT>(kCsmCascades) + static_cast<UINT>(kLocalShadowLayers) + static_cast<UINT>(layer));
+    }
+    // `res` into `to` (one barrier over all its layers, none when it is there). The three shadow arrays keep their state here.
+    void shadowTransition(ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES to)
+    {
+        D3D12_RESOURCE_STATES& cur = res == shadowDepth.Get() ? shadowState : res == shadowStaticDepth.Get() ? shadowStaticState : shadowScratchState;
+        if (cur == to) return;
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource   = res;
+        b.Transition.StateBefore = cur;
+        b.Transition.StateAfter  = to;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        cl->ResourceBarrier(1, &b);
+        cur = to;
+    }
+    // One rect of one layer to another place (texels, rows down); null `src` box = the whole layer.
+    void copyShadowRect(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst, UINT dstLayer, int dx, int dy,
+                        ID3D12Resource* src, UINT srcLayer, const D3D12_BOX* box)
+    {
+        if (box && (box->right <= box->left || box->bottom <= box->top)) return;
+        shadowTransition(cl, src, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        shadowTransition(cl, dst, D3D12_RESOURCE_STATE_COPY_DEST);
+        D3D12_TEXTURE_COPY_LOCATION d{}, s{};
+        d.pResource = dst; d.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; d.SubresourceIndex = dstLayer;
+        s.pResource = src; s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; s.SubresourceIndex = srcLayer;
+        cl->CopyTextureRegion(&d, static_cast<UINT>(dx), static_cast<UINT>(dy), 0, &s, box);
+    }
+
     // The array SRV every consumer of the cascade array uses (scene t0, graph
     // material t12): R32_FLOAT over the R32_TYPELESS resource, all slices.
     // `res == nullptr` writes a null view of the same DIMENSION — the root
@@ -1704,6 +1757,29 @@ struct D3D12RendererImpl
             dvd.Texture2DArray.ArraySize       = 1;
             device->CreateDepthStencilView(shadowDepth.Get(), &dvd, dsvHandle(1 + static_cast<UINT>(c)));
         }
+        // The kept cascades' static array and scratch layer (a failure leaves the cache off, not the shadows).
+        shadowStaticDepth.Reset(); shadowScratch.Reset();
+        shadowStaticState = shadowScratchState = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        shadowCache.reset();
+        D3D12_RESOURCE_DESC cd = sr;
+        cd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+        if (SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COPY_SOURCE, &cv,
+                                                      IID_PPV_ARGS(&shadowStaticDepth))))
+        {
+            for (int c = 0; c < kCsmCascades; ++c)
+            {
+                D3D12_DEPTH_STENCIL_VIEW_DESC dvd{};
+                dvd.Format                         = DXGI_FORMAT_D32_FLOAT;
+                dvd.ViewDimension                  = D3D12_DSV_DIMENSION_TEXTURE2DARRAY;
+                dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
+                dvd.Texture2DArray.ArraySize       = 1;
+                device->CreateDepthStencilView(shadowStaticDepth.Get(), &dvd, shadowStaticDsv(c));
+            }
+            cd.DepthOrArraySize = 1;
+            if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &cd, D3D12_RESOURCE_STATE_COPY_SOURCE, &cv,
+                                                       IID_PPV_ARGS(&shadowScratch))))
+                shadowStaticDepth.Reset();
+        }
         if (sceneSrvHeap) writeShadowArraySrv(shadowDepth.Get(), sceneSrvCpu(0));
         // Graph materials: rewrite the TEMPLATE slot — every draw block is copied
         // from it, so the next frame's blocks pick up the new array; the ring
@@ -1802,7 +1878,7 @@ struct D3D12RendererImpl
         dd.SampleDesc.Count = 1;
         dd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         D3D12_CLEAR_VALUE dcv{};
-        dcv.Format = DXGI_FORMAT_D32_FLOAT; dcv.DepthStencil.Depth = 1.0f;
+        dcv.Format = DXGI_FORMAT_D32_FLOAT; dcv.DepthStencil.Depth = 0.0f;   // reversed-Z far (Thema 384 Schritt 3)
         device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd,
             D3D12_RESOURCE_STATE_DEPTH_WRITE, &dcv, IID_PPV_ARGS(&viewportDepth));
 
@@ -1996,6 +2072,7 @@ struct D3D12RendererImpl
     glm::mat4 taaPrevViewProj{ 1.0f };
     glm::dvec3 taaPrevOrigin{ 0.0 };     // the floating origin taaPrevViewProj was built for (HE::taaPrevViewProjAt)
     bool       taaPrevOriginKnown = false;
+    HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
     std::unordered_map<uint32_t, glm::mat4> taaPrevTransforms, taaCurTransforms;
 
     bool taaReady() const { return postFxReady && taaVelocityPSO && taaResolvePSO && taaSharpenPSO; }
@@ -2701,7 +2778,7 @@ struct In { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 float2 main(In i) : SV_Target
 {
     float d = uDepth.Load(int3(int2(i.pos.xy), 0)).r;
-    if (d >= 1.0) discard;
+    if (d <= 0.0) discard;   // reversed-Z: far is 0
     float4 ndc  = float4(i.uv.x * 2.0 - 1.0, 1.0 - 2.0 * i.uv.y, d, 1.0);
     float4 now  = mul(uNow, ndc);
     float4 prev = mul(uPrev, ndc);
@@ -2935,7 +3012,7 @@ float2 main(In i) : SV_Target
                 pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
                 pd.DepthStencilState.DepthEnable    = TRUE;
                 pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-                pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
                 if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaVelocitySkinnedPSO))))
                 {
                     HE_LOG_WARN(RHI, "%s", "D3D12Renderer: skinned TAA velocity PSO failed — skinned meshes keep zero motion");
@@ -3003,7 +3080,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&taaVelocityPSO))))
             {
                 HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: TAA velocity PSO failed");
@@ -3088,8 +3165,7 @@ float2 main(In i) : SV_Target
         const UnderwaterCameraData& ucCam = m_renderWorld.underwaterCamera;
         if (ucCam.wet && ucCam.causticsIntensity > 0.0f && underwaterCausticsReady && viewportDepth)
         {
-            const glm::mat4 invViewProjUc =
-                glm::inverse(m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const glm::mat4 invViewProjUc = glm::inverse(CameraRasterViewProj());   // inverts the reversed-Z depth
             glm::vec3 ucSunDir, ucSunColor;
             m_renderWorld.dominantDirectionalLight(ucSunDir, ucSunColor);   // colour is 0 at night
             const glm::vec3 towardSun = glm::normalize(m_renderWorld.sunDirection);
@@ -3154,7 +3230,7 @@ float2 main(In i) : SV_Target
         const UnderwaterCameraData& uwCam = m_renderWorld.underwaterCamera;
         if (uwCam.density > 0.0f && underwaterFogReady && viewportDepth)
         {
-            const glm::mat4 viewProjUw = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+            const glm::mat4 viewProjUw = CameraRasterViewProj();   // what the scene was rasterised with (reversed-Z)
             const glm::mat4 invViewProjUw = glm::inverse(viewProjUw);
             struct UnderwaterFogConstants
             {
@@ -3237,9 +3313,8 @@ float2 main(In i) : SV_Target
                 taaVelocityState = kRead;
                 barrier12(cl, fsrOut.Get(), fsrOutState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 fsrOutState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-                // The depth holds GL ndc z, the half D3D keeps: a 0..1 depth whose near plane is where GL's z is 0,
-                // 2fn / (f + n), not n. FSR linearises it with that plane.
-                const glm::mat4& P = m_renderWorld.camera.projection;
+                // The depth is reversed-Z (CameraRasterProj): its planes are the camera's own, near 1 / far 0 (the upscalers are told).
+                const glm::mat4& P = m_renderWorld.camera.projection;   // GL: its near / far are the raster's too
                 const float A = P[2][2], B = P[3][2];
                 const float n = B / (A - 1.0f), f = B / (A + 1.0f);
                 const uint64_t nowNs = SDL_GetTicksNS();
@@ -3249,7 +3324,7 @@ float2 main(In i) : SV_Target
                     // Streamline is told each image's state at the dispatch (manual hooking): the barriers above.
                     static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
                     static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
-                    const glm::mat4 vp = P * m_renderWorld.camera.view;
+                    const glm::mat4 vp = CameraRasterViewProj();   // DLSS reads the reversed-Z depth with the raster matrices
                     const glm::mat4 inv = glm::inverse(m_renderWorld.camera.view);
                     HE::StreamlineDlss::Eval ev;
                     ev.cmd = cl;
@@ -3264,11 +3339,12 @@ float2 main(In i) : SV_Target
                     ev.jitter = taaFrame ? glm::vec2(taaJitter.x, s_jflip ? taaJitter.y : -taaJitter.y) : glm::vec2(0.0f);
                     // Velocity is uvNow - uvPrev; DLSS wants the way back to the previous frame, in [-1,1] screen units.
                     ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-                    ev.viewToClip = P;
+                    ev.viewToClip = CameraRasterProj();
                     ev.clipToPrevClip = mbHasPrev ? mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
                     ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
                     ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
-                    ev.nearZ = 2.0f * f * n / (f + n); ev.farZ = f;
+                    ev.nearZ = n; ev.farZ = f;
+                    ev.depthInverted = true;
                     ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                     ev.aspect = float(w) / float(std::max(1u, h));
                     ev.reset = fsrReset || !taaFrame;
@@ -3301,7 +3377,7 @@ float2 main(In i) : SV_Target
                     fd.output = fsrOut.Get();
                     fd.renderW = sw; fd.renderH = sh; fd.displayW = w; fd.displayH = h;
                     fd.jitter = taaFrame ? fsrJitter : glm::vec2(0.0f);
-                    fd.nearZ = 2.0f * f * n / (f + n); fd.farZ = f;
+                    fd.nearZ = n; fd.farZ = f;
                     fd.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                     fd.frameMs = fsrLastNs ? float(double(nowNs - fsrLastNs) * 1e-6) : 16.6f;
                     fd.sharpness = aaSharpness;
@@ -3344,7 +3420,7 @@ float2 main(In i) : SV_Target
             _post.next("MotionBlur");
             struct { float reproject[16]; glm::vec4 params; float texel[4]; } mb{};
             static_assert(sizeof(mb) == 96, "24 root constants: must match the cbuffer of kMbVelocityHLSL / kMbBlurHLSL");
-            const glm::mat4 reproject = HE::motionBlurReproject(mbPrevViewProj, m_renderWorld.camera.projection * m_renderWorld.camera.view);
+            const glm::mat4 reproject = HE::motionBlurReproject(mbPrevViewProj, CameraRasterViewProj());   // both raster matrices: the depth is reversed-Z
             std::memcpy(mb.reproject, &reproject[0][0], sizeof(mb.reproject));
             mb.params = HE::motionBlurParams(mbIntensity, mbMaxBlur, int(tailW), int(tailH));
             mb.texel[0] = 1.0f / float(tailW); mb.texel[1] = 1.0f / float(tailH);
@@ -3703,7 +3779,7 @@ float2 main(In i) : SV_Target
             using he::shaderc::Stage;
             using namespace HE::glsl;
             return he::shaderc::compileHlslPinned(
-                BuildSkyFragmentGLSL450(true), Stage::Fragment, {
+                HE::withReversedZDefine(BuildSkyFragmentGLSL450(true)), Stage::Fragment, {   // the scene depth it reads is reversed-Z
                     { Stage::Fragment, 0, kSkySlotEnv.binding,        kSkySlotEnv.hlslReg        },
                     { Stage::Fragment, 0, kSkySlotMoon.binding,       kSkySlotMoon.hlslReg       },
                     { Stage::Fragment, 0, kSkySlotNoise.binding,      kSkySlotNoise.hlslReg      },
@@ -4034,7 +4110,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;  // read-only depth
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
             pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
             pd.NumRenderTargets = 1; pd.RTVFormats[0] = fmt;
@@ -4084,6 +4160,7 @@ float2 main(In i) : SV_Target
         skyIn.invViewProj    = invVP;
         skyIn.sunDir         = sunDir;
         skyIn.cameraPos      = cameraPos; // 3D clouds + aurora are world-anchored
+        skyIn.worldOrigin    = m_renderWorld.worldOrigin;   // ...in absolute coordinates: a floating-origin shift moves no cloud
         skyIn.time           = time;
         skyIn.hasMoonTexture = moonTex12 ? true : false; // ComPtr → contextual bool
         const HE::SkyFrameParams sp = HE::BuildSkyFrameParams(env, skyIn);
@@ -4309,7 +4386,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.DepthClipEnable = TRUE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
             pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
             pd.NumRenderTargets = 1; pd.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -4384,7 +4461,7 @@ float2 main(In i) : SV_Target
         hdrClear.Color[3] = 1.0f;
         D3D12_CLEAR_VALUE depClear{};
         depClear.Format             = DXGI_FORMAT_D32_FLOAT;
-        depClear.DepthStencil.Depth = 1.0f;
+        depClear.DepthStencil.Depth = 0.0f;   // reversed-Z far
         bool ok = SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &hdrD,
                       D3D12_RESOURCE_STATE_RENDER_TARGET, &hdrClear, IID_PPV_ARGS(&wp.hdr)))
                && SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ldrD,
@@ -5066,7 +5143,7 @@ float2 main(In i) : SV_Target
             pd.RasterizerState.DepthClipEnable = TRUE;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             if (gbuffer)   // the three G-buffer targets, as GetOrBuildMaterialPSO describes them
             {
@@ -5454,7 +5531,8 @@ float2 main(In i) : SV_Target
         if (pinned && fogFrameIndex == 0) dt = 0.0f;
         fogLastTime = now;
         const CameraData& cam = m_renderWorld.camera;
-        const glm::mat4 viewProj    = cam.projection * cam.view;
+        // Reversed-Z like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same either way).
+        const glm::mat4 viewProj    = HE::reversedZProjection(cam.projection) * cam.view;
         const glm::mat4 invViewProj = glm::inverse(viewProj);
         const float focal = cam.projection[1][1];
         const bool historyOk = fogHistValid && dt > 0.0f && dt < 0.5f
@@ -5837,6 +5915,11 @@ float2 main(In i) : SV_Target
 
     RenderExtractor m_extractor;
     RenderWorld     m_renderWorld;
+    // The camera's raster matrices (Thema 384 Schritt 3): reversed-Z, near 1 / far 0, D3D clip (y up, 0..1). Every camera pass
+    // draws with these and tests GREATER; whatever rebuilds a position from the depth inverts them. The shadow maps keep
+    // kD3DClipFix's standard depth, xy-only users (culling, sky rays) the GL matrices.
+    glm::mat4 CameraRasterProj() const { return HE::reversedZProjection(m_renderWorld.camera.projection); }
+    glm::mat4 CameraRasterViewProj() const { return CameraRasterProj() * m_renderWorld.camera.view; }
     FrustumCuller   m_culler;
     RenderSorter    m_sorter;
     RenderGraph     m_renderGraph;
@@ -6475,8 +6558,8 @@ float2 main(In i) : SV_Target
                 GpuMesh& m = it->second;
                 freeSlot(m.albedoSlot);
                 retire(std::move(m.albedoTex));
-                retire(std::move(m.vbuf));
-                retire(std::move(m.ibuf));
+                m_geoPool.release(m.geo, retireN);   // the range comes back once the frames in flight are done
+                m_gpuScene.invalidateMesh(id);
                 meshCache.erase(it);
             }
             if (auto it = m_skeletalMeshCache.find(id); it != m_skeletalMeshCache.end())
@@ -6867,7 +6950,7 @@ float2 main(In i) : SV_Target
     void createDepth(int w, int h)
     {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
-        hd.NumDescriptors = 1 + kCsmCascades + kLocalShadowLayers; // [0] scene depth, [1..] cascades, then atlas layers
+        hd.NumDescriptors = 1 + kCsmCascades + kLocalShadowLayers + kCsmCascades; // [0] scene depth, [1..] cascades, atlas layers, the kept static cascades
         hd.Type           = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
         device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsvHeap));
         dsvDescSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -6898,7 +6981,7 @@ float2 main(In i) : SV_Target
         rd.Format           = DXGI_FORMAT_R32_TYPELESS; // C2: DSV *and* SRV
         rd.SampleDesc.Count = 1;
         rd.Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-        D3D12_CLEAR_VALUE cv{}; cv.Format = DXGI_FORMAT_D32_FLOAT; cv.DepthStencil.Depth = 1.0f;
+        D3D12_CLEAR_VALUE cv{}; cv.Format = DXGI_FORMAT_D32_FLOAT; cv.DepthStencil.Depth = 0.0f;   // reversed-Z far
         device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
             D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, IID_PPV_ARGS(&depthBuffer));
         // A typeless resource REJECTS a null view desc — the DSV desc is explicit now.
@@ -7588,10 +7671,11 @@ float2 main(In i) : SV_Target
         pd.RasterizerState.DepthClipEnable       = TRUE;
         // Blend: opaque.
         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        // Depth: on, less.
+        // Depth: on, greater — reversed-Z (Thema 384 Schritt 3): every camera pass rasterises near = 1, far = 0 and
+        // clears to 0 (HE::reversedZProjection); only the shadow maps keep the standard depth (kD3DClipFix, LESS, clear 1).
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;
 
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso))))
         {
@@ -7645,6 +7729,7 @@ float2 main(In i) : SV_Target
                 dp.RasterizerState.DepthBias            = 4;
                 dp.RasterizerState.SlopeScaledDepthBias = 2.0f;
                 dp.RasterizerState.DepthBiasClamp       = 0.0f;
+                dp.DepthStencilState.DepthFunc          = D3D12_COMPARISON_FUNC_LESS;   // shadow maps keep the standard depth
                 device->CreateGraphicsPipelineState(&dp, IID_PPV_ARGS(&depthPSO));
                 // Instanced twin: same states and root signature (t3 is its
                 // root SRV, param 4), VS swapped. Optional — without it every
@@ -7870,7 +7955,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&ssaoPosPSO))))
             { HE_LOG_ERROR(RHI, "%s", "D3D12 SSAO pos PSO failed"); return false; }
             // Instanced twin for GeometryPass batches, VS swapped. Optional: a
@@ -8204,7 +8289,7 @@ float2 main(In i) : SV_Target
                                           : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             D3D12_CLEAR_VALUE cv{};
             cv.Format = fmt;
-            if (isDepth) { cv.DepthStencil.Depth = 1.0f; }
+            if (isDepth) { cv.DepthStencil.Depth = 0.0f; }   // reversed-Z far
             else         { cv.Color[0]=cv.Color[1]=cv.Color[2]=cv.Color[3]=1.0f; }
             return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
                 initState, &cv, IID_PPV_ARGS(&res)));
@@ -8509,7 +8594,7 @@ float2 main(In i) : SV_Target
         pd.BlendState.RenderTarget[2].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&reflPrepassPSO))))
         {
             HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: refl pre-pass PSO creation failed");
@@ -8945,7 +9030,7 @@ float2 main(In i) : SV_Target
         const float clearBlack[4] = { 0,0,0,0 };
         const float clearWhite[4] = { 1,1,1,1 };
         cl->ClearRenderTargetView(ssaoPosRtvCpu, clearBlack, 0, nullptr);
-        cl->ClearDepthStencilView(ssaoDsvCpu, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        cl->ClearDepthStencilView(ssaoDsvCpu, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
         if (reflMrt)
         {
             // Attachment 0 is still ssaoPosRT and the shared pre-pass fragment
@@ -8979,7 +9064,7 @@ float2 main(In i) : SV_Target
         for (const DrawCall* dc : opaqueDCs)
         {
             if (posDrawIdx >= k_maxDraws) break;
-            const GpuMesh* mesh = resolveMesh(dc->meshAssetId, cm);
+            const GpuMesh* mesh = resolveMesh(cl, dc->meshAssetId, cm);
             const GpuMesh& m    = mesh ? *mesh : cube;
             if (!m.indexCount) continue;
             // Section draw → its own slice of the index buffer; whole-mesh
@@ -10018,7 +10103,7 @@ float2 main(In i) : SV_Target
             pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
             pd.DepthStencilState.DepthEnable    = TRUE;
             pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+            pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
             ok = SUCCEEDED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&giGBufPSO)));
             // Instanced twin for GeometryPass batches, VS swapped. Kept out of
             // `ok` on purpose: a failure here must not take GI down with it —
@@ -10215,7 +10300,7 @@ float2 main(In i) : SV_Target
             D3D12_CLEAR_VALUE cv{}; cv.Format = fmt;
             const bool wantClear = (rflags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET |
                                               D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
-            if (rflags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) cv.DepthStencil.Depth = 1.0f;
+            if (rflags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) cv.DepthStencil.Depth = 0.0f;   // reversed-Z far
             (void)clearColor; // RT clear value stays 0 (background)
             return SUCCEEDED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td,
                              initState, wantClear ? &cv : nullptr, IID_PPV_ARGS(&t)));
@@ -11067,7 +11152,7 @@ float2 main(In i) : SV_Target
             const float clear[4] = { 0, 0, 0, 0 }; // a = 0 → background
             cl->ClearRenderTargetView(rtvs[0], clear, 0, nullptr);
             cl->ClearRenderTargetView(rtvs[1], clear, 0, nullptr);
-            cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+            cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
             cl->RSSetViewports(1, &vp);
             cl->RSSetScissorRects(1, &sc);
             cl->SetPipelineState(giGBufPSO.Get());
@@ -11079,7 +11164,7 @@ float2 main(In i) : SV_Target
             for (const DrawCall* dc : opaqueDCs)
             {
                 if (!dc->contributesAO) continue; // precip/particles don't shade the mask
-                const GpuMesh* mesh = resolveMesh(dc->meshAssetId, cm);
+                const GpuMesh* mesh = resolveMesh(cl, dc->meshAssetId, cm);
                 const GpuMesh& m    = mesh ? *mesh : cube;
                 if (!m.indexCount) continue;
                 const D3D12IndexRange range = DrawIndexRange(*dc, m.indexCount); // section or whole
@@ -11703,6 +11788,8 @@ float2 main(In i) : SV_Target
     }
 #endif // HE_D3D12_DXR
 
+    // The cube (a mesh that has not arrived yet draws as one) keeps buffers of its own: it is made in Initialize, before any
+    // command list records, and the pool's fills are copies.
     void uploadMesh(GpuMesh& mesh, const std::vector<float>& interleaved,
                     const std::vector<uint32_t>& indices)
     {
@@ -11715,6 +11802,232 @@ float2 main(In i) : SV_Target
         mesh.vbv  = { mesh.vbuf->GetGPUVirtualAddress(), vbytes, 8u * sizeof(float) };
         mesh.ibv  = { mesh.ibuf->GetGPUVirtualAddress(), ibytes, DXGI_FORMAT_R32_UINT };
         mesh.indexCount = static_cast<UINT>(indices.size());
+    }
+
+    // ── The geometry pool and the GPU scene tables (gpu-driven steps 5 and 4; D3D12's share is step 22) ───────────────────
+    // Every static mesh lives in ONE vertex and ONE index buffer (DEFAULT heap, filled by CopyBufferRegion) at the offsets
+    // HE::GeometryPool hands out; a mesh's views point into them. The mesh objects ride in tables of their own
+    // (HE::GpuSceneMirror: instances, params, sections, extras, meshes), brought up to date from the extractor's dirty list
+    // once per walk. Nothing reads the tables yet and the draws stay the CPU's (step 7 culls from them); the material table is
+    // step 6's (bindless) and is not filled here.
+    //
+    // States are explicit: a buffer is created in COMMON and every transition is a barrier (never an implicit promotion), so
+    // `cur` is what the debug layer tracks too. A buffer rests in `rest` and a fill goes rest -> COPY_DEST -> rest.
+    struct GpuBuf12
+    {
+        ComPtr<ID3D12Resource> res;
+        UINT64                 cap  = 0;
+        D3D12_RESOURCE_STATES  cur  = D3D12_RESOURCE_STATE_COMMON;
+        D3D12_RESOURCE_STATES  rest = D3D12_RESOURCE_STATE_COMMON;
+    };
+    HE::GeometryPool   m_geoPool = HE::GeometryPool{};   // (the impl is an aggregate, its explicit default constructor needs this spelling)
+    GpuBuf12           m_geoV, m_geoI;
+    HE::GpuSceneMirror m_gpuScene;
+    GpuBuf12           m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+    uint64_t           m_gpuSceneWalk = ~0ull;   // the walk the tables were last brought up to date for
+    static constexpr D3D12_RESOURCE_STATES k_geoVRest  = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+    static constexpr D3D12_RESOURCE_STATES k_geoIRest  = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+    static constexpr D3D12_RESOURCE_STATES k_sceneRest = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    // Staging for CopyBufferRegion: one persistently mapped upload arena per frame in flight, bump-allocated, rewound when
+    // the slot's frame comes round (Render(), after its fence). A request bigger than an arena gets an upload buffer of its
+    // own. Either way a replaced buffer retires like any other, the copies recorded from it are read after this frame.
+    struct Stage12 { ComPtr<ID3D12Resource> res; uint8_t* ptr = nullptr; UINT64 cap = 0, used = 0; };
+    Stage12 m_stage[k_frameCount];
+    static constexpr UINT64 k_stageChunk = 4ull << 20;
+
+    uint8_t* stageAlloc(UINT64 bytes, ID3D12Resource*& buf, UINT64& off)
+    {
+        const int retireN = static_cast<int>(k_frameCount) + 2;
+        if (bytes > k_stageChunk)
+        {
+            void* ptr = nullptr;
+            ComPtr<ID3D12Resource> own = createUploadBuffer(bytes, &ptr);
+            if (!own || !ptr) return nullptr;
+            buf = own.Get(); off = 0;
+            m_retiredTextures.emplace_back(std::move(own), retireN);
+            return static_cast<uint8_t*>(ptr);
+        }
+        Stage12& s = m_stage[frameIndex];
+        UINT64 at = (s.used + 15) & ~15ull;
+        if (!s.res || at + bytes > s.cap)
+        {
+            if (s.res) m_retiredTextures.emplace_back(std::move(s.res), retireN);
+            s.res = createUploadBuffer(k_stageChunk, reinterpret_cast<void**>(&s.ptr));
+            if (!s.res || !s.ptr) { s = Stage12{}; return nullptr; }
+            s.cap = k_stageChunk;
+            at = 0;
+        }
+        s.used = at + bytes;
+        buf = s.res.Get(); off = at;
+        return s.ptr + at;
+    }
+
+    ComPtr<ID3D12Resource> createDefaultBuffer(UINT64 bytes)
+    {
+        D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER;
+        rd.Width            = bytes;
+        rd.Height           = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels        = 1;
+        rd.Format           = DXGI_FORMAT_UNKNOWN;
+        rd.SampleDesc.Count = 1;
+        rd.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        ComPtr<ID3D12Resource> res;
+        if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                   IID_PPV_ARGS(&res))))
+            return nullptr;
+        return res;
+    }
+
+    void toState(ID3D12GraphicsCommandList* cl, GpuBuf12& b, D3D12_RESOURCE_STATES to)
+    {
+        barrier12(cl, b.res.Get(), b.cur, to);
+        b.cur = to;
+    }
+
+    // `b` becomes a buffer of `cap` bytes resting in `rest`; the old one retires. keepOld: its bytes are copied across on the GPU.
+    bool replaceBuffer(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 cap, D3D12_RESOURCE_STATES rest, bool keepOld)
+    {
+        GpuBuf12 nb;
+        nb.res = createDefaultBuffer(cap);
+        if (!nb.res) return false;
+        nb.cap = cap; nb.rest = rest;
+        if (keepOld && b.res)
+        {
+            toState(cl, b, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            toState(cl, nb, D3D12_RESOURCE_STATE_COPY_DEST);
+            cl->CopyBufferRegion(nb.res.Get(), 0, b.res.Get(), 0, b.cap);
+            toState(cl, nb, rest);
+        }
+        if (b.res) m_retiredTextures.emplace_back(std::move(b.res), static_cast<int>(k_frameCount) + 2);
+        b = std::move(nb);
+        return true;
+    }
+
+    // Writes `bytes` into b at `at` through the staging arena. b is in COPY_DEST (the caller brackets a batch of these).
+    bool stagedCopy(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 at, const void* data, UINT64 bytes)
+    {
+        ID3D12Resource* src = nullptr; UINT64 srcOff = 0;
+        uint8_t* dst = stageAlloc(bytes, src, srcOff);
+        if (!dst) return false;
+        std::memcpy(dst, data, static_cast<size_t>(bytes));
+        cl->CopyBufferRegion(b.res.Get(), at, src, srcOff, bytes);
+        return true;
+    }
+
+    // After a pool buffer was replaced: the views of every pooled mesh name its new address.
+    void repointMeshViews()
+    {
+        const D3D12_GPU_VIRTUAL_ADDRESS vb = m_geoV.res->GetGPUVirtualAddress(), ib = m_geoI.res->GetGPUVirtualAddress();
+        for (auto& kv : meshCache)
+        {
+            GpuMesh& m = kv.second;
+            if (!m.geo.valid()) continue;
+            m.vbv.BufferLocation = vb + m.geo.vbOffset;
+            m.ibv.BufferLocation = ib + m.geo.ibOffset;
+        }
+    }
+
+    // A static mesh into the pool (resolveMesh): its range, the copies recorded on `cl`, its views. false = nothing changed.
+    bool uploadPooledMesh(ID3D12GraphicsCommandList* cl, GpuMesh& mesh, const std::vector<float>& interleaved,
+                          const std::vector<uint32_t>& indices)
+    {
+        const UINT64 vbytes = interleaved.size() * sizeof(float);
+        const UINT64 ibytes = indices.size() * sizeof(uint32_t);
+        if (vbytes == 0 || ibytes == 0) return false;
+        meshStreamCounters().meshUploads.fetch_add(1, std::memory_order_relaxed);
+        meshStreamCounters().meshUploadBytes.fetch_add(vbytes + ibytes, std::memory_order_relaxed);
+        const int retireN = static_cast<int>(k_frameCount) + 2;
+        const HE::GeometryPool::Range r = m_geoPool.allocate(vbytes, ibytes);
+        const D3D12_GPU_VIRTUAL_ADDRESS vaV = m_geoV.res ? m_geoV.res->GetGPUVirtualAddress() : 0;
+        const D3D12_GPU_VIRTUAL_ADDRESS vaI = m_geoI.res ? m_geoI.res->GetGPUVirtualAddress() : 0;
+        // A pool that grew gets bigger buffers, the old bytes copied over on the GPU between barriers.
+        const bool ok = (m_geoV.cap >= m_geoPool.vertexCapacity() || replaceBuffer(cl, m_geoV, m_geoPool.vertexCapacity(), k_geoVRest, true))
+                     && (m_geoI.cap >= m_geoPool.indexCapacity()  || replaceBuffer(cl, m_geoI, m_geoPool.indexCapacity(),  k_geoIRest, true));
+        if (!ok) { m_geoPool.release(r, 1); return false; }
+        if ((vaV && m_geoV.res->GetGPUVirtualAddress() != vaV) || (vaI && m_geoI.res->GetGPUVirtualAddress() != vaI))
+        {
+            HE_LOG_INFO(RHI, "D3D12Renderer: geometry pool buffers now %llu / %llu KB (vertex / index)",
+                        static_cast<unsigned long long>(m_geoV.cap / 1024), static_cast<unsigned long long>(m_geoI.cap / 1024));
+            repointMeshViews();
+        }
+        toState(cl, m_geoV, D3D12_RESOURCE_STATE_COPY_DEST);
+        const bool vOk = stagedCopy(cl, m_geoV, r.vbOffset, interleaved.data(), vbytes);
+        toState(cl, m_geoV, k_geoVRest);
+        toState(cl, m_geoI, D3D12_RESOURCE_STATE_COPY_DEST);
+        const bool iOk = stagedCopy(cl, m_geoI, r.ibOffset, indices.data(), ibytes);
+        toState(cl, m_geoI, k_geoIRest);
+        if (!vOk || !iOk) { m_geoPool.release(r, retireN); return false; }
+        mesh.geo        = r;
+        mesh.indexCount = static_cast<UINT>(indices.size());
+        mesh.vbv = { m_geoV.res->GetGPUVirtualAddress() + r.vbOffset, static_cast<UINT>(vbytes), 8u * sizeof(float) };
+        mesh.ibv = { m_geoI.res->GetGPUVirtualAddress() + r.ibOffset, static_cast<UINT>(ibytes), DXGI_FORMAT_R32_UINT };
+        return true;
+    }
+
+    // Once per walk, after the walk's bound refine: the tables follow the world, only the changed byte ranges travel.
+    void uploadGpuScene(ID3D12GraphicsCommandList* cl, ContentManager* cm)
+    {
+        if (m_gpuSceneWalk == m_renderWorld.walkSerial) return;
+        m_gpuSceneWalk = m_renderWorld.walkSerial;
+        HE_PROFILE_SCOPE_N("D3D12::GpuScene");
+        m_gpuScene.update(m_renderWorld);
+        if (m_extractor.verify() && !m_gpuScene.matchesRebuild(m_renderWorld))
+            HE_LOG_ERROR(RHI, "D3D12Renderer: the GPU scene tables differ from a fresh build (walk %llu)",
+                         static_cast<unsigned long long>(m_renderWorld.walkSerial));
+        // The mesh table from the mesh cache (never loads; what is not uploaded yet stays pending).
+        const HE::GpuSceneMirror::MeshLookup cached = [this, cm](const HE::UUID& id, HE::GpuMeshEntry& e, HE::UUID& material, bool& coming) {
+            const auto it = meshCache.find(id);
+            if (it == meshCache.end() || !it->second.geo.valid()) return false;
+            e.firstIndex = it->second.geo.firstIndex();
+            e.indexCount = it->second.indexCount;
+            e.baseVertex = static_cast<int32_t>(it->second.geo.baseVertex());
+            HE::contentMeshMaterial(cm, id, material, coming);
+            return true;
+        };
+        m_gpuScene.resolveMeshes(cached);
+        if (m_extractor.verify() && !m_gpuScene.meshesMatch(cached))
+            HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: the GPU mesh table differs from the mesh cache");
+        size_t moved = 0;
+        for (int t = 0; t < HE::GpuSceneMirror::TableCount; ++t)
+        {
+            const auto     table = static_cast<HE::GpuSceneMirror::Table>(t);
+            const size_t   need  = m_gpuScene.bytes(table);
+            const uint8_t* src   = static_cast<const uint8_t*>(m_gpuScene.data(table));
+            // The material table is step 6's (bindless): resolveMaterials is not run, so it would be zeros, grown by every new id.
+            if (need == 0 || table == HE::GpuSceneMirror::Materials) continue;
+            GpuBuf12& b = m_gpuSceneBufs[t];
+            if (!b.res || need > b.cap)
+            {
+                // A table that outgrew its buffer gets a bigger one, filled whole; the old one retires.
+                if (!replaceBuffer(cl, b, std::max<size_t>(need + need / 2, 64 * 1024), k_sceneRest, false)) continue;
+                toState(cl, b, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (stagedCopy(cl, b, 0, src, need)) moved += need;
+                toState(cl, b, k_sceneRest);
+                continue;
+            }
+            const std::vector<HE::GpuSceneMirror::Range>& dirty = m_gpuScene.dirtyRanges(table);
+            if (dirty.empty()) continue;
+            toState(cl, b, D3D12_RESOURCE_STATE_COPY_DEST);
+            for (const HE::GpuSceneMirror::Range& r : dirty)
+                if (stagedCopy(cl, b, r.offset, src + r.offset, r.bytes)) moved += r.bytes;
+            toState(cl, b, k_sceneRest);
+        }
+        meshStreamCounters().instanceUploadBytes.fetch_add(moved, std::memory_order_relaxed);
+    }
+
+    // Shutdown: the GPU is idle, the pool, the tables and the staging go.
+    void resetGpuScene()
+    {
+        m_geoPool = HE::GeometryPool{};
+        m_geoV = GpuBuf12{}; m_geoI = GpuBuf12{};
+        m_gpuScene = HE::GpuSceneMirror{};
+        m_gpuSceneWalk = ~0ull;
+        for (GpuBuf12& b : m_gpuSceneBufs) b = GpuBuf12{};
+        for (Stage12& s : m_stage) s = Stage12{};
     }
 
     void createCube()
@@ -11739,7 +12052,10 @@ float2 main(In i) : SV_Target
         cube.localBounds.expand({  0.5f,  0.5f,  0.5f });
     }
 
-    GpuMesh* resolveMesh(const HE::UUID& assetId, ContentManager* cm)
+    // `cl` records the pool copies of a mesh that is not resident yet; they run when `cl` does. The editor's previews and RVT
+    // pages execute at once, before Render() records and submits the frame list last, so no list that draws a mesh runs
+    // ahead of the list that copied it.
+    GpuMesh* resolveMesh(ID3D12GraphicsCommandList* cl, const HE::UUID& assetId, ContentManager* cm)
     {
         if (assetId == HE::UUID{} || !cm) return nullptr;
         if (auto it = meshCache.find(assetId); it != meshCache.end()) return &it->second;
@@ -11793,7 +12109,7 @@ float2 main(In i) : SV_Target
             mesh.localBounds = HE::AABB::fromPositions(asset->vertices.data(), vertexCount);
         }
         const std::vector<float>& interleaved = *vtx;
-        uploadMesh(mesh, interleaved, asset->indices);
+        if (!uploadPooledMesh(cl, mesh, interleaved, asset->indices)) return nullptr;
         return &meshCache.emplace(assetId, mesh).first->second;
     }
 
@@ -11980,7 +12296,7 @@ float2 main(In i) : SV_Target
         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         pd.DepthStencilState.DepthEnable    = TRUE;
         pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+        pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
 
         if (FAILED(device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&m_skinnedPSO))))
         {
@@ -12629,7 +12945,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     // Transparent graph materials: depth-test but no depth-write + alpha blend, matching the
     // built-in transparentPSO.
     pd.DepthStencilState.DepthWriteMask = transparent ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
-    pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+    pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
     auto& rt = pd.BlendState.RenderTarget[0];
     rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     if (transparent)
@@ -13249,6 +13565,7 @@ bool D3D12RendererImpl::EncodeSkyClouds(ID3D12GraphicsCommandList* cl, const glm
     skyIn.invViewProj    = invViewProj;
     skyIn.sunDir         = sunDir;
     skyIn.cameraPos      = cameraPos;
+    skyIn.worldOrigin    = m_renderWorld.worldOrigin;
     skyIn.time           = time;
     skyIn.hasMoonTexture = moonTex12 ? true : false;
     const HE::SkyFrameParams sp = HE::BuildSkyFrameParams(env, skyIn);
@@ -13377,7 +13694,7 @@ bool D3D12RendererImpl::createDeferredPipelines()
     gp.RasterizerState.DepthClipEnable = TRUE;
     gp.DepthStencilState.DepthEnable    = TRUE;
     gp.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    gp.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+    gp.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
     if (FAILED(device->CreateGraphicsPipelineState(&gp, IID_PPV_ARGS(&gbufPso))))
     {
         HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: deferred G-buffer PSO creation failed — the deferred path stays off");
@@ -13646,7 +13963,39 @@ void D3D12Renderer::Initialize(HE::Window* window)
         Microsoft::WRL::ComPtr<IDXGIAdapter>  adapter;
         if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
             factory->EnumAdapterByLuid(m_impl->device->GetAdapterLuid(), IID_PPV_ARGS(&adapter));
+        if (adapter) adapter.As(&m_impl->adapter3);
         m_adapterInfo = HE::d3d::logAdapter("D3D12Renderer", adapter.Get(), "D3D12");
+        {   // What the device offers a GPU-driven frame (Thema 384). ExecuteIndirect (with a GPU count) is core; bindless and
+            // 64-bit atomics need shader model 6.6, which a driver that does not know 6.6 refuses to be asked about.
+            ID3D12Device* dev = m_impl->device.Get();
+            D3D12_FEATURE_DATA_SHADER_MODEL sm{ D3D_SHADER_MODEL_6_6 };
+            const bool sm66 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof sm))
+                           && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_6;
+            D3D12_FEATURE_DATA_D3D12_OPTIONS  o0{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS7 o7{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS9 o9{};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 o11{};
+            D3D12_FEATURE_DATA_ARCHITECTURE arch{};
+            const bool has0  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &o0, sizeof o0));
+            const bool has7  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &o7, sizeof o7));
+            const bool has9  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &o9, sizeof o9));
+            const bool has11 = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &o11, sizeof o11));
+            const bool hasA  = SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &arch, sizeof arch));
+            HE::GpuDrivenCaps& g = m_gpuDriven;
+            g.compute            = true;
+            g.drawIndirect       = true;
+            g.multiDrawIndirect  = true;
+            g.drawIndirectCount  = true;
+            g.int64AtomicsBuffer = sm66 && has9 && o9.AtomicInt64OnTypedResourceSupported;
+            g.int64AtomicsImage  = g.int64AtomicsBuffer && has11 && o11.AtomicInt64OnDescriptorHeapResourceSupported;
+            g.bindless           = sm66 && has0 && o0.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3;
+            g.meshShader         = has7 && o7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1;
+            g.unifiedMemory      = hasA && arch.UMA;
+            // shortcut: ReBAR on a discrete GPU (OPTIONS16 GPUUploadHeapSupported) is not asked, the Windows SDK of CI may
+            // not know it; only a UMA device counts as CPU-visible until the D3D12 geometry pool (step 5) needs the answer.
+            g.cpuVisibleVram     = g.unifiedMemory;
+            g.memoryBudgetMB     = static_cast<uint32_t>(m_adapterInfo.vramMB);
+        }
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only: after the device, before the command queue and the
         // swapchain (both are made through its proxies below, so it sees the queue and every present).
         DXGI_ADAPTER_DESC ad{};
@@ -13879,6 +14228,7 @@ void D3D12Renderer::Shutdown()
     if (m_impl->fenceEvent) { CloseHandle(m_impl->fenceEvent); m_impl->fenceEvent = nullptr; }
 
     m_impl->meshCache.clear();
+    m_impl->resetGpuScene();
     m_impl->m_skeletalMeshCache.clear();
     m_impl->cube = {};
     m_impl->viewportRT.Reset();
@@ -14012,6 +14362,8 @@ void D3D12Renderer::Shutdown()
     m_impl->depthPSO.Reset();
     m_impl->depthPSOInstanced.Reset();
     m_impl->shadowDepth.Reset();
+    m_impl->shadowStaticDepth.Reset();
+    m_impl->shadowScratch.Reset();
     m_impl->localShadowDepth.Reset();
     m_impl->rootSig.Reset();
     // A4: node-graph material resources.
@@ -14145,6 +14497,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
+    p.m_reprojOrigin.rebase(p.m_renderWorld.worldOrigin,
+        { &p.ssrPrevViewProj, &p.mbPrevViewProj, &p.fogPrevViewProj, &p.giPrevViewProj }, { &p.fogPrevCam });
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
@@ -14153,11 +14507,14 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // A virtual texture page (RenderSceneImage with rvtSlot >= 0): the layer's view material replaces every object's own,
     // after the walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        p.m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : p.m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -14202,7 +14559,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     }
     else if (p.taaFrame)
         p.taaJitter = HE::taaJitter(p.taaFrameIndex++);
-    const glm::mat4 viewProjClean = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+    // The raster matrix (reversed-Z, Thema 384 Schritt 3): the scene, G-buffer, pre-passes and landscape draw with it, whatever
+    // inverts the stored depth inverts it; the xy-only users (TAA / velocity measures) are the same in either convention.
+    const glm::mat4 viewProjClean = p.CameraRasterViewProj();
     const glm::mat4 viewProj      = p.taaFrame
         ? HE::taaJitteredViewProj(viewProjClean, p.taaJitter, width, height)
         : viewProjClean;
@@ -14234,7 +14593,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     if (m_landscapeProvider && !p.landscapeFailed)
     {
         p.landscapeFrame = HE::LandscapeRenderFrame{};
-        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, p.landscapeFrame);   // viewProj is origin-relative, GL clip (the scene pass does not fix the depth)
+        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, p.landscapeFrame);   // viewProj is origin-relative, reversed-Z: 0..1
         if (p.landscapeFrame.active)
         {
             if (!p.landscape.ready())
@@ -14290,10 +14649,11 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         HE_PROFILE_SCOPE_N("RefineBounds");
         p.m_frameCull.refine(p.m_renderWorld, walk, [&](const RenderObject& obj) -> const HE::AABB*
         {
-            const GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
+            const GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
             return mesh ? &mesh->localBounds : nullptr;
         });
     }
+    if (p.m_extractor.incremental()) p.uploadGpuScene(cl, m_contentManager);   // HE_EXTRACT_INCREMENTAL=0: the path before step 4
     // PBR scalars per object, per material slot and per skinned object, each from
     // its own material (+ the Translucent clamp) — what GL/Metal's per-draw
     // ResolveMaterialParams gives them, in time for partitionByOpacity.
@@ -14737,29 +15097,98 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // prepareShadowViews); the D3D12 calls stay on this thread, view after view.
             const int cascades = shadows ? std::clamp(csm.cascadeCount, 1, D3D12RendererImpl::kCsmCascades) : 0;
             const int nLocal   = localShadows ? nLocalLayers : 0;
-            if (p.shadowViews.size() < static_cast<size_t>(cascades + nLocal))
-                p.shadowViews.resize(static_cast<size_t>(cascades + nLocal));
-            for (int v = 0; v < cascades + nLocal; ++v)
+            // Step 15: the sun's cascades are kept from frame to frame, only what moved into them or changed under them is drawn
+            // again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md; GL's scheme, the CPU path's: plants are
+            // cluster objects, tracked with the rest). HE_SHADOW_CACHE=0: all of them, always.
+            static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+            const bool cacheOn = cacheWanted && cascades > 0 && p.shadowStaticDepth && p.shadowScratch;
+            if (!cacheOn) p.shadowCache.reset();
+            else
             {
-                ShadowViewCpu& sv = p.shadowViews[static_cast<size_t>(v)];
-                sv.viewProj = v < cascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - cascades];
-                sv.skip     = v < cascades ? kNoOwnerEntity : csm.localOwnerEntity[v - cascades];
+                HE_PROFILE_SCOPE_N("D3D12::ShadowCache");
+                uint64_t epoch = 1469598103934665603ull;
+                auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+                fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowDepth.Get())); fold(p.shadowCacheEpoch);
+                fold(reinterpret_cast<uintptr_t>(m_world));
+                if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
+                p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
+                p.shadowCache.trackObjects(p.m_renderWorld.objects);
+                const glm::vec3 cam = p.m_renderWorld.camera.position;
+                const bool moved = p.shadowCache.cameraMoved(cam, p.shadowCacheCam);   // a floating-origin shift is no move
+                p.shadowCacheCam = cam;
+                // The tile landscape's ground is a moving caster (its patch levels follow the camera): the final maps draw it whole
+                // whenever the camera moved or a tile arrived.
+                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                {
+                    const D3D12Landscape::Stats& ls = p.landscape.stats();
+                    const uint64_t tiles = ls.uploads + ls.tableUpdates * 7919u + ls.generations * 104729u;
+                    if (moved || tiles != p.shadowCacheTiles) { HE::AABB everywhere; p.shadowCache.mark(everywhere, /*staticToo=*/false); }
+                    p.shadowCacheTiles = tiles;
+                }
+                p.shadowCache.finish();
+                // The kept maps follow their cascades by whole texels, through the scratch layer.
+                for (int c = 0; c < p.shadowCache.cascades(); ++c)
+                {
+                    HE::ShadowPageCache::Move mv;
+                    if (!p.shadowCache.keptMove(c, /*yUp=*/false, mv)) continue;
+                    const D3D12_BOX from{ UINT(mv.sx), UINT(mv.sy), 0, UINT(mv.sx + mv.w), UINT(mv.sy + mv.h), 1 };
+                    const D3D12_BOX back{ UINT(mv.dx), UINT(mv.dy), 0, UINT(mv.dx + mv.w), UINT(mv.dy + mv.h), 1 };
+                    for (ID3D12Resource* map : { p.shadowStaticDepth.Get(), p.shadowDepth.Get() })
+                    {
+                        if (map == p.shadowDepth.Get() && p.shadowCache.cascade(c).full) continue;   // drawn whole: nothing to keep
+                        p.copyShadowRect(cl, p.shadowScratch.Get(), 0, mv.dx, mv.dy, map, static_cast<UINT>(c), &from);
+                        p.copyShadowRect(cl, map, static_cast<UINT>(c), mv.dx, mv.dy, p.shadowScratch.Get(), 0, &back);
+                    }
+                }
+                static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+                static uint64_t frames = 0;
+                if (log && (frames++ % 60 == 0 || p.shadowCache.pagesDrawn() > 0))
+                    HE_LOG_INFO(RHI, "D3D12Renderer: shadow cache frame %llu: %u pages drawn, shift %d,%d",
+                                static_cast<unsigned long long>(frames), p.shadowCache.pagesDrawn(),
+                                p.shadowCache.cascade(0).shiftX, p.shadowCache.cascade(0).shiftY);
+            }
+            // The views: per cascade the whole layer, or a kept cascade's passes (1: its static casters into shadowStaticDepth,
+            // 2: that copied in, then its moving casters over it), each over the whole layer or one rect; then the local layers.
+            const int sunSize = p.shadowSize, localSize = D3D12RendererImpl::kLocalShadowSize;
+            auto& kinds = p.shadowKinds;
+            kinds.clear();
+            for (int c = 0; c < cascades; ++c)
+            {
+                if (!cacheOn) { kinds.push_back({ c, 0, HE::ShadowPageCache::Rect{ 0, 0, sunSize, sunSize }, false }); continue; }
+                p.shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect& r, bool whole)
+                                          { kinds.push_back({ c, pass, r, !whole }); });
+            }
+            const size_t nCsmViews = kinds.size();
+            for (int l = 0; l < nLocal; ++l) kinds.push_back({ l, 0, HE::ShadowPageCache::Rect{ 0, 0, localSize, localSize }, false });
+            const size_t nViews = kinds.size();
+            if (p.shadowViews.size() < nViews) p.shadowViews.resize(nViews);
+            for (size_t v = 0; v < nViews; ++v)
+            {
+                ShadowViewCpu& sv = p.shadowViews[v];
+                const D3D12RendererImpl::ShadowViewKind& kd = kinds[v];
+                const bool csmView = v < nCsmViews;
+                sv.viewProj = csmView ? csm.cascadeViewProj[kd.layer] : csm.localViewProj[kd.layer];
+                if (kd.keep)   // one rect of a kept cascade: culled and drawn narrowed to it
+                    sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, sunSize, kd.r);
+                sv.skip    = csmView ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
+                sv.casters = kd.pass != 2;   // a moving-caster pass draws no meshes
             }
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
-                                             p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
-                                             "D3D12ShadowViews");
-            auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, int size,
-                                        const ShadowViewCpu& view, const glm::mat4& clip)
+                                             p.shadowViews.data(), nViews, "D3D12ShadowViews");
+            auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, const ShadowViewCpu& view,
+                                        const D3D12RendererImpl::ShadowViewKind& kd)
             {
-                D3D12_VIEWPORT svp{ 0, 0, (float)size, (float)size, 0.0f, 1.0f };
-                D3D12_RECT     ssc{ 0, 0, size, size };
+                const glm::mat4 clip = HE::kD3DClipFix * view.viewProj;   // GL clip to D3D's; a rect view is cropped already
+                const D3D12_RECT     ssc{ kd.r.x0, kd.r.y0, kd.r.x1, kd.r.y1 };
+                const D3D12_VIEWPORT svp{ float(ssc.left), float(ssc.top), float(ssc.right - ssc.left), float(ssc.bottom - ssc.top), 0.0f, 1.0f };
                 cl->RSSetViewports(1, &svp);
                 cl->RSSetScissorRects(1, &ssc);
                 cl->OMSetRenderTargets(0, nullptr, FALSE, &sdsv);
-                cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+                // A moving-caster pass draws over the static casters copied in.
+                if (kd.pass != 2) cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, kd.keep ? 1u : 0u, kd.keep ? &ssc : nullptr);
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
                 {
-                    const GpuMesh* mesh = p.resolveMesh(b.meshAssetId, m_contentManager);
+                    const GpuMesh* mesh = p.resolveMesh(cl, b.meshAssetId, m_contentManager);
                     const GpuMesh& m    = mesh ? *mesh : p.cube;
                     if (!m.indexCount) continue;
                     cl->IASetVertexBuffers(0, 1, &m.vbv);
@@ -14773,7 +15202,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                 pair[1] = model;
                             }))
                     {
-                        ++p.statDraws; p.statTris += (m.indexCount / 3) * b.count;
+                        // Not counted in statDraws/statTris: those are the scene draws (D3D11, GL and Vulkan count them that way);
+                        // counting every shadow layer's casters here made D3D12 report 2-8x their triangles.
                         static bool loggedOnce = false; // the runtime witness on Windows
                         if (!loggedOnce)
                         {
@@ -14794,7 +15224,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                             std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
                         cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
                         cl->DrawIndexedInstanced(m.indexCount, 1, 0, 0, 0);
-                        ++p.statDraws; p.statTris += m.indexCount / 3;
                         ++drawIdx;
                     });
                 }
@@ -14804,7 +15233,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 // and hands over the tiles that arrived, which are uploaded whether or not the ground is drawn. The landscape sets
                 // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards:
                 // the same calls as before the graph ran.
-                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                // A moving caster: not in a kept cascade's static pass.
+                if (kd.pass != 1 && HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
                 {
                     HE::LandscapeRenderFrame lf;
                     m_landscapeProvider(glm::dmat4(clip), /*zeroToOne=*/true, lf);
@@ -14830,21 +15260,38 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // one after — the slices are written back to back.
             if (shadows)
             {
-                transition(p.shadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                           D3D12_RESOURCE_STATE_DEPTH_WRITE);
-                for (int c = 0; c < cascades; ++c)
-                    renderDepthLayer(p.dsvHandle(1 + static_cast<UINT>(c)), p.shadowSize,
-                                     p.shadowViews[static_cast<size_t>(c)], cascadeClip[c]);
-                transition(p.shadowDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
-                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                // A: the static casters of the kept cascades into the static array. B: that copied into the final map, rect by
+                // rect. C: the final map's own draws (the whole layer when not kept; else the moving casters over the copy).
+                // Three phases over all cascades, so the arrays change state three times a frame and not three times a cascade.
+                const D3D12_RESOURCE_STATES wr = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass == 1)
+                    {
+                        p.shadowTransition(cl, p.shadowStaticDepth.Get(), wr);
+                        renderDepthLayer(p.shadowStaticDsv(kinds[v].layer), p.shadowViews[v], kinds[v]);
+                    }
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass == 2)
+                    {
+                        const D3D12RendererImpl::ShadowViewKind& kd = kinds[v];
+                        const D3D12_BOX box{ UINT(kd.r.x0), UINT(kd.r.y0), 0, UINT(kd.r.x1), UINT(kd.r.y1), 1 };
+                        p.copyShadowRect(cl, p.shadowDepth.Get(), static_cast<UINT>(kd.layer), kd.r.x0, kd.r.y0,
+                                         p.shadowStaticDepth.Get(), static_cast<UINT>(kd.layer), kd.keep ? &box : nullptr);
+                    }
+                for (size_t v = 0; v < nCsmViews; ++v)
+                    if (kinds[v].pass != 1)
+                    {
+                        p.shadowTransition(cl, p.shadowDepth.Get(), wr);
+                        renderDepthLayer(p.dsvHandle(1 + static_cast<UINT>(kinds[v].layer)), p.shadowViews[v], kinds[v]);
+                    }
+                p.shadowTransition(cl, p.shadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
             if (localShadows)
             {
                 transition(p.localShadowDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_DEPTH_WRITE);
-                for (int v = 0; v < nLocal; ++v)
-                    renderDepthLayer(p.localShadowDsv(v), D3D12RendererImpl::kLocalShadowSize,
-                                     p.shadowViews[static_cast<size_t>(cascades + v)], localClip[v]);
+                for (size_t v = nCsmViews; v < nViews; ++v)
+                    renderDepthLayer(p.localShadowDsv(kinds[v].layer), p.shadowViews[v], kinds[v]);
                 transition(p.localShadowDepth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
             }
@@ -14915,7 +15362,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                                   // tiles that arrived, which are uploaded whether or not the ground is drawn.
                                                   if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                                                   HE::LandscapeRenderFrame lf;
-                                                  m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                                                  m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: 0..1
                                                   if (!lf.active) return;
                                                   p.landscape.upload(cl, lf);
                                                   if (HE::landscapePassesOn()) p.landscape.drawGiGBuf(cl, lf, viewProjClean);
@@ -14996,7 +15443,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                           // uploaded whether or not the ground is drawn.
                           if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                           HE::LandscapeRenderFrame lf;
-                          m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                          m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: 0..1
                           if (!lf.active) return;
                           p.landscape.upload(cl, lf);
                           if (HE::landscapePassesOn()) p.landscape.drawViewPos(cl, lf, viewProjClean, p.m_renderWorld.camera.view, mrt);
@@ -15148,7 +15595,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 if (auto it = ribbonMeshByDC.find(&dc); it != ribbonMeshByDC.end())
                     mesh = it->second;
             }
-            if (!mesh) mesh = p.resolveMesh(dc.meshAssetId, m_contentManager);
+            if (!mesh) mesh = p.resolveMesh(cl, dc.meshAssetId, m_contentManager);
             GpuMesh& m    = mesh ? *mesh : p.cube;
             if (!m.indexCount) return;
             // Section draw → its own slice of the index buffer; whole-mesh draw
@@ -16012,8 +16459,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             {
                 if (velFull()) break;
                 const RenderObject& obj = p.m_renderWorld.objects[idx];
-                const GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
-                if (!mesh || !mesh->vbuf || !mesh->ibuf || mesh->indexCount == 0) continue;
+                const GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
+                if (!mesh || !mesh->geo.valid() || mesh->indexCount == 0) continue;
 
                 // A foliage cluster stands for a bucket of plants: draw every one of
                 // them, static (previous pose = this pose, so the velocity is the
@@ -16232,7 +16679,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         && HE::transparentBehindClouds(m_environment, cloudCam.y, rb->second.min.y, rb->second.max.y);
                 // A mesh: its object-space bounds under every instance's transform — a batch is behind
                 // only when ALL its instances are. No usable bounds (no mesh yet) -> not behind.
-                const GpuMesh* mesh = p.resolveMesh(dc->meshAssetId, m_contentManager);
+                const GpuMesh* mesh = p.resolveMesh(cl, dc->meshAssetId, m_contentManager);
                 if (!mesh || !mesh->localBounds.isValid()) return false;
                 bool behind = true;
                 auto test = [&](const glm::mat4& t) {
@@ -16260,7 +16707,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         // The sky draw's matrix: the camera's rotation alone (HE::SkyViewProj), on the frame's jitter grid.
         const glm::mat4 cloudVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
         const glm::mat4 cloudVP = p.taaFrame ? HE::taaJitteredViewProj(cloudVPClean, p.taaJitter, width, height) : cloudVPClean;
-        if (cloudsOn && p.EncodeSkyClouds(cl, glm::inverse(cloudVP), p.m_renderWorld.sunDirection, m_environment,
+        // Standard 0..1 depth for the clouds' own unprojection: the shader reads the scene's reversed depth as z = 1 - d (HE_REVERSED_Z).
+        if (cloudsOn && p.EncodeSkyClouds(cl, glm::inverse(HE::kD3DClipFix * cloudVP), p.m_renderWorld.sunDirection, m_environment,
                                           p.m_renderWorld.camera.position, p.m_wallTime))
             restoreSceneRootAfterPass();
 
@@ -16400,7 +16848,7 @@ void D3D12Renderer::DrawViewportFrame()
 
         p.cmdList->OMSetRenderTargets(1, &hrtv, FALSE, &vdsv);
         p.cmdList->ClearRenderTargetView(hrtv, bgColor, 0, nullptr);
-        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         // The scene at its own size (smaller than the viewport while FSR upscales; runPostFX brings it up).
         D3D12_VIEWPORT vvp{ 0, 0, (float)p.sceneW, (float)p.sceneH, 0.0f, 1.0f };
@@ -16475,7 +16923,7 @@ void D3D12Renderer::DrawViewportFrame()
         auto vdsv = p.viewportDsvHeap->GetCPUDescriptorHandleForHeapStart();
         p.cmdList->OMSetRenderTargets(1, &vrtv, FALSE, &vdsv);
         p.cmdList->ClearRenderTargetView(vrtv, bgColor, 0, nullptr);
-        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+        p.cmdList->ClearDepthStencilView(vdsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         D3D12_VIEWPORT vvp{ 0, 0, (float)p.viewportW, (float)p.viewportH, 0.0f, 1.0f };
         D3D12_RECT     vsc{ 0, 0, (LONG)p.viewportW, (LONG)p.viewportH };
@@ -16537,6 +16985,7 @@ void D3D12Renderer::Render()
     reapExpired(p.meshTexUploads);
     // GPU resources retired by material/mesh hot-reload — free once past frames in flight.
     reapExpired(p.m_retiredTextures);
+    p.m_geoPool.tick();   // mesh ranges whose frames in flight are done go back to the pool
     // Heap slots freed by invalidation become reusable once past frames in flight.
     reapExpired(p.m_freeSlotPending, [&p](UINT slot) { p.m_freeSlots.push_back(slot); });
 
@@ -16722,6 +17171,7 @@ void D3D12Renderer::Render()
         HE_PROFILE_SCOPE_N("WaitFrame");   // the CPU idles here when the GPU is the slower side
         p.waitForFrame(p.frameIndex);
     }
+    p.m_stage[p.frameIndex].used = 0;   // the slot's staging copies of k_frameCount frames ago have run
     sl.marker(HE::StreamlineDlss::Marker::RenderSubmitStart);   // the frame's command list is recorded from here
     xfg.marker(p.xfgFrameId, HE::XessFg::Marker::RenderSubmitStart);
 
@@ -16815,7 +17265,7 @@ void D3D12Renderer::Render()
                 fg.depth = p.viewportDepth.Get(); fg.velocity = p.taaVelocityRT.Get();
                 fg.renderW = p.sceneW; fg.renderH = p.sceneH; fg.displayW = bbW; fg.displayH = bbH;
                 fg.jitter = p.fsrJitter;
-                fg.nearZ = 2.0f * f * n / (f + n); fg.farZ = f;   // the depth's own near plane, as the upscaler's
+                fg.nearZ = n; fg.farZ = f;   // the reversed-Z depth's planes are the camera's, as the upscaler's
                 fg.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                 fg.frameMs = p.fgLastNs ? float(double(nowNs - p.fgLastNs) * 1e-6) : 16.6f;
                 fg.reset = !p.fgWasOn;
@@ -16881,7 +17331,7 @@ void D3D12Renderer::Render()
                 if (p.fgUi && p.fgUiState == kRead)
                     f.ui = { p.fgUi.Get(), uint32_t(kRead), bbW, bbH };
                 f.view = p.m_renderWorld.camera.view;
-                f.proj = p.m_renderWorld.camera.projection;
+                f.proj = p.CameraRasterProj();   // reversed-Z, as the depth (XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH)
                 f.jitter = p.fsrJitter;
                 // Velocity is uvNow - uvPrev at the scene size; XeSS-FG wants pixels back to the previous frame.
                 f.mvecScale = glm::vec2(-float(p.sceneW), -float(p.sceneH));
@@ -16918,7 +17368,7 @@ void D3D12Renderer::Render()
         p.cmdList->OMSetRenderTargets(1, &rtv, FALSE, p.dsvHeap ? &dsv : nullptr);
         p.cmdList->ClearRenderTargetView(rtv, bgColor, 0, nullptr);
         if (p.dsvHeap)
-            p.cmdList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+            p.cmdList->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
 
         if (!useViewport)
         {
@@ -16945,7 +17395,7 @@ void D3D12Renderer::Render()
     // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
     if (p.mbRealFrame)
     {
-        p.mbPrevViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        p.mbPrevViewProj = p.CameraRasterViewProj();   // the raster matrix: the depth the next frame's blur reads is reversed-Z
         p.mbHasPrev      = true;
         p.mbRealFrame    = false;   // a still taken before the next Render() is not one
     }
@@ -18535,13 +18985,13 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     if (!p.ensureWorldPreviewTarget(wp, slot, W, H, m_imguiTexRegistrar)) return nullptr;
 
     // Camera, snapshot, sky and light — shared with D3D11/Vulkan. viewProj is
-    // GL clip (what the caller rebuilds); the draws get the D3D depth fix once.
+    // GL clip (what the caller rebuilds); the draws take the reversed-Z matrix built from its projection.
     HE::WorldPreviewFrame frame;
     HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                static_cast<float>(W) / static_cast<float>(H), frame);
     const RenderWorld& snapshot = frame.snapshot;
     const glm::mat4    viewProj = frame.viewProj;
-    const glm::mat4    drawVP   = HE::kD3DClipFix * viewProj;
+    const glm::mat4    drawVP   = HE::reversedZProjection(frame.proj) * snapshot.camera.view;   // reversed-Z, like the scene
     const glm::vec3    camPos   = frame.camPos;
     if (outViewProj) *outViewProj = viewProj;
 
@@ -18577,7 +19027,7 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     const float clear[4] = { HE::kPreviewBackground[0], HE::kPreviewBackground[1],
                              HE::kPreviewBackground[2], 1.0f };
     cl->ClearRenderTargetView(hdrRtv, clear, 0, nullptr);
-    cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    cl->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);   // reversed-Z far
     const D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H), 0.0f, 1.0f };
     const D3D12_RECT     sc{ 0, 0, static_cast<LONG>(W), static_cast<LONG>(H) };
     cl->RSSetViewports(1, &vp);
@@ -18643,7 +19093,7 @@ void* D3D12Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
     cl->SetPipelineState(p.previewMeshPso.Get());
     for (const RenderObject& obj : snapshot.objects)
     {
-        GpuMesh* mesh = p.resolveMesh(obj.meshAssetId, m_contentManager);
+        GpuMesh* mesh = p.resolveMesh(cl, obj.meshAssetId, m_contentManager);
         if (!mesh || !mesh->indexCount) continue;
         p.ensureMeshAlbedo(cl, *mesh, obj.meshAssetId, m_contentManager);
         const bool textured = mesh->albedoSlot >= 0;
@@ -18998,6 +19448,7 @@ void D3D12Renderer::InvalidateMaterial(const HE::UUID& materialId)
     // Deferred to the next DrawScene (render thread), where touching the heap is safe.
     if (m_impl && materialId != HE::UUID{})
         m_impl->m_pendingMatInval.push_back(materialId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
 }
 
 bool D3D12Renderer::SupportsTessellation() const
@@ -19027,6 +19478,7 @@ void D3D12Renderer::InvalidateMesh(const HE::UUID& meshId)
 {
     if (m_impl && meshId != HE::UUID{})
         m_impl->m_pendingMeshInval.push_back(meshId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 void D3D12Renderer::InvalidateTexture(const HE::UUID& textureId)
@@ -19035,6 +19487,7 @@ void D3D12Renderer::InvalidateTexture(const HE::UUID& textureId)
     // resource is retired past frames in flight like an override texture.
     if (m_impl && textureId != HE::UUID{})
         m_impl->m_pendingTexInval.push_back(textureId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 IRenderer::FrameGpuStats D3D12Renderer::GetFrameGpuStats() const
@@ -19050,5 +19503,11 @@ IRenderer::FrameGpuStats D3D12Renderer::GetFrameGpuStats() const
     s.triangles      = m_impl->statTris;
     s.visibleObjects = m_impl->statVisible;
     s.totalObjects   = m_impl->statTotal;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi{};   // the local segment: the dGPU's VRAM, or an iGPU's share of system memory
+    if (m_impl->adapter3 && SUCCEEDED(m_impl->adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)))
+    {
+        s.vramUsedMB   = double(mi.CurrentUsage) / (1024.0 * 1024.0);
+        s.vramBudgetMB = double(mi.Budget) / (1024.0 * 1024.0);
+    }
     return s;
 }

@@ -1,0 +1,2 @@
+[18:07:10.687] [ INFO] [RHI        ] [Main    ] [f      0] D3D11Renderer: adapter NVIDIA GeForce RTX 4070 (vendor 0x10de, device 0x2786, 12010 MB dedicated, driver 32.0.16.2101)
+[18:07:14.668] [ INFO] [Core       ] [Main    ] [f      0] GPU-driven tier Compute+Indirect: compute indirect budget=12010MB

@@ -1369,3 +1369,23 @@ TEST_CASE("D3D12: the cross-compiled sky builds a PSO against the renderer's sky
 }
 #endif // _WIN32
 #endif // HE_TESTS_HAVE_SHADERC
+
+TEST_CASE("cloudShadowRegion: a floating-origin shift moves neither the map nor where its shadows fall")
+{
+	const glm::vec3 toward = glm::normalize(glm::vec3(0.3f, 0.8f, -0.2f));
+	// The same absolute camera (1 000 650 m, 30 m, 2000 m) before and after the world moved by 1000 m in x and z.
+	const HE::CloudShadowRegion a = HE::cloudShadowRegion({ 650.0f, 30.0f, 1000.0f }, { 1000000.0, 0.0, 1000.0 },
+	                                                      toward, 200.0f, 0.0f, 1024);
+	const HE::CloudShadowRegion b = HE::cloudShadowRegion({ -350.0f, 30.0f, 0.0f }, { 1001000.0, 0.0, 2000.0 },
+	                                                      toward, 200.0f, 0.0f, 1024);
+	CHECK(a.fieldOrigin.x == b.fieldOrigin.x);
+	CHECK(a.fieldOrigin.y == b.fieldOrigin.y);
+	CHECK(a.size == b.size);
+	CHECK(a.midY == b.midY);
+	// The receivers' region (local) is the same ground: 1000 m apart in the two local frames.
+	CHECK(double(a.origin.x) - double(b.origin.x) == doctest::Approx(1000.0));
+	CHECK(double(a.origin.y) - double(b.origin.y) == doctest::Approx(1000.0));
+	// Texel-snapped in absolute coordinates.
+	const double texel = double(a.size) / 1024.0;
+	CHECK(std::fmod(double(a.fieldOrigin.x), texel) == doctest::Approx(0.0).epsilon(1e-6));
+}

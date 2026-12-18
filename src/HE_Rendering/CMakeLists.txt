@@ -205,13 +205,15 @@ if(HE_VULKAN_ENABLED)
                       debug_line.vert debug_line.frag
                       ssao_pos.vert ssao_pos_instanced.vert ssao_pos.frag ssao.frag ssao_blur.frag
                       gi_gbuf.vert gi_gbuf_instanced.vert gi_gbuf.frag gi_temporal.frag gi_atrous.frag
-                      gi_shadow.comp gi_probe.comp fsr_reactive.comp
+                      gi_shadow.comp gi_probe.comp fsr_reactive.comp inst_cull.comp cluster_select.comp foliage_cull.comp foliage_cluster.comp skin.comp gi_skin_shadow.comp particle_sprite.vert particle_sprite.frag hiz_reduce.comp
                       gi_shadow_hw.comp gi_probe_hw.comp
                       gi_refl.comp gi_refl_hw.comp gi_refl_blur.frag gi_refl_mix.frag
                       skinned.vert
                       ui.vert ui.frag
                       world_preview.vert world_preview_skinned.vert world_preview.frag
-                      fsr1_easu.frag fsr1_rcas.frag)
+                      fsr1_easu.frag fsr1_rcas.frag
+                      vis_id.frag vis_resolve.frag vis_classify.comp vis_tile.vert
+                      cluster_debug.vert cluster_debug.frag)
             set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}")
             set(dst "${HE_SHADER_OUT_DIR}/${stage}.spv")
             # FSR 1's two passes #include AMD's headers from vendor/fidelityfx-fsr1 (the same files he_fsr1 embeds).
@@ -227,8 +229,9 @@ if(HE_VULKAN_ENABLED)
                 continue()
             endif()
             # The *_hw.comp kernels use GL_EXT_ray_query (SPIR-V 1.4+) and need an
-            # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them.
-            if(stage MATCHES "_hw\\.comp$")
+            # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them. The visibility
+            # resolve's quad swaps (subgroup operations) need SPIR-V 1.3 the same way.
+            if(stage MATCHES "_hw\\.comp$" OR stage STREQUAL "vis_resolve.frag")
                 if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
                     add_custom_command(OUTPUT "${dst}"
                         COMMAND ${GLSLC_EXECUTABLE} -V --target-env vulkan1.2 "${src}" -o "${dst}"
@@ -249,6 +252,25 @@ if(HE_VULKAN_ENABLED)
             endif()
             list(APPEND HE_VULKAN_SPV "${dst}")
         endforeach()
+        # GPU foliage twins (gpu-driven step 8): the plain shader again with -DHE_FOLIAGE, the plant's pose per instance.
+        set(_fol_v "")
+        if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
+            set(_fol_v "-V")
+        endif()
+        foreach(stage scene_shadow ssao_pos gi_gbuf taa_velocity)
+            set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${stage}.vert")
+            set(dst "${HE_SHADER_OUT_DIR}/${stage}_foliage.vert.spv")
+            add_custom_command(OUTPUT "${dst}"
+                COMMAND ${GLSLC_EXECUTABLE} ${_fol_v} -DHE_FOLIAGE "${src}" -o "${dst}"
+                DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/foliage_pose.glsl" VERBATIM)
+            list(APPEND HE_VULKAN_SPV "${dst}")
+        endforeach()
+        # The visibility ID pass's vertex stage (gpu-driven step 13): the instanced scene shader with -DHE_VIS.
+        set(_vis_dst "${HE_SHADER_OUT_DIR}/scene_instanced_vis.vert.spv")
+        add_custom_command(OUTPUT "${_vis_dst}"
+            COMMAND ${GLSLC_EXECUTABLE} ${_fol_v} -DHE_VIS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_instanced.vert" -o "${_vis_dst}"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/scene_instanced.vert" VERBATIM)
+        list(APPEND HE_VULKAN_SPV "${_vis_dst}")
         add_custom_target(VulkanShaders DEPENDS ${HE_VULKAN_SPV})
         add_dependencies(RendererVulkan VulkanShaders)
     else()
@@ -443,8 +465,11 @@ add_library(HorizonRendering ${HE_ENGINE_LIB_TYPE}
     src/WorldWidgetPlates.cpp
     src/FoliageExtract.cpp
     src/RenderWorld.cpp
+    src/GpuScene.cpp
+    src/ClusterArena.cpp
     src/FrustumCuller.cpp
     src/FrameCull.cpp
+    src/ShadowCache.cpp
     src/OcclusionCuller.cpp
     src/RenderSorter.cpp
     src/ScenePick.cpp

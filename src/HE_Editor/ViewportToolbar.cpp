@@ -615,6 +615,8 @@ void viewModePopup(AppContext& ctx, HE::ViewMode& viewMode)
 		{ VM::GBufferRoughSpecMetal, nullptr },
 		{ VM::GBufferEmissive,       nullptr },
 		{ VM::RvtDebug,              nullptr },
+		{ VM::Clusters,              nullptr },
+		{ VM::ClusterLod,            nullptr },
 	};
 	for (const Row& r : rows)
 	{

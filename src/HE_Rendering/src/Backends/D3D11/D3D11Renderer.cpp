@@ -16,6 +16,7 @@
 #include <Diagnostics/EngineProfiler.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>      // the kept sun cascades (gpu-driven step 15)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/MaterialScalars.h>
@@ -1361,6 +1362,7 @@ struct D3D11RendererImpl
     ~D3D11RendererImpl();
 
     ComPtr<ID3D11Device>           device;
+    ComPtr<IDXGIAdapter3>          adapter3;   // this process's video memory and the OS budget (GetFrameGpuStats)
     ComPtr<ID3D11DeviceContext>    context;
     ComPtr<IDXGISwapChain>         swapchain;
     // AMD Anti-Lag 2 on an AMD adapter (SetLowLatencyMode >= 1); its sleep runs at IRenderer::LatencyInputPoint.
@@ -1409,8 +1411,9 @@ struct D3D11RendererImpl
     // unclamped copy of the scene sampler for asset previews, which keep full detail.
     ComPtr<ID3D11SamplerState>   samplerFull;
     float                        textureMinLod = 0.0f;
-    ComPtr<ID3D11DepthStencilState> depthState;
+    ComPtr<ID3D11DepthStencilState> depthState;           // camera passes: reversed-Z, GREATER (Thema 384 Schritt 3)
     ComPtr<ID3D11DepthStencilState> depthReadOnlyState; // transparent pass: test but no write
+    ComPtr<ID3D11DepthStencilState> shadowDepthState;    // shadow maps keep the standard depth: LESS, cleared to 1
     ComPtr<ID3D11BlendState>        alphaBlendState;    // SRC_ALPHA / INV_SRC_ALPHA
     ComPtr<ID3D11RasterizerState>   rasterState;
     ComPtr<ID3D11ShaderResourceView> dummyTexture; // 1x1 white, for untextured meshes
@@ -1614,6 +1617,19 @@ struct D3D11RendererImpl
     // those hold the camera cull the geometry pass consumes).
     std::vector<ShadowViewCpu>   shadowViews;
 
+    // Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; the other backends' scheme,
+    // docs/gpu-driven-step15-shadow-cache-2026-12-13.md, but whole layers only: D3D11 does not copy part of a depth map).
+    // shadowStaticTex holds the static casters alone; the final map is that copied in, then the moving casters over it.
+    ComPtr<ID3D11Texture2D>        shadowStaticTex;
+    ComPtr<ID3D11DepthStencilView> shadowStaticDSV[kCsmCascades];
+    HE::ShadowPageCache            shadowCache;
+    uint64_t                       shadowCacheEpoch = 0;   // bumped by what changes a caster's look under the cache (mesh, material, texture)
+    uint64_t                       shadowCacheTiles = 0;   // the tile landscape's uploads: a changed tile redraws the ground
+    glm::vec3                      shadowCacheCam{};
+    // One depth view of the shadow pass: a whole layer, in a kept cascade's pass 1 (static casters) / 2 (copy, moving casters), else 0.
+    struct ShadowViewKind { int layer; int pass; };
+    std::vector<ShadowViewKind>    shadowKinds;
+
     // ── Local (point/spot) shadow atlas ─────────────────────────────────────
     // Same depth-array pattern as the cascades, independent of the directional
     // light: ShadowData::kMaxLocalShadowLayers layers (spot = 1, point = 6
@@ -1701,6 +1717,21 @@ struct D3D11RendererImpl
         svd.Texture2DArray.FirstArraySlice = 0;
         svd.Texture2DArray.ArraySize       = kCsmCascades;
         device->CreateShaderResourceView(shadowTex.Get(), &svd, &shadowSRV);
+        // The kept cascades' second array (the static casters alone); a refusal only takes the cache out.
+        shadowCache.reset();
+        shadowStaticTex.Reset();
+        for (auto& dsv : shadowStaticDSV) dsv.Reset();
+        sd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        if (SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &shadowStaticTex)))
+            for (int c = 0; c < kCsmCascades; ++c)
+            {
+                D3D11_DEPTH_STENCIL_VIEW_DESC dvd{};
+                dvd.Format                         = DXGI_FORMAT_D32_FLOAT;
+                dvd.ViewDimension                  = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+                dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
+                dvd.Texture2DArray.ArraySize       = 1;
+                device->CreateDepthStencilView(shadowStaticTex.Get(), &dvd, &shadowStaticDSV[c]);
+            }
         return shadowSRV != nullptr;
     }
 
@@ -2044,7 +2075,7 @@ struct D3D11RendererImpl
     ComPtr<ID3D11VertexShader>       taaVelocityVS;
     ComPtr<ID3D11PixelShader>        taaVelocityPS, taaResolvePS, taaSharpenPS;
     ComPtr<ID3D11Buffer>             taaVelocityCB;     // HE::TaaVelocityConstants
-    ComPtr<ID3D11DepthStencilState>  taaVelocityDSS;    // LESS_EQUAL, no depth write
+    ComPtr<ID3D11DepthStencilState>  taaVelocityDSS;    // GREATER_EQUAL (reversed-Z), no depth write
     ComPtr<ID3D11Texture2D>          taaVelocityTex;    // RG16F, uvNow - uvPrev
     ComPtr<ID3D11RenderTargetView>   taaVelocityRTV;
     ComPtr<ID3D11ShaderResourceView> taaVelocitySRV;
@@ -2064,6 +2095,7 @@ struct D3D11RendererImpl
     glm::mat4 taaPrevViewProj{ 1.0f };
     glm::dvec3 taaPrevOrigin{ 0.0 };     // the floating origin taaPrevViewProj was built for (HE::taaPrevViewProjAt)
     bool       taaPrevOriginKnown = false;
+    HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
     std::unordered_map<uint32_t, glm::mat4> taaPrevTransforms, taaCurTransforms;
 
     bool taaReady() const
@@ -2125,7 +2157,7 @@ struct D3D11RendererImpl
     // object motion). Runs right after the opaque + skinned draws, against the
     // depth they left in the bound DSV, so only visible surfaces report; sky,
     // skinned meshes and the blended tail keep the clear's zero, exactly as on
-    // GL. `vpJit` must be the scene draws' own matrix — the LESS_EQUAL test only
+    // GL. `vpJit` must be the scene draws' own matrix — the GREATER_EQUAL (reversed-Z) test only
     // holds if the velocity raster reproduces their depth, so the product is
     // formed in the same order (vpJit * transform). Restores the target, depth
     // state, shaders and b0 the scene pass had.
@@ -2896,7 +2928,7 @@ struct D3D11RendererImpl
                 ctx->OMSetRenderTargets(1, ssaoPosRTV.GetAddressOf(), ssaoPosDepthDSV.Get());
                 ctx->ClearRenderTargetView(ssaoPosRTV.Get(), clear);
             }
-            ctx->ClearDepthStencilView(ssaoPosDepthDSV.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ctx->ClearDepthStencilView(ssaoPosDepthDSV.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);   // reversed-Z far (the reflNdc clear above is far too)
             // The shared pre-pass VS is cross-compiled GLSL, so its inputs are
             // TEXCOORD0/1 and it needs its own input layout — the same split the
             // graph-material path makes for the same reason.
@@ -4159,7 +4191,7 @@ struct D3D11RendererImpl
             const float clear[4] = { 0, 0, 0, 0 }; // a = 0 → background
             ctx->ClearRenderTargetView(giGBufPosRTV.Get(), clear);
             ctx->ClearRenderTargetView(giGBufNormRTV.Get(), clear);
-            ctx->ClearDepthStencilView(giGBufDSV.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+            ctx->ClearDepthStencilView(giGBufDSV.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);   // reversed-Z far
             ctx->IASetInputLayout(il);
             ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx->VSSetShader(giGBufVS.Get(), nullptr, 0);
@@ -4870,7 +4902,7 @@ struct D3D11RendererImpl
         { D3D11_DEPTH_STENCIL_DESC ds{};
           ds.DepthEnable    = TRUE;
           ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
-          ds.DepthFunc      = D3D11_COMPARISON_LESS_EQUAL;
+          ds.DepthFunc      = D3D11_COMPARISON_GREATER_EQUAL;   // reversed-Z
           device->CreateDepthStencilState(&ds, &taaVelocityDSS); }
     }
 
@@ -4971,6 +5003,10 @@ struct D3D11RendererImpl
 
     RenderExtractor m_extractor;
     RenderWorld     m_renderWorld;
+    // The camera's raster matrices (Thema 384 Schritt 3): reversed-Z (near 1, far 0), NDC y up like GL (HE::reversedZProjection).
+    // Every camera pass draws with these and tests GREATER; whatever rebuilds a position from the depth inverts them.
+    glm::mat4 CameraRasterProj() const { return HE::reversedZProjection(m_renderWorld.camera.projection); }
+    glm::mat4 CameraRasterViewProj() const { return CameraRasterProj() * m_renderWorld.camera.view; }
     FrustumCuller   m_culler;
     RenderSorter    m_sorter;
     RenderGraph     m_renderGraph;
@@ -5281,10 +5317,14 @@ struct D3D11RendererImpl
         sd.MinLOD   = textureMinLod;
         device->CreateSamplerState(&sd, &sampler);
 
+        // Reversed-Z: every camera pass rasterises with HE::reversedZProjection (near 1, far 0), clears the depth to 0 and
+        // so tests GREATER. The shadow maps are not camera passes: standard 0..1 (kD3DClipFix), LESS, cleared to 1.
         D3D11_DEPTH_STENCIL_DESC dsd{};
         dsd.DepthEnable    = TRUE;
         dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
         dsd.DepthFunc      = D3D11_COMPARISON_LESS;
+        device->CreateDepthStencilState(&dsd, &shadowDepthState);
+        dsd.DepthFunc      = D3D11_COMPARISON_GREATER;
         device->CreateDepthStencilState(&dsd, &depthState);
 
         { D3D11_DEPTH_STENCIL_DESC ro = dsd;
@@ -6366,7 +6406,8 @@ struct D3D11RendererImpl
         if (pinned && fogFrameIndex == 0) dt = 0.0f;
         fogLastTime = now;
         const CameraData& cam = m_renderWorld.camera;
-        const glm::mat4 viewProj    = cam.projection * cam.view;
+        // Reversed-Z, like the scene depth the Apply pass inverts with it (x/y and w, all the froxels use, are the same either way).
+        const glm::mat4 viewProj    = CameraRasterViewProj();
         const glm::mat4 invViewProj = glm::inverse(viewProj);
         const float focal = cam.projection[1][1];
         const bool historyOk = fogHistValid && dt > 0.0f && dt < 0.5f
@@ -6999,14 +7040,15 @@ struct D3D11RendererImpl
     }
 
     // The clouds-over-geometry variant of that sky (same text, HE_SKY_GEO_PASS): one more
-    // register, the opaque depth on t2.
+    // register, the opaque depth on t2. The depth is reversed-Z (HE_REVERSED_Z); the draw passes the sky's standard
+    // 0..1 matrix (kD3DClipFix * the sky view-proj, like Vulkan), so the shader reads z = 1 - d.
     static const he::shaderc::Result& skyCrossHlslGeo()
     {
         static const he::shaderc::Result r = [] {
             using he::shaderc::Stage;
             using namespace HE::glsl;
             return he::shaderc::compileHlslPinned(
-                BuildSkyFragmentGLSL450(/*cloudGeoPass=*/true), Stage::Fragment, {
+                HE::withReversedZDefine(BuildSkyFragmentGLSL450(/*cloudGeoPass=*/true)), Stage::Fragment, {
                     { Stage::Fragment, 0, kSkySlotEnv.binding,        kSkySlotEnv.hlslReg        },
                     { Stage::Fragment, 0, kSkySlotMoon.binding,       kSkySlotMoon.hlslReg       },
                     { Stage::Fragment, 0, kSkySlotNoise.binding,      kSkySlotNoise.hlslReg      },
@@ -7340,6 +7382,7 @@ struct D3D11RendererImpl
         skyIn.invViewProj    = invVP;
         skyIn.sunDir         = sunDir;
         skyIn.cameraPos      = cameraPos; // 3D clouds + aurora are world-anchored
+        skyIn.worldOrigin    = m_renderWorld.worldOrigin;   // ...in absolute coordinates: a floating-origin shift moves no cloud
         skyIn.time           = time;
         skyIn.hasMoonTexture = moonSRV ? true : false; // ComPtr → contextual bool
         const HE::SkyFrameParams sp = HE::BuildSkyFrameParams(env, skyIn);
@@ -8089,7 +8132,14 @@ void D3D11Renderer::Initialize(HE::Window* window)
         ComPtr<IDXGIDevice> dxgiDev;
         ComPtr<IDXGIAdapter> adapter;
         if (SUCCEEDED(m_impl->device.As(&dxgiDev))) dxgiDev->GetAdapter(&adapter);
+        if (adapter) adapter.As(&m_impl->adapter3);
         m_adapterInfo = HE::d3d::logAdapter("D3D11Renderer", adapter.Get(), "D3D11");
+        // GPU-driven frame (Thema 384): feature level 11_0 has compute and DrawIndexedInstancedIndirect, one draw per call
+        // and no GPU count; no bindless, no 64-bit atomics, no mesh shaders.
+        m_gpuDriven = HE::GpuDrivenCaps{};
+        m_gpuDriven.compute        = fl >= D3D_FEATURE_LEVEL_11_0;
+        m_gpuDriven.drawIndirect   = fl >= D3D_FEATURE_LEVEL_11_0;
+        m_gpuDriven.memoryBudgetMB = static_cast<uint32_t>(m_adapterInfo.vramMB);
         // NVIDIA DLSS through Streamline, on an NVIDIA adapter only. D3D11 has no device proxy (NVIDIA's manual-hooking
         // guide): the native device is given to it, and the swapchain becomes its proxy, so its present hook runs every
         // frame. Before any back-buffer view exists (createRTV below goes through the proxy's GetBuffer).
@@ -8323,6 +8373,8 @@ void D3D11Renderer::DrawScene(int width, int height)
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
+    p.m_reprojOrigin.rebase(p.m_renderWorld.worldOrigin,
+        { &p.ssrPrevViewProj, &p.mbPrevViewProj, &p.fogPrevViewProj, &p.giPrevViewProj }, { &p.fogPrevCam });
     // The UI canvas (Entity-UI + WidgetManager widgets) rides in the same
     // RenderWorld — extract() just cleared it. Mirrors GL/Metal; without this
     // call every UI pass below sees an empty list and draws nothing.
@@ -8331,11 +8383,14 @@ void D3D11Renderer::DrawScene(int width, int height)
     // A virtual texture page (RenderRvtPage): the layer's view material replaces every object's own, after the walk, so
     // the three layer views of a page can share one walk. Section lists would override it; terrain has none.
     if (m_editorCamera.rvtMaterial != HE::UUID{})
+    {
+        p.m_renderWorld.meshMemo.reset();   // The objects no longer say what the walk built: the next walk starts over instead of keeping them.
         for (RenderObject& o : p.m_renderWorld.objects)
         {
             o.materialAssetId = m_editorCamera.rvtMaterial;
             o.sections.clear();
         }
+    }
 
     // ── TAA: this frame's jitter (A2) ───────────────────────────────────────
     // Chosen BEFORE anything builds a matrix, because every rasterising pass of
@@ -8346,7 +8401,8 @@ void D3D11Renderer::DrawScene(int width, int height)
     // frame (see taaFrame) the two are the same matrix.
     if (p.taaFrame)
         p.taaJitter = HE::taaJitter(p.taaFrameIndex++);
-    const glm::mat4 viewProjClean = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+    // Both are the reversed-Z raster matrix (near 1, far 0): the sky's rays, culling and the lens flare keep the GL one.
+    const glm::mat4 viewProjClean = p.CameraRasterViewProj();
     const glm::mat4 viewProj      = p.taaFrame
         ? HE::taaJitteredViewProj(viewProjClean, p.taaJitter, width, height)
         : viewProjClean;
@@ -8369,7 +8425,7 @@ void D3D11Renderer::DrawScene(int width, int height)
     if (m_landscapeProvider && !p.landscapeFailed)
     {
         p.landscapeFrame = HE::LandscapeRenderFrame{};
-        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/false, p.landscapeFrame);   // viewProj is origin-relative, GL clip (the scene pass does not fix the depth)
+        m_landscapeProvider(glm::dmat4(viewProj), /*zeroToOne=*/true, p.landscapeFrame);   // viewProj is origin-relative, reversed-Z: depth 0..1
         if (p.landscapeFrame.active)
         {
             if (!p.landscape.ready())
@@ -8859,6 +8915,7 @@ void D3D11Renderer::DrawScene(int width, int height)
             ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
             ctx->PSSetShader(nullptr, nullptr, 0);
             if (p.shadowRasterState) ctx->RSSetState(p.shadowRasterState.Get());
+            ctx->OMSetDepthStencilState(p.shadowDepthState.Get(), 0);   // standard depth (LESS, cleared to 1), not the camera's reversed-Z
 
             // Depth-only render of every shadow caster into one array slice,
             // shared by the CSM cascades and the local (point/spot) views.
@@ -8879,24 +8936,78 @@ void D3D11Renderer::DrawScene(int width, int height)
             // prepareShadowViews); the D3D calls stay on this thread, view after view.
             const int cascades = shadows ? std::clamp(csm.cascadeCount, 1, D3D11RendererImpl::kCsmCascades) : 0;
             const int nLocal   = localShadows ? nLocalLayers : 0;
-            if (p.shadowViews.size() < static_cast<size_t>(cascades + nLocal))
-                p.shadowViews.resize(static_cast<size_t>(cascades + nLocal));
-            for (int v = 0; v < cascades + nLocal; ++v)
+            // Step 15: the sun's cascades are kept from frame to frame, only what moved into them or changed under them is drawn
+            // again (ShadowPageCache, docs/gpu-driven-step15-shadow-cache-2026-12-13.md; the CPU path's scheme: plants are mesh
+            // objects, tracked with the rest). HE_SHADOW_CACHE=0: all of them, always.
+            static const bool cacheWanted = [] { const char* e = std::getenv("HE_SHADOW_CACHE"); return !(e && *e == '0'); }();
+            const bool cacheOn = cacheWanted && cascades > 0 && p.shadowStaticTex;
+            if (!cacheOn) p.shadowCache.reset();
+            else
             {
-                ShadowViewCpu& sv = p.shadowViews[static_cast<size_t>(v)];
-                sv.viewProj = v < cascades ? csm.cascadeViewProj[v] : csm.localViewProj[v - cascades];
-                sv.skip     = v < cascades ? kNoOwnerEntity : csm.localOwnerEntity[v - cascades];
+                HE_PROFILE_SCOPE_N("D3D11::ShadowCache");
+                uint64_t epoch = 1469598103934665603ull;
+                auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
+                fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowTex.Get())); fold(p.shadowCacheEpoch);
+                fold(reinterpret_cast<uintptr_t>(m_world));
+                if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
+                p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
+                p.shadowCache.trackObjects(p.m_renderWorld.objects);
+                const glm::vec3 cam = p.m_renderWorld.camera.position;
+                const bool moved = p.shadowCache.cameraMoved(cam, p.shadowCacheCam);   // a floating-origin shift is no move
+                p.shadowCacheCam = cam;
+                // The tile landscape's ground is a moving caster (its patch levels follow the camera): the final maps draw it whole
+                // whenever the camera moved or a tile arrived.
+                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                {
+                    const D3D11Landscape::Stats& ls = p.landscape.stats();
+                    const uint64_t tiles = ls.uploads + ls.tableUpdates * 7919u + ls.generations * 104729u;
+                    if (moved || tiles != p.shadowCacheTiles) { HE::AABB everywhere; p.shadowCache.mark(everywhere, /*staticToo=*/false); }
+                    p.shadowCacheTiles = tiles;
+                }
+                // D3D11 keeps whole layers only: a first version with rects (a box CopySubresourceRegion on the depth maps, a rect
+                // reset from a cleared layer) gave pictures that differ when the camera translated, cause not isolated (no D3D11
+                // debug layer here). A cascade that would need a rect or a move is drawn whole, a cascade with nothing to do is
+                // kept (still or turning camera: the saving is all of the shadow pass).
+                p.shadowCache.finish(/*partialCopies=*/false);
+                static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
+                static uint64_t frames = 0;
+                if (log && (frames++ % 60 == 0 || p.shadowCache.pagesDrawn() > 0))
+                    HE_LOG_INFO(RHI, "D3D11Renderer: shadow cache frame %llu: %u pages drawn, shift %d,%d",
+                                static_cast<unsigned long long>(frames), p.shadowCache.pagesDrawn(),
+                                p.shadowCache.cascade(0).shiftX, p.shadowCache.cascade(0).shiftY);
+            }
+            // The views, whole layers: per cascade one, or a kept cascade's passes (1: its static casters into shadowStaticTex,
+            // 2: that copied in, then its moving casters over it); then the local layers.
+            auto& kinds = p.shadowKinds;
+            kinds.clear();
+            for (int c = 0; c < cascades; ++c)
+            {
+                if (!cacheOn) { kinds.push_back({ c, 0 }); continue; }
+                p.shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect&, bool) { kinds.push_back({ c, pass }); });
+            }
+            const size_t nCsmViews = kinds.size();
+            for (int l = 0; l < nLocal; ++l) kinds.push_back({ l, 0 });
+            const size_t nViews = kinds.size();
+            if (p.shadowViews.size() < nViews) p.shadowViews.resize(nViews);
+            for (size_t v = 0; v < nViews; ++v)
+            {
+                ShadowViewCpu& sv = p.shadowViews[v];
+                const D3D11RendererImpl::ShadowViewKind& kd = kinds[v];
+                const bool csmView = v < nCsmViews;
+                sv.viewProj = csmView ? csm.cascadeViewProj[kd.layer] : csm.localViewProj[kd.layer];
+                sv.skip    = csmView ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
+                sv.casters = kd.pass != 2;   // a moving-caster pass draws no meshes
             }
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
-                                             p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
-                                             "D3D11ShadowViews");
-            auto renderDepthLayer = [&](ID3D11DepthStencilView* dsv, int size,
-                                        const ShadowViewCpu& view, const glm::mat4& clip)
+                                             p.shadowViews.data(), nViews, "D3D11ShadowViews");
+            auto renderDepthLayer = [&](ID3D11DepthStencilView* dsv, int size, const ShadowViewCpu& view, int pass)
             {
+                const glm::mat4 clip = HE::kD3DClipFix * view.viewProj;   // GL clip to D3D's
                 D3D11_VIEWPORT svp{}; svp.Width = svp.Height = static_cast<float>(size); svp.MaxDepth = 1.0f;
                 ctx->RSSetViewports(1, &svp);
                 ctx->OMSetRenderTargets(1, &noRTV, dsv);
-                ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+                // A moving-caster pass draws over the static casters copied in.
+                if (pass != 2) ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
                 {
                     const GpuMesh* mesh = p.resolveMesh(b.meshAssetId, m_contentManager);
@@ -8933,7 +9044,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                 // "the ground casts (fixed blend)" (Windows handoff, section 8).
                 // The provider culls for this layer's matrix (D3D clip, depth 0..1) and hands over the tiles that arrived, which
                 // are uploaded whether or not the ground is drawn.
-                if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
+                // A moving caster: not in a kept cascade's static pass.
+                if (pass != 1 && HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
                 {
                     HE::LandscapeRenderFrame lf;
                     m_landscapeProvider(glm::dmat4(clip), /*zeroToOne=*/true, lf);
@@ -8944,17 +9056,27 @@ void D3D11Renderer::DrawScene(int width, int height)
                     }
                 }
             };
-            for (int c = 0; c < cascades; ++c)
-                renderDepthLayer(p.shadowDSV[c].Get(), p.shadowSize, p.shadowViews[static_cast<size_t>(c)], cascadeClip[c]);
-            for (int v = 0; v < nLocal; ++v)
-                renderDepthLayer(p.localShadowDSV[v].Get(), D3D11RendererImpl::kLocalShadowSize,
-                                 p.shadowViews[static_cast<size_t>(cascades + v)], localClip[v]);
+            // A: the static casters of the kept cascades into the static array. B: that copied into the final map (a whole layer).
+            // C: the final map's own draws (the whole layer when not kept; else the moving casters over the copy).
+            for (size_t v = 0; v < nCsmViews; ++v)
+                if (kinds[v].pass == 1)
+                    renderDepthLayer(p.shadowStaticDSV[kinds[v].layer].Get(), p.shadowSize, p.shadowViews[v], 1);
+            for (size_t v = 0; v < nCsmViews; ++v)
+                if (kinds[v].pass == 2)
+                    ctx->CopySubresourceRegion(p.shadowTex.Get(), static_cast<UINT>(kinds[v].layer), 0, 0, 0,
+                                               p.shadowStaticTex.Get(), static_cast<UINT>(kinds[v].layer), nullptr);
+            for (size_t v = 0; v < nCsmViews; ++v)
+                if (kinds[v].pass != 1)
+                    renderDepthLayer(p.shadowDSV[kinds[v].layer].Get(), p.shadowSize, p.shadowViews[v], kinds[v].pass);
+            for (size_t v = nCsmViews; v < nViews; ++v)
+                renderDepthLayer(p.localShadowDSV[kinds[v].layer].Get(), D3D11RendererImpl::kLocalShadowSize, p.shadowViews[v], 0);
             // Restore saved target + viewport + raster state + scene shaders.
             ID3D11RenderTargetView* restoreRTV = savedRTV.Get();
             ctx->OMSetRenderTargets(1, &restoreRTV, savedDSV.Get());
             D3D11_VIEWPORT vp{}; vp.Width = static_cast<float>(width); vp.Height = static_cast<float>(height); vp.MaxDepth = 1.0f;
             ctx->RSSetViewports(1, &vp);
             ctx->RSSetState(p.rasterState.Get());
+            ctx->OMSetDepthStencilState(p.depthState.Get(), 0);
             ctx->VSSetShader(p.vs.Get(), nullptr, 0);
             ctx->PSSetShader(p.ps.Get(), nullptr, 0);
             return;
@@ -9005,7 +9127,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                     // uploaded whether or not the ground is drawn.
                     if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                     HE::LandscapeRenderFrame lf;
-                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: depth 0..1
                     if (!lf.active) return;
                     p.landscape.upload(ctx, lf);
                     if (HE::landscapePassesOn()) p.landscape.drawGiGBuf(ctx, lf, viewProjClean);
@@ -9093,7 +9215,7 @@ void D3D11Renderer::DrawScene(int width, int height)
                     // or not the ground is drawn.
                     if (!HE::landscapeD3dPassesOn() || !m_landscapeProvider || p.landscapeFailed || !p.landscape.ready()) return;
                     HE::LandscapeRenderFrame lf;
-                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/false, lf);
+                    m_landscapeProvider(glm::dmat4(viewProjClean), /*zeroToOne=*/true, lf);   // reversed-Z: depth 0..1
                     if (!lf.active) return;
                     p.landscape.upload(ctx, lf);
                     if (HE::landscapePassesOn()) p.landscape.drawViewPos(ctx, lf, viewProjClean, camView, mrt);
@@ -9846,7 +9968,7 @@ void D3D11Renderer::DrawScene(int width, int height)
         {
             // ── Deferred (Thema 150): G-buffer pass → lighting resolve → forward
             // replay. The sky is already in the HDR target (drawn first, no depth
-            // write) and stays: the resolve discards d >= 1, and nothing between
+            // write) and stays: the resolve discards the far depth (d <= 0, reversed-Z), and nothing between
             // here and there clears or binds the HDR target.
             ComPtr<ID3D11RenderTargetView> sceneRTV;
             ComPtr<ID3D11DepthStencilView> sceneDSV;
@@ -9911,9 +10033,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                 MSL::ResolveUniforms ru;
                 // World-pos reconstruction from the depth this frame rasterised
                 // with: the JITTERED viewProj (§10.7 #3), and the decal pass's
-                // convention — the stored depth IS the GL-convention ndc z
-                // (scale 1, bias 0; the camera projection comes from the
-                // extractor, not from this ZERO_TO_ONE translation unit), and
+                // convention — the stored depth IS the reversed-Z ndc z of that
+                // matrix (scale 1, bias 0), and
                 // SV_Position.y counts from the top while NDC y points up (-1).
                 const glm::mat4 invViewProj = glm::inverse(viewProj);
                 std::memcpy(ru.invViewProj, &invViewProj[0][0], 16 * sizeof(float));
@@ -10188,7 +10309,9 @@ void D3D11Renderer::DrawScene(int width, int height)
             // The sky draw's matrix: the camera's rotation alone (HE::SkyViewProj), on the frame's jitter grid.
             const glm::mat4 skyVPClean = HE::SkyViewProj(p.m_renderWorld.camera.projection, p.m_renderWorld.camera.view);
             const glm::mat4 skyVP = p.taaFrame ? HE::taaJitteredViewProj(skyVPClean, p.taaJitter, width, height) : skyVPClean;
-            p.drawCloudsOverGeometry(ctx, glm::inverse(skyVP), p.m_renderWorld.sunDirection,
+            // The shader reads the reversed-Z depth as z = 1 - d (HE_REVERSED_Z), so it unprojects with the sky's STANDARD 0..1
+            // matrix (kD3DClipFix, like Vulkan's kVulkanClipFix); the sky draw above keeps the GL one (it writes no depth).
+            p.drawCloudsOverGeometry(ctx, glm::inverse(HE::kD3DClipFix * skyVP), p.m_renderWorld.sunDirection,
                                      m_environment, p.m_renderWorld.camera.position, p.m_wallTime);
         }
         drawTransparentGroup(behindEnd, transparentDCs.end());     // everything else, in front of the clouds
@@ -10263,7 +10386,7 @@ void D3D11Renderer::DrawViewportFrame()
     p.context->OMSetRenderTargets(1, &sceneRTV, p.viewportDSV.Get());
     p.context->ClearRenderTargetView(sceneRTV, bgColor);
     p.context->ClearDepthStencilView(p.viewportDSV.Get(),
-                                     D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+                                     D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);   // reversed-Z far
     p.context->RSSetViewports(1, &vvp);
     // FSR 1's mip bias (AMD's FSR 1 guidance: log2(render / display), no -1), for this scene draw only.
     static const bool s_noMipBias = [] { const char* e = std::getenv("HE_FSR_MIPBIAS"); return e && *e == '0'; }();
@@ -10291,8 +10414,7 @@ void D3D11Renderer::DrawViewportFrame()
         // fade-in makes it exactly 0 on the line). See kUnderwaterCausticsHLSL.
         if (uwCam.wet && uwCam.causticsIntensity > 0.0f && p.underwaterCausticsReady && p.viewportDepthSRV)
         {
-            const glm::mat4 invViewProjUc =
-                glm::inverse(p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view);
+            const glm::mat4 invViewProjUc = glm::inverse(p.CameraRasterViewProj());   // inverts the reversed-Z depth
             glm::vec3 ucSunDir, ucSunColor;
             p.m_renderWorld.dominantDirectionalLight(ucSunDir, ucSunColor);   // colour is 0 at night
             const glm::vec3 towardSun = glm::normalize(p.m_renderWorld.sunDirection);
@@ -10359,7 +10481,7 @@ void D3D11Renderer::DrawViewportFrame()
         // fogs only what lies below the plane — the near-plane-exposed floor that popped.
         if (uwCam.density > 0.0f && p.underwaterFogReady && p.viewportDepthSRV)
         {
-            const glm::mat4 viewProjUw = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+            const glm::mat4 viewProjUw = p.CameraRasterViewProj();   // the raster matrix: inverts the reversed-Z depth
             const glm::mat4 invViewProjUw = glm::inverse(viewProjUw);
             struct UnderwaterFogCB
             {
@@ -10433,13 +10555,13 @@ void D3D11Renderer::DrawViewportFrame()
             }
             if (p.dlssOut)
             {
-                // The depth holds GL ndc z, the half D3D keeps (as D3D12's): its near plane is 2fn / (f + n), not n.
-                const glm::mat4& P = p.m_renderWorld.camera.projection;
+                // The depth is reversed-Z (near 1, far 0): the true near plane n is its near, and DLSS is told it is inverted.
+                const glm::mat4& P = p.m_renderWorld.camera.projection;   // GL: its near/far are the raster's too
                 const float A = P[2][2], B = P[3][2];
                 const float n = B / (A - 1.0f), f = B / (A + 1.0f);
                 static const bool s_jflip = [] { const char* e = std::getenv("HE_DLSS_JITTERFLIP"); return e && *e == '1'; }();
                 static const bool s_mflip = [] { const char* e = std::getenv("HE_DLSS_MVFLIP"); return e && *e == '1'; }();
-                const glm::mat4 vp = P * p.m_renderWorld.camera.view;
+                const glm::mat4 vp = p.CameraRasterViewProj();   // the raster matrices: DLSS reads the reversed-Z depth with them
                 const glm::mat4 inv = glm::inverse(p.m_renderWorld.camera.view);
                 const uint32_t w = p.viewportW, h = p.viewportH;
                 HE::StreamlineDlss::Eval ev;
@@ -10454,11 +10576,12 @@ void D3D11Renderer::DrawViewportFrame()
                 // The same jitter and velocity convention as D3D12's (one HLSL, one taaJitteredViewProj).
                 ev.jitter = glm::vec2(p.taaJitter.x, s_jflip ? p.taaJitter.y : -p.taaJitter.y);
                 ev.mvecScale = s_mflip ? glm::vec2(1.0f) : glm::vec2(-1.0f);
-                ev.viewToClip = P;
+                ev.viewToClip = p.CameraRasterProj();
+                ev.depthInverted = true;
                 ev.clipToPrevClip = p.mbHasPrev ? p.mbPrevViewProj * glm::inverse(vp) : glm::mat4(1.0f);
                 ev.camPos = glm::vec3(inv[3]); ev.camUp = glm::normalize(glm::vec3(inv[1]));
                 ev.camRight = glm::normalize(glm::vec3(inv[0])); ev.camFwd = -glm::normalize(glm::vec3(inv[2]));
-                ev.nearZ = 2.0f * f * n / (f + n); ev.farZ = f;
+                ev.nearZ = n; ev.farZ = f;
                 ev.fovY = 2.0f * std::atan(1.0f / P[1][1]);
                 ev.aspect = float(w) / float(std::max(1u, h));
                 ev.reset = !p.dlssHistory;
@@ -10488,7 +10611,7 @@ void D3D11Renderer::DrawViewportFrame()
 
         // Camera motion blur, after the fog and before the bloom (GL / Metal's place): velocity, then the smear into mbTex,
         // copied back over hdrTex so everything after reads the blurred image. Real frames of a perspective camera only.
-        const glm::mat4 mbViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        const glm::mat4 mbViewProj = p.CameraRasterViewProj();   // the shader reprojects the reversed-Z depth with it
         if (p.mbEnabled && p.mbReady && p.mbRealFrame && p.mbHasPrev && !p.rawCapture && p.viewportDepthSRV
             && p.m_renderWorld.camera.projection[3][3] == 0.0f)
         {
@@ -10817,7 +10940,7 @@ void D3D11Renderer::Render()
         p.context->ClearRenderTargetView(p.rtv.Get(), bgColor);
         if (p.dsv)
             p.context->ClearDepthStencilView(p.dsv.Get(),
-                                             D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+                                             D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);   // reversed-Z far
         D3D11_VIEWPORT vp{};
         vp.Width    = static_cast<float>(p.width);
         vp.Height   = static_cast<float>(p.height);
@@ -10832,7 +10955,7 @@ void D3D11Renderer::Render()
     // This frame's camera is the motion blur's previous one now, whether it ran or not (GL's rule).
     if (p.mbRealFrame)
     {
-        p.mbPrevViewProj = p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view;
+        p.mbPrevViewProj = p.CameraRasterViewProj();   // what the next frame's velocity / DLSS reproject the depth with
         p.mbHasPrev      = true;
         p.mbRealFrame    = false;   // a still taken before the next Render() is not one
     }
@@ -11456,7 +11579,7 @@ bool D3D11Renderer::RenderRvtPage(const EditorCameraOverride& camera, uint32_t p
     D3D11_VIEWPORT vp{}; vp.Width = vp.Height = static_cast<float>(px); vp.MaxDepth = 1.0f;
     p.context->OMSetRenderTargets(1, &rtv, p.rvtPageDSV.Get());
     p.context->ClearRenderTargetView(rtv, bg);
-    p.context->ClearDepthStencilView(p.rvtPageDSV.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    p.context->ClearDepthStencilView(p.rvtPageDSV.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);   // reversed-Z far (DrawScene's camera pass)
     p.context->RSSetViewports(1, &vp);
     p.rvtPagePass = true;
     DrawScene(static_cast<int>(px), static_cast<int>(px));
@@ -11927,13 +12050,13 @@ void* D3D11Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
 
     // Camera, snapshot, sky and light — shared with D3D12/Vulkan. viewProj is
     // GL clip (what the caller rebuilds with worldPreviewProjection); the draws
-    // get it with the D3D depth fix applied exactly once.
+    // get the reversed-Z matrix built from its projection (like the scene), the sky the GL one.
     HE::WorldPreviewFrame frame;
     HE::buildWorldPreviewFrame(m_contentManager, world, camera, env,
                                static_cast<float>(W) / static_cast<float>(H), frame);
     const RenderWorld& snapshot = frame.snapshot;
     const glm::mat4    viewProj = frame.viewProj;
-    const glm::mat4    drawVP   = HE::kD3DClipFix * viewProj;
+    const glm::mat4    drawVP   = HE::reversedZProjection(frame.proj) * snapshot.camera.view;
     const glm::vec3    camPos   = frame.camPos;
     if (outViewProj) *outViewProj = viewProj;
 
@@ -11954,7 +12077,7 @@ void* D3D11Renderer::RenderWorldPreview(ContentManager& cm, HorizonWorld& world,
                              HE::kPreviewBackground[2], 1.0f };
     ctx->OMSetRenderTargets(1, wp.hdrRTV.GetAddressOf(), wp.dsv.Get());
     ctx->ClearRenderTargetView(wp.hdrRTV.Get(), clear);
-    ctx->ClearDepthStencilView(wp.dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+    ctx->ClearDepthStencilView(wp.dsv.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);   // reversed-Z far
     ctx->RSSetViewports(1, &vp);
     ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 
@@ -12338,6 +12461,7 @@ void D3D11Renderer::InvalidateMaterial(const HE::UUID& materialId)
     // Deferred to the next DrawScene (same thread), where the cache is safe to touch.
     if (m_impl && materialId != HE::UUID{})
         m_impl->pendingMatInval.push_back(materialId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;   // a cut-out or a sway may have changed: the kept cascades are drawn again
 }
 
 void D3D11Renderer::WarmupMaterials(const std::vector<HE::UUID>& materialIds)
@@ -12364,6 +12488,7 @@ void D3D11Renderer::InvalidateMesh(const HE::UUID& meshId)
 {
     if (m_impl && meshId != HE::UUID{})
         m_impl->pendingMeshInval.push_back(meshId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 void D3D11Renderer::InvalidateTexture(const HE::UUID& textureId)
@@ -12371,6 +12496,7 @@ void D3D11Renderer::InvalidateTexture(const HE::UUID& textureId)
     // Same deferral — the graph-texture cache is keyed by "hi:lo" for UUIDs.
     if (m_impl && textureId != HE::UUID{})
         m_impl->pendingTexInval.push_back(textureId);
+    if (m_impl) ++m_impl->shadowCacheEpoch;
 }
 
 IRenderer::FrameGpuStats D3D11Renderer::GetFrameGpuStats() const
@@ -12383,6 +12509,12 @@ IRenderer::FrameGpuStats D3D11Renderer::GetFrameGpuStats() const
     s.triangles      = m_impl->counters.tris;
     s.visibleObjects = m_impl->counters.visible;
     s.totalObjects   = m_impl->counters.total;
+    DXGI_QUERY_VIDEO_MEMORY_INFO mi{};   // the local segment: the dGPU's VRAM, or an iGPU's share of system memory
+    if (m_impl->adapter3 && SUCCEEDED(m_impl->adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mi)))
+    {
+        s.vramUsedMB   = double(mi.CurrentUsage) / (1024.0 * 1024.0);
+        s.vramBudgetMB = double(mi.Budget) / (1024.0 * 1024.0);
+    }
     return s;
 }
 

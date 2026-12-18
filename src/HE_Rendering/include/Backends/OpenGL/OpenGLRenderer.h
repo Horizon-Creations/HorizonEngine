@@ -6,9 +6,12 @@
 #include "OpenGLShaderManager.h"
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
@@ -81,6 +84,7 @@ public:
 	                       std::vector<uint8_t>& rgba) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
 	void  WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void  WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	void* RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
 	                            uint32_t size, float yaw, float pitch, float dist,
 	                            int shape = 0, const HE::UUID& meshId = HE::UUID{},
@@ -247,6 +251,29 @@ private:
 	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
 	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
 	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
+	HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
+	// ── Reversed-Z (Thema 384 Schritt 3) ────────────────────────────────────────────────────────
+	// Only where the context has glClipControl (4.5 / ARB_clip_control) and HE_GL_NO_CLIP_CONTROL is not 1; GL 4.1 (macOS)
+	// keeps the standard depth, every path below is then exactly what it was. On: DrawScene's camera passes rasterise with
+	// HE::reversedZProjection (near 1, far 0, ZERO_TO_ONE, D32F, GREATER, clear 0), the shadow maps keep standard depth
+	// (SetCameraDepth(false) around them), everything outside DrawScene (previews, thumbnails, UI) stays standard.
+	bool         m_reversedZ   = false;
+	bool         m_cameraDepth = false;   // the context is in the camera convention right now (inside DrawScene, outside its shadow passes)
+	// Switches the context's depth convention between the camera passes' (true) and the standard one (false): clip control,
+	// the clear value and the default depth function. No-op without m_reversedZ.
+	void         SetCameraDepth(bool camera);
+	// Depth tests and clears for whichever convention is active: a function shared by the scene and a preview (debug lines,
+	// the sky, the landscape) then follows its caller.
+	unsigned int DepthLess() const;     // GL_LESS, GL_GREATER in the camera convention
+	unsigned int DepthLequal() const;   // GL_LEQUAL, GL_GEQUAL in the camera convention
+	float        FarDepth() const { return m_cameraDepth ? 0.0f : 1.0f; }   // what a depth / NDC-depth target clears to
+	unsigned int DepthFormat() const;   // GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT32F under m_reversedZ (camera depth attachments)
+	// The camera's raster matrices: HE::reversedZProjection(projection) under m_reversedZ, the extractor's GL one otherwise.
+	glm::mat4    CameraRasterProj() const;
+	glm::mat4    CameraRasterViewProj() const;
+	// A hand-written GLSL source of a camera-depth reader with the reversed-Z prelude after its #version: heGlNdcZ(d) (the
+	// depth buffer's value -> NDC z), heGlIsFar(d), HE_GL_NEAR_NDC_Z, and HE_REVERSED_Z itself under m_reversedZ.
+	std::string  ReversedZSource(const char* src) const;
 	// The procedural sky as a fullscreen pass into the currently bound target.
 	// Shared by the scene frame and the world preview — there is one sky, and a
 	// cheaper stand-in for the preview was tried and looked like one.
@@ -787,6 +814,9 @@ private:
 	int          m_localShadowSize     = 1024;
 	unsigned int m_depthProgram   = 0;   // depth-only pass (cascadeVP * model * pos)
 	int          m_uDepthMVP      = -1;
+	unsigned int m_skinDepthProgram = 0;   // skinned shadow casters (step 9): bones in the vertex stage, GL 4.1 has no compute
+	int          m_uSkinDepthMVP    = -1;
+	int          m_uSkinDepthBones  = -1;
 	// Instanced twin for same-mesh caster runs (kDepthInstancedVS): model from
 	// attrib locs 4–7 / m_instanceVBO, light view-proj as the one uniform.
 	// 0 when the link failed → every run draws through m_depthProgram.
@@ -797,6 +827,23 @@ private:
 	// before any layer is drawn, the layers side by side (DrawScene's shadow branch).
 	std::vector<ShadowViewCpu> m_shadowViews;
 	void CreateShadowResources();
+	// Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; Metal's and Vulkan's
+	// scheme): the static casters' own array, a one-layer scratch for moving a kept map (a blit may not overlap itself),
+	// two framebuffers for the depth blits, what changed (m_shadowCache). Created on first use at the cascades' size.
+	unsigned int m_shadowStaticTex  = 0;
+	unsigned int m_shadowScratchTex = 0;
+	unsigned int m_shadowCopyFBO[2] = { 0, 0 };   // read, draw
+	int          m_shadowCacheSize  = 0;          // what the two textures above were made for
+	HE::ShadowPageCache m_shadowCache;
+	uint64_t     m_shadowCacheEpoch = 0;          // changes that redraw them all (mesh, material, texture)
+	uint64_t     m_shadowCacheTiles = 0;          // the landscape's uploads/table changes last frame
+	glm::vec3    m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	bool         m_nvxMemInfo = false;            // GL_NVX_gpu_memory_info is there: GetFrameGpuStats fills the VRAM numbers from it
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
+	bool UpdateShadowCache();   // false: the cache cannot run (textures), draw every cascade whole
+	// A rect of one depth layer into another, in GL window rows (y up); leaves m_shadowFBO bound.
+	void CopyShadowRect(unsigned int src, int srcLayer, unsigned int dst, int dstLayer, int sx, int sy, int dx, int dy, int w, int h);
 
 	// ── Procedural skybox (drawn into the HDR target behind the scene) ───────
 	unsigned int m_skyProgram     = 0;

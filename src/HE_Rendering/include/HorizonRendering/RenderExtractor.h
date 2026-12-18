@@ -59,8 +59,10 @@ HE_RENDERING_API void computeCascadeSplits(float camNear, float shadowFar, int c
 // the projection so the (fixed) world origin lands on a whole shadow texel.
 // Add the result to lightProj[3][0] / lightProj[3][1]. Without it the shadow
 // edges crawl as the cascade centre rides along with the camera.
+// `fraction`: put the origin that far past a whole texel instead (the floating origin's own offset from the grid, so the
+// grid stays on the ABSOLUTE origin across a shift).
 HE_RENDERING_API glm::vec2 cascadeTexelSnapOffset(const glm::mat4& lightViewProj,
-                                                  float shadowMapRes);
+                                                  float shadowMapRes, glm::vec2 fraction = glm::vec2(0.0f));
 
 // The environment a WORLD PREVIEW renders under: a default Sky at `timeOfDay`
 // with `cloudCoverage`, built through the very map the editor and the packaged
@@ -371,18 +373,33 @@ public:
     // epoch and the content epoch the key already holds, and a reused walk reads no row.
     void setCookStatic(bool on) { m_cookStatic = on; }
 
+    // The static mesh objects are kept in the RenderWorld across frames and only the entities whose
+    // inputs changed are rebuilt (RenderWorld::dirtyObjects). Inputs are compared, not signalled: the
+    // transform, the mesh, material and LOD components, and ContentManager::meshMaterialRevision for
+    // the assets. HE_EXTRACT_INCREMENTAL=0 turns it off (every walk rebuilds all), HE_EXTRACT_VERIFY=1
+    // runs the full walk beside it every frame and logs every object that differs.
+    void setIncremental(bool on) { m_incremental = on; }
+    bool incremental() const     { return m_incremental; }
+    bool verify() const          { return m_verify; }
+    void setVerify(bool on)      { m_verify = on; }
+    // Objects the verify walk found different from the kept ones, since construction.
+    uint64_t verifyMismatchCount() const { return m_verifyMismatches; }
+
     // Whether the backend implements the volumetric fog passes (IRenderer::Capabilities::
     // supportsVolumetricFog). The walk's RenderWorld::fogVolume.enabled is gated on it, so a
     // backend that never calls this (default false) keeps the analytic fog everywhere.
     void setVolumetricFogCapable(bool capable) { m_fogCapable = capable; }
 
     // Whether the backend draws RenderWorld::particleBatches (the instanced round sprite of a
-    // ParticleGraph, GL and Metal). A backend that never calls this (default false) gets every
+    // ParticleGraph, GL, Metal and Vulkan). A backend that never calls this (default false) gets every
     // particle as a billboard RenderObject instead, which its mesh path already draws.
     void setParticleSpritesCapable(bool capable) { m_particleSpritesCapable = capable; }
 
 private:
     bool m_cookStatic = false;
+    bool m_incremental = true;
+    bool m_verify      = false;
+    uint64_t m_verifyMismatches = 0;
 
     // Overwrites the extracted sun/moon directional lights (and out.ambient /
     // out.sunDirection) from the day-night state pushed via setDayNight.

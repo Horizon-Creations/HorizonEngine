@@ -285,7 +285,13 @@ TEST_CASE("ViewMode: the headless override reads VIEWMODE first, then the old GB
 	CHECK(viewModeOverride(ViewMode::Lit, "rvt", nullptr) == ViewMode::RvtDebug);
 	CHECK(viewModeOverride(ViewMode::Lit, "7",   nullptr) == ViewMode::RvtDebug);
 	CHECK(static_cast<int>(ViewMode::GBufferEmissive) == 6);
-	CHECK(HE::kViewModeCount == 8);
+	CHECK(HE::kViewModeCount == 10);
+	// The cluster views (gpu-driven step 18) after it: 8 and 9, by name and number; on the forward path too.
+	CHECK(viewModeOverride(ViewMode::Lit, "clusters",   nullptr) == ViewMode::Clusters);
+	CHECK(viewModeOverride(ViewMode::Lit, "clusterlod", nullptr) == ViewMode::ClusterLod);
+	CHECK(viewModeOverride(ViewMode::Lit, "9",          nullptr) == ViewMode::ClusterLod);
+	CHECK(HE::resolveViewMode(ViewMode::Clusters, /*deferred=*/false) == ViewMode::Clusters);
+	CHECK(std::string(HE::viewModeName(ViewMode::ClusterLod)) == "Cluster LOD");
 	// Not a G-buffer view, so it never needs the deferred path and never gets a G-buffer index.
 	CHECK_FALSE(HE::viewModeIsGBuffer(ViewMode::RvtDebug));
 	CHECK(HE::viewModeGBufferIndex(ViewMode::RvtDebug) == 0);

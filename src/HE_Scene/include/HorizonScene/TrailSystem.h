@@ -36,6 +36,11 @@ HE_API std::string toJson(HorizonWorld& world);
 // weather in between is unknown). False, with the trails untouched, for a document that is not one of ours.
 HE_API bool fromJson(HorizonWorld& world, const std::string& json, double elapsedSeconds, const WeatherComponent* weather);
 
+// The world's floating origin in field texels (rounded): where the field's texel 0 lies in absolute texels. A shift moves
+// the field by the change of this (HE::shiftWorldOrigin), so trail and ground stay together, and the clipmap texture is
+// laid out by it in absolute texels, as the landscape material reads it (uv = absolute xz / 128).
+HE_API glm::ivec2 originCells(const glm::dvec3& origin);
+
 // Once per frame: heals with the weather (nullptr = calm and dry), then brings the clipmap texture in line
 // with the field around the camera. Registers the texture on the first call, even with nothing trodden, so
 // the landscape material can resolve it from the first frame.

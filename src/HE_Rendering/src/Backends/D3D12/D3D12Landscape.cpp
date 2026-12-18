@@ -229,7 +229,7 @@ struct D3D12Landscape::Impl
 		pd.RasterizerState.DepthClipEnable = TRUE;
 		pd.DepthStencilState.DepthEnable = TRUE;
 		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z (Thema 384 Schritt 3): near 1, far 0
 		pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pd.NumRenderTargets = 1;
@@ -260,7 +260,7 @@ struct D3D12Landscape::Impl
 		pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
 		pd.DepthStencilState.DepthEnable = TRUE;
 		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;   // a shadow layer: standard depth (kD3DClipFix)
 		pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pd.NumRenderTargets = 0;
@@ -293,7 +293,7 @@ struct D3D12Landscape::Impl
 		pd.RasterizerState.DepthClipEnable = TRUE;
 		pd.DepthStencilState.DepthEnable = TRUE;
 		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
 		pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pd.NumRenderTargets = mrt ? 3u : 1u;
@@ -327,7 +327,7 @@ struct D3D12Landscape::Impl
 		pd.RasterizerState.DepthClipEnable = TRUE;
 		pd.DepthStencilState.DepthEnable = TRUE;
 		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;   // reversed-Z
 		pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pd.NumRenderTargets = 2;
@@ -361,7 +361,7 @@ struct D3D12Landscape::Impl
 		pd.RasterizerState.DepthClipEnable = TRUE;
 		pd.DepthStencilState.DepthEnable = TRUE;
 		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
-		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+		pd.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;   // reversed-Z
 		pd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
 		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		pd.NumRenderTargets = 1;
@@ -751,7 +751,7 @@ void D3D12Landscape::drawGiGBuf(ID3D12GraphicsCommandList* cl, const HE::Landsca
 void D3D12Landscape::drawVelocity(ID3D12GraphicsCommandList* cl, const HE::LandscapeRenderFrame& f, const glm::mat4& viewProjJitter,
                                   const glm::mat4& viewProjNow, const glm::mat4& viewProjPrev)
 {
-	m_impl->drawBare(cl, f, vkls::velocityClip(viewProjJitter), m_impl->velocityPsoGet(), &viewProjNow, &viewProjPrev);
+	m_impl->drawBare(cl, f, vkls::velocityClip(viewProjJitter, /*reversedZ=*/true), m_impl->velocityPsoGet(), &viewProjNow, &viewProjPrev);
 }
 
 // The patches with one of the pipelines that are not the scene's: depth alone (a shadow layer), the view-space position (the
