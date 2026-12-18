@@ -25,13 +25,22 @@ def main():
     print("|---|---|---|---|---|---|---|---|---|")
     for scene in "abd":
         for case in ("still", "fly", "spin"):
-            for tag in ("", "gc1", "clod", "trk"):   # trk: after the trackObjects rewrite
+            for tag in ("", "gc1", "clod", "trk", "gcdef", "gc0"):   # trk: after the trackObjects rewrite; gcdef / gc0: the tip's default
+                # GPU-driven path / HE_GPU_CULL=0 (the CPU-culled path)
                 p = lambda c, r: IMG / f"{rhi}-{scene}-{case}-c{c}{tag}-img-r{r}.ppm"
                 if not all(p(c, r).exists() for c in "01" for r in "12"):
                     continue
                 print(f"| {scene} | {case} | {tag or '-'} | {d(p('0', '1'), p('0', '2'))} | {d(p('1', '1'), p('1', '2'))} | "
                       f"{d(p('0', '1'), p('1', '1'))} | {d(p('0', '1'), p('1', '2'))} | "
                       f"{d(p('0', '2'), p('1', '1'))} | {d(p('0', '2'), p('1', '2'))} |")
+    # The GPU-driven path against the CPU-culled one, the shadow cache off and on (the first rep of each).
+    print("\n| scene | case | cache | gpu-driven vs HE_GPU_CULL=0 |\n|---|---|---|---|")
+    for scene in "abd":
+        for case in ("still", "fly", "spin"):
+            for c in "01":
+                a, b = (IMG / f"{rhi}-{scene}-{case}-c{c}{t}-img-r1.ppm" for t in ("gcdef", "gc0"))
+                if a.exists() and b.exists():
+                    print(f"| {scene} | {case} | {'on' if c == '1' else 'off'} | {d(a, b)} |")
 
 
 if __name__ == "__main__":
