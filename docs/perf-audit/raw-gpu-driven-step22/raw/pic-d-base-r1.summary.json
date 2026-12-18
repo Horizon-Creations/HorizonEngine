@@ -1,0 +1,1135 @@
+{
+  "session": {
+    "backend": "D3D12",
+    "captureNote": "vsync OFF \u2014 frame/FPS reflect true cost",
+    "frameCount": 4,
+    "gpu": "unknown",
+    "height": 1125,
+    "note": "pic-d-base-r1 | display 2560x1440 @59.950001 Hz, density 1.000000",
+    "os": "Windows",
+    "vsync": false,
+    "width": 2000
+  },
+  "fps": {
+    "avg": 59.85085215720836,
+    "frames": 4,
+    "low01Percent": 59.61393880273757,
+    "low1Percent": 59.61393880273757,
+    "note": "1%/0.1% low = AVERAGE of the slowest 1%/0.1% of frames expressed as FPS (benchmark convention), not the p99 frame time"
+  },
+  "deltaMs": {
+    "count": 4,
+    "max": 16.774600371718407,
+    "mean": 16.708199866116047,
+    "min": 16.600700095295906,
+    "p50": 16.711799427866936,
+    "p95": 16.774600371718407,
+    "p99": 16.774600371718407,
+    "stddev": 0.0659249809926691
+  },
+  "cpuMs": {
+    "count": 4,
+    "max": 16.7056,
+    "mean": 15.307300000000001,
+    "min": 11.375499999999999,
+    "p50": 16.5523,
+    "p95": 16.7056,
+    "p99": 16.7056,
+    "stddev": 2.2707130697206113
+  },
+  "gpuMs": {
+    "count": 4,
+    "max": 8.557568,
+    "mean": 8.542976,
+    "min": 8.526848,
+    "p50": 8.542208,
+    "p95": 8.557568,
+    "p99": 8.557568,
+    "stddev": 0.010942315659859396
+  },
+  "gpuTimingModes": {
+    "d3d12-ts": 1,
+    "whole-frame": 3
+  },
+  "gpuPassesOverlap": false,
+  "gpuPasses": {
+    "AA": {
+      "avg": 0.034816,
+      "min": 0.034816,
+      "max": 0.034816
+    },
+    "Bloom": {
+      "avg": 0.149504,
+      "min": 0.149504,
+      "max": 0.149504
+    },
+    "PostFX": {
+      "avg": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "SSAO": {
+      "avg": 3.708928,
+      "min": 3.708928,
+      "max": 3.708928
+    },
+    "Scene": {
+      "avg": 3.667968,
+      "min": 3.667968,
+      "max": 3.667968
+    },
+    "Shadow": {
+      "avg": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "TAA": {
+      "avg": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    },
+    "Tonemap": {
+      "avg": 0.016384,
+      "min": 0.016384,
+      "max": 0.016384
+    },
+    "UI": {
+      "avg": 0.0,
+      "min": 0.0,
+      "max": 0.0
+    }
+  },
+  "topScopesBySelfTime": [
+    {
+      "count": 4,
+      "scope": "SubmitPresent",
+      "selfMs": 17.726499999999998,
+      "totalMs": 17.726499999999998
+    },
+    {
+      "count": 4,
+      "scope": "D3D12::ShadowCache",
+      "selfMs": 8.17,
+      "totalMs": 8.17
+    },
+    {
+      "count": 4,
+      "scope": "SortObjects",
+      "selfMs": 5.8677,
+      "totalMs": 5.8677
+    },
+    {
+      "count": 4,
+      "scope": "SSAO",
+      "selfMs": 5.3092999999999995,
+      "totalMs": 5.3092999999999995
+    },
+    {
+      "count": 4,
+      "scope": "Extract::meshes",
+      "selfMs": 5.017799999999999,
+      "totalMs": 5.017799999999999
+    },
+    {
+      "count": 4,
+      "scope": "OutlinerPanel::render",
+      "selfMs": 3.5919000000000003,
+      "totalMs": 3.5919000000000003
+    },
+    {
+      "count": 4,
+      "scope": "RefineBounds",
+      "selfMs": 3.282,
+      "totalMs": 3.282
+    },
+    {
+      "count": 8,
+      "scope": "RenderGraph::record",
+      "selfMs": 2.9156999999999997,
+      "totalMs": 2.9156999999999997
+    },
+    {
+      "count": 4,
+      "scope": "Scene",
+      "selfMs": 1.7934999999999997,
+      "totalMs": 7.102799999999999
+    },
+    {
+      "count": 4,
+      "scope": "Extract::shadowFit",
+      "selfMs": 1.6241,
+      "totalMs": 1.6241
+    },
+    {
+      "count": 4,
+      "scope": "OnRender",
+      "selfMs": 1.3050000000000002,
+      "totalMs": 5.0873
+    },
+    {
+      "count": 4,
+      "scope": "Transforms::scan",
+      "selfMs": 1.1812,
+      "totalMs": 1.1812
+    },
+    {
+      "count": 4,
+      "scope": "Render",
+      "selfMs": 1.1646,
+      "totalMs": 56.01049999999999
+    },
+    {
+      "count": 4,
+      "scope": "DrawViewportFrame",
+      "selfMs": 0.5148999999999972,
+      "totalMs": 36.7571
+    },
+    {
+      "count": 4,
+      "scope": "Overlay",
+      "selfMs": 0.3609,
+      "totalMs": 0.3609
+    },
+    {
+      "count": 4,
+      "scope": "MaterialScalars",
+      "selfMs": 0.3026,
+      "totalMs": 0.3026
+    },
+    {
+      "count": 4,
+      "scope": "FrustumCuller::cull",
+      "selfMs": 0.2942,
+      "totalMs": 0.2942
+    },
+    {
+      "count": 4,
+      "scope": "Bloom",
+      "selfMs": 0.1827,
+      "totalMs": 0.1827
+    },
+    {
+      "count": 4,
+      "scope": "RenderExtractor::extract",
+      "selfMs": 0.09190000000000031,
+      "totalMs": 7.9615
+    },
+    {
+      "count": 4,
+      "scope": "Shadow",
+      "selfMs": 0.07859999999999978,
+      "totalMs": 8.2497
+    }
+  ],
+  "hitchCount": 0,
+  "counters_midframe": {
+    "audioSources": 0,
+    "blasBuilds": 0,
+    "blasTris": 0,
+    "chunkBuilds": 0,
+    "draws": 3,
+    "emitters": 0,
+    "entities": 100106,
+    "giInstances": 0,
+    "gpuParticles": 0,
+    "gpuStalls": 0,
+    "instanceUploadBytes": 0,
+    "lights": 2,
+    "lodSwitches": 0,
+    "meshInvalidations": 0,
+    "meshReplaceBytes": 0,
+    "meshUploadBytes": 0,
+    "meshUploads": 0,
+    "particles": 0,
+    "rigidBodies": 0,
+    "scripts": 0,
+    "stitchBuilds": 0,
+    "streamingInFlight": 0,
+    "tessBuilds": 0,
+    "tessReleases": 0,
+    "total": 100000,
+    "tris": 8661501,
+    "visible": 32704,
+    "vramBudgetMB": 11242.0,
+    "vramUsedMB": 407.640625
+  },
+  "gpuMs_median": 8.543744,
+  "gpuPassPercentiles": {
+    "Shadow": {
+      "min": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    },
+    "Scene": {
+      "min": 3.667968,
+      "p10": 3.667968,
+      "p50": 3.667968,
+      "p90": 3.667968
+    },
+    "SSAO": {
+      "min": 3.708928,
+      "p10": 3.708928,
+      "p50": 3.708928,
+      "p90": 3.708928
+    },
+    "PostFX": {
+      "min": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    },
+    "Bloom": {
+      "min": 0.149504,
+      "p10": 0.149504,
+      "p50": 0.149504,
+      "p90": 0.149504
+    },
+    "Tonemap": {
+      "min": 0.016384,
+      "p10": 0.016384,
+      "p50": 0.016384,
+      "p90": 0.016384
+    },
+    "TAA": {
+      "min": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    },
+    "AA": {
+      "min": 0.034816,
+      "p10": 0.034816,
+      "p50": 0.034816,
+      "p90": 0.034816
+    },
+    "UI": {
+      "min": 0.0,
+      "p10": 0.0,
+      "p50": 0.0,
+      "p90": 0.0
+    }
+  },
+  "cpuScopePerFrame": {
+    "PollEvents": {
+      "p10": 0.0092,
+      "p50": 0.014499999999999999,
+      "p90": 0.014799999999999999,
+      "frames": 4
+    },
+    "Movement": {
+      "p10": 0.0014,
+      "p50": 0.0015999999999999999,
+      "p90": 0.0017,
+      "frames": 4
+    },
+    "Navigation": {
+      "p10": 0.0007,
+      "p50": 0.0007999999999999999,
+      "p90": 0.0009,
+      "frames": 4
+    },
+    "Weather": {
+      "p10": 0.0025,
+      "p50": 0.0028,
+      "p90": 0.0028,
+      "frames": 4
+    },
+    "Trails": {
+      "p10": 0.0029,
+      "p50": 0.003,
+      "p90": 0.0031,
+      "frames": 4
+    },
+    "GpuParticleParams": {
+      "p10": 0.00019999999999999998,
+      "p50": 0.0003,
+      "p90": 0.0003,
+      "frames": 4
+    },
+    "ParticleSystem": {
+      "p10": 0.0005,
+      "p50": 0.0006,
+      "p90": 0.0006,
+      "frames": 4
+    },
+    "RopeTrail": {
+      "p10": 0.0006,
+      "p50": 0.0007,
+      "p90": 0.0007999999999999999,
+      "frames": 4
+    },
+    "LODBind": {
+      "p10": 0.0007,
+      "p50": 0.0007999999999999999,
+      "p90": 0.0007999999999999999,
+      "frames": 4
+    },
+    "LOD": {
+      "p10": 0.0006,
+      "p50": 0.0007999999999999999,
+      "p90": 0.0007999999999999999,
+      "frames": 4
+    },
+    "SceneSystemsTick": {
+      "p10": 0.016999999999999998,
+      "p50": 0.018,
+      "p90": 0.0191,
+      "frames": 4
+    },
+    "Landscape::store": {
+      "p10": 0.002,
+      "p50": 0.0021,
+      "p90": 0.0023,
+      "frames": 4
+    },
+    "Landscape::foliage": {
+      "p10": 0.0014,
+      "p50": 0.0015999999999999999,
+      "p90": 0.0019,
+      "frames": 4
+    },
+    "Landscape": {
+      "p10": 0.0185,
+      "p50": 0.0189,
+      "p90": 0.0191,
+      "frames": 4
+    },
+    "WeatherAudio": {
+      "p10": 0.0018,
+      "p50": 0.0021,
+      "p90": 0.0021,
+      "frames": 4
+    },
+    "SequenceBegin": {
+      "p10": 0.0003,
+      "p50": 0.00039999999999999996,
+      "p90": 0.00039999999999999996,
+      "frames": 4
+    },
+    "Animation": {
+      "p10": 0.001,
+      "p50": 0.001,
+      "p90": 0.0012,
+      "frames": 4
+    },
+    "AnimationBlend": {
+      "p10": 0.0006,
+      "p50": 0.0007,
+      "p90": 0.0007,
+      "frames": 4
+    },
+    "AnimationStateMachine": {
+      "p10": 0.00039999999999999996,
+      "p50": 0.0005,
+      "p90": 0.0005,
+      "frames": 4
+    },
+    "PropertyAnimation": {
+      "p10": 0.00019999999999999998,
+      "p50": 0.0003,
+      "p90": 0.0003,
+      "frames": 4
+    },
+    "SequenceApply": {
+      "p10": 0.0005,
+      "p50": 0.0005,
+      "p90": 0.0006,
+      "frames": 4
+    },
+    "SceneAnimationTick": {
+      "p10": 0.005,
+      "p50": 0.005399999999999999,
+      "p90": 0.0065,
+      "frames": 4
+    },
+    "EnvironmentPush": {
+      "p10": 0.0026999999999999997,
+      "p50": 0.003,
+      "p90": 0.0033,
+      "frames": 4
+    },
+    "RenderExtractor::extractCameraOnly": {
+      "p10": 0.0003,
+      "p50": 0.00039999999999999996,
+      "p90": 0.0005,
+      "frames": 4
+    },
+    "OutlinerPanel::render": {
+      "p10": 0.8871,
+      "p50": 0.8972,
+      "p90": 0.9106,
+      "frames": 4
+    },
+    "OnRender": {
+      "p10": 1.2565,
+      "p50": 1.2765,
+      "p90": 1.2951,
+      "frames": 4
+    },
+    "WaitFrame": {
+      "p10": 0.0003,
+      "p50": 0.00039999999999999996,
+      "p90": 0.00039999999999999996,
+      "frames": 4
+    },
+    "D3D12::DrainInvalidations": {
+      "p10": 0.00039999999999999996,
+      "p50": 0.0005,
+      "p90": 0.0005,
+      "frames": 4
+    },
+    "Transforms::scan": {
+      "p10": 0.27549999999999997,
+      "p50": 0.29669999999999996,
+      "p90": 0.3185,
+      "frames": 4
+    },
+    "Transforms::propagate": {
+      "p10": 0.2773,
+      "p50": 0.2998,
+      "p90": 0.3357,
+      "frames": 4
+    },
+    "Extract::transforms": {
+      "p10": 0.27799999999999997,
+      "p50": 0.3008,
+      "p90": 0.3363,
+      "frames": 4
+    },
+    "Extract::meshes": {
+      "p10": 1.2139,
+      "p50": 1.2693999999999999,
+      "p90": 1.2787,
+      "frames": 4
+    },
+    "ExtractFoliage": {
+      "p10": 0.0015999999999999999,
+      "p50": 0.0018,
+      "p90": 0.0021,
+      "frames": 4
+    },
+    "Extract::foliage": {
+      "p10": 0.0018,
+      "p50": 0.0021999999999999997,
+      "p90": 0.0024,
+      "frames": 4
+    },
+    "Extract::waterObstacles": {
+      "p10": 0.0015,
+      "p50": 0.002,
+      "p90": 0.0021999999999999997,
+      "frames": 4
+    },
+    "Extract::lights": {
+      "p10": 0.0009,
+      "p50": 0.001,
+      "p90": 0.0010999999999999998,
+      "frames": 4
+    },
+    "Extract::shadowFit": {
+      "p10": 0.3977,
+      "p50": 0.40299999999999997,
+      "p90": 0.421,
+      "frames": 4
+    },
+    "RenderExtractor::extract": {
+      "p10": 1.9455,
+      "p50": 1.9882,
+      "p90": 2.0625,
+      "frames": 4
+    },
+    "RefineBounds": {
+      "p10": 0.8034,
+      "p50": 0.8246,
+      "p90": 0.832,
+      "frames": 4
+    },
+    "MaterialScalars": {
+      "p10": 0.0659,
+      "p50": 0.0785,
+      "p90": 0.0833,
+      "frames": 4
+    },
+    "D3D12::GiUpdateAccel": {
+      "p10": 9.999999999999999e-05,
+      "p50": 0.00019999999999999998,
+      "p90": 0.0003,
+      "frames": 4
+    },
+    "FrustumCuller::cull": {
+      "p10": 0.0682,
+      "p50": 0.0746,
+      "p90": 0.0774,
+      "frames": 4
+    },
+    "SortObjects": {
+      "p10": 1.4647999999999999,
+      "p50": 1.4682,
+      "p90": 1.4698,
+      "frames": 4
+    },
+    "RenderGraph::record": {
+      "p10": 0.6756,
+      "p50": 0.736,
+      "p90": 0.7986,
+      "frames": 4
+    },
+    "D3D12::ShadowCache": {
+      "p10": 2.0255,
+      "p50": 2.0438,
+      "p90": 2.0665999999999998,
+      "frames": 4
+    },
+    "ShadowPrepare": {
+      "p10": 0.00019999999999999998,
+      "p50": 0.00019999999999999998,
+      "p90": 0.0005,
+      "frames": 4
+    },
+    "Shadow": {
+      "p10": 2.0435,
+      "p50": 2.0625,
+      "p90": 2.0857,
+      "frames": 4
+    },
+    "SSAO": {
+      "p10": 1.1678,
+      "p50": 1.399,
+      "p90": 1.4525,
+      "frames": 4
+    },
+    "Scene": {
+      "p10": 1.6311,
+      "p50": 1.8141999999999998,
+      "p90": 1.8842999999999999,
+      "frames": 4
+    },
+    "PostFX": {
+      "p10": 0.0034999999999999996,
+      "p50": 0.0047,
+      "p90": 0.0049,
+      "frames": 4
+    },
+    "Bloom": {
+      "p10": 0.0447,
+      "p50": 0.045899999999999996,
+      "p90": 0.046599999999999996,
+      "frames": 4
+    },
+    "Tonemap": {
+      "p10": 0.0062,
+      "p50": 0.0069,
+      "p90": 0.0069,
+      "frames": 4
+    },
+    "TAA": {
+      "p10": 0.00019999999999999998,
+      "p50": 0.0003,
+      "p90": 0.00039999999999999996,
+      "frames": 4
+    },
+    "AA": {
+      "p10": 0.0084,
+      "p50": 0.0086,
+      "p90": 0.0093,
+      "frames": 4
+    },
+    "UI": {
+      "p10": 9.999999999999999e-05,
+      "p50": 0.00019999999999999998,
+      "p90": 0.0003,
+      "frames": 4
+    },
+    "DrawViewportFrame": {
+      "p10": 8.9848,
+      "p50": 9.2849,
+      "p90": 9.392999999999999,
+      "frames": 4
+    },
+    "Overlay": {
+      "p10": 0.08739999999999999,
+      "p50": 0.0905,
+      "p90": 0.0935,
+      "frames": 4
+    },
+    "SubmitPresent": {
+      "p10": 0.4143,
+      "p50": 5.7431,
+      "p90": 6.005599999999999,
+      "frames": 4
+    },
+    "Render": {
+      "p10": 10.0532,
+      "p50": 15.2905,
+      "p90": 15.406899999999998,
+      "frames": 4
+    },
+    "SwapBuffers": {
+      "p10": 0.00039999999999999996,
+      "p50": 0.0007,
+      "p90": 0.0017,
+      "frames": 4
+    }
+  },
+  "countersMedian": {
+    "draws": 3.0,
+    "tris": 8661501.0,
+    "visible": 32704.0,
+    "total": 100000.0,
+    "vramUsedMB": 407.640625,
+    "vramBudgetMB": 11242.0,
+    "meshUploadBytesTotal": 0,
+    "instanceUploadBytesTotal": 0
+  },
+  "cpuScopes": {
+    "AA": {
+      "avg": 0.008674999999999999,
+      "self": 0.008674999999999999,
+      "p95": 0.0093,
+      "count": 4,
+      "depth": 2
+    },
+    "Animation": {
+      "avg": 0.00105,
+      "self": 0.00105,
+      "p95": 0.0012,
+      "count": 4,
+      "depth": 2
+    },
+    "AnimationBlend": {
+      "avg": 0.000675,
+      "self": 0.000675,
+      "p95": 0.0007,
+      "count": 4,
+      "depth": 2
+    },
+    "AnimationStateMachine": {
+      "avg": 0.000475,
+      "self": 0.000475,
+      "p95": 0.0005,
+      "count": 4,
+      "depth": 2
+    },
+    "Bloom": {
+      "avg": 0.045675,
+      "self": 0.045675,
+      "p95": 0.046599999999999996,
+      "count": 4,
+      "depth": 2
+    },
+    "D3D12::DrainInvalidations": {
+      "avg": 0.000475,
+      "self": 0.000475,
+      "p95": 0.0005,
+      "count": 4,
+      "depth": 2
+    },
+    "D3D12::GiUpdateAccel": {
+      "avg": 0.00017500000000000003,
+      "self": 0.00017500000000000003,
+      "p95": 0.0003,
+      "count": 4,
+      "depth": 2
+    },
+    "D3D12::ShadowCache": {
+      "avg": 2.0425,
+      "self": 2.0425,
+      "p95": 2.0665999999999998,
+      "count": 4,
+      "depth": 3
+    },
+    "DrawViewportFrame": {
+      "avg": 9.189275,
+      "self": 0.1287249999999993,
+      "p95": 9.392999999999999,
+      "count": 4,
+      "depth": 1
+    },
+    "EnvironmentPush": {
+      "avg": 0.0029749999999999998,
+      "self": 0.0029749999999999998,
+      "p95": 0.0033,
+      "count": 4,
+      "depth": 1
+    },
+    "Extract::foliage": {
+      "avg": 0.0021249999999999997,
+      "self": 0.0002999999999999999,
+      "p95": 0.0024,
+      "count": 4,
+      "depth": 3
+    },
+    "Extract::lights": {
+      "avg": 0.001,
+      "self": 0.001,
+      "p95": 0.0010999999999999998,
+      "count": 4,
+      "depth": 3
+    },
+    "Extract::meshes": {
+      "avg": 1.2544499999999998,
+      "self": 1.2544499999999998,
+      "p95": 1.2787,
+      "count": 4,
+      "depth": 3
+    },
+    "Extract::shadowFit": {
+      "avg": 0.406025,
+      "self": 0.406025,
+      "p95": 0.421,
+      "count": 4,
+      "depth": 3
+    },
+    "Extract::transforms": {
+      "avg": 0.301975,
+      "self": 0.0006499999999999978,
+      "p95": 0.3363,
+      "count": 4,
+      "depth": 3
+    },
+    "Extract::waterObstacles": {
+      "avg": 0.0018249999999999998,
+      "self": 0.0018249999999999998,
+      "p95": 0.0021999999999999997,
+      "count": 4,
+      "depth": 3
+    },
+    "ExtractFoliage": {
+      "avg": 0.0018249999999999998,
+      "self": 0.0018249999999999998,
+      "p95": 0.0021,
+      "count": 4,
+      "depth": 4
+    },
+    "FrustumCuller::cull": {
+      "avg": 0.07355,
+      "self": 0.07355,
+      "p95": 0.0774,
+      "count": 4,
+      "depth": 2
+    },
+    "GpuParticleParams": {
+      "avg": 0.00025,
+      "self": 0.00025,
+      "p95": 0.0003,
+      "count": 4,
+      "depth": 2
+    },
+    "LOD": {
+      "avg": 0.000725,
+      "self": 0.000725,
+      "p95": 0.0007999999999999999,
+      "count": 4,
+      "depth": 2
+    },
+    "LODBind": {
+      "avg": 0.0007499999999999999,
+      "self": 0.0007499999999999999,
+      "p95": 0.0007999999999999999,
+      "count": 4,
+      "depth": 2
+    },
+    "Landscape": {
+      "avg": 0.018825,
+      "self": 0.015099999999999999,
+      "p95": 0.0191,
+      "count": 4,
+      "depth": 1
+    },
+    "Landscape::foliage": {
+      "avg": 0.0016,
+      "self": 0.0016,
+      "p95": 0.0019,
+      "count": 4,
+      "depth": 2
+    },
+    "Landscape::store": {
+      "avg": 0.0021249999999999997,
+      "self": 0.0021249999999999997,
+      "p95": 0.0023,
+      "count": 4,
+      "depth": 2
+    },
+    "MaterialScalars": {
+      "avg": 0.07565,
+      "self": 0.07565,
+      "p95": 0.0833,
+      "count": 4,
+      "depth": 2
+    },
+    "Movement": {
+      "avg": 0.001575,
+      "self": 0.001575,
+      "p95": 0.0017,
+      "count": 4,
+      "depth": 2
+    },
+    "Navigation": {
+      "avg": 0.0007999999999999999,
+      "self": 0.0007999999999999999,
+      "p95": 0.0009,
+      "count": 4,
+      "depth": 2
+    },
+    "OnRender": {
+      "avg": 1.271825,
+      "self": 0.32625000000000004,
+      "p95": 1.2951,
+      "count": 4,
+      "depth": 0
+    },
+    "OutlinerPanel::render": {
+      "avg": 0.8979750000000001,
+      "self": 0.8979750000000001,
+      "p95": 0.9106,
+      "count": 4,
+      "depth": 1
+    },
+    "Overlay": {
+      "avg": 0.090225,
+      "self": 0.090225,
+      "p95": 0.0935,
+      "count": 4,
+      "depth": 1
+    },
+    "ParticleSystem": {
+      "avg": 0.0005499999999999999,
+      "self": 0.0005499999999999999,
+      "p95": 0.0006,
+      "count": 4,
+      "depth": 2
+    },
+    "PollEvents": {
+      "avg": 0.012,
+      "self": 0.012,
+      "p95": 0.014799999999999999,
+      "count": 4,
+      "depth": 0
+    },
+    "PostFX": {
+      "avg": 0.004325,
+      "self": 0.004325,
+      "p95": 0.0049,
+      "count": 4,
+      "depth": 2
+    },
+    "PropertyAnimation": {
+      "avg": 0.00027499999999999996,
+      "self": 0.00027499999999999996,
+      "p95": 0.0003,
+      "count": 4,
+      "depth": 2
+    },
+    "RefineBounds": {
+      "avg": 0.8205,
+      "self": 0.8205,
+      "p95": 0.832,
+      "count": 4,
+      "depth": 2
+    },
+    "Render": {
+      "avg": 14.002624999999998,
+      "self": 0.29115,
+      "p95": 15.406899999999998,
+      "count": 4,
+      "depth": 0
+    },
+    "RenderExtractor::extract": {
+      "avg": 1.990375,
+      "self": 0.02297500000000008,
+      "p95": 2.0625,
+      "count": 4,
+      "depth": 2
+    },
+    "RenderExtractor::extractCameraOnly": {
+      "avg": 0.00037499999999999995,
+      "self": 0.00037499999999999995,
+      "p95": 0.0005,
+      "count": 4,
+      "depth": 1
+    },
+    "RenderGraph::record": {
+      "avg": 0.36446249999999997,
+      "self": 0.7289249999999999,
+      "p95": 0.7978,
+      "count": 8,
+      "depth": 2
+    },
+    "RopeTrail": {
+      "avg": 0.0006749999999999999,
+      "self": 0.0006749999999999999,
+      "p95": 0.0007999999999999999,
+      "count": 4,
+      "depth": 2
+    },
+    "SSAO": {
+      "avg": 1.3273249999999999,
+      "self": 1.3273249999999999,
+      "p95": 1.4525,
+      "count": 4,
+      "depth": 3
+    },
+    "Scene": {
+      "avg": 1.7756999999999998,
+      "self": 0.4483749999999999,
+      "p95": 1.8842999999999999,
+      "count": 4,
+      "depth": 2
+    },
+    "SceneAnimationTick": {
+      "avg": 0.0055,
+      "self": 0.0021499999999999996,
+      "p95": 0.0065,
+      "count": 4,
+      "depth": 1
+    },
+    "SceneSystemsTick": {
+      "avg": 0.0179,
+      "self": 0.0068499999999999985,
+      "p95": 0.0191,
+      "count": 4,
+      "depth": 1
+    },
+    "SequenceApply": {
+      "avg": 0.000525,
+      "self": 0.000525,
+      "p95": 0.0006,
+      "count": 4,
+      "depth": 2
+    },
+    "SequenceBegin": {
+      "avg": 0.00034999999999999994,
+      "self": 0.00034999999999999994,
+      "p95": 0.00039999999999999996,
+      "count": 4,
+      "depth": 2
+    },
+    "Shadow": {
+      "avg": 2.062425,
+      "self": 0.019649999999999945,
+      "p95": 2.0857,
+      "count": 4,
+      "depth": 2
+    },
+    "ShadowPrepare": {
+      "avg": 0.00027499999999999996,
+      "self": 0.00027499999999999996,
+      "p95": 0.0005,
+      "count": 4,
+      "depth": 3
+    },
+    "SortObjects": {
+      "avg": 1.466925,
+      "self": 1.466925,
+      "p95": 1.4698,
+      "count": 4,
+      "depth": 2
+    },
+    "SubmitPresent": {
+      "avg": 4.4316249999999995,
+      "self": 4.4316249999999995,
+      "p95": 6.005599999999999,
+      "count": 4,
+      "depth": 1
+    },
+    "SwapBuffers": {
+      "avg": 0.0008749999999999999,
+      "self": 0.0008749999999999999,
+      "p95": 0.0017,
+      "count": 4,
+      "depth": 0
+    },
+    "TAA": {
+      "avg": 0.0003,
+      "self": 0.0003,
+      "p95": 0.00039999999999999996,
+      "count": 4,
+      "depth": 2
+    },
+    "Tonemap": {
+      "avg": 0.0066749999999999995,
+      "self": 0.0066749999999999995,
+      "p95": 0.0069,
+      "count": 4,
+      "depth": 2
+    },
+    "Trails": {
+      "avg": 0.003,
+      "self": 0.003,
+      "p95": 0.0031,
+      "count": 4,
+      "depth": 2
+    },
+    "Transforms::propagate": {
+      "avg": 0.301325,
+      "self": 0.0060250000000000165,
+      "p95": 0.3357,
+      "count": 4,
+      "depth": 4
+    },
+    "Transforms::scan": {
+      "avg": 0.2953,
+      "self": 0.2953,
+      "p95": 0.3185,
+      "count": 4,
+      "depth": 5
+    },
+    "UI": {
+      "avg": 0.00019999999999999998,
+      "self": 0.00019999999999999998,
+      "p95": 0.0003,
+      "count": 4,
+      "depth": 2
+    },
+    "WaitFrame": {
+      "avg": 0.00034999999999999994,
+      "self": 0.00034999999999999994,
+      "p95": 0.00039999999999999996,
+      "count": 4,
+      "depth": 1
+    },
+    "Weather": {
+      "avg": 0.002725,
+      "self": 0.002725,
+      "p95": 0.0028,
+      "count": 4,
+      "depth": 2
+    },
+    "WeatherAudio": {
+      "avg": 0.002025,
+      "self": 0.002025,
+      "p95": 0.0021,
+      "count": 4,
+      "depth": 1
+    }
+  },
+  "rssMB": {
+    "max": 1200.95703125,
+    "last": 947.5234375,
+    "samples": 14
+  },
+  "runner": {
+    "label": "pic-d-base-r1",
+    "rc": 0,
+    "wallSeconds": 14.6,
+    "editor": "F:\\hw384t\\base22\\Editor\\HorizonEditor.exe",
+    "sets": [],
+    "cam": "0,25,90,0,-0.25",
+    "scene": "F:\\hw384x\\scenes\\d.hescene",
+    "warmup": 460,
+    "frames": 4,
+    "detailed": false,
+    "counters": false,
+    "vsync": "off",
+    "rhi": "D3D12",
+    "env": [
+      "HE_HIDDEN_WINDOW=1",
+      "HE_BACKGROUND_FPS=0",
+      "HE_SKY_TIME=30",
+      "HE_GPU_DEBUG=1",
+      "HE_CAPTURE_FRAME=450",
+      "HE_CAPTURE_PATH=C:\\ProgramData\\Hive\\w\\b-42a8ca-claude-project-thread-m36wtj\\docs\\perf-audit\\raw-gpu-driven-step22\\img\\pic-d-base-r1.ppm"
+    ]
+  }
+}

@@ -1,5 +1,8 @@
 #include <unordered_set>
 #include "doctest.h"
+#include "TestFsUtil.h"
+#include <ContentManager/ContentManager.h>
+#include <filesystem>
 #include <HorizonRendering/GpuScene.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -345,4 +348,55 @@ TEST_CASE("GpuScene: a floating-origin shift moves everything, keeps the draw si
 	HE::GpuSceneMirror other;   // another scene's mirror never matches a kept version
 	other.update(makeWorld(50));
 	CHECK(other.drawVersion() != m.drawVersion());
+}
+
+namespace
+{
+	struct TempContentDir
+	{
+		std::filesystem::path path;
+		explicit TempContentDir(const char* name)
+		{
+			path = std::filesystem::temp_directory_path() / name;
+			he_test::removeAllQuiet(path);
+			std::filesystem::create_directories(path);
+		}
+		~TempContentDir() { he_test::removeAllQuiet(path); }
+	};
+}
+
+// Every backend's mesh lookup (Vulkan, D3D12) takes the mesh's own material from here: resident, still coming, or none.
+TEST_CASE("GpuScene: a mesh's own material comes from the content manager, resident only")
+{
+	TempContentDir dir("he_test_gpu_scene_mesh_material");
+	ContentManager cm(dir.path.string());
+	const HE::UUID mat = cm.registerMaterial(MaterialAsset{});
+	auto meshWith = [&](const HE::UUID& material) {
+		StaticMeshAsset m;
+		m.vertices = { 0,0,0,  1,0,0,  0,1,0 };
+		m.indices  = { 0, 1, 2 };
+		m.materialId = material;
+		return cm.registerStaticMesh(std::move(m));
+	};
+
+	HE::UUID material; bool coming = false;
+	HE::contentMeshMaterial(&cm, meshWith(mat), material, coming);
+	CHECK(material == mat);
+	CHECK_FALSE(coming);
+
+	material = {}; coming = false;
+	HE::contentMeshMaterial(&cm, meshWith(HE::UUID{ 9, 9 }), material, coming);   // names a material that is not resident
+	CHECK(material == HE::UUID{});
+	CHECK(coming);
+
+	material = {}; coming = true;
+	HE::contentMeshMaterial(&cm, meshWith(HE::UUID{}), material, coming);   // names none
+	CHECK(material == HE::UUID{});
+	CHECK_FALSE(coming);
+
+	material = {}; coming = false;
+	HE::contentMeshMaterial(&cm, HE::UUID{ 5, 5 }, material, coming);   // not a mesh the manager knows
+	HE::contentMeshMaterial(nullptr, HE::UUID{ 5, 5 }, material, coming);
+	CHECK(material == HE::UUID{});
+	CHECK_FALSE(coming);
 }
