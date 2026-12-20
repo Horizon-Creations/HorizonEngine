@@ -455,6 +455,7 @@ add_library(HorizonRendering SHARED
     src/FoliageExtract.cpp
     src/RenderWorld.cpp
     src/GpuScene.cpp
+    src/GpuCullBuckets.cpp
     src/ClusterArena.cpp
     src/FrustumCuller.cpp
     src/FrameCull.cpp

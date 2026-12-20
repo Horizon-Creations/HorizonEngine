@@ -14,6 +14,7 @@
 #include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/GpuScene.h>        // the mesh objects as GPU tables (gpu-driven step 4, D3D12: step 22)
 #include <HorizonRendering/GeometryPool.h>    // every static mesh in one vertex + one index buffer (gpu-driven step 5)
+#include <HorizonRendering/GpuCullBuckets.h>  // the cull buckets the ExecuteIndirect draws (gpu-driven step 23)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/MaterialScalars.h>
@@ -1094,6 +1095,63 @@ float4 UIPSMain(UIOut i) : SV_TARGET
     float3 rgb  = lerp(uBorderColor.rgb, fill.rgb, inner);
     float  al   = lerp(uBorderColor.a, fill.a, inner);
     return float4(rgb, al * cov);
+}
+)HLSL";
+
+// ─── GPU culling (gpu-driven step 23), the twin of Vulkan's inst_cull.comp ───────────────────────────────────────────────
+// One thread per static mesh entity (the GPU scene table, HE::GpuInstance, 144 bytes), every view in turn: the frustum test
+// of Frustum::intersects (an invalid bound is visible, as on the CPU), and per visible (instance, view) an append to the
+// bucket's slice of the view's list, counted in the bucket's indirect draw (byte 12 of its 32-byte record). A slot is what
+// the instanced vertex shaders read per instance at t3: {clips[2v] * model, clips[2v+1] * model}. The bucket list holds
+// bucketOf per object, then bucketBase per bucket (the slice's first slot). Counts come in b0, never from GetDimensions
+// (undefined on a root SRV).
+static const char* kInstCullHLSL12 = R"HLSL(
+struct GpuInstance
+{
+    float4 world0; float4 world1; float4 world2;
+    float4 prev0;  float4 prev1;  float4 prev2;
+    float3 boundsMin; uint meshId;
+    float3 boundsMax; uint materialId;
+    uint   flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
+};
+struct M44  { column_major float4x4 m; };
+struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
+StructuredBuffer<GpuInstance> inst     : register(t0);
+StructuredBuffer<uint>        bucketOf : register(t1);
+StructuredBuffer<float4>      planes   : register(t2);   // six per view
+StructuredBuffer<M44>         clips    : register(t3);   // two per view
+RWByteAddressBuffer           args     : register(u0);   // 32 bytes per (view, bucket)
+RWStructuredBuffer<Slot>      outList  : register(u1);
+cbuffer Dims : register(b0) { uint instances; uint buckets; uint views; uint listLen; };
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint i = id.x;
+    if (i >= instances) return;
+    const uint b = bucketOf[i];
+    if (b == 0xFFFFFFFFu) return;
+    const GpuInstance g = inst[i];
+    const bool tested = (g.flags & 4u) != 0u;   // kInstBoundsValid
+    const float3 c = (g.boundsMin + g.boundsMax) * 0.5, e = (g.boundsMax - g.boundsMin) * 0.5;
+    const float4x4 model = float4x4(g.world0, g.world1, g.world2, float4(0, 0, 0, 1));
+    const uint base = bucketOf[instances + b];
+    for (uint v = 0; v < views; ++v)
+    {
+        bool inside = true;
+        for (uint p = 0; tested && inside && p < 6; ++p)
+        {
+            const float4 pl = planes[v * 6 + p];
+            inside = dot(pl.xyz, c) + pl.w >= -dot(e, abs(pl.xyz));
+        }
+        if (!inside) continue;
+        uint k;
+        args.InterlockedAdd((v * buckets + b) * 32 + 12, 1, k);
+        Slot s;
+        s.mvp   = mul(clips[v * 2].m, model);
+        s.model = mul(clips[v * 2 + 1].m, model);
+        outList[v * listLen + base + k] = s;
+    }
 }
 )HLSL";
 
@@ -11863,7 +11921,7 @@ float2 main(In i) : SV_Target
         return s.ptr + at;
     }
 
-    ComPtr<ID3D12Resource> createDefaultBuffer(UINT64 bytes)
+    ComPtr<ID3D12Resource> createDefaultBuffer(UINT64 bytes, D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE)
     {
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC rd{};
@@ -11875,6 +11933,7 @@ float2 main(In i) : SV_Target
         rd.Format           = DXGI_FORMAT_UNKNOWN;
         rd.SampleDesc.Count = 1;
         rd.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        rd.Flags            = flags;
         ComPtr<ID3D12Resource> res;
         if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
                                                    IID_PPV_ARGS(&res))))
@@ -11889,10 +11948,11 @@ float2 main(In i) : SV_Target
     }
 
     // `b` becomes a buffer of `cap` bytes resting in `rest`; the old one retires. keepOld: its bytes are copied across on the GPU.
-    bool replaceBuffer(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 cap, D3D12_RESOURCE_STATES rest, bool keepOld)
+    bool replaceBuffer(ID3D12GraphicsCommandList* cl, GpuBuf12& b, UINT64 cap, D3D12_RESOURCE_STATES rest, bool keepOld,
+                       D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE)
     {
         GpuBuf12 nb;
-        nb.res = createDefaultBuffer(cap);
+        nb.res = createDefaultBuffer(cap, flags);
         if (!nb.res) return false;
         nb.cap = cap; nb.rest = rest;
         if (keepOld && b.res)
@@ -12028,6 +12088,387 @@ float2 main(In i) : SV_Target
         m_gpuSceneWalk = ~0ull;
         for (GpuBuf12& b : m_gpuSceneBufs) b = GpuBuf12{};
         for (Stage12& s : m_stage) s = Stage12{};
+        m_cullSigs.clear(); m_cullPSO.Reset(); m_cullRS.Reset(); m_cullFailed = false;
+        m_shadowGpu = CullSite12{}; m_cameraGpu = CullSite12{};
+        for (ComPtr<ID3D12Resource>& r : m_instVerifyRb) r.Reset();
+    }
+
+    // ── GPU culling (gpu-driven step 23, HE_GPU_CULL=1; the CPU path stays the reference and the A/B oracle) ───────────────
+    // kInstCullHLSL12 culls the static mesh entities (objects[0, meshObjectCount), the GPU scene's Instances table) for every
+    // view of a pass in one dispatch and appends the survivors to their bucket's slice of the view's list. A pass draws one
+    // ExecuteIndirect per view over the view's bucket records {root SRV of the slice (the instanced vertex shaders' t3),
+    // DrawIndexed}; the pool's whole vertex and index buffers are bound once and the records name each mesh's range. Buckets
+    // (HE::CullBuckets) are built on the CPU and kept across frames. The CPU culls only what no bucket takes
+    // (ShadowViewCpu::first / extra). One DEFAULT args buffer and one list buffer per ring are enough: every write to them
+    // is a command of the frame's list, in submission order.
+    // shortcut: no count buffer. A bucket without a visible instance is a draw of instance count 0, which costs the GPU about
+    // nothing, and the record count is the CPU-known bucket count; a GPU-written count needs a compaction pass that costs more
+    // than the empty draws at tens of buckets. Upgrade when scenes carry thousands of buckets.
+    static constexpr UINT k_cullRecord = 32;   // bytes per (view, bucket): {srv lo, hi, indexCount, instanceCount, firstIndex, baseVertex, startInstance, pad}
+    static constexpr int  k_cullRings  = 4;    // shadow: 0; the camera passes (stage 2) take 0 scene/G-buffer, 1 SSAO pre-pass, 2 GI pre-pass
+    struct CullRing12
+    {
+        GpuBuf12               args, out;                   // out: k_instStride bytes per (view, slot)
+        ComPtr<ID3D12Resource> readback[k_frameCount];      // HE_GPU_CULL_VERIFY: the args of the frame slot's last cull
+        UINT64                 readbackCap[k_frameCount] = {};
+        std::vector<uint32_t>  expect[k_frameCount];        // ... and what the CPU counted then, per view
+        uint32_t               expectB[k_frameCount] = {};
+        uint64_t               expectFrame[k_frameCount] = {};
+        uint64_t               verifyFrame = 0;
+        uint64_t               serial = ~0ull;              // the DrawScene that culled with this ring
+    };
+    struct CullSite12
+    {
+        HE::CullBuckets b;
+        GpuBuf12        list;                // bucketOf per object, then bucketBase per bucket, on the GPU
+        uint64_t        drawVersion = ~0ull; // GpuSceneMirror::drawVersion the buckets were built for
+        uint32_t        resident = 0;
+        uint64_t        serial = 0;          // counts the rebuilds
+        CullRing12      ring[k_cullRings];
+    };
+    struct CullSig12 { ID3D12RootSignature* rs = nullptr; UINT srvParam = 0; ComPtr<ID3D12CommandSignature> sig; };
+    ComPtr<ID3D12RootSignature> m_cullRS;
+    ComPtr<ID3D12PipelineState> m_cullPSO;
+    bool                        m_cullFailed = false;
+    std::vector<CullSig12>      m_cullSigs;
+    CullSite12                  m_shadowGpu, m_cameraGpu;
+    // Per-frame scratch, kept: the views' matrices, the verify's visibility flags, the bucket list on its way up.
+    std::vector<glm::mat4>      m_cullVp, m_cullClips;
+    std::vector<uint8_t>        m_cullVis;
+    std::vector<uint32_t>       m_cullList;
+    std::vector<int>            m_shadowGpuViewOf;   // per shadow view: its index among the GPU views, -1 = the CPU's
+    std::vector<uint32_t>       m_shadowSkips, m_shadowSkipsScanned, m_shadowBlocked;
+    uint64_t                    m_shadowBlockedFor = ~0ull;
+    // HE_GPU_CULL_VERIFY of the table the kernel reads: the Instances table copied back and compared with the CPU mirror.
+    ComPtr<ID3D12Resource>      m_instVerifyRb[k_frameCount];
+    UINT64                      m_instVerifyRbCap[k_frameCount] = {};
+    std::vector<uint8_t>        m_instVerifySnap[k_frameCount];
+    uint64_t                    m_instVerifyFrame[k_frameCount] = {};
+    uint64_t                    m_instVerifyCount = 0;
+    static bool cullVerify() { static const bool on = std::getenv("HE_GPU_CULL_VERIFY") != nullptr; return on; }
+
+    bool ensureInstanceCull()
+    {
+        if (m_cullPSO) return true;
+        if (m_cullFailed || !device) return false;
+        HE_PROFILE_SCOPE_N("D3D12::CullInit");
+        D3D12_ROOT_PARAMETER pr[7]{};
+        for (UINT i = 0; i < 4; ++i)   // t0 instances, t1 bucket list, t2 planes, t3 clips
+        {
+            pr[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            pr[i].Descriptor    = { i, 0 };
+        }
+        for (UINT i = 0; i < 2; ++i)   // u0 args, u1 lists
+        {
+            pr[4 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            pr[4 + i].Descriptor    = { i, 0 };
+        }
+        pr[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0 {instances, buckets, views, listLen}
+        pr[6].Constants     = { 0, 0, 4 };
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = 7; rsd.pParameters = pr;
+        ComPtr<ID3DBlob> cs, sig, err;
+        bool ok = SUCCEEDED(timedD3DCompile(kInstCullHLSL12, strlen(kInstCullHLSL12), "instcull", nullptr, nullptr, "main", "cs_5_0",
+                                            startupCompileFlags(), 0, &cs, &err))
+               && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+               && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_cullRS)));
+        if (ok)
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+            cd.pRootSignature = m_cullRS.Get();
+            cd.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+            ok = SUCCEEDED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&m_cullPSO)));
+        }
+        if (ok) return true;
+        m_cullFailed = true;
+        m_cullRS.Reset();
+        HE_LOG_ERROR(RHI, "D3D12Renderer: the GPU cull pipeline failed, the CPU path stays: %s",
+                     err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+        return false;
+    }
+
+    // The command signature of {SRV at root parameter `srvParam` of `rs`, DrawIndexed}, made once per pair.
+    ID3D12CommandSignature* cullSignature(ID3D12RootSignature* rs, UINT srvParam)
+    {
+        for (const CullSig12& s : m_cullSigs)
+            if (s.rs == rs && s.srvParam == srvParam) return s.sig.Get();
+        D3D12_INDIRECT_ARGUMENT_DESC a[2]{};
+        a[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
+        a[0].ShaderResourceView.RootParameterIndex = srvParam;
+        a[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+        D3D12_COMMAND_SIGNATURE_DESC d{};
+        d.ByteStride = k_cullRecord; d.NumArgumentDescs = 2; d.pArgumentDescs = a;
+        CullSig12 s; s.rs = rs; s.srvParam = srvParam;
+        if (FAILED(device->CreateCommandSignature(&d, rs, IID_PPV_ARGS(&s.sig)))) return nullptr;
+        m_cullSigs.push_back(std::move(s));
+        return m_cullSigs.back().sig.Get();
+    }
+
+    // The GPU route's preconditions that do not depend on the pass: the switch, a live frame (not a still or an RVT page), the
+    // tables of THIS walk, the pool, the pipeline.
+    bool gpuCullReady(bool wanted) const
+    {
+        const uint32_t n = m_renderWorld.meshObjectCount;
+        return wanted && mbRealFrame && n > 0 && m_gpuScene.instances().size() == n && m_gpuSceneWalk == m_renderWorld.walkSerial
+            && m_gpuSceneBufs[HE::GpuSceneMirror::Instances].res && m_geoV.res && m_geoI.res && !m_cullFailed;
+    }
+
+    // `site.b` for this walk: kept, or built from the tables and sent up when an object, a mesh's residency or a drawn
+    // material changed. `build(HE::CullBuckets&)` makes the list.
+    template <class Build>
+    bool updateCullBuckets(ID3D12GraphicsCommandList* cl, CullSite12& site, Build&& build, const char* what)
+    {
+        uint32_t resident = 0;
+        for (const HE::GpuMeshEntry& me : m_gpuScene.meshes()) resident += me.resident;
+        const uint32_t n = m_renderWorld.meshObjectCount;
+        const bool rebuild = !site.list.res || site.drawVersion != m_gpuScene.drawVersion()   // not on a move alone
+                          || !m_gpuScene.dirtyRanges(HE::GpuSceneMirror::Meshes).empty()
+                          || resident != site.resident || n != site.b.bucketOf.size();
+        if (!rebuild && cullVerify())
+        {
+            HE::CullBuckets fresh;
+            build(fresh);
+            if (!(fresh == site.b))
+                HE_LOG_ERROR(RHI, "D3D12Renderer: GPU %s cull kept a stale bucket list (MISMATCH)", what);
+        }
+        if (!rebuild) return site.b.buckets > 0;
+        HE_PROFILE_SCOPE_N("D3D12::CullBuckets");
+        site.resident = resident; site.drawVersion = m_gpuScene.drawVersion();
+        build(site.b);
+        ++site.serial;
+        const HE::CullBuckets& cb = site.b;
+        m_cullList.resize(size_t(n) + cb.buckets);
+        std::memcpy(m_cullList.data(), cb.bucketOf.data(), size_t(n) * 4);
+        std::memcpy(m_cullList.data() + n, cb.bucketBase.data(), size_t(cb.buckets) * 4);
+        const UINT64 bytes = m_cullList.size() * 4;
+        if (!site.list.res || bytes > site.list.cap)   // the frames in flight keep reading the old list
+            if (!replaceBuffer(cl, site.list, std::max<UINT64>(bytes + bytes / 2, 64 * 1024), k_sceneRest, false))
+                { site.b.buckets = 0; return false; }
+        toState(cl, site.list, D3D12_RESOURCE_STATE_COPY_DEST);
+        const bool ok = stagedCopy(cl, site.list, 0, m_cullList.data(), bytes);
+        toState(cl, site.list, k_sceneRest);
+        if (!ok) { site.drawVersion = ~0ull; site.b.buckets = 0; return false; }
+        if (cullVerify())
+            HE_LOG_INFO(RHI, "D3D12Renderer: GPU %s cull buckets %u objects in %u buckets, %zu static meshes on the CPU",
+                        what, cb.bucketed, cb.buckets, cb.cpuPrefix.size());
+        return cb.buckets > 0;
+    }
+
+    // One dispatch for every view of a pass: `cullVp[v]` is the matrix the view is culled with (what the CPU culls by),
+    // `clips[2v]` and `clips[2v + 1]` the two matrices a slot holds ({mvp, model}: the second is the identity for a depth pass).
+    // The args and the lists are left ready for ExecuteIndirect (drawCullView) and the instanced vertex shaders' t3.
+    bool encodeInstanceCull(ID3D12GraphicsCommandList* cl, CullSite12& site, int ringIx, const std::vector<glm::mat4>& cullVp,
+                            const std::vector<glm::mat4>& clips, const char* what)
+    {
+        const HE::CullBuckets& cb = site.b;
+        const uint32_t n = static_cast<uint32_t>(cb.bucketOf.size()), V = static_cast<uint32_t>(cullVp.size()), B = cb.buckets;
+        CullRing12& rg = site.ring[ringIx];
+        if (!ensureInstanceCull() || !site.list.res || B == 0 || V == 0 || n == 0 || clips.size() != size_t(V) * 2
+            || rg.serial == drawSceneSerial || !m_gpuSceneBufs[HE::GpuSceneMirror::Instances].res)
+            return false;
+        const UINT fi = frameIndex;
+        // HE_GPU_CULL_VERIFY: this frame slot's last counts (its fence has been waited for) against what the CPU culled then.
+        if (cullVerify() && !rg.expect[fi].empty() && rg.readback[fi])
+        {
+            const D3D12_RANGE rd{ 0, size_t(rg.expect[fi].size()) * rg.expectB[fi] * k_cullRecord };
+            const uint8_t* r = nullptr;
+            if (SUCCEEDED(rg.readback[fi]->Map(0, &rd, reinterpret_cast<void**>(const_cast<uint8_t**>(&r)))))
+            {
+                for (uint32_t v = 0; v < rg.expect[fi].size(); ++v)
+                {
+                    uint32_t got = 0;
+                    for (uint32_t b = 0; b < rg.expectB[fi]; ++b)
+                        got += *reinterpret_cast<const uint32_t*>(r + (size_t(v) * rg.expectB[fi] + b) * k_cullRecord + 12);
+                    const bool bad = got != rg.expect[fi][v];
+                    if (bad || rg.expectFrame[fi] % 120 < 2)
+                        HE_LOG_INFO(RHI, "D3D12Renderer: GPU cull frame %llu %s %u: GPU %u, CPU %u%s",
+                                    static_cast<unsigned long long>(rg.expectFrame[fi]), what, v, got, rg.expect[fi][v],
+                                    bad ? "  MISMATCH" : "");
+                }
+                rg.readback[fi]->Unmap(0, nullptr);
+            }
+        }
+        const std::vector<HE::GpuMeshEntry>& meshes = m_gpuScene.meshes();
+        const UINT64 planesBytes = UINT64(V) * 6 * sizeof(glm::vec4), clipBytes = UINT64(V) * 2 * sizeof(glm::mat4);
+        const UINT64 argBytes = UINT64(V) * B * k_cullRecord, outBytes = UINT64(V) * cb.bucketed * k_instStride;
+        const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        // Ring buffers grow with the largest pass seen (the old ones retire for the frames in flight).
+        if (!rg.args.res || rg.args.cap < argBytes)
+            if (!replaceBuffer(cl, rg.args, std::max<UINT64>(argBytes + argBytes / 2, 4096), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, false, uav))
+                return false;
+        if (!rg.out.res || rg.out.cap < outBytes)
+            if (!replaceBuffer(cl, rg.out, std::max<UINT64>(outBytes + outBytes / 2, 4096), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false, uav))
+                return false;
+        // planes, clips and the args template through the frame slot's staging arena; the planes and clips are read in place.
+        ID3D12Resource* stage = nullptr; UINT64 off = 0;
+        uint8_t* dst = stageAlloc(planesBytes + clipBytes + argBytes, stage, off);
+        if (!dst) return false;
+        glm::vec4* planes = reinterpret_cast<glm::vec4*>(dst);
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            const Frustum fr = Frustum::fromViewProj(cullVp[v]);
+            for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = fr.planes[p];
+        }
+        std::memcpy(dst + planesBytes, clips.data(), clipBytes);
+        uint32_t* a = reinterpret_cast<uint32_t*>(dst + planesBytes + clipBytes);
+        const D3D12_GPU_VIRTUAL_ADDRESS outVA = rg.out.res->GetGPUVirtualAddress();
+        for (uint32_t v = 0; v < V; ++v)
+            for (uint32_t b = 0; b < B; ++b)
+            {
+                const HE::GpuMeshEntry& me = meshes[cb.bucketMesh[b]];
+                uint32_t* x = a + (size_t(v) * B + b) * (k_cullRecord / 4);
+                const UINT64 va = outVA + (UINT64(v) * cb.bucketed + cb.bucketBase[b]) * k_instStride;
+                x[0] = static_cast<uint32_t>(va); x[1] = static_cast<uint32_t>(va >> 32);
+                x[2] = me.indexCount; x[3] = 0; x[4] = me.firstIndex; x[5] = static_cast<uint32_t>(me.baseVertex); x[6] = 0; x[7] = 0;
+            }
+        toState(cl, rg.args, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(rg.args.res.Get(), 0, stage, off + planesBytes + clipBytes, argBytes);
+        toState(cl, rg.args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        toState(cl, rg.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        cl->SetComputeRootSignature(m_cullRS.Get());
+        cl->SetPipelineState(m_cullPSO.Get());
+        cl->SetComputeRootShaderResourceView(0, m_gpuSceneBufs[HE::GpuSceneMirror::Instances].res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(1, site.list.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(2, stage->GetGPUVirtualAddress() + off);
+        cl->SetComputeRootShaderResourceView(3, stage->GetGPUVirtualAddress() + off + planesBytes);
+        cl->SetComputeRootUnorderedAccessView(4, rg.args.res->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(5, outVA);
+        const uint32_t dims[4] = { n, B, V, cb.bucketed };
+        cl->SetComputeRoot32BitConstants(6, 4, dims, 0);
+        cl->Dispatch((n + 63) / 64, 1, 1);
+        toState(cl, rg.args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);   // the transitions make the writes visible to the draws
+        toState(cl, rg.out, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        rg.serial = drawSceneSerial;
+        if (cullVerify())
+        {
+            if (!rg.readback[fi] || rg.readbackCap[fi] < argBytes)
+            {
+                rg.readbackCap[fi] = std::max<UINT64>(argBytes + argBytes / 2, 4096);
+                rg.readback[fi]    = rvtReadbackBuffer(rg.readbackCap[fi]);
+            }
+            if (rg.readback[fi])
+            {
+                toState(cl, rg.args, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cl->CopyBufferRegion(rg.readback[fi].Get(), 0, rg.args.res.Get(), 0, argBytes);
+                toState(cl, rg.args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+                rg.expect[fi].assign(V, 0); rg.expectB[fi] = B; rg.expectFrame[fi] = rg.verifyFrame++;
+                for (uint32_t v = 0; v < V; ++v)
+                    rg.expect[fi][v] = HE::countVisibleBucketed(m_culler, m_renderWorld, cullVp[v], cb, m_cullVis);
+            }
+        }
+        return true;
+    }
+
+    // The draws of view `view` of a ring: one ExecuteIndirect over its bucket records, on the pool's whole buffers. The caller
+    // has bound the pass's instanced pipeline and root signature; the SRV argument rewrites root parameter `srvParam`.
+    void drawCullView(ID3D12GraphicsCommandList* cl, CullSite12& site, int ringIx, uint32_t view, ID3D12RootSignature* rs, UINT srvParam)
+    {
+        ID3D12CommandSignature* sig = cullSignature(rs, srvParam);
+        if (!sig) return;
+        const D3D12_VERTEX_BUFFER_VIEW vbv{ m_geoV.res->GetGPUVirtualAddress(), static_cast<UINT>(m_geoV.cap), 8u * sizeof(float) };
+        const D3D12_INDEX_BUFFER_VIEW  ibv{ m_geoI.res->GetGPUVirtualAddress(), static_cast<UINT>(m_geoI.cap), DXGI_FORMAT_R32_UINT };
+        cl->IASetVertexBuffers(0, 1, &vbv);
+        cl->IASetIndexBuffer(&ibv);
+        cl->ExecuteIndirect(sig, site.b.buckets, site.ring[ringIx].args.res.Get(), UINT64(view) * site.b.buckets * k_cullRecord, nullptr, 0);
+    }
+
+    // HE_GPU_CULL_VERIFY of the table the kernel reads (step 22 left it unread): the Instances table copied back after the
+    // frame's uploads and compared, when the frame slot comes round, with the CPU mirror as it was then.
+    void verifyInstancesTable(ID3D12GraphicsCommandList* cl)
+    {
+        const UINT fi = frameIndex;
+        const size_t bytes = m_gpuScene.bytes(HE::GpuSceneMirror::Instances);
+        GpuBuf12& tb = m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
+        if (!bytes || !tb.res) return;
+        if (m_instVerifyRb[fi] && !m_instVerifySnap[fi].empty())
+        {
+            const D3D12_RANGE rd{ 0, m_instVerifySnap[fi].size() };
+            const uint8_t* r = nullptr;
+            if (SUCCEEDED(m_instVerifyRb[fi]->Map(0, &rd, reinterpret_cast<void**>(const_cast<uint8_t**>(&r)))))
+            {
+                const bool same = std::memcmp(r, m_instVerifySnap[fi].data(), m_instVerifySnap[fi].size()) == 0;
+                if (!same || m_instVerifyFrame[fi] % 120 < 2)
+                    HE_LOG_INFO(RHI, "D3D12Renderer: GPU Instances table frame %llu: %zu bytes %s",
+                                static_cast<unsigned long long>(m_instVerifyFrame[fi]), m_instVerifySnap[fi].size(),
+                                same ? "equal to the CPU mirror" : "DIFFER from the CPU mirror (MISMATCH)");
+                m_instVerifyRb[fi]->Unmap(0, nullptr);
+            }
+        }
+        if (!m_instVerifyRb[fi] || m_instVerifyRbCap[fi] < bytes)
+        {
+            m_instVerifyRbCap[fi] = bytes + bytes / 4;
+            m_instVerifyRb[fi]    = rvtReadbackBuffer(m_instVerifyRbCap[fi]);
+        }
+        if (!m_instVerifyRb[fi]) return;
+        toState(cl, tb, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        cl->CopyBufferRegion(m_instVerifyRb[fi].Get(), 0, tb.res.Get(), 0, bytes);
+        toState(cl, tb, k_sceneRest);
+        const uint8_t* src = static_cast<const uint8_t*>(m_gpuScene.data(HE::GpuSceneMirror::Instances));
+        m_instVerifySnap[fi].assign(src, src + bytes);
+        m_instVerifyFrame[fi] = m_instVerifyCount++;
+    }
+
+    // The shadow pass's views the GPU cull takes (HE_GPU_CULL=1): every view with casters, except a local layer whose light sits
+    // on a bucketed mesh (the kernel knows no skip entity). Those views cull only what no bucket takes on the CPU
+    // (first / extra); m_shadowGpuViewOf[v] numbers the GPU views. The cull is encoded here, before the first layer's draws.
+    // Returns the GPU view count.
+    int planShadowGpu(ID3D12GraphicsCommandList* cl, size_t nCsmViews, size_t nViews, bool wanted)
+    {
+        m_shadowGpuViewOf.assign(nViews, -1);
+        for (size_t v = 0; v < nViews; ++v) { shadowViews[v].first = 0; shadowViews[v].extra = nullptr; }
+        if (!gpuCullReady(wanted) || nViews == 0 || !depthPSOInstanced || !ensureInstanceCull()
+            || !cullSignature(rootSig.Get(), 4))
+            return 0;
+        HE_PROFILE_SCOPE_N("D3D12::ShadowGpuCull");
+        if (cullVerify()) verifyInstancesTable(cl);
+        CullSite12& site = m_shadowGpu;
+        if (!updateCullBuckets(cl, site, [this](HE::CullBuckets& o)
+            { HE::buildShadowBuckets(m_renderWorld, m_gpuScene.instances(), m_gpuScene.meshes(), o); }, "shadow"))
+            return 0;
+        // A local layer's own entity casts nothing into it: when that entity is in a bucket the view stays on the CPU.
+        std::vector<uint32_t>& skips = m_shadowSkips;
+        skips.clear();
+        for (size_t v = nCsmViews; v < nViews; ++v)
+            if (shadowViews[v].skip != kNoOwnerEntity) skips.push_back(shadowViews[v].skip);
+        std::sort(skips.begin(), skips.end());
+        skips.erase(std::unique(skips.begin(), skips.end()), skips.end());
+        if (m_shadowBlockedFor != site.serial || skips != m_shadowSkipsScanned)   // the scan runs when the buckets or the lights changed
+        {
+            m_shadowBlockedFor = site.serial; m_shadowSkipsScanned = skips;
+            m_shadowBlocked.clear();
+            if (!skips.empty())
+                for (uint32_t i = 0; i < site.b.bucketOf.size(); ++i)
+                    if (site.b.bucketOf[i] != HE::kNoBucket && std::binary_search(skips.begin(), skips.end(), m_renderWorld.objects[i].entityId))
+                        m_shadowBlocked.push_back(m_renderWorld.objects[i].entityId);
+        }
+        m_cullVp.clear(); m_cullClips.clear();
+        int gpuViews = 0;
+        for (size_t v = 0; v < nViews; ++v)
+        {
+            const ShadowViewCpu& sv = shadowViews[v];
+            if (!sv.casters) continue;   // a moving-caster pass draws no meshes
+            if (sv.skip != kNoOwnerEntity && std::find(m_shadowBlocked.begin(), m_shadowBlocked.end(), sv.skip) != m_shadowBlocked.end()) continue;
+            m_shadowGpuViewOf[v] = gpuViews++;
+            m_cullVp.push_back(sv.viewProj);
+            m_cullClips.push_back(HE::kD3DClipFix * sv.viewProj);
+            m_cullClips.push_back(glm::mat4(1.0f));   // a depth pass reads the first half only: the second is the model itself
+        }
+        if (gpuViews == 0) return 0;
+        if (!encodeInstanceCull(cl, site, 0, m_cullVp, m_cullClips, "shadow view"))
+        {
+            std::fill(m_shadowGpuViewOf.begin(), m_shadowGpuViewOf.end(), -1);   // not this frame after all
+            return 0;
+        }
+        for (size_t v = 0; v < nViews; ++v)
+            if (m_shadowGpuViewOf[v] >= 0) { shadowViews[v].first = m_renderWorld.meshObjectCount; shadowViews[v].extra = &site.b.cpuPrefix; }
+        static uint64_t loggedSplit = ~0ull;   // whenever the split changes (meshes arriving move casters off the CPU list)
+        if (loggedSplit != ((uint64_t(site.b.buckets) << 32) | site.b.cpuPrefix.size()))
+        {
+            loggedSplit = (uint64_t(site.b.buckets) << 32) | site.b.cpuPrefix.size();
+            HE_LOG_INFO(RHI, "D3D12Renderer: %d shadow views cull %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+                        gpuViews, m_renderWorld.meshObjectCount, site.b.buckets, site.b.cpuPrefix.size());
+        }
+        return gpuViews;
     }
 
     void createCube()
@@ -15173,6 +15614,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 sv.skip    = csmView ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
                 sv.casters = kd.pass != 2;   // a moving-caster pass draws no meshes
             }
+            // GPU-driven casters (step 23, HE_GPU_CULL=1): the static mesh entities of the GPU views are culled by one dispatch and
+            // drawn indirect below; the CPU culls and sorts only what no bucket takes.
+            p.planShadowGpu(cl, nCsmViews, nViews, GpuCullWanted());
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), nViews, "D3D12ShadowViews");
             auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, const ShadowViewCpu& view,
@@ -15186,6 +15630,13 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 cl->OMSetRenderTargets(0, nullptr, FALSE, &sdsv);
                 // A moving-caster pass draws over the static casters copied in.
                 if (kd.pass != 2) cl->ClearDepthStencilView(sdsv, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, kd.keep ? 1u : 0u, kd.keep ? &ssc : nullptr);
+                // The GPU's casters of this view (planShadowGpu): the buckets' ExecuteIndirect, over the instanced depth pipeline.
+                if (const int g = p.m_shadowGpuViewOf[static_cast<size_t>(&view - p.shadowViews.data())]; g >= 0)
+                {
+                    cl->SetPipelineState(p.depthPSOInstanced.Get());
+                    p.drawCullView(cl, p.m_shadowGpu, 0, static_cast<uint32_t>(g), p.rootSig.Get(), 4);
+                    cl->SetPipelineState(p.depthPSO.Get());
+                }
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
                 {
                     const GpuMesh* mesh = p.resolveMesh(cl, b.meshAssetId, m_contentManager);
