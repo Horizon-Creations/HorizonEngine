@@ -148,7 +148,7 @@ namespace
         VkVertexInputAttributeDescription    attrs[4] = { { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
                                                           { 1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12 },
                                                           { 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 },
-                                                          { 3, 1, VK_FORMAT_R32G32_UINT, 0 } };
+                                                          { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };   // the shaders read a uvec4: z, w from the pose
         VkPipelineVertexInputStateCreateInfo info{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
         FoliageDepthInput()
         {
@@ -5188,7 +5188,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     VkPipelineVertexInputStateCreateInfo vi{ VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
     // The foliage twin: the pose (16 bytes) per instance at location 4.
     const VkVertexInputBindingDescription folBinds[2] = { binds[0], { 1, 16, VK_VERTEX_INPUT_RATE_INSTANCE } };
-    const VkVertexInputAttributeDescription folAttrs[4] = { attrs[0], attrs[1], attrs[2], { 4, 1, VK_FORMAT_R32G32_UINT, 0 } };
+    const VkVertexInputAttributeDescription folAttrs[4] = { attrs[0], attrs[1], attrs[2], { 4, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };
     vi.vertexBindingDescriptionCount   = instanced ? 2u : 1u;
     vi.pVertexBindingDescriptions      = foliage ? folBinds : binds;
     vi.vertexAttributeDescriptionCount = foliage ? 4u : instanced ? 7u : 3u;
@@ -14118,7 +14118,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
     if (!loggedOnce)
     {
         loggedOnce = true;
-        HE_LOG_INFO(RHI, "VulkanRenderer: foliage on the GPU (%zu layers, %zu buckets in range)", F.layers.size(), F.jobs.size());
+        HE_LOG_INFO(RHI, "VulkanRenderer: foliage on the GPU (%zu layers, %zu buckets in range, %u cluster slots)", F.layers.size(), F.jobs.size(), F.cslots);
     }
 }
 
@@ -14359,6 +14359,8 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
             const uint32_t cd[4] = { V, SL, CS, static_cast<uint32_t>(js.size()) };
             vkCmdPushConstants(cmd, m_folCluPL, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cd), cd);
             vkCmdDispatch(cmd, V * static_cast<uint32_t>(js.size()), 1, 1);
+            // Only the draws read the cluster lists: the shader access bits of the barrier above have no stage here.
+            mb.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                  VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
                                  0, 1, &mb, 0, nullptr, 0, nullptr);
@@ -24403,7 +24405,7 @@ bool VulkanRenderer::EnsureSSRPipelines()
         }
         // The GPU foliage's twin (step 8): position + normal and the plant's 16-byte pose at location 3.
         const VkVertexInputBindingDescription fbinds[2] = { ibinds[0], { 1, 16, VK_VERTEX_INPUT_RATE_INSTANCE } };
-        const VkVertexInputAttributeDescription fattrs[3] = { iattrs[0], iattrs[1], { 3, 1, VK_FORMAT_R32G32_UINT, 0 } };
+        const VkVertexInputAttributeDescription fattrs[3] = { iattrs[0], iattrs[1], { 3, 1, VK_FORMAT_R32G32B32A32_UINT, 0 } };
         if (foliage)
         {
             vi.vertexBindingDescriptionCount   = 2; vi.pVertexBindingDescriptions   = fbinds;

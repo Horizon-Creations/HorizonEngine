@@ -28,9 +28,15 @@ def main():
     env = ["HE_HIDDEN_WINDOW=1", "HE_BACKGROUND_FPS=0", "HE_SKY_TIME=30", "HE_GPU_DEBUG=1", "HE_CLUSTER_STATS=1",
            f"HE_DUMP_PATH={HERE / 'img' / (label + '.dump.bmp')}", "HE_DUMP_QUIT=0", "HE_DUMP_AA=0",
            "HE_CAPTURE_FRAME=450", f"HE_CAPTURE_PATH={ppm}"] + extra
-    cmd = [sys.executable, str(REPO / "scripts" / "he_perf_capture.py"), "--project", PROJ, "--label", label,
-           "--out", str(HERE / "raw"), "--rhi", rhi, "--scene", SCENE, "--warmup", "460", "--frames", "4", "--no-counters",
+    cmd = [sys.executable, str(REPO / "scripts" / "he_perf_capture.py"), "--label", label,
+           "--out", str(HERE / "raw"), "--rhi", rhi, "--warmup", "460", "--frames", "4",
            "--editor", ED, "--cfgdir", r"F:\hw384x\cfg", "--timeout", "600"]
+    if os.environ.get("HE_AB_COUNTERS") != "1":
+        cmd.append("--no-counters")
+    # HE_AB_SCENE=none: no project, an empty editor world: a witness that needs the only Terrain of the scene (the foliage
+    # field is converted to a tile landscape, "more than one Terrain: one tile world can take one" otherwise).
+    if os.environ.get("HE_AB_SCENE") != "none":
+        cmd += ["--project", PROJ, "--scene", SCENE]
     for e in env:
         cmd += ["--env", e]
     r = subprocess.run(cmd, capture_output=True, text=True)
