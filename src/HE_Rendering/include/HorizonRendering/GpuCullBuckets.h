@@ -29,9 +29,11 @@ namespace HE
 		std::vector<uint32_t> cpuPrefix;     // prefix objects the pass draws but no bucket takes: the CPU draws them
 		uint32_t              bucketed = 0;  // objects in buckets, the length of a view's list
 		bool operator==(const CullBuckets&) const = default;
-		void clear();
-		uint32_t add(uint32_t mesh, uint32_t rep);   // a new bucket; the caller counts into bucketCount
-		void     finish();                           // bucketBase and bucketed from bucketCount
+		// Exported member by member (not the struct: the vectors would drag C4251 along): buildCameraBuckets below is inline and
+		// runs in the backends, which are static libraries linked into the exes, outside this DLL.
+		HE_RENDERING_API void     clear();
+		HE_RENDERING_API uint32_t add(uint32_t mesh, uint32_t rep);   // a new bucket; the caller counts into bucketCount
+		HE_RENDERING_API void     finish();                           // bucketBase and bucketed from bucketCount
 	};
 
 	// The shadow pass's buckets: one per mesh over the objects that cast. A caster whose mesh is not in the pool goes to

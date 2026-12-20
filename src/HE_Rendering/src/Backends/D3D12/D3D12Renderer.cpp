@@ -9122,6 +9122,16 @@ float2 main(In i) : SV_Target
         for (const DrawCall* dc : opaqueDCs)
         {
             if (posDrawIdx >= k_maxDraws) break;
+            if (dc->gpuArgs >= 0)
+            {
+                // HE_GPU_CULL=1: a bucket of the camera cull, its view-1 slice ({mvp, modelView} per instance at t3). planCameraGpu
+                // keeps the SSR pre-pass (reflMrt, whose VS reads the model as attributes) on the CPU list.
+                if (reflMrt || !ssaoPosPSOInstanced) continue;
+                cl->SetPipelineState(ssaoPosPSOInstanced.Get());
+                drawCullBucket(cl, m_cameraGpu, 0, 1, static_cast<uint32_t>(dc->gpuArgs), ssaoPosRS.Get(), 1);
+                cl->SetPipelineState(ssaoPosPSO.Get());
+                continue;
+            }
             const GpuMesh* mesh = resolveMesh(cl, dc->meshAssetId, cm);
             const GpuMesh& m    = mesh ? *mesh : cube;
             if (!m.indexCount) continue;
@@ -12105,7 +12115,7 @@ float2 main(In i) : SV_Target
     // nothing, and the record count is the CPU-known bucket count; a GPU-written count needs a compaction pass that costs more
     // than the empty draws at tens of buckets. Upgrade when scenes carry thousands of buckets.
     static constexpr UINT k_cullRecord = 32;   // bytes per (view, bucket): {srv lo, hi, indexCount, instanceCount, firstIndex, baseVertex, startInstance, pad}
-    static constexpr int  k_cullRings  = 4;    // shadow: 0; the camera passes (stage 2) take 0 scene/G-buffer, 1 SSAO pre-pass, 2 GI pre-pass
+    static constexpr int  k_cullRings  = 4;    // ring slots per site; only ring 0 is used (shadow; camera views 0 scene/G-buffer, 1 SSAO pre-pass), an unused ring holds no buffer
     struct CullRing12
     {
         GpuBuf12               args, out;                   // out: k_instStride bytes per (view, slot)
@@ -12145,6 +12155,10 @@ float2 main(In i) : SV_Target
     std::vector<uint8_t>        m_instVerifySnap[k_frameCount];
     uint64_t                    m_instVerifyFrame[k_frameCount] = {};
     uint64_t                    m_instVerifyCount = 0;
+    uint64_t                    m_instVerifySerial = ~0ull;   // the DrawScene that copied the table back (once per frame)
+    // The camera route (planCameraGpu): the draws of the buckets the passes add to their opaque lists, DrawCall::gpuArgs = bucket.
+    std::vector<DrawCall>       m_camDraws;
+    uint64_t                    m_camDrawsSerial = ~0ull;     // the bucket rebuild m_camDraws belong to
     static bool cullVerify() { static const bool on = std::getenv("HE_GPU_CULL_VERIFY") != nullptr; return on; }
 
     bool ensureInstanceCull()
@@ -12365,21 +12379,36 @@ float2 main(In i) : SV_Target
     {
         ID3D12CommandSignature* sig = cullSignature(rs, srvParam);
         if (!sig) return;
+        bindCullPool(cl);
+        cl->ExecuteIndirect(sig, site.b.buckets, site.ring[ringIx].args.res.Get(), UINT64(view) * site.b.buckets * k_cullRecord, nullptr, 0);
+    }
+    void bindCullPool(ID3D12GraphicsCommandList* cl)
+    {
         const D3D12_VERTEX_BUFFER_VIEW vbv{ m_geoV.res->GetGPUVirtualAddress(), static_cast<UINT>(m_geoV.cap), 8u * sizeof(float) };
         const D3D12_INDEX_BUFFER_VIEW  ibv{ m_geoI.res->GetGPUVirtualAddress(), static_cast<UINT>(m_geoI.cap), DXGI_FORMAT_R32_UINT };
         cl->IASetVertexBuffers(0, 1, &vbv);
         cl->IASetIndexBuffer(&ibv);
-        cl->ExecuteIndirect(sig, site.b.buckets, site.ring[ringIx].args.res.Get(), UINT64(view) * site.b.buckets * k_cullRecord, nullptr, 0);
+    }
+    // One bucket of a view (the camera passes draw a bucket at a time: each has its own material state).
+    void drawCullBucket(ID3D12GraphicsCommandList* cl, CullSite12& site, int ringIx, uint32_t view, uint32_t bucket,
+                        ID3D12RootSignature* rs, UINT srvParam)
+    {
+        ID3D12CommandSignature* sig = cullSignature(rs, srvParam);
+        if (!sig || bucket >= site.b.buckets) return;
+        bindCullPool(cl);
+        cl->ExecuteIndirect(sig, 1, site.ring[ringIx].args.res.Get(), (UINT64(view) * site.b.buckets + bucket) * k_cullRecord, nullptr, 0);
     }
 
     // HE_GPU_CULL_VERIFY of the table the kernel reads (step 22 left it unread): the Instances table copied back after the
     // frame's uploads and compared, when the frame slot comes round, with the CPU mirror as it was then.
     void verifyInstancesTable(ID3D12GraphicsCommandList* cl)
     {
+        if (m_instVerifySerial == drawSceneSerial) return;   // the camera and the shadow route both ask: once per frame
         const UINT fi = frameIndex;
         const size_t bytes = m_gpuScene.bytes(HE::GpuSceneMirror::Instances);
         GpuBuf12& tb = m_gpuSceneBufs[HE::GpuSceneMirror::Instances];
         if (!bytes || !tb.res) return;
+        m_instVerifySerial = drawSceneSerial;
         if (m_instVerifyRb[fi] && !m_instVerifySnap[fi].empty())
         {
             const D3D12_RANGE rd{ 0, m_instVerifySnap[fi].size() };
@@ -12469,6 +12498,77 @@ float2 main(In i) : SV_Target
                         gpuViews, m_renderWorld.meshObjectCount, site.b.buckets, site.b.cpuPrefix.size());
         }
         return gpuViews;
+    }
+
+    // The camera passes' route (HE_GPU_CULL=1), decided once per frame before the CPU culls the camera: the static meshes in
+    // buckets (one per what GeometryPass batches by: mesh, material, tint, shadow opt-out; opaque, built-in material, no
+    // sections or per-entity params, contributing to AO) are culled by one dispatch for the scene / G-buffer pass (view 0: the
+    // raster matrix) and the SSAO position pre-pass (view 1: the raster matrix and the view matrix). Every pass adds m_camDraws
+    // (one draw per bucket, drawDC12 / runSSAO answer gpuArgs) to its opaque list; the CPU culls only what no bucket takes.
+    // A frame with a pass that has no GPU route keeps the whole camera on the CPU: TAA (jittered matrices, the velocity pass
+    // reads the sorted list), GI and SSR (their pre-passes draw the list their own way). Graph materials, sections and masked
+    // cut-outs on the camera are not in this cut either: they stay on the CPU list.
+    // Returns true when the GPU took the buckets (the caller culls past the prefix, m_cameraGpu.b.cpuPrefix excepted).
+    bool planCameraGpu(ID3D12GraphicsCommandList* cl, ContentManager* cm, bool wanted, bool deferred, const glm::mat4& viewProjClean)
+    {
+        if (!gpuCullReady(wanted) || !cm || taaFrame || giEnabled || giReflEnabled || ssrEnabled) return false;
+        const bool hdrInst = usingHDR && hdrPso;
+        if (!(hdrInst ? hdrPsoInstanced : psoInstanced) || (deferred && !gbufPsoInstanced)) return false;
+        const bool ao = ssaoEnabled && ssaoReady;
+        if (!ensureInstanceCull() || !cullSignature(rootSig.Get(), 4)
+            || (ao && (!ssaoPosPSOInstanced || !ssaoPosRS || !cullSignature(ssaoPosRS.Get(), 1))))
+            return false;
+        HE_PROFILE_SCOPE_N("D3D12::CameraGpuCull");
+        if (cullVerify()) verifyInstancesTable(cl);
+        CullSite12& site = m_cameraGpu;
+        const std::vector<HE::GpuInstance>& ginst = m_gpuScene.instances();
+        auto objDrawable = [&](const RenderObject& obj)
+        {
+            if (obj.isCluster() || obj.landscapeIndex >= 0 || obj.weightmapTextureId != HE::UUID{} || !obj.contributesAO
+                || !obj.sections.empty() || !obj.paramOverride.empty())
+                return false;
+            DrawCall dc; dc.opacity = obj.opacity; dc.instanceTint = obj.instanceTint;
+            if (RenderSorter::isTransparent(dc)) return false;
+            // A graph material draws through its own pipeline (resolveMatKey answers from a per-DrawScene cache).
+            return !m_matReady || resolveMatKey(*cm, obj.materialAssetId) == nullptr;
+        };
+        // A material that loaded since with a graph shader, or a new opacity, takes its bucket's object back to the CPU.
+        for (uint32_t b = 0; b < site.b.buckets; ++b)
+            if (site.b.bucketRep[b] >= m_renderWorld.objects.size() || !objDrawable(m_renderWorld.objects[site.b.bucketRep[b]]))
+                { site.drawVersion = ~0ull; break; }
+        if (!updateCullBuckets(cl, site, [&](HE::CullBuckets& o)
+            { HE::buildCameraBuckets(m_renderWorld, ginst, m_gpuScene.meshes(), objDrawable, o); }, "camera"))
+            return false;
+        if (m_camDrawsSerial != site.serial)   // the draws of each bucket: GeometryPass on its representative, as the CPU path makes them
+        {
+            m_camDrawsSerial = site.serial;
+            m_camDraws.clear();
+            GeometryPass gp;
+            for (uint32_t b = 0; b < site.b.buckets; ++b)
+            {
+                CommandBuffer one;
+                gp.execute(m_renderWorld, { site.b.bucketRep[b] }, one);
+                for (DrawCall d : one.drawCalls())
+                {
+                    if (d.sectionIndex >= 0) continue;   // excluded by objDrawable
+                    d.gpuArgs = static_cast<int32_t>(b);
+                    m_camDraws.push_back(std::move(d));
+                }
+            }
+        }
+        m_cullVp.assign(ao ? 2 : 1, m_renderWorld.camera.projection * m_renderWorld.camera.view);   // what the CPU culls the camera by
+        m_cullClips.clear();
+        m_cullClips.push_back(viewProjClean); m_cullClips.push_back(glm::mat4(1.0f));
+        if (ao) { m_cullClips.push_back(viewProjClean); m_cullClips.push_back(m_renderWorld.camera.view); }
+        if (!encodeInstanceCull(cl, site, 0, m_cullVp, m_cullClips, "camera view")) return false;
+        static uint64_t loggedSplit = ~0ull;
+        if (loggedSplit != ((uint64_t(site.b.buckets) << 32) | site.b.cpuPrefix.size()))
+        {
+            loggedSplit = (uint64_t(site.b.buckets) << 32) | site.b.cpuPrefix.size();
+            HE_LOG_INFO(RHI, "D3D12Renderer: the camera culls %u of %u static meshes on the GPU (%u buckets, %zu on the CPU)",
+                        site.b.bucketed, m_renderWorld.meshObjectCount, site.b.buckets, site.b.cpuPrefix.size());
+        }
+        return true;
     }
 
     void createCube()
@@ -15109,14 +15209,21 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // No-op when GI is off.
     p.updateGiAccel(m_contentManager, p.m_renderWorld, p.frameIndex);
 
-    p.m_frameCull.cull(p.m_culler, p.m_renderWorld, walk, p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view, p.m_visible);
+    // HE_GPU_CULL=1: the bucketed static meshes are culled by one dispatch here (before every camera pass) and drawn by ExecuteIndirect
+    // in the scene / G-buffer and SSAO pre-passes; the CPU then culls past the prefix and only what no bucket takes.
+    const bool camGpu = p.planCameraGpu(cl, m_contentManager, GpuCullWanted(), m_renderPath == HE::RenderPath::Deferred, viewProjClean);
+    if (camGpu)
+        p.m_frameCull.cullPast(p.m_culler, p.m_renderWorld, walk, p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view,
+                               p.m_visible, p.m_renderWorld.meshObjectCount, &p.m_cameraGpu.b.cpuPrefix);
+    else
+        p.m_frameCull.cull(p.m_culler, p.m_renderWorld, walk, p.m_renderWorld.camera.projection * p.m_renderWorld.camera.view, p.m_visible);
     {
         HE_PROFILE_SCOPE_N("SortObjects");
         p.m_sorter.sort(p.m_renderWorld, p.m_visible, p.m_sortedIndices);
     }
     p.statTotal   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
-    p.statVisible = static_cast<uint32_t>(p.m_sortedIndices.size());
-    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    p.statVisible = static_cast<uint32_t>(p.m_sortedIndices.size());   // with the GPU route: what the CPU culled, the buckets' share is the GPU's
+    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !camGpu) { drawLandscape(); return; }
 
     if (p.m_renderGraph.empty())
     {
@@ -15769,6 +15876,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
         std::vector<const DrawCall*> opaqueDCs, transparentDCs;
         RenderSorter::partitionByOpacity(cmds.drawCalls(), opaqueDCs, transparentDCs,
                                          /*sectionAware=*/true);
+        if (camGpu)   // the GPU's buckets draw with every pass that walks the opaque list (drawDC12, runSSAO answer gpuArgs)
+            for (const DrawCall& d : p.m_camDraws) opaqueDCs.push_back(&d);
 
         // One-time: log the per-pass draw counts so a DRED op index can be mapped to the
         // exact pass (shadow → ssaoPos → [ssao fullscreen] → opaque → skinned → transparent).
@@ -16062,6 +16171,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             {
                 if (const D3D12RendererImpl::MatKey* matKey = p.resolveMatKey(*m_contentManager, dc.materialAssetId))
                 {
+                    if (dc.gpuArgs >= 0) return;   // a bucket's material is built-in (planCameraGpu asked the same cache this frame)
                     const uint64_t     matHash     = matKey->hash;
                     const std::string& matFrag     = matKey->frag;
                     const std::string& matVertBody = matKey->vert;
@@ -16410,6 +16520,27 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 ++p.statDraws; p.statTris += range.count / 3;
                 ++drawIdx;
             };
+            if (dc.gpuArgs >= 0)
+            {
+                // HE_GPU_CULL=1: a bucket of the GPU cull. Its instances are in the cull's list (view 0: {viewProj * model, model}
+                // as the loop below uploads them); one ExecuteIndirect over its record draws them with the batch's colour / pbr.
+                const bool useHdrInst = p.usingHDR && p.hdrPso;
+                auto* instPso = gbufferPass ? p.gbufPsoInstanced.Get()
+                              : useHdrInst  ? p.hdrPsoInstanced.Get() : p.psoInstanced.Get();
+                if (!instPso || !ringPtr) return;
+                PerObjectCB o{};
+                o.color = glm::vec4(drawBase, textured ? 1.0f : 0.0f);
+                o.pbr   = glm::vec4(dc.metallic, dc.roughness, dc.opacity, dc.receivesShadow ? 0.0f : 1.0f);
+                std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
+                cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
+                cl->SetPipelineState(instPso);
+                p.drawCullBucket(cl, p.m_cameraGpu, 0, 0, static_cast<uint32_t>(dc.gpuArgs), p.rootSig.Get(), 4);
+                cl->SetPipelineState(activeScenePso ? activeScenePso
+                                     : (p.usingHDR && p.hdrPso) ? p.hdrPso.Get() : p.pso.Get());
+                ++p.statDraws;   // the triangles are the GPU's count (not read back)
+                ++drawIdx;
+                return;
+            }
             if (dc.instanceTotal())
             {
                 // A3: real instancing — upload every instance's {mvp,model} to the
