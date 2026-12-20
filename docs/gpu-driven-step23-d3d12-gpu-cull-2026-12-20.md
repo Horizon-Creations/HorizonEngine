@@ -72,7 +72,7 @@ own `buildBuckets` (`VulkanRenderer.cpp:11594`, `MetalRenderer.mm:10529`, `:2304
 ## Handoff
 
 - **Topic / step:** 384 GPU-getriebenes Rendering, step 23 (D3D12 GPU culling + ExecuteIndirect), after step 22.
-- **Branch / commit:** `claude/project-thread-m36wtj`, stage 1 `54edbacd0`, stage 2 + doc see `git log` (pushed: see finish note).
+- **Branch / commit:** `claude/project-thread-m36wtj`, stage 1 `54edbacd0`, stage 2 + doc `4dfafa7a0` (pushed: yes, to origin).
 - **Done:** D3D12 culls shadow casters (all cascades, local lights) and the camera's built-in opaque static meshes (scene / G-buffer / SSAO pre-pass) on the GPU and draws them with ExecuteIndirect. Default ON (`QualitySettings::gpuDriven`), `HE_GPU_CULL=0` = old path.
 - **Files touched:** `D3D12Renderer.cpp` :1108 HLSL, :12130-12600 CullSite12 / ensureInstanceCull / cullSignature / encodeInstanceCull / drawCull* / verify / planShadowGpu / planCameraGpu, :15214 and :15726 hooks, :16523 drawDC12 branch, :9125 runSSAO branch; `GpuCullBuckets.h/.cpp`; `tests/test_gpu_cull_buckets.cpp`; both CMakeLists.
 - **Verified:** section 2 (verify 0 mismatches b/d; picture A/B within controls; dump scenes with negative controls; he_tests 6961/0 failed) and section 3 (paired reps).
