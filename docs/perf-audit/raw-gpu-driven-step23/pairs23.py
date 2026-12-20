@@ -3,7 +3,7 @@
   python pairs23.py [b|d ...]
 
 Per metric and rep: base, newcpu (this step's editor with HE_GPU_CULL=0: must equal base), newgpu (HE_GPU_CULL=1); then the deltas
-newcpu - base and newgpu - newcpu of the same rep, and their median. cpu_work = cpuMs p50 - WaitFrame p50 (WaitFrame sits inside Render).
+newcpu - base (the control), newgpu - newcpu (the flag alone) and newgpu - base (before/after the step) of the same rep, and their median. cpu_work = cpuMs p50 - WaitFrame p50 (WaitFrame sits inside Render).
 """
 import csv
 import statistics as st
@@ -30,7 +30,7 @@ for scene in sys.argv[1:] or ["b", "d"]:
             continue
         fmt = lambda xs: [None if x is None else round(x, 3) for x in xs]
         print(f"  {m:20s} base {fmt(series['base'])}  newcpu {fmt(series['newcpu'])}  newgpu {fmt(series['newgpu'])}")
-        for a, b in (("base", "newcpu"), ("newcpu", "newgpu")):
+        for a, b in (("base", "newcpu"), ("newcpu", "newgpu"), ("base", "newgpu")):
             d = [y - x for x, y in zip(series[a], series[b]) if x is not None and y is not None]
             if d:
                 print(f"  {'':20s}   {b} - {a}: {fmt(d)}  median {st.median(d):+.3f}")
