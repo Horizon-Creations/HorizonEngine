@@ -152,6 +152,7 @@ HLSL_ENTRY_PROFILE = {
 #   D3D12Renderer.cpp:1295 / :3040 / :4079  compile(kFSTriangleVS, "main", "vs_5_0", ...)
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
+    ("kInstCullHLSL12", "main"): "cs_5_0",  # D3D12Renderer.cpp: timedD3DCompile(kInstCullHLSL12, ..., "main", "cs_5_0")
 }
 
 GLSL_STAGE_BY_SUFFIX = [("VS", "vert"), ("FS", "frag"), ("CS", "comp")]
