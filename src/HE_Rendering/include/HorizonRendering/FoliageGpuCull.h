@@ -26,6 +26,11 @@ namespace HE
 	HE_RENDERING_API void planFoliageCull(std::span<const FoliageCullLayer> layers, std::span<const Frustum> views, uint32_t slots,
 	                                      bool shadow, std::vector<uint32_t>& mask, std::vector<uint64_t>& cap);
 
+	// Appends everything planFoliageCull and a backend's kernel tables read of `layers` (their parameters, every job) to `words`:
+	// two calls with equal words plan and cull the same thing, so a standing camera's call can keep the last one's results (gpu-driven
+	// step 34). The backend adds its own words (views, slots, buffers) in front.
+	HE_RENDERING_API void foliageCullKey(std::span<const FoliageCullLayer> layers, std::vector<uint32_t>& words);
+
 	// What the kernel should append per (view, slot): the same choice made here (level, hysteresis, thinning, the plant's own
 	// sphere against the view's planes). `held`: plants within a boundary's hysteresis, whose level the GPU's bytes may keep on
 	// the other side. Needs rec->local.

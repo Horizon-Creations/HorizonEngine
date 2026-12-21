@@ -1263,6 +1263,72 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 }
 )HLSL";
 
+// ─── GPU foliage on clusters (gpu-driven step 34), the twin of Vulkan's foliage_cluster.comp ─────────────────────────────────
+// After the foliage cull, one thread per plant the cull appended to a clustered slot (256 plants a group, groups of a (view, slot) in
+// x, the (view, slot) pairs in y): the plant against every cluster of its level mesh's DAG (ClusterArena::ensureOwnVertices: indices
+// into the mesh's own vertices). A cluster in the plant's cut (the camera's metric in every view, so a shadow casts the surface the
+// camera draws) and in the view copies the plant's {mvp, model} slot to its own run of cList; one instanced indexed draw per
+// (view, cluster) then draws it with the pipelines the plain slots use. The plant's world matrix comes back from the slot's model
+// half: the second clip of a view is the identity or the camera's view matrix, `unclip` holds its inverse. A record of cArgs is 32
+// bytes as the cull's (count at +12, the run's first slot at +24).
+static const char* kFoliageClusterHLSL12 = R"HLSL(
+struct HeCluster   // HE::ClusterArena's record, 80 bytes
+{
+    float4 cull; float4 self; float4 parent;
+    float selfError; float parentError; uint firstIndex; uint triangles;
+    uint   section; uint miss; uint page; uint level;
+};
+struct View    { float4 planes[6]; float4 camPos; float4 lod; column_major float4x4 unclip; };   // lod: x pixels per unit at distance 1, y threshold in pixels, z nearest distance
+struct CluSlot { uint slot; uint cluFirst; uint cluCount; uint cslot0; float pscale; uint pad0; uint pad1; uint pad2; };
+struct Slot    { column_major float4x4 mvp; column_major float4x4 model; };
+StructuredBuffer<HeCluster> clusters : register(t0);
+StructuredBuffer<View>      views    : register(t1);
+StructuredBuffer<CluSlot>   js       : register(t2);
+RWByteAddressBuffer         args     : register(u0);   // the cull's records: count at +12, the run's first slot at +24
+RWStructuredBuffer<Slot>    list     : register(u1);   // the cull's slots
+RWByteAddressBuffer         cargs    : register(u2);   // 32 bytes per (view, cluster slot)
+RWStructuredBuffer<Slot>    clist    : register(u3);
+cbuffer Dims : register(b0) { uint nviews; uint slots; uint cslots; uint jobs; };
+
+float clusterErr(float3 c, float r, float e, float scale, float3 cam, float pixels, float nearest)
+{
+    if (e >= 1.0e38) return 3.0e38;   // a group never replaced (its error is FLT_MAX)
+    return e * scale / max(length(c - cam) - r * scale, nearest) * pixels;
+}
+
+[numthreads(256, 1, 1)]
+void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    const uint v = gid.y / jobs;
+    const CluSlot J = js[gid.y - v * jobs];
+    const uint a = (v * slots + J.slot) * 32u;
+    const uint pi = gid.x * 256u + tid.x;
+    if (pi >= args.Load(a + 12)) return;
+    const View vw = views[v];
+    const Slot s = list[args.Load(a + 24) + pi];
+    const float4x4 m = mul(vw.unclip, s.model);   // the plant's world matrix
+    // The plant's scale as the extract measures it: the longest column (the plant's uniform scale under the layer's parent).
+    const float scale = max(length(float3(m[0][0], m[1][0], m[2][0])), max(length(float3(m[0][1], m[1][1], m[2][1])), length(float3(m[0][2], m[1][2], m[2][2]))));
+    [loop] for (uint k = 0u; k < J.cluCount; ++k)
+    {
+        const HeCluster c = clusters[J.cluFirst + k];
+        if (clusterErr(mul(m, float4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, vw.camPos.xyz, vw.lod.x, vw.lod.z) <= vw.lod.y) continue;
+        if (c.parent.w >= 0.0
+            && clusterErr(mul(m, float4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, vw.camPos.xyz, vw.lod.x, vw.lod.z) > vw.lod.y)
+            continue;
+        const float3 cc = mul(m, float4(c.cull.xyz, 1.0)).xyz;
+        const float  cr = c.cull.w * scale + 0.5 * J.pscale;   // FoliageExtract's wind reserve, as the plant's own test
+        bool vis = true;
+        for (uint q = 0u; q < 6u && vis; ++q) vis = dot(vw.planes[q].xyz, cc) + vw.planes[q].w >= -cr;
+        if (!vis) continue;
+        const uint ca = (v * cslots + J.cslot0 + k) * 32u;
+        uint n;
+        cargs.InterlockedAdd(ca + 12, 1, n);
+        clist[cargs.Load(ca + 24) + n] = s;
+    }
+}
+)HLSL";
+
 // ─── Cluster LOD selection (gpu-driven step 24), the twin of Vulkan's cluster_select.comp ────────────────────────────────
 // One workgroup per (view, instance of a cluster bucket): the instance's box against the view's frustum, then its clusters with
 // ClusterMesh::selected's rule on the projected error; the selected triangles of each section are copied into one run of an
@@ -6959,6 +7025,11 @@ float2 main(In i) : SV_Target
                 m_clu.arena.clear();
                 m_shadowGpu.clu.tablesFor = m_cameraGpu.clu.tablesFor = ~0ull;
             }
+            if (m_fol.arena.meshes.count(id))   // the foliage's (step 34): its slots take the DAG again at the next prepare
+            {
+                m_fol.arena.clear();
+                for (FolSite12& s : m_fol.site) s.keyValid = false;
+            }
             if (m_skinClu.A.arena.meshes.count(id))   // a skeletal mesh's (step 24), the same way
             {
                 m_skinClu.A.arena.clear();
@@ -12439,6 +12510,7 @@ float2 main(In i) : SV_Target
         m_cullSigs.clear(); m_cullPSO.Reset(); m_cullRS.Reset(); m_cullFailed = false;
         m_shadowGpu = CullSite12{}; m_cameraGpu = CullSite12{};
         m_fol = FoliageGpu12{}; m_folPSO.Reset(); m_folRS.Reset(); m_folFailed = false; m_renderWorld.foliageGpuEligible.clear();
+        m_folCluPSO.Reset(); m_folCluRS.Reset(); m_folCluFailed = false;
         m_clu = ClusterArena12{}; m_cluChanged.clear(); m_skinClu = SkinClu12{};
         m_cluPSO.Reset(); m_cluRS.Reset(); m_cluDbgRS.Reset(); m_cluDbgSig.Reset(); m_cluFailed = m_cluDbgFailed = false;
         for (ComPtr<ID3D12PipelineState>& p : m_cluDbgPSO) p.Reset();
@@ -12963,14 +13035,27 @@ float2 main(In i) : SV_Target
     // instanced vertex shader when a scene needs more than ~1M plants in range.
     static constexpr int32_t  kFoliageGpuArgs = 1 << 30;   // DrawCall::gpuArgs of a slot's G-buffer / SSAO draw = this + the slot
     static constexpr uint64_t k_folEntries    = 1ull << 21; // slots (128 B each): 256 MB per site
+    // shortcut: a site's cluster runs are sized for every plant passing every cluster of its slot (a cap per cluster); over the
+    // budget the plants draw whole meshes. A count-driven allocation (a prefix sum on the GPU) would hold the real cut.
+    static constexpr uint64_t k_folCluEntries = 1ull << 20; // entries (128 B each): 128 MB per site
     struct FolStore12 { std::shared_ptr<const FoliageStore> store; GpuBuf12 pose, levels; uint64_t usedFrame = 0; };
-    struct FolSlot12  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+    struct FolSlot12
+    {
+        HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0;
+        uint32_t cluFirst = 0, cluCount = 0, cslot0 = ~0u;   // its mesh's DAG in the foliage arena; cslot0 = its first cluster slot (~0: no DAG, drawn whole)
+    };
+    struct FolCluSlot12 { uint32_t slot, cluFirst, cluCount, cslot0; float pscale; uint32_t pad[3]; };   // kFoliageClusterHLSL12's CluSlot
+    struct FolCluView12 { glm::vec4 planes[6]; glm::vec4 camPos; glm::vec4 lod; glm::mat4 unclip; };      // ... and its View
     struct FolLayer12 { uint32_t store = 0; };   // its index in `stores`
     struct FolSite12
     {
         GpuBuf12 args, out;                      // args: 32 B per (view, slot); out: k_instStride per slot of every run
         uint64_t serial = ~0ull;                 // the DrawScene that culled (one cull per site and frame)
         uint32_t views = 0;
+        std::vector<uint32_t> key;               // the inputs of the call that wrote args / out (encodeFoliageCull's memo)
+        bool keyValid = false;
+        GpuBuf12 cargs, clist;                   // the clustered slots: 32 B per (view, cluster slot), k_instStride per entry of the clusters' runs
+        std::vector<uint8_t> clustered;          // per slot: its clusters are what this call's draws take (else the slot's own record draws it whole)
         ComPtr<ID3D12Resource> readback[k_frameCount];   // HE_GPU_CULL_VERIFY: the args of the frame slot's last cull
         UINT64                 readbackCap[k_frameCount] = {};
         std::vector<uint32_t>  expect[k_frameCount];
@@ -12992,11 +13077,18 @@ float2 main(In i) : SV_Target
         std::vector<uint32_t>          mask;
         std::vector<uint64_t>          cap;
         std::vector<glm::mat4>         vp, clips;
+        std::vector<uint32_t>          keyNow;         // this call's memo key (swapped into the site's on a miss)
+        // The clustered slots (step 34): the level meshes' DAGs (indices into their own vertices, so the arena holds no vertices), and
+        // its two GPU copies, rebuilt whole when a mesh joins.
+        HE::ClusterArena               arena;
+        GpuBuf12                       cib, ccb;       // the arena's indices (an index buffer) and records
+        uint32_t                       cslots = 0;     // cluster slots of this frame's slots, the sum of their DAGs' clusters
+        std::vector<FolCluSlot12>      cjs;            // scratch: the slots a call clusters
         std::vector<int>               shadowViewOf;   // per shadow view: its index among the foliage cull's views, -1 = none
     } m_fol;
-    ComPtr<ID3D12RootSignature> m_folRS;
-    ComPtr<ID3D12PipelineState> m_folPSO;
-    bool                        m_folFailed = false;
+    ComPtr<ID3D12RootSignature> m_folRS, m_folCluRS;
+    ComPtr<ID3D12PipelineState> m_folPSO, m_folCluPSO;
+    bool                        m_folFailed = false, m_folCluFailed = false;
 
     bool ensureFoliageCull()
     {
@@ -13035,6 +13127,47 @@ float2 main(In i) : SV_Target
         m_folRS.Reset();
         HE_LOG_ERROR(RHI, "D3D12Renderer: the foliage cull pipeline failed, foliage stays on the clusters: %s",
                      err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+        return false;
+    }
+
+    // kFoliageClusterHLSL12's pipeline (step 34); without it every slot draws its whole mesh.
+    bool ensureFoliageClusters()
+    {
+        if (m_folCluPSO) return true;
+        if (m_folCluFailed || !device) return false;
+        HE_PROFILE_SCOPE_N("D3D12::FoliageClusterInit");
+        D3D12_ROOT_PARAMETER pr[8]{};
+        for (UINT i = 0; i < 3; ++i)   // t0 clusters, t1 views, t2 cluster slots
+        {
+            pr[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            pr[i].Descriptor    = { i, 0 };
+        }
+        for (UINT i = 0; i < 4; ++i)   // u0 the cull's args, u1 its slots, u2 cargs, u3 clist
+        {
+            pr[3 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            pr[3 + i].Descriptor    = { i, 0 };
+        }
+        pr[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0 {views, slots, cslots, cluster slots}
+        pr[7].Constants     = { 0, 0, 4 };
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = 8; rsd.pParameters = pr;
+        ComPtr<ID3DBlob> cs, sig, err;
+        bool ok = SUCCEEDED(timedD3DCompile(kFoliageClusterHLSL12, strlen(kFoliageClusterHLSL12), "foliagecluster", nullptr, nullptr, "main", "cs_5_0",
+                                            startupCompileFlags(), 0, &cs, &err))
+               && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+               && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_folCluRS)));
+        if (ok)
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+            cd.pRootSignature = m_folCluRS.Get();
+            cd.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+            ok = SUCCEEDED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&m_folCluPSO)));
+        }
+        if (ok) return true;
+        m_folCluFailed = true;
+        m_folCluRS.Reset();
+        HE_LOG_WARN(RHI, "D3D12Renderer: the foliage cluster pipeline failed, plants draw whole meshes: %s",
+                    err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
         return false;
     }
 
@@ -13101,7 +13234,11 @@ float2 main(In i) : SV_Target
         F.active = false;
         for (FolSite12& s : F.site) s.views = 0;
         F.slots.clear(); F.layers.clear(); F.cull.clear(); F.draws.clear();
+        F.cslots = 0;
         ++F.frame;
+        // HE_FOLIAGE_DAG=0: every level mesh draws whole (the A/B of a picture against the clusters).
+        static const bool folDag = !(std::getenv("HE_FOLIAGE_DAG") && std::getenv("HE_FOLIAGE_DAG")[0] == '0');
+        const bool cluOk = folDag && m_cluWanted && m_cluSceneH > 0 && !m_folCluFailed;
         const bool can = m_renderWorld.foliageGpuWanted;
         std::unordered_set<const FoliageStore*>& eligible = m_renderWorld.foliageGpuEligible;
         // Only stores this walk reported stay eligible: a re-scattered or deleted layer's old address may come back for another.
@@ -13174,6 +13311,17 @@ float2 main(In i) : SV_Target
                 s.mesh = rec.mesh[k]; s.material = rec.material[k];
                 s.layer = static_cast<uint32_t>(F.layers.size());
                 s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex(); s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
+                // An opaque level mesh with a DAG draws its clusters; a cut-out one keeps its whole mesh (a coarser cut would thin the
+                // leaves, as Vulkan's). The DAG must be the drawn mesh's: its indices are for the asset's own vertices.
+                if (cluOk)
+                    if (const StaticMeshAsset* ma = cm->getStaticMesh(s.mesh); ma && !ma->clusters.empty())
+                        if (const MaterialAsset* mat = cm->getMaterial(s.material); !mat || mat->blendMode == 0)
+                            if (const HE::ClusterArena::Mesh* am = F.arena.ensureOwnVertices(s.mesh, ma);
+                                am && am->sourceVertices == ma->vertices.size() / 3 && ensureFoliageClusters())
+                            {
+                                s.cluFirst = am->clusterFirst; s.cluCount = am->clusterCount; s.cslot0 = F.cslots;
+                                F.cslots += am->clusterCount;
+                            }
                 // The G-buffer's and the SSAO pre-pass's draw of this slot; the pass binds the material, the slot is the plants.
                 DrawCall d;
                 d.meshAssetId = s.mesh; d.materialAssetId = s.material;
@@ -13211,8 +13359,117 @@ float2 main(In i) : SV_Target
         if (!loggedOnce)
         {
             loggedOnce = true;
-            HE_LOG_INFO(RHI, "D3D12Renderer: foliage on the GPU (%zu layers, %zu slots)", F.layers.size(), F.slots.size());
+            HE_LOG_INFO(RHI, "D3D12Renderer: foliage on the GPU (%zu layers, %zu slots, %u cluster slots)", F.layers.size(), F.slots.size(), F.cslots);
         }
+    }
+
+    // The clustered slots' cut (step 34), right after the cull's dispatches: kFoliageClusterHLSL12 over every plant the cull appended to
+    // a slot with a DAG, the cluster runs' records (32 B per (view, cluster slot), the cull's format) built here from the arena's own
+    // records. A slot this does not reach (no pipeline, over budget) keeps its whole-mesh record, which the draws use then.
+    void encodeFoliageClusters(ID3D12GraphicsCommandList* cl, FolSite12& S, uint32_t V, uint32_t SL)
+    {
+        FoliageGpu12& F = m_fol;
+        S.clustered.clear();
+        F.cjs.clear();
+        if (F.cslots == 0 || !m_folCluPSO || F.arena.records.empty()) return;
+        for (uint32_t s = 0; s < SL; ++s)
+        {
+            const FolSlot12& sl = F.slots[s];
+            if (sl.cslot0 != ~0u) F.cjs.push_back({ s, sl.cluFirst, sl.cluCount, sl.cslot0, std::max(F.cull[sl.layer].pscale, 0.0f), {} });
+        }
+        if (F.cjs.empty() || F.cjs.size() * V > 65535) return;   // the dispatch's y dimension
+        HE_PROFILE_SCOPE_N("D3D12::FoliageCluster");
+        // A plant can pass every cluster of its slot's DAG, so a (view, slot)'s cap bounds each of its cluster runs.
+        uint64_t entries = 0;
+        for (uint32_t v = 0; v < V; ++v)
+            for (const FolCluSlot12& j : F.cjs) entries += F.cap[size_t(v) * SL + j.slot] * j.cluCount;
+        if (entries > k_folCluEntries)
+        {
+            static bool told = false;
+            if (!told) HE_LOG_WARN(RHI, "D3D12Renderer: the foliage clusters need %llu entries (budget %llu), the plants draw whole meshes",
+                                   static_cast<unsigned long long>(entries), static_cast<unsigned long long>(k_folCluEntries));
+            told = true;
+            return;
+        }
+        if (F.arena.dirty)   // whole, when a mesh has joined
+        {
+            if (!uploadWhole(cl, F.cib, F.arena.indices.data(), F.arena.indices.size() * 4, D3D12_RESOURCE_STATE_INDEX_BUFFER)
+                || !uploadWhole(cl, F.ccb, F.arena.records.data(), F.arena.records.size(), k_sceneRest))
+                return;
+            F.arena.dirty = false;
+        }
+        const UINT64 argsB = UINT64(V) * F.cslots * k_cullRecord, listB = std::max<UINT64>(entries * k_instStride, 4096),
+                     viewsB = UINT64(V) * sizeof(FolCluView12), jsB = F.cjs.size() * sizeof(FolCluSlot12);
+        if (!S.cargs.res || S.cargs.cap < argsB)
+            if (!replaceBuffer(cl, S.cargs, std::max<UINT64>(argsB + argsB / 2, 4096), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, false,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+                return;
+        if (!S.clist.res || S.clist.cap < listB)
+            if (!replaceBuffer(cl, S.clist, std::max<UINT64>(listB + listB / 2, 4096), k_sceneRest | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, false,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+                return;
+        ID3D12Resource* stage = nullptr; UINT64 off = 0;
+        uint8_t* dst = stageAlloc(argsB + viewsB + jsB, stage, off);
+        if (!dst) return;
+        uint32_t* a = reinterpret_cast<uint32_t*>(dst);
+        FolCluView12* vw = reinterpret_cast<FolCluView12*>(dst + argsB);
+        FolCluSlot12* js = reinterpret_cast<FolCluSlot12*>(dst + argsB + viewsB);
+        std::memcpy(js, F.cjs.data(), size_t(jsB));
+        const D3D12_GPU_VIRTUAL_ADDRESS listVA = S.clist.res->GetGPUVirtualAddress();
+        const uint8_t* rec = F.arena.records.data();
+        uint64_t prefix = 0, maxCap = 0;
+        for (uint32_t v = 0; v < V; ++v)
+            for (const FolCluSlot12& j : F.cjs)
+            {
+                const uint64_t cap = F.cap[size_t(v) * SL + j.slot];
+                maxCap = std::max(maxCap, cap);
+                for (uint32_t k = 0; k < j.cluCount; ++k)
+                {
+                    const uint32_t* c = reinterpret_cast<const uint32_t*>(rec + size_t(j.cluFirst + k) * HE::ClusterArena::kRecordBytes);
+                    uint32_t* x = a + (size_t(v) * F.cslots + j.cslot0 + k) * (k_cullRecord / 4);
+                    const UINT64 va = listVA + prefix * k_instStride;
+                    x[0] = static_cast<uint32_t>(va); x[1] = static_cast<uint32_t>(va >> 32);
+                    x[2] = c[15] * 3; x[3] = 0; x[4] = c[14]; x[5] = static_cast<uint32_t>(F.slots[j.slot].baseVertex);   // words 14, 15: firstIndex, triangles
+                    x[6] = static_cast<uint32_t>(prefix); x[7] = 0;
+                    prefix += cap;
+                }
+            }
+        const glm::vec3 cam = m_renderWorld.camera.position;
+        for (uint32_t v = 0; v < V; ++v)
+        {
+            for (int p = 0; p < 6; ++p) vw[v].planes[p] = F.fr[v].planes[p];
+            vw[v].camPos = glm::vec4(cam, 0.0f);
+            vw[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH), m_cluErrPx, 1e-3f, 0.0f);   // the select's metric
+            vw[v].unclip = glm::inverse(F.clips[size_t(v) * 2 + 1]);
+        }
+        toState(cl, S.cargs, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(S.cargs.res.Get(), 0, stage, off, argsB);
+        toState(cl, S.cargs, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        toState(cl, S.clist, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        // The cull's args and slots were written by UAV; they are read here (the plant counts and runs) in place.
+        D3D12_RESOURCE_BARRIER ub[2]{};
+        ub[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub[0].UAV.pResource = S.args.res.Get();
+        ub[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub[1].UAV.pResource = S.out.res.Get();
+        cl->ResourceBarrier(2, ub);
+        const D3D12_GPU_VIRTUAL_ADDRESS sva = stage->GetGPUVirtualAddress() + off;
+        cl->SetComputeRootSignature(m_folCluRS.Get());
+        cl->SetPipelineState(m_folCluPSO.Get());
+        cl->SetComputeRootShaderResourceView(0, F.ccb.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(1, sva + argsB);
+        cl->SetComputeRootShaderResourceView(2, sva + argsB + viewsB);
+        cl->SetComputeRootUnorderedAccessView(3, S.args.res->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(4, S.out.res->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(5, S.cargs.res->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(6, listVA);
+        const uint32_t dims[4] = { V, SL, F.cslots, static_cast<uint32_t>(F.cjs.size()) };
+        cl->SetComputeRoot32BitConstants(7, 4, dims, 0);
+        // shortcut: the groups cover the largest cap, a group past a (view, slot)'s real count returns at once; an indirect dispatch off
+        // the counts would drop them, worth it when a scene's plant caps dwarf its counts.
+        cl->Dispatch(static_cast<UINT>((maxCap + 255) / 256), V * static_cast<UINT>(F.cjs.size()), 1);
+        toState(cl, S.cargs, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        toState(cl, S.clist, k_sceneRest | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        S.clustered.assign(SL, 0);
+        for (const FolCluSlot12& j : F.cjs) S.clustered[j.slot] = 1;
     }
 
     // One cull for `F.vp` / `F.clips` (a site's views): the planner's masks and caps, the tables and the args template through the
@@ -13254,6 +13511,54 @@ float2 main(In i) : SV_Target
                 }
                 S.readback[fi]->Unmap(0, nullptr);
             }
+        }
+        // A call whose inputs equal the site's last (a standing camera: the extract hands over the same jobs) leaves that call's args and
+        // slots as they are: nothing is planned, uploaded or dispatched. The level bytes (hysteresis) are at their fixed point after one
+        // run (choose(choose(x)) == choose(x)), so the skipped run would not move them either. HE_FOLIAGE_CULL_MEMO=0 and
+        // HE_GPU_CULL_VERIFY=1 run every call.
+        static const bool memoOn = !(std::getenv("HE_FOLIAGE_CULL_MEMO") && std::getenv("HE_FOLIAGE_CULL_MEMO")[0] == '0');
+        const bool memo = memoOn && !cullVerify();
+        std::vector<uint32_t>& key = F.keyNow;
+        if (memo)
+        {
+            HE_PROFILE_SCOPE_N("D3D12::FoliageCullKey");
+            key.clear();
+            const auto words = [&key](const void* p, size_t n) {   // n 32-bit words
+                const size_t at = key.size();
+                key.resize(at + n);
+                std::memcpy(key.data() + at, p, n * 4);
+            };
+            const uint64_t head[5] = { V | uint64_t(SL) << 8 | uint64_t(shadow) << 40, reinterpret_cast<uintptr_t>(S.args.res.Get()), S.args.cap,
+                                       reinterpret_cast<uintptr_t>(S.out.res.Get()), S.out.cap };
+            words(head, 10);
+            words(F.vp.data(), size_t(V) * 16);
+            words(F.clips.data(), size_t(V) * 32);
+            for (const FolSlot12& sl : F.slots)
+            {
+                const uint32_t g[6] = { sl.indexCount, sl.firstIndex, static_cast<uint32_t>(sl.baseVertex), sl.cluFirst, sl.cluCount, sl.cslot0 };
+                words(g, 6);
+            }
+            // The clustered slots' inputs: the arena (a re-decoded mesh gets a new generation), its GPU copies, the camera's metric.
+            const uint64_t clu[8] = { F.arena.generation, F.arena.records.size(), F.arena.indices.size(), reinterpret_cast<uintptr_t>(F.cib.res.Get()),
+                                      reinterpret_cast<uintptr_t>(F.ccb.res.Get()), reinterpret_cast<uintptr_t>(S.cargs.res.Get()),
+                                      reinterpret_cast<uintptr_t>(S.clist.res.Get()), S.clist.cap };
+            words(clu, 16);
+            const float metric[6] = { m_renderWorld.camera.position.x, m_renderWorld.camera.position.y, m_renderWorld.camera.position.z,
+                                      m_renderWorld.camera.projection[1][1], m_cluErrPx, static_cast<float>(m_cluSceneH) };
+            words(metric, 6);
+            for (const FolLayer12& L : F.layers)
+            {
+                const uint64_t b[2] = { reinterpret_cast<uintptr_t>(F.stores[L.store].pose.res.Get()), reinterpret_cast<uintptr_t>(F.stores[L.store].levels.res.Get()) };
+                words(b, 4);
+            }
+            HE::foliageCullKey(F.cull, key);
+            if (S.keyValid && key == S.key)
+            {
+                S.serial = drawSceneSerial;
+                S.views  = V;
+                return true;
+            }
+            S.keyValid = false;
         }
         // Per job the views its box meets, per (view, slot) the most it can append; the runs of the slots follow from the caps.
         F.fr.clear();
@@ -13364,10 +13669,12 @@ float2 main(In i) : SV_Target
             ub.push_back(b);
         }
         if (!ub.empty()) cl->ResourceBarrier(static_cast<UINT>(ub.size()), ub.data());
+        encodeFoliageClusters(cl, S, V, SL);
         toState(cl, S.args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);   // the transitions make the writes visible to the draws
         toState(cl, S.out, k_sceneRest | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
         S.serial = drawSceneSerial;
         S.views  = V;
+        if (memo) { S.key.swap(key); S.keyValid = true; }
         if (cullVerify())
         {
             if (!S.readback[fi] || S.readbackCap[fi] < argsB)
@@ -13424,7 +13731,33 @@ float2 main(In i) : SV_Target
         ID3D12CommandSignature* sig = cullSignature(rs, srvParam);
         if (!sig || view >= S.views) return;
         bindCullPool(cl);
-        cl->ExecuteIndirect(sig, count, S.args.res.Get(), (UINT64(view) * F.slots.size() + first) * k_cullRecord, nullptr, 0);
+        const uint32_t SL = static_cast<uint32_t>(F.slots.size());
+        const auto plain = [&](uint32_t from, uint32_t to)
+        {
+            if (to > from) cl->ExecuteIndirect(sig, to - from, S.args.res.Get(), (UINT64(view) * SL + from) * k_cullRecord, nullptr, 0);
+        };
+        if (S.clustered.size() != SL)   // no slot with a cut: one call for the run
+        {
+            plain(first, first + count);
+            return;
+        }
+        // A clustered slot's whole-mesh record stays out: its clusters' runs draw instead, from the arena's index buffer.
+        const D3D12_INDEX_BUFFER_VIEW cibv{ F.cib.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cib.cap), DXGI_FORMAT_R32_UINT };
+        uint32_t from = first;
+        bool poolIB = true;
+        for (uint32_t s = first; s < first + count; ++s)
+        {
+            if (!S.clustered[s]) continue;
+            if (!poolIB && s > from) { bindCullPool(cl); poolIB = true; }
+            plain(from, s);
+            from = s + 1;
+            const FolSlot12& sl = F.slots[s];
+            cl->IASetIndexBuffer(&cibv);
+            poolIB = false;
+            cl->ExecuteIndirect(sig, sl.cluCount, S.cargs.res.Get(), (UINT64(view) * F.cslots + sl.cslot0) * k_cullRecord, nullptr, 0);
+        }
+        if (!poolIB && first + count > from) bindCullPool(cl);
+        plain(from, first + count);
     }
     // One slot of the camera's view 0 for the G-buffer's material twin: the pool's buffers, the run of slots as the per-instance
     // vertex buffer at binding 1, the record's own startInstance placing it (D3D adds it to per-instance vertex reads).
@@ -13435,6 +13768,16 @@ float2 main(In i) : SV_Target
         if (S.views == 0 || slot >= F.slots.size() || !ensureSkinCutSignature()) return;
         bindCullPool(cl);
         const D3D12_VERTEX_BUFFER_VIEW ivb{ S.out.res->GetGPUVirtualAddress(), static_cast<UINT>(S.out.cap), k_instStride };
+        if (S.clustered.size() == F.slots.size() && S.clustered[slot])   // its clusters' runs: the run list as the per-instance buffer
+        {
+            const FolSlot12& sl = F.slots[slot];
+            const D3D12_VERTEX_BUFFER_VIEW cvb{ S.clist.res->GetGPUVirtualAddress(), static_cast<UINT>(S.clist.cap), k_instStride };
+            const D3D12_INDEX_BUFFER_VIEW  cibv{ F.cib.res->GetGPUVirtualAddress(), static_cast<UINT>(F.cib.cap), DXGI_FORMAT_R32_UINT };
+            cl->IASetVertexBuffers(1, 1, &cvb);
+            cl->IASetIndexBuffer(&cibv);
+            cl->ExecuteIndirect(m_skinClu.sig.Get(), sl.cluCount, S.cargs.res.Get(), UINT64(sl.cslot0) * k_cullRecord + 8, nullptr, 0);   // view 0
+            return;
+        }
         cl->IASetVertexBuffers(1, 1, &ivb);
         cl->ExecuteIndirect(m_skinClu.sig.Get(), 1, S.args.res.Get(), UINT64(slot) * k_cullRecord + 8, nullptr, 0);
     }
@@ -16618,6 +16961,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     const bool groundNeedsPass = p.landscapeFrameLive && p.m_matReady && p.m_lsMatRootSig && m_contentManager
                               && p.landscapeFrame.materialId != HE::UUID{};
     // Step 25: the GPU foliage's layers and the camera's cull of them. A world of plants alone has no objects, but passes to run.
+    // (The cluster LOD's switch and metric are set here, ahead of the foliage: its slots take a DAG by them; planCameraGpu reads them below.)
+    p.m_cluWanted = ClusterLodWanted(); p.m_cluErrPx = ClusterErrorPx(); p.m_cluSceneH = height;
     p.prepareFoliageGpu(cl, m_contentManager);
     if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !p.m_fol.active) { drawLandscape(); return; }
 
@@ -16649,7 +16994,6 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // in the scene / G-buffer and SSAO pre-passes; the CPU then culls past the prefix and only what no bucket takes.
     // Step 24: the cluster LOD rides the camera route (a frame that route does not take keeps the asset levels: LODSystem drops them
     // only for the meshes whose DAG this frame draws; HE::clusterLodActive is read at its next update).
-    p.m_cluWanted = ClusterLodWanted(); p.m_cluErrPx = ClusterErrorPx(); p.m_cluSceneH = height;
     p.m_cluDebug  = m_viewMode == HE::ViewMode::Clusters ? 1 : m_viewMode == HE::ViewMode::ClusterLod ? 2 : 0;
     const bool camGpu = p.planCameraGpu(cl, m_contentManager, GpuCullWanted(), m_renderPath == HE::RenderPath::Deferred, viewProjClean);
     HE::clusterLodActive().store(camGpu && p.m_cluWanted && !p.m_cluFailed, std::memory_order_relaxed);

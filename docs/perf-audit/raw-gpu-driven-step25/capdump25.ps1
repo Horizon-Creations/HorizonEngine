@@ -10,9 +10,10 @@ param(
     [string]$Editor = "F:\hw384t\deploy\Editor\HorizonEditor.exe",
     [string[]]$Env = @(),
     [switch]$DebugLayer,
-    [int]$Frames = 40
+    [int]$Frames = 40,
+    [string]$OutDir = ""   # where img\ and raw\ go (a later step's evidence folder); default: beside this script
 )
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$here = if ($OutDir) { $OutDir } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $img = Join-Path $here "img"; $raw = Join-Path $here "raw"
 New-Item -ItemType Directory -Force $img, $raw | Out-Null
 $cfg = "F:\hw384t\scratch25\cfg"

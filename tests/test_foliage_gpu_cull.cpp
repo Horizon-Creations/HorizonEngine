@@ -1,6 +1,9 @@
 #include "doctest.h"
 #include <HorizonRendering/FoliageGpuCull.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <functional>
+#include <string>
+#include <vector>
 
 // GPU-driven step 25: the CPU half of the D3D12 foliage cull (the kernel and the buffers are the renderer's).
 
@@ -54,6 +57,54 @@ TEST_CASE("planFoliageCull: the views a job's box meets and what a slot can get"
 	HE::planFoliageCull({ &f.layer, 1 }, views, 4, /*shadow=*/true, mask, cap);
 	CHECK(mask[0] == 1u);
 	CHECK(mask[2] == 0u);   // a job that does not cast is in no shadow view
+}
+
+TEST_CASE("foliageCullKey: equal for the same jobs, different for anything the planner or the tables read")
+{
+	Field f;
+	FoliageGpuJob j; j.first = 0; j.count = 2; j.level = -1; j.levelMask = 0b11; j.keep[0] = 2; j.keep[1] = 2; j.bounds = boxAt({ 0, 0, -20 });
+	f.rec.jobs = { j, j };
+	f.rec.jobs[1].first = 2;
+	auto keyOf = [&] { std::vector<uint32_t> w{ 7u }; HE::foliageCullKey({ &f.layer, 1 }, w); return w; };
+
+	const std::vector<uint32_t> base = keyOf();
+	CHECK(base.front() == 7u);   // the backend's words stay in front
+	CHECK(keyOf() == base);
+	FoliageGpuLayer copy = f.rec;   // the extract hands over a rebuilt record with the same content on a standing camera
+	f.layer.rec = &copy;
+	CHECK(keyOf() == base);
+
+	// Every field in turn: a key that missed one would keep a stale cull when only that field moved.
+	const std::vector<std::pair<const char*, std::function<void()>>> edits = {
+		{ "job first",       [&] { copy.jobs[1].first = 3; } },
+		{ "job count",       [&] { copy.jobs[1].count = 1; } },
+		{ "job level",       [&] { copy.jobs[1].level = 1; } },
+		{ "job levelMask",   [&] { copy.jobs[1].levelMask = 1; } },
+		{ "job castsShadow", [&] { copy.jobs[1].castsShadow = true; } },
+		{ "job had",         [&] { copy.jobs[1].had = 1; } },
+		{ "job bounds",      [&] { copy.jobs[1].bounds.max.y += 1.0f; } },
+		{ "job keep",        [&] { copy.jobs[1].keep[1] = 1; } },
+		{ "job added",       [&] { copy.jobs.push_back(j); } },
+		{ "layer slot0",     [&] { f.layer.slot0 = 0; } },
+		{ "layer pscale",    [&] { f.layer.pscale = 2.0f; } },
+		{ "layer sphere",    [&] { f.layer.sph[1].w = 3.0f; } },
+		{ "parent",          [&] { copy.parent[3].x = 1.0f; } },
+		{ "camera",          [&] { copy.camera.z = 1.0f; } },
+		{ "draw distance",   [&] { copy.drawDistanceSq = 1.0f; } },
+		{ "refScale",        [&] { copy.refScale = 2.0f; } },
+		{ "parentYScale",    [&] { copy.parentYScale = 2.0f; } },
+		{ "hysteresis",      [&] { copy.hysteresis = 1.0f; } },
+		{ "levels",          [&] { copy.levels = 1; } },
+		{ "level start",     [&] { copy.from[1] = 60.0f; } },
+	};
+	for (const auto& [what, edit] : edits)
+	{
+		copy = f.rec; f.layer = HE::FoliageCullLayer{ &copy, 2, 1.0f, {} };
+		for (glm::vec4& s : f.layer.sph) s = glm::vec4(0, 0, 0, 1.0f);
+		REQUIRE(keyOf() == base);   // the baseline again before each edit
+		edit();
+		CHECK_MESSAGE(keyOf() != base, (std::string("a change of the ") + what + " is not in the key"));
+	}
 }
 
 TEST_CASE("expectFoliageCounts: the straddler's level, thinning and the plant's own sphere")

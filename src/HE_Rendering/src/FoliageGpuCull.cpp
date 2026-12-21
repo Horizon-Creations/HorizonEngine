@@ -1,6 +1,7 @@
 #include "HorizonRendering/FoliageGpuCull.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace HE
 {
@@ -28,6 +29,39 @@ void planFoliageCull(std::span<const FoliageCullLayer> layers, std::span<const F
 				else for (int k = 0; k < FoliageGpuLayer::kLevels; ++k) if (j.levelMask & (1u << k)) c[k] += j.keep[k];
 			}
 		}
+}
+
+void foliageCullKey(std::span<const FoliageCullLayer> layers, std::vector<uint32_t>& words)
+{
+	constexpr size_t kLayerWords = 2 + 4 * FoliageGpuLayer::kLevels + 16 + 3 + 4 + 1 + FoliageGpuLayer::kLevels + 1;
+	constexpr size_t kJobWords   = 3 + 6 + FoliageGpuLayer::kLevels;
+	size_t n = words.size();
+	size_t total = n;
+	for (const FoliageCullLayer& L : layers) total += kLayerWords + L.rec->jobs.size() * kJobWords;
+	words.resize(total);   // one growth, then plain stores: this runs for every call, hit or miss
+	uint32_t* w = words.data() + n;
+	auto put = [&w](const float* f, size_t count) { std::memcpy(w, f, count * sizeof(float)); w += count; };
+	for (const FoliageCullLayer& L : layers)
+	{
+		const FoliageGpuLayer& r = *L.rec;
+		*w++ = L.slot0;
+		put(&L.pscale, 1);
+		put(&L.sph[0].x, 4 * FoliageGpuLayer::kLevels);
+		put(&r.parent[0].x, 16);
+		put(&r.camera.x, 3);
+		const float lod[4] = { r.drawDistanceSq, r.refScale, r.parentYScale, r.hysteresis };
+		put(lod, 4);
+		*w++ = static_cast<uint32_t>(r.levels);
+		put(r.from, FoliageGpuLayer::kLevels);
+		*w++ = static_cast<uint32_t>(r.jobs.size());
+		for (const FoliageGpuJob& j : r.jobs)
+		{
+			*w++ = j.first; *w++ = j.count;
+			*w++ = static_cast<uint8_t>(j.level) | uint32_t(j.levelMask) << 8 | uint32_t(j.castsShadow) << 16 | uint32_t(j.had) << 24;
+			put(&j.bounds.min.x, 3); put(&j.bounds.max.x, 3);
+			std::memcpy(w, j.keep, sizeof(j.keep)); w += FoliageGpuLayer::kLevels;
+		}
+	}
 }
 
 void expectFoliageCounts(std::span<const FoliageCullLayer> layers, std::span<const Frustum> views, std::span<const uint32_t> mask,

@@ -155,6 +155,7 @@ HLSL_PROFILE_OVERRIDE = {
     ("kInstCullHLSL12", "main"): "cs_5_0",  # D3D12Renderer.cpp: timedD3DCompile(kInstCullHLSL12, ..., "main", "cs_5_0")
     ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
     ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
+    ("kFoliageClusterHLSL12", "main"): "cs_5_0",  # the foliage clusters' cut (gpu-driven step 34), compiled the same way
 }
 
 GLSL_STAGE_BY_SUFFIX = [("VS", "vert"), ("FS", "frag"), ("CS", "comp")]

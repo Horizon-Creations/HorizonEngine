@@ -3,7 +3,7 @@ import numpy as np
 from PIL import Image
 # usage: py -3 diffppm.py <labelA>:<labelB> ...   labels are img\D3D12-a-<case>-c<cache><tag>-img-r<rep>.ppm without the extension
 import os
-here = os.path.dirname(os.path.abspath(__file__))
+here = os.environ.get("DIFF_DIR") or os.path.dirname(os.path.abspath(__file__))   # DIFF_DIR: another step's evidence folder (img\ in it)
 def load(l):
     return np.asarray(Image.open(os.path.join(here, "img", l + ".ppm")).convert("RGB"), dtype=np.int16)
 for pair in sys.argv[1:]:

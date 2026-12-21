@@ -4,7 +4,7 @@ from PIL import Image
 # usage: py -3 diff25.py a:b ...   labels in img\<label>.bmp; compares below the animated sky band (rows >= H/4):
 # px over 2 / 8 / 32, the largest difference, and with --png the diff image of the first pair.
 import os
-here = os.path.dirname(os.path.abspath(__file__))
+here = os.environ.get("DIFF_DIR") or os.path.dirname(os.path.abspath(__file__))   # DIFF_DIR: another step's evidence folder (img\ in it)
 def load(l):
     return np.asarray(Image.open(os.path.join(here, "img", l + ".bmp")).convert("RGB"), dtype=np.int16)
 for pair in [p for p in sys.argv[1:] if not p.startswith("--")]:
