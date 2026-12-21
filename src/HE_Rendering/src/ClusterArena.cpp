@@ -4,6 +4,7 @@
 #include "ContentManager/Assets.h"
 #include "ContentManager/ClusterMesh.h"
 #include "Diagnostics/Logger.h"
+#include <Diagnostics/Profiler.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -244,7 +245,10 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 		}
 	// Grow the pool by a large step (the backend then uploads it whole, so that stays rare), within the budget unless forced.
 	const size_t unit = indexPool ? 4 : 32, have = indexPool ? indices.size() : verts.size() / 8;
-	const size_t step = std::max<size_t>({ count, have / 2, (size_t(4) << 20) / unit });
+	size_t step = std::max<size_t>({ count, have / 2, (size_t(4) << 20) / unit });
+	// Inside the reserve of appendStreamed a growth stays a resize in place: no larger step than the reserve holds.
+	const size_t room = indexPool ? indices.capacity() - indices.size() : (verts.capacity() - verts.size()) / 8;
+	if (room >= count) step = std::min(step, room);
 	size_t grow = step;
 	if (poolBytes() + grow * unit > stream.budgetBytes)
 	{
@@ -252,7 +256,10 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 		if (left < count && !force) return false;
 		grow = count;   // near the budget (both pools share it) or forced (the roots, past it): what is needed only
 	}
-	if (indexPool) indices.resize(have + grow, 0u); else verts.resize((have + grow) * 8, 0.0f);
+	{
+		HE_PROFILE_SCOPE_N("ClusterArena::Grow");   // a reallocation copies the whole pool
+		if (indexPool) indices.resize(have + grow, 0u); else verts.resize((have + grow) * 8, 0.0f);
+	}
 	release(fl, { static_cast<uint32_t>(have), static_cast<uint32_t>(grow) });
 	dirty = true;
 	return alloc(indexPool, count, false, first) || (force && alloc(indexPool, count, true, first));
@@ -265,6 +272,18 @@ void ClusterArena::appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr
 	m.clusterFirst = static_cast<uint32_t>(records.size() / kRecordBytes);
 	m.clusterCount = static_cast<uint32_t>(dag.clusters.size());
 	m_dags.push_back({ dagp, m.clusterFirst, id });
+	// The pools reach the DAGs' whole size when every page is resident. Capacity only, so what stays paged out is never touched
+	// (the working set keeps the saving), but a page load's growth no longer reallocates and copies the pool on the main thread.
+	{
+		for (const ClusterMesh::Cluster& c : dag.clusters) { m_wholeVerts += size_t(c.vertexCount) * 8; m_wholeIndices += size_t(c.triangleCount) * 3; }
+		const size_t cap = stream.budgetBytes / 4;   // each pool in 4-byte units, as alloc's budget
+		auto reserveFor = [cap](auto& pool, size_t want) {
+			want = std::min(want, cap);
+			if (want > pool.capacity()) pool.reserve(std::max(want, pool.capacity() + pool.capacity() / 2));
+		};
+		reserveFor(verts, m_wholeVerts);
+		reserveFor(indices, m_wholeIndices);
+	}
 	m_pages.resize(m_pages.size() + dag.pages.size());
 	for (uint32_t p = 0; p < dag.pages.size(); ++p) { m_pages[pageBase + p].mesh = meshIndex; m_pages[pageBase + p].local = p; }
 	for (uint32_t k = 0; k < dag.clusters.size(); ++k)

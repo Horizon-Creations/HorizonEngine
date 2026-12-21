@@ -117,6 +117,7 @@ private:
 	std::vector<Range> m_freeVerts, m_freeIndices;
 	std::vector<DelayedFree> m_delayed;
 	uint64_t m_frame = 0;
+	size_t m_wholeVerts = 0, m_wholeIndices = 0;   // what every appended DAG's pages hold together (floats / indices): the pools' reserve
 	void appendStreamed(const UUID& id, Mesh& m, const std::shared_ptr<ClusterMesh>& dag);
 	bool bytesReady(uint32_t page);   // its page and its closure's bytes are here; asks for the missing ones
 	void drainArrivals();
