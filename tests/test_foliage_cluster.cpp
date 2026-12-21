@@ -37,6 +37,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -1519,4 +1520,39 @@ TEST_CASE("GPU foliage records: one per layer and frame, and their jobs pick exa
 		for (size_t i = 0; i < got.size(); ++i) worst = std::max(worst, glm::length(got[i] - want[i]));
 		CHECK(worst <= 1.0e-3f);
 	}
+}
+
+// Step 25's extract-cost witness, skipped by default (run: HE_FOLIAGE_MEMO=0 he_tests -ns --source-file=*test_foliage_cluster.cpp
+// -tc="*extract cost*"; with the replay on a standing camera reads ~0 on both sides). The whole extract of a 500k-plant field
+// (two LOD levels, a camera inside it): clusters on the CPU against a layer the backend made eligible (jobs only).
+TEST_CASE("GPU foliage records: extract cost of a 500k field, clusters against jobs" * doctest::skip())
+{
+	Field f(1000.0f, 0.5f, 1.0e6f);
+	FoliageLod mid;  mid.distance = 60.0f;  mid.density = 0.5f;
+	FoliageLod far;  far.distance = 150.0f; far.density = 0.25f;
+	f.fol().layers[0].lods.push_back(mid);
+	f.fol().layers[0].lods.push_back(far);
+	const EditorCameraOverride cam = camAt(glm::vec3(0.0f, 40.0f, -120.0f), glm::vec3(0.0f, 0.0f, 0.0f));
+	ClusterMode mode(HE::FoliageMode::Clusters);
+	RenderExtractor ex;
+	ex.setContentManager(&f.cm);
+	auto median = [&](bool eligible)
+	{
+		RenderWorld rw;
+		rw.foliageGpuWanted = true;
+		ex.extract(f.world, rw, 16.0f / 9.0f, &cam);
+		if (eligible) rw.foliageGpuEligible.insert(rw.foliageGpu[0].store.get());
+		std::vector<double> ms;
+		for (int i = 0; i < 40; ++i)
+		{
+			const auto t0 = std::chrono::steady_clock::now();
+			ex.extract(f.world, rw, 16.0f / 9.0f, &cam);
+			ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
+		std::sort(ms.begin(), ms.end());
+		return ms[ms.size() / 2];
+	};
+	const double clusters = median(false), jobs = median(true);
+	std::printf("BENCH extract of the field: clusters %.3f ms, GPU jobs %.3f ms\n", clusters, jobs);
+	CHECK(jobs < clusters);
 }
