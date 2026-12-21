@@ -983,3 +983,30 @@ TEST_CASE("ClusterTables: past the list budget a mesh drawn once keeps its room;
 	CHECK(t.slotCap[t.slotBase[1]] == (1u << 20) - 5000);
 	CHECK(t.listTotal <= (size_t(1) << 20));
 }
+
+TEST_CASE("ClusterTables::layoutRows: a bucket's draws are one run of rows, an instance's row in each slot is the slot's row + its ordinal")
+{
+	// Bucket 0: a two-section mesh drawn by instances 0, 2, 3; bucket 1: whole (no mesh) with instance 1; bucket 2: one section, instance 4.
+	HE::ClusterArena::Mesh two, one;
+	two.clusterFirst = 0;  two.clusterCount = 30; two.sectionClusters = { 10, 20 };
+	two.lod0First = { 100, 200 }; two.lod0Count = { 30, 60 }; two.sourceIndices = { 30, 60 };
+	one.clusterFirst = 30; one.clusterCount = 5;  one.sectionClusters = { 5 };
+	one.lod0First = { 300 }; one.lod0Count = { 15 }; one.sourceIndices = { 15 };
+	const std::vector<uint32_t> bucketOf = { 0, 1, 0, 0, 2, 0xFFFFFFFFu };
+	HE::ClusterTables t;
+	t.build(bucketOf, 3, [&](uint32_t b) { return b == 0 ? &two : b == 2 ? &one : nullptr; }, size_t(1) << 20);
+	const HE::ClusterTables::Rows r = t.layoutRows(bucketOf);
+	REQUIRE(t.slots == 3);
+	REQUIRE(r.rowCount.size() == 3);
+	CHECK(r.rowCount == std::vector<uint32_t>({ 3, 3, 1 }));
+	CHECK(r.slotRow == std::vector<uint32_t>({ 0, 3, 6 }));   // slots in order, each slot's draws one run
+	CHECK(r.rowTotal == 7);
+	// Work items follow the objects; the ordinal counts among the bucket's own instances.
+	REQUIRE(t.work.size() == 4);
+	CHECK(r.workOf == std::vector<int32_t>({ 0, -1, 1, 2, 3, -1 }));
+	CHECK(r.works[0 * 8 + 4] == 0); CHECK(r.works[1 * 8 + 4] == 1); CHECK(r.works[2 * 8 + 4] == 2); CHECK(r.works[3 * 8 + 4] == 0);
+	CHECK(r.works[0 * 8 + 5] == 2); CHECK(r.works[3 * 8 + 5] == 1);   // sections per work item
+	// Per slot: its first row and the section's source run.
+	CHECK(r.info[1 * 4 + 0] == 3); CHECK(r.info[1 * 4 + 1] == 200); CHECK(r.info[1 * 4 + 2] == 60);
+	CHECK(r.fullIndices == 3 * 30 + 3 * 60 + 15);
+}

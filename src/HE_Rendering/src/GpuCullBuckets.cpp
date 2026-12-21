@@ -47,12 +47,15 @@ void buildShadowBuckets(const RenderWorld& world, std::span<const GpuInstance> i
 }
 
 uint32_t countVisibleBucketed(FrustumCuller& culler, const RenderWorld& world, const glm::mat4& viewProj,
-                              const CullBuckets& buckets, std::vector<uint8_t>& visible)
+                              const CullBuckets& buckets, std::vector<uint8_t>& visible, std::span<const uint32_t> clusterSlotBase)
 {
 	culler.cull(world, viewProj, visible);
 	uint32_t n = 0;
 	for (size_t i = 0; i < buckets.bucketOf.size(); ++i)
-		n += buckets.bucketOf[i] != kNoBucket && visible[i];
+	{
+		const uint32_t b = buckets.bucketOf[i];
+		n += b != kNoBucket && visible[i] && !(b < clusterSlotBase.size() && clusterSlotBase[b] != ~0u);
+	}
 	return n;
 }
 }

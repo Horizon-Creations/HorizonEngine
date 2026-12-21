@@ -12699,57 +12699,21 @@ bool VulkanRenderer::buildClusterTables(ClusterSelVk& S, const std::vector<uint3
                                         const std::function<const HE::ClusterArena::Mesh*(uint32_t)>& meshOf, uint32_t V, bool vis)
 {
     const uint32_t nPrefix = static_cast<uint32_t>(bucketOf.size());
-    std::vector<const HE::ClusterArena::Mesh*> meshes(buckets, nullptr);
-    S.T.build(bucketOf, buckets, [&](uint32_t b) { return meshes[b] = meshOf(b); }, HE::clusterListEntries());
-    // Rows: per slot one draw per instance of its bucket, in the order of the work list (an instance's ordinal).
+    S.T.build(bucketOf, buckets, meshOf, HE::clusterListEntries());
+    HE::ClusterTables::Rows r = S.T.layoutRows(bucketOf);
     const uint32_t slots = S.T.slots;
-    S.rowCount.assign(slots, 0);
-    S.slotRow.assign(slots, 0);
-    std::vector<uint32_t> perBucket(buckets, 0);
-    std::vector<uint32_t> works(S.T.work.size() * 8, 0), info(size_t(slots) * 4, 0);
-    S.workOf.assign(nPrefix, -1);
+    S.rowCount = std::move(r.rowCount); S.slotRow = std::move(r.slotRow); S.workOf = std::move(r.workOf); S.rowTotal = r.rowTotal;
     // The pool's first size: what the instances' full meshes would need (a cut has no more triangles), at most 4M;
     // a frame that asks for more draws those sections whole and the pool grows.
-    uint64_t full = 0;
-    for (size_t k = 0; k < S.T.work.size(); ++k)
-    {
-        const HE::ClusterTables::Work& w = S.T.work[k];
-        const uint32_t b = bucketOf[w.instance];
-        uint32_t* x = &works[k * 8];
-        x[0] = w.instance; x[1] = w.clusterFirst; x[2] = w.clusterCount; x[3] = w.slotBase;
-        x[4] = perBucket[b]++; x[5] = S.T.slotCount[b];
-        S.workOf[w.instance] = static_cast<int32_t>(k);
-    }
-    for (uint32_t b = 0; b < buckets; ++b)
-    {
-        if (!S.T.drawsBucket(b)) continue;
-        const HE::ClusterArena::Mesh& m = *meshes[b];
-        for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
-        {
-            info[(S.T.slotBase[b] + s) * 4 + 1] = m.lod0First[s];
-            info[(S.T.slotBase[b] + s) * 4 + 2] = m.lod0Count[s];
-            full += uint64_t(perBucket[b]) * m.sourceIndices[s];
-        }
-    }
-    S.rowTotal = 0;
-    for (uint32_t b = 0; b < buckets; ++b)
-        if (S.T.drawsBucket(b))
-            for (uint32_t s = 0; s < S.T.slotCount[b]; ++s)
-            {
-                S.rowCount[S.T.slotBase[b] + s] = perBucket[b];
-                S.slotRow[S.T.slotBase[b] + s]  = S.rowTotal;
-                info[(S.T.slotBase[b] + s) * 4] = S.rowTotal;
-                S.rowTotal += perBucket[b];
-            }
-    S.poolCap = static_cast<uint32_t>(std::clamp<uint64_t>(full * V, 1u << 16, 4u << 20));
-    if (slots && (!uploadGiBuffer(S.workBuf, works.data(), works.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
-                  || !uploadGiBuffer(S.rowBuf, info.data(), info.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)))
+    S.poolCap = static_cast<uint32_t>(std::clamp<uint64_t>(r.fullIndices * V, 1u << 16, 4u << 20));
+    if (slots && (!uploadGiBuffer(S.workBuf, r.works.data(), r.works.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
+                  || !uploadGiBuffer(S.rowBuf, r.info.data(), r.info.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)))
         return false;
     // The visibility ID pass (step 13) finds a draw's command from the instance: its ordinal per prefix object.
     if (slots && vis)
     {
         std::vector<uint32_t> ord(std::max<uint32_t>(nPrefix, 1u), 0);
-        for (size_t k = 0; k < S.T.work.size(); ++k) ord[S.T.work[k].instance] = works[k * 8 + 4];
+        for (size_t k = 0; k < S.T.work.size(); ++k) ord[S.T.work[k].instance] = r.works[k * 8 + 4];
         if (!uploadGiBuffer(S.ordBuf, ord.data(), ord.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true)
             || !uploadGiBuffer(S.rowStartBuf, S.slotRow.data(), S.slotRow.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0, 0, true))
             return false;

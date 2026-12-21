@@ -594,7 +594,8 @@ void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t bucket
 	slotCap.clear();
 	work.clear();
 	slots = 0;
-	std::vector<const ClusterArena::Mesh*> mesh(buckets, nullptr);
+	meshOfBucket.assign(buckets, nullptr);
+	std::vector<const ClusterArena::Mesh*>& mesh = meshOfBucket;
 	for (uint32_t b = 0; b < buckets; ++b)
 	{
 		mesh[b] = meshOf(b);
@@ -633,6 +634,44 @@ void ClusterTables::build(const std::vector<uint32_t>& bucketOf, uint32_t bucket
 	slotStart.assign(slots, 0);
 	listTotal = 0;
 	for (uint32_t k = 0; k < slots; ++k) { slotStart[k] = static_cast<uint32_t>(listTotal); listTotal += slotCap[k]; }
+}
+
+ClusterTables::Rows ClusterTables::layoutRows(const std::vector<uint32_t>& bucketOf) const
+{
+	const uint32_t buckets = static_cast<uint32_t>(meshOfBucket.size());
+	Rows r;
+	r.rowCount.assign(slots, 0);
+	r.slotRow.assign(slots, 0);
+	r.works.assign(work.size() * 8, 0);
+	r.info.assign(size_t(slots) * 4, 0);
+	r.workOf.assign(bucketOf.size(), -1);
+	std::vector<uint32_t> perBucket(buckets, 0);
+	for (size_t k = 0; k < work.size(); ++k)
+	{
+		const Work& w = work[k];
+		const uint32_t b = bucketOf[w.instance];
+		uint32_t* x = &r.works[k * 8];
+		x[0] = w.instance; x[1] = w.clusterFirst; x[2] = w.clusterCount; x[3] = w.slotBase;
+		x[4] = perBucket[b]++; x[5] = slotCount[b];
+		r.workOf[w.instance] = static_cast<int32_t>(k);
+	}
+	for (uint32_t b = 0; b < buckets; ++b)
+	{
+		if (!drawsBucket(b)) continue;
+		const ClusterArena::Mesh& m = *meshOfBucket[b];
+		for (uint32_t s = 0; s < slotCount[b]; ++s)
+		{
+			const uint32_t k = slotBase[b] + s;
+			r.info[k * 4]     = r.rowTotal;
+			r.info[k * 4 + 1] = m.lod0First[s];
+			r.info[k * 4 + 2] = m.lod0Count[s];
+			r.rowCount[k]     = perBucket[b];
+			r.slotRow[k]      = r.rowTotal;
+			r.rowTotal       += perBucket[b];
+			r.fullIndices    += uint64_t(perBucket[b]) * m.sourceIndices[s];
+		}
+	}
+	return r;
 }
 
 size_t clusterListEntries()

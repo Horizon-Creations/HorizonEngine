@@ -153,6 +153,7 @@ HLSL_ENTRY_PROFILE = {
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
     ("kInstCullHLSL12", "main"): "cs_5_0",  # D3D12Renderer.cpp: timedD3DCompile(kInstCullHLSL12, ..., "main", "cs_5_0")
+    ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
 }
 
 GLSL_STAGE_BY_SUFFIX = [("VS", "vert"), ("FS", "frag"), ("CS", "comp")]

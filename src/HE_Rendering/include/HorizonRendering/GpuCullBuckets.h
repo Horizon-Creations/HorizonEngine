@@ -74,7 +74,9 @@ namespace HE
 	}
 
 	// How many of the objects in buckets `frustum` sees: the CPU's answer the GPU's counts are compared with (HE_GPU_CULL_VERIFY).
-	// `visible` is scratch, kept by the caller.
+	// `visible` is scratch, kept by the caller. `clusterSlotBase` (ClusterTables::slotBase, step 24): a bucket whose entry is
+	// not ~0u draws its clusters, the cull kernel leaves its instances out of the count.
 	HE_RENDERING_API uint32_t countVisibleBucketed(FrustumCuller& culler, const RenderWorld& world, const glm::mat4& viewProj,
-	                                               const CullBuckets& buckets, std::vector<uint8_t>& visible);
+	                                               const CullBuckets& buckets, std::vector<uint8_t>& visible,
+	                                               std::span<const uint32_t> clusterSlotBase = {});
 }

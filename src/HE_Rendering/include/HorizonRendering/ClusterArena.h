@@ -149,12 +149,28 @@ struct HE_RENDERING_API ClusterTables
 	std::vector<Work>     work;
 	uint32_t slots = 0;                          // per view
 	size_t   listTotal = 0;                      // entries over all slots of one view
+	std::vector<const ClusterArena::Mesh*> meshOfBucket;   // build()'s meshOf, per bucket
 
 	// `meshOf(b)`: bucket b's arena mesh, null when the bucket draws whole. A slot's list holds what it can need at most
 	// (instances x clusters of its section), scaled down evenly past `listEntries`.
 	void build(const std::vector<uint32_t>& bucketOf, uint32_t buckets,
 	           const std::function<const ClusterArena::Mesh*(uint32_t)>& meshOf, size_t listEntries);
 	bool drawsBucket(uint32_t b) const { return b < slotBase.size() && slotBase[b] != ~0u; }
+
+	// gpu-driven step 24: what a select dispatch needs beside the work list, the same on every backend. Draws are laid out in
+	// "rows": per slot one draw per instance of its bucket, the slots in order, so a bucket's draws are one run of a view's
+	// rows; an instance's draw in each slot of its bucket is the slot's first row + its ordinal among the bucket's instances.
+	struct Rows
+	{
+		std::vector<uint32_t> rowCount, slotRow;   // per slot: draws (its bucket's instances), first draw within a view
+		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
+		std::vector<uint32_t> works;                // 8 words per work item: instance, clusterFirst, clusterCount, slotBase, ordinal, sections, 0, 0
+		std::vector<uint32_t> info;                 // 4 words per slot: first row, its source run's first index, its count, 0
+		uint32_t              rowTotal = 0;         // draws per view
+		uint64_t              fullIndices = 0;      // indices the instances' whole meshes would need (a cut has no more): the pool's first size
+	};
+	// After build(), over the same `bucketOf`.
+	Rows layoutRows(const std::vector<uint32_t>& bucketOf) const;
 };
 
 // HE_CLUSTER_LIST_ENTRIES, else 1M: the list size per view (the overflow witness shrinks it).
