@@ -26,7 +26,9 @@ def main():
     (HERE / "raw").mkdir(exist_ok=True)
     ppm = HERE / "img" / f"{label}.ppm"
     ppm.unlink(missing_ok=True)
-    env = ["HE_HIDDEN_WINDOW=1", "HE_BACKGROUND_FPS=0", "HE_SKY_TIME=30", "HE_GPU_DEBUG=1", "HE_CLUSTER_STATS=1",
+    # HE_AB_NODEBUG=1: no debug layer / DRED (a hang that only the layers' instrumentation causes shows up this way).
+    gpu_debug = [] if os.environ.get("HE_AB_NODEBUG") == "1" else ["HE_GPU_DEBUG=1"]
+    env = ["HE_HIDDEN_WINDOW=1", "HE_BACKGROUND_FPS=0", "HE_SKY_TIME=30"] + gpu_debug + ["HE_CLUSTER_STATS=1",
            f"HE_DUMP_PATH={HERE / 'img' / (label + '.dump.bmp')}", "HE_DUMP_QUIT=0", "HE_DUMP_AA=0",
            "HE_CAPTURE_FRAME=450", f"HE_CAPTURE_PATH={ppm}"] + extra
     cmd = [sys.executable, str(REPO / "scripts" / "he_perf_capture.py"), "--label", label,

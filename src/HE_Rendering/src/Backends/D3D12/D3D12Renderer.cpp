@@ -1327,9 +1327,10 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 }
 )HLSL";
 
-// The Clusters / Cluster LOD view modes (step 18's cluster_debug.vert on Vulkan): one non-indexed draw per camera record (the
-// command signature reads the indexed record as {vertex count, instances, start vertex = the first index, start instance}), so
-// SV_VertexID is the place in the index pool; kClusterSelectHLSL12 wrote each pool triangle's cluster beside it (poolClu).
+// The Clusters / Cluster LOD view modes (step 18's cluster_debug.vert on Vulkan): one non-indexed draw per camera record. D3D's
+// SV_VertexID counts from 0 in a draw (StartVertexLocation is not in it, unlike Vulkan's gl_VertexIndex), so the draws go one
+// record at a time (`row` a root constant) and the shader reads the record's first index from the command buffer: `at` is the
+// place in the index pool. The select wrote each pool triangle's cluster beside it (poolClu).
 static const char* kClusterDebugHLSL12 = R"HLSL(
 struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
 StructuredBuffer<uint>  pool    : register(t0);
@@ -1337,19 +1338,23 @@ StructuredBuffer<float> verts   : register(t1);   // 8 floats per vertex, positi
 StructuredBuffer<uint>  poolClu : register(t2);
 StructuredBuffer<uint>  cl      : register(t3);   // the records, 20 words each; word 19 is the DAG level
 StructuredBuffer<Slot>  slot    : register(t4);   // the draw's instance: the record's root SRV
-cbuffer P : register(b0) { uint dynBase; uint byLevel; };
+StructuredBuffer<uint>  cmds    : register(t5);   // the select's draw records, 8 words each; word 4 is the first index
+cbuffer P : register(b0) { uint dynBase; uint byLevel; uint row; };
 struct VOut { float4 pos : SV_POSITION; nointerpolation float3 col : COLOR0; };
 float3 hue(float h) { return saturate(abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0); }
-VOut VSMain(uint at : SV_VertexID)
+VOut VSMain(uint vid : SV_VertexID)
 {
     VOut o;
+    const uint at = cmds[row * 8u + 4u] + vid;
     const uint v = pool[at] * 8u;
     o.pos = mul(slot[0].mvp, float4(verts[v], verts[v + 1u], verts[v + 2u], 1.0));
     o.col = float3(0.5, 0.5, 0.5);   // a full pool drew this section whole: no cluster to name
-    if (at >= dynBase)
+    // [branch]: a root-descriptor buffer has no bounds check, and a plain `if` lets the compiler run these loads for every vertex
+    // (as a select): for the arena's head (at < dynBase) (at - dynBase) wraps and the load faults the GPU.
+    [branch] if (at >= dynBase)
     {
         const uint c = poolClu[(at - dynBase) / 3u];
-        if (byLevel != 0u)
+        [branch] if (byLevel != 0u)
             o.col = hue(frac(1.33 - 0.1 * float(min(cl[c * 20u + 19u], 7u))));   // as Metal: 0 green ... 7+ blue
         else
         {
@@ -12355,6 +12360,7 @@ float2 main(In i) : SV_Target
         bool      on = false;          // this frame's select ran: drawCullBucket / drawCullView draw the cluster rows
         uint64_t  serial = ~0ull;      // the DrawScene it ran in
         uint32_t  views = 0, poolCap = 0, lastTris = 0, fbWords = 0;
+        uint32_t  dynBase = 0;         // where the pool's frame runs begin (the arena's index count the select ran with)
         uint64_t  poolGen = 0, poolGeo = ~0ull;   // the arena generation and geoVersion the pool's head holds
         GpuBuf12  works, info, cmds, slots, pool, stat, dbg;
         ComPtr<ID3D12Resource> rb[k_frameCount];  // `stat` read back, per frame slot (read when the slot comes round)
@@ -13129,7 +13135,9 @@ float2 main(In i) : SV_Target
                                     static_cast<uint32_t>(slotsVA), static_cast<uint32_t>(slotsVA >> 32) };
         cl->SetComputeRoot32BitConstants(11, 10, dims, 0);
         cl->Dispatch(gx, gy, 1);
-        toState(cl, S.cmds, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);   // the transitions make the writes visible to the draws
+        // The transitions make the writes visible to the draws (the cluster views' vertex shader reads the records too).
+        toState(cl, S.cmds, dbg ? D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                : D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         toState(cl, S.slots, k_sceneRest);
         toState(cl, S.pool, poolRest);
         toState(cl, S.dbg, k_sceneRest);
@@ -13144,7 +13152,7 @@ float2 main(In i) : SV_Target
             cl->CopyBufferRegion(S.rb[fi].Get(), 0, S.stat.res.Get(), 0, statBytes);
             S.rbViews[fi] = V; S.rbWords[fi] = fbWords; S.rbGen[fi] = fbWords ? A.generation : 0;
         }
-        S.views = V; S.fbWords = fbWords;
+        S.views = V; S.fbWords = fbWords; S.dynBase = dynBase;
         S.on = true; S.serial = drawSceneSerial;
         return true;
     }
@@ -13172,18 +13180,18 @@ float2 main(In i) : SV_Target
         ComPtr<ID3D12PipelineState>& pso = m_cluDbgPSO[hdr ? 1 : 0];
         if (!pso)
         {
-            D3D12_ROOT_PARAMETER pr[6]{};
-            pr[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0 {dynBase, byLevel}
-            pr[0].Constants     = { 0, 0, 2 };
+            D3D12_ROOT_PARAMETER pr[7]{};
+            pr[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0 {dynBase, byLevel, row}
+            pr[0].Constants     = { 0, 0, 3 };
             pr[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-            for (UINT i = 1; i < 6; ++i)   // t0 pool, t1 verts, t2 poolClu, t3 records, t4 the record's slot
+            for (UINT i = 1; i < 7; ++i)   // t0 pool, t1 verts, t2 poolClu, t3 records, t4 the record's slot (param 5), t5 the draw records
             {
                 pr[i].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
                 pr[i].Descriptor       = { i - 1, 0 };
                 pr[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
             }
             D3D12_ROOT_SIGNATURE_DESC rsd{};
-            rsd.NumParameters = 6; rsd.pParameters = pr;
+            rsd.NumParameters = 7; rsd.pParameters = pr;
             ComPtr<ID3DBlob> vs, ps, sig, err;
             bool ok = SUCCEEDED(timedD3DCompile(kClusterDebugHLSL12, strlen(kClusterDebugHLSL12), "clusterdebug", nullptr, nullptr, "VSMain", "vs_5_0",
                                                 startupCompileFlags(), 0, &vs, &err))
@@ -13194,7 +13202,7 @@ float2 main(In i) : SV_Target
                   && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_cluDbgRS)));
             if (ok && !m_cluDbgSig)
             {
-                D3D12_INDIRECT_ARGUMENT_DESC a[2]{};   // the cull's 32-byte record read as {SRV, non-indexed draw}: start vertex = the first index
+                D3D12_INDIRECT_ARGUMENT_DESC a[2]{};   // the cull's 32-byte record read as {SRV, non-indexed draw}: vertex count = the index count
                 a[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
                 a[0].ShaderResourceView.RootParameterIndex = 5;
                 a[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
@@ -13217,6 +13225,10 @@ float2 main(In i) : SV_Target
                 pd.RasterizerState.FillMode        = D3D12_FILL_MODE_SOLID;
                 pd.RasterizerState.CullMode        = D3D12_CULL_MODE_NONE;
                 pd.RasterizerState.DepthClipEnable = TRUE;
+                // The scene's vertex shader built the depth with another multiply order (the same clip matrix, other rounding): a
+                // nudge toward the camera (reversed-Z), as Vulkan's cluster debug pipeline, or half the surface fails the test.
+                pd.RasterizerState.DepthBias            = 4;
+                pd.RasterizerState.SlopeScaledDepthBias = 1.0f;
                 pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
                 pd.DepthStencilState.DepthEnable    = TRUE;
                 pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
@@ -13238,13 +13250,20 @@ float2 main(In i) : SV_Target
         cl->SetGraphicsRootSignature(m_cluDbgRS.Get());
         cl->SetPipelineState(pso.Get());
         cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const uint32_t c[2] = { static_cast<uint32_t>(m_clu.arena.indices.size()), m_cluDebug == 2 ? 1u : 0u };
+        const uint32_t c[2] = { S.dynBase, m_cluDebug == 2 ? 1u : 0u };
         cl->SetGraphicsRoot32BitConstants(0, 2, c, 0);
         cl->SetGraphicsRootShaderResourceView(1, S.pool.res->GetGPUVirtualAddress());
         cl->SetGraphicsRootShaderResourceView(2, m_clu.vb.res->GetGPUVirtualAddress());
         cl->SetGraphicsRootShaderResourceView(3, S.dbg.res->GetGPUVirtualAddress());
         cl->SetGraphicsRootShaderResourceView(4, m_clu.cb.res->GetGPUVirtualAddress());
-        cl->ExecuteIndirect(m_cluDbgSig.Get(), S.R.rowTotal, S.cmds.res.Get(), 0, nullptr, 0);   // view 0: the scene
+        cl->SetGraphicsRootShaderResourceView(6, S.cmds.res->GetGPUVirtualAddress());
+        // View 0 (the scene), a record at a time: the vertex shader finds the record's first index through `row`.
+        // shortcut: one ExecuteIndirect per row (Vulkan does one draw per row too), an editor view only; batch if rows get many.
+        for (uint32_t r = 0; r < S.R.rowTotal; ++r)
+        {
+            cl->SetGraphicsRoot32BitConstants(0, 1, &r, 2);
+            cl->ExecuteIndirect(m_cluDbgSig.Get(), 1, S.cmds.res.Get(), UINT64(r) * k_cullRecord, nullptr, 0);
+        }
     }
 
     void createCube()
