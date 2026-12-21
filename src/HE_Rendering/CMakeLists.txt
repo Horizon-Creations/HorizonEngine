@@ -456,6 +456,7 @@ add_library(HorizonRendering SHARED
     src/RenderWorld.cpp
     src/GpuScene.cpp
     src/GpuCullBuckets.cpp
+    src/FoliageGpuCull.cpp
     src/ClusterArena.cpp
     src/FrustumCuller.cpp
     src/FrameCull.cpp

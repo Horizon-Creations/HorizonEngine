@@ -23,6 +23,7 @@ add_executable(he_tests
     test_extract_delta.cpp
     test_gpu_scene.cpp
     test_gpu_cull_buckets.cpp
+    test_foliage_gpu_cull.cpp
     test_geometry_pool.cpp
     test_collab_docsync.cpp
     test_scene_entity_ids.cpp
@@ -627,6 +628,7 @@ add_executable(he_tests
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/RenderWorld.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GpuScene.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/GpuCullBuckets.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FoliageGpuCull.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/ClusterArena.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrustumCuller.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Rendering/src/FrameCull.cpp

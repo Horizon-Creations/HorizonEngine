@@ -15,6 +15,7 @@
 #include <HorizonRendering/GpuScene.h>        // the mesh objects as GPU tables (gpu-driven step 4, D3D12: step 22)
 #include <HorizonRendering/GeometryPool.h>    // every static mesh in one vertex + one index buffer (gpu-driven step 5)
 #include <HorizonRendering/GpuCullBuckets.h>  // the cull buckets the ExecuteIndirect draws (gpu-driven step 23)
+#include <HorizonRendering/FoliageGpuCull.h>  // the foliage cull's CPU half (gpu-driven step 25)
 #include <HorizonRendering/ClusterArena.h>    // cluster LOD: the DAGs' arena and the select's tables (gpu-driven step 24)
 #include <ContentManager/ClusterMesh.h>       // HE::clusterLodActive
 #include <HorizonRendering/FrustumCuller.h>
@@ -1154,6 +1155,110 @@ void main(uint3 id : SV_DispatchThreadID)
         s.mvp   = mul(clips[v * 2].m, model);
         s.model = mul(clips[v * 2 + 1].m, model);
         outList[v * listLen + base + k] = s;
+    }
+}
+)HLSL";
+
+// ─── GPU foliage cull (gpu-driven step 25), the twin of Vulkan's foliage_cull.comp ───────────────────────────────────────────
+// One workgroup per job (a bucket of one layer, FoliageGpuJob), its plants in rounds of the group's size: the plant's level (the
+// job's, or for a straddler its own screen size, FoliageExtract's Levels::plain on the same numbers, then Levels::choose's
+// hysteresis against the level its byte in `was` holds), the level's thinning (the first keep[level] plants), the plant's own
+// sphere against each view's planes. A survivor is appended to its (view, slot)'s run of outList as {clips[2v] * model,
+// clips[2v+1] * model} (the format kInstCullHLSL12 writes: every instanced pipeline of the camera and shadow passes reads it) and
+// counted in the record's instanceCount (byte 12 of its 32 bytes; word 6, the record's startInstance, is the run's first slot).
+static const char* kFoliageCullHLSL12 = R"HLSL(
+struct FolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
+struct FolLayer { column_major float4x4 parent; float4 cam; float4 lod; float4 from0; float4 from1; uint slot0; float pscale; uint pad1; uint pad2; float4 sph[8]; };
+struct M44  { column_major float4x4 m; };
+struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
+StructuredBuffer<FolJob>   jobs     : register(t0);
+StructuredBuffer<FolLayer> layers   : register(t1);
+StructuredBuffer<uint>     viewMask : register(t2);
+StructuredBuffer<float4>   planes   : register(t3);   // six per view, inward
+StructuredBuffer<M44>      clips    : register(t4);   // two per view
+StructuredBuffer<uint4>    pose     : register(t5);   // the layer's store: {x, y, z bits, yaw 16 bits | scale half}
+RWByteAddressBuffer        args     : register(u0);   // 32 bytes per (view, slot)
+RWStructuredBuffer<Slot>   outList  : register(u1);
+RWByteAddressBuffer        was      : register(u2);   // a byte per plant: the level it was drawn at, 0xFF none
+cbuffer Dims : register(b0) { uint layer; uint jobBase; uint views; uint slots; };
+
+// (k & 3, not k - 4: a ternary evaluates both arms and FXC, unrolling the level loop, reads the dead arm's negative index as out of
+// bounds, warns "loop only executes for 0 iterations" and drops the loop, so every plant stayed on level 0.)
+float fromOf(FolLayer L, int k) { return k < 4 ? L.from0[k & 3] : L.from1[k & 3]; }
+
+[numthreads(256, 1, 1)]
+void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
+{
+    const uint ji   = jobBase + gid.x;
+    const uint mask = viewMask[ji];
+    if (mask == 0u) return;   // uniform over the group: the whole job is out of every view
+    const FolJob   J = jobs[ji];
+    const FolLayer L = layers[layer];
+    const int levels = int(L.lod.z);
+    for (uint j = tid.x; j < J.count; j += 256u)
+    {
+        bool ok    = true;
+        int  level = J.level;
+        const uint4 p = pose[J.first + j];
+        const float3 pos = asfloat(p.xyz);
+        const float  sc16 = f16tof32(p.w >> 16);
+        if (level < 0)
+        {
+            const float3 w  = mul(L.parent, float4(pos, 1.0)).xyz;
+            const float dx = w.x - L.cam.x, dz = w.z - L.cam.z;
+            const float d2 = dx * dx + dz * dz;
+            if (d2 > L.cam.w) ok = false;   // the draw distance stays a hard edge
+            else
+            {
+                const float scale = abs(sc16) * L.lod.y;
+                const float seen  = sqrt(d2) * L.lod.x / max(scale, 0.01);
+                level = 0;
+                for (int k = 1; k < levels; ++k)
+                    if (fromOf(L, k) <= seen) level = k;
+                // The level the plant had stays while it is within the hysteresis of the boundary between the two.
+                const uint i = J.first + j;
+                const uint prev = J.had == 0xFDu ? (was.Load((i >> 2) * 4) >> ((i & 3u) * 8u)) & 0xFFu : J.had;
+                if (prev < uint(levels) && int(prev) != level && abs(int(prev) - level) == 1)
+                {
+                    const int hi = max(int(prev), level);
+                    if (abs(seen - fromOf(L, hi)) <= L.lod.w) level = int(prev);
+                }
+            }
+            const uint i = J.first + j, sh = (i & 3u) * 8u;
+            uint old;
+            was.InterlockedAnd((i >> 2) * 4, ~(0xFFu << sh), old);
+            was.InterlockedOr((i >> 2) * 4, (ok ? uint(level) : 0xFFu) << sh, old);
+        }
+        if (!ok || j >= J.keep[level]) continue;
+        const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);
+        const float ca = cos(a), sa = sin(a);
+        // The plant's own sphere (its level mesh's, posed, plus FoliageExtract's wind reserve of 0.5 in the terrain's units).
+        float3 sc = float3(0, 0, 0); float sr = -1.0;
+        if (L.pscale >= 0.0 && L.sph[level].w >= 0.0)
+        {
+            const float3 q  = L.sph[level].xyz;
+            const float3 lp = float3(ca * sc16 * q.x + sa * sc16 * q.z, sc16 * q.y, -sa * sc16 * q.x + ca * sc16 * q.z) + pos;
+            sc = mul(L.parent, float4(lp, 1.0)).xyz;
+            sr = (L.sph[level].w * abs(sc16) + 0.5) * L.pscale;
+        }
+        // The plant's matrix, FoliageStore::pose's: the columns (c*s, 0, -n*s), (0, s, 0), (n*s, 0, c*s), pos.
+        const float4x4 local = float4x4(float4(ca * sc16, 0, sa * sc16, pos.x), float4(0, sc16, 0, pos.y),
+                                        float4(-sa * sc16, 0, ca * sc16, pos.z), float4(0, 0, 0, 1));
+        const float4x4 model = mul(L.parent, local);
+        for (uint v = 0u; v < views; ++v)
+        {
+            if (((mask >> v) & 1u) == 0u) continue;
+            bool vis = true;
+            for (uint q = 0u; q < 6u && vis && sr >= 0.0; ++q) vis = dot(planes[v * 6u + q].xyz, sc) + planes[v * 6u + q].w >= -sr;
+            if (!vis) continue;
+            const uint rec = (v * slots + L.slot0 + uint(level)) * 32u;
+            uint k;
+            args.InterlockedAdd(rec + 12, 1, k);
+            Slot s;
+            s.mvp   = mul(clips[v * 2].m, model);
+            s.model = mul(clips[v * 2 + 1].m, model);
+            outList[args.Load(rec + 24) + k] = s;
+        }
     }
 }
 )HLSL";
@@ -9346,6 +9451,15 @@ float2 main(In i) : SV_Target
         for (const DrawCall* dc : opaqueDCs)
         {
             if (posDrawIdx >= k_maxDraws) break;
+            if (dc->gpuArgs >= kFoliageGpuArgs)
+            {
+                // The GPU foliage (step 25): a slot's plants in the camera cull's view 1, {mvp, modelView} per plant at t3.
+                if (reflMrt || !ssaoPosPSOInstanced || !dc->contributesAO) continue;
+                cl->SetPipelineState(ssaoPosPSOInstanced.Get());
+                drawFoliageSrv(cl, 0, 1, static_cast<uint32_t>(dc->gpuArgs - kFoliageGpuArgs), 1, ssaoPosRS.Get(), 1);
+                cl->SetPipelineState(ssaoPosPSO.Get());
+                continue;
+            }
             if (dc->gpuArgs >= 0)
             {
                 // HE_GPU_CULL=1: a bucket of the camera cull, its view-1 slice ({mvp, modelView} per instance at t3). planCameraGpu
@@ -12324,6 +12438,7 @@ float2 main(In i) : SV_Target
         for (Stage12& s : m_stage) s = Stage12{};
         m_cullSigs.clear(); m_cullPSO.Reset(); m_cullRS.Reset(); m_cullFailed = false;
         m_shadowGpu = CullSite12{}; m_cameraGpu = CullSite12{};
+        m_fol = FoliageGpu12{}; m_folPSO.Reset(); m_folRS.Reset(); m_folFailed = false; m_renderWorld.foliageGpuEligible.clear();
         m_clu = ClusterArena12{}; m_cluChanged.clear(); m_skinClu = SkinClu12{};
         m_cluPSO.Reset(); m_cluRS.Reset(); m_cluDbgRS.Reset(); m_cluDbgSig.Reset(); m_cluFailed = m_cluDbgFailed = false;
         for (ComPtr<ID3D12PipelineState>& p : m_cluDbgPSO) p.Reset();
@@ -12833,6 +12948,484 @@ float2 main(In i) : SV_Target
                         site.b.bucketed, m_renderWorld.meshObjectCount, site.b.buckets, site.b.cpuPrefix.size());
         }
         return true;
+    }
+
+    // ── GPU foliage (gpu-driven step 25; HE_GPU_CULL=1, HE_FOLIAGE_GPU=0 keeps the cluster objects) ───────────────────────────
+    // Vulkan's step 8 over step 23's machinery. A layer FoliageExtract hands over as FoliageGpuLayer (a bucket per job, no plant
+    // reaches the CPU) is culled by kFoliageCullHLSL12 into {clip * model, clip2 * model} slots, the format of the step-23 buckets,
+    // so the existing instanced pipelines draw it: the G-buffer's material twin (the instance's model half read as vertex
+    // attributes, a draw-only ExecuteIndirect) and the SSAO pre-pass / shadow depth (the slot run as a root SRV, step 23's
+    // signature). One record per (view, slot = layer's level), the run's first slot in its word 6. Camera views: 0 the G-buffer,
+    // 1 the SSAO pre-pass; the shadow site culls every view with casters once. A layer takes this path only with a graph material
+    // that has a G-buffer variant (as on Vulkan), in a deferred frame without TAA, GI or SSR (their passes read the sorted list).
+    // shortcut: a slot is 128 bytes per plant per view (Vulkan's list holds the 16-byte pose and builds the matrix in the vertex
+    // stage); a layer whose plants would not fit k_folEntries stays on the clusters. Upgrade = a pose-reading twin of each
+    // instanced vertex shader when a scene needs more than ~1M plants in range.
+    static constexpr int32_t  kFoliageGpuArgs = 1 << 30;   // DrawCall::gpuArgs of a slot's G-buffer / SSAO draw = this + the slot
+    static constexpr uint64_t k_folEntries    = 1ull << 21; // slots (128 B each): 256 MB per site
+    struct FolStore12 { std::shared_ptr<const FoliageStore> store; GpuBuf12 pose, levels; uint64_t usedFrame = 0; };
+    struct FolSlot12  { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0; };
+    struct FolLayer12 { uint32_t store = 0; };   // its index in `stores`
+    struct FolSite12
+    {
+        GpuBuf12 args, out;                      // args: 32 B per (view, slot); out: k_instStride per slot of every run
+        uint64_t serial = ~0ull;                 // the DrawScene that culled (one cull per site and frame)
+        uint32_t views = 0;
+        ComPtr<ID3D12Resource> readback[k_frameCount];   // HE_GPU_CULL_VERIFY: the args of the frame slot's last cull
+        UINT64                 readbackCap[k_frameCount] = {};
+        std::vector<uint32_t>  expect[k_frameCount];
+        uint32_t               expectSlots[k_frameCount] = {}, held[k_frameCount] = {};
+        uint64_t               expectFrame[k_frameCount] = {}, frames = 0;
+    };
+    struct FoliageGpu12
+    {
+        std::vector<FolStore12>        stores;
+        std::vector<FolSlot12>         slots;
+        std::vector<FolLayer12>        layers;
+        std::vector<HE::FoliageCullLayer> cull;   // per layer, what planFoliageCull and the kernel's layer table are made from
+        std::vector<DrawCall>          draws;     // one per slot: the G-buffer's and SSAO pre-pass's, gpuArgs = kFoliageGpuArgs + slot
+        FolSite12                      site[2];   // 0 the camera, 1 the shadow views
+        bool                           active = false;
+        uint64_t                       frame = 0;
+        // Per-frame scratch, kept: the frusta, the planner's masks and caps, the views' matrices.
+        std::vector<Frustum>           fr;
+        std::vector<uint32_t>          mask;
+        std::vector<uint64_t>          cap;
+        std::vector<glm::mat4>         vp, clips;
+        std::vector<int>               shadowViewOf;   // per shadow view: its index among the foliage cull's views, -1 = none
+    } m_fol;
+    ComPtr<ID3D12RootSignature> m_folRS;
+    ComPtr<ID3D12PipelineState> m_folPSO;
+    bool                        m_folFailed = false;
+
+    bool ensureFoliageCull()
+    {
+        if (m_folPSO) return true;
+        if (m_folFailed || !device) return false;
+        HE_PROFILE_SCOPE_N("D3D12::FoliageCullInit");
+        D3D12_ROOT_PARAMETER pr[10]{};
+        for (UINT i = 0; i < 6; ++i)   // t0 jobs, t1 layers, t2 view mask, t3 planes, t4 clips, t5 the store's poses
+        {
+            pr[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+            pr[i].Descriptor    = { i, 0 };
+        }
+        for (UINT i = 0; i < 3; ++i)   // u0 args, u1 slots, u2 the store's level bytes
+        {
+            pr[6 + i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+            pr[6 + i].Descriptor    = { i, 0 };
+        }
+        pr[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;   // b0 {layer, jobBase, views, slots}
+        pr[9].Constants     = { 0, 0, 4 };
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = 10; rsd.pParameters = pr;
+        ComPtr<ID3DBlob> cs, sig, err;
+        bool ok = SUCCEEDED(timedD3DCompile(kFoliageCullHLSL12, strlen(kFoliageCullHLSL12), "foliagecull", nullptr, nullptr, "main", "cs_5_0",
+                                            startupCompileFlags(), 0, &cs, &err))
+               && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
+               && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_folRS)));
+        if (ok)
+        {
+            D3D12_COMPUTE_PIPELINE_STATE_DESC cd{};
+            cd.pRootSignature = m_folRS.Get();
+            cd.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
+            ok = SUCCEEDED(device->CreateComputePipelineState(&cd, IID_PPV_ARGS(&m_folPSO)));
+        }
+        if (ok) return true;
+        m_folFailed = true;
+        m_folRS.Reset();
+        HE_LOG_ERROR(RHI, "D3D12Renderer: the foliage cull pipeline failed, foliage stays on the clusters: %s",
+                     err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+        return false;
+    }
+
+    // Decided before the frame's walk (it sets RenderWorld::foliageGpuWanted: a layer handed over without clusters must be drawn
+    // here, so everything the draws need is known by now): a deferred frame whose camera passes have a GPU route for the plants.
+    bool foliageGpuPossible(bool gpuCull, bool deferredPath, ContentManager* cm)
+    {
+        static const bool folEnv = [] { const char* f = std::getenv("HE_FOLIAGE_GPU"); return !(f && *f == '0'); }();
+        if (!folEnv || !gpuCull || !deferredPath || !cm || !mbRealFrame || !m_matReady || !deferredReady || !usingHDR || !hdrRT || !viewportDepth
+            || taaFrame || giEnabled || giReflEnabled || ssrEnabled || !depthPSOInstanced || !RenderSorter::graphInstancingEnabled())
+            return false;
+        const bool ao = ssaoEnabled && ssaoReady;
+        return ensureFoliageCull() && ensureInstanceCull() && ensureSkinCutSignature() && cullSignature(rootSig.Get(), 4)
+            && (!ao || (ssaoPosPSOInstanced && ssaoPosRS && cullSignature(ssaoPosRS.Get(), 1)));
+    }
+
+    void retireBuffer(GpuBuf12& b)
+    {
+        if (b.res) m_retiredTextures.emplace_back(std::move(b.res), static_cast<int>(k_frameCount) + 2);
+        b = GpuBuf12{};
+    }
+
+    // The material's G-buffer pipeline and its instanced twin (what drawDC12 builds for a foliage slot), built here once so a
+    // layer is made eligible only when every level draws; null when the material cannot draw as a foliage level.
+    bool foliageMaterialReady(ContentManager& cm, const HE::UUID& mat)
+    {
+        uint64_t hash = 0; std::string frag, vert;
+        if (mat == HE::UUID{} || !m_matShaderLib.resolveGBufferShaders(cm, mat, hash, frag, vert)) return false;
+        if (const MaterialAsset* ma = cm.getMaterial(mat))
+            if (ma->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Translucent) || ma->opacity < RenderSorter::kOpaqueOpacityThreshold)
+                return false;
+        foldDisplacement(cm, mat, hash);
+        return GetOrBuildMaterialPSO(hash, frag, vert, nullptr, usingHDR, false, /*gbuffer=*/true)
+            && GetOrBuildMaterialPSO(hash, frag, vert, nullptr, usingHDR, false, /*gbuffer=*/true, /*instanced=*/true);
+    }
+    bool foliageLayerReady(ID3D12GraphicsCommandList* cl, ContentManager* cm, const FoliageGpuLayer& rec, bool materials)
+    {
+        for (int k = 0; k < rec.levels; ++k)
+        {
+            const GpuMesh* gm = resolveMesh(cl, rec.mesh[k], cm);
+            if (!gm || !gm->indexCount || !gm->geo.valid()) return false;
+            if (materials && !foliageMaterialReady(*cm, rec.material[k])) return false;
+        }
+        return rec.levels > 0;
+    }
+
+    // Once a frame after the walk, before the early returns: the layers the walk handed over become slots, stores and draws, and the
+    // camera's cull is encoded. `eligible` is the handshake with FoliageExtract: a layer drawn as clusters first becomes eligible
+    // here, and is planned (no clusters) from the next walk on.
+    void prepareFoliageGpu(ID3D12GraphicsCommandList* cl, ContentManager* cm)
+    {
+        FoliageGpu12& F = m_fol;
+        F.active = false;
+        for (FolSite12& s : F.site) s.views = 0;
+        F.slots.clear(); F.layers.clear(); F.cull.clear(); F.draws.clear();
+        ++F.frame;
+        const bool can = m_renderWorld.foliageGpuWanted;
+        std::unordered_set<const FoliageStore*>& eligible = m_renderWorld.foliageGpuEligible;
+        // Only stores this walk reported stay eligible: a re-scattered or deleted layer's old address may come back for another.
+        uint64_t entries = 0;   // the plants of the layers that stay eligible, one view's slots at most
+        for (auto it = eligible.begin(); it != eligible.end();)
+        {
+            const FoliageGpuLayer* seen = nullptr;
+            for (const FoliageGpuLayer& r : m_renderWorld.foliageGpu) if (r.store.get() == *it) { seen = &r; break; }
+            if (seen && seen->pose) entries += seen->pose->size();
+            it = seen ? std::next(it) : eligible.erase(it);
+        }
+        if (!m_folPSO || !cm) { eligible.clear(); return; }
+        const bool ao = ssaoEnabled && ssaoReady;
+        const uint64_t perPlant = ao ? 2 : 1;   // a plant is one slot in each camera view
+
+        for (const FoliageGpuLayer& rec : m_renderWorld.foliageGpu)
+        {
+            const FoliageStore* key = rec.store.get();
+            if (!key) continue;
+            if (!eligible.count(key))
+            {
+                // A candidate (it drew as clusters): eligible from the next walk once everything is built and its slots fit.
+                if (can && rec.pose && (entries + rec.pose->size()) * perPlant <= k_folEntries && foliageLayerReady(cl, cm, rec, true))
+                {
+                    eligible.insert(key);
+                    entries += rec.pose->size();
+                }
+                continue;
+            }
+            auto st = std::find_if(F.stores.begin(), F.stores.end(), [&](const FolStore12& s) { return s.store == rec.store; });
+            if (st != F.stores.end()) st->usedFrame = F.frame;
+            if (rec.jobs.empty()) continue;   // nothing of it in range
+            // A level lost its mesh (it left the pool): clusters from the next walk. A material that changed since is rebuilt by the draw.
+            if (!foliageLayerReady(cl, cm, rec, false))
+            {
+                eligible.erase(key);
+                HE_LOG_WARN(RHI, "%s", "D3D12Renderer: a GPU foliage layer cannot be drawn any more, it draws as clusters from the next frame");
+                continue;
+            }
+            if (st == F.stores.end())
+            {
+                if (!rec.pose || rec.pose->empty()) continue;
+                FolStore12 ns;
+                ns.store = rec.store; ns.usedFrame = F.frame;
+                const UINT64 pb = UINT64(rec.pose->size()) * 16, lb = (UINT64(rec.pose->size()) + 3) / 4 * 4;
+                const D3D12_RESOURCE_FLAGS uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                const std::vector<uint32_t> none(lb / 4, 0xFFFFFFFFu);   // a byte per plant, 0xFF = none
+                if (!replaceBuffer(cl, ns.pose, pb, k_sceneRest, false) || !replaceBuffer(cl, ns.levels, lb, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, false, uav))
+                    { retireBuffer(ns.pose); retireBuffer(ns.levels); continue; }
+                toState(cl, ns.pose, D3D12_RESOURCE_STATE_COPY_DEST);
+                toState(cl, ns.levels, D3D12_RESOURCE_STATE_COPY_DEST);
+                const bool ok = stagedCopy(cl, ns.pose, 0, rec.pose->data(), pb) && stagedCopy(cl, ns.levels, 0, none.data(), lb);
+                toState(cl, ns.pose, k_sceneRest);
+                toState(cl, ns.levels, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                if (!ok) { retireBuffer(ns.pose); retireBuffer(ns.levels); continue; }
+                F.stores.push_back(std::move(ns));
+                st = F.stores.end() - 1;
+            }
+            FolLayer12 L;
+            L.store = static_cast<uint32_t>(st - F.stores.begin());
+            HE::FoliageCullLayer C;
+            C.rec = &rec; C.slot0 = static_cast<uint32_t>(F.slots.size());
+            C.pscale = std::max({ glm::length(glm::vec3(rec.parent[0])), glm::length(glm::vec3(rec.parent[1])), glm::length(glm::vec3(rec.parent[2])) });
+            for (int k = 0; k < rec.levels; ++k)
+            {
+                const GpuMesh* gm = resolveMesh(cl, rec.mesh[k], cm);
+                const HE::AABB& mb = gm->localBounds;
+                C.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
+                FolSlot12 s;
+                s.mesh = rec.mesh[k]; s.material = rec.material[k];
+                s.layer = static_cast<uint32_t>(F.layers.size());
+                s.indexCount = gm->indexCount; s.firstIndex = gm->geo.firstIndex(); s.baseVertex = static_cast<int32_t>(gm->geo.baseVertex());
+                // The G-buffer's and the SSAO pre-pass's draw of this slot; the pass binds the material, the slot is the plants.
+                DrawCall d;
+                d.meshAssetId = s.mesh; d.materialAssetId = s.material;
+                d.transform = rec.parent; d.entityId = rec.entityId; d.contributesAO = rec.contributesAO;
+                d.gpuArgs = kFoliageGpuArgs + static_cast<int32_t>(F.slots.size());
+                F.draws.push_back(std::move(d));
+                F.slots.push_back(s);
+            }
+            F.layers.push_back(L);
+            F.cull.push_back(C);
+        }
+        // A store no walk drew for a while (re-scattered, deleted, out of range for good) gives its buffers back; the frames in flight finish with them.
+        for (size_t i = 0; i < F.stores.size();)
+            if (F.frame - F.stores[i].usedFrame > 240)
+            {
+                eligible.erase(F.stores[i].store.get());
+                retireBuffer(F.stores[i].pose); retireBuffer(F.stores[i].levels);
+                F.stores.erase(F.stores.begin() + static_cast<std::ptrdiff_t>(i));
+                for (FolLayer12& L : F.layers) if (L.store > i) --L.store;
+            }
+            else ++i;
+        if (F.layers.empty()) return;
+        F.active = true;
+        // The cull's view is the walk's camera, unjittered (the CPU's cluster test); the clips are the raster matrix and, for the
+        // SSAO pre-pass, the view matrix beside it, as planCameraGpu's.
+        const glm::mat4 vpCull = m_renderWorld.camera.projection * m_renderWorld.camera.view;
+        F.vp.assign(ao ? 2 : 1, vpCull);
+        F.clips.clear();
+        const glm::mat4 raster = CameraRasterViewProj();
+        F.clips.push_back(raster); F.clips.push_back(glm::mat4(1.0f));
+        if (ao) { F.clips.push_back(raster); F.clips.push_back(m_renderWorld.camera.view); }
+        if (!encodeFoliageCull(cl, 0, false))
+            HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: the foliage cull of the camera could not run, the GPU foliage is not drawn this frame");
+        static bool loggedOnce = false;
+        if (!loggedOnce)
+        {
+            loggedOnce = true;
+            HE_LOG_INFO(RHI, "D3D12Renderer: foliage on the GPU (%zu layers, %zu slots)", F.layers.size(), F.slots.size());
+        }
+    }
+
+    // One cull for `F.vp` / `F.clips` (a site's views): the planner's masks and caps, the tables and the args template through the
+    // staging arena (read in place), one dispatch per layer; the args and slots are left ready for the draws.
+    bool encodeFoliageCull(ID3D12GraphicsCommandList* cl, int ix, bool shadow)
+    {
+        FoliageGpu12& F = m_fol;
+        FolSite12& S = F.site[ix];
+        S.views = 0;
+        const uint32_t SL = static_cast<uint32_t>(F.slots.size());
+        const uint32_t V  = static_cast<uint32_t>(std::min<size_t>(F.vp.size(), 32));
+        if (!F.active || V == 0 || SL == 0 || F.clips.size() != F.vp.size() * 2 || S.serial == drawSceneSerial || !ensureFoliageCull()
+            || !m_geoV.res || !m_geoI.res)
+            return false;
+        HE_PROFILE_SCOPE_N("D3D12::FoliageCull");
+        const UINT fi = frameIndex;
+        // HE_GPU_CULL_VERIFY: this frame slot's last counts (its fence has been waited for) against the choice made then.
+        if (cullVerify() && !S.expect[fi].empty() && S.readback[fi])
+        {
+            const uint32_t ns = S.expectSlots[fi], nv = static_cast<uint32_t>(S.expect[fi].size() / std::max(ns, 1u));
+            const D3D12_RANGE rd{ 0, size_t(nv) * ns * k_cullRecord };
+            const uint8_t* r = nullptr;
+            if (SUCCEEDED(S.readback[fi]->Map(0, &rd, reinterpret_cast<void**>(const_cast<uint8_t**>(&r)))))
+            {
+                for (uint32_t v = 0; v < nv; ++v)
+                {
+                    uint32_t got = 0, want = 0, off = 0;
+                    for (uint32_t s = 0; s < ns; ++s)
+                    {
+                        const uint32_t g = *reinterpret_cast<const uint32_t*>(r + (size_t(v) * ns + s) * k_cullRecord + 12), e = S.expect[fi][size_t(v) * ns + s];
+                        got += g; want += e; off += g > e ? g - e : e - g;
+                    }
+                    // The GPU's sqrt and matrix product may put a plant sitting on a boundary on the other side.
+                    const bool bad = off > std::max<uint32_t>(4u, want / 10000u) + 2u * S.held[fi];
+                    if (bad || S.expectFrame[fi] % 120 < 2)
+                        HE_LOG_INFO(RHI, "D3D12Renderer: foliage cull frame %llu %s view %u: GPU %u, CPU %u, %u off by level (%u in a hysteresis band)%s",
+                                    static_cast<unsigned long long>(S.expectFrame[fi]), ix ? "FoliageShadowCull" : "FoliageCameraCull", v, got, want, off,
+                                    S.held[fi], bad ? "  MISMATCH" : "");
+                }
+                S.readback[fi]->Unmap(0, nullptr);
+            }
+        }
+        // Per job the views its box meets, per (view, slot) the most it can append; the runs of the slots follow from the caps.
+        F.fr.clear();
+        for (uint32_t v = 0; v < V; ++v) F.fr.push_back(Frustum::fromViewProj(F.vp[v]));
+        HE::planFoliageCull(F.cull, F.fr, SL, shadow, F.mask, F.cap);
+        uint64_t total = 0;
+        for (const uint64_t c : F.cap) total += c;
+        if (total > k_folEntries)
+        {
+            static bool told = false;
+            if (!told) HE_LOG_ERROR(RHI, "D3D12Renderer: the foliage cull needs %llu slots (budget %llu), the %s views draw no GPU foliage",
+                                    static_cast<unsigned long long>(total), static_cast<unsigned long long>(k_folEntries), shadow ? "shadow" : "camera");
+            told = true;
+            return false;
+        }
+        // Tables in one staging block: jobs (48 B), layers (272 B), masks, planes, clips, then the args template (32 B per record).
+        struct GJob   { uint32_t first, count; int32_t level; uint32_t had; uint32_t keep[8]; };
+        struct GLayer { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0; float pscale; uint32_t pad[2]; glm::vec4 sph[8]; };
+        static_assert(sizeof(GJob) == 48 && sizeof(GLayer) == 272, "kFoliageCullHLSL12's FolJob / FolLayer");
+        auto up16 = [](UINT64 n) { return (n + 15) & ~15ull; };
+        const UINT64 J = F.mask.size();
+        const UINT64 jobsB = up16(J * sizeof(GJob)), layersB = up16(F.cull.size() * sizeof(GLayer)), maskB = up16(J * 4),
+                     planesB = UINT64(V) * 6 * sizeof(glm::vec4), clipsB = UINT64(V) * 2 * sizeof(glm::mat4),
+                     argsB = UINT64(V) * SL * k_cullRecord, outB = std::max<UINT64>(total * k_instStride, 4096);
+        ID3D12Resource* stage = nullptr; UINT64 off = 0;
+        uint8_t* dst = stageAlloc(jobsB + layersB + maskB + planesB + clipsB + argsB, stage, off);
+        if (!dst) return false;
+        GJob*   gj = reinterpret_cast<GJob*>(dst);
+        GLayer* gl = reinterpret_cast<GLayer*>(dst + jobsB);
+        uint32_t* gm = reinterpret_cast<uint32_t*>(dst + jobsB + layersB);
+        glm::vec4* planes = reinterpret_cast<glm::vec4*>(dst + jobsB + layersB + maskB);
+        glm::mat4* clips  = reinterpret_cast<glm::mat4*>(dst + jobsB + layersB + maskB + planesB);
+        uint32_t* a = reinterpret_cast<uint32_t*>(dst + jobsB + layersB + maskB + planesB + clipsB);
+        size_t ji = 0;
+        for (size_t li = 0; li < F.cull.size(); ++li)
+        {
+            const HE::FoliageCullLayer& C = F.cull[li];
+            const FoliageGpuLayer& r = *C.rec;
+            for (const FoliageGpuJob& j : r.jobs)
+            {
+                gj[ji] = { j.first, j.count, j.level, j.had, {} };
+                std::memcpy(gj[ji].keep, j.keep, sizeof(gj[ji].keep));
+                ++ji;
+            }
+            gl[li] = { r.parent, glm::vec4(r.camera, r.drawDistanceSq), glm::vec4(r.refScale, r.parentYScale, float(r.levels), r.hysteresis),
+                       glm::vec4(r.from[0], r.from[1], r.from[2], r.from[3]), glm::vec4(r.from[4], r.from[5], r.from[6], r.from[7]),
+                       C.slot0, plantCullOn() ? C.pscale : -1.0f, { 0, 0 }, {} };
+            std::memcpy(gl[li].sph, C.sph, sizeof(gl[li].sph));
+        }
+        std::memcpy(gm, F.mask.data(), size_t(J) * 4);
+        for (uint32_t v = 0; v < V; ++v)
+            for (int p = 0; p < 6; ++p) planes[size_t(v) * 6 + p] = F.fr[v].planes[p];
+        std::memcpy(clips, F.clips.data(), size_t(V) * 2 * sizeof(glm::mat4));
+        if (!S.args.res || S.args.cap < argsB)
+            if (!replaceBuffer(cl, S.args, std::max<UINT64>(argsB + argsB / 2, 4096), D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, false,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+                return false;
+        if (!S.out.res || S.out.cap < outB)
+            if (!replaceBuffer(cl, S.out, std::max<UINT64>(outB + outB / 2, 4096), k_sceneRest | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, false,
+                               D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+                return false;
+        const D3D12_GPU_VIRTUAL_ADDRESS outVA = S.out.res->GetGPUVirtualAddress();
+        uint64_t prefix = 0;
+        for (uint32_t v = 0; v < V; ++v)
+            for (uint32_t s = 0; s < SL; ++s)
+            {
+                const FolSlot12& sl = F.slots[s];
+                uint32_t* x = a + (size_t(v) * SL + s) * (k_cullRecord / 4);
+                const UINT64 va = outVA + prefix * k_instStride;
+                x[0] = static_cast<uint32_t>(va); x[1] = static_cast<uint32_t>(va >> 32);
+                x[2] = sl.indexCount; x[3] = 0; x[4] = sl.firstIndex; x[5] = static_cast<uint32_t>(sl.baseVertex);
+                x[6] = static_cast<uint32_t>(prefix); x[7] = 0;
+                prefix += F.cap[size_t(v) * SL + s];
+            }
+        toState(cl, S.args, D3D12_RESOURCE_STATE_COPY_DEST);
+        cl->CopyBufferRegion(S.args.res.Get(), 0, stage, off + jobsB + layersB + maskB + planesB + clipsB, argsB);
+        toState(cl, S.args, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        toState(cl, S.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        const D3D12_GPU_VIRTUAL_ADDRESS sva = stage->GetGPUVirtualAddress() + off;
+        cl->SetComputeRootSignature(m_folRS.Get());
+        cl->SetPipelineState(m_folPSO.Get());
+        cl->SetComputeRootShaderResourceView(0, sva);
+        cl->SetComputeRootShaderResourceView(1, sva + jobsB);
+        cl->SetComputeRootShaderResourceView(2, sva + jobsB + layersB);
+        cl->SetComputeRootShaderResourceView(3, sva + jobsB + layersB + maskB);
+        cl->SetComputeRootShaderResourceView(4, sva + jobsB + layersB + maskB + planesB);
+        cl->SetComputeRootUnorderedAccessView(6, S.args.res->GetGPUVirtualAddress());
+        cl->SetComputeRootUnorderedAccessView(7, outVA);
+        uint32_t jobBase = 0;
+        for (uint32_t li = 0; li < F.layers.size(); ++li)
+        {
+            const uint32_t n = static_cast<uint32_t>(F.cull[li].rec->jobs.size());
+            FolStore12& st = F.stores[F.layers[li].store];
+            cl->SetComputeRootShaderResourceView(5, st.pose.res->GetGPUVirtualAddress());
+            cl->SetComputeRootUnorderedAccessView(8, st.levels.res->GetGPUVirtualAddress());
+            const uint32_t dims[4] = { li, jobBase, V, SL };
+            cl->SetComputeRoot32BitConstants(9, 4, dims, 0);
+            cl->Dispatch(n, 1, 1);
+            jobBase += n;
+        }
+        // The level words feed the next cull (the other site's, or the next frame's): one barrier over every store touched.
+        std::vector<D3D12_RESOURCE_BARRIER>& ub = m_folBarriers;
+        ub.clear();
+        for (const FolStore12& st : F.stores)
+        {
+            D3D12_RESOURCE_BARRIER b{};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; b.UAV.pResource = st.levels.res.Get();
+            ub.push_back(b);
+        }
+        if (!ub.empty()) cl->ResourceBarrier(static_cast<UINT>(ub.size()), ub.data());
+        toState(cl, S.args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);   // the transitions make the writes visible to the draws
+        toState(cl, S.out, k_sceneRest | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        S.serial = drawSceneSerial;
+        S.views  = V;
+        if (cullVerify())
+        {
+            if (!S.readback[fi] || S.readbackCap[fi] < argsB)
+            {
+                S.readbackCap[fi] = std::max<UINT64>(argsB + argsB / 2, 4096);
+                S.readback[fi]    = rvtReadbackBuffer(S.readbackCap[fi]);
+            }
+            if (S.readback[fi])
+            {
+                toState(cl, S.args, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cl->CopyBufferRegion(S.readback[fi].Get(), 0, S.args.res.Get(), 0, argsB);
+                toState(cl, S.args, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+                HE::expectFoliageCounts(F.cull, F.fr, F.mask, SL, S.expect[fi], S.held[fi]);
+                S.expectSlots[fi] = SL; S.expectFrame[fi] = S.frames++;
+            }
+        }
+        return true;
+    }
+    static bool plantCullOn() { static const bool on = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0'); return on; }
+    std::vector<D3D12_RESOURCE_BARRIER> m_folBarriers;
+
+    // The shadow views with casters, culled once (after planShadowGpu; a view the cache draws as a moving-caster pass has none).
+    // m_fol.shadowViewOf[v] numbers the foliage views for drawFoliageSrv.
+    void planFoliageShadow(ID3D12GraphicsCommandList* cl, size_t nViews)
+    {
+        FoliageGpu12& F = m_fol;
+        F.shadowViewOf.assign(nViews, -1);
+        if (!F.active || F.slots.empty()) return;
+        F.vp.clear(); F.clips.clear();
+        for (size_t v = 0; v < nViews; ++v)
+        {
+            const ShadowViewCpu& sv = shadowViews[v];
+            if (!sv.casters) continue;
+            if (F.vp.size() >= 32)
+            {
+                HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: more than 32 shadow views for the foliage cull, the ones past 32 get no GPU foliage shadow");
+                break;
+            }
+            F.shadowViewOf[v] = static_cast<int>(F.vp.size());
+            F.vp.push_back(sv.viewProj);
+            F.clips.push_back(HE::kD3DClipFix * sv.viewProj);
+            F.clips.push_back(glm::mat4(1.0f));
+        }
+        if (F.vp.empty()) return;
+        if (!encodeFoliageCull(cl, 1, true)) std::fill(F.shadowViewOf.begin(), F.shadowViewOf.end(), -1);
+    }
+
+    // The slots [first, first + count) of a view of site `ix` through a root SRV (the shadow depth pass, the SSAO pre-pass): the
+    // caller has bound the pass's instanced pipeline and root signature.
+    void drawFoliageSrv(ID3D12GraphicsCommandList* cl, int ix, uint32_t view, uint32_t first, uint32_t count, ID3D12RootSignature* rs, UINT srvParam)
+    {
+        const FoliageGpu12& F = m_fol;
+        const FolSite12& S = F.site[ix];
+        ID3D12CommandSignature* sig = cullSignature(rs, srvParam);
+        if (!sig || view >= S.views) return;
+        bindCullPool(cl);
+        cl->ExecuteIndirect(sig, count, S.args.res.Get(), (UINT64(view) * F.slots.size() + first) * k_cullRecord, nullptr, 0);
+    }
+    // One slot of the camera's view 0 for the G-buffer's material twin: the pool's buffers, the run of slots as the per-instance
+    // vertex buffer at binding 1, the record's own startInstance placing it (D3D adds it to per-instance vertex reads).
+    void drawFoliageTwin(ID3D12GraphicsCommandList* cl, uint32_t slot)
+    {
+        const FoliageGpu12& F = m_fol;
+        const FolSite12& S = F.site[0];
+        if (S.views == 0 || slot >= F.slots.size() || !ensureSkinCutSignature()) return;
+        bindCullPool(cl);
+        const D3D12_VERTEX_BUFFER_VIEW ivb{ S.out.res->GetGPUVirtualAddress(), static_cast<UINT>(S.out.cap), k_instStride };
+        cl->IASetVertexBuffers(1, 1, &ivb);
+        cl->ExecuteIndirect(m_skinClu.sig.Get(), 1, S.args.res.Get(), UINT64(slot) * k_cullRecord + 8, nullptr, 0);
     }
 
     // ── Cluster LOD (gpu-driven step 24; HE_CLUSTER_LOD, on with gpuDriven) ───────────────────────────────────────────────────
@@ -15863,6 +16456,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.setShadowSettings(p.shadowSettings.distance, p.shadowSettings.cascadeCount,
                                     p.shadowSettings.splitLambda, p.shadowSize);
     p.m_extractor.setContentManager(m_contentManager);
+    // Step 25: before the walk, because it decides which foliage layers come as clusters and which as GPU jobs (see foliageGpuPossible).
+    p.m_renderWorld.foliageGpuWanted = p.foliageGpuPossible(GpuCullWanted(), m_renderPath == HE::RenderPath::Deferred, m_contentManager);
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
@@ -16011,7 +16606,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     // draw needs the scene pass (its lighting block, its shadow maps).
     const bool groundNeedsPass = p.landscapeFrameLive && p.m_matReady && p.m_lsMatRootSig && m_contentManager
                               && p.landscapeFrame.materialId != HE::UUID{};
-    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass) { drawLandscape(); return; }
+    // Step 25: the GPU foliage's layers and the camera's cull of them. A world of plants alone has no objects, but passes to run.
+    p.prepareFoliageGpu(cl, m_contentManager);
+    if (p.m_renderWorld.objects.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !p.m_fol.active) { drawLandscape(); return; }
 
     const uint64_t walk = p.m_extractor.fullExtractCount();
     {
@@ -16056,7 +16653,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     }
     p.statTotal   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
     p.statVisible = static_cast<uint32_t>(p.m_sortedIndices.size());   // with the GPU route: what the CPU culled, the buckets' share is the GPU's
-    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !camGpu) { drawLandscape(); return; }
+    if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !camGpu && !p.m_fol.active) { drawLandscape(); return; }
     p.planSkinClusters(cl, m_contentManager, viewProjClean);   // step 24: the skinned meshes' cut, drawn by the skinned pass below
 
     if (p.m_renderGraph.empty())
@@ -16491,13 +17088,16 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 uint64_t epoch = 1469598103934665603ull;
                 auto fold = [&epoch](uint64_t v) { epoch = (epoch ^ v) * 1099511628211ull; };
                 fold(static_cast<uint64_t>(p.shadowSize)); fold(reinterpret_cast<uintptr_t>(p.shadowDepth.Get())); fold(p.shadowCacheEpoch);
-                fold(reinterpret_cast<uintptr_t>(m_world));
+                fold(reinterpret_cast<uintptr_t>(m_world)); fold(p.m_fol.active);
                 if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
                 p.shadowCache.begin(csm, p.shadowSize, epoch, p.m_renderWorld.worldOrigin);
                 p.shadowCache.trackObjects(p.m_renderWorld.objects);
                 const glm::vec3 cam = p.m_renderWorld.camera.position;
                 const bool moved = p.shadowCache.cameraMoved(cam, p.shadowCacheCam);   // a floating-origin shift is no move
                 p.shadowCacheCam = cam;
+                // The GPU foliage's jobs (no objects): the static maps hold them here, as they hold every mesh of this backend.
+                static const std::vector<FoliageGpuLayer> noLayers;
+                p.shadowCache.trackFoliage(p.m_fol.active ? p.m_renderWorld.foliageGpu : noLayers, moved, /*staticToo=*/true);
                 // The tile landscape's ground is a moving caster (its patch levels follow the camera): the final maps draw it whole
                 // whenever the camera moved or a tile arrived.
                 if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
@@ -16568,6 +17168,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // drawn indirect below; the CPU culls and sorts only what no bucket takes.
             p.m_cluWanted = ClusterLodWanted(); p.m_cluErrPx = ClusterErrorPx();   // a shadow-only pass (no camera plan before it) asks too
             p.planShadowGpu(cl, m_contentManager, nCsmViews, nViews, GpuCullWanted());
+            p.planFoliageShadow(cl, nViews);   // step 25: the GPU foliage's casters, culled once for every view with casters
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), nViews, "D3D12ShadowViews");
             auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, const ShadowViewCpu& view,
@@ -16586,6 +17187,14 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 {
                     cl->SetPipelineState(p.depthPSOInstanced.Get());
                     p.drawCullView(cl, p.m_shadowGpu, 0, static_cast<uint32_t>(g), p.rootSig.Get(), 4);
+                    cl->SetPipelineState(p.depthPSO.Get());
+                }
+                // The GPU foliage's casters of this view (planFoliageShadow): the slots' ExecuteIndirect over the same pipeline.
+                if (const size_t vi = static_cast<size_t>(&view - p.shadowViews.data());
+                    vi < p.m_fol.shadowViewOf.size() && p.m_fol.shadowViewOf[vi] >= 0)
+                {
+                    cl->SetPipelineState(p.depthPSOInstanced.Get());
+                    p.drawFoliageSrv(cl, 1, static_cast<uint32_t>(p.m_fol.shadowViewOf[vi]), 0, static_cast<uint32_t>(p.m_fol.slots.size()), p.rootSig.Get(), 4);
                     cl->SetPipelineState(p.depthPSO.Get());
                 }
                 for (const RenderSorter::DepthBatch& b : view.batches.batches)
@@ -16722,6 +17331,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                          /*sectionAware=*/true);
         if (camGpu)   // the GPU's buckets draw with every pass that walks the opaque list (drawDC12, runSSAO answer gpuArgs)
             for (const DrawCall& d : p.m_camDraws) opaqueDCs.push_back(&d);
+        if (p.m_fol.active)   // the GPU foliage's slots, drawn by the G-buffer pass and the SSAO pre-pass (drawDC12, runSSAO)
+            for (const DrawCall& d : p.m_fol.draws) opaqueDCs.push_back(&d);
 
         // One-time: log the per-pass draw counts so a DRED op index can be mapped to the
         // exact pass (shadow → ssaoPos → [ssao fullscreen] → opaque → skinned → transparent).
@@ -17007,6 +17618,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             // graph-material path and the built-in one below draw this range.
             const D3D12IndexRange range = DrawIndexRange(dc, m.indexCount);
             if (range.count == 0) return; // a slot clamped away on the fallback cube
+            // A GPU foliage slot (step 25) has no CPU instances: only the G-buffer pass draws it, through its material's twin below.
+            const bool folDraw = dc.gpuArgs >= D3D12RendererImpl::kFoliageGpuArgs;
+            if (folDraw && (!gbufferPass || !p.m_matReady || !m_contentManager)) return;
 
             // A4: node-graph material? Render through a per-material PSO built from the
             // MaterialShaderLibrary HLSL, bypassing the built-in PBR path entirely. Falls
@@ -17015,7 +17629,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             {
                 if (const D3D12RendererImpl::MatKey* matKey = p.resolveMatKey(*m_contentManager, dc.materialAssetId))
                 {
-                    if (dc.gpuArgs >= 0) return;   // a bucket's material is built-in (planCameraGpu asked the same cache this frame)
+                    if (dc.gpuArgs >= 0 && !folDraw) return;   // a bucket's material is built-in (planCameraGpu asked the same cache this frame)
                     const uint64_t     matHash     = matKey->hash;
                     const std::string& matFrag     = matKey->frag;
                     const std::string& matVertBody = matKey->vert;
@@ -17035,7 +17649,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     // the material's instanced twin (Thema 182, 2f; GL's and Metal's 2e):
                     // built only for batches, null (baked pak, HE_GRAPH_INSTANCING=0,
                     // build failed) sends it back to the per-instance loop.
-                    const bool wantTwin = dc.instanceTotal() > 1 && allowInstancing && !matTransp
+                    const bool wantTwin = (dc.instanceTotal() > 1 || folDraw) && allowInstancing && !matTransp
                                        && instArena && RenderSorter::graphInstancingEnabled();
                     ID3D12PipelineState* matInstPso = nullptr;
                     if (lsDraw)
@@ -17066,7 +17680,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         }
                         if (!matPso)
                         {
-                            deferredForwardDCs.push_back(&dc);
+                            if (!folDraw) deferredForwardDCs.push_back(&dc);   // a foliage slot has no CPU instances to replay forward
                             return;
                         }
                         if (wantTwin)
@@ -17274,6 +17888,17 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                 }
                             }
                         }
+                        else if (folDraw)
+                        {
+                            // A GPU foliage slot (step 25): the twin over the cull's run of {mvp, model} slots, U.mvp = viewProj as
+                            // for a batch; nothing of the CPU's instances.
+                            if (matInstPso && bindMatSlot(viewProj, glm::mat4(1.0f)))
+                            {
+                                cl->SetPipelineState(matInstPso);
+                                p.drawFoliageTwin(cl, static_cast<uint32_t>(dc.gpuArgs - D3D12RendererImpl::kFoliageGpuArgs));
+                                ++p.statDraws;
+                            }
+                        }
                         else if (matInstPso && p.allocInstances(p.frameIndex, instCount, isl))
                         {
                             // The batch: every model into the model half of its arena slot,
@@ -17322,7 +17947,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     }
                 }
             }
-            if (lsDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh
+            if (lsDraw || folDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh; a foliage slot has no built-in draw
             // Base color: an explicit MaterialComponent override (dc.materialAssetId) wins
             // over the mesh's own baked texture; else the mesh's baked texture (A1); else flat.
             if (mesh) p.ensureMeshAlbedo(cl, m, dc.meshAssetId, m_contentManager);

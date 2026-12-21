@@ -154,6 +154,7 @@ HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
     ("kInstCullHLSL12", "main"): "cs_5_0",  # D3D12Renderer.cpp: timedD3DCompile(kInstCullHLSL12, ..., "main", "cs_5_0")
     ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
+    ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
 }
 
 GLSL_STAGE_BY_SUFFIX = [("VS", "vert"), ("FS", "frag"), ("CS", "comp")]
@@ -253,7 +254,9 @@ def run(cmd: list[str]) -> tuple[bool, str]:
     except Exception as e:  # tool vanished / not executable
         return False, f"could not run {cmd[0]}: {e}"
     out = (r.stdout or "") + (r.stderr or "")
-    return r.returncode == 0, out
+    # X3557 "loop only executes for 0 iteration(s)": FXC compiled, but dropped a loop it read as out of bounds (a ternary's dead arm
+    # with a negative index did it to the D3D12 foliage cull's level loop: every plant stayed on level 0).
+    return r.returncode == 0 and "X3557" not in out, out
 
 
 # Call sites that splice MORE than the one prelude HLSL_PRELUDE_OF knows about — compiled as

@@ -213,7 +213,7 @@ void ShadowPageCache::markWas(const AABB& box, bool staticToo)
     mark(b, staticToo);
 }
 
-void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved)
+void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved, bool staticToo)
 {
     std::unordered_map<uint64_t, Entry> now;
     for (size_t li = 0; li < layers.size(); ++li)
@@ -230,14 +230,14 @@ void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, b
             h = mixv(h, j.count); h = mixv(h, j.level); h = mixv(h, j.levelMask); h = mixv(h, j.keep);
             const uint64_t key = mixv(mixv(1469598103934665603ull, li), j.first);
             now[key] = Entry{ h, j.bounds };
-            if (cameraMoved && j.level < 0) { mark(j.bounds, false); continue; }   // its plants pick their levels on the GPU
+            if (cameraMoved && j.level < 0) { mark(j.bounds, staticToo); continue; }   // its plants pick their levels on the GPU
             const auto it = m_jobs.find(key);
-            if (it == m_jobs.end()) mark(j.bounds, false);
-            else if (it->second.hash != h) { markWas(it->second.box, false); mark(j.bounds, false); }
+            if (it == m_jobs.end()) mark(j.bounds, staticToo);
+            else if (it->second.hash != h) { markWas(it->second.box, staticToo); mark(j.bounds, staticToo); }
         }
     }
     for (const auto& [k, e] : m_jobs)
-        if (!now.count(k)) markWas(e.box, false);
+        if (!now.count(k)) markWas(e.box, staticToo);
     m_jobs.swap(now);
 }
 

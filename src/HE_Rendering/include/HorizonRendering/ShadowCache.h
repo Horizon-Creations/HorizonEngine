@@ -50,7 +50,9 @@ public:
     void trackObjects(const std::vector<RenderObject>& objects);
     // The GPU foliage's jobs (moving casters): one that appeared, went or changed is marked; with `cameraMoved` also every
     // straddler (its plants' levels follow the camera).
-    void trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved);
+    // staticToo: the backend draws the plants into the static map as well (D3D12: its meshes all go there), not only into the
+    // final map's own pass (Metal, Vulkan).
+    void trackFoliage(const std::vector<FoliageGpuLayer>& layers, bool cameraMoved, bool staticToo = false);
     // `staticToo`: a static caster's box (both maps), else a moving caster's (the final map only).
     void mark(const AABB& box, bool staticToo = true);
     // A box from LAST frame (where something was): moved into this frame's coordinates first (a floating-origin shift).
