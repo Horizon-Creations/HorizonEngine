@@ -395,6 +395,23 @@ TEST_CASE("ClusterArena: streamed pages under a small budget stay crack-free, ev
 	CHECK(A.stream.evictions > 0);
 }
 
+// gpu-driven step 24: a page load's growth must not copy the pools on the main thread (it cost 1.5-2.7 ms in a witness game), so
+// appending a streamed DAG reserves the size of all its pages (capacity only: what stays paged out is never touched).
+TEST_CASE("ClusterArena: appending a streamed DAG reserves its pages' whole size in the pools")
+{
+	StaticMeshAsset mesh = icosphere(6);
+	const HE::ClusterMesh cm = ClusterBuild::build(mesh);
+	mesh.clusters = HE::encodeClusterMesh(cm);
+	size_t nv = 0, ni = 0;
+	for (const HE::ClusterMesh::Cluster& c : cm.clusters) { nv += size_t(c.vertexCount) * 8; ni += size_t(c.triangleCount) * 3; }
+	setTestEnv("HE_CLUSTER_POOL_MB", "4096");
+	HE::ClusterArena A;
+	REQUIRE(A.ensure(HE::UUID{ 16, 40 }, &mesh));
+	clearTestEnv("HE_CLUSTER_POOL_MB");
+	CHECK(A.verts.capacity() >= nv);
+	CHECK(A.indices.capacity() >= ni);
+}
+
 // gpu-driven step 16d: a packed mesh's DAG with its pages apart. The pack writes the head (CHUNK_CLDH) and one entry per
 // page outside the roots' closure; the game's arena reads them through the mount as the cut wants them, checks each, and
 // the cut stays closed while they arrive. A re-save writes the head back as CLDH, never as a CLOD with empty pages.

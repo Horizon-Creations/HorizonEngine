@@ -1,8 +1,10 @@
 # gpu-driven step 24: D3D12 cluster LOD, view modes and streaming (2026-12-21)
 
 Hive topic 384, step 24. D3D12 draws the cluster cut (steps 12/16/18) on the camera and on every shadow view, streams the
-pages of a packed mesh, and has the Clusters / Cluster LOD view modes. **Skinned clusters (the third part of the step's
-title) are not done**, see "Skinned" below. Witnessed on the RTX 4070 of NN-WS03, Vulkan as the reference on the same card.
+pages of a packed mesh, has the Clusters / Cluster LOD view modes, and draws the cut of skinned meshes (step 14) in the
+skinned colour and velocity pass. Witnessed on the RTX 4070 of NN-WS03, Vulkan as the reference on the same card.
+The first run of this step stopped after stages 1-3 (static cut, view modes, streaming) with skinned undone and the
+streaming spike open; the second run (this doc's "Skinned" and "Pool reserve" sections) finished skinned and measured the spike.
 
 ## What is where (all in `D3D12Renderer.cpp`, `HE::ClusterTables::layoutRows` in `ClusterArena.cpp`)
 
@@ -20,6 +22,10 @@ title) are not done**, see "Skinned" below. Witnessed on the RTX 4070 of NN-WS03
   (l. 13000, scope `D3D12::ClusterStream`, `ClusterArena::tick` + `pageReader` = `detachedMountedEntryReader`, l. 13040),
   `HE::clusterLodActive()` (l. 15914), shadow-cache marking of meshes whose pages changed (`m_cluChanged`, l. 16376).
 * View modes: `kClusterDebugHLSL12` (l. 1334) + `drawClusterDebug` (l. 13176), hooked after the landscape block.
+* Skinned (second run): `runClusters` is split into the site's table build and `dispatchClusters12` (l. 13073: arena, instance
+  table VA and views are parameters; `syncClusterArena(cl, ClusterArena12&)`, `readClusterStat(S, what)`), `SkinClu12` /
+  `planSkinClusters` (l. 13198 / 13226, called in `DrawScene` right after the static camera plan, l. 16060), `skinObjectOf`
+  (l. 13278), `drawSkinCut` (l. 13290), the skinned colour loop (`skinCursor`, l. 17705) and the velocity pass (`SkinVelDraw::cutObj`).
 * Witness tools: `docs/perf-audit/raw-gpu-driven-step24/clu.py` (editor dump, `HE_AB_NODEBUG=1` drops the debug layer),
   `tests/test_bench_export_reach.cpp` "bench: generate a cluster sphere project" (`HE_GEN_CLUSTER_PROJECT=<dir>`: four
   147k-triangle bumpy spheres with DAGs at 6/12/24/48 m, for the streaming witness).
@@ -91,41 +97,119 @@ animated sky is the noise). **Memory below whole: met** (-49 MB of the process, 
 met in steady state, NOT in three frames**: frames 9, 12 and 13 (the first residency) take 1.9, 3.3 and 2.7 ms in `tick`.
 Cause: `ClusterArena::alloc` grows the pools by `max(count, have/2, 4 MB)` through `vector::resize` (a reallocation with
 a full copy) and the backend then uploads the pool whole (the 17-21 ms `ClusterSelect` frames). It is shared with Metal/Vulkan
-(step 16 measured 0.53 ms worst there) and was left alone; a reserve sized from the DAGs' page bytes at stream start would
-remove it. The peak working set is dominated by the D3D12/Streamline/DLSS runtime (~600 MB), the cut shows as the difference.
+(step 16 measured 0.53 ms worst there). **Superseded by "Pool reserve" below**: the 3.35 ms worst frame also contained the
+`HE_CLUSTER_STREAM_LOG` line (every 60 frames, inside the scope), and a pool reserve brings the worst to 0.9-1.4 ms.
+The peak working set is dominated by the D3D12/Streamline/DLSS runtime (~600 MB), the cut shows as the difference.
 
-## Skinned (stage 5): not done
+## Skinned (stage 5)
 
-Footprint on D3D12 is small, which makes it a clean next step: the skinned pass is the only draw of skinned meshes in the
-scene (`DrawScene`, `p.skinVelDraws.clear()` l. ~17563 .. `for (sdc : cmds.skinnedDrawCalls())` l. ~17588, root signature
-`skinnedRootSig`, bones ring `k_maxSkinnedDraws` 256) plus the TAA velocity pass (l. ~17822); `skinnedDrawCalls()` is read
-nowhere else in the file (grep), so I found no skinned draw in the shadow passes. Plan, from Vulkan step 14: `ClusterArena::ensureSkinned` (indices are the mesh's own vertex indices, so the cut
-is the classic draw with another index source), a skinned arena/site apart from the static one with one bucket per object and a
-per-frame GPU-scene-shaped instance table (transform, pose box), `runClusters` generalised to take that instance buffer and the
-arena, then `ExecuteIndirect` of {DRAW_INDEXED} alone at `record offset + 8` (the record's draw args) per skinned draw instead of
-`DrawIndexedInstanced`, in the colour pass and in the velocity pass. Witness: the editor's skinned dense scene (step 14).
+The skinned pass is the only draw of skinned meshes on D3D12 (colour pass, `skinnedRootSig`, bones ring `k_maxSkinnedDraws` 256,
+plus the TAA velocity pass); `skinnedDrawCalls()` is read nowhere else, so there is no skinned shadow caster to cut. Vulkan's
+idea (step 14) carries over unchanged: `ClusterArena::ensureSkinned` writes the DAG's indices as the mesh's own vertex indices, so
+a cut is the classic skinned draw with another index source.
+
+* `SkinClu12`: its own `ClusterArena12` (records only, `syncClusterArena` skips the empty vertex pool) and `ClusterSite12`; one
+  bucket per skinned object (identity `bucketOf`), tables rebuilt when the objects' DAG pointers change (FNV key), one select over
+  the camera view per frame. The `HE::GpuInstance` table (transform rows only) goes into the frame's staging memory and is bound
+  as the select's root SRV: no persistent buffer, no per-frame vector.
+* Draw: `drawSkinCut` binds the site's pool as the index buffer and runs one `ExecuteIndirect` of the select's records read as
+  `DrawIndexed` alone (`DRAW_INDEXED`, stride 32, root signature `nullptr`, the draw arguments at `record + 8`), one record per
+  section of the object (`sectionIndex` picks a section's row, -1 all of them). The skinned pipeline, bones CB, per-object CB and
+  the mesh's three vertex buffers stay exactly as the whole draw binds them. The velocity pass draws the same rows (`cutObj`), so
+  the two depths agree.
+* Draw call -> object: the calls follow `skinnedObjects` in order (GeometryPass), so `skinObjectOf` walks a cursor matching
+  (entity, mesh, transform); no match = that draw stays whole (safe).
+* Falls back to the whole draw for: a DAG of another vertex count than the drawn mesh, more than `kClusterMaxSections` sections,
+  a pool too small this frame (the select's own source-run fallback), `HE_CLUSTER_LOD=0`, a failed signature (logged).
+* A skeletal reimport clears the skinned arena (the invalidation loop next to the static one); `resetGpuScene` resets it.
+* shortcut: no pose box (the vertex shader poses the mesh, the cluster spheres are unbounded), so a character selects its cut
+  even off screen; add the box when skinned crowds matter.
+
+### Witness 4: skinned dense column (editor dump, `HE_DUMP_SKINTEST=0.5 HE_DUMP_SKINDENSE=192 HE_DUMP_SKINFLOOR=1 HE_DUMP_GI=0`)
+
+A bumpy tube of 98304 triangles bent 0.5 deg/frame (step 14's scene), D3D12 and Vulkan on the same card, `dump.bmp` at a fixed
+frame (`docs/perf-audit/raw-gpu-driven-step24/skin.py`, `HE_AB_SCENE=none`: the floor and the box are the dump's own static
+meshes; a world of skinned meshes alone draws nothing on D3D12, see Limits). px > 2 / > 8 / > 32 and the largest difference:
+
+| compare | px>2 | px>8 | px>32 | max |
+|---|---|---|---|---|
+| D3D12 run vs run, cut / classic | 0 / 0 | 0 / 0 | 0 / 0 | 0 |
+| D3D12 cut vs classic | 55 | 55 | 55 | 181 (edges) |
+| Vulkan cut vs classic | 59 | 55 | 55 | 181 |
+| D3D12 coarse control (`HE_CLUSTER_ERROR_PX=64`) vs classic | 1021 | 313 | 313 | 181 |
+| Vulkan coarse control vs classic | 1078 | 313 | 313 | 181 |
+| D3D12 vs Vulkan: cut / classic / coarse | 4025 / 4033 / 4007 | 557 / 552 / 552 | 0 / 0 / 0 | 20 |
+
+Engagement: the select picks 3064 triangles of 98304 (93 with the coarse control) on **both** backends, and the coarse control
+turns the bumpy silhouette into a smooth cone (side by side, attached to the topic as `cmp_skin.png`). The D3D12-vs-Vulkan gap is
+the same with the cut off and with it coarse, so it is not the cluster path's (Vulkan draws the column into the shadow map,
+D3D12 never did). TAA (`HE_DUMP_AA=3`, bend 2 deg/frame): cut vs classic 338 / 184 / 70 px (>2 / >8 / >32); the control without
+the skinned velocity (`HE_TAA_SKINVEL=0`) against the cut is 1578 / 505 / 314, so the velocity pass draws the cut and matters.
+Four columns (`HE_DUMP_SKINCOUNT=4`): one select, 4 instances, 10722 triangles, cut vs classic 50 px > 32. Debug layer: the one
+`ClearRenderTargetView` clear-value warning D3D12 already logged (468 lines with the cut on only because the stats lines un-collapse it,
+as in witness 1), no other message, no error. `D3D12::SkinClusters` CPU 0.05 ms (4 frames); GPU time of the skinned cut not measured.
+
+## Pool reserve (the first-residency spike)
+
+The previous run explained the 1.9 / 3.3 / 2.7 ms `ClusterStream` frames by `ClusterArena::alloc`'s `vector::resize` reallocation;
+a `ClusterArena::Grow` profiler scope around that resize showed it is the larger part, not all of it. `appendStreamed` now reserves
+the pools' capacity to the size of all appended DAGs' pages (capped at the budget; capacity only, so paged-out pages are never
+touched) and `alloc`'s growth policy is unchanged (a first version that also clamped the step to the reserve changed the small-budget
+streaming tests, `test_cluster_build` caught it, and it was removed). Paged game, `HE_CLUSTER_STREAM_LOG` off (its every-60-frames log
+line sits inside the scope: frame 301 showed 3.4 ms by itself), four runs of 400 frames:
+
+| | before (reserve only in the first form, n=4) | after (n=4) |
+|---|---|---|
+| `ClusterStream` median | 0.0008 ms | 0.0008-0.0009 ms |
+| `ClusterStream` worst | 1.45 / 1.76 / 1.93 / 2.16 ms | **0.93 / 1.34 / 1.37 / 1.42 ms** |
+| `ClusterArena::Grow` worst (4 frames) | 0.73-1.36 ms | 0.69-0.93 ms |
+| peak working set (profiled) paged / whole | 646-660 / - | 656-661 / 687-689 MB |
+
+The original 2.9-3.4 ms worst frames (run 1 and the previous run) had the log line in them. What remains in the 3-4 first-residency
+frames is the first touch of `resize`'s zero-fill (4 MB steps, 0.7-0.9 ms of page faults, not a copy any more) plus the page decode of
+the 1 MB per tick; so **main thread < 1 ms: met in median and p99 (0.2-0.4 ms), not reliably in the worst frame (0.93-1.42 ms)**. Memory
+stays below whole (-28 to -32 MB peak working set here, -49 MB in the first run; the whole run varies 688-760 MB with the machine's
+state). The GPU side of those frames (whole upload after a pool growth, `ClusterSelect` 13-21 ms) is untouched: it follows
+`dirty = true` on growth, in all three backends.
 
 ## Limits
 
 Sections of more than `kClusterMaxSections`, graph-material meshes, blended/vertex-offset materials and TAA/GI/SSR frames that
 need whole LOD0 draw whole (as on Vulkan). No Hi-Z occlusion and no visibility buffer on D3D12. The view modes draw one
 `ExecuteIndirect` per row (editor only). Not run: D3D11 (no cluster path), AMD iGPU, a pack with many more pages.
+Skinned: no pose box (a character selects its cut off screen too), no skinned shadow caster on D3D12 (it never drew one), a DAG
+whose vertex count differs from the drawn mesh or more than 16 sections draw whole, the Clusters / Cluster LOD view modes do not
+show skinned clusters. A world of skinned meshes alone draws nothing on D3D12 (`DrawScene` early return, older than this step,
+not touched). A pool growth still sets `dirty` and re-uploads the whole pool (shared with Metal/Vulkan).
 
 ## Handoff
 
-- **Topic / step:** 384, step 24 (D3D12 clusters). Branch claude/project-thread-m36wtj, commits 435a51656 (stage 1),
-  5f45bc3cb (stage 2), then the doc + generator commit.
-- **Done:** a) Clusters / Cluster LOD views on D3D12, pictures equal Vulkan's (px>32 155/160). b) paged game: 47/98 pages,
-  pools 20 vs 45 MB, process peak -49 MB; ClusterStream median 0.002 ms. c) cut A/B vs Vulkan (witness 1), shadows (witness 2).
-- **Not done / unmet:** skinned clusters; ClusterStream worst 3.35 ms (3 frames of first residency, >1 ms target).
-- **Verified by:** he_tests cluster_build/gpu_cull_buckets/gpu_scene/foliage_cluster/hpak 123 cases green; shader validator
-  71 HLSL / 74 GLSL compiled; the witnesses above, all headless on D3D12 + Vulkan (4070).
-- **Not verified:** GPU time of the D3D12 cluster path (not measured; frame medians above are CPU-bound 3-4 ms scenes),
-  AMD, a pack with many pages, eviction under a small budget in the game.
-- **Decisions:** `layoutRows` shared with Vulkan; view-mode draws per row (SV_VertexID); shared `ClusterArena` growth left alone.
-- **Traps:** compare `dump.bmp`, never logged triangle counts (the perf capture's camera flies); the Logger collapses repeated
-  debug-layer lines; root SRVs have no bounds check (`[branch]`); `HorizonGame` does not re-copy `HorizonEngine.dll` into
-  `deploy/Game` after a DLL-only build (copy `engine_bundle/HorizonEngine.dll` yourself); `powershell -File x.ps1 -A "a","b"`
-  passes ONE string; he_tests / Python need the real APPDATA or numpy/PIL vanish.
-- **Next steps:** 1. skinned clusters (plan above). 2. reserve the arena pools at stream start (removes the 3 spikes on all
-  backends). 3. measure the cut's GPU time on a heavier scene (`HE_PROFILE_DETAILED`).
+- **Topic / step:** 384, step 24 of the GPU-driven rendering topic (D3D12 clusters, second run).
+- **Branch / commit:** claude/project-thread-m36wtj, stages 1-2 435a51656 / 5f45bc3cb, reserve d1e9f2086 + 7e11c2f93, skinned
+  6bc388237, then the reserve test + this doc (pushed: see the result post).
+- **Why the first run was open:** it stopped after the static cut, the view modes and streaming; skinned was only a plan and the
+  worst `ClusterStream` frame (3.35 ms) was explained by the pool growth alone, but the `HE_CLUSTER_STREAM_LOG` line sat in the
+  scope too. No code was missing for the three done parts, so nothing was redone; skinned + the spike are this run.
+- **Done:** a) Clusters / Cluster LOD views, pictures equal Vulkan's. b) paged game: 47/98 pages, pools 20 vs 45 MB, peak working
+  set -28...-49 MB vs whole, `ClusterStream` median 0.0008 ms. c) cut A/B vs Vulkan (witnesses 1, 2, 4): same selected triangles
+  (3064 / 93), same 55 / 313 edge pixels, TAA velocity draws the cut. d) skinned DAG cut in the skinned colour + velocity pass.
+- **Unmet, named:** "main thread < 1 ms" holds in median and p99 but NOT for the worst frame: 0.93-1.42 ms in the 3-4 frames of
+  first residency (zero-fill first touch of the 4 MB growth steps + 1 MB/tick page decode). It was 1.9-3.4 ms before.
+- **Files:** `D3D12Renderer.cpp` l. 13073 `dispatchClusters12`, 13198 `SkinClu12`, 13226 `planSkinClusters`, 13278 `skinObjectOf`,
+  13290 `drawSkinCut`, call 16060, colour loop 17705; `ClusterArena.cpp` `appendStreamed` (reserve) + `alloc` (Grow scope);
+  `tests/test_cluster_build.cpp` "appending a streamed DAG reserves ...".
+- **Verified:** he_tests cluster_build 15 cases (690 assertions), gpu_cull_buckets, gpu_scene, foliage_cluster, hpak: 124 cases green
+  (scratch APPDATA); witnesses 1-4 above on D3D12 + Vulkan (RTX 4070), debug layer clean apart from the old clear-value warning.
+- **Not verified:** the whole `he_tests` run (it hangs in an EngineContent test that needs ctest's isolated HOME, so the full suite
+  was not run; CI will); GPU time of the cut (CPU `SkinClusters` 0.05 ms only); skinned frame-time A/B; AMD; D3D11; a pack with
+  many pages; eviction in the game; the new reserve test was not run against the code without the reserve.
+- **Decisions taken:** skinned has its own arena/site, one bucket per object, no pose box; draw-only signature at `record + 8`;
+  pools reserved (capacity only), growth policy and `dirty` untouched (a step clamp broke two small-budget tests, removed).
+- **Pending:** the skinned-only-world early return in `DrawScene`; the whole re-upload after a pool growth (all backends); pose
+  box for crowds; GPU time on a heavier scene (`HE_PROFILE_DETAILED`).
+- **Traps:** compare `dump.bmp`, never logged triangle counts; `HE_CLUSTER_STREAM_LOG` puts a log line inside the `ClusterStream`
+  scope (measure with it empty); skinned witness = `HE_AB_SCENE=none HE_DUMP_SKINFLOOR=1` (a skinned-only world draws nothing);
+  the Logger collapses repeated debug-layer lines; root SRVs have no bounds check; `HorizonGame` does not re-copy
+  `HorizonEngine.dll` after a DLL-only build (copy `engine_bundle/HorizonEngine.dll`); he_tests/Python need the right APPDATA.
+- **Next steps:** 1. fix the skinned-only-world early return, then re-run witness 4 without the floor. 2. avoid the whole upload
+  on pool growth (`dirty`) in `ClusterArena` for all backends. 3. pose box + GPU time of the skinned cut.
