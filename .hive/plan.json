@@ -1,7 +1,164 @@
 {
   "project": "horizon-creations-horizonengine",
-  "rev": 25,
+  "rev": 26,
   "releases": [
+    {
+      "version": "1.0.0",
+      "title": "1.0",
+      "branch": "release/1.0.0",
+      "plan": {
+        "idea": null,
+        "goal": "Gameplay-Lücken zu Unreal/Unity schließen: Behavior Trees, Blackboard, Perception, Crowd-Navigation, Umgebungsabfragen sowie vollständige Lokalisierung (Tabellen, Editor, Schriften aller Sprachen, lokalisierte Assets).",
+        "non_goals": [],
+        "criteria": [],
+        "budget": null,
+        "mode": false,
+        "confirmed_at": null,
+        "topics": {
+          "365": {
+            "wave": 1
+          },
+          "366": {
+            "wave": 1
+          },
+          "368": {
+            "wave": 1
+          },
+          "369": {
+            "wave": 1
+          },
+          "370": {
+            "wave": 2
+          },
+          "367": {
+            "wave": 2
+          },
+          "372": {
+            "wave": 2
+          },
+          "373": {
+            "wave": 2
+          },
+          "371": {
+            "wave": 3
+          },
+          "379": {
+            "wave": 1
+          },
+          "381": {
+            "wave": 1
+          },
+          "380": {
+            "wave": 2,
+            "role": "Animation sync groups (matching clip phases), aim offset, and the cost of the animation update per frame.",
+            "risk": "medium",
+            "size": "M"
+          },
+          "382": {
+            "wave": 2,
+            "role": "Ragdoll and blending between animation and physics (a character falls limp and gets up again).",
+            "risk": "high",
+            "size": "L"
+          },
+          "385": {
+            "role": "2D-Grundlage: Sprites als RibbonBatch, Pixel-Art-Filter, 2D-Kamera; alle anderen 2D-Themen bauen darauf.",
+            "touches": [
+              "RenderExtractor.cpp",
+              "Assets.h (TextureAsset)",
+              "Backend-Sampler"
+            ],
+            "risk": "medium",
+            "size": "M",
+            "wave": 1
+          },
+          "390": {
+            "role": "2D-Physik über Jolt Plane2D, 2D-Collider, Raycast2D, Plattformer-Controller.",
+            "touches": [
+              "PhysicsWorld.cpp",
+              "RigidBodyComponent.h",
+              "ColliderComponent.h"
+            ],
+            "risk": "medium",
+            "size": "M",
+            "wave": 1
+          },
+          "386": {
+            "role": "2D-Modus im Scene-Viewport mit 2D-Gizmos und Sprite-Platzierung.",
+            "depends_on": [
+              385
+            ],
+            "touches": [
+              "ViewportPanel.cpp",
+              "EditorTransformGizmo.cpp"
+            ],
+            "risk": "low",
+            "size": "S",
+            "wave": 2
+          },
+          "388": {
+            "role": "Sprite-Animation per Flipbook-Clips.",
+            "depends_on": [
+              385
+            ],
+            "risk": "low",
+            "size": "S",
+            "wave": 2
+          },
+          "389": {
+            "role": "Tilemaps: Tileset, Rendering in Chunks, Malwerkzeug, Kollision.",
+            "depends_on": [
+              385,
+              390
+            ],
+            "touches": [
+              "RenderExtractor.cpp",
+              "ViewportPanel.cpp"
+            ],
+            "risk": "medium",
+            "size": "L",
+            "wave": 3
+          },
+          "387": {
+            "role": "Projektvorlage 2D-Spiel im Project Hub, sofort spielbar.",
+            "depends_on": [
+              385,
+              386,
+              390
+            ],
+            "touches": [
+              "ProjectManager.h",
+              "ProjectHubPanel.cpp"
+            ],
+            "risk": "low",
+            "size": "S",
+            "wave": 3
+          },
+          "391": {
+            "role": "Beispiel-Plattformer als Abnahme des 2D-Spieltyps auf allen Backends.",
+            "depends_on": [
+              385,
+              386,
+              387,
+              388,
+              389,
+              390
+            ],
+            "risk": "low",
+            "size": "S",
+            "wave": 4
+          }
+        },
+        "delta": null,
+        "updated_at": 1796921892.5913517,
+        "agreements": [],
+        "gate": null,
+        "checks": {
+          "assign_380": 1796559955.3984463,
+          "assign_382": 1796559955.3984463
+        },
+        "wave_notes": {}
+      }
+    },
     {
       "version": "0.9.0",
       "title": null,
@@ -46,10 +203,13 @@
             "wave": 2
           },
           "363": {
-            "role": "Vegetation generator: efficient plants whose material defaults react to the seasons (builds on the 0.8.0 season system).",
+            "role": "Vegetation generator: efficient plants whose material defaults react to the seasons (builds on the 0.8.0 season system); uses the 16-byte FoliageStore format of #384.",
             "risk": "medium",
             "size": "L",
-            "wave": 2
+            "wave": 3,
+            "depends_on": [
+              384
+            ]
           },
           "340": {
             "role": "Audit and rework the editor UI (panels, HorizonCode nodes, widget elements): simpler, higher contrast, responsive.",
@@ -71,392 +231,105 @@
             "risk": "high",
             "size": "L",
             "wave": 2
+          },
+          "375": {
+            "wave": 1
+          },
+          "376": {
+            "wave": 1
+          },
+          "377": {
+            "depends_on": [
+              375
+            ],
+            "wave": 2
+          },
+          "378": {
+            "depends_on": [
+              375
+            ],
+            "wave": 2
+          },
+          "384": {
+            "role": "GPU-driven rendering: mesh path from disk to screen, GPU culling, cluster LOD, visibility buffer, virtual shadow maps, streaming.",
+            "touches": [
+              "src/HE_Rendering/src/Backends",
+              "src/HE_Rendering/src/RenderExtractor.cpp"
+            ],
+            "risk": "high",
+            "size": "L",
+            "wave": 2
           }
         },
         "delta": null,
-        "updated_at": 1796389342.4032567,
-        "agreements": [],
+        "updated_at": 1796971269.6779053,
+        "agreements": [
+          {
+            "id": "P-1",
+            "kind": "practice",
+            "title": "Platform files shared by 364, 358, 359 are changed by one topic at a time, each platform behind its own switch",
+            "text": "CMakeLists.txt, src/HE_Game/CMakeLists.txt, src/HE_Core/src/Hpak/ProjectExporter.cpp and src/HE_Game/src/GameApplication.cpp are touched by #364 (iOS), #358 (web) and #359 (Steam). 1) Order: #364 first, then #358 (already a dependency); #359 changes these files only inside its own block. 2) Each platform/feature sits behind its own CMake option and compile definition (HE_PLATFORM_IOS, HE_PLATFORM_WEB, HE_ENABLE_STEAM); no #ifdef for one of them inside shared game logic, only in one platform block per file. 3) A topic announces in the release channel which of these four files it is about to change (hive_claim on the file) and merges the change into release/0.9.0 before the next topic starts on that file. 4) Export profile data (ProjectExporter) gets a new entry per platform, existing entries stay byte-identical (test_export_profiles must keep passing).",
+            "owner": null,
+            "status": "proposed",
+            "version": 1,
+            "by": "queen",
+            "at": 1796969156.5336673
+          },
+          {
+            "id": "IF-1",
+            "kind": "interface",
+            "title": "Renderer capability tiers: one struct that every backend fills (Full / Compute+Indirect / CPU)",
+            "text": "Owner #384 (its step 2 lands the header on release/0.9.0 first, as code, before any other topic relies on it). The renderer reports what it can do through ONE capability struct with three tiers: Full (indirect with count, 64-bit atomics, bindless or mesh shaders as available), Compute+Indirect (indirect without count, no 64-bit atomics, no bindless: this is the D3D11 / WebGPU level), CPU (no GPU-driven path). Every backend fills the same fields, and the shared renderer code branches on the tier and on the individual capability fields, never on the backend's name. #364 (iOS/Metal) reports its tier from the device at run time (Apple7 and newer: indirect command buffers and mesh shaders; 64-bit atomics only where the chip has them: ask the device, do not assume). #358 (WebGPU, a sixth backend) fills the Compute+Indirect level. Until #384's header exists, #364 and #358 add no new per-backend capability flags beyond what Capabilities already has; they list what they would need in their handoff so #384 can fold it in.",
+            "owner": 384,
+            "status": "proposed",
+            "version": 1,
+            "by": "queen",
+            "at": 1796969169.3220158
+          },
+          {
+            "id": "IF-2",
+            "kind": "interface",
+            "title": "Skinning handoff: animation produces final bone matrices per skeleton instance, the renderer consumes them in one place",
+            "text": "Owner #375 (its first step names the current handoff in code and leaves a header comment or stub on release/0.9.0; the exact signature is taken from the code as it is today, not invented here). Rule: the animation system (#375 transitions, #376 inertialization and curves, #377 sub-state-machines, #378 montages/slots and bone sockets) delivers ONE result per skeleton instance and frame: the final bone matrices in skeleton order. The renderer reads them at one place only. #384 step 9 replaces the per-draw bone uniforms by a GPU bone buffer and changes only that consumer; the animation topics do not change SkeletalMeshAsset's layout or the handoff without a request in the release channel first. Sockets (#378) are read from the same final pose and never from a second skinning pass. No per-frame heap allocation in the animation update (a reused buffer per skeleton instance).",
+            "owner": 375,
+            "status": "proposed",
+            "version": 1,
+            "by": "queen",
+            "at": 1796969169.3519657
+          },
+          {
+            "id": "P-2",
+            "kind": "practice",
+            "title": "Tests and hot paths in 0.9.0: Debug and Release, anchored filters, no live values, measured per-frame cost",
+            "text": "Taken from what the 0.8.0 wave checks found. 1) A new test passes in a Debug build and in Release (0.8.0 had Debug-only failures: pointer compare of const char*, a 512 KB stack case, a Debug/Release CRT mismatch when building generated code). 2) Tests that compare two runs or two worlds do not compare live values (clock, free memory, frame counters): they skip those rows or fix the clock. 3) A test waits on a condition with a timeout instead of a fixed number of pumps (test_team_sync, test_collab_controller flaked on CI). 4) he_tests filters are anchored to the file name (--source-file='*test_x.cpp'): a bare word matches the worktree path and silently runs everything. 5) Anything that runs every frame (animation update #375-378, vegetation #363, GPU-driven passes #384, Steam callbacks #359, editor overlays #340) allocates nothing per frame (reuse a buffer) and gets a Profiler scope. 6) A topic that adds per-frame cost states a before/after ms against a documented baseline on at least two backends, or says in its handoff that it is not measured: 'not measured' stays visible, it is not skipped.",
+            "owner": null,
+            "status": "proposed",
+            "version": 1,
+            "by": "queen",
+            "at": 1796969169.377914
+          },
+          {
+            "id": "IF-3",
+            "kind": "interface",
+            "title": "FoliageStore GPU format (16 bytes per instance): #384 defines it, #363 builds on it",
+            "text": "Owner #384 (its step 8 lands the 16-byte-per-instance GPU format of the FoliageStore as a header on release/0.9.0 first; the exact layout is taken from docs/gpu-driven-analyse-2026-12-08.md and the code, not invented here). Human decision (question 86): the vegetation generator #363 WAITS for this format and writes its plant data in it from the start, so there is no second conversion. Until the header exists #363 starts nothing that stores instance data. #363 only adds fields through #384 (request in the release channel), never beside the format. Per-instance season/material variation stays in material parameters, not in extra per-instance bytes.",
+            "owner": 384,
+            "status": "proposed",
+            "version": 1,
+            "by": "queen",
+            "at": 1796971269.6342788
+          }
+        ],
         "gate": null,
         "checks": {
           "assign_334": 1796389319.335214,
           "assign_340": 1796389319.335214,
           "assign_358": 1796389319.335214,
           "assign_359": 1796389319.335214,
-          "assign_363": 1796389319.335214
+          "assign_363": 1796389319.335214,
+          "assign_384": 1796745485.8913574
         },
         "wave_notes": {}
-      }
-    },
-    {
-      "version": "0.8.0",
-      "title": null,
-      "branch": "release/0.8.0",
-      "plan": {
-        "idea": "Release 0.8.0: grosse, offene Landschaft im Weltmaßstab (100x100km) tragfaehig machen, das Landscape-Material-System auf Runtime Virtual Textures umstellen (wie in Unreal: einmal in Pages rendern, danach nur lesen), die sichtbare Vegetation/Mesh-Last durch Auto-LOD und sichtbarkeitsgetriebenes Rendern senken, und eine Reihe Qualitaets-/Werkzeug-Themen (Wasser-Stroemungen und Wasserfaelle, zentrale Engine-Qualitaetsstufen, echtes volumetrisches Nebel, Wolken 2.0, Font-Assets, Hardware-Erkennung) fertigstellen, die zusammen die Grundlage fuer grosse, performante Open-World-Szenen legen.",
-        "goal": "Eine vom Menschen auf dem eigenen Rechner (Ryzen 9 9950X, RTX 4070 12GB) geflogene 100x100km-Landschaft mit Tile-Streaming, RVT-Landscape-Material, Auto-LOD-Foliage und den Qualitaets-/Wasser-/Nebel-Verbesserungen laeuft stabil, alte Projekte laden unveraendert, und die Kernfeatures sind auf allen fuenf Backends (D3D11, D3D12, Vulkan, Metal, OpenGL) zumindest grundverifiziert.",
-        "non_goals": [
-          "Reflexionen gegen die Kachel-Landschaft (kein Backend hat BVH/BLAS-Integration dafuer, eigenes Thema)",
-          "Sculpt/Paint-Ruckschreiben auf Tiles als vollwertiges Feature (nur Entwurf, Folgearbeit)",
-          "Engine-Content-Server (Thema 194) als performancekritischer Launch-Blocker - ist ein Infrastruktur-Thema, kein Rendering-Feature",
-          "Vollstaendige Jahreszeiten-Uebergaenge mit Ueberblendung in jedem Edge-Case (Basisumschaltung reicht fuer 0.8.0)"
-        ],
-        "criteria": [
-          "100km-Testwelt laedt und streamt auf dem Zielrechner ohne Abstuerze, Speicherbudget aus Thema 326 eingehalten",
-          "RVT-Landscape-Material (Thema 333+335) ersetzt das Pro-Pixel-Material auf allen 5 Backends messbar guenstiger, alte Projekte ohne RVT laden unveraendert",
-          "Auto-LOD senkt die Foliage-Testszene von 8fps auf ein spielbares Niveau bei Standard-RenderScale (erreicht: siehe docs/auto-lod-abnahme-2026-11-08.md)",
-          "Wasser-Tool erzeugt bei Steigung automatisch Stroemung/Wasserfall statt stehender Flaeche, sieht nicht blockig aus",
-          "he_tests komplett gruen auf allen Themen-Branches vor dem Merge in release/0.8.0, CI gruen auf dem jeweils neuesten Head"
-        ],
-        "budget": "Richtwerte aus den Themen selbst (kein einzelnes hartes Budget fuer die ganze Szene): 60fps/16.7ms bei Standard-RenderScale als Zielgroesse fuer die Foliage-Testszene (Thema 331), RVT-Hot-Pool-Speicherbudget und Page-Kosten aus Thema 333 Schritt 8, Landscape-Speicherbudget aus Thema 326 Schritt 0 (Ring-Hysterese, harter Byte-Deckel). Jedes Performance-Thema misst gegen seine eigene, bereits dokumentierte Baseline statt gegen eine neue globale Zahl.",
-        "mode": true,
-        "confirmed_at": 1794298830.4915452,
-        "topics": {
-          "326": {
-            "role": "Fundament: Tile-Streaming, Quadtree-Renderer, Speicherbudget fuer die 100km-Welt. Alle anderen Landscape-/RVT-Themen bauen direkt oder indirekt darauf. Kernarbeit (12 Schritte) ist fertig und CI-gruen, PR #214 wartet auf Merge-Freigabe des Menschen; 6 Folgeschritte (D3D-Normal+Mask, Sculpt/Paint-Ruckschreiben, Projekt-relative Pfade, Reflexionen, Mehrbackend-Crash, Metal-Nachpruefung) sind angelegt.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/include/HorizonScene/LandscapeStore.h",
-              "src/HE_Scene/src/LandscapeRuntime.cpp",
-              "src/HE_Rendering/include/HorizonRendering/LandscapeShaderSource.h (kLandscapeHLSL/kLandscapeFS)",
-              "src/HE_Scene/src/CellStreamer.cpp"
-            ],
-            "risk": "high",
-            "size": "L",
-            "wave": 2
-          },
-          "333": {
-            "role": "Fundament fuer RVT 2.0 (Thema 335 baut direkt darauf auf). Kernarbeit + 4 frisch gefundene Review-Bugs (D3D12 Cold-Page, Vulkan-Pack-Fehler, paintGroup-Journal-Luecke, RVT-Detach bei Szenenwechsel) sind gefixt und gepusht, wartet auf Merge-Freigabe.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/include/HorizonScene/RvtManager.h",
-              "src/HE_Scene/src/RvtLandscape.cpp",
-              "src/HE_Core/src/MaterialGraph/MaterialGraph.cpp (RvtSample node)",
-              "src/HE_Rendering/src/Backends/*/​*Renderer.* (RVT page pool/upload)"
-            ],
-            "risk": "high",
-            "size": "L",
-            "wave": 2
-          },
-          "194": {
-            "role": "Eigenstaendiges Infrastruktur-Thema (Content-Auslieferung), beruehrt keine Rendering-/Landscape-Dateien der anderen Themen. Schritt 1 legt ein neues Repo unter Horizon-Creations an - nach aussen sichtbare, schwer rueckgaengig zu machende Aktion, braucht explizite Freigabe bevor eine Bee das tut. Bisher nicht begonnen (27 Tage ohne Aktivitaet).",
-            "depends_on": [],
-            "touches": [
-              "neues Repo horizon-creations/<name>",
-              "src/HE_ContentSync/"
-            ],
-            "risk": "medium",
-            "size": "L",
-            "wave": 2
-          },
-          "226": {
-            "role": "Font-Asset-Typ fuers Spiel. Review bereits \"passed\", keine Abhaengigkeiten zu anderen Release-Themen. Nur noch Merge offen.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/src/UISystem.cpp",
-              "src/HE_Scene/src/SceneSerializer.cpp",
-              "src/HE_Scene/include/HorizonScene/Components/UITextComponent.h"
-            ],
-            "risk": "low",
-            "size": "S",
-            "wave": 2
-          },
-          "324": {
-            "role": "Zentrale Quality-Settings, Basis fuer die bereits gemergten Folgethemen 336/337. Fast fertig, letzte Schritte (Play-Mode-Seed, HorizonCode-Enum-Dropdown) liefen schon direkt vom Menschen.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Core/include/Project/QualitySettings.h",
-              "src/HE_Editor/EditorApplication.cpp"
-            ],
-            "risk": "low",
-            "size": "M",
-            "wave": 2
-          },
-          "335": {
-            "role": "RVT als Material-Feature (Write/Read-Knoten statt fixem Treiber). Baut auf Thema 333 auf. Schritte 1-5+7-9 fertig (alle 5 Backends verifiziert, Per-Layer-Stale-Flags), Schritt 10 (Export-Anschluss an die Kachel-Welt) ist explizit blockiert bis Thema 326 gemergt ist - erst dann dispatchbar.",
-            "depends_on": [
-              326,
-              333
-            ],
-            "touches": [
-              "src/HE_Core/src/MaterialGraph/RvtSplit.cpp",
-              "src/HE_Scene/src/RvtLandscape.cpp",
-              "src/HE_Scene/src/RvtBaseBake.cpp",
-              "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 3
-          },
-          "232": {
-            "role": "Wasser-Tool bekommt automatische Stroemung/Wasserfall bei Steigung (Terrassen+Bachbett). Aktiv in Arbeit (Schritt 22+, Performance-Tuning), unabhaengig von Landscape/RVT, aber teilt Wasser-Dateien mit Thema 329 (Wasser-Kiesel pro Gruppe) - nicht parallel zu 329 laufen lassen.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/src/WaterBrush.cpp",
-              "src/HE_Scene/src/WaterFall.cpp",
-              "src/HE_Scene/include/HorizonScene/WaterField.h",
-              "src/HE_Scene/src/WaterSurface.cpp",
-              "src/HE_Tools/src/MatGen/main.cpp (Water.hasset)"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 2
-          },
-          "329": {
-            "role": "Landscape-3.0-Folge: Path-Layer, prozeduraler Schnee/Sand, Wasser-Kiesel pro Gruppe. Baut auf Thema 233 (fertig) auf. Schritt 6 (Abnahme) wartet auf die Textur-Auswahl des Menschen und auf NN-WS03 fuer D3D/Vulkan. Teilt Wasser-Dateien mit Thema 232 und AutoLandscapeMaterial.cpp mit Thema 335 - nach beiden einplanen, damit keine Datei doppelt in Arbeit ist.",
-            "depends_on": [
-              232,
-              233,
-              335
-            ],
-            "touches": [
-              "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp",
-              "src/HE_Scene/src/WaterBrush.cpp (Water-Kiesel-Layer)",
-              "src/HE_Core/src/MaterialGraph/MF_ProceduralSnow/Sand"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 4
-          },
-          "330": {
-            "role": "Jahreszeiten (Himmel + Landscape-Material per Script umschaltbar). Baut auf Thema 329 auf und wartet per depends_on auf dessen fertige Material-Struktur (Path-Layer, Schnee/Sand). Bisher nur Entwurf, kein Code.",
-            "depends_on": [
-              329
-            ],
-            "touches": [
-              "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp",
-              "include/HorizonRendering/SkyShaderSource.h"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 4
-          },
-          "225": {
-            "wave": 1
-          },
-          "227": {
-            "wave": 1
-          },
-          "228": {
-            "wave": 1
-          },
-          "229": {
-            "wave": 1
-          },
-          "233": {
-            "wave": 1
-          },
-          "327": {
-            "wave": 1
-          },
-          "328": {
-            "wave": 1
-          },
-          "331": {
-            "wave": 1
-          },
-          "332": {
-            "wave": 1
-          },
-          "336": {
-            "wave": 1
-          },
-          "337": {
-            "wave": 1
-          },
-          "338": {
-            "wave": 1
-          },
-          "339": {
-            "wave": 1
-          },
-          "342": {
-            "role": "UI-Widget-System-Ausbau (mehr Controls, Custom-Material pro Element, Themes nur fuer App-Projekte); eigenstaendig, bewusst als letztes eingeplant.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Core/include/UIWidget/UIElement.h",
-              "src/HE_Core/include/UIWidget/UITheme.h",
-              "src/HE_Core/src/UIWidget/WidgetManager.cpp",
-              "src/HE_Core/src/UIWidget/UITheme.cpp",
-              "src/HE_Editor/UIEditorPanel.cpp",
-              "src/HE_Editor/ThemeAssetPanel.cpp"
-            ],
-            "risk": "low",
-            "size": "M",
-            "wave": 5
-          },
-          "343": {
-            "role": "Entity-Cooking: unveraenderliche Entities (statische Meshes) zur Laufzeit auf flache Render-/Physikdaten reduzieren, weniger CPU-Zeit in Extract/Update. Eigenstaendig, kein Dateikonflikt mit den anderen Wave-2-Themen.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/src/TransformHierarchy.cpp",
-              "src/HE_Rendering/src/RenderExtractor.cpp",
-              "src/HE_Scene/include/HorizonScene/FrameCull.h",
-              "src/HE_Scene/src/FrustumCuller.cpp",
-              "src/HE_Scene/src/HorizonWorld.cpp"
-            ],
-            "risk": "medium",
-            "size": "L",
-            "wave": 2
-          },
-          "348": {
-            "role": "Editor-Live-Ansicht (Profiler-Tab und Scene-Overlay) fuer das Tile-Streaming aus 326, rein lesend; darf die Residency-API aus IF-1 nicht veraendern.",
-            "depends_on": [
-              326
-            ],
-            "touches": [
-              "src/HE_Editor/StreamingDebugView.cpp",
-              "src/HE_Editor/ProfilerPanel.cpp",
-              "src/HE_Editor/EditorApplication.cpp",
-              "src/HE_Scene/include/HorizonScene/LandscapeRuntime.h (nur ein Lese-Snapshot ergaenzen)"
-            ],
-            "risk": "low",
-            "size": "M",
-            "wave": 3
-          },
-          "353": {
-            "role": "Windows-Nachzug der Metal-GI-Arbeit vom 20.11. (Sky-Bake einmal je Frame, Landschaftsfarbe aus RVT im GI-Treffer) fuer D3D11/D3D12/Vulkan. Referenz und Bilder: docs/gi-rvt-metal-2026-11-20.md.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Rendering/src/Backends/D3D12/D3D12Renderer.cpp",
-              "src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp",
-              "src/HE_Rendering/src/Backends/D3D11/D3D11Renderer.cpp",
-              "src/HE_Rendering/shaders/gi_refl.comp",
-              "src/HE_Rendering/shaders/gi_refl_hw.comp",
-              "src/HE_Rendering/include/Backends/D3D11/HlslSources.h",
-              "tests/test_culling.cpp"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 2
-          },
-          "355": {
-            "role": "Eine Landscape-Pipeline auf der Kachel-Welt (gemergt mit PR 214): Baseline, Backend-Luecken, RVT auf 100 km, Editor-HLOD-Bake, Mesh-HLOD, feine Aufloesung + kleine Kacheln, ein Landscape-Modus, Migration beim Laden, Entfernen des alten Systems. Der Schritt 'One Landscape mode' beruehrt Wasser-Werkzeuge und wartet auf das Ende von #232. Vom Menschen am 26.11. in Welle 2 verschoben.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Scene/src/RvtLandscape.cpp",
-              "src/HE_Scene/src/LandscapeRuntime.cpp",
-              "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp",
-              "src/HE_Rendering/include/HorizonRendering/LandscapeShaderSource.h",
-              "docs/landscape-one-system-plan-2026-11-21.md"
-            ],
-            "risk": "high",
-            "size": "L",
-            "wave": 2
-          },
-          "357": {
-            "role": "Material-Graph rechnet Welt-UVs und Rauschen kamerarelativ mit geteiltem Ursprung, damit die Landscape fern vom Ursprung nicht flimmert; teilt MaterialGraph.cpp mit 355, 329, 330.",
-            "depends_on": [
-              326
-            ],
-            "touches": [
-              "src/HE_Core/src/MaterialGraph",
-              "src/HE_Core/include/MaterialGraph/MaterialGraph.h",
-              "src/HE_Rendering/include/HorizonRendering/LandscapeShaderSource.h"
-            ],
-            "risk": "medium",
-            "size": "M",
-            "wave": 3
-          },
-          "356": {
-            "role": "Eine Upscaler-Schicht (FSR, DLSS, XeSS, MetalFX) mit Frame Generation auf TAA-Eingaben; laeuft schon, von der Sitzung upscalers auf eigenem Branch.",
-            "depends_on": [],
-            "touches": [
-              "src/HE_Rendering/src/Backends/D3D12/D3D12Renderer.cpp",
-              "src/HE_Rendering/src/Backends/Vulkan/VulkanRenderer.cpp",
-              "src/HE_Rendering/src/Backends/Streamline",
-              "src/HE_Core/include/MaterialGraph/RvtLookup.h",
-              "cmake/HeFidelityFX.cmake",
-              "cmake/HeStreamline.cmake"
-            ],
-            "risk": "medium",
-            "size": "L",
-            "wave": 2
-          },
-          "360": {
-            "role": "Ersetzt HE::api durch die modulare öffentliche Engine-API (C++/HorizonCode/Lua/Python, Enums statt Strings); bricht bewusst die Kompatibilität.",
-            "depends_on": [
-              324,
-              356
-            ],
-            "touches": [
-              "src/HE_Scene/src/EngineApi.cpp",
-              "src/HE_Scene/include/HorizonScene/EngineApi.h",
-              "src/HE_Core/include/HorizonGameServices.h",
-              "src/HE_Scene/include/HorizonEngine/HorizonEngineApi.h",
-              "src/HE_Editor/HcNodeDocs.cpp",
-              "src/HE_Editor/HcEditorUtil.cpp",
-              "src/HE_Scene/src/ScriptContext.cpp",
-              "src/HE_Scene/src/PyScriptBackend.cpp",
-              "src/HE_Scene/src/PlayerSettings.cpp"
-            ],
-            "risk": "high",
-            "size": "L"
-          }
-        },
-        "delta": {
-          "summary": "Neues Thema #360 (Engine-API neu nach Modulen, bricht bewusst die Kompatibilität) in Welle 3 statt 2: es wartet auf #324 (Engine-Enums/Handles) und #356 (Upscaling), beide noch offen in Welle 2. Risiko: #360 berührt EngineApi.cpp, HcNodeDocs, Script-Bindings und PlayerSettings, also fast jedes Thema mit Engine-Funktionen; parallele Themen sollen ab dessen Schritt 3 im neuen Format schreiben.",
-          "changes": {
-            "360": {
-              "wave": 3
-            }
-          },
-          "from": "upscaler-macos",
-          "at": 1796073881.33697
-        },
-        "updated_at": 1796073881.336975,
-        "agreements": [
-          {
-            "id": "IF-1",
-            "kind": "interface",
-            "title": "LandscapeStore per-tile residency API is the attach point for RVT baked-base part (b)",
-            "text": "Topic 335's RVT-2.0 export-baked-base step (part b, see docs/rvt-2-0-step6-export-baked-base-2026-11-08.md on claude/rvt-material-feature) is explicitly blocked until topic 326 merges `LandscapeStore`/`CellStreamer`/`kLandscapeFS` (PR #214). Once merged, 335 builds its per-tile RVT segment lifecycle directly on top of LandscapeStore's existing read-only residency API: `LandscapeStore::residentKeys()`, `isResident(LandscapeTileKey)`, `isLoading(LandscapeTileKey)` (src/HE_Scene/include/HorizonScene/LandscapeStore.h). The pattern to mirror is `RvtLandscape::attach`/`deactivate`/`remove` (src/HE_Scene/include/HorizonScene/RvtLandscape.h): one segment (scratch copy + page volume) per resident tile instead of per whole landscape, plus `kRvtLookupGLSL` wired into `kLandscapeFS`/`kLandscapeHLSL`, and a per-tile variant of the RVT base-bake key (today hashed per whole landscape). 326 does not need to change anything for this — it only needs to land unmodified. 335 must not start part (b) before 326's merge commit is the branch point it rebases onto.",
-            "owner": 326,
-            "status": "agreed",
-            "version": 1,
-            "by": "queen",
-            "at": 1794379268.060402
-          },
-          {
-            "id": "R-1",
-            "kind": "rule",
-            "title": "AutoLandscapeMaterial.cpp graphs are capped at 4 distinct textures — reuse a slot, don't add one",
-            "text": "src/HE_Core/src/MaterialGraph/AutoLandscapeMaterial.cpp (`buildAutoLandscapeGraph`) is shared by topics 335 (RVT 2.0 Write/Read nodes), 329 (Path-Layer, procedural snow/sand, water-kiesel) and 330 (seasons), run in that order (waves 3/4/5, never concurrently per the release plan). The graph is capped at `kMatMaxGraphTextures` (4, src/HE_Core/include/MaterialGraph/MaterialGraph.h:521): the three per-group arrays (albedo/normal/mask) already take three slots. Topic 329's Path layer already hit this and resolved it by giving Path its own standalone albedo (the 4th slot) but reusing Dirt's existing array slot for its normal instead of requesting a 5th texture — prefer that first, it is free. Checked: the cap is not a sampler limit. All five backends already bind ONE shared sampler across the whole heTexP0..3 block (D3D11 `p.m_matSampler` x4 via `PSSetSamplers`, Vulkan `m_albedoSampler` reused per slot, D3D12/Metal/GL the same pattern) — raising `kMatMaxGraphTextures` costs no extra samplers, only wider SRV/binding-slot arrays (t4..t7 etc.), a few more shader registers, and updating the `static_assert(kMatMaxGraphTextures == 4, ...)` guards in D3D11Renderer.cpp and D3D12Renderer.cpp (Vulkan/GL have no hard assert, just comments). So: reuse an existing slot when a channel can plausibly share one (normal/mask, as 329 did); but if a feature genuinely needs a distinct 5th (or 6th...) texture, raising `kMatMaxGraphTextures` across the 5 backends is an accepted, deliberate option, not a last resort — it is cheap precisely because the sampler is already shared. Either way, raise it as a question/step before writing the code, not after, since it touches 5 renderer files at once.",
-            "owner": 335,
-            "status": "rejected",
-            "version": 2,
-            "by": "queen",
-            "at": 1794384613.671358,
-            "changed_by": "queen"
-          },
-          {
-            "id": "IF-2",
-            "kind": "interface",
-            "title": "WaterField::Body::flowAuto is the single source of truth for physics.flow",
-            "text": "src/HE_Scene/include/HorizonScene/WaterField.h, src/HE_Scene/src/WaterBrush.cpp are shared by topic 232 (owner: terraces, flowAuto, waterfalls) and topic 329 (consumer: water-kiesel layer per group, waves 2 vs 4, never concurrent). `Body::flowAuto` (bool, default false): when true, the water brush derives `BodyPhysics::flow` (glm::vec2) from the ground slope at paint time and keeps it in sync; when false, `flow` is whatever was set directly (editor field or script). Topic 329's water-kiesel layer must read `flow`/`flowAuto` rather than writing `physics.flow` itself, and must orient gravel/kiesel placement along the existing `flow` direction instead of deriving its own slope estimate — two independent slope-to-direction derivations would disagree at terrace edges.",
-            "owner": 232,
-            "status": "agreed",
-            "version": 1,
-            "by": "queen",
-            "at": 1794379277.910417
-          }
-        ],
-        "gate": null,
-        "checks": {
-          "wave_1": 1794299142.7332685,
-          "assign_342": 1794571114.1010425,
-          "assign_343": 1794581546.3452728,
-          "assign_348": 1795009325.0456636,
-          "assign_355": 1795725670.312784,
-          "assign_357": 1795879660.633318,
-          "assign_356": 1795903534.9486742
-        },
-        "wave_notes": {
-          "1": "Fertiggestellte Grundlagen: Nebel/Wolken 2.0, Landscape-3.0-Textur-Layer, Auto-LOD, Quality-Nodes, Hardware-Erkennung, View-Mode-Parity - alles bereits gemergt, nichts offen.",
-          "3": "RVT 2.0 als Material-Feature, haengt an beiden Welle-2-Fundamenten (326+333) und ist bis zu deren Merge blockiert.",
-          "4": "Landscape-3.0-Folge (#329), danach Jahreszeiten (#330) in derselben Welle: gleiche Datei AutoLandscapeMaterial.cpp, daher wartet #330 per depends_on auf #329.",
-          "5": "Widget-System (#342): eigenstaendig ohne Dateikonflikt, auf Wunsch des Menschen bewusst als letztes.",
-          "2": "Die beiden riskanten Fundamente (Landscape 100km, RVT-Basis) sind fertig und warten nur auf Merge - der Flaschenhals des Plans. Daneben unabhaengige Themen ohne Dateikonflikt."
-        }
       }
     }
   ]

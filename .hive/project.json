@@ -1,6 +1,6 @@
 {
   "project": "horizon-creations-horizonengine",
-  "rev": 25,
+  "rev": 26,
   "name": "HorizonEngine",
   "language": {},
   "preferences": {
@@ -19,7 +19,7 @@
   },
   "limits": {
     "auto_commit": true,
-    "max_parallel": 2,
+    "max_parallel": 3,
     "quota_guard": 0.9,
     "night": false,
     "gate": true
