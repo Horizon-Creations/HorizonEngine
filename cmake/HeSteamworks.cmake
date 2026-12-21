@@ -22,6 +22,8 @@ endif()
 
 if(NOT HE_ENABLE_STEAMWORKS)
     message(STATUS "HorizonEngine: Steamworks disabled (HE_ENABLE_STEAMWORKS=OFF)")
+elseif(NOT HE_RUNTIME_FLAVOR STREQUAL "game")
+    message(STATUS "HorizonEngine: runtime flavour '${HE_RUNTIME_FLAVOR}' — Steamworks left out")
 elseif(NOT _sw_lib)
     message(STATUS "HorizonEngine: Steamworks has no SDK build for ${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR} — left out")
 elseif(NOT HE_STEAMWORKS_SDK_ROOT)

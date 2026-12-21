@@ -33,8 +33,10 @@ nichts von Valve eingecheckt. Soll der Schritt wörtlich gelten, muss Connor das
   Define + Include auf `HorizonScene`.
 - **Verifiziert** (NN-WS03, Windows x64, Release): Konfigurieren mit Default, OFF, Attrappen-SDK, unvollständigem
   Pfad; das Define steht nur mit Attrappe in `build.ninja` (135 Zeilen, alle `HorizonScene`), `steam_api` in keiner
-  Regel; `HorizonEditor` und `he_tests` bauen (Default); `test_audio_formats` grün; `ctest` gesamt 419/420, rot nur
-  `test_input_gamepad` (angeschlossenes Pad). Plattformweiche per `cmake -DCMAKE_SYSTEM_NAME=… -P` geprüft.
+  Regel; `HorizonEditor` und `he_tests` bauen (Default); `test_audio_formats` grün; voller `ctest`-Lauf 418/420:
+  `sdk_example_project` lief ohne vcvars gestartet ins Leere (`rc.exe` fehlte) und ist einzeln in vcvars grün,
+  `test_input_gamepad` bleibt rot (meldet nach Abziehen des virtuellen Pads noch ein verbundenes Pad). Plattform- und
+  Flavour-Weiche (`app-*` = aus) per `cmake -D… -P cmake/HeSteamworks.cmake` geprüft.
 - **Nicht verifiziert:** Es lag **kein echtes SDK** vor; Ordnerlayout und Dateinamen sind aus dem Gedächtnis bzw. der
   Recherche, keine Version getestet. macOS/Linux/iOS nicht echt konfiguriert. Mit Define nicht kompiliert (noch
   benutzt es kein Code).
