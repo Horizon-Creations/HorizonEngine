@@ -1,0 +1,61 @@
+"""Step 26 (topic 384): the D3D11 witness series, every run through run26.py.
+
+  python series26.py verify    # HE_GPU_CULL=1 HE_GPU_CULL_VERIFY=1 HE_EXTRACT_VERIFY=1, scenes b and d (+ an HE_GPU_CULL=0 control run)
+  python series26.py pool      # the same on b and d with HE_GEO_POOL_KB=18 (+ a picture each): the geometry pool must grow with data in it
+  python series26.py pictures  # frame CAP: cpu/cpu and gpu/gpu controls + cpu/gpu pairs, scenes b and d
+  python series26.py perfd     # scene d, 3 interleaved reps of base26 / new HE_GPU_CULL=0 / new HE_GPU_CULL=1
+  python series26.py perfb     # the same on scene b
+
+`base` = the editor before this step (HEAD's D3D11Renderer.cpp), `new` = this step; both snapshots of F:\\hw384t\\deploy\\Editor
+(base26 / new26) so a rebuild cannot change them mid-series.
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+EDITORS = {"base": r"F:\hw384t\base26\Editor\HorizonEditor.exe", "new": r"F:\hw384t\new26\Editor\HorizonEditor.exe"}
+WARMUP = {"a": 600, "b": 600, "d": 1500}
+CAP = 450
+# HE_SHADOW_CACHE=0 in every run: on a still camera the shadow cache skips the whole pass after the first frames (step 20), which
+# would leave the GPU shadow cull with nothing to witness or to measure.
+SC0 = "HE_SHADOW_CACHE=0"
+CPU, GPU = [SC0, "HE_GPU_CULL=0"], [SC0, "HE_GPU_CULL=1", "HE_GPU_CULL_VERIFY=1", "HE_EXTRACT_VERIFY=1"]
+
+
+def run(label, scene, which, *extra, env=()):
+    cmd = [sys.executable, str(HERE / "run26.py"), scene, label, "--editor", EDITORS[which], *extra]
+    for e in env:
+        cmd += ["--env", e]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    print((r.stdout or "").strip()[:500], (r.stderr or "").strip()[-200:], flush=True)
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == "verify":
+        for scene in ("b", "d"):
+            run(f"verify-{scene}-gpu", scene, "new", "--warmup", str(WARMUP[scene]), "--frames", "300", env=GPU)
+            run(f"verify-{scene}-cpu", scene, "new", "--warmup", str(WARMUP[scene]), "--frames", "300", env=CPU)
+    elif mode == "pool":
+        # 18 KB holds either mesh of b/d (sphere first, then cube) but not both, so the second one grows the pool with data in it
+        # (step 22). 64 KB held both (no grow) and 1 KB grows once from "no buffer" only: neither is a witness.
+        for scene in ("b", "d"):
+            run(f"pool-{scene}-gpu", scene, "new", "--warmup", str(WARMUP[scene]), "--frames", "300", env=GPU + ["HE_GEO_POOL_KB=18"])
+        for scene in ("b", "d"):
+            run(f"pic-{scene}-pool", scene, "new", "--cap", str(CAP), env=[SC0, "HE_GPU_CULL=1", "HE_GEO_POOL_KB=18"])
+    elif mode == "pictures":
+        for scene in ("b", "d"):
+            for rep in (1, 2):
+                run(f"pic-{scene}-cpu-r{rep}", scene, "new", "--cap", str(CAP), env=CPU)
+                run(f"pic-{scene}-gpu-r{rep}", scene, "new", "--cap", str(CAP), env=[SC0, "HE_GPU_CULL=1"])
+    elif mode in ("perfd", "perfb"):
+        scene = mode[-1]
+        for rep in [int(x) for x in sys.argv[2:]] or (1, 2, 3):   # `series26.py perfd 4 5` adds reps
+            for tag, which, env in (("base", "base", [SC0]), ("newcpu", "new", CPU), ("newgpu", "new", [SC0, "HE_GPU_CULL=1"])):
+                run(f"perf-{scene}-{tag}-r{rep}", scene, which, "--warmup", str(WARMUP[scene]), "--frames", "300", env=env)
+    print("SERIES DONE", mode, flush=True)
+
+
+if __name__ == "__main__":
+    main()

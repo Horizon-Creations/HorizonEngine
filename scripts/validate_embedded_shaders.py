@@ -152,7 +152,7 @@ HLSL_ENTRY_PROFILE = {
 #   D3D12Renderer.cpp:1295 / :3040 / :4079  compile(kFSTriangleVS, "main", "vs_5_0", ...)
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
-    ("kInstCullHLSL12", "main"): "cs_5_0",  # D3D12Renderer.cpp: timedD3DCompile(kInstCullHLSL12, ..., "main", "cs_5_0")
+    ("kInstCullHLSL", "main"): "cs_5_0",  # HlslSources.h, compiled by D3D12Renderer.cpp and D3D11Renderer.cpp as ("main", "cs_5_0")
     ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
     ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
     ("kFoliageClusterHLSL12", "main"): "cs_5_0",  # the foliage clusters' cut (gpu-driven step 34), compiled the same way

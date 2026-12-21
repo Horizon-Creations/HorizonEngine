@@ -1102,69 +1102,14 @@ float4 UIPSMain(UIOut i) : SV_TARGET
 }
 )HLSL";
 
-// ─── GPU culling (gpu-driven step 23), the twin of Vulkan's inst_cull.comp ───────────────────────────────────────────────
-// One thread per static mesh entity (the GPU scene table, HE::GpuInstance, 144 bytes), every view in turn: the frustum test
-// of Frustum::intersects (an invalid bound is visible, as on the CPU), and per visible (instance, view) an append to the
-// bucket's slice of the view's list, counted in the bucket's indirect draw (byte 12 of its 32-byte record). A slot is what
-// the instanced vertex shaders read per instance at t3: {clips[2v] * model, clips[2v+1] * model}. The bucket list holds
-// bucketOf per object, then bucketBase per bucket (the slice's first slot); a cluster bucket's objects carry bit 31 and are
-// skipped (step 24). Counts come in b0, never from GetDimensions (undefined on a root SRV).
-static const char* kInstCullHLSL12 = R"HLSL(
-struct GpuInstance
-{
-    float4 world0; float4 world1; float4 world2;
-    float4 prev0;  float4 prev1;  float4 prev2;
-    float3 boundsMin; uint meshId;
-    float3 boundsMax; uint materialId;
-    uint   flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
-};
-struct M44  { column_major float4x4 m; };
-struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
-StructuredBuffer<GpuInstance> inst     : register(t0);
-StructuredBuffer<uint>        bucketOf : register(t1);
-StructuredBuffer<float4>      planes   : register(t2);   // six per view
-StructuredBuffer<M44>         clips    : register(t3);   // two per view
-RWByteAddressBuffer           args     : register(u0);   // 32 bytes per (view, bucket)
-RWStructuredBuffer<Slot>      outList  : register(u1);
-cbuffer Dims : register(b0) { uint instances; uint buckets; uint views; uint listLen; };
-
-[numthreads(64, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
-    const uint i = id.x;
-    if (i >= instances) return;
-    const uint b = bucketOf[i];
-    if (b == 0xFFFFFFFFu || (b & 0x80000000u) != 0u) return;   // no bucket, or a cluster bucket: kClusterSelectHLSL12 draws its cut
-    const GpuInstance g = inst[i];
-    const bool tested = (g.flags & 4u) != 0u;   // kInstBoundsValid
-    const float3 c = (g.boundsMin + g.boundsMax) * 0.5, e = (g.boundsMax - g.boundsMin) * 0.5;
-    const float4x4 model = float4x4(g.world0, g.world1, g.world2, float4(0, 0, 0, 1));
-    const uint base = bucketOf[instances + b];
-    for (uint v = 0; v < views; ++v)
-    {
-        bool inside = true;
-        for (uint p = 0; tested && inside && p < 6; ++p)
-        {
-            const float4 pl = planes[v * 6 + p];
-            inside = dot(pl.xyz, c) + pl.w >= -dot(e, abs(pl.xyz));
-        }
-        if (!inside) continue;
-        uint k;
-        args.InterlockedAdd((v * buckets + b) * 32 + 12, 1, k);
-        Slot s;
-        s.mvp   = mul(clips[v * 2].m, model);
-        s.model = mul(clips[v * 2 + 1].m, model);
-        outList[v * listLen + base + k] = s;
-    }
-}
-)HLSL";
+// (The instance cull kernel, kInstCullHLSL, is shared with D3D11: Backends/D3D_Shared/HlslSources.h.)
 
 // ─── GPU foliage cull (gpu-driven step 25), the twin of Vulkan's foliage_cull.comp ───────────────────────────────────────────
 // One workgroup per job (a bucket of one layer, FoliageGpuJob), its plants in rounds of the group's size: the plant's level (the
 // job's, or for a straddler its own screen size, FoliageExtract's Levels::plain on the same numbers, then Levels::choose's
 // hysteresis against the level its byte in `was` holds), the level's thinning (the first keep[level] plants), the plant's own
 // sphere against each view's planes. A survivor is appended to its (view, slot)'s run of outList as {clips[2v] * model,
-// clips[2v+1] * model} (the format kInstCullHLSL12 writes: every instanced pipeline of the camera and shadow passes reads it) and
+// clips[2v+1] * model} (the format kInstCullHLSL writes: every instanced pipeline of the camera and shadow passes reads it) and
 // counted in the record's instanceCount (byte 12 of its 32 bytes; word 6, the record's startInstance, is the run's first slot).
 static const char* kFoliageCullHLSL12 = R"HLSL(
 struct FolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
@@ -1333,7 +1278,7 @@ void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID)
 // One workgroup per (view, instance of a cluster bucket): the instance's box against the view's frustum, then its clusters with
 // ClusterMesh::selected's rule on the projected error; the selected triangles of each section are copied into one run of an
 // index pool and drawn by one record per (view, section, instance): {root SRV of the instance's slot, DrawIndexed}, the format
-// kInstCullHLSL12's buckets use, so the passes' instanced pipelines and ExecuteIndirect signature draw both. D3D's
+// kInstCullHLSL's buckets use, so the passes' instanced pipelines and ExecuteIndirect signature draw both. D3D's
 // SV_InstanceID does not include StartInstanceLocation, so the slot ({clip * model, clip2 * model}, what the instanced vertex
 // shaders read at t3) is written here and the record points at it (VA = slotsVA + (view * works + work) * 128).
 // stat: [0] indices asked for (the pool's demand), [1] sections drawn whole (the pool was full), [2] triangles of the cut, [3]
@@ -12518,7 +12463,7 @@ float2 main(In i) : SV_Target
     }
 
     // ── GPU culling (gpu-driven step 23, HE_GPU_CULL=1; the CPU path stays the reference and the A/B oracle) ───────────────
-    // kInstCullHLSL12 culls the static mesh entities (objects[0, meshObjectCount), the GPU scene's Instances table) for every
+    // kInstCullHLSL culls the static mesh entities (objects[0, meshObjectCount), the GPU scene's Instances table) for every
     // view of a pass in one dispatch and appends the survivors to their bucket's slice of the view's list. A pass draws one
     // ExecuteIndirect per view over the view's bucket records {root SRV of the slice (the instanced vertex shaders' t3),
     // DrawIndexed}; the pool's whole vertex and index buffers are bound once and the records name each mesh's range. Buckets
@@ -12549,7 +12494,7 @@ float2 main(In i) : SV_Target
         HE::ClusterTables       T;
         HE::ClusterTables::Rows R;
         uint64_t  tablesFor = ~0ull;   // CullSite12::serial the tables are for
-        bool      marked = false;      // site.list carries the cluster buckets' high bit: kInstCullHLSL12 leaves them out
+        bool      marked = false;      // site.list carries the cluster buckets' high bit: kInstCullHLSL leaves them out
         bool      on = false;          // this frame's select ran: drawCullBucket / drawCullView draw the cluster rows
         uint64_t  serial = ~0ull;      // the DrawScene it ran in
         uint32_t  views = 0, poolCap = 0, lastTris = 0, fbWords = 0;
@@ -12618,7 +12563,7 @@ float2 main(In i) : SV_Target
         D3D12_ROOT_SIGNATURE_DESC rsd{};
         rsd.NumParameters = 7; rsd.pParameters = pr;
         ComPtr<ID3DBlob> cs, sig, err;
-        bool ok = SUCCEEDED(timedD3DCompile(kInstCullHLSL12, strlen(kInstCullHLSL12), "instcull", nullptr, nullptr, "main", "cs_5_0",
+        bool ok = SUCCEEDED(timedD3DCompile(kInstCullHLSL, strlen(kInstCullHLSL), "instcull", nullptr, nullptr, "main", "cs_5_0",
                                             startupCompileFlags(), 0, &cs, &err))
                && SUCCEEDED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))
                && SUCCEEDED(device->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&m_cullRS)));
@@ -13787,7 +13732,7 @@ float2 main(In i) : SV_Target
     // one vertex / index / record set for all of them) of the sites' buckets are cut by kClusterSelectHLSL12 per view, the cut's
     // triangles copied into a per-site index pool and drawn as rows of {slot VA, DrawIndexed} records through the same
     // ExecuteIndirect signature as the buckets (D3D's SV_InstanceID ignores StartInstanceLocation: the record carries the VA of
-    // the instance's slot instead of Vulkan's fixed firstInstance). kInstCullHLSL12 skips the marked buckets, so they draw only
+    // the instance's slot instead of Vulkan's fixed firstInstance). kInstCullHLSL skips the marked buckets, so they draw only
     // these rows. The camera site feeds the arena's streaming (page feedback in `stat`, read back when its frame slot comes
     // round); a frame the site cannot run cluster draws whole meshes as before. Sections or graph materials on the camera and
     // skinned meshes are not in this cut (the camera route excludes them).
@@ -13868,7 +13813,7 @@ float2 main(In i) : SV_Target
         return replaceBuffer(cl, b, std::max<UINT64>(bytes, 256), rest, false, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     }
 
-    // `site.list`'s first words are bucketOf: the cluster buckets with bit 31 (kInstCullHLSL12 skips them) or as built.
+    // `site.list`'s first words are bucketOf: the cluster buckets with bit 31 (kInstCullHLSL skips them) or as built.
     bool markClusterBuckets(ID3D12GraphicsCommandList* cl, CullSite12& site, bool mark)
     {
         ClusterSite12& S = site.clu;
