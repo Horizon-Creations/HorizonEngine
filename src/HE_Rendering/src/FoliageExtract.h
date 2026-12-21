@@ -79,6 +79,7 @@ struct FoliageLodMemory
         FoliageExtractStats                            stats;     // what that extract counted
         std::vector<RenderObject>                      objects;   // RenderObject::instanceBlock relative to `blocks`
         std::vector<InstanceBlock>                     blocks;
+        std::vector<FoliageGpuLayer>                   gpu;       // RenderWorld::foliageGpu: the candidates and the GPU layers' jobs
     } replay;
 };
 

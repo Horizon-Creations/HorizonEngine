@@ -72,7 +72,7 @@ now per backend (D3D11 2/1, D3D12 3/2, Vulkan 1/4) with the reason in the test. 
   the replay off (a moving camera is what the replay cannot help); cut metric = the camera's in every view; cut-out materials keep
   whole meshes (as Vulkan); **Only suggested:** replaying the GPU layers' records in `extractFoliage` for a
   standing camera (below).
-- **Pending:** CPU share with the replay on is above the CPU path's (0.113 vs 0.071 ms). Estimate, not measured: the GPU path's
+- **Pending (closed by step 37, `docs/gpu-driven-step37-foliage-gpu-replay-2026-12-21.md`: 0.060 vs 0.071 ms):** CPU share with the replay on is above the CPU path's (0.113 vs 0.071 ms). Estimate, not measured: the GPU path's
   base is 0.035 ms (component walk) + 0.070 jobs; replaying `out.foliageGpu` (add the GPU plans to the replay key, copy
   `FoliageGpuLayer` jobs) would land near 0.055. Not done: a copy of the jobs costs about what the memo key does, and the gain is
   0.02 ms on a standing camera.

@@ -1005,26 +1005,15 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
 
             // A layer the backend draws from its GPU store: planned here, its plants never reach the CPU. One it could
             // draw but has not made ready yet goes the cluster way and is offered as a candidate (a record without jobs).
+            // 0: clusters, 1: a candidate, 2: the GPU store. In the key, because the way a layer goes decides the records.
+            uint64_t route = 0;
             if (mode == FoliageMode::Clusters && out.foliageGpuWanted && store.pose.size() == store.local.size())
             {
-                if (out.foliageGpuEligible.count(&store)) { gpuPlans.push_back(std::move(P)); continue; }
-                out.foliageGpu.push_back(gpuRecordOf(P, cam));
+                route = out.foliageGpuEligible.count(&store) ? 2 : 1;
+                if (route == 1) out.foliageGpu.push_back(gpuRecordOf(P, cam));
             }
-            if (mode == FoliageMode::Clusters && memory) addToKey(key, stores, P);
-            plans.push_back(std::move(P));
-        }
-    }
-
-    // The GPU layers every time (planning is O(buckets); the replay below covers the cluster layers only).
-    if (!gpuPlans.empty())
-    {
-        HE_PROFILE_SCOPE_N("FoliageGpuJobs");
-        for (LayerPlan& P : gpuPlans)
-        {
-            attachMemory(P, memory);
-            planBuckets(P, cam);
-            out.foliageGpu.push_back(gpuRecordOf(P, cam));
-            emitGpuJobs(P, cam, out.foliageGpu.back());
+            if (mode == FoliageMode::Clusters && memory) { addToKey(key, stores, P); key.push_back(route); }
+            (route == 2 ? gpuPlans : plans).push_back(std::move(P));
         }
     }
 
@@ -1048,9 +1037,8 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
                 o.instanceBlock += base;
                 out.objects.push_back(std::move(o));
             }
-            const FoliageExtractStats gpu = t_stats;   // the GPU layers were counted above, not recorded
+            out.foliageGpu = replay->gpu;   // the candidates of the loop above are among them
             t_stats = replay->stats;
-            t_stats.gpuLayers = gpu.gpuLayers; t_stats.gpuJobs = gpu.gpuJobs; t_stats.gpuInstances = gpu.gpuInstances;
             t_stats.replayed = true;
             logStats(mode);
             return;
@@ -1063,6 +1051,19 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
             replay->recorded = false;
             replay->objects.clear();
             replay->blocks.clear();
+            replay->gpu.clear();
+        }
+    }
+
+    if (!gpuPlans.empty())
+    {
+        HE_PROFILE_SCOPE_N("FoliageGpuJobs");
+        for (LayerPlan& P : gpuPlans)
+        {
+            attachMemory(P, memory);
+            planBuckets(P, cam);
+            out.foliageGpu.push_back(gpuRecordOf(P, cam));
+            emitGpuJobs(P, cam, out.foliageGpu.back());
         }
     }
 
@@ -1083,6 +1084,7 @@ void extractFoliage(entt::registry& reg, RenderWorld& out, const ContentManager*
         replay->objects.assign(out.objects.begin() + static_cast<std::ptrdiff_t>(objects0), out.objects.end());
         for (RenderObject& o : replay->objects) o.instanceBlock -= static_cast<int32_t>(blocks0);
         replay->blocks.assign(out.instanceBlocks.begin() + static_cast<std::ptrdiff_t>(blocks0), out.instanceBlocks.end());
+        replay->gpu = out.foliageGpu;
         replay->stats = t_stats;
         replay->recorded = true;
     }

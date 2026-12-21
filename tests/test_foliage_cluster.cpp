@@ -1522,6 +1522,55 @@ TEST_CASE("GPU foliage records: one per layer and frame, and their jobs pick exa
 	}
 }
 
+// Step 37: a standing camera replays the GPU layers' records too, and what it replays is what a walk gives.
+TEST_CASE("GPU foliage records: a standing camera replays the jobs, a moved camera or a layer changing route does not")
+{
+	Field f(200.0f, 0.25f, 70.0f, glm::vec3(30.0f, 12.0f, -45.0f), glm::vec3(0.0f, 20.0f, 0.0f), glm::vec3(1.0f), 4.0f);
+	FoliageLod far;   // straddlers on the level boundary too
+	far.distance = 45.0f;
+	far.density  = 0.5f;
+	f.fol().layers[0].lods.push_back(far);
+	const EditorCameraOverride cam = camAt(glm::vec3(20.0f, 30.0f, -40.0f), glm::vec3(30.0f, 12.0f, -45.0f));
+	ClusterMode mode(HE::FoliageMode::Clusters);
+	RenderExtractor ex;
+	ex.setContentManager(&f.cm);
+	RenderWorld rw;
+	rw.foliageGpuWanted = true;
+	auto extract = [&](const EditorCameraOverride& c) { ex.extract(f.world, rw, 16.0f / 9.0f, &c); return HE::lastFoliageExtractStats(); };
+	extract(cam);
+	REQUIRE(rw.foliageGpu.size() == 1u);
+	rw.foliageGpuEligible.insert(rw.foliageGpu[0].store.get());
+	CHECK(!extract(cam).replayed);   // the first walk with the layer on the GPU path
+	CHECK(!extract(cam).replayed);   // the second records
+	const HE::FoliageExtractStats replayed = extract(cam);
+	CHECK(replayed.replayed);
+	REQUIRE(rw.foliageGpu.size() == 1u);
+	CHECK(replayed.gpuLayers == 1u);
+	const std::vector<FoliageGpuJob> got = rw.foliageGpu[0].jobs;
+	REQUIRE(!got.empty());
+
+	HE::setFoliageReplayOverride(0);
+	const HE::FoliageExtractStats walked = extract(cam);
+	HE::setFoliageReplayOverride(-1);
+	CHECK(!walked.replayed);
+	CHECK(walked.gpuJobs == replayed.gpuJobs);
+	const std::vector<FoliageGpuJob>& want = rw.foliageGpu[0].jobs;
+	REQUIRE(got.size() == want.size());
+	size_t bad = 0;
+	for (size_t i = 0; i < got.size(); ++i)
+		bad += got[i].first != want[i].first || got[i].count != want[i].count || got[i].level != want[i].level
+		    || got[i].levelMask != want[i].levelMask || got[i].had != want[i].had || got[i].castsShadow != want[i].castsShadow
+		    || std::memcmp(got[i].keep, want[i].keep, sizeof got[i].keep) != 0;
+	CHECK(bad == 0u);
+
+	CHECK(extract(cam).replayed);   // the walk above did not move the key
+	CHECK(!extract(camAt(glm::vec3(21.0f, 30.0f, -40.0f), glm::vec3(30.0f, 12.0f, -45.0f))).replayed);
+	rw.foliageGpuEligible.clear();   // the layer goes back to clusters: its records and objects are not the replay's
+	extract(cam);
+	CHECK(!extract(cam).replayed);
+	CHECK(rw.foliageGpu[0].jobs.empty());
+}
+
 // Step 25's extract-cost witness, skipped by default (run: HE_FOLIAGE_MEMO=0 he_tests -ns --source-file=*test_foliage_cluster.cpp
 // -tc="*extract cost*"; with the replay on a standing camera reads ~0 on both sides). The whole extract of a 500k-plant field
 // (two LOD levels, a camera inside it): clusters on the CPU against a layer the backend made eligible (jobs only).
