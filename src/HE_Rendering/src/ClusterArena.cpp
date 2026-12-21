@@ -245,10 +245,7 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 		}
 	// Grow the pool by a large step (the backend then uploads it whole, so that stays rare), within the budget unless forced.
 	const size_t unit = indexPool ? 4 : 32, have = indexPool ? indices.size() : verts.size() / 8;
-	size_t step = std::max<size_t>({ count, have / 2, (size_t(4) << 20) / unit });
-	// Inside the reserve of appendStreamed a growth stays a resize in place: no larger step than the reserve holds.
-	const size_t room = indexPool ? indices.capacity() - indices.size() : (verts.capacity() - verts.size()) / 8;
-	if (room >= count) step = std::min(step, room);
+	const size_t step = std::max<size_t>({ count, have / 2, (size_t(4) << 20) / unit });
 	size_t grow = step;
 	if (poolBytes() + grow * unit > stream.budgetBytes)
 	{
