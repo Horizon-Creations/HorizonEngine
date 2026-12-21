@@ -151,6 +151,8 @@ as in witness 1), no other message, no error. `D3D12::SkinClusters` CPU 0.05 ms 
 
 ## Pool reserve (the first-residency spike)
 
+*The remaining worst frame below was fixed in step 32: `docs/gpu-driven-step32-cluster-stream-first-residency-2026-12-22.md`.*
+
 The previous run explained the 1.9 / 3.3 / 2.7 ms `ClusterStream` frames by `ClusterArena::alloc`'s `vector::resize` reallocation;
 a `ClusterArena::Grow` profiler scope around that resize showed it is the larger part, not all of it. `appendStreamed` now reserves
 the pools' capacity to the size of all appended DAGs' pages (capped at the budget; capacity only, so paged-out pages are never
