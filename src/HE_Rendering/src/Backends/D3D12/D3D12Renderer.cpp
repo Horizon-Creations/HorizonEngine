@@ -90,6 +90,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
+#include <numeric>
 #include <cmath>       // GI: std::ceil in the probe-grid fit
 #include <fstream>     // GI HW: offline-compiled DXR kernel blobs (.cso)
 #include <stdexcept>
@@ -6212,7 +6213,7 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12Resource>  m_prevBonesCB[k_frameCount];
     uint8_t*                m_prevBonesCBPtr[k_frameCount]{};
     // What the skinned pass drew this frame, for the velocity pass to draw again (its bones-ring address included).
-    struct SkinVelDraw { const SkinnedDrawCall* sdc; GpuSkeletalMesh12* skm; D3D12_GPU_VIRTUAL_ADDRESS bones; };
+    struct SkinVelDraw { const SkinnedDrawCall* sdc; GpuSkeletalMesh12* skm; D3D12_GPU_VIRTUAL_ADDRESS bones; int32_t cutObj; };   // cutObj: skinnedObjects index (drawSkinCut), -1 = whole
     std::vector<SkinVelDraw> skinVelDraws;
     std::unordered_map<HE::UUID, GpuSkeletalMesh12> m_skeletalMeshCache;
 
@@ -6852,6 +6853,11 @@ float2 main(In i) : SV_Target
             {
                 m_clu.arena.clear();
                 m_shadowGpu.clu.tablesFor = m_cameraGpu.clu.tablesFor = ~0ull;
+            }
+            if (m_skinClu.A.arena.meshes.count(id))   // a skeletal mesh's (step 24), the same way
+            {
+                m_skinClu.A.arena.clear();
+                m_skinClu.S.tablesFor = ~0ull;
             }
             // A rebuilt mesh (sculpt, terrain LOD/tessellation) can change the
             // scene box without changing which objects exist → re-check the fit.
@@ -12318,7 +12324,7 @@ float2 main(In i) : SV_Target
         for (Stage12& s : m_stage) s = Stage12{};
         m_cullSigs.clear(); m_cullPSO.Reset(); m_cullRS.Reset(); m_cullFailed = false;
         m_shadowGpu = CullSite12{}; m_cameraGpu = CullSite12{};
-        m_clu = ClusterArena12{}; m_cluChanged.clear();
+        m_clu = ClusterArena12{}; m_cluChanged.clear(); m_skinClu = SkinClu12{};
         m_cluPSO.Reset(); m_cluRS.Reset(); m_cluDbgRS.Reset(); m_cluDbgSig.Reset(); m_cluFailed = m_cluDbgFailed = false;
         for (ComPtr<ID3D12PipelineState>& p : m_cluDbgPSO) p.Reset();
         for (ComPtr<ID3D12Resource>& r : m_instVerifyRb) r.Reset();
@@ -12931,11 +12937,11 @@ float2 main(In i) : SV_Target
         return ok;
     }
 
-    // The arena's GPU copies follow it (once vertices in place, records whole, or everything when it grew).
-    bool syncClusterArena(ID3D12GraphicsCommandList* cl)
+    // The arena's GPU copies follow it (once vertices in place, records whole, or everything when it grew). A skinned arena has no
+    // vertices of its own (its indices point at the meshes'): only its records go up.
+    bool syncClusterArena(ID3D12GraphicsCommandList* cl, ClusterArena12& C)
     {
-        HE::ClusterArena& A = m_clu.arena;
-        ClusterArena12& C = m_clu;
+        HE::ClusterArena& A = C.arena;
         constexpr D3D12_RESOURCE_STATES vbRest = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         if (!A.dirty && C.vb.res && C.vbGeo != A.geoVersion)   // step 16: a page's vertices go in place (its range was free for frames)
         {
@@ -12957,7 +12963,7 @@ float2 main(In i) : SV_Target
         }
         if (A.dirty)
         {
-            if (!uploadWhole(cl, C.vb, A.verts.data(), A.verts.size() * 4, vbRest)
+            if ((!A.verts.empty() && !uploadWhole(cl, C.vb, A.verts.data(), A.verts.size() * 4, vbRest))
                 || !uploadWhole(cl, C.cb, A.records.data(), A.records.size(), k_sceneRest))
                 return false;
             A.dirty = false; A.recordsDirty = false;
@@ -12972,7 +12978,7 @@ float2 main(In i) : SV_Target
 
     // This frame slot's last select (its fence has been waited for): the pool grows to what it asked for, the stats, and the camera
     // site's page feedback for the arena's streaming.
-    void readClusterStat(ClusterSite12& S, bool shadow)
+    void readClusterStat(ClusterSite12& S, const char* what)
     {
         const UINT fi = frameIndex;
         if (!S.rbViews[fi] || !S.rb[fi]) return;
@@ -12989,7 +12995,7 @@ float2 main(In i) : SV_Target
                             r[1], S.poolCap);
             if (stats)
                 HE_LOG_INFO(RHI, "D3D12Renderer: cluster LOD (%s, %u views) %u instances, %u triangles selected, %u sections whole (pool %u indices)",
-                            shadow ? "shadow" : "camera", S.rbViews[fi], static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap);
+                            what, S.rbViews[fi], static_cast<uint32_t>(S.T.work.size()), r[2], r[1], S.poolCap);
             if (fb && S.rbGen[fi] == m_clu.arena.generation) S.fbBits.assign(r + 4, r + 4 + 2 * fb);
             S.rb[fi]->Unmap(0, nullptr);
         }
@@ -13030,8 +13036,7 @@ float2 main(In i) : SV_Target
             return off();
         HE_PROFILE_SCOPE_N("D3D12::ClusterSelect");
         HE::ClusterArena& A = m_clu.arena;
-        const UINT fi = frameIndex;
-        readClusterStat(S, shadow);
+        readClusterStat(S, shadow ? "shadow" : "camera");
         if (S.tablesFor != site.serial)   // the tables follow the buckets
         {
             HE_PROFILE_SCOPE_N("D3D12::ClusterTables");
@@ -13057,9 +13062,20 @@ float2 main(In i) : SV_Target
         }
         if (S.tablesFor != site.serial || S.T.slots == 0) return off();   // nothing draws clusters: the tables stay until the buckets change
         if (!shadow && A.stream.on) streamClusters(S);
-        if (!syncClusterArena(cl)) return off();
+        if (!syncClusterArena(cl, m_clu)) return off();
         if (!markClusterBuckets(cl, site, true)) return off();
+        return dispatchClusters12(cl, S, m_clu, m_gpuSceneBufs[HE::GpuSceneMirror::Instances].res->GetGPUVirtualAddress(), m_cullVp, m_cullClips,
+                                  shadow, !shadow && m_cluDebug != 0) || off();
+    }
 
+    // The select of site `S` over arena `C` and the instance table at `instVA` for the views `vps` / `clips`: pool, views, dispatch, the
+    // stat read-back. `shadow`: no page feedback, the shadow threshold; `dbg`: the Clusters / Cluster LOD views' per-triangle cluster ids.
+    bool dispatchClusters12(ID3D12GraphicsCommandList* cl, ClusterSite12& S, ClusterArena12& C, D3D12_GPU_VIRTUAL_ADDRESS instVA,
+                            const std::vector<glm::mat4>& vps, const std::vector<glm::mat4>& clips, bool shadow, bool dbg)
+    {
+        HE::ClusterArena& A = C.arena;
+        const UINT fi = frameIndex;
+        const uint32_t V = static_cast<uint32_t>(vps.size());
         // The pool: the arena's indices first (the clusters' triangles, the sections' source runs), then the frame's runs; its first
         // size is what the instances' whole meshes would need (at most 4M indices), it grows to 1.25 x what a frame asked for.
         // A frame that runs out draws those sections whole from their source run (never a hole) and logs it.
@@ -13070,15 +13086,14 @@ float2 main(In i) : SV_Target
         const uint32_t rows = S.R.rowTotal, works = static_cast<uint32_t>(S.T.work.size());
         const uint32_t fbWords = (!shadow && A.stream.on && A.pageCount()) ? (A.pageCount() + 31) / 32 : 0;
         const UINT64 statBytes = UINT64(4 + 2 * fbWords) * 4;
-        const bool dbg = !shadow && m_cluDebug != 0;
         if (!gpuBuffer(cl, S.pool, (UINT64(dynBase) + S.poolCap) * 4, poolRest)
             || !gpuBuffer(cl, S.cmds, UINT64(V) * rows * k_cullRecord, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT)
             || !gpuBuffer(cl, S.slots, UINT64(V) * works * k_instStride, k_sceneRest)
             || !gpuBuffer(cl, S.stat, statBytes, D3D12_RESOURCE_STATE_COPY_SOURCE)
             || !gpuBuffer(cl, S.dbg, dbg ? (UINT64(S.poolCap) / 3 + 1) * 4 : 256, k_sceneRest))
-            return off();
+            return false;
         // The pool's head: the arena's indices (a new pool, or a grown arena, takes them in; the page ranges since it last did).
-        bool whole = regrown || S.poolGen != m_clu.gen;
+        bool whole = regrown || S.poolGen != C.gen;
         if (!whole && S.poolGeo != A.geoVersion && (A.geoLog.empty() || A.geoLog.front().version > S.poolGeo + 1)) whole = true;
         if (whole || S.poolGeo != A.geoVersion)
         {
@@ -13088,7 +13103,7 @@ float2 main(In i) : SV_Target
                 for (const HE::ClusterArena::GeoRange& g : A.geoLog)
                     if (g.version > S.poolGeo && g.indices)
                         stagedCopy(cl, S.pool, UINT64(g.first) * 4, A.indices.data() + g.first, UINT64(g.count) * 4);
-            S.poolGen = m_clu.gen; S.poolGeo = A.geoVersion;
+            S.poolGen = C.gen; S.poolGeo = A.geoVersion;
         }
 
         // The views (planes, the camera's metric), the clips and the zeroed stat through the frame slot's staging arena.
@@ -13096,20 +13111,20 @@ float2 main(In i) : SV_Target
         const UINT64 viewBytes = UINT64(V) * sizeof(View), clipBytes = UINT64(V) * 2 * sizeof(glm::mat4);
         ID3D12Resource* stage = nullptr; UINT64 off0 = 0;
         uint8_t* dst = stageAlloc(viewBytes + clipBytes + statBytes, stage, off0);
-        if (!dst) return off();
+        if (!dst) return false;
         static const float shadowEnv = [] { const char* e = std::getenv("HE_CLUSTER_SHADOW_PX"); return e && *e ? float(std::atof(e)) : 0.0f; }();
         const float threshold = shadow && shadowEnv > 0.0f ? shadowEnv : m_cluErrPx;
         View* views = reinterpret_cast<View*>(dst);
         for (uint32_t v = 0; v < V; ++v)
         {
-            const Frustum fr = Frustum::fromViewProj(m_cullVp[v]);   // every view culls with its own frustum, selects with the camera's metric
+            const Frustum fr = Frustum::fromViewProj(vps[v]);   // every view culls with its own frustum, selects with the camera's metric
             for (int p = 0; p < 6; ++p) views[v].planes[p] = fr.planes[p];
             views[v].camPos = glm::vec4(m_renderWorld.camera.position, 1.0f);
             views[v].lod    = glm::vec4(m_renderWorld.camera.projection[1][1] * 0.5f * float(m_cluSceneH), threshold, 1e-3f, 0.0f);
             if (shadow && v < m_cluShadowTexels.size() && m_cluShadowTexels[v] > 0.0f)   // a sun cascade: its own texels (step 15 A2)
                 views[v].lod = glm::vec4(m_cluShadowTexels[v], HE::clusterShadowTexels(), 1e-3f, 1.0f);
         }
-        std::memcpy(dst + viewBytes, m_cullClips.data(), clipBytes);
+        std::memcpy(dst + viewBytes, clips.data(), clipBytes);
         std::memset(dst + viewBytes + clipBytes, 0, statBytes);
 
         toState(cl, S.stat, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -13118,9 +13133,9 @@ float2 main(In i) : SV_Target
         const D3D12_GPU_VIRTUAL_ADDRESS stageVA = stage->GetGPUVirtualAddress() + off0;
         cl->SetComputeRootSignature(m_cluRS.Get());
         cl->SetPipelineState(m_cluPSO.Get());
-        cl->SetComputeRootShaderResourceView(0, m_gpuSceneBufs[HE::GpuSceneMirror::Instances].res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(0, instVA);
         cl->SetComputeRootShaderResourceView(1, S.works.res->GetGPUVirtualAddress());
-        cl->SetComputeRootShaderResourceView(2, m_clu.cb.res->GetGPUVirtualAddress());
+        cl->SetComputeRootShaderResourceView(2, C.cb.res->GetGPUVirtualAddress());
         cl->SetComputeRootShaderResourceView(3, stageVA);
         cl->SetComputeRootShaderResourceView(4, S.info.res->GetGPUVirtualAddress());
         cl->SetComputeRootShaderResourceView(5, stageVA + viewBytes);
@@ -13170,6 +13185,124 @@ float2 main(In i) : SV_Target
         cl->IASetIndexBuffer(&ibv);
         cl->ExecuteIndirect(sig, rows, S.cmds.res.Get(), (UINT64(view) * S.R.rowTotal + firstRow) * k_cullRecord, nullptr, 0);
         ++statDraws;
+    }
+
+    // ── Skinned clusters (gpu-driven step 24, Vulkan's step 14) ────────────────────────────────────────────────────────────────
+    // A skinned mesh's DAG has indices into the mesh's own vertices (ClusterArena::ensureSkinned: an arena apart from the static one,
+    // with no vertices), so its cut is the classic skinned draw with another index source: the colour and the velocity pass keep
+    // their pipeline, bones and vertex buffers and replace DrawIndexedInstanced by an ExecuteIndirect of the select's draw arguments
+    // (the record's DrawIndexed at +8). One bucket per skinned object, one select over the camera view (D3D12 draws no skinned mesh
+    // into a shadow map). The instance table goes through the frame's staging memory. shortcut: no pose box (the vertex shader poses
+    // the mesh and the cluster spheres are unbounded), so a character selects its cut even off screen; add the box when skinned
+    // crowds matter.
+    struct SkinClu12
+    {
+        ClusterArena12 A;
+        ClusterSite12  S;
+        std::vector<const HE::ClusterArena::Mesh*> mesh;   // per skinned object this frame; null = drawn whole
+        std::vector<uint32_t>  bucketOf;                   // the identity: a bucket per object
+        std::vector<glm::mat4> vp, clips;                  // the one view
+        ComPtr<ID3D12CommandSignature> sig;                // DrawIndexed alone, read from the record at +8
+        bool sigFailed = false;
+    } m_skinClu;
+
+    bool ensureSkinCutSignature()
+    {
+        SkinClu12& Q = m_skinClu;
+        if (Q.sig) return true;
+        if (Q.sigFailed || !device) return false;
+        D3D12_INDIRECT_ARGUMENT_DESC a{};
+        a.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+        D3D12_COMMAND_SIGNATURE_DESC d{};
+        d.ByteStride = k_cullRecord; d.NumArgumentDescs = 1; d.pArgumentDescs = &a;
+        const HRESULT hr = device->CreateCommandSignature(&d, nullptr, IID_PPV_ARGS(&Q.sig));
+        if (SUCCEEDED(hr)) return true;
+        Q.sigFailed = true;
+        HE_LOG_WARN(RHI, "D3D12Renderer: the skinned cluster draw signature failed (0x%08X), skinned meshes keep their levels", static_cast<unsigned>(hr));
+        return false;
+    }
+
+    // Once a frame before the passes: which skinned objects draw a cut, their instances, and the select over the camera view.
+    void planSkinClusters(ID3D12GraphicsCommandList* cl, ContentManager* cm, const glm::mat4& viewProjClean)
+    {
+        SkinClu12& Q = m_skinClu;
+        ClusterSite12& S = Q.S;
+        S.on = false;
+        const std::vector<SkinnedRenderObject>& objs = m_renderWorld.skinnedObjects;
+        const uint32_t n = static_cast<uint32_t>(objs.size());
+        Q.mesh.assign(n, nullptr);
+        if (!m_cluWanted || m_cluFailed || m_cluSceneH <= 0 || !cm || n == 0 || !ensureClusterSelect12() || !ensureSkinCutSignature()) return;
+        HE_PROFILE_SCOPE_N("D3D12::SkinClusters");
+        readClusterStat(S, "skinned");
+        uint64_t key = 1469598103934665603ull;   // FNV-1a over which objects draw which DAG: the tables follow it
+        bool any = false;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const GpuSkeletalMesh12* skm = resolveSkeletalMesh12(objs[i].meshAssetId, cm);
+            const HE::ClusterArena::Mesh* c = skm ? Q.A.arena.ensureSkinned(objs[i].meshAssetId, cm->getSkeletalMesh(objs[i].meshAssetId)) : nullptr;
+            // A DAG of another vertex count than the drawn mesh (a reimport not yet seen) or too many sections: drawn whole.
+            if (c && c->sourceVertices == skm->vbv.SizeInBytes / 32 && c->sectionClusters.size() <= kClusterMaxSections) { Q.mesh[i] = c; any = true; }
+            key = (key ^ uint64_t(reinterpret_cast<uintptr_t>(Q.mesh[i]))) * 1099511628211ull;
+        }
+        if (!any) return;
+        if (S.tablesFor != key)
+        {
+            HE_PROFILE_SCOPE_N("D3D12::ClusterTables");
+            S.tablesFor = key;
+            Q.bucketOf.resize(n);
+            std::iota(Q.bucketOf.begin(), Q.bucketOf.end(), 0u);
+            S.T.build(Q.bucketOf, n, [&](uint32_t b) { return Q.mesh[b]; }, HE::clusterListEntries());
+            S.R = S.T.layoutRows(Q.bucketOf);
+            if (S.T.slots && (!uploadWhole(cl, S.works, S.R.works.data(), S.R.works.size() * 4, k_sceneRest)
+                              || !uploadWhole(cl, S.info, S.R.info.data(), S.R.info.size() * 4, k_sceneRest)))
+                S.tablesFor = ~0ull;
+        }
+        if (S.tablesFor != key || S.T.slots == 0 || !syncClusterArena(cl, Q.A)) return;
+        ID3D12Resource* stage = nullptr; UINT64 off = 0;
+        uint8_t* dst = stageAlloc(UINT64(n) * sizeof(HE::GpuInstance), stage, off);
+        if (!dst) return;
+        for (uint32_t i = 0; i < n; ++i)   // the GPU scene's rows of the transform (what the static select reads)
+        {
+            HE::GpuInstance g{};
+            const glm::mat4 rt = glm::transpose(objs[i].transform);
+            for (int r = 0; r < 3; ++r) g.world[r] = g.prevWorld[r] = rt[r];
+            std::memcpy(dst + size_t(i) * sizeof g, &g, sizeof g);
+        }
+        Q.vp.assign(1, m_renderWorld.camera.projection * m_renderWorld.camera.view);
+        Q.clips.assign({ viewProjClean, glm::mat4(1.0f) });
+        dispatchClusters12(cl, S, Q.A, stage->GetGPUVirtualAddress() + off, Q.vp, Q.clips, /*shadow=*/false, /*dbg=*/false);
+    }
+
+    // The skinned object of draw call `sdc`: the calls follow skinnedObjects in order (GeometryPass), a call per section, so `cursor`
+    // only walks on. -1 when none matches (the draw stays whole).
+    int32_t skinObjectOf(const SkinnedDrawCall& sdc, size_t& cursor) const
+    {
+        const std::vector<SkinnedRenderObject>& objs = m_renderWorld.skinnedObjects;
+        while (cursor < objs.size() && !(objs[cursor].entityId == sdc.entityId && objs[cursor].meshAssetId == sdc.meshAssetId
+                                         && objs[cursor].transform == sdc.transform))
+            ++cursor;
+        return cursor < objs.size() ? static_cast<int32_t>(cursor) : -1;
+    }
+
+    // Skinned object `obj`'s cut (one section's row, every section's for sectionIndex < 0): the pool as the index buffer, one
+    // ExecuteIndirect of the rows' draw arguments. The caller has bound the pipeline, the roots and the mesh's vertex buffers.
+    // False: the object has no cut this frame, the caller draws it whole.
+    bool drawSkinCut(ID3D12GraphicsCommandList* cl, int32_t obj, int sectionIndex)
+    {
+        const SkinClu12& Q = m_skinClu;
+        const ClusterSite12& S = Q.S;
+        if (obj < 0 || !S.on || S.serial != drawSceneSerial || size_t(obj) >= Q.mesh.size() || !Q.mesh[obj] || !S.T.drawsBucket(obj)) return false;
+        uint32_t first = S.T.slotBase[obj], count = S.T.slotCount[obj];
+        if (sectionIndex >= 0)
+        {
+            if (static_cast<uint32_t>(sectionIndex) >= count) return false;
+            first += static_cast<uint32_t>(sectionIndex); count = 1;
+        }
+        const D3D12_INDEX_BUFFER_VIEW ibv{ S.pool.res->GetGPUVirtualAddress(), static_cast<UINT>(S.pool.cap), DXGI_FORMAT_R32_UINT };
+        cl->IASetIndexBuffer(&ibv);
+        cl->ExecuteIndirect(Q.sig.Get(), count, S.cmds.res.Get(), UINT64(S.R.slotRow[first]) * k_cullRecord + 8, nullptr, 0);   // view 0
+        ++statDraws;
+        return true;
     }
 
     // ViewMode::Clusters / ClusterLod (step 18): the camera's cut again over the scene, flat colours (kClusterDebugHLSL12).
@@ -15924,6 +16057,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.statTotal   = static_cast<uint32_t>(p.m_renderWorld.objects.size());
     p.statVisible = static_cast<uint32_t>(p.m_sortedIndices.size());   // with the GPU route: what the CPU culled, the buckets' share is the GPU's
     if (p.m_sortedIndices.empty() && p.m_renderWorld.ribbonBatches.empty() && !groundNeedsPass && !camGpu) { drawLandscape(); return; }
+    p.planSkinClusters(cl, m_contentManager, viewProjClean);   // step 24: the skinned meshes' cut, drawn by the skinned pass below
 
     if (p.m_renderGraph.empty())
     {
@@ -17568,6 +17702,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                                          : p.m_skinnedPSO.Get();
 
             UINT skinnedIdx = 0;
+            size_t skinCursor = 0;   // skinObjectOf walks the skinned objects along with the calls
             const D3D12_GPU_VIRTUAL_ADDRESS bonesBase =
                 p.m_bonesCB[p.frameIndex] ? p.m_bonesCB[p.frameIndex]->GetGPUVirtualAddress() : 0;
             uint8_t* bonesPtr = p.m_bonesCBPtr[p.frameIndex];
@@ -17636,10 +17771,15 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 const D3D12IndexRange range = DrawIndexRange(sdc, skm->indexCount);
                 if (range.count > 0)
                 {
-                    cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
-                    ++p.statDraws; p.statTris += range.count / 3;
+                    // Step 24: the DAG's cut instead of the mesh's own indices (same vertices, bones and pipeline).
+                    const int32_t cutObj = p.skinObjectOf(sdc, skinCursor);
+                    if (!p.drawSkinCut(cl, cutObj, sdc.sectionIndex))
+                    {
+                        cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
+                        ++p.statDraws; p.statTris += range.count / 3;
+                    }
                     if (bonesBase && p.taaFrame && p.taaVelocityRT && p.usingHDR)   // drawn again by the velocity pass
-                        p.skinVelDraws.push_back({ &sdc, skm, bonesBase + static_cast<UINT64>(skinnedIdx) * p.k_bonesCBSlot });
+                        p.skinVelDraws.push_back({ &sdc, skm, bonesBase + static_cast<UINT64>(skinnedIdx) * p.k_bonesCBSlot, cutObj });
                 }
 
                 ++drawIdx;
@@ -17849,7 +17989,8 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     cl->IASetVertexBuffers(0, 3, vbvs);
                     cl->IASetIndexBuffer(&d.skm->ibv);
                     const D3D12IndexRange range = DrawIndexRange(sdc, d.skm->indexCount);
-                    if (range.count > 0) cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
+                    if (range.count > 0 && !p.drawSkinCut(cl, d.cutObj, sdc.sectionIndex))   // the colour pass's cut, so the depths agree
+                        cl->DrawIndexedInstanced(range.count, 1, range.start, 0, 0);
                     ++drawIdx;
                     ++slot;
                 }
