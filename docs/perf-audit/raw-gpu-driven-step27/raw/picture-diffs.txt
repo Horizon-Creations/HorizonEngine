@@ -19,7 +19,6 @@ loc-point-cpu-r1 vs loc-point-off: px>2 12099  px>8 11928  max 143  mean 1.5596
 loc-spot-cpu-r1 vs loc-spot-gpu-r1: px>2 0  px>8 0  max 0  mean 0.0000 
 loc-spot-gpu-r1 vs loc-spot-nocount: px>2 0  px>8 0  max 0  mean 0.0000 
 loc-spot-cpu-r1 vs loc-spot-off: px>2 2928  px>8 2731  max 144  mean 0.2881 
-loc-point-cpu-r1 vs loc-point-gl41: px>2 0  px>8 0  max 0  mean 0.0000 
 dump-base-r1 vs dump-gl41: px>2 0  px>8 0  max 0  mean 0.0000 
 fwd-base-r1 vs fwd-gl41: px>2 0  px>8 0  max 0  mean 0.0000 
-dump-cpu-r1 vs dump-gpu-final: px>2 0  px>8 0  max 0  mean 0.0000 
+loc-point-cpu-r1 vs loc-point-gl41: px>2 0  px>8 0  max 0  mean 0.0000 

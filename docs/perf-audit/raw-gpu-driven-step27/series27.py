@@ -5,7 +5,7 @@
   python series27.py pool      # the same as verify on b and d with HE_GEO_POOL_KB=18: the geometry pool must grow with data in it
   python series27.py perfd     # scene d, 3 interleaved reps of base / new HE_GPU_CULL=0 / new HE_GPU_CULL=1 / new HE_GL_INDIRECT_COUNT=0
   python series27.py perfb     # the same on scene b (perfa: scene a)
-  python series27.py pictures  # frame 450 of b and d: cpu/cpu, gpu/gpu controls, cpu/gpu pairs, the base editor
+  python series27.py pictures  # frame 900 (b) and 1300 (d): cpu/cpu, gpu/gpu controls, cpu/gpu pairs, the base editor
 
 `base` = the editor before this step (HEAD's OpenGL path: no pool, no GPU cull), `new` = this step; both snapshots of
 F:\\hw384t\\deploy\\Editor (new26 is the base: step 26 left the GL backend alone) so a rebuild cannot change them mid-series.
@@ -17,7 +17,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 EDITORS = {"base": r"F:\hw384t\new26\Editor\HorizonEditor.exe", "new": r"F:\hw384t\new27\Editor\HorizonEditor.exe"}
 WARMUP = {"a": 600, "b": 600, "d": 1500}
-CAP = {"b": 450, "d": 1300}   # d loads for ~1000 frames before its first drawn frame on GL (a 450 capture is the empty sky)
+CAP = {"b": 900, "d": 1300}   # the scene is async-loaded: at 450 b (3 s of wall time) can still be the empty view, d needs ~1000 frames
 # HE_SHADOW_CACHE=0 in every run: on a still camera the shadow cache skips the whole pass after the first frames (step 20), which
 # would leave the GPU shadow cull with nothing to witness or to measure.
 SC0 = "HE_SHADOW_CACHE=0"
