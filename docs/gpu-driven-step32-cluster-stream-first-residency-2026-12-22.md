@@ -31,7 +31,8 @@ The page decode was not on the main thread for pak pages (the read job does it),
 | peak working set | 653-663 MB | 650-661 MB |
 
 4 more pairs after the test run: worst 1.24-1.97 ms before, 0.20-0.44 ms after; the `ClusterSelect` sum averaged 74 ms before
-and 72 ms after. That sum swings 40-117 ms with the machine's load in both builds, so only paired runs compare.
+and 72 ms after. That sum swings about 35-138 ms with the machine's load in both builds, so only paired runs compare.
+Frame 300 (`HE_CAPTURE_FRAME=300`), before vs after: 0 px > 32 (max 11; before vs before max 10), so no unfilled pool is drawn.
 
 Same residency before and after (47 of 98 pages at 512 MB, 29 at 12 MB), no errors in the logs. The untouched tail of a growth
 is now first touched by the whole re-upload that the same growth triggers; the `ClusterSelect` sum shows no rise from it.
@@ -39,12 +40,14 @@ is now first touched by the whole re-upload that the same growth triggers; the `
 ## Handoff
 
 - **Topic / step:** 384, step 32.
-- **Done:** criterion met: every after-run's worst frame is under 1 ms (highest 0.83 ms, frame 3, the burst of read requests).
+- **Done:** criterion met: every after-run's worst frame is under 1 ms (highest 0.83 ms, at frame 3, probably the burst of read requests).
+- **Witness:** script `F:\hw384u\run_game.ps1`, export `F:\hw384u\exp` (on NN-WS03, not in the repo).
 - **Files:** `ClusterArena.h` l. 22 `NoInitAllocator`, `ClusterArena.cpp` `alloc` (Grow) and the end of `loadPage`.
 - **Verified:** full ctest, 430 tests: all pass but `test_input_gamepad` (known: a real pad on NN-WS03); `test_engine_api_direct`
   failed once under `-j8` and passed alone, `sdk_example_project` passes when ctest runs inside vcvars.
-  `ClusterArena.cpp` syntax-checked with `/MDd /D_DEBUG` (no Debug test run).
-- **Not verified:** Metal compile (it only uses `.data()` / `.size()` on the pools), Linux, a frame-picture A/B, Vulkan timings.
+  `ClusterArena.cpp` syntax-checked with `/MDd /D_DEBUG` (no Debug test run). Evict + read again through the changed
+  `loadPage`: "ClusterArena: a packed DAG's pages come from the pack as the cut wants them".
+- **Not verified:** Metal compile (it only uses `.data()` / `.size()` on the pools), Linux, Vulkan timings.
 - **Pending:** a growth still re-uploads the whole pool in every backend (`ClusterSelect` 15-50 ms in those frames); on pools
   far above this witness's 20 MB that upload is the hitch to fix, by uploading only new ranges into GPU buffers with room.
 - **Traps:** `HE_CLUSTER_STREAM_LOG` is checked for presence (`=0` still logs, inside the scope). `HorizonGame` exports keep
