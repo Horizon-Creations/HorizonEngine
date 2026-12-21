@@ -22,7 +22,7 @@ void CullBuckets::finish()
 }
 
 void buildShadowBuckets(const RenderWorld& world, std::span<const GpuInstance> inst, std::span<const GpuMeshEntry> meshes,
-                        CullBuckets& out)
+                        CullBuckets& out, bool maskedToCpu)
 {
 	const uint32_t n = static_cast<uint32_t>(inst.size());
 	out.clear();
@@ -33,7 +33,7 @@ void buildShadowBuckets(const RenderWorld& world, std::span<const GpuInstance> i
 		const RenderObject& obj = world.objects[i];
 		if (!obj.castsShadow || obj.isCluster()) continue;   // the rule of every caster loop
 		const uint32_t m = inst[i].meshId;
-		if (m == 0 || m >= meshes.size() || !meshes[m].resident)
+		if (m == 0 || m >= meshes.size() || !meshes[m].resident || (maskedToCpu && obj.maskedShadow))
 		{
 			out.cpuPrefix.push_back(i);
 			continue;

@@ -37,9 +37,10 @@ namespace HE
 	};
 
 	// The shadow pass's buckets: one per mesh over the objects that cast. A caster whose mesh is not in the pool goes to
-	// cpuPrefix (it draws as the placeholder cube there); a non-caster belongs to nobody.
+	// cpuPrefix (it draws as the placeholder cube there); a non-caster belongs to nobody. `maskedToCpu`: a Masked caster
+	// (RenderObject::maskedShadow) also goes to cpuPrefix, a backend whose CPU shadow pass draws it through its material's mask.
 	HE_RENDERING_API void buildShadowBuckets(const RenderWorld& world, std::span<const GpuInstance> inst,
-	                                         std::span<const GpuMeshEntry> meshes, CullBuckets& out);
+	                                         std::span<const GpuMeshEntry> meshes, CullBuckets& out, bool maskedToCpu = false);
 
 	// The camera passes' buckets: one per what GeometryPass batches by (mesh, material, tint, shadow opt-out), over the
 	// objects `drawable(obj)` takes; every other object of the prefix that the pass draws goes to cpuPrefix.

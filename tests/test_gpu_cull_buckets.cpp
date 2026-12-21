@@ -67,6 +67,23 @@ TEST_CASE("GpuCullBuckets: a shadow bucket per mesh, a mesh outside the pool and
 	CHECK(b.bucketRep[b.bucketOf[1]] == 1);
 }
 
+TEST_CASE("GpuCullBuckets: a Masked caster stays on the CPU when the backend draws it through its mask")
+{
+	Scene s;
+	s.world.objects[0].maskedShadow = true;   // mesh {1,1}
+	HE::CullBuckets solid, masked;
+	HE::buildShadowBuckets(s.world, s.mirror.instances(), s.mirror.meshes(), solid);
+	HE::buildShadowBuckets(s.world, s.mirror.instances(), s.mirror.meshes(), masked, /*maskedToCpu=*/true);
+
+	CHECK(solid.bucketOf[0] != HE::kNoBucket);   // drawn solid, as a backend without masked shadows does
+	CHECK(masked.bucketOf[0] == HE::kNoBucket);
+	CHECK(masked.cpuPrefix.front() == 0);        // the CPU draws it, in sorted order with the other CPU casters
+	CHECK(masked.bucketed == solid.bucketed - 1);
+	CHECK(masked.bucketOf[3] != HE::kNoBucket);       // its mesh-mates stay in one bucket (numbered by first sight, so not the same index)
+	CHECK(masked.bucketOf[3] == masked.bucketOf[6]);
+	CHECK(masked.bucketCount[masked.bucketOf[3]] == 3);
+}
+
 TEST_CASE("GpuCullBuckets: a camera bucket is what GeometryPass batches by")
 {
 	Scene s;

@@ -16,6 +16,8 @@
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
+#include <HorizonRendering/GeometryPool.h>   // GpuMesh::geo (step 27)
+#include <HorizonRendering/GpuCullBuckets.h> // the buckets the GPU cull draws (step 27)
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
@@ -24,6 +26,7 @@
 #include <Types/UUID.h>
 #include <material/MaterialShaderLibrary.h> // shared cross-backend material shader layer
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -222,11 +225,18 @@ private:
 	struct GpuMesh
 	{
 		unsigned int vao        = 0;
-		unsigned int vbo        = 0;
-		unsigned int ebo        = 0;
+		unsigned int vbo        = 0;   // 0 for a pooled mesh (geo valid): its vertices are in the pool's vertex buffer
+		unsigned int ebo        = 0;   // likewise
 		int          indexCount = 0;
 		unsigned int texture    = 0;   // base color, 0 = none
 		HE::AABB     localBounds;      // object-space bounds for culling
+		// A static mesh of a GPU-driven context (GL 4.3+, step 27) lives in the geometry pool: its VAO reads the pool's buffers
+		// at its range, and GL has no index-buffer offset to bind, so every draw adds this (bytes) to its index pointer.
+		HE::GeometryPool::Range geo;
+		uint32_t     ibOffset   = 0;
+		// The `indices` argument of a draw of the mesh from index `first` on.
+		const void*  indices(uint32_t first = 0) const
+		{ return reinterpret_cast<const void*>(uintptr_t(ibOffset) + uintptr_t(first) * sizeof(uint32_t)); }
 	};
 
 	// GPU-side skeletal mesh: same as GpuMesh but has separate VBOs for bone
@@ -507,7 +517,8 @@ private:
 	// geometry, `center`/`extent` frame the orbit camera.
 	void DrawMeshPreviewGeometry(unsigned int vao, int indexCount, unsigned int texture,
 	                             const glm::vec3& center, float extent, const glm::vec3& baseColor,
-	                             float metallic, float roughness, float yaw, float pitch, float dist);
+	                             float metallic, float roughness, float yaw, float pitch, float dist,
+	                             const void* indexPtr = nullptr);   // a pooled mesh's index range in the pool's buffer
 
 	// GPU-instanced ParticleGraph particle rendering (the real scene draw path, see
 	// RenderWorld::particleBatches) — one compiled program per unique color/alpha-
@@ -654,6 +665,34 @@ private:
 	// Uploaded asset meshes, keyed by asset UUID
 	std::unordered_map<HE::UUID, GpuMesh>         m_meshCache;
 	std::unordered_map<HE::UUID, GpuSkeletalMesh> m_skeletalMeshCache;
+
+	// ── The GPU-driven path (gpu-driven step 27: compute cull + indirect draws, GL 4.3+) ────────────────────────────
+	// State and code are in OpenGLRenderer.cpp (GpuDriven). Null on a context without compute and multi-draw indirect
+	// (macOS GL 4.1, Software): that renderer runs exactly the CPU-fed path it always did.
+	struct GpuDriven;
+	struct GpuCullSite;                                       // one pass kind's buckets, lists and indirect draws
+	std::unique_ptr<GpuDriven> m_gd;
+	// A static mesh's vertex array: its interleaved buffer from byte `vbOffset`, the index buffer, and the per-instance
+	// transform at attribs 4-7 from `instBuf` (the CPU path's scratch VBO, or a GPU cull's list).
+	void ConfigureMeshVao(unsigned int vao, unsigned int vbo, unsigned int ebo, uintptr_t vbOffset, unsigned int instBuf);
+	// The mesh into the geometry pool (its VAO reads it there); false: nothing changed, the caller gives it buffers of its own.
+	bool PoolMesh(GpuMesh& mesh, const std::vector<float>& interleaved, const std::vector<uint32_t>& indices);
+	void UploadGpuScene();                                    // once per walk, after the bound refine
+	// The GPU views among the shadow views (ShadowViewCpu::first / extra set); `maskedCasters` = HE::flagMaskedCasters' count
+	// (those stay on the CPU, they draw with their material's mask).
+	int  PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedApart, uint32_t maskedCasters);
+	bool PlanCameraGpu(const glm::mat4& viewProjGL);          // true: the bucketed static meshes are drawn from the GPU cull
+	void DrawCullViews(unsigned int view, const glm::mat4& viewProj);   // one shadow view's buckets: multi-draw indirect
+	void DrawCullBucket(uint32_t bucket);                     // one camera bucket: one indirect draw, the program and its state bound
+	const std::vector<DrawCall>& CameraBucketDraws() const;   // PlanCameraGpu's draws, one per bucket (empty when the CPU draws all)
+	bool GpuCullReady() const;
+	bool EnsureInstanceCull();
+	// `site.b` for this walk: kept, or built by `build` and sent up when an object, a mesh's residency, a drawn material or `key` changed.
+	// A template (defined in OpenGLRenderer.cpp, its only user): the per-frame call builds no std::function.
+	template <class Build> bool UpdateCullBuckets(GpuCullSite& site, const Build& build, uint64_t key, const char* what);
+	bool EncodeInstanceCull(GpuCullSite& site, const std::vector<glm::mat4>& cullVp, const char* what);
+	void VerifyInstancesTable();
+	bool HasGraphShader(const HE::UUID& materialId);          // draws through a graph shader (once per material per DrawScene)
 
 	// ── Skinned mesh pipeline ────────────────────────────────────────────────
 	unsigned int m_skinnedProgram   = 0;
