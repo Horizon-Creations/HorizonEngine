@@ -8,8 +8,7 @@
 
 // The CPU half of a backend's foliage cull (gpu-driven step 8 on Metal and Vulkan, step 25 on D3D12): per job the views its box
 // meets, per (view, slot) the most plants the kernel can append, and, for HE_GPU_CULL_VERIFY, the choice the kernel should have
-// made, plant by plant. Backend-free; the kernel and the buffers are the backend's. D3D12 uses it first; Vulkan and Metal still
-// carry their own copies of the same loops (pending: move them over).
+// made, plant by plant. Backend-free; the kernel and the buffers are the backend's. D3D12, Vulkan and Metal share it.
 namespace HE
 {
 	struct FoliageCullLayer

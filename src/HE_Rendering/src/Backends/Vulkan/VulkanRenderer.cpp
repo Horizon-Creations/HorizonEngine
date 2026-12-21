@@ -13952,7 +13952,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
     FoliageGpu& F = m_fol;
     F.active = false;
     for (FoliageGpu::Site& s : F.site) { s.views = 0; s.clustered = false; }
-    F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
+    F.slots.clear(); F.layers.clear(); F.cull.clear(); F.jobs.clear(); F.gbDraws.reset();
     F.cslots = 0;
     ++F.frame;
     // Decided before this frame's walk (foliageGpuPossible), so a layer it handed over without clusters is drawn here.
@@ -13991,7 +13991,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
         {
             if (!rec.pose || rec.pose->empty()) continue;
             FoliageGpu::Store ns;
-            ns.store = rec.store; ns.local = rec.local; ns.usedFrame = F.frame;
+            ns.store = rec.store; ns.usedFrame = F.frame;
             const std::vector<uint32_t> none((rec.pose->size() + 3) / 4, 0xFFFFFFFFu);   // a byte per plant, 0xFF = none
             VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
             dsai.descriptorPool = m_folPool; dsai.descriptorSetCount = 1; dsai.pSetLayouts = &m_folDSL[1];
@@ -14027,11 +14027,15 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
         L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
         L.pscale = std::max({ glm::length(glm::vec3(rec.parent[0])), glm::length(glm::vec3(rec.parent[1])),
                               glm::length(glm::vec3(rec.parent[2])) });
+        // HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone), for A/B.
+        static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
+        HE::FoliageCullLayer C;
+        C.rec = &rec; C.slot0 = L.slot0; C.pscale = plantCull ? L.pscale : -1.0f;
         for (int k = 0; k < rec.levels; ++k)
         {
             const GpuMesh* gm = resolveMesh(rec.mesh[k]);
             const HE::AABB& mb = gm->localBounds;
-            L.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
+            C.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
             FoliageGpu::Slot s;
             s.mesh = rec.mesh[k]; s.material = rec.material[k];
             s.layer = static_cast<uint32_t>(F.layers.size());
@@ -14061,6 +14065,7 @@ void VulkanRenderer::prepareFoliageGpu(VkCommandBuffer cmd)
         }
         F.jobs.insert(F.jobs.end(), rec.jobs.begin(), rec.jobs.end());
         F.layers.push_back(L);
+        F.cull.push_back(C);
     }
     // A store no walk drew for a while (re-scattered, deleted, out of range for good) gives its buffers back: 240 frames
     // on, no frame in flight reads them.
@@ -14124,26 +14129,12 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     }
 
     // Per job, the views its box meets (the CPU's test of a cluster's box), and per (view, slot) the most it can append.
-    std::vector<Frustum> fr;
-    fr.reserve(V);
+    std::vector<Frustum>& fr = F.fr;
+    fr.clear();
     for (uint32_t v = 0; v < V; ++v) fr.push_back(Frustum::fromViewProj(cullViewProj[v]));
-    std::vector<uint32_t> mask(J, 0u);
-    std::vector<uint64_t> cap(size_t(V) * SL, 0);
-    for (const FoliageGpu::Layer& L : F.layers)
-        for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
-        {
-            const FoliageGpuJob& j = F.jobs[i];
-            if (shadow && !j.castsShadow) continue;
-            const bool always = !j.bounds.isValid();
-            for (uint32_t v = 0; v < V; ++v)
-            {
-                if (!always && !fr[v].intersects(j.bounds)) continue;
-                mask[i] |= 1u << v;
-                uint64_t* c = cap.data() + size_t(v) * SL + L.slot0;
-                if (j.level >= 0) c[j.level] += j.keep[j.level];
-                else for (int k = 0; k < 8; ++k) if (j.levelMask & (1u << k)) c[k] += j.keep[k];
-            }
-        }
+    HE::planFoliageCull(F.cull, fr, SL, shadow, F.mask, F.cap);
+    const std::vector<uint32_t>& mask = F.mask;
+    const std::vector<uint64_t>& cap  = F.cap;
     std::vector<uint32_t> args(size_t(V) * SL * 5);
     uint64_t total = 0;
     for (uint32_t v = 0; v < V; ++v)
@@ -14160,8 +14151,6 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     struct GJob { uint32_t first, count; int32_t level; uint32_t had; uint32_t keep[8]; };
     struct GLayer { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0; float pscale; uint32_t pad[2]; glm::vec4 sph[8]; };
     static_assert(sizeof(GJob) == 48 && sizeof(GLayer) == 272, "foliage_cull.comp's FolJob / FolLayer");
-    // HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone), for A/B.
-    static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
     std::vector<glm::vec4> planes(size_t(V) * 6);
     for (uint32_t v = 0; v < V; ++v) for (int q = 0; q < 6; ++q) planes[size_t(v) * 6 + q] = fr[v].planes[q];
     std::vector<GJob> gj(J);
@@ -14175,8 +14164,8 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     for (size_t i = 0; i < gl.size(); ++i)
     {
         const FoliageGpu::Layer& L = F.layers[i];
-        gl[i] = { L.parent, L.cam, L.lod, L.from0, L.from1, L.slot0, plantCull ? L.pscale : -1.0f, { 0, 0 }, {} };
-        std::memcpy(gl[i].sph, L.sph, sizeof(gl[i].sph));
+        gl[i] = { L.parent, L.cam, L.lod, L.from0, L.from1, L.slot0, F.cull[i].pscale, { 0, 0 }, {} };
+        std::memcpy(gl[i].sph, F.cull[i].sph, sizeof(gl[i].sph));
     }
     const VkDeviceSize listLen = std::max<VkDeviceSize>(VkDeviceSize(total) * 16, 64);
     if (S.list[f].size < listLen)
@@ -14335,51 +14324,8 @@ bool VulkanRenderer::encodeFoliageCull(VkCommandBuffer cmd, int site, const std:
     if (verify)
     {
         // What the kernel should append per (view, slot): the same choice made here, plant by plant.
-        std::vector<uint32_t>& expect = S.expect[f];
-        expect.assign(size_t(V) * SL, 0);
         uint32_t held = 0;   // plants within a boundary's hysteresis: the GPU's level words may keep them on the other side
-        for (const FoliageGpu::Layer& L : F.layers)
-        {
-            const std::vector<glm::mat4>* local = F.stores[L.store].local;
-            if (!local) continue;
-            const int levels = static_cast<int>(L.lod.z);
-            for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
-            {
-                const FoliageGpuJob& j = F.jobs[i];
-                if (!mask[i]) continue;
-                for (uint32_t p = 0; p < j.count; ++p)
-                {
-                    const glm::mat4& m = (*local)[j.first + p];
-                    int level = j.level;
-                    if (level < 0)
-                    {
-                        const glm::vec3 wp = glm::vec3(L.parent * m[3]);
-                        const float dx = wp.x - L.cam.x, dz = wp.z - L.cam.z, d2 = dx * dx + dz * dz;
-                        if (d2 > L.cam.w) continue;
-                        const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
-                        level = 0;
-                        for (int k = 1; k < levels; ++k)
-                        {
-                            const float from = k < 4 ? L.from0[k] : L.from1[k - 4];
-                            if (from <= seen) level = k;
-                            if (std::abs(seen - from) <= L.lod.w) ++held;
-                        }
-                    }
-                    if (p >= j.keep[level]) continue;
-                    const glm::vec4& sp = L.sph[level];
-                    const bool test = plantCull && sp.w >= 0.0f;
-                    const glm::vec3 c = test ? glm::vec3(L.parent * (m * glm::vec4(glm::vec3(sp), 1.0f))) : glm::vec3(0.0f);
-                    const float r = test ? (sp.w * glm::length(glm::vec3(m[1])) + 0.5f) * L.pscale : 0.0f;
-                    for (uint32_t v = 0; v < V; ++v)
-                    {
-                        if (!(mask[i] & (1u << v))) continue;
-                        bool in = true;
-                        for (int q = 0; q < 6 && in && test; ++q) in = glm::dot(glm::vec3(fr[v].planes[q]), c) + fr[v].planes[q].w >= -r;
-                        expect[size_t(v) * SL + L.slot0 + level] += in ? 1u : 0u;
-                    }
-                }
-            }
-        }
+        HE::expectFoliageCounts(F.cull, fr, mask, SL, S.expect[f], held);
         S.expectSlots[f] = SL; S.held[f] = held; S.expectFrame[f] = S.frames++;
     }
     return true;

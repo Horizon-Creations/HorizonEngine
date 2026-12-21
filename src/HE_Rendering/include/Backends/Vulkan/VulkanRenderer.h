@@ -22,6 +22,7 @@
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/FoliageGpuCull.h>   // the foliage cull's CPU half (planFoliageCull / expectFoliageCounts)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/RenderSorter.h>
@@ -2380,7 +2381,6 @@ private:
 		struct Store
 		{
 			std::shared_ptr<const FoliageStore> store;
-			const std::vector<glm::mat4>* local = nullptr;   // HE_GPU_CULL_VERIFY's CPU side
 			GiBuffer pose, levels;                            // levels: one byte per plant (four to a uint), the level it was drawn at
 			VkDescriptorSet set = VK_NULL_HANDLE;             // set 1 of the cull
 			uint64_t usedFrame = 0;
@@ -2392,7 +2392,7 @@ private:
 		{
 			glm::mat4 parent{ 1.0f };
 			glm::vec4 cam, lod, from0, from1;   // the cull's FolLayer
-			glm::vec4 sph[8] = {}; float pscale = 1.0f;   // FolLayer's sph/pscale: the level meshes' spheres, the parent's scale
+			float pscale = 1.0f;                // the parent's largest axis scale (CluSlot's; the plant test's own is in FoliageGpu::cull)
 			uint32_t slot0 = 0, jobFirst = 0, jobCount = 0, store = 0;
 			bool contributesAO = true;
 		};
@@ -2414,7 +2414,12 @@ private:
 		std::vector<Store> stores;
 		std::vector<Slot>  slots;
 		std::vector<Layer> layers;
+		std::vector<HE::FoliageCullLayer> cull;   // per layer: what planFoliageCull, expectFoliageCounts and FolLayer's sph/pscale are made from
 		std::vector<FoliageGpuJob> jobs;
+		// The planner's per-call scratch, kept.
+		std::vector<Frustum> fr;
+		std::vector<uint32_t> mask;
+		std::vector<uint64_t> cap;
 		CommandBuffer gbDraws;   // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot, transform = the parent
 		Site site[2];
 		// Opaque level meshes with a DAG (HE_FOLIAGE_DAG=0: none): indices (index buffer) and records on the GPU.

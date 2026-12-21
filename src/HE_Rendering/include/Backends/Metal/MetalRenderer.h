@@ -12,6 +12,7 @@
 #include <HorizonRendering/TemporalAA.h>
 #include <HorizonRendering/GeometryPool.h>
 #include <HorizonRendering/RenderExtractor.h>
+#include <HorizonRendering/FoliageGpuCull.h>   // the foliage cull's CPU half (planFoliageCull / expectFoliageCounts)
 #include <HorizonRendering/FrustumCuller.h>
 #include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/SkinBounds.h>
@@ -949,7 +950,7 @@ private:
 	struct FoliageGpu
 	{
 		// buf: the poses; levels: one byte per plant, the level the kernel chose last (0xFF none), its hysteresis memory.
-		struct Store { std::shared_ptr<const FoliageStore> store; const std::vector<glm::mat4>* local = nullptr;
+		struct Store { std::shared_ptr<const FoliageStore> store;
 		               void* buf = nullptr; void* levels = nullptr; uint64_t usedFrame = 0; };
 		// A (layer, level): one indirect draw per view. cslot0 != ~0: drawn as its mesh's DAG clusters instead (arena clusters
 		// cluFirst.., one draw per (view, cluster), cluster draw slots cslot0..).
@@ -957,14 +958,18 @@ private:
 		               uint32_t cluFirst = 0, cluCount = 0, cslot0 = ~0u; };
 		struct Layer { void* pose = nullptr; void* levels = nullptr; glm::mat4 parent{ 1.0f }; uint32_t slot0 = 0, jobFirst = 0, jobCount = 0;
 		               bool contributesAO = true; glm::vec4 cam{ 0.0f }, lod{ 0.0f }, from0{ 0.0f }, from1{ 0.0f };
-		               glm::vec4 sph[8] = {}; float pscale = 1.0f; };   // HeFolLayer's sph/pscale (foliageCullKernel)
+		               float pscale = 1.0f; };   // the parent's largest axis scale (CluSlot's; the plant test's own is in FoliageGpu::cull)
 		// One cull's result: five uints per (view, slot) (retained id<MTLBuffer>), the poses (borrowed, listBuf); the
 		// clustered slots' per (view, cluster slot) arguments (retained) and poses (borrowed, clistBuf).
 		struct Cull  { void* args = nullptr; void* list = nullptr; uint32_t views = 0; void* cargs = nullptr; void* clist = nullptr; };
 		std::vector<Store> stores;                  // a layer's poses on the GPU, uploaded once (held: its address stays its)
 		std::vector<Slot>  slots;                   // this frame's
 		std::vector<Layer> layers;
+		std::vector<HE::FoliageCullLayer> cull;     // per layer: what planFoliageCull, expectFoliageCounts and HeFolLayer's sph/pscale are made from
 		std::vector<FoliageGpuJob> jobs;
+		std::vector<Frustum> fr;                    // the planner's per-call scratch, kept
+		std::vector<uint32_t> mask;
+		std::vector<uint64_t> cap;
 		void*    jobBuf = nullptr; size_t jobOff = 0;  // this frame's job table (upload ring)
 		bool     active = false;                       // drawn layers this frame
 		uint64_t frame  = 0;

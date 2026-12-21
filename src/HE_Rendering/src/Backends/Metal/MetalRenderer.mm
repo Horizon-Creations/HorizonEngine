@@ -24124,7 +24124,7 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 		*c = FoliageGpu::Cull{};
 	}
 	F.active = false;
-	F.slots.clear(); F.layers.clear(); F.jobs.clear(); F.gbDraws.reset();
+	F.slots.clear(); F.layers.clear(); F.cull.clear(); F.jobs.clear(); F.gbDraws.reset();
 	F.cslots = 0;
 	++F.frame;
 	// Decided before this frame's walk (FoliageGpuPossible), so a layer it handed over without clusters is drawn here.
@@ -24170,7 +24170,7 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 			if (!b || !lv) continue;
 			std::memset(lv.contents, 0xFF, rec.pose->size());
 			b.label = @"HE foliage poses"; lv.label = @"HE foliage levels";
-			F.stores.push_back({ rec.store, rec.local, (void*)CFBridgingRetain(b), (void*)CFBridgingRetain(lv), F.frame });
+			F.stores.push_back({ rec.store, (void*)CFBridgingRetain(b), (void*)CFBridgingRetain(lv), F.frame });
 			st = F.stores.end() - 1;
 		}
 		FoliageGpu::Layer L;
@@ -24187,11 +24187,15 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 		L.from1 = glm::vec4(rec.from[4], rec.from[5], rec.from[6], rec.from[7]);
 		L.pscale = std::max({ glm::length(glm::vec3(rec.parent[0])), glm::length(glm::vec3(rec.parent[1])),
 		                      glm::length(glm::vec3(rec.parent[2])) });
+		// HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone, as before), for A/B.
+		static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
+		HE::FoliageCullLayer C;
+		C.rec = &rec; C.slot0 = L.slot0; C.pscale = plantCull ? L.pscale : -1.0f;
 		for (int k = 0; k < rec.levels; ++k)
 		{
 			const GpuMesh* gm = ResolveMesh(rec.mesh[k]);
 			const HE::AABB& mb = gm->localBounds;
-			L.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
+			C.sph[k] = mb.isValid() ? glm::vec4((mb.min + mb.max) * 0.5f, glm::length(mb.max - mb.min) * 0.5f) : glm::vec4(0.0f, 0.0f, 0.0f, -1.0f);
 			FoliageGpu::Slot s;
 			s.mesh = rec.mesh[k]; s.material = rec.material[k];
 			s.layer = static_cast<uint32_t>(F.layers.size());
@@ -24221,6 +24225,7 @@ void MetalRenderer::PrepareFoliageGpu(void* cmdBufPtr)
 		}
 		F.jobs.insert(F.jobs.end(), rec.jobs.begin(), rec.jobs.end());
 		F.layers.push_back(L);
+		F.cull.push_back(C);
 	}
 	// A store no walk drew for a while (re-scattered, deleted, out of range for good) gives its buffer back.
 	for (size_t i = 0; i < F.stores.size();)
@@ -24271,26 +24276,12 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	HE_PROFILE_SCOPE_N("Metal::FoliageCull");
 
 	// Per job, the views its box meets (the CPU's test of a cluster's box), and per (view, slot) the most it can append.
-	std::vector<Frustum> fr;
-	fr.reserve(V);
+	std::vector<Frustum>& fr = F.fr;
+	fr.clear();
 	for (uint32_t v = 0; v < V; ++v) fr.push_back(Frustum::fromViewProj(cullViewProj[v]));
-	std::vector<uint32_t> mask(J, 0u);
-	std::vector<uint64_t> cap(size_t(V) * S, 0);
-	for (const FoliageGpu::Layer& L : F.layers)
-		for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
-		{
-			const FoliageGpuJob& j = F.jobs[i];
-			if (shadow && !j.castsShadow) continue;
-			const bool always = !j.bounds.isValid();
-			for (uint32_t v = 0; v < V; ++v)
-			{
-				if (!always && !fr[v].intersects(j.bounds)) continue;
-				mask[i] |= 1u << v;
-				uint64_t* c = cap.data() + size_t(v) * S + L.slot0;
-				if (j.level >= 0) c[j.level] += j.keep[j.level];
-				else for (int k = 0; k < 8; ++k) if (j.levelMask & (1u << k)) c[k] += j.keep[k];
-			}
-		}
+	HE::planFoliageCull(F.cull, fr, S, shadow, F.mask, F.cap);
+	const std::vector<uint32_t>& mask = F.mask;
+	const std::vector<uint64_t>& cap  = F.cap;
 	id<MTLDevice> device = (__bridge id<MTLDevice>)m_device;
 	id<MTLBuffer> args = [device newBufferWithLength:size_t(V) * S * 20 options:MTLResourceStorageModeShared];
 	if (!args) return false;
@@ -24343,19 +24334,18 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	[ce setBuffer:(__bridge id<MTLBuffer>)lb offset:0 atIndex:5];
 	struct { glm::mat4 parent; glm::vec4 cam, lod, from0, from1; uint32_t slot0; float pscale; uint32_t pad[2]; glm::vec4 sph[8]; } gl;
 	static_assert(sizeof(gl) == 272, "HeFolLayer is 272 bytes");
-	// HE_FOLIAGE_PLANT_CULL=0: no per-plant sphere test (the job boxes alone, as before), for A/B.
-	static const bool plantCull = !(std::getenv("HE_FOLIAGE_PLANT_CULL") && std::getenv("HE_FOLIAGE_PLANT_CULL")[0] == '0');
 	std::vector<glm::vec4> planes(size_t(V) * 6);
 	for (uint32_t v = 0; v < V; ++v) for (int q = 0; q < 6; ++q) planes[size_t(v) * 6 + q] = fr[v].planes[q];
 	void* planeBuf = nullptr; size_t planeOff = 0;
 	if (!UploadTransientBytes(planes.data(), planes.size() * sizeof(glm::vec4), planeBuf, planeOff)) { [ce endEncoding]; return false; }
 	[ce setBuffer:(__bridge id<MTLBuffer>)planeBuf offset:planeOff atIndex:8];
-	for (const FoliageGpu::Layer& L : F.layers)
+	for (size_t li = 0; li < F.layers.size(); ++li)
 	{
+		const FoliageGpu::Layer& L = F.layers[li];
 		if (L.jobCount == 0) continue;
 		gl.parent = L.parent; gl.cam = L.cam; gl.lod = L.lod; gl.from0 = L.from0; gl.from1 = L.from1;
-		gl.slot0 = L.slot0; gl.pscale = plantCull ? L.pscale : -1.0f; gl.pad[0] = gl.pad[1] = 0;
-		for (int k = 0; k < 8; ++k) gl.sph[k] = L.sph[k];
+		gl.slot0 = L.slot0; gl.pscale = F.cull[li].pscale; gl.pad[0] = gl.pad[1] = 0;
+		for (int k = 0; k < 8; ++k) gl.sph[k] = F.cull[li].sph[k];
 		const struct { uint32_t views, slots, jobBase, pad; } dims{ V, S, L.jobFirst, 0 };
 		[ce setBuffer:(__bridge id<MTLBuffer>)L.pose offset:0 atIndex:0];
 		[ce setBuffer:(__bridge id<MTLBuffer>)L.levels offset:0 atIndex:7];
@@ -24456,51 +24446,9 @@ bool MetalRenderer::EncodeFoliageCull(void* cmdBufPtr, FoliageGpu::Cull& out, ui
 	static const bool verify = std::getenv("HE_GPU_CULL_VERIFY") != nullptr;
 	if (verify)
 	{
-		std::vector<uint32_t> expect(size_t(V) * S, 0);
+		std::vector<uint32_t> expect;
 		uint32_t held = 0;   // plants within a boundary's hysteresis: the GPU's level bytes may keep them on the other side
-		for (const FoliageGpu::Layer& L : F.layers)
-		{
-			const std::vector<glm::mat4>* local = nullptr;
-			for (const FoliageGpu::Store& st : F.stores) if (st.buf == L.pose) local = st.local;
-			if (!local) continue;
-			const int levels = static_cast<int>(L.lod.z);
-			for (uint32_t i = L.jobFirst; i < L.jobFirst + L.jobCount; ++i)
-			{
-				const FoliageGpuJob& j = F.jobs[i];
-				if (!mask[i]) continue;
-				for (uint32_t p = 0; p < j.count; ++p)
-				{
-					const glm::mat4& m = (*local)[j.first + p];
-					int level = j.level;
-					if (level < 0)
-					{
-						const glm::vec3 w = glm::vec3(L.parent * m[3]);
-						const float dx = w.x - L.cam.x, dz = w.z - L.cam.z, d2 = dx * dx + dz * dz;
-						if (d2 > L.cam.w) continue;
-						const float seen = std::sqrt(d2) * L.lod.x / std::max(glm::length(glm::vec3(m[1])) * L.lod.y, 0.01f);
-						level = 0;
-						for (int k = 1; k < levels; ++k)
-						{
-							const float from = k < 4 ? L.from0[k] : L.from1[k - 4];
-							if (from <= seen) level = k;
-							if (std::abs(seen - from) <= L.lod.w) ++held;
-						}
-					}
-					if (p >= j.keep[level]) continue;
-					const glm::vec4& sp = L.sph[level];
-					const bool test = plantCull && sp.w >= 0.0f;
-					const glm::vec3 c = test ? glm::vec3(L.parent * (m * glm::vec4(glm::vec3(sp), 1.0f))) : glm::vec3(0.0f);
-					const float r = test ? (sp.w * glm::length(glm::vec3(m[1])) + 0.5f) * L.pscale : 0.0f;
-					for (uint32_t v = 0; v < V; ++v)
-					{
-						if (!(mask[i] & (1u << v))) continue;
-						bool in = true;
-						for (int q = 0; q < 6 && in && test; ++q) in = glm::dot(glm::vec3(fr[v].planes[q]), c) + fr[v].planes[q].w >= -r;
-						expect[size_t(v) * S + L.slot0 + level] += in ? 1u : 0u;
-					}
-				}
-			}
-		}
+		HE::expectFoliageCounts(F.cull, fr, mask, S, expect, held);
 		const std::string label = timerName;
 		const uint32_t SS = S;
 		static uint64_t frames[2] = {};   // per site: camera, shadow
