@@ -22,7 +22,20 @@
 namespace HE
 {
 
-enum class TransitionOp : uint8_t { Greater = 0, Less = 1, Equal = 2 };
+// IsSet is the trigger condition: true while the value is not 0, and the trigger
+// is cleared when a transition carrying it is TAKEN (never while evaluating).
+enum class TransitionOp : uint8_t { Greater = 0, Less = 1, Equal = 2, NotEqual = 3, IsSet = 4 };
+
+// What a parameter is authored as. Every VALUE stays in the float map (int as a
+// whole number, bool and trigger as 0/1): the type matters where somebody writes
+// or edits, not where conditions are evaluated — the operator says enough there.
+enum class ParamType : uint8_t { Float = 0, Int = 1, Bool = 2, Trigger = 3 };
+
+constexpr ParamType paramTypeFromInt(int v)
+{
+    return v >= (int)ParamType::Float && v <= (int)ParamType::Trigger
+        ? static_cast<ParamType>(v) : ParamType::Float;
+}
 
 // A saved `op` is a raw int, and two JSON readers parse it: animatorStateMachineFromJson
 // (the asset's own JSON) and SceneSerializer's legacy inline-component migration path
@@ -42,6 +55,8 @@ constexpr TransitionOp transitionOpFromInt(int v)
         case (int)TransitionOp::Greater: return TransitionOp::Greater;
         case (int)TransitionOp::Less:    return TransitionOp::Less;
         case (int)TransitionOp::Equal:   return TransitionOp::Equal;
+        case (int)TransitionOp::NotEqual: return TransitionOp::NotEqual;
+        case (int)TransitionOp::IsSet:   return TransitionOp::IsSet;
         default:                         return TransitionOp::Greater;
     }
 }
@@ -67,14 +82,20 @@ struct AnimationState
 // the machine. Migrating to ids is the right fix, but it changes the on-disk
 // format (a loader accepting both forms, plus the panel switching to ids), and
 // the panel is where most of that work lands — too wide to do as a drive-by.
+struct AnimationCondition
+{
+    std::string  paramName;
+    TransitionOp op        = TransitionOp::Greater;
+    float        threshold = 0.5f; // ignored by IsSet
+};
+
 struct AnimationTransition
 {
     std::string  fromState;
     std::string  toState;
-    std::string  paramName;
-    TransitionOp op        = TransitionOp::Greater;
-    float        threshold = 0.5f;
-    float        duration  = 0.2f; // crossfade length, seconds
+    // ALL have to hold. An empty list never fires.
+    std::vector<AnimationCondition> conditions;
+    float        duration = 0.2f; // crossfade length, seconds
 };
 
 struct HE_API AnimatorStateMachineGraph
@@ -82,6 +103,9 @@ struct HE_API AnimatorStateMachineGraph
     std::vector<AnimationState>            states;
     std::vector<AnimationTransition>       transitions;
     std::unordered_map<std::string, float> defaultParams;
+    // Declared type per parameter; no entry = Float. defaultParams stays the
+    // list of which parameters exist, so erase from both.
+    std::unordered_map<std::string, ParamType> paramTypes;
     // Initial current-state name when an entity first resolves this asset.
     // Empty → the first entry in `states` (if any).
     std::string startState;
@@ -103,7 +127,9 @@ HE_API bool animatorStateMachineFromJson(const std::string& json, AnimatorStateM
 //
 // A transition has no id of its own (see the wart note above: it names its
 // endpoints by state NAME), so the delta layer keys it by a hash of
-// from/to/param rather than by an integer field.
+// from/to/first condition's param rather than by an integer field.
+// animationTransitionFromJson also reads the form before condition lists
+// (paramName/op/threshold on the transition itself) as a list of one.
 HE_API std::string animationStateToJson(const AnimationState& s);
 HE_API bool        animationStateFromJson(const std::string& json, AnimationState& out);
 HE_API std::string animationTransitionToJson(const AnimationTransition& t);

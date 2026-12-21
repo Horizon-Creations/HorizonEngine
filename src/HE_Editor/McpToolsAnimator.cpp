@@ -60,6 +60,8 @@ constexpr OpName kOps[] = {
 	{ "greater", TransitionOp::Greater },
 	{ "less",    TransitionOp::Less },
 	{ "equal",   TransitionOp::Equal },
+	{ "not_equal", TransitionOp::NotEqual },
+	{ "is_set",  TransitionOp::IsSet },
 };
 
 const char* opName(TransitionOp op)
@@ -289,11 +291,17 @@ std::string stateNames(const AnimatorStateMachineGraph& g)
 	return s.empty() ? "no states at all" : s;
 }
 
+// The third leg of the triple a transition is addressed by.
+std::string firstParam(const AnimationTransition& t)
+{
+	return t.conditions.empty() ? std::string() : t.conditions.front().paramName;
+}
+
 AnimationTransition* findTransition(AnimatorStateMachineGraph& g, const std::string& from,
                                     const std::string& to, const std::string& param)
 {
 	for (AnimationTransition& t : g.transitions)
-		if (t.fromState == from && t.toState == to && t.paramName == param) return &t;
+		if (t.fromState == from && t.toState == to && firstParam(t) == param) return &t;
 	return nullptr;
 }
 
@@ -329,17 +337,26 @@ json stateJson(RefNames& names, const AnimatorStateMachineGraph& g, const Animat
 
 json transitionJson(const AnimatorStateMachineGraph& g, const AnimationTransition& t)
 {
+	// param/op/threshold are the first condition, the one the triple names; a
+	// transition that needs more than that lists them all.
+	const AnimationCondition first = t.conditions.empty() ? AnimationCondition{} : t.conditions.front();
 	json j{
 		{ "from",      t.fromState },
 		{ "to",        t.toState },
-		{ "param",     t.paramName },
-		{ "op",        opName(t.op) },
-		{ "threshold", t.threshold },
+		{ "param",     first.paramName },
+		{ "op",        opName(first.op) },
+		{ "threshold", first.threshold },
 		{ "duration",  t.duration },
 	};
+	if (t.conditions.size() > 1)
+		for (const AnimationCondition& c : t.conditions)
+			j["conditions"].push_back(json{
+				{ "param", c.paramName }, { "op", opName(c.op) }, { "threshold", c.threshold } });
 	// The three ways a transition can be dead without anything saying so. Named
 	// here because this is the only place a client can see them at all.
-	if (g.defaultParams.find(t.paramName) == g.defaultParams.end())
+	if (t.conditions.empty() ||
+	    std::any_of(t.conditions.begin(), t.conditions.end(), [&g](const AnimationCondition& c) {
+		    return g.defaultParams.find(c.paramName) == g.defaultParams.end(); }))
 		j["undeclaredParam"] = true;
 	bool haveFrom = false, haveTo = false;
 	for (const AnimationState& s : g.states)
@@ -356,7 +373,8 @@ json transitionsUsing(const AnimatorStateMachineGraph& g, const std::string& par
 {
 	json out = json::array();
 	for (const AnimationTransition& t : g.transitions)
-		if (t.paramName == param)
+		if (std::any_of(t.conditions.begin(), t.conditions.end(),
+		                [&param](const AnimationCondition& c) { return c.paramName == param; }))
 			out.push_back(json{ { "from", t.fromState }, { "to", t.toState } });
 	return out;
 }
@@ -685,8 +703,9 @@ void addTransitionSet(McpToolRegistry& registry, ContentManager& content,
 		{ "to",        stringProp("Name of the state it enters.") },
 		{ "param",     stringProp("Name of the parameter it watches. animator_param_set "
 		                          "declares one.") },
-		{ "op",        stringProp("How the parameter is compared: 'greater', 'less' or "
-		                          "'equal'. Default greater.") },
+		{ "op",        stringProp("How the parameter is compared: 'greater', 'less', "
+		                          "'equal', 'not_equal' or 'is_set' (a trigger: cleared by "
+		                          "the transition that is taken). Default greater.") },
 		{ "threshold", numberProp("The value it is compared against. Default 0.5.") },
 		{ "duration",  numberProp("Crossfade length in seconds. Default 0.2.") },
 	}, { "path", "from", "to", "param" });
@@ -713,7 +732,7 @@ void addTransitionSet(McpToolRegistry& registry, ContentManager& content,
 		if (hasArg(args, "op") && !opFromName(strArg(args, "op"), op))
 			return ToolResult::fail("invalid_payload",
 				"'" + strArg(args, "op") + "' is not a comparison. One of: greater, less, "
-				"equal.");
+				"equal, not_equal, is_set.");
 
 		AnimationTransition* existing = findTransition(d.graph, from, to, param);
 		const bool created = existing == nullptr;
@@ -722,12 +741,13 @@ void addTransitionSet(McpToolRegistry& registry, ContentManager& content,
 			AnimationTransition tr;
 			tr.fromState = from;
 			tr.toState   = to;
-			tr.paramName = param;
-			d.graph.transitions.push_back(tr);
+			tr.conditions.push_back({ param });
+			d.graph.transitions.push_back(std::move(tr));
 			existing = &d.graph.transitions.back();
 		}
-		if (hasArg(args, "op"))        existing->op        = op;
-		if (hasArg(args, "threshold")) existing->threshold = static_cast<float>(numArg(args, "threshold", 0.5));
+		AnimationCondition& cond = existing->conditions.front(); // found or made by `param`
+		if (hasArg(args, "op"))        cond.op        = op;
+		if (hasArg(args, "threshold")) cond.threshold = static_cast<float>(numArg(args, "threshold", 0.5));
 		if (hasArg(args, "duration"))  existing->duration  = static_cast<float>(numArg(args, "duration", 0.2));
 
 		json out{
@@ -772,22 +792,18 @@ void addTransitionRemove(McpToolRegistry& registry, ContentManager& content,
 		const std::string from  = strArg(args, "from");
 		const std::string to    = strArg(args, "to");
 		const std::string param = strArg(args, "param");
-		const auto at = std::find_if(
-			d.graph.transitions.begin(), d.graph.transitions.end(),
-			[&](const AnimationTransition& t) {
-				return t.fromState == from && t.toState == to && t.paramName == param;
-			});
-		if (at == d.graph.transitions.end())
+		const AnimationTransition* at = findTransition(d.graph, from, to, param);
+		if (!at)
 		{
 			std::string have;
 			for (const AnimationTransition& tr : d.graph.transitions)
 				have += (have.empty() ? "" : ", ") + tr.fromState + " -> " + tr.toState +
-				        " on " + tr.paramName;
+				        " on " + firstParam(tr);
 			return ToolResult::fail("not_found",
 				"'" + d.rel + "' has no transition from '" + from + "' to '" + to + "' on '" +
 				param + "'. It has: " + (have.empty() ? "no transitions at all" : have) + ".");
 		}
-		d.graph.transitions.erase(at);
+		d.graph.transitions.erase(d.graph.transitions.begin() + (at - d.graph.transitions.data()));
 
 		return writeDoc(*cm, *h, d, json{
 			{ "removed",         json{ { "from", from }, { "to", to }, { "param", param } } },
@@ -892,6 +908,7 @@ void addParamRemove(McpToolRegistry& registry, ContentManager& content,
 			return r;
 		}
 		d.graph.defaultParams.erase(at);
+		d.graph.paramTypes.erase(name); // or loading brings it back
 
 		return writeDoc(*cm, *h, d, json{
 			{ "removed",    name },

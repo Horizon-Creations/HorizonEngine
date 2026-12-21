@@ -627,8 +627,9 @@ static AnimatorStateMachineComponent makeSimpleSM(
     HE::AnimatorStateMachineGraph g;
     g.states.push_back({ 1, "Idle", clipIdA, HE::UUID{}, true, 0.0f, 0.0f });
     g.states.push_back({ 2, "Walk", clipIdB, HE::UUID{}, true, 0.0f, 0.0f });
-    g.transitions.push_back({ "Idle", "Walk", "speed",
-                               HE::TransitionOp::Greater, 0.5f, transitionDuration });
+    g.transitions.push_back({ "Idle", "Walk",
+                               { { "speed", HE::TransitionOp::Greater, 0.5f } },
+                               transitionDuration });
     g.startState = "Idle";
 
     AnimatorStateMachineAsset asset;

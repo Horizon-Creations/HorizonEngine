@@ -12,6 +12,9 @@ namespace sq = HE::impl::sequence;
 
 namespace Animator {
 void setParam(const ::Engine::Entity& e, const std::string& n, float v) { an::setParam(detail::ctx(), e.id(), n, v); }
+void setBool(const ::Engine::Entity& e, const std::string& n, bool v)   { an::setBool(detail::ctx(), e.id(), n, v); }
+void setInt(const ::Engine::Entity& e, const std::string& n, int v)     { an::setInt(detail::ctx(), e.id(), n, v); }
+void setTrigger(const ::Engine::Entity& e, const std::string& n)        { an::setTrigger(detail::ctx(), e.id(), n); }
 float param(const ::Engine::Entity& e, const std::string& n)            { return an::getParam(detail::ctx(), e.id(), n); }
 std::string state(const ::Engine::Entity& e)                            { return an::getState(detail::ctx(), e.id()); }
 std::vector<std::string> notifiesOf(const Content::AnimationClipAsset& clip)
@@ -25,6 +28,9 @@ std::vector<std::string> layerNames(const ::Engine::Entity& e)          { return
 
 EntityAnimator::EntityAnimator(const ::Engine::Entity& e) : m_entity(e.id()) {}
 void EntityAnimator::setParam(const std::string& n, float v) const       { Animator::setParam(m_entity, n, v); }
+void EntityAnimator::setBool(const std::string& n, bool v) const         { Animator::setBool(m_entity, n, v); }
+void EntityAnimator::setInt(const std::string& n, int v) const           { Animator::setInt(m_entity, n, v); }
+void EntityAnimator::setTrigger(const std::string& n) const              { Animator::setTrigger(m_entity, n); }
 float EntityAnimator::param(const std::string& n) const                  { return Animator::param(m_entity, n); }
 std::string EntityAnimator::state() const                                { return Animator::state(m_entity); }
 void EntityAnimator::setLayerWeight(const std::string& l, float w) const { Animator::setLayerWeight(m_entity, l, w); }

@@ -2,8 +2,73 @@
 #include <AnimatorStateMachine/AnimatorStateMachineGraph.h>
 #include <ContentManager/ContentManager.h>
 #include <ContentManager/Assets.h>
+#include <HorizonScene/AnimationStateMachineSystem.h>
+#include <HorizonScene/Components/AnimatorStateMachineComponent.h>
+#include <HorizonScene/Components/SkeletalMeshComponent.h>
+#include <HorizonScene/EngineApi.h>
+#include <HorizonScene/HorizonWorld.h>
 
 using namespace HE;
+
+namespace
+{
+// One entity running `g`, with just enough skeleton for the system to tick it.
+// No clips: the transitions are decided before any pose is looked at.
+struct Rig
+{
+    ContentManager cm;
+    HorizonWorld   world;
+    entt::entity   e{};
+
+    explicit Rig(const std::string& graphJson)
+    {
+        SkeletalMeshAsset mesh;
+        mesh.id = HE::UUID::generate();
+        mesh.skeleton.emplace_back();
+        mesh.skeleton.back().name   = "Root";
+        mesh.skeleton.back().parent = -1;
+
+        SkeletalMeshComponent smc;
+        smc.meshAssetId = mesh.id;
+        cm.registerSkeletalMesh(std::move(mesh));
+
+        AnimatorStateMachineAsset asset;
+        asset.graphJson = graphJson;
+        AnimatorStateMachineComponent sm;
+        sm.stateMachineAssetId = cm.registerAnimatorStateMachine(std::move(asset));
+
+        e = world.createEntity();
+        world.addComponent(e, smc);
+        world.addComponent(e, sm);
+        tick(); // resolve: start state + parameter defaults
+    }
+
+    AnimatorStateMachineComponent& sm() { return world.registry().get<AnimatorStateMachineComponent>(e); }
+    void tick() { AnimationStateMachineSystem::update(world, cm, 0.016f); }
+    void set(const char* name, float v) { sm().params[name] = v; }
+};
+
+// States A, B, C (A is the start) with instant transitions, so one tick is one hop.
+AnimatorStateMachineGraph threeStates(std::vector<AnimationTransition> transitions)
+{
+    AnimatorStateMachineGraph g;
+    for (const char* name : { "A", "B", "C" })
+    {
+        AnimationState s;
+        s.id   = static_cast<int>(g.states.size()) + 1;
+        s.name = name;
+        g.states.push_back(s);
+    }
+    for (auto& t : transitions) t.duration = 0.0f;
+    g.transitions = std::move(transitions);
+    g.defaultParams = { { "jump", 0.0f }, { "speed", 0.0f } };
+    g.paramTypes    = { { "jump", ParamType::Trigger } };
+    return g;
+}
+
+const AnimationCondition kJump{ "jump", TransitionOp::IsSet };
+const AnimationCondition kFast{ "speed", TransitionOp::Greater, 0.5f };
+} // namespace
 
 TEST_CASE("AnimatorStateMachineGraph defaults")
 {
@@ -35,10 +100,14 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
     g.states = { idle, walk };
 
     AnimationTransition t;
-    t.fromState = "Idle"; t.toState = "Walk"; t.paramName = "speed";
-    t.op = TransitionOp::Greater; t.threshold = 0.1f; t.duration = 0.25f;
+    t.fromState = "Idle"; t.toState = "Walk"; t.duration = 0.25f;
+    t.conditions = { { "speed", TransitionOp::Greater, 0.1f },
+                     { "gait",  TransitionOp::NotEqual, 2.0f },
+                     { "jump",  TransitionOp::IsSet } };
     g.transitions = { t };
-    g.defaultParams["speed"] = 0.5f;
+    g.defaultParams = { { "speed", 0.5f }, { "gait", 1.0f }, { "jump", 0.0f }, { "armed", 1.0f } };
+    g.paramTypes    = { { "gait", ParamType::Int }, { "jump", ParamType::Trigger },
+                        { "armed", ParamType::Bool } };
     g.startState = "Idle";
 
     const std::string json = animatorStateMachineToJson(g);
@@ -59,14 +128,37 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
     REQUIRE(parsed.transitions.size() == 1);
     CHECK(parsed.transitions[0].fromState == "Idle");
     CHECK(parsed.transitions[0].toState   == "Walk");
-    CHECK(parsed.transitions[0].paramName == "speed");
-    CHECK(parsed.transitions[0].op == TransitionOp::Greater);
-    CHECK(parsed.transitions[0].threshold == doctest::Approx(0.1f));
     CHECK(parsed.transitions[0].duration  == doctest::Approx(0.25f));
+    const auto& cs = parsed.transitions[0].conditions;
+    REQUIRE(cs.size() == 3);
+    CHECK(cs[0].paramName == "speed");
+    CHECK(cs[0].op == TransitionOp::Greater);
+    CHECK(cs[0].threshold == doctest::Approx(0.1f));
+    CHECK(cs[1].op == TransitionOp::NotEqual);
+    CHECK(cs[2].paramName == "jump");
+    CHECK(cs[2].op == TransitionOp::IsSet);
 
     REQUIRE(parsed.defaultParams.count("speed"));
     CHECK(parsed.defaultParams.at("speed") == doctest::Approx(0.5f));
+    CHECK(parsed.paramTypes == g.paramTypes);
     CHECK(parsed.startState == "Idle");
+
+    // The single-item form collaboration sends is the same one.
+    AnimationTransition item;
+    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), item));
+    CHECK(animationTransitionToJson(item) == animationTransitionToJson(t));
+    CHECK(item.conditions.size() == 3);
+}
+
+TEST_CASE("paramTypes: unknown values read as Float, a typed name exists as a parameter")
+{
+    AnimatorStateMachineGraph g;
+    REQUIRE(animatorStateMachineFromJson(
+        R"({"states":[],"transitions":[],"paramTypes":{"a":99,"b":-1,"jump":3}})", g));
+    CHECK(g.paramTypes.at("a") == ParamType::Float);
+    CHECK(g.paramTypes.at("b") == ParamType::Float);
+    CHECK(g.paramTypes.at("jump") == ParamType::Trigger);
+    CHECK(g.defaultParams.count("jump") == 1);
 }
 
 TEST_CASE("animatorStateMachineToJson/FromJson round-trips an empty graph")
@@ -172,17 +264,31 @@ TEST_CASE("animatorStateMachineFromJson loads a hand-written OLD-format document
     REQUIRE(g.transitions.size() == 1);
     CHECK(g.transitions[0].fromState == "Idle");
     CHECK(g.transitions[0].toState == "Run");
-    CHECK(g.transitions[0].paramName == "Speed");
-    CHECK(g.transitions[0].op == TransitionOp::Greater);
-    CHECK(g.transitions[0].threshold == doctest::Approx(0.25f));
+    REQUIRE(g.transitions[0].conditions.size() == 1);
+    CHECK(g.transitions[0].conditions[0].paramName == "Speed");
+    CHECK(g.transitions[0].conditions[0].op == TransitionOp::Greater);
+    CHECK(g.transitions[0].conditions[0].threshold == doctest::Approx(0.25f));
     CHECK(g.transitions[0].duration == doctest::Approx(0.15f));
     REQUIRE(g.defaultParams.count("Speed") == 1);
     CHECK(g.defaultParams.at("Speed") == doctest::Approx(1.5f));
+    CHECK(g.paramTypes.empty()); // every parameter of an old asset is a Float
+
+    // And it behaves as it did: strictly greater than the threshold.
+    Rig rig(old);
+    rig.sm().inTransition     = false; // the default 1.5 fired on the first tick
+    rig.sm().currentStateName = "Idle";
+    rig.set("Speed", 0.25f);
+    rig.tick();
+    CHECK_FALSE(rig.sm().inTransition);
+    rig.set("Speed", 0.3f);
+    rig.tick();
+    CHECK(rig.sm().inTransition);
+    CHECK(rig.sm().transitionTarget == "Run");
 }
 
 TEST_CASE("animatorStateMachineFromJson reads every in-range TransitionOp")
 {
-    for (int op = 0; op <= 2; ++op)
+    for (int op = 0; op <= 4; ++op)
     {
         const std::string json =
             R"({"startState":"","states":[],"transitions":[{"fromState":"A","toState":"B",)"
@@ -191,7 +297,8 @@ TEST_CASE("animatorStateMachineFromJson reads every in-range TransitionOp")
         AnimatorStateMachineGraph g;
         REQUIRE(animatorStateMachineFromJson(json, g));
         REQUIRE(g.transitions.size() == 1);
-        CHECK(g.transitions[0].op == static_cast<TransitionOp>(op));
+        REQUIRE(g.transitions[0].conditions.size() == 1);
+        CHECK(g.transitions[0].conditions[0].op == static_cast<TransitionOp>(op));
     }
 }
 
@@ -201,7 +308,7 @@ TEST_CASE("animatorStateMachineFromJson clamps an OUT-OF-RANGE TransitionOp")
     // has no enumerator for. Casting it blind produced a TransitionOp outside the
     // enum, which the evaluating switch then compared against — an undefined
     // transition decision. Unknown ops read as the field default (Greater).
-    for (int op : { 3, 99, -1 })
+    for (int op : { 5, 99, -1 })
     {
         const std::string json =
             R"({"startState":"","states":[],"transitions":[{"fromState":"A","toState":"B",)"
@@ -210,8 +317,93 @@ TEST_CASE("animatorStateMachineFromJson clamps an OUT-OF-RANGE TransitionOp")
         AnimatorStateMachineGraph g;
         REQUIRE(animatorStateMachineFromJson(json, g));
         REQUIRE(g.transitions.size() == 1);
-        CHECK(g.transitions[0].op == TransitionOp::Greater);
+        REQUIRE(g.transitions[0].conditions.size() == 1);
+        CHECK(g.transitions[0].conditions[0].op == TransitionOp::Greater);
     }
+}
+
+// ═══ Conditions and triggers, run through the system ═════════════════════════
+
+TEST_CASE("a trigger fires exactly once")
+{
+    Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", { kJump } },
+                                                     { "B", "C", { kJump } } })));
+    // Through the registry, the way a script or a graph sets it.
+    impl::Ctx ctx{ &rig.world, nullptr, &rig.cm };
+    impl::find("Animation.Animator.setTrigger")->invoke(ctx,
+        { HorizonCode::Value::ofInt(static_cast<int>(rig.e)), HorizonCode::Value::ofString("jump") });
+    CHECK(rig.sm().params.at("jump") == 1.0f);
+
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "B");
+    CHECK(rig.sm().params.at("jump") == 0.0f);
+    rig.tick();
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "B"); // B -> C tests the same trigger
+}
+
+TEST_CASE("a trigger a transition did not take stays set")
+{
+    SUBCASE("another transition wins")
+    {
+        Rig rig(animatorStateMachineToJson(threeStates({ { "A", "C", { kFast } },
+                                                         { "A", "B", { kJump } } })));
+        rig.set("speed", 1.0f);
+        rig.set("jump", 1.0f);
+        rig.tick();
+        CHECK(rig.sm().currentStateName == "C");
+        CHECK(rig.sm().params.at("jump") == 1.0f);
+    }
+    SUBCASE("blocked by a second condition, which is also the AND")
+    {
+        Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", { kJump, kFast } } })));
+        rig.set("jump", 1.0f);
+        rig.tick();
+        CHECK(rig.sm().currentStateName == "A");
+        CHECK(rig.sm().params.at("jump") == 1.0f);
+
+        rig.set("jump", 0.0f);
+        rig.set("speed", 1.0f);
+        rig.tick();
+        CHECK(rig.sm().currentStateName == "A"); // the other half alone
+
+        rig.set("jump", 1.0f);
+        rig.tick();
+        CHECK(rig.sm().currentStateName == "B");
+        CHECK(rig.sm().params.at("jump") == 0.0f);
+        CHECK(rig.sm().params.at("speed") == 1.0f); // only triggers are spent
+    }
+    SUBCASE("set while a crossfade is running")
+    {
+        AnimatorStateMachineGraph g = threeStates({ { "A", "B", { kFast } }, { "B", "C", { kJump } } });
+        g.transitions[0].duration = 0.1f;
+        Rig rig(animatorStateMachineToJson(g));
+        rig.set("speed", 1.0f);
+        rig.tick();
+        REQUIRE(rig.sm().inTransition);
+        rig.set("jump", 1.0f);
+        rig.tick();
+        CHECK(rig.sm().params.at("jump") == 1.0f);
+        for (int i = 0; i < 10; ++i) rig.tick();
+        CHECK(rig.sm().currentStateName == "C");
+        CHECK(rig.sm().params.at("jump") == 0.0f);
+    }
+}
+
+TEST_CASE("a transition with no conditions never fires, setBool and setInt write 0/1 and whole numbers")
+{
+    Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", {} } })));
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "A");
+
+    impl::Ctx ctx{ &rig.world, nullptr, &rig.cm };
+    const auto eid = HorizonCode::Value::ofInt(static_cast<int>(rig.e));
+    impl::find("Animation.Animator.setBool")->invoke(ctx,
+        { eid, HorizonCode::Value::ofString("armed"), HorizonCode::Value::ofBool(true) });
+    impl::find("Animation.Animator.setInt")->invoke(ctx,
+        { eid, HorizonCode::Value::ofString("gait"), HorizonCode::Value::ofInt(3) });
+    CHECK(rig.sm().params.at("armed") == 1.0f);
+    CHECK(rig.sm().params.at("gait") == 3.0f);
 }
 
 TEST_CASE("animatorStateMachineFromJson survives a state whose clipId is not an object")

@@ -755,8 +755,7 @@ public:
                 fn(s.id, HE::animationStateToJson(s));
         else if (kind == Kind::Link)
             for (const HE::AnimationTransition& t : m_g.transitions)
-                fn(transitionKey(t.fromState, t.toState, t.paramName),
-                   HE::animationTransitionToJson(t));
+                fn(keyOf(t), HE::animationTransitionToJson(t));
     }
 
     bool upsert(Kind kind, std::int64_t id, const std::string& json) override
@@ -776,9 +775,7 @@ public:
             HE::AnimationTransition t;
             if (!HE::animationTransitionFromJson(json, t)) return false;
             const auto it = std::find_if(m_g.transitions.begin(), m_g.transitions.end(),
-                [id](const HE::AnimationTransition& o) {
-                    return transitionKey(o.fromState, o.toState, o.paramName) == id;
-                });
+                [id](const HE::AnimationTransition& o) { return keyOf(o) == id; });
             if (it != m_g.transitions.end()) *it = std::move(t);
             else m_g.transitions.push_back(std::move(t));
             return true;
@@ -799,9 +796,7 @@ public:
         if (kind == Kind::Link)
         {
             const auto it = std::find_if(m_g.transitions.begin(), m_g.transitions.end(),
-                [id](const HE::AnimationTransition& t) {
-                    return transitionKey(t.fromState, t.toState, t.paramName) == id;
-                });
+                [id](const HE::AnimationTransition& t) { return keyOf(t) == id; });
             if (it == m_g.transitions.end()) return false;
             m_g.transitions.erase(it);
             return true;
@@ -817,6 +812,14 @@ public:
     }
 
 private:
+    // The first condition's parameter stands for the list, as it did when a
+    // transition had only the one.
+    static std::int64_t keyOf(const HE::AnimationTransition& t)
+    {
+        return transitionKey(t.fromState, t.toState,
+                             t.conditions.empty() ? std::string() : t.conditions.front().paramName);
+    }
+
     HE::AnimatorStateMachineGraph& m_g;
 };
 

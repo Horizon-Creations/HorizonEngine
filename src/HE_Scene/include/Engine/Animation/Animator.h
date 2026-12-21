@@ -19,6 +19,10 @@ namespace Engine::Animation::Animator {
 
 // Parameters are floats (a bool or trigger is 0/1). An undeclared name creates one.
 void setParam(const ::Engine::Entity& entity, const std::string& name, float value);
+void setBool(const ::Engine::Entity& entity, const std::string& name, bool value);
+void setInt(const ::Engine::Entity& entity, const std::string& name, int value);
+// Stays set until a transition that tests it is taken.
+void setTrigger(const ::Engine::Entity& entity, const std::string& name);
 float param(const ::Engine::Entity& entity, const std::string& name);
 // The current state's name; "" without a state machine.
 std::string state(const ::Engine::Entity& entity);
@@ -42,6 +46,9 @@ class EntityAnimator
 public:
     explicit EntityAnimator(const ::Engine::Entity& e);
     void setParam(const std::string& name, float value) const;
+    void setBool(const std::string& name, bool value) const;
+    void setInt(const std::string& name, int value) const;
+    void setTrigger(const std::string& name) const;
     float param(const std::string& name) const;
     std::string state() const;
     void setLayerWeight(const std::string& layer, float weight) const;

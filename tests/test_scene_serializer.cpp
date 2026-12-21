@@ -399,9 +399,10 @@ TEST_CASE("SceneSerializer stages a legacy inline state machine (pre-asset forma
 		REQUIRE(lsm.legacy.transitions.size() == 1);
 		CHECK(lsm.legacy.transitions[0].fromState == "Idle");
 		CHECK(lsm.legacy.transitions[0].toState   == "Walk");
-		CHECK(lsm.legacy.transitions[0].paramName == "speed");
-		CHECK(lsm.legacy.transitions[0].op == HE::TransitionOp::Greater);
-		CHECK(lsm.legacy.transitions[0].threshold == doctest::Approx(0.1f));
+		REQUIRE(lsm.legacy.transitions[0].conditions.size() == 1);
+		CHECK(lsm.legacy.transitions[0].conditions[0].paramName == "speed");
+		CHECK(lsm.legacy.transitions[0].conditions[0].op == HE::TransitionOp::Greater);
+		CHECK(lsm.legacy.transitions[0].conditions[0].threshold == doctest::Approx(0.1f));
 		CHECK(lsm.legacy.transitions[0].duration  == doctest::Approx(0.25f));
 
 		REQUIRE(lsm.legacy.params.count("speed"));
@@ -435,8 +436,8 @@ TEST_CASE("A legacy transition with an out-of-range op loads as a valid enumerat
 		REQUIRE(!scene["entities"].empty());
 
 		nlohmann::json transitions = nlohmann::json::array();
-		// 3 is one past Equal; 99 and -1 are the hand-edit / corruption cases.
-		for (int badOp : { 3, 99, -1 })
+		// 5 is one past IsSet; 99 and -1 are the hand-edit / corruption cases.
+		for (int badOp : { 5, 99, -1 })
 			transitions.push_back({ { "fromState", "Idle" }, { "toState", "Walk" },
 			                        { "paramName", "speed" }, { "op", badOp },
 			                        { "threshold", 0.1f }, { "duration", 0.25f } });
@@ -466,12 +467,9 @@ TEST_CASE("A legacy transition with an out-of-range op loads as a valid enumerat
 		{
 			// Not merely "some value" — every op must be a real enumerator, and the
 			// out-of-range ones specifically fall back to the default.
-			const HE::TransitionOp op = lsm.legacy.transitions[i].op;
-			CHECK((op == HE::TransitionOp::Greater || op == HE::TransitionOp::Less ||
-			       op == HE::TransitionOp::Equal));
-			CHECK(op == HE::TransitionOp::Greater);
+			CHECK(lsm.legacy.transitions[i].conditions.at(0).op == HE::TransitionOp::Greater);
 		}
-		CHECK(lsm.legacy.transitions[3].op == HE::TransitionOp::Equal); // valid op survives
+		CHECK(lsm.legacy.transitions[3].conditions.at(0).op == HE::TransitionOp::Equal); // valid op survives
 	}
 	CHECK(found);
 	he_test::removeQuiet(file);

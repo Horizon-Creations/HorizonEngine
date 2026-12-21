@@ -275,6 +275,15 @@ namespace
 	  "Writes a named parameter of the entity's animator state machine — the "
 	  "values its transitions test. This is how gameplay drives animation: set "
 	  "Speed, let the graph decide between walk and run." },
+	{ "Animation.Animator.setBool",
+	  "Writes a yes/no animator parameter (stored as 1 or 0): grounded, aiming, "
+	  "crouched. It keeps the value until you write it again." },
+	{ "Animation.Animator.setInt",
+	  "Writes a whole-number animator parameter, such as a weapon or stance index." },
+	{ "Animation.Animator.setTrigger",
+	  "Raises a trigger: a one-off like jump or attack. It stays raised until a "
+	  "transition testing it with 'is set' is taken, which lowers it again — so it "
+	  "fires once, even if the state it is meant for is only reached later." },
 	{ "Animation.Animator.param",
 	  "Reads a named animator parameter back. 0 for an unknown name or an entity "
 	  "without an animator." },

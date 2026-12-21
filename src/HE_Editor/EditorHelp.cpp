@@ -10152,9 +10152,12 @@ namespace
 	  "", "systems#animation" },
 	{ "State Machine Transitions/Op", "Comparison",
 	  "How the parameter is held against the threshold: greater than, less than, "
-	  "or equal to. Equal is an exact floating-point comparison, so it fits a "
-	  "parameter something sets to that value outright and not one that arrives "
-	  "there by arithmetic.",
+	  "equal or not equal to. Those two are exact floating-point comparisons, so "
+	  "they fit a parameter something sets to that value outright and not one "
+	  "that arrives there by arithmetic. 'is set' is for a trigger: it ignores "
+	  "the threshold, holds while the value is not 0, and the transition that is "
+	  "taken puts it back to 0. A transition with several conditions needs all "
+	  "of them.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/Param", "Parameter",
 	  "Which of the machine's parameters this transition watches, by name. It has "

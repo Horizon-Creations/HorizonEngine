@@ -1042,6 +1042,9 @@ void setParam(Ctx& c, Entity e, const std::string& name, float value)
     // is inert instead of fatal.
     if (auto* sm = smOf(c, e)) sm->params[name] = value;
 }
+void setBool(Ctx& c, Entity e, const std::string& name, bool value) { setParam(c, e, name, value ? 1.0f : 0.0f); }
+void setInt(Ctx& c, Entity e, const std::string& name, int value)   { setParam(c, e, name, static_cast<float>(value)); }
+void setTrigger(Ctx& c, Entity e, const std::string& name)         { setParam(c, e, name, 1.0f); }
 float getParam(Ctx& c, Entity e, const std::string& name)
 {
     if (auto* sm = smOf(c, e))
@@ -7742,7 +7745,13 @@ const std::vector<ApiFn>& registry()
             namesOut.isArray = true;
             row("Animation.Animator.setParam", "Animator", true, { entityIn, {"name", P::String}, {"value", P::Float} }, {},
                 [ent](Ctx&, const VV& a){ Ani::setParam(ent(a, 0), aS(a, 1), aF(a, 2)); return VV{}; });
-            row("Animation.Animator.param", "Animator", false, { entityIn, {"name", P::String} }, {{"value", P::Float}},
+            row("Animation.Animator.setBool", "Animator", true, { entityIn, {"name", P::String}, {"value", P::Bool} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setBool(ent(a, 0), aS(a, 1), aB(a, 2)); return VV{}; });
+            row("Animation.Animator.setInt", "Animator", true, { entityIn, {"name", P::String}, {"value", P::Int} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setInt(ent(a, 0), aS(a, 1), aI(a, 2)); return VV{}; });
+            row("Animation.Animator.setTrigger", "Animator", true, { entityIn, {"name", P::String} }, {},
+                [ent](Ctx&, const VV& a){ Ani::setTrigger(ent(a, 0), aS(a, 1)); return VV{}; });
+            row("Animation.Animator.param","Animator", false, { entityIn, {"name", P::String} }, {{"value", P::Float}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofFloat(Ani::param(ent(a, 0), aS(a, 1))) }; });
             row("Animation.Animator.state", "Animator", false, { entityIn }, {{"state", P::String}},
                 [ent](Ctx&, const VV& a){ return VV{ Value::ofString(Ani::state(ent(a, 0))) }; });
@@ -9297,6 +9306,8 @@ const std::vector<ApiFn>& registry()
             { "Content.Assets.load", "Load Asset" },     { "Content.Assets.unload", "Unload Asset" },
             { "Content.Assets.isLoaded", "Is Asset Loaded" }, { "Content.Assets.type", "Asset Type" },
             { "Animation.Animator.setParam", "Set Animator Param" }, { "Animation.Animator.param", "Get Animator Param" },
+            { "Animation.Animator.setBool", "Set Animator Bool" }, { "Animation.Animator.setInt", "Set Animator Int" },
+            { "Animation.Animator.setTrigger", "Set Animator Trigger" },
             { "Animation.Animator.state", "Get Animator State" },
             { "Animation.Animator.notifiesOf", "Get Clip Notifies" },
             { "Animation.Animator.setLayerWeight", "Set Layer Weight" },

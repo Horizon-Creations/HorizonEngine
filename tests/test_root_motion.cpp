@@ -623,7 +623,7 @@ TEST_CASE("state machine: a crossfade mixes both playheads' deltas")
     g.startState = "Walk";
     HE::AnimationTransition tr;
     tr.fromState = "Walk"; tr.toState = "Run";
-    tr.paramName = "speed"; tr.op = HE::TransitionOp::Greater; tr.threshold = 0.5f;
+    tr.conditions = { { "speed", HE::TransitionOp::Greater, 0.5f } };
     tr.duration  = 1.0f;
     g.transitions = { tr };
     g.defaultParams["speed"] = 0.0f;

@@ -12,6 +12,7 @@
 #include "PoseSource.h"
 #include "NotifyCollect.h"
 #include <Diagnostics/Log.h>
+#include <Diagnostics/Profiler.h>
 
 #include <algorithm>
 #include <cmath>
@@ -141,17 +142,28 @@ const HE::AnimationState* findState(const AnimatorStateMachineComponent& sm, con
     return nullptr;
 }
 
-bool evalTransition(const AnimatorStateMachineComponent& sm, const HE::AnimationTransition& t)
+bool evalCondition(const AnimatorStateMachineComponent& sm, const HE::AnimationCondition& c)
 {
-    auto it = sm.params.find(t.paramName);
+    auto it = sm.params.find(c.paramName);
     if (it == sm.params.end()) return false;
     const float v = it->second;
-    switch (t.op) {
-        case HE::TransitionOp::Greater: return v >  t.threshold;
-        case HE::TransitionOp::Less:    return v <  t.threshold;
-        case HE::TransitionOp::Equal:   return v == t.threshold;
+    switch (c.op) {
+        case HE::TransitionOp::Greater:  return v >  c.threshold;
+        case HE::TransitionOp::Less:     return v <  c.threshold;
+        case HE::TransitionOp::Equal:    return v == c.threshold;
+        case HE::TransitionOp::NotEqual: return v != c.threshold;
+        case HE::TransitionOp::IsSet:    return v != 0.0f;
     }
     return false;
+}
+
+bool evalTransition(const AnimatorStateMachineComponent& sm, const HE::AnimationTransition& t)
+{
+    // No conditions = never, not "vacuously true".
+    if (t.conditions.empty()) return false;
+    for (const auto& c : t.conditions)
+        if (!evalCondition(sm, c)) return false;
+    return true;
 }
 
 // Which driver a PoseKey came from (see AnimationSystem.cpp).
@@ -249,14 +261,21 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
         // Check transitions (only when not mid-transition)
         if (!sm.inTransition)
         {
+            HE_PROFILE_SCOPE_N("AnimTransitions");
             for (const auto& t : sm.graph().transitions)
             {
                 if (t.fromState != sm.currentStateName) continue;
                 if (!evalTransition(sm, t)) continue;
 
-                HE_LOG_TRACE(Animation, "Entity %u: state '%s' -> '%s' (%s %.3f, over %.2f s)",
+                // Only the transition that is TAKEN spends its triggers: one
+                // that lost or is still blocked leaves them set.
+                for (const auto& c : t.conditions)
+                    if (c.op == HE::TransitionOp::IsSet)
+                        sm.params.find(c.paramName)->second = 0.0f; // found: it just passed
+
+                HE_LOG_TRACE(Animation, "Entity %u: state '%s' -> '%s' (over %.2f s)",
                              static_cast<uint32_t>(e), sm.currentStateName.c_str(),
-                             t.toState.c_str(), t.paramName.c_str(), t.threshold, t.duration);
+                             t.toState.c_str(), t.duration);
                 sm.inTransition       = true;
                 sm.transitionTarget   = t.toState;
                 sm.transitionElapsed  = 0.0f;

@@ -675,6 +675,12 @@ namespace animator {
     // pose actually used.
     void  setLayerWeight(Ctx&, Entity e, const std::string& layerName, float weight);
     float getLayerWeight(Ctx&, Entity e, const std::string& layerName);
+    // Typed writes of an animator parameter, all setParam underneath: a bool is
+    // 0/1, a trigger is set to 1 and stays so until a transition that tests it
+    // ("is set") is taken.
+    void setBool(Ctx&, Entity e, const std::string& name, bool value);
+    void setInt(Ctx&, Entity e, const std::string& name, int value);
+    void setTrigger(Ctx&, Entity e, const std::string& name);
     // Restart a layer's own playhead from 0 and re-prime its notifies, so a
     // one-shot layer (a reload, a flinch) plays again rather than resuming
     // wherever it stopped. The weight is left alone — fading in is the caller's

@@ -39,27 +39,48 @@ void stateFromJsonObj(const nlohmann::json& sj, AnimationState& s)
 
 nlohmann::json transitionToJsonObj(const AnimationTransition& t)
 {
+    nlohmann::json conditions = nlohmann::json::array();
+    for (const AnimationCondition& c : t.conditions)
+        conditions.push_back({ { "param", c.paramName }, { "op", static_cast<int>(c.op) },
+                               { "threshold", c.threshold } });
     return { { "fromState", t.fromState }, { "toState", t.toState },
-             { "paramName", t.paramName }, { "op", static_cast<int>(t.op) },
-             { "threshold", t.threshold }, { "duration", t.duration } };
+             { "conditions", std::move(conditions) }, { "duration", t.duration } };
+}
+
+AnimationCondition conditionFromJsonObj(const nlohmann::json& cj, const char* paramKey)
+{
+    AnimationCondition c;
+    c.paramName = cj.value(paramKey, std::string());
+    // Guarded, not a blind cast — see transitionOpFromInt's note in the header.
+    c.op        = transitionOpFromInt(cj.value("op", 0));
+    c.threshold = cj.value("threshold", 0.5f);
+    return c;
 }
 
 void transitionFromJsonObj(const nlohmann::json& tj, AnimationTransition& t)
 {
     t.fromState = tj.value("fromState", std::string());
     t.toState   = tj.value("toState",   std::string());
-    t.paramName = tj.value("paramName", std::string());
-    // Guarded, not a blind cast — see transitionOpFromInt's note in the header.
-    t.op        = transitionOpFromInt(tj.value("op", 0));
-    t.threshold = tj.value("threshold", 0.5f);
     t.duration  = tj.value("duration",  0.2f);
+    t.conditions.clear();
+    if (auto cs = tj.find("conditions"); cs != tj.end() && cs->is_array())
+    {
+        // A non-object entry stays as an unnamed condition (never true): dropping
+        // it would make the AND list easier to pass than what was written.
+        for (const auto& cj : *cs)
+            t.conditions.push_back(cj.is_object() ? conditionFromJsonObj(cj, "param")
+                                                  : AnimationCondition{});
+    }
+    // Saved before condition lists: one condition, spelled on the transition.
+    else if (!tj.value("paramName", std::string()).empty())
+        t.conditions.push_back(conditionFromJsonObj(tj, "paramName"));
 }
 } // namespace
 
 std::string animatorStateMachineToJson(const AnimatorStateMachineGraph& g)
 {
     nlohmann::json j;
-    j["version"]    = 1;
+    j["version"]    = 2;
     j["startState"] = g.startState;
 
     for (const auto& s : g.states) j["states"].push_back(stateToJsonObj(s));
@@ -71,6 +92,10 @@ std::string animatorStateMachineToJson(const AnimatorStateMachineGraph& g)
     nlohmann::json params = nlohmann::json::object();
     for (const auto& [k, v] : g.defaultParams) params[k] = v;
     j["defaultParams"] = params;
+
+    nlohmann::json types = nlohmann::json::object();
+    for (const auto& [k, v] : g.paramTypes) types[k] = static_cast<int>(v);
+    j["paramTypes"] = types;
 
     return j.dump();
 }
@@ -100,6 +125,13 @@ bool animatorStateMachineFromJson(const std::string& json, AnimatorStateMachineG
     if (auto p = j.find("defaultParams"); p != j.end() && p->is_object())
         for (auto it = p->begin(); it != p->end(); ++it)
             g.defaultParams[it.key()] = it.value().get<float>();
+
+    if (auto p = j.find("paramTypes"); p != j.end() && p->is_object())
+        for (auto it = p->begin(); it != p->end(); ++it)
+        {
+            g.paramTypes[it.key()] = paramTypeFromInt(it.value().get<int>());
+            g.defaultParams.try_emplace(it.key(), 0.0f); // a typed parameter exists
+        }
 
     out = std::move(g);
     return true;

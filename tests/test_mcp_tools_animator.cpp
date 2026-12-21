@@ -279,9 +279,9 @@ TEST_CASE("animator_transition_set addresses a transition by its triple")
 	{
 		const HE::AnimatorStateMachineGraph g = f.graphOnDisk(p);
 		REQUIRE(g.transitions.size() == 1);
-		CHECK(g.transitions[0].op == HE::TransitionOp::Less);
+		CHECK(g.transitions[0].conditions.at(0).op == HE::TransitionOp::Less);
 		// Everything the call did not mention kept its value.
-		CHECK(g.transitions[0].threshold == doctest::Approx(0.2f));
+		CHECK(g.transitions[0].conditions.at(0).threshold == doctest::Approx(0.2f));
 	}
 
 	// A different parameter between the same two states is a SECOND transition —

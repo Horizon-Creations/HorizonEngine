@@ -255,7 +255,8 @@ TEST_CASE("DocSync: animator states and transitions round-trip")
     DS::seed(*docB, mirrorB, DS::Scope::Primary);
 
     HE::AnimationTransition t;
-    t.fromState = "Idle"; t.toState = "Run"; t.paramName = "speed"; t.threshold = 0.3f;
+    t.fromState = "Idle"; t.toState = "Run";
+    t.conditions = { { "speed", HE::TransitionOp::Greater, 0.3f } };
     a.transitions.push_back(t);
     a.states[1].x = 220.0f;
 

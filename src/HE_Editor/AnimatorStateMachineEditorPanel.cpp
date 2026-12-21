@@ -650,30 +650,40 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			// Duration. Its own scope, because "Duration" here is a crossfade and
 			// "Duration" elsewhere is a clip length.
 			HE::Ed::Help::Scope helpScope("State Machine Transitions");
-			const char* opNames[] = { ">", "<", "==" };
+			const char* opNames[] = { ">", "<", "==", "!=", "is set" }; // TransitionOp order
 			int transToDelete = -1;
 			for (int i = 0; i < static_cast<int>(st.graph.transitions.size()); ++i)
 			{
 				auto& t = st.graph.transitions[i];
 				ImGui::PushID(i);
-				char fb[64], tb[64], pb[64];
+				char fb[64], tb[64];
 				std::snprintf(fb, sizeof(fb), "%s", t.fromState.c_str());
 				std::snprintf(tb, sizeof(tb), "%s", t.toState.c_str());
-				std::snprintf(pb, sizeof(pb), "%s", t.paramName.c_str());
 				ImGui::TextDisabled("%s -> %s", t.fromState.c_str(), t.toState.c_str());
 				if (ImGui::InputText("From##t", fb, sizeof(fb)))  { t.fromState = fb; structuralEdit = true; }
 				EditorWidgets::helpForLabel("From##t");
 				if (ImGui::InputText("To##t",   tb, sizeof(tb)))  { t.toState   = tb; structuralEdit = true; }
 				EditorWidgets::helpForLabel("To##t");
-				int opIdx = static_cast<int>(t.op);
-				if (ImGui::Combo("Op##t", &opIdx, opNames, 3))
-				{ t.op = static_cast<HE::TransitionOp>(opIdx); structuralEdit = true; }
-				EditorWidgets::helpForLabel("Op##t");
-				if (ImGui::InputText("Param##t", pb, sizeof(pb))) { t.paramName = pb; structuralEdit = true; }
-				EditorWidgets::helpForLabel("Param##t");
-				ImGui::DragFloat("Thresh##t", &t.threshold, 0.01f, -999.0f, 999.0f, "%.2f");
-				structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
-				EditorWidgets::helpForLabel("Thresh##t");
+				// A new transition has nothing to type into yet; an unnamed
+				// condition never holds, exactly like none at all.
+				if (t.conditions.empty()) t.conditions.emplace_back();
+				for (int ci = 0; ci < static_cast<int>(t.conditions.size()); ++ci)
+				{
+					auto& c = t.conditions[ci];
+					ImGui::PushID(ci);
+					char pb[64];
+					std::snprintf(pb, sizeof(pb), "%s", c.paramName.c_str());
+					int opIdx = static_cast<int>(c.op);
+					if (ImGui::Combo("Op##t", &opIdx, opNames, IM_ARRAYSIZE(opNames)))
+					{ c.op = static_cast<HE::TransitionOp>(opIdx); structuralEdit = true; }
+					EditorWidgets::helpForLabel("Op##t");
+					if (ImGui::InputText("Param##t", pb, sizeof(pb))) { c.paramName = pb; structuralEdit = true; }
+					EditorWidgets::helpForLabel("Param##t");
+					ImGui::DragFloat("Thresh##t", &c.threshold, 0.01f, -999.0f, 999.0f, "%.2f");
+					structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
+					EditorWidgets::helpForLabel("Thresh##t");
+					ImGui::PopID();
+				}
 				ImGui::DragFloat("Duration##t", &t.duration, 0.01f, 0.0f, 10.0f, "%.2f s");
 				structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 				EditorWidgets::helpForLabel("Duration##t");
@@ -701,7 +711,12 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 				if (EditorWidgets::dangerSmallButton("\xc3\x97")) paramToDelete = k;
 				ImGui::PopID();
 			}
-			if (!paramToDelete.empty()) { st.graph.defaultParams.erase(paramToDelete); structuralEdit = true; }
+			if (!paramToDelete.empty())
+			{
+				st.graph.defaultParams.erase(paramToDelete);
+				st.graph.paramTypes.erase(paramToDelete); // or loading brings it back
+				structuralEdit = true;
+			}
 			static char s_newParamName[64] = "";
 			ImGui::SetNextItemWidth(-70.0f);
 			ImGui::InputText("##newParamName", s_newParamName, sizeof(s_newParamName));
