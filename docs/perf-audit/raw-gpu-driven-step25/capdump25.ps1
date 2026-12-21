@@ -10,8 +10,7 @@ param(
     [string]$Editor = "F:\hw384t\deploy\Editor\HorizonEditor.exe",
     [string[]]$Env = @(),
     [switch]$DebugLayer,
-    [int]$Frames = 40,
-    [switch]$Profile   # also record 200 frames after 300 warm-up (HE_PROFILE_CAPTURE) -> raw\<label>.profile.json; the dump comes at frame 700
+    [int]$Frames = 40
 )
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $img = Join-Path $here "img"; $raw = Join-Path $here "raw"
@@ -31,11 +30,6 @@ $vars = @{
     HE_DUMP_RENDERPATH = "1"; HE_SHADOW_CACHE = "0"
 }
 if ($DebugLayer) { $vars.HE_GPU_DEBUG = "1" }
-if ($Profile) {
-    $vars.HE_DUMP_FRAMES = "700"; $vars.HE_PROFILE_CAPTURE = "200"; $vars.HE_PROFILE_WARMUP = "300"; $vars.HE_PROFILE_COUNTERS = "0"
-    $vars.HE_PROFILE_VSYNC = "off"; $vars.HE_PROFILE_NOTE = $Label
-    $profBefore = @(Get-ChildItem (Join-Path (Split-Path -Parent $Editor) "dumps\profile_*.json") -ErrorAction SilentlyContinue | ForEach-Object Name)
-}
 foreach ($kv in $Env) { $k, $v = $kv -split '=', 2; $vars[$k] = $v }
 foreach ($k in $vars.Keys) { Set-Item "Env:$k" $vars[$k] }
 
@@ -54,10 +48,6 @@ if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 Start-Sleep -Milliseconds 500
 if (Test-Path $log) { Copy-Item $log (Join-Path $raw "$Label.log") -Force }
 Get-ChildItem Env: | Where-Object { $_.Name -like 'HE_*' } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
-if ($Profile) {
-    $new = Get-ChildItem (Join-Path $dir "dumps\profile_*.json") -ErrorAction SilentlyContinue | Where-Object { $profBefore -notcontains $_.Name } | Sort-Object LastWriteTime | Select-Object -Last 1
-    if ($new) { Copy-Item $new.FullName (Join-Path $raw "$Label.profile.json") -Force } else { "no profile dump for $Label" }
-}
 $txt = if (Test-Path (Join-Path $raw "$Label.log")) { Get-Content (Join-Path $raw "$Label.log") -Raw } else { "" }
 "{0}: dumped={1} bmp={2} seconds={3} folOn={4} folLines={5} folMismatch={6} dbgWarn={7} dbgErr={8}" -f $Label, $done, (Test-Path $bmp), [int]((Get-Date) - $t0).TotalSeconds,
     ([regex]::Matches($txt, 'foliage on the GPU')).Count, ([regex]::Matches($txt, 'foliage cull frame \d+')).Count,

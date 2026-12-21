@@ -13045,7 +13045,17 @@ float2 main(In i) : SV_Target
         static const bool folEnv = [] { const char* f = std::getenv("HE_FOLIAGE_GPU"); return !(f && *f == '0'); }();
         if (!folEnv || !gpuCull || !deferredPath || !cm || !mbRealFrame || !m_matReady || !deferredReady || !usingHDR || !hdrRT || !viewportDepth
             || taaFrame || giEnabled || giReflEnabled || ssrEnabled || !depthPSOInstanced || !RenderSorter::graphInstancingEnabled())
+        {
+            // Once per change of the reason, so a scene that never gets the GPU path says why (TAA, GI and SSR frames keep the clusters).
+            static unsigned said = ~0u;
+            const unsigned why = (gpuCull ? 0u : 1u) | (deferredPath ? 0u : 2u) | (taaFrame ? 4u : 0u) | (giEnabled ? 8u : 0u) | (giReflEnabled ? 16u : 0u)
+                               | (ssrEnabled ? 32u : 0u) | (usingHDR ? 0u : 64u) | (mbRealFrame ? 0u : 128u);
+            if (why != said && folEnv)
+                HE_LOG_INFO(RHI, "D3D12Renderer: foliage stays on the clusters this frame (gpuCull off %u, forward %u, TAA %u, GI %u, GI reflections %u, SSR %u, no HDR %u, no real frame %u)",
+                            why & 1u, (why >> 1) & 1u, (why >> 2) & 1u, (why >> 3) & 1u, (why >> 4) & 1u, (why >> 5) & 1u, (why >> 6) & 1u, (why >> 7) & 1u);
+            said = why;
             return false;
+        }
         const bool ao = ssaoEnabled && ssaoReady;
         return ensureFoliageCull() && ensureInstanceCull() && ensureSkinCutSignature() && cullSignature(rootSig.Get(), 4)
             && (!ao || (ssaoPosPSOInstanced && ssaoPosRS && cullSignature(ssaoPosRS.Get(), 1)));
@@ -13061,8 +13071,9 @@ float2 main(In i) : SV_Target
     // layer is made eligible only when every level draws; null when the material cannot draw as a foliage level.
     bool foliageMaterialReady(ContentManager& cm, const HE::UUID& mat)
     {
+        if (!resolveMatKey(cm, mat)) return gbufPsoInstanced.Get() != nullptr;   // no graph shader (or no material at all): drawDC12's built-in instanced draw
         uint64_t hash = 0; std::string frag, vert;
-        if (mat == HE::UUID{} || !m_matShaderLib.resolveGBufferShaders(cm, mat, hash, frag, vert)) return false;
+        if (!m_matShaderLib.resolveGBufferShaders(cm, mat, hash, frag, vert)) return false;
         if (const MaterialAsset* ma = cm.getMaterial(mat))
             if (ma->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Translucent) || ma->opacity < RenderSorter::kOpaqueOpacityThreshold)
                 return false;
@@ -17947,7 +17958,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     }
                 }
             }
-            if (lsDraw || folDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh; a foliage slot has no built-in draw
+            if (lsDraw) return;   // no material pipeline for the landscape: the caller draws its fixed blend, never a mesh
             // Base color: an explicit MaterialComponent override (dc.materialAssetId) wins
             // over the mesh's own baked texture; else the mesh's baked texture (A1); else flat.
             if (mesh) p.ensureMeshAlbedo(cl, m, dc.meshAssetId, m_contentManager);
@@ -18003,7 +18014,10 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
                 cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
                 cl->SetPipelineState(instPso);
-                p.drawCullBucket(cl, p.m_cameraGpu, 0, 0, static_cast<uint32_t>(dc.gpuArgs), p.rootSig.Get(), 4);
+                if (folDraw)   // a GPU foliage slot of a layer with a built-in material: its run of plants, as a bucket's
+                    p.drawFoliageSrv(cl, 0, 0, static_cast<uint32_t>(dc.gpuArgs - D3D12RendererImpl::kFoliageGpuArgs), 1, p.rootSig.Get(), 4);
+                else
+                    p.drawCullBucket(cl, p.m_cameraGpu, 0, 0, static_cast<uint32_t>(dc.gpuArgs), p.rootSig.Get(), 4);
                 cl->SetPipelineState(activeScenePso ? activeScenePso
                                      : (p.usingHDR && p.hdrPso) ? p.hdrPso.Get() : p.pso.Get());
                 ++p.statDraws;   // the triangles are the GPU's count (not read back)
