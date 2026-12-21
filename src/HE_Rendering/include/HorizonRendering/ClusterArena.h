@@ -19,6 +19,16 @@ namespace HE { struct ClusterMesh; }
 namespace HE
 {
 
+// A vector's resize without a value leaves the new elements unwritten. The pools grow by megabytes inside their reserve, and
+// zero-filling that was first-touch page faults in the streaming tick (0.5-1.4 ms). A free range is never drawn.
+template <class T> struct NoInitAllocator : std::allocator<T>
+{
+	template <class U> struct rebind { using other = NoInitAllocator<U>; };
+	NoInitAllocator() = default;
+	template <class U> NoInitAllocator(const NoInitAllocator<U>&) noexcept {}   // MSVC's debug containers rebind from it
+	template <class U> void construct(U* p) noexcept { ::new (static_cast<void*>(p)) U; }
+};
+
 struct HE_RENDERING_API ClusterArena
 {
 	// One cluster's record on the GPU (MSL HeCluster, GLSL HeCluster): cull sphere, own group sphere, parent group sphere
@@ -34,8 +44,8 @@ struct HE_RENDERING_API ClusterArena
 		uint32_t sourceVertices = 0;                  // a skinned mesh's vertex count its indices are for (ensureSkinned)
 	};
 	std::unordered_map<UUID, Mesh> meshes;   // decoded; a mesh whose DAG cannot be used maps to clusterCount 0
-	std::vector<float>    verts;             // 8 floats per vertex: position, normal, UV (the geometry pool's layout)
-	std::vector<uint32_t> indices;           // into verts
+	std::vector<float, NoInitAllocator<float>>       verts;     // 8 floats per vertex: position, normal, UV (the geometry pool's layout)
+	std::vector<uint32_t, NoInitAllocator<uint32_t>> indices;   // into verts
 	std::vector<uint8_t>  records;           // kRecordBytes per cluster
 	bool dirty = false;                      // grown since the backend last uploaded it
 

@@ -255,7 +255,7 @@ bool ClusterArena::alloc(bool indexPool, uint32_t count, bool force, uint32_t& f
 	}
 	{
 		HE_PROFILE_SCOPE_N("ClusterArena::Grow");   // a reallocation copies the whole pool
-		if (indexPool) indices.resize(have + grow, 0u); else verts.resize((have + grow) * 8, 0.0f);
+		if (indexPool) indices.resize(have + grow); else verts.resize((have + grow) * 8);   // not filled (NoInitAllocator)
 	}
 	release(fl, { static_cast<uint32_t>(have), static_cast<uint32_t>(grow) });
 	dirty = true;
@@ -396,8 +396,6 @@ bool ClusterArena::loadPage(uint32_t gp, bool force)
 			word(records, r, 14) = ix;
 			ix += c.triangleCount * 3;
 		}
-		std::vector<float>().swap(Q.readVerts);
-		std::vector<uint32_t>().swap(Q.readTris);
 	}
 	else
 	for (uint32_t r : Q.own)
@@ -425,7 +423,10 @@ bool ClusterArena::loadPage(uint32_t gp, bool force)
 	for (uint32_t r : Q.dependents) setMissing(r, kMissRefined, false);
 	if (Q.entrySize)
 	{
-		std::vector<uint8_t>().swap(m_dags[P.mesh].dag->pages[P.local]);   // copied into the pools: read again after an eviction
+		// Copied into the pools (read again after an eviction). A job frees the read's buffers: freed here, the heap handing the
+		// memory back to the system cost 0.45-1.1 ms in one first-residency tick.
+		globalPool().post([v = std::move(Q.readVerts), t = std::move(Q.readTris), b = std::move(m_dags[P.mesh].dag->pages[P.local])] {},
+		                  "ClusterPageFree", 1, JobPriority::Low);
 		m_staged -= Q.entrySize;
 	}
 	Q.resident = true;
