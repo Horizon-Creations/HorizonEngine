@@ -248,6 +248,13 @@ if(HE_HAVE_STEAM_AUDIO)
         VERBATIM)
 endif()
 
+# ── Steamworks (cmake/HeSteamworks.cmake) ─────────────────────────────────────
+# Define and headers only: steam_api is neither linked nor copied yet.
+if(HE_HAVE_STEAMWORKS)
+    target_compile_definitions(HorizonScene PRIVATE HE_HAVE_STEAMWORKS)
+    target_include_directories(HorizonScene PRIVATE "${HE_STEAMWORKS_INCLUDE_DIR}")
+endif()
+
 he_deploy_dll(HorizonScene)
 if(HE_HAVE_STEAM_AUDIO)
     add_custom_command(TARGET HorizonScene POST_BUILD
