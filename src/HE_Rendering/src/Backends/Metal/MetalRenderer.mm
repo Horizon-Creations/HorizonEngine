@@ -9333,12 +9333,9 @@ static void giInstanceShading(const RenderObject& obj, const ContentManager* cm,
 void MetalRenderer::AddGiInstMat(const RenderObject& obj, const HE::UUID& meshId, const HE::GiBlasRange& uv)
 {
 	GiInstMatGpu m;
-	if (m_giReflEnabled)
-	{
-		m.run = m_giSurfaces.addObject(obj, meshId, uv, &m_renderWorld.landscapes);
-		const glm::vec3 t = HE::GiSurfaceTable::objectTint(obj);
-		m.tint[0] = t.r; m.tint[1] = t.g; m.tint[2] = t.b;
-	}
+	m.run = m_giSurfaces.addObject(obj, meshId, uv, &m_renderWorld.landscapes);
+	const glm::vec3 t = HE::GiSurfaceTable::objectTint(obj);
+	m.tint[0] = t.r; m.tint[1] = t.g; m.tint[2] = t.b;
 	m_giInstMats.push_back(m);
 }
 
@@ -9430,7 +9427,8 @@ void MetalRenderer::EncodeGISwAccelBuild()
 		glm::vec3 albedo, emissive;
 		float metallic, roughness;
 		giInstanceShading(obj, m_contentManager, albedo, emissive, metallic, roughness);
-		inst.baseColor    = glm::vec4(albedo, metallic);   // w = metallic (bounce loop)
+		albedo = m_giSurfaces.meanAlbedo(obj, m_giInstMats.back().run);   // with the textures' colour
+		inst.baseColor   = glm::vec4(albedo, metallic);   // w = metallic (bounce loop)
 		inst.emissive     = glm::vec4(emissive, roughness); // w = roughness
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
@@ -9572,7 +9570,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 	if (m_renderWorld.objects.empty() && !m_renderWorld.tileLandscapeBounds.isValid()) return;
 
 	m_giInstMats.clear();
-	if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
 
 	// Software path (no HW inline ray tracing, or HE_GI_FORCE_SW): CPU BVH into
 	// plain buffers, no command encoding needed — everything downstream is
@@ -9650,6 +9648,7 @@ void MetalRenderer::EncodeGIAccelBuild(void* cmdBufPtr, float aspect)
 			glm::vec3 albedo, emissive;
 			float metallic, roughness;
 			giInstanceShading(obj, m_contentManager, albedo, emissive, metallic, roughness);
+			albedo = m_giSurfaces.meanAlbedo(obj, m_giInstMats.back().run);   // with the textures' colour
 			instanceBaseColor.push_back(glm::vec4(albedo, metallic));
 			instanceBaseColor.push_back(glm::vec4(emissive, roughness));
 			instanceLandIndex.push_back(obj.landscapeIndex); // paint sampling at the hit

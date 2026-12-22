@@ -9674,7 +9674,7 @@ float2 main(In i) : SV_Target
         // with the diffuse GI off (GL gates the same way).
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
-        if (giReflEnabled) giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
+        giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
 
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
@@ -9750,23 +9750,21 @@ float2 main(In i) : SV_Target
             if (!range.valid) continue;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
-            inst.baseColor    = glm::vec4(obj.baseColor, 1.0f);
+            inst.materials    = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
+            inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             giInstancesCpu.push_back(inst);
             if (giReflEnabled)
             {
-                // The object's materials with their textures (HE::GiSurfaceTable). Written
-                // into giReflInstancesCpu only (the reflection kernel's own buffer) —
-                // giInstancesCpu above keeps obj.baseColor regardless, so the GI-only
-                // image really does stay exactly what it was. Roughness and metallic of
-                // the HIT are not read: one segment, no bounce loop, like GL.
+                // A mirror reads the object's materials with their textures, so its copy carries
+                // the tint and the landscape instead of the mean colour. Roughness and metallic
+                // of the HIT are not read: one segment, no bounce loop, like GL.
                 GIInstanceGpu reflInst = inst;
                 // .a = the landscape table index + 1 (0 = none); the kernel never reads it as an alpha.
                 const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                          ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
                 reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
-                reflInst.materials  = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
                 giReflInstancesCpu.push_back(reflInst);
             }
 

@@ -15886,7 +15886,7 @@ void VulkanRenderer::updateGiAccel()
     // with the diffuse GI off (D3D11/D3D12 gate the same way).
     if (!(m_giEnabled || m_giReflEnabled)) return;
 
-    if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+    m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
 
     // Before any instance reads an offset: a compaction moves the ranges.
     if (m_giBlas.compactIfWasteful())
@@ -15898,11 +15898,8 @@ void VulkanRenderer::updateGiAccel()
     std::vector<GIInstanceGpu> instances;
     instances.reserve(m_renderWorld.objects.size());
     // gi_refl.comp's own copy (m_giReflInstanceBuf), same order/index as
-    // `instances` — only built while reflections are on. Keeping the folded
-    // graph-material colour out of `instances` means gi_probe.comp's bounce
-    // colour never changes just because reflections got toggled (Thema 191
-    // step 11; `instances` alone feeds gi_shadow.comp/gi_probe.comp/the DXR
-    // InstanceId mapping, unchanged from before this feature existed).
+    // `instances` — only built while reflections are on. The two differ in
+    // baseColor: the probes' mean colour there, tint and landscape here.
     std::vector<GIInstanceGpu> reflInstances;
     if (m_giReflEnabled) reflInstances.reserve(m_renderWorld.objects.size());
     // Landscape table for gi_refl.comp: an entry (and its weightmap view) per terrain the extractor found, so a hit
@@ -15988,26 +15985,24 @@ void VulkanRenderer::updateGiAccel()
         if (!range.valid) continue;
         GIInstanceGpu inst;
         inst.invTransform = glm::inverse(obj.transform);
-        inst.baseColor    = glm::vec4(obj.baseColor, 1.0f);
-        inst.nodeOffset   = range.nodeOffset;
+        inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
+        inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
+        inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
         if (shadowFilter.keeps(obj)) shadowInstances.push_back(inst);
         if (!casterFilter.keeps(obj)) continue;
         instances.push_back(inst);
         if (m_giReflEnabled)
         {
-            // The object's materials with their textures (HE::GiSurfaceTable).
-            // Written into reflInstances only (gi_refl.comp's own buffer) —
-            // `instances` above keeps obj.baseColor regardless, so the GI-only
-            // image really does stay exactly what it was. Roughness and
-            // metallic of the HIT are not read: gi_refl.comp traces one segment
-            // and has no bounce loop (matches D3D11/D3D12/GL).
+            // A mirror reads the object's materials with their textures, so its
+            // copy carries the tint and the landscape instead of the mean colour.
+            // Roughness and metallic of the HIT are not read: gi_refl.comp traces
+            // one segment and has no bounce loop (matches D3D11/D3D12/GL).
             GIInstanceGpu reflInst = inst;
             // .a carries the landscape table index + 1 (0 = none); gi_refl.comp never reads it as an alpha.
             const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                      ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
             reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
-            reflInst.materials  = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
             reflInstances.push_back(reflInst);
         }
         if (logInst)

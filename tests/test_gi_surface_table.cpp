@@ -363,6 +363,47 @@ TEST_CASE("GiSurfaceTable: one run per look, textures per slot, live tint, holes
 	CHECK(t.takeDirtyTiles() == std::vector<uint32_t>{ 0 });
 }
 
+TEST_CASE("GiSurfaceTable: a probe bounces the object's mean colour, by area and with its textures")
+{
+	ContentManager cm;
+	const HE::UUID tex = cm.registerTexture(flatTexture(4, 4, 188, 0, 0, 255, true));   // linear 0.5 red
+	MaterialAsset pic;
+	pic.type = HE::AssetType::Material;
+	pic.customShaderFragGlsl = "x";
+	pic.graphTextureIds = { tex };
+	pic.gi.tex[HE::kMatGiBase].slot = 0;
+	MaterialAsset blue;
+	blue.type = HE::AssetType::Material;
+	blue.baseColor[0] = blue.baseColor[1] = 0.0f; blue.baseColor[2] = 0.8f;
+	const HE::UUID picId = cm.registerMaterial(std::move(pic)), blueId = cm.registerMaterial(std::move(blue));
+
+	StaticMeshAsset mesh;   // two quads in the XZ plane, the first three times the second
+	mesh.type     = HE::AssetType::StaticMesh;
+	mesh.vertices = { 0, 0, 0, 3, 0, 0, 3, 0, 1, 0, 0, 1,   5, 0, 0, 6, 0, 0, 6, 0, 1, 5, 0, 1 };
+	mesh.indices  = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+	mesh.sections.resize(2);
+	mesh.sections[0].indexCount = 6;
+	mesh.sections[1].indexOffset = 6; mesh.sections[1].indexCount = 6;
+	const HE::UUID meshId = cm.registerStaticMesh(std::move(mesh));
+	RenderObject o;
+	o.meshAssetId  = meshId;
+	o.sections     = { { 0, 6, picId }, { 6, 6, blueId } };
+	o.instanceTint = { 0.5f, 1.0f, 1.0f, 1.0f };
+
+	HE::GiSurfaceTable t;
+	for (int frame = 0; frame < 2; ++frame)   // the first one asks for the texture
+	{
+		t.begin(&cm);
+		const int32_t   run = t.addObject(o, meshId, {}, nullptr);
+		const glm::vec3 c   = t.meanAlbedo(o, run);
+		CHECK(c.b == doctest::Approx(0.25f * 0.8f + (frame ? 0.0f : 0.75f * 0.5f)).epsilon(0.02));
+		CHECK(c.r == doctest::Approx(0.5f * 0.75f * 0.5f).epsilon(0.02));   // the tint halves it
+	}
+	// Nothing to ask: the object's own colour.
+	o.baseColor = { 0.3f, 0.3f, 0.3f };
+	CHECK(HE::GiSurfaceTable{}.meanAlbedo(o, 1 << 24).g == doctest::Approx(0.3f));
+}
+
 TEST_CASE("A packed graph material knows the textures its reflection reads")
 {
 	const auto dir = std::filesystem::temp_directory_path() / "he_gi_surface_pack";

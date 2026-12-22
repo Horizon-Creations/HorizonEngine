@@ -22,7 +22,6 @@
 #include <HorizonRendering/CloudDeck.h>      // which transparent draws lie behind the 3D cloud deck
 #include <HorizonRendering/SkyShaderSource.h> // kSkyFS + kSkyFuncGLSL, shared with Vulkan/D3D
 #include <HorizonRendering/LightPacking.h>   // shared GPU light packing
-#include <HorizonRendering/GiInstanceSurface.h> // shared flat surface for a probe ray's hit
 #include <HorizonRendering/MaterialScalars.h>   // resolveMetallicRoughness: how rough a graph material is
 #include <HorizonRendering/WeatherParticleSeed.h> // shared rain/snow pool seeding
 #include <HorizonRendering/WorldPreviewGrid.h>    // shared world-preview ground + grid
@@ -1872,7 +1871,7 @@ void main()
 static const char* kGiTraversalGLSL = R"GLSL(
 struct GiNode { vec4 d0; vec4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
 struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
-// baseColor = the flat surface a probe ray bounces (HE::giInstanceSurface, a = metallic);
+// baseColor = the mean colour a probe ray bounces (HE::GiSurfaceTable::meanAlbedo);
 // a reflection reads `tint` (the object's own) and its run in giMats, offsets.w = first |
 // count << 24 (HE::GiSurfaceTable). Mirrors OpenGLRenderer::GIInstanceGpu; 112 bytes, std430.
 struct GiInst { mat4 invTransform; vec4 baseColor; vec4 tint; ivec4 offsets; }; // offsets.x = nodeOffset, .y = triOffset, .z = landscape index (-1 = none)
@@ -6887,7 +6886,7 @@ void OpenGLRenderer::UpdateGIAccel()
 	// passes, so the build also runs when ONLY they are enabled.
 	if (!(m_giEnabled || m_giReflEnabled) || !m_giSupported) return;
 
-	if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
 
 	// Before any instance reads an offset: a compaction moves the ranges.
 	if (m_giBlas.compactIfWasteful())
@@ -6923,19 +6922,13 @@ void OpenGLRenderer::UpdateGIAccel()
 		GIBlasRange range       = resolveRange(effectiveId);
 		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
 		if (!range.valid) continue;
-		// Flat per-instance surface for the probe kernel: the shared
-		// resolution, so a graph material's folded BaseColor reaches it instead
-		// of plain white — see HE::giInstanceSurface. A reflection reads the
-		// materials themselves (HE::GiSurfaceTable).
-		const HE::GiInstanceSurface surf = HE::giInstanceSurface(obj, m_contentManager);
+		// A probe ray bounces the object's mean colour, a mirror reads the
+		// materials themselves with the tint (HE::GiSurfaceTable).
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
-		inst.baseColor    = glm::vec4(surf.albedo,   surf.metallic);
-		if (m_giReflEnabled && casterFilter.keeps(obj))
-		{
-			inst.tint      = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f);
-			inst.materials = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
-		}
+		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f);
+		inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
+		inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 0.0f);
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
