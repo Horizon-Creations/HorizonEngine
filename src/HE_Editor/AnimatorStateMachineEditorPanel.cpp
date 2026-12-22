@@ -664,12 +664,15 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 				EditorWidgets::helpForLabel("From##t");
 				if (ImGui::InputText("To##t",   tb, sizeof(tb)))  { t.toState   = tb; structuralEdit = true; }
 				EditorWidgets::helpForLabel("To##t");
-				// A new transition has nothing to type into yet; an unnamed
-				// condition never holds, exactly like none at all.
-				if (t.conditions.empty()) t.conditions.emplace_back();
-				for (int ci = 0; ci < static_cast<int>(t.conditions.size()); ++ci)
+				// A new transition has nothing to type into yet: draw a blank
+				// condition and keep it only once something is entered, so that
+				// looking at the asset does not change it.
+				HE::AnimationCondition blank;
+				const bool none = t.conditions.empty();
+				const int rows = none ? 1 : static_cast<int>(t.conditions.size());
+				for (int ci = 0; ci < rows; ++ci)
 				{
-					auto& c = t.conditions[ci];
+					auto& c = none ? blank : t.conditions[ci];
 					ImGui::PushID(ci);
 					char pb[64];
 					std::snprintf(pb, sizeof(pb), "%s", c.paramName.c_str());
@@ -684,6 +687,10 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 					EditorWidgets::helpForLabel("Thresh##t");
 					ImGui::PopID();
 				}
+				const HE::AnimationCondition untouched;
+				if (none && (!blank.paramName.empty() || blank.op != untouched.op
+				             || blank.threshold != untouched.threshold))
+					t.conditions.push_back(std::move(blank));
 				ImGui::DragFloat("Duration##t", &t.duration, 0.01f, 0.0f, 10.0f, "%.2f s");
 				structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 				EditorWidgets::helpForLabel("Duration##t");

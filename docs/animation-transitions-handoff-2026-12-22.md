@@ -16,10 +16,10 @@ Hive-Thema #375, Schritt 2. Design: `animation-transitions-plan-2026-12-21.md` (
 - **Where:** `AnimatorStateMachineGraph.h/.cpp`; `AnimationStateMachineSystem.cpp` (`evalCondition`,
   Prüfschleife, Scope `AnimTransitions`); `McpToolsAnimator.cpp` (`firstParam`: Tripel = erste Bedingung);
   `CollabDocSync.cpp` (`keyOf`, gleiche Regel); Panel: je Bedingung Op/Param/Thresh.
-- **Verified (Release, macOS):** `test_animator_state_machine_graph` 16/16; `ctest` über Animation,
-  Szene, Collab, MCP-Animator, Engine-API, HC-Docs, Codegen, Editor-Help 22/22; `editor_help_audit --check`.
-- **Not verified:** Debug-Build; voller ctest; Panel nicht angesehen (kein Screenshot); Laufzeitkosten
-  nicht gemessen.
+- **Verified (Release, macOS):** `test_animator_state_machine_graph` 16/16; Vollbau aller Targets
+  (inkl. `HorizonEditor`) und voller `ctest` 418/418; `editor_help_audit --check`.
+- **Not verified:** Debug-Build; Windows/Linux (keine CI gestartet); Panel nicht angesehen (kein
+  Screenshot, kein UI-Test); Laufzeitkosten nicht gemessen.
 - **Decisions taken:** Endpunkte bleiben **Namen** (Schritt-Grenze, abweichend von §8 im Plan, das Ids
   mit dem Format zusammen wollte). `paramTypes` ist reine Metadaten, die Laufzeit liest sie nicht.
 - **Pending:**
