@@ -370,7 +370,15 @@ TEST_CASE("animator tab: Any State, exit time, interruption and a parameter's ty
 	press(t, in(in(transition(0), 1), "Param##t"));
 	type(t, "jump");
 	press(t, sideId("Default Params##sm"));
+	pick(t, in(param("speed"), "##type"), 1, 4); // Int: a typed value is a whole number too
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+	press(t, in(param("speed"), "##value"));
+	ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+	t.frame();
+	type(t, "1.6");
+	CHECK(t.saved().defaultParams.at("speed") == 2.0f);
 	pick(t, in(param("speed"), "##type"), 3, 4);
+	CHECK(t.saved().defaultParams.at("speed") == 1.0f); // on, whatever number it was
 	press(t, in(param("speed"), "##value"));
 
 	const HE::AnimatorStateMachineGraph g = t.saved();
@@ -385,7 +393,7 @@ TEST_CASE("animator tab: Any State, exit time, interruption and a parameter's ty
 	CHECK(tr.conditions.size() == 2);
 	REQUIRE(g.paramTypes.count("speed") == 1);
 	CHECK(g.paramTypes.at("speed") == HE::ParamType::Trigger);
-	CHECK(g.defaultParams.at("speed") == 1.0f);
+	CHECK(g.defaultParams.at("speed") == 0.0f);
 	t.dump("animator_transition_any_exit.bmp");
 }
 

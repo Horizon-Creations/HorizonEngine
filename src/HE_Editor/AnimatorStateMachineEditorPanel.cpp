@@ -806,9 +806,11 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 				}
 				else
 				{
-					const bool whole = type == HE::ParamType::Int; // the format is what rounds the drag
+					const bool whole = type == HE::ParamType::Int;
 					ImGui::SetNextItemWidth(-40.0f);
-					ImGui::DragFloat("##value", &v, whole ? 0.1f : 0.01f, -999.0f, 999.0f, whole ? "%.0f" : "%.2f");
+					if (ImGui::DragFloat("##value", &v, whole ? 0.1f : 0.01f, -999.0f, 999.0f, whole ? "%.0f" : "%.2f")
+					    && whole)
+						v = std::round(v); // the format rounds a drag, not a typed number
 					structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 				}
 				EditorWidgets::helpForKey("State Machine Parameters/Default Value");

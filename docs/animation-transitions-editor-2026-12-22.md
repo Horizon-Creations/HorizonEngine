@@ -25,7 +25,8 @@ Hive-Thema #375, Schritt 5. Format und Laufzeit: `animation-transitions-runtime-
 - **Verified (Windows, MSVC):** volle Suite in Release 6917/6917 (21 weitere sind im Quelltext auf skip); in
   Debug (ImGui-Asserts an) die sieben betroffenen Testdateien, 173 Fälle; `HorizonEditor` baut in Release;
   `editor_help_audit --check` 0 offen. Bild angesehen: `animator_transition_any_exit.bmp`
-  (`HE_UI_DUMP_DIR`), am Thema #375 angehängt.
+  (`HE_UI_DUMP_DIR`), am Thema #375 angehängt. Nach der
+  letzten Korrektur (getippte Int-Werte runden) liefen nur noch Animator- und Hilfe-Tests, Release und Debug.
 - **Not verified:** volle Suite in Debug; der Editor selbst nicht gestartet (nur das Panel im Test); macOS/Linux/CI; Kosten nicht gemessen (nur Editor-UI, kein Laufzeitcode).
 - **Decisions taken:**
   - Knoten **und** Häkchen: der Schritt nennt den Knoten, der Auftrag das Häkchen; beide setzen `fromAnyState`.
@@ -39,6 +40,7 @@ Hive-Thema #375, Schritt 5. Format und Laufzeit: `animation-transitions-runtime-
   - Reihenfolge der Übergänge (= Priorität) lässt sich im Panel nicht ändern, nur durch Löschen und Neuanlegen.
   - „Op" bietet bei jedem Typ alle Vergleiche an, und nichts warnt vor einem Übergang, der nie feuern kann
     (Plan §3.2/§4.1).
+  - Entf auf dem Knoten „Any State" löscht nichts, markiert das Asset aber als ungespeichert.
   - MCP: Exit Time, Any State, Interruption und Typen in `animator_transition_set` / `transitionJson`.
   - Collab: `paramTypes` und `defaultParams` reisen nicht als eigenes Item mit.
 - **Traps:**
