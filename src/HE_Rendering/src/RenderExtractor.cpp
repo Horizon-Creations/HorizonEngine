@@ -1539,6 +1539,7 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			obj.transform       = t.worldMatrix;
 			obj.worldBounds     = kUnitCube.transformed(t.worldMatrix);
 			obj.entityId        = static_cast<uint32_t>(e);
+			obj.castsShadow     = smc.castsShadow;
 			obj.receivesShadow  = smc.receivesShadow;
 			obj.boneMatrices    = smc.boneMatrices.empty()
 			                    ? std::vector<glm::mat4>{ glm::mat4(1.0f) }

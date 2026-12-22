@@ -795,6 +795,10 @@ private:
 	// 0 when the link failed → every run draws through m_depthProgram.
 	unsigned int m_depthInstancedProgram = 0;
 	int          m_uDepthInstVP          = -1;
+	// Skinned casters: kSkinnedVS, depth only. 0 when the link failed: characters cast nothing.
+	unsigned int m_depthSkinnedProgram = 0;
+	int          m_uDepthSkinnedMVP    = -1;
+	int          m_uDepthSkinnedBones  = -1;
 	bool         m_debugShadowCascades = false; // tint fragments by cascade index (debug)
 	// One depth layer (a cascade or a local light's view), culled, sorted and batched
 	// before any layer is drawn, the layers side by side (DrawScene's shadow branch).

@@ -2310,14 +2310,16 @@ private:
 	// Two pipelines to match the two render passes (swapchain vs. HDR RGBA16F).
 	VkPipeline            m_skinnedPipeline      = VK_NULL_HANDLE; // renderPass = m_renderPass
 	VkPipeline            m_skinnedPipelineHDR   = VK_NULL_HANDLE; // renderPass = m_postFxSceneRP
+	VkPipeline            m_skinnedShadowPipeline = VK_NULL_HANDLE; // renderPass = m_shadowPass: skinned.vert, depth only
 	VkPipelineLayout      m_skinnedPipeLayout    = VK_NULL_HANDLE;
 	VkDescriptorSetLayout m_skinnedBonesDSL      = VK_NULL_HANDLE; // set=1: bones UBO
 	VkDescriptorPool      m_skinnedDescPool      = VK_NULL_HANDLE;
 
-	// Per-frame bones UBO ring (k_maxFramesInFlight slots).
-	// Holds 128 mat4s = 8192 bytes per slot. NOTE: a single-slot design means only
-	// one skinned mesh pose renders correctly per frame; later work can move to a
-	// dynamic-offset UBO to support multiple skinned meshes per frame.
+	// Per-frame bones UBO ring of 8192-byte slots (128 mat4s), picked by dynamic offset:
+	// k_maxSkinnedVk for the skinned draws (one per section), then as many for the shadow
+	// pass (one per casting character, shared by every depth view). Both passes are
+	// recorded before the GPU reads either, so they must not write the same slots.
+	static constexpr uint32_t k_maxSkinnedVk = 256;
 	VkBuffer              m_boneUBO[2]           = {};
 	VkDeviceMemory        m_boneUBOMem[2]        = {};
 	void*                 m_boneUBOPtr[2]        = {};

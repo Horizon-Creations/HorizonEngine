@@ -1211,6 +1211,20 @@ TEST_CASE("RenderExtractor: a slot override also reaches a skinned mesh (one dra
 		CHECK(rw.skinnedObjects[0].sections.empty());
 		CHECK(rw.skinnedObjects[0].materialAssetId == idS1);
 	}
+	SUBCASE("castsShadow reaches the shadow passes, on by default")
+	{
+		RenderWorld rw;
+		ex.extract(world, rw, 1.0f);
+		REQUIRE(rw.skinnedObjects.size() == 1);
+		CHECK(rw.skinnedObjects[0].castsShadow);
+
+		world.registry().get<SkeletalMeshComponent>(e).castsShadow = false;
+		RenderExtractor off; off.setContentManager(&cm);
+		RenderWorld rwOff;
+		off.extract(world, rwOff, 1.0f);
+		REQUIRE(rwOff.skinnedObjects.size() == 1);
+		CHECK_FALSE(rwOff.skinnedObjects[0].castsShadow);
+	}
 }
 
 // ─── LOD slot mapping ────────────────────────────────────────────────────────

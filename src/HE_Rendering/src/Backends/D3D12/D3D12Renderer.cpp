@@ -5853,7 +5853,10 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12RootSignature> skinnedRootSig;
     ComPtr<ID3D12PipelineState> m_skinnedPSO;       // RGBA8 (fallback/swapchain path)
     ComPtr<ID3D12PipelineState> m_skinnedHdrPSO;    // RGBA16F (PostFX HDR path)
-    // Per-frame bones CB ring: k_maxSkinnedDraws slots × 8192 bytes (128 × 64).
+    ComPtr<ID3D12PipelineState> m_skinnedDepthPSO;  // shadow pass: the skinned vertex shader, depth only
+    // Per-frame bones CB ring of 8192-byte slots (128 × 64): k_maxSkinnedDraws for the skinned draws (one per section),
+    // then as many for the shadow pass (one per casting character, shared by every depth view). Both passes are recorded
+    // before the GPU reads either, so they must not write the same slots.
     static constexpr UINT  k_maxSkinnedDraws = 256;
     static constexpr UINT64 k_bonesCBSlot    = 128 * 64; // exactly 8192 — already 256-aligned
     ComPtr<ID3D12Resource>  m_bonesCB[k_frameCount];
@@ -12105,10 +12108,22 @@ float2 main(In i) : SV_Target
             device->CreateGraphicsPipelineState(&hp, IID_PPV_ARGS(&m_skinnedHdrPSO));
         }
 
-        // Bones CB ring: k_maxSkinnedDraws slots × k_bonesCBSlot bytes per frame.
+        // Shadow pass: depth only, with depthPSO's caster bias. Optional: without it characters cast nothing.
+        {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC dp = pd;
+            dp.PS               = { nullptr, 0 };
+            dp.NumRenderTargets = 0;
+            dp.RTVFormats[0]    = DXGI_FORMAT_UNKNOWN;
+            dp.RasterizerState.DepthBias            = 4;
+            dp.RasterizerState.SlopeScaledDepthBias = 2.0f;
+            if (FAILED(device->CreateGraphicsPipelineState(&dp, IID_PPV_ARGS(&m_skinnedDepthPSO))))
+                HE_LOG_ERROR(RHI, "%s", "D3D12Renderer: skinned depth PSO creation failed");
+        }
+
+        // Bones CB ring: the skinned draws' slots, then the shadow pass's.
         for (UINT f = 0; f < k_frameCount; ++f)
         {
-            m_bonesCB[f] = createUploadBuffer(static_cast<UINT64>(k_maxSkinnedDraws) * k_bonesCBSlot,
+            m_bonesCB[f] = createUploadBuffer(2 * static_cast<UINT64>(k_maxSkinnedDraws) * k_bonesCBSlot,
                                               reinterpret_cast<void**>(&m_bonesCBPtr[f]));
             m_prevBonesCB[f] = createUploadBuffer(static_cast<UINT64>(k_maxSkinnedDraws) * k_bonesCBSlot,
                                                   reinterpret_cast<void**>(&m_prevBonesCBPtr[f]));
@@ -14083,6 +14098,7 @@ void D3D12Renderer::Shutdown()
     m_impl->m_pendingMatWarmup.clear();
     m_impl->m_freeSlotPending.clear();
     m_impl->m_freeSlots.clear();
+    m_impl->m_skinnedDepthPSO.Reset();
     m_impl->m_skinnedPSO.Reset();
     m_impl->m_skinnedHdrPSO.Reset();
     m_impl->skinnedRootSig.Reset();
@@ -14888,6 +14904,37 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
                                              "D3D12ShadowViews");
+            // The skinned casters: one palette each in the shadow half of the bones ring, read by every view.
+            struct SkinCaster { const SkinnedRenderObject* obj; const GpuSkeletalMesh12* mesh; D3D12_GPU_VIRTUAL_ADDRESS bones; };
+            std::vector<SkinCaster> skinCasters;
+            if (p.m_skinnedDepthPSO && p.m_bonesCBPtr[p.frameIndex])
+                for (const SkinnedRenderObject& skinned : p.m_renderWorld.skinnedObjects)
+                {
+                    if (!skinned.castsShadow || skinCasters.size() >= p.k_maxSkinnedDraws) continue;
+                    const GpuSkeletalMesh12* skm = p.resolveSkeletalMesh12(skinned.meshAssetId, m_contentManager);
+                    if (!skm || !skm->indexCount) continue;
+                    const UINT64 at  = (p.k_maxSkinnedDraws + skinCasters.size()) * p.k_bonesCBSlot;
+                    auto*        dst = reinterpret_cast<glm::mat4*>(p.m_bonesCBPtr[p.frameIndex] + at);
+                    const size_t n   = std::min(skinned.boneMatrices.size(), size_t(128));
+                    std::copy_n(skinned.boneMatrices.begin(), n, dst);
+                    std::fill(dst + n, dst + 128, glm::mat4(1.0f));
+                    skinCasters.push_back({ &skinned, skm, p.m_bonesCB[p.frameIndex]->GetGPUVirtualAddress() + at });
+                }
+            // What the layers' static draws rely on, after a caster kind that brought its own root signature.
+            auto restoreShadowRoot = [&]()
+            {
+                cl->SetGraphicsRootSignature(p.rootSig.Get());
+                p.bindClusterRoots(cl);
+                cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cl->SetGraphicsRootConstantBufferView(1, p.perFrameCB[p.frameIndex]->GetGPUVirtualAddress());
+                if (p.sceneSrvHeap)
+                {
+                    ID3D12DescriptorHeap* backHeaps[] = { p.sceneSrvHeap.Get() };
+                    cl->SetDescriptorHeaps(1, backHeaps);
+                    cl->SetGraphicsRootDescriptorTable(5, p.sceneSrvGpu(ssrFwdSlot));
+                }
+                cl->SetPipelineState(p.depthPSO.Get());
+            };
             auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, int size,
                                         const ShadowViewCpu& view, const glm::mat4& clip)
             {
@@ -14938,6 +14985,33 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         ++drawIdx;
                     });
                 }
+                // The skinned casters, whole mesh at once (depth needs no sections), with the scene's own skinned vertex
+                // shader: the shadow has the pose that is drawn.
+                // shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when
+                // crowds under many shadowed lights show up in the Shadow timer.
+                if (!skinCasters.empty())
+                {
+                    cl->SetGraphicsRootSignature(p.skinnedRootSig.Get());
+                    cl->SetPipelineState(p.m_skinnedDepthPSO.Get());
+                    for (const SkinCaster& c : skinCasters)
+                    {
+                        if (c.obj->entityId == view.skip) continue;
+                        if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); break; }
+                        PerObjectCB o{};
+                        o.mvp = clip * c.obj->transform; o.model = c.obj->transform;
+                        if (ringPtr)
+                            std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
+                        cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
+                        cl->SetGraphicsRootConstantBufferView(3, c.bones);
+                        const D3D12_VERTEX_BUFFER_VIEW vbvs[3] = { c.mesh->vbv, c.mesh->boneIdVbv, c.mesh->boneWgtVbv };
+                        cl->IASetVertexBuffers(0, 3, vbvs);
+                        cl->IASetIndexBuffer(&c.mesh->ibv);
+                        cl->DrawIndexedInstanced(c.mesh->indexCount, 1, 0, 0, 0);
+                        ++p.statDraws; p.statTris += c.mesh->indexCount / 3;
+                        ++drawIdx;
+                    }
+                    restoreShadowRoot();
+                }
                 // The tile landscape's ground casts into the same layer (Thema 326). Written on the Mac and NOT RUN there: on by
                 // default on Windows (HE::landscapeD3dPassesOn), HE_LANDSCAPE_D3D_PASSES=0 takes it out. `landscape_gpu_check
                 // --only d3d12` judges it with the line "the ground casts (fixed blend)" (Windows handoff, section 8). The provider culls for this layer's matrix (D3D clip, depth 0..1)
@@ -14952,17 +15026,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     {
                         p.landscape.upload(cl, lf);
                         if (HE::landscapePassesOn()) p.landscape.drawDepth(cl, lf, clip);
-                        cl->SetGraphicsRootSignature(p.rootSig.Get());
-                        p.bindClusterRoots(cl);
-                        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                        cl->SetGraphicsRootConstantBufferView(1, p.perFrameCB[p.frameIndex]->GetGPUVirtualAddress());
-                        if (p.sceneSrvHeap)
-                        {
-                            ID3D12DescriptorHeap* backHeaps[] = { p.sceneSrvHeap.Get() };
-                            cl->SetDescriptorHeaps(1, backHeaps);
-                            cl->SetGraphicsRootDescriptorTable(5, p.sceneSrvGpu(ssrFwdSlot));
-                        }
-                        cl->SetPipelineState(p.depthPSO.Get());
+                        restoreShadowRoot();
                     }
                 }
             };

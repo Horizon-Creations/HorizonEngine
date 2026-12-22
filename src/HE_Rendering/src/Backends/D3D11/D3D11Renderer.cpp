@@ -9008,6 +9008,32 @@ void D3D11Renderer::DrawScene(int width, int height)
                         ctx->DrawIndexed(m.indexCount, 0, 0);
                     });
                 }
+                // The skinned casters, whole mesh at once (depth needs no sections), with the scene's own skinned vertex
+                // shader and no pixel shader: the shadow has the pose that is drawn.
+                // shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when
+                // crowds under many shadowed lights show up in the Shadow timer.
+                if (p.skinnedVS && p.skinnedLayout && p.bonesCB && !p.m_renderWorld.skinnedObjects.empty())
+                {
+                    ctx->VSSetShader(p.skinnedVS.Get(), nullptr, 0);
+                    ctx->IASetInputLayout(p.skinnedLayout.Get());
+                    ctx->VSSetConstantBuffers(2, 1, p.bonesCB.GetAddressOf());
+                    for (const SkinnedRenderObject& skinned : p.m_renderWorld.skinnedObjects)
+                    {
+                        if (!skinned.castsShadow || skinned.entityId == view.skip) continue;
+                        const GpuSkeletalMesh* sm = p.resolveSkeletalMesh(skinned.meshAssetId, m_contentManager);
+                        if (!sm || !sm->vb || !sm->ib || !sm->boneIdVb || !sm->boneWgtVb) continue;
+                        p.uploadBones(ctx, skinned.boneMatrices);
+                        uploadObject(clip * skinned.transform, skinned.transform, glm::vec3(1.0f), 0.0f, 0.0f, 1.0f);
+                        const UINT strides[3] = { 32u, 16u, 16u };
+                        const UINT offs[3]    = { 0u, 0u, 0u };
+                        ID3D11Buffer* vbs[3]  = { sm->vb.Get(), sm->boneIdVb.Get(), sm->boneWgtVb.Get() };
+                        ctx->IASetVertexBuffers(0, 3, vbs, strides, offs);
+                        ctx->IASetIndexBuffer(sm->ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+                        ctx->DrawIndexed(static_cast<UINT>(sm->indexCount), 0, 0);
+                    }
+                    ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
+                    ctx->IASetInputLayout(p.inputLayout.Get());
+                }
                 // The tile landscape's ground casts into the same layer (Thema 326), with the depth bias of the shadow raster
                 // state that is set. Written on the Mac and NOT RUN there: on by default on Windows (HE::landscapeD3dPassesOn),
                 // HE_LANDSCAPE_D3D_PASSES=0 takes it out. `landscape_gpu_check --only d3d11` judges it with the line

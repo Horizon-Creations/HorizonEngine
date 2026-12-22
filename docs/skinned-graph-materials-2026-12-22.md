@@ -53,9 +53,9 @@ the skinned one was bald, chrome-black and collapsed as soon as a clip played.
   vectors of a MOVING graph character were not looked at. A v4 pak was only decoded in a test, not played.
 - **Decisions taken:** skinned meshes stay forward in a deferred frame, as before. A Displacement pin is ignored on them
   (untessellated). Translucent stays drawn as opaque, as before.
-- **Pending:** skeletal meshes cast no shadow on any backend (ShadowPass walks `objects` only). The skinned twin is built on
+- **Pending:** shadow casting is done, see docs/skinned-shadow-casters-2026-12-22.md. The skinned twin is built on
   the first draw, the material warm-up does not include it, so the first character of a material can hitch.
 - **Traps:** an additive BLEND-SPACE layer without a reference clip takes the identity as its reference, so rest channels add
   their full offset there (moving joints always did); name a reference clip. Clip layers use their own first pose and are fine.
   `scene_screenshot` ignores the RenderPath / AntiAliasing settings. `sdk_example_project` needs a vcvars shell.
-- **Next steps:** 1. push, let macOS CI compile Metal.  2. skinned shadow casters.  3. morph targets (#381).
+- **Next steps:** 1. push, let macOS CI compile Metal.  2. morph targets (#381).

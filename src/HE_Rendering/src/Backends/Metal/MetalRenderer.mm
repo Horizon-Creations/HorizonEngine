@@ -7749,6 +7749,7 @@ void MetalRenderer::Shutdown()
 	if (m_sceneDepthState) { CFBridgingRelease(m_sceneDepthState); m_sceneDepthState = nullptr; }
 	if (m_shadowPipeline)  { CFBridgingRelease(m_shadowPipeline);  m_shadowPipeline = nullptr; }
 	if (m_shadowInstancedPipeline) { CFBridgingRelease(m_shadowInstancedPipeline); m_shadowInstancedPipeline = nullptr; }
+	if (m_shadowSkinnedPipeline)   { CFBridgingRelease(m_shadowSkinnedPipeline);   m_shadowSkinnedPipeline = nullptr; }
 	if (m_shadowDepthTex)  { CFBridgingRelease(m_shadowDepthTex);  m_shadowDepthTex = nullptr; }
 	if (m_localShadowTex)  { CFBridgingRelease(m_localShadowTex);  m_localShadowTex = nullptr; }
 	if (m_noDepthState)    { CFBridgingRelease(m_noDepthState);    m_noDepthState = nullptr; }
@@ -8868,6 +8869,15 @@ void MetalRenderer::EnsureShadowResources()
 		id<MTLRenderPipelineState> ipso = [device newRenderPipelineStateWithDescriptor:idesc error:&error];
 		if (ipso) m_shadowInstancedPipeline = (void*)CFBridgingRetain(ipso);
 		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: instanced shadow pipeline creation failed");
+
+		// Skinned casters: the scene's own skinned vertex function, so the shadow has the pose that is drawn.
+		MTLRenderPipelineDescriptor* sdesc = [[MTLRenderPipelineDescriptor alloc] init];
+		sdesc.vertexFunction             = [lib newFunctionWithName:@"skinnedVertex"];
+		sdesc.fragmentFunction           = nil;
+		sdesc.depthAttachmentPixelFormat = kDepthFormat;
+		id<MTLRenderPipelineState> spso = [device newRenderPipelineStateWithDescriptor:sdesc error:&error];
+		if (spso) m_shadowSkinnedPipeline = (void*)CFBridgingRetain(spso);
+		else      HE_LOG_ERROR(RHI, "%s", "MetalRenderer: skinned shadow pipeline creation failed");
 	}
 }
 
@@ -8980,7 +8990,8 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 	const bool wantCsm   = m_renderWorld.shadow.enabled && !giOwnsSun;
 	const bool wantLocal = m_renderWorld.shadow.localLayerCount > 0 && m_localShadowTex;
 	// Nothing to cast: no objects, and no tile landscape either (its ground casts into every layer, below).
-	if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !m_landscapeProvider)) return;
+	if ((!wantCsm && !wantLocal)
+	    || (m_renderWorld.objects.empty() && m_renderWorld.skinnedObjects.empty() && !m_landscapeProvider)) return;
 	RefineObjectBounds();
 	const int cascades    = wantCsm ? std::clamp(m_renderWorld.shadow.cascadeCount, 1, kCsmCascades) : 0;
 	const int localLayers = wantLocal
@@ -9102,6 +9113,23 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 			else for (size_t f = 0; f < fills.size(); ++f) fillOne(f);
 		}
 
+		// The skinned casters: one palette each in the frame's upload ring, read by every view.
+		struct SkinCaster { const SkinnedRenderObject* obj; const GpuSkeletalMesh* mesh; void* bones; size_t bonesOff; };
+		std::vector<SkinCaster> skinCasters;
+		if (m_shadowSkinnedPipeline)
+			for (const SkinnedRenderObject& skinned : m_renderWorld.skinnedObjects)
+			{
+				if (!skinned.castsShadow) continue;
+				SkinCaster c{ &skinned, ResolveSkeletalMesh(skinned.meshAssetId), nullptr, 0 };
+				if (!c.mesh) continue;
+				auto* dst = static_cast<glm::mat4*>(UploadTransient(128 * sizeof(glm::mat4), c.bones, c.bonesOff));
+				if (!dst) continue;
+				const size_t n = std::min(skinned.boneMatrices.size(), size_t(128));
+				std::copy_n(skinned.boneMatrices.begin(), n, dst);
+				std::fill(dst + n, dst + 128, glm::mat4(1.0f));
+				skinCasters.push_back(c);
+			}
+
 		// Depth-only render of every shadow caster into one layer of `target`,
 		// shared by the CSM cascades and the local (point/spot) shadow views.
 		// `skipEntity` keeps ONE entity's geometry out of this layer: the entity the
@@ -9187,6 +9215,28 @@ void MetalRenderer::EncodeShadowMap(void* cmdBufPtr, float aspect)
 					               indexBuffer:ibuf
 					         indexBufferOffset:0];
 				}, "ShadowLoop", /*serial=*/true);
+			}
+			// The skinned casters, whole mesh at once: depth needs no sections.
+			// shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when crowds
+			// under many shadowed lights show up in the Shadow timer.
+			if (!skinCasters.empty())
+				[enc setRenderPipelineState:(__bridge id<MTLRenderPipelineState>)m_shadowSkinnedPipeline];
+			for (const SkinCaster& c : skinCasters)
+			{
+				if (c.obj->entityId == sv.skip) continue;
+				UnlitUniforms u;
+				u.mvp   = lightClip * c.obj->transform;
+				u.model = c.obj->transform;
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)c.mesh->vertexBuf  offset:0 atIndex:0];
+				[enc setVertexBytes:&u length:sizeof(u) atIndex:1];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)c.mesh->boneIdBuf  offset:0 atIndex:2];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)c.mesh->boneWgtBuf offset:0 atIndex:3];
+				[enc setVertexBuffer:(__bridge id<MTLBuffer>)c.bones offset:c.bonesOff atIndex:4];
+				[enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+				                indexCount:(NSUInteger)c.mesh->indexCount
+				                 indexType:MTLIndexTypeUInt32
+				               indexBuffer:(__bridge id<MTLBuffer>)c.mesh->indexBuf
+				         indexBufferOffset:0];
 			}
 			// The tile landscape casts into every layer: the ground shadows itself and what stands on it.
 			// No caster bias of its own for the ground (FarOriginPrecision.h, point 2, was one): what it covered was the ground's

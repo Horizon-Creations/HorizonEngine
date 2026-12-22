@@ -4985,6 +4985,33 @@ void OpenGLRenderer::CreateShadowResources()
 		}
 	}
 
+	// Skinned casters: the scene's own skinned vertex shader, so the shadow has the pose that is drawn.
+	{
+		GLuint svs = CompileStage(GL_VERTEX_SHADER,   kSkinnedVS);
+		GLuint sfs = CompileStage(GL_FRAGMENT_SHADER, kDepthFS);
+		GLuint prog = glCreateProgram();
+		glAttachShader(prog, svs);
+		glAttachShader(prog, sfs);
+		glLinkProgram(prog);
+		glDeleteShader(svs);
+		glDeleteShader(sfs);
+		GLint ok = 0;
+		glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+		if (ok)
+		{
+			m_depthSkinnedProgram = prog;
+			m_uDepthSkinnedMVP    = glGetUniformLocation(prog, "uMVP");
+			m_uDepthSkinnedBones  = glGetUniformLocation(prog, "uBoneMatrices");
+		}
+		else
+		{
+			char log[1024] = {};
+			glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+			HE_LOG_ERROR(RHI, "OpenGLRenderer: skinned depth program link failed: %s", log);
+			glDeleteProgram(prog);
+		}
+	}
+
 	// Cascaded shadow map: a Depth24 texture ARRAY (one layer per cascade), sampled
 	// by the scene shader. Each cascade renders into its own layer (attached per
 	// cascade in the shadow pass via glFramebufferTextureLayer). Border color 1.0
@@ -12271,6 +12298,7 @@ void OpenGLRenderer::Shutdown()
 	}
 	if (m_instancedProgram) { glDeleteProgram(m_instancedProgram); m_instancedProgram = 0; }
 	if (m_depthInstancedProgram) { glDeleteProgram(m_depthInstancedProgram); m_depthInstancedProgram = 0; }
+	if (m_depthSkinnedProgram) { glDeleteProgram(m_depthSkinnedProgram); m_depthSkinnedProgram = 0; }
 	if (m_instanceVBO)      { glDeleteBuffers(1, &m_instanceVBO);  m_instanceVBO = 0; }
 	for (auto& [k, prog] : m_particlePrograms) if (prog) glDeleteProgram(prog);
 	m_particlePrograms.clear();
@@ -13893,6 +13921,27 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							glUniformMatrix4fv(m_uDepthMVP, 1, GL_FALSE, glm::value_ptr(vp * spans[sp].src[k]));
 							glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, nullptr);
 						}
+				}
+				// The skinned casters, whole mesh at once: depth needs no sections.
+				// shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when crowds
+				// under many shadowed lights show up in the Shadow timer.
+				for (const SkinnedRenderObject& skinned : m_renderWorld.skinnedObjects)
+				{
+					if (!m_depthSkinnedProgram || !skinned.castsShadow || skinned.entityId == sv.skip) continue;
+					const GpuSkeletalMesh* smesh = ResolveSkeletalMesh(skinned.meshAssetId);
+					if (!smesh) continue;
+					if (boundProgram != m_depthSkinnedProgram)
+					{
+						glUseProgram(m_depthSkinnedProgram);
+						boundProgram = m_depthSkinnedProgram;
+					}
+					std::array<glm::mat4, 128> bones;
+					bones.fill(glm::mat4(1.0f));
+					std::copy_n(skinned.boneMatrices.begin(), std::min(skinned.boneMatrices.size(), bones.size()), bones.begin());
+					glUniformMatrix4fv(m_uDepthSkinnedBones, static_cast<GLsizei>(bones.size()), GL_FALSE, glm::value_ptr(bones[0]));
+					glUniformMatrix4fv(m_uDepthSkinnedMVP, 1, GL_FALSE, glm::value_ptr(vp * skinned.transform));
+					glBindVertexArray(smesh->vao);
+					glDrawElements(GL_TRIANGLES, smesh->indexCount, GL_UNSIGNED_INT, nullptr);
 				}
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.

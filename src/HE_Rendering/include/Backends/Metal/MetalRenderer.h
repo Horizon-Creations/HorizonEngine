@@ -802,6 +802,8 @@ private:
 	// Instanced twin (vertexShadowInstanced: one lightVP*model per instance at
 	// buffer 5). Optional — null sends every same-mesh run through the loop.
 	void* m_shadowInstancedPipeline = nullptr; // id<MTLRenderPipelineState>
+	// Skinned casters: the scene's skinnedVertex, depth only. Optional: null, and characters cast nothing.
+	void* m_shadowSkinnedPipeline = nullptr;   // id<MTLRenderPipelineState>
 	// One depth layer of the shadow pass (a cascade or a local light's view), prepared
 	// before any layer is encoded (EncodeShadowMap): its own cull, sort and runs, so the
 	// layers prepare side by side, then per run the mesh and the ring slice its products

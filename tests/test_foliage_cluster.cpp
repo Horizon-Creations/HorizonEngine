@@ -1252,6 +1252,7 @@ TEST_CASE("Every backend refreshes bounds through RenderObject::refineWorldBound
 			CHECK_MESSAGE(countOf(text, site.helper) >= site.helperCalls, std::string(site.helper));
 		}
 		// Every GI / caster instance build skips clusters on the line that tests castsShadow.
+		// (`obj` walks world.objects. The skinned casters' loops say `skinned`: never a cluster.)
 		std::istringstream lines(text);
 		for (std::string line; std::getline(lines, line);)
 			if (line.find("!obj.castsShadow") != std::string::npos)

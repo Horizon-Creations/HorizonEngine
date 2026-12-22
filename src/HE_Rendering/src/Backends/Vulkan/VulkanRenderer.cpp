@@ -409,6 +409,7 @@ void VulkanRenderer::Shutdown()
     if (m_fsrRxDSL)  { vkDestroyDescriptorSetLayout(m_device, m_fsrRxDSL, nullptr); m_fsrRxDSL = VK_NULL_HANDLE; }
     if (m_skinVelPipe)         { vkDestroyPipeline      (m_device, m_skinVelPipe,        nullptr);  m_skinVelPipe         = VK_NULL_HANDLE; }
     if (m_skinVelPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinVelPipeLayout,  nullptr);  m_skinVelPipeLayout   = VK_NULL_HANDLE; }
+    if (m_skinnedShadowPipeline) { vkDestroyPipeline    (m_device, m_skinnedShadowPipeline, nullptr); m_skinnedShadowPipeline = VK_NULL_HANDLE; }
     if (m_skinnedPipelineHDR)  { vkDestroyPipeline      (m_device, m_skinnedPipelineHDR, nullptr);  m_skinnedPipelineHDR  = VK_NULL_HANDLE; }
     if (m_skinnedPipeline)     { vkDestroyPipeline      (m_device, m_skinnedPipeline,    nullptr);  m_skinnedPipeline     = VK_NULL_HANDLE; }
     if (m_skinnedPipeLayout)   { vkDestroyPipelineLayout(m_device, m_skinnedPipeLayout,  nullptr);  m_skinnedPipeLayout   = VK_NULL_HANDLE; }
@@ -10943,7 +10944,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     const bool wantLocal = m_renderWorld.shadow.localLayerCount > 0 && m_localShadowImage != VK_NULL_HANDLE;
     // The tile landscape's ground casts too: a scene of nothing but ground still has shadow maps to fill.
     const bool ground = m_landscapeProvider && !m_landscapeFailed;
-    if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && !ground)) { ensureSampledLayout(); return; }
+    if ((!wantCsm && !wantLocal) || (m_renderWorld.objects.empty() && m_renderWorld.skinnedObjects.empty() && !ground))
+    { ensureSampledLayout(); return; }
     refineObjectBounds();
 
     // ── Cascade frame constants (mirrors GL's shadowFrame / D3D11) ─────────
@@ -10997,6 +10999,22 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     m_frameCull.prepareShadowViews(m_culler, m_renderWorld, m_extractor.fullExtractCount(),
                                    m_shadowViews.data(), static_cast<size_t>(nCascades + nLocalViews),
                                    "VkShadowViews");
+    // The skinned casters: one palette each in the shadow half of the bone ring, read by every view.
+    struct SkinCaster { const SkinnedRenderObject* obj; const GpuSkeletalMesh* mesh; uint32_t bonesOffset; };
+    std::vector<SkinCaster> skinCasters;
+    if (m_skinnedShadowPipeline && m_boneUBOPtr[m_currentFrame] && m_boneDescSet[m_currentFrame])
+        for (const SkinnedRenderObject& skinned : m_renderWorld.skinnedObjects)
+        {
+            if (!skinned.castsShadow || skinCasters.size() >= k_maxSkinnedVk) continue;
+            const GpuSkeletalMesh* smesh = resolveSkeletalMesh(skinned.meshAssetId);
+            if (!smesh || !smesh->indexCount) continue;
+            const size_t at  = (k_maxSkinnedVk + skinCasters.size()) * 128 * sizeof(glm::mat4);
+            auto*        dst = reinterpret_cast<glm::mat4*>(static_cast<uint8_t*>(m_boneUBOPtr[m_currentFrame]) + at);
+            const size_t n   = std::min(skinned.boneMatrices.size(), size_t(128));
+            std::copy_n(skinned.boneMatrices.begin(), n, dst);
+            std::fill(dst + n, dst + 128, glm::mat4(1.0f));
+            skinCasters.push_back({ &skinned, smesh, static_cast<uint32_t>(at) });
+        }
     // The ground's patches for every view, asked for and uploaded BEFORE a pass is open (an upload may make images). The provider
     // culls for the view's own matrix; the level of detail stays the camera's.
     m_landscapeShadowFrames.clear();
@@ -11043,6 +11061,27 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
                 vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
                 vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             });
+        }
+        // The skinned casters, whole mesh at once (depth needs no sections), with the scene's own skinned vertex shader:
+        // the shadow has the pose that is drawn.
+        // shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when crowds
+        // under many shadowed lights show up in the Shadow timer.
+        if (!skinCasters.empty())
+        {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinnedShadowPipeline);
+            for (const SkinCaster& c : skinCasters)
+            {
+                if (c.obj->entityId == view.skip) continue;
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_skinnedPipeLayout,
+                                        1, 1, &m_boneDescSet[m_currentFrame], 1, &c.bonesOffset);
+                const VkBuffer     vbs[3]     = { c.mesh->vb, c.mesh->boneIdVb, c.mesh->boneWgtVb };
+                const VkDeviceSize offsets[3] = { 0, 0, 0 };
+                vkCmdBindVertexBuffers(cmd, 0, 3, vbs, offsets);
+                vkCmdBindIndexBuffer(cmd, c.mesh->ib, 0, VK_INDEX_TYPE_UINT32);
+                const PushConstants pc{ clip * c.obj->transform, c.obj->transform };
+                vkCmdPushConstants(cmd, m_skinnedPipeLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                vkCmdDrawIndexed(cmd, static_cast<uint32_t>(c.mesh->indexCount), 1, 0, 0, 0);
+            }
         }
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
@@ -14119,7 +14158,7 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
             ? m_skinnedPipelineHDR : m_skinnedPipeline;
         m_skinVelDraws.clear();   // what this pass draws, drawn again by the velocity pass (encodeTaaVelocity)
         constexpr VkDeviceSize kBoneSlotSize = 128 * sizeof(glm::mat4);
-        constexpr uint32_t     kMaxSkinnedVk = 256;
+        constexpr uint32_t     kMaxSkinnedVk = k_maxSkinnedVk;   // the slots above belong to the shadow pass
         uint32_t skinnedIdx = 0;
         // The palette (clamped to 128 joints, identity past the skeleton) into this draw's slot of the bone ring.
         auto uploadBones = [&](const SkinnedDrawCall& dc) {
@@ -20627,12 +20666,12 @@ void VulkanRenderer::createSkinnedPipeline()
         return;
     }
 
-    // ── Per-frame bones UBO (256 slots × 8192 bytes = 2MB, dynamic offsets) ──
+    // ── Per-frame bones UBO (2 × 256 slots × 8192 bytes = 4MB, dynamic offsets) ──
     // Each skinned draw gets its own slot so the GPU sees the correct pose
-    // when multiple skinned meshes are drawn in one frame.
+    // when multiple skinned meshes are drawn in one frame; the upper half is the
+    // shadow pass's (see k_maxSkinnedVk).
     constexpr VkDeviceSize kBoneSlotSize  = 128 * sizeof(glm::mat4);  // 8192 bytes per draw
-    constexpr uint32_t     k_maxSkinnedVk = 256;
-    constexpr VkDeviceSize kBoneUBOTotal  = k_maxSkinnedVk * kBoneSlotSize;
+    constexpr VkDeviceSize kBoneUBOTotal  = 2 * k_maxSkinnedVk * kBoneSlotSize;
     for (uint32_t i = 0; i < k_maxFramesInFlight; ++i)
     {
         VkBufferCreateInfo bci{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -20867,6 +20906,27 @@ void VulkanRenderer::createSkinnedPipeline()
         hdrPci.renderPass = m_postFxSceneRP;
         if (createGraphicsPipelines(1, &hdrPci, nullptr, &m_skinnedPipelineHDR) != VK_SUCCESS)
             HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: skinned HDR pipeline creation failed");
+    }
+
+    // ── Shadow variant: the vertex stage alone, with m_shadowPipeline's dynamic caster bias ──
+    // Optional: without it characters cast nothing.
+    if (m_shadowPass != VK_NULL_HANDLE)
+    {
+        VkPipelineRasterizationStateCreateInfo srs = rs;
+        srs.depthBiasEnable = VK_TRUE;
+        const VkDynamicState sdynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                               VK_DYNAMIC_STATE_DEPTH_BIAS };
+        VkPipelineDynamicStateCreateInfo sdyn = dyn;
+        sdyn.dynamicStateCount = 3;
+        sdyn.pDynamicStates    = sdynStates;
+        VkGraphicsPipelineCreateInfo spci = pci;
+        spci.stageCount          = 1;
+        spci.pRasterizationState = &srs;
+        spci.pColorBlendState    = nullptr;   // no colour attachment
+        spci.pDynamicState       = &sdyn;
+        spci.renderPass          = m_shadowPass;
+        if (createGraphicsPipelines(1, &spci, nullptr, &m_skinnedShadowPipeline) != VK_SUCCESS)
+            HE_LOG_ERROR(RHI, "%s", "VulkanRenderer: skinned shadow pipeline creation failed");
     }
 
     vkDestroyShaderModule(m_device, vs, nullptr);
