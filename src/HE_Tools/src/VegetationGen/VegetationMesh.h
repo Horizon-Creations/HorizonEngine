@@ -8,8 +8,8 @@
 namespace HE
 {
 
-// Trunk and branches: closed tapered tubes that grow from the origin along +Y, in metres.
-// The caller gives the asset its path, id and material. Empty for a species without a
+// Trunk and branches: tapered tubes, closed at the tip and open at the base (a branch starts
+// inside its parent), that grow from the origin along +Y, in metres. The caller gives the asset its path, id and material. Empty for a species without a
 // trunk (grass, fern).
 //
 // The same species always gives the same bytes on one platform; across compilers sin and

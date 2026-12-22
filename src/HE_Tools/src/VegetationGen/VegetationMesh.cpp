@@ -22,6 +22,7 @@ struct LevelDetail
     int  segments;
     int  sides;
     bool pointed;
+    int  minSegments;
 
     int64_t trianglesPerStem() const
     {
@@ -31,8 +32,8 @@ struct LevelDetail
     // One notch coarser; false when there is nothing left to take.
     bool coarsen(bool isTrunk)
     {
-        if (segments > 1)             --segments;
-        else if (sides > 3)           --sides;
+        if (segments > minSegments)     --segments;
+        else if (sides > 3)             --sides;
         else if (!isTrunk && count > 0) --count;
         else return false;
         return true;
@@ -70,10 +71,15 @@ struct Stem
 // Counted before anything is built: the ranges of a species allow 64^3 stems.
 std::vector<LevelDetail> planDetail(const VegetationSpecies& s)
 {
+    // A half turn in one piece ends in the plane it starts in: a flat tube.
+    const auto minSegments = [](float curve) { return std::abs(curve) > 90.0f ? 2 : 1; };
+
     std::vector<LevelDetail> levels;
-    levels.push_back({ 1, s.trunkSegments, s.radialSegments, s.trunkRadius * (1.0f - s.trunkTaper) < kMinRadius });
+    levels.push_back({ 1, std::max(s.trunkSegments, minSegments(s.trunkCurve)), s.radialSegments,
+                       s.trunkRadius * (1.0f - s.trunkTaper) < kMinRadius, minSegments(s.trunkCurve) });
     for (const VegetationBranchLevel& b : s.branches)
-        levels.push_back({ b.count, b.segments, std::max(3, (levels.back().sides + 1) / 2), true });
+        levels.push_back({ b.count, std::max(b.segments, minSegments(b.curve)),
+                           std::max(3, (levels.back().sides + 1) / 2), true, minSegments(b.curve) });
 
     // The level that costs most gives first, so no level is stripped bare for the others.
     while (true)
@@ -91,8 +97,9 @@ std::vector<LevelDetail> planDetail(const VegetationSpecies& s)
     }
 }
 
-// Level by level, a fixed number of random draws per stem: detail (rings, sides) does not
-// change the shape, and leaving out the deepest level leaves the others as they are.
+// Level by level, a fixed number of random draws per stem: leaving out the deepest level
+// leaves the others as they are, and fewer rings only move a branch onto its parent's
+// straighter centreline. Another `count` rearranges the level.
 std::vector<Stem> growStems(const VegetationSpecies& s, const std::vector<LevelDetail>& levels)
 {
     std::vector<Stem> stems;

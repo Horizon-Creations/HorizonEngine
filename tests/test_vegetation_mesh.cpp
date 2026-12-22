@@ -93,7 +93,7 @@ TEST_CASE("VegetationMesh: a species over its budget is coarsened until it fits"
 {
     VegetationSpecies species = vegetationPresets().front();
     const size_t described = triangleCount(buildVegetationWood(species));
-    for (const int budget : { static_cast<int>(described) - 1, 300, 100, 32 })
+    for (const int budget : { static_cast<int>(described) - 1, 300, 100, 64 })
     {
         CAPTURE(budget);
         species.maxWoodTriangles = budget;
@@ -103,19 +103,23 @@ TEST_CASE("VegetationMesh: a species over its budget is coarsened until it fits"
         CHECK(triangleCount(mesh) > static_cast<size_t>(budget) / 2); // the budget is used, not thrown away
     }
 
-    // The most a species file can ask for: 64^3 twigs. Counted, never built.
-    const VegetationBranchLevel most{ 64, 1.0f, 45.0f, 30.0f, 64 };
+    // The most a species file can ask for: 64^3 twigs. Counted, never built. The half turn
+    // needs the most triangles at the coarse end.
     species.trunkSegments  = 64;
     species.radialSegments = 32;
-    species.branches       = { most, most, most };
-    for (const int budget : { 32, 1000 })
-    {
-        CAPTURE(budget);
-        species.maxWoodTriangles = budget;
-        const StaticMeshAsset mesh = buildVegetationWood(species);
-        CHECK(defect(mesh) == "");
-        CHECK(triangleCount(mesh) <= static_cast<size_t>(budget));
-    }
+    for (const float curve : { 30.0f, 180.0f })
+        for (const int budget : { 64, 1000 })
+        {
+            CAPTURE(curve);
+            CAPTURE(budget);
+            const VegetationBranchLevel most{ 64, 1.0f, 45.0f, curve, 64 };
+            species.trunkCurve       = curve;
+            species.branches         = { most, most, most };
+            species.maxWoodTriangles = budget;
+            const StaticMeshAsset mesh = buildVegetationWood(species);
+            CHECK(defect(mesh) == "");
+            CHECK(triangleCount(mesh) <= static_cast<size_t>(budget));
+        }
 }
 
 TEST_CASE("VegetationMesh: a bare trunk is a tapered tube that faces outwards")
@@ -147,6 +151,9 @@ TEST_CASE("VegetationMesh: values at the edge of their range still give valid wo
     species.branches = { { 5, 0.5f, 0.0f, 90.0f, 3 }, { 3, 0.5f, 180.0f, -90.0f, 1 } }; // along the trunk: no "upwards"
     CHECK(defect(buildVegetationWood(species)) == "");
     species.trunkCurve = -180.0f;
+    CHECK(defect(buildVegetationWood(species)) == "");
+    species.trunkSegments = 1; // a half turn in one piece would be flat
+    species.branches      = { { 5, 0.5f, 45.0f, 180.0f, 1 } };
     CHECK(defect(buildVegetationWood(species)) == "");
 
     species = tree;

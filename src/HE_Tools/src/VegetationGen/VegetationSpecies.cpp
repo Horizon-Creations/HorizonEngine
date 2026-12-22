@@ -31,7 +31,7 @@ void speciesFields(Species& s, Field&& field)
     field("trunkCurve", s.trunkCurve, -180, 180);
     field("trunkSegments", s.trunkSegments, 1, 64);
     field("radialSegments", s.radialSegments, 3, 32);
-    field("maxWoodTriangles", s.maxWoodTriangles, 32, 1000000); // 32: the coarsest plant always fits
+    field("maxWoodTriangles", s.maxWoodTriangles, 64, 1000000); // 64: the coarsest plant (40) always fits
     field("leafCards", s.leafCards, 0, 20000);
     field("leafWidth", s.leafWidth, 0.001, 20);
     field("leafHeight", s.leafHeight, 0.001, 20);
