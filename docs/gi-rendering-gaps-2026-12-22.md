@@ -6,6 +6,7 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 | # | Gap | D3D12 | D3D11 | Vulkan | OpenGL | Metal |
 |---|---|---|---|---|---|---|
 | 1 | Bounced light is white for textured objects | ok | built | ok | built | CI only |
+| 5 | D3D11 has no reflections | - | ok | - | - | - |
 | 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | built | CI only |
 
 ## 1. The bounce has the objects' colour
@@ -28,3 +29,9 @@ Village, editor viewport 1211 x 641 facing the mirror, RTX 4070, ms:
 | D3D12 now | 2.9 | 5.9 | 1.8 |
 | Vulkan before | 23.8 | 14.0 | 6.4 |
 | Vulkan now | 3.0 | 1.8 | 2.1 |
+
+## 5. Reflections on D3D11
+
+They were switched off for costing a flat 22 ms: every ray tried every object. With the tree `GIRefl` is 2.9 ms in the exported village
+(1080p, Low, a mirror in view), so the capability is on. The sky for rays that miss is baked as on D3D12, a face a frame, so a
+mirror shows the clouds. Known rest: the instance buffers are made anew each frame.

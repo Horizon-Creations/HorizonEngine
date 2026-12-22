@@ -4600,13 +4600,68 @@ struct D3D11RendererImpl
         }
     }
 
+    // The real sky (clouds, weather) around the camera for rays that miss, as D3D12Renderer::renderSkyReflCube bakes it:
+    // all six faces once, then one a frame. Its render target and viewport are the caller's to restore.
+    static constexpr UINT k_skyReflSize = 256;
+    ComPtr<ID3D11RenderTargetView>   skyReflRTV[6];
+    ComPtr<ID3D11ShaderResourceView> skyReflSRV;
+    UINT                             skyReflFace  = 0;
+    bool                             skyReflBaked = false;
+    bool renderSkyReflCube(ID3D11DeviceContext* ctx, const RenderWorld& rw, const IRenderer::EnvironmentSettings& env)
+    {
+        static const bool s_off = [] { const char* e = std::getenv("HE_GIREFL_SKY"); return e && e[0] == '0'; }();
+        if (s_off || !env.skyEnabled || !skyReady) return false;
+        if (!skyReflSRV)
+        {
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = td.Height = k_skyReflSize;
+            td.MipLevels = 1; td.ArraySize = 6;
+            td.Format           = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            td.SampleDesc.Count = 1;
+            td.BindFlags        = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            td.MiscFlags        = D3D11_RESOURCE_MISC_TEXTURECUBE;
+            ComPtr<ID3D11Texture2D> tex;
+            if (FAILED(device->CreateTexture2D(&td, nullptr, &tex))) return false;
+            for (UINT f = 0; f < 6; ++f)
+            {
+                D3D11_RENDER_TARGET_VIEW_DESC rd{};
+                rd.Format        = td.Format;
+                rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+                rd.Texture2DArray.FirstArraySlice = f;
+                rd.Texture2DArray.ArraySize       = 1;
+                if (FAILED(device->CreateRenderTargetView(tex.Get(), &rd, skyReflRTV[f].ReleaseAndGetAddressOf()))) return false;
+            }
+            D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+            sd.Format                = td.Format;
+            sd.ViewDimension         = D3D11_SRV_DIMENSION_TEXTURECUBE;
+            sd.TextureCube.MipLevels = 1;
+            if (FAILED(device->CreateShaderResourceView(tex.Get(), &sd, &skyReflSRV))) return false;
+        }
+        D3D11_VIEWPORT vp{}; vp.Width = vp.Height = float(k_skyReflSize); vp.MaxDepth = 1.0f;
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+        for (UINT n = 0; n < (skyReflBaked ? 1u : 6u); ++n)
+        {
+            const UINT f = skyReflBaked ? skyReflFace : n;
+            const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+            ctx->OMSetRenderTargets(1, skyReflRTV[f].GetAddressOf(), nullptr);
+            ctx->ClearRenderTargetView(skyReflRTV[f].Get(), black);
+            drawSky(ctx, HE::SkyCubeFaceInvViewProj(static_cast<int>(f), rw.camera.position, /*rowZeroAtTop=*/true),
+                    rw.sunDirection, env, rw.camera.position, m_wallTime);
+        }
+        if (skyReflBaked) skyReflFace = (skyReflFace + 1) % 6;
+        skyReflBaked = true;
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);   // the trace reads it next
+        return true;
+    }
+
     // Trace + blur + roughness mix. Needs the prepass (pos/norm from
     // runGiShadow, maskPasses=false is enough) and the BVH buffers; the probe
     // atlases only when `probesValid` (the diffuse GI ran this frame, so they
     // hold data). Returns giReflSRV (the frame's result, for heGIReflFwd t32),
     // or null when the pass did not run.
     ID3D11ShaderResourceView* runGiReflections(ID3D11DeviceContext* ctx, const RenderWorld& rw,
-                                               bool probesValid)
+                                               bool probesValid, const IRenderer::EnvironmentSettings& env)
     {
         GpuPassScope _passTimer(this, "GIRefl");
         createGiReflPipelines();
@@ -4617,6 +4672,7 @@ struct D3D11RendererImpl
             return nullptr;
 
         const HE::GIReflTier tier = HE::giReflTierFor(giReflQuality, giReflBlurEnabled);
+        const bool skyBaked = renderSkyReflCube(ctx, rw, env);
 
         // ── 1. Trace ─────────────────────────────────────────────────────────
         {
@@ -4648,7 +4704,7 @@ struct D3D11RendererImpl
             // .w = radians per screen pixel (the scene's real height, not the half-size trace): the mip of a hit's textures.
             const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
                                                    * static_cast<float>(std::max(sceneH, 1u)));
-            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, 0.0f, radiansPerPixel);
+            cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyBaked ? 1.0f : 0.0f, radiansPerPixel);
             // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
             const GiHeightfield* hf = giHfActive && giHfSRV ? HE::reflectedGround(rw.heightfields) : nullptr;
             if (hf) cb.ground = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, giGroundLand, giGroundMaterial);
@@ -4666,7 +4722,7 @@ struct D3D11RendererImpl
             ID3D11ShaderResourceView* atlasVis = atlasesValid ? giVisSRV.Get() : nullptr;
             // The reflection kernel reads the reflection-only instance copy (graph-material colours).
             // t7 = the landscape table, t8..t11 its weightmaps (the white dummy behind them: every slot a valid SRV).
-            ID3D11ShaderResourceView* srvs[12] = { giGBufPosSRV.Get(), giGBufNormSRV.Get(),
+            ID3D11ShaderResourceView* srvs[13] = { giGBufPosSRV.Get(), giGBufNormSRV.Get(),
                                                    giNodeSRV.Get(), giTriSRV.Get(),
                                                    giReflInstanceSRV.Get(),
                                                    atlasIrr, atlasVis,
@@ -4674,8 +4730,9 @@ struct D3D11RendererImpl
                                                    giLandWeightSRV[0] ? giLandWeightSRV[0] : dummyTexture.Get(),
                                                    giLandWeightSRV[1] ? giLandWeightSRV[1] : dummyTexture.Get(),
                                                    giLandWeightSRV[2] ? giLandWeightSRV[2] : dummyTexture.Get(),
-                                                   giLandWeightSRV[3] ? giLandWeightSRV[3] : dummyTexture.Get() };
-            ctx->CSSetShaderResources(0, 12, srvs);
+                                                   giLandWeightSRV[3] ? giLandWeightSRV[3] : dummyTexture.Get(),
+                                                   skyBaked ? skyReflSRV.Get() : nullptr };   // t12
+            ctx->CSSetShaderResources(0, 13, srvs);
             ID3D11Buffer* cbs[2] = { giReflCB.Get(), giCountCB.Get() };
             ctx->CSSetConstantBuffers(0, 2, cbs);
             ID3D11UnorderedAccessView* uavs[1] = { giReflRawUAV.Get() };
@@ -4687,8 +4744,8 @@ struct D3D11RendererImpl
             ctx->Dispatch(static_cast<UINT>((giReflW + 7) / 8), static_cast<UINT>((giReflH + 7) / 8), 1);
             ID3D11UnorderedAccessView* nullUavs[1] = {};
             ctx->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
-            ID3D11ShaderResourceView* nullSrvs[12] = {};
-            ctx->CSSetShaderResources(0, 12, nullSrvs);
+            ID3D11ShaderResourceView* nullSrvs[13] = {};
+            ctx->CSSetShaderResources(0, 13, nullSrvs);
             ctx->CSSetShaderResources(20, 3, nullSrvs);
             ctx->CSSetShader(nullptr, nullptr, 0);
         }
@@ -9078,7 +9135,7 @@ void D3D11Renderer::DrawScene(int width, int height)
             // After the probe update: the trace shades its hits from the
             // atlases it just refreshed.
             if (giShadowSRV && giReflWanted)
-                giReflSRV = p.runGiReflections(ctx, p.m_renderWorld, giShadingActive);
+                giReflSRV = p.runGiReflections(ctx, p.m_renderWorld, giShadingActive, m_environment);
 
             ID3D11RenderTargetView* restRTV = savedRTV.Get();
             ctx->OMSetRenderTargets(1, &restRTV, savedDSV.Get());
@@ -10928,23 +10985,8 @@ IRenderer::Capabilities D3D11Renderer::GetCapabilities() const
     // reach the image through graph materials (heLitP, t32); the built-in PBR
     // shader has no stage for them yet, and a failed reflection-shader
     // compile only leaves the pass off (it does not clear this).
-    //
-    // Forced off regardless of giSupported (Thema 191 step 4, measured on the
-    // RTX 4070 / NN-WS03): turning the pass on costs a flat +~22ms/frame
-    // (median whole-frame GPU time 7-8ms -> ~30ms) at EVERY quality tier and
-    // with blur on or off alike — the tier ladder (rays/resolution) gives zero
-    // mitigation here, unlike D3D12/Vulkan where the same A/B is within noise
-    // (~3-4ms regardless of the pass). The flat, tier-independent cost points
-    // at updateGiAccel's instance buffer (D3D11Renderer.cpp, makeSB call in
-    // updateGiAccel): it recreates one D3D11_USAGE_IMMUTABLE buffer+SRV every
-    // frame with no frame-in-flight indexing, unlike D3D12/Vulkan's per-frame
-    // -indexed instance buffers — a likely CPU/GPU sync stall, not GI-specific
-    // rendering cost. Hidden here (not fixed: that is a D3D11 port change,
-    // out of this step's scope) so no quality tier can be mistaken for a fix.
-    // Re-enable once a future step removes the per-frame recreate.
-    // HE_D3D11_GI_REFL=1 turns it on for a witness run, so the kernel it shares with D3D12 can be looked at here too.
-    static const bool s_witness = [] { const char* v = std::getenv("HE_D3D11_GI_REFL"); return v && v[0] == '1'; }();
-    c.supportsGIReflections = s_witness && m_impl && m_impl->giSupported;
+    // (Off until 2026-12: a flat 22 ms, every ray tried every object. 2.9 ms in a village of 5000 with GiInstanceTree.)
+    c.supportsGIReflections = m_impl->giSupported;
     // Forward SSR reads radiance out of the post chain's HDR scene target, so
     // it is there exactly when the chain is (docs/ssr-cross-backend-plan.md C6,
     // closed by the swapchain post chain): editor viewport and packaged game

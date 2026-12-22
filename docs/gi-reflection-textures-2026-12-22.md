@@ -38,7 +38,7 @@ The probes' diffuse bounce is untouched on every backend: it would change the li
 - Not in reflections, as before: foliage clusters (grass), skinned meshes, objects with `castsShadow` off.
 - The tile landscape is one mean colour without an auto landscape material: its hit has no mesh UV.
 - The software kernels' rays are shorter (`giReflMaxDistance`), so far treetops fade into the sky there, as before.
-- D3D11 keeps its reflections switched off (the 22 ms of Thema 191 step 4). `HE_D3D11_GI_REFL=1` turns them on for a witness.
+- D3D11: see `docs/gi-rendering-gaps-2026-12-22.md`, section 5.
 
 ## Measured
 
