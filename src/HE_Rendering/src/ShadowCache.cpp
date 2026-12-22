@@ -294,7 +294,7 @@ void ShadowPageCache::trackFoliage(const std::vector<FoliageGpuLayer>& layers, b
     m_jobs.swap(now);
 }
 
-void ShadowPageCache::finish(bool partialCopies)
+void ShadowPageCache::finish()
 {
     const int64_t area = int64_t(m_res) * m_res;
     // Few rects (more become their bounding rect), and one that covers most of the map is the whole map (one clear, one cull).
@@ -318,16 +318,6 @@ void ShadowPageCache::finish(bool partialCopies)
         o.staticPages = settle(o.staticRects, o.fullStatic);
         if (o.fullStatic) o.full = true;
         o.pages  = settle(o.rects, o.full);
-        if (!partialCopies)
-        {
-            // A rect, a move of the kept map: each needs a copy of part of a depth map. Not there: that map is drawn whole.
-            const uint32_t wholePages = static_cast<uint32_t>(area / (int64_t(kPage) * kPage));
-            if (!o.fullStatic && (o.shiftX != 0 || o.shiftY != 0 || !o.staticRects.empty()))
-            { o.fullStatic = o.full = true; o.staticRects.clear(); o.staticPages = wholePages; }
-            if (!o.full && !o.rects.empty()) o.full = true;
-            if (o.full) { o.rects.clear(); o.pages = wholePages; }
-            if (o.fullStatic) o.shiftX = o.shiftY = 0;
-        }
         o.render = o.full || !o.rects.empty();
     }
 }

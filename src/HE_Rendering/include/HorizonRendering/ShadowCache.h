@@ -59,9 +59,7 @@ public:
     void mark(const AABB& box, bool staticToo = true);
     // A box from LAST frame (where something was): moved into this frame's coordinates first (a floating-origin shift).
     void markWas(const AABB& box, bool staticToo = true);
-    // `partialCopies` false: the backend does not copy part of a depth map (D3D11: its rect path gave wrong pictures), so a
-    // cascade that would need a rect or a move is drawn whole; only a cascade with nothing to do is kept.
-    void finish(bool partialCopies = true);
+    void finish();
     void reset() { *this = ShadowPageCache{}; }
 
     int            cascades() const { return m_count; }
