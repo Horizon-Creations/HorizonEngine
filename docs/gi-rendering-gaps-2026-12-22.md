@@ -74,7 +74,7 @@ The ray tracing scene is the shadow casters. Grass without a shadow, foliage clu
   instead of bending, which is not seen in a reflection
 
 They shade nothing there (no any-hit ray meets them) and the probes and the sun shadow do not pay for them. `HE_GI_MIRROR_EXTRAS=0`
-takes them out (the A/B). The hardware kernels of the reflections skip the software tree. Metal: hardware ray tracing only.
+takes them out (the A/B). Cost facing the mirror on the plaza, three interleaved rounds: no GPU time (D3D12 0.29 ms, D3D11 2.95 ms either way), +0.7 ms CPU. The hardware kernels of the reflections skip the software tree. Metal: hardware ray tracing only.
 Seen with a mirror in the meadow and three walking figures: D3D12 and Vulkan with and without ray tracing hardware, D3D11, OpenGL.
 Found on the way: Vulkan built its top-level structure into one that was made for a smaller scene when the buffer still fitted.
 
