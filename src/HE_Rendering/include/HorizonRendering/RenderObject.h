@@ -27,6 +27,22 @@ struct RenderSection {
 };
 
 // One renderable entity extracted from the ECS world each frame.
+// What an object casts its shadow with when that is not simply its own mesh, solid: another mesh
+// (LODLevel::shadowMeshId), materials that cut holes (blend mode Masked), or both. Shared by every
+// object that casts alike, so a depth batch is one mesh and one of these.
+struct ShadowCaster {
+    struct Part {
+        uint32_t indexOffset = 0;
+        uint32_t indexCount  = 0;   // 0 = the whole mesh
+        HE::UUID maskedMaterialId;  // null = solid
+        bool operator==(const Part&) const = default;
+    };
+    HE::UUID           meshAssetId;
+    std::vector<Part>  parts;        // empty = the whole mesh, solid
+    std::vector<float> paramOverride; // RenderObject::paramOverride of the masked material, empty = the material's own
+    bool operator==(const ShadowCaster&) const = default;
+};
+
 struct RenderObject {
     // Asset identity straight from MeshComponent. Until the
     // RenderResourceManager resolves UUIDs to RenderHandles at extract time,
@@ -127,6 +143,8 @@ struct RenderObject {
     // RenderSorter::batchDepthRuns unfold a cluster into its instances; culling,
     // sorting and material resolve all run over clusters, which is the point.
     int32_t      instanceBlock = -1;
+    // Index into RenderWorld::shadowCasters, or -1 = the object casts its shadow as its own mesh, solid.
+    int32_t      shadowCaster  = -1;
 
     bool isCluster() const { return instanceBlock >= 0; }
 

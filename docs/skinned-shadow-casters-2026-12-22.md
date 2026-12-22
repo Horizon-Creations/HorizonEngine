@@ -16,11 +16,12 @@ frame being drawn, on every backend. `SkeletalMeshComponent::castsShadow` switch
 
 ## What changed
 
-* `RenderExtractor.cpp:1542` copies the flag.
+* `RenderExtractor.cpp:1627` copies the flag.
 * Each backend draws the casters at the end of a depth layer, after the static meshes and before the landscape. The vertex
   shader is the scene's own skinned one with no pixel shader (GL: with the empty depth fragment shader), so there is no new
   shader file and the shadow's pose cannot drift from the drawn one. Same caster bias as the static meshes.
-* The whole index buffer in one draw. Alpha masks are ignored, as for static casters: hair cards cast as solid cards.
+* The whole index buffer in one draw, alpha masks ignored: hair cards and lashes cast as solid cards. Static casters did
+  the same when this was written; since the release's masked shadows (docs/gi-rendering-gaps-2026-12-22.md) they cut holes.
 * The entity a local light sits on casts nothing into that light's own layers, as for static meshes.
 * **Palettes on D3D12 and Vulkan:** the bones ring is twice as long (256 more slots, +2 MB per frame in flight). The upper
   half belongs to the shadow pass, one slot per casting character, shared by all its depth views. The skinned pass counts
@@ -30,13 +31,13 @@ frame being drawn, on every backend. `SkeletalMeshComponent::castsShadow` switch
 ## Handoff
 
 - **Topic / step:** skinned shadow casters, single step (follow-up of docs/skinned-graph-materials-2026-12-22.md, no Hive topic)
-- **Branch / commit:** claude/skinned-shadows, worktree F:\hwshadow, based on fdeb25751, not committed (pushed: no)
+- **Branch / commit:** claude/skinned-shadows, worktree F:\hwshadow: 5bb74638b on fdeb25751, then release/0.9.0 (647e8563e) merged in (pushed: no)
 - **Done:** a posed character throws a matching shadow from the sun, a point light and a spot light; with Casts Shadow off
   it throws none.
-- **Files touched:** src/HE_Rendering/src/RenderExtractor.cpp:1542; under src/HE_Rendering/src/Backends/:
-  OpenGL/OpenGLRenderer.cpp:4988 (program), :13925 (draw); D3D11/D3D11Renderer.cpp:9011;
-  D3D12/D3D12Renderer.cpp:12111 (PSO), :14907 (palettes), :14988 (draw); Vulkan/VulkanRenderer.cpp:20911 (pipeline),
-  :11002 (palettes), :11065 (draw); Metal/MetalRenderer.mm:8873 (pipeline), :9116 (palettes), :9219 (draw);
+- **Files touched:** src/HE_Rendering/src/RenderExtractor.cpp:1627; under src/HE_Rendering/src/Backends/:
+  OpenGL/OpenGLRenderer.cpp:4977 (program), :13999 (draw); D3D11/D3D11Renderer.cpp:9233;
+  D3D12/D3D12Renderer.cpp:12207 (PSO), :15015 (palettes), :15135 (draw); Vulkan/VulkanRenderer.cpp:21074 (pipeline),
+  :11104 (palettes), :11184 (draw); Metal/MetalRenderer.mm:8896 (pipeline), :9140 (palettes), :9336 (draw);
   tests/test_culling.cpp (the flag reaches the render world), tests/test_foliage_cluster.cpp (comment)
 - **Verified (NN-WS03, RTX 4070; GL, Vulkan, D3D11, D3D12, backend name read back from each capture):** against a build of
   fdeb25751, `scene_screenshot`, 1100 x 640, difference = largest channel, of 255.
@@ -49,8 +50,12 @@ frame being drawn, on every backend. `SkeletalMeshComponent::castsShadow` switch
   - no static mesh in the scene: static copy against skinned 0.019-0.048 (self-shadow, the early return).
   - Vulkan validation and the D3D12 debug layer were on: no message that the old build does not give too.
   - the editor's main viewport, deferred + TAA (`HE_DUMP_*`; GL has no deferred line in its log): characters cast there too.
-  - ctest on the final sources, 421 tests: 420 passed. `test_input_gamepad` fails on this machine without the change too (a
+  - ctest before the merge, 421 tests: 420 passed. `test_input_gamepad` fails on this machine without the change too (a
     real pad is plugged in).
+  - **after merging release/0.9.0 (647e8563e), captured again:** same pictures. Static scene against the old build: 0 pixels
+    differ with `HE_MASKED_SHADOWS=0`, 32-58 with the release's masked shadows on (the static copy's hair). Static copy
+    against skinned: mean 0.046-0.075, 442-1 086 pixels off by more than 8: the character's hair still casts solid.
+    ctest, 423 tests: 422 passed, `test_input_gamepad` as before.
 - **Not verified:** Metal is written and not compiled (no Mac here); the macOS CI job does that, a picture needs a Mac. An
   exported game was not run (same shadow pass, no new shader file to pack). A clip was held at one pose for the captures;
   a playing one was not looked at. That its shadow is the drawn frame's pose follows from the code: shadow and scene pass
@@ -63,9 +68,11 @@ frame being drawn, on every backend. `SkeletalMeshComponent::castsShadow` switch
   holds static meshes only (captured on all four backends: static copy and cube cast, characters do not). GI is off by
   default. Point / spot shadows keep their raster map beside the mask on GL, D3D and Vulkan (`min`); Metal leaves out the maps of
   the lights the mask covers, so there characters lose those too (both read from the code). Fixing it means either skinned
-  BLAS updates or a raster map of the skinned casters combined into the mask.
+  BLAS updates or a raster map of the skinned casters combined into the mask, or the rigid per-bone pieces the reflections
+  already use (`GiMirrorObjects`). **Masked materials on characters** cast solid: the skinned twin of
+  `resolveMaskedDepthShaders` is missing.
 - **Traps:** test_foliage_cluster scans the renderer sources: a line with `!obj.castsShadow` must also test `isCluster()`. The
   skinned loops call their variable `skinned`. `scene_screenshot` ignores the GI setting (use `HE_DUMP_GI=1`). `scene_create`
   refuses while the open scene is dirty and the old scene stays open; destroy the entities instead
   (F:\hwshadowx\cap.py does). he_tests with -j 24 runs this machine out of memory next to another build; -j 12 works.
-- **Next steps:** 1. commit, push, let macOS CI compile Metal.  2. look at a character on a Mac.  3. the GI mask.
+- **Next steps:** 1. push, let macOS CI compile Metal.  2. look at a character on a Mac.  3. the GI mask.

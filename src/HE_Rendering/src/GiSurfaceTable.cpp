@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace HE
@@ -89,12 +90,14 @@ void GiSurfaceTable::begin(ContentManager* cm)
 	m_cm = cm;
 	m_gpu.assign(1, GiMaterialGpu{});   // entry 0 = plain white: never an empty buffer
 	m_runs.clear();
+	m_runMean.clear();
 	m_materials.clear();
 	if (!cm) return;
 	if (m_epoch != cm->contentEpoch())   // files came or went: ask again for what was missing
 	{
 		m_epoch = cm->contentEpoch();
 		m_meshMaterial.clear();
+		m_sectionAreas.clear();
 		for (Tile& t : m_tiles)
 			if (t.state == Tile::State::Failed) t.state = Tile::State::Waiting;
 	}
@@ -156,6 +159,59 @@ UUID GiSurfaceTable::meshMaterial(const UUID& meshId)
 	}
 	m_meshMaterial.emplace(meshId, id);
 	return id;
+}
+
+const std::vector<float>& GiSurfaceTable::sectionAreas(const UUID& meshId)
+{
+	if (const auto it = m_sectionAreas.find(meshId); it != m_sectionAreas.end()) return it->second;
+	static const std::vector<float> s_none;
+	const StaticMeshAsset* a = m_cm->getStaticMesh(meshId);
+	if (!a) return s_none;
+	const bool   cooked = a->cooked && !a->interleaved.empty();
+	const float* pos    = cooked ? a->interleaved.data() : a->vertices.data();
+	const size_t stride = cooked ? 8 : 3;
+	const size_t verts  = cooked ? a->vertexCount : a->vertices.size() / 3;
+	auto at = [&](uint32_t i) { return glm::vec3(pos[i * stride], pos[i * stride + 1], pos[i * stride + 2]); };
+	std::vector<float> areas;
+	for (const MeshSection& s : a->sections)
+	{
+		float sum = 0.0f;
+		for (size_t i = s.indexOffset; i + 2 < std::min<size_t>(size_t(s.indexOffset) + s.indexCount, a->indices.size()); i += 3)
+		{
+			const uint32_t v0 = a->indices[i], v1 = a->indices[i + 1], v2 = a->indices[i + 2];
+			if (v0 < verts && v1 < verts && v2 < verts) sum += glm::length(glm::cross(at(v1) - at(v0), at(v2) - at(v0)));
+		}
+		areas.push_back(sum);
+	}
+	return m_sectionAreas.emplace(meshId, std::move(areas)).first->second;
+}
+
+glm::vec3 GiSurfaceTable::meanOf(const GiMaterialGpu& m) const
+{
+	const glm::vec3 add(m.baseAdd);
+	if (m.base.w < 0.0f) return add;
+	const std::vector<uint8_t>& px = m_tiles[static_cast<size_t>(m.base.w)].pixels;
+	if (px.size() < 4) return add;
+	const uint8_t* p = px.data() + px.size() - 4;   // the 1x1 level
+	auto lin = [](uint8_t b) { const float c = b / 255.0f; return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+	const float v[4] = { lin(p[0]), lin(p[1]), lin(p[2]), p[3] / 255.0f };
+	const int   ch   = static_cast<int>(m.baseAdd.w + 0.5f) & 7;
+	const glm::vec3 t = ch == 0 ? glm::vec3(v[0], v[1], v[2]) : glm::vec3(v[ch - 1]);
+	return t * glm::vec3(m.base) + add;
+}
+
+glm::vec3 GiSurfaceTable::meanAlbedo(const RenderObject& obj, int32_t run) const
+{
+	const auto it = m_runMean.find(run & 0xFFFFFF);
+	return (it != m_runMean.end() ? it->second : obj.baseColor) * objectTint(obj);
+}
+
+glm::vec3 GiSurfaceTable::groundAlbedo(int32_t material, const GiLandscape* autoLand) const
+{
+	const glm::vec3 c = autoLand && autoLand->layerCount == kGiLandAuto
+	                      ? giAutoLandscapeAlbedo(*autoLand, glm::vec3(0.0f, -1.0e9f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f))   // flat, no snow
+	                      : meanOf(m_gpu[static_cast<size_t>(material)]);
+	return glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f));
 }
 
 GiSurfaceTable::Material GiSurfaceTable::resolve(const UUID& materialId, const RenderObject& obj)
@@ -280,6 +336,19 @@ int32_t GiSurfaceTable::addObject(const RenderObject& obj, const UUID& meshId, c
 	for (size_t i = static_cast<size_t>(first); i < m_gpu.size(); ++i)
 		if (m_gpu[i].mask.z > 0.0f) run |= INT32_MIN;   // the software traversals ask a hit for holes only then
 	m_runs.emplace(key, run);
+
+	const std::vector<float>& areas = sectionAreas(meshId);
+	glm::vec3 sum(0.0f);
+	float     area = 0.0f;
+	for (size_t i = static_cast<size_t>(first); i < m_gpu.size(); ++i)
+	{
+		const size_t slot = i - static_cast<size_t>(first);
+		const float  w    = slot < areas.size() ? areas[slot] : 1.0f;
+		sum  += meanOf(m_gpu[i]) * w;
+		area += w;
+	}
+	// Never above 1: the bounce feeds back into the field it is lit by.
+	m_runMean[first] = area > 0.0f ? glm::clamp(sum / area, glm::vec3(0.0f), glm::vec3(1.0f)) : meanOf(m_gpu[static_cast<size_t>(first)]);
 	return run;
 }
 

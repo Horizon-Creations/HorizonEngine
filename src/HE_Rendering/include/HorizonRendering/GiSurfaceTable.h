@@ -69,9 +69,14 @@ public:
 	// Objects that look alike share a run. May load the mesh's own material.
 	int32_t addObject(const RenderObject& obj, const UUID& meshId, const GiBlasRange& range,
 	                  const std::vector<GiLandscape>* landscapes);
+	// One colour for the whole object, linear: the mean of its materials by the area each covers, tint included. The
+	// probes' diffuse bounce uses it: a probe gathers whole walls, not bricks. `run` = what addObject() returned.
+	glm::vec3 meanAlbedo(const RenderObject& obj, int32_t run) const;
 	// The tile landscape's ground, which is no object: its material's MEAN colour (it has no mesh UV to read a
 	// picture with), a plain grey-green without one. An index into materials().
 	int32_t addGround(const UUID& materialId);
+	// That ground in one colour, for the probes. `autoLand` = its landscape entry when it has an auto landscape material.
+	glm::vec3 groundAlbedo(int32_t material, const GiLandscape* autoLand) const;
 	// The factor on top of the material's colour that is the OBJECT's: its tint, and the object's own colour
 	// when it has no material at all.
 	static glm::vec3 objectTint(const RenderObject& obj) { return glm::vec3(obj.instanceTint); }
@@ -108,6 +113,8 @@ private:
 	int      tileFor(const UUID& id, const std::string& path, uint32_t slice);
 	Material resolve(const UUID& materialId, const RenderObject& obj);
 	UUID     meshMaterial(const UUID& meshId);
+	const std::vector<float>& sectionAreas(const UUID& meshId);
+	glm::vec3 meanOf(const GiMaterialGpu& m) const;
 	bool     loadTile(Tile& t);
 
 	ContentManager*                       m_cm = nullptr;
@@ -116,6 +123,8 @@ private:
 	std::string                           m_key;        // scratch
 	std::unordered_map<UUID, Material>    m_materials;  // this frame, without per-entity parameters
 	std::unordered_map<UUID, UUID>        m_meshMaterial;
+	std::unordered_map<UUID, std::vector<float>> m_sectionAreas;
+	std::unordered_map<int32_t, glm::vec3> m_runMean;   // by the run's first entry, this frame
 	std::vector<Tile>                     m_tiles;
 	std::unordered_map<std::string, int>  m_tileOf;
 	uint32_t                              m_capacity = 0;

@@ -338,8 +338,9 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 
 	const std::string gl = readFile(dir / "OpenGL" / "OpenGLRenderer.cpp");
 	REQUIRE(!gl.empty());
-	// G-buffer and forward pass: one instanced build each, both behind the switch.
-	CHECK(countOf(gl, "/*instanced=*/true)") == 2);
+	// G-buffer and forward pass: one instanced build each, both behind the switch. The third is the shadow pass's
+	// (a Masked material's holes), which has no other form.
+	CHECK(countOf(gl, "/*instanced=*/true)") == 3);
 	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 2);
 	CHECK(countOf(gl, "DrawGraphBatchInstanced(dc,") == 2);
 	// No baked instanced vertex: a precompiled material must get 0 back, never its
@@ -397,7 +398,9 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 		const std::string src = readFile(s.file);
 		REQUIRE(!src.empty());
 		// Forward and G-buffer pass: one twin build each, behind the switch.
-		CHECK(countOf(src, "/*instanced=*/true);") == 2);
+		// (D3D12 and Vulkan mark the shadow pass's own build with a further argument.)
+		const size_t shadowBuild = countOf(src, "s.sh = GetOrBuildMaterialShaders(");
+		CHECK(countOf(src, "/*instanced=*/true);") == 2 + shadowBuild);
 		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == 1);
 		// The pak bakes no instanced vertex: a precompiled material gets no twin.
 		CHECK(src.find("if (instanced && precompiled) return") != std::string::npos);

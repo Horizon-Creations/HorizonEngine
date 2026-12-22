@@ -194,8 +194,11 @@ const int GI_PROBE_OCT = 8; // must match the renderer-side atlas tiling
 // DDGI probe sampling — trilinear over the 8 surrounding probes × soft
 // backface × Chebyshev visibility. Direct port of the GL/Metal
 // sampleDDGIIrradiance (same v1 notes: raw per-direction radiance).
-vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
+// `spec` = the field along the reflected ray R: rgb = radiance, a = open sky
+// (twin of heGIIrradianceAt / heGIOccludedSky in MaterialShaderLibrary.cpp).
+vec3 sampleDDGIIrradiance(vec3 P, vec3 N, vec3 R, out vec4 spec)
 {
+    spec = vec4(0.0, 0.0, 0.0, 1.0);
     int gx = int(uf.giGridCounts.x), gy = int(uf.giGridCounts.y), gz = int(uf.giGridCounts.z);
     if (gx <= 0 || gy <= 0 || gz <= 0) return vec3(0.0);
     int probesPerRow = max(1, int(uf.giGridCounts.w));
@@ -207,6 +210,8 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
     vec3 base      = floor(gridSpace);
     vec3 fracP     = gridSpace - base;
 
+    float missDist  = length(vec3(float(gx), float(gy), float(gz)) * spacing) + spacing; // what a probe ray stores that hit nothing
+    vec4  sumSpec   = vec4(0.0);
     vec3  sumColor  = vec3(0.0);
     float sumWeight = 0.0;
     for (int i = 0; i < 8; ++i)
@@ -248,7 +253,11 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
         vec2 irrUV = (tileOrigin + (giOctEncode(N) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
         sumColor  += texture(uGIIrr, irrUV).rgb * weight;
         sumWeight += weight;
+        vec2 specUV = (tileOrigin + (giOctEncode(R) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
+        sumSpec += vec4(texture(uGIIrr, specUV).rgb,
+                        smoothstep(0.5, 0.95, texture(uGIVis, specUV).r / missDist)) * weight;
     }
+    if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
     return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -463,7 +472,9 @@ void main()
     // The trace carries no per-pixel roughness (the half-res pre-pass has no
     // material data), so the roughness fade lives HERE, with the exact shading
     // value.
-    vec3 envSpec = skyColor(Rrough, uf.sunDir.xyz);
+    vec4 giSpec  = vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 giIrr   = (uf.giParams.y > 0.5) ? sampleDDGIIrradiance(vWorldPos, N, Rrough, giSpec) : vec3(0.0);
+    vec3 envSpec = mix(skyColor(Rrough, uf.sunDir.xyz), giSpec.rgb * uf.giParams.x, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, rough));
     if (uf.ssrParams.x > 0.5)
     {
         vec4  sr   = texture(uSSRFwd, gl_FragCoord.xy / uf.viewport.xy);
@@ -486,7 +497,7 @@ void main()
     // (specular IBL kept — the GI slice is diffuse-only), mirroring GL/Metal,
     // including their flat ambient floor `ambient * albedo * (1 - metallic)`.
     vec3 result = (uf.giParams.y > 0.5)
-        ? sampleDDGIIrradiance(vWorldPos, N) * base * kd * uf.giParams.x
+        ? giIrr * base * kd * uf.giParams.x
               + ambSpec * (1.0 - 0.6 * rough) + uf.ambient.rgb * base * (1.0 - met)
         : ao * (ambDiff * 0.35 + ambSpec * (1.0 - 0.6 * rough));
 

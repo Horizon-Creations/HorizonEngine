@@ -245,6 +245,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     // Eager, because the extractor only sets fogVolume.enabled once told the backend can.
     createFogPipelines();
     m_extractor.setVolumetricFogCapable(m_fogReady);
+    m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
     // Deferred-path debug/headless knobs, GL's, Metal's and D3D's:
     // HE_RENDER_PATH=1/deferred forces the path without touching config,
     // HE_DUMP_GBUFFER=1..4 seeds a raw G-buffer view (the editor pushes its own
@@ -4687,8 +4688,10 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced, bool skinned)
+                                                      bool instanced, bool skinned, bool shadow)
 {
+    // `shadow` (with gbuffer): `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own hash),
+    // drawn into a shadow map: no colour target, m_shadowPipeline's dynamic bias.
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -4707,7 +4710,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         disp = nullptr;
     if (gbuffer)
     {
-        if (m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+        if (!shadow && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         precompiled = nullptr; transparent = false; hdr = true;
         hash ^= 0x6742756666657231ULL;
     }
@@ -4758,7 +4761,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPipelines.find(key); it != m_materialPipelines.end()) return it->second;
 
-    VkRenderPass rp = gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    VkRenderPass rp = shadow ? m_shadowPass : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE; // target pass not ready yet — retry next frame (not cached)
 
@@ -4981,13 +4984,14 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (gbuffer)
     {
         for (VkPipelineColorBlendAttachmentState& g : gbBlend) g = cba;
-        cb.attachmentCount = k_gbTargets;
+        cb.attachmentCount = shadow ? 0u : k_gbTargets;
         cb.pAttachments    = gbBlend;
     }
-    VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkDynamicState dynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dyn.dynamicStateCount = 2;
+    dyn.dynamicStateCount = shadow ? 3u : 2u;
     dyn.pDynamicStates    = dynStates;
+    rs.depthBiasEnable    = shadow ? VK_TRUE : VK_FALSE;
 
     VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     pci.stageCount          = 2;
@@ -10825,7 +10829,7 @@ bool VulkanRenderer::allocInstances(uint32_t count, VkBuffer& buf, VkDeviceSize&
 // reused inside one frame.
 template <class Fill>
 bool VulkanRenderer::drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe, VkPipeline restorePipe,
-                                        uint32_t indexCount, const InstanceRun& run, Fill&& fill)
+                                        uint32_t indexCount, const InstanceRun& run, Fill&& fill, uint32_t startIndex)
 {
     static_assert(k_instStride == 2 * sizeof(glm::mat4), "instance stride must be two mat4");
     const uint32_t count = run.size();
@@ -10836,8 +10840,104 @@ bool VulkanRenderer::drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe
     RenderSorter::fillInstancePairs(dst, run, fill);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe);
     vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &off);
-    vkCmdDrawIndexed(cmd, indexCount, count, 0, 0, 0);
+    vkCmdDrawIndexed(cmd, indexCount, count, startIndex, 0, 0);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, restorePipe);
+    return true;
+}
+
+void VulkanRenderer::resetMatFrame()
+{
+    vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+    m_matDrawCursor[m_currentFrame] = 0;
+    m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
+    m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+}
+
+const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id)
+{
+    const auto [it, fresh] = m_shadowMats.try_emplace(id);
+    ShadowMat& s = it->second;
+    if (!fresh || !m_matReady || !m_contentManager) return s;
+    uint64_t hash = 0; std::string frag, vert;
+    if (!m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert)) return s;
+    const VkPipeline pipe = GetOrBuildMaterialPipeline(hash, frag, vert, nullptr, true, false,
+                                                       /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, /*shadow=*/true);
+    if (pipe == VK_NULL_HANDLE) return s;
+    if (!m_matFrameOpen) { resetMatFrame(); m_matFrameOpen = true; }
+
+    VkImageView texP[HE::kMatMaxGraphTextures];
+    graphTextureSlots(id, texP);
+    const MaterialTexVk* base = nullptr;
+    const VkImageView tex0 = resolveMaterialOverride(id, base) ? base->view : VK_NULL_HANDLE;
+    s.textured = tex0 != VK_NULL_HANDLE;
+    // After the textures: their loads may have moved the asset.
+    if (const MaterialAsset* ma = m_contentManager->getMaterial(id); ma && !ma->shaderParamData.empty())
+        std::memcpy(s.params, ma->shaderParamData.data(),
+                    std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+
+    VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    dsai.descriptorPool     = m_matPool[m_currentFrame];
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts        = &m_matSetLayout;
+    if (vkAllocateDescriptorSets(m_device, &dsai, &s.set) != VK_SUCCESS) return s;
+    // Only what a mask can read: the two blocks of the vertex stage, HeLighting (Time), HeParams and the material's textures.
+    const VkDescriptorBufferInfo light{ m_matLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
+    const VkDescriptorBufferInfo obj  { m_matObjBuf[m_currentFrame].buf, 0, 176 };
+    const VkDescriptorBufferInfo par  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
+    VkDescriptorImageInfo img[1 + HE::kMatMaxGraphTextures];
+    img[0] = { worldSampler(), tex0 ? tex0 : m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
+        img[1 + k] = { worldSampler(), texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w[6 + HE::kMatMaxGraphTextures]{};
+    uint32_t n = 0;
+    auto wr = [&](uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
+    {
+        w[n].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstSet          = s.set;
+        w[n].dstBinding      = binding;
+        w[n].descriptorCount = 1;
+        w[n].descriptorType  = type;
+        w[n].pBufferInfo     = bi;
+        w[n++].pImageInfo    = ii;
+    };
+    wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &light, nullptr);
+    wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &obj,   nullptr);
+    wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &img[0]);
+    wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &par,   nullptr);
+    for (uint32_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
+        wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &img[1 + k]);
+    wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &light, nullptr);   // the graph's own vertex stage
+    wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &par,   nullptr);
+    vkUpdateDescriptorSets(m_device, n, w, 0, nullptr);
+    s.pipe = pipe;
+    return s;
+}
+
+// One masked part of a caster run, drawn at `clip` (vertex buffer 0 and the index buffer are bound). Leaves the material's
+// pipeline and set bound. False = not drawn: the rings are full.
+bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
+                                     const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
+{
+    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    uint32_t& cursor = m_matDrawCursor[m_currentFrame];
+    VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize off = 0; uint8_t* dst = nullptr;
+    if (cursor >= k_matMaxDraws / 2 || !allocInstances(run.size(), ibuf, off, dst)) return false;
+    const uint32_t at = static_cast<uint32_t>(cursor++ * k_matSlotStride);
+    const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
+        clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+    static_assert(sizeof(u) == 176, "U block must be std140 176 B");
+    std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + at, &u, sizeof(u));
+    uint8_t* const par = static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + at;
+    std::memcpy(par, s.params, sizeof(s.params));
+    if (!paramOverride.empty())
+        std::memcpy(par, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
+    RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipe);
+    const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { at, at, at };   // bindings 1, 3 and 9
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &s.set,
+                            HE::vkmat::kDynamicOffsetCount, dynOffsets);
+    vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &off);
+    vkCmdDrawIndexed(cmd, indexCount, run.size(), startIndex, 0, 0);
     return true;
 }
 
@@ -10883,6 +10983,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     GpuPassScope _passTimer(this, "Shadow");
     m_shadowRenderedThisFrame = false;
     m_localShadowLayerCount   = 0;
+    m_shadowMats.clear();
+    m_matFrameOpen = false;
     if (m_shadowPipeline == VK_NULL_HANDLE || m_shadowImage == VK_NULL_HANDLE) return;
     // A fresh array (first frame, or right after a resolution swap) sits in
     // UNDEFINED until the depth pass ran once — but the scene set already
@@ -11041,26 +11143,43 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
             vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
             const InstanceRun run = view.batches.run(b);
-            if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
-                    [&](const glm::mat4& model, glm::mat4* pair) {
-                        pair[0] = clip * model;
-                        pair[1] = model;
-                    }))
+            auto drawSolid = [&](uint32_t indexCount, uint32_t startIndex)
             {
-                static bool loggedOnce = false; // the runtime witness on Windows
-                if (!loggedOnce)
+                if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, indexCount, run,
+                        [&](const glm::mat4& model, glm::mat4* pair) {
+                            pair[0] = clip * model;
+                            pair[1] = model;
+                        }, startIndex))
                 {
-                    loggedOnce = true;
-                    HE_LOG_INFO(RHI, "VulkanRenderer: shadow pass instanced (first run: %u casters)", b.count);
+                    static bool loggedOnce = false; // the runtime witness on Windows
+                    if (!loggedOnce)
+                    {
+                        loggedOnce = true;
+                        HE_LOG_INFO(RHI, "VulkanRenderer: shadow pass instanced (first run: %u casters)", b.count);
+                    }
+                    return;
                 }
-                continue;
-            }
-            run.forEach([&](const glm::mat4& model)
+                run.forEach([&](const glm::mat4& model)
+                {
+                    PushConstants pc{ clip * model, model };
+                    vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+                });
+            };
+            const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+                ? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+            if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
+            for (const ShadowCaster::Part& part : caster->parts)
             {
-                PushConstants pc{ clip * model, model };
-                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-                vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
-            });
+                const uint32_t start = std::min(part.indexOffset, m.indexCount);
+                const uint32_t count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
+                if (!count) continue;
+                const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
+                if (mat && mat->pipe && drawMaskedDepth(cmd, *mat, caster->paramOverride, clip, run, count, start))
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+                else
+                    drawSolid(count, start);
+            }
         }
         // The skinned casters, whole mesh at once (depth needs no sections), with the scene's own skinned vertex shader:
         // the shadow has the pose that is drawn.
@@ -12231,6 +12350,36 @@ void VulkanRenderer::destroyMaterialTex(MaterialTexVk& mt)
     mt = MaterialTexVk{};
 }
 
+void VulkanRenderer::graphTextureSlots(const HE::UUID& materialId, VkImageView (&out)[HE::kMatMaxGraphTextures])
+{
+    // The slot list is snapshotted BEFORE any resolve: a resolve may load, and a load can move
+    // the material asset out from under a held pointer.
+    //
+    // A sampler2DArray slot (Texture Array Sample, Thema 158) needs a 2D_ARRAY view -- the white
+    // ARRAY view when empty -- or validation flags the view type at the draw.
+    HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+    std::string gPaths[HE::kMatMaxGraphTextures];
+    size_t nTex = 0;
+    uint32_t arrMask = 0;
+    std::fill(std::begin(out), std::end(out), m_whiteAlbedoView);
+    if (const MaterialAsset* ma = m_contentManager->getMaterial(materialId))
+    {
+        arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+        for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+            if ((arrMask >> i) & 1u) out[i] = m_whiteArrayView;
+        nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+            std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+        for (size_t i = 0; i < nTex; ++i)
+        {
+            if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+            if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+        }
+    }
+    for (size_t i = 0; i < nTex; ++i)
+        if (VkImageView v = resolveGraphTexture(gIds[i], gPaths[i], (arrMask >> i) & 1u))
+            out[i] = v;
+}
+
 bool VulkanRenderer::resolveMaterialOverride(const HE::UUID& materialId, const MaterialTexVk*& out)
 {
     out = nullptr;
@@ -12814,10 +12963,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     HE::MaterialShaderLibrary::Lighting frameMatLight{};
     if (m_matReady)
     {
-        vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-        m_matDrawCursor[m_currentFrame] = 0;
-        m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
-        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+        if (!m_matFrameOpen) resetMatFrame();   // the shadow pass's masked draws are in there already
+        m_matFrameOpen = false;
 
         HE::MaterialShaderLibrary::Lighting lit{};
         // Dominant directional (NOT the sky-dome sun/raw env colour — the
@@ -13234,39 +13381,10 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         if (resolveMaterialOverride(dc.materialAssetId, matOvr))
                             matTextured = (matOvr->set != VK_NULL_HANDLE);
 
-                        // heTexP0..3 = the graph's project textures (Texture Sample nodes),
-                        // the white default where a slot is empty or unloadable. The slot
-                        // list is snapshotted BEFORE any resolve: a resolve may load, and a
-                        // load can move the material asset out from under a held pointer —
-                        // which is also why `ma` below is fetched only AFTER this block.
-                        //
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) needs a
-                        // 2D_ARRAY view -- the white ARRAY view when empty -- or validation
-                        // flags the view type at the draw.
-                        VkImageView heTexP[HE::kMatMaxGraphTextures] = {
-                            m_whiteAlbedoView, m_whiteAlbedoView, m_whiteAlbedoView, m_whiteAlbedoView };
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            uint32_t arrMask = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                arrMask = HE::matGlslTextureArrayMask(ma0->customShaderFragGlsl);
-                                for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                    if ((arrMask >> i) & 1u) heTexP[i] = m_whiteArrayView;
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                if (VkImageView v = resolveGraphTexture(gIds[i], gPaths[i], (arrMask >> i) & 1u))
-                                    heTexP[i] = v;
-                        }
+                        // heTexP0..3 = the graph's project textures (Texture Sample nodes).
+                        // Resolving may load, which is why `ma` below is fetched only AFTER this.
+                        VkImageView heTexP[HE::kMatMaxGraphTextures];
+                        graphTextureSlots(dc.materialAssetId, heTexP);
                         // heLandscapeWeights (binding 14) = the object's landscape weightmap,
                         // PER DRAW like D3D11 t14 / GL unit 13 / Metal slot 13: it belongs to
                         // the terrain the chunk is part of, not to the material. Anything that
@@ -16011,7 +16129,8 @@ void VulkanRenderer::updateGiAccel()
     // with the diffuse GI off (D3D11/D3D12 gate the same way).
     if (!(m_giEnabled || m_giReflEnabled)) return;
 
-    if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+    m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+    if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
 
     // Before any instance reads an offset: a compaction moves the ranges.
     if (m_giBlas.compactIfWasteful())
@@ -16023,11 +16142,8 @@ void VulkanRenderer::updateGiAccel()
     std::vector<GIInstanceGpu> instances;
     instances.reserve(m_renderWorld.objects.size());
     // gi_refl.comp's own copy (m_giReflInstanceBuf), same order/index as
-    // `instances` — only built while reflections are on. Keeping the folded
-    // graph-material colour out of `instances` means gi_probe.comp's bounce
-    // colour never changes just because reflections got toggled (Thema 191
-    // step 11; `instances` alone feeds gi_shadow.comp/gi_probe.comp/the DXR
-    // InstanceId mapping, unchanged from before this feature existed).
+    // `instances` — only built while reflections are on. The two differ in
+    // baseColor: the probes' mean colour there, tint and landscape here.
     std::vector<GIInstanceGpu> reflInstances;
     if (m_giReflEnabled) reflInstances.reserve(m_renderWorld.objects.size());
     // Landscape table for gi_refl.comp: an entry (and its weightmap view) per terrain the extractor found, so a hit
@@ -16061,10 +16177,12 @@ void VulkanRenderer::updateGiAccel()
             m_giLandWeightView[lands.size()] = wm;
             lands.push_back(g);
         }
-        const int32_t tile = m_renderWorld.tileLandscapeIndex;
-        m_giGroundLand     = tile >= 0 ? landRemap[static_cast<size_t>(tile)] : -1;
-        m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
     }
+    const int32_t tile     = m_renderWorld.tileLandscapeIndex;
+    const bool    tileLand = tile >= 0 && static_cast<size_t>(tile) < m_renderWorld.landscapes.size();
+    m_giGroundLand     = tileLand ? landRemap[static_cast<size_t>(tile)] : -1;
+    m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
+    m_giGroundAlbedo   = m_giSurfaces.groundAlbedo(m_giGroundMaterial, tileLand ? &m_renderWorld.landscapes[static_cast<size_t>(tile)] : nullptr);
     auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
     {
         if (const GIBlasRange* r = m_giBlas.find(id)) return *r;
@@ -16100,39 +16218,47 @@ void VulkanRenderer::updateGiAccel()
     const GiHeightfield* gHf = (s_hfOn && m_renderWorld.heightfields.size() == 1) ? &m_renderWorld.heightfields[0] : nullptr;
     m_giHfActive = gHf && ensureGiHeightfield(*gHf);
     std::vector<GIInstanceGpu> shadowInstances;   // the software shadow kernel's list (shadowFilter)
-    for (const RenderObject& obj : m_renderWorld.objects)
+    std::vector<HE::AABB>      boxes, shadowBoxes;   // the world boxes of the two lists
+    std::vector<HE::AABB>      reflBoxes;            // of the mirror-only objects
+    // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+    auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
     {
         // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-        if (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj))) continue;
+        if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
         // Default-cube fallback — an entity without a resolvable mesh asset
         // RENDERS as the default cube (draw-loop fallback), so it must occlude
         // as one too, or plain cube entities cast no GI shadow at all.
         HE::UUID    effectiveId = obj.meshAssetId;
         GIBlasRange range       = resolveRange(effectiveId);
-        if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-        if (!range.valid) continue;
+        if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+        if (!range.valid) return;
         GIInstanceGpu inst;
         inst.invTransform = glm::inverse(obj.transform);
-        inst.baseColor    = glm::vec4(obj.baseColor, 1.0f);
-        inst.nodeOffset   = range.nodeOffset;
+        inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
+        inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
+        inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
-        if (shadowFilter.keeps(obj)) shadowInstances.push_back(inst);
-        if (!casterFilter.keeps(obj)) continue;
-        instances.push_back(inst);
+        const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+        inst.mirrorOnly = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
+        if (mirrorOnly) reflBoxes.push_back(box);
+        else
+        {
+            if (shadowFilter.keeps(obj)) { shadowInstances.push_back(inst); shadowBoxes.push_back(box); }
+            if (!casterFilter.keeps(obj)) return;
+            instances.push_back(inst);
+            boxes.push_back(box);
+        }
         if (m_giReflEnabled)
         {
-            // The object's materials with their textures (HE::GiSurfaceTable).
-            // Written into reflInstances only (gi_refl.comp's own buffer) —
-            // `instances` above keeps obj.baseColor regardless, so the GI-only
-            // image really does stay exactly what it was. Roughness and
-            // metallic of the HIT are not read: gi_refl.comp traces one segment
-            // and has no bounce loop (matches D3D11/D3D12/GL).
+            // A mirror reads the object's materials with their textures, so its
+            // copy carries the tint and the landscape instead of the mean colour.
+            // Roughness and metallic of the HIT are not read: gi_refl.comp traces
+            // one segment and has no bounce loop (matches D3D11/D3D12/GL).
             GIInstanceGpu reflInst = inst;
             // .a carries the landscape table index + 1 (0 = none); gi_refl.comp never reads it as an alpha.
             const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                      ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
             reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
-            reflInst.materials  = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
             reflInstances.push_back(reflInst);
         }
         if (logInst)
@@ -16147,6 +16273,7 @@ void VulkanRenderer::updateGiAccel()
             const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
             if (!hb.valid)
             {
+                if (mirrorOnly) return;
                 hwAll = false; // incomplete TLAS would misalign InstanceId ↔ giInsts
                 m_giHwInstancesCpu.clear();
             }
@@ -16158,19 +16285,37 @@ void VulkanRenderer::updateGiAccel()
                 for (int r = 0; r < 3; ++r)
                     for (int c = 0; c < 4; ++c)
                         vi.transform.matrix[r][c] = m[c][r];
-                vi.instanceCustomIndex = static_cast<uint32_t>(instances.size() - 1);
-                vi.mask                = 0xFF;
+                vi.instanceCustomIndex = static_cast<uint32_t>((mirrorOnly ? reflInstances : instances).size() - 1);
+                vi.mask                = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
                 vi.instanceShaderBindingTableRecordOffset = 0;
-                // Opaque (SW kernels have no any-hit shading) + no facing cull
-                // (SW Möller-Trumbore is two-sided).
-                vi.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+                // Opaque, unless a material has holes: then the kernels are asked
+                // for each of its triangles. No facing cull (SW Möller-Trumbore is
+                // two-sided).
+                vi.flags = (inst.materials < 0 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
+                                               : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                            VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
                 vi.accelerationStructureReference = hb.address;
                 m_giHwInstancesCpu.push_back(vi);
             }
         }
-    }
+    };
+    for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
+    if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+    m_giReflInstanceCount = static_cast<int>(reflInstances.size());
     if (instances.empty()) return;
+    // The software kernels' tree over the instances, behind them in each list.
+    const size_t instanceCount = instances.size(), shadowCount = shadowInstances.size();
+    const std::vector<HE::GiInstanceTreeNode>& tree = m_giInstanceTree.build(boxes);
+    HE::appendGiInstanceTree(instances, tree);
+    // With mirror-only objects the reflections need a tree of their own, and not when the hardware kernel answers them.
+    m_giReflTreeOk = m_giReflEnabled && (reflBoxes.empty() || !(hwAll && m_giReflHwPipe));
+    if (m_giReflTreeOk && reflBoxes.empty()) HE::appendGiInstanceTree(reflInstances, tree);
+    else if (m_giReflTreeOk)
+    {
+        reflBoxes.insert(reflBoxes.begin(), boxes.begin(), boxes.end());
+        HE::appendGiInstanceTree(reflInstances, m_giReflTree.build(reflBoxes));
+    }
+    if (shadowCount != instanceCount) HE::appendGiInstanceTree(shadowInstances, m_giShadowTree.build(shadowBoxes));
 
     if (m_giBlas.dirty() && !m_giBlas.nodes().empty())
     {
@@ -16201,16 +16346,16 @@ void VulkanRenderer::updateGiAccel()
     if (!uploadGiBuffer(m_giInstanceBuf[m_currentFrame], instances.data(),
                         instances.size() * sizeof(GIInstanceGpu)))
         return;
-    m_giShadowSep = shadowInstances.size() != instances.size();
+    m_giShadowSep = shadowCount != instanceCount;
     if (m_giShadowSep)
     {
         const GIInstanceGpu dummy{};   // never size 0
-        m_giShadowInstanceCount = static_cast<int>(shadowInstances.size());
+        m_giShadowInstanceCount = static_cast<int>(shadowCount);
         if (!uploadGiBuffer(m_giShadowInstanceBuf[m_currentFrame], shadowInstances.empty() ? &dummy : shadowInstances.data(),
                             std::max<size_t>(shadowInstances.size(), 1) * sizeof(GIInstanceGpu)))
             { m_giShadowSep = false; m_giHfActive = false; }
     }
-    m_giInstanceCount = static_cast<int>(instances.size());
+    m_giInstanceCount = static_cast<int>(instanceCount);
     if (!m_giShadowSep) m_giShadowInstanceCount = m_giInstanceCount;
     meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
     // gi_refl.comp's own ring, same slot convention — only kept current while
@@ -16224,9 +16369,10 @@ void VulkanRenderer::updateGiAccel()
         const GILandGpu dummy{};
         uploadGiBuffer(m_giLandBuf[m_currentFrame], lands.empty() ? &dummy : lands.data(),
                        std::max<size_t>(lands.size(), 1) * sizeof(GILandGpu));
-        const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
-        uploadGiBuffer(m_giMatBuf[m_currentFrame], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu));
     }
+    const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
+    if (!uploadGiBuffer(m_giMatBuf[m_currentFrame], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu)))
+    { m_giInstanceCount = 0; return; }
 
     // HW path: upload this frame's TLAS instance array (host-visible ring slot,
     // device-address usage for the AS build input). Failure just means SW
@@ -16612,7 +16758,7 @@ bool VulkanRenderer::buildGiTlas(VkCommandBuffer cmd)
             VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
         aci.buffer = t.buffer.buf;
         aci.offset = 0;
-        aci.size   = sizes.accelerationStructureSize;
+        aci.size   = t.buffer.size;   // the whole buffer (a size class): the test above asks the BUFFER whether a grown scene still fits
         aci.type   = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
         if (m_pfnCreateAS(m_device, &aci, nullptr, &t.as) != VK_SUCCESS)
         {
@@ -16656,15 +16802,16 @@ struct GiShadowUBOData
     glm::vec4 hfParams;         // x = 1/sizeX, y = 1/sizeZ, z = res-1, w = enabled
     glm::vec4 hfParams2;        // x = top mip level, y = max height, w = max march steps
 };
-static_assert(sizeof(GiShadowUBOData) == 13 * 16, "must match gi_shadow.comp's GiShadowUBO (the HW kernel declares only the first 7 rows)");
+static_assert(sizeof(GiShadowUBOData) == 13 * 16, "must match gi_shadow.comp's GiShadowUBO");
 struct GiTemporalUBOData { glm::mat4 prevViewProj; glm::mat4 curViewProj; glm::vec4 blend; };
 static_assert(sizeof(GiTemporalUBOData) == 2 * 64 + 16, "must match gi_temporal.frag's GiTemporalUBO");
 struct GiProbeUBOData
 {
     glm::vec4 gridOrigin, gridCounts, rayParams, sunDirRadius, sunColor, skyAmbient;
     glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
+    HE::GiReflGround ground;
 };
-static_assert(sizeof(GiProbeUBOData) == (6 + 24) * 16, "must match gi_probe.comp's GiProbeUBO");
+static_assert(sizeof(GiProbeUBOData) == (6 + 24 + 7) * 16, "must match gi_probe.comp's GiProbeUBO");
 struct GiReflUBOData
 {
     glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
@@ -16721,7 +16868,8 @@ void VulkanRenderer::createGiPipelines()
     };
 
     // gi_shadow.comp: 0-2 SSBOs, 3-4 samplers (gPos/gNorm), 5 storage image,
-    // 6 UBO, 8 local-mask storage image (7 reserved for the HW variant's TLAS).
+    // 6 UBO, 8 local-mask storage image (7 reserved for the HW variant's TLAS),
+    // 9-11 what gi_scene.glsl reads: ground heights, materials, their tiles.
     bool ok = makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
@@ -16732,8 +16880,10 @@ void VulkanRenderer::createGiPipelines()
         bindOf(6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
     }, m_giShadowDSL);
-    // gi_probe.comp: 0-2 SSBOs, 3-4 storage images, 5 UBO.
+    // gi_probe.comp: 0-2 SSBOs, 3-4 storage images, 5 UBO, 9-11 as above.
     ok = ok && makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
@@ -16741,6 +16891,9 @@ void VulkanRenderer::createGiPipelines()
         bindOf(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,  VK_SHADER_STAGE_COMPUTE_BIT, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
     }, m_giProbeDSL);
     // gi_temporal.frag (blur reuses the layout; unused bindings hold valid views):
     // 0-2 samplers, 3 UBO.
@@ -17001,8 +17154,8 @@ void VulkanRenderer::createGiPipelines()
     {
         // Per frame: shadow, probe, temporal and one a-trous set per iteration.
         VkDescriptorPoolSize ps[4] = {
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 6 },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 11 }, // shadow 2, temporal 3, a-trous 2x3
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 8 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 15 }, // shadow 4, probe 2, temporal 3, a-trous 2x3
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          k_maxFramesInFlight * 4 }, // shadow raw+local, probe irr+vis
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         k_maxFramesInFlight * 5 },
         };
@@ -17075,7 +17228,7 @@ void VulkanRenderer::createGiHwPipelines()
         slci.pBindings    = binds.data();
         return vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &out) == VK_SUCCESS;
     };
-    // gi_shadow_hw.comp: SW bindings 0-6 + TLAS at 7 + local mask at 8.
+    // gi_shadow_hw.comp: the SW bindings + TLAS at 7.
     bool ok = makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -17087,8 +17240,10 @@ void VulkanRenderer::createGiHwPipelines()
         bindOf(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
         bindOf(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &m_giPointSampler),   // uHf: the tile landscape's height clipmap
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
     }, m_giShadowHwDSL);
-    // gi_probe_hw.comp: SW bindings 0-5 + TLAS at 7 (6 intentionally unused).
+    // gi_probe_hw.comp: the SW bindings + TLAS at 7 (6 intentionally unused).
     ok = ok && makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -17097,6 +17252,9 @@ void VulkanRenderer::createGiHwPipelines()
         bindOf(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         bindOf(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
         bindOf(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+        bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
     }, m_giProbeHwDSL);
     if (!ok) { fail("GI HW descriptor layouts failed"); return; }
 
@@ -17137,8 +17295,8 @@ void VulkanRenderer::createGiHwPipelines()
     // Own pool: the SW pool has no ACCELERATION_STRUCTURE_KHR budget.
     {
         VkDescriptorPoolSize ps[5] = {
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 6 },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 3 }, // shadow gPos + gNorm + the height clipmap
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 8 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 6 }, // shadow gPos + gNorm, both: heights + tiles
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              k_maxFramesInFlight * 4 }, // shadow raw+local, probe irr+vis
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             k_maxFramesInFlight * 2 },
             { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, k_maxFramesInFlight * 2 },
@@ -17499,7 +17657,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 
     updateGiAccel();
     flushGiHwBlasBuilds(cmd);   // BLAS created above get built in this frame's command buffer
-    if (m_giInstanceCount == 0) return;
+    if (m_giInstanceCount == 0 || !updateGiTiles()) return;
 
     // HW ray tracing: record this frame's TLAS build (+ build→compute barrier)
     // up front. false → software kernels this frame (BVH SSBOs are in place).
@@ -17561,6 +17719,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     if (!uploadGiBuffer(m_giTemporalUBO[fi], &tempUbo, sizeof(tempUbo),
                         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return;
 
+    const GiHeightfield* groundHf = m_giHfActive && m_giHfView ? HE::reflectedGround(m_renderWorld.heightfields) : nullptr;
     const bool probesActive = m_giProbeGridBuilt && m_giIrrAtlas.img && m_giVisAtlas.img;
     const int  probeBudget  = probesActive
         ? std::min(m_giProbeBudgetPerFrame > 0 ? m_giProbeBudgetPerFrame : 1, m_giProbeCount) : 0;
@@ -17583,6 +17742,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         // .w stays Vulkan-specific plumbing (BLAS instance count for the RT path),
         // not part of the shared packing.
         pu.sunColor     = glm::vec4(lightColorIntensity, float(m_giInstanceCount));
+        if (groundHf) pu.ground = HE::giReflGround(*groundHf, m_giHfTopLevel, m_giHfMaxH, glm::vec4(m_giGroundAlbedo, 0.0f));
         if (!uploadGiBuffer(m_giProbeUBO[fi], &pu, sizeof(pu),
                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return;
     }
@@ -17641,6 +17801,11 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         // Binding 9, on both kernels' layouts; off, any valid float view fills it (never fetched).
         VkDescriptorImageInfo hfSI{ VK_NULL_HANDLE, hfOn ? m_giHfView : m_giGBufPos.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         wImg(shadowSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hfSI);
+        // Bindings 10 and 11: the materials and their tiles, for the holes in Masked ones.
+        VkDescriptorBufferInfo matBI  { m_giMatBuf[fi].buf, 0, VK_WHOLE_SIZE };
+        VkDescriptorImageInfo  tilesII{ m_albedoSampler, m_giTiles.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // trilinear + repeat
+        wBuf(shadowSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &matBI);
+        wImg(shadowSet, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tilesII);
         // Temporal set: gPos, raw (GENERAL), history[prev], UBO.
         VkDescriptorImageInfo rawSamp{ VK_NULL_HANDLE, m_giRaw.view, VK_IMAGE_LAYOUT_GENERAL };
         VkDescriptorImageInfo histBI { VK_NULL_HANDLE, m_giHist[prevIdx].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -17664,6 +17829,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         VkDescriptorBufferInfo pUboBI{ m_giProbeUBO[fi].buf, 0, sizeof(GiProbeUBOData) };
         VkDescriptorImageInfo  irrSI { VK_NULL_HANDLE, m_giIrrAtlas.view, VK_IMAGE_LAYOUT_GENERAL };
         VkDescriptorImageInfo  visSI { VK_NULL_HANDLE, m_giVisAtlas.view, VK_IMAGE_LAYOUT_GENERAL };
+        VkDescriptorImageInfo  groundSI{ VK_NULL_HANDLE, groundHf ? m_giHfView : m_giGBufPos.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         if (probesActive)
         {
             wBuf(probeSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &nodesBI);
@@ -17673,6 +17839,9 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             wImg(probeSet, 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &visSI);
             wBuf(probeSet, 5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &pUboBI);
             if (useHw) wTlas(probeSet, 7);
+            wImg(probeSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &groundSI);
+            wBuf(probeSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &matBI);
+            wImg(probeSet, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tilesII);
         }
         vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
@@ -18422,14 +18591,7 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
     cb.ambient    = glm::vec4(m_renderWorld.ambient, 0.0f);
     cb.gridOrigin = glm::vec4(m_giGridOrigin, m_giProbeSpacing);
     cb.gridCounts = glm::vec4(glm::vec3(m_giGridCounts), static_cast<float>(m_giProbesPerRow));
-    // The ray-query kernel pays next to nothing for a long ray (GIRefl 0.02 ms at 200, 1500 and 4000 m on the RTX 4070),
-    // and the 200 m the software kernels need to stay cheap cut a hill 300 m away in half in a lake's mirror and left
-    // the far shore and horizon out of every water reflection: what lies past the limit fell back to the sky cube,
-    // which has no terrain in it. So the HW kernel traces at least kGiHwReflMinDistance; the confidence fade
-    // (0.75..1 of the distance) then happens far out, over the sky.
-    constexpr float kGiHwReflMinDistance = 4000.0f;
-    const float reflDistance = hwRefl ? std::max(m_giReflMaxDistance, kGiHwReflMinDistance) : m_giReflMaxDistance;
-    cb.reflParams = glm::vec4(reflDistance, m_giReflMaxRoughness, m_giIndirectIntensity,
+    cb.reflParams = glm::vec4(HE::giReflRange(m_giReflMaxDistance, hwRefl), m_giReflMaxRoughness, m_giIndirectIntensity,
                               irrValid ? 1.0f : 0.0f);
     cb.frame      = glm::vec4(m_giReflFrameSeed, static_cast<float>(m_giReflW),
                               static_cast<float>(m_giReflH), tier.rays > 1 ? 1.0f : 0.0f);
@@ -18438,11 +18600,12 @@ bool VulkanRenderer::runGiReflections(VkCommandBuffer cmd, bool probesValid, boo
     // (giRvtAlbedo's footprint). Mirrors MetalRenderer::EncodeGIReflections's rp.rvt.x.
     const float radiansPerPixel = 2.0f / (std::max(std::abs(m_renderWorld.camera.projection[1][1]), 1e-4f)
                                            * static_cast<float>(std::max(outputHeight, 1)));
-    cb.rays       = glm::vec4(static_cast<float>(tier.rays), static_cast<float>(m_giInstanceCount),
+    cb.rays       = glm::vec4(static_cast<float>(tier.rays), hwRefl || m_giReflTreeOk ? static_cast<float>(m_giReflInstanceCount) : 0.0f,
                               m_skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
     // The tile landscape's ground: no mesh, marched in its height clipmap (updateGiAccel uploaded it).
     const GiHeightfield* groundHf = m_giHfActive && m_giHfView ? HE::reflectedGround(m_renderWorld.heightfields) : nullptr;
-    if (groundHf) cb.ground = HE::giReflGround(*groundHf, m_giHfTopLevel, m_giHfMaxH, m_giGroundLand, m_giGroundMaterial);
+    if (groundHf) cb.ground = HE::giReflGround(*groundHf, m_giHfTopLevel, m_giHfMaxH,
+                                                      glm::vec4(float(m_giGroundLand + 1), float(m_giGroundMaterial), 0.0f, 0.0f));
     if (!uploadGiBuffer(m_giReflUBO[fi], &cb, sizeof(cb), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return false;
 
     {
@@ -21655,13 +21818,7 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
         if (!matFrameReady)
         {
             matFrameReady = true;
-            if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1)
-            {
-                vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-                m_matDrawCursor[m_currentFrame] = 0;
-                m_matSetCache[m_currentFrame].clear();
-                m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
-            }
+            if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1) resetMatFrame();
             HE::MaterialShaderLibrary::Lighting lit{};
             glm::vec3 sd, sc;
             m_renderWorld.dominantDirectionalLight(sd, sc);

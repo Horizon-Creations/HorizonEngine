@@ -22,7 +22,6 @@
 #include <HorizonRendering/CloudDeck.h>      // which transparent draws lie behind the 3D cloud deck
 #include <HorizonRendering/SkyShaderSource.h> // kSkyFS + kSkyFuncGLSL, shared with Vulkan/D3D
 #include <HorizonRendering/LightPacking.h>   // shared GPU light packing
-#include <HorizonRendering/GiInstanceSurface.h> // shared flat surface for a probe ray's hit
 #include <HorizonRendering/MaterialScalars.h>   // resolveMetallicRoughness: how rough a graph material is
 #include <HorizonRendering/WeatherParticleSeed.h> // shared rain/snow pool seeding
 #include <HorizonRendering/WorldPreviewGrid.h>    // shared world-preview ground + grid
@@ -224,8 +223,11 @@ const int GI_PROBE_OCT = 8; // must match OpenGLRenderer::kGIProbeOctSize
 // backface × Chebyshev visibility. Direct port of Metal's
 // sampleDDGIIrradiance (same v1 notes: raw per-direction radiance, not
 // cosine-preintegrated).
-vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
+// `spec` = the field along the reflected ray R: rgb = radiance, a = open sky
+// (twin of heGIIrradianceAt / heGIOccludedSky in MaterialShaderLibrary.cpp).
+vec3 sampleDDGIIrradiance(vec3 P, vec3 N, vec3 R, out vec4 spec)
 {
+	spec = vec4(0.0, 0.0, 0.0, 1.0);
 	int gx = int(uGIGridCounts.x), gy = int(uGIGridCounts.y), gz = int(uGIGridCounts.z);
 	if (gx <= 0 || gy <= 0 || gz <= 0) return vec3(0.0);
 	int probesPerRow = max(1, int(uGIGridCounts.w));
@@ -237,6 +239,8 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
 	vec3 base      = floor(gridSpace);
 	vec3 fracP     = gridSpace - base;
 
+	float missDist  = length(vec3(float(gx), float(gy), float(gz)) * spacing) + spacing; // what a probe ray stores that hit nothing
+	vec4  sumSpec   = vec4(0.0);
 	vec3  sumColor  = vec3(0.0);
 	float sumWeight = 0.0;
 	for (int i = 0; i < 8; ++i)
@@ -278,7 +282,11 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
 		vec2 irrUV = (tileOrigin + (giOctEncode(N) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
 		sumColor  += texture(uGIIrr, irrUV).rgb * weight;
 		sumWeight += weight;
+		vec2 specUV = (tileOrigin + (giOctEncode(R) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
+		sumSpec += vec4(texture(uGIIrr, specUV).rgb,
+		                smoothstep(0.5, 0.95, texture(uGIVis, specUV).r / missDist)) * weight;
 	}
+	if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
 	return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -576,7 +584,9 @@ void main()
 	float NdV = clamp(dot(N, V), 0.0, 1.0);
 	vec3 fresnelSpec = specColor
 		+ (max(vec3(1.0 - wRough), specColor) - specColor) * pow(1.0 - NdV, 5.0);
-	vec3 envSpec = texture(uSkyEnv, Rrough).rgb;
+	vec4 giSpec  = vec4(0.0, 0.0, 0.0, 1.0);
+	vec3 giIrr   = (uGIEnabled == 1) ? sampleDDGIIrradiance(vWorldPos, N, Rrough, giSpec) : vec3(0.0);
+	vec3 envSpec = mix(texture(uSkyEnv, Rrough).rgb, giSpec.rgb * uGIIntensity, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, wRough));
 	// FORWARD reflection cascade (sky → ray-traced GI reflections → SSR). SYNC:
 	// this is the heLitP twin in MaterialShaderLibrary.cpp — a graph material
 	// next to a built-in one must mix the sources identically and in the SAME
@@ -611,7 +621,7 @@ void main()
 	// only actual lights and go dark under full overcast/night). Specular IBL
 	// (ambSpec) is kept either way — the GI slice is diffuse-only.
 	vec3 result = (uGIEnabled == 1)
-		? sampleDDGIIrradiance(vWorldPos, N) * diffuseColor * uGIIntensity
+		? giIrr * diffuseColor * uGIIntensity
 		      + ambSpec * (1.0 - 0.6 * wRough) + uAmbient * diffuseColor
 		: ambient * ao + uAmbient * diffuseColor;
 
@@ -1873,7 +1883,7 @@ void main()
 static const char* kGiTraversalGLSL = R"GLSL(
 struct GiNode { vec4 d0; vec4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
 struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
-// baseColor = the flat surface a probe ray bounces (HE::giInstanceSurface, a = metallic);
+// baseColor = the mean colour a probe ray bounces (HE::GiSurfaceTable::meanAlbedo);
 // a reflection reads `tint` (the object's own) and its run in giMats, offsets.w = first |
 // count << 24 (HE::GiSurfaceTable). Mirrors OpenGLRenderer::GIInstanceGpu; 112 bytes, std430.
 struct GiInst { mat4 invTransform; vec4 baseColor; vec4 tint; ivec4 offsets; }; // offsets.x = nodeOffset, .y = triOffset, .z = landscape index (-1 = none)
@@ -1890,6 +1900,62 @@ uniform int uGiInstanceCount;
 uniform int uGiLandCount;              // 0 = no painted terrain in this scene
 uniform float uRays;                   // rays per pixel (quality tier)
 uniform sampler2D uLandWeights[4];     // one per landscape, in giLands order
+// What a hit shows: the materials of the ray tracing scene and their textures (HE::GiMaterialGpu and
+// HE::GiSurfaceTable, GiSurfaceTable.h). A colour = tile(uv * xf.xy + xf.zw)[channel] * mul + add.
+struct GiMat { vec4 base; vec4 baseUv; vec4 baseAdd; vec4 emis; vec4 emisUv; vec4 emisAdd; vec4 mask; vec4 maskUv; vec4 misc; };
+layout(std430, binding = 4) readonly buffer GiMats { GiMat giMats[]; };
+uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + repeat, one layer per texture
+// The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
+vec3 gRayO = vec3(0.0), gRayD = vec3(0.0);
+vec2 gPixel = vec2(0.0);
+
+// Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
+// UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes. Mirrors the
+// HLSL, Vulkan and Metal kernels line for line.
+struct GiHitUv { int mat; vec2 uv; float uvArea; };
+GiHitUv giHitUv(int inst, int tri, vec3 hitPos)
+{
+	GiTri t = giTris[tri];
+	mat3  toObj = mat3(giInsts[inst].invTransform);
+	uvec3 w  = uvec3(floatBitsToUint(t.v0.w), floatBitsToUint(t.v1.w), floatBitsToUint(t.v2.w));
+	vec2  a  = vec2(float(w.x >> 16u), float(w.x & 0x3FFFu)) / 16383.0;
+	vec2  b  = vec2(float(w.y >> 16u), float(w.y & 0x3FFFu)) / 16383.0;
+	vec2  c  = vec2(float(w.z >> 16u), float(w.z & 0x3FFFu)) / 16383.0;
+	int slot = int(((w.x >> 14u) & 3u) | (((w.y >> 14u) & 3u) << 2u) | (((w.z >> 14u) & 3u) << 4u));
+	vec3  e1 = t.v1.xyz - t.v0.xyz, e2 = t.v2.xyz - t.v0.xyz;
+	vec3  n  = cross(e1, e2);
+	vec3  p  = (giInsts[inst].invTransform * vec4(hitPos, 1.0)).xyz - t.v0.xyz;
+	float nn = max(dot(n, n), 1e-20);
+	float u  = dot(cross(p, e2), n) / nn;
+	float v  = dot(cross(e1, p), n) / nn;
+	GiHitUv h;
+	int run  = giInsts[inst].offsets.w;
+	h.mat    = (run & 0xFFFFFF) + min(slot, max(((run >> 24) & 127) - 1, 0));
+	h.uv     = a + (b - a) * u + (c - a) * v;
+	float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20); // the triangle in world space, twice
+	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
+	return h;
+}
+
+// One texture of a material at that place. `code` = channel (0 rgb, 1..4 one lane) + 8 for the mean; `footprint` =
+// metres the reflected pixel covers there.
+vec4 giTile(float layer, vec4 xf, float code, GiHitUv h, float footprint)
+{
+	int   ch  = int(code + 0.5);
+	float lod = (ch >= 8) ? 8.0
+	          : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
+	vec4  s   = textureLod(uGiTiles, vec3(h.uv * xf.xy + xf.zw, layer), lod);
+	ch = ch & 7;
+	return (ch == 0) ? s : (ch == 1) ? s.xxxx : (ch == 2) ? s.yyyy : (ch == 3) ? s.zzzz : s.wwww;
+}
+
+// Has the material a hole where the traced ray meets this triangle: Masked and below its cutoff (leaves on cards)?
+bool giHoleAt(int inst, int tri, float t)
+{
+	GiHitUv h = giHitUv(inst, tri, gRayO + gRayD * t);
+	GiMat   m = giMats[h.mat];
+	return m.mask.z > 0.0 && giTile(m.mask.w, m.maskUv, m.misc.x, h, gPixel.y + gPixel.x * t).x * m.mask.x + m.mask.y < m.mask.z;
+}
 
 // Möller-Trumbore, both faces — mirrors GiBvh.cpp's triHit().
 bool giTriHit(GiTri tri, vec3 o, vec3 d, float tMin, float tMax, out float tOut)
@@ -1914,11 +1980,14 @@ bool giTriHit(GiTri tri, vec3 o, vec3 d, float tMin, float tMax, out float tOut)
 }
 
 // BLAS traversal (one instance), object-space ray. anyHit: first accepted hit
-// wins. Mirrors GiBvh.cpp's giBvhIntersect() — same stack bound.
-bool giBlasHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
-               bool anyHit, out float tOut)
+// wins. Mirrors GiBvh.cpp's giBvhIntersect() — same stack bound. `triOut` = the triangle in giTris.
+bool giBlasHit(int inst, vec3 o, vec3 d, float tMin, float tMax,
+               bool anyHit, out float tOut, out int triOut)
 {
-	tOut = tMax;
+	int  nodeOfs = giInsts[inst].offsets.x, triOfs = giInsts[inst].offsets.y;
+	bool holes   = giInsts[inst].offsets.w < 0;
+	tOut   = tMax;
+	triOut = -1;
 	vec3 invD = 1.0 / d;
 	int stack[64];
 	int sp = 0;
@@ -1941,10 +2010,12 @@ bool giBlasHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
 		{
 			for (int i = 0; i < triCount; ++i)
 			{
+				int   ti = triOfs + leftFirst + i;
 				float t;
-				if (giTriHit(giTris[triOfs + leftFirst + i], o, d, tMin, best, t))
+				// A hole is no hit: asked here, a forest of leaf cards is one walk and not one per card.
+				if (giTriHit(giTris[ti], o, d, tMin, best, t) && (!holes || !giHoleAt(inst, ti, t)))
 				{
-					hit = true; best = t; tOut = t;
+					hit = true; best = t; tOut = t; triOut = ti;
 					if (anyHit) return true;
 				}
 			}
@@ -1958,50 +2029,85 @@ bool giBlasHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
 	return hit;
 }
 
-// TLAS analogue: linear instance loop (v1 — instance counts here are small;
-// a top-level BVH is a documented perf follow-up). World-space ray in/out.
+// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
+// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
+// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
+int giTreeHit(int node, vec3 o, vec3 invD, float tMin, float tMax, out ivec2 next)
+{
+	mat4  b = giInsts[node].invTransform;   // columns: min 0, max 0, min 1, max 1
+	ivec2 c = giInsts[node].offsets.xy;
+	vec3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
+	vec3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
+	vec3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
+	float na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
+	float nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
+	bool hitA = na <= fa, hitB = nb <= fb;
+	next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
+	return (hitA ? 1 : 0) + (hitB ? 1 : 0);
+}
+
+// World-space ray in/out.
 bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 {
-	for (int i = 0; i < uGiInstanceCount; ++i)
+	gRayO = o; gRayD = d;
+	vec3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (uGiInstanceCount > 0) todo[n++] = uGiInstanceCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			ivec2 next;
+			int hits = giTreeHit(i, o, invD, tMin, tMax, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
+		if (giInsts[i].tint.w <= 0.0) continue;   // seen in mirrors only, shades nothing (HE::GiMirrorObjects)
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
-		float t;
-		if (giBlasHit(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, tMax, true, t))
+		float t; int tri;
+		if (giBlasHit(i, oL, dL, tMin, tMax, true, t, tri))
 			return true;
 	}
 	return false;
 }
 
-// Closest hit across all instances; returns instance index (-1 = miss).
-int giSceneClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut)
+// Closest hit across all instances: the instance (-1 = miss) and the triangle in giTris.
+int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
 {
+	gRayO = o; gRayD = d;
 	int   bestInst = -1;
 	float best     = tMax;
-	for (int i = 0; i < uGiInstanceCount; ++i)
+	triOut = -1;
+	vec3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (uGiInstanceCount > 0) todo[n++] = uGiInstanceCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			ivec2 next;
+			int hits = giTreeHit(i, o, invD, tMin, best, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
-		float t;
-		if (giBlasHit(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, false, t))
+		float t; int tri;
+		if (giBlasHit(i, oL, dL, tMin, best, false, t, tri))
 		{
-			best = t; bestInst = i;
+			best = t; bestInst = i; triOut = tri;
 		}
 	}
 	tOut = best;
 	return bestInst;
 }
-
-// ── Closest hit WITH the triangle index ──────────────────────────────────────
-// Same traversal as giBlasHit/giSceneClosestHit, but it also reports which
-// triangle of giTris[] was hit, so the caller can build a real geometric normal
-// instead of the `-rayDir` stand-in the probe kernel uses. Reflections need it:
-// with `-rayDir` a reflected surface is lit as if it always faced the ray, and a
-// mirror shows a flat-shaded ghost of the scene rather than the scene.
-// The probe/shadow kernels deliberately keep calling the cheaper pair above —
-// their hit shading is low-frequency and the extra register pressure is not
-// worth it (docs/gi-reflections-plan.md P4/P5).
-// (giBlasHitTri / giSceneClosestHitTri live in kGiReflCS: they ask its materials for holes.)
 
 // World-space geometric normal of triangle `tri` on instance `inst`, facing
 // AGAINST the incoming ray. The BVH triangles are OBJECT space, so the normal
@@ -2010,6 +2116,7 @@ int giSceneClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut)
 // Trumbore is two-sided here, so back faces have to be flipped explicitly.)
 vec3 giHitNormal(int inst, int tri, vec3 rayDir)
 {
+	if (giInsts[inst].tint.w < 0.0) return vec3(0.0, 1.0, 0.0);   // foliage is lit like the ground it stands on, not blade by blade
 	GiTri t = giTris[tri];
 	vec3 nL = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
 	vec3 nW = transpose(mat3(giInsts[inst].invTransform)) * nL;
@@ -2020,16 +2127,16 @@ vec3 giHitNormal(int inst, int tri, vec3 rayDir)
 }
 )GLSL";
 
-// Shadow-ray kernel: 1 cone-jittered ray/pixel toward the dominant directional
-// light (giDominantDirectionalLight pick — Metal lesson 5e45643: NEVER the
-// sky-dome sun). Same hash/cone/bias constants as Metal's giShadowRay.
-// GI sun/local-light occlusion against a landscape's HEIGHT FIELD instead of its chunk meshes (shadow kernel only;
-// inserted between kGiTraversalGLSL and kGiShadowCS). Mirrors kGiHeightfieldHLSL (D3D_Shared/HlslSources.h): the field is
+// The ground as a HEIGHT FIELD (inserted between kGiTraversalGLSL and each GI kernel): the tile landscape has no mesh,
+// and the shadow rays also meet a TerrainComponent here instead of in its chunk meshes. Mirrors kGiHeightfieldHLSL
+// (D3D_Shared/HlslSources.h): the field is
 // an R32F texture whose mips are a conservative max pyramid (GiHeightfield.h). uHfParams.w == 0 = off.
 static const char* kGiHeightfieldGLSL = R"GLSL(
 uniform mat4      uHfWorldToLocal;
 uniform vec4      uHfParams;    // x = 1/sizeX, y = 1/sizeZ, z = res-1, w = enabled
 uniform vec4      uHfParams2;   // x = top mip level, y = max height, w = max march steps
+uniform vec4      uGround;      // the tile landscape. Reflections: x = its entry in giLands + 1 (0 = not an auto landscape),
+                                // y = its material in giMats; probes: rgb = its mean colour
 uniform sampler2D uHf;
 
 float hfBilinear(vec2 tp)
@@ -2145,14 +2252,14 @@ bool hfClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float outT, out ve
 	outNormal = normalize(vec3(-dHdx, 1.0, -dHdz));
 	return true;
 }
-#undef GI_OCCLUDED
+// What counts as an occluder for a ray.
 #define GI_OCCLUDED(o, d, tmin, tmax) (giSceneAnyHit(o, d, tmin, tmax) || hfAnyHit(o, d, tmin, tmax))
 )GLSL";
 
+// Shadow-ray kernel: 1 cone-jittered ray/pixel toward the dominant directional
+// light (giDominantDirectionalLight pick — Metal lesson 5e45643: NEVER the
+// sky-dome sun). Same hash/cone/bias constants as Metal's giShadowRay.
 static const char* kGiShadowCS = R"GLSL(
-#ifndef GI_OCCLUDED
-#define GI_OCCLUDED(o, d, tmin, tmax) giSceneAnyHit(o, d, tmin, tmax)
-#endif
 uniform sampler2D uGPos;
 uniform sampler2D uGNorm;
 layout(r16f,    binding = 0) uniform writeonly image2D uOut;
@@ -2482,24 +2589,29 @@ void main()
 	vec3 dir = octDecode(uv);
 
 	float dist;
-	int hitInst = giSceneClosestHit(probePos, dir, 0.01, max(uRayParams.x, 1.0), dist);
+	int   tri;
+	int hitInst = giSceneClosestHitTri(probePos, dir, 0.01, max(uRayParams.x, 1.0), dist, tri);
+	float hfT;
+	vec3  hfN;
+	bool ground = hfClosestHit(probePos, dir, 0.01, (hitInst >= 0) ? dist : max(uRayParams.x, 1.0), hfT, hfN);
+	if (ground) dist = hfT;
 
 	vec3 radiance;
-	if (hitInst < 0)
+	if (hitInst < 0 && !ground)
 	{
 		radiance = uSkyAmbient.rgb;
 		dist     = uRayParams.x;
 	}
 	else
 	{
-		vec3 albedo    = giInsts[hitInst].baseColor.rgb;
-		vec3 hitNormal = -dir;
+		vec3 albedo    = ground ? uGround.rgb : giInsts[max(hitInst, 0)].baseColor.rgb;
+		vec3 hitNormal = ground ? hfN : -dir;
 		vec3 hitPos = probePos + dir * dist;
 		float ndl = max(dot(hitNormal, uSunDirRadius.xyz), 0.0);
 		// Secondary shadow ray: hit surfaces are no longer assumed fully
 		// sun-lit — without this, probes flood shadowed regions with bright
 		// sun bounce (objects under a large occluder visibly glow).
-		if (ndl > 0.0 && giSceneAnyHit(hitPos + hitNormal * 0.05, uSunDirRadius.xyz, 0.02, 10000.0))
+		if (ndl > 0.0 && GI_OCCLUDED(hitPos + hitNormal * 0.05, uSunDirRadius.xyz, 0.02, 10000.0))
 			ndl = 0.0;
 		radiance = albedo * uSunColor.rgb * ndl;
 		int lightCount = int(uSunDirRadius.w);
@@ -2522,7 +2634,7 @@ void main()
 			}
 			if (atten <= 0.0) continue;
 			// Secondary occlusion ray to the light — no bounce leaking.
-			if (giSceneAnyHit(hitPos + hitNormal * 0.05, L, 0.02, max(d - 0.1, 0.02)))
+			if (GI_OCCLUDED(hitPos + hitNormal * 0.05, L, 0.02, max(d - 0.1, 0.02)))
 				continue;
 			radiance += albedo * uLightColorType[i].rgb * ndl2 * atten;
 		}
@@ -2586,140 +2698,16 @@ uniform vec4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
 // nothing and the composite's cloudless cubemap shows instead.
 uniform samplerCube uSkyRefl;
 uniform float uSkyReflValid;
-// What a hit shows: the materials of the ray tracing scene and their textures (HE::GiMaterialGpu and
-// HE::GiSurfaceTable, GiSurfaceTable.h). A colour = tile(uv * xf.xy + xf.zw)[channel] * mul + add.
-struct GiMat { vec4 base; vec4 baseUv; vec4 baseAdd; vec4 emis; vec4 emisUv; vec4 emisAdd; vec4 mask; vec4 maskUv; vec4 misc; };
-layout(std430, binding = 4) readonly buffer GiMats { GiMat giMats[]; };
-uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + repeat, one layer per texture
-uniform vec4 uGround;            // the tile landscape: x = its entry in giLands + 1 (0 = not an auto landscape), y = its material in giMats
-// The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
-vec3 gRayO, gRayD;
-vec2 gPixel;
-bool giHoleAt(int inst, int tri, float t);
 uniform float uPixelAngle;       // radians per screen pixel (the scene's real height, not the trace's): the mip of a hit's textures
 
 const int kOctSize = 8; // must match OpenGLRenderer::kGIProbeOctSize
-
-// Closest hit over one instance's BLAS that also reports WHICH triangle of giTris[] was hit.
-bool giBlasHitTri(int inst, int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
-                  out float tOut, out int triOut)
-{
-	tOut   = tMax;
-	triOut = -1;
-	vec3 invD = 1.0 / d;
-	int stack[64];
-	int sp = 0;
-	stack[sp++] = nodeOfs;
-	bool hit = false;
-	float best = tMax;
-	while (sp > 0)
-	{
-		GiNode n = giNodes[stack[--sp]];
-		vec3 t0 = (n.d0.xyz - o) * invD;
-		vec3 t1 = (n.d1.xyz - o) * invD;
-		vec3 lo = min(t0, t1);
-		vec3 hi = max(t0, t1);
-		float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-		float tF = min(min(hi.x, hi.y), min(hi.z, best));
-		if (tN > tF) continue;
-		int leftFirst = floatBitsToInt(n.d0.w);
-		int triCount  = floatBitsToInt(n.d1.w);
-		if (triCount > 0)
-		{
-			for (int i = 0; i < triCount; ++i)
-			{
-				int   ti = triOfs + leftFirst + i;
-				float t;
-				// A hole is no hit: asked here, a forest of leaf cards is one walk and not one per card.
-				if (giTriHit(giTris[ti], o, d, tMin, best, t) && (giInsts[inst].offsets.w >= 0 || !giHoleAt(inst, ti, t)))
-				{
-					hit = true; best = t; tOut = t; triOut = ti;
-				}
-			}
-		}
-		else if (sp + 2 <= 64)
-		{
-			stack[sp++] = nodeOfs + leftFirst;
-			stack[sp++] = nodeOfs + leftFirst + 1;
-		}
-	}
-	return hit;
-}
-
-// Closest hit across all instances with the triangle index; -1 = miss.
-int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
-{
-	int   bestInst = -1;
-	float best     = tMax;
-	triOut = -1;
-	for (int i = 0; i < uGiInstanceCount; ++i)
-	{
-		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-		vec3 dL = mat3(giInsts[i].invTransform) * d;
-		float t; int tri;
-		if (giBlasHitTri(i, giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
-		{
-			best = t; bestInst = i; triOut = tri;
-		}
-	}
-	tOut = best;
-	return bestInst;
-}
-
-// Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
-// UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes. Mirrors the
-// HLSL, Vulkan and Metal kernels line for line.
-struct GiHitUv { int mat; vec2 uv; float uvArea; };
-GiHitUv giHitUv(int inst, int tri, vec3 hitPos)
-{
-	GiTri t = giTris[tri];
-	mat3  toObj = mat3(giInsts[inst].invTransform);
-	uvec3 w  = uvec3(floatBitsToUint(t.v0.w), floatBitsToUint(t.v1.w), floatBitsToUint(t.v2.w));
-	vec2  a  = vec2(float(w.x >> 16u), float(w.x & 0x3FFFu)) / 16383.0;
-	vec2  b  = vec2(float(w.y >> 16u), float(w.y & 0x3FFFu)) / 16383.0;
-	vec2  c  = vec2(float(w.z >> 16u), float(w.z & 0x3FFFu)) / 16383.0;
-	int slot = int(((w.x >> 14u) & 3u) | (((w.y >> 14u) & 3u) << 2u) | (((w.z >> 14u) & 3u) << 4u));
-	vec3  e1 = t.v1.xyz - t.v0.xyz, e2 = t.v2.xyz - t.v0.xyz;
-	vec3  n  = cross(e1, e2);
-	vec3  p  = (giInsts[inst].invTransform * vec4(hitPos, 1.0)).xyz - t.v0.xyz;
-	float nn = max(dot(n, n), 1e-20);
-	float u  = dot(cross(p, e2), n) / nn;
-	float v  = dot(cross(e1, p), n) / nn;
-	GiHitUv h;
-	int run  = giInsts[inst].offsets.w;
-	h.mat    = (run & 0xFFFFFF) + min(slot, max(((run >> 24) & 127) - 1, 0));
-	h.uv     = a + (b - a) * u + (c - a) * v;
-	float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20); // the triangle in world space, twice
-	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
-	return h;
-}
-
-// One texture of a material at that place. `code` = channel (0 rgb, 1..4 one lane) + 8 for the mean; `footprint` =
-// metres the reflected pixel covers there.
-vec4 giTile(float layer, vec4 xf, float code, GiHitUv h, float footprint)
-{
-	int   ch  = int(code + 0.5);
-	float lod = (ch >= 8) ? 8.0
-	          : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
-	vec4  s   = textureLod(uGiTiles, vec3(h.uv * xf.xy + xf.zw, layer), lod);
-	ch = ch & 7;
-	return (ch == 0) ? s : (ch == 1) ? s.xxxx : (ch == 2) ? s.yyyy : (ch == 3) ? s.zzzz : s.wwww;
-}
-
-// Has the material a hole where the traced ray meets this triangle: Masked and below its cutoff (leaves on cards)?
-bool giHoleAt(int inst, int tri, float t)
-{
-	GiHitUv h = giHitUv(inst, tri, gRayO + gRayD * t);
-	GiMat   m = giMats[h.mat];
-	return m.mask.z > 0.0 && giTile(m.mask.w, m.maskUv, m.misc.x, h, gPixel.y + gPixel.x * t).x * m.mask.x + m.mask.y < m.mask.z;
-}
 
 // The closest hit that is not a hole: the traversal passes over those itself. `pixel` = metres one pixel covers per
 // metre of ray, `pixel0` = at its start.
 int giSceneVisibleHitTri(vec3 o, vec3 d, float tMin, float tMax, float pixel, float pixel0,
                          out float tOut, out int triOut, out GiHitUv hit)
 {
-	gRayO = o; gRayD = d; gPixel = vec2(pixel, pixel0);
+	gPixel = vec2(pixel, pixel0);
 	hit.mat = 0; hit.uv = vec2(0.0); hit.uvArea = 0.0;
 	int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
 	if (inst >= 0) hit = giHitUv(inst, triOut, o + d * tOut);
@@ -2745,7 +2733,7 @@ vec3 giAutoLandAlbedo(int li, vec3 pos, vec3 n)
 	return mix(s2, giLands[li].autoWet.rgb, giLands[li].autoWet.w * flat_);
 }
 
-// SYNC: byte-for-byte the scene shader's giOctEncode / sampleDDGIIrradiance
+// SYNC: the scene shader's giOctEncode / sampleDDGIIrradiance, less its reflected-ray part
 // (kUnlitFS above) — the sampled variant WITH the Chebyshev visibility test, not
 // the probe kernel's imageLoad twin. A drift here shows up as a reflected
 // surface disagreeing with the same surface seen directly.
@@ -3002,7 +2990,7 @@ void main()
 	// visibility result would be multiplied by zero.
 	if (ndl > 0.0 && dot(uSunColor.rgb, vec3(1.0)) > 1e-5)
 	{
-		if (giSceneAnyHit(hitPos + hitN * 0.05, uSunDir.xyz, 0.02, 10000.0)) ndl = 0.0;
+		if (GI_OCCLUDED(hitPos + hitN * 0.05, uSunDir.xyz, 0.02, 10000.0)) ndl = 0.0;
 		radiance += albedo * uSunColor.rgb * ndl;
 	}
 	// Local (point/spot) lights — the same loop, attenuation and occlusion ray
@@ -3026,7 +3014,7 @@ void main()
 			atten *= smoothstep(cosCone, mix(cosCone, 1.0, 0.2), c);
 		}
 		if (atten <= 0.0) continue;
-		if (giSceneAnyHit(hitPos + hitN * 0.05, L, 0.02, max(d - 0.1, 0.02))) continue;
+		if (GI_OCCLUDED(hitPos + hitN * 0.05, L, 0.02, max(d - 0.1, 0.02))) continue;
 		radiance += albedo * uLightColorType[i].rgb * ndl2 * atten;
 	}
 	// Indirect: the probe field at the hit — this is what makes the reflection
@@ -3840,6 +3828,7 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	// deadlock: nothing ever asks it to build if `enabled` is never true).
 	EnsureFogVolumePipelines();
 	m_extractor.setVolumetricFogCapable(m_fogPipelinesOk);
+	m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
 	m_extractor.setParticleSpritesCapable(true);   // DrawParticleGraphBatches
 
 	// Profiler GPU timing via GL timer queries. Reliable on desktop GL (Windows /
@@ -6939,7 +6928,8 @@ void OpenGLRenderer::UpdateGIAccel()
 	// passes, so the build also runs when ONLY they are enabled.
 	if (!(m_giEnabled || m_giReflEnabled) || !m_giSupported) return;
 
-	if (m_giReflEnabled) m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	m_giSurfaces.begin(m_contentManager);   // may load a texture: before anything points into the assets
+	if (m_giReflEnabled) m_giMirror.collect(m_renderWorld, m_contentManager);
 
 	// Before any instance reads an offset: a compaction moves the ranges.
 	if (m_giBlas.compactIfWasteful())
@@ -6964,43 +6954,60 @@ void OpenGLRenderer::UpdateGIAccel()
 	const GiHeightfield* gHf = (s_hfOn && m_renderWorld.heightfields.size() == 1) ? &m_renderWorld.heightfields[0] : nullptr;
 	m_giHfActive = gHf && EnsureGiHeightfield(*gHf);
 	m_giShadowInstancesCpu.clear();
-	for (const RenderObject& obj : m_renderWorld.objects)
+	m_giBoxesCpu.clear();
+	m_giShadowBoxesCpu.clear();
+	m_giReflInstancesCpu.clear();
+	m_giReflBoxesCpu.clear();
+	// `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+	auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
 	{
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-		if (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj))) continue;
+		if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !(casterFilter.keeps(obj) || shadowFilter.keeps(obj)))) return;
 		// Default-cube fallback — an entity without a resolvable mesh asset
 		// RENDERS as the default cube (draw-loop fallback), so it must occlude
 		// as one too, or plain cube entities cast no GI shadow at all.
 		HE::UUID    effectiveId = obj.meshAssetId;
 		GIBlasRange range       = resolveRange(effectiveId);
-		if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-		if (!range.valid) continue;
-		// Flat per-instance surface for the probe kernel: the shared
-		// resolution, so a graph material's folded BaseColor reaches it instead
-		// of plain white — see HE::giInstanceSurface. A reflection reads the
-		// materials themselves (HE::GiSurfaceTable).
-		const HE::GiInstanceSurface surf = HE::giInstanceSurface(obj, m_contentManager);
+		if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+		if (!range.valid) return;
+		// A probe ray bounces the object's mean colour, a mirror reads the
+		// materials themselves with the tint (HE::GiSurfaceTable).
 		GIInstanceGpu inst;
 		inst.invTransform = glm::inverse(obj.transform);
-		inst.baseColor    = glm::vec4(surf.albedo,   surf.metallic);
-		if (m_giReflEnabled && casterFilter.keeps(obj))
-		{
-			inst.tint      = glm::vec4(HE::GiSurfaceTable::objectTint(obj), 1.0f);
-			inst.materials = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
-		}
+		inst.tint         = glm::vec4(HE::GiSurfaceTable::objectTint(obj), !mirrorOnly ? 1.0f : obj.isCluster() ? -1.0f : 0.0f);
+		inst.materials    = m_giSurfaces.addObject(obj, effectiveId, range, &m_renderWorld.landscapes);
+		inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 0.0f);
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
-		if (shadowFilter.keeps(obj)) m_giShadowInstancesCpu.push_back(inst);
-		if (casterFilter.keeps(obj)) m_giInstancesCpu.push_back(inst);
+		const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+		if (mirrorOnly) { m_giReflInstancesCpu.push_back(inst); m_giReflBoxesCpu.push_back(box); return; }
+		if (shadowFilter.keeps(obj)) { m_giShadowInstancesCpu.push_back(inst); m_giShadowBoxesCpu.push_back(box); }
+		if (casterFilter.keeps(obj)) { m_giInstancesCpu.push_back(inst);       m_giBoxesCpu.push_back(box); }
+	};
+	for (const RenderObject& obj : m_renderWorld.objects) addInstance(obj, false);
+	if (m_giReflEnabled) for (const RenderObject& obj : m_giMirror.objects()) addInstance(obj, true);
+	if (!m_giReflInstancesCpu.empty())   // the scene's first, then those: one list, one tree over both
+	{
+		m_giReflInstancesCpu.insert(m_giReflInstancesCpu.begin(), m_giInstancesCpu.begin(), m_giInstancesCpu.end());
+		m_giReflBoxesCpu.insert(m_giReflBoxesCpu.begin(), m_giBoxesCpu.begin(), m_giBoxesCpu.end());
 	}
+	m_giReflInstanceCount = static_cast<int>(m_giReflInstancesCpu.size());
+	if (m_giReflInstanceCount) HE::appendGiInstanceTree(m_giReflInstancesCpu, m_giReflTree.build(m_giReflBoxesCpu));
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
 	if (m_giInstanceCount == 0) return;
+	// The kernels' tree over the instances, behind them in each list.
+	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
+	m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
+	HE::appendGiInstanceTree(m_giInstancesCpu, m_giInstanceTree.build(m_giBoxesCpu));
+	if (m_giShadowSep) HE::appendGiInstanceTree(m_giShadowInstancesCpu, m_giShadowTree.build(m_giShadowBoxesCpu));
 
-	if (m_giReflEnabled)
 	{
 		m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
+		const int32_t tile = m_renderWorld.tileLandscapeIndex;
+		m_giGroundAlbedo   = m_giSurfaces.groundAlbedo(m_giGroundMaterial,
+		    tile >= 0 && static_cast<size_t>(tile) < m_renderWorld.landscapes.size() ? &m_renderWorld.landscapes[static_cast<size_t>(tile)] : nullptr);
 		const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
 		if (!m_giMatSSBO) glGenBuffers(1, &m_giMatSSBO);
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giMatSSBO);
@@ -7063,19 +7070,24 @@ void OpenGLRenderer::UpdateGIAccel()
 	glBufferData(GL_SHADER_STORAGE_BUFFER,
 	             static_cast<GLsizeiptr>(m_giInstancesCpu.size() * sizeof(GIInstanceGpu)),
 	             m_giInstancesCpu.data(), GL_DYNAMIC_DRAW);
-	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
+	if (m_giReflInstanceCount)
+	{
+		if (!m_giReflInstanceSSBO) glGenBuffers(1, &m_giReflInstanceSSBO);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giReflInstanceSSBO);
+		glBufferData(GL_SHADER_STORAGE_BUFFER,
+		             static_cast<GLsizeiptr>(m_giReflInstancesCpu.size() * sizeof(GIInstanceGpu)),
+		             m_giReflInstancesCpu.data(), GL_DYNAMIC_DRAW);
+	}
 	if (m_giShadowSep)
 	{
 		// The shadow kernel's own list, thinned by distance.
 		if (!m_giShadowInstanceSSBO) glGenBuffers(1, &m_giShadowInstanceSSBO);
-		m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
 		const GIInstanceGpu dummy{};   // never size 0
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giShadowInstanceSSBO);
 		glBufferData(GL_SHADER_STORAGE_BUFFER,
 		             static_cast<GLsizeiptr>(std::max<size_t>(m_giShadowInstancesCpu.size(), 1) * sizeof(GIInstanceGpu)),
 		             m_giShadowInstancesCpu.empty() ? &dummy : m_giShadowInstancesCpu.data(), GL_DYNAMIC_DRAW);
 	}
-	else m_giShadowInstanceCount = m_giInstanceCount;
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 
@@ -7113,6 +7125,8 @@ void OpenGLRenderer::DestroyGIAccel()
 	if (m_giNodeSSBO)     { glDeleteBuffers(1, &m_giNodeSSBO);     m_giNodeSSBO = 0; }
 	if (m_giTriSSBO)      { glDeleteBuffers(1, &m_giTriSSBO);      m_giTriSSBO = 0; }
 	if (m_giInstanceSSBO) { glDeleteBuffers(1, &m_giInstanceSSBO); m_giInstanceSSBO = 0; }
+	if (m_giReflInstanceSSBO) { glDeleteBuffers(1, &m_giReflInstanceSSBO); m_giReflInstanceSSBO = 0; }
+	m_giReflInstanceCount = 0;
 	if (m_giLandSSBO)     { glDeleteBuffers(1, &m_giLandSSBO);     m_giLandSSBO     = 0; }
 	if (m_giMatSSBO)      { glDeleteBuffers(1, &m_giMatSSBO);      m_giMatSSBO      = 0; }
 	if (m_giTileTex)      { glDeleteTextures(1, &m_giTileTex);     m_giTileTex      = 0; }
@@ -7238,7 +7252,7 @@ void OpenGLRenderer::CreateGIPipelines()
 		                           CompileStage(GL_FRAGMENT_SHADER, kGiReflMixFS));
 		const std::string header = "#version 430 core\n";
 		m_giShadowCSProgram = linkCompute(header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiShadowCS);
-		m_giProbeCSProgram  = linkCompute(header + kGiTraversalGLSL + kGiProbeCS);
+		m_giProbeCSProgram  = linkCompute(header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiProbeCS);
 		m_giReflCSProgram   = linkCompute(header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiReflCS);
 		HE_LOG_INFO(RHI, "%s", "OpenGLRenderer: GI pipelines built (compute ray tracing active)");
 	}
@@ -7626,6 +7640,25 @@ bool OpenGLRenderer::RenderGIPrepass(const CommandBuffer& cmds, int width, int h
 	return true;
 }
 
+void OpenGLRenderer::BindGiScene(unsigned int program, const GiHeightfield* hf, const glm::vec4& ground)
+{
+	if (!m_giHfActive || !m_giHfTex) hf = nullptr;
+	const HE::GiReflGround g = hf ? HE::giReflGround(*hf, m_giHfTopLevel, m_giHfMaxH, ground) : HE::GiReflGround{};
+	auto loc = [&](const char* n) { return glGetUniformLocation(program, n); };
+	glUniformMatrix4fv(loc("uHfWorldToLocal"), 1, GL_FALSE, glm::value_ptr(g.worldToLocal));
+	glUniform4fv(loc("uHfParams"),  1, glm::value_ptr(g.params));
+	glUniform4fv(loc("uHfParams2"), 1, glm::value_ptr(g.params2));
+	glUniform4fv(loc("uGround"),    1, glm::value_ptr(g.ground));
+	glActiveTexture(GL_TEXTURE10);
+	glBindTexture(GL_TEXTURE_2D, hf ? m_giHfTex : 0);
+	glUniform1i(loc("uHf"), 10);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_giMatSSBO);
+	glActiveTexture(GL_TEXTURE11);
+	glBindTexture(GL_TEXTURE_2D_ARRAY, m_giTileTex);
+	glUniform1i(loc("uGiTiles"), 11);
+	glActiveTexture(GL_TEXTURE0);
+}
+
 // Shadow-ray kernel → temporal → blur, on the pre-pass targets RenderGIPrepass
 // filled this frame. Returns the blurred mask texture (0 if unavailable).
 unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::mat4& viewProj)
@@ -7674,20 +7707,7 @@ unsigned int OpenGLRenderer::RenderGIShadow(int width, int height, const glm::ma
 		            static_cast<float>(masked.count), static_cast<float>(m_giShadowRays), 0.0f, 0.0f);
 	}
 	glUniform1i(glGetUniformLocation(m_giShadowCSProgram, "uGiInstanceCount"), sepOn ? m_giShadowInstanceCount : m_giInstanceCount);
-	{
-		const GiHeightfield* h0 = m_renderWorld.heightfields.empty() ? nullptr : &m_renderWorld.heightfields[0];
-		glActiveTexture(GL_TEXTURE2);
-		glBindTexture(GL_TEXTURE_2D, hfOn ? m_giHfTex : 0);
-		glUniform1i(glGetUniformLocation(m_giShadowCSProgram, "uHf"), 2);
-		glUniformMatrix4fv(glGetUniformLocation(m_giShadowCSProgram, "uHfWorldToLocal"), 1, GL_FALSE,
-		                   glm::value_ptr(h0 ? h0->worldToLocal : glm::mat4(1.0f)));
-		glUniform4f(glGetUniformLocation(m_giShadowCSProgram, "uHfParams"),
-		            h0 ? 1.0f / std::max(h0->size.x, 1e-4f) : 1.0f, h0 ? 1.0f / std::max(h0->size.y, 1e-4f) : 1.0f,
-		            h0 ? float(h0->res - 1) : 1.0f, (hfOn && !s_hfMute) ? 1.0f : 0.0f);
-		glUniform4f(glGetUniformLocation(m_giShadowCSProgram, "uHfParams2"),
-		            float(m_giHfTopLevel), m_giHfMaxH, 0.0f, 512.0f);
-		glActiveTexture(GL_TEXTURE0);
-	}
+	BindGiScene(m_giShadowCSProgram, hfOn && !s_hfMute ? &m_renderWorld.heightfields[0] : nullptr, glm::vec4(0.0f));
 	glDispatchCompute(static_cast<GLuint>((width + 7) / 8), static_cast<GLuint>((height + 7) / 8), 1);
 	// The temporal pass SAMPLES the image-stored raw mask next.
 	glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT);
@@ -7835,7 +7855,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glUseProgram(m_giReflCSProgram);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, m_giNodeSSBO);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_giTriSSBO);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_giInstanceSSBO);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, m_giReflInstanceCount ? m_giReflInstanceSSBO : m_giInstanceSSBO);
 	auto loc = [&](const char* n) { return glGetUniformLocation(m_giReflCSProgram, n); };
 	auto bindTex = [&](GLenum unit, const char* name, unsigned int tex, int slot)
 	{
@@ -7866,7 +7886,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glUniform4f(loc("uGridOrigin"), m_giGridOrigin.x, m_giGridOrigin.y, m_giGridOrigin.z, m_giProbeSpacing);
 	glUniform4f(loc("uGridCounts"), static_cast<float>(m_giGridCounts.x), static_cast<float>(m_giGridCounts.y),
 	            static_cast<float>(m_giGridCounts.z), static_cast<float>(m_giProbesPerRow));
-	glUniform4f(loc("uReflParams"), m_giReflMaxDistance, m_giReflMaxRoughness,
+	glUniform4f(loc("uReflParams"), HE::giReflRange(m_giReflMaxDistance, false), m_giReflMaxRoughness,
 	            m_giIndirectIntensity, probesValid ? 1.0f : 0.0f);
 	// uFrame.w gates the glossy cone. Deriving it from the TIER (quality >= 2)
 	// meant Medium uploaded uRays = 2 and then traced 1, because the gate closed
@@ -7883,7 +7903,7 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 		glUniform4fv(loc("uLightColorType"), lights.count, glm::value_ptr(lights.colorType[0]));
 		glUniform4fv(loc("uLightDirCos"),    lights.count, glm::value_ptr(lights.dirCos[0]));
 	}
-	glUniform1i(loc("uGiInstanceCount"), m_giInstanceCount);
+	glUniform1i(loc("uGiInstanceCount"), m_giReflInstanceCount ? m_giReflInstanceCount : m_giInstanceCount);
 	// Painted landscapes: table + one weightmap each (units 5..8). Unused units
 	// take the black dummy; uGiLandCount gates the kernel, which never samples
 	// a slot it was not given.
@@ -7906,31 +7926,12 @@ unsigned int OpenGLRenderer::RenderGIReflections(int width, int height,
 	glBindTexture(GL_TEXTURE_CUBE_MAP, m_skyReflValid ? m_skyReflCube : m_skyEnvCube);
 	glUniform1i(loc("uSkyRefl"), 9);
 	glUniform1f(loc("uSkyReflValid"), m_skyReflValid ? 1.0f : 0.0f);
-	// Tile landscape's GI height clipmap (Thema 326 step 16), unit 10 — free in this program (0-4
-	// g-buffer/DDGI, 5-8 land weightmaps, 9 sky cube). Gated on key, not just m_giHfActive: a single
+	// Units 10 and 11: free in this program (0-4 g-buffer/DDGI, 5-8 land weightmaps, 9 sky cube). The ground only: a
 	// TerrainComponent's shadow-only field must never feed this branch (it already has a real BVH
-	// instance and the paint-table path above).
-	{
-		const bool hfOn = m_giHfActive && m_giHfTex && !m_renderWorld.heightfields.empty()
-		                  && m_giHfKey == kLandscapeGiHeightfieldKey;
-		const GiHeightfield* h0 = m_renderWorld.heightfields.empty() ? nullptr : &m_renderWorld.heightfields[0];
-		glActiveTexture(GL_TEXTURE10);
-		glBindTexture(GL_TEXTURE_2D, hfOn ? m_giHfTex : 0);
-		glUniform1i(loc("uHf"), 10);
-		glUniformMatrix4fv(loc("uHfWorldToLocal"), 1, GL_FALSE,
-		                   glm::value_ptr(h0 ? h0->worldToLocal : glm::mat4(1.0f)));
-		glUniform4f(loc("uHfParams"),
-		            h0 ? 1.0f / std::max(h0->size.x, 1e-4f) : 1.0f, h0 ? 1.0f / std::max(h0->size.y, 1e-4f) : 1.0f,
-		            h0 ? float(h0->res - 1) : 1.0f, hfOn ? 1.0f : 0.0f);
-		glUniform4f(loc("uHfParams2"), float(m_giHfTopLevel), m_giHfMaxH, 0.0f, 512.0f);
-		// An entry the table left out (over the cap) keeps the material's mean: uGiLandCount bounds the index.
-		glUniform4f(loc("uGround"), float(m_renderWorld.tileLandscapeIndex + 1), float(m_giGroundMaterial), 0.0f, 0.0f);
-	}
-	// The hits' materials and their textures, unit 11.
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_giMatSSBO);
-	glActiveTexture(GL_TEXTURE11);
-	glBindTexture(GL_TEXTURE_2D_ARRAY, m_giTileTex);
-	glUniform1i(loc("uGiTiles"), 11);
+	// instance and the paint-table path above). An entry the table left out (over the cap) keeps the
+	// material's mean: uGiLandCount bounds the index.
+	BindGiScene(m_giReflCSProgram, HE::reflectedGround(m_renderWorld.heightfields),
+	            glm::vec4(float(m_renderWorld.tileLandscapeIndex + 1), float(m_giGroundMaterial), 0.0f, 0.0f));
 	glUniform1f(loc("uPixelAngle"), 2.0f / (std::max(std::abs(m_renderWorld.camera.projection[1][1]), 1e-4f)
 	                                        * float(std::max(2 * height, 1))));   // the trace is half the screen
 	glActiveTexture(GL_TEXTURE0);
@@ -8108,6 +8109,7 @@ void OpenGLRenderer::DispatchGIProbeUpdate()
 		glUniform4fv(loc("uLightDirCos"),    lights.count, glm::value_ptr(lights.dirCos[0]));
 	}
 	glUniform1i(loc("uGiInstanceCount"), m_giInstanceCount);
+	BindGiScene(m_giProbeCSProgram, HE::reflectedGround(m_renderWorld.heightfields), glm::vec4(m_giGroundAlbedo, 0.0f));
 
 	glDispatchCompute(static_cast<GLuint>(budget), 1, 1);
 	// Next frame's dispatch EMA-reads these texels, and the scene pass samples
@@ -13867,6 +13869,35 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
+			// The holes of a Masked material are holes in its shadow (D3D12's shadowMaterial / drawMaskedDepth). One entry
+			// per material and pass; prog 0 = casts solid.
+			struct ShadowMat { unsigned int prog = 0, tex0 = 0, texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
+			std::unordered_map<HE::UUID, ShadowMat> shadowMats;
+			auto shadowMaterial = [&](const HE::UUID& id) -> const ShadowMat&
+			{
+				const auto [it, fresh] = shadowMats.try_emplace(id);
+				ShadowMat& s = it->second;
+				uint64_t key = 0; std::string frag, vert;
+				if (!fresh || !m_contentManager || !m_instanceVBO
+				    || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert)) return s;
+				s.prog = GetOrBuildMaterialProgram(key, frag, vert, nullptr, /*gbuffer=*/true, /*instanced=*/true);
+				if (!s.prog) return s;
+				ResolveMaterialTexture(id, s.tex0);
+				// Copied out before a texture is resolved: a load moves the asset.
+				std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
+				if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+				{
+					if (!ma->shaderParamData.empty())
+						std::memcpy(s.params, ma->shaderParamData.data(),
+						            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+					ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
+					arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				}
+				s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
+				for (size_t i = 0; i < static_cast<size_t>(s.texCount); ++i)
+					s.texP[i] = ResolveGraphTexture(i < ids.size() ? ids[i] : HE::UUID{}, i < paths.size() ? paths[i] : std::string{}, (arrMask >> i) & 1u);
+				return s;
+			};
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
@@ -13880,12 +13911,42 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				for (const RenderSorter::DepthBatch& b : batches.batches)
 				{
 					const GpuMesh* mesh = ResolveMesh(b.meshAssetId);
+					const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+						? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
 					if (!mesh) mesh = ResolveMesh(HE::kDefaultCubeMeshId);
 					if (!mesh) continue;
 					const InstanceSpan  whole{ batches.useSpans ? nullptr : batches.transforms.data() + b.first, b.count };
 					const InstanceSpan* spans = batches.useSpans ? batches.spans.data() + b.spanFirst : &whole;
 					const size_t        nSpan = batches.useSpans ? b.spanCount : 1;
 					glBindVertexArray(mesh->vao);
+					auto drawMasked = [&](const ShadowMat& s, GLsizei indexCount, const void* indexOffset)
+					{
+						const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj{   // the scene draws' U block
+							vp, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+						float params[HE::kMatParamFloats];
+						std::memcpy(params, s.params, sizeof(params));
+						std::memcpy(params, caster->paramOverride.data(), std::min(caster->paramOverride.size() * sizeof(float), sizeof(params)));
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(params), params);
+						glBindBuffer(GL_UNIFORM_BUFFER, 0);
+						m_haveMatParams = false;   // the scene pass's dedup cache no longer matches
+						glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);   // Time, as the last frame left it
+						glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+						for (int i = 0; i < s.texCount; ++i) { glActiveTexture(GL_TEXTURE1 + static_cast<GLenum>(i)); BindGraphTexture(s.texP[i]); }
+						glActiveTexture(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, s.tex0);
+						glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+						BufferInstanceSpans(spans, nSpan, b.count);
+						glBindBuffer(GL_ARRAY_BUFFER, 0);
+						glUseProgram(s.prog);
+						boundProgram = s.prog;
+						glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset, static_cast<GLsizei>(b.count));
+					};
+					auto drawSolid = [&](GLsizei indexCount, const void* indexOffset)
+					{
 					if (b.count > 1 && canInstance)
 					{
 						// Scene-pass convention: orphan the scratch VBO per batch.
@@ -13899,8 +13960,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							boundProgram = m_depthInstancedProgram;
 							glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(vp));
 						}
-						glDrawElementsInstanced(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT,
-						                        nullptr, static_cast<GLsizei>(b.count));
+						glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT,
+						                        indexOffset, static_cast<GLsizei>(b.count));
 						static bool loggedOnce = false; // once per session, like the Metal twin
 						if (!loggedOnce)
 						{
@@ -13908,7 +13969,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							HE_LOG_INFO(RHI, "OpenGLRenderer: shadow pass instanced (first run: %u casters)",
 							            static_cast<unsigned>(b.count));
 						}
-						continue;
+						return;
 					}
 					if (boundProgram != m_depthProgram)
 					{
@@ -13919,8 +13980,21 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						for (uint32_t k = 0; k < spans[sp].n; ++k)
 						{
 							glUniformMatrix4fv(m_uDepthMVP, 1, GL_FALSE, glm::value_ptr(vp * spans[sp].src[k]));
-							glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, nullptr);
+							glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset);
 						}
+					};
+					if (!caster || caster->parts.empty()) { drawSolid(mesh->indexCount, nullptr); continue; }
+					for (const ShadowCaster::Part& part : caster->parts)
+					{
+						const uint32_t all   = static_cast<uint32_t>(mesh->indexCount);
+						const uint32_t start = std::min(part.indexOffset, all);
+						const GLsizei  count = static_cast<GLsizei>(part.indexCount ? std::min(part.indexCount, all - start) : all);
+						const void*    at    = reinterpret_cast<const void*>(static_cast<uintptr_t>(start) * sizeof(uint32_t));
+						if (!count) continue;
+						const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
+						if (mat && mat->prog) drawMasked(*mat, count, at);
+						else                  drawSolid(count, at);
+					}
 				}
 				// The skinned casters, whole mesh at once: depth needs no sections.
 				// shortcut: not culled per view (their worldBounds is a unit cube, not the pose), add posed bounds when crowds

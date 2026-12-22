@@ -23,6 +23,8 @@
 #include <HorizonRendering/GIProbeGrid.h>    // GI: probe-grid fit + refit policy (all backends)
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / blur reach per quality tier (all backends)
+#include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h> // GI reflections: a hit's materials and textures (all backends)
 #include <HorizonRendering/GiLandscape.h>       // GI reflections: painted / auto landscape at a hit (all backends)
 #include <ContentManager/DefaultAssets.h>    // GI: default-cube occluder fallback
@@ -571,8 +573,11 @@ static const int GI_PROBE_OCT = 8; // must match the host's kGIProbeOctSize
 
 // DDGI probe sampling — trilinear over the 8 surrounding probes x soft
 // backface x Chebyshev visibility. Direct port of the GL/D3D11 version.
-float3 sampleDDGIIrradiance(float3 P, float3 N)
+// `spec` = the field along the reflected ray R: rgb = radiance, a = open sky
+// (twin of heGIIrradianceAt / heGIOccludedSky in MaterialShaderLibrary.cpp).
+float3 sampleDDGIIrradiance(float3 P, float3 N, float3 R, out float4 spec)
 {
+    spec = float4(0, 0, 0, 1);
     int gx = int(uGIGridCounts.x), gy = int(uGIGridCounts.y), gz = int(uGIGridCounts.z);
     if (gx <= 0 || gy <= 0 || gz <= 0) return float3(0, 0, 0);
     int probesPerRow = max(1, int(uGIGridCounts.w));
@@ -584,6 +589,8 @@ float3 sampleDDGIIrradiance(float3 P, float3 N)
     float3 base      = floor(gridSpace);
     float3 fracP     = gridSpace - base;
 
+    float  missDist  = length(float3(gx, gy, gz) * spacing) + spacing; // what a probe ray stores that hit nothing
+    float4 sumSpec   = float4(0, 0, 0, 0);
     float3 sumColor  = float3(0, 0, 0);
     float  sumWeight = 0.0;
     for (int i = 0; i < 8; ++i)
@@ -624,7 +631,11 @@ float3 sampleDDGIIrradiance(float3 P, float3 N)
         float2 irrUV = (tileOrigin + (giOctEncode(N) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
         sumColor  += uGIIrr.SampleLevel(uGISampler, irrUV, 0).rgb * weight;
         sumWeight += weight;
+        float2 specUV = (tileOrigin + (giOctEncode(R) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
+        sumSpec += float4(uGIIrr.SampleLevel(uGISampler, specUV, 0).rgb,
+                          smoothstep(0.5, 0.95, uGIVis.SampleLevel(uGISampler, specUV, 0).r / missDist)) * weight;
     }
+    if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
     return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -819,7 +830,10 @@ float4 PSMain(VSOut i) : SV_TARGET
     // fade lives HERE, with the exact shading value. No `f` suffixes on the two
     // constants below — the cross-copy drift test in tests/test_culling.cpp
     // matches this text.
-    float3 envSpec = skyColor(Rrough, uSunDir.xyz);
+    float4 giSpec  = float4(0, 0, 0, 1);
+    float3 giIrr   = float3(0, 0, 0);
+    if (uGIParams.x > 0.5) giIrr = sampleDDGIIrradiance(i.worldPos, N, Rrough, giSpec);
+    float3 envSpec = lerp(skyColor(Rrough, uSunDir.xyz), giSpec.rgb * uGIParams.y, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, rough));
     if (uSSRParams.x > 0.5)
     {
         float4 sr   = uSSRFwd.SampleLevel(uGISampler, i.clip.xy / uViewport.xy, 0);
@@ -836,7 +850,7 @@ float4 PSMain(VSOut i) : SV_TARGET
     // stays in both branches) — mirrors the GL/Metal/D3D11 gi.enabled branch.
     float3 result;
     if (uGIParams.x > 0.5f)
-        result = sampleDDGIIrradiance(i.worldPos, N) * base * kd * uGIParams.y
+        result = giIrr * base * kd * uGIParams.y
                + ambSpec * (1.0f - 0.6f * rough) + uAmbient.rgb * base * (1.0f - met);
     else
         result = ao * (ambDiff * 0.35f + ambSpec * (1.0f - 0.6f * rough));
@@ -3797,14 +3811,14 @@ float2 main(In i) : SV_Target
             submit(sceneSource, "scene", e, "vs_5_0", flags);
         // createGiPipelines
         submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "gi", "GiShadowCS", "cs_5_0", flags);
-        submit(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", flags);
+        submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL,  "gi", "GiProbeCS",  "cs_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufVS", "vs_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufPS", "ps_5_0", flags);
         submit(kGiGBufHLSL, "gi", "GiGBufVSInstanced", "vs_5_0", flags);
         submit(kGiTemporalHLSL, "gi", "main", "ps_5_0", flags);
         submit(kGiAtrousHLSL,   "gi", "main", "ps_5_0", flags);
         // createGiReflPipelines (compiled lazily on the first reflection frame)
-        submit(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "gi", "GiReflCS", "cs_5_0", flags);
+        submit(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "gi", "GiReflCS", "cs_5_0", flags);
         submit(kGiReflBlurHLSL, "gi", "main", "ps_5_0", flags);
         submit(kGiReflMixHLSL,  "gi", "main", "ps_5_0", flags);
         // createSkinnedPipeline, createSSAOPipeline, createDebugLinePipeline, createUIPipeline
@@ -5007,7 +5021,80 @@ float2 main(In i) : SV_Target
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool hdr, bool transparent, bool gbuffer = false,
-                                               bool instanced = false, bool skinned = false);
+                                               bool instanced = false, bool skinned = false, bool shadow = false);
+
+    // ── Masked materials in the shadow pass ──────────────────────────────────
+    // The holes of a Masked material are holes in its shadow: such a part of a caster (ShadowCaster::Part) is drawn with
+    // the material's own mask (MaterialShaderLibrary::maskedDepthFragment), always through the instanced twin. One entry
+    // per material and shadow pass, so every cascade shares its descriptor block; pso null = the part casts solid.
+    struct ShadowMat
+    {
+        ID3D12PipelineState* pso = nullptr;
+        UINT                 blk = 0;
+        bool                 textured = false;
+        float                params[HE::kMatParamFloats] = {};
+    };
+    std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
+    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    static constexpr UINT k_shadowMatMaxDraws = k_matMaxDraws / 2;
+    const ShadowMat& shadowMaterial(ID3D12GraphicsCommandList* cl, const HE::UUID& id, ContentManager* cm)
+    {
+        const auto [it, fresh] = m_shadowMats.try_emplace(id);
+        ShadowMat& s = it->second;
+        UINT& cur = m_matSrvCursor[frameIndex];
+        if (!fresh || !m_matReady || !cm || cur >= k_shadowMatMaxDraws) return s;
+        uint64_t hash = 0; std::string frag, vert;
+        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert)) return s;
+        s.pso = GetOrBuildMaterialPSO(hash, frag, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*skinned=*/false, /*shadow=*/true);
+        if (!s.pso) return s;
+
+        const uint32_t arrays = HE::matGlslTextureArrayMask(frag);
+        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+        graphTextureSlots(cl, id, cm, arrays, heTexP);
+        int slot = -1;
+        ID3D12Resource* heTex0 = nullptr;
+        if (resolveMaterialAlbedo(cl, id, cm, slot))
+            if (const auto t = m_materialTexCache.find(id); t != m_materialTexCache.end()) heTex0 = t->second.tex.Get();
+        s.textured = heTex0 != nullptr;
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(id); ma && !ma->shaderParamData.empty())
+            std::memcpy(s.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+        s.blk = (frameIndex * k_matMaxDraws + cur++) * k_matSrvPerDraw;
+        device->CopyDescriptorsSimple(k_matSrvPerDraw, matSrvCpu(s.blk), matSrvStagingCpu(0), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (heTex0) srvForTexture(heTex0, matSrvCpu(s.blk + HE::d3d12mat::kSlotTex0), false, m_textureMinLod);
+        for (UINT k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            if (heTexP[k]) srvForTexture(heTexP[k], matSrvCpu(s.blk + HE::d3d12mat::kSlotTexP0 + k), (arrays >> k) & 1u, m_textureMinLod);
+        return s;
+    }
+    // One masked part of a caster run, drawn at `clip`. The material root signature, heap and lighting are bound.
+    void drawMaskedDepth(ID3D12GraphicsCommandList* cl, const ShadowMat& s, const std::vector<float>& paramOverride,
+                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex)
+    {
+        UINT& cur = m_matDrawCursor[frameIndex];
+        InstSlice sl;
+        if (cur >= k_shadowMatMaxDraws) { noteDrawRingFull(); return; }
+        if (!allocInstances(frameIndex, run.size(), sl)) return;   // the arena says so itself
+        const UINT64 at = static_cast<UINT64>(cur++) * k_matSlot;
+        struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
+            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+        static_assert(sizeof(u) == 176, "material U block must be std140 176 B");
+        std::memcpy(m_matObjPtr[frameIndex] + at, &u, sizeof(u));
+        std::memcpy(m_matParamPtr[frameIndex] + at, s.params, sizeof(s.params));
+        if (!paramOverride.empty())
+            std::memcpy(m_matParamPtr[frameIndex] + at, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
+        RenderSorter::copyInstanceModels(sl.cpu + sizeof(glm::mat4), k_instStride, run);
+        const D3D12_VERTEX_BUFFER_VIEW ivb{ sl.gpu, run.size() * k_instStride, k_instStride };
+        const D3D12_GPU_VIRTUAL_ADDRESS parVA = m_matParamRing[frameIndex]->GetGPUVirtualAddress() + at;
+        cl->SetPipelineState(s.pso);
+        cl->SetGraphicsRootDescriptorTable(HE::d3d12mat::kRootSrvTable, matSrvGpu(s.blk));
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootObjectCB, m_matObjRing[frameIndex]->GetGPUVirtualAddress() + at);
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCB, parVA);
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCBVS, parVA);
+        cl->IASetVertexBuffers(1, 1, &ivb);
+        cl->DrawIndexedInstanced(indexCount, run.size(), startIndex, 0, 0);
+        ++statDraws; statTris += (indexCount / 3) * run.size();
+    }
 
     // The tile landscape's variant of a material (Thema 326): the landscape's vertex stage (the grid from SV_VertexID, heights
     // from the tile atlas) with the material's fragment, its layer weights read from the tile weight pages, against
@@ -9146,16 +9233,12 @@ float2 main(In i) : SV_Target
         glm::mat4 invTransform;
         glm::vec4 baseColor;
         // materials = the object's run in the GI-reflection kernel's material table,
-        // first | count << 24 (HE::GiSurfaceTable). It and `unused` are the former
+        // first | count << 24 (HE::GiSurfaceTable). It and `mirrorOnly` are the former
         // pad words, so the struct stays 96 bytes and the shadow/probe kernels and
         // the DXR blobs (which declare the same GiInst) keep reading it unchanged.
-        // Only meaningful in giReflInstancesCpu/giReflInstanceSB (the reflection-
-        // only copy, whose baseColor is the object's own tint) —
-        // giInstancesCpu/giInstanceSB, what the shadow/probe kernels read, keeps
-        // obj.baseColor regardless of whether reflections are on (Thema 191 step
-        // 11: a shared buffer here made the diffuse-GI bounce colour change
-        // whenever reflections got toggled).
-        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
+        // baseColor: the mean colour a probe ray bounces in giInstancesCpu, the
+        // object's tint (and landscape) in giReflInstancesCpu.
+        int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
@@ -9233,9 +9316,9 @@ float2 main(In i) : SV_Target
     // Per-frame CBs (persistently mapped upload buffers, one slot per frame in flight).
     ComPtr<ID3D12Resource> giShadowCB[k_frameCount];   uint8_t* giShadowCBPtr[k_frameCount]{};
     ComPtr<ID3D12Resource> giCountCB[k_frameCount];    uint8_t* giCountCBPtr[k_frameCount]{};
-    // The tile landscape's GI height clipmap for the two shadow kernels (Thema 326; kGiHeightfieldHLSL and
-    // gi_shadow_hw.hlsl: b2 + t5). An R32F texture with a max pyramid in its mips; a replaced one waits out the frames
-    // in flight in giHfRetired. The block (b2) is bound on every dispatch, with w = 0 while there is no clipmap.
+    // The tile landscape's GI height clipmap (Thema 326; kGiHeightfieldHLSL: b2 + t22). An R32F texture with a max pyramid
+    // in its mips; a replaced one waits out the frames in flight in giHfRetired. The block (b2, one k_cbSlot per kernel:
+    // shadow, probes, reflections) is bound on every dispatch, with w = 0 while there is no clipmap.
     ComPtr<ID3D12Resource> giHfCB[k_frameCount];       uint8_t* giHfCBPtr[k_frameCount]{};
     ComPtr<ID3D12Resource> giHfTex, giHfUpload;
     uint64_t giHfVersion = 0, giHfKey = 0;
@@ -9300,7 +9383,6 @@ float2 main(In i) : SV_Target
         sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         sv.Texture2D.MipLevels = mips;
-        device->CreateShaderResourceView(giHfTex.Get(), &sv, giSrvCpu(k_giHfTable + 2));
         device->CreateShaderResourceView(giHfTex.Get(), &sv, giSrvCpu(k_giReflHf));
         HE_LOG_INFO(RHI, "D3D12Renderer: GI height field %ux%u, %u mips, max height %.2f", hf.res, hf.res, mips, giHfMaxH);
         return true;
@@ -9317,7 +9399,12 @@ float2 main(In i) : SV_Target
     // per-frame instance upload buffers (rewritten every frame — transforms move).
     HE::GiBlasStore                giBlas;
     std::vector<GIInstanceGpu>     giInstancesCpu;
-    int  giInstanceCount = 0;
+    std::vector<HE::AABB>          giBoxesCpu;       // their world boxes
+    std::vector<HE::AABB>          giReflBoxesCpu;   // of the mirror-only ones; before a tree is built, of all in the reflections' list
+    HE::GiInstanceTree             giInstanceTree, giReflTree;
+    HE::GiMirrorObjects            giMirror;         // plants and figures, in the reflections' list only
+    int  giInstanceCount = 0, giReflInstanceCount = 0;
+    bool giReflTreeOk = false;                       // the reflections' list has a tree behind it (the software kernel needs it)
     ComPtr<ID3D12Resource> giNodeSB, giTriSB;
     uint8_t*               giNodePtr = nullptr;
     uint8_t*               giTriPtr  = nullptr;
@@ -9436,18 +9523,16 @@ float2 main(In i) : SV_Target
     //  [38..40] mix with blur:                    raw,  blur, gbufNorm
     //  [41..44] landscape weightmaps, the trace's table 2 (t8..t11; null views for an auto entry / none)
     //  [45] the GI-reflection sky cube (TextureCube, t12): the real sky a missed ray reads (renderSkyReflCube)
-    //  [46..49] the shadow kernel's table while the tile landscape's height clipmap is in: gbufPos (t0), gbufNorm (t1),
-    //           the clipmap (t5), a null view (t6)
+    //  [46..49] free
     //  [50..53] the trace's landscapes drawn from the RVT: their page tables (t14..t17; null views where a slot's
     //           landscape is not one). [54] the RVT pool's hot albedo (Texture2DArray, sRGB view, t18), [55] cold
     //           (BC7, t19) — one for every landscape, not per-slot. Same root parameter as [41..45] (a second range,
     //           registers are not contiguous with t8..t12 since t13 is the HW kernel's TLAS).
     //  [56] the tiles of the materials a hit shows (Texture2DArray, sRGB, t21), [57] the tile landscape's height clipmap
-    //       again (t22): a third range of the same root parameter.
+    //       (t22): a third range of the same root parameter, read by the shadow and probe kernels too.
     static constexpr UINT k_giSrvSlots   = 58;
     static constexpr UINT k_giReflTiles  = 56;
     static constexpr UINT k_giReflHf     = 57;
-    static constexpr UINT k_giHfTable    = 46;
     static constexpr UINT k_giReflLand   = 41;
     static constexpr UINT k_giReflSky    = 45;
     static constexpr UINT k_giReflRvtTables = 50; // t14..t17, 4 slots
@@ -9499,6 +9584,7 @@ float2 main(In i) : SV_Target
     ComPtr<ID3D12Resource> giTileTex;
     UINT                   giTileLayers = 0;
     int                    giGroundLand = -1, giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+    glm::vec3              giGroundAlbedo{ 0.0f };                    // and its mean colour, for the probes
 
     // Makes the tile array as large as the table wants it and writes the tiles that are new. Leaves it readable by
     // the trace. false = no array (nothing to bind).
@@ -9564,6 +9650,23 @@ float2 main(In i) : SV_Target
         return true;
     }
 
+    // What every GI trace reads besides its own table: the materials (t20) with their tiles (t21) for the holes in Masked
+    // ones, and the tile landscape's ground (t22 with its block b2, no mesh, so in no BLAS). `slot` = the kernel's part of
+    // giHfCB (0 shadow, 1 probes, 2 reflections), `ground` = its uGround (GiHeightfield.h). The compute root signature
+    // and giSrvHeap are bound. HE_GI_HEIGHTFIELD=0: no ground.
+    void bindGiScene(ID3D12GraphicsCommandList* cl, UINT fi, const RenderWorld& rw, UINT slot, const glm::vec4& ground)
+    {
+        updateGiTiles(cl);
+        static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
+        HE::GiReflGround g;   // off. Never a TerrainComponent's field: its chunks are in the BVH and the TLAS
+        if (const GiHeightfield* hf = s_hfOn ? HE::reflectedGround(rw.heightfields) : nullptr; hf && ensureGiHeightfield(cl, *hf))
+            g = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, ground);
+        if (giHfCBPtr[fi]) std::memcpy(giHfCBPtr[fi] + static_cast<size_t>(slot) * k_cbSlot, &g, sizeof(g));
+        cl->SetComputeRootConstantBufferView(10, giHfCB[fi]->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * k_cbSlot);
+        cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
+        cl->SetComputeRootShaderResourceView(11, giMatSB[fi]->GetGPUVirtualAddress());
+    }
+
     // Writes the store's nodes or triangles into `sb` (a persistently mapped
     // upload buffer, `cap` elements). Between rewrites only the tail [from, n)
     // is new, and frames in flight read only [0, from): it goes straight into
@@ -9599,7 +9702,8 @@ float2 main(In i) : SV_Target
         // with the diffuse GI off (GL gates the same way).
         if (!(giEnabled || giReflEnabled) || !giSupported) return;
 
-        if (giReflEnabled) giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
+        giSurfaces.begin(cm);   // may load a texture: before anything points into the assets
+        if (giReflEnabled) giMirror.collect(rw, cm);
 
         // Before any instance reads an offset: a compaction moves the ranges.
         if (giBlas.compactIfWasteful())
@@ -9610,6 +9714,7 @@ float2 main(In i) : SV_Target
         // rays go in arbitrary directions, an off-screen caster still occludes.
         giInstancesCpu.clear();
         giReflInstancesCpu.clear();
+        giBoxesCpu.clear();
         // Landscape table for the reflection kernel: an entry per terrain the extractor found, so a hit reads the
         // paint / the slope and height instead of one flat colour for the whole terrain. `landRemap` maps the
         // extractor's index to the table's (-1 = left out: over the cap; it keeps the flat colour).
@@ -9635,11 +9740,10 @@ float2 main(In i) : SV_Target
                 giLandsCpu.push_back(g);
                 giLandWeightIds.push_back(autoLand ? HE::UUID{} : ls.weightmapId);
             }
-        if (giReflEnabled)
-        {
-            giGroundLand     = rw.tileLandscapeIndex >= 0 ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
-            giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
-        }
+        const bool tileLand = rw.tileLandscapeIndex >= 0 && static_cast<size_t>(rw.tileLandscapeIndex) < rw.landscapes.size();
+        giGroundLand     = tileLand ? landRemap[static_cast<size_t>(rw.tileLandscapeIndex)] : -1;
+        giGroundMaterial = giSurfaces.addGround(rw.tileLandscapeMaterial);
+        giGroundAlbedo   = giSurfaces.groundAlbedo(giGroundMaterial, tileLand ? &rw.landscapes[static_cast<size_t>(rw.tileLandscapeIndex)] : nullptr);
         auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
         {
             if (const GIBlasRange* r = giBlas.find(id)) return *r;
@@ -9663,35 +9767,38 @@ float2 main(In i) : SV_Target
         };
 #endif
         const HE::GiCasterFilter casterFilter = HE::GiCasterFilter::For(rw, giReflEnabled);   // GiCasterRange.h
-        for (const RenderObject& obj : rw.objects)
+        giReflBoxesCpu.clear();
+        // `mirrorOnly`: an object of HE::GiMirrorObjects, for the reflection kernel's list alone.
+        auto addInstance = [&](const RenderObject& obj, bool mirrorOnly)
         {
             // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
-            if (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj)) continue;
+            if (!mirrorOnly && (!obj.castsShadow || obj.isCluster() || !casterFilter.keeps(obj))) return;
             // Default-cube fallback — entities without a resolvable mesh RENDER
             // as the default cube, so they must occlude as one too.
             HE::UUID    effectiveId = obj.meshAssetId;
             GIBlasRange range       = resolveRange(effectiveId);
-            if (!range.valid) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
-            if (!range.valid) continue;
+            if (!range.valid && !mirrorOnly) { effectiveId = HE::kDefaultCubeMeshId; range = resolveRange(effectiveId); }
+            if (!range.valid) return;
             GIInstanceGpu inst;
             inst.invTransform = glm::inverse(obj.transform);
-            inst.baseColor    = glm::vec4(obj.baseColor, 1.0f);
+            inst.materials    = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
+            inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
-            giInstancesCpu.push_back(inst);
+            inst.mirrorOnly   = !mirrorOnly ? 0 : obj.isCluster() ? 2 : 1;   // 2 = foliage
+            const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+            if (mirrorOnly) giReflBoxesCpu.push_back(box);
+            else { giInstancesCpu.push_back(inst); giBoxesCpu.push_back(box); }
             if (giReflEnabled)
             {
-                // The object's materials with their textures (HE::GiSurfaceTable). Written
-                // into giReflInstancesCpu only (the reflection kernel's own buffer) —
-                // giInstancesCpu above keeps obj.baseColor regardless, so the GI-only
-                // image really does stay exactly what it was. Roughness and metallic of
-                // the HIT are not read: one segment, no bounce loop, like GL.
+                // A mirror reads the object's materials with their textures, so its copy carries
+                // the tint and the landscape instead of the mean colour. Roughness and metallic
+                // of the HIT are not read: one segment, no bounce loop, like GL.
                 GIInstanceGpu reflInst = inst;
                 // .a = the landscape table index + 1 (0 = none); the kernel never reads it as an alpha.
                 const int landSlot = (obj.landscapeIndex >= 0 && obj.landscapeIndex < static_cast<int32_t>(landRemap.size()))
                                          ? landRemap[static_cast<size_t>(obj.landscapeIndex)] : -1;
                 reflInst.baseColor  = glm::vec4(HE::GiSurfaceTable::objectTint(obj), static_cast<float>(landSlot + 1));
-                reflInst.materials  = giSurfaces.addObject(obj, effectiveId, range, &rw.landscapes);
                 giReflInstancesCpu.push_back(reflInst);
             }
 
@@ -9701,6 +9808,7 @@ float2 main(In i) : SV_Target
                 const GiHwBlas& hb = resolveHwBlas(effectiveId, range);
                 if (!hb.valid)
                 {
+                    if (mirrorOnly) return;
                     hwAll = false; // incomplete TLAS would misalign InstanceID ↔ giInsts
                     giHwInstancesCpu.clear();
                 }
@@ -9712,22 +9820,41 @@ float2 main(In i) : SV_Target
                     for (int r = 0; r < 3; ++r)
                         for (int c = 0; c < 4; ++c)
                             di.Transform[r][c] = m[c][r];
-                    di.InstanceID   = static_cast<UINT>(giInstancesCpu.size() - 1);
-                    di.InstanceMask = 0xFF;
+                    di.InstanceID   = static_cast<UINT>((mirrorOnly ? giReflInstancesCpu : giInstancesCpu).size() - 1);
+                    di.InstanceMask = mirrorOnly ? HE::kGiMaskMirror : HE::kGiMaskScene;
                     di.InstanceContributionToHitGroupIndex = 0;
-                    // Opaque (SW kernels have no any-hit shading) + no facing
-                    // cull (the SW Moeller-Trumbore is two-sided).
-                    di.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE |
+                    // Opaque, unless a material has holes: then the kernels are
+                    // asked for each of its triangles. No facing cull (the SW
+                    // Moeller-Trumbore is two-sided).
+                    di.Flags = (inst.materials < 0 ? D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE
+                                                   : D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE) |
                                D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
                     di.AccelerationStructure = hb.as->GetGPUVirtualAddress();
                     giHwInstancesCpu.push_back(di);
                 }
             }
 #endif
-        }
-        giInstanceCount = static_cast<int>(giInstancesCpu.size());
+        };
+        for (const RenderObject& obj : rw.objects) addInstance(obj, false);
+        if (giReflEnabled) for (const RenderObject& obj : giMirror.objects()) addInstance(obj, true);
+        giInstanceCount     = static_cast<int>(giInstancesCpu.size());
+        giReflInstanceCount = static_cast<int>(giReflInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
         if (giInstanceCount == 0) return;
+        // The software kernels' tree over these instances, behind them in both lists. With mirror-only objects the
+        // reflections need one of their own, and not when the hardware kernel answers them.
+        const std::vector<HE::GiInstanceTreeNode>& tree = giInstanceTree.build(giBoxesCpu);
+        HE::appendGiInstanceTree(giInstancesCpu, tree);
+        giReflTreeOk = giReflEnabled;
+        if (giReflEnabled && giReflBoxesCpu.empty()) HE::appendGiInstanceTree(giReflInstancesCpu, tree);
+#if HE_D3D12_DXR
+        else if (hwAll && giReflHwPSO) giReflTreeOk = false;
+#endif
+        else if (giReflEnabled)
+        {
+            giReflBoxesCpu.insert(giReflBoxesCpu.begin(), giBoxesCpu.begin(), giBoxesCpu.end());
+            HE::appendGiInstanceTree(giReflInstancesCpu, giReflTree.build(giReflBoxesCpu));
+        }
 
         // Nodes/tris only when a BLAS was appended (or a compaction moved them):
         // the new tail, or a fresh buffer — see uploadGiBlasArray.
@@ -9742,7 +9869,7 @@ float2 main(In i) : SV_Target
         // Instances change every frame → per-frame upload buffer, grown on
         // demand. This slot's fence was waited in Render(), so replacing the
         // buffer is safe; retire anyway for uniformity.
-        const UINT need = static_cast<UINT>(giInstanceCount);
+        const UINT need = static_cast<UINT>(giInstancesCpu.size());
         if (need > giInstanceCapacity[fi] || !giInstanceSB[fi])
         {
             if (giInstanceSB[fi])
@@ -9756,7 +9883,7 @@ float2 main(In i) : SV_Target
         }
         if (giInstancePtr[fi])
             std::memcpy(giInstancePtr[fi], giInstancesCpu.data(),
-                        static_cast<size_t>(giInstanceCount) * sizeof(GIInstanceGpu));
+                        giInstancesCpu.size() * sizeof(GIInstanceGpu));
         if (!giNodeSB || !giTriSB || !giInstanceSB[fi]) giInstanceCount = 0;
 
         // The GI-reflection kernel's own ring, same growth convention — only
@@ -9780,7 +9907,6 @@ float2 main(In i) : SV_Target
                 std::memcpy(giReflInstancePtr[fi], giReflInstancesCpu.data(),
                             static_cast<size_t>(reflNeed) * sizeof(GIInstanceGpu));
         }
-        if (giReflEnabled)
         {
             // The materials those instances name, same growth convention.
             const std::vector<HE::GiMaterialGpu>& mats = giSurfaces.materials();
@@ -9796,6 +9922,10 @@ float2 main(In i) : SV_Target
                 giMatCapacity[fi] = giMatSB[fi] ? cap : 0;
             }
             if (giMatPtr[fi]) std::memcpy(giMatPtr[fi], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu));
+            else giInstanceCount = 0;
+        }
+        if (giReflEnabled)
+        {
             // The landscape table's ring slot, same growth convention. Never empty: a root SRV needs an address, and
             // the kernel gates every read on the table's size and the instance's index.
             const UINT landNeed = static_cast<UINT>(std::max<size_t>(giLandsCpu.size(), 1));
@@ -9984,7 +10114,7 @@ float2 main(In i) : SV_Target
             params[11].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[11].Descriptor       = { 20, 0 };
             params[11].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-            // [10] CBV b2 = the height clipmap's block of the two shadow kernels (GiHfCB). The other kernels never name it.
+            // [10] CBV b2 = the height clipmap's block (GiHfCB).
             params[10].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_CBV;
             params[10].Descriptor       = { 2, 0 };
             params[10].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -10011,22 +10141,19 @@ float2 main(In i) : SV_Target
             params[6].DescriptorTable.NumDescriptorRanges = 1;
             params[6].DescriptorTable.pDescriptorRanges   = &uavRange;
             params[6].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
-            // [7] root SRV t7 = the DXR TLAS for the HW RayQuery kernel
-            // variants (bound as a raw GPU VA via SetComputeRootShaderResource-
-            // View — acceleration structures need no descriptor). The SW
-            // kernels never reference t7, so leaving it unset is legal, and a
-            // superset root signature keeps ONE binding path for both variants.
+            // [7] root SRV t7 = the reflection trace's landscape table.
             params[7].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[7].Descriptor       = { 7, 0 }; // t7
             params[7].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-            // The reflection trace (SW kernel only, which never names the TLAS) binds its landscape TABLE to this
-            // same root SRV: a root SRV is just a buffer address, whether it names a structured buffer or a TLAS.
             params[8].ParameterType                       = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             params[8].DescriptorTable.NumDescriptorRanges = 3;
             params[8].DescriptorTable.pDescriptorRanges   = landRanges;
             params[8].ShaderVisibility                    = D3D12_SHADER_VISIBILITY_ALL;
-            // [9] root SRV t13 = the TLAS of the HW reflection kernel (gi_refl_hw.hlsl). The shadow/probe HW kernels name it t7;
-            // the reflection trace needs t7 for its landscape table, so its TLAS lives here.
+            // [9] root SRV t13 = the DXR TLAS for the HW RayQuery kernel
+            // variants (bound as a raw GPU VA via SetComputeRootShaderResource-
+            // View — acceleration structures need no descriptor). The SW
+            // kernels never reference it, so leaving it unset is legal, and a
+            // superset root signature keeps ONE binding path for both variants.
             params[9].ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
             params[9].Descriptor       = { 13, 0 };
             params[9].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -10092,7 +10219,7 @@ float2 main(In i) : SV_Target
         ok = ok && compile(kGiGBufHLSL, "GiGBufVS", "vs_5_0", gbufVS)
                 && compile(kGiGBufHLSL, "GiGBufPS", "ps_5_0", gbufPS)
                 && compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiShadowCSHLSL, "GiShadowCS", "cs_5_0", shadowCS)
-                && compile(std::string(kGiTraversalHLSL) + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", probeCS)
+                && compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiProbeCSHLSL, "GiProbeCS", "cs_5_0", probeCS)
                 && compile(kFSTriangleVS, "main", "vs_5_0", fsVS)
                 && compile(kGiTemporalHLSL, "main", "ps_5_0", temporalPS)
                 && compile(kGiAtrousHLSL, "main", "ps_5_0", atrousPS);
@@ -10175,9 +10302,9 @@ float2 main(In i) : SV_Target
         for (UINT f = 0; ok && f < k_frameCount; ++f)
         {
             giShadowCB[f]   = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giShadowCBPtr[f]));
-            giCountCB[f]    = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giCountCBPtr[f]));
-            giHfCB[f]       = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giHfCBPtr[f]));
-            if (giHfCBPtr[f]) std::memset(giHfCBPtr[f], 0, k_cbSlot);   // w = 0: no height clipmap
+            giCountCB[f]    = createUploadBuffer(k_cbSlot * 2, reinterpret_cast<void**>(&giCountCBPtr[f]));   // [1] = the reflections'
+            giHfCB[f]       = createUploadBuffer(k_cbSlot * 3, reinterpret_cast<void**>(&giHfCBPtr[f]));
+            if (giHfCBPtr[f]) std::memset(giHfCBPtr[f], 0, k_cbSlot * 3);   // w = 0: no height clipmap
             giTemporalCB[f] = createUploadBuffer(k_cbSlot, reinterpret_cast<void**>(&giTemporalCBPtr[f]));
             giAtrousCB[f]   = createUploadBuffer(HE::kGIShadowAtrousIterations * k_cbSlot,
                                                  reinterpret_cast<void**>(&giAtrousCBPtr[f]));
@@ -10674,7 +10801,7 @@ float2 main(In i) : SV_Target
             return true;
         };
         ComPtr<ID3DBlob> cs, fsVS, blurPS, mixPS;
-        if (!(compile(std::string(kGiTraversalHLSL) + kGiReflCSHLSL, "GiReflCS", "cs_5_0", cs)
+        if (!(compile(std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + kGiReflCSHLSL, "GiReflCS", "cs_5_0", cs)
            && compile(kFSTriangleVS, "main", "vs_5_0", fsVS)
            && compile(kGiReflBlurHLSL, "main", "ps_5_0", blurPS)
            && compile(kGiReflMixHLSL,  "main", "ps_5_0", mixPS)))
@@ -10731,7 +10858,6 @@ float2 main(In i) : SV_Target
     {
         glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
         glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
-        HE::GiReflGround ground;
     };
 
     // Result chain at the prepass' size. Rebuilt whenever ensureGiShadowTargets
@@ -10984,12 +11110,8 @@ float2 main(In i) : SV_Target
             cb.ambient    = glm::vec4(rw.ambient, 0.0f);
             cb.gridOrigin = glm::vec4(giGridOrigin, giProbeSpacing);
             cb.gridCounts = glm::vec4(glm::vec3(giGridCounts), static_cast<float>(giProbesPerRow));
-            // The ray query pays next to nothing for a long ray (Vulkan: GIRefl 0.02 ms at 200, 1500 and 4000 m), and the 200 m the
-            // software kernels need to stay cheap cut a hill 300 m away in half in a lake's mirror and left the far shore and
-            // the horizon out of every water reflection: what lies past the limit falls back to the sky, which has no terrain.
-            constexpr float kHwReflMinDistance = 4000.0f;
-            cb.reflParams = glm::vec4(hwRefl ? std::max(giReflMaxDistance, kHwReflMinDistance) : giReflMaxDistance,
-                                      giReflMaxRoughness, giIndirectIntensity, irr ? 1.0f : 0.0f);
+            cb.reflParams = glm::vec4(HE::giReflRange(giReflMaxDistance, hwRefl), giReflMaxRoughness,
+ giIndirectIntensity, irr ? 1.0f : 0.0f);
             // frame.w gates the glossy cone: derived from the ray count, not from the
             // tier, exactly as the GL port does (a ladder that read 1/1/4 otherwise).
             cb.frame      = glm::vec4(giReflFrameSeed, static_cast<float>(giShadowW),
@@ -11000,15 +11122,10 @@ float2 main(In i) : SV_Target
             const float radiansPerPixel = 2.0f / (std::max(std::abs(rw.camera.projection[1][1]), 1e-4f)
                                                    * static_cast<float>(std::max(outputHeight, 1)));
             cb.rays       = glm::vec4(static_cast<float>(tier.rays), 0.0f, skyReflValid ? 1.0f : 0.0f, radiansPerPixel);
-            // The tile landscape's ground: no mesh, marched in its height clipmap (HE_GI_HEIGHTFIELD=0 as for the shadows).
-            static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
-            if (const GiHeightfield* hf = s_hfOn ? HE::reflectedGround(rw.heightfields) : nullptr; hf && ensureGiHeightfield(cl, *hf))
-                cb.ground = HE::giReflGround(*hf, giHfTopLevel, giHfMaxH, giGroundLand, giGroundMaterial);
             if (giReflCBPtr[fi]) std::memcpy(giReflCBPtr[fi], &cb, sizeof(cb));
-            // The count CB is also written by the shadow/probe dispatches (same
-            // value); a reflection-only frame has neither, so it is written here too.
-            const glm::ivec4 cnt(giInstanceCount, 0, 0, 0);
-            if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi], &cnt, sizeof(cnt));
+            // The second slot of the count CB: the shadow/probe dispatches of this frame read the first, and their list is shorter.
+            const glm::ivec4 cnt(hwRefl || giReflTreeOk ? giReflInstanceCount : 0, 0, 0, 0);
+            if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi] + k_cbSlot, &cnt, sizeof(cnt));
 
             toState(giReflRawTex.Get(), giReflRawState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             ID3D12DescriptorHeap* heaps[] = { giSrvHeap.Get() };
@@ -11020,7 +11137,7 @@ float2 main(In i) : SV_Target
             if (hwRefl) // t13 = the TLAS, bound as a raw GPU VA (t7 is the landscape table)
                 cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
-            cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress());
+            cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress() + k_cbSlot);
             cl->SetComputeRootDescriptorTable(2, giSrvGpu(k_giReflCompute));
             cl->SetComputeRootShaderResourceView(3, giNodeSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());
@@ -11035,7 +11152,7 @@ float2 main(In i) : SV_Target
             ID3D12Resource* landTex[4] = {};
             if (giLandSB[fi])
                 cl->SetComputeRootShaderResourceView(7, giLandSB[fi]->GetGPUVirtualAddress());
-            cl->SetComputeRootShaderResourceView(11, giMatSB[fi]->GetGPUVirtualAddress());
+            bindGiScene(cl, fi, rw, 2, glm::vec4(float(giGroundLand + 1), float(giGroundMaterial), 0.0f, 0.0f));
             for (UINT k = 0; k < 4; ++k)
             {
                 if (k < giLandWeightIds.size() && !(giLandWeightIds[k] == HE::UUID{}))
@@ -11071,7 +11188,6 @@ float2 main(In i) : SV_Target
                 for (ID3D12Resource* r : rvtBarriered)
                     if (r) barrier12(cl, r, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kBoth);
             }
-            cl->SetComputeRootDescriptorTable(8, giSrvGpu(k_giReflLand));
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8), static_cast<UINT>((giShadowH + 7) / 8), 1);
             for (UINT k = 0; k < 4; ++k)
                 if (landBarriered[k]) barrier12(cl, landBarriered[k], kBoth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -11286,27 +11402,6 @@ float2 main(In i) : SV_Target
             if (giShadowCBPtr[fi]) std::memcpy(giShadowCBPtr[fi], &scb, sizeof(scb));
             glm::ivec4 cnt(giInstanceCount, 0, 0, 0);
             if (giCountCBPtr[fi]) std::memcpy(giCountCBPtr[fi], &cnt, sizeof(cnt));
-            // The tile landscape's height clipmap (never a TerrainComponent's field: its chunks are in the BVH and the TLAS
-            // here). On: the kernels' own table with the clipmap at t5; off: the usual one and w = 0 in the block.
-            static const bool s_hfOn = [] { const char* v = std::getenv("HE_GI_HEIGHTFIELD"); return !(v && v[0] == '0'); }();
-            const GiHeightfield* tileHf = (s_hfOn && rw.heightfields.size() == 1 && rw.heightfields[0].key == kLandscapeGiHeightfieldKey)
-                                              ? &rw.heightfields[0] : nullptr;
-            const bool hfOn = tileHf && ensureGiHeightfield(cl, *tileHf);
-            {
-                struct { glm::mat4 worldToLocal; glm::vec4 p, p2; } hcb{};
-                if (hfOn)
-                {
-                    hcb.worldToLocal = tileHf->worldToLocal;
-                    hcb.p  = glm::vec4(1.0f / std::max(tileHf->size.x, 1e-4f), 1.0f / std::max(tileHf->size.y, 1e-4f),
-                                       float(tileHf->res - 1), 1.0f);
-                    hcb.p2 = glm::vec4(float(giHfTopLevel), giHfMaxH, 0.0f, 512.0f);
-                    srvIntoHeapSlot(giGBufPosTex.Get(),  kGiGBufPosFormat,               giSrvCpu(k_giHfTable + 0));
-                    srvIntoHeapSlot(giGBufNormTex.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, giSrvCpu(k_giHfTable + 1));
-                    srvIntoHeapSlot(nullptr,             DXGI_FORMAT_R16G16_FLOAT,       giSrvCpu(k_giHfTable + 3));
-                }
-                if (giHfCBPtr[fi]) std::memcpy(giHfCBPtr[fi], &hcb, sizeof(hcb));
-            }
-
             if (giRawState != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
             {
                 barrier12(cl, giRawTex.Get(), giRawState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -11328,15 +11423,15 @@ float2 main(In i) : SV_Target
             cl->SetPipelineState(shadowPso);
             cl->SetComputeRootConstantBufferView(0, giShadowCB[fi]->GetGPUVirtualAddress());
             cl->SetComputeRootConstantBufferView(1, giCountCB[fi]->GetGPUVirtualAddress());
-            cl->SetComputeRootDescriptorTable(2, giSrvGpu(hfOn ? k_giHfTable : 0u));
+            cl->SetComputeRootDescriptorTable(2, giSrvGpu(0));
             cl->SetComputeRootShaderResourceView(3, giNodeSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());
             cl->SetComputeRootShaderResourceView(5, giInstanceSB[fi]->GetGPUVirtualAddress());
             cl->SetComputeRootDescriptorTable(6, giSrvGpu(4)); // u0 = raw
-            cl->SetComputeRootConstantBufferView(10, giHfCB[fi]->GetGPUVirtualAddress()); // b2 = GiHfCB (w = 0: off)
+            bindGiScene(cl, fi, rw, 0, glm::vec4(0.0f));
 #if HE_D3D12_DXR
-            if (giUseHwThisFrame) // t7 = the TLAS, bound as a raw GPU VA
-                cl->SetComputeRootShaderResourceView(7, giTlasBuf[fi]->GetGPUVirtualAddress());
+            if (giUseHwThisFrame) // t13 = the TLAS, bound as a raw GPU VA
+                cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
             cl->Dispatch(static_cast<UINT>((giShadowW + 7) / 8),
                          static_cast<UINT>((giShadowH + 7) / 8), 1);
@@ -11495,9 +11590,10 @@ float2 main(In i) : SV_Target
         cl->SetComputeRootShaderResourceView(4, giTriSB->GetGPUVirtualAddress());
         cl->SetComputeRootShaderResourceView(5, giInstanceSB[fi]->GetGPUVirtualAddress());
         cl->SetComputeRootDescriptorTable(6, giSrvGpu(6)); // u0 = irr, u1 = vis
+        bindGiScene(cl, fi, rw, 1, glm::vec4(giGroundAlbedo, 0.0f));
 #if HE_D3D12_DXR
-        if (giUseHwThisFrame) // t7 = the TLAS, bound as a raw GPU VA
-            cl->SetComputeRootShaderResourceView(7, giTlasBuf[fi]->GetGPUVirtualAddress());
+        if (giUseHwThisFrame) // t13 = the TLAS, bound as a raw GPU VA
+            cl->SetComputeRootShaderResourceView(9, giTlasBuf[fi]->GetGPUVirtualAddress());
 #endif
         cl->Dispatch(static_cast<UINT>(budget), 1, 1);
 
@@ -12531,7 +12627,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
                                                               const std::string& vertBody,
                                                               const MaterialShaderVariant* precompiled,
                                                               bool hdr, bool transparent, bool gbuffer,
-                                                              bool instanced, bool skinned)
+                                                              bool instanced, bool skinned, bool shadow)
 {
     // Cache key mixes the shader hash with the render-target + blend variant so LDR (RGBA8) /
     // HDR (RGBA16F) / opaque / transparent PSOs never collide (same constants as Vulkan A4).
@@ -12548,6 +12644,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (m_tessSupported && !skinned)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     if (gbuffer) { precompiled = nullptr; transparent = false; hash ^= 0x6742756666657231ULL; }
+    // `shadow`: `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own
+    // hash), drawn into a shadow map: no colour target, depthPSO's bias.
     // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
     // (customVertexInstanced / standardVertexInstanced) that draws a GeometryPass
     // batch in ONE call, the model per instance at TEXCOORD4..7 from the instance
@@ -12759,7 +12857,14 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets      = 1;
     pd.RTVFormats[0]         = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (gbuffer)
+    if (shadow)
+    {
+        pd.NumRenderTargets = 0;
+        pd.RTVFormats[0]    = DXGI_FORMAT_UNKNOWN;
+        pd.RasterizerState.DepthBias            = 4;      // as depthPSO
+        pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
+    }
+    else if (gbuffer)
     {
         // The G-buffer MRTs (k_gbFormats). The tail's fourth output (oGB3 =
         // SV_Target3, Metal's depth copy) has no target here and is discarded;
@@ -12832,7 +12937,9 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (skinned)
         HE_LOG_INFO(RHI, "%s", "D3D12Renderer: built a SKINNED material twin");
     if (instanced)
-        HE_LOG_INFO(RHI, "%s", gbuffer
+        HE_LOG_INFO(RHI, "%s", shadow
+            ? "D3D12Renderer: built a masked shadow material PSO"
+            : gbuffer
             ? "D3D12Renderer: built an INSTANCED G-buffer material twin (one draw per batch)"
             : "D3D12Renderer: built an INSTANCED material twin (one draw per batch)");
     return m_materialPSOs.emplace(key, pso12).first->second.Get();
@@ -14298,6 +14405,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.setShadowSettings(p.shadowSettings.distance, p.shadowSettings.cascadeCount,
                                     p.shadowSettings.splitLambda, p.shadowSize);
     p.m_extractor.setContentManager(m_contentManager);
+    p.m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
@@ -14920,8 +15028,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     std::fill(dst + n, dst + 128, glm::mat4(1.0f));
                     skinCasters.push_back({ &skinned, skm, p.m_bonesCB[p.frameIndex]->GetGPUVirtualAddress() + at });
                 }
-            // What the layers' static draws rely on, after a caster kind that brought its own root signature.
-            auto restoreShadowRoot = [&]()
+            // What the mesh draws of a layer rely on, bound again after draws with a root signature of their own: the same
+            // calls as before the graph ran.
+            auto restoreRoots = [&]
             {
                 cl->SetGraphicsRootSignature(p.rootSig.Get());
                 p.bindClusterRoots(cl);
@@ -14935,6 +15044,9 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                 }
                 cl->SetPipelineState(p.depthPSO.Get());
             };
+            p.m_shadowMats.clear();
+            struct MaskedDraw { const RenderSorter::DepthBatch* batch; const GpuMesh* mesh; const D3D12RendererImpl::ShadowMat* mat; UINT count, start; };
+            std::vector<MaskedDraw> maskedDraws;   // of one layer, after its solid ones: one switch of the root signature
             auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, int size,
                                         const ShadowViewCpu& view, const glm::mat4& clip)
             {
@@ -14952,38 +15064,73 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     cl->IASetVertexBuffers(0, 1, &m.vbv);
                     cl->IASetIndexBuffer(&m.ibv);
                     const InstanceRun run = view.batches.run(b);
-                    // Root parameter 4 of rootSig = the t3 instance SRV.
-                    if (p.drawDepthInstanced(cl, p.frameIndex, p.depthPSOInstanced.Get(), p.depthPSO.Get(),
-                            4, m.indexCount, 0, run,
-                            [&](const glm::mat4& model, glm::mat4* pair) {
-                                pair[0] = clip * model;
-                                pair[1] = model;
-                            }))
+                    auto drawSolid = [&](UINT indexCount, UINT startIndex)
                     {
-                        ++p.statDraws; p.statTris += (m.indexCount / 3) * b.count;
-                        static bool loggedOnce = false; // the runtime witness on Windows
-                        if (!loggedOnce)
+                        // Root parameter 4 of rootSig = the t3 instance SRV.
+                        if (p.drawDepthInstanced(cl, p.frameIndex, p.depthPSOInstanced.Get(), p.depthPSO.Get(),
+                                4, indexCount, startIndex, run,
+                                [&](const glm::mat4& model, glm::mat4* pair) {
+                                    pair[0] = clip * model;
+                                    pair[1] = model;
+                                }))
                         {
-                            loggedOnce = true;
-                            HE_LOG_INFO(RHI, "D3D12Renderer: shadow pass instanced (first run: %u casters)",
-                                        b.count);
+                            ++p.statDraws; p.statTris += (indexCount / 3) * b.count;
+                            static bool loggedOnce = false; // the runtime witness on Windows
+                            if (!loggedOnce)
+                            {
+                                loggedOnce = true;
+                                HE_LOG_INFO(RHI, "D3D12Renderer: shadow pass instanced (first run: %u casters)",
+                                            b.count);
+                            }
+                            return;
                         }
-                        continue;
-                    }
-                    bool ringFull = false;
-                    run.forEach([&](const glm::mat4& model)
+                        bool ringFull = false;
+                        run.forEach([&](const glm::mat4& model)
+                        {
+                            if (ringFull) return;
+                            if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); ringFull = true; return; }
+                            PerObjectCB o{};
+                            o.mvp = clip * model; o.model = model;
+                            if (ringPtr)
+                                std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
+                            cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
+                            cl->DrawIndexedInstanced(indexCount, 1, startIndex, 0, 0);
+                            ++p.statDraws; p.statTris += indexCount / 3;
+                            ++drawIdx;
+                        });
+                    };
+                    const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+                        ? &p.m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+                    if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
+                    for (const ShadowCaster::Part& part : caster->parts)
                     {
-                        if (ringFull) return;
-                        if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); ringFull = true; return; }
-                        PerObjectCB o{};
-                        o.mvp = clip * model; o.model = model;
-                        if (ringPtr)
-                            std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
-                        cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
-                        cl->DrawIndexedInstanced(m.indexCount, 1, 0, 0, 0);
-                        ++p.statDraws; p.statTris += m.indexCount / 3;
-                        ++drawIdx;
-                    });
+                        const UINT start = std::min(part.indexOffset, m.indexCount);
+                        const UINT count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
+                        if (!count) continue;
+                        const D3D12RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
+                            : &p.shadowMaterial(cl, part.maskedMaterialId, m_contentManager);
+                        if (mat && mat->pso) maskedDraws.push_back({ &b, mesh, mat, count, start });
+                        else                 drawSolid(count, start);
+                    }
+                }
+                if (!maskedDraws.empty())
+                {
+                    ID3D12DescriptorHeap* mheaps[] = { p.m_matSrvHeap.Get() };
+                    cl->SetDescriptorHeaps(1, mheaps);
+                    cl->SetGraphicsRootSignature(p.m_matRootSig.Get());
+                    const D3D12_GPU_VIRTUAL_ADDRESS lightVA = p.m_matLightCB[p.frameIndex]->GetGPUVirtualAddress();
+                    cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCB, lightVA);
+                    cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCBVS, lightVA);
+                    static const std::vector<float> kNoOverride;
+                    for (const MaskedDraw& d : maskedDraws)
+                    {
+                        cl->IASetVertexBuffers(0, 1, &d.mesh->vbv);
+                        cl->IASetIndexBuffer(&d.mesh->ibv);
+                        p.drawMaskedDepth(cl, *d.mat, p.m_renderWorld.shadowCasters[static_cast<size_t>(d.batch->shadowCaster)].paramOverride,
+                                          clip, view.batches.run(*d.batch), d.count, d.start);
+                    }
+                    maskedDraws.clear();
+                    restoreRoots();
                 }
                 // The skinned casters, whole mesh at once (depth needs no sections), with the scene's own skinned vertex
                 // shader: the shadow has the pose that is drawn.
@@ -15010,14 +15157,13 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                         ++p.statDraws; p.statTris += c.mesh->indexCount / 3;
                         ++drawIdx;
                     }
-                    restoreShadowRoot();
+                    restoreRoots();
                 }
                 // The tile landscape's ground casts into the same layer (Thema 326). Written on the Mac and NOT RUN there: on by
                 // default on Windows (HE::landscapeD3dPassesOn), HE_LANDSCAPE_D3D_PASSES=0 takes it out. `landscape_gpu_check
                 // --only d3d12` judges it with the line "the ground casts (fixed blend)" (Windows handoff, section 8). The provider culls for this layer's matrix (D3D clip, depth 0..1)
                 // and hands over the tiles that arrived, which are uploaded whether or not the ground is drawn. The landscape sets
-                // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards:
-                // the same calls as before the graph ran.
+                // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards.
                 if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
                 {
                     HE::LandscapeRenderFrame lf;
@@ -15026,7 +15172,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     {
                         p.landscape.upload(cl, lf);
                         if (HE::landscapePassesOn()) p.landscape.drawDepth(cl, lf, clip);
-                        restoreShadowRoot();
+                        restoreRoots();
                     }
                 }
             };

@@ -3,6 +3,7 @@
 #include <HorizonScene/AutoLodApply.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
+#include <HorizonScene/SceneSystems.h>
 #include <HorizonScene/Components/FoliageComponent.h>
 #include <HorizonScene/Components/LODComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
@@ -599,9 +600,13 @@ TEST_CASE("Auto-LOD: a scene written before chains existed loads the same, and a
 	world.registry().emplace<FoliageComponent>(e, fol);
 	LODComponent lod;
 	HE::AutoLodApply::fillLodComponent(lod, HE::kDefaultCubeMeshId, chain, HE::LodScreenMetrics{}, 1.0f);
+	lod.levels[1].shadowMeshId = HE::UUID{ 0x903u, 1u };
 	world.registry().emplace<LODComponent>(e, lod);
+	const std::vector<HE::UUID> refs = SceneSystems::collectAssetRefs(world);   // what a game packs and preloads
+	CHECK(std::find(refs.begin(), refs.end(), lod.levels[1].shadowMeshId) != refs.end());
 
 	const json comps = json::from_cbor(SceneSerializer().serializeEntityComponents(world, e));
+	CHECK_FALSE(comps["lod"]["levels"][0].contains("shadowMeshId"));   // a scene without shadow meshes stays as it was
 	auto [back, backEnt] = load(comps);
 	const FoliageLayer& bl = back->registry().get<FoliageComponent>(backEnt).layers[0];
 	REQUIRE(bl.lods.size() == fol.layers[0].lods.size());
@@ -615,4 +620,6 @@ TEST_CASE("Auto-LOD: a scene written before chains existed loads the same, and a
 	const LODComponent& bc = back->registry().get<LODComponent>(backEnt);
 	REQUIRE(bc.levels.size() == lod.levels.size());
 	CHECK(bc.levels[1].meshId == lod.levels[1].meshId);
+	CHECK(bc.levels[0].shadowMeshId == HE::UUID{});
+	CHECK(bc.levels[1].shadowMeshId == lod.levels[1].shadowMeshId);
 }

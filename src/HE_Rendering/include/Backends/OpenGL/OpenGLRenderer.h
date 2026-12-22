@@ -16,6 +16,8 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -1396,8 +1398,8 @@ private:
 	struct GIInstanceGpu
 	{
 		glm::mat4 invTransform{1.0f};   // world → object (rays enter BLAS space)
-		glm::vec4 baseColor{1.0f};      // rgb = flat albedo (probe bounce tint), a = metallic
-		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only)
+		glm::vec4 baseColor{1.0f};      // rgb = the mean colour a probe ray bounces
+		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only), a = 0: for mirrors alone (GiMirrorObjects.h), -1: and foliage
 		// landIndex → m_giLandSSBO: a terrain chunk's hit is coloured from the
 		// PAINT at the hit point, not from its material (GiLandscape.h).
 		// materials = its run in m_giMatSSBO, first | count << 24 (GiSurfaceTable.h).
@@ -1408,7 +1410,11 @@ private:
 	unsigned int       m_giMatSSBO = 0, m_giTileTex = 0;
 	uint32_t           m_giTileLayers = 0;
 	int                m_giGroundMaterial = 0;   // the tile landscape's entry, this frame
+	glm::vec3          m_giGroundAlbedo{0.0f};   // and its mean colour, for the probes
 	void UpdateGiTiles();
+	// What every GI trace reads besides its own uniforms (program in use): the materials (SSBO 4) with their tiles (unit
+	// 11) for the holes in Masked ones, and the height field `hf` (unit 10, null = none). `ground` = its uGround.
+	void BindGiScene(unsigned int program, const GiHeightfield* hf, const glm::vec4& ground);
 	// GPU mirror of HE::GiLandscape — must match the kernel's GiLand (std430).
 	struct GILandGpu
 	{
@@ -1540,6 +1546,13 @@ private:
 	                                 bool ssrActive);
 	HE::GiBlasStore                m_giBlas;          // per-mesh BLASes, concatenated (all meshes)
 	std::vector<GIInstanceGpu>     m_giInstancesCpu;  // rebuilt per frame
+	std::vector<HE::AABB>          m_giBoxesCpu, m_giShadowBoxesCpu;   // the world boxes of the two lists
+	HE::GiInstanceTree             m_giInstanceTree, m_giShadowTree, m_giReflTree;
+	HE::GiMirrorObjects            m_giMirror;                 // plants and figures, in the reflections' own list only
+	std::vector<GIInstanceGpu>     m_giReflInstancesCpu;       // the scene's instances and those; empty = the scene's list serves
+	std::vector<HE::AABB>          m_giReflBoxesCpu;
+	unsigned int                   m_giReflInstanceSSBO = 0;
+	int                            m_giReflInstanceCount = 0;  // 0 = the scene's list serves
 	unsigned int m_giNodeSSBO        = 0;
 	unsigned int m_giTriSSBO         = 0;
 	size_t       m_giNodeCap         = 0;             // SSBO capacities in elements

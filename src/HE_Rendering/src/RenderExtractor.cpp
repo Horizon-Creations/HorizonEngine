@@ -848,6 +848,91 @@ void windWaterParams(const MaterialAsset& ma, const MaterialComponent* mc,
 			}
 	}
 
+	// ── What each object casts its shadow with ──────────────────────────────
+	// RenderObject::shadowCaster, for the objects whose shadow is not simply their own mesh, solid
+	// (ShadowCaster). Runs after everything that adds objects.
+	void resolveShadowCasters(entt::registry& reg, RenderWorld& out, ContentManager* cm, bool maskedCapable,
+	                          std::unordered_set<std::string>& missing)
+	{
+		if (!cm) return;
+		const auto* lodPool = std::as_const(reg).storage<LODComponent>();
+		const auto* matPool = std::as_const(reg).storage<MaterialComponent>();
+		std::unordered_map<HE::UUID, bool> maskedOf;
+		auto masked = [&](const HE::UUID& id)
+		{
+			if (id == HE::UUID{}) return false;
+			const auto [it, fresh] = maskedOf.try_emplace(id, false);
+			if (fresh)
+				if (const MaterialAsset* ma = cm->getMaterial(id))
+					it->second = ma->blendMode == static_cast<uint8_t>(HE::MatBlendMode::Masked);
+			return it->second;
+		};
+		std::unordered_map<HE::UUID, std::vector<int32_t>> byMesh;   // the casters of a mesh, to share them
+		std::unordered_map<HE::UUID, int32_t> plainOf;   // shadow mesh -> its caster, for the entities without a MaterialComponent
+		for (RenderObject& obj : out.objects)
+		{
+			if (!obj.castsShadow) continue;
+			const entt::entity e = static_cast<entt::entity>(obj.entityId);
+			HE::UUID shadowMesh{};
+			if (lodPool && !obj.isCluster() && lodPool->contains(e))
+			{
+				const LODComponent& lod = lodPool->get(e);
+				if (lod.current < lod.levels.size() && lod.levels[lod.current].meshId == obj.meshAssetId)
+					shadowMesh = lod.levels[lod.current].shadowMeshId;
+			}
+			const StaticMeshAsset* m = shadowMesh == HE::UUID{} ? nullptr : cm->getStaticMesh(shadowMesh);
+			const MaterialComponent* mc = m && matPool && matPool->contains(e) ? &matPool->get(e) : nullptr;
+			if (m && !mc)
+				if (const auto it = plainOf.find(shadowMesh); it != plainOf.end()) { obj.shadowCaster = it->second; continue; }
+
+			std::vector<RenderSection> own;
+			const std::vector<RenderSection>* sections = &obj.sections;
+			HE::UUID whole = obj.materialAssetId;
+			if (m)
+			{
+				std::vector<MeshSection> table = m->sections;   // `m` is dead once the slots resolve
+				own = resolveEntitySlots(table, lod0SectionsOf(reg, e, shadowMesh, *cm), mc, *cm, missing, whole);
+				if (own.empty() && whole == HE::UUID{} && table.size() == 1)
+					whole = resolveSectionMaterial(table[0], *cm, missing);
+				sections = &own;
+			}
+			bool holes = sections->empty() && masked(whole);
+			for (const RenderSection& s : *sections) holes = holes || masked(s.materialAssetId);
+			if (holes && !maskedCapable)   // no holes there: a card would cast its whole rectangle, so the drawn mesh casts, solid
+			{
+				if (m && !mc) plainOf.emplace(shadowMesh, -1);
+				continue;
+			}
+			if (!m && !holes) continue;
+
+			ShadowCaster c;
+			c.meshAssetId = m ? shadowMesh : obj.meshAssetId;
+			if (holes)
+			{
+				if (sections->empty()) c.parts.push_back({ 0, 0, whole });
+				for (const RenderSection& s : *sections)
+				{
+					const HE::UUID mat = masked(s.materialAssetId) ? s.materialAssetId : HE::UUID{};
+					if (!c.parts.empty() && c.parts.back().maskedMaterialId == mat
+					    && c.parts.back().indexOffset + c.parts.back().indexCount == s.indexOffset)
+						c.parts.back().indexCount += s.indexCount;
+					else if (s.indexCount) c.parts.push_back({ s.indexOffset, s.indexCount, mat });
+				}
+				if (masked(obj.materialAssetId)) c.paramOverride = obj.paramOverride;   // as the draws take it: the whole-mesh material's
+			}
+			std::vector<int32_t>& known = byMesh[c.meshAssetId];
+			for (const int32_t k : known)
+				if (out.shadowCasters[static_cast<size_t>(k)] == c) { obj.shadowCaster = k; break; }
+			if (obj.shadowCaster < 0)
+			{
+				obj.shadowCaster = static_cast<int32_t>(out.shadowCasters.size());
+				known.push_back(obj.shadowCaster);
+				out.shadowCasters.push_back(std::move(c));
+			}
+			if (m && !mc) plainOf.emplace(shadowMesh, obj.shadowCaster);
+		}
+	}
+
 	// ── GI height clipmap of a tile landscape (Thema 326, step 4) ─────────────
 	// The one GI height field of a world: every GI-heightfield
 	// backend (GL, Vulkan, D3D11) turns its whole shadow-heightfield path off the moment
@@ -2479,6 +2564,7 @@ void RenderExtractor::extract(HorizonWorld& world, RenderWorld& out, float aspec
 	// Editor-only billboards for the entities that draw nothing themselves;
 	// they need the resolved camera and go into out.objects for the picker.
 	extractEditorIcons(reg, out, editorCam);
+	{ HE_PROFILE_SCOPE_N("Extract::shadowCasters"); resolveShadowCasters(reg, out, m_contentManager, m_maskedShadowsCapable, m_sectionMaterialMissing); }
 	// Lights, then the day-night pass that overrides the sun/moon among them.
 	{ HE_PROFILE_SCOPE_N("Extract::lights"); extractLights(reg, out); applyDayNight(out); orderLightWindow(out); }
 	// Shadows last: both phases read the finished object + light sets.
