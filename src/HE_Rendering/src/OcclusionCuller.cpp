@@ -197,14 +197,19 @@ uint32_t OcclusionCuller::refine(const RenderWorld& world, const ContentManager*
 	// pixel, and every triangle writes its FARTHEST 1/w over the pixel footprint
 	// (centre value minus half the |gradient| in x and y — 1/w is affine on
 	// screen, so that is the exact minimum over the pixel square).
-	const float fW = static_cast<float>(W), fH = static_cast<float>(H);
+	//
+	// In double: a floor that runs under the camera is cut at the near plane, which puts its
+	// corners up to millions of pixels off screen. Float cannot hold the 1/w plane or the edge
+	// tests over that distance; the floor came out nearer than what stands on it, and a figure in
+	// plain view was culled in some frames and not in the next.
+	const double fW = W, fH = H;
 	auto rasterTriangle = [&](glm::vec4 c0, glm::vec4 c1, glm::vec4 c2)
 	{
 		// To screen. (x/w, y/w) in [-1,1] → pixels, y flipped so row 0 is the top.
-		const float iw0 = 1.0f / c0.w, iw1 = 1.0f / c1.w, iw2 = 1.0f / c2.w;
-		const float x0 = (c0.x * iw0 * 0.5f + 0.5f) * fW, y0 = (0.5f - c0.y * iw0 * 0.5f) * fH;
-		const float x1 = (c1.x * iw1 * 0.5f + 0.5f) * fW, y1 = (0.5f - c1.y * iw1 * 0.5f) * fH;
-		const float x2 = (c2.x * iw2 * 0.5f + 0.5f) * fW, y2 = (0.5f - c2.y * iw2 * 0.5f) * fH;
+		const double iw0 = 1.0 / c0.w, iw1 = 1.0 / c1.w, iw2 = 1.0 / c2.w;
+		const double x0 = (c0.x * iw0 * 0.5 + 0.5) * fW, y0 = (0.5 - c0.y * iw0 * 0.5) * fH;
+		const double x1 = (c1.x * iw1 * 0.5 + 0.5) * fW, y1 = (0.5 - c1.y * iw1 * 0.5) * fH;
+		const double x2 = (c2.x * iw2 * 0.5 + 0.5) * fW, y2 = (0.5 - c2.y * iw2 * 0.5) * fH;
 		// Edge function, evaluated in a CANONICAL vertex order (the lexicographically
 		// smaller endpoint first, result negated when the caller's order was the
 		// other way round). Two triangles sharing an edge then compute bit-identical
@@ -212,57 +217,59 @@ uint32_t OcclusionCuller::refine(const RenderWorld& world, const ContentManager*
 		// and never falls through the crack: with the raw per-triangle formula the
 		// two evaluations round differently, and a one-pixel hole along every
 		// mesh diagonal lets whatever sits behind the occluder show through.
-		auto edge = [](float ax, float ay, float bx, float by, float px, float py) {
+		auto edge = [](double ax, double ay, double bx, double by, double px, double py) {
 			const bool swap = (ax > bx) || (ax == bx && ay > by);
 			if (swap) { std::swap(ax, bx); std::swap(ay, by); }
-			const float v = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+			const double v = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
 			return swap ? -v : v;
 		};
 		// Signed double area — from the same function, so the orientation sign
 		// agrees with the edge tests; either winding rasterizes (back faces
 		// occlude too).
-		const float det = edge(x0, y0, x1, y1, x2, y2);
-		if (std::abs(det) < 1e-12f) return;
-		const float invDet = 1.0f / det;
+		const double det = edge(x0, y0, x1, y1, x2, y2);
+		if (std::abs(det) < 1e-12) return;
+		const double invDet = 1.0 / det;
 		// Affine plane of 1/w over the screen: d = A*x + B*y + C.
-		const float A = ((iw1 - iw0) * (y2 - y0) - (iw2 - iw0) * (y1 - y0)) * invDet;
-		const float B = ((iw2 - iw0) * (x1 - x0) - (iw1 - iw0) * (x2 - x0)) * invDet;
-		const float C = iw0 - A * x0 - B * y0;
-		const float slack = 0.5f * (std::abs(A) + std::abs(B));
+		const double A = ((iw1 - iw0) * (y2 - y0) - (iw2 - iw0) * (y1 - y0)) * invDet;
+		const double B = ((iw2 - iw0) * (x1 - x0) - (iw1 - iw0) * (x2 - x0)) * invDet;
+		const double C = iw0 - A * x0 - B * y0;
+		const double slack = 0.5 * (std::abs(A) + std::abs(B));
 
-		int minX = static_cast<int>(std::floor(std::min({ x0, x1, x2 })));
-		int maxX = static_cast<int>(std::ceil (std::max({ x0, x1, x2 })));
-		int minY = static_cast<int>(std::floor(std::min({ y0, y1, y2 })));
-		int maxY = static_cast<int>(std::ceil (std::max({ y0, y1, y2 })));
-		minX = std::max(minX, 0); minY = std::max(minY, 0);
-		maxX = std::min(maxX, W - 1); maxY = std::min(maxY, H - 1);
+		// Clamped before the cast: such a coordinate does not fit an int either.
+		const int minX = static_cast<int>(std::clamp(std::floor(std::min({ x0, x1, x2 })), 0.0, fW));
+		const int maxX = static_cast<int>(std::clamp(std::ceil (std::max({ x0, x1, x2 })), -1.0, fW - 1.0));
+		const int minY = static_cast<int>(std::clamp(std::floor(std::min({ y0, y1, y2 })), 0.0, fH));
+		const int maxY = static_cast<int>(std::clamp(std::ceil (std::max({ y0, y1, y2 })), -1.0, fH - 1.0));
 		if (minX > maxX || minY > maxY) return;
 
 		// "Inside" is ≥ 0 on all three edges once the orientation sign is applied.
-		const float s = det > 0.0f ? 1.0f : -1.0f;
+		const double s = det > 0.0 ? 1.0 : -1.0;
 		for (int py = minY; py <= maxY; ++py)
 		{
-			const float cy = static_cast<float>(py) + 0.5f;
+			const double cy = py + 0.5;
 			float* row = &m_depth[static_cast<size_t>(py) * W];
 			for (int px = minX; px <= maxX; ++px)
 			{
-				const float cx = static_cast<float>(px) + 0.5f;
-				if (s * edge(x0, y0, x1, y1, cx, cy) < 0.0f) continue;
-				if (s * edge(x1, y1, x2, y2, cx, cy) < 0.0f) continue;
-				if (s * edge(x2, y2, x0, y0, cx, cy) < 0.0f) continue;
-				const float d = A * cx + B * cy + C - slack;
+				const double cx = px + 0.5;
+				if (s * edge(x0, y0, x1, y1, cx, cy) < 0.0) continue;
+				if (s * edge(x1, y1, x2, y2, cx, cy) < 0.0) continue;
+				if (s * edge(x2, y2, x0, y0, cx, cy) < 0.0) continue;
+				const float d = static_cast<float>(A * cx + B * cy + C - slack);
 				if (d <= 0.0f) continue; // farthest point of the footprint is at/behind infinity
 				if (d > row[px]) row[px] = d;
 			}
 		}
 	};
 
-	// Clip a triangle against w = kNearW (Sutherland–Hodgman on one plane) and
-	// hand the pieces to the rasterizer. A vertex behind the eye would flip
-	// under the perspective divide.
+	// Clip a triangle against the camera's near plane (Sutherland–Hodgman on one plane) and
+	// hand the pieces to the rasterizer. A vertex behind the eye would flip under the
+	// perspective divide, and what lies before the near plane is not drawn, so it hides nothing.
+	// The distance comes out of the GL-convention matrix; any other shape falls back to kNearW.
+	const float nearPlane = proj[3][2] / (proj[2][2] - 1.0f);
+	const float nearW     = std::isfinite(nearPlane) ? std::max(nearPlane, kNearW) : kNearW;
 	auto emitTriangle = [&](const glm::vec4& c0, const glm::vec4& c1, const glm::vec4& c2)
 	{
-		const bool in0 = c0.w > kNearW, in1 = c1.w > kNearW, in2 = c2.w > kNearW;
+		const bool in0 = c0.w > nearW, in1 = c1.w > nearW, in2 = c2.w > nearW;
 		if (in0 && in1 && in2) { rasterTriangle(c0, c1, c2); return; }
 		if (!in0 && !in1 && !in2) return;
 		const glm::vec4 src[3] = { c0, c1, c2 };
@@ -271,11 +278,11 @@ uint32_t OcclusionCuller::refine(const RenderWorld& world, const ContentManager*
 		{
 			const glm::vec4& a = src[i];
 			const glm::vec4& b = src[(i + 1) % 3];
-			const bool ia = a.w > kNearW, ib = b.w > kNearW;
+			const bool ia = a.w > nearW, ib = b.w > nearW;
 			if (ia) poly[n++] = a;
 			if (ia != ib)
 			{
-				const float t = (kNearW - a.w) / (b.w - a.w);
+				const float t = (nearW - a.w) / (b.w - a.w);
 				poly[n++] = a + (b - a) * t;
 			}
 		}

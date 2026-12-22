@@ -31,7 +31,7 @@ the skinned one was bald, chrome-black and collapsed as soon as a clip played.
 ## Handoff
 
 - **Topic / step:** skinned graph materials + clip import, single step (direct request, no Hive topic)
-- **Branch / commit:** claude/skinned-graph-materials, worktree F:\hwskin, not committed (pushed: no)
+- **Branch / commit:** claude/skinned-graph-materials @ 53e705895, merged into release/0.9.0 @ 32de5f7d0 (pushed: yes)
 - **Done:** a character shows its full material, hair cards and lashes included, in the editor and in an exported game.
 - **Files touched:** src/HE_Rendering/src/material/MaterialShaderLibrary.cpp:1202 (twin);
   src/HE_Rendering/src/Backends/OpenGL/OpenGLRenderer.cpp:14475; src/HE_Rendering/src/Backends/D3D11/D3D11Renderer.cpp:9318;

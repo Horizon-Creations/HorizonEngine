@@ -4557,6 +4557,55 @@ TEST_CASE("OcclusionCuller: a cube behind a wall is hidden, the wall and a cube 
 	CHECK(oc.height() == 144);               // 256 / (16/9)
 }
 
+// A floor under the camera has triangles that run from in front of the eye to behind it. Cut
+// just before the eye they project to pixels millions of units off screen, where float no longer
+// holds the plane of 1/w: the floor then claimed to be nearer than a figure standing on it.
+TEST_CASE("OcclusionCuller: a floor that runs under the camera never claims to be nearer than it is")
+{
+	OcclusionScene sc;
+	const glm::vec3 floorHalf(24.0f, 0.1f, 17.0f), figureHalf(0.4f, 0.9f, 0.3f);
+	sc.add(sc.box("floor", floorHalf), glm::vec3(0.0f), floorHalf);
+	const size_t figure = sc.add(sc.box("figure", figureHalf), { 0.0f, 1.0f, 0.0f }, figureHalf);
+
+	OcclusionCuller oc = enabledCuller();
+	int culled = 0, wrong = 0;
+	float worst = 0.0f;
+	for (int step = 0; step < 720; ++step)
+	{
+		// Around the figure, a little above it and looking at it, like a follow camera.
+		const float a = glm::radians(static_cast<float>(step) * 0.5f);
+		const glm::vec3 eye(5.0f * std::sin(a), 2.3f, 5.0f * std::cos(a));
+		sc.rw.camera.position = eye;
+		sc.rw.camera.view     = glm::lookAt(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+		culled += sc.run(oc)[figure] == 0;
+
+		// Every written pixel against the nearest box the ray through its centre meets.
+		const glm::mat4 inv = glm::inverse(sc.rw.camera.view);
+		const float tanY = 1.0f / sc.rw.camera.projection[1][1], tanX = 1.0f / sc.rw.camera.projection[0][0];
+		for (int y = 0; y < oc.height(); y += 3)
+			for (int x = 0; x < oc.width(); x += 3)
+			{
+				const float d = oc.depth()[static_cast<size_t>(y) * oc.width() + x];
+				if (d <= 0.0f) continue;
+				const glm::vec3 dir = glm::vec3(inv * glm::vec4(((x + 0.5f) / oc.width() * 2.0f - 1.0f) * tanX,
+				                                                (1.0f - (y + 0.5f) / oc.height() * 2.0f) * tanY, -1.0f, 0.0f));
+				float best = 0.0f; // 1/w of the nearest solid thing on this ray (dir has view depth 1)
+				for (const RenderObject& o : sc.rw.objects)
+				{
+					const glm::vec3 t0 = (o.worldBounds.min - eye) / dir, t1 = (o.worldBounds.max - eye) / dir;
+					const glm::vec3 lo = glm::min(t0, t1), hi = glm::max(t0, t1);
+					const float in = std::max({ lo.x, lo.y, lo.z }), out = std::min({ hi.x, hi.y, hi.z });
+					if (in > 0.0f && in <= out * 1.0001f) best = std::max(best, 1.0f / in);
+				}
+				if (best > 0.0f) worst = std::max(worst, d / best);
+				wrong += best > 0.0f && d > best * 1.001f;
+			}
+	}
+	CHECK(culled == 0);
+	CHECK(wrong == 0);
+	CHECK(worst < 1.001f);
+}
+
 TEST_CASE("OcclusionCuller: disabled, or without a ContentManager, changes nothing")
 {
 	OcclusionScene sc;
