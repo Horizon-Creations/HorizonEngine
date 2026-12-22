@@ -168,7 +168,8 @@ WebGL2-Fallback.
 - **Befehle:** `git clone --depth 1 -b 7.0.5 https://github.com/emscripten-core/emsdk.git build-emsdk`,
   `build-emsdk/emsdk install 7.0.5 && build-emsdk/emsdk activate 7.0.5`, `source build-emsdk/emsdk_env.sh`,
   `emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release` (eigener Baum, `build-*/` ist ignoriert).
-- **Verified:** `emcmake cmake` ohne Fehler, auch mit gesetztem `VULKAN_SDK` und mit `-DHE_PLATFORM_WEB=OFF`; ohne emcmake
+- **Verified:** `emcmake cmake` ohne Fehler, auch mit einem (nachgestellten) `VULKAN_SDK`, das ohne die
+  Sperre das Vulkan-Backend in den Web-Baum brächte, und mit `-DHE_PLATFORM_WEB=OFF`; ohne emcmake
   bricht `-DHE_PLATFORM_WEB=ON` mit Meldung ab. lz4, zstd, mbedTLS kommen aus dem Quelltext, keine Homebrew-Lib im Baum.
   Desktop (macOS, 89 Targets) und iOS-Simulator (54 Targets) vor/nach der Änderung über die CMake-File-API identisch.
   `lz4_static` kompiliert zu wasm.
@@ -176,9 +177,10 @@ WebGL2-Fallback.
   Windows und Linux.
 - **Pending:** `src/HE_Game/CMakeLists.txt` hat noch keinen Web-Zweig: `HorizonEngine` ist unter Web ein Archiv und muss wie
   bei iOS mit `WHOLE_ARCHIVE` gelinkt werden (sonst fehlen die sich selbst registrierenden Komponenten), und der
-  Desktop-POST_BUILD (Deploy, `bundle_native_deps.sh`) muss weg. HorizonNet bleibt im Bundle (Teil von
+  Desktop-POST_BUILD (Deploy, `bundle_native_deps.sh`) muss weg: er schriebe sonst in `out/deploy/AppBasic`, den Ordner der
+  Desktop-App-Laufzeit. HorizonNet bleibt im Bundle (Teil von
   `HE_ENGINE_BUNDLE_PARTS`), HTTPS dort ohne curl.
-- **Traps:** Im Web-Baum gibt es noch `lua_shared` (`SHARED`, aus dem Lua-Projekt, nichts linkt es): einzelne Targets bauen,
+- **Traps:** Im Web-Baum gibt es noch `lua_shared` (`SHARED`, aus dem Lua-Projekt) und `glad`, nichts linkt sie: einzelne Targets bauen,
   nicht `all`. Mit dem WebGPU-Backend (Schritt 7) muss der `app-basic`-Zwang im Web-Block fallen oder die Backend-Liste in
   `src/HE_Rendering/CMakeLists.txt` einen Web-Zweig bekommen.
 - **Next steps:** 1. Schritt 3: `cmake --build build-web --target HorizonCore`, Fehler der Reihe nach. 2. `JobSystem.cpp`
