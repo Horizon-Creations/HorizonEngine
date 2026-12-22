@@ -261,6 +261,8 @@ add_executable(he_tests
     test_mesh_simplifier.cpp
     # The vegetation generator's species description: presets and every field through its JSON file.
     test_vegetation_species.cpp
+    # Its trunk and branch mesh: same seed same mesh, the triangle budget, valid normals and UVs.
+    test_vegetation_mesh.cpp
     # Auto-LOD chains: generator, sidecars, screen-error distances, foliage/LOD fill (Thema 331 S3).
     test_auto_lod.cpp
     # Impostor bake: CPU albedo+alpha picture of a plant, the sized card, the cut-out material (Thema 331 S4).

@@ -52,6 +52,7 @@ TEST_CASE("VegetationSpecies: a species with no default value survives save and 
         .trunkHeight = 12.3f, .trunkRadius = 0.333f, .trunkTaper = 0.1f, .trunkCurve = -17.7f,
         .trunkSegments = 9, .radialSegments = 11,
         .branches = { { 3, 0.7f, 33.3f, -5.5f, 7 }, { 0, 1.9f, 180.0f, 0.1f, 1 }, { 64, 10.0f, 0.0f, 180.0f, 64 } },
+        .maxWoodTriangles = 32,
         .leafCards = 20000, .leafWidth = 0.001f, .leafHeight = 20.0f, .lodCount = 8 };
 
     const TempFile file;

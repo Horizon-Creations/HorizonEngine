@@ -31,6 +31,7 @@ void speciesFields(Species& s, Field&& field)
     field("trunkCurve", s.trunkCurve, -180, 180);
     field("trunkSegments", s.trunkSegments, 1, 64);
     field("radialSegments", s.radialSegments, 3, 32);
+    field("maxWoodTriangles", s.maxWoodTriangles, 32, 1000000); // 32: the coarsest plant always fits
     field("leafCards", s.leafCards, 0, 20000);
     field("leafWidth", s.leafWidth, 0.001, 20);
     field("leafHeight", s.leafHeight, 0.001, 20);
@@ -128,8 +129,8 @@ const std::vector<VegetationSpecies>& vegetationPresets()
     using K = VegetationKind;
     static const std::vector<VegetationSpecies> presets = {
         { .name = "Broadleaf Tree", .kind = K::Tree, .trunkHeight = 4.0f, .trunkRadius = 0.18f,
-          .trunkTaper = 0.6f, .trunkCurve = 4.0f, .trunkSegments = 6, .radialSegments = 7,
-          .branches = { { 7, 0.55f, 50.0f, 15.0f, 4 }, { 4, 0.5f, 45.0f, 10.0f, 2 } },
+          .trunkTaper = 0.9f, .trunkCurve = 4.0f, .trunkSegments = 6, .radialSegments = 7,
+          .branches = { { 9, 0.65f, 55.0f, 20.0f, 4 }, { 4, 0.5f, 45.0f, 10.0f, 2 } },
           .leafCards = 220, .leafWidth = 0.5f, .leafHeight = 0.5f, .lodCount = 4 },
         { .name = "Bush", .kind = K::Bush, .trunkHeight = 0.25f, .trunkRadius = 0.06f,
           .trunkTaper = 0.3f, .trunkSegments = 1, .radialSegments = 5,

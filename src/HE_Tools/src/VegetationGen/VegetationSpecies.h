@@ -41,6 +41,10 @@ struct VegetationSpecies
 
     std::vector<VegetationBranchLevel> branches; // at most 3 levels
 
+    // Triangle budget of the trunk and all branches at LOD 0. The leaf cards come on
+    // top: leafCards is their budget.
+    int maxWoodTriangles = 1000;
+
     // Cards: the leaves of a tree or bush, the blades of grass, the fronds of a fern.
     int   leafCards  = 200;  // whole plant at LOD 0
     float leafWidth  = 0.4f; // m
