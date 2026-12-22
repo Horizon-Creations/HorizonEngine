@@ -306,26 +306,6 @@ TEST_CASE("shadow cache: a backend's copies and draws, rows down and rows up")
     CHECK_FALSE(c.keptMove(0, false, m));
 }
 
-TEST_CASE("shadow cache: a backend without partial depth copies draws a cascade whole, or keeps it")
-{
-    ShadowPageCache c;
-    c.begin(sun(), 1024, 1); c.finish(false);
-    c.begin(sun(1.0f, 0.0f), 1024, 1);   // moved by 16 texels, and a caster appeared
-    c.mark(box({ -20.0f, 0.0f, 0.0f }, 0.5f));
-    c.finish(false);
-    const ShadowPageCache::Cascade& k = c.cascade(0);
-    CHECK((k.full && k.fullStatic));
-    CHECK((k.rects.empty() && k.staticRects.empty()));
-    CHECK((k.shiftX == 0 && k.shiftY == 0));
-    CHECK(k.pages == 64);                // 1024 / 128 squared
-    ShadowPageCache::Move m;
-    CHECK_FALSE(c.keptMove(0, false, m));
-    c.begin(sun(1.0f, 0.0f), 1024, 1);   // nothing moved, nothing changed: the kept maps stand
-    c.finish(false);
-    CHECK_FALSE(c.cascade(0).render);
-    CHECK(c.pagesDrawn() == 0);
-}
-
 TEST_CASE("shadow cache: a whole final map keeps the static map's move")
 {
     // Foliage over most of the cascade: the final map is drawn whole, the static map still has to move (the backend

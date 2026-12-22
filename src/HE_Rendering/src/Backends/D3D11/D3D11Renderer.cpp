@@ -1633,16 +1633,25 @@ struct D3D11RendererImpl
     std::vector<ShadowViewCpu>   shadowViews;
 
     // Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; the other backends' scheme,
-    // docs/gpu-driven-step15-shadow-cache-2026-12-13.md, but whole layers only: D3D11 does not copy part of a depth map).
+    // docs/gpu-driven-step15-shadow-cache-2026-12-13.md). D3D11 cannot copy or clear PART of a depth map
+    // (CopySubresourceRegion takes a depth-stencil subresource only whole, ClearDepthStencilView has no rects), so a
+    // rect is drawn: shadowBlit, a triangle over the rect that writes the source's depth, or the far value.
     // shadowStaticTex holds the static casters alone; the final map is that copied in, then the moving casters over it.
-    ComPtr<ID3D11Texture2D>        shadowStaticTex;
-    ComPtr<ID3D11DepthStencilView> shadowStaticDSV[kCsmCascades];
+    // shadowScratchTex: the one layer a kept map moves through (a resource cannot be read and written at once).
+    ComPtr<ID3D11Texture2D>          shadowStaticTex, shadowScratchTex;
+    ComPtr<ID3D11DepthStencilView>   shadowStaticDSV[kCsmCascades], shadowScratchDSV;
+    ComPtr<ID3D11ShaderResourceView> shadowStaticSRV, shadowScratchSRV;
+    ComPtr<ID3D11VertexShader>       shadowBlitVS;
+    ComPtr<ID3D11PixelShader>        shadowBlitPS;
+    ComPtr<ID3D11Buffer>             shadowBlitCB;
+    ComPtr<ID3D11DepthStencilState>  shadowBlitDSS;   // ALWAYS + write
     HE::ShadowPageCache            shadowCache;
     uint64_t                       shadowCacheEpoch = 0;   // bumped by what changes a caster's look under the cache (mesh, material, texture)
     uint64_t                       shadowCacheTiles = 0;   // the tile landscape's uploads: a changed tile redraws the ground
     glm::vec3                      shadowCacheCam{};
-    // One depth view of the shadow pass: a whole layer, in a kept cascade's pass 1 (static casters) / 2 (copy, moving casters), else 0.
-    struct ShadowViewKind { int layer; int pass; };
+    // One depth view of the shadow pass: a whole layer, or in a kept cascade's pass 1 (static casters) / 2 (copy, moving
+    // casters) the layer or one rect of it (`keep`: the rest of the layer stays). pass 0: not kept.
+    struct ShadowViewKind { int layer; int pass; HE::ShadowPageCache::Rect r; bool keep; };
     std::vector<ShadowViewKind>    shadowKinds;
 
     // ── Local (point/spot) shadow atlas ─────────────────────────────────────
@@ -1732,22 +1741,95 @@ struct D3D11RendererImpl
         svd.Texture2DArray.FirstArraySlice = 0;
         svd.Texture2DArray.ArraySize       = kCsmCascades;
         device->CreateShaderResourceView(shadowTex.Get(), &svd, &shadowSRV);
-        // The kept cascades' second array (the static casters alone); a refusal only takes the cache out.
+        // The kept cascades' second array (the static casters alone) and the scratch layer; a refusal only takes the
+        // cache out (it gates on shadowStaticTex).
         shadowCache.reset();
-        shadowStaticTex.Reset();
+        shadowStaticTex.Reset(); shadowStaticSRV.Reset();
+        shadowScratchTex.Reset(); shadowScratchSRV.Reset(); shadowScratchDSV.Reset();
         for (auto& dsv : shadowStaticDSV) dsv.Reset();
-        sd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        if (SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &shadowStaticTex)))
-            for (int c = 0; c < kCsmCascades; ++c)
-            {
-                D3D11_DEPTH_STENCIL_VIEW_DESC dvd{};
-                dvd.Format                         = DXGI_FORMAT_D32_FLOAT;
-                dvd.ViewDimension                  = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
-                dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
-                dvd.Texture2DArray.ArraySize       = 1;
-                device->CreateDepthStencilView(shadowStaticTex.Get(), &dvd, &shadowStaticDSV[c]);
-            }
+        bool cacheReady = createShadowBlit() && SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &shadowStaticTex))
+                       && SUCCEEDED(device->CreateShaderResourceView(shadowStaticTex.Get(), &svd, &shadowStaticSRV));
+        for (int c = 0; cacheReady && c < kCsmCascades; ++c)
+        {
+            D3D11_DEPTH_STENCIL_VIEW_DESC dvd{};
+            dvd.Format                         = DXGI_FORMAT_D32_FLOAT;
+            dvd.ViewDimension                  = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+            dvd.Texture2DArray.FirstArraySlice = static_cast<UINT>(c);
+            dvd.Texture2DArray.ArraySize       = 1;
+            cacheReady = SUCCEEDED(device->CreateDepthStencilView(shadowStaticTex.Get(), &dvd, &shadowStaticDSV[c]));
+        }
+        sd.ArraySize = 1;
+        svd.Texture2DArray.ArraySize = 1;
+        D3D11_DEPTH_STENCIL_VIEW_DESC scratch{};
+        scratch.Format                   = DXGI_FORMAT_D32_FLOAT;
+        scratch.ViewDimension            = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+        scratch.Texture2DArray.ArraySize = 1;
+        cacheReady = cacheReady && SUCCEEDED(device->CreateTexture2D(&sd, nullptr, &shadowScratchTex))
+                  && SUCCEEDED(device->CreateDepthStencilView(shadowScratchTex.Get(), &scratch, &shadowScratchDSV))
+                  && SUCCEEDED(device->CreateShaderResourceView(shadowScratchTex.Get(), &svd, &shadowScratchSRV));
+        if (!cacheReady) shadowStaticTex.Reset();
         return shadowSRV != nullptr;
+    }
+
+    // shadowBlit's pipeline, once: a fullscreen triangle at the far depth (what a clear writes) and a pixel shader that
+    // writes another map's depth over it. The viewport is the rect.
+    bool createShadowBlit()
+    {
+        if (shadowBlitPS) return true;
+        static const char* kHLSL = R"(
+float4 VSMain(uint id : SV_VertexID) : SV_Position
+{
+    return float4(float((id << 1) & 2) * 2.0 - 1.0, 1.0 - float(id & 2) * 2.0, 1.0, 1.0);
+}
+Texture2DArray<float> src : register(t0);
+cbuffer ShadowBlitCB : register(b0) { int2 offset; int slice; int pad; };
+float PSMain(float4 pos : SV_Position) : SV_Depth { return src.Load(int4(int2(pos.xy) + offset, slice, 0)); }
+)";
+        ComPtr<ID3DBlob> vsBlob, psBlob, err;
+        if (FAILED(timedD3DCompile(kHLSL, strlen(kHLSL), "shadowBlitVS", nullptr, nullptr, "VSMain", "vs_5_0", 0, 0, &vsBlob, &err))
+            || FAILED(timedD3DCompile(kHLSL, strlen(kHLSL), "shadowBlitPS", nullptr, nullptr, "PSMain", "ps_5_0", 0, 0, &psBlob, &err)))
+        {
+            HE_LOG_ERROR(RHI, "D3D11Renderer: shadow rect copy shader failed, shadow cache off: %s",
+                         err ? static_cast<const char*>(err->GetBufferPointer()) : "");
+            return false;
+        }
+        D3D11_BUFFER_DESC cbd{}; cbd.ByteWidth = 16; cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        D3D11_DEPTH_STENCIL_DESC dsd{};
+        dsd.DepthEnable = TRUE; dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dsd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+        return SUCCEEDED(device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &shadowBlitVS))
+            && SUCCEEDED(device->CreateBuffer(&cbd, nullptr, &shadowBlitCB))
+            && SUCCEEDED(device->CreateDepthStencilState(&dsd, &shadowBlitDSS))
+            && SUCCEEDED(device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &shadowBlitPS));
+    }
+
+    // Draws rect `r` of `dsv`: the depth of `src`'s layer `slice` at (x + dx, y + dy), or with no `src` the cleared (far)
+    // value. Leaves its own shaders and states bound; the caller puts the depth pass's back.
+    void shadowBlit(ID3D11DeviceContext* ctx, ID3D11DepthStencilView* dsv, ID3D11ShaderResourceView* src, int slice,
+                    const HE::ShadowPageCache::Rect& r, int dx, int dy)
+    {
+        const D3D11_VIEWPORT vp{ float(r.x0), float(r.y0), float(r.x1 - r.x0), float(r.y1 - r.y0), 0.0f, 1.0f };
+        ID3D11RenderTargetView* noRTV = nullptr;
+        ctx->OMSetRenderTargets(1, &noRTV, dsv);
+        ctx->RSSetViewports(1, &vp);
+        ctx->RSSetState(rasterState.Get());   // no bias, no culling
+        ctx->OMSetDepthStencilState(shadowBlitDSS.Get(), 0);
+        ctx->VSSetShader(shadowBlitVS.Get(), nullptr, 0);
+        ctx->PSSetShader(src ? shadowBlitPS.Get() : nullptr, nullptr, 0);
+        if (src)
+        {
+            const int cb[4] = { dx, dy, slice, 0 };
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if (SUCCEEDED(ctx->Map(shadowBlitCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+            {
+                std::memcpy(m.pData, cb, sizeof(cb));
+                ctx->Unmap(shadowBlitCB.Get(), 0);
+            }
+            ctx->PSSetConstantBuffers(0, 1, shadowBlitCB.GetAddressOf());
+            ctx->PSSetShaderResources(0, 1, &src);
+        }
+        ctx->Draw(3, 0);
+        if (src) { ID3D11ShaderResourceView* none = nullptr; ctx->PSSetShaderResources(0, 1, &none); }
     }
 
     // ── Viewport offscreen render target ────────────────────────────────────
@@ -9536,10 +9618,16 @@ void D3D11Renderer::DrawScene(int width, int height)
             ctx->PSSetShaderResources(13, 1, &nullSrv);
             ctx->PSSetShaderResources(17, 1, &nullSrv);
             ID3D11RenderTargetView* noRTV = nullptr;
-            ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
-            ctx->PSSetShader(nullptr, nullptr, 0);
-            if (p.shadowRasterState) ctx->RSSetState(p.shadowRasterState.Get());
-            ctx->OMSetDepthStencilState(p.shadowDepthState.Get(), 0);   // standard depth (LESS, cleared to 1), not the camera's reversed-Z
+            // The depth pass's state; again after a shadowBlit, which leaves its own.
+            auto depthPassState = [&]
+            {
+                ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
+                ctx->PSSetShader(nullptr, nullptr, 0);
+                ctx->PSSetConstantBuffers(0, 1, p.perObjectCB.GetAddressOf());   // b0 is the scene's per-object block
+                if (p.shadowRasterState) ctx->RSSetState(p.shadowRasterState.Get());
+                ctx->OMSetDepthStencilState(p.shadowDepthState.Get(), 0);   // standard depth (LESS, cleared to 1), not the camera's reversed-Z
+            };
+            depthPassState();
 
             // Depth-only render of every shadow caster into one array slice,
             // shared by the CSM cascades and the local (point/spot) views.
@@ -9588,11 +9676,23 @@ void D3D11Renderer::DrawScene(int width, int height)
                     if (moved || tiles != p.shadowCacheTiles) { HE::AABB everywhere; p.shadowCache.mark(everywhere, /*staticToo=*/false); }
                     p.shadowCacheTiles = tiles;
                 }
-                // D3D11 keeps whole layers only: a first version with rects (a box CopySubresourceRegion on the depth maps, a rect
-                // reset from a cleared layer) gave pictures that differ when the camera translated, cause not isolated (no D3D11
-                // debug layer here). A cascade that would need a rect or a move is drawn whole, a cascade with nothing to do is
-                // kept (still or turning camera: the saving is all of the shadow pass).
-                p.shadowCache.finish(/*partialCopies=*/false);
+                p.shadowCache.finish();
+                // The kept maps follow their cascades by whole texels, through the scratch layer.
+                for (int c = 0; c < p.shadowCache.cascades(); ++c)
+                {
+                    HE::ShadowPageCache::Move mv;
+                    if (!p.shadowCache.keptMove(c, /*yUp=*/false, mv)) continue;
+                    const HE::ShadowPageCache::Rect to{ mv.dx, mv.dy, mv.dx + mv.w, mv.dy + mv.h };
+                    for (const bool isStatic : { true, false })
+                    {
+                        if (!isStatic && p.shadowCache.cascade(c).full) continue;   // drawn whole: nothing to keep
+                        p.shadowBlit(ctx, p.shadowScratchDSV.Get(), (isStatic ? p.shadowStaticSRV : p.shadowSRV).Get(), c,
+                                     to, mv.sx - mv.dx, mv.sy - mv.dy);
+                        p.shadowBlit(ctx, (isStatic ? p.shadowStaticDSV : p.shadowDSV)[c].Get(), p.shadowScratchSRV.Get(), 0,
+                                     to, 0, 0);
+                    }
+                }
+                depthPassState();
                 static const bool log = std::getenv("HE_SHADOW_CACHE_LOG") != nullptr;
                 static uint64_t frames = 0;
                 if (log && (frames++ % 60 == 0 || p.shadowCache.pagesDrawn() > 0))
@@ -9600,17 +9700,19 @@ void D3D11Renderer::DrawScene(int width, int height)
                                 static_cast<unsigned long long>(frames), p.shadowCache.pagesDrawn(),
                                 p.shadowCache.cascade(0).shiftX, p.shadowCache.cascade(0).shiftY);
             }
-            // The views, whole layers: per cascade one, or a kept cascade's passes (1: its static casters into shadowStaticTex,
-            // 2: that copied in, then its moving casters over it); then the local layers.
+            // The views: per cascade the whole layer, or a kept cascade's passes (1: its static casters into shadowStaticTex,
+            // 2: that copied in, then its moving casters over it), each over the whole layer or one rect; then the local layers.
+            const int sunSize = p.shadowSize, localSize = D3D11RendererImpl::kLocalShadowSize;
             auto& kinds = p.shadowKinds;
             kinds.clear();
             for (int c = 0; c < cascades; ++c)
             {
-                if (!cacheOn) { kinds.push_back({ c, 0 }); continue; }
-                p.shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect&, bool) { kinds.push_back({ c, pass }); });
+                if (!cacheOn) { kinds.push_back({ c, 0, HE::ShadowPageCache::Rect{ 0, 0, sunSize, sunSize }, false }); continue; }
+                p.shadowCache.forEachView(c, /*yUp=*/false, [&](int pass, const HE::ShadowPageCache::Rect& r, bool whole)
+                                          { kinds.push_back({ c, pass, r, !whole }); });
             }
             const size_t nCsmViews = kinds.size();
-            for (int l = 0; l < nLocal; ++l) kinds.push_back({ l, 0 });
+            for (int l = 0; l < nLocal; ++l) kinds.push_back({ l, 0, HE::ShadowPageCache::Rect{ 0, 0, localSize, localSize }, false });
             const size_t nViews = kinds.size();
             if (p.shadowViews.size() < nViews) p.shadowViews.resize(nViews);
             for (size_t v = 0; v < nViews; ++v)
@@ -9619,6 +9721,8 @@ void D3D11Renderer::DrawScene(int width, int height)
                 const D3D11RendererImpl::ShadowViewKind& kd = kinds[v];
                 const bool csmView = v < nCsmViews;
                 sv.viewProj = csmView ? csm.cascadeViewProj[kd.layer] : csm.localViewProj[kd.layer];
+                if (kd.keep)   // one rect of a kept cascade: culled and drawn narrowed to it
+                    sv.viewProj = HE::ShadowPageCache::cropViewProj(sv.viewProj, sunSize, kd.r);
                 sv.skip    = csmView ? kNoOwnerEntity : csm.localOwnerEntity[kd.layer];
                 sv.casters = kd.pass != 2;   // a moving-caster pass draws no meshes
             }
@@ -9627,14 +9731,17 @@ void D3D11Renderer::DrawScene(int width, int height)
             p.planShadowGpu(nCsmViews, nViews, GpuCullWanted());
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), nViews, "D3D11ShadowViews");
-            auto renderDepthLayer = [&](ID3D11DepthStencilView* dsv, int size, const ShadowViewCpu& view, int pass)
+            auto renderDepthLayer = [&](ID3D11DepthStencilView* dsv, const ShadowViewCpu& view,
+                                        const D3D11RendererImpl::ShadowViewKind& kd)
             {
-                const glm::mat4 clip = HE::kD3DClipFix * view.viewProj;   // GL clip to D3D's
-                D3D11_VIEWPORT svp{}; svp.Width = svp.Height = static_cast<float>(size); svp.MaxDepth = 1.0f;
+                const glm::mat4 clip = HE::kD3DClipFix * view.viewProj;   // GL clip to D3D's; a rect view is cropped already
+                const int       pass = kd.pass;
+                // A moving-caster pass draws over the static casters copied in; the others start from the far value.
+                if (pass != 2 && kd.keep) { p.shadowBlit(ctx, dsv, nullptr, 0, kd.r, 0, 0); depthPassState(); }
+                const D3D11_VIEWPORT svp{ float(kd.r.x0), float(kd.r.y0), float(kd.r.x1 - kd.r.x0), float(kd.r.y1 - kd.r.y0), 0.0f, 1.0f };
                 ctx->RSSetViewports(1, &svp);
                 ctx->OMSetRenderTargets(1, &noRTV, dsv);
-                // A moving-caster pass draws over the static casters copied in.
-                if (pass != 2) ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+                if (pass != 2 && !kd.keep) ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
                 // The GPU's casters of this view (planShadowGpu): every bucket's indirect draw, over the instanced depth shader.
                 if (const int g = p.m_shadowGpuViewOf[static_cast<size_t>(&view - p.shadowViews.data())]; g >= 0)
                     p.drawCull(ctx, p.m_shadowGpu, static_cast<uint32_t>(g), 0, p.m_shadowGpu.b.buckets, p.depthVSInstanced.Get(), p.depthVS.Get());
@@ -9685,20 +9792,30 @@ void D3D11Renderer::DrawScene(int width, int height)
                     }
                 }
             };
-            // A: the static casters of the kept cascades into the static array. B: that copied into the final map (a whole layer).
-            // C: the final map's own draws (the whole layer when not kept; else the moving casters over the copy).
+            // A: the static casters of the kept cascades into the static array. B: that copied into the final map, a whole
+            // layer or one rect. C: the final map's own draws (not kept: everything; else the moving casters over the copy).
             for (size_t v = 0; v < nCsmViews; ++v)
                 if (kinds[v].pass == 1)
-                    renderDepthLayer(p.shadowStaticDSV[kinds[v].layer].Get(), p.shadowSize, p.shadowViews[v], 1);
+                    renderDepthLayer(p.shadowStaticDSV[kinds[v].layer].Get(), p.shadowViews[v], kinds[v]);
+            bool blitted = false;
             for (size_t v = 0; v < nCsmViews; ++v)
-                if (kinds[v].pass == 2)
-                    ctx->CopySubresourceRegion(p.shadowTex.Get(), static_cast<UINT>(kinds[v].layer), 0, 0, 0,
-                                               p.shadowStaticTex.Get(), static_cast<UINT>(kinds[v].layer), nullptr);
+                if (const D3D11RendererImpl::ShadowViewKind& kd = kinds[v]; kd.pass == 2)
+                {
+                    if (!kd.keep)
+                        ctx->CopySubresourceRegion(p.shadowTex.Get(), static_cast<UINT>(kd.layer), 0, 0, 0,
+                                                   p.shadowStaticTex.Get(), static_cast<UINT>(kd.layer), nullptr);
+                    else
+                    {
+                        p.shadowBlit(ctx, p.shadowDSV[kd.layer].Get(), p.shadowStaticSRV.Get(), kd.layer, kd.r, 0, 0);
+                        blitted = true;
+                    }
+                }
+            if (blitted) depthPassState();
             for (size_t v = 0; v < nCsmViews; ++v)
                 if (kinds[v].pass != 1)
-                    renderDepthLayer(p.shadowDSV[kinds[v].layer].Get(), p.shadowSize, p.shadowViews[v], kinds[v].pass);
+                    renderDepthLayer(p.shadowDSV[kinds[v].layer].Get(), p.shadowViews[v], kinds[v]);
             for (size_t v = nCsmViews; v < nViews; ++v)
-                renderDepthLayer(p.localShadowDSV[kinds[v].layer].Get(), D3D11RendererImpl::kLocalShadowSize, p.shadowViews[v], 0);
+                renderDepthLayer(p.localShadowDSV[kinds[v].layer].Get(), p.shadowViews[v], kinds[v]);
             // Restore saved target + viewport + raster state + scene shaders.
             ID3D11RenderTargetView* restoreRTV = savedRTV.Get();
             ctx->OMSetRenderTargets(1, &restoreRTV, savedDSV.Get());
