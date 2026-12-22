@@ -32,8 +32,8 @@ es gebaut ist (und wo es davon abweicht, siehe „Decisions taken").
 - **Topic / step:** #375, Schritt 3 (Exit Time, Any State, Priorität, Unterbrechung)
 - **Branch / commit:** `claude/animation-state-machine-berg-nge-vollwertig`, siehe `git log -1`
 - **Done:** Laufzeit und Format für alle vier Punkte. Im Editor noch nicht einstellbar (nur JSON/Collab).
-- **Files touched:** `AnimationStateMachineSystem.cpp` (`exitReached` :184, `pickTransition` :202,
-  `beginTransition` :225, Unterbrechung am Ende des `inTransition`-Blocks `if (cut)` :532);
+- **Files touched:** `AnimationStateMachineSystem.cpp` (`exitReached` :184, `pickTransition` :203,
+  `beginTransition` :226, Unterbrechung am Ende des `inTransition`-Blocks `if (cut)` :534);
   `AnimatorStateMachineGraph.h:95-122` + `.cpp`; `AnimatorStateMachineComponent.h` (Laufzeitzustand,
   nicht gespeichert); `McpToolsAnimator.cpp` (Tot-Meldungen kennen die neuen Felder).
 - **Verified (Windows, MSVC):** Release **und** Debug: `test_animationsystem` 65/65 (16 neue Fälle),
@@ -58,6 +58,7 @@ es gebaut ist (und wo es davon abweicht, siehe „Decisions taken").
   in der MCP-Ausgabe; Ids statt Namen (D8/D9); Reste aus Schritt 2 (Typ-Auswahl, `resetTrigger`).
 - **Traps:** Die Frame-0-Notify eines eingehenden Clips feuert bei kleinem `dt` nie, ein Test „feuert
   nicht doppelt" ist dann leer: `dt >= duration/2` wählen. Ein Fade, der kürzer als `dt` ist, beginnt
-  und endet im selben Tick.
+  und endet im selben Tick. Ändert sich nur `HorizonScene.dll` (keine Testdatei), linkt `he_tests` nicht
+  neu und `tests/` behält die alte DLL: selbst kopieren, sonst testet der Lauf den alten Code.
 - **Next steps:** 1. Panel: je Übergang Exit Time, Interruption, „Any State"; Hilfetexte in
   `EditorHelp.cpp`. 2. MCP: dieselben Felder in `animator_transition_set` und `transitionJson`.
