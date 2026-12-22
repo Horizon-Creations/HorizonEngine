@@ -466,6 +466,7 @@ add_library(HorizonRendering ${HE_ENGINE_LIB_TYPE}
     src/GiBlasStore.cpp
     src/GiInstanceSurface.cpp
     src/GiSurfaceTable.cpp
+    src/GiInstanceTree.cpp
     src/GiAutoLandscape.cpp
     src/MaterialScalars.cpp
     src/RendererFactory.cpp)

@@ -16,6 +16,7 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiInstanceTree.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -1390,7 +1391,7 @@ private:
 	struct GIInstanceGpu
 	{
 		glm::mat4 invTransform{1.0f};   // world → object (rays enter BLAS space)
-		glm::vec4 baseColor{1.0f};      // rgb = flat albedo (probe bounce tint), a = metallic
+		glm::vec4 baseColor{1.0f};      // rgb = the mean colour a probe ray bounces
 		glm::vec4 tint{1.0f};           // rgb = the object's own tint (reflections only)
 		// landIndex → m_giLandSSBO: a terrain chunk's hit is coloured from the
 		// PAINT at the hit point, not from its material (GiLandscape.h).
@@ -1534,6 +1535,8 @@ private:
 	                                 bool ssrActive);
 	HE::GiBlasStore                m_giBlas;          // per-mesh BLASes, concatenated (all meshes)
 	std::vector<GIInstanceGpu>     m_giInstancesCpu;  // rebuilt per frame
+	std::vector<HE::AABB>          m_giBoxesCpu, m_giShadowBoxesCpu;   // the world boxes of the two lists
+	HE::GiInstanceTree             m_giInstanceTree, m_giShadowTree;
 	unsigned int m_giNodeSSBO        = 0;
 	unsigned int m_giTriSSBO         = 0;
 	size_t       m_giNodeCap         = 0;             // SSBO capacities in elements

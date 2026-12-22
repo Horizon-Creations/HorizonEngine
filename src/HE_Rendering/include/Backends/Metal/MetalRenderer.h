@@ -19,6 +19,7 @@
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GiBvh.h>
+#include <HorizonRendering/GiInstanceTree.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -1514,6 +1515,7 @@ private:
 	// same order as the instances). The probe and shadow kernels keep the flat colours.
 	struct GiInstMatGpu { int32_t run = 1 << 24; float tint[3] = { 1.0f, 1.0f, 1.0f }; };
 	HE::GiSurfaceTable        m_giSurfaces;
+	HE::GiInstanceTree        m_giInstanceTree;   // behind m_giSwInstanceBuf's instances
 	std::vector<GiInstMatGpu> m_giInstMats;
 	void*                     m_giTileTex    = nullptr; // id<MTLTexture> (retained)
 	uint32_t                  m_giTileLayers = 0;

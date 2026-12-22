@@ -15972,6 +15972,7 @@ void VulkanRenderer::updateGiAccel()
     const GiHeightfield* gHf = (s_hfOn && m_renderWorld.heightfields.size() == 1) ? &m_renderWorld.heightfields[0] : nullptr;
     m_giHfActive = gHf && ensureGiHeightfield(*gHf);
     std::vector<GIInstanceGpu> shadowInstances;   // the software shadow kernel's list (shadowFilter)
+    std::vector<HE::AABB>      boxes, shadowBoxes;   // the world boxes of the two lists
     for (const RenderObject& obj : m_renderWorld.objects)
     {
         // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
@@ -15989,9 +15990,11 @@ void VulkanRenderer::updateGiAccel()
         inst.baseColor    = glm::vec4(m_giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
         inst.nodeOffset  = range.nodeOffset;
         inst.triOffset    = range.triOffset;
-        if (shadowFilter.keeps(obj)) shadowInstances.push_back(inst);
+        const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+        if (shadowFilter.keeps(obj)) { shadowInstances.push_back(inst); shadowBoxes.push_back(box); }
         if (!casterFilter.keeps(obj)) continue;
         instances.push_back(inst);
+        boxes.push_back(box);
         if (m_giReflEnabled)
         {
             // A mirror reads the object's materials with their textures, so its
@@ -16041,6 +16044,12 @@ void VulkanRenderer::updateGiAccel()
         }
     }
     if (instances.empty()) return;
+    // The software kernels' tree over the instances, behind them in each list.
+    const size_t instanceCount = instances.size(), shadowCount = shadowInstances.size();
+    const std::vector<HE::GiInstanceTreeNode>& tree = m_giInstanceTree.build(boxes);
+    HE::appendGiInstanceTree(instances, tree);
+    if (m_giReflEnabled) HE::appendGiInstanceTree(reflInstances, tree);
+    if (shadowCount != instanceCount) HE::appendGiInstanceTree(shadowInstances, m_giShadowTree.build(shadowBoxes));
 
     if (m_giBlas.dirty() && !m_giBlas.nodes().empty())
     {
@@ -16071,16 +16080,16 @@ void VulkanRenderer::updateGiAccel()
     if (!uploadGiBuffer(m_giInstanceBuf[m_currentFrame], instances.data(),
                         instances.size() * sizeof(GIInstanceGpu)))
         return;
-    m_giShadowSep = shadowInstances.size() != instances.size();
+    m_giShadowSep = shadowCount != instanceCount;
     if (m_giShadowSep)
     {
         const GIInstanceGpu dummy{};   // never size 0
-        m_giShadowInstanceCount = static_cast<int>(shadowInstances.size());
+        m_giShadowInstanceCount = static_cast<int>(shadowCount);
         if (!uploadGiBuffer(m_giShadowInstanceBuf[m_currentFrame], shadowInstances.empty() ? &dummy : shadowInstances.data(),
                             std::max<size_t>(shadowInstances.size(), 1) * sizeof(GIInstanceGpu)))
             { m_giShadowSep = false; m_giHfActive = false; }
     }
-    m_giInstanceCount = static_cast<int>(instances.size());
+    m_giInstanceCount = static_cast<int>(instanceCount);
     if (!m_giShadowSep) m_giShadowInstanceCount = m_giInstanceCount;
     meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
     // gi_refl.comp's own ring, same slot convention — only kept current while

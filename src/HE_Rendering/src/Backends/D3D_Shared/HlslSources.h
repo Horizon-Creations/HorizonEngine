@@ -1003,12 +1003,41 @@ bool giBlasHit(int nodeOfs, int triOfs, float3 o, float3 d, float tMin, float tM
     return hit;
 }
 
-// TLAS analogue: linear instance loop; unnormalised object-space direction
-// keeps the parametric t world-comparable across instances.
+// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
+// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
+// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
+int giTreeHit(int node, float3 o, float3 invD, float tMin, float tMax, out int2 next)
+{
+    float4x4 b = transpose(giInsts[node].invTransform);   // rows: min 0, max 0, min 1, max 1
+    int2     c = giInsts[node].offsets.xy;
+    float3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
+    float3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
+    float3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
+    float  na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
+    float  nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
+    bool   hitA = na <= fa, hitB = nb <= fb;
+    next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
+    return (hitA ? 1 : 0) + (hitB ? 1 : 0);
+}
+
+// Unnormalised object-space direction keeps the parametric t world-comparable across instances.
 bool giSceneAnyHit(float3 o, float3 d, float tMin, float tMax)
 {
-    for (int i = 0; i < uGiCount.x; ++i)
+    float3 invD = 1.0 / d;
+    int todo[32];
+    int n = 0;
+    if (uGiCount.x > 0) todo[n++] = uGiCount.x;
+    [loop] while (n > 0)
     {
+        int i = todo[--n];
+        if (i >= 0)
+        {
+            int2 next;
+            int  hits = giTreeHit(i, o, invD, tMin, tMax, next);
+            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+            continue;
+        }
+        i = ~i;
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t;
@@ -1023,8 +1052,21 @@ int giSceneClosestHit(float3 o, float3 d, float tMin, float tMax, out float tOut
 {
     int   bestInst = -1;
     float best     = tMax;
-    for (int i = 0; i < uGiCount.x; ++i)
+    float3 invD = 1.0 / d;
+    int todo[32];
+    int n = 0;
+    if (uGiCount.x > 0) todo[n++] = uGiCount.x;
+    [loop] while (n > 0)
     {
+        int i = todo[--n];
+        if (i >= 0)
+        {
+            int2 next;
+            int  hits = giTreeHit(i, o, invD, tMin, best, next);
+            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+            continue;
+        }
+        i = ~i;
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t;
@@ -1772,8 +1814,21 @@ int giSceneClosestHitTri(float3 o, float3 d, float tMin, float tMax, out float t
     int   bestInst = -1;
     float best     = tMax;
     triOut = -1;
-    for (int i = 0; i < uGiCount.x; ++i)
+    float3 invD = 1.0 / d;
+    int todo[32];
+    int n = 0;
+    if (uGiCount.x > 0) todo[n++] = uGiCount.x;
+    [loop] while (n > 0)
     {
+        int i = todo[--n];
+        if (i >= 0)
+        {
+            int2 next;
+            int  hits = giTreeHit(i, o, invD, tMin, best, next);
+            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+            continue;
+        }
+        i = ~i;
         float3 oL = mul(giInsts[i].invTransform, float4(o, 1.0)).xyz;
         float3 dL = mul((float3x3)giInsts[i].invTransform, d);
         float t; int tri;

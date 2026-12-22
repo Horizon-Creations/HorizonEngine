@@ -1956,12 +1956,41 @@ bool giBlasHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
 	return hit;
 }
 
-// TLAS analogue: linear instance loop (v1 — instance counts here are small;
-// a top-level BVH is a documented perf follow-up). World-space ray in/out.
+// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
+// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
+// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
+int giTreeHit(int node, vec3 o, vec3 invD, float tMin, float tMax, out ivec2 next)
+{
+	mat4  b = giInsts[node].invTransform;   // columns: min 0, max 0, min 1, max 1
+	ivec2 c = giInsts[node].offsets.xy;
+	vec3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
+	vec3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
+	vec3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
+	float na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
+	float nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
+	bool hitA = na <= fa, hitB = nb <= fb;
+	next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
+	return (hitA ? 1 : 0) + (hitB ? 1 : 0);
+}
+
+// World-space ray in/out.
 bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 {
-	for (int i = 0; i < uGiInstanceCount; ++i)
+	vec3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (uGiInstanceCount > 0) todo[n++] = uGiInstanceCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			ivec2 next;
+			int hits = giTreeHit(i, o, invD, tMin, tMax, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t;
@@ -1976,8 +2005,21 @@ int giSceneClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut)
 {
 	int   bestInst = -1;
 	float best     = tMax;
-	for (int i = 0; i < uGiInstanceCount; ++i)
+	vec3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (uGiInstanceCount > 0) todo[n++] = uGiInstanceCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			ivec2 next;
+			int hits = giTreeHit(i, o, invD, tMin, best, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t;
@@ -2650,8 +2692,21 @@ int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut,
 	int   bestInst = -1;
 	float best     = tMax;
 	triOut = -1;
-	for (int i = 0; i < uGiInstanceCount; ++i)
+	vec3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (uGiInstanceCount > 0) todo[n++] = uGiInstanceCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			ivec2 next;
+			int hits = giTreeHit(i, o, invD, tMin, best, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
 		vec3 dL = mat3(giInsts[i].invTransform) * d;
 		float t; int tri;
@@ -6911,6 +6966,8 @@ void OpenGLRenderer::UpdateGIAccel()
 	const GiHeightfield* gHf = (s_hfOn && m_renderWorld.heightfields.size() == 1) ? &m_renderWorld.heightfields[0] : nullptr;
 	m_giHfActive = gHf && EnsureGiHeightfield(*gHf);
 	m_giShadowInstancesCpu.clear();
+	m_giBoxesCpu.clear();
+	m_giShadowBoxesCpu.clear();
 	for (const RenderObject& obj : m_renderWorld.objects)
 	{
 		// A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
@@ -6932,12 +6989,18 @@ void OpenGLRenderer::UpdateGIAccel()
 		inst.nodeOffset   = range.nodeOffset;
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;   // paint sampling at the hit
-		if (shadowFilter.keeps(obj)) m_giShadowInstancesCpu.push_back(inst);
-		if (casterFilter.keeps(obj)) m_giInstancesCpu.push_back(inst);
+		const HE::AABB box = HE::giInstanceBox(m_giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+		if (shadowFilter.keeps(obj)) { m_giShadowInstancesCpu.push_back(inst); m_giShadowBoxesCpu.push_back(box); }
+		if (casterFilter.keeps(obj)) { m_giInstancesCpu.push_back(inst);       m_giBoxesCpu.push_back(box); }
 	}
 	m_giInstanceCount = static_cast<int>(m_giInstancesCpu.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giInstanceCount), std::memory_order_relaxed);
 	if (m_giInstanceCount == 0) return;
+	// The kernels' tree over the instances, behind them in each list.
+	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
+	m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
+	HE::appendGiInstanceTree(m_giInstancesCpu, m_giInstanceTree.build(m_giBoxesCpu));
+	if (m_giShadowSep) HE::appendGiInstanceTree(m_giShadowInstancesCpu, m_giShadowTree.build(m_giShadowBoxesCpu));
 
 	if (m_giReflEnabled)
 	{
@@ -7004,19 +7067,16 @@ void OpenGLRenderer::UpdateGIAccel()
 	glBufferData(GL_SHADER_STORAGE_BUFFER,
 	             static_cast<GLsizeiptr>(m_giInstancesCpu.size() * sizeof(GIInstanceGpu)),
 	             m_giInstancesCpu.data(), GL_DYNAMIC_DRAW);
-	m_giShadowSep = m_giShadowInstancesCpu.size() != m_giInstancesCpu.size();
 	if (m_giShadowSep)
 	{
 		// The shadow kernel's own list, thinned by distance.
 		if (!m_giShadowInstanceSSBO) glGenBuffers(1, &m_giShadowInstanceSSBO);
-		m_giShadowInstanceCount = static_cast<int>(m_giShadowInstancesCpu.size());
 		const GIInstanceGpu dummy{};   // never size 0
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_giShadowInstanceSSBO);
 		glBufferData(GL_SHADER_STORAGE_BUFFER,
 		             static_cast<GLsizeiptr>(std::max<size_t>(m_giShadowInstancesCpu.size(), 1) * sizeof(GIInstanceGpu)),
 		             m_giShadowInstancesCpu.empty() ? &dummy : m_giShadowInstancesCpu.data(), GL_DYNAMIC_DRAW);
 	}
-	else m_giShadowInstanceCount = m_giInstanceCount;
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 }
 

@@ -6,7 +6,7 @@
 // giBvhIntersect() below, so the unit tests validate the same logic the shader
 // runs (the shader itself can only be offline-validated on this machine).
 // The TLAS analogue stays renderer-side: a flat instance array (world/inverse
-// transform + node/tri offsets), traversed linearly per ray in v1.
+// transform + node/tri offsets) with its own tree behind it (GiInstanceTree.h).
 #pragma once
 
 #include "../HE_RENDERING_API.h"

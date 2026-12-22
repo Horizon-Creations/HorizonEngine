@@ -25,6 +25,7 @@
 #include <Types/UUID.h>
 #include <HorizonRendering/GiBvh.h>          // GI: CPU BLAS (shared with GL/Vulkan/Metal-SW)
 #include <HorizonRendering/GiBlasStore.h>    // GI: per-mesh BLAS cache in the concatenated arrays
+#include <HorizonRendering/GiInstanceTree.h>
 #include <HorizonRendering/GiSurfaceTable.h> // GI reflections: a hit's materials and textures (all backends)
 #include <HorizonRendering/GiLandscape.h>       // GI reflections: painted / auto landscape at a hit (all backends)
 #include <HorizonRendering/GIProbeGrid.h>    // GI: probe-grid fit + refit policy (all backends)
@@ -3440,8 +3441,8 @@ struct D3D11RendererImpl
         glm::mat4 invTransform;
         glm::vec4 baseColor;
         // materials: the object's run in the GI-reflection kernel's material table, first | count << 24
-        // (HE::GiSurfaceTable) — a former pad word, so the struct stays 96 bytes (same as D3D12). Only filled in
-        // giReflInstancesCpu, the reflection-only copy; giInstancesCpu (shadow/probe) keeps obj.baseColor.
+        // (HE::GiSurfaceTable) — a former pad word, so the struct stays 96 bytes (same as D3D12). baseColor: the mean
+        // colour a probe ray bounces in giInstancesCpu, the object's tint (and landscape) in giReflInstancesCpu.
         int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
     };
     // Painted / auto landscape for the reflection kernel — HE::GiLandscape (GiLandscape.h); the HLSL's GiLand,
@@ -3482,6 +3483,8 @@ struct D3D11RendererImpl
 
     HE::GiBlasStore                giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
     std::vector<GIInstanceGpu>     giInstancesCpu;
+    std::vector<HE::AABB>          giBoxesCpu, giShadowBoxesCpu;   // the world boxes of the two lists
+    HE::GiInstanceTree             giInstanceTree, giShadowTree;
     std::vector<GIInstanceGpu>     giReflInstancesCpu;   // same order; names the object's materials (reflections only)
     // The reflection kernel's materials and textures (GiSurfaceTable.h): t20, and one array of tiles at t21.
     HE::GiSurfaceTable               giSurfaces;
@@ -3753,6 +3756,8 @@ struct D3D11RendererImpl
         const GiHeightfield* gHf = (s_hfOn && rw.heightfields.size() == 1) ? &rw.heightfields[0] : nullptr;
         giHfActive = gHf && ensureGiHeightfield(*gHf);
         giShadowInstancesCpu.clear();
+        giBoxesCpu.clear();
+        giShadowBoxesCpu.clear();
         for (const RenderObject& obj : rw.objects)
         {
             // A foliage cluster is one plant's transform with a whole bucket's box: not a GI occluder.
@@ -3769,8 +3774,9 @@ struct D3D11RendererImpl
             inst.baseColor    = glm::vec4(giSurfaces.meanAlbedo(obj, inst.materials), 1.0f);   // what a probe ray bounces
             inst.nodeOffset  = range.nodeOffset;
             inst.triOffset    = range.triOffset;
-            if (casterFilter.keeps(obj)) giInstancesCpu.push_back(inst);
-            if (shadowFilter.keeps(obj)) giShadowInstancesCpu.push_back(inst);
+            const HE::AABB box = HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform);
+            if (casterFilter.keeps(obj)) { giInstancesCpu.push_back(inst);       giBoxesCpu.push_back(box); }
+            if (shadowFilter.keeps(obj)) { giShadowInstancesCpu.push_back(inst); giShadowBoxesCpu.push_back(box); }
             if (!casterFilter.keeps(obj)) continue;
             if (giReflEnabled)
             {
@@ -3793,6 +3799,13 @@ struct D3D11RendererImpl
         giInstanceCount = static_cast<int>(giInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
         if (giInstanceCount == 0) return;
+        // The kernels' tree over the instances, behind them in each list.
+        const bool shadowSep = giShadowInstancesCpu.size() != giInstancesCpu.size();
+        giShadowInstanceCount = static_cast<int>(giShadowInstancesCpu.size());
+        const std::vector<HE::GiInstanceTreeNode>& tree = giInstanceTree.build(giBoxesCpu);
+        HE::appendGiInstanceTree(giInstancesCpu, tree);
+        if (giReflEnabled) HE::appendGiInstanceTree(giReflInstancesCpu, tree);
+        if (shadowSep) HE::appendGiInstanceTree(giShadowInstancesCpu, giShadowTree.build(giShadowBoxesCpu));
 
         auto makeSB = [&](const void* data, UINT count, UINT strideBytes,
                           ComPtr<ID3D11Buffer>& buf, ComPtr<ID3D11ShaderResourceView>& srv)
@@ -3826,11 +3839,10 @@ struct D3D11RendererImpl
         }
         makeSB(giInstancesCpu.data(), static_cast<UINT>(giInstancesCpu.size()),
                sizeof(GIInstanceGpu), giInstanceSB, giInstanceSRV);
-        if (giShadowInstancesCpu.size() != giInstancesCpu.size())
+        if (shadowSep)
         {
             // Never an empty buffer; the count says how many are real.
             const GIInstanceGpu dummy{};
-            giShadowInstanceCount = static_cast<int>(giShadowInstancesCpu.size());
             makeSB(giShadowInstancesCpu.empty() ? &dummy : giShadowInstancesCpu.data(),
                    static_cast<UINT>(std::max<size_t>(giShadowInstancesCpu.size(), 1)),
                    sizeof(GIInstanceGpu), giShadowInstanceSB, giShadowInstanceSRV);

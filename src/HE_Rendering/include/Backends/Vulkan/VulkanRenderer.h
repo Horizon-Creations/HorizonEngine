@@ -23,6 +23,7 @@
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiInstanceTree.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -1942,14 +1943,8 @@ private:
 		glm::vec4 baseColor{1.0f};
 		// materials = the object's run in gi_refl.comp's material table, first |
 		// count << 24 (HE::GiSurfaceTable) — a former pad word, so the struct
-		// stays 96 bytes and the shadow/probe kernels (which only read
-		// nodeOffset/triOffset) keep reading it unchanged. Only meaningful in
-		// m_giReflInstanceBuf (updateGiAccel's reflection-only copy, whose
-		// baseColor is the object's own tint) — m_giInstanceBuf,
-		// the one gi_shadow.comp/gi_probe.comp read, keeps obj.baseColor
-		// regardless of whether reflections are on (Thema 191 step 11: a shared
-		// buffer here made the diffuse-GI bounce colour change whenever
-		// reflections got toggled).
+		// stays 96 bytes. baseColor: the mean colour a probe ray bounces in
+		// m_giInstanceBuf, the object's tint (and landscape) in m_giReflInstanceBuf.
 		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
 	};
 	static_assert(sizeof(GIInstanceGpu) == 96, "gi_*.comp's GiInst is 96 bytes (invTransform + baseColor + offsets)");
@@ -2101,6 +2096,7 @@ private:
 	GiBuffer m_giReflInstanceBuf[3];
 	// Those materials (binding 16, same ring) and their textures, one array of tiles (binding 17) — GiSurfaceTable.h.
 	HE::GiSurfaceTable m_giSurfaces;
+	HE::GiInstanceTree m_giInstanceTree, m_giShadowTree;   // behind the instances of the two lists
 	GiBuffer           m_giMatBuf[3];
 	GiImage            m_giTiles;
 	uint32_t           m_giTileLayers = 0;

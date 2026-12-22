@@ -154,14 +154,43 @@ bool giBlasHitTri(int inst, int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin,
     return hit;
 }
 
+// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
+// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
+// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
+int giTreeHit(int node, vec3 o, vec3 invD, float tMin, float tMax, out ivec2 next)
+{
+    mat4  b = giInsts[node].invTransform;   // columns: min 0, max 0, min 1, max 1
+    ivec2 c = giInsts[node].offsets.xy;
+    vec3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
+    vec3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
+    vec3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
+    float na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
+    float nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
+    bool hitA = na <= fa, hitB = nb <= fb;
+    next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
+    return (hitA ? 1 : 0) + (hitB ? 1 : 0);
+}
+
 int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
 {
     int   bestInst = -1;
     float best     = tMax;
     triOut = -1;
-    int instCount = int(uRays.y);
-    for (int i = 0; i < instCount; ++i)
+    vec3 invD = 1.0 / d;
+    int todo[32];
+    int n = 0;
+    if (int(uRays.y) > 0) todo[n++] = int(uRays.y);
+    while (n > 0)
     {
+        int i = todo[--n];
+        if (i >= 0)
+        {
+            ivec2 next;
+            int hits = giTreeHit(i, o, invD, tMin, best, next);
+            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+            continue;
+        }
+        i = ~i;
         vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
         vec3 dL = mat3(giInsts[i].invTransform) * d;
         float t; int tri;
@@ -214,9 +243,21 @@ bool giBlasAnyHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMa
 // Any-hit over all instances (sun / local-light occlusion at the hit).
 bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
 {
-    int instCount = int(uRays.y);
-    for (int i = 0; i < instCount; ++i)
+    vec3 invD = 1.0 / d;
+    int todo[32];
+    int n = 0;
+    if (int(uRays.y) > 0) todo[n++] = int(uRays.y);
+    while (n > 0)
     {
+        int i = todo[--n];
+        if (i >= 0)
+        {
+            ivec2 next;
+            int hits = giTreeHit(i, o, invD, tMin, tMax, next);
+            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+            continue;
+        }
+        i = ~i;
         vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
         vec3 dL = mat3(giInsts[i].invTransform) * d;
         if (giBlasAnyHit(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, tMax))

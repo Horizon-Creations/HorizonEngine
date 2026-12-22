@@ -23,6 +23,7 @@
 #include <HorizonRendering/GIProbeGrid.h>    // GI: probe-grid fit + refit policy (all backends)
 #include <HorizonRendering/GIJitter.h>       // GI: wrapped cone-jitter frame index (all backends)
 #include <HorizonRendering/GIReflectionTier.h> // GI reflections: rays / blur reach per quality tier (all backends)
+#include <HorizonRendering/GiInstanceTree.h>
 #include <HorizonRendering/GiSurfaceTable.h> // GI reflections: a hit's materials and textures (all backends)
 #include <HorizonRendering/GiLandscape.h>       // GI reflections: painted / auto landscape at a hit (all backends)
 #include <ContentManager/DefaultAssets.h>    // GI: default-cube occluder fallback
@@ -9224,12 +9225,8 @@ float2 main(In i) : SV_Target
         // first | count << 24 (HE::GiSurfaceTable). It and `unused` are the former
         // pad words, so the struct stays 96 bytes and the shadow/probe kernels and
         // the DXR blobs (which declare the same GiInst) keep reading it unchanged.
-        // Only meaningful in giReflInstancesCpu/giReflInstanceSB (the reflection-
-        // only copy, whose baseColor is the object's own tint) —
-        // giInstancesCpu/giInstanceSB, what the shadow/probe kernels read, keeps
-        // obj.baseColor regardless of whether reflections are on (Thema 191 step
-        // 11: a shared buffer here made the diffuse-GI bounce colour change
-        // whenever reflections got toggled).
+        // baseColor: the mean colour a probe ray bounces in giInstancesCpu, the
+        // object's tint (and landscape) in giReflInstancesCpu.
         int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
     };
     static_assert(sizeof(GIInstanceGpu) == 96, "HLSL GiInst is 96 bytes (invTransform + baseColor + offsets)");
@@ -9392,6 +9389,8 @@ float2 main(In i) : SV_Target
     // per-frame instance upload buffers (rewritten every frame — transforms move).
     HE::GiBlasStore                giBlas;
     std::vector<GIInstanceGpu>     giInstancesCpu;
+    std::vector<HE::AABB>          giBoxesCpu;       // their world boxes
+    HE::GiInstanceTree             giInstanceTree;
     int  giInstanceCount = 0;
     ComPtr<ID3D12Resource> giNodeSB, giTriSB;
     uint8_t*               giNodePtr = nullptr;
@@ -9685,6 +9684,7 @@ float2 main(In i) : SV_Target
         // rays go in arbitrary directions, an off-screen caster still occludes.
         giInstancesCpu.clear();
         giReflInstancesCpu.clear();
+        giBoxesCpu.clear();
         // Landscape table for the reflection kernel: an entry per terrain the extractor found, so a hit reads the
         // paint / the slope and height instead of one flat colour for the whole terrain. `landRemap` maps the
         // extractor's index to the table's (-1 = left out: over the cap; it keeps the flat colour).
@@ -9755,6 +9755,7 @@ float2 main(In i) : SV_Target
             inst.nodeOffset   = range.nodeOffset;
             inst.triOffset    = range.triOffset;
             giInstancesCpu.push_back(inst);
+            giBoxesCpu.push_back(HE::giInstanceBox(giBlas.nodes()[static_cast<size_t>(range.nodeOffset)], obj.transform));
             if (giReflEnabled)
             {
                 // A mirror reads the object's materials with their textures, so its copy carries
@@ -9801,6 +9802,10 @@ float2 main(In i) : SV_Target
         giInstanceCount = static_cast<int>(giInstancesCpu.size());
         meshStreamCounters().giInstances.store(static_cast<uint32_t>(giInstanceCount), std::memory_order_relaxed);
         if (giInstanceCount == 0) return;
+        // The software kernels' tree over these instances, behind them in both lists.
+        const std::vector<HE::GiInstanceTreeNode>& tree = giInstanceTree.build(giBoxesCpu);
+        HE::appendGiInstanceTree(giInstancesCpu, tree);
+        if (giReflEnabled) HE::appendGiInstanceTree(giReflInstancesCpu, tree);
 
         // Nodes/tris only when a BLAS was appended (or a compaction moved them):
         // the new tail, or a fresh buffer — see uploadGiBlasArray.
@@ -9815,7 +9820,7 @@ float2 main(In i) : SV_Target
         // Instances change every frame → per-frame upload buffer, grown on
         // demand. This slot's fence was waited in Render(), so replacing the
         // buffer is safe; retire anyway for uniformity.
-        const UINT need = static_cast<UINT>(giInstanceCount);
+        const UINT need = static_cast<UINT>(giInstancesCpu.size());
         if (need > giInstanceCapacity[fi] || !giInstanceSB[fi])
         {
             if (giInstanceSB[fi])
@@ -9829,7 +9834,7 @@ float2 main(In i) : SV_Target
         }
         if (giInstancePtr[fi])
             std::memcpy(giInstancePtr[fi], giInstancesCpu.data(),
-                        static_cast<size_t>(giInstanceCount) * sizeof(GIInstanceGpu));
+                        giInstancesCpu.size() * sizeof(GIInstanceGpu));
         if (!giNodeSB || !giTriSB || !giInstanceSB[fi]) giInstanceCount = 0;
 
         // The GI-reflection kernel's own ring, same growth convention — only

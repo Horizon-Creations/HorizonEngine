@@ -3757,14 +3757,43 @@ static bool giBlasHit(const device GiNode* nodes, const device GiTri* tris,
 	return hit;
 }
 
-// Linear instance loop (TLAS analogue). Object-space ray with UNNORMALISED
-// direction keeps t world-comparable across instances.
+// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
+// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
+// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
+static int giTreeHit(const device GiInst* insts, int node, float3 o, float3 invD, float tMin, float tMax, thread int2& next)
+{
+	const float4x4 b = insts[node].invTransform;   // columns: min 0, max 0, min 1, max 1
+	const int2     c = insts[node].offsets.xy;
+	const float3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
+	const float3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
+	const float3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
+	const float na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
+	const float nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
+	const bool hitA = na <= fa, hitB = nb <= fb;
+	next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
+	return (hitA ? 1 : 0) + (hitB ? 1 : 0);
+}
+
+// Object-space ray with UNNORMALISED direction keeps t world-comparable across instances.
 static bool giSceneAnyHit(const device GiNode* nodes, const device GiTri* tris,
                           const device GiInst* insts, int instCount,
                           float3 o, float3 d, float tMin, float tMax)
 {
-	for (int i = 0; i < instCount; ++i)
+	const float3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (instCount > 0) todo[n++] = instCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			int2 next;
+			const int hits = giTreeHit(insts, i, o, invD, tMin, tMax, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
 		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
 		float t;
@@ -3780,8 +3809,21 @@ static int giSceneClosestHit(const device GiNode* nodes, const device GiTri* tri
 {
 	int   bestInst = -1;
 	float best     = tMax;
-	for (int i = 0; i < instCount; ++i)
+	const float3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (instCount > 0) todo[n++] = instCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			int2 next;
+			const int hits = giTreeHit(insts, i, o, invD, tMin, best, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
 		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
 		float t;
@@ -4179,8 +4221,21 @@ static int giSceneClosestHitTri(const device GiNode* nodes, const device GiTri* 
 	int   bestInst = -1;
 	float best     = tMax;
 	triOut = -1;
-	for (int i = 0; i < instCount; ++i)
+	const float3 invD = 1.0 / d;
+	int todo[32];
+	int n = 0;
+	if (instCount > 0) todo[n++] = instCount;
+	while (n > 0)
 	{
+		int i = todo[--n];
+		if (i >= 0)
+		{
+			int2 next;
+			const int hits = giTreeHit(insts, i, o, invD, tMin, best, next);
+			if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
+			continue;
+		}
+		i = ~i;
 		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
 		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
 		float t;
@@ -9400,6 +9455,7 @@ void MetalRenderer::EncodeGISwAccelBuild()
 {
 	// Same caster filter as the HW TLAS: castsShadow, unculled.
 	std::vector<GISwInstanceCPU> instances;
+	std::vector<HE::AABB>        boxes;   // their world boxes
 	instances.reserve(m_renderWorld.objects.size());
 	auto resolveSwRange = [&](const HE::UUID& id) -> GISwBlasRange
 	{
@@ -9434,10 +9490,12 @@ void MetalRenderer::EncodeGISwAccelBuild()
 		inst.triOffset    = range.triOffset;
 		inst.landIndex    = obj.landscapeIndex;             // paint sampling at the hit
 		instances.push_back(inst);
+		boxes.push_back(HE::giInstanceBox(m_giSwNodesCpu[static_cast<size_t>(range.nodeOffset)], obj.transform));
 	}
 	m_giSwInstanceCount = static_cast<int>(instances.size());
 	meshStreamCounters().giInstances.store(static_cast<uint32_t>(m_giSwInstanceCount), std::memory_order_relaxed);
 	if (m_giSwInstanceCount == 0) return;
+	HE::appendGiInstanceTree(instances, m_giInstanceTree.build(boxes));   // the kernels' tree, behind the instances
 
 	@autoreleasepool
 	{
