@@ -1837,7 +1837,8 @@ TEST_CASE("PSHD v4: the G-buffer and instanced tail round-trips; a v3 blob and a
 
     // The same blob cut inside the G-buffer tail: everything before it survives, the new
     // fields stay empty (the renderer then cross-compiles the deferred twin).
-    std::vector<uint8_t> torn(blob.begin(), blob.end() - 3);
+    // (The last 16 bytes are the v5 tail: two empty strings per record.)
+    std::vector<uint8_t> torn(blob.begin(), blob.end() - 16 - 3);
     back = HE::decodeMaterialShaderVariants(torn);
     REQUIRE(back.size() == 2);
     CHECK(back[1].fragmentClustered == "GFC");
@@ -1856,6 +1857,41 @@ TEST_CASE("PSHD v4: the G-buffer and instanced tail round-trips; a v3 blob and a
     CHECK(back[0].fragmentClustered == "FC");
     CHECK(back[0].fragmentGBuffer.empty());
     CHECK(back[0].vertexInstanced.empty());
+}
+
+TEST_CASE("PSHD v5: the skinned vertex tail round-trips; a v4 blob and a torn tail still decode")
+{
+    MaterialShaderVariant a, b;
+    a.backend = static_cast<uint8_t>(HE::RendererBackend::OpenGL);
+    a.vertex = "GV"; a.fragment = "GF"; a.vertexInstanced = "GVI";
+    a.vertexSkinned = "GVS"; a.vertexSkinnedClustered = "GVSC";
+    b.backend = static_cast<uint8_t>(HE::RendererBackend::Vulkan);
+    b.vertex = "VV"; b.fragment = "VF"; b.vertexSkinned = std::string("\x03\x00\x07", 3); // raw SPIR-V bytes
+    const std::vector<uint8_t> blob = HE::encodeMaterialShaderVariants({ a, b });
+    auto back = HE::decodeMaterialShaderVariants(blob);
+    REQUIRE(back.size() == 2);
+    CHECK(back[0].vertexSkinned == "GVS");
+    CHECK(back[0].vertexSkinnedClustered == "GVSC");
+    CHECK(back[1].vertexSkinned == b.vertexSkinned);
+    CHECK(back[1].vertexSkinnedClustered.empty());
+
+    // A v4 blob is this one without the tail and with the older version number: everything
+    // it holds is read, the skinned fields stay empty.
+    const size_t tail = 4 * 4 + 3 + 4 + 3;
+    std::vector<uint8_t> v4(blob.begin(), blob.end() - static_cast<std::ptrdiff_t>(tail));
+    REQUIRE(v4[1] == 5);
+    v4[1] = 4;
+    back = HE::decodeMaterialShaderVariants(v4);
+    REQUIRE(back.size() == 2);
+    CHECK(back[0].vertexInstanced == "GVI");
+    CHECK(back[1].fragment == "VF");
+    CHECK(back[0].vertexSkinned.empty());
+
+    std::vector<uint8_t> torn(blob.begin(), blob.end() - 5);
+    back = HE::decodeMaterialShaderVariants(torn);
+    REQUIRE(back.size() == 2);
+    CHECK(back[0].vertexSkinned == "GVS");
+    CHECK(back[1].vertexSkinned.empty());
 }
 
 // ─── PSHD wire format: the record grew a field ───────────────────────────────

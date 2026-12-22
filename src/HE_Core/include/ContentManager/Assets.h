@@ -56,6 +56,14 @@ struct MaterialShaderVariant
 	// with the plain program, Metal cross-compiles the twin at load, as before the fields.
 	std::string vertexInstanced;
 	std::string vertexInstancedClustered;
+	// The skinned twin of `vertex` (MaterialShaderLibrary::skinnedVertex): the same stage
+	// blending the vertex by the joint palette, for a skeletal mesh with this material. It
+	// pairs with `fragment` and, except on GL, with `fragmentClustered`;
+	// `vertexSkinnedClustered` is GL's 4.30 form. Baked for every backend. Empty (a pak
+	// baked before the fields) = the renderer cross-compiles it at load, or draws the
+	// character with the built-in shader where there is no translator.
+	std::string vertexSkinned;
+	std::string vertexSkinnedClustered;
 };
 
 namespace HE

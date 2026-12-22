@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <vector>
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <chrono> // volumetric fog's temporal history clock (Thema 225 step 4)
@@ -4122,9 +4123,16 @@ void glSaveCachedProgram(const std::filesystem::path& path, GLuint prog)
 // material draw: glBufferSubData against the default buffer is a
 // GL_INVALID_OPERATION, glBindBufferBase pins block "U" to buffer 0, and the
 // draw runs with no MVP — the object is issued and lands nowhere on screen.
+// The joint palette of a skinned graph material (block HeBones), clear of the points every
+// other uniform block of this backend is bound at (0..9).
+static constexpr GLuint kBonesUboBinding = 10;
+
 void OpenGLRenderer::EnsureMaterialUBOs()
 {
 	if (m_matObjUBO) return;
+	glGenBuffers(1, &m_matBonesUBO);
+	glBindBuffer(GL_UNIFORM_BUFFER, m_matBonesUBO);
+	glBufferData(GL_UNIFORM_BUFFER, 128 * sizeof(glm::mat4), nullptr, GL_STREAM_DRAW);
 	glGenBuffers(1, &m_matObjUBO);
 	glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
 	glBufferData(GL_UNIFORM_BUFFER, 176, nullptr, GL_DYNAMIC_DRAW); // mat4 mvp+model + 3×vec4
@@ -4255,7 +4263,7 @@ unsigned int OpenGLRenderer::GetOrBuildLandscapeMaterialProgram(const HE::UUID& 
 unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::string& fragGlsl,
                                                        const std::string& vertBody,
                                                        const MaterialShaderVariant* precompiled,
-                                                       bool gbuffer, bool instanced)
+                                                       bool gbuffer, bool instanced, bool skinned)
 {
 	EnsureMaterialUBOs(); // before every return below — memo hit and cache hit included
 	// What the pak baked for the twin being asked for (CHUNK_PSHD v4). A twin it did not
@@ -4264,9 +4272,13 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 	// could); the instanced one returns 0 and the caller loops with the plain program.
 	if (precompiled && gbuffer && precompiled->fragmentGBuffer.empty()) precompiled = nullptr;
 	if (precompiled && instanced && precompiled->vertexInstanced.empty()) return 0;
+	// The skinned twin of an older pak (no vertexSkinned) cross-compiles; where that is not
+	// possible the build fails once and the character keeps the built-in skinned shader.
+	if (precompiled && skinned && precompiled->vertexSkinned.empty()) precompiled = nullptr;
 	// `key` also keys the fragment cache below, so the instanced slot gets its own
 	// program key without touching it.
-	const uint64_t progKey = instanced ? (key ^ 0x1D57A9CEDB0B1E55ULL) : key;
+	const uint64_t progKey = instanced ? (key ^ 0x1D57A9CEDB0B1E55ULL)
+	                       : skinned   ? (key ^ 0x5C1BB0DE5AFE0001ULL) : key;
 	if (auto it = m_materialPrograms.find(progKey); it != m_materialPrograms.end()) return it->second;
 	// A displacement material gets no instanced twin (yet): DrawGraphBatchInstanced draws
 	// GL_TRIANGLES, which a program with tessellation stages rejects (GL_INVALID_OPERATION,
@@ -4292,13 +4304,14 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 	// The G-buffer variant never shades lights.
 	const bool bakedClustered = precompiled && !precompiled->vertexClustered.empty()
 	                         && !precompiled->fragmentClustered.empty()
-	                         && (!instanced || !precompiled->vertexInstancedClustered.empty());
+	                         && (!instanced || !precompiled->vertexInstancedClustered.empty())
+	                         && (!skinned || !precompiled->vertexSkinnedClustered.empty());
 	bool clustered = m_forwardClustered && !gbuffer && (!precompiled || bakedClustered);
 	// WPO materials use the graph-generated vertex; UBO blocks bind by NAME below,
 	// so the custom vertex's HeLighting/HeParams resolve without extra plumbing.
 	auto crossCompile = [&](Backend b, bool cl) {
 		const uint64_t vh = vertBody.empty() ? 0 : std::hash<std::string>{}(vertBody);
-		const auto& v = instanced
+		const auto& v = skinned ? m_matShaderLib.skinnedVertex(vertBody, b) : instanced
 			? (vertBody.empty() ? m_matShaderLib.standardVertexInstanced(b)
 			                    : m_matShaderLib.customVertexInstanced(vh, vertBody, b))
 			: (vertBody.empty() ? m_matShaderLib.standardVertex(b)
@@ -4312,6 +4325,11 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 		{
 			vertSrc = instanced ? precompiled->vertexInstanced : precompiled->vertex;
 			fragSrc = precompiled->fragmentGBuffer;
+		}
+		else if (skinned)
+		{
+			vertSrc = cl ? precompiled->vertexSkinnedClustered : precompiled->vertexSkinned;
+			fragSrc = cl ? precompiled->fragmentClustered      : precompiled->fragment;
 		}
 		else if (instanced)
 		{
@@ -4329,8 +4347,9 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 	// the rest of the program. Cross-compiled even next to a PRECOMPILED pair (a pak
 	// carries no tessellation stages yet), so without shaderc the material simply
 	// draws untessellated — the fallback, never a missing draw.
+	// A skinned twin takes no displacement: a character draws the material untessellated.
 	const std::string* disp = nullptr;
-	if (m_tessSupported)
+	if (m_tessSupported && !skinned)
 		if (auto it = m_tessDispByKey.find(key); it != m_tessDispByKey.end()) disp = &it->second;
 	std::string tcSrc, teSrc;
 	auto tessStages = [&](Backend b) {
@@ -4368,6 +4387,8 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 		if (lIdx != GL_INVALID_INDEX) glUniformBlockBinding(prog, lIdx, 0);
 		const GLuint pIdx = glGetUniformBlockIndex(prog, "HeParams");
 		if (pIdx != GL_INVALID_INDEX) glUniformBlockBinding(prog, pIdx, 2);
+		const GLuint bIdx = glGetUniformBlockIndex(prog, "HeBones"); // skinned twin only
+		if (bIdx != GL_INVALID_INDEX) glUniformBlockBinding(prog, bIdx, kBonesUboBinding);
 		// Sampler uniforms → texture units: heTex0 (legacy/mesh) = 0, node-graph
 		// project textures heTexP0..3 = units 1..4. GL 4.1 has no layout(binding).
 		glUseProgram(prog);
@@ -4534,6 +4555,10 @@ unsigned int OpenGLRenderer::GetOrBuildMaterialProgram(uint64_t key, const std::
 		HE_LOG_ERROR(RHI, "%s",
 			(std::string("OpenGLRenderer: material shader cross-compile failed\n") + log).c_str());
 
+	if (skinned)
+		HE_LOG_INFO(RHI, "%s", program
+			? "OpenGLRenderer: the material program above is the SKINNED twin"
+			: "OpenGLRenderer: no skinned material program, its characters draw with the built-in shader");
 	if (instanced)
 		HE_LOG_INFO(RHI, "%s", program
 			? "OpenGLRenderer: the material program above is the INSTANCED twin (one draw per batch)"
@@ -12206,6 +12231,7 @@ void OpenGLRenderer::Shutdown()
 	if (m_matObjUBO)   { glDeleteBuffers(1, &m_matObjUBO);   m_matObjUBO = 0; }
 	if (m_matLightUBO) { glDeleteBuffers(1, &m_matLightUBO); m_matLightUBO = 0; }
 	if (m_matParamUBO) { glDeleteBuffers(1, &m_matParamUBO); m_matParamUBO = 0; }
+	if (m_matBonesUBO) { glDeleteBuffers(1, &m_matBonesUBO); m_matBonesUBO = 0; }
 	if (m_matUIUBO)    { glDeleteBuffers(1, &m_matUIUBO);    m_matUIUBO    = 0; }
 	if (m_uiBackdropTex) { glDeleteTextures(1, &m_uiBackdropTex); m_uiBackdropTex = 0;
 	                       m_uiBackdropW = m_uiBackdropH = 0; }
@@ -14663,6 +14689,100 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				std::memcpy(lit.fogViewProj, glm::value_ptr(m_fogViewProjFlip), sizeof(lit.fogViewProj));
 			}
 		};
+		// Everything a lit forward draw of a graph material binds apart from the per-object
+		// block: program, lighting, params, textures. The opaque loop's and the skinned
+		// pass's draws share it.
+		auto bindGraphMaterial = [&](const DrawCall& dc, unsigned int prog, unsigned int meshVao,
+		                             unsigned int baseTex)
+		{
+			glUseProgram(prog);
+			HE::MaterialShaderLibrary::Lighting lit{};
+			fillMatLight(lit); // shared heLitP ABI fill (see the lambda above)
+			// Lighting is identical for every material draw this frame → upload once.
+			if (!m_matLightUploadedThisFrame)
+			{
+				glBindBuffer(GL_UNIFORM_BUFFER, m_matLightUBO);
+				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
+				glBindBuffer(GL_UNIFORM_BUFFER, 0);
+				m_matLightUploadedThisFrame = true;
+			}
+			glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);   // block "U"
+			glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO); // block "HeLighting"
+			// Exposed graph parameters (HeParams @ binding 2) — value edits reach the
+			// shader without any recompile.
+			// A per-entity override (already the full merged block, never batched)
+			// wins over the material's shared shaderParamData.
+			const MaterialAsset* ma = m_contentManager
+				? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
+			const std::vector<float>* params =
+				!dc.paramOverride.empty() ? &dc.paramOverride
+				: (ma && !ma->shaderParamData.empty() ? &ma->shaderParamData : nullptr);
+			if (params)
+			{
+				float padded[HE::kMatParamFloats] = { 0 };
+				std::memcpy(padded, params->data(),
+				            std::min(params->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+				// Skip the upload when the UBO already holds these exact params
+				// (the common case: many draws of the same material). Still correct
+				// for per-entity overrides — their block differs, so it re-uploads.
+				if (!m_haveMatParams || std::memcmp(padded, m_lastMatParams, sizeof(padded)) != 0)
+				{
+					std::memcpy(m_lastMatParams, padded, sizeof(padded));
+					m_haveMatParams = true;
+					glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+					glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
+					glBindBuffer(GL_UNIFORM_BUFFER, 0);
+				}
+			}
+			glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO); // block "HeParams"
+			glBindVertexArray(meshVao);
+			// Legacy/mesh texture on unit 0 (heTex0).
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, baseTex);
+			// Node-graph project textures on units 1..4 (heTexP0..3).
+			if (const MaterialAsset* ma = m_contentManager
+				? m_contentManager->getMaterial(dc.materialAssetId) : nullptr)
+			{
+				const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				const size_t nTex = std::min<size_t>(4,
+					std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+				for (size_t i = 0; i < nTex; ++i)
+				{
+					const HE::UUID    gid = i < ma->graphTextureIds.size()   ? ma->graphTextureIds[i]   : HE::UUID{};
+					const std::string gp  = i < ma->graphTexturePaths.size() ? ma->graphTexturePaths[i] : std::string{};
+					glActiveTexture(GL_TEXTURE1 + (GLenum)i);
+					BindGraphTexture(ResolveGraphTexture(gid, gp, (arrMask >> i) & 1u));
+				}
+				glActiveTexture(GL_TEXTURE0);
+			}
+			// Shared material inputs: sky env cubemap (14) for image-based
+			// ambient + the fog colour, screen-space AO (15). Per-FRAME state,
+			// re-asserted here because the units are only ever used by these
+			// material programs. Gated by heLight.fog.z/.w.
+			glActiveTexture(GL_TEXTURE14);
+			glBindTexture(GL_TEXTURE_CUBE_MAP, MaterialSkyCube());
+			glActiveTexture(GL_TEXTURE15);
+			glBindTexture(GL_TEXTURE_2D, aoActive ? aoTex : m_whiteTex);
+			// DDGI probe atlases on 16/17 (white fallbacks keep the samplers
+			// valid when GI is off; heLight.giProbe.y gates the reads).
+			glActiveTexture(GL_TEXTURE16);
+			glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giIrrAtlas : m_whiteTex);
+			glActiveTexture(GL_TEXTURE17);
+			glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giVisAtlas : m_whiteTex);
+			glActiveTexture(GL_TEXTURE0);
+			// Landscape layer weightmap on unit 13 — PER DRAW (it belongs to
+			// the terrain the chunk is part of, not to the material). Objects
+			// that aren't landscape chunks get the 1x1 (1,0,0,0) default, so a
+			// layer-blend node resolves to layer 0 instead of black.
+			{
+				const HE::UUID wid = dc.weightmapTextureId != HE::UUID{}
+					? dc.weightmapTextureId : HE::kDefaultLayer0WeightTextureId;
+				glActiveTexture(GL_TEXTURE13);
+				glBindTexture(GL_TEXTURE_2D, ResolveGraphTexture(wid, {}));
+				glActiveTexture(GL_TEXTURE0);
+			}
+			BindRvtForDraw(dc.materialAssetId);
+		};
 #endif
 
 		glUniform1f(m_uOpacity, 1.0f); // opaque pass writes alpha 1
@@ -15117,93 +15237,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				// through to the built-in shader below.
 				if (matProg)
 				{
-					glUseProgram(matProg);
-					HE::MaterialShaderLibrary::Lighting lit{};
-					fillMatLight(lit); // shared heLitP ABI fill (see the lambda above)
-					// Lighting is identical for every material draw this frame → upload once.
-					if (!m_matLightUploadedThisFrame)
-					{
-						glBindBuffer(GL_UNIFORM_BUFFER, m_matLightUBO);
-						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(lit), &lit);
-						glBindBuffer(GL_UNIFORM_BUFFER, 0);
-						m_matLightUploadedThisFrame = true;
-					}
-					glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);   // block "U"
-					glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO); // block "HeLighting"
-					// Exposed graph parameters (HeParams @ binding 2) — value edits reach the
-					// shader without any recompile.
-					// A per-entity override (already the full merged block, never batched)
-					// wins over the material's shared shaderParamData.
-					const MaterialAsset* ma = m_contentManager
-						? m_contentManager->getMaterial(dc.materialAssetId) : nullptr;
-					const std::vector<float>* params =
-						!dc.paramOverride.empty() ? &dc.paramOverride
-						: (ma && !ma->shaderParamData.empty() ? &ma->shaderParamData : nullptr);
-					if (params)
-					{
-						float padded[HE::kMatParamFloats] = { 0 };
-						std::memcpy(padded, params->data(),
-						            std::min(params->size(), size_t(HE::kMatParamFloats)) * sizeof(float));
-						// Skip the upload when the UBO already holds these exact params
-						// (the common case: many draws of the same material). Still correct
-						// for per-entity overrides — their block differs, so it re-uploads.
-						if (!m_haveMatParams || std::memcmp(padded, m_lastMatParams, sizeof(padded)) != 0)
-						{
-							std::memcpy(m_lastMatParams, padded, sizeof(padded));
-							m_haveMatParams = true;
-							glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
-							glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(padded), padded);
-							glBindBuffer(GL_UNIFORM_BUFFER, 0);
-						}
-					}
-					glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO); // block "HeParams"
-					glBindVertexArray(vao);
-					// Legacy/mesh texture on unit 0 (heTex0).
-					glActiveTexture(GL_TEXTURE0);
-					glBindTexture(GL_TEXTURE_2D, tex);
-					// Node-graph project textures on units 1..4 (heTexP0..3).
-					if (const MaterialAsset* ma = m_contentManager
-						? m_contentManager->getMaterial(dc.materialAssetId) : nullptr)
-					{
-						const uint32_t arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
-						const size_t nTex = std::min<size_t>(4,
-							std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
-						for (size_t i = 0; i < nTex; ++i)
-						{
-							const HE::UUID    gid = i < ma->graphTextureIds.size()   ? ma->graphTextureIds[i]   : HE::UUID{};
-							const std::string gp  = i < ma->graphTexturePaths.size() ? ma->graphTexturePaths[i] : std::string{};
-							glActiveTexture(GL_TEXTURE1 + (GLenum)i);
-							BindGraphTexture(ResolveGraphTexture(gid, gp, (arrMask >> i) & 1u));
-						}
-						glActiveTexture(GL_TEXTURE0);
-					}
-					// Shared material inputs: sky env cubemap (14) for image-based
-					// ambient + the fog colour, screen-space AO (15). Per-FRAME state,
-					// re-asserted here because the units are only ever used by these
-					// material programs. Gated by heLight.fog.z/.w.
-					glActiveTexture(GL_TEXTURE14);
-					glBindTexture(GL_TEXTURE_CUBE_MAP, MaterialSkyCube());
-					glActiveTexture(GL_TEXTURE15);
-					glBindTexture(GL_TEXTURE_2D, aoActive ? aoTex : m_whiteTex);
-					// DDGI probe atlases on 16/17 (white fallbacks keep the samplers
-					// valid when GI is off; heLight.giProbe.y gates the reads).
-					glActiveTexture(GL_TEXTURE16);
-					glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giIrrAtlas : m_whiteTex);
-					glActiveTexture(GL_TEXTURE17);
-					glBindTexture(GL_TEXTURE_2D, giShadingActive ? m_giVisAtlas : m_whiteTex);
-					glActiveTexture(GL_TEXTURE0);
-					// Landscape layer weightmap on unit 13 — PER DRAW (it belongs to
-					// the terrain the chunk is part of, not to the material). Objects
-					// that aren't landscape chunks get the 1x1 (1,0,0,0) default, so a
-					// layer-blend node resolves to layer 0 instead of black.
-					{
-						const HE::UUID wid = dc.weightmapTextureId != HE::UUID{}
-							? dc.weightmapTextureId : HE::kDefaultLayer0WeightTextureId;
-						glActiveTexture(GL_TEXTURE13);
-						glBindTexture(GL_TEXTURE_2D, ResolveGraphTexture(wid, {}));
-						glActiveTexture(GL_TEXTURE0);
-					}
-					BindRvtForDraw(dc.materialAssetId);
+					bindGraphMaterial(dc, matProg, vao, tex);
 					if (matInstProg)
 					{
 						// The whole batch in one draw (the binds above are context
@@ -15564,7 +15598,58 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 		}
 
 		// ── Skinned draws (after opaque statics, before sky) ────────────────────
-		if (m_skinnedProgram && !cmds.skinnedDrawCalls().empty())
+		// A graph material first, through its skinned twin and the binds of the opaque loop;
+		// what has no such program is left to the built-in skinned shader below.
+		std::vector<const SkinnedDrawCall*> builtinSkinned;
+		for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+		{
+			unsigned int skinProg = 0;
+#if defined(HE_HAVE_SHADERC)
+			const GpuSkeletalMesh* smesh = ResolveSkeletalMesh(dc.meshAssetId);
+			if (!smesh) continue;
+			uint64_t shKey; std::string shFrag, shVert;
+			if (resolveMaterialShader(dc.materialAssetId, shKey, shFrag, shVert))
+				skinProg = GetOrBuildMaterialProgram(shKey, shFrag, shVert,
+					HE::MaterialShaderLibrary::precompiledFor(m_contentManager->getMaterial(dc.materialAssetId),
+					                                          HE::RendererBackend::OpenGL),
+					/*gbuffer=*/false, /*instanced=*/false, /*skinned=*/true);
+			if (skinProg)
+			{
+				const GlIndexRange range = DrawIndexRange(dc, smesh->indexCount);
+				if (range.count <= 0) continue;
+				unsigned int tex = smesh->texture, overrideTex = 0;
+				if (ResolveMaterialTexture(dc.materialAssetId, overrideTex)) tex = overrideTex;
+				glm::vec3 baseColor(1.0f);
+				float metallic = 0.0f, roughness = 0.5f, opacity = 1.0f;
+				ResolveMaterialParams(dc.materialAssetId, baseColor, metallic, roughness, opacity);
+
+				GLWireScope wire(WireframeViewActive());
+				bindGraphMaterial(dc, skinProg, smesh->vao, tex);
+				struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj;
+				obj.mvp   = viewProj * dc.transform;
+				obj.model = dc.transform;
+				obj.color = glm::vec4(baseColor, 1.0f);
+				obj.flags = glm::vec4(tex != 0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
+				obj.pbr   = glm::vec4(metallic, roughness, opacity, 0.0f);
+				glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+				glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
+				std::array<glm::mat4, 128> bones;
+				bones.fill(glm::mat4(1.0f));
+				std::copy_n(dc.boneMatrices.begin(), std::min(dc.boneMatrices.size(), bones.size()), bones.begin());
+				glBindBuffer(GL_UNIFORM_BUFFER, m_matBonesUBO);
+				glBufferData(GL_UNIFORM_BUFFER, sizeof(bones), bones.data(), GL_STREAM_DRAW);
+				glBindBuffer(GL_UNIFORM_BUFFER, 0);
+				glBindBufferBase(GL_UNIFORM_BUFFER, kBonesUboBinding, m_matBonesUBO);
+				glDrawElements(GL_TRIANGLES, range.count, GL_UNSIGNED_INT, range.offset);
+				++m_counters.draws;
+				m_counters.tris += static_cast<uint32_t>(range.count / 3);
+				glUseProgram(m_unlitProgram); // restore for the sky + transparent passes
+				continue;
+			}
+#endif
+			builtinSkinned.push_back(&dc);
+		}
+		if (m_skinnedProgram && !builtinSkinned.empty())
 		{
 			glUseProgram(m_skinnedProgram);
 			// Mirror per-frame uniforms from the unlit program.
@@ -15609,8 +15694,9 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 			std::vector<glm::mat4> boneScratch(kMaxBones, glm::mat4(1.0f));
 
 			GLWireScope _skinWire(WireframeViewActive());
-			for (const SkinnedDrawCall& dc : cmds.skinnedDrawCalls())
+			for (const SkinnedDrawCall* sdc : builtinSkinned)
 			{
+				const SkinnedDrawCall& dc = *sdc;
 				const GpuSkeletalMesh* smesh = ResolveSkeletalMesh(dc.meshAssetId);
 				if (!smesh) continue;
 

@@ -230,7 +230,7 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false, bool shadow = false);
+	                                           bool instanced = false, bool skinned = false, bool shadow = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -542,6 +542,9 @@ private:
 	std::unordered_map<uint64_t, VkPipeline> m_materialPipelines; // key = hash ^ hdr-bit
 	VkDescriptorSetLayout m_matSetLayout      = VK_NULL_HANDLE;
 	VkPipelineLayout      m_matPipelineLayout = VK_NULL_HANDLE;
+	// The same set 0 plus the joint palette of the built-in skinned pipeline at set 1 (m_skinnedBonesDSL): a skeletal mesh
+	// with a graph material. Made by the first skinned twin that is built.
+	VkPipelineLayout      m_skinMatPipelineLayout = VK_NULL_HANDLE;
 	// A material on a UI quad (runUIPass): the material's set with the two rows the UI domain numbers differently. Its
 	// fragment reads HeUI at binding 8 (per quad, a dynamic offset like U) and heBackdrop at 9, where a mesh's custom
 	// vertex reads HeLighting/HeParams. Keyed by fragment hash and the pass the quad is drawn in.

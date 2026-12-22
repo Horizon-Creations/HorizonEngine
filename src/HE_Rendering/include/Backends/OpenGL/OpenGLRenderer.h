@@ -365,6 +365,7 @@ private:
 	std::unordered_map<uint64_t, unsigned int> m_materialPrograms; // hash → program (0 = failed)
 	unsigned int m_matObjUBO   = 0;  // per-object U   (mvp/model/color/flags/pbr), 176 B
 	unsigned int m_matLightUBO = 0;  // HeLighting     (sunDir/sunColor/ambient/camPos), 64 B
+	unsigned int m_matBonesUBO = 0;  // HeBones        (mat4[128], the skinned twins' joint palette)
 	unsigned int m_matParamUBO = 0;  // HeParams       (exposed graph parameters), 256 B
 	unsigned int m_matUIUBO    = 0;  // HeUI           (the element under the pixel), 48 B
 	// Material-preview target (RenderMaterialPreview) — a small dedicated FBO + a
@@ -505,7 +506,8 @@ private:
 	unsigned int GetOrBuildMaterialProgram(uint64_t key, const std::string& fragGlsl,
 	                                       const std::string& vertBody = {},
 	                                       const MaterialShaderVariant* precompiled = nullptr,
-	                                       bool gbuffer = false, bool instanced = false);
+	                                       bool gbuffer = false, bool instanced = false,
+	                                       bool skinned = false);
 	// One glDrawElementsInstanced for a graph-material batch with the instanced
 	// program already in use and its textures/params bound: the models go to
 	// m_instanceVBO, the U block gets mvp = viewProj (model unused).

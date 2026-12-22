@@ -2790,6 +2790,9 @@ inline constexpr bool kHasClustered = requires(Variant v) { v.fragmentClustered;
 // …and the deferred G-buffer fragment + the instanced vertex twins? Material only.
 template<typename Variant>
 inline constexpr bool kHasGBuffer = requires(Variant v) { v.fragmentGBuffer; v.vertexInstanced; v.vertexInstancedClustered; };
+// …and the skinned vertex twins? Material only.
+template<typename Variant>
+inline constexpr bool kHasSkinned = requires(Variant v) { v.vertexSkinned; v.vertexSkinnedClustered; };
 
 // A record grew a field, and the record is repeated — so a reader that stops early
 // mis-parses everything AFTER it, not just the tail. Hence a version, and hence it is
@@ -2804,7 +2807,8 @@ constexpr uint8_t kShaderVariantVersionMark = 0;
 // v4 = + a second tail after the clustered one: each record's fragmentGBuffer,
 // vertexInstanced and vertexInstancedClustered, in record order. A v3 reader stops
 // after its own tail and never sees it.
-constexpr uint8_t kShaderVariantVersion     = 4;
+// v5 = + a third tail the same way: each record's vertexSkinned, vertexSkinnedClustered.
+constexpr uint8_t kShaderVariantVersion     = 5;
 
 template<typename Variant>
 std::vector<uint8_t> encodeShaderVariants(const std::vector<Variant>& vars)
@@ -2840,6 +2844,12 @@ std::vector<uint8_t> encodeShaderVariants(const std::vector<Variant>& vars)
 			HAsset::Writer::appendString(b, vars[i].fragmentGBuffer);
 			HAsset::Writer::appendString(b, vars[i].vertexInstanced);
 			HAsset::Writer::appendString(b, vars[i].vertexInstancedClustered);
+		}
+	if constexpr (kHasSkinned<Variant>)
+		for (size_t i = 0; i < count; ++i)
+		{
+			HAsset::Writer::appendString(b, vars[i].vertexSkinned);
+			HAsset::Writer::appendString(b, vars[i].vertexSkinnedClustered);
 		}
 	return b;
 }
@@ -2897,12 +2907,25 @@ std::vector<Variant> decodeShaderVariants(const std::vector<uint8_t>& bytes)
 			for (auto& v : out)
 			{
 				std::string gb, vi, vic;
-				if (!HAsset::Reader::readString(bytes, o, gb))  break;
-				if (!HAsset::Reader::readString(bytes, o, vi))  break;
-				if (!HAsset::Reader::readString(bytes, o, vic)) break;
+				if (!HAsset::Reader::readString(bytes, o, gb))  { tailsIntact = false; break; }
+				if (!HAsset::Reader::readString(bytes, o, vi))  { tailsIntact = false; break; }
+				if (!HAsset::Reader::readString(bytes, o, vic)) { tailsIntact = false; break; }
 				v.fragmentGBuffer          = std::move(gb);
 				v.vertexInstanced          = std::move(vi);
 				v.vertexInstancedClustered = std::move(vic);
+			}
+	}
+	if constexpr (kHasSkinned<Variant>)
+	{
+		// v1..v4 paks have no skinned tail: both stay empty (see the fields).
+		if (version >= 5 && tailsIntact)
+			for (auto& v : out)
+			{
+				std::string vs, vsc;
+				if (!HAsset::Reader::readString(bytes, o, vs))  break;
+				if (!HAsset::Reader::readString(bytes, o, vsc)) break;
+				v.vertexSkinned          = std::move(vs);
+				v.vertexSkinnedClustered = std::move(vsc);
 			}
 	}
 	return out;

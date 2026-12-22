@@ -573,6 +573,18 @@ public:
     const Compiled& standardVertexInstanced(Backend backend);
     const Compiled& customVertexInstanced(uint64_t bodyHash, const std::string& body, Backend backend);
 
+    // Skinned twin of standardVertex (empty `vertBody`) / customVertex: a skeletal mesh with
+    // a graph material. Up to four joints per vertex, 128 in the palette, blended before a
+    // WPO body runs. Varyings and the U block are the plain variant's, so every material
+    // fragment pairs with it unchanged. Inputs:
+    //   Metal    ids / weights / palette at vertex buffers kMetalBone*BufferIndex
+    //   others   uvec4 ids at location 3, vec4 weights at location 4, palette (mat4[128]) in
+    //            the block HeBones: b2 in HLSL, by name on GL, set 1 binding 0 on Vulkan
+    const Compiled& skinnedVertex(const std::string& vertBody, Backend backend);
+    static constexpr int kMetalBoneIdsBufferIndex     = 5;
+    static constexpr int kMetalBoneWeightsBufferIndex = 6;
+    static constexpr int kMetalBonesBufferIndex       = 7;
+
     // ── Tessellation for the Displacement pin (Thema 207) ─────────────────────
     // `disp` is MaterialAsset::customShaderDispGlsl (settings line, declarations,
     // statements ending in `float heDisp`, see HE::matSplitDisplacement). The two
