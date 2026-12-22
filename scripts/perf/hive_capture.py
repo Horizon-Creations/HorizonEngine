@@ -83,12 +83,12 @@ def build():
         run(["cmd", "/c", str(REPO / "_build_editor.bat")], cwd=REPO)
         return
     build_dir = REPO / "cmake-build-release"
-    env = dict(os.environ, CCACHE_BASEDIR=str(REPO), CCACHE_NOHASHDIR="1")
+    ccache = {"CCACHE_BASEDIR": str(REPO), "CCACHE_NOHASHDIR": "1"}
     if not (build_dir / "CMakeCache.txt").exists():
         launcher = ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"] if shutil.which("ccache") else []
-        run(["cmake", "-S", str(REPO), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", *launcher], cwd=REPO, env=env)
+        run(["cmake", "-S", str(REPO), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", *launcher], cwd=REPO, extra_env=ccache)
     run(["cmake", "--build", str(build_dir), "--target", "HorizonEditor", "-j", str(multiprocessing.cpu_count())],
-        cwd=REPO, env=env)
+        cwd=REPO, extra_env=ccache)
 
 
 def find_project(name):
