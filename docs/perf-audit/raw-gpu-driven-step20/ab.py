@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-OUT = Path(__file__).resolve().parent
+OUT = Path(os.environ.get("HE_AB_OUT") or Path(__file__).resolve().parent)   # where raw/, img/ and results.csv go
 ED = os.environ.get("HE_AB_EDITOR", r"F:\hw384t\deploy\Editor\HorizonEditor.exe")
 PROJ = r"F:\hw384x\proj\Test\Test.heproj"
 SCENES = {"a": ("a.hescene", 1024), "b": ("b.hescene", 3000), "d": ("d.hescene", 100000)}
@@ -54,7 +54,7 @@ def main():
         if not a.perf:
             env.append(f"HE_PERF_CAM_STOP={a.stop}")
     ppm = OUT / "img" / f"{label}.ppm"
-    ppm.parent.mkdir(exist_ok=True)
+    ppm.parent.mkdir(parents=True, exist_ok=True)
     if a.perf:
         warmup, frames = a.warmup or 400, a.frames or 300
     else:

@@ -10280,7 +10280,7 @@ void MetalRenderer::UpdateShadowCache(void* cmdBufPtr)
 	fold(reinterpret_cast<uintptr_t>(m_world)); fold(reinterpret_cast<uintptr_t>(m_shadowStaticTex));
 	if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
 	m_shadowCache.begin(m_renderWorld.shadow, m_shadowSize, epoch, m_renderWorld.worldOrigin);
-	m_shadowCache.trackObjects(m_renderWorld.objects);
+	m_shadowCache.trackObjects(m_renderWorld);
 	const glm::vec3 cam = m_renderWorld.camera.position;
 	const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
 	m_shadowCacheCam = cam;

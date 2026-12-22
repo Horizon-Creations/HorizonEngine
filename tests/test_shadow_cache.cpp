@@ -35,15 +35,23 @@ RenderObject caster(uint32_t entity, glm::vec3 at)
     return o;
 }
 
+// A world of these objects with no static mesh prefix (meshObjectCount 0): every one is compared every frame.
+void track(ShadowPageCache& c, std::vector<RenderObject> objects)
+{
+    RenderWorld w;
+    w.objects = std::move(objects);
+    c.trackObjects(w);
+}
+
 } // namespace
 
 TEST_CASE("shadow cache: the first frame draws all, a still frame nothing")
 {
     ShadowPageCache c;
-    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, {}) }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { caster(1, {}) }); c.finish();
     CHECK(c.cascade(0).full);
     CHECK(c.pagesDrawn() == 64);
-    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, {}) }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { caster(1, {}) }); c.finish();
     CHECK_FALSE(c.cascade(0).render);
     CHECK(c.pagesDrawn() == 0);
     c.begin(sun(), 1024, 2); c.finish();   // a new epoch
@@ -53,8 +61,8 @@ TEST_CASE("shadow cache: the first frame draws all, a still frame nothing")
 TEST_CASE("shadow cache: a moved caster redraws its old and its new pages only")
 {
     ShadowPageCache c;
-    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, { -20.0f, 0.0f, 0.0f }) }); c.finish();
-    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, { 20.0f, 0.0f, 0.0f }) }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { caster(1, { -20.0f, 0.0f, 0.0f }) }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { caster(1, { 20.0f, 0.0f, 0.0f }) }); c.finish();
     const ShadowPageCache::Cascade& k = c.cascade(0);
     REQUIRE(k.render);
     CHECK_FALSE(k.full);
@@ -70,7 +78,7 @@ TEST_CASE("shadow cache: a moved caster redraws its old and its new pages only")
     }
     CHECK(cols == 128 + 768);
     // Gone: its last pages once more.
-    c.begin(sun(), 1024, 1); c.trackObjects({}); c.finish();
+    c.begin(sun(), 1024, 1); track(c, {}); c.finish();
     REQUIRE(c.cascade(0).rects.size() == 1);
     CHECK(c.cascade(0).rects[0].x0 == 768);
 }
@@ -79,19 +87,63 @@ TEST_CASE("shadow cache: a caster list that changed shape marks only what came o
 {
     ShadowPageCache c;
     const RenderObject a = caster(1, { -20.0f, 0.0f, 0.0f }), b = caster(2, { 0.0f, 0.0f, 0.0f }), d = caster(3, { 20.0f, 0.0f, 0.0f });
-    c.begin(sun(), 1024, 1); c.trackObjects({ a, b, d }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { a, b, d }); c.finish();
     // The same casters in another order: nothing moved.
-    c.begin(sun(), 1024, 1); c.trackObjects({ d, a, b }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { d, a, b }); c.finish();
     CHECK_FALSE(c.cascade(0).render);
     // The one in the middle (x = 0: pages 3 and 4, texels 384 .. 640) goes.
-    c.begin(sun(), 1024, 1); c.trackObjects({ d, a }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { d, a }); c.finish();
     REQUIRE(c.cascade(0).rects.size() == 1);
     CHECK(c.cascade(0).rects[0].x0 == 384); CHECK(c.cascade(0).rects[0].x1 == 640);
     // It comes back while another one moves: both, and the unchanged ones stay.
-    c.begin(sun(), 1024, 1); c.trackObjects({ d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
     CHECK(c.cascade(0).rects.size() == 2);   // the middle pages once, the old and the new place of `a` as one rect
-    c.begin(sun(), 1024, 1); c.trackObjects({ d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { d, caster(1, { -20.0f, 0.0f, 8.0f }), b }); c.finish();
     CHECK_FALSE(c.cascade(0).render);
+}
+
+TEST_CASE("shadow cache: of the static prefix only the slots the extractor rebuilt are looked at")
+{
+    ShadowPageCache c;
+    RenderWorld w;
+    w.objects = { caster(1, { -20.0f, 0.0f, 0.0f }), caster(2, { 0.0f, 0.0f, 0.0f }) };
+    w.meshObjectCount = 2;
+    const auto walk = [&](bool allDirty, std::vector<uint32_t> dirty) {
+        ++w.walkSerial;
+        w.objectsAllDirty = allDirty;
+        w.dirtyObjects = std::move(dirty);
+        c.begin(sun(), 1024, 1); c.trackObjects(w); c.finish();
+    };
+    const auto move = [&](size_t slot, uint32_t entity, glm::vec3 at) { w.objects[slot] = caster(entity, at); };
+    walk(true, {});
+    CHECK(c.cascade(0).full);
+    walk(false, {});   // the walk after a full one compares everything once more: nothing changed
+    CHECK_FALSE(c.cascade(0).render);
+    move(0, 1, { 20.0f, 0.0f, 0.0f });
+    walk(false, {});   // not listed, so not looked at
+    CHECK_FALSE(c.cascade(0).render);
+    walk(false, { 0 });
+    CHECK(c.cascade(0).rects.size() == 2);   // old and new place
+    // A missed walk: the list cannot be trusted, all are compared.
+    move(1, 2, { 0.0f, 0.0f, 20.0f });
+    ++w.walkSerial;
+    walk(false, {});
+    CHECK(c.cascade(0).rects.size() >= 1);
+    // Another entity moved into the slot (a destroy and a spawn): the one that went and the one that came.
+    move(1, 3, { -20.0f, 0.0f, -20.0f });
+    walk(false, { 1 });
+    CHECK(c.cascade(0).rects.size() == 2);
+    // It stops casting: its pages once more, then nothing.
+    w.objects[1].castsShadow = false;
+    walk(false, { 1 });
+    CHECK(c.cascade(0).rects.size() == 1);
+    walk(false, { 1 });
+    CHECK_FALSE(c.cascade(0).render);
+    // The prefix shrinks: what went is marked.
+    w.objects.pop_back(); w.objects.pop_back();
+    w.meshObjectCount = 0;
+    walk(false, {});
+    CHECK(c.cascade(0).rects.size() == 1);   // slot 0, the only one still casting
 }
 
 TEST_CASE("shadow cache: a moved cascade keeps its map and draws the uncovered band")
@@ -111,28 +163,53 @@ TEST_CASE("shadow cache: a moved cascade keeps its map and draws the uncovered b
     CHECK(c.cascade(0).full);
 }
 
+TEST_CASE("shadow cache: a diagonal move draws the two bands, not their bounding rect")
+{
+    for (const float ox : { 1.0f, -1.0f })
+        for (const float oz : { 1.0f, -1.0f })
+        {
+            ShadowPageCache c;
+            c.begin(sun(), 1024, 1); c.finish();
+            c.begin(sun(ox, oz), 1024, 1); c.finish();
+            const ShadowPageCache::Cascade& k = c.cascade(0);
+            CHECK_FALSE(k.full);
+            REQUIRE(k.staticRects.size() == 2);
+            CHECK(k.staticPages == 15);   // of 64: a column of 8 and the 7 left of the row
+            // Every texel the move uncovered (sampled per page) lies in one of the rects.
+            for (int y = 64; y < 1024; y += 128)
+                for (int x = 64; x < 1024; x += 128)
+                {
+                    const bool uncovered = (k.shiftX < 0 ? x >= 1024 + k.shiftX - 64 : x < k.shiftX + 64)
+                                        || (k.shiftY < 0 ? y >= 1024 + k.shiftY - 64 : y < k.shiftY + 64);
+                    const bool drawn = std::any_of(k.staticRects.begin(), k.staticRects.end(), [&](const ShadowPageCache::Rect& r)
+                                                   { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; });
+                    CHECK(drawn == uncovered);
+                }
+        }
+}
+
 TEST_CASE("shadow cache: a floating-origin shift alone draws nothing; a caster that moved with it still redraws")
 {
     ShadowPageCache c;
-    c.begin(sun(), 1024, 1); c.trackObjects({ caster(1, { 10.0f, 0.0f, 0.0f }), caster(2, { -10.0f, 0.0f, 0.0f }) }); c.finish();
+    c.begin(sun(), 1024, 1); track(c, { caster(1, { 10.0f, 0.0f, 0.0f }), caster(2, { -10.0f, 0.0f, 0.0f }) }); c.finish();
     // The world moved back by 1000 m: the same cascade and the same casters, 1000 m lower in x.
     const glm::dvec3 o(1000.0, 0.0, 0.0);
     c.begin(sun(-1000.0f), 1024, 1, o);
-    c.trackObjects({ caster(1, { -990.0f, 0.0f, 0.0f }), caster(2, { -1010.0f, 0.0f, 0.0f }) }); c.finish();
+    track(c, { caster(1, { -990.0f, 0.0f, 0.0f }), caster(2, { -1010.0f, 0.0f, 0.0f }) }); c.finish();
     CHECK_FALSE(c.cascade(0).render);
     CHECK(c.cascade(0).shiftX == 0);
     CHECK_FALSE(c.cameraMoved({ -1000.0f, 5.0f, 0.0f }, { 0.0f, 5.0f, 0.0f }));
     CHECK(c.cameraMoved({ -999.0f, 5.0f, 0.0f }, { 0.0f, 5.0f, 0.0f }));
     // The next shift, and caster 2 walked 2 m in the same frame: its pages, nothing else.
     c.begin(sun(-2000.0f), 1024, 1, glm::dvec3(2000.0, 0.0, 0.0));
-    c.trackObjects({ caster(1, { -1990.0f, 0.0f, 0.0f }), caster(2, { -2008.0f, 0.0f, 0.0f }) }); c.finish();
+    track(c, { caster(1, { -1990.0f, 0.0f, 0.0f }), caster(2, { -2008.0f, 0.0f, 0.0f }) }); c.finish();
     REQUIRE(c.cascade(0).render);
     CHECK_FALSE(c.cascade(0).full);
     CHECK(c.cascade(0).rects.size() == 1);
     // Another shift while caster 2 walks 30 m: its old place is redrawn where it is in this frame's coordinates
     // (-3008), not at last frame's numbers (-2008, 1000 m off).
     c.begin(sun(-3000.0f), 1024, 1, glm::dvec3(3000.0, 0.0, 0.0));
-    c.trackObjects({ caster(1, { -2990.0f, 0.0f, 0.0f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
+    track(c, { caster(1, { -2990.0f, 0.0f, 0.0f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
     REQUIRE(c.cascade(0).render);
     const glm::vec4 was = sun(-3000.0f).cascadeViewProj[0] * glm::vec4(-3008.0f, 0.0f, 0.0f, 1.0f);
     const float wx = (was.x / was.w + 1.0f) * 512.0f, wy = (1.0f - was.y / was.w) * 512.0f;
@@ -141,7 +218,7 @@ TEST_CASE("shadow cache: a floating-origin shift alone draws nothing; a caster t
     CHECK(covered);
     // No shift: exact again (a millimetre is a move).
     c.begin(sun(-3000.0f), 1024, 1, glm::dvec3(3000.0, 0.0, 0.0));
-    c.trackObjects({ caster(1, { -2990.0f, 0.0f, 0.001f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
+    track(c, { caster(1, { -2990.0f, 0.0f, 0.001f }), caster(2, { -3038.0f, 0.0f, 0.0f }) }); c.finish();
     CHECK(c.cascade(0).render);
 }
 

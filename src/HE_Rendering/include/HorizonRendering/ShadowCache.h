@@ -45,9 +45,11 @@ public:
     // The camera moved since the last frame (`last`: where it was, in last frame's coordinates), a floating-origin shift
     // not counted. The backends redraw the moving casters that follow the camera (the landscape's levels, foliage) on it.
     bool cameraMoved(const glm::vec3& now, const glm::vec3& last) const;
-    // The shadow casters among `objects`, keyed by entity and order within it: one that appeared, went or drew
-    // differently is marked at its old and its new bounds.
-    void trackObjects(const std::vector<RenderObject>& objects);
+    // The shadow casters among the world's objects, keyed by entity and order within it: one that appeared, went or
+    // drew differently is marked at its old and its new bounds. Of the static mesh prefix (objects[0, meshObjectCount))
+    // only the slots the extractor rebuilt (dirtyObjects) are looked at while its casters stay the same ones: looking at
+    // all of them cost more than drawing them where the shadow pass is cheap (100k casters: 3-5 ms of CPU a frame).
+    void trackObjects(const RenderWorld& world);
     // The GPU foliage's jobs (moving casters): one that appeared, went or changed is marked; with `cameraMoved` also every
     // straddler (its plants' levels follow the camera).
     // staticToo: the backend draws the plants into the static map as well (D3D12: its meshes all go there), not only into the
@@ -95,6 +97,8 @@ private:
     // key: entity and the object's ordinal within it; hash: all but where it is (pos, box), which a shift moves.
     struct Tracked { uint64_t key = 0, hash = 0; glm::vec3 pos{ 0.0f }; AABB box; };
     bool samePlace(const Tracked& was, const Tracked& now) const;
+    bool trackDirty(const RenderWorld& world);   // false: the prefix's casters changed shape, compare it as a list
+    void compareList(std::vector<Tracked>& was);  // marks m_objectsNow against `was`, which then holds it
     void markRect(int c, Rect r, bool staticToo);
 
     int      m_count = 0, m_res = 0;
@@ -104,7 +108,11 @@ private:
     glm::vec3  m_shift{ 0.0f };   // this frame's origin minus the last one's
     Cascade  m_out[ShadowData::kMaxCascades];
     glm::mat4 m_vp[ShadowData::kMaxCascades] = {};
-    std::vector<Tracked> m_objects, m_objectsNow, m_sorted;   // last frame's and this frame's casters in list order; kept between frames, no allocation
+    // Last frame's casters in list order, the static prefix and everything after it; all kept between frames, no allocation.
+    std::vector<Tracked> m_prefix, m_tail, m_objectsNow, m_sorted;
+    std::vector<int32_t> m_slot;          // per prefix slot: its caster's index in m_prefix, -1 = casts none
+    uint64_t             m_walk    = 0;   // the extractor walk m_prefix was last brought up to
+    bool                 m_recheck = false;   // that walk rebuilt everything: compare all of it once more (see trackObjects)
     std::unordered_map<uint64_t, Entry> m_jobs;
 };
 

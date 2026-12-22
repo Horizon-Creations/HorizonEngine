@@ -2,6 +2,9 @@
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/ShadowCache.h>
+#include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/Components/LODComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
@@ -93,6 +96,19 @@ namespace
 		}
 		return -1;
 	}
+
+	// The same texels to draw, whatever order the rects came in.
+	bool sameDraw(const HE::ShadowPageCache::Cascade& a, const HE::ShadowPageCache::Cascade& b)
+	{
+		const auto sorted = [](std::vector<HE::ShadowPageCache::Rect> r) {
+			std::sort(r.begin(), r.end(), [](const auto& x, const auto& y) { return x.y0 != y.y0 ? x.y0 < y.y0 : x.x0 < y.x0; });
+			return r;
+		};
+		const auto equal = [&](const std::vector<HE::ShadowPageCache::Rect>& x, const std::vector<HE::ShadowPageCache::Rect>& y) {
+			return x.size() == y.size() && std::memcmp(sorted(x).data(), sorted(y).data(), x.size() * sizeof(x[0])) == 0;
+		};
+		return a.full == b.full && a.fullStatic == b.fullStatic && equal(a.rects, b.rects) && equal(a.staticRects, b.staticRects);
+	}
 }
 
 TEST_CASE("Extract delta: an unchanged frame rebuilds nothing, one moved entity rebuilds one object")
@@ -148,7 +164,13 @@ TEST_CASE("Extract delta: 1000 frames of moves, spawns, destroys and material ch
 	RenderExtractor full; full.setContentManager(&s.cm); full.setIncremental(false);
 	RenderWorld rw;
 	HE::GpuSceneMirror gpu;   // the GPU tables follow the same dirty lists
-	size_t kept = 0, rebuilt = 0, gpuBad = 0;
+	// So does the shadow cache: from them it must mark what comparing every object marks.
+	ShadowData sun;
+	sun.enabled = true; sun.cascadeCount = 1;
+	sun.cascadeViewProj[0] = glm::ortho(-64.0f, 64.0f, -64.0f, 64.0f, 0.05f, 200.0f)
+	                       * glm::lookAt(glm::vec3(0.0f, 100.0f, 0.0f), glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, -1.0f));
+	HE::ShadowPageCache partial, whole;
+	size_t kept = 0, rebuilt = 0, gpuBad = 0, shadowBad = 0, shadowDrawn = 0;
 	for (int frame = 0; frame < 1000; ++frame)
 	{
 		auto& reg = s.world.registry();
@@ -159,7 +181,8 @@ TEST_CASE("Extract delta: 1000 frames of moves, spawns, destroys and material ch
 			if (!reg.valid(e)) continue;
 			switch (rng() % 10)
 			{
-			case 0: { auto& t = reg.get<TransformComponent>(e); t.position.y += 0.5f; t.dirty = true; break; }
+			// Across as well: under the shadow cache's sun its old and new place are other pages.
+			case 0: { auto& t = reg.get<TransformComponent>(e); t.position.y += 0.5f; t.position.x = -t.position.x; t.dirty = true; break; }
 			case 1: s.add(rng); break;
 			case 2: s.world.destroyEntity(e); break;
 			case 3: reg.get<MeshComponent>(e).visible = !reg.get<MeshComponent>(e).visible; break;
@@ -195,9 +218,16 @@ TEST_CASE("Extract delta: 1000 frames of moves, spawns, destroys and material ch
 		if (rw.objectsAllDirty) ++rebuilt; else ++kept;
 		gpu.update(rw);
 		if (!gpu.matchesRebuild(rw)) ++gpuBad;
+		ref.meshObjectCount = 0;   // no prefix: every object is compared
+		partial.begin(sun, 1024, 1); partial.trackObjects(rw); partial.finish();
+		whole.begin(sun, 1024, 1); whole.trackObjects(ref); whole.finish();
+		if (!sameDraw(partial.cascade(0), whole.cascade(0))) ++shadowBad;
+		if (frame > 0 && partial.pagesDrawn() > 0) ++shadowDrawn;
 	}
 	CHECK(inc.verifyMismatchCount() == 0);
 	CHECK(gpuBad == 0);
+	CHECK(shadowBad == 0);
+	CHECK(shadowDrawn > 100);
 	CHECK(kept > 500);   // most frames kept their objects; spawns and destroys rebuild
 	MESSAGE("frames kept " << kept << ", rebuilt " << rebuilt);
 }

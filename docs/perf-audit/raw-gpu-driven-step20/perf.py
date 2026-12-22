@@ -7,13 +7,14 @@ Frame GPU p50 and the `Shadow` GPU pass p50 come from the capture's summary json
 """
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RAW = HERE / "raw"
+RAW = Path(os.environ.get("HE_AB_OUT") or HERE) / "raw"   # the same override as ab.py
 
 
 def summary(rhi, scene, case, cache, tag, rep):

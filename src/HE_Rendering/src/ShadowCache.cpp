@@ -49,6 +49,17 @@ bool overlaps(const ShadowPageCache::Rect& a, const ShadowPageCache::Rect& b)
     return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 }
 
+// All of a caster but where it is (pos, box), which a floating-origin shift moves.
+uint64_t casterHash(const RenderObject& o)
+{
+    uint64_t h = 1469598103934665603ull;
+    h = mixv(h, o.transform[0]); h = mixv(h, o.transform[1]); h = mixv(h, o.transform[2]);
+    h = mixv(h, o.meshAssetId); h = mixv(h, o.materialAssetId); h = mixv(h, o.lod); h = mixv(h, o.maskedShadow);
+    h = mixv(h, o.instanceBlock);
+    for (const RenderSection& s : o.sections) { h = mixv(h, s.indexOffset); h = mixv(h, s.indexCount); h = mixv(h, s.materialAssetId); }
+    return h;
+}
+
 } // namespace
 
 void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch, const glm::dvec3& origin)
@@ -79,11 +90,15 @@ void ShadowPageCache::begin(const ShadowData& shadow, int res, uint64_t epoch, c
                 o.full = true;
             else
             {
-                // What the move uncovered: a column band and a row band.
-                if (o.shiftX > 0) markRect(c, toPages(res, 0.0f, 0.0f, float(o.shiftX), float(res)), true);
-                if (o.shiftX < 0) markRect(c, toPages(res, float(res + o.shiftX), 0.0f, float(res), float(res)), true);
-                if (o.shiftY > 0) markRect(c, toPages(res, 0.0f, 0.0f, float(res), float(o.shiftY)), true);
-                if (o.shiftY < 0) markRect(c, toPages(res, 0.0f, float(res + o.shiftY), float(res), float(res)), true);
+                // What the move uncovered: a column band, and a row band beside it (where the two overlapped, markRect
+                // would merge them into their bounding rect, the whole map: every diagonal move drew everything).
+                Rect col;
+                if (o.shiftX > 0) col = toPages(res, 0.0f, 0.0f, float(o.shiftX), float(res));
+                if (o.shiftX < 0) col = toPages(res, float(res + o.shiftX), 0.0f, float(res), float(res));
+                markRect(c, col, true);
+                const float x0 = static_cast<float>(o.shiftX > 0 ? col.x1 : 0), x1 = static_cast<float>(o.shiftX < 0 ? col.x0 : res);
+                if (o.shiftY > 0) markRect(c, toPages(res, x0, 0.0f, x1, float(o.shiftY)), true);
+                if (o.shiftY < 0) markRect(c, toPages(res, x0, float(res + o.shiftY), x1, float(res)), true);
             }
         }
         if (o.full) { o.fullStatic = true; o.shiftX = o.shiftY = 0; }
@@ -135,32 +150,70 @@ void ShadowPageCache::mark(const AABB& box, bool staticToo)
     }
 }
 
-void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
+void ShadowPageCache::trackObjects(const RenderWorld& world)
 {
-    // A map of 100k casters rebuilt every frame (a node each) cost 20+ ms on D3D12 (scene d, step 20). The extractor lists the
-    // same entities in the same order frame after frame: that is compared pairwise; a list that changed shape (something
-    // came, went) is compared by key, both sorted. Both lists stay in list order between frames and keep their storage.
-    std::vector<Tracked>& now = m_objectsNow;
-    now.clear();
+    // A map of 100k casters rebuilt every frame (a node each) cost 20+ ms on D3D12 (scene d, step 20), comparing all of
+    // them in flat lists still 3-5 ms (step 28). The extractor says which slots of the static prefix it rebuilt
+    // (dirtyObjects): only those are looked at, as long as no walk was missed, nothing was shifted and the casters stay
+    // the same ones. The frame after a walk that rebuilt everything compares all once more: the backends set
+    // maskedShadow on the rebuilt objects after this has run.
+    const std::vector<RenderObject>& objects = world.objects;
+    const size_t n = std::min<size_t>(world.meshObjectCount, objects.size());
+    const bool partial = n == m_slot.size() && !world.objectsAllDirty && !m_recheck && world.walkSerial - m_walk <= 1
+                      && m_shift == glm::vec3(0.0f);
+    m_walk    = world.walkSerial;
+    m_recheck = world.objectsAllDirty;
+
     uint32_t lastEntity = ~0u, ordinal = 0;
-    for (const RenderObject& o : objects)
+    auto take = [&](const RenderObject& o)   // o's place in m_objectsNow, -1 when it casts nothing
     {
         ordinal = o.entityId == lastEntity ? ordinal + 1 : 0;
         lastEntity = o.entityId;
-        if (!o.castsShadow) continue;
-        uint64_t h = 1469598103934665603ull;
-        h = mixv(h, o.transform[0]); h = mixv(h, o.transform[1]); h = mixv(h, o.transform[2]);
-        h = mixv(h, o.meshAssetId); h = mixv(h, o.materialAssetId); h = mixv(h, o.lod); h = mixv(h, o.maskedShadow);
-        h = mixv(h, o.instanceBlock);
-        for (const RenderSection& s : o.sections) { h = mixv(h, s.indexOffset); h = mixv(h, s.indexCount); h = mixv(h, s.materialAssetId); }
-        now.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, h, glm::vec3(o.transform[3]), o.worldBounds });
+        if (!o.castsShadow) return -1;
+        m_objectsNow.push_back(Tracked{ (uint64_t(o.entityId) << 32) | ordinal, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds });
+        return static_cast<int>(m_objectsNow.size()) - 1;
+    };
+    if (!partial || !trackDirty(world))
+    {
+        m_objectsNow.clear();
+        m_slot.resize(n);
+        for (size_t i = 0; i < n; ++i) m_slot[i] = take(objects[i]);
+        compareList(m_prefix);
     }
-    bool aligned = now.size() == m_objects.size();
-    for (size_t i = 0; aligned && i < now.size(); ++i) aligned = now[i].key == m_objects[i].key;
+    m_objectsNow.clear();
+    lastEntity = ~0u;
+    for (size_t i = n; i < objects.size(); ++i) take(objects[i]);
+    compareList(m_tail);
+}
+
+bool ShadowPageCache::trackDirty(const RenderWorld& world)
+{
+    for (const uint32_t s : world.dirtyObjects)
+    {
+        const RenderObject& o = world.objects[s];
+        const int32_t i = m_slot[s];
+        if (o.castsShadow != (i >= 0)) return false;
+        if (i < 0) continue;
+        Tracked& was = m_prefix[static_cast<size_t>(i)];
+        if (static_cast<uint32_t>(was.key >> 32) != o.entityId) return false;   // another entity moved into the slot
+        const Tracked now{ was.key, casterHash(o), glm::vec3(o.transform[3]), o.worldBounds };
+        if (was.hash != now.hash || !samePlace(was, now)) { markWas(was.box); mark(now.box); was = now; }
+    }
+    return true;
+}
+
+// The extractor lists the same entities in the same order frame after frame: that is compared pairwise; a list that
+// changed shape (something came, went) is compared by key, both sorted. `was` ends up in list order and both keep their
+// storage.
+void ShadowPageCache::compareList(std::vector<Tracked>& was)
+{
+    std::vector<Tracked>& now = m_objectsNow;
+    bool aligned = now.size() == was.size();
+    for (size_t i = 0; aligned && i < now.size(); ++i) aligned = now[i].key == was[i].key;
     if (aligned)
     {
         for (size_t i = 0; i < now.size(); ++i)
-            if (m_objects[i].hash != now[i].hash || !samePlace(m_objects[i], now[i])) { markWas(m_objects[i].box); mark(now[i].box); }
+            if (was[i].hash != now[i].hash || !samePlace(was[i], now[i])) { markWas(was[i].box); mark(now[i].box); }
     }
     else
     {
@@ -168,20 +221,20 @@ void ShadowPageCache::trackObjects(const std::vector<RenderObject>& objects)
         const auto order = [](const Tracked& a, const Tracked& b) { return a.key != b.key ? a.key < b.key : a.hash < b.hash; };
         m_sorted = now;
         std::sort(m_sorted.begin(), m_sorted.end(), order);
-        std::sort(m_objects.begin(), m_objects.end(), order);   // last frame's list is dropped below, its order is not needed
+        std::sort(was.begin(), was.end(), order);   // last frame's list is dropped below, its order is not needed
         size_t a = 0, b = 0;
-        while (a < m_objects.size() || b < m_sorted.size())
+        while (a < was.size() || b < m_sorted.size())
         {
-            if (b == m_sorted.size() || (a < m_objects.size() && order(m_objects[a], m_sorted[b]))) markWas(m_objects[a++].box);
-            else if (a == m_objects.size() || order(m_sorted[b], m_objects[a])) mark(m_sorted[b++].box);
+            if (b == m_sorted.size() || (a < was.size() && order(was[a], m_sorted[b]))) markWas(was[a++].box);
+            else if (a == was.size() || order(m_sorted[b], was[a])) mark(m_sorted[b++].box);
             else
             {
-                if (!samePlace(m_objects[a], m_sorted[b])) { markWas(m_objects[a].box); mark(m_sorted[b].box); }
+                if (!samePlace(was[a], m_sorted[b])) { markWas(was[a].box); mark(m_sorted[b].box); }
                 ++a; ++b;
             }
         }
     }
-    m_objects.swap(now);
+    was.swap(now);
 }
 
 bool ShadowPageCache::samePlace(const Tracked& was, const Tracked& now) const

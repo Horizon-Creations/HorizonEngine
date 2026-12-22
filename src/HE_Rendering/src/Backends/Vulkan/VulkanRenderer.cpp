@@ -8108,6 +8108,9 @@ void VulkanRenderer::createTaaPipelines(VkShaderModule fullscreenVS)
             VkPipelineShaderStageCreateInfo fst[2] = { st[0], st[1] };
             fst[0].module = fvs;
             FoliageDepthInput fin;
+            // Position and pose only: this shader reads neither normal nor uv (declaring them is a validation warning).
+            fin.attrs[1] = fin.attrs[3];
+            fin.info.vertexAttributeDescriptionCount = 2;
             VkGraphicsPipelineCreateInfo fpci = pci;
             fpci.pStages = fst; fpci.pVertexInputState = &fin.info;
             // The G-buffer twin multiplies (u.mvp * L) in another program than this one, which a compiler may contract
@@ -11343,7 +11346,7 @@ void VulkanRenderer::updateShadowCache(VkCommandBuffer cmd, bool ground)
     fold(m_fol.active); fold(reinterpret_cast<uintptr_t>(m_world)); fold(m_shadowLayoutValid && m_shadowStaticValid);
     if (m_contentManager) fold(m_contentManager->contentEpoch());   // files appeared: a mesh or texture missing so far may resolve now
     m_shadowCache.begin(m_renderWorld.shadow, static_cast<int>(m_shadowSize), epoch, m_renderWorld.worldOrigin);
-    m_shadowCache.trackObjects(m_renderWorld.objects);
+    m_shadowCache.trackObjects(m_renderWorld);
     const glm::vec3 cam = m_renderWorld.camera.position;
     const bool moved = m_shadowCache.cameraMoved(cam, m_shadowCacheCam);   // a floating-origin shift is no move
     m_shadowCacheCam = cam;
@@ -18418,14 +18421,14 @@ void VulkanRenderer::createSkyPipeline()
     vkCheck(vkCreatePipelineLayout(m_device, &plci, nullptr, &m_skyPipelineLayout),
             "sky pipeline layout");
 
-    // ── Descriptor pool (k_maxFramesInFlight UBOs + 2 samplers/set: moon + noise) ─
-    // Per frame: the main sky + six reflection-cube faces (2 samplers each) + the clouds-over-geometry set
-    // (3: moon, noise, depth).
+    // ── Descriptor pool ─────────────────────────────────────────────────────
+    // Per frame: the main sky + six reflection-cube faces + the clouds-over-geometry set. A set takes all three
+    // samplers of the layout, written or not: counting only the written ones fails on AMD (OUT_OF_POOL_MEMORY).
     VkDescriptorPoolSize poolSizes[2]{};
     poolSizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
     poolSizes[0].descriptorCount = k_maxFramesInFlight * 8;
     poolSizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    poolSizes[1].descriptorCount = k_maxFramesInFlight * (7 * 2 + 3);
+    poolSizes[1].descriptorCount = k_maxFramesInFlight * 8 * 3;
     VkDescriptorPoolCreateInfo dpci{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
     dpci.maxSets       = k_maxFramesInFlight * 8;
     dpci.poolSizeCount = 2;
