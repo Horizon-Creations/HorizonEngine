@@ -816,7 +816,7 @@ private:
 		std::vector<uint32_t>        sorted;
 		RenderSorter                 sorter;
 		RenderSorter::DepthBatchList batches;
-		struct Draw { const GpuMesh* mesh = nullptr; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
+		struct Draw { const GpuMesh* mesh = nullptr; bool own = false /* not the cube that stands in for it */; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
 		std::vector<Draw>            draws;
 	};
 	std::vector<ShadowView> m_shadowViews;
@@ -1085,7 +1085,8 @@ private:
 	                                 const std::string& vertBody = {},
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
-	                                 bool instanced = false, bool* pending = nullptr);
+	                                 bool instanced = false, bool* pending = nullptr,
+	                                 bool shadow = false);   // no colour target: resolveMaskedDepthShaders' fragment, for a shadow map
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);

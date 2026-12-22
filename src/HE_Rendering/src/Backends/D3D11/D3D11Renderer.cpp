@@ -6243,6 +6243,82 @@ struct D3D11RendererImpl
                 out[i] = srv;
     }
 
+    // ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
+    // The holes of a Masked material are holes in its shadow. One entry per material and pass; sh null = casts solid.
+    struct ShadowMat
+    {
+        MatShaders*               sh = nullptr;
+        ID3D11ShaderResourceView* tex0 = nullptr;
+        bool                      textured = false;
+        ID3D11ShaderResourceView* texP[HE::kMatMaxGraphTextures] = {};
+        float                     params[HE::kMatParamFloats] = {};
+    };
+    const ShadowMat& shadowMaterial(std::unordered_map<HE::UUID, ShadowMat>& mats, const HE::UUID& id, ContentManager* cm)
+    {
+        const auto [it, fresh] = mats.try_emplace(id);
+        ShadowMat& s = it->second;
+        if (!fresh || !m_matReady || !cm || !ensureMatInstVB()) return s;
+        uint64_t hash = 0; std::string frag, vert;
+        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert)) return s;
+        s.sh = GetOrBuildMaterialShaders(hash, frag, vert, nullptr, false, /*gbuffer=*/true, /*instanced=*/true);
+        if (!s.sh) return s;
+        graphTextureSlots(id, cm, s.texP);
+        resolveMaterialOverride(id, cm, s.tex0);
+        s.textured = s.tex0 != nullptr;
+        if (!s.tex0) s.tex0 = dummyTexture.Get();
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(id); ma && !ma->shaderParamData.empty())
+            std::memcpy(s.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+        return s;
+    }
+    // One masked part of a caster run, drawn at `clip`. Leaves the material's shaders, layout and VS b1 bound. False = not
+    // drawn (the instance buffer cannot take the run).
+    bool drawMaskedDepth(ID3D11DeviceContext* ctx, const ShadowMat& s, const std::vector<float>& paramOverride,
+                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex)
+    {
+        D3D11_MAPPED_SUBRESOURCE map{};
+        if (run.size() > k_maxInstances || FAILED(ctx->Map(m_matInstVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return false;
+        RenderSorter::copyInstanceModels(static_cast<uint8_t*>(map.pData), sizeof(glm::mat4), run);
+        ctx->Unmap(m_matInstVB.Get(), 0);
+        const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
+            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+        static_assert(sizeof(u) == 176, "material U block must be std140 176 B");
+        if (SUCCEEDED(ctx->Map(m_matObjCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+        {
+            std::memcpy(map.pData, &u, sizeof(u));
+            ctx->Unmap(m_matObjCB.Get(), 0);
+        }
+        if (SUCCEEDED(ctx->Map(m_matParamCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+        {
+            std::memcpy(map.pData, s.params, sizeof(s.params));
+            if (!paramOverride.empty())
+                std::memcpy(map.pData, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
+            ctx->Unmap(m_matParamCB.Get(), 0);
+        }
+        ctx->VSSetShader(s.sh->vs.Get(), nullptr, 0);
+        ctx->PSSetShader(s.sh->ps.Get(), nullptr, 0);
+        ctx->IASetInputLayout(s.sh->il.Get());
+        ctx->PSSetConstantBuffers(0, 1, m_matLightCB.GetAddressOf());   // the scene pass binds its own set of all of these
+        ctx->VSSetConstantBuffers(8, 1, m_matLightCB.GetAddressOf());
+        ctx->VSSetConstantBuffers(1, 1, m_matObjCB.GetAddressOf());
+        ctx->PSSetConstantBuffers(3, 1, m_matParamCB.GetAddressOf());
+        ctx->VSSetConstantBuffers(9, 1, m_matParamCB.GetAddressOf());
+        ID3D11SamplerState* const samp[4] = { m_matSampler.Get(), m_matSampler.Get(), m_matSampler.Get(), m_matSampler.Get() };
+        ctx->PSSetShaderResources(2, 1, &s.tex0);
+        ctx->PSSetShaderResources(4, HE::kMatMaxGraphTextures, s.texP);
+        ctx->PSSetSamplers(2, 1, samp);
+        ctx->PSSetSamplers(4, 4, samp);
+        const UINT instStride = sizeof(glm::mat4), zero = 0;
+        ctx->IASetVertexBuffers(1, 1, m_matInstVB.GetAddressOf(), &instStride, &zero);
+        ctx->DrawIndexedInstanced(indexCount, run.size(), startIndex, 0, 0);
+        ID3D11Buffer* const none = nullptr;
+        ctx->IASetVertexBuffers(1, 1, &none, &zero, &zero);
+        ++counters.draws;
+        counters.tris += (indexCount / 3) * run.size();
+        return true;
+    }
+
     // The shader pair of a material on a UI quad, or null (no custom shader, or it did not build): draw plain.
     const UIMatShaders* uiMaterialShaders(const HE::UUID& materialId, ContentManager& cm)
     {
@@ -8297,6 +8373,7 @@ void D3D11Renderer::Initialize(HE::Window* window)
         Phase phase("D3D11", "EnsureFogVolumePipelines");
         const bool fogOk = m_impl->EnsureFogVolumePipelines();
         m_impl->m_extractor.setVolumetricFogCapable(fogOk);
+        m_impl->m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
         // HE_FOG_VOLUME for graph materials (heFogVolume t34, heApplyFogT): only once
         // Inject/Integrate/Apply + the t34 binding above are real, and before the first
         // material fragment shader ever compiles (fragment()/fragmentClustered() cache
@@ -9031,9 +9108,11 @@ void D3D11Renderer::DrawScene(int width, int height)
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
                                              "D3D11ShadowViews");
+            std::unordered_map<HE::UUID, D3D11RendererImpl::ShadowMat> shadowMats;   // of this pass, shared by its layers
             auto renderDepthLayer = [&](ID3D11DepthStencilView* dsv, int size,
                                         const ShadowViewCpu& view, const glm::mat4& clip)
             {
+                bool maskedDrawn = false;
                 D3D11_VIEWPORT svp{}; svp.Width = svp.Height = static_cast<float>(size); svp.MaxDepth = 1.0f;
                 ctx->RSSetViewports(1, &svp);
                 ctx->OMSetRenderTargets(1, &noRTV, dsv);
@@ -9046,27 +9125,60 @@ void D3D11Renderer::DrawScene(int width, int height)
                     ctx->IASetVertexBuffers(0, 1, m.vbuf.GetAddressOf(), &stride, &offset);
                     ctx->IASetIndexBuffer(m.ibuf.Get(), DXGI_FORMAT_R32_UINT, 0);
                     const InstanceRun run = view.batches.run(b);
-                    if (p.drawDepthInstanced(ctx, p.depthVSInstanced.Get(), p.depthVS.Get(),
-                            m.indexCount, 0, run,
-                            [&](const glm::mat4& model, glm::mat4* pair) {
-                                pair[0] = clip * model;
-                                pair[1] = model;
-                            }))
+                    auto drawSolid = [&](UINT indexCount, UINT startIndex)
                     {
-                        static bool loggedOnce = false; // the runtime witness on Windows
-                        if (!loggedOnce)
+                        if (maskedDrawn)   // the masked draws bind the material's shaders and layout
                         {
-                            loggedOnce = true;
-                            HE_LOG_INFO(RHI, "D3D11Renderer: shadow pass instanced (first run: %u casters)",
-                                        b.count);
+                            maskedDrawn = false;
+                            ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
+                            ctx->PSSetShader(nullptr, nullptr, 0);
+                            ctx->IASetInputLayout(p.inputLayout.Get());
+                            ctx->VSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
                         }
-                        continue;
-                    }
-                    run.forEach([&](const glm::mat4& model)
+                        if (p.drawDepthInstanced(ctx, p.depthVSInstanced.Get(), p.depthVS.Get(),
+                                indexCount, startIndex, run,
+                                [&](const glm::mat4& model, glm::mat4* pair) {
+                                    pair[0] = clip * model;
+                                    pair[1] = model;
+                                }))
+                        {
+                            static bool loggedOnce = false; // the runtime witness on Windows
+                            if (!loggedOnce)
+                            {
+                                loggedOnce = true;
+                                HE_LOG_INFO(RHI, "D3D11Renderer: shadow pass instanced (first run: %u casters)",
+                                            b.count);
+                            }
+                            return;
+                        }
+                        run.forEach([&](const glm::mat4& model)
+                        {
+                            uploadObject(clip * model, model, glm::vec3(1.0f), 0.0f, 0.0f, 1.0f);
+                            ctx->DrawIndexed(indexCount, startIndex, 0);
+                        });
+                    };
+                    const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+                        ? &p.m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+                    if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
+                    for (const ShadowCaster::Part& part : caster->parts)
                     {
-                        uploadObject(clip * model, model, glm::vec3(1.0f), 0.0f, 0.0f, 1.0f);
-                        ctx->DrawIndexed(m.indexCount, 0, 0);
-                    });
+                        const UINT start = std::min(part.indexOffset, m.indexCount);
+                        const UINT count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
+                        if (!count) continue;
+                        const D3D11RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
+                            : &p.shadowMaterial(shadowMats, part.maskedMaterialId, m_contentManager);
+                        if (mat && mat->sh && p.drawMaskedDepth(ctx, *mat, caster->paramOverride, clip, run, count, start))
+                            maskedDrawn = true;
+                        else
+                            drawSolid(count, start);
+                    }
+                }
+                if (maskedDrawn)
+                {
+                    ctx->VSSetShader(p.depthVS.Get(), nullptr, 0);
+                    ctx->PSSetShader(nullptr, nullptr, 0);
+                    ctx->IASetInputLayout(p.inputLayout.Get());
+                    ctx->VSSetConstantBuffers(1, 1, p.perFrameCB.GetAddressOf());
                 }
                 // The tile landscape's ground casts into the same layer (Thema 326), with the depth bias of the shadow raster
                 // state that is set. Written on the Mac and NOT RUN there: on by default on Windows (HE::landscapeD3dPassesOn),

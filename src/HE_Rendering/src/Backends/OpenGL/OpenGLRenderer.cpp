@@ -3825,6 +3825,7 @@ void OpenGLRenderer::Initialize(HE::Window* window)
 	// deadlock: nothing ever asks it to build if `enabled` is never true).
 	EnsureFogVolumePipelines();
 	m_extractor.setVolumetricFogCapable(m_fogPipelinesOk);
+	m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
 	m_extractor.setParticleSpritesCapable(true);   // DrawParticleGraphBatches
 
 	// Profiler GPU timing via GL timer queries. Reliable on desktop GL (Windows /
@@ -13788,6 +13789,35 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				sv.skip     = csm ? kNoOwnerEntity : m_renderWorld.shadow.localOwnerEntity[l];
 			}
 			m_frameCull.prepareShadowViews(m_culler, m_renderWorld, walk, m_shadowViews.data(), nViews, "GLShadowViews");
+			// The holes of a Masked material are holes in its shadow (D3D12's shadowMaterial / drawMaskedDepth). One entry
+			// per material and pass; prog 0 = casts solid.
+			struct ShadowMat { unsigned int prog = 0, tex0 = 0, texP[HE::kMatMaxGraphTextures] = {}; int texCount = 0; float params[HE::kMatParamFloats] = {}; };
+			std::unordered_map<HE::UUID, ShadowMat> shadowMats;
+			auto shadowMaterial = [&](const HE::UUID& id) -> const ShadowMat&
+			{
+				const auto [it, fresh] = shadowMats.try_emplace(id);
+				ShadowMat& s = it->second;
+				uint64_t key = 0; std::string frag, vert;
+				if (!fresh || !m_contentManager || !m_instanceVBO
+				    || !m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, key, frag, vert)) return s;
+				s.prog = GetOrBuildMaterialProgram(key, frag, vert, nullptr, /*gbuffer=*/true, /*instanced=*/true);
+				if (!s.prog) return s;
+				ResolveMaterialTexture(id, s.tex0);
+				// Copied out before a texture is resolved: a load moves the asset.
+				std::vector<HE::UUID> ids; std::vector<std::string> paths; uint32_t arrMask = 0;
+				if (const MaterialAsset* ma = m_contentManager->getMaterial(id))
+				{
+					if (!ma->shaderParamData.empty())
+						std::memcpy(s.params, ma->shaderParamData.data(),
+						            std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+					ids = ma->graphTextureIds; paths = ma->graphTexturePaths;
+					arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+				}
+				s.texCount = static_cast<int>(std::min<size_t>(HE::kMatMaxGraphTextures, std::max(ids.size(), paths.size())));
+				for (size_t i = 0; i < static_cast<size_t>(s.texCount); ++i)
+					s.texP[i] = ResolveGraphTexture(i < ids.size() ? ids[i] : HE::UUID{}, i < paths.size() ? paths[i] : std::string{}, (arrMask >> i) & 1u);
+				return s;
+			};
 			auto renderDepthLayer = [&](unsigned int target, int layer, const ShadowViewCpu& sv)
 			{
 				const glm::mat4& vp = sv.viewProj;
@@ -13801,12 +13831,42 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 				for (const RenderSorter::DepthBatch& b : batches.batches)
 				{
 					const GpuMesh* mesh = ResolveMesh(b.meshAssetId);
+					const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+						? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
 					if (!mesh) mesh = ResolveMesh(HE::kDefaultCubeMeshId);
 					if (!mesh) continue;
 					const InstanceSpan  whole{ batches.useSpans ? nullptr : batches.transforms.data() + b.first, b.count };
 					const InstanceSpan* spans = batches.useSpans ? batches.spans.data() + b.spanFirst : &whole;
 					const size_t        nSpan = batches.useSpans ? b.spanCount : 1;
 					glBindVertexArray(mesh->vao);
+					auto drawMasked = [&](const ShadowMat& s, GLsizei indexCount, const void* indexOffset)
+					{
+						const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } obj{   // the scene draws' U block
+							vp, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.tex0 ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+						float params[HE::kMatParamFloats];
+						std::memcpy(params, s.params, sizeof(params));
+						std::memcpy(params, caster->paramOverride.data(), std::min(caster->paramOverride.size() * sizeof(float), sizeof(params)));
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matObjUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(obj), &obj);
+						glBindBuffer(GL_UNIFORM_BUFFER, m_matParamUBO);
+						glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(params), params);
+						glBindBuffer(GL_UNIFORM_BUFFER, 0);
+						m_haveMatParams = false;   // the scene pass's dedup cache no longer matches
+						glBindBufferBase(GL_UNIFORM_BUFFER, 0, m_matLightUBO);   // Time, as the last frame left it
+						glBindBufferBase(GL_UNIFORM_BUFFER, 1, m_matObjUBO);
+						glBindBufferBase(GL_UNIFORM_BUFFER, 2, m_matParamUBO);
+						for (int i = 0; i < s.texCount; ++i) { glActiveTexture(GL_TEXTURE1 + static_cast<GLenum>(i)); BindGraphTexture(s.texP[i]); }
+						glActiveTexture(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, s.tex0);
+						glBindBuffer(GL_ARRAY_BUFFER, m_instanceVBO);
+						BufferInstanceSpans(spans, nSpan, b.count);
+						glBindBuffer(GL_ARRAY_BUFFER, 0);
+						glUseProgram(s.prog);
+						boundProgram = s.prog;
+						glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset, static_cast<GLsizei>(b.count));
+					};
+					auto drawSolid = [&](GLsizei indexCount, const void* indexOffset)
+					{
 					if (b.count > 1 && canInstance)
 					{
 						// Scene-pass convention: orphan the scratch VBO per batch.
@@ -13820,8 +13880,8 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							boundProgram = m_depthInstancedProgram;
 							glUniformMatrix4fv(m_uDepthInstVP, 1, GL_FALSE, glm::value_ptr(vp));
 						}
-						glDrawElementsInstanced(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT,
-						                        nullptr, static_cast<GLsizei>(b.count));
+						glDrawElementsInstanced(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT,
+						                        indexOffset, static_cast<GLsizei>(b.count));
 						static bool loggedOnce = false; // once per session, like the Metal twin
 						if (!loggedOnce)
 						{
@@ -13829,7 +13889,7 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 							HE_LOG_INFO(RHI, "OpenGLRenderer: shadow pass instanced (first run: %u casters)",
 							            static_cast<unsigned>(b.count));
 						}
-						continue;
+						return;
 					}
 					if (boundProgram != m_depthProgram)
 					{
@@ -13840,8 +13900,21 @@ void OpenGLRenderer::DrawScene(int pw, int ph, int dispW, int dispH)
 						for (uint32_t k = 0; k < spans[sp].n; ++k)
 						{
 							glUniformMatrix4fv(m_uDepthMVP, 1, GL_FALSE, glm::value_ptr(vp * spans[sp].src[k]));
-							glDrawElements(GL_TRIANGLES, mesh->indexCount, GL_UNSIGNED_INT, nullptr);
+							glDrawElements(GL_TRIANGLES, indexCount, GL_UNSIGNED_INT, indexOffset);
 						}
+					};
+					if (!caster || caster->parts.empty()) { drawSolid(mesh->indexCount, nullptr); continue; }
+					for (const ShadowCaster::Part& part : caster->parts)
+					{
+						const uint32_t all   = static_cast<uint32_t>(mesh->indexCount);
+						const uint32_t start = std::min(part.indexOffset, all);
+						const GLsizei  count = static_cast<GLsizei>(part.indexCount ? std::min(part.indexCount, all - start) : all);
+						const void*    at    = reinterpret_cast<const void*>(static_cast<uintptr_t>(start) * sizeof(uint32_t));
+						if (!count) continue;
+						const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
+						if (mat && mat->prog) drawMasked(*mat, count, at);
+						else                  drawSolid(count, at);
+					}
 				}
 				// Leave the plain depth program bound: the next layer's lambda
 				// entry assumes it, like the caller's glUseProgram above.

@@ -9,6 +9,7 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 | 2 | Ray-traced sun shadows of leaves are solid | ok | built | ok | ok | CI only |
 | 3 | The bounce does not know the tile landscape's ground | ok | built | ok | ok | hardware kernels had it, software ones not |
 | 7 | Timber under the eaves mirrors the sky | ok | ok | ok | ok | CI only |
+| 8 | Leafy shadow maps (GI off) only on D3D12 | ok | ok | ok | ok | CI only |
 | 5 | D3D11 has no reflections | - | ok | - | - | - |
 | 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
 
@@ -72,3 +73,11 @@ The bright dashes on thin window bars are NOT a reflection fault: they are there
 narrower than a pixel that face the sky, hit by the pixel grid in places. The editor's screenshot renders one frame without temporal
 anti-aliasing; in the viewport with TAA they are an even line. Nothing was changed for them (a normal-matched upsample and an edge-on
 rule were tried, made no difference and were taken out again).
+
+## 8. Leafy shadow maps on every backend
+
+What D3D12 had (`docs/shadow-casters-masked-2026-12-22.md`) in D3D11, Vulkan, OpenGL and Metal: a Masked part of a caster is drawn with
+the material's own mask (`MaterialShaderLibrary::resolveMaskedDepthShaders`), and shadow stand-ins with Masked materials work there too.
+`HE_MASKED_SHADOWS=0` = solid, the A/B. Compared with D3D12 in the forest and at its edge: the same shadows, no validation errors.
+Shadow pass in the forest on Vulkan: 2.2 ms solid, 2.6 ms masked (the village's trees have no stand-ins).
+Vulkan: the shadow pass now draws from the material rings before `DrawScene`; whoever is first empties them (`m_matFrameOpen`).

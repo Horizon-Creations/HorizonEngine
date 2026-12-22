@@ -1617,6 +1617,22 @@ std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbuffe
     return at == std::string::npos ? std::string() : gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
 }
 
+bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
+                                                      uint64_t& hashOut, std::string& fragOut,
+                                                      std::string& vertBodyOut) const
+{
+    if (!resolveGBufferShaders(cm, materialId, hashOut, fragOut, vertBodyOut)) return false;
+    fragOut  = maskedDepthFragment(fragOut);
+    hashOut ^= 0x5348414457504153ULL;
+    return !fragOut.empty();
+}
+
+bool MaterialShaderLibrary::maskedShadowsOn()
+{
+    static const bool on = [] { const char* v = std::getenv("HE_MASKED_SHADOWS"); return !(v && v[0] == '0'); }();
+    return on;
+}
+
 bool MaterialShaderLibrary::resolveFragment(const ContentManager& cm, const UUID& materialId,
                                             uint64_t& hashOut, std::string& glslOut) const
 {

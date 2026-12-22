@@ -5026,7 +5026,6 @@ float2 main(In i) : SV_Target
     // The holes of a Masked material are holes in its shadow: such a part of a caster (ShadowCaster::Part) is drawn with
     // the material's own mask (MaterialShaderLibrary::maskedDepthFragment), always through the instanced twin. One entry
     // per material and shadow pass, so every cascade shares its descriptor block; pso null = the part casts solid.
-    // HE_MASKED_SHADOWS=0 lets every part cast solid (the A/B).
     struct ShadowMat
     {
         ID3D12PipelineState* pso = nullptr;
@@ -5035,11 +5034,6 @@ float2 main(In i) : SV_Target
         float                params[HE::kMatParamFloats] = {};
     };
     std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
-    static bool maskedShadowsOn()
-    {
-        static const bool on = [] { const char* v = std::getenv("HE_MASKED_SHADOWS"); return !(v && v[0] == '0'); }();
-        return on;
-    }
     // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
     static constexpr UINT k_shadowMatMaxDraws = k_matMaxDraws / 2;
     const ShadowMat& shadowMaterial(ID3D12GraphicsCommandList* cl, const HE::UUID& id, ContentManager* cm)
@@ -5049,10 +5043,8 @@ float2 main(In i) : SV_Target
         UINT& cur = m_matSrvCursor[frameIndex];
         if (!fresh || !m_matReady || !cm || cur >= k_shadowMatMaxDraws) return s;
         uint64_t hash = 0; std::string frag, vert;
-        if (!m_matShaderLib.resolveGBufferShaders(*cm, id, hash, frag, vert)) return s;
-        const std::string depth = HE::MaterialShaderLibrary::maskedDepthFragment(frag);
-        if (depth.empty()) return s;
-        s.pso = GetOrBuildMaterialPSO(hash, depth, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*shadow=*/true);
+        if (!m_matShaderLib.resolveMaskedDepthShaders(*cm, id, hash, frag, vert)) return s;
+        s.pso = GetOrBuildMaterialPSO(hash, frag, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*shadow=*/true);
         if (!s.pso) return s;
 
         const uint32_t arrays = HE::matGlslTextureArrayMask(frag);
@@ -12600,9 +12592,8 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (m_tessSupported)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     if (gbuffer) { precompiled = nullptr; transparent = false; hash ^= 0x6742756666657231ULL; }
-    // `shadow`: `frag` is that tail cut off behind its mask (maskedDepthFragment), drawn into a
-    // shadow map: no colour target, depthPSO's bias. Another text, so its own keys as well.
-    if (shadow) hash ^= 0x5348414457504153ULL;
+    // `shadow`: `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own
+    // hash), drawn into a shadow map: no colour target, depthPSO's bias.
     // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
     // (customVertexInstanced / standardVertexInstanced) that draws a GeometryPass
     // batch in ONE call, the model per instance at TEXCOORD4..7 from the instance
@@ -14343,7 +14334,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.setShadowSettings(p.shadowSettings.distance, p.shadowSettings.cascadeCount,
                                     p.shadowSettings.splitLambda, p.shadowSize);
     p.m_extractor.setContentManager(m_contentManager);
-    p.m_extractor.setMaskedShadowsCapable(D3D12RendererImpl::maskedShadowsOn());
+    p.m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);

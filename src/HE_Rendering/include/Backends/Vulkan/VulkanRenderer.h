@@ -229,7 +229,7 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false);
+	                                           bool instanced = false, bool shadow = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -497,7 +497,7 @@ private:
 	// only translation unit that calls it.
 	template <class Fill>
 	bool drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe, VkPipeline restorePipe,
-	                        uint32_t indexCount, const InstanceRun& run, Fill&& fill);
+	                        uint32_t indexCount, const InstanceRun& run, Fill&& fill, uint32_t startIndex = 0);
 	VkDescriptorPool      m_descPool            = VK_NULL_HANDLE;
 	struct FrameUBO
 	{
@@ -575,6 +575,21 @@ private:
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
 	std::unordered_map<uint64_t, VkDescriptorSet> m_matSetCache[2];
+	void        resetMatFrame();             // empties this frame's pool, ring and set cache (its fence has been waited for)
+	// ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// The holes of a Masked material are holes in its shadow. One entry per material and pass; pipe null = casts solid.
+	struct ShadowMat
+	{
+		VkPipeline      pipe     = VK_NULL_HANDLE;
+		VkDescriptorSet set      = VK_NULL_HANDLE;
+		bool            textured = false;
+		float           params[HE::kMatParamFloats] = {};
+	};
+	std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
+	bool             m_matFrameOpen = false;   // the shadow pass drew from this frame's rings: DrawScene goes on in them
+	const ShadowMat& shadowMaterial(const HE::UUID& id);
+	bool             drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
+	                                 const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex);
 	bool        m_matReady          = false; // true once createMaterialResources() succeeded
 	// heLandscapeWeights (binding 14) is in m_matSetLayout — false only on a device whose
 	// per-stage sampler limit is the spec minimum (VulkanMaterialLayout.h, Thema 143).
@@ -955,6 +970,9 @@ private:
 	// `array` = a sampler2DArray slot (HE::matGlslTextureArrayMask): a 2D_ARRAY view,
 	// cached under its own "#arr" key; null → bind m_whiteArrayView.
 	VkImageView resolveGraphTexture(const HE::UUID& id, const std::string& path, bool array = false);
+	// heTexP0..3 of a graph material: its project textures, the white default (an array slot: the white ARRAY view) where a
+	// slot is empty or unloadable. May load, and a load can move the material asset: fetch it afterwards.
+	void graphTextureSlots(const HE::UUID& materialId, VkImageView (&out)[4 /*HE::kMatMaxGraphTextures*/]);
 	// Resolve an override material's texture (dc.materialAssetId), cached by UUID. Returns true
 	// iff the material asset is loaded (out->set may be null = no texture → flat); false while
 	// still loading (retry next frame, baked texture stays). Mirrors GL's ResolveMaterialTexture.

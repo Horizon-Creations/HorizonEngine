@@ -245,6 +245,7 @@ void VulkanRenderer::Initialize(HE::Window* window)
     // Eager, because the extractor only sets fogVolume.enabled once told the backend can.
     createFogPipelines();
     m_extractor.setVolumetricFogCapable(m_fogReady);
+    m_extractor.setMaskedShadowsCapable(HE::MaterialShaderLibrary::maskedShadowsOn());
     // Deferred-path debug/headless knobs, GL's, Metal's and D3D's:
     // HE_RENDER_PATH=1/deferred forces the path without touching config,
     // HE_DUMP_GBUFFER=1..4 seeds a raw G-buffer view (the editor pushes its own
@@ -4685,8 +4686,10 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                                                       const std::string& vertBody,
                                                       const MaterialShaderVariant* precompiled,
                                                       bool hdr, bool transparent, bool gbuffer,
-                                                      bool instanced)
+                                                      bool instanced, bool shadow)
 {
+    // `shadow` (with gbuffer): `frag` is that tail cut off behind its mask (resolveMaskedDepthShaders, its own hash),
+    // drawn into a shadow map: no colour target, m_shadowPipeline's dynamic bias.
     // `gbuffer` (Thema 150): `frag` is the material's G-BUFFER tail
     // (resolveGBufferShaders), drawn into m_gbufferRP's four targets. Its own
     // key space (D3D11's/D3D12's salt, plan §10.7 #4) — a G-buffer pipeline
@@ -4704,7 +4707,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
         disp = nullptr;
     if (gbuffer)
     {
-        if (m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
+        if (!shadow && m_gbufferRP == VK_NULL_HANDLE) return VK_NULL_HANDLE;
         precompiled = nullptr; transparent = false; hdr = true;
         hash ^= 0x6742756666657231ULL;
     }
@@ -4737,7 +4740,7 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
                               ^ (transparent ? 0xD1B54A32D192ED03ULL : 0ULL);
     if (auto it = m_materialPipelines.find(key); it != m_materialPipelines.end()) return it->second;
 
-    VkRenderPass rp = gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
+    VkRenderPass rp = shadow ? m_shadowPass : gbuffer ? m_gbufferRP : hdr ? m_postFxSceneRP : m_renderPass;
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE; // target pass not ready yet — retry next frame (not cached)
 
@@ -4941,13 +4944,14 @@ VkPipeline VulkanRenderer::GetOrBuildMaterialPipeline(uint64_t hash, const std::
     if (gbuffer)
     {
         for (VkPipelineColorBlendAttachmentState& g : gbBlend) g = cba;
-        cb.attachmentCount = k_gbTargets;
+        cb.attachmentCount = shadow ? 0u : k_gbTargets;
         cb.pAttachments    = gbBlend;
     }
-    VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkDynamicState dynStates[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS };
     VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
-    dyn.dynamicStateCount = 2;
+    dyn.dynamicStateCount = shadow ? 3u : 2u;
     dyn.pDynamicStates    = dynStates;
+    rs.depthBiasEnable    = shadow ? VK_TRUE : VK_FALSE;
 
     VkGraphicsPipelineCreateInfo pci{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     pci.stageCount          = 2;
@@ -10783,7 +10787,7 @@ bool VulkanRenderer::allocInstances(uint32_t count, VkBuffer& buf, VkDeviceSize&
 // reused inside one frame.
 template <class Fill>
 bool VulkanRenderer::drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe, VkPipeline restorePipe,
-                                        uint32_t indexCount, const InstanceRun& run, Fill&& fill)
+                                        uint32_t indexCount, const InstanceRun& run, Fill&& fill, uint32_t startIndex)
 {
     static_assert(k_instStride == 2 * sizeof(glm::mat4), "instance stride must be two mat4");
     const uint32_t count = run.size();
@@ -10794,8 +10798,104 @@ bool VulkanRenderer::drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe
     RenderSorter::fillInstancePairs(dst, run, fill);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, instPipe);
     vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &off);
-    vkCmdDrawIndexed(cmd, indexCount, count, 0, 0, 0);
+    vkCmdDrawIndexed(cmd, indexCount, count, startIndex, 0, 0);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, restorePipe);
+    return true;
+}
+
+void VulkanRenderer::resetMatFrame()
+{
+    vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
+    m_matDrawCursor[m_currentFrame] = 0;
+    m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
+    m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+}
+
+const VulkanRenderer::ShadowMat& VulkanRenderer::shadowMaterial(const HE::UUID& id)
+{
+    const auto [it, fresh] = m_shadowMats.try_emplace(id);
+    ShadowMat& s = it->second;
+    if (!fresh || !m_matReady || !m_contentManager) return s;
+    uint64_t hash = 0; std::string frag, vert;
+    if (!m_matShaderLib.resolveMaskedDepthShaders(*m_contentManager, id, hash, frag, vert)) return s;
+    const VkPipeline pipe = GetOrBuildMaterialPipeline(hash, frag, vert, nullptr, true, false,
+                                                       /*gbuffer=*/true, /*instanced=*/true, /*shadow=*/true);
+    if (pipe == VK_NULL_HANDLE) return s;
+    if (!m_matFrameOpen) { resetMatFrame(); m_matFrameOpen = true; }
+
+    VkImageView texP[HE::kMatMaxGraphTextures];
+    graphTextureSlots(id, texP);
+    const MaterialTexVk* base = nullptr;
+    const VkImageView tex0 = resolveMaterialOverride(id, base) ? base->view : VK_NULL_HANDLE;
+    s.textured = tex0 != VK_NULL_HANDLE;
+    // After the textures: their loads may have moved the asset.
+    if (const MaterialAsset* ma = m_contentManager->getMaterial(id); ma && !ma->shaderParamData.empty())
+        std::memcpy(s.params, ma->shaderParamData.data(),
+                    std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+
+    VkDescriptorSetAllocateInfo dsai{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    dsai.descriptorPool     = m_matPool[m_currentFrame];
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts        = &m_matSetLayout;
+    if (vkAllocateDescriptorSets(m_device, &dsai, &s.set) != VK_SUCCESS) return s;
+    // Only what a mask can read: the two blocks of the vertex stage, HeLighting (Time), HeParams and the material's textures.
+    const VkDescriptorBufferInfo light{ m_matLightBuf[m_currentFrame].buf, 0, sizeof(HE::MaterialShaderLibrary::Lighting) };
+    const VkDescriptorBufferInfo obj  { m_matObjBuf[m_currentFrame].buf, 0, 176 };
+    const VkDescriptorBufferInfo par  { m_matParBuf[m_currentFrame].buf, 0, HE::kMatParamBytes };
+    VkDescriptorImageInfo img[1 + HE::kMatMaxGraphTextures];
+    img[0] = { worldSampler(), tex0 ? tex0 : m_whiteAlbedoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    for (int k = 0; k < HE::kMatMaxGraphTextures; ++k)
+        img[1 + k] = { worldSampler(), texP[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w[6 + HE::kMatMaxGraphTextures]{};
+    uint32_t n = 0;
+    auto wr = [&](uint32_t binding, VkDescriptorType type, const VkDescriptorBufferInfo* bi, const VkDescriptorImageInfo* ii)
+    {
+        w[n].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstSet          = s.set;
+        w[n].dstBinding      = binding;
+        w[n].descriptorCount = 1;
+        w[n].descriptorType  = type;
+        w[n].pBufferInfo     = bi;
+        w[n++].pImageInfo    = ii;
+    };
+    wr(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &light, nullptr);
+    wr(1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &obj,   nullptr);
+    wr(2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &img[0]);
+    wr(3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &par,   nullptr);
+    for (uint32_t k = 0; k < HE::kMatMaxGraphTextures; ++k)
+        wr(4 + k, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, nullptr, &img[1 + k]);
+    wr(8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         &light, nullptr);   // the graph's own vertex stage
+    wr(9, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, &par,   nullptr);
+    vkUpdateDescriptorSets(m_device, n, w, 0, nullptr);
+    s.pipe = pipe;
+    return s;
+}
+
+// One masked part of a caster run, drawn at `clip` (vertex buffer 0 and the index buffer are bound). Leaves the material's
+// pipeline and set bound. False = not drawn: the rings are full.
+bool VulkanRenderer::drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
+                                     const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex)
+{
+    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    uint32_t& cursor = m_matDrawCursor[m_currentFrame];
+    VkBuffer ibuf = VK_NULL_HANDLE; VkDeviceSize off = 0; uint8_t* dst = nullptr;
+    if (cursor >= k_matMaxDraws / 2 || !allocInstances(run.size(), ibuf, off, dst)) return false;
+    const uint32_t at = static_cast<uint32_t>(cursor++ * k_matSlotStride);
+    const struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
+        clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+    static_assert(sizeof(u) == 176, "U block must be std140 176 B");
+    std::memcpy(static_cast<uint8_t*>(m_matObjBuf[m_currentFrame].mapped) + at, &u, sizeof(u));
+    uint8_t* const par = static_cast<uint8_t*>(m_matParBuf[m_currentFrame].mapped) + at;
+    std::memcpy(par, s.params, sizeof(s.params));
+    if (!paramOverride.empty())
+        std::memcpy(par, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
+    RenderSorter::copyInstanceModels(dst + sizeof(glm::mat4), k_instStride, run);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipe);
+    const uint32_t dynOffsets[HE::vkmat::kDynamicOffsetCount] = { at, at, at };   // bindings 1, 3 and 9
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_matPipelineLayout, 0, 1, &s.set,
+                            HE::vkmat::kDynamicOffsetCount, dynOffsets);
+    vkCmdBindVertexBuffers(cmd, 1, 1, &ibuf, &off);
+    vkCmdDrawIndexed(cmd, indexCount, run.size(), startIndex, 0, 0);
     return true;
 }
 
@@ -10841,6 +10941,8 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
     GpuPassScope _passTimer(this, "Shadow");
     m_shadowRenderedThisFrame = false;
     m_localShadowLayerCount   = 0;
+    m_shadowMats.clear();
+    m_matFrameOpen = false;
     if (m_shadowPipeline == VK_NULL_HANDLE || m_shadowImage == VK_NULL_HANDLE) return;
     // A fresh array (first frame, or right after a resolution swap) sits in
     // UNDEFINED until the depth pass ran once — but the scene set already
@@ -10982,26 +11084,43 @@ void VulkanRenderer::EncodeShadowMap(VkCommandBuffer cmd, float aspect)
             vkCmdBindVertexBuffers(cmd, 0, 1, &m.vbuf, &offset);
             vkCmdBindIndexBuffer(cmd, m.ibuf, 0, VK_INDEX_TYPE_UINT32);
             const InstanceRun run = view.batches.run(b);
-            if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, m.indexCount, run,
-                    [&](const glm::mat4& model, glm::mat4* pair) {
-                        pair[0] = clip * model;
-                        pair[1] = model;
-                    }))
+            auto drawSolid = [&](uint32_t indexCount, uint32_t startIndex)
             {
-                static bool loggedOnce = false; // the runtime witness on Windows
-                if (!loggedOnce)
+                if (drawDepthInstanced(cmd, m_shadowInstancedPipeline, m_shadowPipeline, indexCount, run,
+                        [&](const glm::mat4& model, glm::mat4* pair) {
+                            pair[0] = clip * model;
+                            pair[1] = model;
+                        }, startIndex))
                 {
-                    loggedOnce = true;
-                    HE_LOG_INFO(RHI, "VulkanRenderer: shadow pass instanced (first run: %u casters)", b.count);
+                    static bool loggedOnce = false; // the runtime witness on Windows
+                    if (!loggedOnce)
+                    {
+                        loggedOnce = true;
+                        HE_LOG_INFO(RHI, "VulkanRenderer: shadow pass instanced (first run: %u casters)", b.count);
+                    }
+                    return;
                 }
-                continue;
-            }
-            run.forEach([&](const glm::mat4& model)
+                run.forEach([&](const glm::mat4& model)
+                {
+                    PushConstants pc{ clip * model, model };
+                    vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
+                    vkCmdDrawIndexed(cmd, indexCount, 1, startIndex, 0, 0);
+                });
+            };
+            const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+                ? &m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+            if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
+            for (const ShadowCaster::Part& part : caster->parts)
             {
-                PushConstants pc{ clip * model, model };
-                vkCmdPushConstants(cmd, m_scenePipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(pc), &pc);
-                vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
-            });
+                const uint32_t start = std::min(part.indexOffset, m.indexCount);
+                const uint32_t count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
+                if (!count) continue;
+                const ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr : &shadowMaterial(part.maskedMaterialId);
+                if (mat && mat->pipe && drawMaskedDepth(cmd, *mat, caster->paramOverride, clip, run, count, start))
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipeline);
+                else
+                    drawSolid(count, start);
+            }
         }
         // The tile landscape's ground into the same layer, with the same bias (still set: it is dynamic state).
         const size_t vi = static_cast<size_t>(&view - m_shadowViews.data());
@@ -12151,6 +12270,36 @@ void VulkanRenderer::destroyMaterialTex(MaterialTexVk& mt)
     mt = MaterialTexVk{};
 }
 
+void VulkanRenderer::graphTextureSlots(const HE::UUID& materialId, VkImageView (&out)[HE::kMatMaxGraphTextures])
+{
+    // The slot list is snapshotted BEFORE any resolve: a resolve may load, and a load can move
+    // the material asset out from under a held pointer.
+    //
+    // A sampler2DArray slot (Texture Array Sample, Thema 158) needs a 2D_ARRAY view -- the white
+    // ARRAY view when empty -- or validation flags the view type at the draw.
+    HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
+    std::string gPaths[HE::kMatMaxGraphTextures];
+    size_t nTex = 0;
+    uint32_t arrMask = 0;
+    std::fill(std::begin(out), std::end(out), m_whiteAlbedoView);
+    if (const MaterialAsset* ma = m_contentManager->getMaterial(materialId))
+    {
+        arrMask = HE::matGlslTextureArrayMask(ma->customShaderFragGlsl);
+        for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
+            if ((arrMask >> i) & 1u) out[i] = m_whiteArrayView;
+        nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
+            std::max(ma->graphTexturePaths.size(), ma->graphTextureIds.size()));
+        for (size_t i = 0; i < nTex; ++i)
+        {
+            if (i < ma->graphTextureIds.size())   gIds[i]   = ma->graphTextureIds[i];
+            if (i < ma->graphTexturePaths.size()) gPaths[i] = ma->graphTexturePaths[i];
+        }
+    }
+    for (size_t i = 0; i < nTex; ++i)
+        if (VkImageView v = resolveGraphTexture(gIds[i], gPaths[i], (arrMask >> i) & 1u))
+            out[i] = v;
+}
+
 bool VulkanRenderer::resolveMaterialOverride(const HE::UUID& materialId, const MaterialTexVk*& out)
 {
     out = nullptr;
@@ -12734,10 +12883,8 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
     HE::MaterialShaderLibrary::Lighting frameMatLight{};
     if (m_matReady)
     {
-        vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-        m_matDrawCursor[m_currentFrame] = 0;
-        m_matSetCache[m_currentFrame].clear();   // the sets it names went with the pool
-        m_matResetSerial[m_currentFrame] = m_submitSerial + 1;   // this frame's: runUIPass does not reset again
+        if (!m_matFrameOpen) resetMatFrame();   // the shadow pass's masked draws are in there already
+        m_matFrameOpen = false;
 
         HE::MaterialShaderLibrary::Lighting lit{};
         // Dominant directional (NOT the sky-dome sun/raw env colour — the
@@ -13136,39 +13283,10 @@ void VulkanRenderer::DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t hei
                         if (resolveMaterialOverride(dc.materialAssetId, matOvr))
                             matTextured = (matOvr->set != VK_NULL_HANDLE);
 
-                        // heTexP0..3 = the graph's project textures (Texture Sample nodes),
-                        // the white default where a slot is empty or unloadable. The slot
-                        // list is snapshotted BEFORE any resolve: a resolve may load, and a
-                        // load can move the material asset out from under a held pointer —
-                        // which is also why `ma` below is fetched only AFTER this block.
-                        //
-                        // A sampler2DArray slot (Texture Array Sample, Thema 158) needs a
-                        // 2D_ARRAY view -- the white ARRAY view when empty -- or validation
-                        // flags the view type at the draw.
-                        VkImageView heTexP[HE::kMatMaxGraphTextures] = {
-                            m_whiteAlbedoView, m_whiteAlbedoView, m_whiteAlbedoView, m_whiteAlbedoView };
-                        {
-                            HE::UUID    gIds[HE::kMatMaxGraphTextures]{};
-                            std::string gPaths[HE::kMatMaxGraphTextures];
-                            size_t nTex = 0;
-                            uint32_t arrMask = 0;
-                            if (const MaterialAsset* ma0 = m_contentManager->getMaterial(dc.materialAssetId))
-                            {
-                                arrMask = HE::matGlslTextureArrayMask(ma0->customShaderFragGlsl);
-                                for (int i = 0; i < HE::kMatMaxGraphTextures; ++i)
-                                    if ((arrMask >> i) & 1u) heTexP[i] = m_whiteArrayView;
-                                nTex = std::min<size_t>(HE::kMatMaxGraphTextures,
-                                    std::max(ma0->graphTexturePaths.size(), ma0->graphTextureIds.size()));
-                                for (size_t i = 0; i < nTex; ++i)
-                                {
-                                    if (i < ma0->graphTextureIds.size())   gIds[i]   = ma0->graphTextureIds[i];
-                                    if (i < ma0->graphTexturePaths.size()) gPaths[i] = ma0->graphTexturePaths[i];
-                                }
-                            }
-                            for (size_t i = 0; i < nTex; ++i)
-                                if (VkImageView v = resolveGraphTexture(gIds[i], gPaths[i], (arrMask >> i) & 1u))
-                                    heTexP[i] = v;
-                        }
+                        // heTexP0..3 = the graph's project textures (Texture Sample nodes).
+                        // Resolving may load, which is why `ma` below is fetched only AFTER this.
+                        VkImageView heTexP[HE::kMatMaxGraphTextures];
+                        graphTextureSlots(dc.materialAssetId, heTexP);
                         // heLandscapeWeights (binding 14) = the object's landscape weightmap,
                         // PER DRAW like D3D11 t14 / GL unit 13 / Metal slot 13: it belongs to
                         // the terrain the chunk is part of, not to the material. Anything that
@@ -21535,13 +21653,7 @@ void VulkanRenderer::runUIPass(VkCommandBuffer cmd, int width, int height, VkRen
         if (!matFrameReady)
         {
             matFrameReady = true;
-            if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1)
-            {
-                vkResetDescriptorPool(m_device, m_matPool[m_currentFrame], 0);
-                m_matDrawCursor[m_currentFrame] = 0;
-                m_matSetCache[m_currentFrame].clear();
-                m_matResetSerial[m_currentFrame] = m_submitSerial + 1;
-            }
+            if (m_matResetSerial[m_currentFrame] != m_submitSerial + 1) resetMatFrame();
             HE::MaterialShaderLibrary::Lighting lit{};
             glm::vec3 sd, sc;
             m_renderWorld.dominantDirectionalLight(sd, sc);
