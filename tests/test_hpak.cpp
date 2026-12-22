@@ -15,6 +15,12 @@
 #ifdef HE_HAVE_ASTCENC
 #  include <astcenc.h>
 #endif
+#include <HorizonScene/PhysicsWorld.h>
+#include <HorizonScene/ScriptContext.h>
+#include <HorizonScene/EntityHost.h>
+#include <HorizonScene/Components/RigidBodyComponent.h>
+#include <HorizonScene/Components/ColliderComponent.h>
+#include <HorizonScene/Components/ScriptComponent.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
 #include <HorizonScene/SceneSystems.h>
@@ -1325,6 +1331,72 @@ TEST_CASE("preloadAssetRefs makes scene-referenced loose assets resident")
     cm.scanContentDirectory();
     CHECK(SceneSystems::preloadAssetRefs(world, cm) == 1);
     CHECK(cm.getMaterial(matId) != nullptr);
+
+    he_test::removeAllQuiet(dir);
+}
+
+// An exported game asks for its scene's assets asynchronously and starts physics, scripts and
+// sounds in the same frame. What those need at that moment has to be loaded on the spot: nobody
+// tries again, so a script that was still streaming never ran and a mesh collider stayed a box.
+TEST_CASE("A mounted pak: mesh colliders, scripts and entity classes start before anything has streamed in")
+{
+    auto dir = std::filesystem::temp_directory_path() / "he_pak_start";
+    he_test::removeAllQuiet(dir);
+    std::filesystem::create_directories(dir / "content");
+
+    HE::UUID meshId, scriptId, classId;
+    {
+        ContentManager author((dir / "content").string());
+        StaticMeshAsset m; m.type = HE::AssetType::StaticMesh; m.name = "Floor"; m.path = "Floor.hasset";
+        m.vertices = { -10,0,-10,  10,0,-10,  10,0,10,  -10,0,10 };
+        m.normals  = { 0,1,0, 0,1,0, 0,1,0, 0,1,0 };
+        m.uvs      = { 0,0, 1,0, 1,1, 0,1 };
+        m.indices  = { 0,2,1, 0,3,2 };
+        REQUIRE(author.saveAsset(m)); meshId = m.id;
+        ScriptAsset s; s.type = HE::AssetType::Script; s.name = "Start"; s.path = "Start.hasset";
+        s.sourceCode = "local M = {}\nfunction M.onStart(self) end\nreturn M\n";
+        REQUIRE(author.saveAsset(s)); scriptId = s.id;
+        HorizonCodeClassAsset c; c.type = HE::AssetType::HorizonCodeClass; c.name = "Door"; c.path = "Door.hasset";
+        c.baseClass = "Entity"; c.graphJson = HorizonCode::toJson(HorizonCode::Graph{});
+        REQUIRE(author.saveAsset(c)); classId = c.id;
+    }
+    HpakWriter packer;
+    REQUIRE(packer.addDirectory(dir / "content", Hpak::PackSettings{}) == 3);
+    const auto pak = dir / "game.hpak";
+    REQUIRE(packer.write(pak.string()));
+
+    HorizonWorld world;
+    const Entity floor = world.createEntity("Floor");
+    world.addComponent(floor, TransformComponent{});
+    { MeshComponent c; c.meshAssetId = meshId; world.addComponent(floor, c); }
+    { RigidBodyComponent c; c.type = RigidBodyType::Static; world.addComponent(floor, c); }
+    { ColliderComponent c; c.shape = ColliderShape::Mesh; world.addComponent(floor, c); }
+    const Entity scripted = world.createEntity("Scripted");
+    { ScriptComponent c; c.scriptAssetId = scriptId; c.moduleName = "Start"; c.enabled = true; world.addComponent(scripted, c); }
+
+    const Entity door = world.createEntity("Door");
+    { ScriptComponent c; c.scriptAssetId = classId; c.enabled = true; world.addComponent(door, c); }
+
+    ContentManager cm;
+    REQUIRE(cm.mountPak(pak.string()));
+    REQUIRE_FALSE(cm.isLoaded(meshId));
+    REQUIRE_FALSE(cm.isLoaded(scriptId));
+
+    PhysicsWorld phys;
+    phys.setContentManager(&cm);
+    phys.initialize(world);
+    // 7 m out: on the 20 m floor, far off the 1 m box the collider used to fall back to.
+    CHECK(phys.raycast({ 7.0f, 10.0f, 7.0f }, { 0.0f, -1.0f, 0.0f }, 50.0f).hit);
+
+    HorizonCode::Runtime runtime;
+    EntityHost host;
+    host.begin(runtime, world, cm);
+    CHECK(host.instanceOf(door) != 0);
+    CHECK(host.count() == 1);
+
+    ScriptContext scripts(world);
+    ScriptContext::InstanceMap instances;
+    CHECK(scripts.startWorldScripts(cm, instances) == 1);
 
     he_test::removeAllQuiet(dir);
 }

@@ -1108,6 +1108,9 @@ const StaticMeshAsset* colliderSourceMesh(const entt::registry& reg, entt::entit
     if (meshId == HE::UUID{})
         return nullptr;
 
+    // Loaded here when it is not resident: a packaged game streams its scene's meshes and builds
+    // the bodies in the same frame, and a body is built once. Without this the box stays for good.
+    content->ensureResident(meshId);
     return content->getStaticMesh(meshId);
 }
 

@@ -1840,6 +1840,10 @@ ScriptEngine::InstanceId ScriptContext::startEntityScript(entt::entity entity, C
     auto* sc = reg.try_get<ScriptComponent>(entity);
     if (!sc || !sc->enabled) return ScriptEngine::kInvalidInstance;
 
+    // A packaged game starts its scripts while the scene's assets still stream, and nobody tries
+    // again later. First of all: the type below is only known for an asset that is resident.
+    cm.ensureResident(sc->scriptAssetId);
+
     // The same component slot also carries HorizonCode CLASSES, which EntityHost
     // runs. Quietly not ours — every entity in the world is offered to both, and
     // the split is the referenced asset's TYPE. Without this the error below

@@ -32,6 +32,8 @@ namespace
 const HorizonCodeClassAsset* classAssetOf(ContentManager& cm, const ScriptComponent& sc)
 {
     if (!sc.enabled) return nullptr;
+    // As in ScriptContext::startEntityScript: not resident yet means no type and no second try.
+    cm.ensureResident(sc.scriptAssetId);
     if (cm.assetType(sc.scriptAssetId) != HE::AssetType::HorizonCodeClass) return nullptr;
     return cm.getHorizonCodeClass(sc.scriptAssetId);
 }
