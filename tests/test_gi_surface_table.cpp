@@ -169,6 +169,17 @@ TEST_CASE("A graph material's roughness comes from its graph, live and per objec
 	CHECK(roughness == doctest::Approx(0.7f));
 	HE::resolveMetallicRoughness(m, { 0, 0, 0, 0, 0.2f, 0, 0, 0 }, metallic, roughness);
 	CHECK(roughness == doctest::Approx(0.2f));
+	// A roughness TEXTURE: the fold has no answer, the field the importer filled is the better guess. Without it every
+	// textured wall and plank traced reflections nobody sees (software kernel: 32 ms instead of 14).
+	HE::MaterialGraph g;
+	const auto [out, tex] = texturedGraph(g);
+	REQUIRE(g.connect(tex, 0, out, HE::kMatOutputRoughnessPin));
+	HE::matGiSurfaceOf(HE::matGraphApproxSurface(g), {}, {}, m.gi);
+	m.roughness = 0.9f;
+	HE::resolveMetallicRoughness(m, {}, metallic, roughness);
+	CHECK(roughness == doctest::Approx(0.9f));
+	CHECK(metallic == doctest::Approx(1.0f));               // that pin still folds
+	m.roughness = 0.5f;
 	m.customShaderFragGlsl.clear();
 	HE::resolveMetallicRoughness(m, {}, metallic, roughness);
 	CHECK(roughness == doctest::Approx(0.5f));
@@ -296,7 +307,8 @@ TEST_CASE("GiSurfaceTable: one run per look, textures per slot, live tint, holes
 	HE::GiSurfaceTable t;
 	t.begin(&cm);
 	const int32_t first = t.addObject(house, meshId, range, nullptr);
-	CHECK((first >> 24) == 3);
+	CHECK(((first >> 24) & 127) == 3);
+	CHECK(first > 0);                                                  // no holes known yet
 	CHECK(t.addObject(house, meshId, range, nullptr) == first);        // the same look: the same run
 	CHECK(t.materials().size() == 4);
 	// The texture is only asked for now: a grey stand-in until it is a tile, never white, and no holes yet.
@@ -330,7 +342,8 @@ TEST_CASE("GiSurfaceTable: one run per look, textures per slot, live tint, holes
 	own.meshAssetId = meshId; own.materialAssetId = pic;
 	own.paramOverride = { 1.0f, 0.0f, 0.0f, 0.0f };
 	const int32_t o = t.addObject(own, meshId, range, nullptr);
-	CHECK((o >> 24) == 1);
+	CHECK(((o >> 24) & 127) == 1);
+	CHECK(o < 0);                                                      // it has holes: the traversal must ask
 	CHECK(t.materials()[static_cast<size_t>(o & 0xFFFFFF)].base.x == doctest::Approx(1.0f));
 	RenderObject bare;
 	bare.baseColor = { 0.1f, 0.2f, 0.3f };
@@ -406,7 +419,7 @@ TEST_CASE("GI reflection kernels: every copy reads a hit's material the same way
 	const std::string vk = read("shaders/gi_refl.comp"), vkHw = read("shaders/gi_refl_hw.comp");
 	const std::string gl = read("src/Backends/OpenGL/OpenGLRenderer.cpp");
 	const std::string d3d = read("src/Backends/D3D_Shared/HlslSources.h"), d3dHw = read("shaders/gi_refl_hw.hlsl");
-	const std::string ends = "tMin=tOut+max(1e-3,tOut*1e-5);";
+	const std::string ends = "//Theclosesthitthatisnotahole";   // from there on software and hardware differ
 	const std::string helpers = block(vk, "structGiHitUv{", ends);
 	CHECK(helpers == block(vkHw, "structGiHitUv{", ends));
 	std::string glHelpers = block(gl, "structGiHitUv{", ends);   // GL keeps the landscape index in .z, the run in .w

@@ -35,7 +35,7 @@ namespace HE
 // Metallic and roughness are what the material SHOWS: a graph material's come from its graph
 // (folded constants, a Float parameter's live value; `paramOverride` = the object's own values),
 // not from the asset's plain fields, which it never reads. The reflection pre-pass depends on it:
-// it called every graph mirror half rough. A texture on the pin stays the fold's default, 0.5.
+// it called every graph mirror half rough. With a texture on the pin the plain field stays the answer.
 HE_RENDERING_API void resolveMetallicRoughness(const ::MaterialAsset& mat, const std::vector<float>& paramOverride,
                                                float& outMetallic, float& outRoughness);
 HE_RENDERING_API bool resolveMaterialScalars(const ContentManager* cm, const HE::UUID& materialId,

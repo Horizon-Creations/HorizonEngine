@@ -65,7 +65,7 @@ public:
 	// texture: hold no asset pointer across it.
 	void begin(ContentManager* cm);
 
-	// The object's materials, as `first | count << 24` for the instance. `range` = the mesh's BLAS (its UV range).
+	// The object's materials, as `first | count << 24` for the instance, negative when one has holes. `range` = the mesh's BLAS (its UV range).
 	// Objects that look alike share a run. May load the mesh's own material.
 	int32_t addObject(const RenderObject& obj, const UUID& meshId, const GiBlasRange& range,
 	                  const std::vector<GiLandscape>* landscapes);

@@ -18,7 +18,8 @@ Three more things were wrong in the same picture and are fixed with it:
 
 - **Roughness of the mirror.** The pre-pass of GL, D3D and Vulkan took the asset's plain `roughness` (0.5) for every
   graph material, so each graph mirror traced a wide lobe. `resolveMetallicRoughness` answers from the graph:
-  folded constants, a Float parameter's live value, the object's own override.
+  folded constants, a Float parameter's live value, the object's own override; with a roughness TEXTURE the asset's
+  plain field stays the answer (0.5 for those made every plank and wall trace: 32 ms instead of 14 on the software kernel).
 - **The tile landscape** (`LandscapeWorldComponent`) is no mesh and was in no D3D or Vulkan reflection: a mirror showed sky where
   the meadow is. The kernels now march the height clipmap the shadow kernels already have; the colour is the auto
   landscape's rule or the ground material's mean.
@@ -44,6 +45,13 @@ The village (`F:/MedievalVillage`), exported game, RTX 4070, D3D12 with the DXR 
 quality, two runs each, alternating: `GIRefl` 0.25 / 0.26 ms before, 0.38 / 0.38 ms now; the whole GPU frame 28.9 / 29.5 before, 29.5 / 29.5 now.
 At Medium 0.33 -> 0.48 ms.
 
+Without ray tracing hardware (`HE_GI_REFL_HW=0`, D3D12, editor viewport 1211 x 641, every mesh loaded, one run each): `GIRefl` facing
+the mirror 16.7 ms before, 17.9 now; beside it 7.3 before, 7.1 now. The exported game with the mirror in view at 1080p goes from 32 ms
+to 88. The kernel is not the reason (see the editor numbers); most likely it is the meshes that were one-metre cubes there before
+(inferred, not isolated in the game). Either way too slow to play: this path walks all ~5000 instances per ray, it has no
+tree over them. The software traversal asks for holes itself; a loop around it that starts again behind each hole doubled
+the pass even where nothing had holes.
+
 ## Handoff
 
 - **Topic / step:** GI reflections show materials and textures.
@@ -52,11 +60,10 @@ At Medium 0.33 -> 0.48 ms.
 - **Files touched:** `src/HE_Rendering/src/GiSurfaceTable.cpp`, `src/HE_Rendering/src/GiBvh.cpp` (packing),
   `src/HE_Core/src/MaterialGraph/MaterialGraph.cpp` (`texFoldNode`), `src/HE_Core/src/ContentManager/TextureBlockDecode.cpp`
   (`buildTextureTile`), the reflection kernels and each backend's `updateGiAccel` / `runGiReflections`.
-- **Verified:** pictures of a mirror on the village plaza: D3D12 (DXR and software kernel), Vulkan (ray query, no new validation
-  message), D3D11 (witness switch), OpenGL (live viewport), and the exported game on D3D12; `test_gi_surface_table.cpp`; every embedded shader through
+- **Verified:** pictures of a mirror on the village plaza: D3D12 (DXR and software kernel), Vulkan (ray query and software kernel, no
+  new validation message), D3D11 (witness switch), OpenGL (live viewport), and the exported game on D3D12; `test_gi_surface_table.cpp`; every embedded shader through
   FXC / glslang in the build.
-- **Not verified:** Metal at run time (written without a Mac: compiled by CI only), the Vulkan software kernel in a picture, a scene
-  with more than 256 textures.
+- **Not verified:** Metal at run time (written without a Mac: compiled by CI only), a scene with more than 256 textures.
 - **Traps:**
   `gi_refl_hw.hlsl` is generated: change `kGiReflCSHLSL`, then run `scripts/gen_gi_refl_hw_hlsl.py`. The GLSL and MSL
   copies are by hand; `test_gi_surface_table.cpp` compares them.
@@ -64,3 +71,4 @@ At Medium 0.33 -> 0.48 ms.
   `scene_screenshot` over MCP returns black on OpenGL (it did before); use `HE_DUMP_LIVE`.
 - **Next steps:** 1. Diffuse GI: the probes of D3D and Vulkan still bounce white for every graph material; `GiSurfaceTable` has the mean.
   2. Ray-traced sun shadows: let Masked materials through, the table is there. 3. Grass in reflections.
+  4. A tree over the instances for the software kernels (reflections 88 ms in the village without ray tracing hardware).

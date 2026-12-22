@@ -607,6 +607,8 @@ struct MatApproxSurface
     float        maskCutoff = 0.0f;   // > 0: the graph is Masked and tex[kMatGiMask] holds the mask
     std::string  metallicParam;       // the pin is a Float parameter: read it live from this slot
     std::string  roughnessParam;
+    bool         metallicFolds  = true;   // false: the pin is linked and does not fold, metallic / roughness hold
+    bool         roughnessFolds = true;   // their defaults, not an answer
 };
 // switchOverrides: a material INSTANCE's StaticSwitch permutation (name → on);
 // the fold follows the TAKEN branch exactly like codegen. Null = node defaults.

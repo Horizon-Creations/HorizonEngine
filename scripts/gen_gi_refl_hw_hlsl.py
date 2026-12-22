@@ -69,6 +69,28 @@ bool giSceneAnyHit(float3 o, float3 d, float tMin, float tMax)
 '''
 refl_body = refl_body.replace('@@HW_TRAVERSAL@@\n', hw)
 
+# 3. holes in Masked materials: the SW traversal passes over them itself, the ray query starts again behind each
+visible_a = refl_body.index('// The closest hit that is not a hole.')
+visible_b = refl_body.index('\n}\n', refl_body.index('int giSceneVisibleHitTri(', visible_a)) + 3
+refl_body = refl_body[:visible_a] + '''// The closest hit that is not a hole: the query starts again behind each. `pixel` = metres one pixel covers per metre
+// of ray, `pixel0` = at its start.
+int giSceneVisibleHitTri(float3 o, float3 d, float tMin, float tMax, float pixel, float pixel0,
+                         out float tOut, out int triOut, out GiHitUv hit)
+{
+    gRayO = o; gRayD = d; gPixel = float2(pixel, pixel0);
+    hit.mat = 0; hit.uv = float2(0.0, 0.0); hit.uvArea = 0.0;
+    [loop] for (int i = 0; i < 12; ++i)
+    {
+        int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
+        if (inst < 0) return -1;
+        hit = giHitUv(inst, triOut, o + d * tOut);
+        if (giInsts[inst].offsets.z >= 0 || !giHoleAt(inst, triOut, tOut)) return inst;
+        tMin = tOut + max(1e-3, tOut * 1e-5);
+    }
+    return -1;
+}
+''' + refl_body[visible_b:]
+
 header = '''// GI reflections - HARDWARE ray tracing variant (DXR 1.1 inline RayQuery, SM 6.5, compiled offline by dxc - FXC cannot
 // target SM 6): kGiReflCSHLSL (HlslSources.h) with its two software traversals - the closest hit over the instance list
 // and the any-hit of the sun / local-light shadow rays at the hit - replaced by ray queries over the TLAS the diffuse GI

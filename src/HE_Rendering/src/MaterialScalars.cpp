@@ -13,15 +13,16 @@ void resolveMetallicRoughness(const ::MaterialAsset& mat, const std::vector<floa
                               float& outMetallic, float& outRoughness)
 {
 	if (mat.customShaderFragGlsl.empty()) { outMetallic = mat.metallic; outRoughness = mat.roughness; return; }
-	auto live = [&](int32_t slot, float fold)
+	auto live = [&](int32_t slot, float fold, float plain)
 	{
+		if (slot == HE::MatGiSurface::kPlain) return plain;
 		if (slot < 0) return fold;
 		const size_t i = static_cast<size_t>(slot) * 4;
 		const std::vector<float>& p = i < paramOverride.size() ? paramOverride : mat.shaderParamData;
 		return i < p.size() ? std::clamp(p[i], 0.0f, 1.0f) : fold;
 	};
-	outMetallic  = live(mat.gi.metallicSlot, mat.approxMetallic);
-	outRoughness = live(mat.gi.roughnessSlot, mat.approxRoughness);
+	outMetallic  = live(mat.gi.metallicSlot, mat.approxMetallic, mat.metallic);
+	outRoughness = live(mat.gi.roughnessSlot, mat.approxRoughness, mat.roughness);
 }
 
 bool resolveMaterialScalars(const ContentManager* cm, const HE::UUID& materialId,

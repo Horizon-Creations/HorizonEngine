@@ -3114,7 +3114,7 @@ static GiHitUv giHitUvHw(GiInstMat im, const device GiMat* mats, GIMeshPtrs m, b
 {
 	GiHitUv h;
 	h.mat = im.run & 0xFFFFFF;
-	const int count = im.run >> 24;
+	const int count = (im.run >> 24) & 127;
 	for (int i = 1; i < count && float(prim) >= mats[h.mat].misc.y; ++i) ++h.mat;
 	h.uv     = float2(0.0);
 	h.uvArea = 1e12;   // no vertices to read: the texture's mean
@@ -4073,77 +4073,6 @@ struct GIReflParams {
 	float4 rvt;             // x = radians per screen pixel, y = feedback phase, z = HE_GI_RVT_MAP, w = feedback on
 };
 
-// Closest hit that also reports WHICH triangle was hit (global index into the
-// concatenated tri buffer) — the reflection kernel needs it for the normal.
-static bool giBlasHitTri(const device GiNode* nodes, const device GiTri* tris,
-                         int nodeOfs, int triOfs, float3 o, float3 d,
-                         float tMin, float tMax, thread float& tOut, thread int& triOut)
-{
-	tOut = tMax;
-	triOut = -1;
-	const float3 invD = 1.0 / d;
-	int stack[64];
-	int sp = 0;
-	stack[sp++] = nodeOfs;
-	bool hit = false;
-	float best = tMax;
-	while (sp > 0)
-	{
-		GiNode n = nodes[stack[--sp]];
-		const float3 t0 = (n.d0.xyz - o) * invD;
-		const float3 t1 = (n.d1.xyz - o) * invD;
-		const float3 lo = min(t0, t1);
-		const float3 hi = max(t0, t1);
-		const float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-		const float tF = min(min(hi.x, hi.y), min(hi.z, best));
-		if (tN > tF) continue;
-		const int leftFirst = as_type<int>(n.d0.w);
-		const int triCount  = as_type<int>(n.d1.w);
-		if (triCount > 0)
-		{
-			for (int i = 0; i < triCount; ++i)
-			{
-				float t;
-				if (giTriHit(tris[triOfs + leftFirst + i], o, d, tMin, best, t))
-				{
-					hit = true; best = t; tOut = t;
-					triOut = triOfs + leftFirst + i;
-				}
-			}
-		}
-		else if (sp + 2 <= 64)
-		{
-			stack[sp++] = nodeOfs + leftFirst;
-			stack[sp++] = nodeOfs + leftFirst + 1;
-		}
-	}
-	return hit;
-}
-
-static int giSceneClosestHitTri(const device GiNode* nodes, const device GiTri* tris,
-                                const device GiInst* insts, int instCount,
-                                float3 o, float3 d, float tMin, float tMax,
-                                thread float& tOut, thread int& triOut)
-{
-	int   bestInst = -1;
-	float best     = tMax;
-	triOut = -1;
-	for (int i = 0; i < instCount; ++i)
-	{
-		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
-		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
-		float t;
-		int tri;
-		if (giBlasHitTri(nodes, tris, insts[i].offsets.x, insts[i].offsets.y,
-		                 oL, dL, tMin, best, t, tri))
-		{
-			best = t; bestInst = i; triOut = tri;
-		}
-	}
-	tOut = best;
-	return bestInst;
-}
-
 // What a hit shows — see kGIReflMSL's copy (each MSL string is its own unit).
 struct GiMat { float4 base; float4 baseUv; float4 baseAdd; float4 emis; float4 emisUv; float4 emisAdd; float4 mask; float4 maskUv; float4 misc; };
 struct GiInstMat { int run; packed_float3 tint; };
@@ -4179,11 +4108,91 @@ static GiHitUv giHitUvSw(GiInstMat im, GiTri t, float4x4 invTransform, float3 hi
 	const float  u  = dot(cross(p, e2), n) / nn;
 	const float  v  = dot(cross(e1, p), n) / nn;
 	GiHitUv h;
-	h.mat = (im.run & 0xFFFFFF) + min(slot, max((im.run >> 24) - 1, 0));
+	h.mat = (im.run & 0xFFFFFF) + min(slot, max(((im.run >> 24) & 127) - 1, 0));
 	h.uv  = a + (b - a) * u + (c - a) * v;
 	const float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20);
 	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
 	return h;
+}
+
+// Closest hit that also reports WHICH triangle was hit (global index into the
+// concatenated tri buffer) — the reflection kernel needs it for the normal.
+// A hole in a Masked material is no hit: asked here, a forest of leaf cards is one walk and not one per card.
+// `wo`/`wd` = the ray in world space, `pixel` = metres a pixel covers per metre of ray and at its start.
+static bool giBlasHitTri(const device GiNode* nodes, const device GiTri* tris, const device GiInst& inst,
+                         GiInstMat im, const device GiMat* mats, texture2d_array<float> tiles,
+                         float3 wo, float3 wd, float2 pixel, float3 o, float3 d,
+                         float tMin, float tMax, thread float& tOut, thread int& triOut)
+{
+	const int nodeOfs = inst.offsets.x, triOfs = inst.offsets.y;
+	tOut = tMax;
+	triOut = -1;
+	const float3 invD = 1.0 / d;
+	int stack[64];
+	int sp = 0;
+	stack[sp++] = nodeOfs;
+	bool hit = false;
+	float best = tMax;
+	while (sp > 0)
+	{
+		GiNode n = nodes[stack[--sp]];
+		const float3 t0 = (n.d0.xyz - o) * invD;
+		const float3 t1 = (n.d1.xyz - o) * invD;
+		const float3 lo = min(t0, t1);
+		const float3 hi = max(t0, t1);
+		const float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
+		const float tF = min(min(hi.x, hi.y), min(hi.z, best));
+		if (tN > tF) continue;
+		const int leftFirst = as_type<int>(n.d0.w);
+		const int triCount  = as_type<int>(n.d1.w);
+		if (triCount > 0)
+		{
+			for (int i = 0; i < triCount; ++i)
+			{
+				float t;
+				const int ti = triOfs + leftFirst + i;
+				if (!giTriHit(tris[ti], o, d, tMin, best, t)) continue;
+				if (im.run < 0)
+				{
+					const GiHitUv h = giHitUvSw(im, tris[ti], inst.invTransform, wo + wd * t);
+					if (giHole(mats[h.mat], tiles, h, pixel.y + pixel.x * t)) continue;
+				}
+				hit = true; best = t; tOut = t; triOut = ti;
+			}
+		}
+		else if (sp + 2 <= 64)
+		{
+			stack[sp++] = nodeOfs + leftFirst;
+			stack[sp++] = nodeOfs + leftFirst + 1;
+		}
+	}
+	return hit;
+}
+
+static int giSceneClosestHitTri(const device GiNode* nodes, const device GiTri* tris,
+                                const device GiInst* insts, int instCount,
+                                const device GiInstMat* instMats, const device GiMat* mats,
+                                texture2d_array<float> tiles, float2 pixel,
+                                float3 o, float3 d, float tMin, float tMax,
+                                thread float& tOut, thread int& triOut)
+{
+	int   bestInst = -1;
+	float best     = tMax;
+	triOut = -1;
+	for (int i = 0; i < instCount; ++i)
+	{
+		const float3 oL = (insts[i].invTransform * float4(o, 1.0)).xyz;
+		const float3 dL = (insts[i].invTransform * float4(d, 0.0)).xyz;
+		float t;
+		int tri;
+		if (giBlasHitTri(nodes, tris, insts[i], instMats[i], mats, tiles, o, d, pixel,
+		                 oL, dL, tMin, best, t, tri))
+		{
+			best = t; bestInst = i; triOut = tri;
+		}
+	}
+	tOut = best;
+	return bestInst;
 }
 
 // Field lookup with the accumulated weight exposed (out-of-grid detection) —
@@ -4301,21 +4310,14 @@ kernel void giReflRaySw(uint2 gid [[thread_position_in_grid]],
 		{
 			float   dist;
 			int     triIdx;
-			int     hitInst = -1;
-			GiHitUv hit;
-			// The closest hit that is not a hole in a Masked material.
+			// The closest hit that is not a hole in a Masked material (the traversal passes over those).
 			const float camDist = length(Pw - P.camPos.xyz);
-			float   tMin = 0.02;
-			for (int layer = 0; layer < 12; ++layer)
-			{
-				const int inst = giSceneClosestHitTri(nodes, tris, insts, instCount,
-				                                      ro, rd, tMin, max(P.camPos.w, 1.0),
-				                                      dist, triIdx);
-				if (inst < 0) break;
-				hit = giHitUvSw(instanceMats[inst], tris[triIdx], insts[inst].invTransform, ro + rd * dist);
-				if (!giHole(giMats[hit.mat], giTiles, hit, (camDist + dist) * P.rvt.x)) { hitInst = inst; break; }
-				tMin = dist + max(1e-3, dist * 1e-5);
-			}
+			const int hitInst = giSceneClosestHitTri(nodes, tris, insts, instCount, instanceMats, giMats, giTiles,
+			                                         float2(P.rvt.x, camDist * P.rvt.x),
+			                                         ro, rd, 0.02, max(P.camPos.w, 1.0),
+			                                         dist, triIdx);
+			GiHitUv hit;
+			if (hitInst >= 0) hit = giHitUvSw(instanceMats[hitInst], tris[triIdx], insts[hitInst].invTransform, ro + rd * dist);
 			if (hitInst < 0)
 			{
 				// Miss → sky; see the HW kernel for the primary-miss rule.

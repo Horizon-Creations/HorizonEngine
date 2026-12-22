@@ -38,8 +38,11 @@ struct MatGiSurface
 {
 	MatGiTexture tex[kMatGiPinCount];
 	float        maskCutoff    = 0.0f;   // > 0: a place whose mask is below it is a hole
-	int32_t      metallicSlot  = -1;     // HeParams slot that IS the pin (.x, read live), -1 = MaterialAsset::approx*
-	int32_t      roughnessSlot = -1;
+	// Where Metallic and Roughness come from: a HeParams slot that IS the pin (.x, read live), the fold, or neither
+	// because the pin is a texture: then the asset's own plain field, which an importer fills, is the best guess.
+	static constexpr int32_t kFolded = -1, kPlain = -2;
+	int32_t      metallicSlot  = kFolded;
+	int32_t      roughnessSlot = kFolded;
 };
 
 } // namespace HE

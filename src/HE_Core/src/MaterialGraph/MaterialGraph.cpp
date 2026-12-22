@@ -4097,16 +4097,16 @@ MatApproxSurface matGraphApproxSurface(const MaterialGraph& g,
     }
     // Scalar pins (metallic/roughness) — constants only: the GI bounce loop
     // needs a per-instance mirror-ness, a fold-time snapshot is good enough.
-    auto foldScalar = [&](int pin, float& v)
+    auto foldScalar = [&](int pin, float& v, bool& folds)
     {
         const MatGraphLink* l = approxFindLink(g, output->id, pin);
         float f[4];
         if (l && approxFoldNode(g, l->srcNode, 0, f, switchOverrides)) v = f[0];
         else if (!l) v = matNodeDesc(MatNodeType::Output).inputs[pin].def;
-        // linked but unfoldable → keep the caller-visible defaults (0 / 0.5)
+        else folds = false; // linked but unfoldable → keep the caller-visible defaults (0 / 0.5)
     };
-    foldScalar(kMatOutputMetallicPin,  out.metallic);
-    foldScalar(kMatOutputRoughnessPin, out.roughness);
+    foldScalar(kMatOutputMetallicPin,  out.metallic,  out.metallicFolds);
+    foldScalar(kMatOutputRoughnessPin, out.roughness, out.roughnessFolds);
 
     auto floatParam = [&](int pin)
     {
@@ -4158,8 +4158,13 @@ bool matGiSurfaceOf(const MatApproxSurface& ap, const std::vector<std::string>& 
         any = any || t.used();
     }
     if (out.tex[kMatGiMask].used()) out.maskCutoff = ap.maskCutoff;
-    if (!ap.metallicParam.empty())  out.metallicSlot  = indexOf(graphParamNames, ap.metallicParam);
-    if (!ap.roughnessParam.empty()) out.roughnessSlot = indexOf(graphParamNames, ap.roughnessParam);
-    return any || out.metallicSlot >= 0 || out.roughnessSlot >= 0;
+    auto source = [&](const std::string& param, bool folds)
+    {
+        const int32_t slot = param.empty() ? -1 : indexOf(graphParamNames, param);
+        return slot >= 0 ? slot : folds ? MatGiSurface::kFolded : MatGiSurface::kPlain;
+    };
+    out.metallicSlot  = source(ap.metallicParam,  ap.metallicFolds);
+    out.roughnessSlot = source(ap.roughnessParam, ap.roughnessFolds);
+    return any || out.metallicSlot != MatGiSurface::kFolded || out.roughnessSlot != MatGiSurface::kFolded;
 }
 } // namespace HE

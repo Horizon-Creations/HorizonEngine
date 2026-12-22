@@ -2000,69 +2000,7 @@ int giSceneClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut)
 // The probe/shadow kernels deliberately keep calling the cheaper pair above —
 // their hit shading is low-frequency and the extra register pressure is not
 // worth it (docs/gi-reflections-plan.md P4/P5).
-bool giBlasHitTri(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
-                  out float tOut, out int triOut)
-{
-	tOut   = tMax;
-	triOut = -1;
-	vec3 invD = 1.0 / d;
-	int stack[64];
-	int sp = 0;
-	stack[sp++] = nodeOfs;
-	bool hit = false;
-	float best = tMax;
-	while (sp > 0)
-	{
-		GiNode n = giNodes[stack[--sp]];
-		vec3 t0 = (n.d0.xyz - o) * invD;
-		vec3 t1 = (n.d1.xyz - o) * invD;
-		vec3 lo = min(t0, t1);
-		vec3 hi = max(t0, t1);
-		float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-		float tF = min(min(hi.x, hi.y), min(hi.z, best));
-		if (tN > tF) continue;
-		int leftFirst = floatBitsToInt(n.d0.w);
-		int triCount  = floatBitsToInt(n.d1.w);
-		if (triCount > 0)
-		{
-			for (int i = 0; i < triCount; ++i)
-			{
-				int   ti = triOfs + leftFirst + i;
-				float t;
-				if (giTriHit(giTris[ti], o, d, tMin, best, t))
-				{
-					hit = true; best = t; tOut = t; triOut = ti;
-				}
-			}
-		}
-		else if (sp + 2 <= 64)
-		{
-			stack[sp++] = nodeOfs + leftFirst;
-			stack[sp++] = nodeOfs + leftFirst + 1;
-		}
-	}
-	return hit;
-}
-
-// Closest hit across all instances with the triangle index; -1 = miss.
-int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
-{
-	int   bestInst = -1;
-	float best     = tMax;
-	triOut = -1;
-	for (int i = 0; i < uGiInstanceCount; ++i)
-	{
-		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-		vec3 dL = mat3(giInsts[i].invTransform) * d;
-		float t; int tri;
-		if (giBlasHitTri(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
-		{
-			best = t; bestInst = i; triOut = tri;
-		}
-	}
-	tOut = best;
-	return bestInst;
-}
+// (giBlasHitTri / giSceneClosestHitTri live in kGiReflCS: they ask its materials for holes.)
 
 // World-space geometric normal of triangle `tri` on instance `inst`, facing
 // AGAINST the incoming ray. The BVH triangles are OBJECT space, so the normal
@@ -2653,9 +2591,79 @@ struct GiMat { vec4 base; vec4 baseUv; vec4 baseAdd; vec4 emis; vec4 emisUv; vec
 layout(std430, binding = 4) readonly buffer GiMats { GiMat giMats[]; };
 uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + repeat, one layer per texture
 uniform vec4 uGround;            // the tile landscape: x = its entry in giLands + 1 (0 = not an auto landscape), y = its material in giMats
+// The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
+vec3 gRayO, gRayD;
+vec2 gPixel;
+bool giHoleAt(int inst, int tri, float t);
 uniform float uPixelAngle;       // radians per screen pixel (the scene's real height, not the trace's): the mip of a hit's textures
 
 const int kOctSize = 8; // must match OpenGLRenderer::kGIProbeOctSize
+
+// Closest hit over one instance's BLAS that also reports WHICH triangle of giTris[] was hit.
+bool giBlasHitTri(int inst, int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
+                  out float tOut, out int triOut)
+{
+	tOut   = tMax;
+	triOut = -1;
+	vec3 invD = 1.0 / d;
+	int stack[64];
+	int sp = 0;
+	stack[sp++] = nodeOfs;
+	bool hit = false;
+	float best = tMax;
+	while (sp > 0)
+	{
+		GiNode n = giNodes[stack[--sp]];
+		vec3 t0 = (n.d0.xyz - o) * invD;
+		vec3 t1 = (n.d1.xyz - o) * invD;
+		vec3 lo = min(t0, t1);
+		vec3 hi = max(t0, t1);
+		float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
+		float tF = min(min(hi.x, hi.y), min(hi.z, best));
+		if (tN > tF) continue;
+		int leftFirst = floatBitsToInt(n.d0.w);
+		int triCount  = floatBitsToInt(n.d1.w);
+		if (triCount > 0)
+		{
+			for (int i = 0; i < triCount; ++i)
+			{
+				int   ti = triOfs + leftFirst + i;
+				float t;
+				// A hole is no hit: asked here, a forest of leaf cards is one walk and not one per card.
+				if (giTriHit(giTris[ti], o, d, tMin, best, t) && (giInsts[inst].offsets.w >= 0 || !giHoleAt(inst, ti, t)))
+				{
+					hit = true; best = t; tOut = t; triOut = ti;
+				}
+			}
+		}
+		else if (sp + 2 <= 64)
+		{
+			stack[sp++] = nodeOfs + leftFirst;
+			stack[sp++] = nodeOfs + leftFirst + 1;
+		}
+	}
+	return hit;
+}
+
+// Closest hit across all instances with the triangle index; -1 = miss.
+int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
+{
+	int   bestInst = -1;
+	float best     = tMax;
+	triOut = -1;
+	for (int i = 0; i < uGiInstanceCount; ++i)
+	{
+		vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
+		vec3 dL = mat3(giInsts[i].invTransform) * d;
+		float t; int tri;
+		if (giBlasHitTri(i, giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
+		{
+			best = t; bestInst = i; triOut = tri;
+		}
+	}
+	tOut = best;
+	return bestInst;
+}
 
 // Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
 // UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes. Mirrors the
@@ -2678,7 +2686,7 @@ GiHitUv giHitUv(int inst, int tri, vec3 hitPos)
 	float v  = dot(cross(e1, p), n) / nn;
 	GiHitUv h;
 	int run  = giInsts[inst].offsets.w;
-	h.mat    = (run & 0xFFFFFF) + min(slot, max((run >> 24) - 1, 0));
+	h.mat    = (run & 0xFFFFFF) + min(slot, max(((run >> 24) & 127) - 1, 0));
 	h.uv     = a + (b - a) * u + (c - a) * v;
 	float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20); // the triangle in world space, twice
 	h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
@@ -2697,24 +2705,24 @@ vec4 giTile(float layer, vec4 xf, float code, GiHitUv h, float footprint)
 	return (ch == 0) ? s : (ch == 1) ? s.xxxx : (ch == 2) ? s.yyyy : (ch == 3) ? s.zzzz : s.wwww;
 }
 
-// The closest hit that is not a hole: a Masked material below its cutoff lets the ray through (leaves on cards).
-// `pixel` = metres one pixel covers per metre of ray, `pixel0` = at its start.
+// Has the material a hole where the traced ray meets this triangle: Masked and below its cutoff (leaves on cards)?
+bool giHoleAt(int inst, int tri, float t)
+{
+	GiHitUv h = giHitUv(inst, tri, gRayO + gRayD * t);
+	GiMat   m = giMats[h.mat];
+	return m.mask.z > 0.0 && giTile(m.mask.w, m.maskUv, m.misc.x, h, gPixel.y + gPixel.x * t).x * m.mask.x + m.mask.y < m.mask.z;
+}
+
+// The closest hit that is not a hole: the traversal passes over those itself. `pixel` = metres one pixel covers per
+// metre of ray, `pixel0` = at its start.
 int giSceneVisibleHitTri(vec3 o, vec3 d, float tMin, float tMax, float pixel, float pixel0,
                          out float tOut, out int triOut, out GiHitUv hit)
 {
+	gRayO = o; gRayD = d; gPixel = vec2(pixel, pixel0);
 	hit.mat = 0; hit.uv = vec2(0.0); hit.uvArea = 0.0;
-	for (int i = 0; i < 12; ++i)
-	{
-		int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
-		if (inst < 0) return -1;
-		hit = giHitUv(inst, triOut, o + d * tOut);
-		GiMat m = giMats[hit.mat];
-		if (m.mask.z <= 0.0) return inst;
-		float a = giTile(m.mask.w, m.maskUv, m.misc.x, hit, pixel0 + pixel * tOut).x * m.mask.x + m.mask.y;
-		if (a >= m.mask.z) return inst;
-		tMin = tOut + max(1e-3, tOut * 1e-5);
-	}
-	return -1;
+	int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
+	if (inst >= 0) hit = giHitUv(inst, triOut, o + d * tOut);
+	return inst;
 }
 
 // Auto landscape material at a hit: the graph's masks from the hit's slope and

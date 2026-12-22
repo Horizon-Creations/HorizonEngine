@@ -276,7 +276,9 @@ int32_t GiSurfaceTable::addObject(const RenderObject& obj, const UUID& meshId, c
 			if (m_gpu.size() - static_cast<size_t>(first) >= kGiMaxTriangleSlots) break;
 			push(s.materialAssetId, (s.indexOffset + s.indexCount) / 3);
 		}
-	const int32_t run = first | (static_cast<int32_t>(m_gpu.size()) - first) << 24;
+	int32_t run = first | (static_cast<int32_t>(m_gpu.size()) - first) << 24;
+	for (size_t i = static_cast<size_t>(first); i < m_gpu.size(); ++i)
+		if (m_gpu[i].mask.z > 0.0f) run |= INT32_MIN;   // the software traversals ask a hit for holes only then
 	m_runs.emplace(key, run);
 	return run;
 }
