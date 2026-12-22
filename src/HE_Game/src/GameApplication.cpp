@@ -660,6 +660,14 @@ std::unique_ptr<IRenderer> GameApplication::CreateRenderer()
 	// The build profile likewise: "F9 does nothing" is a release build.
 	HE_LOG_INFO(Core, "GameApplication: creating renderer (runtime flavour '%s', build profile '%s')",
 	            RendererFactory::RuntimeFlavor(), HE::kBuildProfileName);
+	// Steam here and not in OnInit: the overlay hooks the graphics device, so the
+	// API has to be up before there is one.
+	std::filesystem::path appIdDir;
+#if HE_FEATURE_DEV_HOTKEYS && defined(HE_GAME_DEV_HOTKEYS)
+	// A development runtime is started outside Steam and needs steam_appid.txt.
+	if (const char* base = SDL_GetBasePath()) appIdDir = base;
+#endif
+	m_steam.init(appIdDir);
 	return RendererFactory::Create(m_backend);
 }
 
@@ -3278,6 +3286,11 @@ void GameApplication::OnRender(float deltaTime)
 	// — the checks used to be applied to some calls and forgotten on others.
 	IRenderer* const r = renderer();
 
+	{
+		HE_PROFILE_SCOPE_N("SteamCallbacks");
+		m_steam.runCallbacks();
+	}
+
 	// The stats card (F10): a bool test while hidden. Before the frame's UI is
 	// extracted, so the text it shows is the one drawn this frame.
 #if HE_FEATURE_DEV_HOTKEYS
@@ -4209,5 +4222,7 @@ void GameApplication::OnShutdown()
 	m_scriptInstances.clear();
 
 	m_gameInstance.runtime().onVariableChanged = nullptr;
+	// After the scripts had their last say; the window is still up.
+	m_steam.shutdown();
 	HE_LOG_INFO(Core, "%s", "GameApplication::OnShutdown");
 }

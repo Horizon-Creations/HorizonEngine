@@ -279,6 +279,8 @@ add_executable(he_tests
     test_profiler_layout.cpp
     test_audio.cpp
     test_audio_formats.cpp
+    # Steamworks lifecycle (Hive #359): the unavailable side.
+    test_steam_service.cpp
     # Audio Editor edit model (Thema 168): trim, volume curve, bus, EQ biquads.
     test_audio_edit.cpp
     # …and what the engine does with its bus and EQ: routing, measured response.

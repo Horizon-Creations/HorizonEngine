@@ -35,6 +35,7 @@
 #include <HorizonScene/EngineApi.h>
 #include <HorizonScene/AntiCheat/AntiCheatHost.h>   // OnCheatDetected + frame-end responses
 #include <HorizonScene/Net/NetGameSession.h>        // the multiplayer session (plan §5.7)
+#include <HorizonScene/SteamService.h>
 #include <UIWidget/UIWindowFrame.h>   // the borderless window's own frame (F3)
 
 class ScriptContext;
@@ -225,6 +226,8 @@ private:
     // mean "in a session", so every row asks isActive() and a single-player game
     // gets the neutral answers (EngineApi.h, namespace net).
     NetGameSession m_netSession;
+    // Steamworks lifecycle; inert without the SDK or a Steam client.
+    HE::SteamService m_steam;
     std::unique_ptr<HorizonWorld> m_world; // startup scene, ticked + rendered each frame
     bool m_mouseCaptured = false;          // set true in OnInit once the window exists
     // Last frame's UI-navigation buttons (bits: up/down/left/right/activate).

@@ -133,6 +133,7 @@ add_library(HorizonScene ${HE_ENGINE_LIB_TYPE}
     src/HiddenShell.cpp
     src/AudioEngine.cpp
     src/SteamAudio.cpp
+    src/SteamService.cpp
     src/PhysicsWorld.cpp
 )
 
@@ -249,7 +250,8 @@ if(HE_HAVE_STEAM_AUDIO)
 endif()
 
 # ── Steamworks (cmake/HeSteamworks.cmake) ─────────────────────────────────────
-# Define and headers only: steam_api is neither linked nor copied yet.
+# Define and headers only: SteamService opens steam_api at run time from beside
+# the engine library; nothing copies it there yet.
 if(HE_HAVE_STEAMWORKS)
     target_compile_definitions(HorizonScene PRIVATE HE_HAVE_STEAMWORKS)
     target_include_directories(HorizonScene PRIVATE "${HE_STEAMWORKS_INCLUDE_DIR}")
