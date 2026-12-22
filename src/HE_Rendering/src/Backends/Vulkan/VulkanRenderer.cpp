@@ -15933,10 +15933,12 @@ void VulkanRenderer::updateGiAccel()
             m_giLandWeightView[lands.size()] = wm;
             lands.push_back(g);
         }
-        const int32_t tile = m_renderWorld.tileLandscapeIndex;
-        m_giGroundLand     = tile >= 0 ? landRemap[static_cast<size_t>(tile)] : -1;
-        m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
     }
+    const int32_t tile     = m_renderWorld.tileLandscapeIndex;
+    const bool    tileLand = tile >= 0 && static_cast<size_t>(tile) < m_renderWorld.landscapes.size();
+    m_giGroundLand     = tileLand ? landRemap[static_cast<size_t>(tile)] : -1;
+    m_giGroundMaterial = m_giSurfaces.addGround(m_renderWorld.tileLandscapeMaterial);
+    m_giGroundAlbedo   = m_giSurfaces.groundAlbedo(m_giGroundMaterial, tileLand ? &m_renderWorld.landscapes[static_cast<size_t>(tile)] : nullptr);
     auto resolveRange = [&](const HE::UUID& id) -> GIBlasRange
     {
         if (const GIBlasRange* r = m_giBlas.find(id)) return *r;
@@ -16034,9 +16036,11 @@ void VulkanRenderer::updateGiAccel()
                 vi.instanceCustomIndex = static_cast<uint32_t>(instances.size() - 1);
                 vi.mask                = 0xFF;
                 vi.instanceShaderBindingTableRecordOffset = 0;
-                // Opaque (SW kernels have no any-hit shading) + no facing cull
-                // (SW Möller-Trumbore is two-sided).
-                vi.flags = VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR |
+                // Opaque, unless a material has holes: then the kernels are asked
+                // for each of its triangles. No facing cull (SW Möller-Trumbore is
+                // two-sided).
+                vi.flags = (inst.materials < 0 ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR
+                                               : VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) |
                            VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
                 vi.accelerationStructureReference = hb.address;
                 m_giHwInstancesCpu.push_back(vi);
@@ -16103,9 +16107,10 @@ void VulkanRenderer::updateGiAccel()
         const GILandGpu dummy{};
         uploadGiBuffer(m_giLandBuf[m_currentFrame], lands.empty() ? &dummy : lands.data(),
                        std::max<size_t>(lands.size(), 1) * sizeof(GILandGpu));
-        const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
-        uploadGiBuffer(m_giMatBuf[m_currentFrame], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu));
     }
+    const std::vector<HE::GiMaterialGpu>& mats = m_giSurfaces.materials();
+    if (!uploadGiBuffer(m_giMatBuf[m_currentFrame], mats.data(), mats.size() * sizeof(HE::GiMaterialGpu)))
+    { m_giInstanceCount = 0; return; }
 
     // HW path: upload this frame's TLAS instance array (host-visible ring slot,
     // device-address usage for the AS build input). Failure just means SW
@@ -16535,15 +16540,16 @@ struct GiShadowUBOData
     glm::vec4 hfParams;         // x = 1/sizeX, y = 1/sizeZ, z = res-1, w = enabled
     glm::vec4 hfParams2;        // x = top mip level, y = max height, w = max march steps
 };
-static_assert(sizeof(GiShadowUBOData) == 13 * 16, "must match gi_shadow.comp's GiShadowUBO (the HW kernel declares only the first 7 rows)");
+static_assert(sizeof(GiShadowUBOData) == 13 * 16, "must match gi_shadow.comp's GiShadowUBO");
 struct GiTemporalUBOData { glm::mat4 prevViewProj; glm::mat4 curViewProj; glm::vec4 blend; };
 static_assert(sizeof(GiTemporalUBOData) == 2 * 64 + 16, "must match gi_temporal.frag's GiTemporalUBO");
 struct GiProbeUBOData
 {
     glm::vec4 gridOrigin, gridCounts, rayParams, sunDirRadius, sunColor, skyAmbient;
     glm::vec4 lightPosRange[8], lightColorType[8], lightDirCos[8];
+    HE::GiReflGround ground;
 };
-static_assert(sizeof(GiProbeUBOData) == (6 + 24) * 16, "must match gi_probe.comp's GiProbeUBO");
+static_assert(sizeof(GiProbeUBOData) == (6 + 24 + 7) * 16, "must match gi_probe.comp's GiProbeUBO");
 struct GiReflUBOData
 {
     glm::vec4 camPos, sunDir, sunColor, ambient, gridOrigin, gridCounts, reflParams, frame, rays;
@@ -16600,7 +16606,8 @@ void VulkanRenderer::createGiPipelines()
     };
 
     // gi_shadow.comp: 0-2 SSBOs, 3-4 samplers (gPos/gNorm), 5 storage image,
-    // 6 UBO, 8 local-mask storage image (7 reserved for the HW variant's TLAS).
+    // 6 UBO, 8 local-mask storage image (7 reserved for the HW variant's TLAS),
+    // 9-11 what gi_scene.glsl reads: ground heights, materials, their tiles.
     bool ok = makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
@@ -16611,8 +16618,10 @@ void VulkanRenderer::createGiPipelines()
         bindOf(6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
     }, m_giShadowDSL);
-    // gi_probe.comp: 0-2 SSBOs, 3-4 storage images, 5 UBO.
+    // gi_probe.comp: 0-2 SSBOs, 3-4 storage images, 5 UBO, 9-11 as above.
     ok = ok && makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
@@ -16620,6 +16629,9 @@ void VulkanRenderer::createGiPipelines()
         bindOf(3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  VK_SHADER_STAGE_COMPUTE_BIT),
         bindOf(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,  VK_SHADER_STAGE_COMPUTE_BIT, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_SHADER_STAGE_COMPUTE_BIT),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT),
     }, m_giProbeDSL);
     // gi_temporal.frag (blur reuses the layout; unused bindings hold valid views):
     // 0-2 samplers, 3 UBO.
@@ -16880,8 +16892,8 @@ void VulkanRenderer::createGiPipelines()
     {
         // Per frame: shadow, probe, temporal and one a-trous set per iteration.
         VkDescriptorPoolSize ps[4] = {
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 6 },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 11 }, // shadow 2, temporal 3, a-trous 2x3
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         k_maxFramesInFlight * 8 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, k_maxFramesInFlight * 15 }, // shadow 4, probe 2, temporal 3, a-trous 2x3
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          k_maxFramesInFlight * 4 }, // shadow raw+local, probe irr+vis
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,         k_maxFramesInFlight * 5 },
         };
@@ -16954,7 +16966,7 @@ void VulkanRenderer::createGiHwPipelines()
         slci.pBindings    = binds.data();
         return vkCreateDescriptorSetLayout(m_device, &slci, nullptr, &out) == VK_SUCCESS;
     };
-    // gi_shadow_hw.comp: SW bindings 0-6 + TLAS at 7 + local mask at 8.
+    // gi_shadow_hw.comp: the SW bindings + TLAS at 7.
     bool ok = makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -16966,8 +16978,10 @@ void VulkanRenderer::createGiHwPipelines()
         bindOf(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
         bindOf(8, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &m_giPointSampler),   // uHf: the tile landscape's height clipmap
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
     }, m_giShadowHwDSL);
-    // gi_probe_hw.comp: SW bindings 0-5 + TLAS at 7 (6 intentionally unused).
+    // gi_probe_hw.comp: the SW bindings + TLAS at 7 (6 intentionally unused).
     ok = ok && makeDSL({
         bindOf(0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
         bindOf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
@@ -16976,6 +16990,9 @@ void VulkanRenderer::createGiHwPipelines()
         bindOf(4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE),
         bindOf(5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
         bindOf(7, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR),
+        bindOf(9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &m_giPointSampler),
+        bindOf(10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER),
+        bindOf(11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER),
     }, m_giProbeHwDSL);
     if (!ok) { fail("GI HW descriptor layouts failed"); return; }
 
@@ -17016,8 +17033,8 @@ void VulkanRenderer::createGiHwPipelines()
     // Own pool: the SW pool has no ACCELERATION_STRUCTURE_KHR budget.
     {
         VkDescriptorPoolSize ps[5] = {
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 6 },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 3 }, // shadow gPos + gNorm + the height clipmap
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,             k_maxFramesInFlight * 8 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     k_maxFramesInFlight * 6 }, // shadow gPos + gNorm, both: heights + tiles
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              k_maxFramesInFlight * 4 }, // shadow raw+local, probe irr+vis
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,             k_maxFramesInFlight * 2 },
             { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, k_maxFramesInFlight * 2 },
@@ -17378,7 +17395,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
 
     updateGiAccel();
     flushGiHwBlasBuilds(cmd);   // BLAS created above get built in this frame's command buffer
-    if (m_giInstanceCount == 0) return;
+    if (m_giInstanceCount == 0 || !updateGiTiles()) return;
 
     // HW ray tracing: record this frame's TLAS build (+ build→compute barrier)
     // up front. false → software kernels this frame (BVH SSBOs are in place).
@@ -17440,6 +17457,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     if (!uploadGiBuffer(m_giTemporalUBO[fi], &tempUbo, sizeof(tempUbo),
                         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return;
 
+    const GiHeightfield* groundHf = m_giHfActive && m_giHfView ? HE::reflectedGround(m_renderWorld.heightfields) : nullptr;
     const bool probesActive = m_giProbeGridBuilt && m_giIrrAtlas.img && m_giVisAtlas.img;
     const int  probeBudget  = probesActive
         ? std::min(m_giProbeBudgetPerFrame > 0 ? m_giProbeBudgetPerFrame : 1, m_giProbeCount) : 0;
@@ -17462,6 +17480,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         // .w stays Vulkan-specific plumbing (BLAS instance count for the RT path),
         // not part of the shared packing.
         pu.sunColor     = glm::vec4(lightColorIntensity, float(m_giInstanceCount));
+        if (groundHf) pu.ground = HE::giReflGround(*groundHf, m_giHfTopLevel, m_giHfMaxH, glm::vec4(m_giGroundAlbedo, 0.0f));
         if (!uploadGiBuffer(m_giProbeUBO[fi], &pu, sizeof(pu),
                             VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return;
     }
@@ -17520,6 +17539,11 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         // Binding 9, on both kernels' layouts; off, any valid float view fills it (never fetched).
         VkDescriptorImageInfo hfSI{ VK_NULL_HANDLE, hfOn ? m_giHfView : m_giGBufPos.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         wImg(shadowSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &hfSI);
+        // Bindings 10 and 11: the materials and their tiles, for the holes in Masked ones.
+        VkDescriptorBufferInfo matBI  { m_giMatBuf[fi].buf, 0, VK_WHOLE_SIZE };
+        VkDescriptorImageInfo  tilesII{ m_albedoSampler, m_giTiles.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL }; // trilinear + repeat
+        wBuf(shadowSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &matBI);
+        wImg(shadowSet, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tilesII);
         // Temporal set: gPos, raw (GENERAL), history[prev], UBO.
         VkDescriptorImageInfo rawSamp{ VK_NULL_HANDLE, m_giRaw.view, VK_IMAGE_LAYOUT_GENERAL };
         VkDescriptorImageInfo histBI { VK_NULL_HANDLE, m_giHist[prevIdx].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -17543,6 +17567,7 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
         VkDescriptorBufferInfo pUboBI{ m_giProbeUBO[fi].buf, 0, sizeof(GiProbeUBOData) };
         VkDescriptorImageInfo  irrSI { VK_NULL_HANDLE, m_giIrrAtlas.view, VK_IMAGE_LAYOUT_GENERAL };
         VkDescriptorImageInfo  visSI { VK_NULL_HANDLE, m_giVisAtlas.view, VK_IMAGE_LAYOUT_GENERAL };
+        VkDescriptorImageInfo  groundSI{ VK_NULL_HANDLE, groundHf ? m_giHfView : m_giGBufPos.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         if (probesActive)
         {
             wBuf(probeSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &nodesBI);
@@ -17552,6 +17577,9 @@ void VulkanRenderer::runGi(VkCommandBuffer cmd, uint32_t w, uint32_t h)
             wImg(probeSet, 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &visSI);
             wBuf(probeSet, 5, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, &pUboBI);
             if (useHw) wTlas(probeSet, 7);
+            wImg(probeSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &groundSI);
+            wBuf(probeSet, 10, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, &matBI);
+            wImg(probeSet, 11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &tilesII);
         }
         vkUpdateDescriptorSets(m_device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }

@@ -2101,6 +2101,7 @@ private:
 	GiImage            m_giTiles;
 	uint32_t           m_giTileLayers = 0;
 	int                m_giGroundLand = -1, m_giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+	glm::vec3          m_giGroundAlbedo{ 0.0f };                      // and its mean colour, for the probes
 	bool updateGiTiles();   // makes the array the size the table wants, writes what is new; false = no array
 	void retireGiTiles();
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at

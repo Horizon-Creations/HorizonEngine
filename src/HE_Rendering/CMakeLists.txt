@@ -228,24 +228,30 @@ if(HE_VULKAN_ENABLED)
             endif()
             # The *_hw.comp kernels use GL_EXT_ray_query (SPIR-V 1.4+) and need an
             # explicit Vulkan-1.2 target; the default target (SPIR-V 1.0) rejects them.
+            # They have no source of their own: gi_x_hw.comp is gi_x.comp compiled with GI_HW_RT (gi_scene.glsl).
+            set(_gi_scene "")
+            if(stage MATCHES "^gi_(shadow|probe|refl)(_hw)?\\.comp$")
+                set(_gi_scene "${CMAKE_CURRENT_SOURCE_DIR}/shaders/gi_scene.glsl")
+            endif()
             if(stage MATCHES "_hw\\.comp$")
+                string(REPLACE "_hw.comp" ".comp" src "${src}")
                 if(GLSLC_EXECUTABLE MATCHES "glslangValidator")
                     add_custom_command(OUTPUT "${dst}"
-                        COMMAND ${GLSLC_EXECUTABLE} -V --target-env vulkan1.2 "${src}" -o "${dst}"
-                        DEPENDS "${src}" VERBATIM)
+                        COMMAND ${GLSLC_EXECUTABLE} -V -DGI_HW_RT=1 --target-env vulkan1.2 "${src}" -o "${dst}"
+                        DEPENDS "${src}" ${_gi_scene} VERBATIM)
                 else()
                     add_custom_command(OUTPUT "${dst}"
-                        COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.2 "${src}" -o "${dst}"
-                        DEPENDS "${src}" VERBATIM)
+                        COMMAND ${GLSLC_EXECUTABLE} -DGI_HW_RT=1 --target-env=vulkan1.2 "${src}" -o "${dst}"
+                        DEPENDS "${src}" ${_gi_scene} VERBATIM)
                 endif()
             elseif(GLSLC_EXECUTABLE MATCHES "glslangValidator")
                 add_custom_command(OUTPUT "${dst}"
                     COMMAND ${GLSLC_EXECUTABLE} -V "${src}" -o "${dst}"
-                    DEPENDS "${src}" VERBATIM)
+                    DEPENDS "${src}" ${_gi_scene} VERBATIM)
             else()
                 add_custom_command(OUTPUT "${dst}"
                     COMMAND ${GLSLC_EXECUTABLE} "${src}" -o "${dst}"
-                    DEPENDS "${src}" VERBATIM)
+                    DEPENDS "${src}" ${_gi_scene} VERBATIM)
             endif()
             list(APPEND HE_VULKAN_SPV "${dst}")
         endforeach()

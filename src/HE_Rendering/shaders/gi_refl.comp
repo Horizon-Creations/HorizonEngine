@@ -1,4 +1,8 @@
-#version 450
+#version 460
+#ifdef GI_HW_RT
+#extension GL_EXT_ray_query : require
+#endif
+#extension GL_GOOGLE_include_directive : enable
 // GI reflections (software ray tracing): one specular ray trace per prepass
 // pixel against the CPU-built HE::GiBvh (the same SSBOs gi_shadow.comp /
 // gi_probe.comp read), shaded from the sun + local lights + the DDGI probe
@@ -20,24 +24,12 @@
 // ones included".
 layout(local_size_x = 8, local_size_y = 8) in;
 
-struct GiNode { vec4 d0; vec4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
-struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
-// offsets.x = nodeOffset, .y = triOffset, .z = the object's run in giMats (see
-// giHitUv) — a former pad word like D3D11/D3D12's, only written by the host
-// while reflections are enabled (updateGiAccel); the shadow/probe kernels
-// never read it. baseColor.rgb = the object's own tint here.
-// baseColor.a = the instance's landscape index + 1 (0 = not a landscape chunk) — written by the host into the
-// reflection-only copy, where the shadow/probe kernels never look.
-struct GiInst { mat4 invTransform; vec4 baseColor; ivec4 offsets; };
 // Painted / auto landscape — HE::GiLandscape (GiLandscape.h), host mirror VulkanRenderer::GILandGpu (224 bytes).
 // cfg: xy = 1/(sizeX,sizeZ), z = uvTiling, w = layer count (< 0 = auto landscape: layer = Grass/Dirt/Rock/Snow
 // means, autoWet/autoSlope/autoSnow as in GiLandscape.h). rvtA/rvtB: drawn from the Runtime Virtual Texture — the
 // consumer's RvtVolumeA/B (RvtLookup.h; rvtB.w = mip count, 0 = not from pages), see giRvtAlbedo below.
 struct GiLand { mat4 worldToLocal; vec4 cfg; vec4 layer[4]; vec4 autoWet; vec4 autoSlope; vec4 autoSnow; vec4 rvtA; vec4 rvtB; };
 
-layout(std430, set = 0, binding = 0) readonly buffer GiNodes { GiNode giNodes[]; };
-layout(std430, set = 0, binding = 1) readonly buffer GiTris  { GiTri  giTris[];  };
-layout(std430, set = 0, binding = 2) readonly buffer GiInsts { GiInst giInsts[]; };
 layout(set = 0, binding = 3) uniform sampler2D uGPos;  // prepass world position, a >= 1 valid geometry
 layout(set = 0, binding = 4) uniform sampler2D uGNorm; // prepass world normal, a = receiver roughness
 layout(set = 0, binding = 5) uniform sampler2D uGIIrr; // DDGI irradiance atlas (dummy when GI diffuse is off)
@@ -53,15 +45,6 @@ layout(set = 0, binding = 12) uniform samplerCube uSkyRefl;        // the real s
 layout(set = 0, binding = 13) uniform usampler2D uRvtTables[4];
 layout(set = 0, binding = 14) uniform sampler2DArray uRvtHot;
 layout(set = 0, binding = 15) uniform sampler2DArray uRvtCold;
-// What a hit shows: the materials of the ray tracing scene and their textures (HE::GiMaterialGpu and
-// HE::GiSurfaceTable, GiSurfaceTable.h). A colour = tile(uv * xf.xy + xf.zw)[channel] * mul + add.
-struct GiMat { vec4 base; vec4 baseUv; vec4 baseAdd; vec4 emis; vec4 emisUv; vec4 emisAdd; vec4 mask; vec4 maskUv; vec4 misc; };
-layout(std430, set = 0, binding = 16) readonly buffer GiMats { GiMat giMats[]; };
-layout(set = 0, binding = 17) uniform sampler2DArray uGiTiles; // 256 x 256 sRGB with 9 mips, trilinear + wrap, one layer per texture
-// The ray being traced, for the hole test (giHoleAt), and what a pixel covers along it: x per metre, y at its start.
-vec3 gRayO, gRayD;
-vec2 gPixel;
-bool giHoleAt(int inst, int tri, float t);
 layout(set = 0, binding = 8) uniform GiReflUBO {
     vec4 uCamPos;      // xyz = camera world position
     vec4 uSunDir;      // xyz = direction TOWARD the sun, w = local light count
@@ -76,195 +59,21 @@ layout(set = 0, binding = 8) uniform GiReflUBO {
     vec4 uLightPosRange[8];  // xyz pos, w range
     vec4 uLightColorType[8]; // rgb colour*intensity, w type (1 point, 2 spot)
     vec4 uLightDirCos[8];    // xyz spot travel dir, w cos(half angle)
-    // The TILE landscape's ground (LandscapeWorldComponent): no mesh, so in no instance list. Its height clipmap at
-    // binding 18, as in the shadow kernels (gi_shadow.comp has the same block).
+    // The TILE landscape's ground (LandscapeWorldComponent), HE::GiReflGround: no mesh, so in no instance list.
     mat4 uHfWorldToLocal;    // a pure translation
     vec4 uHfParams;          // x = 1/sizeX, y = 1/sizeZ, z = res-1 (texels per axis), w = enabled
     vec4 uHfParams2;         // x = top mip level, y = max height, w = march at most this many steps
     vec4 uGround;            // x = its entry in giLands + 1 (0 = not an auto landscape), y = its material in giMats
 };
-layout(set = 0, binding = 18) uniform sampler2D uHf; // the tile landscape's heights, a max pyramid in the mips (texelFetch only)
 
 const int kOctSize = 8; // must match the renderer-side atlas tiling
 
-bool giTriHit(GiTri tri, vec3 o, vec3 d, float tMin, float tMax, out float tOut)
-{
-    tOut = 0.0;
-    vec3 e1 = tri.v1.xyz - tri.v0.xyz;
-    vec3 e2 = tri.v2.xyz - tri.v0.xyz;
-    vec3 p  = cross(d, e2);
-    float det = dot(e1, p);
-    if (abs(det) < 1e-9) return false;
-    float invDet = 1.0 / det;
-    vec3 s = o - tri.v0.xyz;
-    float u = dot(s, p) * invDet;
-    if (u < 0.0 || u > 1.0) return false;
-    vec3 q = cross(s, e1);
-    float v = dot(d, q) * invDet;
-    if (v < 0.0 || u + v > 1.0) return false;
-    float t = dot(e2, q) * invDet;
-    if (t <= tMin || t >= tMax) return false;
-    tOut = t;
-    return true;
-}
-
-// Closest hit WITH the triangle index (the shadow/probe kernels use the
-// cheaper any-hit/closest-without-index pair and fake the normal with
-// -rayDir; a mirror needs the real one).
-bool giBlasHitTri(int inst, int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax,
-                  out float tOut, out int triOut)
-{
-    tOut   = tMax;
-    triOut = -1;
-    vec3 invD = 1.0 / d;
-    int stack[64];
-    int sp = 0;
-    stack[sp++] = nodeOfs;
-    bool hit = false;
-    float best = tMax;
-    while (sp > 0)
-    {
-        GiNode n = giNodes[stack[--sp]];
-        vec3 t0 = (n.d0.xyz - o) * invD;
-        vec3 t1 = (n.d1.xyz - o) * invD;
-        vec3 lo = min(t0, t1);
-        vec3 hi = max(t0, t1);
-        float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-        float tF = min(min(hi.x, hi.y), min(hi.z, best));
-        if (tN > tF) continue;
-        int leftFirst = floatBitsToInt(n.d0.w);
-        int triCount  = floatBitsToInt(n.d1.w);
-        if (triCount > 0)
-        {
-            for (int i = 0; i < triCount; ++i)
-            {
-                int ti = triOfs + leftFirst + i;
-                float t;
-                // A hole is no hit: asked here, a forest of leaf cards is one walk and not one per card.
-                if (giTriHit(giTris[ti], o, d, tMin, best, t) && (giInsts[inst].offsets.z >= 0 || !giHoleAt(inst, ti, t)))
-                { hit = true; best = t; tOut = t; triOut = ti; }
-            }
-        }
-        else if (sp + 2 <= 64)
-        {
-            stack[sp++] = nodeOfs + leftFirst;
-            stack[sp++] = nodeOfs + leftFirst + 1;
-        }
-    }
-    return hit;
-}
-
-// The tree over the instances (HE::GiInstanceTree): its nodes lie behind the instances in the same buffer, the root
-// at [count]. A node holds the boxes of its two children; a child >= 0 is a node, < 0 is ~instance. Returns how many
-// of them the ray meets, the farther one first in `next` (push both in order, the nearer comes off the stack first).
-int giTreeHit(int node, vec3 o, vec3 invD, float tMin, float tMax, out ivec2 next)
-{
-    mat4  b = giInsts[node].invTransform;   // columns: min 0, max 0, min 1, max 1
-    ivec2 c = giInsts[node].offsets.xy;
-    vec3 a0 = (b[0].xyz - o) * invD, a1 = (b[1].xyz - o) * invD;
-    vec3 b0 = (b[2].xyz - o) * invD, b1 = (b[3].xyz - o) * invD;
-    vec3 la = min(a0, a1), ha = max(a0, a1), lb = min(b0, b1), hb = max(b0, b1);
-    float na = max(max(la.x, la.y), max(la.z, tMin)), fa = min(min(ha.x, ha.y), min(ha.z, tMax));
-    float nb = max(max(lb.x, lb.y), max(lb.z, tMin)), fb = min(min(hb.x, hb.y), min(hb.z, tMax));
-    bool hitA = na <= fa, hitB = nb <= fb;
-    next = (hitA && hitB) ? ((na < nb) ? c.yx : c.xy) : (hitA ? c.xx : c.yy);
-    return (hitA ? 1 : 0) + (hitB ? 1 : 0);
-}
-
-int giSceneClosestHitTri(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out int triOut)
-{
-    int   bestInst = -1;
-    float best     = tMax;
-    triOut = -1;
-    vec3 invD = 1.0 / d;
-    int todo[32];
-    int n = 0;
-    if (int(uRays.y) > 0) todo[n++] = int(uRays.y);
-    while (n > 0)
-    {
-        int i = todo[--n];
-        if (i >= 0)
-        {
-            ivec2 next;
-            int hits = giTreeHit(i, o, invD, tMin, best, next);
-            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
-            continue;
-        }
-        i = ~i;
-        vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-        vec3 dL = mat3(giInsts[i].invTransform) * d;
-        float t; int tri;
-        if (giBlasHitTri(i, giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, best, t, tri))
-        { best = t; bestInst = i; triOut = tri; }
-    }
-    tOut = best;
-    return bestInst;
-}
-
-// Any-hit over one instance's BLAS (sun / local-light occlusion at the hit) —
-// same traversal as gi_shadow.comp's giBlasAnyHit, kept local since GLSL has
-// no #include.
-bool giBlasAnyHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax)
-{
-    vec3 invD = 1.0 / d;
-    int stack[64];
-    int sp = 0;
-    stack[sp++] = nodeOfs;
-    while (sp > 0)
-    {
-        GiNode n = giNodes[stack[--sp]];
-        vec3 t0 = (n.d0.xyz - o) * invD;
-        vec3 t1 = (n.d1.xyz - o) * invD;
-        vec3 lo = min(t0, t1);
-        vec3 hi = max(t0, t1);
-        float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-        float tF = min(min(hi.x, hi.y), min(hi.z, tMax));
-        if (tN > tF) continue;
-        int leftFirst = floatBitsToInt(n.d0.w);
-        int triCount  = floatBitsToInt(n.d1.w);
-        if (triCount > 0)
-        {
-            for (int i = 0; i < triCount; ++i)
-            {
-                float t;
-                if (giTriHit(giTris[triOfs + leftFirst + i], o, d, tMin, tMax, t))
-                    return true;
-            }
-        }
-        else if (sp + 2 <= 64)
-        {
-            stack[sp++] = nodeOfs + leftFirst;
-            stack[sp++] = nodeOfs + leftFirst + 1;
-        }
-    }
-    return false;
-}
-
-// Any-hit over all instances (sun / local-light occlusion at the hit).
-bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
-{
-    vec3 invD = 1.0 / d;
-    int todo[32];
-    int n = 0;
-    if (int(uRays.y) > 0) todo[n++] = int(uRays.y);
-    while (n > 0)
-    {
-        int i = todo[--n];
-        if (i >= 0)
-        {
-            ivec2 next;
-            int hits = giTreeHit(i, o, invD, tMin, tMax, next);
-            if (hits > 0 && n < 31) { todo[n++] = next.x; if (hits > 1) todo[n++] = next.y; }
-            continue;
-        }
-        i = ~i;
-        vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-        vec3 dL = mat3(giInsts[i].invTransform) * d;
-        if (giBlasAnyHit(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, tMax))
-            return true;
-    }
-    return false;
-}
+#define GI_INSTANCE_COUNT int(uRays.y)
+#define GI_BIND_TLAS  11
+#define GI_BIND_MATS  16
+#define GI_BIND_TILES 17
+#define GI_BIND_HF    18
+#include "gi_scene.glsl"
 
 // World-space geometric normal of triangle `tri` on instance `inst`, facing
 // AGAINST the incoming ray. invTransform is world->object, so the normal
@@ -347,132 +156,16 @@ bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)
     return true;
 }
 
-// Where on its mesh a hit lies: the material (index into giMats), the triangle's packed UV at the hit and the
-// UV area one square metre covers (for the mip). HE::packGiTriangleAttributes wrote the .w lanes; an instance's
-// offsets.z = first material | count << 24. Mirrors the HLSL, GL and Metal kernels line for line.
-struct GiHitUv { int mat; vec2 uv; float uvArea; };
-GiHitUv giHitUv(int inst, int tri, vec3 hitPos)
-{
-    GiTri t = giTris[tri];
-    mat3  toObj = mat3(giInsts[inst].invTransform);
-    uvec3 w  = uvec3(floatBitsToUint(t.v0.w), floatBitsToUint(t.v1.w), floatBitsToUint(t.v2.w));
-    vec2  a  = vec2(float(w.x >> 16u), float(w.x & 0x3FFFu)) / 16383.0;
-    vec2  b  = vec2(float(w.y >> 16u), float(w.y & 0x3FFFu)) / 16383.0;
-    vec2  c  = vec2(float(w.z >> 16u), float(w.z & 0x3FFFu)) / 16383.0;
-    int slot = int(((w.x >> 14u) & 3u) | (((w.y >> 14u) & 3u) << 2u) | (((w.z >> 14u) & 3u) << 4u));
-    vec3  e1 = t.v1.xyz - t.v0.xyz, e2 = t.v2.xyz - t.v0.xyz;
-    vec3  n  = cross(e1, e2);
-    vec3  p  = (giInsts[inst].invTransform * vec4(hitPos, 1.0)).xyz - t.v0.xyz;
-    float nn = max(dot(n, n), 1e-20);
-    float u  = dot(cross(p, e2), n) / nn;
-    float v  = dot(cross(e1, p), n) / nn;
-    GiHitUv h;
-    int run  = giInsts[inst].offsets.z;
-    h.mat    = (run & 0xFFFFFF) + min(slot, max(((run >> 24) & 127) - 1, 0));
-    h.uv     = a + (b - a) * u + (c - a) * v;
-    float area = length(transpose(toObj) * n) / max(abs(determinant(toObj)), 1e-20); // the triangle in world space, twice
-    h.uvArea = abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / max(area, 1e-12);
-    return h;
-}
-
-// One texture of a material at that place. `code` = channel (0 rgb, 1..4 one lane) + 8 for the mean; `footprint` =
-// metres the reflected pixel covers there.
-vec4 giTile(float layer, vec4 xf, float code, GiHitUv h, float footprint)
-{
-    int   ch  = int(code + 0.5);
-    float lod = (ch >= 8) ? 8.0
-              : clamp(0.5 * log2(max(h.uvArea * abs(xf.x * xf.y) * 65536.0 * footprint * footprint, 1e-9)), 0.0, 8.0);
-    vec4  s   = textureLod(uGiTiles, vec3(h.uv * xf.xy + xf.zw, layer), lod);
-    ch = ch & 7;
-    return (ch == 0) ? s : (ch == 1) ? s.xxxx : (ch == 2) ? s.yyyy : (ch == 3) ? s.zzzz : s.wwww;
-}
-
-// Has the material a hole where the traced ray meets this triangle: Masked and below its cutoff (leaves on cards)?
-bool giHoleAt(int inst, int tri, float t)
-{
-    GiHitUv h = giHitUv(inst, tri, gRayO + gRayD * t);
-    GiMat   m = giMats[h.mat];
-    return m.mask.z > 0.0 && giTile(m.mask.w, m.maskUv, m.misc.x, h, gPixel.y + gPixel.x * t).x * m.mask.x + m.mask.y < m.mask.z;
-}
-
-// The closest hit that is not a hole. The software traversal passes them over itself, and a loop around it here
-// would double the cost of the whole trace; gi_refl_hw.comp has its own version, which starts again behind each
-// hole. `pixel` = metres one pixel covers per metre of ray, `pixel0` = at its start.
+// The closest hit that is not a hole (the traversal passes over those), with its place on the mesh. `pixel` = metres one
+// pixel covers per metre of ray, `pixel0` = at its start.
 int giSceneVisibleHitTri(vec3 o, vec3 d, float tMin, float tMax, float pixel, float pixel0,
                          out float tOut, out int triOut, out GiHitUv hit)
 {
-    gRayO = o; gRayD = d; gPixel = vec2(pixel, pixel0);
+    gPixel = vec2(pixel, pixel0);
     hit.mat = 0; hit.uv = vec2(0.0); hit.uvArea = 0.0;
     int inst = giSceneClosestHitTri(o, d, tMin, tMax, tOut, triOut);
     if (inst >= 0) hit = giHitUv(inst, triOut, o + d * tOut);
     return inst;
-}
-
-float hfBilinear(vec2 tp)
-{
-    vec2  f  = clamp(tp, vec2(0.0), vec2(uHfParams.z));
-    ivec2 i0 = ivec2(floor(f));
-    ivec2 i1 = min(i0 + ivec2(1), ivec2(int(uHfParams.z)));
-    vec2  w  = f - vec2(i0);
-    return mix(mix(texelFetch(uHf, ivec2(i0.x, i0.y), 0).r, texelFetch(uHf, ivec2(i1.x, i0.y), 0).r, w.x),
-               mix(texelFetch(uHf, ivec2(i0.x, i1.y), 0).r, texelFetch(uHf, ivec2(i1.x, i1.y), 0).r, w.x), w.y);
-}
-
-// Where the ray meets the tile landscape's ground, if it does before tMax: the march of the shadow kernels'
-// hfAnyHit (gi_shadow.comp), which stops at the first crossing, the closest one (a height field has no
-// overhangs). The normal comes from the field's slope there. Mirrors the HLSL kernel's hfClosestHit line for line.
-bool hfClosestHit(vec3 o, vec3 d, float tMin, float tMax, out float tOut, out vec3 nOut)
-{
-    tOut = tMax;
-    nOut = vec3(0.0, 1.0, 0.0);
-    if (uHfParams.w < 0.5) return false;
-    vec3 oL = (uHfWorldToLocal * vec4(o, 1.0)).xyz;
-    vec3 dL = mat3(uHfWorldToLocal) * d;
-    vec2 texPerLocal = uHfParams.xy * uHfParams.z;             // local XZ -> texels
-    vec2 tp0 = (oL.xz * uHfParams.xy + 0.5) * uHfParams.z;
-    vec2 tpd = dL.xz * texPerLocal;                            // texels per unit t
-    float texLen = max(length(tpd), 1e-6);
-    // The part of the ray over the clipmap and below its highest point.
-    vec2 inv = 1.0 / (abs(tpd) + 1e-9) * sign(tpd + 1e-12);
-    vec2 ta  = (vec2(0.0) - tp0) * inv, tb = (vec2(uHfParams.z) - tp0) * inv;
-    vec2 tlo = min(ta, tb), thi = max(ta, tb);
-    float t0 = max(tMin, max(tlo.x, tlo.y));
-    float t1 = min(tMax, min(thi.x, thi.y));
-    if (abs(dL.y) > 1e-9)
-    {
-        float tH = (uHfParams2.y - oL.y) / dL.y;
-        if (dL.y < 0.0) t0 = max(t0, tH); else t1 = min(t1, tH);
-    }
-    else if (oL.y > uHfParams2.y) return false;
-    if (t0 >= t1) return false;
-    // A receiver on the drawn (coarser) ground can lie a little under the exact field: no hit on its own ground.
-    float hS   = hfBilinear(tp0 + tpd * t0);
-    float yS   = oL.y + dL.y * t0;
-    float lift = (hS - yS) < 8.0 ? max(0.0, hS + 0.15 - yS) : 0.0;
-    int   topLvl = int(uHfParams2.x);
-    int   lvl    = min(2, topLvl);
-    float t      = t0;
-    int   steps  = int(uHfParams2.w);
-    for (int it = 0; it < steps; ++it)
-    {
-        if (t >= t1) return false;
-        vec2  tp = tp0 + tpd * t;
-        float y  = oL.y + dL.y * t + lift;
-        ivec2 cell = min(ivec2(floor(tp)) >> lvl, ivec2(max(1, (int(uHfParams.z) + 1) >> lvl) - 1));
-        float m  = texelFetch(uHf, cell, lvl).r;
-        float dt = 0.5 * float(1 << lvl) / texLen;
-        if (min(y, y + dL.y * dt) > m + 0.02) { t += dt; lvl = min(lvl + 1, topLvl); }
-        else if (lvl > 0) lvl -= 1;
-        else if (y >= hfBilinear(tp) - 0.02) t += 0.5 / texLen;
-        else
-        {
-            tOut = t;
-            nOut = normalize(vec3((hfBilinear(tp - vec2(1.0, 0.0)) - hfBilinear(tp + vec2(1.0, 0.0))) * 0.5 * texPerLocal.x, 1.0,
-                                  (hfBilinear(tp - vec2(0.0, 1.0)) - hfBilinear(tp + vec2(0.0, 1.0))) * 0.5 * texPerLocal.y));
-            return true;
-        }
-    }
-    return false;
 }
 
 // Signed-octahedral mapping + DDGI probe sampling — byte-for-byte port of
@@ -697,7 +390,7 @@ void main()
         float ndl = max(dot(hitN, uSunDir.xyz), 0.0);
         if (ndl > 0.0 && dot(uSunColor.rgb, vec3(1.0)) > 1e-5)
         {
-            if (giSceneAnyHit(hitPos + hitN * 0.05, uSunDir.xyz, 0.02, 10000.0)) ndl = 0.0;
+            if (GI_OCCLUDED(hitPos + hitN * 0.05, uSunDir.xyz, 0.02, 10000.0)) ndl = 0.0;
             radiance += albedo * uSunColor.rgb * ndl;
         }
         int lightCount = int(uSunDir.w);
@@ -719,7 +412,7 @@ void main()
                 atten *= smoothstep(cosCone, mix(cosCone, 1.0, 0.2), c);
             }
             if (atten <= 0.0) continue;
-            if (giSceneAnyHit(hitPos + hitN * 0.05, L, 0.02, max(d - 0.1, 0.02))) continue;
+            if (GI_OCCLUDED(hitPos + hitN * 0.05, L, 0.02, max(d - 0.1, 0.02))) continue;
             radiance += albedo * uLightColorType[i].rgb * ndl2 * atten;
         }
         // Indirect: the probe field at the hit — only when the atlases are
