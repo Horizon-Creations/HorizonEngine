@@ -641,8 +641,10 @@ constant int kGIProbeOctSizeShade = 8; // must match MetalRenderer::kGIProbeOctS
 static float3 sampleDDGIIrradiance(constant GIUniforms& gi,
                                    texture2d<float> irrAtlas, sampler irrSmp,
                                    texture2d<float> visAtlas, sampler visSmp,
-                                   float3 P, float3 N)
+                                   float3 P, float3 N,
+                                   float3 R, thread float4& spec) // the field along the reflected ray: rgb = radiance, a = open sky (twin of heGIIrradianceAt)
 {
+	spec = float4(0.0, 0.0, 0.0, 1.0);
 	const int gx = int(gi.gridCounts.x), gy = int(gi.gridCounts.y), gz = int(gi.gridCounts.z);
 	if (gx <= 0 || gy <= 0 || gz <= 0) return float3(0.0);
 	const int probesPerRow = max(1, int(gi.gridCounts.w));
@@ -654,6 +656,8 @@ static float3 sampleDDGIIrradiance(constant GIUniforms& gi,
 	const float3 base      = floor(gridSpace);
 	const float3 frac      = gridSpace - base;
 
+	const float missDist = length(float3(float(gx), float(gy), float(gz)) * spacing) + spacing; // what a probe ray stores that hit nothing
+	float4 sumSpec   = float4(0.0);
 	float3 sumColor  = float3(0.0);
 	float  sumWeight = 0.0;
 	for (int i = 0; i < 8; ++i)
@@ -700,7 +704,11 @@ static float3 sampleDDGIIrradiance(constant GIUniforms& gi,
 		const float2 irrUV = (tileOrigin + (octEncode(N) * 0.5 + 0.5) * float(kGIProbeOctSizeShade)) / atlasSizeTexels;
 		sumColor  += irrAtlas.sample(irrSmp, irrUV).rgb * weight;
 		sumWeight += weight;
+		const float2 specUV = (tileOrigin + (octEncode(R) * 0.5 + 0.5) * float(kGIProbeOctSizeShade)) / atlasSizeTexels;
+		sumSpec += float4(irrAtlas.sample(irrSmp, specUV).rgb,
+		                  smoothstep(0.5, 0.95, visAtlas.sample(visSmp, specUV).r / missDist)) * weight;
 	}
+	if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
 	return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -841,7 +849,10 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
 	// FORWARD reflection cascade (sky → ray-traced GI refl → SSR) — the
 	// built-in twin of heLitP's cascade; per-pixel roughness fade here because
 	// the half-res trace carries none. Gates 0 → dead code.
-	float3 envSpec = skyEnv.sample(skyEnvSmp, Rrough).rgb;
+	float4 giSpec  = float4(0.0, 0.0, 0.0, 1.0);
+	float3 giIrr   = (gi.enabled != 0)
+		? sampleDDGIIrradiance(gi, giIrrTex, giIrrSmp, giVisTex, giVisSmp, in.worldPos, N, Rrough, giSpec) : float3(0.0);
+	float3 envSpec = mix(skyEnv.sample(skyEnvSmp, Rrough).rgb, giSpec.rgb * gi.params.x, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, wRough));
 	if (scene.reflCfg.w > 0.5)
 	{
 		float4 rr = giReflTex.sample(giReflSmp, in.position.xy / max(scene.viewport.xy, float2(1.0)));
@@ -875,8 +886,7 @@ fragment float4 fragmentMain(VSOut in [[stage_in]],
 	// guarantee, exactly like the non-GI path.
 	// Specular IBL (ambSpec) is kept either way — this GI slice is diffuse-only.
 	float3 result = (gi.enabled != 0)
-		? sampleDDGIIrradiance(gi, giIrrTex, giIrrSmp, giVisTex, giVisSmp, in.worldPos, N)
-		      * diffuseColor * gi.params.x + ambSpec * (1.0 - 0.6 * wRough)
+		? giIrr * diffuseColor * gi.params.x + ambSpec * (1.0 - 0.6 * wRough)
 		      + scene.ambient.xyz * diffuseColor
 		: ambient * ao + scene.ambient.xyz * diffuseColor;
 
@@ -19623,6 +19633,8 @@ void MetalRenderer::EncodeSSRPasses(void* cmdBufPtr, int width, int height)
 			// did), so this no longer collapses both slots onto one texture.
 			bindTex(giReflOn ? m_giReflTex      : m_dummyTexture, 6, m_linearSampler);
 			bindTex(giReflOn ? m_giReflRoughTex : m_dummyTexture, 7, m_linearSampler);
+			bindTex(giActive ? m_giIrradianceAtlas : m_dummyTexture, 8, m_linearSampler);   // what stands in front of the sky
+			bindTex(giActive ? m_giVisibilityAtlas : m_dummyTexture, 9, m_linearSampler);
 			bindTex(m_skyEnvCube, 14, m_linearSampler);
 			bindTex(ssaoActive ? m_ssaoResult : m_dummyTexture, 15, m_linearSampler);
 			[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];

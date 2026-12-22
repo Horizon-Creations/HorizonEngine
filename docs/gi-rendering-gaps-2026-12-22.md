@@ -8,6 +8,7 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 | 1 | Bounced light is white for textured objects | ok | ok | ok | ok | CI only |
 | 2 | Ray-traced sun shadows of leaves are solid | ok | built | ok | ok | CI only |
 | 3 | The bounce does not know the tile landscape's ground | ok | built | ok | ok | hardware kernels had it, software ones not |
+| 7 | Timber under the eaves mirrors the sky | ok | ok | ok | ok | CI only |
 | 5 | D3D11 has no reflections | - | ok | - | - | - |
 | 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
 
@@ -59,3 +60,15 @@ Village, editor viewport 1211 x 641 facing the mirror, RTX 4070, ms:
 They were switched off for costing a flat 22 ms: every ray tried every object. With the tree `GIRefl` is 2.9 ms in the exported village
 (1080p, Low, a mirror in view), so the capability is on. The sky for rays that miss is baked as on D3D12, a face a frame, so a
 mirror shows the clouds. Known rest: the instance buffers are made anew each frame.
+
+## 7. No sky reflections where there is no sky
+
+A rough surface reflected the sky cube whatever stood in front of it: timber under the eaves had a blue and yellow gradient. With GI
+on, the probe field is now read along the reflected ray too: where its rays hit something (visibility atlas), the sky gives way to
+the radiance from there (`heGIIrradianceAt`'s `spec`, `heGIOccludedSky`; the same lines in the four built-in scene shaders). Mirrors
+(roughness below 0.1) keep the sky: the probes are too coarse for a picture, and mirrors are traced.
+
+The bright dashes on thin window bars are NOT a reflection fault: they are there with reflections and GI off, too. They are bevels
+narrower than a pixel that face the sky, hit by the pixel grid in places. The editor's screenshot renders one frame without temporal
+anti-aliasing; in the viewport with TAA they are an even line. Nothing was changed for them (a normal-matched upsample and an edge-on
+rule were tried, made no difference and were taken out again).

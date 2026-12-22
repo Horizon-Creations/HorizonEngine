@@ -572,8 +572,11 @@ static const int GI_PROBE_OCT = 8; // must match the host's kGIProbeOctSize
 
 // DDGI probe sampling — trilinear over the 8 surrounding probes x soft
 // backface x Chebyshev visibility. Direct port of the GL/D3D11 version.
-float3 sampleDDGIIrradiance(float3 P, float3 N)
+// `spec` = the field along the reflected ray R: rgb = radiance, a = open sky
+// (twin of heGIIrradianceAt / heGIOccludedSky in MaterialShaderLibrary.cpp).
+float3 sampleDDGIIrradiance(float3 P, float3 N, float3 R, out float4 spec)
 {
+    spec = float4(0, 0, 0, 1);
     int gx = int(uGIGridCounts.x), gy = int(uGIGridCounts.y), gz = int(uGIGridCounts.z);
     if (gx <= 0 || gy <= 0 || gz <= 0) return float3(0, 0, 0);
     int probesPerRow = max(1, int(uGIGridCounts.w));
@@ -585,6 +588,8 @@ float3 sampleDDGIIrradiance(float3 P, float3 N)
     float3 base      = floor(gridSpace);
     float3 fracP     = gridSpace - base;
 
+    float  missDist  = length(float3(gx, gy, gz) * spacing) + spacing; // what a probe ray stores that hit nothing
+    float4 sumSpec   = float4(0, 0, 0, 0);
     float3 sumColor  = float3(0, 0, 0);
     float  sumWeight = 0.0;
     for (int i = 0; i < 8; ++i)
@@ -625,7 +630,11 @@ float3 sampleDDGIIrradiance(float3 P, float3 N)
         float2 irrUV = (tileOrigin + (giOctEncode(N) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
         sumColor  += uGIIrr.SampleLevel(uGISampler, irrUV, 0).rgb * weight;
         sumWeight += weight;
+        float2 specUV = (tileOrigin + (giOctEncode(R) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
+        sumSpec += float4(uGIIrr.SampleLevel(uGISampler, specUV, 0).rgb,
+                          smoothstep(0.5, 0.95, uGIVis.SampleLevel(uGISampler, specUV, 0).r / missDist)) * weight;
     }
+    if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
     return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -820,7 +829,10 @@ float4 PSMain(VSOut i) : SV_TARGET
     // fade lives HERE, with the exact shading value. No `f` suffixes on the two
     // constants below — the cross-copy drift test in tests/test_culling.cpp
     // matches this text.
-    float3 envSpec = skyColor(Rrough, uSunDir.xyz);
+    float4 giSpec  = float4(0, 0, 0, 1);
+    float3 giIrr   = float3(0, 0, 0);
+    if (uGIParams.x > 0.5) giIrr = sampleDDGIIrradiance(i.worldPos, N, Rrough, giSpec);
+    float3 envSpec = lerp(skyColor(Rrough, uSunDir.xyz), giSpec.rgb * uGIParams.y, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, rough));
     if (uSSRParams.x > 0.5)
     {
         float4 sr   = uSSRFwd.SampleLevel(uGISampler, i.clip.xy / uViewport.xy, 0);
@@ -837,7 +849,7 @@ float4 PSMain(VSOut i) : SV_TARGET
     // stays in both branches) — mirrors the GL/Metal/D3D11 gi.enabled branch.
     float3 result;
     if (uGIParams.x > 0.5f)
-        result = sampleDDGIIrradiance(i.worldPos, N) * base * kd * uGIParams.y
+        result = giIrr * base * kd * uGIParams.y
                + ambSpec * (1.0f - 0.6f * rough) + uAmbient.rgb * base * (1.0f - met);
     else
         result = ao * (ambDiff * 0.35f + ambSpec * (1.0f - 0.6f * rough));

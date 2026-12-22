@@ -222,8 +222,11 @@ const int GI_PROBE_OCT = 8; // must match OpenGLRenderer::kGIProbeOctSize
 // backface × Chebyshev visibility. Direct port of Metal's
 // sampleDDGIIrradiance (same v1 notes: raw per-direction radiance, not
 // cosine-preintegrated).
-vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
+// `spec` = the field along the reflected ray R: rgb = radiance, a = open sky
+// (twin of heGIIrradianceAt / heGIOccludedSky in MaterialShaderLibrary.cpp).
+vec3 sampleDDGIIrradiance(vec3 P, vec3 N, vec3 R, out vec4 spec)
 {
+	spec = vec4(0.0, 0.0, 0.0, 1.0);
 	int gx = int(uGIGridCounts.x), gy = int(uGIGridCounts.y), gz = int(uGIGridCounts.z);
 	if (gx <= 0 || gy <= 0 || gz <= 0) return vec3(0.0);
 	int probesPerRow = max(1, int(uGIGridCounts.w));
@@ -235,6 +238,8 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
 	vec3 base      = floor(gridSpace);
 	vec3 fracP     = gridSpace - base;
 
+	float missDist  = length(vec3(float(gx), float(gy), float(gz)) * spacing) + spacing; // what a probe ray stores that hit nothing
+	vec4  sumSpec   = vec4(0.0);
 	vec3  sumColor  = vec3(0.0);
 	float sumWeight = 0.0;
 	for (int i = 0; i < 8; ++i)
@@ -276,7 +281,11 @@ vec3 sampleDDGIIrradiance(vec3 P, vec3 N)
 		vec2 irrUV = (tileOrigin + (giOctEncode(N) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
 		sumColor  += texture(uGIIrr, irrUV).rgb * weight;
 		sumWeight += weight;
+		vec2 specUV = (tileOrigin + (giOctEncode(R) * 0.5 + 0.5) * float(GI_PROBE_OCT)) / atlasSizeTexels;
+		sumSpec += vec4(texture(uGIIrr, specUV).rgb,
+		                smoothstep(0.5, 0.95, texture(uGIVis, specUV).r / missDist)) * weight;
 	}
+	if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
 	return sumColor / max(sumWeight, 1e-4);
 }
 
@@ -574,7 +583,9 @@ void main()
 	float NdV = clamp(dot(N, V), 0.0, 1.0);
 	vec3 fresnelSpec = specColor
 		+ (max(vec3(1.0 - wRough), specColor) - specColor) * pow(1.0 - NdV, 5.0);
-	vec3 envSpec = texture(uSkyEnv, Rrough).rgb;
+	vec4 giSpec  = vec4(0.0, 0.0, 0.0, 1.0);
+	vec3 giIrr   = (uGIEnabled == 1) ? sampleDDGIIrradiance(vWorldPos, N, Rrough, giSpec) : vec3(0.0);
+	vec3 envSpec = mix(texture(uSkyEnv, Rrough).rgb, giSpec.rgb * uGIIntensity, (1.0 - giSpec.a) * smoothstep(0.1, 0.4, wRough));
 	// FORWARD reflection cascade (sky → ray-traced GI reflections → SSR). SYNC:
 	// this is the heLitP twin in MaterialShaderLibrary.cpp — a graph material
 	// next to a built-in one must mix the sources identically and in the SAME
@@ -609,7 +620,7 @@ void main()
 	// only actual lights and go dark under full overcast/night). Specular IBL
 	// (ambSpec) is kept either way — the GI slice is diffuse-only.
 	vec3 result = (uGIEnabled == 1)
-		? sampleDDGIIrradiance(vWorldPos, N) * diffuseColor * uGIIntensity
+		? giIrr * diffuseColor * uGIIntensity
 		      + ambSpec * (1.0 - 0.6 * wRough) + uAmbient * diffuseColor
 		: ambient * ao + uAmbient * diffuseColor;
 
@@ -2719,7 +2730,7 @@ vec3 giAutoLandAlbedo(int li, vec3 pos, vec3 n)
 	return mix(s2, giLands[li].autoWet.rgb, giLands[li].autoWet.w * flat_);
 }
 
-// SYNC: byte-for-byte the scene shader's giOctEncode / sampleDDGIIrradiance
+// SYNC: the scene shader's giOctEncode / sampleDDGIIrradiance, less its reflected-ray part
 // (kUnlitFS above) — the sampled variant WITH the Chebyshev visibility test, not
 // the probe kernel's imageLoad twin. A drift here shows up as a reflected
 // surface disagreeing with the same surface seen directly.
