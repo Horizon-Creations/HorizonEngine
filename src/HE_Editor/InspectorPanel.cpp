@@ -4140,6 +4140,11 @@ bool renderForImpl(AppContext& ctx, HorizonWorld& world, Entity entity, EditorUn
 				}
 				ImGui::SameLine();
 				ImGui::TextDisabled("UUID %llx", static_cast<unsigned long long>(lvl.meshId.hi));
+				if (!(lvl.shadowMeshId == HE::UUID{}))
+				{
+					ImGui::SameLine();
+					ImGui::TextDisabled("shadow %llx", static_cast<unsigned long long>(lvl.shadowMeshId.hi));
+				}
 				if (EditorWidgets::removeButton("Remove##lodlvl")) { lod->levels.erase(lod->levels.begin() + li); trackEdit(); --li; }
 				ImGui::PopID();
 			}

@@ -5007,7 +5007,88 @@ float2 main(In i) : SV_Target
                                                const std::string& vertBody,
                                                const MaterialShaderVariant* precompiled,
                                                bool hdr, bool transparent, bool gbuffer = false,
-                                               bool instanced = false);
+                                               bool instanced = false, bool shadow = false);
+
+    // ── Masked materials in the shadow pass ──────────────────────────────────
+    // The holes of a Masked material are holes in its shadow: such a part of a caster (ShadowCaster::Part) is drawn with
+    // the material's own mask (MaterialShaderLibrary::maskedDepthFragment), always through the instanced twin. One entry
+    // per material and shadow pass, so every cascade shares its descriptor block; pso null = the part casts solid.
+    // HE_MASKED_SHADOWS=0 lets every part cast solid (the A/B).
+    struct ShadowMat
+    {
+        ID3D12PipelineState* pso = nullptr;
+        UINT                 blk = 0;
+        bool                 textured = false;
+        float                params[HE::kMatParamFloats] = {};
+    };
+    std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
+    static bool maskedShadowsOn()
+    {
+        static const bool on = [] { const char* v = std::getenv("HE_MASKED_SHADOWS"); return !(v && v[0] == '0'); }();
+        return on;
+    }
+    // The shadow pass may take half of the graph-material rings; the scene's own draws come after it and need the rest.
+    static constexpr UINT k_shadowMatMaxDraws = k_matMaxDraws / 2;
+    const ShadowMat& shadowMaterial(ID3D12GraphicsCommandList* cl, const HE::UUID& id, ContentManager* cm)
+    {
+        const auto [it, fresh] = m_shadowMats.try_emplace(id);
+        ShadowMat& s = it->second;
+        UINT& cur = m_matSrvCursor[frameIndex];
+        if (!fresh || !m_matReady || !cm || cur >= k_shadowMatMaxDraws) return s;
+        uint64_t hash = 0; std::string frag, vert;
+        if (!m_matShaderLib.resolveGBufferShaders(*cm, id, hash, frag, vert)) return s;
+        const std::string depth = HE::MaterialShaderLibrary::maskedDepthFragment(frag);
+        if (depth.empty()) return s;
+        s.pso = GetOrBuildMaterialPSO(hash, depth, vert, nullptr, false, false, /*gbuffer=*/true, /*instanced=*/true, /*shadow=*/true);
+        if (!s.pso) return s;
+
+        const uint32_t arrays = HE::matGlslTextureArrayMask(frag);
+        ID3D12Resource* heTexP[HE::kMatMaxGraphTextures];
+        graphTextureSlots(cl, id, cm, arrays, heTexP);
+        int slot = -1;
+        ID3D12Resource* heTex0 = nullptr;
+        if (resolveMaterialAlbedo(cl, id, cm, slot))
+            if (const auto t = m_materialTexCache.find(id); t != m_materialTexCache.end()) heTex0 = t->second.tex.Get();
+        s.textured = heTex0 != nullptr;
+        // After the textures: their loads may have moved the asset.
+        if (const MaterialAsset* ma = cm->getMaterial(id); ma && !ma->shaderParamData.empty())
+            std::memcpy(s.params, ma->shaderParamData.data(),
+                        std::min(ma->shaderParamData.size(), size_t(HE::kMatParamFloats)) * sizeof(float));
+        s.blk = (frameIndex * k_matMaxDraws + cur++) * k_matSrvPerDraw;
+        device->CopyDescriptorsSimple(k_matSrvPerDraw, matSrvCpu(s.blk), matSrvStagingCpu(0), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        if (heTex0) srvForTexture(heTex0, matSrvCpu(s.blk + HE::d3d12mat::kSlotTex0), false, m_textureMinLod);
+        for (UINT k = 0; k < HE::kMatMaxGraphTextures; ++k)
+            if (heTexP[k]) srvForTexture(heTexP[k], matSrvCpu(s.blk + HE::d3d12mat::kSlotTexP0 + k), (arrays >> k) & 1u, m_textureMinLod);
+        return s;
+    }
+    // One masked part of a caster run, drawn at `clip`. The material root signature, heap and lighting are bound.
+    void drawMaskedDepth(ID3D12GraphicsCommandList* cl, const ShadowMat& s, const std::vector<float>& paramOverride,
+                         const glm::mat4& clip, const InstanceRun& run, UINT indexCount, UINT startIndex)
+    {
+        UINT& cur = m_matDrawCursor[frameIndex];
+        InstSlice sl;
+        if (cur >= k_shadowMatMaxDraws) { noteDrawRingFull(); return; }
+        if (!allocInstances(frameIndex, run.size(), sl)) return;   // the arena says so itself
+        const UINT64 at = static_cast<UINT64>(cur++) * k_matSlot;
+        struct { glm::mat4 mvp, model; glm::vec4 color, flags, pbr; } u{   // the scene draws' U block
+            clip, glm::mat4(1.0f), glm::vec4(1.0f), glm::vec4(s.textured ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f), glm::vec4(0.0f, 0.5f, 1.0f, 0.0f) };
+        static_assert(sizeof(u) == 176, "material U block must be std140 176 B");
+        std::memcpy(m_matObjPtr[frameIndex] + at, &u, sizeof(u));
+        std::memcpy(m_matParamPtr[frameIndex] + at, s.params, sizeof(s.params));
+        if (!paramOverride.empty())
+            std::memcpy(m_matParamPtr[frameIndex] + at, paramOverride.data(), std::min(paramOverride.size() * sizeof(float), sizeof(s.params)));
+        RenderSorter::copyInstanceModels(sl.cpu + sizeof(glm::mat4), k_instStride, run);
+        const D3D12_VERTEX_BUFFER_VIEW ivb{ sl.gpu, run.size() * k_instStride, k_instStride };
+        const D3D12_GPU_VIRTUAL_ADDRESS parVA = m_matParamRing[frameIndex]->GetGPUVirtualAddress() + at;
+        cl->SetPipelineState(s.pso);
+        cl->SetGraphicsRootDescriptorTable(HE::d3d12mat::kRootSrvTable, matSrvGpu(s.blk));
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootObjectCB, m_matObjRing[frameIndex]->GetGPUVirtualAddress() + at);
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCB, parVA);
+        cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootParamsCBVS, parVA);
+        cl->IASetVertexBuffers(1, 1, &ivb);
+        cl->DrawIndexedInstanced(indexCount, run.size(), startIndex, 0, 0);
+        ++statDraws; statTris += (indexCount / 3) * run.size();
+    }
 
     // The tile landscape's variant of a material (Thema 326): the landscape's vertex stage (the grid from SV_VertexID, heights
     // from the tile atlas) with the material's fragment, its layer weights read from the tile weight pages, against
@@ -12395,7 +12476,7 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
                                                               const std::string& vertBody,
                                                               const MaterialShaderVariant* precompiled,
                                                               bool hdr, bool transparent, bool gbuffer,
-                                                              bool instanced)
+                                                              bool instanced, bool shadow)
 {
     // Cache key mixes the shader hash with the render-target + blend variant so LDR (RGBA8) /
     // HDR (RGBA16F) / opaque / transparent PSOs never collide (same constants as Vulkan A4).
@@ -12411,6 +12492,9 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     if (m_tessSupported)
         if (auto it = m_tessDispByKey.find(hash); it != m_tessDispByKey.end()) disp = &it->second;
     if (gbuffer) { precompiled = nullptr; transparent = false; hash ^= 0x6742756666657231ULL; }
+    // `shadow`: `frag` is that tail cut off behind its mask (maskedDepthFragment), drawn into a
+    // shadow map: no colour target, depthPSO's bias. Another text, so its own keys as well.
+    if (shadow) hash ^= 0x5348414457504153ULL;
     // `instanced` (Thema 182, 2f): the twin with the material's instanced vertex
     // (customVertexInstanced / standardVertexInstanced) that draws a GeometryPass
     // batch in ONE call, the model per instance at TEXCOORD4..7 from the instance
@@ -12607,7 +12691,14 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets      = 1;
     pd.RTVFormats[0]         = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (gbuffer)
+    if (shadow)
+    {
+        pd.NumRenderTargets = 0;
+        pd.RTVFormats[0]    = DXGI_FORMAT_UNKNOWN;
+        pd.RasterizerState.DepthBias            = 4;      // as depthPSO
+        pd.RasterizerState.SlopeScaledDepthBias = 2.0f;
+    }
+    else if (gbuffer)
     {
         // The G-buffer MRTs (k_gbFormats). The tail's fourth output (oGB3 =
         // SV_Target3, Metal's depth copy) has no target here and is discarded;
@@ -12678,7 +12769,9 @@ ID3D12PipelineState* D3D12RendererImpl::GetOrBuildMaterialPSO(uint64_t hash, con
         HE_LOG_INFO(RHI, "%s", "D3D12Renderer: built a tessellated material PSO (Displacement pin)");
     }
     if (instanced)
-        HE_LOG_INFO(RHI, "%s", gbuffer
+        HE_LOG_INFO(RHI, "%s", shadow
+            ? "D3D12Renderer: built a masked shadow material PSO"
+            : gbuffer
             ? "D3D12Renderer: built an INSTANCED G-buffer material twin (one draw per batch)"
             : "D3D12Renderer: built an INSTANCED material twin (one draw per batch)");
     return m_materialPSOs.emplace(key, pso12).first->second.Get();
@@ -14142,6 +14235,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
     p.m_extractor.setShadowSettings(p.shadowSettings.distance, p.shadowSettings.cascadeCount,
                                     p.shadowSettings.splitLambda, p.shadowSize);
     p.m_extractor.setContentManager(m_contentManager);
+    p.m_extractor.setMaskedShadowsCapable(D3D12RendererImpl::maskedShadowsOn());
     p.m_extractor.extract(*m_world, p.m_renderWorld,
                           static_cast<float>(width) / static_cast<float>(height),
                           &m_editorCamera);
@@ -14748,6 +14842,25 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
             p.m_frameCull.prepareShadowViews(p.m_culler, p.m_renderWorld, p.m_extractor.fullExtractCount(),
                                              p.shadowViews.data(), static_cast<size_t>(cascades + nLocal),
                                              "D3D12ShadowViews");
+            // What the mesh draws of a layer rely on, bound again after draws with a root signature of their own: the same
+            // calls as before the graph ran.
+            auto restoreRoots = [&]
+            {
+                cl->SetGraphicsRootSignature(p.rootSig.Get());
+                p.bindClusterRoots(cl);
+                cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cl->SetGraphicsRootConstantBufferView(1, p.perFrameCB[p.frameIndex]->GetGPUVirtualAddress());
+                if (p.sceneSrvHeap)
+                {
+                    ID3D12DescriptorHeap* backHeaps[] = { p.sceneSrvHeap.Get() };
+                    cl->SetDescriptorHeaps(1, backHeaps);
+                    cl->SetGraphicsRootDescriptorTable(5, p.sceneSrvGpu(ssrFwdSlot));
+                }
+                cl->SetPipelineState(p.depthPSO.Get());
+            };
+            p.m_shadowMats.clear();
+            struct MaskedDraw { const RenderSorter::DepthBatch* batch; const GpuMesh* mesh; const D3D12RendererImpl::ShadowMat* mat; UINT count, start; };
+            std::vector<MaskedDraw> maskedDraws;   // of one layer, after its solid ones: one switch of the root signature
             auto renderDepthLayer = [&](D3D12_CPU_DESCRIPTOR_HANDLE sdsv, int size,
                                         const ShadowViewCpu& view, const glm::mat4& clip)
             {
@@ -14765,45 +14878,79 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     cl->IASetVertexBuffers(0, 1, &m.vbv);
                     cl->IASetIndexBuffer(&m.ibv);
                     const InstanceRun run = view.batches.run(b);
-                    // Root parameter 4 of rootSig = the t3 instance SRV.
-                    if (p.drawDepthInstanced(cl, p.frameIndex, p.depthPSOInstanced.Get(), p.depthPSO.Get(),
-                            4, m.indexCount, 0, run,
-                            [&](const glm::mat4& model, glm::mat4* pair) {
-                                pair[0] = clip * model;
-                                pair[1] = model;
-                            }))
+                    auto drawSolid = [&](UINT indexCount, UINT startIndex)
                     {
-                        ++p.statDraws; p.statTris += (m.indexCount / 3) * b.count;
-                        static bool loggedOnce = false; // the runtime witness on Windows
-                        if (!loggedOnce)
+                        // Root parameter 4 of rootSig = the t3 instance SRV.
+                        if (p.drawDepthInstanced(cl, p.frameIndex, p.depthPSOInstanced.Get(), p.depthPSO.Get(),
+                                4, indexCount, startIndex, run,
+                                [&](const glm::mat4& model, glm::mat4* pair) {
+                                    pair[0] = clip * model;
+                                    pair[1] = model;
+                                }))
                         {
-                            loggedOnce = true;
-                            HE_LOG_INFO(RHI, "D3D12Renderer: shadow pass instanced (first run: %u casters)",
-                                        b.count);
+                            ++p.statDraws; p.statTris += (indexCount / 3) * b.count;
+                            static bool loggedOnce = false; // the runtime witness on Windows
+                            if (!loggedOnce)
+                            {
+                                loggedOnce = true;
+                                HE_LOG_INFO(RHI, "D3D12Renderer: shadow pass instanced (first run: %u casters)",
+                                            b.count);
+                            }
+                            return;
                         }
-                        continue;
-                    }
-                    bool ringFull = false;
-                    run.forEach([&](const glm::mat4& model)
+                        bool ringFull = false;
+                        run.forEach([&](const glm::mat4& model)
+                        {
+                            if (ringFull) return;
+                            if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); ringFull = true; return; }
+                            PerObjectCB o{};
+                            o.mvp = clip * model; o.model = model;
+                            if (ringPtr)
+                                std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
+                            cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
+                            cl->DrawIndexedInstanced(indexCount, 1, startIndex, 0, 0);
+                            ++p.statDraws; p.statTris += indexCount / 3;
+                            ++drawIdx;
+                        });
+                    };
+                    const ShadowCaster* caster = mesh && b.shadowCaster >= 0
+                        ? &p.m_renderWorld.shadowCasters[static_cast<size_t>(b.shadowCaster)] : nullptr;
+                    if (!caster || caster->parts.empty()) { drawSolid(m.indexCount, 0); continue; }
+                    for (const ShadowCaster::Part& part : caster->parts)
                     {
-                        if (ringFull) return;
-                        if (drawIdx >= k_maxDraws) { p.noteDrawRingFull(); ringFull = true; return; }
-                        PerObjectCB o{};
-                        o.mvp = clip * model; o.model = model;
-                        if (ringPtr)
-                            std::memcpy(ringPtr + static_cast<size_t>(drawIdx) * k_cbSlot, &o, sizeof(o));
-                        cl->SetGraphicsRootConstantBufferView(0, ringBase + static_cast<UINT64>(drawIdx) * k_cbSlot);
-                        cl->DrawIndexedInstanced(m.indexCount, 1, 0, 0, 0);
-                        ++p.statDraws; p.statTris += m.indexCount / 3;
-                        ++drawIdx;
-                    });
+                        const UINT start = std::min(part.indexOffset, m.indexCount);
+                        const UINT count = part.indexCount ? std::min(part.indexCount, m.indexCount - start) : m.indexCount;
+                        if (!count) continue;
+                        const D3D12RendererImpl::ShadowMat* mat = part.maskedMaterialId == HE::UUID{} ? nullptr
+                            : &p.shadowMaterial(cl, part.maskedMaterialId, m_contentManager);
+                        if (mat && mat->pso) maskedDraws.push_back({ &b, mesh, mat, count, start });
+                        else                 drawSolid(count, start);
+                    }
+                }
+                if (!maskedDraws.empty())
+                {
+                    ID3D12DescriptorHeap* mheaps[] = { p.m_matSrvHeap.Get() };
+                    cl->SetDescriptorHeaps(1, mheaps);
+                    cl->SetGraphicsRootSignature(p.m_matRootSig.Get());
+                    const D3D12_GPU_VIRTUAL_ADDRESS lightVA = p.m_matLightCB[p.frameIndex]->GetGPUVirtualAddress();
+                    cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCB, lightVA);
+                    cl->SetGraphicsRootConstantBufferView(HE::d3d12mat::kRootLightCBVS, lightVA);
+                    static const std::vector<float> kNoOverride;
+                    for (const MaskedDraw& d : maskedDraws)
+                    {
+                        cl->IASetVertexBuffers(0, 1, &d.mesh->vbv);
+                        cl->IASetIndexBuffer(&d.mesh->ibv);
+                        p.drawMaskedDepth(cl, *d.mat, p.m_renderWorld.shadowCasters[static_cast<size_t>(d.batch->shadowCaster)].paramOverride,
+                                          clip, view.batches.run(*d.batch), d.count, d.start);
+                    }
+                    maskedDraws.clear();
+                    restoreRoots();
                 }
                 // The tile landscape's ground casts into the same layer (Thema 326). Written on the Mac and NOT RUN there: on by
                 // default on Windows (HE::landscapeD3dPassesOn), HE_LANDSCAPE_D3D_PASSES=0 takes it out. `landscape_gpu_check
                 // --only d3d12` judges it with the line "the ground casts (fixed blend)" (Windows handoff, section 8). The provider culls for this layer's matrix (D3D clip, depth 0..1)
                 // and hands over the tiles that arrived, which are uploaded whether or not the ground is drawn. The landscape sets
-                // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards:
-                // the same calls as before the graph ran.
+                // its own root signature, heap and pipeline, so what the layers' mesh draws rely on is bound again afterwards.
                 if (HE::landscapeD3dPassesOn() && m_landscapeProvider && !p.landscapeFailed && p.landscape.ready())
                 {
                     HE::LandscapeRenderFrame lf;
@@ -14812,17 +14959,7 @@ void D3D12Renderer::DrawScene(void* cmdListPtr, int width, int height)
                     {
                         p.landscape.upload(cl, lf);
                         if (HE::landscapePassesOn()) p.landscape.drawDepth(cl, lf, clip);
-                        cl->SetGraphicsRootSignature(p.rootSig.Get());
-                        p.bindClusterRoots(cl);
-                        cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                        cl->SetGraphicsRootConstantBufferView(1, p.perFrameCB[p.frameIndex]->GetGPUVirtualAddress());
-                        if (p.sceneSrvHeap)
-                        {
-                            ID3D12DescriptorHeap* backHeaps[] = { p.sceneSrvHeap.Get() };
-                            cl->SetDescriptorHeaps(1, backHeaps);
-                            cl->SetGraphicsRootDescriptorTable(5, p.sceneSrvGpu(ssrFwdSlot));
-                        }
-                        cl->SetPipelineState(p.depthPSO.Get());
+                        restoreRoots();
                     }
                 }
             };

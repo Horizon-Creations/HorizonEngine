@@ -324,7 +324,7 @@ std::vector<HE::UUID> collectAssetRefsWhere(HorizonWorld& world, Keep keep)
         add(c.snowSound);
         add(c.stormSound);
     }
-    for (auto [e, c] : reg.view<LODComponent>().each())             if (keep(e)) for (const auto& lvl : c.levels) add(lvl.meshId);
+    for (auto [e, c] : reg.view<LODComponent>().each())             if (keep(e)) for (const auto& lvl : c.levels) { add(lvl.meshId); add(lvl.shadowMeshId); }
     for (auto [e, c] : reg.view<AnimatorStateMachineComponent>().each()) if (keep(e)) add(c.stateMachineAssetId);
 
     return out;

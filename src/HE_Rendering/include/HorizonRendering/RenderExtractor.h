@@ -380,6 +380,8 @@ public:
     // ParticleGraph, GL and Metal). A backend that never calls this (default false) gets every
     // particle as a billboard RenderObject instead, which its mesh path already draws.
     void setParticleSpritesCapable(bool capable) { m_particleSpritesCapable = capable; }
+    // The backend's shadow pass cuts the holes of Masked materials (ShadowCaster::Part); without it they cast solid.
+    void setMaskedShadowsCapable(bool capable) { m_maskedShadowsCapable = capable; }
 
 private:
     bool m_cookStatic = false;
@@ -413,6 +415,7 @@ private:
     float     m_shadowDistance = 250.0f;
     bool      m_fogCapable     = false; // setVolumetricFogCapable
     bool      m_particleSpritesCapable = false; // setParticleSpritesCapable
+    bool      m_maskedShadowsCapable   = false; // setMaskedShadowsCapable
     int       m_cascadeCount   = 3;
     float     m_splitLambda    = 0.5f;
     int       m_shadowMapRes   = HE::kShadowMapResolution;

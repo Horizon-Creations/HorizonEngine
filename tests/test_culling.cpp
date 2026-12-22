@@ -472,6 +472,90 @@ TEST_CASE("RenderExtractor: a LOD level with a material of its own draws with it
 	}
 }
 
+TEST_CASE("RenderExtractor: a LOD level's shadow mesh and Masked materials end up in RenderObject::shadowCaster")
+{
+	ContentManager cm;
+	MaterialAsset ma; ma.type = HE::AssetType::Material; ma.name = "bark";
+	const HE::UUID bark = cm.registerMaterial(ma);
+	ma.name = "leaves"; ma.blendMode = 1; const HE::UUID leaves = cm.registerMaterial(ma);
+	auto mesh = [&](const char* name, bool tree) {
+		StaticMeshAsset m; m.type = HE::AssetType::StaticMesh; m.name = name;
+		m.indices = { 0, 1, 2, 3, 4, 5, 6, 7, 8 };
+		if (tree)
+		{
+			MeshSection a, b, c;   // two solid neighbours (merged), then the leaves
+			a.indexCount = b.indexCount = c.indexCount = 3; b.indexOffset = 3; c.indexOffset = 6;
+			a.materialId = b.materialId = bark; c.materialId = leaves;
+			m.sections = { a, b, c };
+		}
+		m.boundsMin[0] = m.boundsMin[1] = m.boundsMin[2] = -1.0f;
+		m.boundsMax[0] = m.boundsMax[1] = m.boundsMax[2] =  1.0f;
+		return cm.registerStaticMesh(m);
+	};
+	const HE::UUID full = mesh("full", true), small = mesh("small", true), block = mesh("block", false);
+	HorizonWorld world;
+	auto& reg = world.registry();
+	auto add = [&](const HE::UUID& id) {
+		auto e = world.createEntity("e");
+		reg.emplace<TransformComponent>(e, TransformComponent{ .position = glm::vec3(0.f) });
+		MeshComponent mc; mc.meshAssetId = id;
+		reg.emplace<MeshComponent>(e, mc);
+		return e;
+	};
+	add(block);
+	add(full);
+	for (int i = 0; i < 2; ++i)   // two of them: they share one caster
+	{
+		LODComponent lod;
+		lod.levels = { { full, 10.f, {}, small }, { small, 1e9f } };
+		reg.emplace<LODComponent>(add(full), lod);
+	}
+	LODComponent solid;   // a stand-in without holes works on every backend
+	solid.levels = { { full, 10.f, {}, block }, { small, 1e9f } };
+	reg.emplace<LODComponent>(add(full), solid);
+	LODSystem::update(world, glm::vec3(0.f));
+
+	for (const bool capable : { false, true })
+	{
+		CAPTURE(capable);
+		RenderExtractor ex; ex.setContentManager(&cm); ex.setMaskedShadowsCapable(capable);
+		RenderWorld rw;
+		ex.extract(world, rw, 1.0f);
+		REQUIRE(rw.objects.size() == 5);
+		int blocks = 0, fulls = 0, trees = 0, solids = 0;
+		int32_t shared = -1;
+		for (const RenderObject& o : rw.objects)
+		{
+			if (o.meshAssetId == block) { ++blocks; CHECK(o.shadowCaster == -1); continue; }
+			REQUIRE(o.meshAssetId == full);   // what is drawn stays what it was
+			if (rw.shadowMeshOf(o) == full)
+			{
+				++fulls;
+				CHECK((o.shadowCaster >= 0) == capable);   // holes only where the backend can cut them
+				continue;
+			}
+			REQUIRE(o.shadowCaster >= 0);
+			if (rw.shadowMeshOf(o) == block)
+			{
+				++solids;
+				CHECK(rw.shadowCasters[static_cast<size_t>(o.shadowCaster)].parts.empty());
+				continue;
+			}
+			++trees;
+			CHECK(rw.shadowMeshOf(o) == small);
+			if (shared >= 0) CHECK(o.shadowCaster == shared);
+			shared = o.shadowCaster;
+			const ShadowCaster& c = rw.shadowCasters[static_cast<size_t>(o.shadowCaster)];
+			REQUIRE(c.parts.size() == 2);
+			CHECK(c.parts[0] == ShadowCaster::Part{ 0, 6, {} });
+			CHECK(c.parts[1] == ShadowCaster::Part{ 6, 3, leaves });
+		}
+		CHECK(blocks == 1); CHECK(solids == 1);
+		CHECK(fulls == (capable ? 1 : 3));   // without the mask a stand-in with holes is not used
+		CHECK(trees == (capable ? 2 : 0));
+	}
+}
+
 TEST_CASE("RenderExtractor: the wide mesh walk gives every object the fields the entity's components say, in view order")
 {
 	// 6000 entities = three blocks of the wide walk. Mixed on purpose: single-section meshes (bounds
