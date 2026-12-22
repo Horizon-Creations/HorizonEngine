@@ -1983,6 +1983,21 @@ TEST_CASE("interruption only moves up in priority, so two held conditions still 
     CHECK(m.where() == "B");
 }
 
+TEST_CASE("interruption Current does not restart the state already being entered")
+{
+    // A -> B twice (an OR), the higher one turning true while the lower one fades.
+    Machine m({ link("A", "B", { on("a") }, 0.4f),
+                cutBy(link("A", "B", { on("b") }, 0.4f), Interrupt::Current) },
+              true, makeConstantClip({2.0f, 0.0f, 0.0f}),
+              withNotifies(makeConstantClip({0.0f, 4.0f, 0.0f}), { { "B_start", 0.0f, 0.0f } }));
+    m.set("b");
+    m.tick(0.25f);
+    m.set("a");
+    m.ticks(3, 0.25f);
+    CHECK(m.where() == "B");
+    CHECK(countOf(m.q, "B_start") == 1);
+}
+
 TEST_CASE("interruption Next: the destination's transitions cut in, the source's do not")
 {
     Machine m({ link("A", "C", { on("c") }), cutBy(link("A", "B", { on("b") }), Interrupt::Next),
@@ -2095,6 +2110,27 @@ TEST_CASE("notifies through an interruption: nothing repeats, the cut-off playhe
     };
     SUBCASE("Current") { run(Interrupt::Current, "c"); }
     SUBCASE("Next")    { run(Interrupt::Next, "d"); }
+
+    // Above the cut fade is short, so the new one is past half at once and the
+    // old side could not have fired anyway. With a long one it still would be
+    // the dominant side — if it were a playhead and not a frozen pose.
+    const auto silent = [](Interrupt how, const char* from) {
+        Machine m({ link("A", "C", { on("c") }),
+                    cutBy(link("A", "B", { on("b") }, 0.4f), how),
+                    link("B", "C", { on("d") }) },
+                  true,
+                  withNotifies(makeConstantClip({2.0f, 0.0f, 0.0f}), { { "A_late", 0.6f, 0.0f } }),
+                  withNotifies(makeConstantClip({0.0f, 4.0f, 0.0f}), { { "B_late", 0.6f, 0.0f } }));
+        m.set("b");
+        m.tick(0.25f);
+        m.set(from);
+        m.tick(0.25f);                     // A and B at 0.5, cut
+        m.tick(0.25f);                     // alpha 0.25: the old side's frame
+        CHECK(countOf(m.q, "A_late") == 0);
+        CHECK(countOf(m.q, "B_late") == 0);
+    };
+    SUBCASE("Current, long cut") { silent(Interrupt::Current, "c"); }
+    SUBCASE("Next, long cut")    { silent(Interrupt::Next, "d"); }
 }
 
 TEST_CASE("root motion goes on through an interruption and fades out with the frozen pose")
@@ -2116,6 +2152,9 @@ TEST_CASE("root motion goes on through an interruption and fades out with the fr
     CHECK(step() == doctest::Approx(0.1875f));   // alpha 0.25
     m.set("c");
     CHECK(step() == doctest::Approx(0.125f));    // alpha 0.5, then cut at 0.5 units/s
+    m.sm().playbackSpeed = 0.0f;                 // a hit-stop: nothing slides on
+    CHECK(step() == doctest::Approx(0.0f));
+    m.sm().playbackSpeed = 1.0f;
     CHECK(step() == doctest::Approx(0.09375f));  // that speed, at alpha 0.25 into C
     CHECK(step() == doctest::Approx(0.0625f));
     CHECK(step() == doctest::Approx(0.03125f));

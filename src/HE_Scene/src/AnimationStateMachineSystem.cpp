@@ -193,8 +193,9 @@ bool exitReached(float exitTime, const ExitClock& c)
 
 // The transition to take out of `source`, or nullptr. Any State transitions are
 // asked first, then the state's own, each group in array order; the first that
-// holds wins. `heading` is the state the machine is in or fading to, which an Any
-// State transition never re-enters. `running` is the crossfade being cut into
+// holds wins. `heading` is the state the machine is in or fading to: an Any State
+// transition never re-enters it, and nothing but the destination's own (`next`)
+// restarts a fade on its way there. `running` is the crossfade being cut into
 // (nullptr outside one) and ends the group it stands in: only what ranks above it
 // may interrupt, or two conditions that stay true would swap places forever.
 // `next` = `source` is the state being entered, whose transitions the running
@@ -214,7 +215,7 @@ const HE::AnimationTransition* pickTransition(const AnimatorStateMachineComponen
                 if (next) break;
                 return nullptr;
             }
-            if (any && t.toState == heading) continue;
+            if (t.toState == heading && (any || (running && !next))) continue;
             if (t.hasExitTime && !exitReached(t.exitTime, clock)) continue;
             if (evalTransition(sm, t)) return &t;
         }
@@ -432,7 +433,8 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
         {
             // No playhead, so no notifies — but the character keeps the speed it
             // had when it was cut off, and loses it with the frozen pose's weight.
-            deltaOut = { sm.frozenMotion->translation * dt, sm.frozenMotion->yawDegrees * dt };
+            const float played = dt * sm.playbackSpeed;
+            deltaOut = { sm.frozenMotion->translation * played, sm.frozenMotion->yawDegrees * played };
             haveOut  = true;
         }
 
@@ -535,8 +537,8 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
                 // Before the layers, which go on top of whatever comes next.
                 sm.frozenPose = blended;
                 sm.frozenMotion.reset();
-                if ((haveOut || haveIn) && dt > 0.0f)
-                    sm.frozenMotion = { mixed.translation / dt, mixed.yawDegrees / dt };
+                if (const float played = dt * sm.playbackSpeed; (haveOut || haveIn) && played != 0.0f)
+                    sm.frozenMotion = { mixed.translation / played, mixed.yawDegrees / played };
                 beginTransition(e, sm, *cut);
                 sm.outgoingFrozen = true;
             }

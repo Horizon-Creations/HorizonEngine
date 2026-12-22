@@ -15,13 +15,15 @@ es gebaut ist (und wo es davon abweicht, siehe „Decisions taken").
   die Maschine ist oder zu dem sie gerade blendet.
 - **Unterbrechung** (`interruption` am laufenden Übergang): `None` wie bisher; `Current` = Übergänge
   des Quell-States, `Next` = die des Ziels, Any State in beiden Fällen. Es unterbricht nur, was in der
-  Reihenfolge **vor** dem laufenden steht (bei `Next` zählen alle Übergänge des Ziels).
+  Reihenfolge **vor** dem laufenden steht (bei `Next` zählen alle Übergänge des Ziels). Ein Fade wird
+  nicht neu gestartet: nur das Ziel selbst (`Next`) darf wieder auf den angesteuerten State zeigen.
 - **Ablauf:** Frame N rechnet die alte Überblendung zu Ende, ab N+1 ist die Ausgangsseite die
   eingefrorene Pose (`frozenPose`), das Ziel beginnt bei 0. `currentStateName` ist die Quelle des
   genommenen Übergangs (`Current`: A, `Next`: B). Exit Time gegen einen eingefrorenen Playhead ist zu.
 - **Notifies:** abgeschnittene Playheads feuern nichts mehr, der neue wird frisch geprimed. Die
   Dominanzregel ist unverändert (Frame-0-Notify nur, wenn schon der erste Fade-Frame α ≥ 0,5 hat).
-- **Root Motion:** das Tempo des letzten Frames läuft als Ausgangsseite weiter und blendet mit aus.
+- **Root Motion:** das Tempo des letzten Frames läuft als Ausgangsseite weiter (auf der Uhr des Fades,
+  `dt * playbackSpeed`) und blendet mit aus.
 - **JSON:** vier neue Schlüssel (`fromAnyState`, `hasExitTime`, `exitTime`, `interruption` 0/1/2);
   fehlen sie, verhält sich der Übergang wie vorher.
 
@@ -34,8 +36,8 @@ es gebaut ist (und wo es davon abweicht, siehe „Decisions taken").
   `beginTransition` :225, Unterbrechung am Ende des `inTransition`-Blocks `if (cut)` :532);
   `AnimatorStateMachineGraph.h:95-122` + `.cpp`; `AnimatorStateMachineComponent.h` (Laufzeitzustand,
   nicht gespeichert); `McpToolsAnimator.cpp` (Tot-Meldungen kennen die neuen Felder).
-- **Verified (Windows, MSVC):** Release: `test_animationsystem` 64/64 (14 neue Fälle), dazu
-  `animator_state_machine_graph`, `animation_notify`, `root_motion`, `mcp_tools_animator`,
+- **Verified (Windows, MSVC):** Release **und** Debug: `test_animationsystem` 65/65 (16 neue Fälle),
+  dazu `animator_state_machine_graph`, `animation_notify`, `root_motion`, `mcp_tools_animator`,
   `collab_docsync`, `scene_serializer`, `animator_host`, `blend_space` grün.
 - **Not verified:** macOS/Linux und CI; Kosten nicht gemessen (die Prüfschleife läuft jetzt zweimal über
   die Übergänge: Any, dann State); Root Motion im CharacterController-Modus und Unterbrechung mit
@@ -49,6 +51,9 @@ es gebaut ist (und wo es davon abweicht, siehe „Decisions taken").
   - Root Motion hält das Tempo (Plan §4.4: neutrales Delta): das wäre ein Sprung auf fast 0.
   - `exitTime == 1` auf einem Loop bleibt ab Ende der ersten Runde offen (Plan §4.2: jede Runde).
   - `canTransitionToSelf` (Plan §3.3) weggelassen; niemand hat danach gefragt.
+- **Collab-Schlüssel (unverändert, aber jetzt öfter mehrdeutig):** er hasht nur from/to/param. „A→B
+  [a]" mit und ohne Exit Time haben denselben Schlüssel, ebenso ein Any-Übergang mit übrig gebliebenem
+  `fromState` und der eigene Übergang dieses States. Lösung: Transition-Ids (Plan D9).
 - **Pending:** Editor/MCP/Skript-API (Plan §8.4): die neuen Felder einstellen, Any-Knoten, `fromAnyState`
   in der MCP-Ausgabe; Ids statt Namen (D8/D9); Reste aus Schritt 2 (Typ-Auswahl, `resetTrigger`).
 - **Traps:** Die Frame-0-Notify eines eingehenden Clips feuert bei kleinem `dt` nie, ein Test „feuert

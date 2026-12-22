@@ -95,7 +95,8 @@ struct AnimatorStateMachineComponent
     int         activeTransition = -1;
     // Set by an interruption. The outgoing side of the crossfade is then not a
     // playhead any more but frozenPose, the pose that was showing when it was cut
-    // off; frozenMotion is the root motion per second it had, empty for none.
+    // off; frozenMotion is the root motion it had per second of playback (dt *
+    // playbackSpeed, the clock the fade runs on), empty for none.
     // frozenPose keeps its capacity from one interruption to the next.
     bool                                outgoingFrozen = false;
     std::vector<JointTRS>               frozenPose;
