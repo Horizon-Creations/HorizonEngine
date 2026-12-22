@@ -37,20 +37,24 @@ The probes' diffuse bounce is untouched on every backend: it would change the li
 - Shadow rays at a hit see Masked cards as solid, like the primary ray-traced shadows.
 - Not in reflections, as before: foliage clusters (grass), skinned meshes, objects with `castsShadow` off.
 - The tile landscape is one mean colour without an auto landscape material: its hit has no mesh UV.
+- The software kernels' rays are shorter (`giReflMaxDistance`), so far treetops fade into the sky there, as before.
 - D3D11 keeps its reflections switched off (the 22 ms of Thema 191 step 4). `HE_D3D11_GI_REFL=1` turns them on for a witness.
 
 ## Measured
 
-The village (`F:/MedievalVillage`), exported game, RTX 4070, D3D12 with the DXR kernel, 1080p, a 9 x 5 m mirror in view, Low
-quality, two runs each, alternating: `GIRefl` 0.25 / 0.26 ms before, 0.38 / 0.38 ms now; the whole GPU frame 28.9 / 29.5 before, 29.5 / 29.5 now.
-At Medium 0.33 -> 0.48 ms.
+The village (`F:/MedievalVillage`), exported game, RTX 4070, D3D12, 1080p, a 9 x 5 m mirror in view, Low quality, two runs each:
 
-Without ray tracing hardware (`HE_GI_REFL_HW=0`, D3D12, editor viewport 1211 x 641, every mesh loaded, one run each): `GIRefl` facing
-the mirror 16.7 ms before, 17.9 now; beside it 7.3 before, 7.1 now. The exported game with the mirror in view at 1080p goes from 32 ms
-to 88. The kernel is not the reason (see the editor numbers); most likely it is the meshes that were one-metre cubes there before
-(inferred, not isolated in the game). Either way too slow to play: this path walks all ~5000 instances per ray, it has no
-tree over them. The software traversal asks for holes itself; a loop around it that starts again behind each hole doubled
-the pass even where nothing had holes.
+| `GIRefl` | before | now |
+|---|---|---|
+| ray tracing hardware | 0.25 / 0.26 ms | 0.31 / 0.31 ms |
+| software kernel (`HE_GI_REFL_HW=0`) | 32.4 ms (one run) | 36.6 / 37.1 ms |
+
+The whole GPU frame stays at 29.5 ms with the hardware. The software path was too slow for this scene before and still is: it
+walks all ~5000 instances per ray, there is no tree over them. Its traversal asks for holes itself; a loop around it
+that starts again behind each hole doubled the pass even where nothing had holes.
+
+A game packed by an editor without this change has no `MGIT` chunk and keeps its flat colours; one packed by an older state of
+this branch traces its textured roughness at 0.5 (88 ms on the software kernel). Export again before measuring.
 
 ## Handoff
 
@@ -71,4 +75,4 @@ the pass even where nothing had holes.
   `scene_screenshot` over MCP returns black on OpenGL (it did before); use `HE_DUMP_LIVE`.
 - **Next steps:** 1. Diffuse GI: the probes of D3D and Vulkan still bounce white for every graph material; `GiSurfaceTable` has the mean.
   2. Ray-traced sun shadows: let Masked materials through, the table is there. 3. Grass in reflections.
-  4. A tree over the instances for the software kernels (reflections 88 ms in the village without ray tracing hardware).
+  4. A tree over the instances for the software kernels (37 ms in the village without ray tracing hardware).

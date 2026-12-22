@@ -174,7 +174,10 @@ TEST_CASE("A graph material's roughness comes from its graph, live and per objec
 	HE::MaterialGraph g;
 	const auto [out, tex] = texturedGraph(g);
 	REQUIRE(g.connect(tex, 0, out, HE::kMatOutputRoughnessPin));
-	HE::matGiSurfaceOf(HE::matGraphApproxSurface(g), {}, {}, m.gi);
+	HE::MatGiSurface folded;
+	REQUIRE(HE::matGiSurfaceOf(HE::matGraphApproxSurface(g), {}, {}, folded));   // true: the packer writes the chunk
+	REQUIRE(HE::decodeMatGiSurface(HE::encodeMatGiSurface(folded), m.gi));       // the way a packed game gets it
+	CHECK(m.gi.roughnessSlot == HE::MatGiSurface::kPlain);
 	m.roughness = 0.9f;
 	HE::resolveMetallicRoughness(m, {}, metallic, roughness);
 	CHECK(roughness == doctest::Approx(0.9f));
