@@ -14,8 +14,8 @@ public:
               const std::vector<uint8_t>& visible,
               std::vector<uint32_t>&      outSortedIndices);
 
-    // Grouped by mesh only, in object order within a mesh: for a depth-only pass (a shadow
-    // cascade), where the draw order cannot change the depth written and front-to-back buys
+    // Grouped by the mesh that casts the shadow (then by RenderObject::shadowCaster) only, in
+    // object order within a group: for a depth-only pass (a shadow cascade), where the draw order cannot change the depth written and front-to-back buys
     // nothing worth reading every object's transform for (audit lever 4).
     void sortByMesh(const RenderWorld&          world,
                     const std::vector<uint8_t>& visible,
@@ -117,6 +117,7 @@ public:
         uint32_t count = 0;
         uint32_t spanFirst = 0;
         uint32_t spanCount = 0;
+        int32_t  shadowCaster = -1;   // ShadowCasters only: RenderObject::shadowCaster of the whole run
     };
     struct DepthBatchList {
         std::vector<DepthBatch>   batches;
@@ -148,7 +149,8 @@ public:
     // never draws — objects the filter rejects and `skipEntity` (the local
     // light's own mesh; kNoOwnerEntity skips nothing) — and form runs of
     // consecutive equal meshAssetId. Filtering happens BEFORE run-forming, so a
-    // skipped object in the middle of a run does not split it. Only adjacency
+    // skipped object in the middle of a run does not split it. With ShadowCasters the
+    // mesh is the one that casts the shadow, and a run has one shadowCaster. Only adjacency
     // counts: A,B,A stays three runs; merging non-adjacent objects is the
     // sorter's job, not this one's.
     static void batchDepthRuns(const RenderWorld&           world,
@@ -250,7 +252,7 @@ private:
     std::vector<SortKey> m_keys;
     // sortByMesh's scratch: the visible objects, their mesh as a dense id, the open-addressing
     // table that hands the ids out, and the counting sort's buckets.
-    struct MeshSlot { uint64_t hi, lo; uint32_t dense; bool used; };
+    struct MeshSlot { uint64_t hi, lo; int32_t caster; uint32_t dense; bool used; };
     std::vector<uint32_t> m_visible, m_denseOf, m_rankOfDense, m_bucket;
     std::vector<MeshSlot> m_meshTable;
 };

@@ -1201,8 +1201,11 @@ namespace
 		{
 			json levels = json::array();
 			for (const auto& lvl : lod->levels)
+			{
 				levels.push_back({ { "meshId", uuidToJson(lvl.meshId) },
 				                   { "maxDistance", lvl.maxDistance } });
+				if (!(lvl.shadowMeshId == HE::UUID{})) levels.back()["shadowMeshId"] = uuidToJson(lvl.shadowMeshId);
+			}
 			comps["lod"] = { { "levels", std::move(levels) } };
 		}
 		if (auto* fol = registry.try_get<FoliageComponent>(entity))
@@ -2557,6 +2560,7 @@ namespace
 					LODLevel lvl;
 					lvl.meshId      = jsonToUuid(lj.value("meshId", json()));
 					lvl.maxDistance = lj.value("maxDistance", lvl.maxDistance);
+					if (lj.contains("shadowMeshId")) lvl.shadowMeshId = jsonToUuid(lj["shadowMeshId"]);
 					lod.levels.push_back(lvl);
 				}
 			}

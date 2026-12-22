@@ -1592,6 +1592,14 @@ bool MaterialShaderLibrary::resolveGBufferShaders(const ContentManager& cm, cons
     return true;
 }
 
+std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl)
+{
+    static const std::string kDiscard = ") discard;\n";
+    const size_t body = gbufferGlsl.find("void main() {");
+    const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
+    return at == std::string::npos ? std::string() : gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
+}
+
 bool MaterialShaderLibrary::resolveFragment(const ContentManager& cm, const UUID& materialId,
                                             uint64_t& hashOut, std::string& glslOut) const
 {

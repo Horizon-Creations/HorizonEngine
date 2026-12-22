@@ -619,6 +619,15 @@ TEST_CASE("Blend modes: opaque forces alpha 1, masked discards, translucent feed
 	CHECK(msk.glsl.find("discard") != std::string::npos);
 	CHECK(msk.glsl.find("< 0.330000") != std::string::npos); // authored cutoff
 	CHECK(msk.blendMode == 1);
+	// The shadow map's fragment: the mask and nothing behind it.
+	const std::string cut = HE::MaterialShaderLibrary::maskedDepthFragment(msk.glslGBuffer);
+	CHECK(cut.find("< 0.330000) discard;") != std::string::npos);
+	CHECK(cut.size() < msk.glslGBuffer.size());
+	CHECK(HE::MaterialShaderLibrary::maskedDepthFragment(HE::generateFragment(makeG(0.0f)).glslGBuffer).empty());
+	HE::MaterialShaderLibrary lib;
+	const auto& depth = lib.fragment(0x3A5C, cut, HE::MaterialShaderLibrary::Backend::HLSL);
+	CHECK_MESSAGE(depth.ok, depth.log);
+	CHECK(depth.source.find("discard") != std::string::npos);
 
 	const HE::MatShaderGen trn = HE::generateFragment(makeG(2.0f));
 	CHECK(trn.glsl.find("discard") == std::string::npos);
@@ -6925,6 +6934,52 @@ TEST_CASE("D3D12: the deferred resolve and G-buffer PSOs build against their sig
 		const std::string why = drainInfoQueue(w);
 		CHECK_MESSAGE(SUCCEEDED(hr), "G-buffer material PSO failed, hr=", hr, ": ", why);
 		if (!why.empty()) MESSAGE("G-buffer PSO debug-layer notes: ", why);
+	}
+
+	// The shadow map's PSO of a Masked material: the tail cut off behind its mask, the
+	// instanced vertex (model at TEXCOORD4..7), no colour target.
+	{
+		MaterialGraph g;
+		const int out = g.addNode(MatNodeType::Output);
+		g.findNode(out)->p[1] = 1.0f;
+		const int a = g.addNode(MatNodeType::ConstFloat);
+		g.connect(a, 0, out, HE::kMatOutputOpacityPin);
+		const std::string cut = MSL::maskedDepthFragment(HE::generateFragment(g).glslGBuffer);
+		const auto& df = lib.fragment(std::hash<std::string>{}(cut), cut, B::HLSL);
+		REQUIRE_MESSAGE(df.ok, df.log);
+		ComPtr<ID3DBlob> ps = fxcBlob(df.source, "ps_5_0", err);
+		REQUIRE_MESSAGE(ps.Get() != nullptr, "masked depth fragment: ", err);
+		ComPtr<ID3DBlob> vs = fxcBlob(lib.standardVertexInstanced(B::HLSL).source, "vs_5_0", err);
+		REQUIRE_MESSAGE(vs.Get() != nullptr, "instanced vertex: ", err);
+		constexpr auto kInst = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+		static const D3D12_INPUT_ELEMENT_DESC layout[] = {
+			{ "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+			{ "TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+			{ "TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+			{ "TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  64, kInst, 1 },
+			{ "TEXCOORD", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  80, kInst, 1 },
+			{ "TEXCOORD", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 1,  96, kInst, 1 },
+			{ "TEXCOORD", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 112, kInst, 1 },
+		};
+		D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+		pd.pRootSignature        = matRs.Get();
+		pd.VS                    = { vs->GetBufferPointer(), vs->GetBufferSize() };
+		pd.PS                    = { ps->GetBufferPointer(), ps->GetBufferSize() };
+		pd.InputLayout           = { layout, 7 };
+		pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+		pd.DSVFormat             = DXGI_FORMAT_D32_FLOAT;
+		pd.SampleDesc.Count      = 1;
+		pd.SampleMask            = UINT_MAX;
+		pd.RasterizerState.FillMode        = D3D12_FILL_MODE_SOLID;
+		pd.RasterizerState.CullMode        = D3D12_CULL_MODE_NONE;
+		pd.RasterizerState.DepthClipEnable = TRUE;
+		pd.DepthStencilState.DepthEnable    = TRUE;
+		pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+		pd.DepthStencilState.DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
+		ComPtr<ID3D12PipelineState> pso;
+		const HRESULT hr = w.device->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pso));
+		const std::string why = drainInfoQueue(w);
+		CHECK_MESSAGE(SUCCEEDED(hr), "masked shadow PSO failed, hr=", hr, ": ", why);
 	}
 }
 

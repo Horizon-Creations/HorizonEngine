@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cstdlib>
+#include <tuple>
 
 // Sort key: group by mesh asset (minimises GPU state changes), then
 // front-to-back within a group (early-z friendliness). The distance and mesh
@@ -56,36 +57,41 @@ void RenderSorter::sortByMesh(const RenderWorld&          world,
 	m_visible.reserve(total);
 	m_denseOf.reserve(total);
 	size_t cap = 1024;   // power of two, kept under half full
-	m_meshTable.assign(cap, MeshSlot{ 0, 0, 0, false });
-	std::vector<std::pair<uint64_t, uint64_t>> distinct;   // (hi, lo) by dense id
+	m_meshTable.assign(cap, MeshSlot{ 0, 0, -1, 0, false });
+	std::vector<std::tuple<uint64_t, uint64_t, int32_t>> distinct;   // (hi, lo, caster) by dense id
+	auto hashOf = [](uint64_t hi, uint64_t lo, int32_t caster)
+	{
+		return static_cast<size_t>((hi * 0x9E3779B97F4A7C15ull) ^ (lo * 0xC2B2AE3D27D4EB4Full)) + static_cast<size_t>(caster + 1);
+	};
 	for (uint32_t i = 0; i < total; ++i)
 	{
 		if (i < visible.size() && !visible[i])
 			continue;
-		const HE::UUID& id = world.objects[i].meshAssetId;
-		size_t at = static_cast<size_t>((id.hi * 0x9E3779B97F4A7C15ull) ^ (id.lo * 0xC2B2AE3D27D4EB4Full)) & (cap - 1);
-		while (m_meshTable[at].used && !(m_meshTable[at].hi == id.hi && m_meshTable[at].lo == id.lo))
+		const int32_t   caster = world.objects[i].shadowCaster;
+		const HE::UUID& id     = world.shadowMeshOf(world.objects[i]);
+		size_t at = hashOf(id.hi, id.lo, caster) & (cap - 1);
+		while (m_meshTable[at].used && !(m_meshTable[at].hi == id.hi && m_meshTable[at].lo == id.lo && m_meshTable[at].caster == caster))
 			at = (at + 1) & (cap - 1);
 		if (!m_meshTable[at].used)
 		{
-			m_meshTable[at] = MeshSlot{ id.hi, id.lo, static_cast<uint32_t>(distinct.size()), true };
-			distinct.emplace_back(id.hi, id.lo);
+			m_meshTable[at] = MeshSlot{ id.hi, id.lo, caster, static_cast<uint32_t>(distinct.size()), true };
+			distinct.emplace_back(id.hi, id.lo, caster);
 			if (distinct.size() * 2 > cap)
 			{
 				// Grow and re-insert; `at` of the object in hand is looked up again below.
 				cap *= 2;
 				std::vector<MeshSlot> old;
 				old.swap(m_meshTable);
-				m_meshTable.assign(cap, MeshSlot{ 0, 0, 0, false });
+				m_meshTable.assign(cap, MeshSlot{ 0, 0, -1, 0, false });
 				for (const MeshSlot& s : old)
 					if (s.used)
 					{
-						size_t k = static_cast<size_t>((s.hi * 0x9E3779B97F4A7C15ull) ^ (s.lo * 0xC2B2AE3D27D4EB4Full)) & (cap - 1);
+						size_t k = hashOf(s.hi, s.lo, s.caster) & (cap - 1);
 						while (m_meshTable[k].used) k = (k + 1) & (cap - 1);
 						m_meshTable[k] = s;
 					}
-				at = static_cast<size_t>((id.hi * 0x9E3779B97F4A7C15ull) ^ (id.lo * 0xC2B2AE3D27D4EB4Full)) & (cap - 1);
-				while (!(m_meshTable[at].hi == id.hi && m_meshTable[at].lo == id.lo && m_meshTable[at].used))
+				at = hashOf(id.hi, id.lo, caster) & (cap - 1);
+				while (!(m_meshTable[at].hi == id.hi && m_meshTable[at].lo == id.lo && m_meshTable[at].caster == caster && m_meshTable[at].used))
 					at = (at + 1) & (cap - 1);
 			}
 		}
@@ -93,7 +99,7 @@ void RenderSorter::sortByMesh(const RenderWorld&          world,
 		m_denseOf.push_back(m_meshTable[at].dense);
 	}
 
-	// Rank of each distinct mesh in (hi, lo) order.
+	// Rank of each distinct mesh in (hi, lo, caster) order.
 	const uint32_t nMesh = static_cast<uint32_t>(distinct.size());
 	std::vector<uint32_t> order(nMesh);
 	for (uint32_t d = 0; d < nMesh; ++d) order[d] = d;
@@ -164,6 +170,9 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
                                   DepthBatchList&              out)
 {
 	out.clear();
+	const bool shadow   = filter == DepthFilter::ShadowCasters;   // AO and GI draw the visible mesh itself
+	auto       casterOf = [&](const RenderObject& o) { return shadow ? o.shadowCaster : -1; };
+	auto       meshOf   = [&](const RenderObject& o) -> const HE::UUID& { return shadow ? world.shadowMeshOf(o) : o.meshAssetId; };
 	if (out.useSpans)
 	{
 		// The same runs, the instances read in place (DepthBatchList::useSpans): a span per
@@ -179,11 +188,11 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
 			uint32_t done = 0;
 			while (done < total)
 			{
-				const bool extend = !out.batches.empty() && out.batches.back().meshAssetId == obj.meshAssetId
-				                 && out.batches.back().count < HE::kMaxInstancesPerDraw;
+				const bool extend = !out.batches.empty() && out.batches.back().meshAssetId == meshOf(obj)
+				                 && out.batches.back().shadowCaster == casterOf(obj) && out.batches.back().count < HE::kMaxInstancesPerDraw;
 				if (!extend)
-					out.batches.push_back(DepthBatch{ obj.meshAssetId, 0, 0,
-					                                  static_cast<uint32_t>(out.spans.size()), 0 });
+					out.batches.push_back(DepthBatch{ meshOf(obj), 0, 0,
+					                                  static_cast<uint32_t>(out.spans.size()), 0, casterOf(obj) });
 				DepthBatch&    b    = out.batches.back();
 				const uint32_t room = HE::kMaxInstancesPerDraw - b.count;
 				const uint32_t take = std::min(total - done, room);
@@ -228,7 +237,8 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
 		// mesh id, so a change here means a genuinely new mesh. A run holds at most
 		// kMaxInstancesPerDraw: backends fall back to one draw per caster above
 		// their instance ring, so a longer run is cut into several instanced draws.
-		if (!out.batches.empty() && out.batches.back().meshAssetId == obj.meshAssetId)
+		if (!out.batches.empty() && out.batches.back().meshAssetId == meshOf(obj)
+		    && out.batches.back().shadowCaster == casterOf(obj))
 		{
 			DepthBatch& b = out.batches.back();
 			const uint32_t room = b.count < HE::kMaxInstancesPerDraw ? HE::kMaxInstancesPerDraw - b.count : 0u;
@@ -240,7 +250,7 @@ void RenderSorter::batchDepthRuns(const RenderWorld&           world,
 		while (left > 0)
 		{
 			const uint32_t take = left < HE::kMaxInstancesPerDraw ? left : HE::kMaxInstancesPerDraw;
-			out.batches.push_back(DepthBatch{ obj.meshAssetId, static_cast<uint32_t>(pos), take });
+			out.batches.push_back(DepthBatch{ meshOf(obj), static_cast<uint32_t>(pos), take, 0, 0, casterOf(obj) });
 			pos  += take;
 			left -= take;
 		}

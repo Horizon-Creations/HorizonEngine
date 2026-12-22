@@ -364,6 +364,12 @@ class RenderWorld {
 public:
     void clear();
 
+    // The mesh an object casts its shadow with.
+    const HE::UUID& shadowMeshOf(const RenderObject& o) const
+    {
+        return o.shadowCaster < 0 ? o.meshAssetId : shadowCasters[static_cast<size_t>(o.shadowCaster)].meshAssetId;
+    }
+
     // The dominant directional light: the BRIGHTEST directional light in the
     // extracted set — the same light the shadow fit and the fragment loop use.
     //
@@ -521,6 +527,7 @@ public:
     std::vector<SkinnedRenderObject> skinnedObjects;
     // Storage behind RenderObject::instanceBlock (foliage clusters); empty without foliage.
     std::vector<InstanceBlock>       instanceBlocks;
+    std::vector<ShadowCaster>        shadowCasters;   // RenderObject::shadowCaster
     std::vector<LightData>           lights;
     std::vector<DecalData>           decals;
     std::vector<UIRenderObject>      uiObjects;
