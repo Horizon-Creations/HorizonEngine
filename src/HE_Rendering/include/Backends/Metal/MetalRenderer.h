@@ -19,6 +19,8 @@
 #include <HorizonRendering/RenderConstants.h> // HE::kShadowMapResolution
 #include <HorizonRendering/RvtTableMirror.h>
 #include <HorizonRendering/GiBvh.h>
+#include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -816,7 +818,7 @@ private:
 		std::vector<uint32_t>        sorted;
 		RenderSorter                 sorter;
 		RenderSorter::DepthBatchList batches;
-		struct Draw { const GpuMesh* mesh = nullptr; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
+		struct Draw { const GpuMesh* mesh = nullptr; bool own = false /* not the cube that stands in for it */; glm::mat4* mvp = nullptr; void* instBuf = nullptr; size_t instOff = 0; };
 		std::vector<Draw>            draws;
 	};
 	std::vector<ShadowView> m_shadowViews;
@@ -1086,7 +1088,7 @@ private:
 	                                 const MaterialShaderVariant* precompiled = nullptr,
 	                                 bool blend = false, bool gbuffer = false,
 	                                 bool instanced = false, bool* pending = nullptr,
-	                                 bool skinned = false);
+	                                 bool skinned = false, bool shadow = false);   // no colour target: resolveMaskedDepthShaders' fragment, for a shadow map
 	// Resolve a material's custom shader: true + (key,frag) if it has customShaderFragGlsl.
 	bool  ResolveMaterialShader(const HE::UUID& materialId, uint64_t& key, std::string& frag,
 	                            std::string& vertBody);
@@ -1516,11 +1518,17 @@ private:
 	// same order as the instances). The probe and shadow kernels keep the flat colours.
 	struct GiInstMatGpu { int32_t run = 1 << 24; float tint[3] = { 1.0f, 1.0f, 1.0f }; };
 	HE::GiSurfaceTable        m_giSurfaces;
+	HE::GiInstanceTree        m_giInstanceTree;   // behind m_giSwInstanceBuf's instances
+	HE::GiMirrorObjects       m_giMirror;         // plants and figures: only reflection rays see them (hardware path only)
 	std::vector<GiInstMatGpu> m_giInstMats;
 	void*                     m_giTileTex    = nullptr; // id<MTLTexture> (retained)
 	uint32_t                  m_giTileLayers = 0;
 	void AddGiInstMat(const RenderObject& obj, const HE::UUID& meshId, const HE::GiBlasRange& uv);
 	bool UpdateGiTiles();   // the array as large as the table wants it, with what is new; false = none
+	// Binds what a GI trace needs to see the holes in Masked materials to the compute encoder `enc`: the materials at
+	// `buffer`, each instance's run at `buffer` + 1, their tiles at `texture`; for the hardware kernels also the mesh
+	// pointers at `meshBuffer` and the instance -> mesh list behind them.
+	void BindGiHits(void* enc, int buffer, int texture, int meshBuffer);
 	struct GISwInstanceCPU // must match kGISWMSL's GiInst (112 bytes)
 	{
 		glm::mat4 invTransform{1.0f};

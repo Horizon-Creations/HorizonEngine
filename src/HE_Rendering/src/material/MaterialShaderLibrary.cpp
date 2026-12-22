@@ -472,7 +472,10 @@ vec2 heOctEncode(vec3 n) {
 // a Chebyshev visibility test (suppresses leaking through thin occluders).
 // Line-for-line the backends' sampleDDGIIrradiance — any drift here shows up as
 // graph materials disagreeing with built-ins about indirect light.
-vec3 heGIIrradianceAt(vec3 P, vec3 N) {
+// `spec` = the same field along the reflected ray R: rgb = the radiance from there, a = how much of it is open sky (the
+// probes' rays that way hit nothing). See heGIOccludedSky.
+vec3 heGIIrradianceAt(vec3 P, vec3 N, vec3 R, out vec4 spec) {
+    spec = vec4(0.0, 0.0, 0.0, 1.0);
     int gx = int(heLight.giGridCounts.x);
     int gy = int(heLight.giGridCounts.y);
     int gz = int(heLight.giGridCounts.z);
@@ -487,6 +490,8 @@ vec3 heGIIrradianceAt(vec3 P, vec3 N) {
     vec3 base = floor(gridSpace);
     vec3 frac = gridSpace - base;
 
+    float missDist = length(vec3(float(gx), float(gy), float(gz)) * spacing) + spacing; // what a probe ray stores that hit nothing
+    vec4  sumSpec   = vec4(0.0);
     vec3  sumColor  = vec3(0.0);
     float sumWeight = 0.0;
     for (int i = 0; i < 8; ++i)
@@ -530,8 +535,18 @@ vec3 heGIIrradianceAt(vec3 P, vec3 N) {
         vec2 irrUV = (tileOrigin + (heOctEncode(N) * 0.5 + 0.5) * kOct) / atlasSizeTexels;
         sumColor  += texture(heGIIrradiance, irrUV).rgb * weight;
         sumWeight += weight;
+        vec2 specUV = (tileOrigin + (heOctEncode(R) * 0.5 + 0.5) * kOct) / atlasSizeTexels;
+        sumSpec += vec4(texture(heGIIrradiance, specUV).rgb,
+                        smoothstep(0.5, 0.95, texture(heGIVisibility, specUV).r / missDist)) * weight;
     }
+    if (sumWeight > 1e-4) spec = sumSpec / sumWeight;
     return sumColor / max(sumWeight, 1e-4);
+}
+// The sky a surface reflects, without what stands in front of it: a beam under the eaves has the house in its reflection,
+// not a bright sky. Open surfaces keep the sky as it is, and so does a mirror (the probes are far too coarse for a
+// picture, its reflections are traced).
+vec3 heGIOccludedSky(vec3 sky, vec4 spec, float rough) {
+    return mix(sky, spec.rgb * heLight.giProbe.x, (1.0 - spec.a) * smoothstep(0.1, 0.4, rough));
 }
 // Aerial perspective — mirror of the built-in applyFog(): an analytic
 // exponential height-fog integral along the view ray, blended toward the sky in
@@ -944,9 +959,11 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
     // ambient: the old no-cube path had no specular IBL at all, and a trace
     // only ADDS what it hit — with all three gates at 0 ambSpec stays exactly 0.
     vec3 envSpec = vec3(0.0);
+    vec3 Rrough  = normalize(mix(reflect(-V, n), n, rough));
+    vec4 giSpec  = vec4(0.0, 0.0, 0.0, 1.0);
+    vec3 giIrr   = (heLight.giProbe.y > 0.5) ? heGIIrradianceAt(worldPos, n, Rrough, giSpec) : vec3(0.0);
     if (heLight.fog.z > 0.5)
     {
-        vec3 Rrough = normalize(mix(reflect(-V, n), n, rough));
         vec3 Nup    = normalize(vec3(n.x, max(n.y, 0.1), n.z));
         // The diffuse ambient is read only by the non-GI result below; with the
         // probe field active it would be a wasted cube fetch per pixel.
@@ -954,7 +971,7 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
             ambDiff = texture(heSkyEnv, Nup).rgb * diffuseColor;
         // One tap, no blur: a calm water surface must show the sky sharply (small stars
         // included); only the surface's own normals may break it up.
-        envSpec = texture(heSkyEnv, Rrough).rgb;
+        envSpec = heGIOccludedSky(texture(heSkyEnv, Rrough).rgb, giSpec, rough);
     }
     // FORWARD reflection cascade (sky → ray-traced GI refl → SSR), the
     // heLitP twin of the deferred composite's cascade. The trace textures
@@ -1013,7 +1030,7 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
     // occlusion in BOTH branches (never-black guarantee).
     vec3 result;
     if (heLight.giProbe.y > 0.5)
-        result = heGIIrradianceAt(worldPos, n) * diffuseColor * heLight.giProbe.x
+        result = giIrr * diffuseColor * heLight.giProbe.x
                + ambSpec + heLight.ambient.rgb * diffuseColor;
     else
         result = (ambDiff * 0.35 + ambSpec) * ao + heLight.ambient.rgb * diffuseColor;
@@ -1665,6 +1682,39 @@ bool MaterialShaderLibrary::resolveGBufferShaders(const ContentManager& cm, cons
     if (!vertBodyOut.empty()) // fold the vertex into the pipeline key (like resolveShaders)
         hashOut ^= textHash(materialId, 2, vertBodyOut) * 0x9E3779B97F4A7C15ULL;
     return true;
+}
+
+std::string MaterialShaderLibrary::maskedDepthFragment(const std::string& gbufferGlsl)
+{
+    static const std::string kDiscard = ") discard;\n";
+    const size_t body = gbufferGlsl.find("void main() {");
+    const size_t at   = body == std::string::npos ? body : gbufferGlsl.find(kDiscard, body);
+    if (at == std::string::npos) return {};
+    std::string depth = gbufferGlsl.substr(0, at + kDiscard.size()) + "}\n";
+    // Nothing writes the G-buffer's outputs any more, and a shadow map has no targets for them.
+    for (size_t line = 0; (line = depth.find("layout(location = ", line)) != std::string::npos;)
+    {
+        const size_t end = depth.find('\n', line) + 1;
+        if (depth.substr(line, end - line).find(" out vec4 oGB") != std::string::npos) depth.erase(line, end - line);
+        else line = end;
+    }
+    return depth;
+}
+
+bool MaterialShaderLibrary::resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
+                                                      uint64_t& hashOut, std::string& fragOut,
+                                                      std::string& vertBodyOut) const
+{
+    if (!resolveGBufferShaders(cm, materialId, hashOut, fragOut, vertBodyOut)) return false;
+    fragOut  = maskedDepthFragment(fragOut);
+    hashOut ^= 0x5348414457504153ULL;
+    return !fragOut.empty();
+}
+
+bool MaterialShaderLibrary::maskedShadowsOn()
+{
+    static const bool on = [] { const char* v = std::getenv("HE_MASKED_SHADOWS"); return !(v && v[0] == '0'); }();
+    return on;
 }
 
 bool MaterialShaderLibrary::resolveFragment(const ContentManager& cm, const UUID& materialId,
@@ -2966,7 +3016,9 @@ void main() {
     if (heLight.fog.z > 0.5)
     {
         vec3 Rrough  = normalize(mix(reflect(-V, n), n, rough));
-        vec3 envSpec = texture(heSkyEnv, Rrough).rgb;
+        vec4 giSpec  = vec4(0.0, 0.0, 0.0, 1.0);
+        if (heLight.giProbe.y > 0.5) heGIIrradianceAt(P, n, Rrough, giSpec);
+        vec3 envSpec = heGIOccludedSky(texture(heSkyEnv, Rrough).rgb, giSpec, rough);
         // Ray-traced GI reflections UNDER the SSR mix (gi-reflections-plan §6):
         // the traced result replaces the cubemap wherever a scene ray hit, and
         // a confident screen-space hit still wins below — so SSR supplies the
@@ -3187,6 +3239,8 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
                   { Stage::Fragment, 0, 28, 5 },    // SSR result (wide blur) → 5
                   { Stage::Fragment, 0, 29, 6 },    // ray-traced GI reflections → 6
                   { Stage::Fragment, 0, 30, 7 },    // GI reflections (wide blur) → 7
+                  { Stage::Fragment, 0, 17, 8 },    // probe irradiance → 8
+                  { Stage::Fragment, 0, 18, 9 },    // probe visibility → 9
                   { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
                   { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
         else

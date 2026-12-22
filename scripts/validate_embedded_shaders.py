@@ -89,7 +89,7 @@ MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "Mater
 # of a compile job entirely (just marking them "covered") would be the same mistake
 # this script exists to catch.
 PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
-            "kSkyVulkanPrelude", "kSkyFuncMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
+            "kSkyVulkanPrelude", "kSkyFuncMSL", "kGIHitMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
             "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
 
 # FSR 1 on GL (topic 356, OpenGLRenderer.cpp fsr1Source): kFsr1ShimGLSL + AMD's ffx_a.h at //#FSR1_PRE#, ffx_fsr1.h at
@@ -98,17 +98,13 @@ PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLS
 # What each call site prepends before compiling. Mirrors the C++ verbatim:
 #   D3D11Renderer.cpp:2309  std::string(kSkyFuncHLSL) + kSceneHLSL
 #   D3D11Renderer.cpp:2802  std::string(kSkyFuncHLSL) + kSkyPSHLSL
-#   D3D12Renderer.cpp       std::string(kGiTraversalHLSL) + kGiShadowCSHLSL (no heightfield)
-#   D3D11Renderer.cpp:1679  std::string(kGiTraversalHLSL) + kGiProbeCSHLSL
+#   D3D11 / D3D12           std::string(kGiTraversalHLSL) + kGiHeightfieldHLSL + each GI kernel
 #   OpenGLRenderer.cpp:6719 header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiShadowCS
 #   OpenGLRenderer.cpp:6721 header + kGiTraversalGLSL + kGiHeightfieldGLSL + kGiReflCS
-# D3D11's OWN kGiShadowCSHLSL call (D3D11Renderer.cpp:3626) additionally splices
-# kGiHeightfieldHLSL between the two — see EXTRA_HLSL_CHECKS below, it is not a
-# plain single-prelude job like the others.
 HLSL_PRELUDE_OF = {
-    "kGiShadowCSHLSL": "kGiTraversalHLSL",
-    "kGiProbeCSHLSL": "kGiTraversalHLSL",
-    "kGiReflCSHLSL": "kGiTraversalHLSL",
+    "kGiShadowCSHLSL": ["kGiTraversalHLSL", "kGiHeightfieldHLSL"],
+    "kGiProbeCSHLSL": ["kGiTraversalHLSL", "kGiHeightfieldHLSL"],
+    "kGiReflCSHLSL": ["kGiTraversalHLSL", "kGiHeightfieldHLSL"],
     "kSkyPSHLSL": "kSkyFuncHLSL",
     "kSkyPSHLSL12": "kSkyFuncHLSL",  # D3D12Renderer.cpp:1564 — D3D12's own sky PS copy
     "kSceneHLSL": "kSkyFuncHLSL",
@@ -119,7 +115,7 @@ HLSL_PRELUDE_OF = {
 # kGiHeightfieldGLSL, same as the shadow kernel's hfAnyHit does.
 GLSL_PRELUDE_OF = {
     "kGiShadowCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
-    "kGiProbeCS": "kGiTraversalGLSL",
+    "kGiProbeCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
     "kGiReflCS": ["kGiTraversalGLSL", "kGiHeightfieldGLSL"],
 }
 
@@ -237,17 +233,6 @@ def run(cmd: list[str]) -> tuple[bool, str]:
     return r.returncode == 0, out
 
 
-# Call sites that splice MORE than the one prelude HLSL_PRELUDE_OF knows about — compiled as
-# an extra job on top of the normal single-prelude one, so the extra variant is not just
-# assumed to compile because the shared base string's default form does.
-#   D3D11Renderer.cpp:3626: only D3D11's own GiShadowCS wires the landscape height field in
-#   (kGiTraversalHLSL + kGiHeightfieldHLSL + kGiShadowCSHLSL); D3D12's copy stays plain.
-EXTRA_HLSL_CHECKS = [
-    ("kGiShadowCSHLSL", ["kGiTraversalHLSL", "kGiHeightfieldHLSL"], "GiShadowCS", "cs_5_0",
-     "D3D11 + heightfield"),
-]
-
-
 def check_hlsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
     fxc = find_tool("FXC", ["fxc.exe", "fxc"],
                     [r"%ProgramFiles(x86)%\Windows Kits\10\bin", r"%ProgramFiles%\Windows Kits\10\bin"])
@@ -273,39 +258,20 @@ def check_hlsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
         if name in PRELUDES:
             covered.add(key)
             continue
-        pre_name = HLSL_PRELUDE_OF.get(name)
-        pre = ""
-        if pre_name:
-            match = [v for k, v in strings.items() if origin[k] == pre_name]
-            if not match:
-                failures.append(f"{key}: prelude {pre_name} not found")
-                continue
-            pre = match[0]
+        pre_names = HLSL_PRELUDE_OF.get(name, [])
+        if isinstance(pre_names, str):
+            pre_names = [pre_names]
+        found = [[v for k, v in strings.items() if origin[k] == p] for p in pre_names]
+        if not all(found):
+            failures.append(f"{key}: a prelude of {pre_names} not found")
+            continue
+        pre = "".join(f[0] for f in found)
         f = tmp / (key.replace(":", "__").replace(".", "_") + ".hlsl")
         f.write_text(pre + body, encoding="utf-8")
         for entry, profile in HLSL_ENTRY_PROFILE.items():
             if re.search(r"[\w>\]]\s+" + entry + r"\s*\(", body):
                 jobs.append((key, f, entry, HLSL_PROFILE_OVERRIDE.get((name, entry), profile)))
                 covered.add(key)
-
-    for name, prelude_names, entry, profile, label in EXTRA_HLSL_CHECKS:
-        match = [v for k, v in strings.items() if origin[k] == name]
-        if not match:
-            failures.append(f"{name} ({label}): shader not found")
-            continue
-        pre, missing = "", None
-        for p in prelude_names:
-            pmatch = [v for k, v in strings.items() if origin[k] == p]
-            if not pmatch:
-                missing = p
-                break
-            pre += pmatch[0]
-        if missing:
-            failures.append(f"{name} ({label}): prelude {missing} not found")
-            continue
-        f = tmp / (f"{name}__{label}".replace(" ", "_").replace("+", "and") + ".hlsl")
-        f.write_text(pre + match[0], encoding="utf-8")
-        jobs.append((f"{name} ({label})", f, entry, HLSL_PROFILE_OVERRIDE.get((name, entry), profile)))
 
     for key in strings:
         if key not in covered:
@@ -525,6 +491,8 @@ def check_msl(tmp: Path, verbose: bool, require: bool) -> tuple[int, int, list[s
                 failures.append(f"{name}: kSkyFuncMSL not found for {marker}")
                 continue
             body = body.replace(marker, skyfunc, 1)
+        if name in ("kGIShadowMSL", "kGIProbeMSL", "kGIReflMSL"):   # the hardware ray tracing kernels' prelude
+            body = strings.get("kGIHitMSL", "") + body
         ok, out = compile_msl(name, body)
         if ok:
             ok_n += 1

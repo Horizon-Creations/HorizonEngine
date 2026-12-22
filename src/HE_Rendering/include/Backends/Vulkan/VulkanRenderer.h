@@ -23,6 +23,8 @@
 #include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
+#include <HorizonRendering/GiInstanceTree.h>
+#include <HorizonRendering/GiMirrorObjects.h>
 #include <HorizonRendering/GiSurfaceTable.h>
 #include <HorizonRendering/GIProbeGrid.h>
 #include <Math/AABB.h>
@@ -228,7 +230,7 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false, bool skinned = false);
+	                                           bool instanced = false, bool skinned = false, bool shadow = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -496,7 +498,7 @@ private:
 	// only translation unit that calls it.
 	template <class Fill>
 	bool drawDepthInstanced(VkCommandBuffer cmd, VkPipeline instPipe, VkPipeline restorePipe,
-	                        uint32_t indexCount, const InstanceRun& run, Fill&& fill);
+	                        uint32_t indexCount, const InstanceRun& run, Fill&& fill, uint32_t startIndex = 0);
 	VkDescriptorPool      m_descPool            = VK_NULL_HANDLE;
 	struct FrameUBO
 	{
@@ -577,6 +579,21 @@ private:
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
 	std::unordered_map<uint64_t, VkDescriptorSet> m_matSetCache[2];
+	void        resetMatFrame();             // empties this frame's pool, ring and set cache (its fence has been waited for)
+	// ── Masked materials in the shadow pass (D3D12's shadowMaterial / drawMaskedDepth) ──
+	// The holes of a Masked material are holes in its shadow. One entry per material and pass; pipe null = casts solid.
+	struct ShadowMat
+	{
+		VkPipeline      pipe     = VK_NULL_HANDLE;
+		VkDescriptorSet set      = VK_NULL_HANDLE;
+		bool            textured = false;
+		float           params[HE::kMatParamFloats] = {};
+	};
+	std::unordered_map<HE::UUID, ShadowMat> m_shadowMats;
+	bool             m_matFrameOpen = false;   // the shadow pass drew from this frame's rings: DrawScene goes on in them
+	const ShadowMat& shadowMaterial(const HE::UUID& id);
+	bool             drawMaskedDepth(VkCommandBuffer cmd, const ShadowMat& s, const std::vector<float>& paramOverride,
+	                                 const glm::mat4& clip, const InstanceRun& run, uint32_t indexCount, uint32_t startIndex);
 	bool        m_matReady          = false; // true once createMaterialResources() succeeded
 	// heLandscapeWeights (binding 14) is in m_matSetLayout — false only on a device whose
 	// per-stage sampler limit is the spec minimum (VulkanMaterialLayout.h, Thema 143).
@@ -957,6 +974,9 @@ private:
 	// `array` = a sampler2DArray slot (HE::matGlslTextureArrayMask): a 2D_ARRAY view,
 	// cached under its own "#arr" key; null → bind m_whiteArrayView.
 	VkImageView resolveGraphTexture(const HE::UUID& id, const std::string& path, bool array = false);
+	// heTexP0..3 of a graph material: its project textures, the white default (an array slot: the white ARRAY view) where a
+	// slot is empty or unloadable. May load, and a load can move the material asset: fetch it afterwards.
+	void graphTextureSlots(const HE::UUID& materialId, VkImageView (&out)[4 /*HE::kMatMaxGraphTextures*/]);
 	// Resolve an override material's texture (dc.materialAssetId), cached by UUID. Returns true
 	// iff the material asset is loaded (out->set may be null = no texture → flat); false while
 	// still loading (retry next frame, baked texture stays). Mirrors GL's ResolveMaterialTexture.
@@ -1945,15 +1965,9 @@ private:
 		glm::vec4 baseColor{1.0f};
 		// materials = the object's run in gi_refl.comp's material table, first |
 		// count << 24 (HE::GiSurfaceTable) — a former pad word, so the struct
-		// stays 96 bytes and the shadow/probe kernels (which only read
-		// nodeOffset/triOffset) keep reading it unchanged. Only meaningful in
-		// m_giReflInstanceBuf (updateGiAccel's reflection-only copy, whose
-		// baseColor is the object's own tint) — m_giInstanceBuf,
-		// the one gi_shadow.comp/gi_probe.comp read, keeps obj.baseColor
-		// regardless of whether reflections are on (Thema 191 step 11: a shared
-		// buffer here made the diffuse-GI bounce colour change whenever
-		// reflections got toggled).
-		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, unused = 0;
+		// stays 96 bytes. baseColor: the mean colour a probe ray bounces in
+		// m_giInstanceBuf, the object's tint (and landscape) in m_giReflInstanceBuf.
+		int32_t   nodeOffset = 0, triOffset = 0, materials = 0, mirrorOnly = 0;
 	};
 	static_assert(sizeof(GIInstanceGpu) == 96, "gi_*.comp's GiInst is 96 bytes (invTransform + baseColor + offsets)");
 	struct GiBuffer // host-visible, persistently mapped
@@ -2104,10 +2118,15 @@ private:
 	GiBuffer m_giReflInstanceBuf[3];
 	// Those materials (binding 16, same ring) and their textures, one array of tiles (binding 17) — GiSurfaceTable.h.
 	HE::GiSurfaceTable m_giSurfaces;
+	HE::GiInstanceTree  m_giInstanceTree, m_giShadowTree, m_giReflTree;   // behind the instances of the lists
+	HE::GiMirrorObjects m_giMirror;                  // plants and figures, in the reflections' list only
+	int                 m_giReflInstanceCount = 0;
+	bool                m_giReflTreeOk = false;      // that list has a tree behind it (the software kernel needs it)
 	GiBuffer           m_giMatBuf[3];
 	GiImage            m_giTiles;
 	uint32_t           m_giTileLayers = 0;
 	int                m_giGroundLand = -1, m_giGroundMaterial = 0;   // the tile landscape in the two tables, this frame
+	glm::vec3          m_giGroundAlbedo{ 0.0f };                      // and its mean colour, for the probes
 	bool updateGiTiles();   // makes the array the size the table wants, writes what is new; false = no array
 	void retireGiTiles();
 	// Painted / auto landscapes for gi_refl.comp (HE::GiLandscape, GiLandscape.h): one table entry each, capped at

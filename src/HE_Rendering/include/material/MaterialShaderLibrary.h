@@ -290,6 +290,19 @@ public:
                                uint64_t& hashOut, std::string& fragOut,
                                std::string& vertBodyOut) const;
 
+    // What a shadow map needs of a Masked material: its G-buffer fragment, cut off behind the
+    // mask's discard. The generator writes the mask first (generateFragment), so none of the
+    // colour, normal or lighting text is left. "" = the fragment cuts no holes.
+    static std::string maskedDepthFragment(const std::string& gbufferGlsl);
+    // resolveGBufferShaders for a shadow pass: `fragOut` = maskedDepthFragment, with a hash of
+    // its own. False = the material casts solid.
+    bool resolveMaskedDepthShaders(const ContentManager& cm, const UUID& materialId,
+                                   uint64_t& hashOut, std::string& fragOut,
+                                   std::string& vertBodyOut) const;
+    // Whether Masked materials cut their holes into the shadow maps (RenderExtractor::
+    // setMaskedShadowsCapable). HE_MASKED_SHADOWS=0 lets everything cast solid (the A/B).
+    static bool maskedShadowsOn();
+
     // The variant the exporter baked for `backend` (MaterialAsset::precompiledShaders,
     // CHUNK_PSHD), or null → cross-compile at runtime. D3D11 and D3D12 share one HLSL
     // (same SM 5.0 source, same pinned registers), so either tag serves both: a pak

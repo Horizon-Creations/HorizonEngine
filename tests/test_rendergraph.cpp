@@ -841,6 +841,43 @@ TEST_CASE("batchDepthCasters splits on a mesh change and never merges non-adjace
 	CHECK(out.transforms.size() == 4);
 }
 
+TEST_CASE("Shadow batches run over the casting mesh, one shadowCaster per run; AO keeps the drawn mesh")
+{
+	const HE::UUID a = meshId(1), b = meshId(2), s = meshId(9);
+	RenderWorld world;
+	world.shadowCasters.resize(2);
+	world.shadowCasters[0].meshAssetId = s;
+	world.shadowCasters[1].meshAssetId = s;   // the same mesh, other holes
+	const std::pair<HE::UUID, int32_t> objs[] = { { a, 0 }, { s, -1 }, { b, 1 }, { b, 0 }, { a, -1 } };
+	for (const auto& [mesh, caster] : objs)
+	{
+		world.objects.push_back(depthObj(mesh, 1 + static_cast<uint32_t>(world.objects.size()), 0.0f));
+		world.objects.back().shadowCaster = caster;
+	}
+	RenderSorter sorter;
+	std::vector<uint32_t> sorted;
+	sorter.sortByMesh(world, std::vector<uint8_t>(5, 1), sorted);
+	CHECK(sorted == std::vector<uint32_t>{ 4, 1, 0, 3, 2 });   // a; s: solid, caster 0 twice, caster 1
+
+	for (const bool spans : { false, true })
+	{
+		CAPTURE(spans);
+		RenderSorter::DepthBatchList out;
+		out.useSpans = spans;
+		RenderSorter::batchDepthCasters(world, sorted, kNoOwnerEntity, out);
+		REQUIRE(out.batches.size() == 4);
+		CHECK(out.batches[0].meshAssetId == a); CHECK(out.batches[0].shadowCaster == -1);
+		CHECK(out.batches[1].meshAssetId == s); CHECK(out.batches[1].shadowCaster == -1);
+		CHECK(out.batches[2].meshAssetId == s); CHECK(out.batches[2].shadowCaster == 0); CHECK(out.batches[2].count == 2);
+		CHECK(out.batches[3].meshAssetId == s); CHECK(out.batches[3].shadowCaster == 1);
+
+		RenderSorter::batchDepthRuns(world, { 0, 4, 2, 3 }, RenderSorter::DepthFilter::All, kNoOwnerEntity, out);
+		REQUIRE(out.batches.size() == 2);
+		CHECK(out.batches[0].meshAssetId == a);
+		CHECK(out.batches[1].meshAssetId == b);
+	}
+}
+
 TEST_CASE("batchDepthCasters drops non-casters and the skipped entity without splitting the run")
 {
 	const HE::UUID mesh = meshId(7);

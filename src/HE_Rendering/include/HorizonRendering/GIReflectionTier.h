@@ -25,6 +25,15 @@ namespace HE
 // (Metal / GL) that carried a "keep them together" comment.
 inline constexpr float kGIReflLobeScreenPx = 24.0f;
 
+// How far a reflection ray goes, metres. What lies past it falls back to the sky, which has no terrain in it: at the
+// setting's 200 m a hill was cut in half in a lake's mirror and treetops stood in it as ghosts. A long ray costs a ray
+// query next to nothing and the software kernels little since they have a tree over the instances (GiInstanceTree.h).
+inline float giReflRange(float setting, bool hardware)
+{
+	const float least = hardware ? 4000.0f : 1000.0f;
+	return setting > least ? setting : least;
+}
+
 struct GIReflTier
 {
 	int   rays      = 1;    // specular rays per pixel (1 / 2 / 4)

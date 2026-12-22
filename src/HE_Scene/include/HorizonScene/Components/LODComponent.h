@@ -11,6 +11,11 @@ struct LODLevel {
     // levels carry the baked far-landscape material here when the export packed one (HorizonScene/LandscapeHlod.h);
     // a null id means the entity's own material, which is every level of every other entity. Runtime only.
     HE::UUID materialId{};
+    // Optional: the mesh that casts the shadow while this level is drawn, instead of the level itself. A tree
+    // that shows every leaf up close needs a hundredth of them for its shadow. It wears the entity's materials
+    // the way a level does, else its own. A null id means the level casts its own shadow, and so does a mesh
+    // with Masked materials on a backend whose shadow pass cannot cut their holes (all but D3D12 today).
+    HE::UUID shadowMeshId{};
 };
 
 // Attaches LOD levels to a mesh entity. Levels must be sorted by maxDistance

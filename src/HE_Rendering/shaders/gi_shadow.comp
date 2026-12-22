@@ -1,27 +1,34 @@
-#version 450
-// GI shadow rays (software ray tracing): 1 cone-jittered ray/pixel toward the
-// dominant directional light, traversing the CPU-built HE::GiBvh in SSBOs.
-// The traversal mirrors GiBvh.cpp::giBvhIntersect() 1:1 (same slab test,
-// Möller-Trumbore two-sided, 64-entry stack) — the exact algorithm verified by
-// tests/test_gi_bvh.cpp. Ints travel as float bit patterns in vec4 rows
-// (floatBitsToInt) so the std430 layout is driver-proof. Same GLSL as the
-// GL 4.3 port's kGiShadowCS, in Vulkan dialect (explicit sets, params UBO).
+#version 460
+#ifdef GI_HW_RT
+#extension GL_EXT_ray_query : require
+#endif
+#extension GL_GOOGLE_include_directive : enable
+// GI shadow rays: 1 cone-jittered ray/pixel toward the dominant directional light, through gi_scene.glsl: compiled as
+// gi_shadow.comp.spv it walks the CPU-built HE::GiBvh, with GI_HW_RT as gi_shadow_hw.comp.spv it asks the TLAS
+// (VK_KHR_ray_query; the host guarantees that its instances are the giInsts, in order).
 //
-// SYNC: this is one of SEVEN hand-kept copies of the GI shadow-ray kernel and
-// the one the others were ported from — see the full list, the constants that
-// must not drift and what breaks when they do at the top of
-// src/HE_Rendering/shaders/gi_shadow_hw.comp. Edit here → edit all seven, then
-// run tests/test_culling.cpp's "GI kernels: the constants the hand-kept copies
-// must share".
+// ─── SYNC: the hand-kept copies of this kernel ───────────────────────────────
+//   GLSL  src/HE_Rendering/shaders/gi_shadow.comp        (Vulkan, this file)
+//   HLSL  src/HE_Rendering/src/Backends/D3D_Shared/HlslSources.h `kGiShadowCSHLSL` (D3D11 and D3D12;
+//         gi_shadow_hw.hlsl is generated from it by scripts/gen_gi_hw_hlsl.py)
+//   GLSL  src/HE_Rendering/src/Backends/OpenGL/OpenGLRenderer.cpp `kGiShadowCS`    (GL 4.3)
+//   MSL   src/HE_Rendering/src/Backends/Metal/MetalRenderer.mm `kGISWMSL` and `kGIShadowMSL`
+//
+// WHAT MUST NOT DRIFT: the ray parameters — surface origin bias (N * 0.05),
+// tMin/tMax (0.02 / 10000), the local-light skip radius and the 0.1 slack on the
+// local ray's tMax — the cone-jitter hash constants, and the 8x8 workgroup (the
+// host dispatches ceil(w/8) x ceil(h/8) and relies on it).
+//
+// WHAT BREAKS ON DRIFT: every copy still compiles and still runs. Only the
+// shadow mask differs, on the one backend/path that was edited — a changed bias
+// gives acne or peter-panning, a changed tMax makes distant shadows stop, a
+// changed hash gives a different noise the temporal filter then resolves
+// differently. Nothing here is covered by an image test.
+//
+// GUARD: tests/test_culling.cpp, "GI kernels: the constants the hand-kept copies
+// must share". Change one, change all, and run that test.
 layout(local_size_x = 8, local_size_y = 8) in;
 
-struct GiNode { vec4 d0; vec4 d1; }; // d0.xyz bmin, d0.w leftFirst (int bits), d1.xyz bmax, d1.w triCount (int bits)
-struct GiTri  { vec4 v0; vec4 v1; vec4 v2; };
-struct GiInst { mat4 invTransform; vec4 baseColor; ivec4 offsets; }; // offsets.x = nodeOffset, .y = triOffset
-
-layout(std430, set = 0, binding = 0) readonly buffer GiNodes { GiNode giNodes[]; };
-layout(std430, set = 0, binding = 1) readonly buffer GiTris  { GiTri  giTris[];  };
-layout(std430, set = 0, binding = 2) readonly buffer GiInsts { GiInst giInsts[]; };
 layout(set = 0, binding = 3) uniform sampler2D uGPos;
 layout(set = 0, binding = 4) uniform sampler2D uGNorm;
 layout(set = 0, binding = 5, r16f) uniform writeonly image2D uOut;
@@ -35,170 +42,16 @@ layout(set = 0, binding = 6) uniform GiShadowUBO {
     vec4 uHfParams2;        // x = top mip level, y = max height, w = max march steps
 };
 
-// The landscape's height field (software kernel only; the ray-query kernel keeps the TLAS): the chunks are left out of
-// the instance list this kernel reads and this answers for them. R32F texture, mips = conservative max pyramid
-// (GiHeightfield.h). Mirrors kGiHeightfieldHLSL / kGiHeightfieldGLSL — keep the three in step.
-layout(set = 0, binding = 9) uniform sampler2D uHf;
 // Per-pixel local-light visibility (1 channel per light, first 4). Binding 8
 // so the HW variant's TLAS keeps binding 7 and both kernels stay layout-parallel.
 layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D uOutLocal;
 
-bool giTriHit(GiTri tri, vec3 o, vec3 d, float tMin, float tMax, out float tOut)
-{
-    tOut = 0.0;
-    vec3 e1 = tri.v1.xyz - tri.v0.xyz;
-    vec3 e2 = tri.v2.xyz - tri.v0.xyz;
-    vec3 p  = cross(d, e2);
-    float det = dot(e1, p);
-    if (abs(det) < 1e-9) return false;
-    float invDet = 1.0 / det;
-    vec3 s = o - tri.v0.xyz;
-    float u = dot(s, p) * invDet;
-    if (u < 0.0 || u > 1.0) return false;
-    vec3 q = cross(s, e1);
-    float v = dot(d, q) * invDet;
-    if (v < 0.0 || u + v > 1.0) return false;
-    float t = dot(e2, q) * invDet;
-    if (t <= tMin || t >= tMax) return false;
-    tOut = t;
-    return true;
-}
-
-bool giBlasAnyHit(int nodeOfs, int triOfs, vec3 o, vec3 d, float tMin, float tMax)
-{
-    vec3 invD = 1.0 / d;
-    int stack[64];
-    int sp = 0;
-    stack[sp++] = nodeOfs;
-    while (sp > 0)
-    {
-        GiNode n = giNodes[stack[--sp]];
-        vec3 t0 = (n.d0.xyz - o) * invD;
-        vec3 t1 = (n.d1.xyz - o) * invD;
-        vec3 lo = min(t0, t1);
-        vec3 hi = max(t0, t1);
-        float tN = max(max(lo.x, lo.y), max(lo.z, tMin));
-        float tF = min(min(hi.x, hi.y), min(hi.z, tMax));
-        if (tN > tF) continue;
-        int leftFirst = floatBitsToInt(n.d0.w);
-        int triCount  = floatBitsToInt(n.d1.w);
-        if (triCount > 0)
-        {
-            for (int i = 0; i < triCount; ++i)
-            {
-                float t;
-                if (giTriHit(giTris[triOfs + leftFirst + i], o, d, tMin, tMax, t))
-                    return true;
-            }
-        }
-        else if (sp + 2 <= 64)
-        {
-            stack[sp++] = nodeOfs + leftFirst;
-            stack[sp++] = nodeOfs + leftFirst + 1;
-        }
-    }
-    return false;
-}
-
-
-float hfBilinear(vec2 tp)
-{
-	vec2  f  = clamp(tp, vec2(0.0), vec2(uHfParams.z));
-	ivec2 i0 = ivec2(floor(f));
-	ivec2 i1 = min(i0 + ivec2(1), ivec2(int(uHfParams.z)));
-	vec2  w  = f - vec2(i0);
-	float h00 = texelFetch(uHf, ivec2(i0.x, i0.y), 0).r;
-	float h10 = texelFetch(uHf, ivec2(i1.x, i0.y), 0).r;
-	float h01 = texelFetch(uHf, ivec2(i0.x, i1.y), 0).r;
-	float h11 = texelFetch(uHf, ivec2(i1.x, i1.y), 0).r;
-	return mix(mix(h00, h10, w.x), mix(h01, h11, w.x), w.y);
-}
-
-bool hfAnyHit(vec3 o, vec3 d, float tMin, float tMax)
-{
-	if (uHfParams.w < 0.5) return false;
-	vec3 oL = (uHfWorldToLocal * vec4(o, 1.0)).xyz;
-	vec3 dL = mat3(uHfWorldToLocal) * d;
-	vec2 texPerLocal = vec2(uHfParams.x, uHfParams.y) * uHfParams.z;      // local XZ -> texels
-	vec2 tp0 = (oL.xz * vec2(uHfParams.x, uHfParams.y) + 0.5) * uHfParams.z;
-	vec2 tpd = dL.xz * texPerLocal;                                          // texels per unit t
-	float texLen = max(length(tpd), 1e-6);
-
-	// t range inside the terrain's footprint and below its highest point.
-	float t0 = tMin, t1 = tMax;
-	vec2 inv = 1.0 / (abs(tpd) + 1e-9) * sign(tpd + 1e-12);
-	vec2 ta  = (vec2(0.0) - tp0) * inv, tb = (vec2(uHfParams.z) - tp0) * inv;
-	vec2 tlo = min(ta, tb), thi = max(ta, tb);
-	t0 = max(t0, max(tlo.x, tlo.y));
-	t1 = min(t1, min(thi.x, thi.y));
-	float maxH = uHfParams2.y;
-	if (abs(dL.y) > 1e-9)
-	{
-		float tH = (maxH - oL.y) / dL.y;
-		if (dL.y < 0.0) t0 = max(t0, tH); else t1 = min(t1, tH);
-	}
-	else if (oL.y > maxH) return false;
-	if (t0 >= t1) return false;
-
-	// The receiver sits on a (possibly coarser) LOD mesh that can lie a little under the exact field:
-	// lift the start so a point on the ground is not its own occluder. Only as far as a LOD mesh can be
-	// off, though: a start that is metres under the field is not ON the ground but below it, and the
-	// ground is its occluder.
-	vec2  tpS  = tp0 + tpd * t0;
-	float hS   = hfBilinear(tpS);
-	float yS   = oL.y + dL.y * t0;
-	float lift = (hS - yS) < 8.0 ? max(0.0, hS + 0.15 - yS) : 0.0;
-
-	int   topLvl = int(uHfParams2.x);
-	int   lvl    = min(2, topLvl);
-	float t      = t0;
-	int   steps  = int(uHfParams2.w);
-	for (int it = 0; it < steps; ++it)
-	{
-		if (t >= t1) return false;
-		vec2  tp = tp0 + tpd * t;
-		float y  = oL.y + dL.y * t + lift;
-		ivec2 cell = ivec2(floor(tp)) >> lvl;
-		cell = min(cell, ivec2(max(1, (int(uHfParams.z) + 1) >> lvl) - 1));   // the last texel of this mip
-		float m  = texelFetch(uHf, cell, lvl).r;
-		float cellTex = float(1 << lvl);
-		float dt = 0.5 * cellTex / texLen;
-		float yEnd = y + dL.y * dt;
-		if (min(y, yEnd) > m + 0.02)
-		{
-			t += dt;
-			lvl = min(lvl + 1, topLvl);
-		}
-		else if (lvl > 0)
-		{
-			lvl -= 1;
-		}
-		else
-		{
-			if (y < hfBilinear(tp) - 0.02) return true;
-			t += 0.5 / texLen;
-		}
-	}
-	return false;
-}
-
-// TLAS analogue: linear instance loop; object-space ray with UNNORMALISED
-// direction keeps t world-comparable.
-bool giSceneAnyHit(vec3 o, vec3 d, float tMin, float tMax)
-{
-    int instCount = int(uFrame.w);
-    for (int i = 0; i < instCount; ++i)
-    {
-        vec3 oL = (giInsts[i].invTransform * vec4(o, 1.0)).xyz;
-        vec3 dL = mat3(giInsts[i].invTransform) * d;
-        if (giBlasAnyHit(giInsts[i].offsets.x, giInsts[i].offsets.y, oL, dL, tMin, tMax))
-            return true;
-    }
-    return false;
-}
-
-// What counts as an occluder for these rays: the instance walk plus the landscape's height field.
-#define GI_OCCLUDED(o, d, tmin, tmax) (giSceneAnyHit(o, d, tmin, tmax) || hfAnyHit(o, d, tmin, tmax))
+#define GI_INSTANCE_COUNT int(uFrame.w)
+#define GI_BIND_TLAS  7
+#define GI_BIND_HF    9
+#define GI_BIND_MATS  10
+#define GI_BIND_TILES 11
+#include "gi_scene.glsl"
 
 // Cone-jitter random numbers: a per-pixel offset from a PCG3D integer hash
 // (Jarzynski & Olano 2020) plus an R2 low-discrepancy step per frame, so each
