@@ -1,8 +1,10 @@
 #pragma once
 #include <Types/UUID.h>
 #include <AnimatorStateMachine/AnimatorStateMachineGraph.h>
-#include <HorizonScene/AnimationPose.h>   // HE::BlendSpaceCache
+#include <HorizonScene/AnimationPose.h>   // HE::BlendSpaceCache, JointTRS
+#include <HorizonScene/RootMotion.h>      // HE::RootMotionDelta
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -82,6 +84,22 @@ struct AnimatorStateMachineComponent
     // its frame-0 notify a second time. Runtime only, never saved.
     bool        clipNotifiesPrimed       = false;
     bool        transitionNotifiesPrimed = false;
+
+    // Whole laps the outgoing playhead has behind it: laps + clipTime/period is
+    // how far the current state has played, which is what an exit time is
+    // measured in (clipTime alone wraps). Runtime only, like all of the below.
+    int         clipLaps = 0;
+    // The transition of the running crossfade, as an index into
+    // graph().transitions. -1 = unknown (the graph changed mid-fade): nothing
+    // interrupts it.
+    int         activeTransition = -1;
+    // Set by an interruption. The outgoing side of the crossfade is then not a
+    // playhead any more but frozenPose, the pose that was showing when it was cut
+    // off; frozenMotion is the root motion per second it had, empty for none.
+    // frozenPose keeps its capacity from one interruption to the next.
+    bool                                outgoingFrozen = false;
+    std::vector<JointTRS>               frozenPose;
+    std::optional<HE::RootMotionDelta>  frozenMotion;
 
     // Blend spaces this entity's states have referenced, resolved once each (the
     // parse itself is shared between entities, see HE::BlendSpaceCacheEntry). Not

@@ -150,6 +150,29 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
     CHECK(item.conditions.size() == 3);
 }
 
+TEST_CASE("Any State, exit time and interruption round-trip; unknown interruption reads None")
+{
+    AnimationTransition t;
+    t.toState = "Hit"; t.fromAnyState = true; t.hasExitTime = true; t.exitTime = 2.5f;
+    t.interruption = TransitionInterruption::Next;
+
+    AnimationTransition back;
+    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), back));
+    CHECK(back.fromAnyState);
+    CHECK(back.hasExitTime);
+    CHECK(back.exitTime == 2.5f);
+    CHECK(back.interruption == TransitionInterruption::Next);
+
+    // A transition saved before these keys: everything as it behaved then.
+    REQUIRE(animationTransitionFromJson(R"({"fromState":"A","toState":"B","duration":0.2})", back));
+    CHECK_FALSE(back.fromAnyState);
+    CHECK_FALSE(back.hasExitTime);
+    CHECK(back.interruption == TransitionInterruption::None);
+
+    REQUIRE(animationTransitionFromJson(R"({"interruption":7})", back));
+    CHECK(back.interruption == TransitionInterruption::None);
+}
+
 TEST_CASE("paramTypes: unknown values read as Float, a typed name exists as a parameter")
 {
     AnimatorStateMachineGraph g;

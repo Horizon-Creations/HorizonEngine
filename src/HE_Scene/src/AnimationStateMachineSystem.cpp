@@ -118,6 +118,9 @@ void resolveConfigIfNeeded(AnimatorStateMachineComponent& sm, ContentManager& cm
     // them would mean a state whose blendSpaceId was just repointed still posing
     // from the old space for as long as the entity lives.
     sm.blendSpaces.clear();
+    // Same for the index of the running transition. The crossfade itself goes on
+    // (its target and length are copies), it just cannot be interrupted.
+    sm.activeTransition = -1;
 
     // Seed live params from the graph's defaults (only newly-appeared keys —
     // an in-flight edit shouldn't clobber a param a script already tweaked at
@@ -159,11 +162,104 @@ bool evalCondition(const AnimatorStateMachineComponent& sm, const HE::AnimationC
 
 bool evalTransition(const AnimatorStateMachineComponent& sm, const HE::AnimationTransition& t)
 {
-    // No conditions = never, not "vacuously true".
-    if (t.conditions.empty()) return false;
+    // No conditions = never, not "vacuously true" — unless what the transition
+    // waits for is its exit time, which the caller has checked by now.
+    if (t.conditions.empty()) return t.hasExitTime;
     for (const auto& c : t.conditions)
         if (!evalCondition(sm, c)) return false;
     return true;
+}
+
+// Where a playhead stands for exit times, in laps of its state, before and after
+// this frame's advance. !valid = there is no playhead to measure (a frozen pose,
+// no usable clip), and no exit time is reached.
+struct ExitClock
+{
+    double prev    = 0.0;
+    double now     = 0.0;
+    bool   looping = true;
+    bool   valid   = false;
+};
+
+bool exitReached(float exitTime, const ExitClock& c)
+{
+    if (!c.valid) return false;
+    if (!c.looping || exitTime >= 1.0f) return c.now >= exitTime;
+    // Below 1 on a loop: every lap, from the exit time to the lap's end — and the
+    // frame that steps clean over that window.
+    return c.now - std::floor(c.now) >= exitTime
+        || std::floor(c.now - exitTime) > std::floor(c.prev - exitTime);
+}
+
+// The transition to take out of `source`, or nullptr. Any State transitions are
+// asked first, then the state's own, each group in array order; the first that
+// holds wins. `heading` is the state the machine is in or fading to, which an Any
+// State transition never re-enters. `running` is the crossfade being cut into
+// (nullptr outside one) and ends the group it stands in: only what ranks above it
+// may interrupt, or two conditions that stay true would swap places forever.
+// `next` = `source` is the state being entered, whose transitions the running
+// one does not outrank.
+const HE::AnimationTransition* pickTransition(const AnimatorStateMachineComponent& sm,
+                                              const std::string& source,
+                                              const std::string& heading,
+                                              const HE::AnimationTransition* running,
+                                              bool next, const ExitClock& clock)
+{
+    for (const bool any : { true, false })
+        for (const auto& t : sm.graph().transitions)
+        {
+            if (t.fromAnyState != any || (!any && t.fromState != source)) continue;
+            if (&t == running)
+            {
+                if (next) break;
+                return nullptr;
+            }
+            if (any && t.toState == heading) continue;
+            if (t.hasExitTime && !exitReached(t.exitTime, clock)) continue;
+            if (evalTransition(sm, t)) return &t;
+        }
+    return nullptr;
+}
+
+// Starts the crossfade into `t`, which pickTransition just returned.
+void beginTransition(entt::entity e, AnimatorStateMachineComponent& sm,
+                     const HE::AnimationTransition& t)
+{
+    // Only the transition that is TAKEN spends its triggers: one that lost or is
+    // still blocked leaves them set.
+    for (const auto& c : t.conditions)
+        if (c.op == HE::TransitionOp::IsSet)
+            sm.params.find(c.paramName)->second = 0.0f; // found: it just passed
+
+    HE_LOG_TRACE(Animation, "Entity %u: state '%s' -> '%s' (over %.2f s)",
+                 static_cast<uint32_t>(e), sm.currentStateName.c_str(),
+                 t.toState.c_str(), t.duration);
+    sm.inTransition       = true;
+    sm.activeTransition   = static_cast<int>(&t - sm.graph().transitions.data());
+    sm.outgoingFrozen     = false;
+    sm.transitionTarget   = t.toState;
+    sm.transitionElapsed  = 0.0f;
+    sm.transitionDuration = t.duration;
+    // The incoming playhead is being set back to 0, so it gets a fresh first
+    // frame — and a notify on the incoming clip's frame 0 is exactly what "the
+    // attack starts here" is written as.
+    sm.transitionNotifiesPrimed = false;
+    // A transition INTO a state starts that state at its beginning — second 0
+    // for a clip, phase 0 for a blend space. The plan calls this out for blend
+    // spaces specifically; it was always true, it just used to be spelled
+    // `transitionElapsed = 0`.
+    sm.transitionPlayhead = 0.0f;
+}
+
+// An unwrapped playhead brought back into its period (a loop wraps, the rest
+// stop at the end); the laps taken off go onto `laps`.
+float wrapPlayhead(float t, float period, bool looping, int& laps)
+{
+    if (!looping) return std::min(t, period);
+    float wrapped = std::fmod(t, period);
+    if (wrapped < 0.0f) wrapped += period;
+    laps += static_cast<int>(std::lround((t - wrapped) / period));
+    return wrapped;
 }
 
 // Which driver a PoseKey came from (see AnimationSystem.cpp).
@@ -219,6 +315,11 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
             continue;
         }
 
+        const size_t jointCount = mesh->skeleton.size();
+        // A mesh swapped mid-fade makes the frozen snapshot meaningless: back to
+        // the outgoing playhead.
+        if (sm.frozenPose.size() != jointCount) sm.outgoingFrozen = false;
+
         // One clip or a whole blend space, behind one interface — the state
         // machine below never asks which. A state that has both keeps the blend
         // space; see HE::makePoseSource.
@@ -243,54 +344,27 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
         // shared phase for a blend space (rate 1/weightedDuration).
         const float step    = dt * sm.playbackSpeed * curSrc.rate();
 
-        // Advance the outgoing playhead
-        if (curSrc.valid() && curPeriod > 0.0f)
+        ExitClock outClock;
+        outClock.looping = curLooping;
+        outClock.valid   = curSrc.valid() && curPeriod > 0.0f && !sm.outgoingFrozen;
+
+        // Advance the outgoing playhead (a frozen one is a pose, it stays put)
+        if (outClock.valid)
         {
-            sm.clipTime += step;
-            if (curLooping)
-            {
-                sm.clipTime = std::fmod(sm.clipTime, curPeriod);
-                if (sm.clipTime < 0.0f) sm.clipTime += curPeriod;
-            }
-            else
-            {
-                sm.clipTime = std::min(sm.clipTime, curPeriod);
-            }
+            outClock.prev = sm.clipLaps + static_cast<double>(outPrev) / curPeriod;
+            sm.clipTime   = wrapPlayhead(sm.clipTime + step, curPeriod, curLooping, sm.clipLaps);
+            outClock.now  = sm.clipLaps + static_cast<double>(sm.clipTime) / curPeriod;
         }
 
-        // Check transitions (only when not mid-transition)
-        if (!sm.inTransition)
+        // Was a crossfade running when this frame began? Such a one can only be
+        // interrupted, further down, once this frame's blend exists.
+        const bool fading = sm.inTransition;
+        if (!fading)
         {
             HE_PROFILE_SCOPE_N("AnimTransitions");
-            for (const auto& t : sm.graph().transitions)
-            {
-                if (t.fromState != sm.currentStateName) continue;
-                if (!evalTransition(sm, t)) continue;
-
-                // Only the transition that is TAKEN spends its triggers: one
-                // that lost or is still blocked leaves them set.
-                for (const auto& c : t.conditions)
-                    if (c.op == HE::TransitionOp::IsSet)
-                        sm.params.find(c.paramName)->second = 0.0f; // found: it just passed
-
-                HE_LOG_TRACE(Animation, "Entity %u: state '%s' -> '%s' (over %.2f s)",
-                             static_cast<uint32_t>(e), sm.currentStateName.c_str(),
-                             t.toState.c_str(), t.duration);
-                sm.inTransition       = true;
-                sm.transitionTarget   = t.toState;
-                sm.transitionElapsed  = 0.0f;
-                sm.transitionDuration = t.duration;
-                // The incoming playhead is being set back to 0, so it gets a
-                // fresh first frame — and a notify on the incoming clip's frame 0
-                // is exactly what "the attack starts here" is written as.
-                sm.transitionNotifiesPrimed = false;
-                // A transition INTO a state starts that state at its beginning —
-                // second 0 for a clip, phase 0 for a blend space. The plan calls
-                // this out for blend spaces specifically; it was always true, it
-                // just used to be spelled `transitionElapsed = 0`.
-                sm.transitionPlayhead = 0.0f;
-                break;
-            }
+            if (const auto* t = pickTransition(sm, sm.currentStateName, sm.currentStateName,
+                                               nullptr, false, outClock))
+                beginTransition(e, sm, *t);
         }
 
         // Advance the crossfade CLOCK — seconds, and only seconds. It used to
@@ -317,7 +391,6 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
         // are one call because a blend space cannot separate them — every sample's
         // root has to come out of ITS OWN pose before the N-way mix, exactly as
         // each side of a crossfade is locked before blendTRS.
-        const size_t jointCount = mesh->skeleton.size();
         auto* rmc = reg.try_get<RootMotionComponent>(e);
 
         // The gate (SCN-102, PoseFinalize.h), for a state resting on one clip —
@@ -349,9 +422,19 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
 
         HE::RootMotionDelta   deltaOut;
         bool                  haveOut = false;
-        curSrc.evaluate(e, *mesh, curLooping, outPrev, outPrev + step, sm.clipTime,
-                        rmc, outFires, sm.clipNotifiesPrimed, notifies,
-                        trsOut, deltaOut, haveOut);
+        if (!sm.outgoingFrozen)
+        {
+            curSrc.evaluate(e, *mesh, curLooping, outPrev, outPrev + step, sm.clipTime,
+                            rmc, outFires, sm.clipNotifiesPrimed, notifies,
+                            trsOut, deltaOut, haveOut);
+        }
+        else if (sm.frozenMotion && rmc)
+        {
+            // No playhead, so no notifies — but the character keeps the speed it
+            // had when it was cut off, and loses it with the frozen pose's weight.
+            deltaOut = { sm.frozenMotion->translation * dt, sm.frozenMotion->yawDegrees * dt };
+            haveOut  = true;
+        }
 
         if (sm.inTransition)
         {
@@ -407,15 +490,58 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
             // Both deltas, mixed with the alpha that mixes the pose. Letting only
             // the heavier one through would make the character jump forward the
             // moment the weight tipped over.
+            const HE::RootMotionDelta mixed = HE::blendRootMotion(deltaOut, deltaIn, alpha);
             if (haveOut || haveIn)
-                HE::rootMotionApply(world, rootMotion, e, *rmc,
-                                    HE::blendRootMotion(deltaOut, deltaIn, alpha), dt);
+                HE::rootMotionApply(world, rootMotion, e, *rmc, mixed, dt);
 
-            blendTRS(trsOut, trsIn, alpha, blended);
+            blendTRS(sm.outgoingFrozen ? sm.frozenPose : trsOut, trsIn, alpha, blended);
             pose = &blended;
 
+            // Interruption. Asked here, with this frame's blend in hand: that is
+            // the pose the new crossfade starts from, so nothing jumps, at the
+            // price of the new one beginning a frame later.
+            const HE::AnimationTransition* cut = nullptr;
+            bool cutFromNext = false;
+            const HE::AnimationTransition* running =
+                fading && sm.activeTransition >= 0
+                    ? &sm.graph().transitions[static_cast<size_t>(sm.activeTransition)]
+                    : nullptr;
+            if (running && running->interruption != HE::TransitionInterruption::None)
+            {
+                HE_PROFILE_SCOPE_N("AnimTransitions");
+                cutFromNext = running->interruption == HE::TransitionInterruption::Next;
+                ExitClock clock = outClock;
+                if (cutFromNext)
+                {
+                    // The state being entered is measured on its own playhead.
+                    clock.looping = inLooping;
+                    clock.valid   = inSrc.valid() && inPeriod > 0.0f;
+                    if (clock.valid)
+                    {
+                        const auto laps = [&](float t) {
+                            return static_cast<double>(inLooping ? t : std::min(t, inPeriod)) / inPeriod;
+                        };
+                        clock.prev = laps(inPrev);
+                        clock.now  = laps(sm.transitionPlayhead);
+                    }
+                }
+                cut = pickTransition(sm, cutFromNext ? sm.transitionTarget : sm.currentStateName,
+                                     sm.transitionTarget, running, cutFromNext, clock);
+            }
+
+            if (cut)
+            {
+                if (cutFromNext) sm.currentStateName = sm.transitionTarget;
+                // Before the layers, which go on top of whatever comes next.
+                sm.frozenPose = blended;
+                sm.frozenMotion.reset();
+                if ((haveOut || haveIn) && dt > 0.0f)
+                    sm.frozenMotion = { mixed.translation / dt, mixed.yawDegrees / dt };
+                beginTransition(e, sm, *cut);
+                sm.outgoingFrozen = true;
+            }
             // Complete transition
-            if (sm.transitionElapsed >= sm.transitionDuration)
+            else if (sm.transitionElapsed >= sm.transitionDuration)
             {
                 sm.currentStateName  = sm.transitionTarget;
                 // The incoming playhead becomes the outgoing one, in whatever
@@ -424,20 +550,13 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
                 // a playhead past the end, and the pose is wrapped a line later
                 // anyway — but root motion reads this value BEFORE that wrap and
                 // would spend one frame with a span pinned to the end.
+                sm.clipLaps = 0;
                 sm.clipTime = sm.transitionPlayhead;
                 if (inPeriod > 0.0f)
-                {
-                    if (inLooping)
-                    {
-                        sm.clipTime = std::fmod(sm.clipTime, inPeriod);
-                        if (sm.clipTime < 0.0f) sm.clipTime += inPeriod;
-                    }
-                    else
-                    {
-                        sm.clipTime = std::min(sm.clipTime, inPeriod);
-                    }
-                }
+                    sm.clipTime = wrapPlayhead(sm.clipTime, inPeriod, inLooping, sm.clipLaps);
                 sm.inTransition       = false;
+                sm.activeTransition   = -1;
+                sm.outgoingFrozen     = false;
                 sm.transitionElapsed  = 0.0f;
                 sm.transitionPlayhead = 0.0f;
                 // The incoming playhead just became the outgoing one, so its

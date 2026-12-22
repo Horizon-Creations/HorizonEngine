@@ -9,6 +9,7 @@
 #include <HorizonScene/AnimationSystem.h>
 #include <HorizonScene/AnimationBlendSystem.h>
 #include <HorizonScene/Components/AnimatorStateMachineComponent.h>
+#include <HorizonScene/Components/RootMotionComponent.h>
 #include <HorizonScene/AnimationStateMachineSystem.h>
 #include <AnimatorStateMachine/AnimatorStateMachineGraph.h>
 #include <BlendSpace/BlendSpace.h>
@@ -1684,4 +1685,455 @@ TEST_CASE("AnimationStateMachineSystem: entities on one blend space share one pa
     CHECK(a2.front().space == b2.front().space);
     CHECK(a2.front().space->samples[1].x == doctest::Approx(2.0f));
     CHECK(old->samples[1].x == doctest::Approx(1.0f));
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+//  Exit time, Any State, priority, interruption
+// ═════════════════════════════════════════════════════════════════════════════
+namespace
+{
+
+HE::AnimationCondition on(const char* p) { return { p, HE::TransitionOp::Greater, 0.5f }; }
+
+HE::AnimationTransition link(const char* from, const char* to,
+                             std::vector<HE::AnimationCondition> conditions, float duration = 1.0f)
+{
+    HE::AnimationTransition t;
+    t.fromState = from; t.toState = to; t.duration = duration;
+    t.conditions = std::move(conditions);
+    return t;
+}
+HE::AnimationTransition anyTo(const char* to, std::vector<HE::AnimationCondition> conditions,
+                              float duration = 1.0f)
+{
+    auto t = link("", to, std::move(conditions), duration);
+    t.fromAnyState = true;
+    return t;
+}
+HE::AnimationTransition atExit(HE::AnimationTransition t, float exitTime)
+{
+    t.hasExitTime = true; t.exitTime = exitTime;
+    return t;
+}
+HE::AnimationTransition cutBy(HE::AnimationTransition t, HE::TransitionInterruption i)
+{
+    t.interruption = i;
+    return t;
+}
+
+AnimationClipAsset withNotifies(AnimationClipAsset clip, std::vector<AnimationNotify> notifies)
+{
+    clip.notifies = std::move(notifies);
+    return clip;
+}
+
+int countOf(const HE::NotifyQueue& q, const char* name)
+{
+    int n = 0;
+    for (const auto& ev : q) if (ev.name == name) ++n;
+    return n;
+}
+
+// One bone, one entity, three states of one second each: A poses x=2, B y=4,
+// C z=8, so the translation reads as the blend weights. Starts in A.
+struct Machine
+{
+    ContentManager  cm;
+    HorizonWorld    world;
+    entt::entity    e = entt::null;
+    HE::UUID        smId;
+    HE::AnimatorStateMachineGraph g;
+    HE::NotifyQueue q;
+
+    explicit Machine(std::vector<HE::AnimationTransition> transitions, bool aLoops = true,
+                     AnimationClipAsset a = makeConstantClip({2.0f, 0.0f, 0.0f}),
+                     AnimationClipAsset b = makeConstantClip({0.0f, 4.0f, 0.0f}),
+                     AnimationClipAsset c = makeConstantClip({0.0f, 0.0f, 8.0f}))
+    {
+        const HE::UUID meshId = HE::UUID::generate();
+        cm.registerSkeletalMesh(makeOneBoneSkeletalMesh(meshId));
+        g.states.push_back({ 1, "A", cm.registerAnimationClip(std::move(a)), HE::UUID{}, aLoops, 0.0f, 0.0f });
+        g.states.push_back({ 2, "B", cm.registerAnimationClip(std::move(b)), HE::UUID{}, true, 0.0f, 0.0f });
+        g.states.push_back({ 3, "C", cm.registerAnimationClip(std::move(c)), HE::UUID{}, true, 0.0f, 0.0f });
+        g.transitions = std::move(transitions);
+        g.defaultParams = { { "a", 0.0f }, { "b", 0.0f }, { "c", 0.0f }, { "d", 0.0f } };
+        g.startState = "A";
+        AnimatorStateMachineAsset asset;
+        asset.name      = "Machine";
+        asset.graphJson = HE::animatorStateMachineToJson(g);
+        smId = cm.registerAnimatorStateMachine(std::move(asset));
+
+        e = world.createEntity();
+        world.addComponent(e, TransformComponent{ .position = {}, .rotation = {}, .scale = glm::vec3(1.0f) });
+        SkeletalMeshComponent smc; smc.meshAssetId = meshId;
+        world.addComponent(e, smc);
+        AnimatorStateMachineComponent sm; sm.stateMachineAssetId = smId;
+        world.addComponent(e, sm);
+    }
+
+    AnimatorStateMachineComponent& sm() { return world.registry().get<AnimatorStateMachineComponent>(e); }
+    void set(const char* p, float v = 1.0f) { sm().params[p] = v; }
+    void tick(float dt) { AnimationStateMachineSystem::update(world, cm, dt, nullptr, nullptr, &q); }
+    void ticks(int n, float dt) { for (int i = 0; i < n; ++i) tick(dt); }
+    glm::vec3 pos()
+    {
+        const glm::mat4& m = world.registry().get<SkeletalMeshComponent>(e).boneMatrices.at(0);
+        return glm::vec3(m[3]);
+    }
+    // "A" at rest, "A>B" mid-fade.
+    std::string where()
+    {
+        return sm().inTransition ? sm().currentStateName + ">" + sm().transitionTarget
+                                 : sm().currentStateName;
+    }
+};
+
+using Interrupt = HE::TransitionInterruption;
+
+} // namespace
+
+TEST_CASE("exit time below 1 opens in every lap, and the conditions count only from there")
+{
+    SUBCASE("no conditions: the exit time alone takes it")
+    {
+        Machine m({ atExit(link("A", "B", {}), 0.75f) });
+        m.ticks(2, 0.25f);
+        CHECK(m.where() == "A");
+        m.tick(0.25f);
+        CHECK(m.where() == "A>B");
+    }
+    SUBCASE("conditions held early wait, conditions held late wait for the next lap")
+    {
+        Machine m({ atExit(link("A", "B", { on("a") }), 0.75f) });
+        m.set("a");
+        m.ticks(2, 0.25f);                 // 0.5: too early
+        CHECK(m.where() == "A");
+        m.set("a", 0.0f);
+        m.ticks(2, 0.25f);                 // 1.0: the window passed with it false
+        m.set("a");
+        m.ticks(2, 0.25f);                 // 1.5: the next window is not there yet
+        CHECK(m.where() == "A");
+        m.tick(0.25f);                     // 1.75
+        CHECK(m.where() == "A>B");
+    }
+    SUBCASE("a step over the whole window still counts")
+    {
+        Machine m({ atExit(link("A", "B", {}, 2.0f), 0.75f) });
+        m.tick(1.25f);                     // 0 -> 1.25, past [0.75, 1)
+        CHECK(m.where() == "A>B");         // (a fade longer than that one step)
+    }
+    SUBCASE("a trigger survives a closed gate and is spent by the transition")
+    {
+        Machine m({ atExit(link("A", "B", { { "a", HE::TransitionOp::IsSet } }), 0.75f) });
+        m.set("a");
+        m.ticks(2, 0.25f);
+        CHECK(m.sm().params.at("a") == 1.0f);
+        m.tick(0.25f);
+        CHECK(m.where() == "A>B");
+        CHECK(m.sm().params.at("a") == 0.0f);
+    }
+}
+
+TEST_CASE("exit time from 1 on is reached once and stays open")
+{
+    Machine m({ atExit(link("A", "B", { on("a") }), 2.5f) });
+    SUBCASE("held from the start")
+    {
+        m.set("a");
+        m.ticks(4, 0.5f);                  // 2.0
+        CHECK(m.where() == "A");
+        m.tick(0.5f);                      // 2.5
+        CHECK(m.where() == "A>B");
+    }
+    SUBCASE("held laps later")
+    {
+        m.ticks(7, 0.5f);                  // 3.5
+        m.set("a");
+        m.tick(0.125f);
+        CHECK(m.where() == "A>B");
+    }
+}
+
+TEST_CASE("exit time on a state that does not loop measures the clip once")
+{
+    SUBCASE("1 = at the end")
+    {
+        Machine m({ atExit(link("A", "B", {}), 1.0f) }, false);
+        m.tick(0.5f);
+        CHECK(m.where() == "A");
+        m.tick(0.5f);
+        CHECK(m.where() == "A>B");
+    }
+    SUBCASE("a condition long after the end")
+    {
+        Machine m({ atExit(link("A", "B", { on("a") }), 0.75f) }, false);
+        m.ticks(5, 0.5f);
+        m.set("a");
+        m.tick(0.5f);
+        CHECK(m.where() == "A>B");
+    }
+    SUBCASE("past 1 is never reached")
+    {
+        Machine m({ atExit(link("A", "B", {}), 1.5f) }, false);
+        m.ticks(8, 0.5f);
+        CHECK(m.where() == "A");
+    }
+}
+
+TEST_CASE("after a crossfade the exit time counts from where the new state was entered")
+{
+    // A fade longer than B's clip: B has done 1.25 laps when it becomes current.
+    Machine m({ link("A", "B", { on("a") }, 1.25f), atExit(link("B", "C", {}), 1.5f) });
+    m.set("a");
+    m.ticks(5, 0.25f);
+    CHECK(m.where() == "B");
+    m.tick(0.25f);                         // 1.5
+    CHECK(m.where() == "B>C");
+}
+
+TEST_CASE("Any State starts from every state, is asked first and never re-enters")
+{
+    SUBCASE("before the state's own, although listed after it")
+    {
+        Machine m({ link("A", "B", { on("a") }, 0.25f), anyTo("C", { on("a") }, 0.25f) });
+        m.set("a");
+        m.tick(0.25f);
+        CHECK(m.where() == "C");
+        m.tick(0.25f);                     // still held: C is not restarted
+        CHECK(m.where() == "C");
+    }
+    SUBCASE("from a state other than the first")
+    {
+        Machine m({ link("A", "B", { on("a") }, 0.25f), anyTo("C", { on("c") }, 0.25f) });
+        m.set("a");
+        m.tick(0.25f);
+        REQUIRE(m.where() == "B");
+        m.set("c");
+        m.tick(0.25f);
+        CHECK(m.where() == "C");
+    }
+    SUBCASE("with an exit time, measured on the current state")
+    {
+        Machine m({ atExit(anyTo("C", {}), 0.75f) });
+        m.ticks(2, 0.25f);
+        CHECK(m.where() == "A");
+        m.tick(0.25f);
+        CHECK(m.where() == "A>C");
+    }
+}
+
+TEST_CASE("priority is the array order, among Any State and among the state's own")
+{
+    const auto taken = [](std::vector<HE::AnimationTransition> ts) {
+        Machine m(std::move(ts));
+        m.set("a");
+        m.tick(0.25f);
+        return m.where();
+    };
+    CHECK(taken({ link("A", "B", { on("a") }), link("A", "C", { on("a") }) }) == "A>B");
+    CHECK(taken({ link("A", "C", { on("a") }), link("A", "B", { on("a") }) }) == "A>C");
+    CHECK(taken({ anyTo("B", { on("a") }), anyTo("C", { on("a") }) }) == "A>B");
+    CHECK(taken({ anyTo("C", { on("a") }), anyTo("B", { on("a") }) }) == "A>C");
+}
+
+TEST_CASE("interruption None leaves a running crossfade alone")
+{
+    Machine m({ link("A", "C", { on("c") }), link("A", "B", { on("b") }), });
+    m.set("b");
+    m.tick(0.25f);
+    m.set("c");
+    m.tick(0.25f);
+    CHECK(m.where() == "A>B");
+    CHECK(m.sm().transitionElapsed == doctest::Approx(0.5f));
+}
+
+TEST_CASE("interruption Current cuts in from the pose that was showing")
+{
+    Machine m({ link("A", "C", { on("c") }), cutBy(link("A", "B", { on("b") }), Interrupt::Current) });
+    m.set("b");
+    m.tick(0.25f);                         // a quarter into A>B
+    m.set("c");
+    m.tick(0.25f);                         // this frame is still the old fade, at half
+    CHECK(m.where() == "A>C");
+    CHECK(m.pos().x == doctest::Approx(1.0f));
+    CHECK(m.pos().y == doctest::Approx(2.0f));
+
+    m.tick(0.001f);                        // the new one starts from exactly there
+    CHECK(m.pos().x == doctest::Approx(1.0f).epsilon(0.01));
+    CHECK(m.pos().y == doctest::Approx(2.0f).epsilon(0.01));
+    CHECK(m.pos().z == doctest::Approx(0.008f));
+
+    m.ticks(4, 0.25f);
+    CHECK(m.where() == "C");
+    CHECK(m.pos().x == doctest::Approx(0.0f));
+    CHECK(m.pos().z == doctest::Approx(8.0f));
+}
+
+TEST_CASE("interruption only moves up in priority, so two held conditions still finish")
+{
+    Machine m({ cutBy(link("A", "B", { on("b") }), Interrupt::Current),
+                cutBy(link("A", "C", { { "c", HE::TransitionOp::IsSet } }), Interrupt::Current) });
+    m.set("b");
+    m.set("c");
+    m.ticks(2, 0.25f);
+    CHECK(m.where() == "A>B");
+    CHECK(m.sm().transitionElapsed == doctest::Approx(0.5f));
+    CHECK(m.sm().params.at("c") == 1.0f);  // a transition that may not cut spends nothing
+    m.ticks(2, 0.25f);
+    CHECK(m.where() == "B");
+}
+
+TEST_CASE("interruption Next: the destination's transitions cut in, the source's do not")
+{
+    Machine m({ link("A", "C", { on("c") }), cutBy(link("A", "B", { on("b") }), Interrupt::Next),
+                link("B", "C", { { "d", HE::TransitionOp::IsSet } }) });
+    m.set("b");
+    m.tick(0.25f);
+    m.set("c");
+    m.tick(0.25f);
+    CHECK(m.where() == "A>B");
+    m.set("d");
+    m.tick(0.25f);
+    CHECK(m.where() == "B>C");
+    CHECK(m.sm().params.at("d") == 0.0f);
+    m.ticks(4, 0.25f);
+    CHECK(m.where() == "C");
+}
+
+TEST_CASE("Any State cuts into a crossfade, without restarting the one that is running")
+{
+    const auto after = [](std::vector<HE::AnimationTransition> ts, const char* second) {
+        Machine m(std::move(ts));
+        m.set("b");
+        m.tick(0.25f);
+        m.set(second);
+        m.tick(0.25f);
+        return m.where();
+    };
+    // Cuts in over a state's own fade, under both settings — back to the source too.
+    CHECK(after({ cutBy(link("A", "B", { on("b") }), Interrupt::Current), anyTo("C", { on("c") }) }, "c") == "A>C");
+    CHECK(after({ cutBy(link("A", "B", { on("b") }), Interrupt::Current), anyTo("A", { on("c") }) }, "c") == "A>A");
+    CHECK(after({ cutBy(link("A", "B", { on("b") }), Interrupt::Next), anyTo("C", { on("c") }) }, "c") == "B>C");
+    // A running Any State fade outranks the source's own, not the destination's.
+    CHECK(after({ cutBy(anyTo("B", { on("b") }), Interrupt::Current), link("A", "C", { on("c") }) }, "c") == "A>B");
+    CHECK(after({ cutBy(anyTo("B", { on("b") }), Interrupt::Next), link("B", "C", { on("c") }) }, "c") == "B>C");
+
+    // Held all the way, it does not restart its own fade.
+    Machine m({ cutBy(anyTo("B", { on("b") }), Interrupt::Current) });
+    m.set("b");
+    m.ticks(3, 0.25f);
+    CHECK(m.where() == "A>B");
+    CHECK(m.sm().transitionElapsed == doctest::Approx(0.75f));
+}
+
+TEST_CASE("exit time on an interrupting transition is measured on the playhead it leaves")
+{
+    SUBCASE("Current: the outgoing one")
+    {
+        Machine m({ atExit(link("A", "C", {}), 0.75f),
+                    cutBy(link("A", "B", { on("b") }), Interrupt::Current) });
+        m.set("b");
+        m.ticks(2, 0.25f);
+        CHECK(m.where() == "A>B");
+        m.tick(0.25f);                     // A at 0.75
+        CHECK(m.where() == "A>C");
+    }
+    SUBCASE("Next: the incoming one")
+    {
+        Machine m({ cutBy(link("A", "B", { on("b") }), Interrupt::Next), atExit(link("B", "C", {}), 0.5f) });
+        m.ticks(3, 0.25f);                 // A at 0.75, which must not count for B
+        m.set("b");
+        m.tick(0.25f);                     // B at 0.25
+        CHECK(m.where() == "A>B");
+        m.tick(0.25f);                     // B at 0.5
+        CHECK(m.where() == "B>C");
+    }
+    SUBCASE("a frozen source has no playhead: closed until the fade is over")
+    {
+        Machine m({ atExit(link("A", "B", { on("d") }), 0.25f),
+                    cutBy(link("A", "C", { on("c") }), Interrupt::Current),
+                    cutBy(link("A", "B", { on("b") }), Interrupt::Current) });
+        m.set("b");
+        m.tick(0.125f);
+        m.set("c");
+        m.tick(0.25f);                     // A at 0.375, then cut: frozen
+        REQUIRE(m.where() == "A>C");
+        m.set("d");
+        m.ticks(2, 0.25f);
+        CHECK(m.where() == "A>C");
+    }
+}
+
+TEST_CASE("notifies through an interruption: nothing repeats, the cut-off playheads fall silent")
+{
+    // 0.4 s fades and 0.25 s frames: the incoming side is dominant in its first
+    // frame, so its frame-0 notify does fire — and must do so once.
+    const auto run = [](Interrupt how, const char* from) {
+        Machine m({ link("A", "C", { on("c") }, 0.4f),
+                    cutBy(link("A", "B", { on("b") }, 0.4f), how),
+                    link("B", "C", { on("d") }, 0.4f) },
+                  true,
+                  withNotifies(makeConstantClip({2.0f, 0.0f, 0.0f}), { { "A_late", 0.6f, 0.0f } }),
+                  withNotifies(makeConstantClip({0.0f, 4.0f, 0.0f}),
+                               { { "B_start", 0.0f, 0.0f }, { "B_late", 0.8f, 0.0f } }),
+                  withNotifies(makeConstantClip({0.0f, 0.0f, 8.0f}), { { "C_start", 0.0f, 0.0f } }));
+        m.set("b");
+        m.tick(0.25f);
+        CHECK(countOf(m.q, "B_start") == 1);
+        m.set(from);
+        m.tick(0.25f);                     // the old fade would end here; the cut wins
+        CHECK(m.where() == std::string(how == Interrupt::Next ? "B>C" : "A>C"));
+        CHECK(countOf(m.q, "C_start") == 0);
+        m.tick(0.25f);
+        CHECK(countOf(m.q, "C_start") == 1);
+        m.ticks(2, 0.25f);                 // completes, then C plays on to 0.75
+        CHECK(m.where() == "C");
+        CHECK(countOf(m.q, "C_start") == 1);
+        CHECK(countOf(m.q, "B_start") == 1);
+        CHECK(countOf(m.q, "B_late") == 0);
+        CHECK(countOf(m.q, "A_late") == 0);
+    };
+    SUBCASE("Current") { run(Interrupt::Current, "c"); }
+    SUBCASE("Next")    { run(Interrupt::Next, "d"); }
+}
+
+TEST_CASE("root motion goes on through an interruption and fades out with the frozen pose")
+{
+    // A walks 1 unit/s along x; B and C stand.
+    Machine m({ link("A", "C", { on("c") }), cutBy(link("A", "B", { on("b") }), Interrupt::Current) },
+              true, makeTranslationClip(1.0f));
+    RootMotionComponent rm; rm.mode = RootMotionComponent::Mode::Transform;
+    m.world.addComponent(m.e, rm);
+    HE::RootMotionContext ctx;
+    const auto step = [&] {
+        const float before = m.world.registry().get<TransformComponent>(m.e).position.x;
+        SceneSystems::tickAnimation(m.world, m.cm, 0.25f, nullptr, &ctx);
+        return m.world.registry().get<TransformComponent>(m.e).position.x - before;
+    };
+
+    CHECK(step() == doctest::Approx(0.25f));
+    m.set("b");
+    CHECK(step() == doctest::Approx(0.1875f));   // alpha 0.25
+    m.set("c");
+    CHECK(step() == doctest::Approx(0.125f));    // alpha 0.5, then cut at 0.5 units/s
+    CHECK(step() == doctest::Approx(0.09375f));  // that speed, at alpha 0.25 into C
+    CHECK(step() == doctest::Approx(0.0625f));
+    CHECK(step() == doctest::Approx(0.03125f));
+    CHECK(step() == doctest::Approx(0.0f));      // C
+    CHECK(m.where() == "C");
+}
+
+TEST_CASE("a graph edited mid-fade keeps the crossfade and drops its interruption")
+{
+    Machine m({ link("A", "C", { on("c") }), cutBy(link("A", "B", { on("b") }), Interrupt::Current) });
+    m.set("b");
+    m.tick(0.25f);
+    // The running transition's index now points past the end of the list.
+    m.g.transitions = { link("A", "C", { on("c") }) };
+    m.cm.getAnimatorStateMachineMutable(m.smId)->graphJson = HE::animatorStateMachineToJson(m.g);
+    AnimationStateMachineSystem::markConfigDirty(m.sm());
+    m.set("c");
+    m.tick(0.25f);
+    CHECK(m.where() == "A>B");
+    CHECK(m.sm().activeTransition == -1);
 }

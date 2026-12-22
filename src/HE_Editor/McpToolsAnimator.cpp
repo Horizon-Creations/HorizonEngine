@@ -354,11 +354,11 @@ json transitionJson(const AnimatorStateMachineGraph& g, const AnimationTransitio
 				{ "param", c.paramName }, { "op", opName(c.op) }, { "threshold", c.threshold } });
 	// The three ways a transition can be dead without anything saying so. Named
 	// here because this is the only place a client can see them at all.
-	if (t.conditions.empty() ||
+	if ((t.conditions.empty() && !t.hasExitTime) ||
 	    std::any_of(t.conditions.begin(), t.conditions.end(), [&g](const AnimationCondition& c) {
 		    return g.defaultParams.find(c.paramName) == g.defaultParams.end(); }))
 		j["undeclaredParam"] = true;
-	bool haveFrom = false, haveTo = false;
+	bool haveFrom = t.fromAnyState, haveTo = false;
 	for (const AnimationState& s : g.states)
 	{
 		if (s.name == t.fromState) haveFrom = true;

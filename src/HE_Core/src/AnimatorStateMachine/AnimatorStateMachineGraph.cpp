@@ -44,7 +44,9 @@ nlohmann::json transitionToJsonObj(const AnimationTransition& t)
         conditions.push_back({ { "param", c.paramName }, { "op", static_cast<int>(c.op) },
                                { "threshold", c.threshold } });
     return { { "fromState", t.fromState }, { "toState", t.toState },
-             { "conditions", std::move(conditions) }, { "duration", t.duration } };
+             { "conditions", std::move(conditions) }, { "duration", t.duration },
+             { "fromAnyState", t.fromAnyState }, { "hasExitTime", t.hasExitTime },
+             { "exitTime", t.exitTime }, { "interruption", static_cast<int>(t.interruption) } };
 }
 
 AnimationCondition conditionFromJsonObj(const nlohmann::json& cj, const char* paramKey)
@@ -62,6 +64,11 @@ void transitionFromJsonObj(const nlohmann::json& tj, AnimationTransition& t)
     t.fromState = tj.value("fromState", std::string());
     t.toState   = tj.value("toState",   std::string());
     t.duration  = tj.value("duration",  0.2f);
+    // Absent = what a transition did before these existed.
+    t.fromAnyState = tj.value("fromAnyState", false);
+    t.hasExitTime  = tj.value("hasExitTime", false);
+    t.exitTime     = tj.value("exitTime", 0.9f);
+    t.interruption = interruptionFromInt(tj.value("interruption", 0));
     t.conditions.clear();
     if (auto cs = tj.find("conditions"); cs != tj.end() && cs->is_array())
     {

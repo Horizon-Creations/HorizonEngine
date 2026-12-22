@@ -89,13 +89,34 @@ struct AnimationCondition
     float        threshold = 0.5f; // ignored by IsSet
 };
 
+// Which further transitions may cut into the crossfade this one is running:
+// Current = those of the state being left, Next = those of the state being
+// entered. Any State transitions are candidates in both.
+enum class TransitionInterruption : uint8_t { None = 0, Current = 1, Next = 2 };
+
+constexpr TransitionInterruption interruptionFromInt(int v)
+{
+    return v >= (int)TransitionInterruption::None && v <= (int)TransitionInterruption::Next
+        ? static_cast<TransitionInterruption>(v) : TransitionInterruption::None;
+}
+
+// Order in the graph's array IS the priority: Any State transitions first, then
+// the state's own, each in array order.
 struct AnimationTransition
 {
     std::string  fromState;
     std::string  toState;
-    // ALL have to hold. An empty list never fires.
+    // ALL have to hold. An empty list never fires, unless hasExitTime is set.
     std::vector<AnimationCondition> conditions;
     float        duration = 0.2f; // crossfade length, seconds
+    // Starts from every state; fromState is not read. A flag and not an empty
+    // fromState: renaming a state to "" must not turn its exits into these.
+    bool         fromAnyState = false;
+    // The conditions count only once the source state has played this far, in
+    // laps of it: below 1 in every lap, from 1 on once reached and from then on.
+    bool         hasExitTime = false;
+    float        exitTime    = 0.9f;
+    TransitionInterruption interruption = TransitionInterruption::None;
 };
 
 struct HE_API AnimatorStateMachineGraph
