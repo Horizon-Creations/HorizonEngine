@@ -272,7 +272,7 @@ bool D3D11Landscape::init(ID3D11Device* device, std::string* error)
 	D3D11_DEPTH_STENCIL_DESC ds{};
 	ds.DepthEnable = TRUE;
 	ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
-	ds.DepthFunc = D3D11_COMPARISON_LESS;
+	ds.DepthFunc = D3D11_COMPARISON_GREATER;   // reversed-Z camera depth (near 1, far 0); the shadow layers use the caller's depth state (depthOnly)
 	D3D11_RASTERIZER_DESC rs{};
 	rs.FillMode = D3D11_FILL_SOLID;
 	rs.CullMode = D3D11_CULL_NONE;
@@ -458,10 +458,10 @@ void D3D11Landscape::drawVelocity(ID3D11DeviceContext* ctx, const HE::LandscapeR
                                   const glm::mat4& viewProjNow, const glm::mat4& viewProjPrev)
 {
 	if (!m_impl->psVelocity) return;
-	m_impl->depthOnly = true;       // the caller's rasteriser and depth state (LESS_EQUAL, no writes)
+	m_impl->depthOnly = true;       // the caller's rasteriser and depth state (GREATER_EQUAL, no writes)
 	m_impl->velNow = &viewProjNow;
 	m_impl->velPrev = &viewProjPrev;
-	draw(ctx, f, vkls::velocityClip(viewProjJitter), Shading{});
+	draw(ctx, f, vkls::velocityClip(viewProjJitter, /*reversedZ=*/true), Shading{});
 	m_impl->velNow = m_impl->velPrev = nullptr;
 	m_impl->depthOnly = false;
 }

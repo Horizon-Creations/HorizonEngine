@@ -1,0 +1,13 @@
+label,rhi,scene,case,cache,rep,perf,validation_lines,error_lines,rc,seconds,picture,out
+D3D12-a-still-c1f37A-perf-r1,D3D12,a,still,1,1,1,0,3,0,15,,"[D3D12-a-still-c1f37A-perf-r1] rc=0 wall=15s fps=126.011037323029 cpu_p50=7.872199999999999 gpu_p50=7.729152 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1f37C-perf-r1,D3D12,a,still,1,1,1,0,3,0,15,,"[D3D12-a-still-c1f37C-perf-r1] rc=0 wall=15s fps=121.74089851281354 cpu_p50=7.9349 gpu_p50=7.375872 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37A-perf-r1,D3D12,a,still,1,1,1,0,3,0,15,,"[D3D12-a-still-c1r37A-perf-r1] rc=0 wall=14s fps=136.9721638796857 cpu_p50=7.236 gpu_p50=7.119872 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37C-perf-r1,D3D12,a,still,1,1,1,0,3,0,15,,"[D3D12-a-still-c1r37C-perf-r1] rc=0 wall=15s fps=120.17533481501476 cpu_p50=7.943499999999999 gpu_p50=7.759872 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1f37A-perf-r2,D3D12,a,still,1,2,1,0,3,0,14,,"[D3D12-a-still-c1f37A-perf-r2] rc=0 wall=14s fps=151.13058194689822 cpu_p50=6.6034 gpu_p50=6.61504 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1f37C-perf-r2,D3D12,a,still,1,2,1,0,3,0,15,,"[D3D12-a-still-c1f37C-perf-r2] rc=0 wall=15s fps=126.23084384207445 cpu_p50=7.626399999999999 gpu_p50=7.699456 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37A-perf-r2,D3D12,a,still,1,2,1,0,3,0,14,,"[D3D12-a-still-c1r37A-perf-r2] rc=0 wall=14s fps=154.88064971547595 cpu_p50=6.1552 gpu_p50=6.168576 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37C-perf-r2,D3D12,a,still,1,2,1,0,3,0,14,,"[D3D12-a-still-c1r37C-perf-r2] rc=0 wall=14s fps=128.80889302921156 cpu_p50=7.476299999999999 gpu_p50=7.384064 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1f37A-perf-r3,D3D12,a,still,1,3,1,0,3,0,13,,"[D3D12-a-still-c1f37A-perf-r3] rc=0 wall=13s fps=173.6468099530669 cpu_p50=5.5129 gpu_p50=5.407744 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1f37C-perf-r3,D3D12,a,still,1,3,1,0,3,0,14,,"[D3D12-a-still-c1f37C-perf-r3] rc=0 wall=14s fps=130.06321846324525 cpu_p50=7.429799999999999 gpu_p50=7.189504 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37A-perf-r3,D3D12,a,still,1,3,1,0,3,0,14,,"[D3D12-a-still-c1r37A-perf-r3] rc=0 wall=14s fps=163.2115285482005 cpu_p50=6.0127 gpu_p50=5.997568 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"
+D3D12-a-still-c1r37C-perf-r3,D3D12,a,still,1,3,1,0,3,0,15,,"[D3D12-a-still-c1r37C-perf-r3] rc=0 wall=14s fps=124.23933270320092 cpu_p50=7.725099999999999 gpu_p50=7.771136 modes={'d3d12-ts': 297, 'whole-frame': 3} size=2000x1125"

@@ -1,5 +1,7 @@
 #include <Hpak/HpakWriter.h>
 #include <Hpak/ReachFilter.h>
+#include <ContentManager/ClusterMesh.h>
+#include <cstdlib>
 #include <Hpak/MeshBakePass.h>
 #include <cstdint>
 #include <Hpak/Aes256Gcm.h>
@@ -865,6 +867,33 @@ static bool splitMeshLods(std::vector<uint8_t>& baseBytes,
     return true;
 }
 
+// A static mesh's cluster DAG with its pages apart (gpu-driven step 16d, HAsset::CHUNK_CLDH): CLOD becomes the head and
+// its page table, and every page outside the roots' closure an entry of its own (raw page bytes, HE::clusterPageId), so
+// the game reads only the pages a view needs. False (blob untouched) for a mesh without a DAG or one with nothing to page.
+static bool splitClusterChunk(std::vector<uint8_t>& blob, std::vector<std::pair<HE::UUID, std::vector<uint8_t>>>& pages)
+{
+    HAsset::Reader r;
+    if (!r.openData(blob) || static_cast<HE::AssetType>(r.assetType()) != HE::AssetType::StaticMesh) return false;
+    const auto* clod = r.findChunk(HAsset::CHUNK_CLOD);
+    if (!clod) return false;
+    HE::UUID id; std::string path; uint16_t type = 0;
+    if (!metaFromHasset(blob, id, path, type) || id == HE::UUID{}) return false;
+    std::vector<uint8_t> cldh;
+    if (!HE::splitClusterPages(clod->data, id, cldh, pages)) return false;
+    HAsset::Writer w;
+    for (const HAsset::Reader::Chunk& c : r.chunks())
+        if (c.id == HAsset::CHUNK_CLOD) w.addChunk(HAsset::CHUNK_CLDH, cldh.data(), cldh.size());
+        else w.addChunk(c.id, c.data.data(), c.data.size());
+    blob = w.toBytes(r.assetType());
+    return true;
+}
+
+static bool hasClusterChunk(const std::vector<uint8_t>& blob)
+{
+    HAsset::Reader r;
+    return r.openData(blob) && r.findChunk(HAsset::CHUNK_CLOD) != nullptr;
+}
+
 // Box-downsample an RGBA8 image to half size (min 1px), averaging each 2x2 block
 // (clamped on odd dimensions). Used to bake the mip chain at pack time.
 static std::vector<uint8_t> halveRGBA8(const uint8_t* src, uint32_t w, uint32_t h,
@@ -1533,6 +1562,7 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
         Hpak::CachedEntry                info;          // srcHash, inHash, deps
         bool                             carried = false; // level 1: the previous archive's entry is taken as it is
         HpakReader::StoredEntry          carriedEntry;
+        std::vector<std::pair<HE::UUID, std::vector<uint8_t>>> clusterPages;   // its DAG's page entries (splitClusterChunk)
     };
     std::vector<Cooked> cooked(pending.size());
     const auto kb = [](size_t n) { return std::to_string((n + 1023) / 1024) + " KB"; };
@@ -1545,9 +1575,14 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
         Cooked&  ck = cooked[i];
         if (cookProgress) progress(count, total, pe.relPath);
         const uint64_t inHash = Hpak::hash64(pe.bytes.data(), pe.bytes.size());
+        // shortcut: a mesh with a cluster DAG is always packed afresh (its page entries are not carried with it); carry
+        // them by the head's page table if incremental packs of such meshes get slow.
+        // HE_PACK_CLUSTER_WHOLE=1 keeps a DAG whole in its mesh entry: the A/B control of a paged pack.
+        static const bool keepWhole = std::getenv("HE_PACK_CLUSTER_WHOLE") != nullptr;
+        const bool paged = !keepWhole && hasClusterChunk(pe.bytes);
 
         // ── Level 1: nothing changed since the last pack → skip the pipeline ─────
-        if (cache && cache->previousPak)
+        if (cache && cache->previousPak && !paged)
         {
             const auto cit = cache->entries.find(pe.id);
             if (cit != cache->entries.end() && cit->second.inHash != 0
@@ -1585,6 +1620,7 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
         // stripping later would leave entries packed by an older build matching
         // their old hash and carrying the author's paths into the new archive.
         stripImportSourceForPack(blob);
+        if (paged) splitClusterChunk(blob, ck.clusterPages);
         // Hash the final (cooked) blob: incremental reuse keys on exactly the
         // bytes that get stored, so a cook change re-packs the entry.
         const uint64_t srcHash = Hpak::hash64(blob.data(), blob.size());
@@ -1645,7 +1681,7 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
 
         // ── Level 2: the output is what the previous archive already holds ──────
         bool reused = false;
-        if (cache && cache->previousPak)
+        if (cache && cache->previousPak && ck.clusterPages.empty())
         {
             auto it = cache->srcHashes.find(pe.id);
             if (it != cache->srcHashes.end() && it->second == srcHash)
@@ -1670,6 +1706,8 @@ int HpakWriter::addDirectories(const std::vector<SourceRoot>& roots,
         }
         if (!reused) addEntry(pe.id, ck.blob, settings);
         std::vector<uint8_t>().swap(ck.blob);   // stored (or reused): the cooked bytes can go
+        for (auto& [pageId, bytes] : ck.clusterPages) addEntry(pageId, bytes, settings);
+        ck.clusterPages.clear();
         ++count;
         if (settings.onAsset) settings.onAsset(pe.relPath, reused);
     }

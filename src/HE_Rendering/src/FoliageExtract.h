@@ -34,6 +34,9 @@ struct FoliageExtractStats
     uint64_t levelInstances[kLevels] = {};   // instances emitted per level, after thinning
     uint64_t thinnedInstances     = 0;   // in range, but left out by a level's density
     uint64_t heldInstances        = 0;   // drawn with last frame's level although their distance says the next
+    uint32_t gpuLayers            = 0;   // layers drawn from the backend's GPU store (RenderWorld::foliageGpu)
+    uint32_t gpuJobs              = 0;   // their buckets in range
+    uint64_t gpuInstances         = 0;   // the plants of those buckets (before the GPU's tests)
     bool     replayed         = false;   // nothing changed since the last extract: its objects were appended again
 };
 
@@ -76,6 +79,7 @@ struct FoliageLodMemory
         FoliageExtractStats                            stats;     // what that extract counted
         std::vector<RenderObject>                      objects;   // RenderObject::instanceBlock relative to `blocks`
         std::vector<InstanceBlock>                     blocks;
+        std::vector<FoliageGpuLayer>                   gpu;       // RenderWorld::foliageGpu: the candidates and the GPU layers' jobs
     } replay;
 };
 

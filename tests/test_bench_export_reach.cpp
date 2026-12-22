@@ -15,6 +15,8 @@
 // the logs and the frames: that is the proof nothing the game needs was left out.
 
 #include "doctest.h"
+#include "ClusterBuild.h"
+#include <ContentManager/ClusterMesh.h>
 #include <Hpak/ProjectExporter.h>
 #include <Hpak/HpakReader.h>
 #include <HorizonScene/HorizonWorld.h>
@@ -312,4 +314,78 @@ TEST_CASE("bench: generate a two-material mesh project (only with HE_GEN_MESHBAK
 	{ std::ofstream f(root / "MeshBake.heproj", std::ios::trunc);
 	  f << json({ { "name", "MeshBake" }, { "startupScene", "Content/StartupScene.hescene" } }).dump(1); }
 	std::printf("GEN mesh bake project in %s\n", root.string().c_str());
+}
+
+// Four different bumpy spheres of 147k triangles, each with its cluster DAG (ClusterBuild, as asset_compiler --clusters does),
+// from 6 m to 48 m down the -Z axis: HE_GEN_CLUSTER_PROJECT=<empty folder>. The streaming witness of gpu-driven step 24: export
+// it (HE_REACH_PROJECT; HE_PACK_CLUSTER_WHOLE=1 packs the DAGs whole, the control) and run the game with HE_CLUSTER_LOD=1
+// HE_GPU_CULL=1: the paged pack reads the pages of the near sphere's fine levels only. Not a test.
+TEST_CASE("bench: generate a cluster sphere project (only with HE_GEN_CLUSTER_PROJECT)")
+{
+	namespace fs = std::filesystem;
+	const char* dirEnv = std::getenv("HE_GEN_CLUSTER_PROJECT");
+	if (!dirEnv || !*dirEnv) return;
+	const fs::path root(dirEnv), content = root / "Content";
+	fs::create_directories(content);
+	using nlohmann::json;
+	const json rootId = json::array({ 7700231, 1 });
+	json ents = json::array(), kids = json::array();
+	uint64_t next = 1000;
+	auto entity = [&](const std::string& name, json comps)
+	{
+		const json id = json::array({ 7700231, ++next });
+		kids.push_back(id);
+		ents.push_back({ { "children", json::array() }, { "components", std::move(comps) }, { "name", name },
+		                 { "parent", rootId }, { "uuid", id } });
+	};
+	constexpr int kSpheres = 4, segU = 384, segV = segU / 2;
+	const float kPi = 3.14159265f;
+	{
+		ContentManager cm(content.string());
+		for (int s = 0; s < kSpheres; ++s)
+		{
+			StaticMeshAsset mesh;
+			mesh.type = HE::AssetType::StaticMesh;
+			mesh.name = "ClusterSphere" + std::to_string(s);
+			mesh.path = "Meshes/" + mesh.name + ".hasset";
+			const float fa = 23.0f + 3.0f * float(s), fb = 17.0f + 2.0f * float(s), fc = 71.0f + 5.0f * float(s);
+			for (int y = 0; y <= segV; ++y)
+				for (int x = 0; x <= segU; ++x)
+				{
+					const float u = float(x) / segU, v = float(y) / segV, th = u * 2.0f * kPi, phi = v * kPi;
+					const float d[3] = { std::sin(phi) * std::cos(th), std::cos(phi), std::sin(phi) * std::sin(th) };
+					const float r = 2.5f + 0.08f * std::sin(fa * th) * std::sin(fb * phi) + 0.03f * std::sin(fc * th + 5.0f * phi);
+					mesh.vertices.insert(mesh.vertices.end(), { d[0] * r, d[1] * r, d[2] * r });
+					mesh.normals.insert(mesh.normals.end(), { d[0], d[1], d[2] });
+					mesh.uvs.insert(mesh.uvs.end(), { u, v });
+				}
+			for (int y = 0; y < segV; ++y)
+				for (int x = 0; x < segU; ++x)
+				{
+					const uint32_t a = uint32_t(y * (segU + 1) + x), b = a + segU + 1;
+					mesh.indices.insert(mesh.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+				}
+			mesh.clusters = HE::encodeClusterMesh(ClusterBuild::build(mesh));
+			REQUIRE(cm.saveAsset(mesh));
+			const float z = 6.0f * float(1 << s);
+			entity(mesh.name, { { "mesh", { { "asset", json::array({ mesh.id.hi, mesh.id.lo }) }, { "castsShadow", true },
+			                                { "receivesShadow", true }, { "visible", true }, { "lodBias", 0 } } },
+			                    { "transform", { { "position", { (s % 2 ? 1.0 : -1.0) * 0.25 * z, 1.5, -z } },
+			                                     { "rotation", { 0, 0, 0 } }, { "scale", { 1, 1, 1 } } } } });
+		}
+	}
+	entity("Floor", { { "mesh", { { "asset", json::array({ 1, 1 }) }, { "castsShadow", false }, { "receivesShadow", true },
+	                              { "visible", true }, { "lodBias", 0 } } },
+	                  { "transform", { { "position", { 0, -1.2, -100 } }, { "rotation", { 0, 0, 0 } }, { "scale", { 400, 0.2, 400 } } } } });
+	entity("MainCamera", { { "camera", { { "fovDegrees", 60.0 }, { "nearPlane", 0.1 }, { "farPlane", 400.0 },
+	                                     { "isMain", true }, { "orthographic", false } } },
+	                       { "transform", { { "position", { 0, 1.5, 0 } }, { "rotation", { 0, 0, 0 } }, { "scale", { 1, 1, 1 } } } } });
+	entity("Sky", { { "environment", { { "timeOfDay", 0.38 }, { "sunIntensity", 2.2 }, { "dayNightCycle", false },
+	                                   { "autoAdvance", false }, { "cloudCoverage", 0.3 } } } });
+	ents.push_back({ { "children", kids }, { "name", "World" }, { "parent", nullptr }, { "uuid", rootId } });
+	{ std::ofstream f(content / "StartupScene.hescene", std::ios::trunc);
+	  f << json({ { "entities", ents }, { "version", "1.1" } }).dump(1); }
+	{ std::ofstream f(root / "ClusterSpheres.heproj", std::ios::trunc);
+	  f << json({ { "name", "ClusterSpheres" }, { "startupScene", "Content/StartupScene.hescene" } }).dump(1); }
+	std::printf("GEN cluster sphere project in %s\n", root.string().c_str());
 }

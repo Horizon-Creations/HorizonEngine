@@ -104,6 +104,16 @@ namespace HE::vkup
             if (capacity) m_free.emplace(0, capacity);
         }
 
+        // More capacity behind the end, as one free range (merged with a free range that reached the old end).
+        void grow(uint64_t capacity)
+        {
+            if (capacity <= m_cap) return;
+            const uint64_t old = m_cap, add = capacity - m_cap;
+            m_cap   = capacity;
+            m_used += add;   // free() takes it back off
+            free(old, add);
+        }
+
         uint64_t capacity() const { return m_cap; }
         uint64_t used()     const { return m_used; }
         bool     empty()    const { return m_used == 0; }

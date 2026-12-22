@@ -5,6 +5,7 @@
 #include <entt/entt.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -53,8 +54,9 @@ public:
 	const LandscapeHlodProxyConfig& config() const { return m_config; }
 
 	// `cameraAbsolute`: the viewpoint in absolute metres. `renderer` may be null (headless).
+	// `drawn`: whether a built cell's own entities draw yet (CellRuntime::cellDrawReady); empty = built is drawn.
 	void sync(HorizonWorld& world, const LandscapeHlodTable& table, const CellStreamer& streamer, const glm::dvec3& cameraAbsolute,
-	          ContentManager& content, IRenderer* renderer);
+	          ContentManager& content, IRenderer* renderer, const std::function<bool(int, int)>& drawn = {});
 	// Destroys every entity (the application closes, the table changes). A world that is already gone is not touched: pass the same one.
 	void clear(HorizonWorld& world, ContentManager& content, IRenderer* renderer);
 

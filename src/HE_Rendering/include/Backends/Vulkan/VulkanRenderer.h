@@ -1,4 +1,7 @@
 #pragma once
+#include <HorizonRendering/GeometryPool.h>
+#include <HorizonRendering/ShadowCache.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <cstdint>
 #include <cstdlib>
 #include <Renderer/IRenderer.h>
@@ -12,11 +15,16 @@
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/InstanceArena.h>
 #include <HorizonRendering/RvtTableMirror.h>
+#include <HorizonRendering/GpuScene.h>
+#include <HorizonRendering/ClusterArena.h>
+#include <HorizonRendering/CommandBuffer.h>
 #include <HorizonRendering/RenderWorld.h>
 #include <HorizonRendering/GiHeightfield.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/FoliageGpuCull.h>   // the foliage cull's CPU half (planFoliageCull / expectFoliageCounts)
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
 #include <Renderer/GpuPassTimeline.h>   // per-pass GPU timing: GpuPassScope
@@ -33,9 +41,10 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 struct SDL_Window;
-namespace HE { class VulkanLandscape; }
+namespace HE { class VulkanLandscape; struct WorldPreviewFrame; }
 struct TextureAsset; // ContentManager/Assets.h (full def included in the .cpp)
 
 class VulkanRenderer : public IRenderer
@@ -79,6 +88,8 @@ public:
 	// Cascaded shadow maps (project ShadowSettings) + the per-cascade debug
 	// tint — the same contract GL, Metal, D3D11 and D3D12 honour.
 	void SetShadowSettings(const ShadowSettings& s) override;
+	// Vulkan has no CPU OcclusionCuller: the switch drives the GPU Hi-Z test of the bucketed static meshes (step 7d).
+	void SetOcclusionCullingSettings(const OcclusionCullingSettings& s) override { m_occlusionGpu = s.enabled; }
 	void SetShadowDebug(bool on) override;
 
 	// Editor material/mesh hot-reload: drop the cached override-material texture / mesh GPU
@@ -89,6 +100,7 @@ public:
 	// the top of the next DrawScene: render thread, material resources up, and the pass
 	// this frame renders into — HDR offscreen or swapchain — known) — mirrors GL/Metal.
 	void WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	bool SupportsTessellation() const override { return m_tessSupported; }
 	// The 3D clouds need the full cross-compiled sky AND the clouds-over-geometry pass (its pipeline and the two
 	// render passes around it); without them the sky dome is all this backend draws. A frame that goes straight to
@@ -227,7 +239,8 @@ private:
 	                                           const std::string& vertBody,
 	                                           const MaterialShaderVariant* precompiled,
 	                                           bool hdr, bool transparent, bool gbuffer = false,
-	                                           bool instanced = false);
+	                                           bool instanced = false, bool bindless = false, bool shadow = false,
+	                                           bool foliage = false);
 	void           DrawScene(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr = false);
 	VkShaderModule loadShaderModule(const char* spvFileName);
 	uint32_t       findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const;
@@ -264,6 +277,17 @@ private:
 	// after the walk, and every pass calls this again as its guarantee that the bounds are real
 	// and finds it done. A new walk or a different object array starts over (Thema 162, step 4).
 	void refineObjectBounds();
+	HE::ReprojectionOrigin m_reprojOrigin;   // after every walk (rebaseReprojection): SSR, GI, fog, motion blur follow a shift
+	void rebaseReprojection()
+	{
+		m_reprojOrigin.rebase(m_renderWorld.worldOrigin, { &m_ssrPrevViewProj, &m_mbPrevViewProj, &m_fogPrevViewProj, &m_giPrevViewProj },
+		                      { &m_fogPrevCam });
+	}
+	// The GPU scene tables (HorizonRendering/GpuScene.h, gpu-driven step 4) follow the walk: only the dirty byte ranges go
+	// up, through the staging ring into device-local storage buffers. Nothing reads them yet (step 7).
+	void uploadGpuScene();
+	void releaseGpuScene();
+	HE::GpuSceneMirror m_gpuScene;
 	FrameCull m_frameCull;   // the walk's refined bounds, the culls over them and the camera cull of the frame
 	uint64_t  m_frameStamp = 0;   // bumped once per Render()
 	// Camera cull + draw order of m_renderWorld into m_visible / m_sortedIndices, shared by the
@@ -294,6 +318,9 @@ private:
 	// Instanced twin (scene_shadow_instanced.vert): one draw per run of
 	// same-mesh casters, clip * model per caster from the instance buffer.
 	VkPipeline     m_shadowInstancedPipeline = VK_NULL_HANDLE;
+	// The same depth-only pipelines for a CAMERA depth (EncodeDecalDepth): reversed-Z, GREATER.
+	VkPipeline     m_camDepthPipeline          = VK_NULL_HANDLE;
+	VkPipeline     m_camDepthInstancedPipeline = VK_NULL_HANDLE;
 	uint32_t       m_shadowSize     = HE::kShadowMapResolution;
 	// Project ShadowSettings (IRenderer::SetShadowSettings): distance /
 	// cascade count / split lambda go to the extractor, the bias pair to the
@@ -315,6 +342,28 @@ private:
 	glm::vec3 m_cascadeCamFwd = glm::vec3(0.0f, 0.0f, -1.0f);
 	bool      m_shadowRenderedThisFrame = false;
 	bool      m_shadowLayoutValid = false; // all layers left UNDEFINED at least once (see EncodeShadowMap)
+	// Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; mirrors Metal): the
+	// static casters' own array (m_shadowStatic*), a scratch layer for moving a kept map (a copy may not overlap itself),
+	// m_shadowLoadPass (the shadow pass that keeps what is there, for a rect drawn again), what changed (m_shadowCache).
+	VkRenderPass   m_shadowLoadPass = VK_NULL_HANDLE;
+	VkImage        m_shadowStaticImage  = VK_NULL_HANDLE;
+	VkDeviceMemory m_shadowStaticMemory = VK_NULL_HANDLE;
+	VkImageView    m_shadowStaticLayerView[kCsmCascades] = {};
+	VkFramebuffer  m_shadowStaticFB[kCsmCascades]        = {};
+	VkImage        m_shadowScratchImage  = VK_NULL_HANDLE;
+	VkDeviceMemory m_shadowScratchMemory = VK_NULL_HANDLE;
+	bool           m_shadowStaticValid = false;   // the static array was drawn whole once (else UNDEFINED)
+	HE::ShadowPageCache m_shadowCache;
+	uint64_t  m_shadowCacheEpoch = 0;     // changes that redraw them all (mesh, material, texture, the images)
+	uint64_t  m_shadowCacheTiles = 0;     // the landscape's uploads/table changes/generations last frame
+	glm::vec3 m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
+	void updateShadowCache(VkCommandBuffer cmd, bool ground);
+	// A rect of one depth layer into another (both sampled-layout layers, back to that layout); dstUndefined: the target
+	// layer was never drawn (its content is discarded).
+	void copyShadowRect(VkCommandBuffer cmd, VkImage src, uint32_t srcLayer, VkImage dst, uint32_t dstLayer,
+	                    int sx, int sy, int dx, int dy, int w, int h, bool dstUndefined = false);
 
 	// ── Local (point/spot) shadow atlas ─────────────────────────────────────
 	// Same depth-array pattern as the cascades, independent of the directional
@@ -407,6 +456,7 @@ private:
 	PFN_vkSetDebugUtilsObjectNameEXT m_setObjectName = nullptr;
 	void nameImage(VkImage img, const char* name) const;
 	VkPhysicalDevice         m_physDevice     = VK_NULL_HANDLE;
+	mutable int              m_memBudgetExt   = -1;   // VK_EXT_memory_budget offered: -1 not asked yet (GetFrameGpuStats)
 	VkPhysicalDeviceMemoryProperties m_memoryProperties{}; // cached once in createDevice(); static for the device's lifetime
 	VkDevice                 m_device         = VK_NULL_HANDLE;
 	VkQueue                  m_graphicsQueue  = VK_NULL_HANDLE;
@@ -569,6 +619,7 @@ private:
 	// does both for a scene with objects and returns before either in an empty one, which is every world-less app.
 	MatFrameBuf m_uiMatLightBuf[2];
 	uint64_t    m_matResetSerial[2] = {};
+	bool        m_matStartedByShadow[2] = {};   // this recording's shadow pass reset the pool and ring (step 6e): DrawScene leaves them
 	uint32_t    m_matDrawCursor[2]  = {};    // per-frame ring/descriptor-set cursor
 	// Per frame: hash of a graph-material draw's descriptor writes -> the set already written for it
 	// (shared across draws; cleared with the pool). The ring slot is a dynamic offset, not part of the key.
@@ -937,6 +988,7 @@ private:
 	// WarmupMaterials queue, drained by drainMaterialWarmup() at DrawScene top with the
 	// frame's `hdr` — the pass a pipeline is built against must be the one it draws in.
 	std::vector<HE::UUID> m_pendingMatWarmup;
+	std::vector<HE::UUID> m_pendingMeshWarmup;   // WarmupMeshes: uploaded by the next drainMaterialWarmup
 	void drainMaterialWarmup(bool hdr);
 	// One-time notice when a frame asks for more graph-material draws than the U/HeParams
 	// rings hold (k_matMaxDraws): a DrawCall arriving at a full ring falls through to the
@@ -1073,6 +1125,10 @@ private:
 
 	struct GpuMesh
 	{
+		// A static mesh lives in the geometry pool (gpu-driven step 5): `geo` is its range in m_geoV / m_geoI, and
+		// vbuf/ibuf stay null. Only the motion trails bring buffers of their own (borrowed, null valloc). Draw through
+		// bindMesh(), which picks the right pair.
+		HE::GeometryPool::Range geo;
 		VkBuffer       vbuf       = VK_NULL_HANDLE;
 		PoolAlloc      valloc;                     // null mem → borrowed handles (ribbons)
 		VkBuffer       ibuf       = VK_NULL_HANDLE;
@@ -1086,6 +1142,15 @@ private:
 		VkDescriptorSet albedoSet   = VK_NULL_HANDLE; // set=2, owned by m_albedoPool
 	};
 	GpuMesh                               m_cube;
+	bool drawable(const GpuMesh& m) const { return m.indexCount && (m.geo.valid() || (m.vbuf && m.ibuf)); }
+	void bindMesh(VkCommandBuffer cmd, const GpuMesh& m) const
+	{
+		const bool pooled = m.geo.valid();
+		const VkBuffer     vb = pooled ? m_geoV.buf : m.vbuf;
+		const VkDeviceSize vo = m.geo.vbOffset;
+		vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vo);
+		vkCmdBindIndexBuffer(cmd, pooled ? m_geoI.buf : m.ibuf, m.geo.ibOffset, VK_INDEX_TYPE_UINT32);
+	}
 	std::unordered_map<HE::UUID, GpuMesh> m_meshCache;
 	// A mesh the terrain/sculpt tools replaced: its buffers are freed once no frame in
 	// flight can still read them, instead of a vkDeviceWaitIdle per invalidation drain
@@ -1249,7 +1314,7 @@ private:
 	VkFramebuffer         m_mbVelFB = VK_NULL_HANDLE, m_mbFB = VK_NULL_HANDLE;
 	bool                  m_mbReady = false, m_mbEnabled = false, m_mbHasPrev = false, m_mbRealFrame = false;
 	float                 m_mbIntensity = 0.5f, m_mbMaxBlur = 24.0f;
-	glm::mat4             m_mbPrevViewProj{ 1.0f };
+	glm::mat4             m_mbPrevViewProj{ 1.0f };   // the previous real frame's CameraRasterViewProj (motion blur, DLSS)
 
 	// ── Underwater caustics (Thema 185 Schritt 3) ───────────────────────────
 	// The refracted-light net (postfx_underwatercaustics.frag, GLSL twin of
@@ -1287,6 +1352,11 @@ private:
 	// The rasterisation matrix: `clipViewProj` (already Vulkan clip) with this
 	// frame's jitter, or unchanged when the frame is not a TAA frame.
 	glm::mat4 taaJittered(const glm::mat4& clipViewProj) const;
+	// The camera's raster matrices: reversed-Z (near 1, far 0) in Vulkan clip space
+	// (HE::vulkanReversedZProjection). Every camera pass draws with these and tests
+	// GREATER; the shadow maps keep kVulkanClipFix's standard 0..1 and LESS.
+	glm::mat4 CameraRasterProj() const;
+	glm::mat4 CameraRasterViewProj() const;
 	bool taaReady() const
 	{
 		return m_postFxReady && m_taaVelocityRP && m_taaVelocityPipe && m_taaResolvePipe
@@ -1644,6 +1714,11 @@ private:
 
 	// ── Debug line rendering ─────────────────────────────────────────────────
 	void createDebugLinePipeline();
+	// ParticleGraph sprites (RenderWorld::particleBatches, gpu-driven step 10): one instanced draw per emitter in the
+	// blended tail, the twin of GL's DrawParticleGraphBatches. Set 0 = an albedo set (m_whiteAlbedoSet: no texture).
+	void createParticlePipeline();
+	void destroyParticlePipeline();
+	void drawParticleBatches(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr);
 	void destroyDebugLinePipeline();
 	void drawDebugLines(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr = false);
 	// Any line list through the debug-line pipeline (depth test, no depth
@@ -1672,6 +1747,7 @@ private:
 	// buffers, the rings and the descriptor sets below are then free to touch.
 	struct WorldPreviewTargetVk
 	{
+		std::shared_ptr<HE::WorldPreviewFrame> frame;   // kept per slot: its snapshot keeps the walk's objects between previews
 		VkImage         hdrImage = VK_NULL_HANDLE, ldrImage = VK_NULL_HANDLE, depthImage = VK_NULL_HANDLE;
 		VkDeviceMemory  hdrMem   = VK_NULL_HANDLE, ldrMem   = VK_NULL_HANDLE, depthMem   = VK_NULL_HANDLE;
 		VkImageView     hdrView  = VK_NULL_HANDLE, ldrView  = VK_NULL_HANDLE, depthView  = VK_NULL_HANDLE;
@@ -2055,6 +2131,10 @@ private:
 	GiBuffer m_giShadowUBO[3];
 	GiBuffer m_giProbeUBO[3];
 	GiBuffer m_giTemporalUBO[3];
+	VkPipelineLayout m_particlePL      = VK_NULL_HANDLE;
+	VkPipeline       m_particlePipe    = VK_NULL_HANDLE;   // m_renderPass
+	VkPipeline       m_particlePipeHDR = VK_NULL_HANDLE;   // m_postFxSceneRP
+	GiBuffer         m_particleInst[3];                    // per frame in flight: pos3 size t01, every batch back to back
 	VkSampler m_giPointSampler = VK_NULL_HANDLE; // NEAREST clamp (G-buffer/raw/history reads)
 	// (Re)creates a host-visible STORAGE_BUFFER of at least `size` bytes and
 	// memcpys `data` into it. Grows by recreation (to `reserve` bytes when that
@@ -2068,6 +2148,361 @@ private:
 	                            VkDeviceSize from = 0, VkDeviceSize reserve = 0, bool fresh = false);
 	struct RetiredGiBuf { GiBuffer buf; int frames = 0; };
 	std::vector<RetiredGiBuf> m_retiredGiBufs;
+	// The GPU scene tables' buffers (uploadGpuScene); a grown table's old buffer waits in m_retiredGpuScene.
+	struct GpuSceneBuf { VkBuffer buf = VK_NULL_HANDLE; PoolAlloc alloc; VkDeviceSize cap = 0; };
+	GpuSceneBuf m_gpuSceneBufs[HE::GpuSceneMirror::TableCount];
+	// Bindless material textures (gpu-driven step 6c, HE_BINDLESS_MATERIALS=1): set 1 of the material pipeline layout holds
+	// the two samplers, the material table and every texture the GPU scene names (MaterialShaderLibrary::bindlessSource,
+	// Vulkan form). One set per frame in flight, written before the frame's draws only where a slot changed; a grown
+	// array gets a new pool, the old one waits for the frames in flight.
+	bool                  m_bindlessMaterials = false;
+	bool                  m_portability       = false;   // MoltenVK (VK_KHR_portability_subset)
+	uint32_t              m_bindlessMax       = 0;   // the layout's array size (variable count up to this)
+	VkDescriptorSetLayout m_bindlessSetLayout = VK_NULL_HANDLE;
+	VkDescriptorPool      m_bindlessPool      = VK_NULL_HANDLE;
+	uint32_t              m_bindlessCap       = 0;   // the sets' allocated array size
+	VkDescriptorSet       m_bindlessSets[2]{};       // per frame in flight (k_maxFramesInFlight)
+	std::vector<VkImageView> m_bindlessViews[2];     // what each set holds; cleared when the texture cache drops views
+	VkBuffer              m_bindlessTableOf[2]{};
+	VkSampler             m_bindlessSamplerOf[2]{};
+	std::vector<std::pair<VkDescriptorPool, int>> m_bindlessRetired;
+	std::unordered_map<uint64_t, std::string> m_bindlessSrc;   // material hash -> its bindless fragment ("" = none)
+	uint64_t              m_bindlessDraws = 0;
+	void updateBindlessSet();
+	bool bindlessDrawIds(const HE::UUID& material, const HE::UUID& mesh, uint32_t ids[2]) const;
+	// The geometry pool (gpu-driven step 5): every static mesh's vertices and indices in two device-local buffers.
+	// A pool that grew gets bigger buffers, the old bytes copied over on the GPU; the old ones retire like the tables.
+	HE::GeometryPool m_geoPool;
+	GpuSceneBuf      m_geoV, m_geoI;
+	bool             growGeoBuffer(GpuSceneBuf& b, VkDeviceSize cap, VkBufferUsageFlags usage);
+	struct RetiredGpuSceneBuf { GpuSceneBuf b; int frames = 0; };
+	std::vector<RetiredGpuSceneBuf> m_retiredGpuScene;
+	uint64_t m_gpuSceneWalk = ~0ull;   // the walk the GPU scene tables were last updated for (uploadGpuScene)
+	// GPU-driven culling (gpu-driven step 7e, HE_GPU_CULL=1; the CPU path stays the reference): inst_cull.comp culls the
+	// static mesh entities (objects[0, meshObjectCount), the GPU scene table) per view and bucket, and the pass draws one
+	// vkCmdDrawIndexedIndirect per (view, bucket) (MoltenVK has no indirect count). Buckets are built on the CPU and kept
+	// until an object, a mesh's residency, a material or the masked switch changes.
+	// One cull's buffers: each pass that culls in the same recording has its own ring (the draws of an earlier pass
+	// still read theirs when the queue runs), each per frame in flight.
+	struct CullRing
+	{
+		GiBuffer        args[2], planes[2], clips[2], out[2];   // out: 128 bytes per (view, instance)
+		VkDescriptorSet set[2]   = {};
+		uint64_t        serial   = ~0ull;   // the recording (m_submitSerial) that used this ring's buffers
+		uint64_t        verifyFrame = 0;
+		std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: the CPU's count per view when the slot was recorded
+		uint32_t        expectB[2] = {};
+		uint64_t        expectFrame[2] = {};
+		uint32_t        expectMode[2] = {};  // a Hi-Z cull (mode 1/2) may count fewer than the CPU frustum, never more
+	};
+	// camera: 0 scene/G-buffer, 1 GI pre-pass, 2 SSAO pre-pass, 3 decal depth, 4 Hi-Z occluders (step 7d)
+	static constexpr int kCullRings = 5;
+	struct GpuCullBuckets
+	{
+		uint64_t drawVersion = ~0ull;   // GpuSceneMirror::drawVersion the buckets were built for
+		std::vector<uint32_t> bucketOf, bucketMesh, bucketCount, bucketRep, cpuPrefix;
+		uint32_t buckets = 0, resident = 0;
+		bool     masked  = false;
+		uint64_t keptWalk = ~0ull;            // the walk the buckets were last checked for
+		uint64_t serial   = 0;                // counts the rebuilds (the cluster tables follow it)
+		bool     clusterBits = false;         // bucketBuf marks cluster buckets (step 12): the rings hold their fixed slots
+		GiBuffer bucketBuf;                   // bucketOf on the GPU (a rebuild retires the old one for the frames in flight)
+		GiBuffer vis;                         // step 7d: per prefix object, visible after the last Hi-Z test
+		VkBuffer visFor = VK_NULL_HANDLE;     // the bucketBuf vis was reset for (a rebuilt list starts without history)
+		CullRing ring[kCullRings];
+		// Camera buckets: the scene/G-buffer draws of each bucket, GeometryPass on its representative (a section mesh gives
+		// one per section), DrawCall::gpuArgs set: < buckets ring 0's arguments, else secArgs. A section draw has arguments
+		// of its own (secBuf), its count copied over from its bucket's once the cull wrote it.
+		CommandBuffer draws;
+		struct SecArgs { uint32_t bucket, indexCount, firstIndex; int32_t baseVertex; };
+		std::vector<SecArgs> secArgs;
+		GiBuffer secBuf[2];
+		// Shadow buckets: a Masked caster's bucket (mesh, materials, params; bucketRep its object) draws through its
+		// material's mask pipeline over the same {mvp, model} list; a masked section mesh reads secArgs from bucketSecFirst.
+		std::vector<uint8_t>  bucketMasked;
+		std::vector<uint32_t> bucketSecFirst;
+	};
+	GpuCullBuckets        m_shadowGpu, m_cameraGpu;
+	// Step 7e camera: the bucketed static meshes are drawn from the GPU cull by every camera pass this frame; the CPU
+	// camera cull leaves them out. A pass that cannot take its route hands them back (cameraPrefixToCpu).
+	bool                  m_cameraPrefixOnGpu = false;
+	glm::mat4             m_cameraGpuSceneClip{ 1.0f };   // what ring 0 was culled with (the scene's jittered view-projection)
+	VkDescriptorSetLayout m_instCullDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_instCullPL   = VK_NULL_HANDLE;
+	VkPipeline            m_instCullPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_instCullPool = VK_NULL_HANDLE;
+	bool                  m_drawIndirectFirstInstance = false;   // the device feature, enabled when present
+	bool ensureInstanceCull();
+	void destroyInstanceCull();
+	// Cluster LOD (gpu-driven step 12, HE_GPU_CULL=1 HE_CLUSTER_LOD=1), Metal's SelectClusters: the buckets whose mesh has
+	// a CLOD draw from the shared arena. cluster_select.comp copies each instance's selected triangles per section into an
+	// index pool and writes its draw; a slot draws its row (one draw per instance of the bucket) with the pass's own
+	// instanced pipeline, the instance attribute the ring's fixed slot of the instance (inst_cull.comp), so the cull's
+	// frustum and Hi-Z verdicts still hold. One selection for every camera pass, one for every shadow view.
+	static constexpr size_t kClusterMaxSections = 16;   // cluster_select.comp's kMaxSections
+	struct ClusterSelVk
+	{
+		HE::ClusterTables T;
+		uint64_t tablesFor = ~0ull;           // the bucket rebuild (GpuCullBuckets::serial) the tables are for
+		uint32_t views = 0;
+		std::vector<uint32_t> rowCount, slotRow;   // per slot: draws (its bucket's instances), first draw within a view
+		std::vector<int32_t>  workOf;              // per prefix object: its work item, -1 without clusters
+		uint32_t rowTotal = 0, poolCap = 0;        // draws per view; indices the pool holds
+		uint32_t lastTris = 0;                     // triangles the last read-back selection drew (the stats card)
+		GiBuffer workBuf, rowBuf;                  // the work list with ordinals; per slot {row, source run}
+		GiBuffer ordBuf, rowStartBuf;              // per prefix object its ordinal, per slot slotRow (the visibility buffer, step 13)
+		GiBuffer counters[2], cmds[2], viewBuf[2], pool[2];
+		VkDescriptorSet set[2] = {};
+		uint64_t serial = ~0ull;              // the recording the draws were selected in
+		uint32_t lastViews[2] = {};           // what each frame slot was selected for (0: not yet)
+		uint64_t poolGen[2] = {};             // the arena indices each pool's head holds (ClusterVk::arenaGen)
+		uint64_t poolGeo[2] = {};             // ... and the arena's geoVersion it has taken in (step 16: page ranges in place)
+		GiBuffer fb[2];                       // step 16, the camera site: page feedback (used bits, wanted bits)
+		GiBuffer dbg[2];                      // step 18, the camera site while a cluster view is on: each pool triangle's cluster
+		uint64_t fbGen[2] = {};               // the arena generation it was written for (0: none)
+		uint32_t fbWords[2] = {};
+	};
+	struct ClusterVk
+	{
+		HE::ClusterArena arena;
+		GiBuffer vb, cb;                      // the arena's vertices and records (its indices head each pool)
+		uint64_t arenaGen = 0;
+		uint64_t vbGeo = 0;                   // the arena's geoVersion vb holds (step 16)
+		ClusterSelVk cam, shadow;
+	} m_clu;
+	std::unordered_set<HE::UUID> m_cluChanged;   // meshes whose streamed pages changed: their shadows are drawn again
+	void streamClusters(ClusterSelVk& S);
+	// gpu-driven step 14: skinned meshes with a DAG draw its cut wherever they draw. The arena holds each asset's DAG once with
+	// its indices into the asset's own vertices (HE::ClusterArena::ensureSkinned), so a cut is the classic draw (posed copy
+	// or vertex skinning, the same vertex buffers) with the selection's index pool instead of the mesh's index buffer. One
+	// bucket per skinned object; its GPU-scene-shaped instance (transform, pose box) per frame in `inst`.
+	struct SkinClusterVk
+	{
+		HE::ClusterArena arena;
+		GiBuffer cb;                          // the arena's records (its indices head each pool)
+		uint64_t arenaGen = 0;
+		ClusterSelVk cam, shadow;
+		GiBuffer inst[3];                     // per frame in flight
+		std::vector<const HE::ClusterArena::Mesh*> mesh;   // per skinned object this frame; null = drawn whole
+		std::unordered_map<uint32_t, uint32_t> objOf;       // entity -> skinned object (the camera pass's draw calls)
+	} m_skinClu;
+	void prepareSkinClusters(VkCommandBuffer cmd);
+	bool selectSkinClusters(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& vps, bool shadow);
+	// Skinned object `obj`'s cut (a section's slot, every slot for sectionIndex < 0) for `view`, with the bound pipeline and
+	// vertex buffers; false when it has none (draw it whole).
+	bool drawSkinCut(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t obj, int sectionIndex, uint32_t view);
+	int                   m_cluSceneH = 0;   // the scene's height: the selection's pixels
+	std::vector<float>    m_cluShadowTexels; // per shadow GPU view: a sun cascade's texels per unit (0: the camera's cut)
+	VkDescriptorSetLayout m_cluDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_cluPL   = VK_NULL_HANDLE;
+	VkPipeline            m_cluPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_cluPool = VK_NULL_HANDLE;
+	bool                  m_cluFailed = false;
+	bool                  m_multiDrawIndirect = false;   // the device feature, enabled when present
+	bool clusterLodWanted() const;
+	bool ensureClusterSelect();
+	void destroyClusterSelect();
+	bool selectClusters(VkCommandBuffer cmd, ClusterSelVk& S, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullVps, bool shadow);
+	bool buildClusterTables(ClusterSelVk& S, const std::vector<uint32_t>& bucketOf, uint32_t buckets,
+	                        const std::function<const HE::ClusterArena::Mesh*(uint32_t)>& meshOf, uint32_t V, bool vis);
+	bool dispatchClusterSelect(VkCommandBuffer cmd, ClusterSelVk& S, const std::vector<glm::mat4>& cullVps, bool shadow,
+	                           const HE::ClusterArena& A, const GiBuffer& cb, uint64_t arenaGen, VkBuffer instances, uint32_t nPrefix);
+	// Draws bucket b's clusters (a section's slot, or every slot for sectionIndex < 0) for `view`; false when it has none.
+	bool drawClusterSlots(VkCommandBuffer cmd, const ClusterSelVk& S, uint32_t b, int sectionIndex, uint32_t view, VkBuffer instances);
+	// One camera-bucket object's cut with the bound non-instanced pipeline (the velocity pass); false without clusters.
+	bool drawClusterInstance(VkCommandBuffer cmd, uint32_t object);
+	// ViewMode::Clusters / ClusterLod (step 18): the camera's cluster draws again over the scene, flat colours (cluster_debug.*).
+	bool clusterDebugView() const
+	{ return m_viewMode == HE::ViewMode::Clusters || m_viewMode == HE::ViewMode::ClusterLod; }
+	void drawClusterDebug(VkCommandBuffer cmd, const glm::mat4& viewProj, bool hdr);
+	VkDescriptorSetLayout m_cluDbgDSL = VK_NULL_HANDLE;
+	VkPipelineLayout      m_cluDbgPL  = VK_NULL_HANDLE;
+	VkDescriptorPool      m_cluDbgPool = VK_NULL_HANDLE;
+	VkDescriptorSet       m_cluDbgSet[2] = {};
+	VkPipeline            m_cluDbgPipe = VK_NULL_HANDLE, m_cluDbgPipeHDR = VK_NULL_HANDLE;
+	bool                  m_cluDbgFailed = false;
+	// gpu-driven step 13 (HE_VISBUFFER=1): the camera's cluster slots rasterised once into an ID target (RG32Uint {draw command
+	// + 1, primitive} and the depth), then each slot's G-buffer written by a fullscreen resolve that rebuilds the varyings from
+	// the ID (built-in materials: vis_resolve.frag; graph materials: MaterialShaderLibrary::visibilitySource, vulkan form).
+	struct VisVk
+	{
+		VkImage image = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; VkImageView view = VK_NULL_HANDLE;
+		VkFramebuffer fb = VK_NULL_HANDLE; uint32_t w = 0, h = 0;
+		VkRenderPass rp = VK_NULL_HANDLE, gbLoadRP = VK_NULL_HANDLE;   // the ID pass; m_gbufferRP with the depth loaded
+		VkDescriptorSetLayout dsl = VK_NULL_HANDLE; VkDescriptorPool pool = VK_NULL_HANDLE; VkDescriptorSet set[2] = {};
+		VkPipelineLayout idPL = VK_NULL_HANDLE, builtinPL = VK_NULL_HANDLE, matPL = VK_NULL_HANDLE, classifyPL = VK_NULL_HANDLE;
+		VkPipeline idPipe = VK_NULL_HANDLE, builtinPipe = VK_NULL_HANDLE, classifyPipe = VK_NULL_HANDLE;
+		GiBuffer targs[2], tiles[2]; uint32_t tileCap = 0;   // per slot its tiles' draw and list (vis_classify.comp)
+		std::unordered_map<uint64_t, VkPipeline> matPipes;   // per G-buffer hash, null = no variant
+		GiBuffer ubo[2]; uint32_t uboUsed = 0, uboStride = 256;
+		std::vector<uint8_t> on;                             // per camera slot: in the ID (drawn by a resolve)
+		uint32_t onCount = 0, drawn = 0;
+		bool failed = false, logged = false;
+	} m_vis;
+	bool visWanted() const;
+	bool ensureVis(uint32_t w, uint32_t h);
+	void destroyVisTargets();
+	void destroyVis();
+	VkPipeline visMaterialPipeline(uint64_t gbHash, const std::string& gbFrag);
+	// Binds the frame's vis set (with a fresh HeVisR entry) at `set` of `layout`; false when the ring is full.
+	bool bindVisSet(VkCommandBuffer cmd, VkPipelineLayout layout, uint32_t set, const glm::vec4& color, uint32_t first, uint32_t count,
+	                uint32_t slot = 0);
+	// Culls gc's buckets for views v (planes of cullViewProj[v]) and writes per visible instance {clips[2v] * model,
+	// clips[2v+1] * model} into gc.ring[ring].out[frame] (view v's slice at v * instances). Records the dispatch and the
+	// barrier to the indirect draws; returns false when it cannot run (the caller draws on the CPU path).
+	// mode (inst_cull.comp): 0 frustum, 1 the Hi-Z occluders, 2 frustum and the pyramid (m_hiz).
+	bool encodeInstanceCull(VkCommandBuffer cmd, GpuCullBuckets& gc, const std::vector<glm::mat4>& cullViewProj,
+	                        const std::vector<glm::mat4>& clips, const char* what, int ring = 0, uint32_t mode = 0);
+	// Step 7d: two-phase Hi-Z for the scene ring (Metal's EncodeCameraHiZ): last frame's visible big boxes drawn
+	// depth-only into m_hiz.depth (ring 4), the pyramid built from it; true: ring 0 may cull with mode 2.
+	struct HiZ
+	{
+		GiImage       depth, pyr;
+		VkImageView   mips[16] = {};
+		VkDescriptorSet sets[16] = {};        // level l: source (depth / level l-1), destination level l
+		VkFramebuffer fb = VK_NULL_HANDLE;
+		uint32_t      w = 0, h = 0, levels = 0;
+		bool          general = false;        // the pyramid has left UNDEFINED
+	};
+	HiZ                   m_hiz;
+	bool                  m_occlusionGpu = false;
+	VkDescriptorSetLayout m_hizDSL  = VK_NULL_HANDLE;
+	VkPipelineLayout      m_hizPL   = VK_NULL_HANDLE;
+	VkPipeline            m_hizPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_hizPool = VK_NULL_HANDLE;
+	bool encodeCameraHiZ(VkCommandBuffer cmd, const glm::mat4& raster);
+	void destroyHiZ(bool pipeline);
+	// ── GPU foliage (gpu-driven step 8, Metal's FoliageGpu) ──────────────────────────────────────────────────────────
+	// The layers the walk handed over (RenderWorld::foliageGpu) drawn from their stores' poses: foliage_cull.comp picks
+	// each plant's level and thinning per job and appends its pose to (view, slot) lists, every pass draws one indirect
+	// draw per slot (= layer and level) with a *_foliage twin (the pose at attribute 3, the layer's parent pushed).
+	struct FoliageGpu
+	{
+		struct Store
+		{
+			std::shared_ptr<const FoliageStore> store;
+			GiBuffer pose, levels;                            // levels: one byte per plant (four to a uint), the level it was drawn at
+			VkDescriptorSet set = VK_NULL_HANDLE;             // set 1 of the cull
+			uint64_t usedFrame = 0;
+		};
+		// cslot0 != ~0: drawn as its mesh's DAG clusters (arena clusters cluFirst.., cluster draw slots cslot0..), Metal's.
+		struct Slot { HE::UUID mesh, material; uint32_t layer = 0, indexCount = 0, firstIndex = 0; int32_t baseVertex = 0;
+		              uint32_t cluFirst = 0, cluCount = 0, cslot0 = ~0u; };
+		struct Layer
+		{
+			glm::mat4 parent{ 1.0f };
+			glm::vec4 cam, lod, from0, from1;   // the cull's FolLayer
+			float pscale = 1.0f;                // the parent's largest axis scale (CluSlot's; the plant test's own is in FoliageGpu::cull)
+			uint32_t slot0 = 0, jobFirst = 0, jobCount = 0, store = 0;
+			bool contributesAO = true;
+		};
+		// One cull site (0 camera, 1 shadow): its tables, counts and list per frame in flight.
+		struct Site
+		{
+			GiBuffer jobs[2], layers[2], mask[2], args[2], list[2], planes[2];
+			VkDescriptorSet set[2] = {};
+			// The clustered slots: per (view, cluster slot) arguments and poses, the kernel's views and slot table.
+			GiBuffer cargs[2], clist[2], cviews[2], cslots[2];
+			VkDescriptorSet cset[2] = {};
+			bool clustered = false;             // this frame's cull drew its clustered slots' clusters
+			uint64_t serial = ~0ull;            // the recording that used it
+			uint32_t views = 0;                 // > 0: culled this frame, draws may read it
+			std::vector<uint32_t> expect[2];    // HE_GPU_CULL_VERIFY: per (view, slot) the CPU's choice when recorded
+			uint32_t expectSlots[2] = {}, held[2] = {};
+			uint64_t frames = 0, expectFrame[2] = {};
+		};
+		std::vector<Store> stores;
+		std::vector<Slot>  slots;
+		std::vector<Layer> layers;
+		std::vector<HE::FoliageCullLayer> cull;   // per layer: what planFoliageCull, expectFoliageCounts and FolLayer's sph/pscale are made from
+		std::vector<FoliageGpuJob> jobs;
+		// The planner's per-call scratch, kept.
+		std::vector<Frustum> fr;
+		std::vector<uint32_t> mask;
+		std::vector<uint64_t> cap;
+		CommandBuffer gbDraws;   // the G-buffer's draws, DrawCall::gpuArgs = kFoliageGpuArgs + slot, transform = the parent
+		Site site[2];
+		// Opaque level meshes with a DAG (HE_FOLIAGE_DAG=0: none): indices (index buffer) and records on the GPU.
+		HE::ClusterArena arena;
+		GiBuffer cib, ccb;
+		uint32_t cslots = 0;                    // this frame's cluster draw slots per view
+		bool active = false;
+		uint64_t frame = 0;
+	};
+	static constexpr int32_t kFoliageGpuArgs = 1 << 30;
+	FoliageGpu            m_fol;
+	VkDescriptorSetLayout m_folDSL[2] = {};
+	VkPipelineLayout      m_folPL     = VK_NULL_HANDLE;
+	VkPipeline            m_folCullPipe = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_folCluDSL = VK_NULL_HANDLE;   // foliage_cluster.comp (optional: without it no plant draws clusters)
+	VkPipelineLayout      m_folCluPL  = VK_NULL_HANDLE;
+	VkPipeline            m_folCluPipe = VK_NULL_HANDLE;
+	VkDescriptorPool      m_folPool   = VK_NULL_HANDLE;
+	// The built-in twins (scene_shadow / ssao_pos / gi_gbuf / taa_velocity compiled with -DHE_FOLIAGE), each the plain
+	// pipeline's states, and the reflection pre-pass's (MaterialShaderLibrary::reflPrepassVertexFoliage).
+	VkPipeline m_folShadowPipeline = VK_NULL_HANDLE, m_folSsaoPipeline = VK_NULL_HANDLE, m_folGiPipeline = VK_NULL_HANDLE,
+	           m_folVelocityPipeline = VK_NULL_HANDLE, m_folReflPipeline = VK_NULL_HANDLE;
+	// GPU skinning (step 9, skin.comp): every skinned mesh posed once a frame into a per-frame buffer in the static
+	// 32-byte layout; the depth passes draw it through their static pipelines (drawPosedSkins). The scene and velocity
+	// passes keep skinned.vert / taa_velocity_skinned.vert.
+	struct GpuSkeletalMesh;
+	struct SkinGpuVk
+	{
+		struct Item { uint32_t obj; const GpuSkeletalMesh* mesh; VkDeviceSize outOff; HE::AABB bounds; };
+		std::vector<Item>     items;
+		VkDescriptorSetLayout dsl  = VK_NULL_HANDLE;
+		VkPipelineLayout      pl   = VK_NULL_HANDLE;
+		VkPipeline            pipe = VK_NULL_HANDLE;
+		VkDescriptorPool      pool[3] = {};   // per frame in flight, reset each frame
+		GiBuffer              pal[3], out[3];
+		bool                  failed = false;
+	};
+	SkinGpuVk m_vskin;
+	// The skinned casters' own cascades while the GI mask owns the sun (gi_skin_shadow.comp mixes them into it): the rays
+	// trace no posed mesh. Made on first use, at the cascades' size.
+	struct SkinCsmVk
+	{
+		VkImage        img = VK_NULL_HANDLE;
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		VkImageView    arr = VK_NULL_HANDLE, layer[kCsmCascades] = {};
+		VkFramebuffer  fb[kCsmCascades] = {};
+		uint32_t       size = 0;
+		bool           drawn = false;   // this frame's cascades hold the skinned casters
+		VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+		VkPipelineLayout      pl  = VK_NULL_HANDLE;
+		VkPipeline            pipe = VK_NULL_HANDLE;
+		VkDescriptorPool      pool = VK_NULL_HANDLE;
+		VkDescriptorSet       set[3] = {};
+		GiBuffer              params[3];
+		bool                  failed = false;
+	};
+	SkinCsmVk m_skinCsm;
+	bool ensureSkinCsm();
+	void destroySkinCsm();
+	void compositeSkinCsm(VkCommandBuffer cmd, uint32_t w, uint32_t h, const glm::vec3& towardLight);
+	bool ensureSkinGpu();
+	void destroySkinGpu();
+	void prepareSkinGpu(VkCommandBuffer cmd);
+	// Each posed mesh with `pipe` bound: `push(object, item)` sets its constants (false: skip it), then one indexed draw.
+	// `clu`: the site whose cut an object draws (step 14) in `view`, else whole.
+	template <class Push> void drawPosedSkins(VkCommandBuffer cmd, VkPipeline pipe, Push&& push, const ClusterSelVk* clu = nullptr,
+	                                          uint32_t view = 0);
+	bool ensureFoliageCull();
+	void destroyFoliageGpu();
+	bool foliageGpuPossible();
+	bool foliageLayerReady(const FoliageGpuLayer& rec);
+	void prepareFoliageGpu(VkCommandBuffer cmd);
+	bool encodeFoliageCull(VkCommandBuffer cmd, int site, const std::vector<glm::mat4>& cullViewProj, bool shadow);
+	// The camera cull's foliage into an open camera pass: per slot `bind(parent)` (its constants; false: skip), one indirect draw.
+	template <class Bind> void drawFoliageCamera(VkCommandBuffer cmd, bool aoOnly, Bind&& bind);
+	// Slot s of view v of foliage cull site `site`: its whole-mesh indirect draw, or its clusters' (binds the geometry).
+	void drawFoliageSlot(VkCommandBuffer cmd, int site, uint32_t v, uint32_t s);
+	bool updateCameraGpuBuckets();
+	void cameraPrefixToCpu();
+	// The camera ring's indirect draws of every bucket with `pipe` (instance data at binding 1); false: nothing culled.
+	bool drawCameraBuckets(VkCommandBuffer cmd, int ring, VkPipeline pipe, bool fullOpacityOnly = false);
+	// A ring's cull for the camera with clips {c0, c1} (one view); false: the pass hands the prefix back.
+	bool cullCameraRing(VkCommandBuffer cmd, int ring, const glm::mat4& c0, const glm::mat4& c1, const char* what);
 	void         destroyGiBuffer(GiBuffer& b);
 	HE::GiBlasStore m_giBlas;   // per-mesh BLASes, concatenated (GiBlasStore.h)
 	GiBuffer m_giNodeBuf;
@@ -2293,6 +2728,8 @@ private:
 		VkDescriptorSet albedoSet  = VK_NULL_HANDLE;  // set=2, owned by m_albedoPool
 		bool           hasTex      = false;
 		int            indexCount  = 0;
+		uint32_t       vertexCount = 0;
+		HE::AABB       bindBounds;                    // local, bind pose (HE::posedSkinBounds)
 	};
 
 	// Two pipelines to match the two render passes (swapchain vs. HDR RGBA16F).
@@ -2435,7 +2872,7 @@ private:
 	bool landscapeEnsure();                                                                     // the VulkanLandscape exists and is ready
 	bool landscapePassFrame(const glm::mat4& clip, HE::LandscapeRenderFrame& frame);
 	void landscapeDepth(VkCommandBuffer cmd, VkRenderPass pass, uint32_t width, uint32_t height, const HE::LandscapeRenderFrame& frame,
-	                    const glm::mat4& clip);
+	                    const glm::mat4& clip, const VkRect2D* area = nullptr);   // area: viewport and scissor (else the whole target)
 	std::vector<HE::LandscapeRenderFrame> m_landscapeShadowFrames;                              // one a shadow view of this frame
 	void landscapeDraw(VkCommandBuffer cmd, uint32_t width, uint32_t height, bool hdr);         // inside the scene pass
 };

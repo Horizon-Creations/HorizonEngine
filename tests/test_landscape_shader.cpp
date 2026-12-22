@@ -236,8 +236,10 @@ TEST_CASE("landscape shader source (Vulkan): the prelude replaces every GL decla
 	CHECK(vs.find("layout(location = 0) in vec2 aGrid;") != std::string::npos);
 	CHECK(vs.find("layout(location = 0) out vec3 vWorldRel;") != std::string::npos);
 	CHECK(fs.find("layout(location = 0) in vec3 vWorldRel;") != std::string::npos);
-	// push constants are the per-patch uniforms and nothing else, in the vertex stage only
-	CHECK(vs.find("layout(push_constant)") != std::string::npos);
+	// the per-patch uniforms are instance-rate attributes (gpu-driven 8e), in the vertex stage only; no push constants
+	CHECK(vs.find("layout(location = 1) in ivec4 uPatch;") != std::string::npos);
+	CHECK(vs.find("layout(location = 3) in vec4  uMorph;") != std::string::npos);
+	CHECK(vs.find("push_constant") == std::string::npos);
 	CHECK(fs.find("push_constant") == std::string::npos);
 }
 
@@ -266,12 +268,9 @@ TEST_CASE("landscape shader source (Vulkan): LsGlobals is the same block in both
 	CHECK(at("uAux1") == offsetof(HE::vkls::Globals, aux1));
 	CHECK(bv.offset.size() == 16);                                  // every member the C++ struct has, nothing more
 
-	// the push-constant block: the three per-patch uniforms, 48 bytes
-	const Std140Block pc = parseStd140(vs, "LsPatch");
-	CHECK(pc.offset.at("uPatch") == offsetof(HE::vkls::PatchPush, patch));
-	CHECK(pc.offset.at("uPatchPos") == offsetof(HE::vkls::PatchPush, patchPos));
-	CHECK(pc.offset.at("uMorph") == offsetof(HE::vkls::PatchPush, morph));
-	CHECK(pc.size == sizeof(HE::vkls::PatchPush));
+	// the per-patch attributes read the instance data at 0, 16, 32 (VulkanLandscape::patchInstanceInput), 48 bytes a patch
+	CHECK(offsetof(HE::LandscapePatchInstance, patchPos) == 16);
+	CHECK(offsetof(HE::LandscapePatchInstance, morph) == 32);
 
 	// the images: set 0, the binding numbers the C++ side lays its descriptor set out with, each once
 	const std::map<std::string, unsigned> bindings = {
@@ -301,4 +300,33 @@ TEST_CASE("landscape shader source (Vulkan): LsGlobals is the same block in both
 		CHECK_MESSAGE(found, name << " is declared by neither stage");
 	}
 	CHECK(HE::vkls::worldUsable(HE::LandscapeRenderStatic{}) == false);   // an empty world is not drawable
+}
+
+TEST_CASE("landscape patches as instanced draws: one draw per index range, each patch once per range it uses (gpu-driven 8e)")
+{
+	HE::LandscapeRenderStatic w;
+	w.patchIndices.assign(400, 0);
+	for (int q = 0; q < 4; ++q) { w.quadrantFirst[q] = 100u * q; w.quadrantCount[q] = 100; w.skirtFirst[q] = 10u * q; w.skirtCount[q] = 10; }
+	w.skirtIndices.assign(40, 0);
+	std::vector<HE::LandscapeRenderPatch> patches(3);
+	patches[0].level = 1; patches[0].skirt = true;                // whole grid, all four skirts
+	patches[1].level = 2; patches[1].quadrants = 0b0101;          // quadrants 0 and 2, no skirt
+	patches[2].level = 3; patches[2].quadrants = 0b0100; patches[2].skirt = true; patches[2].x0 = 7.0f;   // quadrant 2 and its skirt
+	std::vector<HE::LandscapePatchInstance> inst;
+	std::vector<HE::LandscapePatchDraw> draws;
+	HE::buildLandscapePatchDraws(w, patches, inst, draws);
+	// whole (1), quadrant 0 (1), quadrant 2 (2), skirts 0, 1, 3 (1 each), skirt 2 (2)
+	REQUIRE(draws.size() == 7);
+	CHECK(inst.size() == 9);
+	CHECK((draws[0].indexCount == 400 && draws[0].firstIndex == 0 && draws[0].instanceCount == 1 && !draws[0].skirt));
+	CHECK(inst[draws[0].firstInstance].patch[0] == 1);
+	CHECK((draws[1].firstIndex == 0 && draws[1].indexCount == 100 && draws[1].instanceCount == 1));
+	CHECK((draws[2].firstIndex == 200 && draws[2].instanceCount == 2));
+	CHECK((inst[draws[2].firstInstance].patch[0] == 2 && inst[draws[2].firstInstance + 1].patch[0] == 3));
+	CHECK(inst[draws[2].firstInstance + 1].patchPos[0] == 7.0f);
+	CHECK((draws[3].skirt && draws[3].firstIndex == 0 && draws[3].indexCount == 10 && draws[3].instanceCount == 1));
+	CHECK((draws[5].skirt && draws[5].firstIndex == 20 && draws[5].instanceCount == 2));
+	size_t sum = 0;
+	for (const HE::LandscapePatchDraw& d : draws) { CHECK(d.firstInstance == sum); sum += d.instanceCount; }
+	CHECK(sum == inst.size());
 }

@@ -122,6 +122,7 @@ struct ProfMeshStream
 	uint32_t blasBuilds = 0;           // CPU BVH / BLAS builds
 	uint64_t blasTris = 0;
 	uint32_t giInstances = 0;          // gauge: instances handed to the GI scene last frame
+	uint64_t instanceUploadBytes = 0;  // GPU scene tables (GpuSceneMirror) copied to the GPU
 };
 
 struct HE_API MeshStreamCounters
@@ -134,6 +135,7 @@ struct HE_API MeshStreamCounters
 	std::atomic<uint32_t> meshInvalidations{0}, gpuStalls{0}, blasBuilds{0};
 	std::atomic<uint64_t> blasTris{0};
 	std::atomic<uint32_t> giInstances{0};
+	std::atomic<uint64_t> instanceUploadBytes{0};
 
 	// Read the totals since the last call and zero them (giInstances is a gauge: kept).
 	ProfMeshStream take();

@@ -463,6 +463,7 @@ ProfMeshStream MeshStreamCounters::take()
 	o.gpuStalls = gpuStalls.exchange(0, std::memory_order_relaxed);
 	o.blasBuilds = blasBuilds.exchange(0, std::memory_order_relaxed);
 	o.blasTris = blasTris.exchange(0, std::memory_order_relaxed);
+	o.instanceUploadBytes = instanceUploadBytes.exchange(0, std::memory_order_relaxed);
 	o.giInstances = giInstances.load(std::memory_order_relaxed);
 	return o;
 }
@@ -605,7 +606,7 @@ json buildFrameDetails(const std::vector<ProfFrameRecord>& recorded)
 			{"meshUploads", s.meshStream.meshUploads}, {"meshUploadBytes", s.meshStream.meshUploadBytes},
 			{"meshInvalidations", s.meshStream.meshInvalidations}, {"gpuStalls", s.meshStream.gpuStalls},
 			{"blasBuilds", s.meshStream.blasBuilds}, {"blasTris", s.meshStream.blasTris},
-			{"giInstances", s.meshStream.giInstances},
+			{"giInstances", s.meshStream.giInstances}, {"instanceUploadBytes", s.meshStream.instanceUploadBytes},
 		};
 		if (!s_allocByFrame.empty())
 		{

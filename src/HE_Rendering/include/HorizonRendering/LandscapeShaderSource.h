@@ -263,7 +263,8 @@ void main()
 //   * one std140 uniform block (set 0, binding 0, `LsGlobals`, 800 bytes, both stages) with the frame-wide uniforms in the GLSL's order; the
 //     C++ mirror is vkls::Globals in Backends/Vulkan/VulkanLandscape.h (static_assert on the size and on every offset). The block is anonymous,
 //     so the body's names (uViewProj ...) resolve as block members and need no #define.
-//   * the per-patch uniforms (uPatch, uPatchPos, uMorph) are a push-constant block (48 bytes, vertex stage), one vkCmdPushConstants per patch.
+//   * the per-patch uniforms (uPatch, uPatchPos, uMorph) are instance-rate attributes (binding 1, locations 1-3, 48 bytes a patch): one
+//     instanced draw per index range (buildLandscapePatchDraws).
 //   * the images are combined image samplers at set 0, bindings 1-13 (kLandscapeVkBinding* below); nothing is filtered but the three texture
 //     group arrays (albedo, normal, mask), whose sampler is the renderer's linear / repeat / mip one.
 //   * the matrix the vertex shader gets is the Vulkan clip one (HE::kVulkanClipFix applied by the caller: y down, depth 0..1), unlike D3D and
@@ -305,12 +306,10 @@ layout(std140, set = 0, binding = 0) uniform LsGlobals
     mat4  uAux0;      // for the passes that are not the scene's: SSAO position = the view matrix
     mat4  uAux1;
 };
-layout(push_constant) uniform LsPatch
-{
-    ivec4 uPatch;
-    vec4  uPatchPos;
-    vec4  uMorph;
-};
+// the per-patch numbers, per instance (gpu-driven step 8e, buildLandscapePatchDraws): binding 1, 48 bytes a patch
+layout(location = 1) in ivec4 uPatch;
+layout(location = 2) in vec4  uPatchPos;
+layout(location = 3) in vec4  uMorph;
 layout(set = 0, binding = 1) uniform usampler2DArray uTileHeights;
 layout(set = 0, binding = 2) uniform usampler2D      uSlotTable;
 layout(set = 0, binding = 3) uniform usampler2D      uCoarseHeights;
@@ -371,7 +370,8 @@ inline std::string BuildLandscapeViewPosFragmentGLSL450()
 // The same two shaders in MSL, by hand (MetalRenderer's sky is hand-written MSL too). Same maths, line for line: a change to the GLSL
 // above is a change here, and tests/test_landscape_shader.cpp compares the two sources' uniform sets. Differences that are not maths:
 //   * no vertex buffer: the grid position comes from [[vertex_id]] (the index value of the indexed draw, base vertex 0): (id % 65, id / 65)
-//   * the loose uniforms are one constant struct (LsGlobals, buffer 20, both stages) and the per-patch ones another (LsPatch, vertex buffer 21)
+//   * the loose uniforms are one constant struct (LsGlobals, buffer 20, both stages) and the per-patch ones an array of another (LsPatch,
+//     vertex buffer 21, one per instance: buildLandscapePatchDraws)
 //   * images: vertex textures 20 tile heights, 21 slot table, 22 coarse heights; fragment textures 20 slot table, 21-23 tile weight pages,
 //     24-26 coarse weight pages. High indices on purpose: MetalRenderer binds its own below 17 and does not rebind them after us.
 //   * integer images are texture2d<ushort> / texture2d_array<ushort> read with read(), RGBA8 as float, nothing is sampled
@@ -487,15 +487,15 @@ static float3 lsWorldRel(uint vid, constant LsGlobals& G, constant LsPatch& P, t
     return float3(xz.x, h - G.origin.y, xz.y);
 }
 
-vertex LsVertexOut vertexMain(uint vid [[vertex_id]],
+vertex LsVertexOut vertexMain(uint vid [[vertex_id]], uint iid [[instance_id]],
                               constant LsGlobals& G [[buffer(20)]],
-                              constant LsPatch& P [[buffer(21)]],
+                              constant LsPatch* Ps [[buffer(21)]],
                               texture2d_array<ushort, access::read> tiles [[texture(20)]],
                               texture2d<ushort, access::read> slots [[texture(21)]],
                               texture2d<ushort, access::read> coarse [[texture(22)]])
 {
     LsVertexOut o;
-    o.worldRel = lsWorldRel(vid, G, P, tiles, slots, coarse);
+    o.worldRel = lsWorldRel(vid, G, Ps[iid], tiles, slots, coarse);   // iid counts from the draw's base instance
     // viewProj takes the position relative to the camera (MetalLandscape::encode folds cameraRel into it, in double): the
     // origin-relative product cancels numbers of the size of the origin distance, and the depth does not survive that
     // (MaterialShaderLibrary's kLandscapeMaterialVertexMain says how).
@@ -513,14 +513,14 @@ struct LsVelOut
     float4 clipPrev;
 };
 
-vertex LsVelOut vertexVelocity(uint vid [[vertex_id]],
+vertex LsVelOut vertexVelocity(uint vid [[vertex_id]], uint iid [[instance_id]],
                                constant LsGlobals& G [[buffer(20)]],
-                               constant LsPatch& P [[buffer(21)]],
+                               constant LsPatch* Ps [[buffer(21)]],
                                texture2d_array<ushort, access::read> tiles [[texture(20)]],
                                texture2d<ushort, access::read> slots [[texture(21)]],
                                texture2d<ushort, access::read> coarse [[texture(22)]])
 {
-    float4 p = float4(lsWorldRel(vid, G, P, tiles, slots, coarse), 1.0);
+    float4 p = float4(lsWorldRel(vid, G, Ps[iid], tiles, slots, coarse), 1.0);
     LsVelOut o;
     o.position = G.viewProj * float4(p.xyz - G.cameraRel.xyz, 1.0);   // camera-relative, as vertexMain: the same depth as the scene's
     o.clipNow = G.aux0 * p;

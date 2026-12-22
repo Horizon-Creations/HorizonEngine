@@ -1,0 +1,91 @@
+#version 450
+// The foliage cull on Vulkan (gpu-driven step 8), the twin of Metal's foliageCullKernel: one workgroup per job (a bucket
+// of one layer, FoliageGpuJob), its plants in rounds of the group's size. A plant takes the job's level (a whole bucket)
+// or, in a bucket the draw distance or a level boundary cuts through, the level of its own screen size (FoliageExtract's
+// Levels::plain on the same numbers, then Levels::choose's hysteresis against the level it had), then the level's
+// thinning (the first keep[level] plants of the bucket). It is appended, its pose as it is, to the list of every view the
+// job is visible in (viewMask, the CPU's box test) whose planes the plant's own sphere meets, at (view, slot = layer's
+// first + level): args are five uints per (view, slot), {indexCount, instanceCount, firstIndex, vertexOffset,
+// firstInstance}, firstInstance the slot's place. sph[level]: the level mesh's bounding sphere in its own space (w < 0:
+// unknown bounds, no plant test); pscale: the parent's largest axis scale (< 0: the plant test is off).
+layout(local_size_x = 256) in;
+
+struct FolJob   { uint first; uint count; int level; uint had; uint keep[8]; };
+struct FolLayer { mat4 parent; vec4 cam; vec4 lod; vec4 from0; vec4 from1; uint slot0; float pscale; uint pad1, pad2; vec4 sph[8]; };
+
+layout(std430, set = 0, binding = 0) readonly buffer Jobs   { FolJob jobs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Layers { FolLayer layers[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Mask   { uint viewMask[]; };
+layout(std430, set = 0, binding = 3) buffer Args            { uint args[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Out   { uvec4 outPose[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Planes { vec4 planes[]; };   // six per view, inward
+// The layer's store: its poses, and per plant the level it was drawn at (0xFF: none yet), one byte each, four to a uint
+// (17 B per plant, as on Metal; a plant's byte is written by its own invocation only, the atomics keep its neighbours').
+layout(std430, set = 1, binding = 0) readonly buffer Pose   { uvec4 pose[]; };
+layout(std430, set = 1, binding = 1) buffer Levels          { uint was[]; };
+
+layout(push_constant) uniform Dims { uint layer; uint jobBase; uint views; uint slots; } d;
+
+float fromOf(FolLayer L, int k) { return k < 4 ? L.from0[k] : L.from1[k - 4]; }
+
+void main()
+{
+    const uint ji   = d.jobBase + gl_WorkGroupID.x;
+    const uint mask = viewMask[ji];
+    if (mask == 0u) return;   // uniform over the group: the whole job is out of every view
+    const FolJob   J = jobs[ji];
+    const FolLayer L = layers[d.layer];
+    const int levels = int(L.lod.z);
+    for (uint j = gl_LocalInvocationID.x; j < J.count; j += gl_WorkGroupSize.x)
+    {
+        bool ok    = true;
+        int  level = J.level;
+        const uvec4 p = pose[J.first + j];
+        if (level < 0)
+        {
+            const vec3  w  = (L.parent * vec4(uintBitsToFloat(p.xyz), 1.0)).xyz;
+            const float dx = w.x - L.cam.x, dz = w.z - L.cam.z;
+            const float d2 = dx * dx + dz * dz;
+            if (d2 > L.cam.w) ok = false;   // the draw distance stays a hard edge
+            else
+            {
+                const float scale = abs(unpackHalf2x16(p.w).y) * L.lod.y;
+                const float seen  = sqrt(d2) * L.lod.x / max(scale, 0.01);
+                level = 0;
+                for (int k = 1; k < levels; ++k)
+                    if (fromOf(L, k) <= seen) level = k;
+                // The level the plant had stays while it is within the hysteresis of the boundary between the two.
+                const uint i = J.first + j;
+                const uint prev = J.had == 0xFDu ? (was[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu : J.had;
+                if (prev < uint(levels) && int(prev) != level && abs(int(prev) - level) == 1)
+                {
+                    const int hi = max(int(prev), level);
+                    if (abs(seen - fromOf(L, hi)) <= L.lod.w) level = int(prev);
+                }
+            }
+            const uint i = J.first + j, sh = (i & 3u) * 8u;
+            atomicAnd(was[i >> 2], ~(0xFFu << sh));
+            atomicOr(was[i >> 2], (ok ? uint(level) : 0xFFu) << sh);
+        }
+        if (!ok || j >= J.keep[level]) continue;
+        // The plant's own sphere (its level mesh's, posed, plus FoliageExtract's wind reserve of 0.5 in the terrain's units).
+        vec3 sc = vec3(0.0); float sr = -1.0;
+        if (L.pscale >= 0.0 && L.sph[level].w >= 0.0)
+        {
+            const float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0), s = unpackHalf2x16(p.w).y;
+            const vec3  q = L.sph[level].xyz;
+            const vec3  lp = vec3(cos(a) * s * q.x + sin(a) * s * q.z, s * q.y, -sin(a) * s * q.x + cos(a) * s * q.z) + uintBitsToFloat(p.xyz);
+            sc = (L.parent * vec4(lp, 1.0)).xyz;
+            sr = (L.sph[level].w * abs(s) + 0.5) * L.pscale;
+        }
+        for (uint v = 0u; v < d.views; ++v)
+        {
+            if (((mask >> v) & 1u) == 0u) continue;
+            bool vis = true;
+            for (uint q = 0u; q < 6u && vis && sr >= 0.0; ++q) vis = dot(planes[v * 6u + q].xyz, sc) + planes[v * 6u + q].w >= -sr;
+            if (!vis) continue;
+            const uint a = (v * d.slots + L.slot0 + uint(level)) * 5u;
+            outPose[args[a + 4u] + atomicAdd(args[a + 1u], 1u)] = p;
+        }
+    }
+}

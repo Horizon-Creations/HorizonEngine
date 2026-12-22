@@ -6,6 +6,10 @@
 #include "ShaderCompiler.h" // he::shaderc
 #include "FogVolumeShaderSource.h"
 #include <HorizonRendering/LandscapeShaderSource.h>
+#include <HorizonRendering/ClipSpace.h> // withReversedZDefine
+#include <HorizonRendering/GpuScene.h> // GpuMaterialEntry (bindlessSource)
+#include <algorithm>
+#include <cstddef>
 #include <MaterialGraph/MaterialGraph.h> // matSplitDisplacement
 #include <MaterialGraph/AutoLandscapeMaterial.h> // the snow parameters the far image's weather snow reads
 
@@ -75,8 +79,34 @@ struct WpoBody
 // The U block stays as it is (the fragment stage declares the same block, and
 // GL links both stages into one program); u.model is unused in this form.
 // The non-instanced text is unchanged, byte for byte.
-std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false)
+// `foliage` (gpu-driven step 8): an instanced form whose instance is a plant pose (FoliageStore::pose, 16 bytes), see
+// MaterialShaderLibrary::standardVertexFoliage.
+const char* kFoliagePoseGlsl =
+    "mat4 heFolLocal(uvec4 p) {\n"
+    "    float a = float(p.w & 0xFFFFu) * (6.2831853 / 65536.0);\n"
+    "    float s = unpackHalf2x16(p.w).y;\n"
+    "    float c = cos(a), n = sin(a);\n"
+    "    return mat4(vec4(c * s, 0.0, -n * s, 0.0), vec4(0.0, s, 0.0, 0.0), vec4(n * s, 0.0, c * s, 0.0),\n"
+    "                vec4(uintBitsToFloat(p.xyz), 1.0));\n"
+    "}\n";
+
+// `cluster` (gpu-driven step 12, SSBO only, no WPO): one cluster of a mesh's DAG per instance, Metal's
+// vertexMainCluster in GLSL. Instance gl_InstanceIndex is a list entry {GPU scene instance, cluster}, vertex
+// gl_VertexIndex corner of the cluster's triangle gl_VertexIndex / 3 (128 per draw; past the cluster's own they collapse).
+// heModel comes from the GPU scene instance (HE::GpuInstance, 9 vec4: world rows first), heMvp = viewProj * heModel.
+const char* kClusterGlsl =
+    "layout(std430, set = 0, binding = 2) readonly buffer Inst { vec4 g[]; } inst;\n"
+    "layout(std430, set = 0, binding = 3) readonly buffer HeList { uvec2 e[]; } heList;\n"
+    "struct HeCluster { vec4 cull; vec4 self; vec4 parent; float selfError; float parentError;\n"
+    "                   uint firstIndex; uint triangles; uint section; uint pad0; uint pad1; uint pad2; };\n"
+    "layout(std430, set = 0, binding = 4) readonly buffer HeClusters { HeCluster c[]; } heCl;\n"
+    "layout(std430, set = 0, binding = 5) readonly buffer HeIdx { uint i[]; } heIdx;\n"
+    "layout(std140, set = 0, binding = 6) uniform HeVP { mat4 vp; } heVP;\n";
+
+std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced = false, bool foliage = false,
+                           bool cluster = false)
 {
+    if (foliage || cluster) instanced = true;
     const bool ssbo = (input == VertexInput::Ssbo);
     const char* M   = instanced ? "heModel" : "u.model";
     const char* MVP = instanced ? "heMvp" : "u.mvp";
@@ -96,7 +126,15 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
         src += "layout(location = 0) in vec3 aPos;\n"
                "layout(location = 1) in vec3 aNormal;\n"
                "layout(location = 2) in vec2 aUV;\n";
-    if (instanced)
+    if (cluster)
+        src += kClusterGlsl;
+    else if (foliage)
+    {
+        src += ssbo ? "layout(std430, set = 0, binding = 2) readonly buffer Inst { uvec4 p[]; } inst;\n"
+                    : "layout(location = 4) in uvec4 aFolPose;\n";
+        src += kFoliagePoseGlsl;
+    }
+    else if (instanced)
         src += ssbo ? "layout(std430, set = 0, binding = 2) readonly buffer Inst { mat4 m[]; } inst;\n"
                     : "layout(location = 4) in vec4 aInstCol0;\n"
                       "layout(location = 5) in vec4 aInstCol1;\n"
@@ -116,7 +154,18 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
            "layout(location = 4) out vec3 vWorldLo;\n"
            "layout(location = 5) flat out vec3 vWorldHi;\n"
            "void main() {\n";
-    if (instanced)
+    if (cluster)
+        src += "    uvec2 heE = heList.e[gl_InstanceIndex];\n"
+               "    HeCluster heC = heCl.c[heE.y];\n"
+               "    if (uint(gl_VertexIndex) / 3u >= heC.triangles) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }\n"
+               "    mat4 heModel = transpose(mat4(inst.g[heE.x * 9u], inst.g[heE.x * 9u + 1u], inst.g[heE.x * 9u + 2u],\n"
+               "                                  vec4(0.0, 0.0, 0.0, 1.0)));\n"
+               "    mat4 heMvp   = heVP.vp * heModel;\n";
+    else if (foliage)
+        src += std::string("    mat4 heFolL  = heFolLocal(") + (ssbo ? "inst.p[gl_InstanceIndex]" : "aFolPose") + ");\n"
+               "    mat4 heModel = u.model * heFolL;\n"
+               "    mat4 heMvp   = u.mvp * heFolL;\n";
+    else if (instanced)
         src += ssbo ? "    mat4 heMvp   = inst.m[gl_InstanceIndex * 2];\n"
                       "    mat4 heModel = inst.m[gl_InstanceIndex * 2 + 1];\n"
                     : "    mat4 heModel = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);\n"
@@ -125,7 +174,9 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
     // the WPO variants want a named `uv` their body can read.
     if (ssbo)
     {
-        src += "    int b = gl_VertexIndex * 8;\n"
+        src += cluster ? "    int b = int(heIdx.i[heC.firstIndex + uint(gl_VertexIndex)]) * 8;\n"
+                       : "    int b = gl_VertexIndex * 8;\n";
+        src +=
                "    vec3 pos = vec3(d[b + 0], d[b + 1], d[b + 2]);\n"
                "    vec3 nrm = vec3(d[b + 3], d[b + 4], d[b + 5]);\n";
         if (wpo) src += "    vec2 uv  = vec2(d[b + 6], d[b + 7]);\n";
@@ -178,6 +229,12 @@ std::string assembleVertex(VertexInput input, const WpoBody* wpo, bool instanced
 }
 
 // The instanced standard variants (graph materials without WPO in a batch).
+const std::string& standardVertexClusterSource()
+{
+    static const std::string kSsbo = assembleVertex(VertexInput::Ssbo, nullptr, true, false, /*cluster=*/true);
+    return kSsbo;
+}
+
 const std::string& standardVertexInstancedSource(VertexInput input)
 {
     static const std::string kSsbo   = assembleVertex(VertexInput::Ssbo,       nullptr, true);
@@ -1064,6 +1121,21 @@ vec3 heLitP(vec3 baseColor, vec3 N, float metallic, float roughness, vec3 worldP
 }
 )";
 
+// Reversed-Z (Thema 384 Schritt 3): the camera depth is near 1, far 0 on Metal, Vulkan, D3D11/D3D12 and on GL where
+// glClipControl exists (SetGlReversedZ); only GL 4.1 keeps far = 1. The shared sources that read the scene depth test the
+// background through HE_IS_FAR (kFarDepthGlsl, right after their #version); the compiles of a reversed backend define
+// HE_REVERSED_Z first (withReversedZ / reversedZFor). Everything else they do with the depth inverts the backend's own
+// matrix and needs no switch.
+constexpr const char* kFarDepthGlsl =
+    "#ifdef HE_REVERSED_Z\n#define HE_IS_FAR(d) ((d) <= 0.0)\n#else\n#define HE_IS_FAR(d) ((d) >= 1.0)\n#endif\n";
+std::string withReversedZ(std::string src) { return HE::withReversedZDefine(std::move(src)); }
+std::string reversedZFor(MaterialShaderLibrary::Backend b, std::string src)
+{
+    using B = MaterialShaderLibrary::Backend;
+    const bool reversed = b == B::SpirV || b == B::HLSL || (b == B::GLSL410 && MaterialShaderLibrary::GlReversedZ());
+    return reversed ? withReversedZ(std::move(src)) : src;
+}
+
 // Insert the preamble right after the material's #version directive (GLSL requires
 // #version to be the first token). If the source has none, prepend one.
 // `clustered` defines HE_CLUSTERED ahead of the preamble — the forward
@@ -1091,6 +1163,9 @@ std::string injectPreamble(const std::string& src, bool clustered = false, bool 
         return std::string("#version 450\n") + pre + src;
     size_t eol = src.find('\n', vpos);
     if (eol == std::string::npos) eol = src.size() - 1;
+    // #extension lines right after #version stay ahead of the preamble (they must precede every declaration).
+    while (src.compare(eol + 1, 10, "#extension") == 0 && src.find('\n', eol + 1) != std::string::npos)
+        eol = src.find('\n', eol + 1);
     return src.substr(0, eol + 1) + pre + src.substr(eol + 1);
 }
 } // namespace
@@ -1146,11 +1221,12 @@ const char* wpoDeclarations()
 // Assemble the full canonical custom vertex around the graph body — see
 // assembleVertex at the top of this file, which emits this and the two standard
 // variants from one description.
-std::string buildCustomVertex(const std::string& body, bool ssbo, bool instanced = false)
+std::string buildCustomVertex(const std::string& body, bool ssbo, bool instanced = false, bool foliage = false)
 {
     const WpoBody wpo{ wpoDeclarations(), body };
-    return assembleVertex(ssbo ? VertexInput::Ssbo : VertexInput::Attributes, &wpo, instanced);
+    return assembleVertex(ssbo ? VertexInput::Ssbo : VertexInput::Attributes, &wpo, instanced, foliage);
 }
+constexpr uint64_t kFoliageKeySalt = 0xF011A6E5F011A6E5ULL;
 
 // customVertexInstanced shares m_cvertCache with customVertex; the salt keeps
 // the two forms of one body apart.
@@ -1626,6 +1702,59 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertex(Bac
     return m_vertCache.emplace(key, std::move(out)).first->second;
 }
 
+const char* MaterialShaderLibrary::foliagePoseGlsl() { return kFoliagePoseGlsl; }
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexFoliage(Backend backend)
+{
+    const int key = 0x200 + static_cast<int>(backend);
+    if (auto it = m_vertCache.find(key); it != m_vertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(assembleVertex(VertexInput::Ssbo, nullptr, true, true), Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 },
+              { Stage::Vertex, 0, 2, 5 } }));  // Inst pose array → vertex buffer 5
+    else
+        out = toCompiled(compile(assembleVertex(VertexInput::Attributes, nullptr, true, true), Stage::Vertex,
+                                 toTarget(backend)));
+    return m_vertCache.emplace(key, std::move(out)).first->second;
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::customVertexFoliage(
+    uint64_t bodyHash, const std::string& body, Backend backend)
+{
+    const uint64_t key = (bodyHash ^ kFoliageKeySalt) ^ (0xC2B2AE3D27D4EB4FULL * (static_cast<uint64_t>(backend) + 1));
+    if (auto it = m_cvertCache.find(key); it != m_cvertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(buildCustomVertex(body, /*ssbo=*/true, true, /*foliage=*/true),
+            Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 },
+              { Stage::Vertex, 0, 8, 2 }, { Stage::Vertex, 0, 9, 3 },
+              { Stage::Vertex, 0, 2, 5 } }));
+    else
+        out = toCompiled(compile(buildCustomVertex(body, /*ssbo=*/false, true, /*foliage=*/true),
+                                 Stage::Vertex, toTarget(backend)));
+    return m_cvertCache.emplace(key, std::move(out)).first->second;
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexCluster(Backend backend)
+{
+    const int key = 0x300 + static_cast<int>(backend);
+    if (auto it = m_vertCache.find(key); it != m_vertCache.end()) return it->second;
+    using namespace he::shaderc;
+    Compiled out;
+    if (backend == Backend::Metal)
+        out = toCompiled(compileMslPinned(standardVertexClusterSource(), Stage::Vertex,
+            { { Stage::Vertex, 0, 0, 0 }, { Stage::Vertex, 0, 1, 1 }, { Stage::Vertex, 0, 2, 5 },
+              { Stage::Vertex, 0, 3, 6 }, { Stage::Vertex, 0, 4, 7 }, { Stage::Vertex, 0, 5, 8 },
+              { Stage::Vertex, 0, 6, 9 } }));   // MetalRenderer's cluster binds (vertexMainCluster)
+    else
+        out.log = "standardVertexCluster: Metal only (gpu-driven step 12)";
+    return m_vertCache.emplace(key, std::move(out)).first->second;
+}
+
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::standardVertexInstanced(Backend backend)
 {
     // Same cache as standardVertex, own key range (that one is just (int)backend).
@@ -1722,19 +1851,24 @@ constexpr const char* kLandscapeGlobalsBlock = R"(layout(std140, set = 0, bindin
 };
 )";
 
-// The per-patch numbers: a uniform block (Metal's vertex buffer 21, a GL block), or on Vulkan the push constant VulkanLandscape
-// pushes per patch for its own pipeline as well (one layout of the data, no ring of per-patch buffers).
+// The per-patch numbers: a uniform block per patch (GL, D3D), or per instance (gpu-driven step 8e, buildLandscapePatchDraws): on
+// Metal an array in vertex buffer 21 read at the instance, on Vulkan three instance-rate attributes (binding 1, locations 1-3),
+// the same 48 bytes either way.
 constexpr const char* kLandscapePatchBlock = R"(layout(std140, set = 0, binding = 58) uniform LsPatch {
     ivec4 uPatch;
     vec4  uPatchPos;
     vec4  uMorph;
 };
 )";
-constexpr const char* kLandscapePatchPush = R"(layout(push_constant) uniform LsPatch {
-    ivec4 uPatch;
-    vec4  uPatchPos;
-    vec4  uMorph;
-};
+constexpr const char* kLandscapePatchInstances = R"(struct LsPatchData { ivec4 cell; vec4 pos; vec4 morph; };   // `patch` is a GLSL keyword
+layout(std430, set = 0, binding = 58) readonly buffer LsPatches { LsPatchData lsPatches[]; };
+#define uPatch    lsPatches[gl_InstanceIndex].cell
+#define uPatchPos lsPatches[gl_InstanceIndex].pos
+#define uMorph    lsPatches[gl_InstanceIndex].morph
+)";
+constexpr const char* kLandscapePatchAttributes = R"(layout(location = 1) in ivec4 uPatch;
+layout(location = 2) in vec4  uPatchPos;
+layout(location = 3) in vec4  uMorph;
 )";
 
 constexpr const char* kLandscapeMaterialVertexHead = R"(layout(set = 0, binding = 59) uniform usampler2DArray uTileHeights;
@@ -1978,17 +2112,17 @@ std::string landscapeSeparateImages(std::string head)
 }
 } // namespace
 
-std::string MaterialShaderLibrary::landscapeVertexSource(bool patchAsPushConstant, bool clipCameraRelative)
+std::string MaterialShaderLibrary::landscapeVertexSource(bool vulkan, bool metal)
 {
     const std::string_view vs = HE::glsl::kLandscapeVS, marker = "//#LANDSCAPE_BODY#";
     const size_t at = vs.find(marker), mainAt = vs.find("void main()");
     if (at == std::string_view::npos || mainAt == std::string_view::npos || mainAt < at) return {};
     // the height functions of the landscape's own vertex stage, as they are
-    // The push-constant form is Vulkan's, and so are the sampler-less images.
-    return std::string("#version 450\n") + (patchAsPushConstant ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
-         + (clipCameraRelative ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
-         + kLandscapeGlobalsBlock + (patchAsPushConstant ? kLandscapePatchPush : kLandscapePatchBlock)
-         + (patchAsPushConstant ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
+    // The sampler-less images are Vulkan's; Metal's landscape hands a camera-relative matrix.
+    return std::string("#version 450\n") + (vulkan ? "#extension GL_EXT_samplerless_texture_functions : require\n" : "")
+         + (metal ? "#define HE_LS_CLIP_CAMERA_RELATIVE 1\n" : "")
+         + kLandscapeGlobalsBlock + (vulkan ? kLandscapePatchAttributes : metal ? kLandscapePatchInstances : kLandscapePatchBlock)
+         + (vulkan ? landscapeSeparateImages(kLandscapeMaterialVertexHead) : std::string(kLandscapeMaterialVertexHead))
          + std::string(vs.substr(at + marker.size(), mainAt - at - marker.size())) + kLandscapeMaterialVertexMain;
 }
 
@@ -2098,7 +2232,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::landscapeVertex(Ba
     using namespace he::shaderc;
     Compiled out;
     // Metal's landscape hands a camera-relative matrix (MetalLandscape::encode); the other backends the origin-relative one.
-    const std::string src = landscapeVertexSource(/*patchAsPushConstant=*/backend == Backend::SpirV, /*clipCameraRelative=*/backend == Backend::Metal);
+    const std::string src = landscapeVertexSource(/*vulkan=*/backend == Backend::SpirV, /*metal=*/backend == Backend::Metal);
     if (src.empty()) out.log = "landscapeVertex: kLandscapeVS has no body marker";
     else if (backend == Backend::Metal)
     {
@@ -2150,7 +2284,7 @@ namespace
 // between them.
 std::string buildDeferredResolveSource(bool tile, bool clustered)
 {
-    std::string src = "#version 450\n";
+    std::string src = std::string("#version 450\n") + kFarDepthGlsl;
     src.reserve(8192); // measured final size up to ~8 KB for the clustered variant
     // Output: attachment 0 (own pass) or attachment 4 (single pass, behind the
     // four G-buffer attachments).
@@ -2308,13 +2442,13 @@ vec3 heClusterLighting(vec3 P, vec3 Nin, vec3 baseColor, float metallic,
            "    vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));\n";
     if (tile)
         src += "    float d = subpassLoad(heGBDepth).r;\n"
-               "    if (d >= 1.0) discard;                          // background → the sky pass fills it\n"
+               "    if (HE_IS_FAR(d)) discard;                      // background → the sky pass fills it\n"
                "    vec4 g0 = subpassLoad(heGB0);\n"
                "    vec4 g1 = subpassLoad(heGB1);\n"
                "    vec4 g2 = subpassLoad(heGB2);\n";
     else
         src += "    float d = texture(heGBDepth, uv).r;\n"
-               "    if (d >= 1.0) discard;                          // background → the sky pass fills it\n"
+               "    if (HE_IS_FAR(d)) discard;                      // background → the sky pass fills it\n"
                "    vec4 g0 = texture(heGB0, uv);\n"
                "    vec4 g1 = texture(heGB1, uv);\n"
                "    vec4 g2 = texture(heGB2, uv);\n";
@@ -2445,13 +2579,13 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
             pins.push_back({ Stage::Fragment, 0, 25, 25 });
             pins.push_back({ Stage::Fragment, 0, 26, 26 });
         }
-        return toCompiled(compileHlslPinned(injected, Stage::Fragment, pins));
+        return toCompiled(compileHlslPinned(reversedZFor(backend, injected), Stage::Fragment, pins));
     }
     if (backend == Backend::SpirV && clustered && !tile)
     {
         // Vulkan keeps the canonical bindings (no pin needed, Thema 150 §10.4);
         // the SSBOs 24..26 exist there as for the forward clustered variant.
-        return toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+        return toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
     }
     if (backend != Backend::Metal)
     {
@@ -2459,7 +2593,7 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
         // framebuffer fetch); the tile variants are Metal-only, the clustered
         // one exists for Metal, HLSL and SPIR-V (above).
         if (tile || clustered) return {};
-        return toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+        return toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
     }
     std::vector<MslPin> pins;
     pins.reserve(20); // 13 fixed below + up to 4 G-buffer pins (!tile) + 3 clustered buffers
@@ -2502,7 +2636,7 @@ MaterialShaderLibrary::Compiled compileResolveVariant(
     }
     MslOptions opts = kMaterialMslOptions();
     opts.framebufferFetchSubpasses = tile;
-    return toCompiled(compileMslPinned(injected, Stage::Fragment, pins, opts));
+    return toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment, pins, opts));
 }
 } // namespace
 
@@ -2579,6 +2713,11 @@ namespace
 // 2026-09-30.md). GL/Vulkan/Metal accept either form, so only a D3D run shows
 // it. None of the inputs have a mip chain, so LOD 0 is what texture() sampled.
 constexpr const char* kSSRTraceFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oSSR;     // blended radiance + confidence (= this frame's history)
 layout(location = 1) out vec4 oHistPos; // receiver world pos, w = 1 valid (temporal reprojection)
 layout(set = 0, binding = 19) uniform sampler2D heSceneColor; // resolved HDR (opaque, pre-sky)
@@ -2624,7 +2763,7 @@ void main() {
     vec2 uv = gl_FragCoord.xy / max(heSSR.vp.xy, vec2(1.0));
     oHistPos = vec4(0.0); // every early-out marks the receiver invalid
     float d = textureLod(heGBDepth, uv, 0.0).r;
-    if (d >= 1.0) { oSSR = vec4(0.0); return; }             // background
+    if (HE_IS_FAR(d)) { oSSR = vec4(0.0); return; }         // background
     vec4 g1 = textureLod(heGB1, uv, 0.0);
     float rough = clamp(g1.b, 0.0, 1.0);
     float roughFade = 1.0 - smoothstep(heSSR.cfg.z * 0.7, heSSR.cfg.z, rough);
@@ -2703,7 +2842,7 @@ void main() {
         vec2 quv = vec2(ndc.x * 0.5 + 0.5, (ndc.y * heSSR.conv.x) * 0.5 + 0.5);
         if (any(lessThan(quv, vec2(0.0))) || any(greaterThan(quv, vec2(1.0)))) break;
         float sceneD = textureLod(heGBDepth, quv, 0.0).r;
-        if (sceneD < 1.0)
+        if (!HE_IS_FAR(sceneD))
         {
             float rayZ   = zP + zR * t;
             float sceneZ = heSceneZ(rowZ, rowW, camDot, quv, sceneD);
@@ -2832,6 +2971,11 @@ void main() {
 // exact AO gating and the fog transmittance the resolve already applied to
 // everything else. Compiled WITH the lighting preamble (heLight/heSkyEnv/heAO).
 constexpr const char* kSSRCompositeFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oColor; // blended ONE/ONE onto the resolved HDR
 layout(set = 0, binding = 19) uniform sampler2D heGB0;
 layout(set = 0, binding = 20) uniform sampler2D heGB1;
@@ -2858,7 +3002,7 @@ vec3 heOctDecode(vec2 f) {
 void main() {
     vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));
     float d = texture(heGBDepth, uv).r;
-    if (d >= 1.0) discard;
+    if (HE_IS_FAR(d)) discard;
     // Unlit view: the resolve returned the bare base colour, so the specular
     // term it "skipped" must not come back through this additive pass either.
     if (heLight.viewMode.x > 0.5) discard;
@@ -2937,6 +3081,103 @@ void main() {
         ambSpec *= exp(-optical);
     }
     oColor = vec4(ambSpec, 1.0);
+}
+)";
+
+// ─── SSAO after the tile pass (Metal deferred tile mode) ─────────────────────
+// The tile mode's single pass keeps no depth for SSAO to read before it, so SSAO used to re-rasterize the whole scene
+// in a pre-pass of its own (as much as the G-buffer itself on 100k objects). Instead the pass resolves with SSAO off,
+// SSAO runs from the pass's stored depth, and this pass takes the occluded share back out: heLitP's AO multiplies only
+// (ambDiff * 0.35 + ambSpec) by material-AO x SSAO, so with SSAO s the resolve was too bright by exactly
+// (ambDiff * 0.35 + ambSpec) * materialAO * (1 - s), times the fog transmittance it was fogged with. Blended
+// REVERSE-SUBTRACT onto the resolved HDR. ambSpec is left out when the SSR composite supplies it (ssr.w): that pass
+// applies the SSAO itself. Compiled WITH the lighting preamble (heLight/heSkyEnv/heAO). Not used with GI (the probe
+// field bypasses AO).
+constexpr const char* kAOCompositeFS = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
+layout(location = 0) out vec4 oColor;
+layout(set = 0, binding = 19) uniform sampler2D heGB0;
+layout(set = 0, binding = 20) uniform sampler2D heGB1;
+layout(set = 0, binding = 21) uniform sampler2D heGB2;
+layout(set = 0, binding = 22) uniform sampler2D heGBDepth;
+layout(std140, set = 0, binding = 23) uniform HeResolve {
+    mat4 invViewProj;
+    vec4 depthParams;
+    vec4 clusterParams;
+    vec4 clusterCamFwd;
+    vec4 camOrigin;
+} heResolve;
+vec3 heOctDecode(vec2 f) {
+    vec3 n = vec3(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    float t = max(-n.z, 0.0);
+    n.x += (n.x >= 0.0) ? -t : t;
+    n.y += (n.y >= 0.0) ? -t : t;
+    return normalize(n);
+}
+void main() {
+    vec2 uv = gl_FragCoord.xy / max(heLight.giParams.xy, vec2(1.0));
+    float d = texture(heGBDepth, uv).r;
+    if (HE_IS_FAR(d)) discard;
+    if (heLight.viewMode.x > 0.5) discard;   // unlit view: the resolve returned the bare base colour
+    float ssao = texture(heAO, uv).r;
+    vec4 g0 = texture(heGB0, uv);
+    vec4 g1 = texture(heGB1, uv);
+    vec4 g2 = texture(heGB2, uv);
+    float occluded = clamp(g2.a, 0.0, 1.0) * (1.0 - ssao);
+    if (occluded <= 0.0) discard;
+    vec4 clip = vec4(uv.x * 2.0 - 1.0,
+                     (uv.y * 2.0 - 1.0) * heResolve.depthParams.x,
+                     d * heResolve.depthParams.y + heResolve.depthParams.z, 1.0);
+    vec4 wp = heResolve.invViewProj * clip;
+    vec3 P  = wp.xyz / max(wp.w, 1e-8) + heResolve.camOrigin.xyz;
+    vec3 n  = heOctDecode(g1.rg * 2.0 - 1.0);
+    vec3 V  = normalize(heLight.camPos.xyz - P);
+    // ── SYNC: heLitP's weather/material split, ambDiff and ambSpec, line-for-line (as kSSRCompositeFS) ──
+    float snowMask = smoothstep(0.25, 0.75, clamp(n.y, 0.0, 1.0))
+                   * clamp(heLight.weather.y, 0.0, 1.0);
+    float wet      = clamp(heLight.weather.x, 0.0, 1.0) * (1.0 - snowMask);
+    vec3 baseColor = mix(g0.rgb, vec3(0.90, 0.93, 0.97), snowMask);
+    baseColor *= (1.0 - 0.30 * wet);
+    float rough = clamp(g1.b, 0.0, 1.0);
+    rough = mix(rough, 0.08, wet);
+    rough = mix(rough, 0.85, snowMask);
+    float metal = clamp(g0.a, 0.0, 1.0);
+    float f0    = 0.08 * clamp(g1.a, 0.0, 1.0);
+    vec3 diffuseColor = baseColor * (1.0 - metal);
+    vec3 specColor    = mix(vec3(f0), baseColor, metal);
+    specColor         = mix(specColor, vec3(0.08), wet);
+    vec3 ambDiff = diffuseColor * heLight.ambient.rgb;
+    vec3 ambSpec = vec3(0.0);
+    if (heLight.fog.z > 0.5)
+    {
+        vec3 Nup = normalize(vec3(n.x, max(n.y, 0.1), n.z));
+        ambDiff = texture(heSkyEnv, Nup).rgb * diffuseColor;
+        if (heLight.ssr.w <= 0.5)
+        {
+            vec3 Rrough  = normalize(mix(reflect(-V, n), n, rough));
+            vec3 envSpec = texture(heSkyEnv, Rrough).rgb;
+            float NdV = clamp(dot(n, V), 0.0, 1.0);
+            vec3 fresnelSpec = specColor
+                + (max(vec3(1.0 - rough), specColor) - specColor) * pow(1.0 - NdV, 5.0);
+            ambSpec = envSpec * fresnelSpec * (1.0 - 0.6 * rough);
+        }
+    }
+    vec3 lost = (ambDiff * 0.35 + ambSpec) * occluded;
+    // Fog transmittance (mirror of heApplyFog's factor, as the SSR composite): the resolve fogged this term too.
+    if (heLight.fog.x > 0.0 && heLight.fog.z > 0.5 && heLight.fogVol.x <= 0.5)
+    {
+        vec3  ray  = P - heLight.camPos.xyz;
+        float dist = length(ray);
+        float k    = heLight.fog.y * ray.y;
+        float tt   = (abs(k) > 1e-4) ? (1.0 - exp(-k)) / k : 1.0;
+        float optical = heLight.fog.x * dist * exp(-heLight.fog.y * heLight.camPos.y) * tt;
+        lost *= exp(-optical);
+    }
+    oColor = vec4(lost, 0.0);
 }
 )";
 
@@ -3076,7 +3317,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrTrace(Backend b
         using namespace he::shaderc;
         Compiled out;
         if (backend == Backend::Metal)
-            out = toCompiled(compileMslPinned(kSSRTraceFS, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(kSSRTraceFS), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeSSRTrace UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 },    // scene colour → texture/sampler 0
                   { Stage::Fragment, 0, 20, 1 },    // GB1 → 1
@@ -3086,9 +3327,9 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrTrace(Backend b
         else if (backend == Backend::HLSL)
             // The variant D3D11 actually draws with, moved into its bindable
             // register range (see kSSRHlslPins).
-            out = toCompiled(compileHlslPinned(kSSRTraceFS, Stage::Fragment, kSSRHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, kSSRHlslPins()));
         else
-            out = toCompiled(compile(kSSRTraceFS, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, kSSRTraceFS), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3101,7 +3342,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
         const std::string injected = injectPreamble(kSSRCompositeFS, false, backend == Backend::SpirV);
         Compiled out;
         if (backend == Backend::Metal)
-            out = toCompiled(compileMslPinned(injected, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment,
                 { { Stage::Fragment, 0, 0, static_cast<uint32_t>(kMetalLightingBufferIndex) },
                   { Stage::Fragment, 0, 23, 3 },    // HeResolve UBO → fragment buffer 3
                   { Stage::Fragment, 0, 19, 0 },    // GB0 → 0
@@ -3115,7 +3356,30 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::ssrComposite(Backe
                   { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
                   { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
         else
-            out = toCompiled(compile(injected, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
+        return out;
+    });
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::aoComposite(Backend backend)
+{
+    return cachedCompile(m_aoCompositeCache, static_cast<int>(backend), [&]
+    {
+        using namespace he::shaderc;
+        const std::string injected = injectPreamble(kAOCompositeFS, false, backend == Backend::SpirV);
+        Compiled out;
+        if (backend == Backend::Metal)
+            out = toCompiled(compileMslPinned(withReversedZ(injected), Stage::Fragment,
+                { { Stage::Fragment, 0, 0, static_cast<uint32_t>(kMetalLightingBufferIndex) },
+                  { Stage::Fragment, 0, 23, 3 },    // HeResolve UBO → fragment buffer 3
+                  { Stage::Fragment, 0, 19, 0 },    // GB0 → 0
+                  { Stage::Fragment, 0, 20, 1 },    // GB1 → 1
+                  { Stage::Fragment, 0, 21, 2 },    // GB2 → 2
+                  { Stage::Fragment, 0, 22, 3 },    // depth → 3
+                  { Stage::Fragment, 0, 15, 14 },   // sky env cubemap (scene-pass slot)
+                  { Stage::Fragment, 0, 16, 15 } }));// screen-space AO (scene-pass slot)
+        else
+            out = toCompiled(compile(reversedZFor(backend, injected), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3287,6 +3551,20 @@ std::string reflPrepassInstVS(bool ssbo)
     src += kReflPrepassInstVSEnd;
     return src;
 }
+// The GPU foliage's twin (step 8, Vulkan): the plain block {mvp, modelView, model} with the layer's parent in it, and the
+// plant's own matrix from its pose (attribute 3, instance rate) applied to the vertex first.
+std::string reflPrepassFolVS()
+{
+    std::string src = kReflPrepassVSAttr;
+    src += "layout(location = 3) in uvec4 aFolPose;\n";
+    src += kFoliagePoseGlsl;
+    src += kReflPrepassVSTail;
+    src += "    mat4 heFolL = heFolLocal(aFolPose);\n"
+           "    vec3 pos = (heFolL * vec4(aPos, 1.0)).xyz;\n"
+           "    vec3 nrm = mat3(heFolL) * aNormal;\n";
+    src += kReflPrepassVSEnd;
+    return src;
+}
 } // namespace
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexInstanced(Backend backend)
@@ -3305,6 +3583,18 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexI
                   { Stage::Vertex, 0, 2, 5 } }));  // Inst model array → vertex buffer 5
         else
             out = toCompiled(compile(reflPrepassInstVS(/*ssbo=*/false), Stage::Vertex, toTarget(backend)));
+        return out;
+    });
+}
+
+const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::reflPrepassVertexFoliage(Backend backend)
+{
+    return cachedCompile(m_reflPrepassCache, 0x200 + static_cast<int>(backend), [&]
+    {
+        using namespace he::shaderc;
+        Compiled out;
+        if (backend != Backend::Metal)   // Metal's deferred path never runs this pre-pass
+            out = toCompiled(compile(reflPrepassFolVS(), Stage::Vertex, toTarget(backend)));
         return out;
     });
 }
@@ -3386,6 +3676,11 @@ void main() {
 // target instead of into a base-colour attachment. All three are generated from
 // this one template rather than kept as constants that drift apart.
 constexpr const char* kDecalFSHead = R"(#version 450
+#ifdef HE_REVERSED_Z
+#define HE_IS_FAR(d) ((d) <= 0.0)
+#else
+#define HE_IS_FAR(d) ((d) >= 1.0)
+#endif
 layout(location = 0) out vec4 oGB0; // alpha-blended, writeMask RGB (metallic in .a stays)
 )";
 constexpr const char* kDecalDepthFetchDecl =
@@ -3413,7 +3708,7 @@ void main() {
     vec2 uv = gl_FragCoord.xy / max(heDecal.vp.xy, vec2(1.0));
     float d = )";
 constexpr const char* kDecalFSBodyPost = R"(;
-    if (d >= 1.0) discard;                       // background
+    if (HE_IS_FAR(d)) discard;                   // background
     vec4 clip = vec4(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * heDecal.params.y,
                      d * heDecal.params.z + heDecal.params.w, 1.0);
     vec4 wp = heDecal.invViewProj * clip;
@@ -3529,7 +3824,7 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragment(Back
         {
             MslOptions opts;
             opts.framebufferFetchSubpasses = true; // heGBDepth → [[color(3)]]
-            out = toCompiled(compileMslPinned(makeDecalFS(/*sampled=*/false), Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(makeDecalFS(/*sampled=*/false)), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeDecal UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 } },  // decal texture → texture/sampler 0
                 opts));
@@ -3551,14 +3846,14 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentSampl
             // Metal's TWO-PASS fallback has no tile storage to fetch from: the depth
             // is a stored texture like everywhere else. Pinned so a hand-written
             // pipeline can bind it (UBO → buffer 0, decal tex → 0, depth → 1).
-            out = toCompiled(compileMslPinned(src, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(src), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },    // HeDecal UBO → fragment buffer 0
                   { Stage::Fragment, 0, 19, 0 },    // decal texture → texture/sampler 0
                   { Stage::Fragment, 0, 22, 1 } })); // G-buffer depth → texture/sampler 1
         else if (backend == Backend::HLSL)
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
-            out = toCompiled(compile(src, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3573,16 +3868,16 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::decalFragmentForwa
         if (backend == Backend::Metal)
             // Metal never uses this variant in the engine (it has a G-buffer), but it
             // is cross-compiled anyway so the shared tail cannot rot unnoticed.
-            out = toCompiled(compileMslPinned(src, Stage::Fragment,
+            out = toCompiled(compileMslPinned(withReversedZ(src), Stage::Fragment,
                 { { Stage::Fragment, 0, 23, 0 },
                   { Stage::Fragment, 0, 19, 0 },
                   { Stage::Fragment, 0, 22, 1 } }));
         else if (backend == Backend::HLSL)
             // The variant D3D11 and D3D12 actually draw with — pinned into their
             // bindable register range (see kDecalHlslPins).
-            out = toCompiled(compileHlslPinned(src, Stage::Fragment, kDecalHlslPins()));
+            out = toCompiled(compileHlslPinned(reversedZFor(backend, src), Stage::Fragment, kDecalHlslPins()));
         else
-            out = toCompiled(compile(src, Stage::Fragment, toTarget(backend)));
+            out = toCompiled(compile(reversedZFor(backend, src), Stage::Fragment, toTarget(backend)));
         return out;
     });
 }
@@ -3605,6 +3900,230 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragment(
     uint64_t sourceHash, const std::string& glsl, Backend backend)
 {
     return fragmentVariant(sourceHash, glsl, backend, /*clustered=*/false);
+}
+
+std::string MaterialShaderLibrary::bindlessSource(const std::string& glsl, bool vulkan)
+{
+    // What reads more than a material's own 2D textures stays classic: texture arrays (their slot is a sampler2DArray),
+    // the landscape weightmap and the RVT (bound per draw from the terrain), the UI backdrop.
+    if (glsl.find("sampler2DArray heTexP") != std::string::npos || glsl.find("heLandscapeWeights") != std::string::npos
+        || glsl.find("heRvtSample(") != std::string::npos || glsl.find("heBackdrop") != std::string::npos)
+        return {};
+    std::string out = glsl;
+    const auto drop = [&out](const std::string& line) {
+        if (const size_t at = out.find(line); at != std::string::npos) out.erase(at, line.size());
+    };
+    drop("layout(set = 0, binding = 2) uniform sampler2D heTex0;\n");
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        drop("layout(set = 0, binding = " + std::to_string(4 + i) + ") uniform sampler2D heTexP" + std::to_string(i) + ";\n");
+    const size_t vpos = out.find("#version");
+    const size_t eol  = vpos == std::string::npos ? std::string::npos : out.find('\n', vpos);
+    if (eol == std::string::npos) return {};
+    static_assert(offsetof(HE::GpuMaterialEntry, textures) == 8 * sizeof(uint32_t), "heBindlessSlot reads textures at word 8");
+    static_assert(sizeof(HE::GpuMaterialEntry) == 80 * sizeof(uint32_t), "heBindlessSlot strides 80 words");
+    // heTex0 is the draw material's base texture, else its mesh's material's (what the classic draw binds at slot 0);
+    // heTexP{k} the material's graph texture k. Slot 0 of the array is white, as an empty classic slot.
+    const auto at = [vulkan](uint32_t vkBinding, uint32_t metalSet, uint32_t metalBinding) {
+        return "set = " + std::to_string(vulkan ? kVkBindlessSet : metalSet) + ", binding = "
+             + std::to_string(vulkan ? vkBinding : metalBinding);
+    };
+    std::string decl =
+        "#extension GL_EXT_nonuniform_qualifier : require\n"
+        "layout(" + at(kVkBindlessTexturesBinding, 1, 0) + ") uniform texture2D heBindlessTextures[];\n"
+        "layout(" + at(kVkBindlessClampBinding, 0, kBindlessClampSamplerBinding) + ") uniform sampler heBindlessClamp;\n"
+        "layout(" + at(kVkBindlessRepeatBinding, 0, kBindlessRepeatSamplerBinding) + ") uniform sampler heBindlessRepeat;\n"
+        "layout(std430, " + at(kVkBindlessTableBinding, 0, kBindlessTableBinding) + ") readonly buffer HeMaterialTable { uint w[]; } heMaterialTable;\n"
+        "layout(push_constant) uniform HeBindlessDraw { uint material; uint meshMaterial; } heBindlessDraw;\n"
+        "uint heBindlessSlot(uint m, uint k) { return heMaterialTable.w[m * 80u + 8u + k]; }\n"
+        "uint heBindlessTex0() { uint t = heBindlessSlot(heBindlessDraw.material, 0u);\n"
+        "    return t != 0u ? t : heBindlessSlot(heBindlessDraw.meshMaterial, 0u); }\n"
+        "#define heTex0 sampler2D(heBindlessTextures[nonuniformEXT(heBindlessTex0())], heBindlessClamp)\n";
+    for (int i = 0; i < kMatMaxGraphTextures; ++i)
+        decl += "#define heTexP" + std::to_string(i) + " sampler2D(heBindlessTextures[nonuniformEXT(heBindlessSlot("
+                "heBindlessDraw.material, " + std::to_string(1 + i) + "u))], heBindlessRepeat)\n";
+    out.insert(eol + 1, decl);
+    return out;
+}
+
+std::string MaterialShaderLibrary::shadowMaskSource(const std::string& glsl)
+{
+    // generateFragment emits the mask test as the first discard of main(): "    if (<mask> < <cutoff>) discard;\n".
+    const size_t mainAt = glsl.find("void main() {\n");
+    if (mainAt == std::string::npos) return {};
+    const size_t disc = glsl.find(") discard;\n", mainAt);
+    if (disc == std::string::npos) return {};
+    std::string head = glsl.substr(0, mainAt);
+    // No colour outputs: the shadow pass has no colour target (a declared output with no attachment is a validation warning).
+    for (size_t at; (at = head.find(") out vec4 ")) != std::string::npos; )
+    {
+        const size_t from = head.rfind('\n', at), to = head.find('\n', at);
+        head.erase(from == std::string::npos ? 0 : from + 1, to == std::string::npos ? std::string::npos : to - from);
+    }
+    std::string body = glsl.substr(mainAt, disc + std::string(") discard;\n").size() - mainAt);
+    // The origin prologue (generateFragment: heOrgS, heRel, heOrg) only when the mask reads heRel or heOrg.
+    const size_t pro = body.find("    vec3 heOrgS = ");
+    if (pro != std::string::npos)
+    {
+        const size_t proEnd = body.find("    vec3 heOrg = ", pro);
+        const size_t lineEnd = proEnd == std::string::npos ? std::string::npos : body.find('\n', proEnd);
+        if (lineEnd != std::string::npos)
+        {
+            const std::string rest = body.substr(lineEnd + 1);
+            if (rest.find("heRel") == std::string::npos && rest.find("heOrg") == std::string::npos)
+                body.erase(pro, lineEnd + 1 - pro);
+        }
+    }
+    // The test sits at main()'s top level, so main's own brace is the only one left open; anything else is not a cut we know.
+    if (std::count(body.begin(), body.end(), '{') != std::count(body.begin(), body.end(), '}') + 1) return {};
+    return head + body + "}\n";
+}
+
+std::string MaterialShaderLibrary::visibilitySource(const std::string& glsl, bool vulkan)
+{
+    // generateFragment's varying block, in this order; every graph declares all six.
+    static const char* kIns[] = {
+        "layout(location = 0) in vec3 vNormal;\n",   "layout(location = 1) in vec3 vColor;\n",
+        "layout(location = 2) in vec2 vUV;\n",       "layout(location = 3) in vec3 vWorldPos;\n",
+        "layout(location = 4) in vec3 vWorldLo;\n",  "layout(location = 5) flat in vec3 vWorldHi;\n" };
+    static const char* kGlobals[] = {
+        "vec3 vNormal;\n", "vec3 vColor;\n", "vec2 vUV;\n", "vec3 vWorldPos;\n", "vec3 vWorldLo;\n", "vec3 vWorldHi;\n" };
+    std::string src = glsl;
+    for (int i = 0; i < 6; ++i)
+    {
+        const size_t at = src.find(kIns[i]);
+        if (at == std::string::npos) return {};
+        src.replace(at, std::strlen(kIns[i]), kGlobals[i]);
+    }
+    const size_t mainAt = src.find("void main() {");
+    if (mainAt == std::string::npos || src.find("void main() {", mainAt + 1) != std::string::npos) return {};
+    src.replace(mainAt, std::strlen("void main() {"), "void heMatMain() {");
+    for (size_t at; (at = src.find("gl_FragCoord.z")) != std::string::npos; ) src.replace(at, 14, "heVisFragZ");
+    // Declarations after the version line (the globals above must precede the body; these go right before heMatMain).
+    // Metal: the ID is one uint ((list entry << 7 | triangle) + 1) and the arena's records find the triangle. Vulkan (set 2, its
+    // own pipeline layout): two uints, x = the cluster draw's command + 1 (the selection's five uints {count, 1, first index,
+    // 0, instance}), y = gl_PrimitiveID within it; the cull's {mvp, model} of the instance.
+    const std::string decl = vulkan
+        ? "float heVisFragZ;\n"
+          "layout(set = 2, binding = 0) uniform usampler2D heVisId;\n"
+          "layout(std430, set = 2, binding = 1) readonly buffer HeVisCmds { uint d[]; } heVisCmd;\n"
+          "layout(std430, set = 2, binding = 2) readonly buffer HeVisIdx { uint i[]; } heVisIdx;\n"
+          "layout(std430, set = 2, binding = 3) readonly buffer HeVisVerts { float d[]; } heVisV;\n"
+          "layout(std430, set = 2, binding = 4) readonly buffer HeVisInst { mat4 m[]; } heVisInst;\n"
+          "layout(std140, set = 2, binding = 5) uniform HeVisR { vec4 color; vec2 size; uint slotStart; uint slotCap; } heVisR;\n"
+        : "float heVisFragZ;\n"
+        "layout(set = 0, binding = 70, r32ui) uniform readonly uimage2D heVisId;\n"
+        "layout(std430, set = 0, binding = 71) readonly buffer HeVisList { uvec2 e[]; } heVisList;\n"
+        "struct HeVisCluster { vec4 cull; vec4 self; vec4 parent; float selfError; float parentError;\n"
+        "                      uint firstIndex; uint triangles; uint section; uint pad0; uint pad1; uint pad2; };\n"
+        "layout(std430, set = 0, binding = 72) readonly buffer HeVisCl { HeVisCluster c[]; } heVisCl;\n"
+        "layout(std430, set = 0, binding = 73) readonly buffer HeVisIdx { uint i[]; } heVisIdx;\n"
+        "layout(std430, set = 0, binding = 74) readonly buffer HeVisVerts { float d[]; } heVisV;\n"
+        "layout(std430, set = 0, binding = 75) readonly buffer HeVisInst { vec4 g[]; } heVisInst;\n"
+        "layout(std140, set = 0, binding = 76) uniform HeVisR { mat4 vp; vec2 size; uint slotStart; uint slotCap; vec4 color; } heVisR;\n";
+    src.insert(src.find("void heMatMain() {"), decl);
+    // The varyings of triangle `heId` at this pixel, with perspective barycentrics from the raster matrix (MetalRenderer's
+    // heBary, values only). main() runs the material once per distinct triangle of the 2x2 quad, every lane evaluating
+    // that triangle's plane at its own pixel and only its owner keeping the result: the material's implicit derivatives
+    // are then exactly the rasteriser's (one triangle's plane, also at silhouettes and where the UV gradient jumps from
+    // one triangle to the next). A quad of one triangle, the common case, runs it once.
+    src += vulkan ? R"GLSL(
+void heVisSetup(uvec2 heId) {
+    vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
+    vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
+    uint c = (heId.x - 1u) * 5u;
+    uint tri = heVisCmd.d[c + 2u] + heId.y * 3u;
+    mat4 mvp = heVisInst.m[heVisCmd.d[c + 4u] * 2u], model = heVisInst.m[heVisCmd.d[c + 4u] * 2u + 1u];
+    vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
+    for (int k = 0; k < 3; ++k) {
+        int b = int(heVisIdx.i[tri + uint(k)]) * 8;
+        P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
+        N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
+        T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
+        C[k] = mvp * vec4(P[k], 1.0);
+    }
+    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, gl_FragCoord.y / heVisR.size.y * 2.0 - 1.0);
+)GLSL" : R"GLSL(
+void heVisSetup(uint heId) {
+    vNormal = vec3(0.0, 1.0, 0.0); vColor = heVisR.color.rgb; vUV = vec2(0.0);
+    vWorldPos = vec3(0.0); vWorldLo = vec3(0.0); vWorldHi = vec3(0.0); heVisFragZ = 0.0;
+    uvec2 e = heVisList.e[(heId - 1u) >> 7u];
+    uint tri = heVisCl.c[e.y].firstIndex + ((heId - 1u) & 127u) * 3u;
+    mat4 model = transpose(mat4(heVisInst.g[e.x * 9u], heVisInst.g[e.x * 9u + 1u], heVisInst.g[e.x * 9u + 2u],
+                                vec4(0.0, 0.0, 0.0, 1.0)));
+    vec3 P[3]; vec3 N[3]; vec2 T[3]; vec4 C[3];
+    for (int k = 0; k < 3; ++k) {
+        int b = int(heVisIdx.i[tri + uint(k)]) * 8;
+        P[k] = vec3(heVisV.d[b], heVisV.d[b + 1], heVisV.d[b + 2]);
+        N[k] = vec3(heVisV.d[b + 3], heVisV.d[b + 4], heVisV.d[b + 5]);
+        T[k] = vec2(heVisV.d[b + 6], heVisV.d[b + 7]);
+        C[k] = heVisR.vp * (model * vec4(P[k], 1.0));
+    }
+    vec2 ndc = vec2(gl_FragCoord.x / heVisR.size.x * 2.0 - 1.0, 1.0 - gl_FragCoord.y / heVisR.size.y * 2.0);
+)GLSL";
+    src += R"GLSL(
+    vec3 invW = 1.0 / vec3(C[0].w, C[1].w, C[2].w);
+    vec2 n0 = C[0].xy * invW.x, n1 = C[1].xy * invW.y, n2 = C[2].xy * invW.z;
+    vec2 ea = n2 - n1, eb = n0 - n1;
+    float invDet = 1.0 / (ea.x * eb.y - eb.x * ea.y);
+    vec3 dx = vec3(n1.y - n2.y, n2.y - n0.y, n0.y - n1.y) * invDet * invW;
+    vec3 dy = vec3(n2.x - n1.x, n0.x - n2.x, n1.x - n0.x) * invDet * invW;
+    vec2 d = ndc - n0;
+    float w = 1.0 / (invW.x + d.x * (dx.x + dx.y + dx.z) + d.y * (dy.x + dy.y + dy.z));
+    vec3 l = w * vec3(invW.x + d.x * dx.x + d.y * dy.x, d.x * dx.y + d.y * dy.y, d.x * dx.z + d.y * dy.z);
+    vec3 lp = P[0] * l.x + P[1] * l.y + P[2] * l.z;
+    vWorldPos = (model * vec4(lp, 1.0)).xyz;
+    vWorldLo  = mat3(model) * lp;
+    vWorldHi  = model[3].xyz;
+    vNormal   = mat3(model) * (N[0] * l.x + N[1] * l.y + N[2] * l.z);
+    vUV       = T[0] * l.x + T[1] * l.y + T[2] * l.z;
+    heVisFragZ = dot(vec3(C[0].z, C[1].z, C[2].z), l) / dot(vec3(C[0].w, C[1].w, C[2].w), l);
+}
+)GLSL";
+    src += vulkan ? R"GLSL(
+void main() {
+    const uvec2 heMine = texelFetch(heVisId, ivec2(gl_FragCoord.xy), 0).xy;
+    // The quad's four IDs in one order every lane agrees on, so the loop below stays quad-uniform.
+    const uvec2 heQ[4] = uvec2[4](subgroupQuadBroadcast(heMine, 0u), subgroupQuadBroadcast(heMine, 1u),
+                            subgroupQuadBroadcast(heMine, 2u), subgroupQuadBroadcast(heMine, 3u));
+    vec4 heS0 = vec4(0.0), heS1 = vec4(0.0), heS2 = vec4(0.0);
+    float heSZ = 0.0;
+    for (uint q = 0u; q < 4u; ++q) {
+        const uvec2 heId = heQ[q];
+        if (heId.x == 0u || (q > 0u && heQ[0] == heId) || (q > 1u && heQ[1] == heId) || (q > 2u && heQ[2] == heId)) continue;
+        heVisSetup(heId);
+        heMatMain();
+        if (heId == heMine) { heS0 = oGB0; heS1 = oGB1; heS2 = oGB2; heSZ = heVisFragZ; }
+    }
+    oGB0 = heS0; oGB1 = heS1; oGB2 = heS2; oGB3 = vec4(heSZ, 0.0, 0.0, 0.0);
+    uint heEntry = heMine.x - 1u;
+    if (heMine.x == 0u || heEntry < heVisR.slotStart || heEntry >= heVisR.slotStart + heVisR.slotCap) discard;
+}
+)GLSL" : R"GLSL(
+void main() {
+    const uint heMine = imageLoad(heVisId, ivec2(gl_FragCoord.xy)).r;
+    // The quad's four IDs in one order every lane agrees on, so the loop below stays quad-uniform.
+    const uvec4 heQ = uvec4(subgroupQuadBroadcast(heMine, 0u), subgroupQuadBroadcast(heMine, 1u),
+                            subgroupQuadBroadcast(heMine, 2u), subgroupQuadBroadcast(heMine, 3u));
+    vec4 heS0 = vec4(0.0), heS1 = vec4(0.0), heS2 = vec4(0.0);
+    float heSZ = 0.0;
+    for (uint q = 0u; q < 4u; ++q) {
+        const uint heId = heQ[q];
+        if (heId == 0u || (q > 0u && heQ[0] == heId) || (q > 1u && heQ[1] == heId) || (q > 2u && heQ[2] == heId)) continue;
+        heVisSetup(heId);
+        heMatMain();
+        if (heId == heMine) { heS0 = oGB0; heS1 = oGB1; heS2 = oGB2; heSZ = heVisFragZ; }
+    }
+    oGB0 = heS0; oGB1 = heS1; oGB2 = heS2; oGB3 = vec4(heSZ, 0.0, 0.0, 0.0);
+    uint heEntry = (heMine - 1u) >> 7u;
+    if (heMine == 0u || heEntry < heVisR.slotStart || heEntry >= heVisR.slotStart + heVisR.slotCap) discard;
+}
+)GLSL";
+    // The quad swaps need the subgroup extension, right after #version.
+    const size_t v = src.find("#version");
+    const size_t eol = v == std::string::npos ? std::string::npos : src.find('\n', v);
+    if (eol == std::string::npos) return {};
+    src.insert(eol + 1, "#extension GL_KHR_shader_subgroup_quad : require\n");   // subgroupQuadBroadcast
+    return src;
 }
 
 const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentClustered(
@@ -3821,6 +4340,23 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fragmentVariant(
             // family take 128 textures a stage (31 was the old argument table's end, which "25-30, the last free ones" above meant).
             pins.push_back({ Stage::Fragment, 0, 62, 31 });
             mslOpts.constexprMipLinearSamplers.push_back({ 0u, 62u });
+        }
+        // Visibility resolve (visibilitySource): the ID on texture 32 (read only, no sampler), the arena on buffers 21..26.
+        if (glsl.find("heVisId") != std::string::npos)
+        {
+            pins.push_back({ Stage::Fragment, 0, 70, 32 });
+            for (uint32_t i = 0; i < 6; ++i) pins.push_back({ Stage::Fragment, 0, 71 + i, 21 + i });
+        }
+        // Bindless variant (bindlessSource): the two shared samplers take heTex0's and heTexP0's sampler slots 0/1 (the variant
+        // declares neither), the material table fragment buffer 9, the draw's ids (push constant) buffer 10, and set 1, the
+        // texture array, becomes the argument buffer at buffer 8.
+        if (glsl.find("heBindlessTextures") != std::string::npos)
+        {
+            pins.push_back({ Stage::Fragment, 0, kBindlessClampSamplerBinding, 0 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessRepeatSamplerBinding, 1 });
+            pins.push_back({ Stage::Fragment, 0, kBindlessTableBinding, static_cast<uint32_t>(kMetalBindlessTableBufferIndex) });
+            mslOpts.bindlessArgBuffer  = kMetalBindlessArgBufferIndex;
+            mslOpts.pushConstantBuffer = kMetalBindlessDrawBufferIndex;
         }
         // The RVT lookup may read cold (block-compressed) pages on Metal: HE_RVT_COLD declares the three cold arrays and the branch
         // (RvtLookup.h). HE_RVT_COLD=0 leaves it out of the shader (the hot-only A/B, and a Mac without ASTC sampling).
@@ -4157,19 +4693,19 @@ const MaterialShaderLibrary::Compiled& MaterialShaderLibrary::fogApply(Backend b
     using namespace he::shaderc;
     Compiled out;
     if (backend == Backend::Metal)
-        out = toCompiled(compileMslPinned(fogApplyGlsl(), Stage::Fragment,
+        out = toCompiled(compileMslPinned(withReversedZ(fogApplyGlsl()), Stage::Fragment,
             { { Stage::Fragment, 0, 36, 0 },   // HeFogVol
               { Stage::Fragment, 0, 34, 0 },   // integrated volume (+ sampler 0)
               { Stage::Fragment, 0, 15, 1 },   // sky env cube (+ sampler 1)
               { Stage::Fragment, 0, 39, 2 } })); // scene depth (fetched)
     else if (backend == Backend::GLSL410)
-        out = toCompiled(compile(fogApplyGlslGL(), Stage::Fragment, Target::Glsl410));
+        out = toCompiled(compile(reversedZFor(backend, fogApplyGlslGL()), Stage::Fragment, Target::Glsl410));
     else if (backend == Backend::SpirV)
-        out = toCompiled(compile(fogApplyGlsl(), Stage::Fragment, Target::SpirvBinary));
+        out = toCompiled(compile(withReversedZ(fogApplyGlsl()), Stage::Fragment, Target::SpirvBinary));
     else if (backend == Backend::HLSL)
         // Fullscreen fragment pass: b0 HeFogVol, t0 integrated volume, t1 sky env
         // cube, t2 scene depth.
-        out = toCompiled(compileHlslPinned(fogApplyGlsl(), Stage::Fragment,
+        out = toCompiled(compileHlslPinned(withReversedZ(fogApplyGlsl()), Stage::Fragment,
             { { Stage::Fragment, 0, 36, 0 },   // HeFogVol
               { Stage::Fragment, 0, 34, 0 },   // integrated volume
               { Stage::Fragment, 0, 15, 1 },   // sky env cube

@@ -13,6 +13,10 @@
 // cancels and only real motion is left.
 
 layout(location = 0) in vec3 aPos;
+#ifdef HE_FOLIAGE
+#extension GL_GOOGLE_include_directive : require
+#include "foliage_pose.glsl"
+#endif
 
 layout(push_constant) uniform PushConstants {
     mat4 mvpJitter;
@@ -25,7 +29,14 @@ layout(location = 1) out vec4 vClipPrev;
 void main()
 {
     vec4 p = vec4(aPos, 1.0);
+#ifdef HE_FOLIAGE
+    // (mvp * L) * p, the material foliage twin's order: the depth test against the G-buffer needs its depth bit for bit.
+    const mat4 L = heFolLocal(aFolPose);
+    gl_Position = (pc.mvpJitter * L) * p;
+    vClipPrev   = (pc.mvpPrevJitter * L) * p;
+#else
     gl_Position = pc.mvpJitter * p;
-    vClipNow    = gl_Position;
     vClipPrev   = pc.mvpPrevJitter * p;
+#endif
+    vClipNow    = gl_Position;
 }

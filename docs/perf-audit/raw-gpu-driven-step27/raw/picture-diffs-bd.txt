@@ -1,0 +1,11 @@
+﻿pic-b-cpu-r1 vs pic-b-cpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-b-gpu-r1 vs pic-b-gpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-b-base vs pic-b-cpu-r1: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-b-cpu-r1 vs pic-b-gpu-r1: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-b-cpu-r2 vs pic-b-gpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-d-cpu-r1 vs pic-d-cpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-d-gpu-r1 vs pic-d-gpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-d-base vs pic-d-cpu-r1: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-d-cpu-r1 vs pic-d-gpu-r1: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-d-cpu-r2 vs pic-d-gpu-r2: px>2 0  px>8 0  max 0  mean 0.0000  | below sky band: px>2 0  px>8 0  max 0 of 590968 px
+pic-b-gpu-r1 vs pic-d-gpu-r1: px>2 436585  px>8 367551  max 210  mean 24.5792  | below sky band: px>2 436585  px>8 367551  max 210 of 590968 px

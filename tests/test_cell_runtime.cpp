@@ -23,6 +23,7 @@
 #include <Net/LoopbackTransport.h>
 #include <ContentManager/DefaultAssets.h>
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -41,7 +42,7 @@ TransformComponent& tf(HorizonWorld& w, Entity e)
 
 // A version-2 cell of `boxes` static boxes with a cube mesh, side by side in the
 // middle of the 100 m square that starts at x0.
-void writeBoxCell(const std::filesystem::path& file, float x0, int boxes)
+void writeBoxCell(const std::filesystem::path& file, float x0, int boxes, HE::UUID mesh = HE::kDefaultCubeMeshId)
 {
 	HorizonWorld cell;
 	for (int i = 0; i < boxes; ++i)
@@ -49,7 +50,7 @@ void writeBoxCell(const std::filesystem::path& file, float x0, int boxes)
 		const Entity b = cell.createEntity("Box " + std::to_string(i));
 		tf(cell, b).position = { x0 + 40.0f + static_cast<float>(i) * 2.0f, 0.5f, 50.0f };
 		MeshComponent mc;
-		mc.meshAssetId = HE::kDefaultCubeMeshId;
+		mc.meshAssetId = mesh;
 		cell.addComponent(b, mc);
 		RigidBodyComponent rb;
 		rb.type = RigidBodyType::Static;
@@ -94,7 +95,9 @@ struct FakeHost final : HE::ICellHost
 	std::vector<bool> tokenLiveAtUnloading;                // per unloading call
 	bool bodiesThereAtUnloading = true;
 	std::vector<HE::CellPlayer> players;                   // named as they are, every frame
+	std::vector<std::vector<HE::UUID>> released;           // per releaseCellAssets call
 	NetGameSession*             session = nullptr;         // and the session's, as the apps do
+	std::vector<HE::UUID>       pendingAssets;             // loads still on their way
 
 	std::function<bool(std::vector<uint8_t>&)> openCellFile(const std::string& path) override
 	{
@@ -109,6 +112,10 @@ struct FakeHost final : HE::ICellHost
 		};
 	}
 	PhysicsWorld* cellPhysics() override { return physics; }
+	bool cellAssetPending(const HE::UUID& id) override
+	{
+		return std::find(pendingAssets.begin(), pendingAssets.end(), id) != pendingAssets.end();
+	}
 	void streamCellAssets(HorizonWorld&, const HE::CancelToken& token, const std::vector<uint32_t>& entities) override
 	{
 		++assetCalls;
@@ -136,6 +143,7 @@ struct FakeHost final : HE::ICellHost
 		out.insert(out.end(), players.begin(), players.end());
 		HE::sessionPlayers(session, world, out);
 	}
+	void releaseCellAssets(const std::vector<HE::UUID>& unused) override { released.push_back(unused); }
 };
 
 Entity makeCamera(HorizonWorld& world, double x)
@@ -718,5 +726,67 @@ TEST_CASE("CellRuntime: on a host every player's character holds its cells; a cl
 	CHECK(players.empty());
 	(void)mine;
 	rt.clear(net.hostWorld);
+	he_test::removeAllQuiet(root);
+}
+
+TEST_CASE("CellRuntime: the assets only unloaded cells named are released once streaming is quiet, shared ones stay")
+{
+	// Cells 0 and 2 share a mesh; 1 and 3 have their own.
+	const auto root = std::filesystem::temp_directory_path() / "he_cell_runtime_release";
+	he_test::removeAllQuiet(root);
+	const HE::UUID meshOf[4] = { HE::UUID{ 0x7000000000ULL, 0 }, HE::UUID{ 0x7000000000ULL, 1 }, HE::UUID{ 0x7000000000ULL, 0 }, HE::UUID{ 0x7000000000ULL, 3 } };
+	for (int x = 0; x < 4; ++x)
+		writeBoxCell(root / "W.cells" / ("cell_" + std::to_string(x) + "_0.hescene"), x * 100.0f, 6, meshOf[x]);
+	FakeHost host;
+	host.root = root;
+	HorizonWorld world;
+	const Entity cam = makeCamera(world, 50.0);
+	HE::CellRuntime rt(host);
+	world.setCellManifestJson(kManifest);
+	pump(rt, world, 0.0f, [&] { return rt.streamer().isLoaded(0, 0) && rt.streamer().isLoaded(1, 0); });
+	CHECK(host.released.empty());
+
+	// To 250: cell 0 goes, 2 and 3 come. Cell 0's mesh is cell 2's too: nothing to release.
+	tf(world, cam).position.x = 250.0f;
+	pump(rt, world, 0.0f, [&] { return !rt.streamer().isLoaded(0, 0) && rt.streamer().isLoaded(2, 0) && rt.streamer().isLoaded(3, 0); });
+	rt.update(world, 0.0f);
+	CHECK(host.released.empty());
+
+	// To 350: cell 1 goes, and its mesh with it, once.
+	tf(world, cam).position.x = 350.0f;
+	pump(rt, world, 0.0f, [&] { return !rt.streamer().isLoaded(1, 0); });
+	rt.update(world, 0.0f);
+	rt.update(world, 0.0f);
+	REQUIRE(host.released.size() == 1);
+	CHECK(host.released[0] == std::vector<HE::UUID>{ HE::UUID{ 0x7000000000ULL, 1 } });
+	he_test::removeAllQuiet(root);
+}
+
+TEST_CASE("CellRuntime: a built cell draws once the assets its slices asked for have arrived")
+{
+	const auto root = std::filesystem::temp_directory_path() / "he_cell_runtime_drawready";
+	he_test::removeAllQuiet(root);
+	const HE::UUID streamed{ 0x5eed0001, 0x5eed0002 };
+	writeBoxCell(root / "W.cells" / "cell_0_0.hescene", 0.0f, 6, streamed);
+	writeBoxCell(root / "W.cells" / "cell_1_0.hescene", 100.0f, 6);
+	FakeHost host;
+	host.root = root;
+	host.pendingAssets = { streamed };
+	HorizonWorld world;
+	makeCamera(world, 50.0);
+	HE::CellRuntime rt(host);
+	world.setCellManifestJson(kManifest);
+	pump(rt, world, 0.0f, [&] { return rt.streamer().stats().loaded == 2; });
+	REQUIRE(rt.streamer().isLoaded(0, 0));
+	REQUIRE(rt.streamer().isLoaded(1, 0));
+	// Cell 0's mesh is still loading: its boxes would draw nothing, so an HLOD proxy has to stay.
+	CHECK_FALSE(rt.cellDrawReady(0, 0));
+	CHECK(rt.cellDrawReady(1, 0));
+	CHECK_FALSE(rt.cellDrawReady(2, 0));   // not built
+	host.pendingAssets.clear();
+	CHECK(rt.cellDrawReady(0, 0));
+	CHECK(rt.cellDrawReady(0, 0));         // and stays so
+	rt.reset();
+	CHECK_FALSE(rt.cellDrawReady(0, 0));
 	he_test::removeAllQuiet(root);
 }

@@ -6,13 +6,18 @@
 #include "OpenGLShaderManager.h"
 #include "OpenGLLandscape.h"   // the world-scale landscape (Thema 326)
 #include <HorizonRendering/RenderWorld.h>
+#include <HorizonRendering/TemporalAA.h>
 #include <HorizonRendering/RenderExtractor.h>
 #include <HorizonRendering/FrameCull.h>
+#include <HorizonRendering/ShadowCache.h>
 #include <HorizonRendering/FrustumCuller.h>
+#include <HorizonRendering/SkinBounds.h>
 #include <HorizonRendering/OcclusionCuller.h>
 #include <HorizonRendering/RenderSorter.h>
 #include <HorizonRendering/RenderGraph.h>
 #include <HorizonRendering/CommandBuffer.h>
+#include <HorizonRendering/GeometryPool.h>   // GpuMesh::geo (step 27)
+#include <HorizonRendering/GpuCullBuckets.h> // the buckets the GPU cull draws (step 27)
 #include <HorizonRendering/RenderConstants.h>
 #include <HorizonRendering/GiBvh.h>
 #include <HorizonRendering/GiBlasStore.h>
@@ -21,6 +26,7 @@
 #include <Types/UUID.h>
 #include <material/MaterialShaderLibrary.h> // shared cross-backend material shader layer
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -81,6 +87,7 @@ public:
 	                       std::vector<uint8_t>& rgba) override;
 	void  InvalidateMaterial(const HE::UUID& materialId) override;
 	void  WarmupMaterials(const std::vector<HE::UUID>& materialIds) override;
+	void  WarmupMeshes(const std::vector<HE::UUID>& meshIds) override;
 	void* RenderMaterialPreview(ContentManager& cm, const HE::UUID& materialId,
 	                            uint32_t size, float yaw, float pitch, float dist,
 	                            int shape = 0, const HE::UUID& meshId = HE::UUID{},
@@ -218,11 +225,18 @@ private:
 	struct GpuMesh
 	{
 		unsigned int vao        = 0;
-		unsigned int vbo        = 0;
-		unsigned int ebo        = 0;
+		unsigned int vbo        = 0;   // 0 for a pooled mesh (geo valid): its vertices are in the pool's vertex buffer
+		unsigned int ebo        = 0;   // likewise
 		int          indexCount = 0;
 		unsigned int texture    = 0;   // base color, 0 = none
 		HE::AABB     localBounds;      // object-space bounds for culling
+		// A static mesh of a GPU-driven context (GL 4.3+, step 27) lives in the geometry pool: its VAO reads the pool's buffers
+		// at its range, and GL has no index-buffer offset to bind, so every draw adds this (bytes) to its index pointer.
+		HE::GeometryPool::Range geo;
+		uint32_t     ibOffset   = 0;
+		// The `indices` argument of a draw of the mesh from index `first` on.
+		const void*  indices(uint32_t first = 0) const
+		{ return reinterpret_cast<const void*>(uintptr_t(ibOffset) + uintptr_t(first) * sizeof(uint32_t)); }
 	};
 
 	// GPU-side skeletal mesh: same as GpuMesh but has separate VBOs for bone
@@ -247,6 +261,29 @@ private:
 	// height, EASU + RCAS bring the AA pass's result to displayW x displayH in the bound target, the UI is laid out and
 	// drawn there. 0 (every other caller): the scene's own size, no extra pass.
 	void DrawScene(int width, int height, int displayW = 0, int displayH = 0);
+	HE::ReprojectionOrigin m_reprojOrigin;   // after the walk: SSR, GI, fog, motion blur follow a floating-origin shift
+	// ── Reversed-Z (Thema 384 Schritt 3) ────────────────────────────────────────────────────────
+	// Only where the context has glClipControl (4.5 / ARB_clip_control) and HE_GL_NO_CLIP_CONTROL is not 1; GL 4.1 (macOS)
+	// keeps the standard depth, every path below is then exactly what it was. On: DrawScene's camera passes rasterise with
+	// HE::reversedZProjection (near 1, far 0, ZERO_TO_ONE, D32F, GREATER, clear 0), the shadow maps keep standard depth
+	// (SetCameraDepth(false) around them), everything outside DrawScene (previews, thumbnails, UI) stays standard.
+	bool         m_reversedZ   = false;
+	bool         m_cameraDepth = false;   // the context is in the camera convention right now (inside DrawScene, outside its shadow passes)
+	// Switches the context's depth convention between the camera passes' (true) and the standard one (false): clip control,
+	// the clear value and the default depth function. No-op without m_reversedZ.
+	void         SetCameraDepth(bool camera);
+	// Depth tests and clears for whichever convention is active: a function shared by the scene and a preview (debug lines,
+	// the sky, the landscape) then follows its caller.
+	unsigned int DepthLess() const;     // GL_LESS, GL_GREATER in the camera convention
+	unsigned int DepthLequal() const;   // GL_LEQUAL, GL_GEQUAL in the camera convention
+	float        FarDepth() const { return m_cameraDepth ? 0.0f : 1.0f; }   // what a depth / NDC-depth target clears to
+	unsigned int DepthFormat() const;   // GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT32F under m_reversedZ (camera depth attachments)
+	// The camera's raster matrices: HE::reversedZProjection(projection) under m_reversedZ, the extractor's GL one otherwise.
+	glm::mat4    CameraRasterProj() const;
+	glm::mat4    CameraRasterViewProj() const;
+	// A hand-written GLSL source of a camera-depth reader with the reversed-Z prelude after its #version: heGlNdcZ(d) (the
+	// depth buffer's value -> NDC z), heGlIsFar(d), HE_GL_NEAR_NDC_Z, and HE_REVERSED_Z itself under m_reversedZ.
+	std::string  ReversedZSource(const char* src) const;
 	// The procedural sky as a fullscreen pass into the currently bound target.
 	// Shared by the scene frame and the world preview — there is one sky, and a
 	// cheaper stand-in for the preview was tried and looked like one.
@@ -480,7 +517,8 @@ private:
 	// geometry, `center`/`extent` frame the orbit camera.
 	void DrawMeshPreviewGeometry(unsigned int vao, int indexCount, unsigned int texture,
 	                             const glm::vec3& center, float extent, const glm::vec3& baseColor,
-	                             float metallic, float roughness, float yaw, float pitch, float dist);
+	                             float metallic, float roughness, float yaw, float pitch, float dist,
+	                             const void* indexPtr = nullptr);   // a pooled mesh's index range in the pool's buffer
 
 	// GPU-instanced ParticleGraph particle rendering (the real scene draw path, see
 	// RenderWorld::particleBatches) — one compiled program per unique color/alpha-
@@ -627,6 +665,34 @@ private:
 	// Uploaded asset meshes, keyed by asset UUID
 	std::unordered_map<HE::UUID, GpuMesh>         m_meshCache;
 	std::unordered_map<HE::UUID, GpuSkeletalMesh> m_skeletalMeshCache;
+
+	// ── The GPU-driven path (gpu-driven step 27: compute cull + indirect draws, GL 4.3+) ────────────────────────────
+	// State and code are in OpenGLRenderer.cpp (GpuDriven). Null on a context without compute and multi-draw indirect
+	// (macOS GL 4.1, Software): that renderer runs exactly the CPU-fed path it always did.
+	struct GpuDriven;
+	struct GpuCullSite;                                       // one pass kind's buckets, lists and indirect draws
+	std::unique_ptr<GpuDriven> m_gd;
+	// A static mesh's vertex array: its interleaved buffer from byte `vbOffset`, the index buffer, and the per-instance
+	// transform at attribs 4-7 from `instBuf` (the CPU path's scratch VBO, or a GPU cull's list).
+	void ConfigureMeshVao(unsigned int vao, unsigned int vbo, unsigned int ebo, uintptr_t vbOffset, unsigned int instBuf);
+	// The mesh into the geometry pool (its VAO reads it there); false: nothing changed, the caller gives it buffers of its own.
+	bool PoolMesh(GpuMesh& mesh, const std::vector<float>& interleaved, const std::vector<uint32_t>& indices);
+	void UploadGpuScene();                                    // once per walk, after the bound refine
+	// The GPU views among the shadow views (ShadowViewCpu::first / extra set); `maskedCasters` = HE::flagMaskedCasters' count
+	// (those stay on the CPU, they draw with their material's mask).
+	int  PlanShadowGpu(size_t nCsmViews, size_t nViews, bool maskedApart, uint32_t maskedCasters);
+	bool PlanCameraGpu(const glm::mat4& viewProjGL);          // true: the bucketed static meshes are drawn from the GPU cull
+	void DrawCullViews(unsigned int view, const glm::mat4& viewProj);   // one shadow view's buckets: multi-draw indirect
+	void DrawCullBucket(uint32_t bucket);                     // one camera bucket: one indirect draw, the program and its state bound
+	const std::vector<DrawCall>& CameraBucketDraws() const;   // PlanCameraGpu's draws, one per bucket (empty when the CPU draws all)
+	bool GpuCullReady() const;
+	bool EnsureInstanceCull();
+	// `site.b` for this walk: kept, or built by `build` and sent up when an object, a mesh's residency, a drawn material or `key` changed.
+	// A template (defined in OpenGLRenderer.cpp, its only user): the per-frame call builds no std::function.
+	template <class Build> bool UpdateCullBuckets(GpuCullSite& site, const Build& build, uint64_t key, const char* what);
+	bool EncodeInstanceCull(GpuCullSite& site, const std::vector<glm::mat4>& cullVp, const char* what);
+	void VerifyInstancesTable();
+	bool HasGraphShader(const HE::UUID& materialId);          // draws through a graph shader (once per material per DrawScene)
 
 	// ── Skinned mesh pipeline ────────────────────────────────────────────────
 	unsigned int m_skinnedProgram   = 0;
@@ -787,6 +853,9 @@ private:
 	int          m_localShadowSize     = 1024;
 	unsigned int m_depthProgram   = 0;   // depth-only pass (cascadeVP * model * pos)
 	int          m_uDepthMVP      = -1;
+	unsigned int m_skinDepthProgram = 0;   // skinned shadow casters (step 9): bones in the vertex stage, GL 4.1 has no compute
+	int          m_uSkinDepthMVP    = -1;
+	int          m_uSkinDepthBones  = -1;
 	// Instanced twin for same-mesh caster runs (kDepthInstancedVS): model from
 	// attrib locs 4–7 / m_instanceVBO, light view-proj as the one uniform.
 	// 0 when the link failed → every run draws through m_depthProgram.
@@ -797,6 +866,23 @@ private:
 	// before any layer is drawn, the layers side by side (DrawScene's shadow branch).
 	std::vector<ShadowViewCpu> m_shadowViews;
 	void CreateShadowResources();
+	// Kept sun cascades (gpu-driven step 15, HE_SHADOW_CACHE=0: every cascade drawn every frame; Metal's and Vulkan's
+	// scheme): the static casters' own array, a one-layer scratch for moving a kept map (a blit may not overlap itself),
+	// two framebuffers for the depth blits, what changed (m_shadowCache). Created on first use at the cascades' size.
+	unsigned int m_shadowStaticTex  = 0;
+	unsigned int m_shadowScratchTex = 0;
+	unsigned int m_shadowCopyFBO[2] = { 0, 0 };   // read, draw
+	int          m_shadowCacheSize  = 0;          // what the two textures above were made for
+	HE::ShadowPageCache m_shadowCache;
+	uint64_t     m_shadowCacheEpoch = 0;          // changes that redraw them all (mesh, material, texture)
+	uint64_t     m_shadowCacheTiles = 0;          // the landscape's uploads/table changes last frame
+	glm::vec3    m_shadowCacheCam{ 0.0f };
+	std::vector<std::pair<HE::AABB, bool>> m_shadowMovers;   // (box, static too) last frame's boxes drawn anew every frame
+	bool         m_nvxMemInfo = false;            // GL_NVX_gpu_memory_info is there: GetFrameGpuStats fills the VRAM numbers from it
+	std::unordered_map<HE::UUID, bool> m_shadowWpo;          // whether a material's shadow moves its vertices
+	bool UpdateShadowCache();   // false: the cache cannot run (textures), draw every cascade whole
+	// A rect of one depth layer into another, in GL window rows (y up); leaves m_shadowFBO bound.
+	void CopyShadowRect(unsigned int src, int srcLayer, unsigned int dst, int dstLayer, int sx, int sy, int dx, int dy, int w, int h);
 
 	// ── Procedural skybox (drawn into the HDR target behind the scene) ───────
 	unsigned int m_skyProgram     = 0;

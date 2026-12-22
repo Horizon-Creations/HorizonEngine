@@ -217,11 +217,17 @@ layout(location = 0) out vec4 oColor;
 )GLSL";
 
 inline constexpr const char* kApplyMain = R"GLSL(
+// The background: the far depth, 1 everywhere but on Metal (reversed-Z, MaterialShaderLibrary's withReversedZ: 0).
+#ifdef HE_REVERSED_Z
+#define HE_FOG_SKY(d) ((d) <= 0.000001)
+#else
+#define HE_FOG_SKY(d) ((d) >= 0.999999)
+#endif
 void main() {
     ivec2 px   = ivec2(gl_FragCoord.xy);
     vec2  uv   = (vec2(px) + 0.5) / vec2(textureSize(heFogDepth, 0));
     float d    = texelFetch(heFogDepth, px, 0).r;
-    bool  sky  = d >= 0.999999;
+    bool  sky  = HE_FOG_SKY(d);
     // The backend's own depth reconstruction (the underwater pass' line).
     vec4  wp   = fv.invViewProj * vec4(uv.x * 2.0 - 1.0, 1.0 - 2.0 * uv.y, d, 1.0);
     vec3  P    = wp.xyz / max(wp.w, 1e-8);

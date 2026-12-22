@@ -90,6 +90,7 @@ public:
         glm::vec3 camPos{ 0.0f }, camUp{ 0.0f, 1.0f, 0.0f }, camRight{ 1.0f, 0.0f, 0.0f }, camFwd{ 0.0f, 0.0f, -1.0f };
         float     nearZ = 0.1f, farZ = 1000.0f, fovY = 1.0f, aspect = 1.0f;
         bool      reset = false;
+        bool      depthInverted = false;    // reversed-Z depth (near 1, far 0): every camera depth of the D3D11, D3D12 and Vulkan renderers
     };
     // Constants, options, tags and the DLSS dispatch on `cmd`. The caller restores its own bindings afterwards.
     bool evaluate(const Eval& e);

@@ -3,10 +3,12 @@
 #include "HorizonScene/HorizonWorld.h"
 #include "HorizonScene/Components/LODComponent.h"
 #include "HorizonScene/Components/MeshComponent.h"
+#include "HorizonScene/Components/MaterialComponent.h"
 #include "HorizonScene/Components/HierarchyComponent.h"
 #include "HorizonScene/Components/TransformComponent.h"
 #include "HorizonScene/TransformHierarchy.h"   // worldPositionOf — see update()
 #include "HorizonScene/AutoLodApply.h"        // fillLodComponent — the asset's levels as a chain
+#include <ContentManager/ClusterMesh.h>     // clusterLodActive
 #include <ContentManager/ContentManager.h>
 #include <Diagnostics/EngineProfiler.h>
 #include <glm/glm.hpp>
@@ -181,6 +183,36 @@ struct BindGate
 };
 } // namespace
 
+// Whether the renderer draws the entity's mesh from its cluster DAG at every distance: cluster LOD on
+// (HE::clusterLodActive) and every material it draws with opaque, without WPO and not Masked, the condition of a cluster
+// bucket (MetalRenderer::SelectClusters; a translucent one is no camera bucket at all). Per slot: the entity's
+// slot override, else its whole-mesh override, else the slot's own. shortcut: a loose asset's material by path alone
+// (materialId {}) counts as built-in; a graph material reached only by path keeps the mesh at LOD0 without clusters.
+static bool drawsClusters(const StaticMeshAsset& m, const MaterialComponent* mc, const ContentManager& cm)
+{
+    if (m.clusters.empty() || !HE::clusterLodActive().load(std::memory_order_relaxed)) return false;
+    auto plain = [&](const HE::UUID& id) {
+        const MaterialAsset* a = id == HE::UUID{} ? nullptr : cm.getMaterial(id);
+        return !a || (a->customShaderVertGlsl.empty() && a->blendMode == 0 && a->opacity >= 1.0f);
+    };
+    const HE::UUID whole = mc ? mc->materialAssetId : HE::UUID{};
+    if (m.sections.empty())
+        return plain(mc && mc->slotOverride(0) != HE::UUID{} ? mc->slotOverride(0) : whole != HE::UUID{} ? whole : m.materialId);
+    for (size_t k = 0; k < m.sections.size(); ++k)
+    {
+        const HE::UUID slot = mc ? mc->slotOverride(static_cast<int32_t>(k)) : HE::UUID{};
+        const HE::UUID own  = m.sections[k].materialId != HE::UUID{} ? m.sections[k].materialId : m.materialId;
+        if (!plain(slot != HE::UUID{} ? slot : whole != HE::UUID{} ? whole : own)) return false;
+    }
+    return true;
+}
+
+// The asset's own levels, unless its cluster DAG draws every distance.
+static bool assetLevels(const StaticMeshAsset& m, const MaterialComponent* mc, const ContentManager& cm)
+{
+    return !m.lods.empty() && !drawsClusters(m, mc, cm);
+}
+
 void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
 {
     auto& reg = world.registry();
@@ -202,7 +234,7 @@ void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
         if (!lod.fromAsset || lod.levels.empty()) continue;
         const HE::UUID base = lod.levels[0].meshId;
         const StaticMeshAsset* m = cm.getStaticMesh(base);
-        if (!m || m->lods.empty()) { mc.meshAssetId = base; mc.dirty = true; unbind.push_back(e); continue; }
+        if (!m || !assetLevels(*m, reg.try_get<MaterialComponent>(e), cm)) { mc.meshAssetId = base; mc.dirty = true; unbind.push_back(e); continue; }
         if (sameLevels(lod, *m) || !levelsResident(cm, *m)) continue;
         const auto chain = chainOf(*m);
         HE::AutoLodApply::fillLodComponent(lod, base, chain, screen, largestScale(reg, e));
@@ -217,7 +249,7 @@ void LODSystem::bindAssetLevels(HorizonWorld& world, ContentManager& cm)
     for (auto [e, mc] : reg.view<MeshComponent>(entt::exclude<LODComponent>).each())
     {
         const StaticMeshAsset* m = cm.getStaticMesh(mc.meshAssetId);
-        if (m && !m->lods.empty() && levelsResident(cm, *m)) bind.emplace_back(e, mc.meshAssetId);
+        if (m && assetLevels(*m, reg.try_get<MaterialComponent>(e), cm) && levelsResident(cm, *m)) bind.emplace_back(e, mc.meshAssetId);
     }
     for (const auto& [e, base] : bind)
     {

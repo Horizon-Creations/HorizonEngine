@@ -56,7 +56,7 @@ SkyFrameParams BuildSkyFrameParams(const IRenderer::EnvironmentSettings& env,
 	const glm::vec3 wind = CloudWindVector(env);
 	p.wind           = glm::vec4(wind, env.flash);
 	p.drift          = glm::vec4(CloudDriftOffset(wind, skyTime), std::clamp(env.cloudDomeHeight, 0.1f, 16.0f));
-	p.cameraPos      = glm::vec4(in.cameraPos, static_cast<float>(env.cloudMode));
+	p.cameraPos      = glm::vec4(glm::vec3(glm::dvec3(in.cameraPos) + in.worldOrigin), static_cast<float>(env.cloudMode));
 	p.cloud          = glm::vec4(env.cloudHeight, env.cloudDensity, env.cloudFluffiness, env.contrailAmount);
 	p.cloudTint      = glm::vec4(env.cloudTint, env.cirrusAmount);
 	p.cirrus         = glm::vec4(env.cirrusSeed, env.auroraHeight, env.auroraFragmentation, env.nebulaSeed);
@@ -71,6 +71,28 @@ SkyFrameParams BuildSkyFrameParams(const IRenderer::EnvironmentSettings& env,
 	                             env.cloudInterShadows ? 1.0f : 0.0f, env.cloudEvolution);
 	p.shape          = glm::vec4(static_cast<float>(std::clamp(env.cloudType, 0, 4)), env.skyTint - glm::vec3(1.0f));
 	return p;
+}
+
+CloudShadowRegion cloudShadowRegion(const glm::vec3& cameraPos, const glm::dvec3& worldOrigin, const glm::vec3& toward,
+                                    float cloudHeight, float groundY, int mapSize)
+{
+	const float cloudH = std::max(cloudHeight, 1.0f);
+	const float midY   = cloudH + 0.75f * cloudH;   // the deck's mid-plane: base + half of its 1.5 cloudH thickness
+	const float localMid = static_cast<float>(double(midY) - worldOrigin.y);
+	const float half  = cloudH * 30.0f;
+	const float size  = half * 2.0f;
+	const double texel = double(size) / double(std::max(mapSize, 1));
+	glm::vec2 offs = glm::vec2(toward.x, toward.z) / std::max(toward.y, 0.05f) * (localMid - groundY);
+	if (glm::length(offs) > half * 4.0f) offs = glm::normalize(offs) * (half * 4.0f);
+	const glm::dvec2 o(worldOrigin.x, worldOrigin.z);
+	glm::dvec2 abs = glm::dvec2(cameraPos.x, cameraPos.z) + o + glm::dvec2(offs) - glm::dvec2(half);
+	abs = glm::floor(abs / texel) * texel;   // texel snap — no swimming on camera moves
+	CloudShadowRegion r;
+	r.fieldOrigin = glm::vec2(abs);
+	r.origin      = glm::vec2(abs - o);
+	r.size        = size;
+	r.midY        = localMid;
+	return r;
 }
 
 } // namespace HE

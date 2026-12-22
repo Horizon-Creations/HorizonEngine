@@ -82,7 +82,7 @@ float3 skyColor(float3 dir, float3 sunDir)
 )HLSL";
 
 // ─── Sky background pass VS ─────────────────────────────────────────────────
-// VSSky: fullscreen triangle at D3D far plane (z=1 so geometry draws over it).
+// VSSky: fullscreen triangle at the far plane (z=0: the camera depth is reversed-Z, Thema 384 Schritt 3, so geometry draws over it).
 // The sky PIXEL shader is NOT shared — see the file header.
 inline constexpr const char* kSkyVSHLSL = R"HLSL(
 struct SkyVSOut { float4 pos : SV_POSITION; float2 ndc : TEXCOORD0; };
@@ -91,7 +91,7 @@ SkyVSOut VSSky(uint vid : SV_VertexID)
     SkyVSOut o;
     float x = (float)((vid & 1u) << 2u) - 1.0f;
     float y = (float)((vid & 2u) << 1u) - 1.0f;
-    o.pos = float4(x, y, 1.0f, 1.0f); // z=1 = D3D far plane
+    o.pos = float4(x, y, 0.0f, 1.0f); // z=0 = the (reversed-Z) far plane
     o.ndc = float2(x, y);
     return o;
 }
@@ -425,7 +425,8 @@ float4 main(In i) : SV_Target {
 
 // ─── Camera motion blur (IRenderer::MotionBlurSettings) ──────────────────────
 // The two passes of the GL / Metal backends (OpenGLRenderer.cpp's kMbVelocityFS / kMbBlurFS,
-// MetalRenderer.mm's kMotionBlurMSL), line for line. The D3D scene depth holds GL ndc z and
+// MetalRenderer.mm's kMotionBlurMSL), line for line. The D3D scene depth holds the reversed-Z ndc z (the reproject
+// matrices are the camera's raster ones) and
 // the uv origin is top-left (kFSTriangleVS), which is Metal's case: ndc.y = 1 - 2 uv.y in, the
 // previous uv flipped back out. Velocity in PIXELS (R16G16_FLOAT), capped at the max blur.
 // cbuffer b0 (96 B, D3D12: 24 root constants): reproject = prevViewProj * inverse(viewProj),
@@ -540,13 +541,13 @@ float4 main(In i) : SV_Target
     bool camBelow = camPos.y < surfaceY;
     bool pBelow   = P.y < sP;
 
-    // This pixel's point on the near plane (d = 0 through the same mapping). For a DRY
+    // This pixel's point on the near plane (d = 1, the camera depth is reversed-Z). For a DRY
     // camera (the waterline band, Thema 185 Schritt 5) the fog only belongs where the
     // near plane has sliced the water sheet off — the ray crossed the plane before the
     // near plane — so the floor shows bare where it would otherwise lie under the
     // surface. Everywhere else the translucent surface itself is drawn (it is not in
     // this depth buffer), and fogging what lies under it would tint the lake.
-    float4 wn = mul(uInvViewProj, float4(clip.xy, uDepthParams.z, 1.0));
+    float4 wn = mul(uInvViewProj, float4(clip.xy, 1.0, 1.0));
     float3 nearPt = wn.xyz / max(wn.w, 1e-8);
     bool nearBelow = nearPt.y < level + heSurfaceH(nearPt.xz, 1000.0, uSurfWave, uSurfParams);
 
@@ -636,7 +637,7 @@ float4 main(In i) : SV_Target
     float3 L = uSun.xyz;
     if (L.y <= 0.02)
         return float4(0.0, 0.0, 0.0, 0.0);           // no sun
-    bool hit = d < 1.0;                              // the sky has no floor to catch the net
+    bool hit = d > 0.0;                              // the sky (reversed-Z far, 0) has no floor to catch the net
     P = hit ? P : uCamSurface.xyz;
     // Metres below the surface AT this pixel: the flat level, plus the tessellated wave there (0 when flat).
     float depth = uSurfParams.w + heSurfaceH(P.xz, max(uSurfParams.w - P.y, 0.0), uSurfWave, uSurfParams) - P.y;
@@ -2148,6 +2149,65 @@ float4 PSPreviewSkinned(VSOut i) : SV_Target
     float3 amb = lit ? uAmbient.rgb  : float3(0.35, 0.35, 0.35);
     float diff = max(dot(normalize(i.normal), L), 0.0);
     return float4(previewAlbedo(i.uv) * (amb + lc * (lit ? diff : 0.65 * diff)), 1.0);
+}
+)HLSL";
+
+// ─── GPU culling (gpu-driven step 23 on D3D12, step 26 on D3D11), the twin of Vulkan's inst_cull.comp ───────────────────────
+// One thread per static mesh entity (the GPU scene table, HE::GpuInstance, 144 bytes), every view in turn: the frustum test
+// of Frustum::intersects (an invalid bound is visible, as on the CPU), and per visible (instance, view) an append to the
+// bucket's slice of the view's list, counted in the bucket's indirect draw (byte 12 of its 32-byte record: D3D12's record
+// is {SRV address, DrawIndexed args}, D3D11 draws from byte 8 of the same record with DrawIndexedInstancedIndirect, whose
+// five words are exactly D3D12's DrawIndexed arguments). A slot is what the instanced vertex shaders read per instance at
+// t3: {clips[2v] * model, clips[2v+1] * model}. The bucket list holds bucketOf per object, then bucketBase per bucket (the
+// slice's first slot); a cluster bucket's objects carry bit 31 and are skipped (step 24). Counts come in b0, never from
+// GetDimensions (undefined on a D3D12 root SRV).
+inline constexpr const char* kInstCullHLSL = R"HLSL(
+struct GpuInstance
+{
+    float4 world0; float4 world1; float4 world2;
+    float4 prev0;  float4 prev1;  float4 prev2;
+    float3 boundsMin; uint meshId;
+    float3 boundsMax; uint materialId;
+    uint   flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
+};
+struct M44  { column_major float4x4 m; };
+struct Slot { column_major float4x4 mvp; column_major float4x4 model; };
+StructuredBuffer<GpuInstance> inst     : register(t0);
+StructuredBuffer<uint>        bucketOf : register(t1);
+StructuredBuffer<float4>      planes   : register(t2);   // six per view
+StructuredBuffer<M44>         clips    : register(t3);   // two per view
+RWByteAddressBuffer           args     : register(u0);   // 32 bytes per (view, bucket)
+RWStructuredBuffer<Slot>      outList  : register(u1);
+cbuffer Dims : register(b0) { uint instances; uint buckets; uint views; uint listLen; };
+
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    const uint i = id.x;
+    if (i >= instances) return;
+    const uint b = bucketOf[i];
+    if (b == 0xFFFFFFFFu || (b & 0x80000000u) != 0u) return;   // no bucket, or a cluster bucket: kClusterSelectHLSL12 draws its cut
+    const GpuInstance g = inst[i];
+    const bool tested = (g.flags & 4u) != 0u;   // kInstBoundsValid
+    const float3 c = (g.boundsMin + g.boundsMax) * 0.5, e = (g.boundsMax - g.boundsMin) * 0.5;
+    const float4x4 model = float4x4(g.world0, g.world1, g.world2, float4(0, 0, 0, 1));
+    const uint base = bucketOf[instances + b];
+    for (uint v = 0; v < views; ++v)
+    {
+        bool inside = true;
+        for (uint p = 0; tested && inside && p < 6; ++p)
+        {
+            const float4 pl = planes[v * 6 + p];
+            inside = dot(pl.xyz, c) + pl.w >= -dot(e, abs(pl.xyz));
+        }
+        if (!inside) continue;
+        uint k;
+        args.InterlockedAdd((v * buckets + b) * 32 + 12, 1, k);
+        Slot s;
+        s.mvp   = mul(clips[v * 2].m, model);
+        s.model = mul(clips[v * 2 + 1].m, model);
+        outList[v * listLen + base + k] = s;
+    }
 }
 )HLSL";
 

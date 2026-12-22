@@ -1,5 +1,8 @@
 #include "doctest.h"
 #include "AutoLod.h"
+#include "ClusterBuild.h"
+#include <ContentManager/ClusterMesh.h>
+#include <HorizonScene/Components/MaterialComponent.h>
 #include <HorizonScene/AutoLodApply.h>
 #include <HorizonScene/HorizonWorld.h>
 #include <HorizonScene/SceneSerializer.h>
@@ -496,6 +499,60 @@ TEST_CASE("Auto-LOD: an entity whose mesh has levels switches them with nothing 
 	LODSystem::update(world, glm::vec3(0.0f));
 	CHECK_FALSE(world.registry().all_of<LODComponent>(e));
 	CHECK(world.registry().get<MeshComponent>(e).meshAssetId == HE::kDefaultCubeMeshId);
+
+	fs::remove_all(root, ec);
+}
+
+TEST_CASE("Auto-LOD: a mesh drawn from its cluster DAG keeps LOD0, a WPO or Masked material on it keeps the levels")
+{
+	const fs::path root = fs::temp_directory_path() / "he_test_auto_lod_clusters";
+	std::error_code ec;
+	fs::remove_all(root, ec);
+	fs::create_directories(root, ec);
+
+	StaticMeshAsset src = makeSphere(24, 32, false);
+	AutoLod::Settings settings;
+	settings.ratios = { 0.5f, 0.2f };
+	REQUIRE(AutoLod::generate(src, root, settings).error.empty());
+	std::string why;
+	REQUIRE_MESSAGE(ClusterBuild::writeToFile(root, src.path, &why), why);
+
+	ContentManager cm(root.string());
+	const HE::UUID base = cm.loadAsset(src.path);
+	REQUIRE(cm.getStaticMesh(base));
+	REQUIRE_FALSE(cm.getStaticMesh(base)->clusters.empty());
+	auto graphMaterial = [&](const char* name, bool wpo, uint8_t blend) {
+		MaterialAsset m;
+		m.type = HE::AssetType::Material;
+		m.name = name;
+		m.customShaderFragGlsl = "void main() {}";
+		if (wpo) m.customShaderVertGlsl = "    vec3 heWpo = vec3(0.0);\n";
+		m.blendMode = blend;
+		return cm.registerMaterial(std::move(m));
+	};
+	const HE::UUID graphId = graphMaterial("Graph", false, 0), wpoId = graphMaterial("Wpo", true, 0),
+	               maskedId = graphMaterial("Masked", false, 1);
+
+	// Each case its own world, all alive to the end: bindAssetLevels gates per registry address.
+	std::vector<std::unique_ptr<HorizonWorld>> worlds;
+	auto bound = [&](bool active, const HE::UUID& material) {
+		HE::clusterLodActive().store(active);
+		HorizonWorld& world = *worlds.emplace_back(std::make_unique<HorizonWorld>());
+		const Entity e = world.createEntity("Ball");
+		world.registry().emplace<TransformComponent>(e);
+		MeshComponent mc;
+		mc.meshAssetId = base;
+		world.registry().emplace<MeshComponent>(e, mc);
+		if (material != HE::UUID{}) world.registry().emplace<MaterialComponent>(e, MaterialComponent{ material });
+		LODSystem::bindAssetLevels(world, cm);
+		return world.registry().all_of<LODComponent>(e);
+	};
+	CHECK(bound(false, {}));           // cluster LOD off: the asset's levels, as before
+	CHECK_FALSE(bound(true, {}));      // the DAG draws every distance: LOD0 alone
+	CHECK_FALSE(bound(true, graphId)); // a graph material draws its clusters too
+	CHECK(bound(true, wpoId));         // a vertex offset the cut knows nothing of: the levels again
+	CHECK(bound(true, maskedId));      // a cut-out likewise
+	HE::clusterLodActive().store(false);
 
 	fs::remove_all(root, ec);
 }

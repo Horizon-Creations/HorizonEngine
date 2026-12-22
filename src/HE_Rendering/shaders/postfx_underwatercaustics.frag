@@ -69,7 +69,7 @@ void main()
         outColor = vec4(0.0);                            // no sun
         return;
     }
-    bool hit = d < 1.0;                                  // the sky has no floor to catch the net
+    bool hit = d > 0.0;   // reversed-Z: far is 0                                  // the sky has no floor to catch the net
     P = hit ? P : pc.camSurface.xyz;
     float depth = pc.camSurface.w - P.y;                 // metres below the flat surface
     float fadeDepth = pc.caustics.w;

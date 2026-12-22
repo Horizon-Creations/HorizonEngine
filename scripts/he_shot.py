@@ -37,6 +37,7 @@ Notes:
 import os, sys, subprocess, shutil, pathlib
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
+# HE_SHOT_LOG: write the editor's stdout and stderr to this file.
 # HE_SHOT_EDITOR: a deploy elsewhere (a worktree's private DEPLOY_DIR, or the .exe on Windows).
 EDITOR = pathlib.Path(os.environ.get("HE_SHOT_EDITOR") or REPO / "out" / "deploy" / "Editor" / "HorizonEditor")
 # A Release editor dumps within seconds; a DEBUG deploy spends ~160 s in the
@@ -58,8 +59,9 @@ def run_once(out_png: str, kv: dict) -> bool:
     for k, v in kv.items():
         env[f"HE_DUMP_{k.upper()}"] = str(v)
     try:
-        subprocess.run([str(EDITOR)], env=env, timeout=TIMEOUT,
-                       capture_output=True)
+        r = subprocess.run([str(EDITOR)], env=env, timeout=TIMEOUT, capture_output=True)
+        if os.environ.get("HE_SHOT_LOG"):   # the editor's stdout + stderr, e.g. for HE_EXTRACT_VERIFY's lines
+            pathlib.Path(os.environ["HE_SHOT_LOG"]).write_bytes(r.stdout + r.stderr)
     except subprocess.TimeoutExpired:
         print("  (editor timed out — checking for output anyway)", file=sys.stderr)
     # The dump may have crashed on teardown; the BMP is what matters.

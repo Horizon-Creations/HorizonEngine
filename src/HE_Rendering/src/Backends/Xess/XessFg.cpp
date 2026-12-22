@@ -189,6 +189,7 @@ bool XessFg::replaceSwapchain(IDXGISwapChain3** swapchain, ID3D12CommandQueue* q
     *swapchain = nullptr;
     Fns& f = fns(m_fns);
     xefg_swapchain_d3d12_init_params_t ip{};
+    ip.initFlags = XEFG_SWAPCHAIN_INIT_FLAG_INVERTED_DEPTH;   // D3D12's camera depth is reversed-Z (Thema 384 Schritt 3), its projection tagged with it
     ip.maxInterpolatedFrames = XEFG_SWAPCHAIN_USE_MAX_SUPPORTED_INTERPOLATED_FRAMES;
     ip.uiMode = XEFG_SWAPCHAIN_UI_MODE_AUTO;   // from what is tagged: hudless + the UI texture
     const auto fc = static_cast<xefg_swapchain_handle_t>(m_fg);

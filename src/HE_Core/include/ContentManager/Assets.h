@@ -1,4 +1,5 @@
 #pragma once
+#include "ContentManager/ClusterMesh.h"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -210,6 +211,13 @@ struct StaticMeshAsset : public RuntimeAsset
 	};
 	std::vector<Lod>                  lods;
 	std::vector<std::vector<uint8_t>> lodBlobs;
+
+	// The cluster LOD DAG (chunk CLOD), verbatim; HE::decodeClusterMesh reads it. Empty
+	// for a mesh nobody built clusters for. Kept through a re-save like lodBlobs.
+	std::vector<uint8_t> clusters;
+	// A packed mesh's DAG pages that are pak entries of their own (CHUNK_CLDH): `clusters` is then the head with those
+	// pages empty, and the renderer reads them as it needs them. Empty for a DAG that is whole.
+	std::vector<HE::ClusterPageRef> clusterPages;
 };
 
 // One joint in the skeleton hierarchy.
@@ -238,6 +246,9 @@ struct SkeletalMeshAsset : public RuntimeAsset
 	std::vector<uint32_t>       boneIDs;      // 4 joints per vertex, flat
 	std::vector<float>          boneWeights;  // 4 weights per vertex, flat
 	std::vector<SkeletonJoint>  skeleton;     // joint hierarchy
+	// The cluster LOD DAG (chunk CLOD, gpu-driven step 14), as on StaticMeshAsset. Its vertices carry no bone data: the
+	// renderer finds each one's source vertex again by its grid position, UV and normal (ClusterArena::ensureSkinned).
+	std::vector<uint8_t>        clusters;
 };
 
 namespace HE

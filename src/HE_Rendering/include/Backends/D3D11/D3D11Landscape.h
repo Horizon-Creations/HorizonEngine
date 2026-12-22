@@ -66,7 +66,7 @@ public:
 	void upload(ID3D11DeviceContext* ctx, HE::LandscapeRenderFrame& frame);
 
 	// Draws the frame's patches with `viewProj` (the matrix the frame was built for) into the bound render target and depth buffer, depth
-	// test LESS with writes, no culling, no blending. Everything it sets on the context (shaders, input assembler, rasteriser, depth and blend
+	// test GREATER (reversed-Z camera depth) with writes, no culling, no blending. Everything it sets on the context (shaders, input assembler, rasteriser, depth and blend
 	// state, constant buffers b12-b13, SRVs t32-t43, sampler s13) is put back as it was found.
 	void draw(ID3D11DeviceContext* ctx, const HE::LandscapeRenderFrame& frame, const glm::mat4& viewProj, const Shading& shading);
 	// The ground's depth into the depth-only target that is bound (a shadow layer): the vertex stage alone, with the rasteriser
@@ -81,13 +81,14 @@ public:
 	// (a = roughness 1), what the pass writes for a mesh. The rasteriser and depth state that are set.
 	void drawGiGBuf(ID3D11DeviceContext* ctx, const HE::LandscapeRenderFrame& frame, const glm::mat4& viewProj);
 	// The ground into the TAA velocity target that is bound: uvNow - uvPrev from the two unjittered view-projections, rasterised
-	// with `viewProjJitter` (the scene draw's matrix; pulled towards the camera by vkls::velocityClip). The depth state that is set.
+	// with `viewProjJitter` (the scene draw's reversed-Z matrix; pulled a hair towards the camera, i.e. to a larger depth). The depth
+	// state that is set.
 	void drawVelocity(ID3D11DeviceContext* ctx, const HE::LandscapeRenderFrame& frame, const glm::mat4& viewProjJitter,
 	                  const glm::mat4& viewProjNow, const glm::mat4& viewProjPrev);
 	// The patches alone, for a MATERIAL's landscape variant (MaterialShaderLibrary::landscapeVertex / landscapeFragment, HLSL): the
 	// caller has bound the material's shaders and everything a mesh draw of that material binds; this adds the landscape's data where
 	// those shaders read it (b12 LsGlobals, b13 LsPatch in the GLSL blocks' layout; t47..t55 the nine images, both stages), draws with
-	// its own rasteriser and depth state (no culling, LESS with writes), and takes its registers and states off again. The shaders,
+	// its own rasteriser and depth state (no culling, GREATER with writes), and takes its registers and states off again. The shaders,
 	// the input layout and the index buffer are the caller's to put back. `farImage`: the baked far image on t56 / s0, which the
 	// variant draws where a tile is not in the atlas (uTile.w; false for the ground image the far image is baked from). False when
 	// there is nothing to draw (the fixed blend then).

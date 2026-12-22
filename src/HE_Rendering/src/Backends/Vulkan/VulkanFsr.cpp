@@ -117,8 +117,8 @@ bool VulkanFsr::ensureContext(VkPhysicalDevice phys, VkDevice device, uint32_t r
     ffxCreateContextDescUpscale desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     desc.header.pNext = &ver.header;
-    // Linear HDR in, FSR measures the exposure. Depth 0..1 (kVulkanClipFix), not inverted.
-    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE
+    // Linear HDR in, FSR measures the exposure. Depth 0..1 reversed-Z (near 1, far 0): inverted.
+    desc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_DEPTH_INVERTED
                | (debugOn() ? FFX_UPSCALE_ENABLE_DEBUG_CHECKING : 0u);
     desc.maxRenderSize  = { renderW, renderH };
     desc.maxUpscaleSize = { displayW, displayH };
@@ -389,8 +389,8 @@ bool VulkanFsr::ensureFrameGen(VkPhysicalDevice phys, VkDevice device, uint32_t 
     ffxCreateContextDescFrameGeneration desc{};
     desc.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION;
     desc.header.pNext = &ver.header;
-    // The back buffer it interpolates is display-encoded 8-bit: no HDR flag. Depth 0..1 (kVulkanClipFix), not inverted.
-    desc.flags = debugOn() ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0u;
+    // The back buffer it interpolates is display-encoded 8-bit: no HDR flag. Depth 0..1 reversed-Z: inverted.
+    desc.flags = FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED | (debugOn() ? FFX_FRAMEGENERATION_ENABLE_DEBUG_CHECKING : 0u);
     desc.displaySize   = { displayW, displayH };
     desc.maxRenderSize = { displayW, displayH };
     desc.backBufferFormat = ffxApiGetSurfaceFormatVK(backBuffer);

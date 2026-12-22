@@ -325,6 +325,8 @@ public:
 	const Stats& stats() const { return m_stats; }
 	// Built completely; a cell with slices still to come is not loaded yet.
 	bool         isLoaded(int x, int z) const;
+	// The root of a built cell, entt::null for one that is not built.
+	entt::entity rootOf(int x, int z) const;
 	// Its root exists and some slices are built, but not all.
 	bool         isBuilding(int x, int z) const;
 	// Whether the cell under construction with this root loads the ids its file

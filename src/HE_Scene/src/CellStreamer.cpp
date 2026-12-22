@@ -331,6 +331,12 @@ bool CellStreamer::isLoaded(int x, int z) const
 	return m_loaded.count(key(x, z)) != 0;
 }
 
+entt::entity CellStreamer::rootOf(int x, int z) const
+{
+	const auto it = m_loaded.find(key(x, z));
+	return it != m_loaded.end() ? it->second : entt::entity{ entt::null };
+}
+
 bool CellStreamer::isBuilding(int x, int z) const
 {
 	const auto it = m_pending.find(key(x, z));

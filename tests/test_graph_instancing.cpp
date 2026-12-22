@@ -92,6 +92,39 @@ namespace
 }
 
 #if defined(HE_TESTS_HAVE_SHADERC)
+TEST_CASE("The foliage material vertex (plant pose per instance) cross-compiles for Metal and Vulkan, Wind Sway included")
+{
+	const MatShaderGen gen = windGraph();
+	using B = MaterialShaderLibrary::Backend;
+	MaterialShaderLibrary lib;
+	const uint64_t vh = std::hash<std::string>{}(gen.vertexBody);
+	for (B b : { B::Metal, B::SpirV })
+	{
+		INFO("backend ", (int)b);
+		const auto& sv = lib.standardVertexFoliage(b);
+		const auto& cv = lib.customVertexFoliage(vh, gen.vertexBody, b);
+		CHECK_MESSAGE(sv.ok, sv.log);
+		CHECK_MESSAGE(cv.ok, cv.log);
+		if (b == B::Metal)
+		{
+			CHECK(sv.source.find("[[buffer(5)]]") != std::string::npos);
+			CHECK(cv.source.find("[[buffer(5)]]") != std::string::npos);
+			CHECK(cv.source.find("uint4") != std::string::npos);
+		}
+	}
+	// Its own cache slot: the matrix twin is not handed out for it.
+	CHECK(lib.standardVertexFoliage(B::Metal).source != lib.standardVertexInstanced(B::Metal).source);
+	// Vulkan's reflection pre-pass twin: the plain block with the pose at attribute 3, its own cache slot.
+	const auto& rv = lib.reflPrepassVertexFoliage(B::SpirV);
+	CHECK_MESSAGE(rv.ok, rv.log);
+	CHECK(!rv.spirv.empty());
+	CHECK(&rv != &lib.reflPrepassVertexInstanced(B::SpirV));
+	// The pose input is in it (its debug name; the plain twin has none).
+	auto names = [](const std::vector<uint32_t>& w) { return std::string(reinterpret_cast<const char*>(w.data()), w.size() * 4); };
+	CHECK(names(rv.spirv).find("aFolPose") != std::string::npos);
+	CHECK(names(lib.reflPrepassVertex(B::SpirV).spirv).find("aFolPose") == std::string::npos);
+}
+
 TEST_CASE("The instanced material vertex cross-compiles on every backend, Wind Sway included")
 {
 	const MatShaderGen gen = windGraph();
@@ -248,9 +281,11 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 
 	const std::string gl = readFile(dir / "OpenGL" / "OpenGLRenderer.cpp");
 	REQUIRE(!gl.empty());
-	// G-buffer and forward pass: one instanced build each, both behind the switch.
-	CHECK(countOf(gl, "/*instanced=*/true)") == 2);
-	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 2);
+	// G-buffer and forward pass: one instanced build each, both behind the switch. The third
+	// is the shadow pass's Masked-caster twin (step 6e), which never draws colour. WarmupMaterials
+	// builds the two colour twins ahead (a third switch read) at scene open.
+	CHECK(countOf(gl, "/*instanced=*/true)") == 5);
+	CHECK(countOf(gl, "RenderSorter::graphInstancingEnabled()") == 3);
 	CHECK(countOf(gl, "DrawGraphBatchInstanced(dc,") == 2);
 	// No baked instanced vertex: a precompiled material must get 0 back, never its
 	// plain vertex under an instanced draw (that would stack every plant on u.model).
@@ -262,14 +297,20 @@ TEST_CASE("GL and Metal draw a graph-material batch once, with the material's in
 	REQUIRE(!mtl.empty());
 	// Metal builds the twin in the background: the call passes `&instPending`, and a batch whose twin is
 	// still compiling is skipped (`if (instPending) continue;`), asked for again with the next one.
-	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 2);
+	// The G-buffer's foliage draws (step 8) build theirs blocking: PrepareFoliageGpu already did, and their layer has no
+	// clusters to fall back on.
+	CHECK(countOf(mtl, "/*instanced=*/true, &instPending)") == 1);
+	CHECK(countOf(mtl, "/*instanced=*/true, folCall ? nullptr : &instPending,") == 1);
 	CHECK(countOf(mtl, "if (instPending) continue;") == 2);
-	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 2);
+	// Two loops, the GPU camera buckets (HE_GPU_CULL=1), which take a graph material only with the twin on,
+	// WarmupMaterials, which builds the twins at scene open, and the GPU foliage (step 8), which needs them.
+	CHECK(countOf(mtl, "RenderSorter::graphInstancingEnabled()") == 5);
 	CHECK(mtl.find("if (precompiled && instanced && precompiled->vertexInstanced.empty()) return nullptr;") != std::string::npos);
 	// The forward PSO may come from the pak (no twin); the G-buffer PSO never does.
 	CHECK(mtl.find("cShBaked ? bakedMetalVariant(m_contentManager, dc.materialAssetId) : nullptr") != std::string::npos);
 	// Both loops hand the batch to drawInstance, which binds buffer 5 and draws instanceCount.
-	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), cMaterialPipeline") == 2);
+	CHECK(countOf(mtl, "drawInstance(dc.firstInstance(), ") == 1);   // forward
+	CHECK(countOf(mtl, "drawInstance(gpuDraw ? dc.transform : dc.firstInstance(), ") == 1);   // G-buffer: a GPU bucket too
 	CHECK(countOf(mtl, "instanceCount:instCount];") == 2);
 }
 
@@ -286,29 +327,37 @@ TEST_CASE("D3D11, D3D12 and Vulkan draw a graph-material batch once, with the ma
 	}
 	const fs::path dir = root / "src" / "HE_Rendering" / "src" / "Backends";
 	struct Site { const char* name; fs::path file; const char* salt; const char* firstCacheUse;
-	              const char* lastInstElement; const char* batchDraw; };
+	              const char* lastInstElement; const char* batchDraw; int twinBuilds; int switchReads; };
 	const Site sites[] = {
 		{ "D3D11", dir / "D3D11" / "D3D11Renderer.cpp",
 		  "^ (instanced ? 0x1D57A9CEDB0B1E55ULL : 0ULL);", "m_materialShaders.find(key)",
 		  "{ \"TEXCOORD\", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1 }",
-		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);" },
+		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 2, 1 },
+		// D3D12 one twin build and one switch read more than D3D11 since the GPU foliage (gpu-driven step 25): foliageGpuPossible
+		// reads the switch before it asks for any layer, and foliageMaterialReady (reached only for a layer it let through)
+		// builds the G-buffer twin ahead of time, so a layer is eligible only when every level draws.
 		{ "D3D12", dir / "D3D12" / "D3D12Renderer.cpp",
 		  "if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;", "m_matBytecode.find(hash)",
 		  "{ \"TEXCOORD\", 7, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 112, kInst, 1 }",
-		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);" },
+		  "DrawIndexedInstanced(range.count, instCount, range.start, 0, 0);", 3, 2 },
+		// Vulkan reads the switch three times more: the GPU camera buckets (HE_GPU_CULL=1) take a graph material only with the
+		// twin on, the material warmup builds the twins at scene open, and the GPU foliage needs them.
 		{ "Vulkan", dir / "Vulkan" / "VulkanRenderer.cpp",
-		  "if (instanced) hash ^= 0x1D57A9CEDB0B1E55ULL;", "m_materialPipelines.find(key)",
+		  "if (instanced) hash ^= foliage ? 0xF011A6E5F011A6E5ULL : 0x1D57A9CEDB0B1E55ULL;", "m_materialPipelines.find(key)",
 		  "{ 7, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 112 }",
-		  "vkCmdDrawIndexed(cmd, range.count, instCount, range.start, 0, 0);" },
+		  "vkCmdDrawIndexed(cmd, range.count, instCount, range.start, 0, 0);", 1, 4 },
 	};
 	for (const Site& s : sites)
 	{
 		INFO(s.name);
 		const std::string src = readFile(s.file);
 		REQUIRE(!src.empty());
-		// Forward and G-buffer pass: one twin build each, behind the switch.
-		CHECK(countOf(src, "/*instanced=*/true);") == 2);
-		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == 1);
+		// Forward and G-buffer pass: one twin build each, behind the switch. Vulkan's G-buffer build also picks the foliage
+		// twin for a GPU foliage slot (gpu-driven step 8).
+		const bool vk = std::string(s.name) == "Vulkan";
+		CHECK(countOf(src, "/*instanced=*/true);") == s.twinBuilds);
+		if (vk) CHECK(countOf(src, "/*foliage=*/gpuBucket >= kFoliageGpuArgs);") == 1);
+		CHECK(countOf(src, "RenderSorter::graphInstancingEnabled()") == s.switchReads);
 		// The pak bakes no instanced vertex: a precompiled material gets no twin.
 		CHECK(src.find("if (instanced && precompiled) return") != std::string::npos);
 		// The twin has its own cache key, salted BEFORE the first cache lookup: the plain

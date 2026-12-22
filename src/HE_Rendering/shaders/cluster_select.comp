@@ -1,0 +1,166 @@
+#version 450
+// Cluster LOD on Vulkan (gpu-driven step 12), the selection of Metal's clusterSelectKernel: one workgroup per (view,
+// instance of a cluster bucket), the instance's box against the view's frustum, then its clusters with
+// ClusterMesh::selected's rule on the projected error. Metal draws the selected clusters by vertex pulling; here the
+// workgroup copies the selected triangles of each section into one compact run of an index pool and writes one
+// indexed-indirect draw per (view, section, instance): the arena's vertices, firstInstance = the cull's fixed slot of the
+// instance ((views + v) * instances + i, inst_cull.comp), so every pass draws with its own instanced pipeline and ring,
+// and a slot's draws are one vkCmdDrawIndexedIndirect over its instances (MoltenVK has no indirect count).
+layout(local_size_x = 64) in;
+
+struct GpuInstance
+{
+    vec4  world[3];
+    vec4  prevWorld[3];
+    float boundsMin[3]; uint meshId;
+    float boundsMax[3]; uint materialId;
+    uint  flags; int paramIndex; uint sectionFirst; uint sectionCountAnchor;
+};
+struct HeCluster   // HE::ClusterArena's record, 80 bytes
+{
+    vec4  cull; vec4 self; vec4 parent;
+    float selfError; float parentError; uint firstIndex; uint triangles;
+    uint  section; uint miss; uint page; uint level;   // miss/page: step 16 streaming (ClusterArena::kMissSelf, kMissRefined)
+};
+// ordinal: the instance's place among its bucket's instances (its draw in each of the bucket's slot rows).
+struct Work { uint instance; uint clusterFirst; uint clusterCount; uint slotBase; uint ordinal; uint sections; uint pad0; uint pad1; };
+struct View { vec4 planes[6]; vec4 camPos; vec4 lod; };   // lod: x pixels per unit at distance 1, y threshold, z nearest
+
+const uint kMaxSections = 16u;   // VulkanRenderer::kClusterMaxSections
+
+layout(std430, set = 0, binding = 0) readonly buffer Instances { GpuInstance inst[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Works     { Work work[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Clusters  { HeCluster cl[]; };
+// [0] indices asked for (the pool's demand, overflow included), [1] sections drawn whole (the pool was full), [2]
+// triangles of the cut drawn.
+layout(std430, set = 0, binding = 3) buffer Counters           { uint counters[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Cmds     { uint cmds[]; };   // five uints per (view, slot row, instance)
+layout(std430, set = 0, binding = 5) readonly buffer Views     { View views[]; };
+// Per slot: its row's first draw within a view, the section's source triangles as one run of the arena's indices.
+layout(std430, set = 0, binding = 6) readonly buffer SlotInfo  { uvec4 slotInfo[]; };
+// The pool: the arena's indices first (the clusters' triangles, the sections' source runs), then the frame's runs from
+// dynBase on, poolCap of them.
+layout(std430, set = 0, binding = 7) buffer PoolIdx            { uint poolIdx[]; };
+// Step 16, the camera's select over the streamed arena: a bit per page it draws from, then a bit per missing page of the
+// full cut (ClusterArena::tick). fbWords 0: none.
+layout(std430, set = 0, binding = 8) buffer Feedback           { uint fb[]; };
+
+// The Clusters / Cluster LOD view (step 18, debugClu != 0): each pool triangle's cluster, beside the pool's dynamic part.
+layout(std430, set = 0, binding = 9) writeonly buffer PoolClu  { uint poolClu[]; };
+layout(push_constant) uniform Dims { uint works; uint views; uint instances; uint rowTotal; uint groupsX; uint poolCap; uint dynBase; uint fbWords;
+                                     uint debugClu; } dims;
+
+shared bool sVisible;
+shared uint sTris[kMaxSections], sBase[kMaxSections], sCursor[kMaxSections];
+
+float clusterErr(vec3 c, float r, float e, float scale, View v)
+{
+    if (e >= 1.0e38) return 3.0e38;   // a group never replaced (its error is FLT_MAX)
+    if (v.lod.w > 0.5) return e * scale * v.lod.x;   // an orthographic sun cascade: x its texels per unit (step 15 A2)
+    return e * scale / max(length(c - v.camPos.xyz) - r * scale, v.lod.z) * v.lod.x;
+}
+
+// Drawn over the resident pages (a missing page's group reads as an error under every threshold, the cut of
+// ClusterMesh::selectedResident); wantPage: in the full DAG's cut while its page is missing.
+bool selected(HeCluster c, mat4 model, float scale, View view, out bool wantPage)
+{
+    wantPage = false;
+    if (clusterErr((model * vec4(c.self.xyz, 1.0)).xyz, c.self.w, c.selfError, scale, view) <= view.lod.y) return false;
+    const bool finer = c.parent.w >= 0.0
+        && clusterErr((model * vec4(c.parent.xyz, 1.0)).xyz, c.parent.w, c.parentError, scale, view) > view.lod.y;
+    const bool drawn = (c.miss & 1u) == 0u && (!finer || (c.miss & 2u) != 0u);
+    if (finer && !drawn) return false;
+    const vec3  cc = (model * vec4(c.cull.xyz, 1.0)).xyz;
+    const float cr = c.cull.w * scale;
+    for (uint p = 0u; p < 6u; ++p)
+        if (dot(view.planes[p].xyz, cc) + view.planes[p].w < -cr) return false;
+    wantPage = !finer && (c.miss & 1u) != 0u;
+    return drawn;
+}
+
+void mark(uint word, uint bit)
+{
+    if ((fb[word] & bit) == 0u) atomicOr(fb[word], bit);   // most clusters find their bit set
+}
+
+void main()
+{
+    const uint g = gl_WorkGroupID.y * dims.groupsX + gl_WorkGroupID.x;   // folded: past 65535 groups in x
+    if (g >= dims.works * dims.views) return;                           // the whole workgroup
+    const uint vi = g / dims.works;
+    const View view = views[vi];
+    const Work w = work[g - vi * dims.works];
+    const uint i = w.instance, t = gl_LocalInvocationID.x;
+    if (t == 0u)
+    {
+        bool vis = true;
+        if ((inst[i].flags & 4u) != 0u)
+        {
+            const vec3 lo = vec3(inst[i].boundsMin[0], inst[i].boundsMin[1], inst[i].boundsMin[2]);
+            const vec3 hi = vec3(inst[i].boundsMax[0], inst[i].boundsMax[1], inst[i].boundsMax[2]);
+            const vec3 c = (lo + hi) * 0.5, e = (hi - lo) * 0.5;
+            for (uint p = 0u; p < 6u && vis; ++p)
+                vis = dot(view.planes[p].xyz, c) + view.planes[p].w >= -dot(e, abs(view.planes[p].xyz));
+        }
+        sVisible = vis;
+    }
+    if (t < kMaxSections) { sTris[t] = 0u; sCursor[t] = 0u; }
+    barrier();
+    const mat4 model = transpose(mat4(inst[i].world[0], inst[i].world[1], inst[i].world[2], vec4(0.0, 0.0, 0.0, 1.0)));
+    const float scale = max(length(model[0].xyz), max(length(model[1].xyz), length(model[2].xyz)));
+    // Pass 1: the triangles each section selects.
+    if (sVisible)
+        for (uint k = t; k < w.clusterCount; k += gl_WorkGroupSize.x)
+        {
+            const HeCluster c = cl[w.clusterFirst + k];
+            bool want;
+            const bool drawn = selected(c, model, scale, view, want);
+            if (dims.fbWords != 0u && (drawn || want))
+                mark((want ? dims.fbWords : 0u) + c.page / 32u, 1u << (c.page % 32u));
+            if (drawn) atomicAdd(sTris[c.section], c.triangles);
+        }
+    barrier();
+    // Each section's run of the pool and its draw (written every frame: a culled instance draws nothing).
+    if (t < w.sections)
+    {
+        const uvec4 si = slotInfo[w.slotBase + t];
+        uint n = sTris[t] * 3u, base = 0u, drawN = n, drawFirst = 0u;
+        if (n != 0u)
+        {
+            base = atomicAdd(counters[0], n);
+            if (base + n > dims.poolCap)
+            {
+                // Full (the pool grows for the next frame): this section draws whole from its source run, never a hole.
+                atomicAdd(counters[1], 1u);
+                n = 0u; drawN = si.z; drawFirst = si.y;
+            }
+            else
+            {
+                atomicAdd(counters[2], sTris[t]);
+                drawFirst = dims.dynBase + base;
+            }
+        }
+        sTris[t] = n;
+        sBase[t] = dims.dynBase + base;
+        const uint e5 = (vi * dims.rowTotal + si.x + w.ordinal) * 5u;
+        cmds[e5]      = drawN;
+        cmds[e5 + 1u] = 1u;
+        cmds[e5 + 2u] = drawFirst;
+        cmds[e5 + 3u] = 0u;
+        cmds[e5 + 4u] = (dims.views + vi) * dims.instances + i;
+    }
+    barrier();
+    // Pass 2: the same clusters again, their triangles copied into the section's run.
+    if (sVisible)
+        for (uint k = t; k < w.clusterCount; k += gl_WorkGroupSize.x)
+        {
+            const HeCluster c = cl[w.clusterFirst + k];
+            bool want;
+            if (sTris[c.section] == 0u || !selected(c, model, scale, view, want)) continue;
+            const uint n = c.triangles * 3u;
+            const uint at = sBase[c.section] + atomicAdd(sCursor[c.section], n);
+            for (uint j = 0u; j < n; ++j) poolIdx[at + j] = poolIdx[c.firstIndex + j];
+            if (dims.debugClu != 0u)
+                for (uint j = 0u; j < c.triangles; ++j) poolClu[(at - dims.dynBase) / 3u + j] = w.clusterFirst + k;
+        }
+}

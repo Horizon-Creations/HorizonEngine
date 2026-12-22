@@ -85,6 +85,9 @@ struct RenderObject {
     // they are NOT instanced) — and so rain/snow don't wrongly cast shadows or darken AO.
     bool         castsShadow    = true;
     bool         contributesAO  = true;
+    // A Masked material (blendMode 1) on the object or one of its slots: its shadow needs the material's mask test, not the
+    // fragment-less depth draw (HE::flagMaskedCasters, RenderSorter::DepthBatchList::maskedApart). GPU-driven step 6e.
+    bool         maskedShadow   = false;
     // Authored per-mesh opt-out (MeshComponent/SkeletalMeshComponent). False =
     // the object is lit as if nothing occluded it: every shadow source drops out
     // of its shading (cascades, the point/spot atlas, the ray-traced GI masks and

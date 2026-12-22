@@ -98,6 +98,8 @@ static void onProjectWriteRefused(const char* what);   // ProjectWriteGate handl
 #include <HorizonScene/Components/LandscapeProxyComponent.h>
 #include <HorizonScene/Components/MeshComponent.h>
 #include <HorizonScene/Components/MaterialComponent.h>
+#include "ClusterBuild.h"
+#include "HorizonScene/LODSystem.h"   // HE_DUMP_CLUSTERTEST=...,autolod
 #include <ContentManager/DefaultAssets.h>
 #include <Types/TypeRegistry.h>    // project-open refresh of struct/enum defs
 #include <Scripting/ScriptTypes.h> // setScriptLogTag — the project's script log prefix
@@ -1822,6 +1824,8 @@ void EditorApplication::OnInit()
 	m_editorConfig.GIReflBounces               = globalstate.getCustomConfigInt("GIReflBounces",              m_editorConfig.GIReflBounces);
 	m_editorConfig.TextureQuality              = globalstate.getCustomConfigInt("TextureQuality",             m_editorConfig.TextureQuality);
 	m_editorConfig.MaterialQuality             = globalstate.getCustomConfigInt("MaterialQuality",            m_editorConfig.MaterialQuality);
+	m_editorConfig.GpuDriven                   = globalstate.getCustomConfigBool("GpuDriven",                 m_editorConfig.GpuDriven);
+	m_editorConfig.GeometryDetailPx            = globalstate.getCustomConfigFloat("GeometryDetailPx",         m_editorConfig.GeometryDetailPx);
 	m_editorConfig.RenderPath                  = globalstate.getCustomConfigInt("RenderPath",           m_editorConfig.RenderPath);
 	m_editorConfig.OcclusionCulling            = globalstate.getCustomConfigBool("OcclusionCulling",    m_editorConfig.OcclusionCulling);
 	m_editorConfig.RuntimeVirtualTextures      = globalstate.getCustomConfigBool("RuntimeVirtualTextures", m_editorConfig.RuntimeVirtualTextures);
@@ -3921,7 +3925,8 @@ void EditorApplication::OnRender(float dt)
 			// Texture / material levels of the quality presets, from the same
 			// config the project's block was copied into (syncGraphicsSource).
 			renderer()->SetQualitySettings(IRenderer::QualitySettings{
-				m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality });
+				m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality, m_editorConfig.GpuDriven,
+				m_editorConfig.GeometryDetailPx });
 		}
 		{
 			IRenderer::GISettings gi{
@@ -7202,8 +7207,41 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 				col.indices.insert(col.indices.end(), { base, base + 1, base + 2, base, base + 2, base + 3 });
 			}
 		};
-		box(0.0f, 1.5f, 0);
-		box(1.5f, 3.0f, 1);
+		// HE_DUMP_SKINDENSE=<rings>: a bumpy tube (rings x 4*rings/3 quads, radius 0.4 m, y 0..3) instead of the two boxes, its
+		// weights blended over y 1.2..1.8 and a cluster DAG built here (gpu-driven step 14's witness: the cut must stay closed
+		// while the bend stretches the blend zone).
+		if (const int rings = std::getenv("HE_DUMP_SKINDENSE") ? std::atoi(std::getenv("HE_DUMP_SKINDENSE")) : 0; rings >= 4)
+		{
+			const int around = rings * 4 / 3;
+			for (int y = 0; y <= rings; ++y)
+				for (int x = 0; x <= around; ++x)
+				{
+					const float fy = float(y) / float(rings), fx = float(x % around) / float(around);
+					const float a = fx * 6.2831853f, py = fy * 3.0f;
+					const float r = 0.4f * (1.0f + 0.06f * std::sin(7.0f * a) * std::cos(11.0f * py));
+					col.vertices.insert(col.vertices.end(), { r * std::cos(a), py, r * std::sin(a) });
+					col.normals.insert(col.normals.end(), { std::cos(a), 0.0f, std::sin(a) });
+					col.uvs.insert(col.uvs.end(), { float(x) / float(around), fy });
+					const float t = std::clamp((py - 1.2f) / 0.6f, 0.0f, 1.0f), w = t * t * (3.0f - 2.0f * t);
+					col.boneIDs.insert(col.boneIDs.end(), { 0u, 1u, 0u, 0u });
+					col.boneWeights.insert(col.boneWeights.end(), { 1.0f - w, w, 0.0f, 0.0f });
+				}
+			const uint32_t row = uint32_t(around + 1);
+			for (uint32_t y = 0; y < uint32_t(rings); ++y)
+				for (uint32_t x = 0; x < uint32_t(around); ++x)
+				{
+					const uint32_t i0 = y * row + x, i1 = i0 + 1, i2 = i0 + row, i3 = i2 + 1;
+					col.indices.insert(col.indices.end(), { i0, i2, i1, i1, i2, i3 });
+				}
+			col.clusters = HE::encodeClusterMesh(ClusterBuild::build(col));
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINDENSE tube, %zu triangles, DAG %zu bytes",
+			            col.indices.size() / 3, col.clusters.size());
+		}
+		else
+		{
+			box(0.0f, 1.5f, 0);
+			box(1.5f, 3.0f, 1);
+		}
 		SkeletonJoint j0; j0.name = "Base"; j0.parent = -1;
 		SkeletonJoint j1; j1.name = "Top";  j1.parent = 0;
 		const glm::mat4 id(1.0f);
@@ -7220,7 +7258,83 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		smc.meshAssetId  = s_dumpSkinMesh;
 		smc.boneMatrices = { glm::mat4(1.0f), glm::mat4(1.0f) };
 		reg.emplace<SkeletalMeshComponent>(e, smc);
+		// HE_DUMP_SKINFLOOR=1: a floor under the column and a static box beside it, the witness of the skinned shadow
+		// (the box's shadow is the control, the column's has to follow its pose).
+		if (const char* sf = std::getenv("HE_DUMP_SKINFLOOR"); sf && std::atoi(sf) > 0)
+		{
+			auto addBox = [&](const char* name, glm::vec3 pos, glm::vec3 scale)
+			{
+				auto b = m_editorWorld->createEntity(name);
+				TransformComponent btc;
+				btc.position = pos;
+				btc.scale    = scale;
+				reg.emplace<TransformComponent>(b, btc);
+				reg.emplace<MeshComponent>(b, MeshComponent{ HE::kDefaultCubeMeshId });
+			};
+			addBox("DumpSkinFloor", glm::vec3(4.0f, -0.25f, -6.0f), glm::vec3(16.0f, 0.5f, 16.0f));
+			addBox("DumpSkinControl", glm::vec3(1.0f, 0.75f, -6.0f), glm::vec3(0.8f, 1.5f, 0.8f));
+			// HE_DUMP_SKINLAMP=1: a shadow-casting point light right of the column (shoot at night): its atlas layers.
+			if (const char* sl = std::getenv("HE_DUMP_SKINLAMP"); sl && std::atoi(sl) > 0)
+			{
+				auto le = m_editorWorld->createEntity("DumpSkinLamp");
+				TransformComponent ltc;
+				ltc.position = glm::vec3(6.5f, 2.5f, -5.0f);
+				reg.emplace<TransformComponent>(le, ltc);
+				LightComponent lc;
+				lc.type        = HE::LightType::Point;
+				lc.color       = glm::vec3(1.0f, 0.85f, 0.6f);
+				lc.intensity   = 10.0f;
+				lc.range       = 14.0f;
+				lc.castsShadow = true;
+				reg.emplace<LightComponent>(le, lc);
+			}
+		}
+		// HE_DUMP_SKINCOUNT=N: N columns in all, the others behind the first 2.5 m apart; the frame loop bends every other
+		// one the other way, so two posed copies of one mesh in one frame must not share a slot.
+		const int skinCount = std::getenv("HE_DUMP_SKINCOUNT") ? std::max(1, std::atoi(std::getenv("HE_DUMP_SKINCOUNT"))) : 1;
+		for (int k = 1; k < skinCount; ++k)
+		{
+			auto ek = m_editorWorld->createEntity(("DumpSkinColumn" + std::to_string(k + 1)).c_str());
+			TransformComponent tck;
+			tck.position = glm::vec3(4.0f, 0.0f, -6.0f - 2.5f * static_cast<float>(k));
+			reg.emplace<TransformComponent>(ek, tck);
+			reg.emplace<SkeletalMeshComponent>(ek, smc);
+		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST skinned column added (%s deg per frame)", sk);
+	}
+
+	// HE_DUMP_PARTICLETEST=N: a still emitter (playing off) holding N sprites in a grid in front of the default camera,
+	// their age stepping across it (orange and opaque young, blue and faint old): the witness of the instanced sprite
+	// pass (RenderWorld::particleBatches) on every backend that draws it; no material, so the soft round default.
+	if (const char* pt = std::getenv("HE_DUMP_PARTICLETEST"); pt && std::atoi(pt) > 0 && m_editorWorld)
+	{
+		const int n = std::atoi(pt);
+		auto& reg = m_editorWorld->registry();
+		auto e = m_editorWorld->createEntity("DumpParticles");
+		TransformComponent tc;
+		tc.position = glm::vec3(0.0f, 1.5f, -6.0f);
+		reg.emplace<TransformComponent>(e, tc);
+		ParticleSystemComponent ps;
+		ps.playing     = false;
+		ps.configDirty = false;   // the config below stays (resolveConfig only re-resolves a dirty or re-pointed one)
+		HE::ParticleEmitterConfig& c = ps.resolvedConfig;
+		c.startSize = 0.45f; c.endSize = 0.2f;
+		c.startColor[0] = 1.0f; c.startColor[1] = 0.55f; c.startColor[2] = 0.1f;
+		c.endColor[0]   = 0.1f; c.endColor[1]   = 0.35f; c.endColor[2]   = 1.0f;
+		c.startAlpha = 1.0f; c.endAlpha = 0.25f;
+		const int cols = std::max(1, static_cast<int>(std::ceil(std::sqrt(static_cast<float>(n) * 2.0f))));
+		for (int i = 0; i < n; ++i)
+		{
+			Particle p;
+			const int cx = i % cols, cy = i / cols;
+			p.position    = tc.position + glm::vec3((static_cast<float>(cx) - 0.5f * static_cast<float>(cols - 1)) * 0.35f,
+			                                        static_cast<float>(cy) * 0.35f, 0.0f);
+			p.maxLifetime = 1.0f;
+			p.lifetime    = 1.0f - 0.98f * (static_cast<float>(cx) / static_cast<float>(std::max(1, cols - 1)));
+			ps.particles.push_back(p);
+		}
+		reg.emplace<ParticleSystemComponent>(e, std::move(ps));
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_PARTICLETEST %d sprites added", n);
 	}
 
 	// ── GI-reflections witness (HE_DUMP_GIREFLTEST=1): a mirror floor with a
@@ -7369,6 +7483,219 @@ void EditorApplication::buildDumpWitnessScenes(IRenderer* r, HE::UUID& s_matTest
 		HE_LOG_INFO(Editor, "%s",
 			("EditorApplication: HE_DUMP_INSTANCETEST witness scene added ("
 			 + std::to_string(n) + " cubes)").c_str());
+	}
+
+	// ── Cluster LOD witness (HE_DUMP_CLUSTERTEST=<n>|grid[,sections|,override|,wall|,graph|,tex|,autolod|,point], default 6; gpu-driven step 12): n bumpy spheres of 147k
+	// triangles, one mesh with its cluster DAG built here (ClusterBuild, as asset_compiler --clusters does), from 6 m
+	// to 6 * 2^(n-1) m down the -Z axis over a floor. With HE_GPU_CULL=1 HE_CLUSTER_LOD=1 the G-buffer draws each as
+	// the clusters whose error projects over HE_CLUSTER_ERROR_PX; the image must match the whole mesh within a pixel.
+	if (const char* ct = std::getenv("HE_DUMP_CLUSTERTEST"); ct && *ct && m_editorWorld)
+	{
+		auto& reg = m_editorWorld->registry();
+		// "grid": 20 x 20 of them 8 m apart (59M triangles whole), the load for HE_DUMP_GPUTIME.
+		const bool grid = std::string(ct).rfind("grid", 0) == 0;
+		const int n = grid ? 400 : std::clamp(std::atoi(ct) > 0 ? std::atoi(ct) : 6, 1, 10);
+		StaticMeshAsset sphere;
+		sphere.type = HE::AssetType::StaticMesh;
+		sphere.name = "ClusterTestSphere";
+		// HE_DUMP_CLUSTERSEG: the sphere's segments around (default 384; a small one is the floor of a GPU-time A/B).
+		const char* seg = std::getenv("HE_DUMP_CLUSTERSEG");
+		const int segU = seg && std::atoi(seg) >= 12 ? (std::atoi(seg) / 6) * 6 : 384, segV = segU / 2;
+		const float kPi = glm::pi<float>();
+		for (int y = 0; y <= segV; ++y)
+			for (int x = 0; x <= segU; ++x)
+			{
+				const float u = float(x) / segU, v = float(y) / segV, th = u * 2.0f * kPi, phi = v * kPi;
+				const glm::vec3 d(std::sin(phi) * std::cos(th), std::cos(phi), std::sin(phi) * std::sin(th));
+				const float r = 2.5f + 0.08f * std::sin(23.0f * th) * std::sin(17.0f * phi) + 0.03f * std::sin(71.0f * th + 5.0f * phi);
+				const glm::vec3 p = d * r;
+				sphere.vertices.insert(sphere.vertices.end(), { p.x, p.y, p.z });
+				sphere.normals.insert(sphere.normals.end(), { d.x, d.y, d.z });
+				sphere.uvs.insert(sphere.uvs.end(), { u, v });
+			}
+		for (int y = 0; y < segV; ++y)
+			for (int x = 0; x < segU; ++x)
+			{
+				const uint32_t a = y * (segU + 1) + x, b = a + segU + 1;
+				sphere.indices.insert(sphere.indices.end(), { a, b, a + 1, a + 1, b, b + 1 });
+			}
+		auto flat = [&](const char* name, float r, float g, float b) {
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = name;
+			m.baseColor[0] = r; m.baseColor[1] = g; m.baseColor[2] = b;
+			m.roughness = 0.6f;
+			return contentManager().registerMaterial(std::move(m));
+		};
+		HE::UUID matId = flat("ClusterTestGrey", 0.7f, 0.65f, 0.6f);
+		HE::UUID checkerId;
+		// ",tex": the grey material wears a 512² checker of 4-texel cells (orange/blue) with its box-filtered mip chain, so
+		// which mip a read takes shows in the colour (gpu-driven step 13: the visibility resolve's gradients).
+		if (std::string(ct).find("tex") != std::string::npos)
+		{
+			TextureAsset tex;
+			tex.type = HE::AssetType::Texture;
+			tex.name = "ClusterTestChecker";
+			tex.width = tex.height = 512; tex.channels = 4; tex.srgb = false;
+			uint32_t n = 512;
+			std::vector<uint8_t> level(static_cast<size_t>(n) * n * 4);
+			for (uint32_t y = 0; y < n; ++y)
+				for (uint32_t x = 0; x < n; ++x)
+				{
+					const bool a = (((x >> 2) ^ (y >> 2)) & 1u) != 0;
+					uint8_t* p = &level[(static_cast<size_t>(y) * n + x) * 4];
+					p[0] = a ? 240 : 40; p[1] = a ? 150 : 90; p[2] = a ? 40 : 230; p[3] = 255;
+				}
+			tex.data = level;
+			tex.mipLevels = 1;
+			while (n > 1)
+			{
+				const uint32_t m = n / 2;
+				std::vector<uint8_t> next(static_cast<size_t>(m) * m * 4);
+				for (uint32_t y = 0; y < m; ++y)
+					for (uint32_t x = 0; x < m; ++x)
+						for (int c = 0; c < 4; ++c)
+						{
+							const auto at = [&](uint32_t xx, uint32_t yy) { return level[(static_cast<size_t>(yy) * n + xx) * 4 + c]; };
+							next[(static_cast<size_t>(y) * m + x) * 4 + c] = static_cast<uint8_t>(
+								(at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+						}
+				tex.data.insert(tex.data.end(), next.begin(), next.end());
+				level.swap(next);
+				n = m;
+				++tex.mipLevels;
+			}
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = "ClusterTestChecker";
+			m.baseColor[0] = m.baseColor[1] = m.baseColor[2] = 1.0f;
+			m.roughness = 0.6f;
+			m.texturePaths = { "ClusterTestChecker.tex" };
+			checkerId = contentManager().registerTexture(std::move(tex));
+			m.textureIds   = { checkerId };
+			matId = contentManager().registerMaterial(std::move(m));
+		}
+		// ",graph": the grey spheres get a node-graph material instead (UV -> FBM -> colour, the UVs the clusters carry).
+		// With ",tex" as well the graph samples the checker instead of the FBM (a graph material's mips, step 13).
+		if (std::string(ct).find("graph") != std::string::npos)
+		{
+			const bool graphTex = checkerId != HE::UUID{};
+			HE::MaterialGraph g;
+			const int out = g.addNode(HE::MatNodeType::Output);
+			const int col = g.addNode(HE::MatNodeType::ConstColor);
+			g.findNode(col)->p[0] = 0.85f; g.findNode(col)->p[1] = 0.55f; g.findNode(col)->p[2] = 0.30f;
+			const int uv  = g.addNode(HE::MatNodeType::UV);
+			const int fbm = g.addNode(HE::MatNodeType::Fbm);
+			g.findNode(fbm)->p[0] = 24.0f;
+			const int mul = g.addNode(HE::MatNodeType::Multiply);
+			const int smp = g.addNode(HE::MatNodeType::TextureSample);   // no path: heTex0, the material's first texture
+			g.connect(uv, 0, fbm, 0);
+			g.connect(uv, 0, smp, 0);
+			g.connect(col, 0, mul, 0);
+			g.connect(graphTex ? smp : fbm, 0, mul, 1);
+			g.connect(mul, 0, out, 0);
+			MaterialAsset m;
+			m.type = HE::AssetType::Material;
+			m.name = "ClusterTestGraph";
+			if (graphTex) { m.texturePaths = { "ClusterTestChecker.tex" }; m.textureIds = { checkerId }; }
+			m.nodeGraphJson = HE::materialGraphToJson(g);
+			const HE::MatShaderGen gen = HE::generateFragment(g);
+			m.customShaderFragGlsl = gen.glsl;
+			m.customShaderGBufGlsl = gen.glslGBuffer;
+			m.blendMode = gen.blendMode;
+			for (const auto& slot : gen.params) m.shaderParamData.insert(m.shaderParamData.end(), slot.value, slot.value + 4);
+			matId = contentManager().registerMaterial(std::move(m));
+		}
+		// ",sections": every second sphere is a second mesh of three material slots (latitude bands red, green, blue;
+		// their own bucket, one cluster slot per section). ",override" gives those the grey material over all slots.
+		const std::string mode(ct);
+		const bool sections = mode.find("sections") != std::string::npos, overrideAll = mode.find("override") != std::string::npos;
+		HE::UUID secMeshId;
+		if (sections || overrideAll)
+		{
+			StaticMeshAsset banded = sphere;
+			banded.name = "ClusterTestBands";
+			const uint32_t band = static_cast<uint32_t>(segU * 6 * (segV / 3));
+			MeshSection a, b, c;
+			a.indexOffset = 0;        a.indexCount = band;     a.materialId = flat("ClusterTestRed", 0.8f, 0.15f, 0.1f);
+			b.indexOffset = band;     b.indexCount = band;     b.materialId = flat("ClusterTestGreen", 0.15f, 0.7f, 0.2f);
+			c.indexOffset = band * 2; c.indexCount = static_cast<uint32_t>(banded.indices.size()) - band * 2;
+			c.materialId = flat("ClusterTestBlue", 0.15f, 0.25f, 0.85f);
+			banded.sections = { a, b, c };
+			banded.materialId = a.materialId;
+			banded.clusters = HE::encodeClusterMesh(ClusterBuild::build(banded));
+			secMeshId = contentManager().registerStaticMesh(std::move(banded));
+		}
+		sphere.clusters = HE::encodeClusterMesh(ClusterBuild::build(sphere));
+		const size_t dagBytes = sphere.clusters.size();
+		// ",autolod": the sphere also carries the editor's default LOD chain (AutoLod, 100/50/25/10 %), the engine's
+		// alternative to clusters: HE_CLUSTER_LOD=0 against 1 is then the fair comparison.
+		if (mode.find("autolod") != std::string::npos)
+		{
+			std::vector<StaticMeshAsset> levels;
+			const AutoLod::Chain chain = AutoLod::build(sphere, AutoLod::Settings{}, &levels);
+			for (size_t i = 0; i < levels.size() && i + 1 < chain.levels.size(); ++i)
+			{
+				levels[i].name = sphere.name + "_LOD" + std::to_string(i + 1);
+				StaticMeshAsset::Lod l;
+				l.worldError = chain.levels[i + 1].worldError;
+				l.triangles  = chain.levels[i + 1].triangles;
+				l.id = contentManager().registerStaticMesh(std::move(levels[i]));
+				sphere.lods.push_back(l);
+			}
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_CLUSTERTEST autolod: %zu level(s)%s%s", sphere.lods.size(),
+			            chain.error.empty() ? "" : ", ", chain.error.c_str());
+		}
+		const HE::UUID meshId = contentManager().registerStaticMesh(std::move(sphere));
+		for (int i = 0; i < n; ++i)
+		{
+			auto e = m_editorWorld->createEntity("ClusterSphere" + std::to_string(i));
+			TransformComponent tc;
+			const float z = grid ? 8.0f + 8.0f * float(i / 20) : 6.0f * float(1 << i);
+			tc.position = grid ? glm::vec3(-76.0f + 8.0f * float(i % 20), 1.5f, -z)
+			                   : glm::vec3((i % 2 ? 1.0f : -1.0f) * 0.25f * z, 1.5f, -z);
+			reg.emplace<TransformComponent>(e, tc);
+			const bool banded = secMeshId != HE::UUID{} && (i % 2) == 1;
+			reg.emplace<MeshComponent>(e, MeshComponent{ banded ? secMeshId : meshId });
+			if (!banded || overrideAll) reg.emplace<MaterialComponent>(e, MaterialComponent{ matId });
+		}
+		// The dump renders without scene ticks: bind and pick the levels once here, from the dump camera. Not with cluster LOD
+		// on (the renderer sets HE::clusterLodActive only in its first frame, LODSystem would bind the levels before it).
+		if (mode.find("autolod") != std::string::npos && !(renderer() && renderer()->ClusterLodWanted()))
+		{
+			LODSystem::bindAssetLevels(*m_editorWorld, contentManager());
+			LODSystem::update(*m_editorWorld, m_editorCamera.position());
+		}
+		// ",point": a shadow-casting point light between the near spheres (shoot at night, TOD=0): its cube layers draw the
+		// cluster selection like the cascades do.
+		if (mode.find("point") != std::string::npos)
+		{
+			auto le = m_editorWorld->createEntity("ClusterPointLight");
+			TransformComponent ltc;
+			ltc.position = glm::vec3(0.0f, 3.5f, -9.0f);
+			reg.emplace<TransformComponent>(le, ltc);
+			LightComponent lc;
+			lc.type = LightType::Point; lc.intensity = 40.0f; lc.range = 30.0f; lc.castsShadow = true;
+			reg.emplace<LightComponent>(le, lc);
+		}
+		auto floorE = m_editorWorld->createEntity("ClusterFloor");
+		TransformComponent ftc;
+		ftc.position = glm::vec3(0.0f, -1.2f, -100.0f);
+		ftc.scale    = glm::vec3(400.0f, 0.2f, 400.0f);
+		reg.emplace<TransformComponent>(floorE, ftc);
+		reg.emplace<MeshComponent>(floorE, MeshComponent{ HE::kDefaultCubeMeshId });
+		// ",wall": a wall 4 m in front of the camera hides most of them, the Hi-Z witness (HE_DUMP_OCCLUSION=1 must draw
+		// the same image for less).
+		if (mode.find("wall") != std::string::npos)
+		{
+			auto wallE = m_editorWorld->createEntity("ClusterWall");
+			TransformComponent wtc;
+			wtc.position = glm::vec3(0.0f, 4.0f, -4.0f);
+			wtc.scale    = glm::vec3(4.0f, 10.0f, 0.5f);
+			reg.emplace<TransformComponent>(wallE, wtc);
+			reg.emplace<MeshComponent>(wallE, MeshComponent{ HE::kDefaultCubeMeshId });
+		}
+		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_CLUSTERTEST %d spheres, DAG %zu bytes", n, dagBytes);
 	}
 
 	// ── Local-light shadow witness (HE_DUMP_LOCALSHADOW=point|spot): a floor
@@ -7773,7 +8100,8 @@ void EditorApplication::dumpFrameHeadless()
 		r->SetAntiAliasingSettings(aa);
 		// HE_DUMP_TEXQUALITY=<0|1|2>: texture quality for this capture only, the
 		// A/B knob for he_shot.py (0 Low = two mip levels off, 2 High = all).
-		IRenderer::QualitySettings qs{ m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality };
+		IRenderer::QualitySettings qs{ m_editorConfig.TextureQuality, m_editorConfig.MaterialQuality, m_editorConfig.GpuDriven,
+		                               m_editorConfig.GeometryDetailPx };
 		if (const char* v = std::getenv("HE_DUMP_TEXQUALITY"); v && *v) qs.textureQuality = std::atoi(v);
 		// HE_DUMP_MATQUALITY=<0|1|2>: the same for the material quality lane.
 		if (const char* v = std::getenv("HE_DUMP_MATQUALITY"); v && *v) qs.materialQuality = std::atoi(v);
@@ -7961,9 +8289,12 @@ void EditorApplication::dumpFrameHeadless()
 		env.cloudCoverage = r->GetEnvironment().cloudCoverage;
 		env.grid          = true;
 		glm::mat4 vp(1.0f);
-		void* tex = r->RenderWorldPreview(contentManager(), *m_editorWorld, 640, 360,
-		                                  m_editorCamera.makeOverride(), glm::vec3(0.0f), env, &vp,
-		                                  /*slot=*/1);
+		// Slot 1 twice, slots 2 and 3 between: the editor's four viewports, and the second preview of a slot keeps the
+		// objects of its first (gpu-driven step 4). The last call is the one the backend writes.
+		void* tex = nullptr;
+		for (const uint32_t slot : { 1u, 2u, 3u, 1u })
+			tex = r->RenderWorldPreview(contentManager(), *m_editorWorld, 640, 360,
+			                            m_editorCamera.makeOverride(), glm::vec3(0.0f), env, &vp, slot);
 		HE_LOG_INFO(Editor, "%s", tex ? "EditorApplication: secondary-viewport witness rendered (slot 1)"
 		                              : "EditorApplication: secondary-viewport witness: backend has no world preview");
 	}
@@ -9727,8 +10058,16 @@ void EditorApplication::dumpFrameHeadless()
 			const glm::mat4 bend = glm::translate(glm::mat4(1.0f), pivot)
 			                     * glm::rotate(glm::mat4(1.0f), glm::radians(skStep * float(i)), glm::vec3(0, 0, 1))
 			                     * glm::translate(glm::mat4(1.0f), -pivot);
+			const glm::mat4 bendBack = glm::translate(glm::mat4(1.0f), pivot)
+			                         * glm::rotate(glm::mat4(1.0f), glm::radians(-skStep * float(i)), glm::vec3(0, 0, 1))
+			                         * glm::translate(glm::mat4(1.0f), -pivot);
+			int k = 0;   // HE_DUMP_SKINCOUNT's columns: every other one bends the other way
 			for (auto [e, smc] : reg.view<SkeletalMeshComponent>().each())
-				if (smc.meshAssetId == s_dumpSkinMesh) { smc.boneMatrices = { glm::mat4(1.0f), bend }; smc.poseKey = 0; }
+				if (smc.meshAssetId == s_dumpSkinMesh)
+				{
+					smc.boneMatrices = { glm::mat4(1.0f), (k++ % 2) ? bendBack : bend };
+					smc.poseKey = 0;
+				}
 			r->Render();
 		}
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_SKINTEST bent the column by %.2f deg per frame over %d frames",
@@ -10125,12 +10464,42 @@ void EditorApplication::dumpFrameHeadless()
 		std::vector<double> ms;
 		ms.reserve(static_cast<size_t>(frames));
 		const int skip = 16;
+		// HE_DUMP_GPUPASSES=1: every frame a detailed single-frame capture (one command buffer per pass, serialised),
+		// and the median of each pass logged after the whole-frame line. Serialising costs time: the frame line of such
+		// a run is not the one without it.
+		const bool passes = [] { const char* v = std::getenv("HE_DUMP_GPUPASSES"); return v && *v == '1'; }();
+		std::vector<std::pair<std::string, std::vector<double>>> passMs;
+		// The CPU side of Render() too: a whole-frame GPU span that covers several command buffers also covers the CPU's
+		// encoding between their commits, so a frame the CPU bounds shows its CPU time there.
+		std::vector<double> cpuMs;
 		for (int i = 0; i < frames + skip; ++i)
 		{
+			if (passes) { prof.requestSingleFrameCapture(true); prof.beginFrame(16.0); }
+			const auto t0 = std::chrono::steady_clock::now();
 			r->Render();
-			const double g = r->GetFrameGpuStats().gpuFrameMs;
+			if (i >= skip) cpuMs.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+			if (passes) prof.endFrame();
+			const IRenderer::FrameGpuStats st = r->GetFrameGpuStats();
+			const double g = st.gpuFrameMs;
 			if (i >= skip && g > 0.0)
 				ms.push_back(g);
+			if (passes && i >= skip && std::strcmp(st.gpuTimingMode, "detailed") == 0)
+				for (const IRenderer::GpuPassTime& p : st.passes)
+				{
+					auto it = std::find_if(passMs.begin(), passMs.end(), [&](const auto& e) { return e.first == p.name; });
+					if (it == passMs.end()) { passMs.push_back({ p.name, {} }); it = passMs.end() - 1; }
+					it->second.push_back(p.ms);
+				}
+		}
+		for (auto& [name, v] : passMs)
+		{
+			std::sort(v.begin(), v.end());
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GPUPASSES %s median=%.4f ms (%zu frames)", name.c_str(), v[v.size() / 2], v.size());
+		}
+		if (!cpuMs.empty())
+		{
+			std::sort(cpuMs.begin(), cpuMs.end());
+			HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_GPUTIME cpu Render() median=%.4f ms", cpuMs[cpuMs.size() / 2]);
 		}
 		prof.setLiveEnabled(liveBefore);
 		r->SetViewportSize(1280, 720);
@@ -14606,6 +14975,7 @@ void EditorApplication::warmupWorldMaterials(bool waitForBuilds)
 	                              HE::kEditorIconAudioSourceMaterialId })
 		ids.push_back(icon);
 	renderer()->WarmupMaterials(ids);
+	renderer()->WarmupMeshes(ids);   // the meshes too, behind the splash (only here: the streaming polls keep their budget)
 	// HE_SHADER_BUILD_NOWAIT=1 opens the window without waiting: the scene then fills in
 	// as its pipelines land, which is what a scene opened mid-session does.
 	if (!waitForBuilds || std::getenv("HE_SHADER_BUILD_NOWAIT")) return;
@@ -14828,7 +15198,8 @@ void EditorApplication::syncCellProxies()
 		hlod = CellProxyBake::table(m_editorConfig.LandscapeFarBake);
 		if (!hlod && m_landscape.active()) hlod = m_landscape.hlod();
 	}
-	if (hlod) m_hlodProxies.sync(*m_editorWorld, *hlod, m_playCells->runtime().streamer(), eye, contentManager(), renderer());
+	if (hlod) m_hlodProxies.sync(*m_editorWorld, *hlod, m_playCells->runtime().streamer(), eye, contentManager(), renderer(),
+	                             [this](int x, int z) { return m_playCells->runtime().cellDrawReady(x, z); });
 	else m_hlodProxies.clear(*m_editorWorld, contentManager(), renderer());
 }
 
@@ -15208,6 +15579,8 @@ void EditorApplication::writeEditorConfig()
 	globalstate.setCustomConfigEntry("GIReflBounces",             m_editorConfig.GIReflBounces);
 	globalstate.setCustomConfigEntry("TextureQuality",            m_editorConfig.TextureQuality);
 	globalstate.setCustomConfigEntry("MaterialQuality",           m_editorConfig.MaterialQuality);
+	globalstate.setCustomConfigEntry("GpuDriven",                 m_editorConfig.GpuDriven);
+	globalstate.setCustomConfigEntry("GeometryDetailPx",          m_editorConfig.GeometryDetailPx);
 	globalstate.setCustomConfigEntry("RenderPath",                m_editorConfig.RenderPath);
 	globalstate.setCustomConfigEntry("OcclusionCulling",          m_editorConfig.OcclusionCulling);
 	globalstate.setCustomConfigEntry("RuntimeVirtualTextures",    m_editorConfig.RuntimeVirtualTextures);

@@ -25,7 +25,7 @@
 // Images (set 0, see kLandscapeVkBinding* in LandscapeShaderSource.h): tile heights R16_UINT 2D array, slot table R16_UINT, coarse heights R16_UINT,
 // three RGBA8 weight arrays, three RGBA8 coarse weight images, all read with texelFetch through a NEAREST sampler, and the texture group's albedo,
 // normal and mask arrays (borrowed from the renderer, sampled linearly with the renderer's repeat/mip sampler). Uniforms: the std140 block
-// vkls::Globals (VulkanLandscapeLayout.h) per frame in flight, and 48 bytes of push constants per patch.
+// vkls::Globals (VulkanLandscapeLayout.h) per frame in flight, and 48 bytes per patch as instance data (a ring, vertex binding 1).
 //
 // What it does NOT take part in: shadows, SSAO, GI, fog, the material graph. It writes lit colour (flat layer colours or the group's textures, sun
 // and ambient) into whatever target is bound, with depth, so the sky fills what the landscape leaves.
@@ -92,9 +92,17 @@ public:
 	// Writes this frame's LsGlobals for `viewProj` and fills `out`. False: nothing to draw with (no images for this frame's landscape).
 	// One LsGlobals a frame in flight: after this, draw() of the same frame would overwrite it.
 	bool materialImages(uint32_t frameIndex, const HE::LandscapeRenderFrame& frame, const glm::mat4& viewProj, MaterialImages& out, bool farImage = true);
-	// The frame's patches with whatever pipeline and set the caller has bound. `layout` is that pipeline's, with a vertex-stage
-	// push-constant range of 48 bytes at 0 (LsPatch). Binds the index buffer; the pipeline needs no vertex buffer.
-	void drawPatches(VkCommandBuffer cmd, VkPipelineLayout layout, const HE::LandscapeRenderFrame& frame);
+	// The frame's patches with whatever pipeline and set the caller has bound: one instanced draw per index range (gpu-driven 8e).
+	// Binds the index buffer and the patches at vertex binding 1; the pipeline takes them as patchInstanceInput() says.
+	void drawPatches(VkCommandBuffer cmd, const HE::LandscapeRenderFrame& frame);
+	// The vertex input of the per-patch numbers (uPatch, uPatchPos, uMorph at locations 1-3): binding 1, a LandscapePatchInstance per instance.
+	static void patchInstanceInput(VkVertexInputBindingDescription& bind, VkVertexInputAttributeDescription* attr /* [3] */)
+	{
+		bind = { 1, static_cast<uint32_t>(sizeof(HE::LandscapePatchInstance)), VK_VERTEX_INPUT_RATE_INSTANCE };
+		attr[0] = { 1, 1, VK_FORMAT_R32G32B32A32_SINT, 0 };
+		attr[1] = { 2, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 16 };
+		attr[2] = { 3, 1, VK_FORMAT_R32G32B32A32_SFLOAT, 32 };
+	}
 
 	// Compiles the two shaders and makes the layouts. False with `error` set when this build or device cannot do it (the landscape is then skipped).
 	bool init(const Env& env, std::string* error = nullptr);
@@ -124,7 +132,7 @@ public:
 	// last frame's, both with this frame's jitter; uvNow - uvPrev is written.
 	void drawDepth(VkCommandBuffer cmd, VkRenderPass pass, VkExtent2D extent, uint32_t frameIndex, const HE::LandscapeRenderFrame& frame,
 	               const glm::mat4& clip, const glm::mat4* viewForPosition = nullptr, bool giGBuf = false, const glm::mat4* velocityPrev = nullptr,
-	               bool viewPosMrt = false);   // viewPosMrt: with viewForPosition, the THREE-target reflection pre-pass (also normal and depth)
+	               bool viewPosMrt = false, const VkRect2D* area = nullptr);   // area: viewport + scissor (a kept shadow cascade's rect); viewPosMrt: with viewForPosition, the THREE-target reflection pre-pass (also normal and depth)
 	const Stats& stats() const;
 
 private:

@@ -4,6 +4,7 @@
 #include <vector>
 #include "ContentManager/Assets.h"
 #include "ImporterCommon.h"   // Importer::OutputTargets
+class ContentManager;
 
 // Imports glTF 2.0 (.gltf / .glb) — and, with HE_HAVE_ASSIMP, FBX / OBJ /
 // COLLADA / Blender (.fbx / .obj / .dae / .blend, see AssimpMeshImport) — into a StaticMeshAsset.
@@ -45,4 +46,8 @@ public:
         const std::filesystem::path& contentRoot,
         const std::filesystem::path& relativeOutputDir = {})
     { return import(sourcePath, contentRoot, relativeOutputDir, ImportSettings{}); }
+
+    // Whether every material the mesh draws with is opaque (none bound: the default material, opaque too): such a mesh
+    // gets its cluster DAG at import (Cluster LOD on), and asset_compiler --clusters <root> builds it for older ones.
+    static bool drawsOnlyOpaque(const StaticMeshAsset& mesh, ContentManager& cm);
 };

@@ -1,0 +1,35 @@
+#version 450
+// GPU skinning (step 9): each skinned mesh's vertices posed once a frame, in the static 32-byte layout (pos, normal,
+// uv), so the depth passes (cascades, point/spot layers, GI and SSAO pre-passes, decal depth) draw them through their
+// static pipelines. Mirrors Metal's skinVertices kernel: bone ids clamped to the 128-entry palette, normal normalised.
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly  buffer VIn  { float vin[];  };
+layout(std430, set = 0, binding = 1) readonly  buffer Ids  { uvec4 ids[];  };
+layout(std430, set = 0, binding = 2) readonly  buffer Wgts { vec4  wgts[]; };
+layout(std430, set = 0, binding = 3) readonly  buffer Pal  { mat4  pal[];  };
+layout(std430, set = 0, binding = 4) writeonly buffer VOut { float vout[]; };
+
+layout(push_constant) uniform PC { uint count; uint palBase; uint outBase; uint pad; } pc;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.count) return;
+    uint s = i * 8u;
+    vec3 p = vec3(vin[s], vin[s + 1u], vin[s + 2u]);
+    vec3 n = vec3(vin[s + 3u], vin[s + 4u], vin[s + 5u]);
+    uvec4 id = min(ids[i], uvec4(127u));
+    vec4  w  = wgts[i];
+    mat4 skin = w.x * pal[pc.palBase + id.x] + w.y * pal[pc.palBase + id.y]
+              + w.z * pal[pc.palBase + id.z] + w.w * pal[pc.palBase + id.w];
+    vec3 sp = (skin * vec4(p, 1.0)).xyz;
+    vec3 sn = mat3(skin) * n;
+    float l = length(sn);
+    sn = l > 1e-8 ? sn / l : n;
+    uint o = (pc.outBase + i) * 8u;
+    vout[o]      = sp.x; vout[o + 1u] = sp.y; vout[o + 2u] = sp.z;
+    vout[o + 3u] = sn.x; vout[o + 4u] = sn.y; vout[o + 5u] = sn.z;
+    vout[o + 6u] = vin[s + 6u]; vout[o + 7u] = vin[s + 7u];
+}

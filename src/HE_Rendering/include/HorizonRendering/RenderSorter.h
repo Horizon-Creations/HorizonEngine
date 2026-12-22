@@ -123,7 +123,11 @@ public:
         std::vector<glm::mat4>    transforms; // world transforms, batch-contiguous
         std::vector<InstanceSpan> spans;      // useSpans: batch-contiguous spans instead
         bool                      useSpans = false;
-        void clear() { batches.clear(); transforms.clear(); spans.clear(); }
+        // maskedApart (a backend whose shadow pass draws Masked casters with their material, step 6e): objects with
+        // RenderObject::maskedShadow form no run, their indices go to `masked` in sorted order instead. Off: as before.
+        bool                      maskedApart = false;
+        std::vector<uint32_t>     masked;
+        void clear() { batches.clear(); transforms.clear(); spans.clear(); masked.clear(); }
         // Batch `b`'s matrices, in whichever form the list was built.
         InstanceRun run(const DepthBatch& b) const
         {

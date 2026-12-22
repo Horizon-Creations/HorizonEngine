@@ -76,6 +76,11 @@ HLSL_SOURCES = {
 FSR1_DIR = REPO / "src" / "HE_Rendering" / "vendor" / "fidelityfx-fsr1"
 # kSkyFS + kSkyFuncGLSL moved to SkyShaderSource.h (Thema 78, Schritt 3): the
 # GL sky is also what Vulkan/D3D11/D3D12 compile, behind kSkyVulkanPrelude.
+# OpenGLRenderer::ReversedZSource (OpenGLRenderer.cpp): standard and reversed-Z camera-depth prelude, kept in step by hand.
+GL_REVERSED_Z_PRELUDES = [
+    ("std", "#define heGlNdcZ(d) ((d) * 2.0 - 1.0)\n#define heGlIsFar(d) ((d) >= 1.0)\n#define HE_GL_NEAR_NDC_Z (-1.0)\n"),
+    ("revz", "#define HE_REVERSED_Z 1\n#define heGlNdcZ(d) (d)\n#define heGlIsFar(d) ((d) <= 0.0)\n#define HE_GL_NEAR_NDC_Z 1.0\n"),
+]
 GLSL_SOURCES = [RENDER / "OpenGL" / "OpenGLRenderer.cpp", SKY_SOURCE, LANDSCAPE_SOURCE]
 MSL_SOURCE = RENDER / "Metal" / "MetalRenderer.mm"
 # kGlCluster*SsboBinding — the SSBO bindings the clustered kUnlitFS build defines.
@@ -147,6 +152,10 @@ HLSL_ENTRY_PROFILE = {
 #   D3D12Renderer.cpp:1295 / :3040 / :4079  compile(kFSTriangleVS, "main", "vs_5_0", ...)
 HLSL_PROFILE_OVERRIDE = {
     ("kFSTriangleVS", "main"): "vs_5_0",
+    ("kInstCullHLSL", "main"): "cs_5_0",  # HlslSources.h, compiled by D3D12Renderer.cpp and D3D11Renderer.cpp as ("main", "cs_5_0")
+    ("kClusterSelectHLSL12", "main"): "cs_5_0",  # the cluster LOD select (gpu-driven step 24), compiled the same way
+    ("kFoliageCullHLSL12", "main"): "cs_5_0",  # the foliage cull (gpu-driven step 25), compiled the same way
+    ("kFoliageClusterHLSL12", "main"): "cs_5_0",  # the foliage clusters' cut (gpu-driven step 34), compiled the same way
 }
 
 GLSL_STAGE_BY_SUFFIX = [("VS", "vert"), ("FS", "frag"), ("CS", "comp")]
@@ -186,13 +195,25 @@ SURF_DUMMY_HLSL = (
 UNHANDLED_PLACEHOLDER_RE = re.compile(r"@[A-Za-z][A-Za-z0-9_]*@")
 
 
+def string_macros(src: str) -> dict[str, str]:
+    """`#define NAME \\` followed by C string literal lines (HE_CLUSTER_MSL...): their concatenated text."""
+    macros = {}
+    for m in re.finditer(r'^#define\s+([A-Z_][A-Z0-9_]*)\s*\\\n((?:[ \t]*"(?:[^"\\]|\\.)*"[ \t]*\\?\n)+)', src, re.M):
+        pieces = re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(2))
+        macros[m.group(1)] = "".join(bytes(x, "utf-8").decode("unicode_escape") for x in pieces)
+    return macros
+
+
 def extract(path: Path, tag: str) -> dict[str, str]:
-    """All `kName = R"TAG( ... )TAG";` literals in one file, call-site tokens spliced."""
+    """All `kName = R"TAG( ... )TAG";` literals in one file, call-site tokens spliced, and string macros between two
+    raw pieces (`)TAG" HE_CLUSTER_MSL R"TAG(`) expanded the way the compiler concatenates them."""
     src = path.read_text(encoding="utf-8", errors="replace")
+    macros = string_macros(src)
     pat = r'(k[A-Za-z0-9]*)\s*=\s*R"' + tag + r'\((.*?)\)' + tag + r'";'
+    joint = re.compile(r'\)' + tag + r'"\s*((?:[A-Z_][A-Z0-9_]*\s*)*)R"' + tag + r'\(')
     strings = {}
     for m in re.finditer(pat, src, re.S):
-        body = m.group(2)
+        body = joint.sub(lambda j: "".join(macros.get(n, "") for n in j.group(1).split()), m.group(2))
         for token, dummy in PLACEHOLDER_DUMMIES.items():
             if token == "@SURF@" and tag == "HLSL":
                 dummy = SURF_DUMMY_HLSL
@@ -234,7 +255,9 @@ def run(cmd: list[str]) -> tuple[bool, str]:
     except Exception as e:  # tool vanished / not executable
         return False, f"could not run {cmd[0]}: {e}"
     out = (r.stdout or "") + (r.stderr or "")
-    return r.returncode == 0, out
+    # X3557 "loop only executes for 0 iteration(s)": FXC compiled, but dropped a loop it read as out of bounds (a ternary's dead arm
+    # with a negative index did it to the D3D12 foliage cull's level loop: every plant stayed on level 0).
+    return r.returncode == 0 and "X3557" not in out, out
 
 
 # Call sites that splice MORE than the one prelude HLSL_PRELUDE_OF knows about — compiled as
@@ -458,17 +481,23 @@ def check_glsl(tmp: Path, verbose: bool) -> tuple[int, int, list[str]]:
         src = src.replace("//#FSR1_PRE#", fsr1_pre).replace("//#FFX_FSR1#", fsr1_body)   # fsr1Source
         if "#version" not in src:
             src = "#version 430 core\n" + src               # the compute call sites' header
-        f = tmp / f"gl__{name}.{stage}"
-        f.write_text(src, encoding="utf-8")
-        ok, out = run([gv, "-S", stage, str(f)])
-        if ok:
-            ok_n += 1
-            if verbose:
-                print(f"  ok   {name:44s} {stage}")
-        else:
-            errs = [l.strip() for l in out.splitlines() if "ERROR:" in l]
-            failures.append(f"{name} ({stage}):\n      " + "\n      ".join(errs[:3]))
-            print(f"  FAIL {name:44s} {stage}")
+        # Camera-depth readers get OpenGLRenderer::ReversedZSource's prelude after #version: both variants are compiled.
+        variants = [("", src)]
+        if re.search(r"heGlNdcZ|heGlIsFar|HE_GL_NEAR_NDC_Z|HE_REVERSED_Z", src):
+            eol = src.index("\n", src.index("#version")) + 1
+            variants = [(f" {tag}", src[:eol] + pre + src[eol:]) for tag, pre in GL_REVERSED_Z_PRELUDES]
+        for tag, vsrc in variants:
+            f = tmp / f"gl__{name}{tag.strip()}.{stage}"
+            f.write_text(vsrc, encoding="utf-8")
+            ok, out = run([gv, "-S", stage, str(f)])
+            if ok:
+                ok_n += 1
+                if verbose:
+                    print(f"  ok   {name + tag:44s} {stage}")
+            else:
+                errs = [l.strip() for l in out.splitlines() if "ERROR:" in l]
+                failures.append(f"{name}{tag} ({stage}):\n      " + "\n      ".join(errs[:3]))
+                print(f"  FAIL {name + tag:44s} {stage}")
     return ok_n, len(failures), failures
 
 

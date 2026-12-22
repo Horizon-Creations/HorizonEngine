@@ -1,0 +1,2 @@
+[18:09:49.330] [ INFO] [RHI        ] [Main    ] [f      0] OpenGLRenderer: GPU NVIDIA Corporation NVIDIA GeForce RTX 4070/PCIe/SSE2 (OpenGL 4.6.0 NVIDIA 621.01)
+[18:09:49.473] [ INFO] [Core       ] [Main    ] [f      0] GPU-driven tier Full: compute indirect multi-draw indirect-count int64-atomics-buffer bindless mesh-shader budget=12282MB

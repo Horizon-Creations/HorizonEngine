@@ -12,6 +12,7 @@
 //   HE_DUMP_SAVESCENE / _AUTOLANDSAVE: they wrote a scene for perf captures, not a picture of their own.
 //   FOLIAGETEST's scatter time: the tiles scatter on jobs.
 #include "EditorApplication.h"
+#include "ClusterBuild.h"   // HE_DUMP_FOLIAGEMESH=dag
 
 #include <Diagnostics/Log.h>
 #include <Diagnostics/Logger.h>
@@ -368,7 +369,7 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 	// log line after the stream-in carries the count that was placed.
 	//   HE_DUMP_FOLIAGESIZE=<m>        terrain side, default 400 m (→ 512), centred on 0,0,0
 	//   HE_DUMP_FOLIAGEDIST=<m>        drawDistance, default 1e6
-	//   HE_DUMP_FOLIAGEMESH=cube|sphere  default cube
+	//   HE_DUMP_FOLIAGEMESH=cube|sphere|dag|dagsub  default cube
 	//   HE_DUMP_FOLIAGESCALE=<min>,<max> instance scale, default 0.5,1.0
 	//   HE_DUMP_FOLIAGESEED=<n>        scatter seed, default 42
 	//   HE_DUMP_FOLIAGELOD=<from>[:mesh[:density]],...  detail levels, see below
@@ -379,8 +380,10 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 		float side = std::max(10.0f, envFloat("HE_DUMP_FOLIAGESIZE", 400.0f));
 		const float tileM = HE::landscapeGeometryForTerrain(side, 129).tileM;
 		side = std::ceil(side / tileM) * tileM;
-		const bool  sphere = [] { const char* m = std::getenv("HE_DUMP_FOLIAGEMESH");
-		                          return m && std::string_view(m) == "sphere"; }();
+		const char* meshEnv = std::getenv("HE_DUMP_FOLIAGEMESH");
+		const bool  sphere  = meshEnv && std::string_view(meshEnv) == "sphere";
+		const bool  dagSub  = meshEnv && std::string_view(meshEnv) == "dagsub";
+		const bool  dagMesh = dagSub || (meshEnv && std::string_view(meshEnv) == "dag");
 		float scaleMin = 0.5f, scaleMax = 1.0f;
 		if (const char* sc = std::getenv("HE_DUMP_FOLIAGESCALE"); sc && *sc)
 		{
@@ -391,6 +394,56 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 		FoliageComponent fol;
 		FoliageLayer&    fl = fol.layers[0];
 		fl.meshAssetId  = sphere ? HE::UUID{ 257ULL, 1ULL } : HE::kDefaultCubeMeshId;
+		// =dag: the built-in cube with a cluster DAG, the one opaque mesh with clusters a machine without a mesh project has
+		// (the GPU foliage's cluster path, HE_FOLIAGE_DAG; a plain mesh draws whole). Needs HE_DUMP_FOLIAGEMAT=graph too:
+		// the GPU path takes a layer with a material.
+		// =dagsub: a cube-sphere of 6 x 16 x 16 quads instead, a DAG of several levels whose errors are not zero (the cube is flat,
+		// its one cluster is never cut): the cut itself, and A/B of the GPU clusters against the whole mesh and the CPU path's clusters.
+		if (dagSub)
+		{
+			constexpr int N = 16;
+			StaticMeshAsset sub;
+			sub.name = "FoliageTestCubeSphereDag";
+			for (int f = 0; f < 6; ++f)
+			{
+				const int ax = f / 2;
+				const float side = f % 2 ? -1.0f : 1.0f;
+				const uint32_t base = static_cast<uint32_t>(sub.vertices.size() / 3);
+				for (int j = 0; j <= N; ++j)
+					for (int i = 0; i <= N; ++i)
+					{
+						glm::vec3 c(0.0f);
+						c[ax] = side; c[(ax + 1) % 3] = 2.0f * float(i) / N - 1.0f; c[(ax + 2) % 3] = 2.0f * float(j) / N - 1.0f;
+						const glm::vec3 n = glm::normalize(c), p = n * 0.5f;
+						sub.vertices.insert(sub.vertices.end(), { p.x, p.y, p.z });
+						sub.normals.insert(sub.normals.end(), { n.x, n.y, n.z });
+						sub.uvs.insert(sub.uvs.end(), { float(i) / N, float(j) / N });
+					}
+				for (int j = 0; j < N; ++j)
+					for (int i = 0; i < N; ++i)
+					{
+						const uint32_t a = base + uint32_t(j * (N + 1) + i), b = a + 1, c2 = a + N + 1, d = c2 + 1;
+						const uint32_t tri[2][3] = { { a, b, c2 }, { b, d, c2 } };
+						for (const auto& t : tri)   // counter-clockwise seen from outside, whatever the face's handedness
+						{
+							const auto P = [&](uint32_t v) { return glm::vec3(sub.vertices[v * 3], sub.vertices[v * 3 + 1], sub.vertices[v * 3 + 2]); };
+							const bool out = glm::dot(glm::cross(P(t[1]) - P(t[0]), P(t[2]) - P(t[0])), P(t[0])) > 0.0f;
+							const uint32_t o[3] = { t[0], out ? t[1] : t[2], out ? t[2] : t[1] };
+							sub.indices.insert(sub.indices.end(), o, o + 3);
+						}
+					}
+			}
+			sub.clusters = HE::encodeClusterMesh(ClusterBuild::build(sub));
+			fl.meshAssetId = contentManager().registerStaticMesh(std::move(sub));
+		}
+		else if (dagMesh)
+			if (const StaticMeshAsset* cube = contentManager().getStaticMesh(HE::kDefaultCubeMeshId))
+			{
+				StaticMeshAsset dag = *cube;
+				dag.name     = "FoliageTestCubeDag";
+				dag.clusters = HE::encodeClusterMesh(ClusterBuild::build(dag));
+				fl.meshAssetId = contentManager().registerStaticMesh(std::move(dag));
+			}
 		// +0.5 per tile: the scatter takes int(area * density), and float rounding must not cost the last instance.
 		fl.density      = (static_cast<float>(want) + 0.5f * (side / tileM) * (side / tileM)) / (side * side);
 		fl.seed         = static_cast<int>(envFloat("HE_DUMP_FOLIAGESEED", 42.0f));
@@ -493,7 +546,7 @@ void EditorApplication::buildDumpGroundWitnesses(IRenderer* r)
 		const Entity land = placeGround("FoliageTestField", glm::vec3(0.0f), flatGround(side, 129));
 		reg.emplace<FoliageComponent>(land, fol);
 		HE_LOG_INFO(Editor, "EditorApplication: HE_DUMP_FOLIAGETEST witness field added (%ld instances asked, %s, %.0f m square, scale %.2f-%.2f, drawDistance %.0f)",
-			want, sphere ? "sphere" : "cube", side, scaleMin, scaleMax, fl.drawDistance);
+			want, sphere ? "sphere" : dagSub ? "cube-sphere with a cluster DAG" : dagMesh ? "cube with a cluster DAG" : "cube", side, scaleMin, scaleMax, fl.drawDistance);
 	}
 
 	// ── Auto landscape material (HE_DUMP_AUTOLAND, Thema 158) ────────────────

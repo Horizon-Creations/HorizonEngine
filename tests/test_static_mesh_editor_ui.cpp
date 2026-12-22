@@ -259,6 +259,40 @@ TEST_CASE("static mesh editor ui: each Export bake checkbox writes its switch in
 	CHECK(bakeOnDisk(root).mergeTextures);
 }
 
+// Cluster LOD: on builds the DAG into the .hasset (chunk CLOD), off drops it; a saved mesh without one shows it off.
+TEST_CASE("static mesh editor ui: the Cluster LOD checkbox builds and drops the cluster DAG in the .hasset")
+{
+	TempDir dir("he_test_smesh_ui_clusters");
+	const fs::path root = dir.path / "Content";
+	const std::string meshPath = saveMesh(root);
+	auto clustersOnDisk = [&]
+	{
+		ContentManager fresh(root.string());
+		const StaticMeshAsset* m = fresh.getStaticMesh(fresh.loadAsset("Meshes/Two.hasset"));
+		REQUIRE(m != nullptr);
+		return m->clusters.size();
+	};
+	REQUIRE(clustersOnDisk() == 0);
+
+	Harness harness;
+	ContextBits bits;
+	AppContext ctx = bits.make();
+	ContentManager cm(root.string());
+	ctx.contentManager = &cm;
+
+	ImGui::GetIO().AddMousePosEvent(float(W) - 2.0f, float(H) - 2.0f);
+	for (int i = 0; i < 4; ++i) frame(ctx, meshPath, false);
+	REQUIRE(clickCheckbox(ctx, meshPath, "Cluster LOD"));
+	he_ui::Image img;
+	for (int i = 0; i < 3; ++i) frame(ctx, meshPath, false, i == 2 ? &img : nullptr);
+	dump(img, "static-mesh-cluster-lod-on");
+	CHECK(clustersOnDisk() > 0);
+
+	REQUIRE(clickCheckbox(ctx, meshPath, "Cluster LOD"));
+	for (int i = 0; i < 3; ++i) frame(ctx, meshPath, false);
+	CHECK(clustersOnDisk() == 0);
+}
+
 TEST_CASE("static mesh editor ui: a mesh with levels inside it gets a LOD switch on the toolbar")
 {
 	TempDir dir("he_test_smesh_ui_lods");
