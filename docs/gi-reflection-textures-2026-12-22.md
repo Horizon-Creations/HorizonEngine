@@ -34,10 +34,9 @@ The probes' diffuse bounce is untouched on every backend: it would change the li
 
 - 256 textures, 256² each (88 MB at most, 22 MB for the village's 40). Past that a material reflects without its picture.
 - Lerp of two textures shows one; Power and other curves show the texture without the curve; material functions do not fold.
-- Shadow rays at a hit see Masked cards as solid, like the primary ray-traced shadows.
+- Shadow rays: see `docs/gi-rendering-gaps-2026-12-22.md`, section 2.
 - Not in reflections, as before: foliage clusters (grass), skinned meshes, objects with `castsShadow` off.
 - The tile landscape is one mean colour without an auto landscape material: its hit has no mesh UV.
-- The software kernels' rays are shorter (`giReflMaxDistance`), so far treetops fade into the sky there, as before.
 - D3D11: see `docs/gi-rendering-gaps-2026-12-22.md`, section 5.
 
 ## Measured
@@ -69,7 +68,7 @@ this branch traces its textured roughness at 0.5 (88 ms on the software kernel).
   FXC / glslang in the build.
 - **Not verified:** Metal at run time (written without a Mac: compiled by CI only), a scene with more than 256 textures.
 - **Traps:**
-  `gi_refl_hw.hlsl` is generated: change `kGiReflCSHLSL`, then run `scripts/gen_gi_refl_hw_hlsl.py`. The GLSL and MSL
+  `gi_refl_hw.hlsl` is generated: change `kGiReflCSHLSL`, then run `scripts/gen_gi_hw_hlsl.py`. The GLSL and MSL
   copies are by hand; `test_gi_surface_table.cpp` compares them.
   `GiSurfaceTable::begin` may load a texture: hold no asset pointer across it.
   `scene_screenshot` over MCP returns black on OpenGL (it did before); use `HE_DUMP_LIVE`.

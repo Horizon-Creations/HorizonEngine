@@ -5,9 +5,11 @@ ok = done and looked at, built = compiles and is tested, not seen on that backen
 
 | # | Gap | D3D12 | D3D11 | Vulkan | OpenGL | Metal |
 |---|---|---|---|---|---|---|
-| 1 | Bounced light is white for textured objects | ok | built | ok | built | CI only |
+| 1 | Bounced light is white for textured objects | ok | ok | ok | ok | CI only |
+| 2 | Ray-traced sun shadows of leaves are solid | ok | built | ok | ok | CI only |
+| 3 | The bounce does not know the tile landscape's ground | ok | built | ok | ok | hardware kernels had it, software ones not |
 | 5 | D3D11 has no reflections | - | ok | - | - | - |
-| 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | built | CI only |
+| 4 | Without ray tracing hardware every ray tries every object | ok | ok | ok | ok | CI only |
 
 ## 1. The bounce has the objects' colour
 
@@ -15,6 +17,28 @@ A probe ray read one colour per object, and it was white for every textured mate
 now the mean of the object's materials by area, textures and parameters included (`GiSurfaceTable::meanAlbedo`), so the
 kernels did not change. Shade gets darker and warmer: the white bounce lit it too much.
 `HE_GI_LOG_INSTANCES=200` on Vulkan / D3D11 prints the colours: 0 of 4971 are white now.
+
+## 2. Leafy shadows with GI on
+
+The hole test of the reflections moved into the traversal all GI kernels share, so sun, lamp, probe and reflection rays pass through
+Masked materials. On ray tracing hardware an instance is non-opaque only when one of its materials has holes, and the kernel
+answers for its triangles (`GI_PROCEED`); that also replaced the reflections' "start again behind each hole" loop. The mask is read at
+mip 0: a coarser one turns a card into all leaf or all hole.
+Cost in the village (D3D12, mirror view): `GIShadow` 4.3 -> 4.5 ms with hardware, 5.9 -> 6.4 without.
+Metal below macOS 13 has no mesh pointers and keeps solid leaves.
+
+## 3. The ground bounces light
+
+The probes march the tile landscape's height clipmap like the shadow and reflection kernels (one text for all three now) and take
+its mean colour (`GiSurfaceTable::groundAlbedo`).
+
+## The kernels' copies
+
+- D3D: `kGiTraversalHLSL` + `kGiHeightfieldHLSL` + kernel. The three DXR files are GENERATED: `python scripts/gen_gi_hw_hlsl.py`.
+- Vulkan: `gi_scene.glsl`, #included by the three kernels; the ray query variants are the same sources with `GI_HW_RT`.
+- GL: `kGiTraversalGLSL` + `kGiHeightfieldGLSL` + kernel. Metal: `kGISWMSL`; hardware `kGIHitMSL` + kernel.
+
+Reflection rays without ray tracing hardware go 1000 m now instead of 200 (`giReflRange`): far treetops no longer fade into the sky.
 
 ## 4. A tree over the instances for the software kernels
 

@@ -110,7 +110,7 @@ TEST_CASE("GI kernels: no copy walks the instances one by one any more")
 	const std::string root = (std::filesystem::path(__FILE__).parent_path().parent_path() / "src" / "HE_Rendering").string() + "/";
 	if (!std::filesystem::exists(root)) { MESSAGE("renderer sources not found - skipped"); return; }
 	for (const char* f : { "src/Backends/D3D_Shared/HlslSources.h", "src/Backends/OpenGL/OpenGLRenderer.cpp",
-	                       "src/Backends/Metal/MetalRenderer.mm", "shaders/gi_shadow.comp", "shaders/gi_probe.comp", "shaders/gi_refl.comp" })
+	                       "src/Backends/Metal/MetalRenderer.mm", "shaders/gi_scene.glsl" })
 	{
 		std::ifstream in(root + f, std::ios::binary);
 		std::stringstream s;

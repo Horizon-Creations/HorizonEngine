@@ -1521,6 +1521,10 @@ private:
 	uint32_t                  m_giTileLayers = 0;
 	void AddGiInstMat(const RenderObject& obj, const HE::UUID& meshId, const HE::GiBlasRange& uv);
 	bool UpdateGiTiles();   // the array as large as the table wants it, with what is new; false = none
+	// Binds what a GI trace needs to see the holes in Masked materials to the compute encoder `enc`: the materials at
+	// `buffer`, each instance's run at `buffer` + 1, their tiles at `texture`; for the hardware kernels also the mesh
+	// pointers at `meshBuffer` and the instance -> mesh list behind them.
+	void BindGiHits(void* enc, int buffer, int texture, int meshBuffer);
 	struct GISwInstanceCPU // must match kGISWMSL's GiInst (112 bytes)
 	{
 		glm::mat4 invTransform{1.0f};

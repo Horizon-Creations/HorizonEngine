@@ -460,22 +460,35 @@ TEST_CASE("GI reflection kernels: every copy reads a hit's material the same way
 		REQUIRE(b != std::string::npos);
 		return s.substr(a, b - a);
 	};
-	const std::string vk = read("shaders/gi_refl.comp"), vkHw = read("shaders/gi_refl_hw.comp");
+	const std::string vk = read("shaders/gi_scene.glsl");
 	const std::string gl = read("src/Backends/OpenGL/OpenGLRenderer.cpp");
-	const std::string d3d = read("src/Backends/D3D_Shared/HlslSources.h"), d3dHw = read("shaders/gi_refl_hw.hlsl");
-	const std::string ends = "//Theclosesthitthatisnotahole";   // from there on software and hardware differ
+	const std::string d3d = read("src/Backends/D3D_Shared/HlslSources.h");
+	const std::string ends = "gPixel.y+gPixel.x*t)";   // in the hole test, the last function of the block
 	const std::string helpers = block(vk, "structGiHitUv{", ends);
-	CHECK(helpers == block(vkHw, "structGiHitUv{", ends));
 	std::string glHelpers = block(gl, "structGiHitUv{", ends);   // GL keeps the landscape index in .z, the run in .w
 	const size_t w = glHelpers.find("offsets.w;");
 	REQUIRE(w != std::string::npos);
 	glHelpers.replace(w, 10, "offsets.z;");
 	CHECK(helpers == glHelpers);
-	CHECK(block(d3d, "structGiHitUv{", ends) == block(d3dHw, "structGiHitUv{", ends));
-	const std::string march = block(vk, "floathfBilinear(vec2tp)", "GiHitUvhit;");
-	CHECK(march == block(vkHw, "floathfBilinear(vec2tp)", "GiHitUvhit;"));
+	// The D3D12 ray query kernels are generated from the software ones: up to date (scripts/gen_gi_hw_hlsl.py)?
+	const std::string shared = block(d3d, "structGiNode{", "//M\xC3\xB6ller-Trumbore"), march = block(d3d, "cbufferGiHfCB:", ")HLSL\";");
+	for (const char* k : { "Shadow", "Probe", "Refl" })
+	{
+		const std::string K(k);
+		std::string low = K;
+		low[0] = static_cast<char>(low[0] + ('a' - 'A'));
+		const std::string hw = read("shaders/gi_" + low + "_hw.hlsl");
+		std::string body = block(d3d, "kGi" + K + "CSHLSL=R\"HLSL(", ")HLSL\";");
+		body = body.substr(body.find('(') + 1);
+		const std::string entry = "voidGi" + K + "CS(";
+		REQUIRE(body.find(entry) != std::string::npos);
+		body.replace(body.find(entry), entry.size(), "voidmain(");
+		CHECK_MESSAGE(hw.find(shared) != std::string::npos, "run scripts/gen_gi_hw_hlsl.py: ", K);
+		CHECK_MESSAGE(hw.find(march) != std::string::npos, "run scripts/gen_gi_hw_hlsl.py: ", K);
+		CHECK_MESSAGE(hw.find(body) != std::string::npos, "run scripts/gen_gi_hw_hlsl.py: ", K);
+	}
 	// The struct, in every language: nine rows.
-	for (const std::string& s : { vk, vkHw, gl })
+	for (const std::string& s : { vk, gl })
 		CHECK(s.find("structGiMat{vec4base;vec4baseUv;vec4baseAdd;vec4emis;vec4emisUv;vec4emisAdd;vec4mask;vec4maskUv;vec4misc;};") != std::string::npos);
 	const std::string metal = read("src/Backends/Metal/MetalRenderer.mm");
 	const std::string row = "structGiMat{float4base;float4baseUv;float4baseAdd;float4emis;float4emisUv;float4emisAdd;float4mask;float4maskUv;float4misc;};";

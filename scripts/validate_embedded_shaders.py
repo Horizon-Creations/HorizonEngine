@@ -89,7 +89,7 @@ MATERIAL_LIB_H = REPO / "src" / "HE_Rendering" / "include" / "material" / "Mater
 # of a compile job entirely (just marking them "covered") would be the same mistake
 # this script exists to catch.
 PRELUDES = {"kGiTraversalHLSL", "kSkyFuncHLSL", "kGiTraversalGLSL", "kSkyFuncGLSL",
-            "kSkyVulkanPrelude", "kSkyFuncMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
+            "kSkyVulkanPrelude", "kSkyFuncMSL", "kGIHitMSL", "kGiHeightfieldHLSL", "kGiHeightfieldGLSL",
             "kLandscapeVulkanVertexPrelude", "kLandscapeVulkanFragmentPrelude", "kFsr1ShimGLSL"}
 
 # FSR 1 on GL (topic 356, OpenGLRenderer.cpp fsr1Source): kFsr1ShimGLSL + AMD's ffx_a.h at //#FSR1_PRE#, ffx_fsr1.h at
@@ -491,6 +491,8 @@ def check_msl(tmp: Path, verbose: bool, require: bool) -> tuple[int, int, list[s
                 failures.append(f"{name}: kSkyFuncMSL not found for {marker}")
                 continue
             body = body.replace(marker, skyfunc, 1)
+        if name in ("kGIShadowMSL", "kGIProbeMSL", "kGIReflMSL"):   # the hardware ray tracing kernels' prelude
+            body = strings.get("kGIHitMSL", "") + body
         ok, out = compile_msl(name, body)
         if ok:
             ok_n += 1

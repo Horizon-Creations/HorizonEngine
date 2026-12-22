@@ -2513,7 +2513,7 @@ inline fs::path findRepoRoot()
 	seeds.push_back(fs::current_path(ec));
 	for (fs::path seed : seeds)
 		for (int up = 0; up < 8 && !seed.empty(); ++up, seed = seed.parent_path())
-			if (fs::exists(seed / "src" / "HE_Rendering" / "shaders" / "gi_probe_hw.comp", ec))
+			if (fs::exists(seed / "src" / "HE_Rendering" / "shaders" / "gi_probe.comp", ec))
 				return seed;
 	return {};
 }
@@ -2684,8 +2684,7 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 
 	SUBCASE("shadow-ray kernels")
 	{
-		const std::vector<const char*> names = { "gi_shadow.comp", "gi_shadow_hw.comp",
-		                                         "gi_shadow_hw.hlsl" };
+		const std::vector<const char*> names = { "gi_shadow.comp", "gi_shadow_hw.hlsl" };
 		std::vector<std::string> src;
 		for (const char* n : names) src.push_back(stripLineComments(readFile(sh / n)));
 		checkGroup(names, src, {
@@ -2695,7 +2694,6 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 			{ "local ray tMin/slack", { R"(dirL, ([0-9.]+), max\(distL - ([0-9.]+), ([0-9.]+)\)\))" } },
 			{ "cone jitter hash",     { R"(v = v \* (\d+)u \+ (\d+)u;[\s\S]*?v \^= v >> (\d+)u;[\s\S]*?h\.xy >> (\d+)u\) \* \(1\.0 / ([0-9.]+)\))" } },
 			{ "workgroup size",       { R"(local_size_x = (\d+), local_size_y = (\d+))",
-			                            R"(local_size_x = (\d+), local_size_y = (\d+))",
 			                            R"(numthreads\((\d+), (\d+), 1\))" } },
 		});
 	}
@@ -2712,10 +2710,8 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 		// which the subcase above cannot reach.
 		const std::vector<std::pair<const char*, fs::path>> files = {
 			{ "gi_shadow.comp",     sh / "gi_shadow.comp" },
-			{ "gi_shadow_hw.comp",  sh / "gi_shadow_hw.comp" },
 			{ "gi_shadow_hw.hlsl",  sh / "gi_shadow_hw.hlsl" },
 			{ "gi_refl.comp",       sh / "gi_refl.comp" }, // Vulkan reflection kernel, its own giHash2/giPcg3d copy
-			{ "gi_refl_hw.comp",    sh / "gi_refl_hw.comp" }, // its ray-query twin: the same hash, kept by hand
 			{ "gi_refl_hw.hlsl",    sh / "gi_refl_hw.hlsl" }, // the D3D12 DXR twin (generated from kGiReflCSHLSL)
 			{ "HlslSources.h",      be / "D3D_Shared" / "HlslSources.h" },
 			{ "OpenGLRenderer.cpp", be / "OpenGL" / "OpenGLRenderer.cpp" },
@@ -2775,7 +2771,6 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 		// R2 points and leaves a different, slower-converging noise.
 		const std::vector<std::tuple<const char*, fs::path, size_t>> files = {
 			{ "gi_shadow.comp",     sh / "gi_shadow.comp",                     1 },
-			{ "gi_shadow_hw.comp",  sh / "gi_shadow_hw.comp",                  1 },
 			{ "gi_shadow_hw.hlsl",  sh / "gi_shadow_hw.hlsl",                  1 },
 			{ "HlslSources.h",      be / "D3D_Shared" / "HlslSources.h",       1 },
 			{ "OpenGLRenderer.cpp", be / "OpenGL" / "OpenGLRenderer.cpp",      1 },
@@ -2858,8 +2853,7 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 
 	SUBCASE("DDGI probe-update kernels")
 	{
-		const std::vector<const char*> names = { "gi_probe.comp", "gi_probe_hw.comp",
-		                                         "gi_probe_hw.hlsl" };
+		const std::vector<const char*> names = { "gi_probe.comp", "gi_probe_hw.hlsl" };
 		std::vector<std::string> src;
 		for (const char* n : names) src.push_back(stripLineComments(readFile(sh / n)));
 		checkGroup(names, src, {
@@ -2873,7 +2867,6 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 			{ "irradiance delta gain",{ R"(oldIrr\.rgb\) \* ([0-9.]+))" } },
 			{ "octDecode body",       { R"(octDecode\((?:vec2|float2) e\)\s*\{([^}]*\}[^}]*)\})" } },
 			{ "workgroup size",       { R"(local_size_x = (\d+), local_size_y = (\d+))",
-			                            R"(local_size_x = (\d+), local_size_y = (\d+))",
 			                            R"(numthreads\((\d+), (\d+), 1\))" } },
 		});
 	}
@@ -2930,8 +2923,7 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 		// only one GLSL reflection kernel per file on this backend).
 		const std::vector<const char*> names = { "kLightingPreamble", "scene.frag",
 		                                         "kUnlitFS (GL)", "kGiReflCS (GL)",
-		                                         "kGiReflCSHLSL (D3D)", "gi_refl.comp (Vulkan)",
-		                                         "gi_refl_hw.comp (Vulkan HW)" };
+		                                         "kGiReflCSHLSL (D3D)", "gi_refl.comp (Vulkan)" };
 		const std::vector<std::string> src = {
 			stripLineComments(lib.substr(open + 3, close - open - 3)),
 			stripLineComments(readFile(sh / "scene.frag")),
@@ -2939,7 +2931,6 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 			glslLiteral("kGiReflCS"),
 			stripLineComments(hlslAll.substr(hlslFrom, hlslTo - hlslFrom)),
 			stripLineComments(readFile(sh / "gi_refl.comp")),
-			stripLineComments(readFile(sh / "gi_refl_hw.comp")),
 		};
 		checkGroup(names, src, {
 			// HLSL spells the parameter `float3 n`, and the regex runs before
@@ -2949,12 +2940,10 @@ TEST_CASE("GI kernels: the constants the hand-kept copies must share")
 			                              R"(OctEncode\(vec3 n\)\s*\{([^}]*)\})",
 			                              R"(OctEncode\(vec3 n\)\s*\{([^}]*)\})",
 			                              R"(OctEncode\(float3 n\)\s*\{([^}]*)\})",
-			                              R"(OctEncode\(vec3 n\)\s*\{([^}]*)\})",
 			                              R"(OctEncode\(vec3 n\)\s*\{([^}]*)\})" } },
 			{ "octahedral tile size",   { R"(const float kOct = ([0-9.]+);)",
 			                              R"(const int GI_PROBE_OCT = (\d+);)",
 			                              R"(const int GI_PROBE_OCT = (\d+);)",
-			                              R"(const int kOctSize = (\d+);)",
 			                              R"(const int kOctSize = (\d+);)",
 			                              R"(const int kOctSize = (\d+);)",
 			                              R"(const int kOctSize = (\d+);)" } },
@@ -5015,8 +5004,8 @@ TEST_CASE("GI reflections: D3D12/Vulkan read a landscape's RVT pages too (Thema 
 	// Windows port of MetalRenderer.mm's giRvtAlbedo (the Metal doc: docs/gi-rvt-metal-2026-11-20.md): a GI-
 	// reflection hit on a landscape drawn from the Runtime Virtual Texture reads the pages instead of the folded
 	// per-layer means. The shared HLSL kernel (kGiReflCSHLSL) feeds BOTH D3D11 and D3D12's SW path, and the DXR
-	// HW kernel (gi_refl_hw.hlsl) is a generated copy of it (scripts/gen_gi_refl_hw_hlsl.py) — so the two HLSL
-	// copies and the two hand-kept GLSL ones (gi_refl.comp / gi_refl_hw.comp) must all carry the same text.
+	// HW kernel (gi_refl_hw.hlsl) is a generated copy of it (scripts/gen_gi_hw_hlsl.py) — so the two HLSL
+	// copies and the hand-kept GLSL one (gi_refl.comp, Vulkan's SW and HW kernel) must all carry the same text.
 	using namespace shaderdrift;
 	const fs::path root = findRepoRoot();
 	if (root.empty())
@@ -5027,15 +5016,12 @@ TEST_CASE("GI reflections: D3D12/Vulkan read a landscape's RVT pages too (Thema 
 	const fs::path shared = root / "src" / "HE_Rendering" / "src" / "Backends" / "D3D_Shared" / "HlslSources.h";
 	const fs::path hwHlsl = root / "src" / "HE_Rendering" / "shaders" / "gi_refl_hw.hlsl";
 	const fs::path glRefl   = root / "src" / "HE_Rendering" / "shaders" / "gi_refl.comp";
-	const fs::path glReflHw = root / "src" / "HE_Rendering" / "shaders" / "gi_refl_hw.comp";
 	const std::string hlsl   = stripLineComments(readFile(shared));
 	const std::string hlslHw = stripLineComments(readFile(hwHlsl));
 	const std::string gl1    = stripLineComments(readFile(glRefl));
-	const std::string gl2    = stripLineComments(readFile(glReflHw));
 	REQUIRE(!hlsl.empty());
 	REQUIRE(!hlslHw.empty());
 	REQUIRE(!gl1.empty());
-	REQUIRE(!gl2.empty());
 	auto count = [](const std::string& s, const std::string& needle) {
 		size_t n = 0;
 		for (size_t at = s.find(needle); at != std::string::npos; at = s.find(needle, at + 1)) ++n;
@@ -5047,29 +5033,24 @@ TEST_CASE("GI reflections: D3D12/Vulkan read a landscape's RVT pages too (Thema 
 	CHECK(count(hlsl,   "bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)") == 1);
 	CHECK(count(hlslHw, "bool giRvtAlbedo(GiLand L, int li, float3 hitPos, float footprint, out float3 albedoOut)") == 1);
 	CHECK(count(gl1, "bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)") == 1);
-	CHECK(count(gl2, "bool giRvtAlbedo(int li, vec3 hitPos, float footprint, out vec3 albedoOut)") == 1);
 	// The call site's footprint: uRays.w (radians per screen pixel, the real output height/FOV) replaces Metal's
 	// P.rvt.x; giRvtStretch and the roughness^2 lobe widening are ported verbatim.
 	CHECK(count(hlsl,   "* uRays.w * giRvtStretch(Rs, hitN)\n                                + dist * rough * rough;") == 1);
 	CHECK(count(hlslHw, "* uRays.w * giRvtStretch(Rs, hitN)\n                                + dist * rough * rough;") == 1);
 	CHECK(count(gl1, "* uRays.w * giRvtStretch(Rs, hitN)\n                            + dist * rough * rough;") == 1);
-	CHECK(count(gl2, "* uRays.w * giRvtStretch(Rs, hitN)\n                            + dist * rough * rough;") == 1);
 	// rvtB.y = border + 256 * volume id (fmod/mod), the same page-border/volume-id packing as Metal and RvtLookup.h.
 	for (const std::string& s : { hlsl, hlslHw })
 		CHECK(count(s, "bd = fmod(L.rvtB.y, 256.0);") == 1);
-	for (const std::string& s : { gl1, gl2 })
-		CHECK(count(s, "bd = mod(rvtB.y, 256.0);") == 1);
+	CHECK(count(gl1, "bd = mod(rvtB.y, 256.0);") == 1);
 	// GILand/GiLand grew by rvtA/rvtB (192 -> 224 bytes) in every copy (the host mirrors assert the same).
 	CHECK(count(hlsl,   "float4 rvtA; float4 rvtB; };") == 1);
 	CHECK(count(hlslHw, "float4 rvtA; float4 rvtB; };") == 1);
 	CHECK(count(gl1, "vec4 rvtA; vec4 rvtB; };") == 1);
-	CHECK(count(gl2, "vec4 rvtA; vec4 rvtB; };") == 1);
-	// The call site itself, in all four kernel copies (shared SW HLSL feeds D3D11 and D3D12, hw HLSL is D3D12's
-	// DXR path, the two GLSL files are Vulkan's SW/HW pair): a hit takes the RVT colour before the paint/auto means.
+	// The call site itself, in every kernel copy (shared SW HLSL feeds D3D11 and D3D12, hw HLSL is D3D12's
+	// DXR path, the GLSL file is Vulkan's): a hit takes the RVT colour before the paint/auto means.
 	for (const std::string& s : { hlsl, hlslHw })
 		CHECK(count(s, "if (giRvtAlbedo(L, li, hitPos, footprint, rvtAlbedo))\n                    albedo = rvtAlbedo;") == 1);
-	for (const std::string& s : { gl1, gl2 })
-		CHECK(count(s, "if (giRvtAlbedo(li, hitPos, footprint, rvtAlbedo))\n                albedo = rvtAlbedo;") == 1);
+	CHECK(count(gl1, "if (giRvtAlbedo(li, hitPos, footprint, rvtAlbedo))\n                albedo = rvtAlbedo;") == 1);
 }
 
 TEST_CASE("Underwater fog: the Vulkan shader carries the shared surface text")
