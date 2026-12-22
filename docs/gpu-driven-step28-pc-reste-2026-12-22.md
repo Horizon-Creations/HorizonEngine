@@ -101,12 +101,13 @@ already fixed by `72bfca058` (1.5x). No code change.
   frames; fails in 38 frames when the old place is not marked), `raw-gpu-driven-step20/{ab,perf}.py` (`HE_AB_OUT`).
 - **Verified:** the table and the Mac section above; on the rebuilt branch `test_shadow_cache` 13/13 (393),
   `test_extract_delta` 2/2, `test_cluster_build` 15/15, `test_gpu_scene` 12/12 (Mac, Release).
-- **Not verified:** the "Open on Windows" list; Debug builds; CI of `35c7b73dd` (not waited for); the full Mac suite
-  (stopped after 30 min, idle in a polling loop of `test_landscape_world_ui.cpp`, which this branch does not change;
-  likely macOS sleep coalescing).
-- **Pending:** the Mac/GL/Vulkan per-frame walk over all objects in each backend's cache update (2.1 ms on Metal).
+- **CI of `35c7b73dd`** (run 50948076110): green on all four jobs; all tests pass on Windows (430) and macOS (428).
+  The D3D11 side branch (run 50948161957) builds and tests green on Windows; its macOS job was cancelled.
+- **Not verified:** the "Open on Windows" list; Debug builds; a full local Mac suite run (stopped after 30 min, idle in
+  a polling loop of `test_landscape_world_ui.cpp`, which this branch does not change; likely macOS sleep coalescing).
+- **Pending:** the per-frame walk over all objects in the Metal/GL/Vulkan cache update (2.1 ms scope on Metal).
 - **Decisions taken:** D3D11 rects stay off the topic branch until seen (an earlier rect attempt gave wrong pictures);
-  no runtime cache switch: once tracking costs nothing there is nothing to switch for.
+  no runtime cache switch: on the PC the tracking now costs next to nothing, so the loss was fixed instead.
 - **Traps:** NN-WS03's worktree still holds an unpushed `6708a900a` and uncommitted edits: take origin, do not push that.
   Its raw series and the old picture runs are in `F:\hw384s28`. On the Mac `timeOfDay` moves the sun only with
   `dayNightCycle` on; at noon the cube scene shows almost no cast shadow and every picture check passes by itself.
