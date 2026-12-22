@@ -617,12 +617,12 @@ TEST_CASE("state machine: a crossfade mixes both playheads' deltas")
     const HE::UUID fastId = cm.registerAnimationClip(makeWalkClip(1.0f, 6.0f));
 
     HE::AnimatorStateMachineGraph g;
-    HE::AnimationState walk; walk.name = "Walk"; walk.clipId = slowId; walk.looping = true;
-    HE::AnimationState run;  run.name  = "Run";  run.clipId  = fastId; run.looping  = true;
+    HE::AnimationState walk; walk.id = 1; walk.name = "Walk"; walk.clipId = slowId; walk.looping = true;
+    HE::AnimationState run;  run.id  = 2; run.name  = "Run";  run.clipId  = fastId; run.looping  = true;
     g.states = { walk, run };
     g.startState = "Walk";
     HE::AnimationTransition tr;
-    tr.fromState = "Walk"; tr.toState = "Run";
+    tr.fromStateId = 1; tr.toStateId = 2;
     tr.conditions = { { "speed", HE::TransitionOp::Greater, 0.5f } };
     tr.duration  = 1.0f;
     g.transitions = { tr };

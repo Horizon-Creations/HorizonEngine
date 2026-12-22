@@ -10138,17 +10138,14 @@ namespace
 	  "loud rather than leaving you to guess. Right-click takes it off again.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/From", "From State",
-	  "The state this transition leaves, written as that state's name. Names, not "
-	  "ids, are how a transition points at its endpoints, so a name matching no "
-	  "state means the transition is never considered and no link is drawn for it "
-	  "on the canvas. Renaming a state in the canvas rewrites this field for you.",
+	  "The state this transition leaves. It stays connected when that state is "
+	  "renamed. With no state picked the transition is never considered and no "
+	  "link is drawn for it on the canvas.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/To", "To State",
-	  "The state this transition enters, written as that state's name. A name "
-	  "that matches no state still lets the transition fire: the crossfade blends "
-	  "towards an empty pose, logs one error saying so, and leaves the machine "
-	  "sitting in a state that does not exist — at which point the character "
-	  "stops animating altogether.",
+	  "The state this transition enters. It stays connected when that state is "
+	  "renamed. With no state picked the transition never fires, even when its "
+	  "conditions hold.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/Op", "Comparison",
 	  "How the parameter is held against the threshold: greater than, less than, "
@@ -10178,7 +10175,7 @@ namespace
 	  "machine considers no further transition.",
 	  "", "systems#animation" },
 	{ "State Machine Transitions/+ Transition", "Add Transition",
-	  "Appends an empty transition to the list. It stays inert until you name a "
+	  "Appends an empty transition to the list. It stays inert until you pick a "
 	  "state at each end and give it a parameter to watch — a row with no "
 	  "parameter never fires. Dragging from one state's Out pin to another's In "
 	  "pin on the canvas produces the same row with both ends already filled in.",

@@ -5,9 +5,8 @@
 // it has no links at all).
 //
 // HE::AnimatorStateMachineGraph deliberately does NOT use any of this: it stores
-// no `nextId`, allocates no link ids, and its transitions reference states BY
-// NAME rather than by id (see AnimatorStateMachineGraph.h). There is nothing of
-// this file it could share without first migrating that format.
+// no `nextId`, and its transitions are not links between pins — they have no id,
+// no pin indices, and carry conditions (see AnimatorStateMachineGraph.h).
 //
 // ── WHY connect() IS NOT HERE ────────────────────────────────────────────────
 // The three link graphs agree exactly on find / add / remove-with-links, and on

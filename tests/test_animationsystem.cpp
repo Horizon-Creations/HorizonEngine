@@ -628,7 +628,7 @@ static AnimatorStateMachineComponent makeSimpleSM(
     HE::AnimatorStateMachineGraph g;
     g.states.push_back({ 1, "Idle", clipIdA, HE::UUID{}, true, 0.0f, 0.0f });
     g.states.push_back({ 2, "Walk", clipIdB, HE::UUID{}, true, 0.0f, 0.0f });
-    g.transitions.push_back({ "Idle", "Walk",
+    g.transitions.push_back({ 1, 2,
                                { { "speed", HE::TransitionOp::Greater, 0.5f } },
                                transitionDuration });
     g.startState = "Idle";
@@ -1695,11 +1695,13 @@ namespace
 
 HE::AnimationCondition on(const char* p) { return { p, HE::TransitionOp::Greater, 0.5f }; }
 
+// Between Machine's states: "A", "B", "C" have the ids 1, 2, 3; "" = none.
 HE::AnimationTransition link(const char* from, const char* to,
                              std::vector<HE::AnimationCondition> conditions, float duration = 1.0f)
 {
+    const auto id = [](const char* name) { return *name ? *name - 'A' + 1 : 0; };
     HE::AnimationTransition t;
-    t.fromState = from; t.toState = to; t.duration = duration;
+    t.fromStateId = id(from); t.toStateId = id(to); t.duration = duration;
     t.conditions = std::move(conditions);
     return t;
 }

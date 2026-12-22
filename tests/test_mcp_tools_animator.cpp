@@ -206,12 +206,13 @@ TEST_CASE("animator_info lists the project's machines and reads one")
 	CHECK(one.content["startStateExplicit"] == false);
 }
 
-// ─── The rename fix-up ───────────────────────────────────────────────────────
+// ─── Renaming ────────────────────────────────────────────────────────────────
 
-TEST_CASE("animator_state_set renames a state and takes its transitions with it")
+TEST_CASE("animator_state_set renames a state and its transitions stay connected")
 {
 	Fixture f("rename");
 	const std::string p = f.twoStates();
+	const HE::AnimationTransition before = f.graphOnDisk(p).transitions.at(0);
 	REQUIRE(!f.call("animator_state_set",
 	                json{ { "path", p }, { "name", "Idle" }, { "start", true } }).isError);
 
@@ -219,20 +220,26 @@ TEST_CASE("animator_state_set renames a state and takes its transitions with it"
 	                            json{ { "path", p }, { "name", "Idle" }, { "newName", "Stand" } });
 	REQUIRE_MESSAGE(!r.isError, codeOf(r));
 	CHECK(r.content["renamedFrom"] == "Idle");
-	CHECK(r.content["retargetedEndpoints"] == 1);
 
-	// The claim, asked of the FILE: the transition still connects two states that
-	// exist, and the start state moved with the name.
+	// The claim, asked of the FILE: the transition still connects the same two
+	// states, and the start state moved with the name.
 	const HE::AnimatorStateMachineGraph g = f.graphOnDisk(p);
 	REQUIRE(g.transitions.size() == 1);
-	CHECK(g.transitions[0].fromState == "Stand");
-	CHECK(g.transitions[0].toState == "Run");
+	CHECK(g.transitions[0].fromStateId == before.fromStateId);
+	CHECK(g.transitions[0].toStateId == before.toStateId);
 	CHECK(g.startState == "Stand");
-	// …and the state kept its identity rather than being replaced.
 	REQUIRE(g.states.size() == 2);
+	CHECK(g.states[0].id == before.fromStateId);
+	CHECK(g.states[0].name == "Stand");
+	// …and the tools show and address it by the new name.
+	const ToolResult info = f.call("animator_info", json{ { "path", p } });
+	REQUIRE_MESSAGE(!info.isError, codeOf(info));
+	CHECK(info.content["transitions"][0]["from"] == "Stand");
+	CHECK(info.content["transitions"][0]["to"] == "Run");
+	CHECK_FALSE(info.content["transitions"][0].contains("danglingEndpoint"));
 
-	// A rename onto a name that is taken is refused: two states with one name
-	// make every transition naming it ambiguous.
+	// A rename onto a name that is taken is refused: nothing could tell the two
+	// states apart by name.
 	const ToolResult clash = f.call("animator_state_set",
 	                                json{ { "path", p }, { "name", "Run" }, { "newName", "Stand" } });
 	CHECK(clash.isError);

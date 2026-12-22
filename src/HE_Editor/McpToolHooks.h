@@ -920,8 +920,8 @@ void registerParticleTools(McpToolRegistry& registry, ContentManager& content,
 // it was "where does a value really live", for input "the loader stays silent",
 // for types "the registry is the truth, not the file". For a state machine it is
 // WHAT HAPPENS TO A TRANSITION WHEN THE PARAMETER IT NAMES GOES AWAY — a
-// transition names its parameter by name, and its two endpoint STATES by name
-// too, and nothing in the format ties either back.
+// transition names its parameter by name, and nothing in the format ties that
+// back. (Its two endpoint states it holds by id.)
 //
 // The answer, read out of AnimationStateMachineSystem::evalTransition: a
 // transition whose parameter is not in the live map returns false, every frame,
@@ -932,19 +932,17 @@ void registerParticleTools(McpToolRegistry& registry, ContentManager& content,
 //     script may well be writing that parameter at runtime without it ever being
 //     declared as a default — the map is open. What is refused is doing it by
 //     accident.
-//   • `animator_state_set` can RENAME, and does the fix-up the panel does by
-//     hand (AnimatorStateMachineEditorPanel's name field): every transition
-//     endpoint and `startState` that named the old name is rewritten. A rename
-//     that skipped it would leave dangling endpoints, which the system skips as
-//     silently as the missing parameter.
+//   • `animator_state_set` can RENAME. Transitions hold state ids and stay
+//     connected by themselves; `startState` is a name and is rewritten, as the
+//     panel's name field does.
 //   • `animator_state_remove` drops the transitions that touch the state and
 //     clears `startState` if it pointed there — the same cascade the panel's
 //     node deletion performs.
 //
 // ── Why a transition is addressed by a TRIPLE ────────────────────────────────
-// A transition has no id (AnimatorStateMachineGraph.h says so, and says why it
-// is not fixed yet). Collaboration keys one by hashing from/to/param, so these
-// tools address one the same way: the (from, to, param) triple. A matching
+// A transition has no id of its own. Collaboration keys one by hashing
+// from/to/param, so these tools address one the same way: the (from, to, param)
+// triple, with the states given by their current names. A matching
 // triple is updated in place, anything else is appended — which is also what
 // makes two transitions between the same pair of states on DIFFERENT parameters
 // addressable at all.

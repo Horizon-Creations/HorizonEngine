@@ -1,4 +1,5 @@
 #include "AnimatorStateMachine/AnimatorStateMachineGraph.h"
+#include <algorithm>
 #include <cstdint>
 
 #include <GraphCommon/GraphJson.h>
@@ -43,7 +44,7 @@ nlohmann::json transitionToJsonObj(const AnimationTransition& t)
     for (const AnimationCondition& c : t.conditions)
         conditions.push_back({ { "param", c.paramName }, { "op", static_cast<int>(c.op) },
                                { "threshold", c.threshold } });
-    return { { "fromState", t.fromState }, { "toState", t.toState },
+    return { { "fromStateId", t.fromStateId }, { "toStateId", t.toStateId },
              { "conditions", std::move(conditions) }, { "duration", t.duration },
              { "fromAnyState", t.fromAnyState }, { "hasExitTime", t.hasExitTime },
              { "exitTime", t.exitTime }, { "interruption", static_cast<int>(t.interruption) } };
@@ -59,11 +60,23 @@ AnimationCondition conditionFromJsonObj(const nlohmann::json& cj, const char* pa
     return c;
 }
 
-void transitionFromJsonObj(const nlohmann::json& tj, AnimationTransition& t)
+int endpointFromJsonObj(const nlohmann::json& tj, const char* idKey, const char* nameKey,
+                        const std::vector<AnimationState>& states)
 {
-    t.fromState = tj.value("fromState", std::string());
-    t.toState   = tj.value("toState",   std::string());
-    t.duration  = tj.value("duration",  0.2f);
+    if (auto id = tj.find(idKey); id != tj.end()) return id->get<int>();
+    // Saved before ids: the state's name.
+    if (auto n = tj.find(nameKey); n != tj.end() && n->is_string())
+        for (const AnimationState& s : states)
+            if (s.name == n->get_ref<const std::string&>()) return s.id;
+    return 0;
+}
+
+void transitionFromJsonObj(const nlohmann::json& tj, const std::vector<AnimationState>& states,
+                           AnimationTransition& t)
+{
+    t.fromStateId = endpointFromJsonObj(tj, "fromStateId", "fromState", states);
+    t.toStateId   = endpointFromJsonObj(tj, "toStateId",   "toState",   states);
+    t.duration    = tj.value("duration", 0.2f);
     // Absent = what a transition did before these existed.
     t.fromAnyState = tj.value("fromAnyState", false);
     t.hasExitTime  = tj.value("hasExitTime", false);
@@ -121,11 +134,16 @@ bool animatorStateMachineFromJson(const std::string& json, AnimatorStateMachineG
         stateFromJsonObj(sj, s);
         g.states.push_back(std::move(s));
     }
+    // Before the transitions, which refer to states by id.
+    int maxId = 0;
+    for (const AnimationState& s : g.states) maxId = std::max(maxId, s.id);
+    for (AnimationState& s : g.states)
+        if (s.id == 0) s.id = ++maxId;
 
     for (const auto& tj : j.value("transitions", nlohmann::json::array()))
     {
         AnimationTransition t;
-        transitionFromJsonObj(tj, t);
+        transitionFromJsonObj(tj, g.states, t);
         g.transitions.push_back(std::move(t));
     }
 
@@ -159,11 +177,12 @@ bool animationStateFromJson(const std::string& json, AnimationState& out)
     return true;
 }
 
-bool animationTransitionFromJson(const std::string& json, AnimationTransition& out)
+bool animationTransitionFromJson(const std::string& json, const std::vector<AnimationState>& states,
+                                 AnimationTransition& out)
 {
     nlohmann::json j;
     if (!HE::graph::parseGraphObject(json, j)) return false;
-    transitionFromJsonObj(j, out);
+    transitionFromJsonObj(j, states, out);
     return true;
 }
 

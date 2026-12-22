@@ -255,15 +255,23 @@ TEST_CASE("DocSync: animator states and transitions round-trip")
     DS::seed(*docB, mirrorB, DS::Scope::Primary);
 
     HE::AnimationTransition t;
-    t.fromState = "Idle"; t.toState = "Run";
+    t.fromStateId = 1; t.toStateId = 2;
     t.conditions = { { "speed", HE::TransitionOp::Greater, 0.3f } };
     a.transitions.push_back(t);
     a.states[1].x = 220.0f;
 
-    const std::vector<Delta> ds = diff(*docA, mirrorA);
+    std::vector<Delta> ds = diff(*docA, mirrorA);
     CHECK(countOf(ds, DS::Kind::Link, kUpsert) == 1);
     CHECK(countOf(ds, DS::Kind::Node, kUpsert) == 1);   // only the moved state
 
+    CHECK(DS::applyDeltas(*docB, mirrorB, DS::Scope::Primary, ds));
+    CHECK(HE::animatorStateMachineToJson(b) == HE::animatorStateMachineToJson(a));
+
+    // A rename is the state alone: the transition keeps its key and its content.
+    a.states[1].name = "Sprint";
+    ds = diff(*docA, mirrorA);
+    REQUIRE(ds.size() == 1);
+    CHECK(countOf(ds, DS::Kind::Node, kUpsert) == 1);
     CHECK(DS::applyDeltas(*docB, mirrorB, DS::Scope::Primary, ds));
     CHECK(HE::animatorStateMachineToJson(b) == HE::animatorStateMachineToJson(a));
 }

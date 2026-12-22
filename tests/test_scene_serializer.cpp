@@ -397,8 +397,8 @@ TEST_CASE("SceneSerializer stages a legacy inline state machine (pre-asset forma
 		CHECK(lsm.legacy.states[4].y == doctest::Approx(150.0f));
 
 		REQUIRE(lsm.legacy.transitions.size() == 1);
-		CHECK(lsm.legacy.transitions[0].fromState == "Idle");
-		CHECK(lsm.legacy.transitions[0].toState   == "Walk");
+		CHECK(lsm.legacy.transitions[0].fromStateId == lsm.legacy.states[0].id); // Idle
+		CHECK(lsm.legacy.transitions[0].toStateId   == lsm.legacy.states[1].id); // Walk
 		REQUIRE(lsm.legacy.transitions[0].conditions.size() == 1);
 		CHECK(lsm.legacy.transitions[0].conditions[0].paramName == "speed");
 		CHECK(lsm.legacy.transitions[0].conditions[0].op == HE::TransitionOp::Greater);

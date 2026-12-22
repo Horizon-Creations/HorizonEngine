@@ -48,6 +48,8 @@ struct Rig
     void set(const char* name, float v) { sm().params[name] = v; }
 };
 
+constexpr int A = 1, B = 2, C = 3;
+
 // States A, B, C (A is the start) with instant transitions, so one tick is one hop.
 AnimatorStateMachineGraph threeStates(std::vector<AnimationTransition> transitions)
 {
@@ -100,7 +102,7 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
     g.states = { idle, walk };
 
     AnimationTransition t;
-    t.fromState = "Idle"; t.toState = "Walk"; t.duration = 0.25f;
+    t.fromStateId = 1; t.toStateId = 2; t.duration = 0.25f;
     t.conditions = { { "speed", TransitionOp::Greater, 0.1f },
                      { "gait",  TransitionOp::NotEqual, 2.0f },
                      { "jump",  TransitionOp::IsSet } };
@@ -126,9 +128,9 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
     CHECK(parsed.states[1].x == doctest::Approx(210.0f));
 
     REQUIRE(parsed.transitions.size() == 1);
-    CHECK(parsed.transitions[0].fromState == "Idle");
-    CHECK(parsed.transitions[0].toState   == "Walk");
-    CHECK(parsed.transitions[0].duration  == doctest::Approx(0.25f));
+    CHECK(parsed.transitions[0].fromStateId == 1);
+    CHECK(parsed.transitions[0].toStateId   == 2);
+    CHECK(parsed.transitions[0].duration    == doctest::Approx(0.25f));
     const auto& cs = parsed.transitions[0].conditions;
     REQUIRE(cs.size() == 3);
     CHECK(cs[0].paramName == "speed");
@@ -145,7 +147,7 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
 
     // The single-item form collaboration sends is the same one.
     AnimationTransition item;
-    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), item));
+    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), {}, item));
     CHECK(animationTransitionToJson(item) == animationTransitionToJson(t));
     CHECK(item.conditions.size() == 3);
 }
@@ -153,23 +155,23 @@ TEST_CASE("animatorStateMachineToJson/FromJson round-trips states, transitions, 
 TEST_CASE("Any State, exit time and interruption round-trip; unknown interruption reads None")
 {
     AnimationTransition t;
-    t.toState = "Hit"; t.fromAnyState = true; t.hasExitTime = true; t.exitTime = 2.5f;
+    t.toStateId = 2; t.fromAnyState = true; t.hasExitTime = true; t.exitTime = 2.5f;
     t.interruption = TransitionInterruption::Next;
 
     AnimationTransition back;
-    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), back));
+    REQUIRE(animationTransitionFromJson(animationTransitionToJson(t), {}, back));
     CHECK(back.fromAnyState);
     CHECK(back.hasExitTime);
     CHECK(back.exitTime == 2.5f);
     CHECK(back.interruption == TransitionInterruption::Next);
 
     // A transition saved before these keys: everything as it behaved then.
-    REQUIRE(animationTransitionFromJson(R"({"fromState":"A","toState":"B","duration":0.2})", back));
+    REQUIRE(animationTransitionFromJson(R"({"fromState":"A","toState":"B","duration":0.2})", {}, back));
     CHECK_FALSE(back.fromAnyState);
     CHECK_FALSE(back.hasExitTime);
     CHECK(back.interruption == TransitionInterruption::None);
 
-    REQUIRE(animationTransitionFromJson(R"({"interruption":7})", back));
+    REQUIRE(animationTransitionFromJson(R"({"interruption":7})", {}, back));
     CHECK(back.interruption == TransitionInterruption::None);
 }
 
@@ -260,7 +262,7 @@ TEST_CASE("ContentManager getAnimatorStateMachineMutable allows in-place edits")
 
 TEST_CASE("animatorStateMachineFromJson loads a hand-written OLD-format document")
 {
-    // Byte-for-byte the shape the shipped editor writes: compact dump, states
+    // Byte-for-byte the shape earlier editors wrote: compact dump, states
     // with id/name/clipId{hi,lo}/looping/x/y, transitions referencing states BY
     // NAME, defaultParams as a plain object. Kept as a literal so a refactor of
     // the writer can never quietly redefine what "loadable" means.
@@ -285,8 +287,8 @@ TEST_CASE("animatorStateMachineFromJson loads a hand-written OLD-format document
     CHECK(g.states[1].name == "Run");
     CHECK_FALSE(g.states[1].looping);
     REQUIRE(g.transitions.size() == 1);
-    CHECK(g.transitions[0].fromState == "Idle");
-    CHECK(g.transitions[0].toState == "Run");
+    CHECK(g.transitions[0].fromStateId == 1);
+    CHECK(g.transitions[0].toStateId == 2);
     REQUIRE(g.transitions[0].conditions.size() == 1);
     CHECK(g.transitions[0].conditions[0].paramName == "Speed");
     CHECK(g.transitions[0].conditions[0].op == TransitionOp::Greater);
@@ -307,6 +309,65 @@ TEST_CASE("animatorStateMachineFromJson loads a hand-written OLD-format document
     rig.tick();
     CHECK(rig.sm().inTransition);
     CHECK(rig.sm().transitionTarget == "Run");
+}
+
+TEST_CASE("animatorStateMachineFromJson resolves names when states have no id, and keeps ids it finds")
+{
+    // The middle state has an id; the others get the next free ones.
+    AnimatorStateMachineGraph g;
+    REQUIRE(animatorStateMachineFromJson(
+        R"({"startState":"A","states":[{"name":"A"},{"id":7,"name":"B"},{"name":"C"}],"transitions":[)"
+        R"({"fromState":"A","toState":"C","paramName":"go","op":0,"threshold":0.5,"duration":0.0},)"
+        R"({"fromState":"A","toState":"Gone","paramName":"go","op":0,"threshold":0.5,"duration":0.2}],)"
+        R"("defaultParams":{"go":0.0}})", g));
+    REQUIRE(g.states.size() == 3);
+    CHECK(g.states[0].id == 8);
+    CHECK(g.states[1].id == 7);
+    CHECK(g.states[2].id == 9);
+    REQUIRE(g.transitions.size() == 2);
+    CHECK(g.transitions[0].fromStateId == 8);
+    CHECK(g.transitions[0].toStateId == 9);
+    CHECK(g.transitions[1].fromStateId == 8);
+    CHECK(g.transitions[1].toStateId == 0); // kept, dangling
+
+    // Written with ids only, and it runs.
+    const std::string now = animatorStateMachineToJson(g);
+    CHECK(now.find("\"fromState\"") == std::string::npos);
+    Rig rig(now);
+    rig.set("go", 1.0f);
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "C");
+}
+
+TEST_CASE("animatorStateMachineFromJson reads transitions that carry ids and no names")
+{
+    AnimatorStateMachineGraph g;
+    REQUIRE(animatorStateMachineFromJson(
+        R"({"states":[{"id":4,"name":"A"},{"id":2,"name":"B"}],)"
+        R"("transitions":[{"fromStateId":4,"toStateId":2,"conditions":[],"duration":0.2}]})", g));
+    REQUIRE(g.transitions.size() == 1);
+    CHECK(g.transitions[0].fromStateId == 4);
+    CHECK(g.transitions[0].toStateId == 2);
+}
+
+TEST_CASE("renaming both states of a transition leaves it connected")
+{
+    AnimatorStateMachineGraph g = threeStates({ { A, B, { kFast } } });
+    g.states[0].name = "Stand";
+    g.states[1].name = "Sprint";
+    g.startState     = "Stand";
+    Rig rig(animatorStateMachineToJson(g));
+    rig.set("speed", 1.0f);
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "Sprint");
+}
+
+TEST_CASE("a transition into a state that does not exist is never taken")
+{
+    Rig rig(animatorStateMachineToJson(threeStates({ { A, 99, { kJump } }, { A, C, { kJump } } })));
+    rig.set("jump", 1.0f);
+    rig.tick();
+    CHECK(rig.sm().currentStateName == "C"); // the next one that holds
 }
 
 TEST_CASE("animatorStateMachineFromJson reads every in-range TransitionOp")
@@ -349,8 +410,8 @@ TEST_CASE("animatorStateMachineFromJson clamps an OUT-OF-RANGE TransitionOp")
 
 TEST_CASE("a trigger fires exactly once")
 {
-    Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", { kJump } },
-                                                     { "B", "C", { kJump } } })));
+    Rig rig(animatorStateMachineToJson(threeStates({ { A, B, { kJump } },
+                                                     { B, C, { kJump } } })));
     // Through the registry, the way a script or a graph sets it.
     impl::Ctx ctx{ &rig.world, nullptr, &rig.cm };
     impl::find("Animation.Animator.setTrigger")->invoke(ctx,
@@ -369,8 +430,8 @@ TEST_CASE("a trigger a transition did not take stays set")
 {
     SUBCASE("another transition wins")
     {
-        Rig rig(animatorStateMachineToJson(threeStates({ { "A", "C", { kFast } },
-                                                         { "A", "B", { kJump } } })));
+        Rig rig(animatorStateMachineToJson(threeStates({ { A, C, { kFast } },
+                                                         { A, B, { kJump } } })));
         rig.set("speed", 1.0f);
         rig.set("jump", 1.0f);
         rig.tick();
@@ -379,7 +440,7 @@ TEST_CASE("a trigger a transition did not take stays set")
     }
     SUBCASE("blocked by a second condition, which is also the AND")
     {
-        Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", { kJump, kFast } } })));
+        Rig rig(animatorStateMachineToJson(threeStates({ { A, B, { kJump, kFast } } })));
         rig.set("jump", 1.0f);
         rig.tick();
         CHECK(rig.sm().currentStateName == "A");
@@ -398,7 +459,7 @@ TEST_CASE("a trigger a transition did not take stays set")
     }
     SUBCASE("set while a crossfade is running")
     {
-        AnimatorStateMachineGraph g = threeStates({ { "A", "B", { kFast } }, { "B", "C", { kJump } } });
+        AnimatorStateMachineGraph g = threeStates({ { A, B, { kFast } }, { B, C, { kJump } } });
         g.transitions[0].duration = 0.1f;
         Rig rig(animatorStateMachineToJson(g));
         rig.set("speed", 1.0f);
@@ -415,7 +476,7 @@ TEST_CASE("a trigger a transition did not take stays set")
 
 TEST_CASE("a transition with no conditions never fires, setBool and setInt write 0/1 and whole numbers")
 {
-    Rig rig(animatorStateMachineToJson(threeStates({ { "A", "B", {} } })));
+    Rig rig(animatorStateMachineToJson(threeStates({ { A, B, {} } })));
     rig.tick();
     CHECK(rig.sm().currentStateName == "A");
 

@@ -72,10 +72,10 @@ enum class Scope : std::uint8_t { Primary = 0, LogicGraph = 1 };
 // by their endpoints. This folds those into the 64-bit item id the wire uses.
 // Stable under node reordering, because it is built from the ids, not indices.
 std::int64_t linkKey(int srcNode, int srcPin, int dstNode, int dstPin);
-// Animator transitions name their endpoints by state NAME (see the wart note in
-// AnimatorStateMachineGraph.h), so theirs is a hash of from/to/param instead.
-std::int64_t transitionKey(const std::string& from, const std::string& to,
-                           const std::string& param);
+// Two states can be connected twice, on different parameters, so an animator
+// transition's key is a hash of both state ids and the parameter. Built from the
+// ids, not the names: renaming a state changes no key.
+std::int64_t transitionKey(int fromStateId, int toStateId, const std::string& param);
 
 // ── Document adapter ────────────────────────────────────────────────────────
 // The one thing a document type has to provide. Everything else — diffing,

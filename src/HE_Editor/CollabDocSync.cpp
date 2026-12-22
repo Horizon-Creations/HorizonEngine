@@ -81,13 +81,9 @@ std::int64_t linkKey(int srcNode, int srcPin, int dstNode, int dstPin)
                                      (pack(dstNode) << 16) |  pack(dstPin));
 }
 
-std::int64_t transitionKey(const std::string& from, const std::string& to,
-                           const std::string& param)
+std::int64_t transitionKey(int fromStateId, int toStateId, const std::string& param)
 {
-    // Animator transitions name their endpoints by state NAME and have no id of
-    // their own (the wart documented in AnimatorStateMachineGraph.h), so their
-    // identity is the triple that makes them distinct in the editor.
-    return hashOf(from + '\x1f' + to + '\x1f' + param);
+    return hashOf(std::to_string(fromStateId) + '\x1f' + std::to_string(toStateId) + '\x1f' + param);
 }
 
 // ─── Diff / apply ────────────────────────────────────────────────────────────
@@ -773,7 +769,7 @@ public:
         if (kind == Kind::Link)
         {
             HE::AnimationTransition t;
-            if (!HE::animationTransitionFromJson(json, t)) return false;
+            if (!HE::animationTransitionFromJson(json, m_g.states, t)) return false;
             const auto it = std::find_if(m_g.transitions.begin(), m_g.transitions.end(),
                 [id](const HE::AnimationTransition& o) { return keyOf(o) == id; });
             if (it != m_g.transitions.end()) *it = std::move(t);
@@ -816,7 +812,7 @@ private:
     // transition had only the one.
     static std::int64_t keyOf(const HE::AnimationTransition& t)
     {
-        return transitionKey(t.fromState, t.toState,
+        return transitionKey(t.fromStateId, t.toStateId,
                              t.conditions.empty() ? std::string() : t.conditions.front().paramName);
     }
 

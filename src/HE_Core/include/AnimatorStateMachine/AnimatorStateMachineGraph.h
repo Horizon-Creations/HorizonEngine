@@ -63,7 +63,7 @@ constexpr TransitionOp transitionOpFromInt(int v)
 
 struct AnimationState
 {
-    int         id = 0; // stable id for the GraphEditor canvas (0 = unassigned)
+    int         id = 0; // stable, what transitions and the canvas refer to (0 = unassigned)
     std::string name;
     HE::UUID    clipId;
     // A 1D/2D blend space instead of a single clip (HE::BlendSpace). A SET
@@ -75,13 +75,6 @@ struct AnimationState
     float       x = 0.0f, y = 0.0f; // persisted canvas position
 };
 
-// KNOWN WART (deliberately not fixed here): a transition names its endpoints BY
-// STATE NAME, not by AnimationState::id. Renaming a state therefore has to
-// rewrite every transition that mentions it — a fix-up the EDITOR PANEL owns
-// (AnimatorStateMachineEditorPanel), so anything that forgets it silently breaks
-// the machine. Migrating to ids is the right fix, but it changes the on-disk
-// format (a loader accepting both forms, plus the panel switching to ids), and
-// the panel is where most of that work lands — too wide to do as a drive-by.
 struct AnimationCondition
 {
     std::string  paramName;
@@ -104,13 +97,16 @@ constexpr TransitionInterruption interruptionFromInt(int v)
 // the state's own, each in array order.
 struct AnimationTransition
 {
-    std::string  fromState;
-    std::string  toState;
+    // AnimationState::id of both ends, so renaming a state touches no transition.
+    // An id no state has (0 = never set) leaves the transition dangling: it is
+    // kept, and never taken.
+    int          fromStateId = 0;
+    int          toStateId   = 0;
     // ALL have to hold. An empty list never fires, unless hasExitTime is set.
     std::vector<AnimationCondition> conditions;
     float        duration = 0.2f; // crossfade length, seconds
-    // Starts from every state; fromState is not read. A flag and not an empty
-    // fromState: renaming a state to "" must not turn its exits into these.
+    // Starts from every state; fromStateId is not read. A flag and not a 0 there:
+    // that is what a new transition has before its source is picked.
     bool         fromAnyState = false;
     // The conditions count only once the source state has played this far, in
     // laps of it: below 1 in every lap, from 1 on once reached and from then on.
@@ -132,12 +128,21 @@ struct HE_API AnimatorStateMachineGraph
     std::string startState;
 };
 
+// The state with this id, or nullptr.
+inline const AnimationState* findStateById(const AnimatorStateMachineGraph& g, int id)
+{
+    for (const auto& s : g.states) if (s.id == id) return &s;
+    return nullptr;
+}
+inline AnimationState* findStateById(AnimatorStateMachineGraph& g, int id)
+{
+    for (auto& s : g.states) if (s.id == id) return &s;
+    return nullptr;
+}
+
 HE_API std::string animatorStateMachineToJson(const AnimatorStateMachineGraph& g);
-// A saved state entirely missing "id" means the WHOLE array predates ids/x/y
-// (see AnimatorStateMachineEditorPanel) — the caller decides what to do about
-// that (SceneSerializer's old inline-component format already had this same
-// migration need and knows how to grid-auto-layout; this parser itself just
-// reports whatever it finds, id 0 included).
+// A state saved without an id gets the next free one, in array order: the same
+// file reads to the same ids everywhere, which collaboration relies on.
 HE_API bool animatorStateMachineFromJson(const std::string& json, AnimatorStateMachineGraph& out);
 
 // ── Item-level JSON ─────────────────────────────────────────────────────────
@@ -146,14 +151,17 @@ HE_API bool animatorStateMachineFromJson(const std::string& json, AnimatorStateM
 // top of these. Collaboration addresses a single item at a time (CollabDocSync);
 // a separate serializer would drift from the on-disk one.
 //
-// A transition has no id of its own (see the wart note above: it names its
-// endpoints by state NAME), so the delta layer keys it by a hash of
-// from/to/first condition's param rather than by an integer field.
+// A transition has no id of its own, so the delta layer keys it by a hash of its
+// two state ids and the first condition's param rather than by an integer field.
 // animationTransitionFromJson also reads the form before condition lists
-// (paramName/op/threshold on the transition itself) as a list of one.
+// (paramName/op/threshold on the transition itself) as a list of one, and the
+// form before state ids (fromState/toState, two NAMES), which it looks up in
+// `states`: first match, 0 for a name none of them has. Only ids are written.
 HE_API std::string animationStateToJson(const AnimationState& s);
 HE_API bool        animationStateFromJson(const std::string& json, AnimationState& out);
 HE_API std::string animationTransitionToJson(const AnimationTransition& t);
-HE_API bool        animationTransitionFromJson(const std::string& json, AnimationTransition& out);
+HE_API bool        animationTransitionFromJson(const std::string& json,
+                                               const std::vector<AnimationState>& states,
+                                               AnimationTransition& out);
 
 } // namespace HE

@@ -172,6 +172,8 @@ add_executable(he_tests
     # popup while the Displacement pin is wired, on a renderer that tessellates
     # and on one that does not (Thema 207).
     test_material_editor_ui.cpp
+    # The Animator State Machine tab: renaming a state, picking an endpoint (Thema 375).
+    test_animator_state_machine_ui.cpp
     # The reward moments: once per frame, once per build run, the fade.
     test_editor_rewards.cpp
     test_editorcamera.cpp
@@ -1153,6 +1155,8 @@ add_executable(he_tests
     # AppContext, same per-file HE_IMGUI_ENABLED. The canvas (GraphEditor), the
     # pickers, the thumbnail cache and the shader library are already here.
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/MaterialEditorPanel.cpp
+    # The Animator State Machine tab, for test_animator_state_machine_ui.cpp.
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/AnimatorStateMachineEditorPanel.cpp
     # The profiler's Streaming tab and the editor's split/merge of streaming
     # cells, for test_streaming_view.cpp (Thema 153, Schritt 6). Its one
     # outside symbol, the Scene window's show flags, is stubbed in
@@ -1246,6 +1250,8 @@ set_source_files_properties(
     test_texture_viewer.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/MaterialEditorPanel.cpp
     test_material_editor_ui.cpp
+    ${CMAKE_SOURCE_DIR}/src/HE_Editor/AnimatorStateMachineEditorPanel.cpp
+    test_animator_state_machine_ui.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/StreamingDebugView.cpp
     test_streaming_view.cpp
     ${CMAKE_SOURCE_DIR}/src/HE_Editor/EditorTabs.cpp

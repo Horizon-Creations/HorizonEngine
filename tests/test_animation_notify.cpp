@@ -452,9 +452,9 @@ TEST_CASE("notifies: only the heavier half of a crossfade fires, and the lighter
         makePosedClip(1.0f, { { "AttackStart", 0.0f, 0.0f } }));
 
     HE::AnimatorStateMachineGraph g;
-    { HE::AnimationState s; s.name = "Idle";   s.clipId = idleId;   s.looping = true;  g.states.push_back(s); }
-    { HE::AnimationState s; s.name = "Attack"; s.clipId = attackId; s.looping = false; g.states.push_back(s); }
-    { HE::AnimationTransition t; t.fromState = "Idle"; t.toState = "Attack";
+    { HE::AnimationState s; s.id = 1; s.name = "Idle";   s.clipId = idleId;   s.looping = true;  g.states.push_back(s); }
+    { HE::AnimationState s; s.id = 2; s.name = "Attack"; s.clipId = attackId; s.looping = false; g.states.push_back(s); }
+    { HE::AnimationTransition t; t.fromStateId = 1; t.toStateId = 2;
       t.conditions = { { "go", HE::TransitionOp::Greater, 0.5f } };
       t.duration = 0.4f; g.transitions.push_back(t); }
     g.startState = "Idle";

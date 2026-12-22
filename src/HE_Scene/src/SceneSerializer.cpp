@@ -2526,9 +2526,10 @@ namespace
 					for (const auto& tj : c["transitions"])
 					{
 						// The asset's own reader, so the old keys and the op
-						// guard cannot differ between the two.
+						// guard cannot differ between the two. The endpoints are
+						// names here; the states have got their ids by now.
 						HE::AnimationTransition t;
-						if (HE::animationTransitionFromJson(tj.dump(), t))
+						if (HE::animationTransitionFromJson(tj.dump(), lg.states, t))
 							lg.transitions.push_back(std::move(t));
 					}
 				}

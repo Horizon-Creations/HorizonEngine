@@ -656,7 +656,7 @@ TEST_CASE("transition into a blend-space state starts it at phase 0")
     g.states = { idle, loco };
     g.startState = "Idle";
     HE::AnimationTransition t;
-    t.fromState = "Idle"; t.toState = "Loco"; t.duration = 0.2f;
+    t.fromStateId = 1; t.toStateId = 2; t.duration = 0.2f;
     t.conditions = { { "Go", HE::TransitionOp::Greater, 0.5f } };
     g.transitions.push_back(t);
 

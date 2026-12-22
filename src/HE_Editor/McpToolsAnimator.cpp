@@ -22,12 +22,10 @@
 // McpToolRegistry.h, beside McpAnimatorHooks. What is worth stating HERE is what
 // the handlers promise.
 //
-//   • A STATE IS ADDRESSED BY NAME, AND SO IS EVERYTHING THAT POINTS AT IT. That
-//     is the format's own wart (AnimatorStateMachineGraph.h): a transition names
-//     its endpoints by state name. So a rename here rewrites every transition
-//     and `startState` that named the old one — the fix-up the editor panel does
-//     by hand in its name field, and the one thing a caller cannot do for
-//     itself, because "remove and add again" loses the transitions.
+//   • A STATE IS ADDRESSED BY NAME, in arguments and in answers, though the
+//     format connects transitions by state id. A rename therefore keeps every
+//     transition, and rewrites `startState`, which is still a name; "remove and
+//     add again" would lose the transitions.
 //
 //   • A PARAMETER THAT GOES AWAY IS A TRANSITION THAT NEVER FIRES AGAIN.
 //     `evalTransition` returns false for a parameter the live map does not hold
@@ -291,6 +289,13 @@ std::string stateNames(const AnimatorStateMachineGraph& g)
 	return s.empty() ? "no states at all" : s;
 }
 
+// What an endpoint is called in arguments and answers: "" when no state has the id.
+std::string stateName(const AnimatorStateMachineGraph& g, int id)
+{
+	const AnimationState* s = findStateById(g, id);
+	return s ? s->name : std::string();
+}
+
 // The third leg of the triple a transition is addressed by.
 std::string firstParam(const AnimationTransition& t)
 {
@@ -301,7 +306,8 @@ AnimationTransition* findTransition(AnimatorStateMachineGraph& g, const std::str
                                     const std::string& to, const std::string& param)
 {
 	for (AnimationTransition& t : g.transitions)
-		if (t.fromState == from && t.toState == to && firstParam(t) == param) return &t;
+		if (stateName(g, t.fromStateId) == from && stateName(g, t.toStateId) == to && firstParam(t) == param)
+			return &t;
 	return nullptr;
 }
 
@@ -341,8 +347,8 @@ json transitionJson(const AnimatorStateMachineGraph& g, const AnimationTransitio
 	// transition that needs more than that lists them all.
 	const AnimationCondition first = t.conditions.empty() ? AnimationCondition{} : t.conditions.front();
 	json j{
-		{ "from",      t.fromState },
-		{ "to",        t.toState },
+		{ "from",      stateName(g, t.fromStateId) },
+		{ "to",        stateName(g, t.toStateId) },
 		{ "param",     first.paramName },
 		{ "op",        opName(first.op) },
 		{ "threshold", first.threshold },
@@ -358,13 +364,8 @@ json transitionJson(const AnimatorStateMachineGraph& g, const AnimationTransitio
 	    std::any_of(t.conditions.begin(), t.conditions.end(), [&g](const AnimationCondition& c) {
 		    return g.defaultParams.find(c.paramName) == g.defaultParams.end(); }))
 		j["undeclaredParam"] = true;
-	bool haveFrom = t.fromAnyState, haveTo = false;
-	for (const AnimationState& s : g.states)
-	{
-		if (s.name == t.fromState) haveFrom = true;
-		if (s.name == t.toState)   haveTo   = true;
-	}
-	if (!haveFrom || !haveTo) j["danglingEndpoint"] = true;
+	if ((!t.fromAnyState && !findStateById(g, t.fromStateId)) || !findStateById(g, t.toStateId))
+		j["danglingEndpoint"] = true;
 	return j;
 }
 
@@ -375,7 +376,7 @@ json transitionsUsing(const AnimatorStateMachineGraph& g, const std::string& par
 	for (const AnimationTransition& t : g.transitions)
 		if (std::any_of(t.conditions.begin(), t.conditions.end(),
 		                [&param](const AnimationCondition& c) { return c.paramName == param; }))
-			out.push_back(json{ { "from", t.fromState }, { "to", t.toState } });
+			out.push_back(json{ { "from", stateName(g, t.fromStateId) }, { "to", stateName(g, t.toStateId) } });
 	return out;
 }
 
@@ -504,16 +505,15 @@ void addStateSet(McpToolRegistry& registry, ContentManager& content,
 	t.name        = "animator_state_set";
 	t.description =
 		"Add a state to an Animator State Machine, or change one that is there. "
-		"Addressed by NAME. 'newName' renames it AND re-points every transition and the "
-		"start state that named the old one — a rename done as remove-and-add would "
-		"lose those. A state poses from a clip or from a blend space, never both: "
+		"Addressed by NAME. 'newName' renames it: every transition stays connected and "
+		"the start state follows — a rename done as remove-and-add would lose those. A state poses from a clip or from a blend space, never both: "
 		"setting one clears the other.";
 	t.inputSchema = objectSchema(json{
 		{ "path",       stringProp("Content-relative path of the Animator State Machine.") },
 		{ "name",       stringProp("State name. An existing one is updated, a new one "
 		                           "added.") },
-		{ "newName",    stringProp("Rename the state to this. Every transition endpoint "
-		                           "and the start state follow.") },
+		{ "newName",    stringProp("Rename the state to this. Its transitions stay "
+		                           "connected and the start state follows.") },
 		{ "clip",       stringProp("Content-relative path of the Animation Clip this state "
 		                           "poses from. Empty clears it.") },
 		{ "blendSpace", stringProp("Content-relative path of the Blend Space this state "
@@ -532,8 +532,8 @@ void addStateSet(McpToolRegistry& registry, ContentManager& content,
 		const std::string name = strArg(args, "name");
 		if (name.empty())
 			return ToolResult::fail("invalid_payload",
-				"'name' is required and must not be empty — a transition names its "
-				"endpoints by state name, so a nameless state is one nothing can reach.");
+				"'name' is required and must not be empty — the running machine and these "
+				"tools find a state by its name, so a nameless one cannot be reached.");
 
 		// Both references resolved BEFORE the graph is touched, so a bad path is a
 		// refusal that changed nothing rather than a half-edited state.
@@ -583,7 +583,6 @@ void addStateSet(McpToolRegistry& registry, ContentManager& content,
 		if (hasArg(args, "looping")) existing->looping = boolArg(args, "looping", true);
 
 		std::string finalName = name;
-		int retargeted = 0;
 		if (hasArg(args, "newName"))
 		{
 			const std::string newName = strArg(args, "newName");
@@ -595,15 +594,10 @@ void addStateSet(McpToolRegistry& registry, ContentManager& content,
 				if (findState(d.graph, newName))
 					return ToolResult::fail("invalid_payload",
 						"'" + d.rel + "' already has a state called '" + newName + "'. Two "
-						"states with one name make every transition naming it ambiguous, and "
-						"the runtime takes the first — so it is refused rather than written.");
+						"states with one name are ambiguous to everything that finds a state by "
+						"name, and the runtime takes the first — so it is refused rather than "
+						"written.");
 				existing->name = newName;
-				// The wart, handled: endpoints and the start state are NAMES.
-				for (AnimationTransition& tr : d.graph.transitions)
-				{
-					if (tr.fromState == name) { tr.fromState = newName; ++retargeted; }
-					if (tr.toState   == name) { tr.toState   = newName; ++retargeted; }
-				}
 				if (d.graph.startState == name) d.graph.startState = newName;
 				finalName = newName;
 			}
@@ -618,11 +612,7 @@ void addStateSet(McpToolRegistry& registry, ContentManager& content,
 			{ "created",    created },
 			{ "stateCount", static_cast<int>(d.graph.states.size()) },
 		};
-		if (finalName != name)
-		{
-			out["renamedFrom"]        = name;
-			out["retargetedEndpoints"] = retargeted;
-		}
+		if (finalName != name) out["renamedFrom"] = name;
 		if (now) out["state"] = stateJson(names, d.graph, *now);
 		return writeDoc(*cm, *h, d, std::move(out));
 	};
@@ -637,7 +627,7 @@ void addStateRemove(McpToolRegistry& registry, ContentManager& content,
 	t.name        = "animator_state_remove";
 	t.description =
 		"Remove a state from an Animator State Machine. Every transition that starts or "
-		"ends at it goes with it — leaving them would leave endpoints naming a state "
+		"ends at it goes with it — leaving them would leave endpoints pointing at a state "
 		"that no longer exists, which the runtime skips without a word — and the start "
 		"state is cleared if it pointed there. The same cascade the editor performs when "
 		"a state node is deleted.";
@@ -658,12 +648,13 @@ void addStateRemove(McpToolRegistry& registry, ContentManager& content,
 				"'" + d.rel + "' has no state called '" + name + "'. It has: " +
 				stateNames(d.graph) + ".");
 
+		const int id = at->id;
 		d.graph.states.erase(at);
 		const std::size_t before = d.graph.transitions.size();
 		d.graph.transitions.erase(
 			std::remove_if(d.graph.transitions.begin(), d.graph.transitions.end(),
-			               [&name](const AnimationTransition& t) {
-				               return t.fromState == name || t.toState == name;
+			               [id](const AnimationTransition& t) {
+				               return t.fromStateId == id || t.toStateId == id;
 			               }),
 			d.graph.transitions.end());
 		const int dropped = static_cast<int>(before - d.graph.transitions.size());
@@ -739,8 +730,8 @@ void addTransitionSet(McpToolRegistry& registry, ContentManager& content,
 		if (created)
 		{
 			AnimationTransition tr;
-			tr.fromState = from;
-			tr.toState   = to;
+			tr.fromStateId = findState(d.graph, from)->id; // both checked above
+			tr.toStateId   = findState(d.graph, to)->id;
 			tr.conditions.push_back({ param });
 			d.graph.transitions.push_back(std::move(tr));
 			existing = &d.graph.transitions.back();
@@ -797,8 +788,8 @@ void addTransitionRemove(McpToolRegistry& registry, ContentManager& content,
 		{
 			std::string have;
 			for (const AnimationTransition& tr : d.graph.transitions)
-				have += (have.empty() ? "" : ", ") + tr.fromState + " -> " + tr.toState +
-				        " on " + firstParam(tr);
+				have += (have.empty() ? "" : ", ") + stateName(d.graph, tr.fromStateId) + " -> " +
+				        stateName(d.graph, tr.toStateId) + " on " + firstParam(tr);
 			return ToolResult::fail("not_found",
 				"'" + d.rel + "' has no transition from '" + from + "' to '" + to + "' on '" +
 				param + "'. It has: " + (have.empty() ? "no transitions at all" : have) + ".");

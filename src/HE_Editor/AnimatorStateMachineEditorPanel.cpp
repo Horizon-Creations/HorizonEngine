@@ -301,17 +301,6 @@ bool save(AppContext& ctx, const std::string& assetPath)
 
 namespace
 {
-HE::AnimationState* findStateById(HE::AnimatorStateMachineGraph& g, int id)
-{
-	for (auto& s : g.states) if (s.id == id) return &s;
-	return nullptr;
-}
-HE::AnimationState* findStateByName(HE::AnimatorStateMachineGraph& g, const std::string& name)
-{
-	for (auto& s : g.states) if (s.name == name) return &s;
-	return nullptr;
-}
-
 // Scale embedded ImGui widgets to the canvas zoom (same technique Material/
 // HorizonCode/ParticleGraph node bodies use) — the one copy lives with the canvas.
 using GraphEditor::pushWidgetScale;
@@ -481,20 +470,17 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			ls.reserve(st.graph.transitions.size());
 			for (const auto& t : st.graph.transitions)
 			{
-				const HE::AnimationState* from = findStateByName(st.graph, t.fromState);
-				const HE::AnimationState* to   = findStateByName(st.graph, t.toState);
-				if (!from || !to) continue; // dangling ref (renamed/hand-edited) — skip, don't crash
-				ls.push_back({ from->id, 0, to->id, 0 });
+				if (!findStateById(st.graph, t.fromStateId) || !findStateById(st.graph, t.toStateId))
+					continue; // dangling (an end not picked yet, hand-edited) — skip, don't crash
+				ls.push_back({ t.fromStateId, 0, t.toStateId, 0 });
 			}
 			return ls;
 		};
 		m.connect = [&st](int outNode, int /*outPin*/, int inNode, int /*inPin*/) -> bool {
-			HE::AnimationState* from = findStateById(st.graph, outNode);
-			HE::AnimationState* to   = findStateById(st.graph, inNode);
-			if (!from || !to) return false;
+			if (!findStateById(st.graph, outNode) || !findStateById(st.graph, inNode)) return false;
 			HE::AnimationTransition t;
-			t.fromState = from->name;
-			t.toState   = to->name;
+			t.fromStateId = outNode;
+			t.toStateId   = inNode;
 			st.graph.transitions.push_back(std::move(t));
 			return true;
 		};
@@ -505,7 +491,7 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			const std::string name = it->name;
 			st.graph.states.erase(it);
 			st.graph.transitions.erase(std::remove_if(st.graph.transitions.begin(), st.graph.transitions.end(),
-				[&](const HE::AnimationTransition& t) { return t.fromState == name || t.toState == name; }),
+				[id](const HE::AnimationTransition& t) { return t.fromStateId == id || t.toStateId == id; }),
 				st.graph.transitions.end());
 			if (st.graph.startState == name) st.graph.startState.clear();
 		};
@@ -541,16 +527,9 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			ImGui::SetNextItemWidth(w * 0.66f);
 			if (ImGui::InputText("##name", nameBuf, sizeof(nameBuf)))
 			{
-				// Renaming a state must re-point every transition (+ startState)
-				// referencing the old name, or links silently go dangling.
-				const std::string oldName = s->name;
+				// The start state is still a name and has to follow.
+				if (st.graph.startState == s->name) st.graph.startState = nameBuf;
 				s->name = nameBuf;
-				for (auto& t : st.graph.transitions)
-				{
-					if (t.fromState == oldName) t.fromState = s->name;
-					if (t.toState   == oldName) t.toState   = s->name;
-				}
-				if (st.graph.startState == oldName) st.graph.startState = s->name;
 			}
 			structuralEdit |= ImGui::IsItemDeactivatedAfterEdit();
 			ImGui::SameLine();
@@ -651,18 +630,29 @@ void render(AppContext& ctx, const std::string& assetPath, const ImVec2& pos, co
 			// "Duration" elsewhere is a clip length.
 			HE::Ed::Help::Scope helpScope("State Machine Transitions");
 			const char* opNames[] = { ">", "<", "==", "!=", "is set" }; // TransitionOp order
+			std::vector<const char*> stateNames;
+			stateNames.reserve(st.graph.states.size());
+			for (const auto& s : st.graph.states) stateNames.push_back(s.name.c_str());
+			const int stateCount = static_cast<int>(stateNames.size());
+			const auto stateIndex = [&st, stateCount](int id) {
+				for (int si = 0; si < stateCount; ++si)
+					if (st.graph.states[si].id == id) return si;
+				return -1; // no such state: the combo shows nothing picked
+			};
 			int transToDelete = -1;
 			for (int i = 0; i < static_cast<int>(st.graph.transitions.size()); ++i)
 			{
 				auto& t = st.graph.transitions[i];
 				ImGui::PushID(i);
-				char fb[64], tb[64];
-				std::snprintf(fb, sizeof(fb), "%s", t.fromState.c_str());
-				std::snprintf(tb, sizeof(tb), "%s", t.toState.c_str());
-				ImGui::TextDisabled("%s -> %s", t.fromState.c_str(), t.toState.c_str());
-				if (ImGui::InputText("From##t", fb, sizeof(fb)))  { t.fromState = fb; structuralEdit = true; }
+				int fromIdx = stateIndex(t.fromStateId);
+				int toIdx   = stateIndex(t.toStateId);
+				ImGui::TextDisabled("%s -> %s", fromIdx < 0 ? "(none)" : stateNames[fromIdx],
+				                    toIdx < 0 ? "(none)" : stateNames[toIdx]);
+				if (ImGui::Combo("From##t", &fromIdx, stateNames.data(), stateCount))
+				{ t.fromStateId = st.graph.states[fromIdx].id; structuralEdit = true; }
 				EditorWidgets::helpForLabel("From##t");
-				if (ImGui::InputText("To##t",   tb, sizeof(tb)))  { t.toState   = tb; structuralEdit = true; }
+				if (ImGui::Combo("To##t", &toIdx, stateNames.data(), stateCount))
+				{ t.toStateId = st.graph.states[toIdx].id; structuralEdit = true; }
 				EditorWidgets::helpForLabel("To##t");
 				// A new transition has nothing to type into yet: draw a blank
 				// condition and keep it only once something is entered, so that

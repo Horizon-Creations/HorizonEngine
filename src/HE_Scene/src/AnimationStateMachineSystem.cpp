@@ -199,25 +199,25 @@ bool exitReached(float exitTime, const ExitClock& c)
 // (nullptr outside one) and ends the group it stands in: only what ranks above it
 // may interrupt, or two conditions that stay true would swap places forever.
 // `next` = `source` is the state being entered, whose transitions the running
-// one does not outrank.
+// one does not outrank. A transition into a state that does not exist is never
+// the answer.
 const HE::AnimationTransition* pickTransition(const AnimatorStateMachineComponent& sm,
-                                              const std::string& source,
-                                              const std::string& heading,
+                                              int source, int heading,
                                               const HE::AnimationTransition* running,
                                               bool next, const ExitClock& clock)
 {
     for (const bool any : { true, false })
         for (const auto& t : sm.graph().transitions)
         {
-            if (t.fromAnyState != any || (!any && t.fromState != source)) continue;
+            if (t.fromAnyState != any || (!any && t.fromStateId != source)) continue;
             if (&t == running)
             {
                 if (next) break;
                 return nullptr;
             }
-            if (t.toState == heading && (any || (running && !next))) continue;
+            if (t.toStateId == heading && (any || (running && !next))) continue;
             if (t.hasExitTime && !exitReached(t.exitTime, clock)) continue;
-            if (evalTransition(sm, t)) return &t;
+            if (evalTransition(sm, t) && HE::findStateById(sm.graph(), t.toStateId)) return &t;
         }
     return nullptr;
 }
@@ -232,13 +232,14 @@ void beginTransition(entt::entity e, AnimatorStateMachineComponent& sm,
         if (c.op == HE::TransitionOp::IsSet)
             sm.params.find(c.paramName)->second = 0.0f; // found: it just passed
 
+    const std::string& target = HE::findStateById(sm.graph(), t.toStateId)->name; // picked = exists
     HE_LOG_TRACE(Animation, "Entity %u: state '%s' -> '%s' (over %.2f s)",
                  static_cast<uint32_t>(e), sm.currentStateName.c_str(),
-                 t.toState.c_str(), t.duration);
+                 target.c_str(), t.duration);
     sm.inTransition       = true;
     sm.activeTransition   = static_cast<int>(&t - sm.graph().transitions.data());
     sm.outgoingFrozen     = false;
-    sm.transitionTarget   = t.toState;
+    sm.transitionTarget   = target;
     sm.transitionElapsed  = 0.0f;
     sm.transitionDuration = t.duration;
     // The incoming playhead is being set back to 0, so it gets a fresh first
@@ -363,7 +364,7 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
         if (!fading)
         {
             HE_PROFILE_SCOPE_N("AnimTransitions");
-            if (const auto* t = pickTransition(sm, sm.currentStateName, sm.currentStateName,
+            if (const auto* t = pickTransition(sm, curState->id, curState->id,
                                                nullptr, false, outClock))
                 beginTransition(e, sm, *t);
         }
@@ -505,7 +506,7 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
             const HE::AnimationTransition* cut = nullptr;
             bool cutFromNext = false;
             const HE::AnimationTransition* running =
-                fading && sm.activeTransition >= 0
+                fading && nextState && sm.activeTransition >= 0
                     ? &sm.graph().transitions[static_cast<size_t>(sm.activeTransition)]
                     : nullptr;
             if (running && running->interruption != HE::TransitionInterruption::None)
@@ -527,8 +528,8 @@ void AnimationStateMachineSystem::update(HorizonWorld& world, ContentManager& cm
                         clock.now  = laps(sm.transitionPlayhead);
                     }
                 }
-                cut = pickTransition(sm, cutFromNext ? sm.transitionTarget : sm.currentStateName,
-                                     sm.transitionTarget, running, cutFromNext, clock);
+                cut = pickTransition(sm, cutFromNext ? nextState->id : curState->id,
+                                     nextState->id, running, cutFromNext, clock);
             }
 
             if (cut)
