@@ -18,18 +18,39 @@ endif()
 # APPLE stays true on iOS; HE_IOS separates the Mac-only branches.
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(HE_IOS TRUE)
-    foreach(_he_ios_off HE_ENABLE_MOLTENVK HE_ENABLE_ASSIMP HE_ENABLE_STEAM_AUDIO
-                        HE_ENABLE_ASTC HE_ENABLE_FSR HE_ENABLE_XESS HE_ENABLE_DLSS
-                        HE_BUILD_TESTS HE_VALIDATE_SHADERS)
-        set(${_he_ios_off} OFF CACHE BOOL "" FORCE)
-    endforeach()
-    set(HE_PREFER_MBEDTLS ON CACHE BOOL "" FORCE)
     if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
         set(CMAKE_OSX_DEPLOYMENT_TARGET "17.0" CACHE STRING "" FORCE)
     endif()
-    set(HE_ENGINE_LIB_TYPE STATIC)
 else()
     set(HE_IOS FALSE)
+endif()
+
+# ─── Web (Hive #358) ──────────────────────────────────────────────────────────
+# Configure a tree of its own with emcmake cmake (tested with emsdk 7.0.5); the
+# option follows the toolchain. wasm32, single-threaded, everything static;
+# docs/research/web-export-wasm-webgpu-2026-12-10.md. The app-basic flavour links
+# the Software renderer alone, the only backend that runs in a browser today.
+option(HE_PLATFORM_WEB "Build the game runtime for the browser (set by the Emscripten toolchain)" OFF)
+if(EMSCRIPTEN)
+    set_property(CACHE HE_PLATFORM_WEB PROPERTY VALUE ON)
+    set(HE_RUNTIME_FLAVOR "app-basic" CACHE STRING "" FORCE)
+elseif(HE_PLATFORM_WEB)
+    message(FATAL_ERROR "HE_PLATFORM_WEB needs the Emscripten toolchain: configure with emcmake cmake")
+endif()
+
+# iOS and web build the game runtime and nothing else: no editor, tools, tests,
+# embedded Python or host libraries.
+if(HE_IOS OR HE_PLATFORM_WEB)
+    set(HE_RUNTIME_ONLY TRUE)
+    foreach(_he_off HE_ENABLE_MOLTENVK HE_ENABLE_ASSIMP HE_ENABLE_STEAM_AUDIO
+                    HE_ENABLE_ASTC HE_ENABLE_FSR HE_ENABLE_XESS HE_ENABLE_DLSS
+                    HE_BUILD_TESTS HE_VALIDATE_SHADERS)
+        set(${_he_off} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(HE_PREFER_MBEDTLS ON CACHE BOOL "" FORCE)
+    set(HE_ENGINE_LIB_TYPE STATIC)
+else()
+    set(HE_RUNTIME_ONLY FALSE)
     set(HE_ENGINE_LIB_TYPE SHARED)
 endif()
 
@@ -41,7 +62,7 @@ endif()
 # memcpy, _DllMainCRTStartup, …) plus LNK4272 machine-type conflicts. Catch
 # that here with an actionable message instead. Use configure_x64.bat or an
 # "x64 Native Tools" prompt.
-if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT HE_PLATFORM_WEB)  # the web build is wasm32
     message(FATAL_ERROR
         "HorizonEngine requires a 64-bit (x64) toolchain, but a 32-bit one was "
         "detected (CMAKE_SIZEOF_VOID_P=4). You likely configured from an x86 "
@@ -122,7 +143,7 @@ FetchContent_Declare(
     GIT_TAG        ${HE_SDL3_TAG}
     GIT_SHALLOW    TRUE
 )
-if(HE_IOS)
+if(HE_RUNTIME_ONLY)
     set(SDL_SHARED  OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC  ON  CACHE BOOL "" FORCE)
 else()
@@ -165,7 +186,7 @@ FetchContent_Declare(
 )
 set(LUA_BUILD_SHARED    OFF CACHE BOOL "" FORCE)
 set(LUA_ENABLE_TESTING  OFF CACHE BOOL "" FORCE)
-if(HE_IOS)  # lua/luac are command-line tools; an iOS executable must be an app bundle
+if(HE_RUNTIME_ONLY)  # lua/luac are command-line tools; an iOS executable must be an app bundle
     set(LUA_BUILD_BINARY   OFF CACHE BOOL "" FORCE)
     set(LUA_BUILD_COMPILER OFF CACHE BOOL "" FORCE)
 endif()
@@ -540,7 +561,7 @@ endif()
 if(Libssh2_DIR AND "${Libssh2_DIR}" MATCHES "^${CMAKE_BINARY_DIR}")
     unset(Libssh2_DIR CACHE)
 endif()
-if(NOT HE_IOS)
+if(NOT HE_RUNTIME_ONLY)
 find_package(Libssh2 QUIET NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
 if(NOT TARGET Libssh2::libssh2 AND NOT LIBSSH2_FOUND)
     if(WIN32)
@@ -590,7 +611,7 @@ else()
     message(STATUS "HorizonEngine: libssh2 found (system) — Editor EngineContent SFTP sync enabled")
     set(HE_HAVE_LIBSSH2 TRUE)
 endif()
-endif() # NOT HE_IOS: libssh2 serves the editor only
+endif() # NOT HE_RUNTIME_ONLY: libssh2 serves the editor only
 
 # ─── Python (optional: CPython embedding for Python gameplay scripting) ───────
 # Gameplay scripts can be written in Python (in addition to Lua). Dev builds link
@@ -598,12 +619,12 @@ endif() # NOT HE_IOS: libssh2 serves the editor only
 # is available. Shipping needs a bundled interpreter (see docs/scripting design).
 # Interpreter is requested alongside Development.Embed so the shipping bundle step
 # (src/HE_Game) can locate the stdlib (Python3_STDLIB) and run the interpreter to zip it.
-if(NOT HE_IOS)  # host interpreter only on iOS: no embedded Python on the phone
+if(NOT HE_RUNTIME_ONLY)  # host interpreter only: no embedded Python on the phone or in the browser
     find_package(Python3 QUIET COMPONENTS Interpreter Development.Embed)
 else()
     find_package(Python3 QUIET COMPONENTS Interpreter)
 endif()
-if(Python3_Development.Embed_FOUND AND NOT HE_IOS)
+if(Python3_Development.Embed_FOUND AND NOT HE_RUNTIME_ONLY)
     message(STATUS "HorizonEngine: Python3 found (${Python3_VERSION}) — Python scripting enabled")
     set(HE_HAVE_PYTHON TRUE)
 else()
@@ -1106,7 +1127,7 @@ endif()
 # Game DLLs are compiled separately (without HE_EDITOR) and deployed
 # by the HorizonGame post-build step.
 function(he_deploy_dll target)
-    if(HE_IOS)  # no editor deploy on iOS: the libraries are static and live in the app
+    if(HE_RUNTIME_ONLY)  # no editor deploy: the libraries are static and live in the game
         return()
     endif()
     add_custom_command(TARGET ${target} POST_BUILD
@@ -1148,7 +1169,7 @@ include_directories("${CMAKE_BINARY_DIR}/generated")
 add_subdirectory(src/HE_Core)
 add_subdirectory(src/HE_Net)
 # Editor-only; deliberately absent from HE_Game's and hc_codegen's deploy lists.
-if(NOT HE_IOS)
+if(NOT HE_RUNTIME_ONLY)
     add_subdirectory(src/HE_SourceControl)
 endif()
 # Editor-only, same reasoning as HE_SourceControl. Skipped entirely when libssh2
@@ -1169,7 +1190,7 @@ add_subdirectory(src/HE_Rendering)
 # The four engine libraries as one HorizonEngine library, for the game and the
 # SDK only. After the four and the Python plugin, before HE_Game, which links it.
 include("${CMAKE_SOURCE_DIR}/cmake/HorizonEngineBundle.cmake")
-if(NOT HE_IOS)
+if(NOT HE_RUNTIME_ONLY)
     add_subdirectory(src/HE_Tools)
 endif()
 add_subdirectory(src/HE_Game)
@@ -1177,7 +1198,7 @@ add_subdirectory(src/HE_Game)
 # is not a saving of build time alone: HE_Editor links every backend by name
 # (ImGui has a backend file per renderer), so keeping it would drag exactly the
 # libraries this flavour exists to leave out back into the tree.
-if(HE_RUNTIME_FLAVOR STREQUAL "game" AND NOT HE_IOS)
+if(HE_RUNTIME_FLAVOR STREQUAL "game" AND NOT HE_RUNTIME_ONLY)
     add_subdirectory(src/HE_Editor)
 endif()
 

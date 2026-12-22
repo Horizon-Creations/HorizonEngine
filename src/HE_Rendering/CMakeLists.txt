@@ -69,8 +69,8 @@ file(CONFIGURE OUTPUT ${HE_AMD_MIT_NOTICE} CONTENT
     "AMD FidelityFX Super Resolution 1 (ffx_a.h, ffx_fsr1.h)\n\n${_amd_fsr1_lic}\n\nAMD Anti-Lag 2 SDK (ffx_antilag2_dx11.h, ffx_antilag2_dx12.h)\n\n${_amd_al2_lic}\n" @ONLY)
 
 # ─── OpenGL Backend ────────────────────────────────────────────────────────────
-# Desktop GL only: iOS has no desktop OpenGL (and no backend of ours speaks GLES).
-if(NOT HE_IOS)
+# Desktop GL only: neither iOS nor a browser has it (and no backend of ours speaks GLES).
+if(NOT HE_RUNTIME_ONLY)
 find_package(OpenGL REQUIRED)
 
 add_library(RendererOpenGL STATIC
@@ -93,7 +93,7 @@ if(TARGET he_materialshader)
     target_link_libraries(RendererOpenGL PRIVATE he_materialshader he_shadercompiler)
 endif()
 target_compile_definitions(RendererOpenGL PRIVATE HE_RENDERING_BUILD_DLL)
-endif() # NOT HE_IOS
+endif() # NOT HE_RUNTIME_ONLY
 
 # ─── Software Backend (UI only, no GPU) ────────────────────────────────────────
 # docs/he-apps-plan.md Block G: the renderer an application with "Advanced Shader
@@ -133,6 +133,8 @@ if(APPLE)
             set(HE_VULKAN_ENABLED TRUE CACHE INTERNAL "Vulkan backend available")
         endif()
     endif()
+elseif(HE_PLATFORM_WEB)
+    # No Vulkan in a browser, whatever SDK the build machine has.
 elseif(DEFINED ENV{VULKAN_SDK})
     set(Vulkan_INCLUDE_DIR "$ENV{VULKAN_SDK}/Include")
     if(WIN32)

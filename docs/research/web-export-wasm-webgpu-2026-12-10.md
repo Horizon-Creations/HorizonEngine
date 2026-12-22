@@ -157,3 +157,29 @@ WebGL2-Fallback.
 - **Decisions suggested, not taken:** Abnahmekriterium auf Chrome/Firefox Win/Mac ändern; Stufe A (Software-Renderer im Browser) als eigenen Meilenstein vor Schritt 7.
 - **Traps:** `HE_RUNTIME_FLAVOR` ist ein Baum-Schalter, Web braucht einen eigenen Build-Baum; `OpenGLRenderer.cpp`, `Application.cpp` nicht ganz lesen.
 - **Next steps:** 1. Schritt 2: `cmake/` Emscripten-Preset, `HE_PLATFORM_WEB` erzwingt app-basic + statisch + mbedTLS, emsdk-Version pinnen. 2. Schritt 3: `JobSystem.cpp` 0 Worker unter `__EMSCRIPTEN__`, `Application.cpp:534` `RunOneFrame()` herausziehen. 3. Probe-Build messen und Größe hier nachtragen.
+
+## Handoff Schritt 2 (CMake, 2026-12-22)
+
+- **Topic / step:** #358 Web-Export, Schritt 2 von 13
+- **Branch:** `claude/web-export-wasm-webgpu`
+- **Done:** `HE_PLATFORM_WEB` (Root-`CMakeLists.txt`, Block „Web"), von der Emscripten-Toolchain gesetzt. Web und iOS teilen
+  sich `HE_RUNTIME_ONLY`: statische Libs, mbedTLS, kein Editor, Tools, Tests, Python, SourceControl, ContentSync,
+  SelfUpdate, OpenGL. Web erzwingt dazu `HE_RUNTIME_FLAVOR=app-basic` (nur Software-Renderer) und lässt Vulkan weg.
+- **Befehle:** `git clone --depth 1 -b 7.0.5 https://github.com/emscripten-core/emsdk.git build-emsdk`,
+  `build-emsdk/emsdk install 7.0.5 && build-emsdk/emsdk activate 7.0.5`, `source build-emsdk/emsdk_env.sh`,
+  `emcmake cmake -S . -B build-web -DCMAKE_BUILD_TYPE=Release` (eigener Baum, `build-*/` ist ignoriert).
+- **Verified:** `emcmake cmake` ohne Fehler, auch mit gesetztem `VULKAN_SDK` und mit `-DHE_PLATFORM_WEB=OFF`; ohne emcmake
+  bricht `-DHE_PLATFORM_WEB=ON` mit Meldung ab. lz4, zstd, mbedTLS kommen aus dem Quelltext, keine Homebrew-Lib im Baum.
+  Desktop (macOS, 89 Targets) und iOS-Simulator (54 Targets) vor/nach der Änderung über die CMake-File-API identisch.
+  `lz4_static` kompiliert zu wasm.
+- **Not verified:** HorizonGame und die Engine-Libs kompilieren unter Emscripten (Schritte 3 und 4); Konfiguration auf
+  Windows und Linux.
+- **Pending:** `src/HE_Game/CMakeLists.txt` hat noch keinen Web-Zweig: `HorizonEngine` ist unter Web ein Archiv und muss wie
+  bei iOS mit `WHOLE_ARCHIVE` gelinkt werden (sonst fehlen die sich selbst registrierenden Komponenten), und der
+  Desktop-POST_BUILD (Deploy, `bundle_native_deps.sh`) muss weg. HorizonNet bleibt im Bundle (Teil von
+  `HE_ENGINE_BUNDLE_PARTS`), HTTPS dort ohne curl.
+- **Traps:** Im Web-Baum gibt es noch `lua_shared` (`SHARED`, aus dem Lua-Projekt, nichts linkt es): einzelne Targets bauen,
+  nicht `all`. Mit dem WebGPU-Backend (Schritt 7) muss der `app-basic`-Zwang im Web-Block fallen oder die Backend-Liste in
+  `src/HE_Rendering/CMakeLists.txt` einen Web-Zweig bekommen.
+- **Next steps:** 1. Schritt 3: `cmake --build build-web --target HorizonCore`, Fehler der Reihe nach. 2. `JobSystem.cpp`
+  mit 0 Workern unter `__EMSCRIPTEN__`.
